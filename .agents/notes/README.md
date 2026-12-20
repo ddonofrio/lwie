@@ -41,3 +41,4 @@ Add the note and its index entry with the change. Preserve previous decisions an
 - [Execute frozen benchmarks and reproduce the offline archive](2026-12-20-benchmark-runner.md)
 - [Measure loaded LWIE and stock llama.cpp through shared adapters](2026-12-20-native-measurements.md)
 - [Record unavailable cases and gate isolated control points](2026-12-20-benchmark-coverage.md)
+- [Record OmniCoder integration verification and latency precision](2026-12-20-sdk-verification.md)
