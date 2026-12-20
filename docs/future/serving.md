@@ -38,3 +38,11 @@ Keep the familiar [llama.cpp option names](https://github.com/ggml-org/llama.cpp
 - A configuration export records the resolved choices for reuse. Diagnostics name the affected option, explain its requirement and suggest a valid next command.
 
 Accept this interface only after a fresh user can start a local session, inspect the active configuration, change one setting and reproduce a documented comparison using the built-in help. Check that help and the graphical client draw their controls from the [same SDK descriptions](../architecture/selection.md).
+
+## Local model lookup
+
+Resolve the argument to `-m` on the client, relative to the shell's working directory. Hand the daemon an absolute path. A path containing a directory names an exact file. For a bare filename, the exact file in the current directory wins.
+
+Next, search local libraries including Unsloth Studio's Hugging Face cache and [LM Studio's model directory](https://lmstudio.ai/docs/cli/local-models/ls). Honor configured roots. Try exact filenames and model names before partial matches. Collapse multiple links to the same file. One match selects that file. Several matches open an interactive choice showing the model, quantization and full path. In scripts, return the candidates and require an explicit choice. An empty result lists the searched roots and an example path.
+
+Apply the same [compatibility checks and model lifetime](../architecture/selection.md) to each chosen file. Test shell and daemon working directories independently, including duplicate symlinks, missing files and several variants of one model.

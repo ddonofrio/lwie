@@ -27,3 +27,15 @@ A client can discover settings by owner, type, default, effective value, valid r
 Validate module selection and profile resolution independently. Test one module with two compatible fixtures and distinct defaults. Test a valid profile against incompatible tensors and a valid layout with an ambiguous identity. Confirm that renamed files preserve both choices and request overrides leave the next request's defaults intact.
 
 For each supported combination, compare a plain load through the public SDK with explicit, documented settings. Require the same output under matched sampling and the same verified performance. Keep deterministic reference workloads separate from model-recommended sampling.
+
+## Replacing a model
+
+Clients manage loaded models. The SDK manages the shared libraries behind them. A replacement first resolves the new file, checks compatibility and chooses the profile. A compatible replacement can reuse the same module while starting with fresh weights, session state and model settings. An architecture change selects another installed module.
+
+Each request retains its model and each model retains the module that created it. Closing a model retires it from new requests. The last active request releases its state and weights after device work completes. The SDK releases a module's library handle only after the last dependent instance and callback have finished. The operating system controls code residency.
+
+Test replacement across two profiles on one module, across two modules, during a live request and with a rejected incoming file. Preserve the active model through compatibility checks. Expose a distinct close operation for clients that want to release the old weights before allocating the next set.
+
+## Configuration lifetime
+
+The initial configuration comes from the model profile, module and explicit launch arguments. The SDK lets clients set session defaults and override individual generation fields per request. A one-request change expires at completion. Context allocation belongs to model setup. A requested size change reports the required preparation step. Export the values that actually governed a request together with their source.
