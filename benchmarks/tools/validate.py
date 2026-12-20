@@ -489,7 +489,7 @@ class Bundle:
                 steps = r["mtp"]["steps"]
                 require(bool(steps) == e["mtp"], "Silent MTP fallback")
                 if steps:
-                    counts = mtp_totals(steps, e["draft_depth"])
+                    counts = mtp_totals(steps, e["draft_depth"], c["output_tokens"] - 1)
                     require(
                         sum(
                             counts[k]

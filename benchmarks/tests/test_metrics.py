@@ -124,7 +124,7 @@ class Measurements(unittest.TestCase):
                 accepted=2,
                 rejected=0,
                 depth=2,
-                bonus=1,
+                bonus=0,
                 fallback=0,
                 draft_ns=8,
                 verify_ns=9,

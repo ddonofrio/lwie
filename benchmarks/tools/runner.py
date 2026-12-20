@@ -213,8 +213,8 @@ def memory(obs, rss, missing):
     obs.update(memory=mem, rss=rss)
 
 
-def native_counters(steps, depth):
-    totals = mtp_totals(steps, depth)
+def native_counters(steps, depth, budget=None):
+    totals = mtp_totals(steps, depth, budget)
     totals.pop("accepted_per_verification")
     totals.pop("acceptance_fraction")
     return dict(steps=steps, **totals)
@@ -226,7 +226,9 @@ def normalize(raw, visit, rss, b, c):
         x.setdefault("clock_id", raw["observed"]["clock"])
         if "mtp" not in x:
             steps = x.pop("mtp_steps", [])
-            x["mtp"] = native_counters(steps, raw["observed"]["draft_depth"])
+            x["mtp"] = native_counters(
+                steps, raw["observed"]["draft_depth"], c["output_tokens"] - 1
+            )
             if raw["mtp_enabled"]:
                 require(
                     sum(s["accepted"] + s["fallback"] + s["bonus"] for s in steps)

@@ -26,8 +26,11 @@ def integrate(trace, start, end):
     return round(area / 1_000_000)
 
 
-def mtp_totals(steps, depth):
-    for i, step in enumerate(steps):
+def mtp_totals(steps, depth, budget=None):
+    """Check each proposal against the output slots left after the anchor."""
+    if budget is None:
+        budget = sum(s["accepted"] + s["fallback"] + s["bonus"] for s in steps)
+    for step in steps:
         require(
             0 < step["depth"] <= depth and step["proposed"] == step["depth"],
             "Draft depth",
@@ -35,10 +38,17 @@ def mtp_totals(steps, depth):
         require(
             step["accepted"] + step["rejected"] == step["proposed"], "Draft balance"
         )
+        require(step["depth"] == min(depth, budget), "Draft depth for remaining budget")
+        bonus, correction = step["bonus"], step["fallback"]
         require(
-            i == len(steps) - 1 or step["depth"] == depth,
-            "Only the last step can be truncated",
+            bonus in (0, 1)
+            and correction in (0, 1)
+            and (not bonus or step["rejected"] == 0)
+            and (not correction or step["rejected"] > 0),
+            "Target correction or bonus",
         )
+        budget -= step["accepted"] + bonus + correction
+        require(budget >= 0, "Draft output budget")
     mapping = {
         "draft_tokens_proposed": "proposed",
         "draft_tokens_accepted": "accepted",

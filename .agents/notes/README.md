@@ -45,3 +45,4 @@ Add the note and its index entry with the change. Preserve previous decisions an
 - [Document OmniCoder verification with the Qwen3.5 prediction head](2026-12-21-omnicoder-mtp-identity.md)
 - [Exercise the prediction head in both benchmark adapters](2026-12-21-head-measurement.md)
 - [Preserve the four primary rotations across historical builds](2026-12-21-historical-rotation.md)
+- [Check MTP proposals against remaining output slots](2026-12-21-draft-tail.md)
