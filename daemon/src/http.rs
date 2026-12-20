@@ -21,6 +21,7 @@ pub fn routes(app: App) -> Router {
         .route("/v1/models/{id}", get(model))
         .route("/v1/chat/completions", post(chat))
         .route("/v1/completions", post(complete))
+        .route("/v1/responses", post(chat))
         .fallback(|| async { error(404, "Unknown endpoint") })
         .layer(axum::middleware::from_fn(local_request))
         .with_state(app)
@@ -62,7 +63,7 @@ async fn local_request(req: Request, next: axum::middleware::Next) -> Response {
     next.run(req).await
 }
 
-fn error(code: u16, message: &str) -> Response {
+pub(crate) fn error(code: u16, message: &str) -> Response {
     let (kind, reason) = match code {
         401 => ("authentication_error", "invalid_api_key"),
         404 => ("invalid_request_error", "model_not_found"),
@@ -286,6 +287,7 @@ fn event(v: Value) -> std::result::Result<SseEvent, std::convert::Infallible> {
 }
 async fn generate(app: App, req: Request, chat: bool) -> Response {
     let arrival = Instant::now();
+    let responses = req.uri().path() == "/v1/responses";
     if !permit(&app, req.headers(), Access::Inference) {
         return unauthorized();
     }
@@ -300,6 +302,11 @@ async fn generate(app: App, req: Request, chat: bool) -> Response {
     };
     if resident(&app).is_none_or(|m| m["id"] != model) {
         return unavailable();
+    }
+    if responses {
+        if let Err(e) = crate::responses::translate(&mut body) {
+            return error(400, &e);
+        }
     }
     let (request, ids) = match translate(&mut body, chat) {
         Ok(v) => v,
@@ -331,6 +338,17 @@ async fn generate(app: App, req: Request, chat: bool) -> Response {
     };
     if let Event::Error(e) = first {
         return error(400, &e);
+    }
+    if responses {
+        return crate::responses::send(
+            &reply.model,
+            &reply.id,
+            reply.created,
+            body["stream"] == true,
+            first,
+            rx,
+        )
+        .await;
     }
     if body["stream"] == true {
         let stream = async_stream::stream! {

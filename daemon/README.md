@@ -38,11 +38,26 @@ print(reply.choices[0].message.content)
 | `GET /v1/models` | List the currently served model, or an empty list |
 | `GET /v1/models/{id}` | Retrieve one served model |
 | `POST /v1/chat/completions` | One assistant reply to a text conversation |
+| `POST /v1/responses` | One stateless text response or a sequence of typed events |
 | `POST /v1/completions` | Continue a string or an array of token IDs |
 
-The [models](https://developers.openai.com/api/reference/resources/models/methods/list/) and [chat completions](https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create/) routes implement a text subset of the OpenAI interface. Both generation routes support a JSON response and server-sent events with `stream: true`. Select `stream_options.include_usage` for usage before `[DONE]`. Send the full [message history](../modules/apple-m5-pro/qwen3.5/plugin/README.md) per request. Use a single choice and up to four stop strings. Send plain text or text content parts. The request size limit is 8 MiB.
+The [models](https://developers.openai.com/api/reference/resources/models/methods/list/) and [chat completions](https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create/) routes implement a text subset of the OpenAI interface. The completions routes support a JSON response and server-sent events with `stream: true`. Select `stream_options.include_usage` for usage before `[DONE]`. Send the full [message history](../modules/apple-m5-pro/qwen3.5/plugin/README.md) per request. Use a single choice and up to four stop strings. Send plain text or text content parts. The request size limit is 8 MiB.
 
 Use `max_completion_tokens` or `max_tokens`, `temperature`, `top_p`, `seed`, `presence_penalty` and `frequency_penalty`. LWIE also accepts `top_k`, `min_p`, `repeat_penalty`, `penalty_last_n` and `enable_thinking`. A value applies for one request. `lwie_details: true` adds token IDs and server timings for comparisons. Client measurements include transport and parsing.
+
+### Text Responses
+
+Send a string or message list as `input`. Use `instructions` for a leading instruction, `max_output_tokens` for an output budget and `store=False` for stateless execution. Include previous turns in each new request. For [typed streaming](https://developers.openai.com/api/docs/guides/streaming-responses), collect `response.output_text.delta` and check for the final `response.completed` event. A length limit produces `response.incomplete`.
+
+```python
+response = client.responses.create(
+    model=model, input="Name a moon of Jupiter.", store=False,
+    extra_body={"enable_thinking": False},
+)
+print(response.output_text)
+```
+
+This interface supports synchronous text requests. Use the local control client for model administration and application storage for conversation history. See the [client interoperability test](../scripts/openai_client.py).
 
 ## Local policy
 

@@ -1,5 +1,6 @@
 mod control;
 mod http;
+mod responses;
 #[cfg(test)]
 mod tests;
 mod worker;

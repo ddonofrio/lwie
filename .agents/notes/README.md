@@ -23,3 +23,4 @@ Add the note and its index entry with the change. Preserve previous decisions an
 - [Start a local model and attach a console](2026-12-20-terminal-client.md)
 - [Preserve the active model through configuration checks](2026-12-20-preflight.md)
 - [Make prompt width and chunked reader settings local to each model](2026-12-20-reader-controls.md)
+- [Serve stateless Responses and test the OpenAI client](2026-12-20-text-responses.md)

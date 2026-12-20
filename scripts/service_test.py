@@ -91,6 +91,8 @@ class LocalService(unittest.TestCase):
             raw = r.read().decode()
             if r.getheader('Content-Type').startswith('text/event-stream'):
                 lines = [line[5:].strip() for line in raw.splitlines() if line.startswith('data:')]
+                if path == 'responses':
+                    return [json.loads(v) for v in lines]
                 self.assertEqual(lines[-1], '[DONE]')
                 return [json.loads(v) for v in lines[:-1]]
             return json.loads(raw)
@@ -146,6 +148,25 @@ class LocalService(unittest.TestCase):
         self.assertTrue(self.call('eject', model='second')['ejected'])
         self.assertIsNone(self.call('status')['model'])
         self.assertEqual(self.http('models')['data'], [])
+
+    def test_text_responses(self):
+        self.load()
+        req = dict(model='first', input='hello', instructions='reply briefly', store=False)
+        self.http('responses', req, key=None, code=401)
+        reply = self.http('responses', req)
+        self.assertEqual(reply['status'], 'completed')
+        self.assertEqual(reply['output'][0]['content'][0]['text'], 'Hi é!')
+        self.assertEqual(reply['usage']['output_tokens'], 4)
+        messages = [dict(role='user', content=[dict(type='input_text', text='test')])]
+        events = self.http('responses', dict(req, input=messages, stream=True))
+        self.assertEqual([x['sequence_number'] for x in events], list(range(len(events))))
+        self.assertEqual(events[0]['type'], 'response.created')
+        self.assertEqual(events[-1]['type'], 'response.completed')
+        self.assertEqual(''.join(x['delta'] for x in events if x['type'] == 'response.output_text.delta'), 'Hi é!')
+        short = self.http('responses', dict(req, max_output_tokens=1))
+        self.assertEqual(short['status'], 'incomplete')
+        self.assertEqual(short['incomplete_details']['reason'], 'max_output_tokens')
+        self.http('responses', dict(req, previous_response_id='test'), code=400)
 
     def test_only_local_http_authority(self):
         conn = http.client.HTTPConnection(self.base, timeout=4)
