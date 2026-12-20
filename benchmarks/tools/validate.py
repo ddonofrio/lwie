@@ -250,6 +250,14 @@ class Bundle:
                 ids = checked(root, lane["tokens"])
                 require(tokens(ids) and len(ids) == c["input_tokens"], "Frozen prompt")
                 ref = checked(root, lane["reference"])
+                if all(
+                    key in m["engines"][a]["unsupported"] for a in c["arms"]
+                ) and set(ref) == {"unavailable"}:
+                    require(
+                        isinstance(ref["unavailable"], str) and ref["unavailable"],
+                        "Reference availability reason",
+                    )
+                    continue
                 require(
                     tokens(ref["ids"]) and len(ref["ids"]) == c["output_tokens"],
                     "Reference length",

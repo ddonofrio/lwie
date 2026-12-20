@@ -54,3 +54,36 @@ class Figures(unittest.TestCase):
             self.assertGreater(
                 float(next(x for x in points(3) if x["arm"] == "lwie")["value"]), 1
             )
+
+    def test_isolated_control_is_a_gap(self):
+        from tools.plot import points
+
+        rows = [
+            (self.b, r)
+            for r in self.data["results"]
+            if r["visit"] == "reset" and r["engine"] == "llama"
+        ]
+        values, gaps, labels = points(rows, self.b.figures["figures"][0], "standard")
+        self.assertFalse(values)
+        self.assertTrue(any("control" in g["reason"] for g in gaps))
+
+    def test_history_splits_changed_input_or_protocol(self):
+        import copy
+
+        from tools.aggregate import cohort
+        from tools.plot import group_key
+
+        spec = self.b.figures["figures"][-1]
+        r = next(
+            r
+            for r in self.data["results"]
+            if r["case_id"] == self.b.p["history_case"] and r["engine"] == "lwie"
+        )
+        c = self.b.cases[r["case_id"]]
+        other = copy.deepcopy(c)
+        other["lanes"][0]["tokens"]["sha256"] = "1" * 64
+        self.assertNotEqual(
+            group_key(self.b, c, r, spec), group_key(self.b, other, r, spec)
+        )
+        other["decoding"] = "sampled"
+        self.assertNotEqual(cohort(self.b, c, "first"), cohort(self.b, other, "first"))

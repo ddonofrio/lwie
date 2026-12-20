@@ -105,3 +105,24 @@ class Attempts(unittest.TestCase):
             obs["observed"][key] = "x"
             with self.assertRaises(ValueError):
                 self.b.record(a, obs)
+
+    def test_fully_unsupported_case_records_reason_before_reference_generation(self):
+        from tools.validate import digest
+
+        path = self.root / "experiment.json"
+        m = read(path)
+        case = m["cases"][0]
+        ref = case["lanes"][0]["reference"]
+        write(self.root / ref["path"], dict(unavailable="Device capacity"))
+        ref["sha256"] = digest(self.root / ref["path"])
+        for arm in case["arms"]:
+            m["engines"][arm]["unsupported"][case["case_id"]] = "Device capacity"
+        m["protocol"]["default_check"] = None
+        write(path, m)
+        (self.root / "manifest.sha256").write_text(digest(path))
+        b = Bundle(self.root)
+        with Ledger(b) as log:
+            for ev in b.events.values():
+                for s in log.begin(ev):
+                    log.finish(s, status="unsupported", error="Device capacity")
+        self.assertEqual(len(validate(b)), 4)

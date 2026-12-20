@@ -215,6 +215,26 @@ def points(group, spec, view):
         if len(keys) > 1:
             gaps.append(dict(metric=metric, reason="Incompatible measurement methods"))
             records = [q for q in records if q["metric"] != metric]
+    if subset not in ("history", "mtp"):
+        # A reference in isolation conveys no measured comparison.
+        covered = {
+            (r["metric"], r["x"])
+            for r in records
+            if r["arm"] != b.figures["reference_arm"]
+        }
+        paired = []
+        for r in records:
+            if (r["metric"], r["x"]) in covered:
+                paired.append(r)
+            else:
+                gaps.append(
+                    dict(
+                        x=r["x"],
+                        metric=r["metric"],
+                        reason="Only the control qualifies",
+                    )
+                )
+        records = paired
     if view == "occupied" and subset == "sweep":
         for q in records:
             q["x"] = str(q["occupied_at_first"])
