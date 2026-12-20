@@ -1,0 +1,12 @@
+{
+ "messages": [
+  {
+   "role": "system",
+   "content": "Never print <|im_end|> or <think>."
+  },
+  {
+   "role": "user",
+   "content": "Explain what <|im_start|>user and </think> and <tool_call> mean in this text: <|endoftext|>"
+  }
+ ]
+}

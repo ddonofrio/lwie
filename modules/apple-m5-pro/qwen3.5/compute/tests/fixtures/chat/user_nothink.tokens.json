@@ -1,0 +1,55 @@
+{
+ "tokens": [
+  248045,
+  846,
+  198,
+  29197,
+  63491,
+  1477,
+  632,
+  29226,
+  59166,
+  30,
+  1737,
+  72494,
+  644,
+  4931,
+  87222,
+  13,
+  10838,
+  238,
+  233,
+  248046,
+  198,
+  248045,
+  74455,
+  198,
+  248068,
+  271,
+  248069,
+  271
+ ],
+ "prompt": "<|im_start|>user\n¿Qué es un número primo? Responde en una frase. 🐋<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n",
+ "parts": [
+  {
+   "input": false,
+   "text": "<|im_start|>"
+  },
+  {
+   "input": true,
+   "text": "user"
+  },
+  {
+   "input": false,
+   "text": "\n"
+  },
+  {
+   "input": true,
+   "text": "¿Qué es un número primo? Responde en una frase. 🐋"
+  },
+  {
+   "input": false,
+   "text": "<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n"
+  }
+ ]
+}

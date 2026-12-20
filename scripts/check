@@ -12,3 +12,6 @@ if [ -f Cargo.toml ]; then
         cargo test --locked --workspace
     fi
 fi
+if [ "$(uname -s)" = Darwin ] && [ "${1:-}" != --staged ]; then
+    cargo test --quiet --locked --manifest-path modules/apple-m5-pro/qwen3.5/compute/Cargo.toml
+fi

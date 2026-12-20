@@ -2,3 +2,4 @@
 *.png binary
 *.gguf binary
 *.metallib binary
+modules/apple-m5-pro/qwen3.5/compute/tests/fixtures/quijote_3000.txt whitespace=-blank-at-eof

@@ -1,0 +1,11 @@
+{
+ "messages": [
+  {
+   "role": "user",
+   "content": "¿Qué es un número primo? Responde en una frase. 🐋"
+  }
+ ],
+ "chat_template_kwargs": {
+  "enable_thinking": false
+ }
+}

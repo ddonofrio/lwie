@@ -1,0 +1,47 @@
+{
+ "tokens": [
+  248045,
+  846,
+  198,
+  7734,
+  264,
+  12654,
+  709,
+  421,
+  16915,
+  287,
+  264,
+  886,
+  13,
+  248046,
+  198,
+  248045,
+  74455,
+  198,
+  248068,
+  198
+ ],
+ "prompt": "<|im_start|>user\nWrite a Python function that reverses a string.<|im_end|>\n<|im_start|>assistant\n<think>\n",
+ "parts": [
+  {
+   "input": false,
+   "text": "<|im_start|>"
+  },
+  {
+   "input": true,
+   "text": "user"
+  },
+  {
+   "input": false,
+   "text": "\n"
+  },
+  {
+   "input": true,
+   "text": "Write a Python function that reverses a string."
+  },
+  {
+   "input": false,
+   "text": "<|im_end|>\n<|im_start|>assistant\n<think>\n"
+  }
+ ]
+}

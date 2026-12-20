@@ -1,0 +1,1 @@
+{"prompt":"<|im_start|>system\nNever print <|im_end|> or <think>.<|im_end|>\n<|im_start|>user\nExplain what <|im_start|>user and </think> and <tool_call> mean in this text: <|endoftext|><|im_end|>\n<|im_start|>assistant\n<think>\n"}
