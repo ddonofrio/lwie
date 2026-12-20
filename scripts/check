@@ -10,6 +10,7 @@ if [ -f Cargo.toml ]; then
         cargo clippy --locked --workspace --all-targets --no-deps -- -D warnings
         cargo build --locked --workspace
         cargo test --locked --workspace
+        cargo test --locked -p lwie-module-api --example boundary
         python3 -B scripts/service_test.py
     fi
 fi

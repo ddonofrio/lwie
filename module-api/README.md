@@ -14,3 +14,9 @@ A call borrows a frame for its duration. Its operation is one JSON record. The o
 | `close` | Release the module-owned instance and clear the handle |
 
 A host serializes calls to a given instance and keeps the library alive until the instance drops. A module is native code in the application's process. Install libraries from trusted sources in a dedicated location.
+
+## Measure the call boundary
+
+Run `cargo run --locked --release -p lwie-module-api --example boundary` on an idle machine. The [example](examples/boundary.rs) sends the same synthetic 100,000 input IDs through a direct function and a V1 entry linked into the executable. Each request delivers 1,024 callbacks. The entry uses a borrowed slice, a JSON command and a JSON reply.
+
+After warm-up, 32 blocks alternate ABBA and BAAB. Each letter represents 500 requests. Report the median and range of the per-block difference in nanoseconds per request. This isolates control serialization, the entry call and token callbacks. Measure dynamic library selection, actual inference and client transport separately using the [module criteria](../modules/DEVELOPMENT.md).
