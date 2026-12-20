@@ -1,0 +1,80 @@
+import tempfile
+import unittest
+from pathlib import Path
+
+from tools.fixture import observe, prepare
+from tools.ledger import Ledger
+from tools.validate import Bundle, read, validate, write
+
+
+class Attempts(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        prepare(self.root, small=True)
+        self.b = Bundle(self.root)
+        self.event = next(iter(self.b.events.values()))
+
+    def test_interruption_idempotent_and_writer_exclusive(self):
+        with Ledger(self.b) as log:
+            log.begin(self.event)
+            with self.assertRaises(BlockingIOError):
+                with Ledger(self.b):
+                    pass
+        for _ in range(2):
+            with Ledger(self.b) as log:
+                log.recover()
+        rows = validate(self.b)
+        self.assertEqual([x["status"] for x in rows], ["interrupted"] * 2)
+        with Ledger(self.b) as log, self.assertRaises(ValueError):
+            log.begin(self.event)
+
+    def test_failure_after_first_visit_and_decision_chain(self):
+        with Ledger(self.b) as log:
+            a, b = log.begin(self.event)
+            log.finish(a, observe(self.b, a))
+            log.finish(b, error="Example", status="failed")
+            log.decide(a["run_id"], "drift", "Thermal event")
+            with self.assertRaises(ValueError):
+                log.decide(a["run_id"], "invented", "testing")
+        rows = validate(self.b)
+        self.assertTrue(rows[0]["excluded"])
+        self.assertEqual(rows[1]["error"], "Example")
+        with Ledger(self.b) as log:
+            log.decide(a["run_id"], None, "Reviewed sensor evidence")
+        self.assertFalse(validate(self.b)[0]["excluded"])
+        path = self.root / "runs.jsonl"
+        with path.open("ab") as out:
+            out.write(path.read_bytes().splitlines(True)[0])
+        with self.assertRaises(ValueError):
+            validate(self.b)
+
+    def test_replay_and_tamper(self):
+        with Ledger(self.b) as log:
+            a, b = log.begin(self.event)
+            obs = observe(self.b, a)
+            obs["outputs"][0]["ids"][3] += 1
+            log.finish(a, obs)
+            log.finish(b, status="timeout", error="deadline")
+        r = validate(self.b)[0]
+        self.assertEqual(r["status"], "mismatch")
+        self.assertEqual(r["validation"]["first_mismatch"]["index"], 3)
+        (self.root / "evidence" / r["run_id"] / "observation.json").write_text("{}")
+        with self.assertRaises(ValueError):
+            validate(self.b)
+
+    def test_settings_and_manifest(self):
+        with Ledger(self.b) as log:
+            a, b = log.begin(self.event)
+            for x in (a, b):
+                o = observe(self.b, x)
+                o["observed"]["generation"]["seed"] += 1
+                with self.assertRaises(ValueError):
+                    self.b.record(x, o)
+        path = self.root / "experiment.json"
+        m = read(path)
+        m["scope"] = "client"
+        write(path, m)
+        with self.assertRaises(ValueError):
+            Bundle(self.root)

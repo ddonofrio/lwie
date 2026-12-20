@@ -59,7 +59,7 @@ def rotations(arms, count):
     return [cycle[i % len(cycle)] for i in range(count)]
 
 
-def plan(manifest):
+def _events(manifest):
     p = manifest["protocol"]
     for index, c in enumerate(manifest["cases"]):
 
@@ -98,3 +98,13 @@ def plan(manifest):
         for j, order in enumerate(rotations(ok, p["repetitions"])):
             for i, arm in enumerate(order):
                 yield event("measure", j + 1, i + 1, arm)
+
+
+def plan(manifest):
+    """Check defaults across the campaign before launching any scored case."""
+    events = list(_events(manifest))
+    return iter(
+        sorted(
+            events, key=lambda x: (x["iteration"] != 0, x["phase"] != "default-check")
+        )
+    )

@@ -36,3 +36,4 @@ Add the note and its index entry with the change. Preserve previous decisions an
 - [Explain how a GPU weight layout is reused](2026-12-20-weight-preparation.md)
 - [Name the graphical client proposal after its subject](2026-12-20-graphical-client.md)
 - [Define benchmark schedules and measured intervals](2026-12-20-benchmark-protocol.md)
+- [Preserve benchmark attempts and validate their evidence](2026-12-20-benchmark-ledger.md)

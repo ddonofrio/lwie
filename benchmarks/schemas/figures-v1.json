@@ -1,0 +1,179 @@
+{
+  "version": 1,
+  "reference_arm": "llama",
+  "uncertainty": "paired-bootstrap-95",
+  "group_by": [
+    "hardware",
+    "environment",
+    "model",
+    "scope",
+    "protocol",
+    "comparison_group",
+    "configuration",
+    "generation",
+    "visit",
+    "context_capacity",
+    "decoding",
+    "output_tokens"
+  ],
+  "filters": {
+    "output_tokens": 1024,
+    "decoding": "greedy",
+    "prefix_reuse": false,
+    "lookup": false
+  },
+  "series_order": [
+    "llama",
+    "llama-mtp",
+    "lwie",
+    "lwie-mtp"
+  ],
+  "definitions": {
+    "generation_tps": [
+      "sum(output_count - 1) / shared generation seconds",
+      "Generation (tokens/s)"
+    ],
+    "prefill_tps": [
+      "sum(uncached input tokens) / shared prefill seconds",
+      "Prefill (tokens/s)"
+    ],
+    "requests_hour": [
+      "3600 × requests / elapsed batch seconds",
+      "Completed requests/hour"
+    ],
+    "tokens_per_gib": [
+      "generation_tps / (peak RSS during generation / 2^30)",
+      "Generation (tokens/s/GiB)"
+    ],
+    "tokens_per_joule": [
+      "sum(output_count - 1) / gross generation joules",
+      "Generation (tokens/J)"
+    ],
+    "accepted_per_verification": [
+      "sum(accepted drafts) / sum(verification steps)",
+      "Accepted drafts/verification"
+    ],
+    "speedup": [
+      "paired reference wall time / candidate wall time",
+      "Full request speedup (×)"
+    ],
+    "through_first_tps": [
+      "sum(input tokens) / seconds through last first token",
+      "Input through first output (tokens/s)"
+    ]
+  },
+  "figures": [
+    {
+      "number": 1,
+      "title": "Single-request generation",
+      "subset": "sweep",
+      "metrics": [
+        "generation_tps"
+      ],
+      "axis": "Input tokens (K)",
+      "output": "01-single-request-generation"
+    },
+    {
+      "number": 2,
+      "title": "Single vs. parallel",
+      "subset": "parallel",
+      "metrics": [
+        "generation_tps",
+        "requests_hour"
+      ],
+      "axis": "Concurrent requests × 50K",
+      "output": "02-single-vs-parallel"
+    },
+    {
+      "number": 3,
+      "title": "Full-request speedup",
+      "subset": "sweep",
+      "metrics": [
+        "speedup"
+      ],
+      "axis": "Input tokens (K)",
+      "output": "03-full-request-speedup"
+    },
+    {
+      "number": 4,
+      "title": "Single-request prefill",
+      "subset": "sweep",
+      "metrics": [
+        "prefill_tps"
+      ],
+      "axis": "Input tokens (K)",
+      "output": "04-single-request-prefill"
+    },
+    {
+      "number": 5,
+      "title": "Parallel prefill",
+      "subset": "parallel",
+      "metrics": [
+        "prefill_tps"
+      ],
+      "axis": "Concurrent requests × 50K",
+      "output": "05-parallel-prefill"
+    },
+    {
+      "number": 6,
+      "title": "End-to-end throughput",
+      "subset": "sweep",
+      "metrics": [
+        "requests_hour"
+      ],
+      "axis": "Input tokens (K)",
+      "output": "06-end-to-end-throughput"
+    },
+    {
+      "number": 7,
+      "title": "Scalability",
+      "subset": "scaling",
+      "metrics": [
+        "generation_tps"
+      ],
+      "axis": "Concurrent requests × 10K",
+      "output": "07-scalability"
+    },
+    {
+      "number": 8,
+      "title": "Memory efficiency",
+      "subset": "sweep",
+      "metrics": [
+        "tokens_per_gib"
+      ],
+      "axis": "Input tokens (K)",
+      "output": "08-memory-efficiency"
+    },
+    {
+      "number": 9,
+      "title": "Energy efficiency",
+      "subset": "sweep",
+      "metrics": [
+        "tokens_per_joule"
+      ],
+      "axis": "Input tokens (K)",
+      "output": "09-energy-efficiency"
+    },
+    {
+      "number": 10,
+      "title": "MTP acceptance",
+      "subset": "mtp",
+      "metrics": [
+        "accepted_per_verification"
+      ],
+      "axis": "Content",
+      "output": "10-mtp-acceptance"
+    },
+    {
+      "number": 11,
+      "title": "Revision history",
+      "subset": "history",
+      "metrics": [
+        "prefill_tps",
+        "generation_tps"
+      ],
+      "axis": "Revision (UTC)",
+      "output": "11-revision-history"
+    }
+  ]
+}
