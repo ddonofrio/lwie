@@ -4,6 +4,10 @@
 
 Follow the [project workflow](../DEVELOPMENT.md). Define the target hardware, OS, driver, runtime, memory limits, tokenizer, supported tensor shapes, quantization and context limits. List the exact fixtures for supported and incompatible files. Give each unsupported combination an actionable diagnostic.
 
+## Research method
+
+[How to find a faster way](research.md) covers hypothesis selection, an experiment record, A/A and A/B comparisons, and a worked example. Use it before changing the execution path.
+
 ## Required evidence
 
 1. **Compatibility.** Inspect the GGUF metadata and tensor directory before loading weights. Test selection, mismatches and renamed files.
