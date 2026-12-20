@@ -86,6 +86,4 @@ The private control socket checks the local user identity. The `management` flag
 
 One worker owns one resident model. The daemon accepts up to 16 queued jobs in order. A full queue returns HTTP 429. Generation returns a stream of valid UTF-8 fragments. A disconnected consumer cancels at a token boundary. Each request starts with fresh session state. Eject releases the model and keeps the listener running. Stopping the daemon releases both.
 
-## Discover new modules
-
-Use `lwie refresh` or `Client::refresh` after installing [trusted native modules](../module-api/README.md) or [model profiles](../profiles/README.md). The active model retains its library and settings. The next selection uses the updated catalog.
+Use [module discovery](../control/README.md#discover-new-modules) to make a newly installed module available to the running service.

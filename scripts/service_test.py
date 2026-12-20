@@ -247,6 +247,45 @@ class LocalService(unittest.TestCase):
         self.assertIsNone(self.call('status')['model'])
         self.assertIn('Daemon stopped', self.cli('stop'))
 
+    def test_choose_one_match_in_a_terminal(self):
+        import pty
+        master, slave = pty.openpty()
+        try:
+            with subprocess.Popen([BIN / 'lwie', '-m', '.gguf', '--console'],
+                                  env=self.env, cwd=self.home, stdin=slave, stdout=subprocess.PIPE,
+                                  stderr=subprocess.PIPE, text=True) as client:
+                try:
+                    os.write(master, b'2\nexit\n')
+                    out, err = client.communicate(timeout=5)
+                except subprocess.TimeoutExpired:
+                    client.kill()
+                    client.wait()
+                    raise
+                self.assertEqual(client.returncode, 0, err)
+                self.assertIn('Choose a model', err)
+                self.assertIn('Ready · second', out)
+                self.assertEqual(self.call('status')['model']['profile'], 'second')
+        finally:
+            os.close(slave)
+            os.close(master)
+
+    def test_close_reader_while_eject_waits(self):
+        from concurrent.futures import ThreadPoolExecutor
+        self.load()
+        conn = http.client.HTTPConnection(self.base, timeout=4)
+        conn.request('POST', '/v1/completions',
+                     json.dumps(dict(model='first', prompt='slow', stream=True)),
+                     {'Content-Type': 'application/json', 'Authorization': 'Bearer unit-test-key'})
+        with conn.getresponse() as reply, ThreadPoolExecutor(max_workers=1) as pool:
+            self.assertIn(b'data:', reply.readline())
+            pending = pool.submit(self.call, 'eject', model='first')
+            self.assertEqual(self.call('status')['model']['profile'], 'first')
+            self.assertFalse(pending.done())
+            reply.close()
+            conn.close()
+            self.assertTrue(pending.result(timeout=3)['ejected'])
+        self.assertIsNone(self.call('status')['model'])
+
     def test_singleton(self):
         second = subprocess.run([BIN / 'lwied'], env=self.env, capture_output=True, timeout=4)
         self.assertNotEqual(second.returncode, 0)

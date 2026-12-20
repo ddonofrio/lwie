@@ -14,13 +14,13 @@ For example, [OmniCoder-9B](https://huggingface.co/Tesslate/OmniCoder-9B#recomme
 
 1. The SDK discovers installed modules and inspects device capabilities, GGUF metadata and the tensor directory. File names serve as labels only.
 2. The module validates architecture, exact tensor names, shapes, layouts, quantization, tokenizer constraints, context capacity and available resources before reading weights. It reports the specific requirement on a mismatch.
-3. The SDK resolves the model profile independently from model identity and tokenizer metadata. Ambiguous identities require an explicit profile. The profile must match the tokenizer and execution capabilities.
+3. The SDK resolves the model profile independently from model identity and tokenizer metadata. Each accepted directory matches one installed profile. Resolve duplicates in the profile directory before loading. The profile must match the tokenizer and execution capabilities.
 4. The SDK combines engine settings, the module's execution defaults and the model profile. Explicit load options take priority for their own fields. Each request can override supported generation settings for that request alone.
 5. The module prepares weights and pipelines once. It owns the full inference loop. Each loaded instance keeps its library alive through the last request and resource release.
 
 ## What clients can inspect
 
-A client can discover settings by owner, type, default, effective value, valid range, purpose and time of application. Loading, session setup and individual requests are distinct scopes. The export includes engine, module, profile, versions, active choices and override sources. This lets a graphical client present controls and a second client reproduce the same configuration. The SDK uses ordinary logging by default.
+A client can discover settings by owner, type, default, effective value, valid range, purpose and time of application. Loading, session setup and individual requests are distinct scopes. The export includes engine, module, profile, versions, active choices and override sources. This lets a graphical client present controls and a second client reproduce the same configuration. The host selects the Rust log level for the SDK. The daemon starts at the ordinary information level.
 
 ## Acceptance
 

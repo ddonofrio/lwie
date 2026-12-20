@@ -66,7 +66,7 @@ A path containing a directory points to that file. A bare exact filename in the 
 - Unsloth Studio and Hugging Face share a cache. Set `HF_HUB_CACHE` or `HF_HOME` to select its location. The usual path is `~/.cache/huggingface/hub`. LWIE also searches `models`, `library` and `exports` inside `~/.unsloth/studio`.
 - LM Studio libraries include `~/.lmstudio/models` and `~/.cache/lm-studio/models`.
 
-LWIE compares filenames, repository labels and available GGUF display names. It tries exact matches first, then whole names ignoring case, then literal substrings with and finally without case sensitivity. A space, hyphen or underscore always keeps its meaning. Use quotes around a name containing spaces.
+LWIE compares filenames, repository labels and available GGUF display names. It tests whole names before literal substrings. At each stage, it tries the original case first and then compares case-insensitively. A space, hyphen or underscore always keeps its meaning. Use quotes around a name containing spaces.
 
 Multiple links to the same file count once. One match selects it. Several matches prompt for a number in a terminal. Scripts receive the candidates and an instruction to specify a full path. The daemon always receives an absolute path.
 
