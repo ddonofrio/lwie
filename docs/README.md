@@ -4,6 +4,8 @@ Start with the question you need to answer.
 
 | Question | Guide |
 | --- | --- |
+| How do I embed LWIE? | [Rust SDK](../sdk/README.md) |
+| Which models have profiles? | [Model profiles](../profiles/README.md) |
 | How does Louie choose code and settings? | [Architecture decisions](architecture/README.md) |
 | What integrations are planned? | [Proposals](future/README.md) |
 | How do I add an implementation for a GPU? | [Modules](../modules/README.md) |

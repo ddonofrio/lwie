@@ -1,0 +1,112 @@
+use super::*;
+use lwie_module_api::{Emit, Module};
+use std::cell::Cell;
+
+thread_local! { static LIVE:Cell<u32>=const{Cell::new(0)}; }
+struct TestModel;
+impl Drop for TestModel {
+    fn drop(&mut self) {
+        LIVE.set(LIVE.get() - 1)
+    }
+}
+impl Module for TestModel {
+    fn describe() -> Value {
+        json!({"hardware":"Test","id":"test/chip","architecture":"qwen35","version":"0.0.1",
+            "options":{"context":{"scope":"load","default":100},"threshold":{"scope":"session","default":4}}})
+    }
+    fn probe(path: &str) -> Result<Value> {
+        if path.ends_with("bad.gguf") {
+            return Err("tensor mismatch".into());
+        }
+        let i = usize::from(path.ends_with("second.gguf"));
+        Ok(json!({"header_sha256":profiles()[i].header_sha256}))
+    }
+    fn load(_: &str, _: &Value) -> Result<Self> {
+        assert_eq!(LIVE.get(), 0, "previous model must release first");
+        LIVE.set(1);
+        Ok(Self)
+    }
+    fn run(&mut self, r: &Value, ids: &[u32], emit: &mut Emit<'_>) -> Result<Value> {
+        if r["module"]["threshold"] == 0 {
+            return Err("invalid threshold".into());
+        }
+        for &id in ids {
+            emit.token(id, b"ok");
+        }
+        Ok(r["generation"].clone())
+    }
+}
+lwie_module_api::export_module!(TestModel);
+fn engine() -> Engine {
+    Engine {
+        device: "Test".into(),
+        sources: vec![Source::Fixture(lwie_module_v1)],
+        profiles: profiles(),
+        active: None,
+    }
+}
+#[test]
+fn replace_only_after_probe_and_release_before_loading_again() {
+    let mut e = engine();
+    assert!(e.run(&json!({}), &[], &mut |_, _| true).is_err());
+    let first = e.load("first.gguf", &json!({})).unwrap();
+    assert_eq!(first["profile"], "omnicoder-9b");
+    assert_eq!(first["settings"]["temperature"], 0.6);
+    assert!(e.load("bad.gguf", &json!({})).is_err());
+    assert_eq!(e.info().unwrap()["profile"], "omnicoder-9b");
+    assert!(e.load("first.gguf", &json!({})).unwrap()["reused"]
+        .as_bool()
+        .unwrap());
+    let second = e.load("second.gguf", &json!({})).unwrap();
+    assert_eq!(second["module"], first["module"]);
+    assert_eq!(second["profile"], "qwen3.5-9b");
+    assert_eq!(second["settings"]["temperature"], 1.0);
+    assert!(e.eject());
+    assert!(!e.eject());
+    assert_eq!(LIVE.get(), 0);
+}
+
+#[test]
+fn updates_are_atomic_and_request_overrides_are_temporary() {
+    let mut e = engine();
+    e.load("a.gguf", &json!({"top_k":28})).unwrap();
+    e.set(&json!({"threshold":6,"top_k":24})).unwrap();
+    assert!(e.set(&json!({"threshold":0,"top_k":32})).is_err());
+    assert!(e.set(&json!({"context":101})).is_err());
+    let mut emitted = vec![];
+    let result = e
+        .run(
+            &json!({"overrides":{"top_k":4,"enable_thinking":false}}),
+            &[1, 2],
+            &mut |id, _| {
+                emitted.push(id);
+                true
+            },
+        )
+        .unwrap();
+    assert_eq!(result["top_k"], 4);
+    assert_eq!(emitted, vec![1, 2]);
+    assert_eq!(result["enable_thinking"], false);
+    let unchanged = e.info().unwrap();
+    assert_eq!(unchanged["settings"]["top_k"], 24);
+    assert_eq!(unchanged["settings"]["enable_thinking"], true);
+    assert_eq!(unchanged["settings"]["threshold"], 6);
+    assert_eq!(unchanged["options"]["threshold"]["default"], 4);
+    assert_eq!(unchanged["sources"]["top_k"], "session");
+    assert!(e
+        .run(&json!({"overrides":{"threshold":6}}), &[], &mut |_, _| true)
+        .is_err());
+    assert!(e.set(&json!({"temperature":-2})).is_err());
+    e.reset().unwrap();
+    assert_eq!(e.info().unwrap()["settings"]["top_k"], 28);
+}
+#[test]
+fn file_names_cannot_resolve_unknown_metadata_or_incompatible_devices() {
+    let mut e = engine();
+    e.profiles.clear();
+    assert!(e.load("omnicoder-9b.gguf", &json!({})).is_err());
+    e.profiles = profiles();
+    e.device = "Another device".into();
+    assert!(e.load("omnicoder-9b.gguf", &json!({})).is_err());
+    assert_eq!(LIVE.get(), 0);
+}

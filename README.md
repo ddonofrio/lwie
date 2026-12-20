@@ -8,9 +8,9 @@
 
 LWIE, pronounced *Louie*, is a native inference engine specialized for each combination of model architecture and hardware. A developer can spend time once arranging weights for a particular GPU and save that work every time a user asks the model a question.
 
-**Development · 0.0.1.** Start with the [design](docs/README.md) or the [contributor guide](DEVELOPMENT.md).
+**Development · 0.0.1.** Try the [Rust SDK](sdk/README.md) on Apple M5 Pro. Explore the [design](docs/README.md) or the [contributor guide](DEVELOPMENT.md).
 
-## How Louie will run a model
+## How Louie runs a model
 
 An application gives the SDK a GGUF file. Louie checks the hardware and the actual tensors, then chooses a compatible module before loading the weights. The module owns everything from the layout of those weights to the last kernel dispatched to the GPU.
 
@@ -36,6 +36,8 @@ The first target pairs Qwen3.5 with Apple M5 Pro, starting with OmniCoder-9B Q8_
 | [Agent instructions](AGENTS.md) | Working with a coding agent |
 | [Project records](.agents/README.md) | Finding the reasons and checks behind a change |
 | [module-api](module-api/README.md) | Native interface for dynamically loaded modules |
+| [sdk](sdk/README.md) | Embedding the Rust library |
+| [profiles](profiles/README.md) | Choosing chat templates and generation defaults |
 | [Checks](scripts/README.md) | Verifying a change locally |
 | [Review template](.github/README.md) | Preparing a pull request |
 
