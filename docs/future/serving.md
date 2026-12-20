@@ -43,13 +43,21 @@ Accept this interface only after a fresh user can start a local session, inspect
 
 Resolve the argument to `-m` on the client, relative to the shell's working directory. Hand the daemon an absolute path. A path containing a directory names an exact file. For a bare filename, the exact file in the current directory wins.
 
-Next, search local libraries including Unsloth Studio's Hugging Face cache and [LM Studio's model directory](https://lmstudio.ai/docs/cli/local-models/ls). Honor configured roots. Try exact filenames and model names before partial matches. Collapse multiple links to the same file. One match selects that file. Several matches open an interactive choice showing the model, quantization and full path. In scripts, return the candidates and require an explicit choice. An empty result lists the searched roots and an example path.
+Next, search local libraries including Unsloth Studio's Hugging Face cache and [LM Studio's model directory](https://lmstudio.ai/docs/cli/local-models/ls). Honor configured roots. Compare both model names and filenames at each step. Preserve spaces, hyphens, underscores and punctuation literally throughout.
+
+1. Match the entire query exactly, including case.
+2. Match the entire query ignoring case.
+3. Match a literal substring, first as entered, then ignoring case.
+
+Use the first step that produces candidates. A query for `OmniCoder 9B` can match that display name. The query `omnicoder-9b` can match the file `omnicoder-9b-q8_0.gguf` by substring. Each separator keeps its own meaning.
+
+Collapse multiple links to the same file. One match selects that file. Several matches open an interactive choice showing the model, quantization and full path. In scripts, return the candidates and require an explicit choice. An empty result lists the searched roots and an example path.
 
 Apply the same [compatibility checks and model lifetime](../architecture/selection.md) to each chosen file. Test shell and daemon working directories independently, including duplicate symlinks, missing files and several variants of one model.
 
 ## Visible progress and explicit release
 
-At normal verbosity, report the matched publisher and model, library, filename and quantization. Identify a shared cache by its actual location. Show the selected device, module and profile, then progress through loading to readiness. Announce a resident match as reuse. Print the listening address only after the daemon reports readiness.
+At normal verbosity, report the matched publisher and model, library, filename and quantization. Identify a shared cache by its actual location. Show the selected device, module and profile, then progress through loading to readiness. Announce a resident match as reuse. Print the listening address once the daemon reports readiness. Show receipt, start of generation and completion for each request with elapsed time and generation rate. Keep generated text in the requesting client's stream.
 
 A terminal client and a persistent daemon have independent lifetimes. In a session attached to a daemon, `Ctrl+C` ends the client session. Query the service for current residency and print the precise release command for the instance that remains loaded. A foreground service owned by the current invocation follows its foreground process lifetime.
 
@@ -61,3 +69,12 @@ lwie stop
 ```
 
 The first asks the daemon to release the selected model through the SDK. The second stops the service. Test each independently, including an idle daemon, a busy model, repeated attachment and interruption during loading.
+
+## OpenAI client interoperability
+
+The daemon serves a local HTTP interface. Use the [Bearer authentication scheme](https://developers.openai.com/api/reference/overview/) with a local LWIE API key. Keep credentials in protected runtime storage. Expose only authentication status in logs and configuration exports. Apply authentication before lookup, inference and stream creation when key protection is enabled.
+
+- [List models](https://developers.openai.com/api/reference/resources/models/methods/list/) returns a list of model objects with usable identifiers.
+- [Chat completions](https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create/) supplies complete responses and streaming chunks, including finish reasons and token usage.
+
+Verify each endpoint with a real client directed at the local base URL. Exercise a valid key, missing and incorrect credentials, an unknown model, ordinary text, incremental output, cancellation and another request after disconnect. Keep service management distinct from the inference API.
