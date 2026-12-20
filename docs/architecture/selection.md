@@ -30,11 +30,17 @@ For each supported combination, compare a plain load through the public SDK with
 
 ## Replacing a model
 
-Clients manage loaded models. The SDK manages the shared libraries behind them. A replacement first resolves the new file, checks compatibility and chooses the profile. A compatible replacement can reuse the same module while starting with fresh weights, session state and model settings. An architecture change selects another installed module.
+### Current SDK
 
-Each request retains its model and each model retains the module that created it. Closing a model retires it from new requests. The last active request releases its state and weights after device work completes. The SDK releases a module's library handle only after the last dependent instance and callback have finished. The operating system controls code residency.
+One engine owns one resident model. Generation and replacement both take exclusive access to that engine. The daemon queues a replacement behind the running request. Calling `load` again with the same path reuses the resident model.
 
-Test replacement across two profiles on one module, across two modules, during a live request and with a rejected incoming file. Preserve the active model through compatibility checks. Expose a distinct close operation for clients that want to release the old weights before allocating the next set.
+For a different path, the SDK validates the incoming file, profile and settings while the current model remains available. A rejected proposal leaves the current model intact. After validation, the SDK releases the old weights, then allocates the new ones. A compatible replacement can reuse the same library. A different architecture can select another installed module.
+
+If allocation fails at that point, the engine is empty. Call `load` again with a suitable file and settings. Use [`eject`](../../sdk/README.md#lifetime) for an explicit release.
+
+### Planned concurrent replacement
+
+A future engine with overlapping requests could retire a model from new work while existing requests retain their original instance. Each instance would keep its module alive through the last callback and completion of device work. This design requires separate tests for in-flight replacement and peak memory.
 
 ## Configuration lifetime
 
