@@ -7,3 +7,4 @@ Add the note and its index entry with the change. Preserve previous decisions an
 - [Establish LWIE's contribution rules](2026-12-20-project.md)
 - [Define the first local session](2026-12-20-first-run.md)
 - [Specify local model selection and replacement](2026-12-20-model-lifecycle.md)
+- [Distinguish client exit from releasing a model](2026-12-20-terminal.md)
