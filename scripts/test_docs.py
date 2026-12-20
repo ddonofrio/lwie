@@ -5,7 +5,7 @@ from check_docs import validate, check_note
 class DocumentationTests(unittest.TestCase):
     def setUp(self):
         self.files = {
-            'README.md': '# Louie\n\n[Module](modules/README.md)\n',
+            'README.md': '# Lwie\n\n[Module](modules/README.md)\n',
             'modules/README.md': '# Modules\n\n[Build](DEVELOPMENT.md#checks)\n',
             'modules/DEVELOPMENT.md': '# Build\n\n## Checks\n',
         }

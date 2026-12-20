@@ -18,7 +18,7 @@ On Apple M5 Pro, install the macOS command line tools and stable Rust. With [Omn
 ./lwie -m omnicoder
 ```
 
-The first invocation builds the release binaries. Louie finds the GGUF, selects its settings and prints the local [OpenAI-compatible endpoint](daemon/README.md). Use `Ctrl+C` to leave the logs. The daemon keeps the model ready. Reconnect for chat, free model memory or stop the service with the [CLI](cli/README.md).
+The first invocation builds the release binaries. Lwie finds the GGUF, selects its settings and prints the local [OpenAI-compatible endpoint](daemon/README.md). Use `Ctrl+C` to leave the logs. The daemon keeps the model ready. Reconnect for chat, free model memory or stop the service with the [CLI](cli/README.md).
 
 ```sh
 ./lwie --console
@@ -28,9 +28,9 @@ The first invocation builds the release binaries. Louie finds the GGUF, selects 
 
 Use `./lwie -m /path/to/model.gguf --help` to inspect model-specific controls. Use the [embedded SDK](sdk/README.md) when your application owns the model.
 
-## How Louie runs a model
+## How Lwie runs a model
 
-An application gives the SDK a GGUF file. Louie checks the hardware and the actual tensors, then chooses a compatible module before loading the weights. The module owns everything from the layout of those weights to the last kernel dispatched to the GPU.
+An application gives the SDK a GGUF file. Lwie checks the hardware and the actual tensors, then chooses a compatible module before loading the weights. The module owns everything from the layout of those weights to the last kernel dispatched to the GPU.
 
 ```mermaid
 flowchart LR

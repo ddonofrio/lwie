@@ -28,3 +28,4 @@ Add the note and its index entry with the change. Preserve previous decisions an
 - [Refresh module discovery while a model is resident](2026-12-20-refresh.md)
 - [Measure V1 dispatch separately from inference](2026-12-20-boundary-cost.md)
 - [Test terminal choices and model release during streaming](2026-12-20-terminal-choice.md)
+- [Use Lwie as the project name outside the pronunciation guide](2026-12-20-project-name.md)
