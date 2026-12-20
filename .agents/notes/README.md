@@ -1,0 +1,7 @@
+# Development log
+
+Each substantive change has one dated note in this folder. Use `YYYY-MM-DD-short-topic.md` and a descriptive heading. Write in English and in the past tense. Record the motivation, outcome, validation and open work. Link to the implementation, tests, decisions and relevant experiment. Use the commit containing the note as its revision and add the pull request link when available.
+
+Add the note and its index entry with the change. Preserve previous decisions and correct factual errors explicitly. Put current behavior in the relevant guide.
+
+- [Establish LWIE's contribution rules](2026-12-20-project.md)
