@@ -14,7 +14,7 @@ For example, [OmniCoder-9B](https://huggingface.co/Tesslate/OmniCoder-9B#recomme
 
 1. The SDK discovers installed modules and inspects device capabilities, GGUF metadata and the tensor directory. File names serve as labels only.
 2. The module validates architecture, exact tensor names, shapes, layouts, quantization, tokenizer constraints, context capacity and available resources before reading weights. It reports the specific requirement on a mismatch.
-3. The SDK resolves the model profile independently from model identity and tokenizer metadata. Each accepted directory matches one installed profile. Resolve duplicates in the profile directory before loading. The profile must match the tokenizer and execution capabilities.
+3. The SDK requires exactly one installed profile matching both the module architecture and the SHA-256 fingerprint of the GGUF header. It checks uniqueness before applying any overrides. If the SDK reports `Multiple profiles match this GGUF header`, keep a single match across the [bundled profiles](../../profiles/README.md) and `LWIE_PROFILE_DIR`, refresh the catalog and retry the load.
 4. The SDK combines engine settings, the module's execution defaults and the model profile. Explicit load options take priority for their own fields. Each request can override supported generation settings for that request alone.
 5. The module prepares weights and pipelines once. It owns the full inference loop. Each loaded instance keeps its library alive through the last request and resource release.
 
