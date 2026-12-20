@@ -5,3 +5,4 @@ Each substantive change has one dated note in this folder. Use `YYYY-MM-DD-short
 Add the note and its index entry with the change. Preserve previous decisions and correct factual errors explicitly. Put current behavior in the relevant guide.
 
 - [Establish LWIE's contribution rules](2026-12-20-project.md)
+- [Define the first local session](2026-12-20-first-run.md)
