@@ -40,3 +40,10 @@ class Matrix(unittest.TestCase):
             len([r for r in runs if r["phase"] == "measure" and r["engine"] == "a"]), 8
         )
         self.assertEqual(len([r for r in runs if r["engine"] == "d"]), 1)
+
+    def test_history_interleaves_while_preserving_four_arm_rotations(self):
+        main=["a","b","c","d"]
+        rounds=rotations(main+["history"],8)
+        self.assertEqual([[k for k in r if k!="history"] for r in rounds], rotations(main,8))
+        self.assertEqual([r[::-1] for r in rounds[:4]],rounds[4:])
+        self.assertEqual({r.index("history") for r in rounds},set(range(5)))

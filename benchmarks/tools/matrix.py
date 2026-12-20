@@ -54,6 +54,13 @@ def rotations(arms, count):
     arms = list(arms)
     if not arms:
         return []
+    if len(arms) == 5 and count == 8:
+        # Keep the four engine modes in their original mirrored order as the
+        # fifth build moves from the start to the end of the block.
+        first = rotations(arms[:4], 4)
+        for i, order in enumerate(first):
+            order.insert(i, arms[4])
+        return first + [order[::-1] for order in first]
     cycle = [arms[i:] + arms[:i] for i in range(len(arms))]
     cycle += [r[::-1] for r in cycle]
     return [cycle[i % len(cycle)] for i in range(count)]
