@@ -20,3 +20,4 @@ Add the note and its index entry with the change. Preserve previous decisions an
 - [Open a model through the public SDK](2026-12-20-embedded-sdk.md)
 - [Separate local service control from inference](2026-12-20-service-control.md)
 - [Serve text through the local daemon](2026-12-20-local-daemon.md)
+- [Start a local model and attach a console](2026-12-20-terminal-client.md)

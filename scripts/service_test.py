@@ -30,7 +30,8 @@ class LocalService(unittest.TestCase):
             profile.update(id=name, model='test/' + name, header_sha256=name, architecture='fixture')
             (profiles / (name + '.json')).write_text(json.dumps(profile))
             (self.models / (name + '.gguf')).write_text(name)
-        self.env = dict(os.environ, LWIE_HOME=str(self.home), LWIE_MODULE_PATH=str(FIXTURE),
+        self.env = dict(os.environ, HOME=str(self.home), HF_HUB_CACHE=str(self.home / "hub"),
+                        LWIE_HOME=str(self.home), LWIE_MODULE_PATH=str(FIXTURE),
                         LWIE_PROFILE_DIR=str(profiles), LWIE_API_KEY='unit-test-key',
                         LWIE_MODEL_PATH=str(self.models))
         self.config = {'listen': '127.0.0.1:0', 'auth': {'enabled': True, 'models': False}}
@@ -153,6 +154,61 @@ class LocalService(unittest.TestCase):
             self.assertEqual(conn.getresponse().status, 403)
         finally:
             conn.close()
+
+    def cli(self, *args, lines='', code=0):
+        result = subprocess.run([BIN / 'lwie', *args], input=lines, cwd=self.home, env=self.env,
+                                capture_output=True, text=True, timeout=6)
+        self.assertEqual(result.returncode, code, result.stderr)
+        return result.stdout + result.stderr
+
+    def test_console_and_model_help(self):
+        help_text = self.cli('-m', 'FIRST', '--help')
+        self.assertIn('Step interval', help_text)
+        self.assertIsNone(self.call('status')['model'])
+        out = self.cli('-m', 'first', '--console', '--temp', '0.2',
+                       lines='list\nset top-k=32\nset interval=6\nhello\nexport snapshot.json\nexit\n')
+        self.assertIn('Hi é!', out)
+        self.assertIn('lwie eject first', out)
+        cfg = json.loads((self.home / 'snapshot.json').read_text())
+        self.assertEqual(cfg['settings']['temperature'], .2)
+        self.assertEqual(cfg['settings']['top_k'], 32)
+        self.assertEqual(cfg['settings']['interval'], 6)
+        self.assertEqual(json.loads(self.cli('export'))['profile'], 'first')
+        self.assertIn('Reusing', self.cli('-m', 'first', '--console', lines='exit\n'))
+        self.assertIn('Released first', self.cli('eject', 'first'))
+        self.assertIsNone(self.call('status')['model'])
+        self.assertIn('Several models matched', self.cli('-m', '.gguf', code=1))
+
+    def test_interrupt_and_automatic_start(self):
+        import signal
+        self.cli('stop')
+        self.daemon.wait(timeout=4)
+        for args in (['-m', 'first'], ['--console']):
+            client = subprocess.Popen([BIN / 'lwie', *args], cwd=self.home, env=self.env,
+                                      stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                      stderr=subprocess.PIPE, text=True)
+            try:
+                for _ in range(100):
+                    if self.socket.exists() and self.call('status')['model']:
+                        break
+                    time.sleep(.025)
+                time.sleep(.12)
+                client.send_signal(signal.SIGINT)
+                client.wait(timeout=4)  # Keep stdin open through delivery of SIGINT.
+                out, err = client.communicate(timeout=4)
+                self.assertIn('lwie eject first', err, (out, err))
+                self.assertEqual(client.returncode, 130)
+                self.assertEqual(self.call('status')['model']['profile'], 'first')
+            except BaseException:
+                if client.poll() is None:
+                    client.kill()
+                    client.wait()
+                if self.socket.exists():
+                    self.call('stop')
+                raise
+        self.cli('restart')
+        self.assertIsNone(self.call('status')['model'])
+        self.assertIn('Daemon stopped', self.cli('stop'))
 
     def test_singleton(self):
         second = subprocess.run([BIN / 'lwied'], env=self.env, capture_output=True, timeout=4)

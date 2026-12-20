@@ -10,6 +10,24 @@ LWIE, pronounced *Louie*, is a native inference engine specialized for each comb
 
 **Development · 0.0.1.** Try the [Rust SDK](sdk/README.md) on Apple M5 Pro. Explore the [design](docs/README.md) or the [contributor guide](DEVELOPMENT.md).
 
+## Try a local model
+
+On Apple M5 Pro, install the macOS command line tools and stable Rust. With [OmniCoder-9B Q8_0](profiles/README.md) already on your machine, run these commands from the repository root.
+
+```sh
+./lwie -m omnicoder
+```
+
+The first invocation builds the release binaries. Louie finds the GGUF, selects its settings and prints the local [OpenAI-compatible endpoint](daemon/README.md). Use `Ctrl+C` to leave the logs. The daemon keeps the model ready. Reconnect for chat, free model memory or stop the service with the [CLI](cli/README.md).
+
+```sh
+./lwie --console
+./lwie eject omnicoder-9b
+./lwie stop
+```
+
+Use `./lwie -m /path/to/model.gguf --help` to inspect model-specific controls. Use the [embedded SDK](sdk/README.md) when your application owns the model.
+
 ## How Louie runs a model
 
 An application gives the SDK a GGUF file. Louie checks the hardware and the actual tensors, then chooses a compatible module before loading the weights. The module owns everything from the layout of those weights to the last kernel dispatched to the GPU.
@@ -17,6 +35,9 @@ An application gives the SDK a GGUF file. Louie checks the hardware and the actu
 ```mermaid
 flowchart LR
     App[Application] --> SDK[Native SDK]
+    CLI[CLI] -->|Local commands| Daemon[Daemon]
+    Client[HTTP client] --> Daemon
+    Daemon --> SDK
     GGUF[GGUF directory] --> SDK
     Profile[Model profile] --> SDK
     SDK -->|Select once| Module[Specialized module]
@@ -24,7 +45,7 @@ flowchart LR
     Module --> GPU[Target hardware]
 ```
 
-The first target pairs Qwen3.5 with Apple M5 Pro, starting with OmniCoder-9B Q8_0. The module selects the fastest verified execution path for its hardware. A separate model profile supplies the recommended chat template and sampling settings. This lets compatible fine-tunes share one implementation.
+The first target pairs Qwen3.5 with Apple M5 Pro, starting with OmniCoder-9B Q8_0. The module selects its hardware optimizations automatically. Performance acceptance requires a measured comparison through the SDK and service. A separate model profile supplies the recommended chat template and sampling settings. This lets compatible fine-tunes share one implementation.
 
 ## Explore the project
 

@@ -4,6 +4,7 @@ Start with the question you need to answer.
 
 | Question | Guide |
 | --- | --- |
+| How do I start a local model and chat? | [Terminal guide](../cli/README.md) |
 | How do I embed LWIE? | [Rust SDK](../sdk/README.md) |
 | Which models have profiles? | [Model profiles](../profiles/README.md) |
 | How does Louie choose code and settings? | [Architecture decisions](architecture/README.md) |

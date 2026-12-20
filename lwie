@@ -1,0 +1,12 @@
+#!/bin/sh
+set -eu
+root=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+bin="$root/target/release"
+case "$(uname -s)" in
+  Darwin) suffix=dylib ;;
+  *) suffix=so ;;
+esac
+if [ ! -x "$bin/lwie" ] || [ ! -x "$bin/lwied" ] || [ ! -f "$bin/liblwie_module_qwen35.$suffix" ]; then
+  "$root/scripts/build"
+fi
+exec "$bin/lwie" "$@"

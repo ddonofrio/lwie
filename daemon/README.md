@@ -4,7 +4,7 @@
 
 ## Connect an application
 
-Start the service and load a [supported model](../profiles/README.md). Use the base URL printed at startup and the ID returned by the models endpoint. For example, with the default local policy and OmniCoder loaded, run
+Use the [CLI](../cli/README.md) to start the service and load a [supported model](../profiles/README.md). Use the base URL printed at startup and the ID returned by the models endpoint. For example, with the default local policy and OmniCoder loaded, run
 
 ```sh
 curl -s http://127.0.0.1:8080/v1/models

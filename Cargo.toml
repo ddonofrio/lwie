@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["scripts/fixture", "daemon", "control", "sdk", "module-api", "modules/apple-m5-pro/qwen3.5/plugin"]
+members = ["cli", "scripts/fixture", "daemon", "control", "sdk", "module-api", "modules/apple-m5-pro/qwen3.5/plugin"]
 exclude = ["modules/apple-m5-pro/qwen3.5/compute"]
 
 [workspace.package]
