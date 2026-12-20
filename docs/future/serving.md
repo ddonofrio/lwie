@@ -78,3 +78,11 @@ The daemon serves a local HTTP interface. Use the [Bearer authentication scheme]
 - [Chat completions](https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create/) supplies complete responses and streaming chunks, including finish reasons and token usage.
 
 Verify each endpoint with a real client directed at the local base URL. Exercise a valid key, missing and incorrect credentials, an unknown model, ordinary text, incremental output, cancellation and another request after disconnect. Keep service management distinct from the inference API.
+
+## Service configuration
+
+On startup the daemon loads local configuration. Authentication is optional. The operator controls the overall switch and key requirements independently for discovery, inference and model management. A public list and protected chat are one valid combination. The administration interface that changes policy has its own authorization.
+
+An SDK administration client can read the effective service configuration, apply a runtime override and explicitly persist it for later starts. Validate the complete candidate before making it active. A failed validation preserves the last working settings. Key material is write-only. Keep management transport outside the native inference library.
+
+Exercise each permission independently, verify live changes on the next request, check both persistence choices after a restart and confirm that exported settings contain only the key status.
