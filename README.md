@@ -38,7 +38,7 @@ flowchart LR
     CLI[CLI] -->|Local commands| Daemon[Daemon]
     Client[HTTP client] --> Daemon
     Daemon --> SDK
-    GGUF[GGUF directory] --> SDK
+    GGUF[GGUF header and tensor directory] --> SDK
     Profile[Model profile] --> SDK
     SDK -->|Select once| Module[Specialized module]
     Weights[Model weights] --> Module

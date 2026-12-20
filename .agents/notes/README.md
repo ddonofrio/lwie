@@ -31,3 +31,4 @@ Add the note and its index entry with the change. Preserve previous decisions an
 - [Use Lwie as the project name outside the pronunciation guide](2026-12-20-project-name.md)
 - [Explain the unique profile check and how to retry](2026-12-20-unique-profile.md)
 - [Distinguish serialized replacement from planned concurrent retirement](2026-12-20-replacement-lifetime.md)
+- [Define the bytes used to identify a GGUF profile](2026-12-20-header-identity.md)
