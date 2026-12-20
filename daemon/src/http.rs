@@ -1,0 +1,402 @@
+use crate::{worker::Event, Access, App, Result};
+use axum::{
+    body::to_bytes,
+    extract::{Path, Request, State},
+    http::{HeaderMap, StatusCode},
+    response::{
+        sse::{Event as SseEvent, KeepAlive},
+        IntoResponse, Response, Sse,
+    },
+    routing::{get, post},
+    Json, Router,
+};
+use serde_json::{json, Value};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
+
+pub fn routes(app: App) -> Router {
+    Router::new()
+        .route("/health", get(|| async { Json(json!({"status":"ok"})) }))
+        .route("/v1/models", get(models))
+        .route("/v1/models/{id}", get(model))
+        .route("/v1/chat/completions", post(chat))
+        .route("/v1/completions", post(complete))
+        .fallback(|| async { error(404, "Unknown endpoint") })
+        .layer(axum::middleware::from_fn(local_request))
+        .with_state(app)
+}
+async fn local_request(req: Request, next: axum::middleware::Next) -> Response {
+    let host = req
+        .headers()
+        .get("host")
+        .and_then(|v| v.to_str().ok())
+        .or(req.uri().host());
+    let local = host
+        .and_then(|s| s.parse::<axum::http::uri::Authority>().ok())
+        .is_some_and(|a| {
+            let name = a.host();
+            name.eq_ignore_ascii_case("localhost")
+                || name
+                    .trim_matches(['[', ']'])
+                    .parse::<std::net::IpAddr>()
+                    .is_ok_and(|ip| ip.is_loopback())
+        });
+    if !local {
+        return error(403, "Use the local host name or loopback address");
+    }
+    if req.method() == axum::http::Method::POST
+        && !req
+            .headers()
+            .get("content-type")
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|v| {
+                v.split(';')
+                    .next()
+                    .unwrap_or("")
+                    .trim()
+                    .eq_ignore_ascii_case("application/json")
+            })
+    {
+        return error(415, "Use Content-Type application/json");
+    }
+    next.run(req).await
+}
+
+fn error(code: u16, message: &str) -> Response {
+    let (kind, reason) = match code {
+        401 => ("authentication_error", "invalid_api_key"),
+        404 => ("invalid_request_error", "model_not_found"),
+        429 => ("rate_limit_error", "queue_full"),
+        500 => ("server_error", "server_error"),
+        _ => ("invalid_request_error", "invalid_request"),
+    };
+    let mut res = (
+        StatusCode::from_u16(code).unwrap(),
+        Json(json!({"error":{"message":message,"type":kind,"param":null,"code":reason}})),
+    )
+        .into_response();
+    if code == 401 {
+        res.headers_mut()
+            .insert("www-authenticate", "Bearer".parse().unwrap());
+    }
+    res
+}
+fn permit(app: &App, headers: &HeaderMap, op: Access) -> bool {
+    let key = headers
+        .get("authorization")
+        .and_then(|h| h.to_str().ok())
+        .and_then(|s| s.split_once(' '))
+        .filter(|(scheme, _)| scheme.eq_ignore_ascii_case("bearer"))
+        .map(|(_, key)| key);
+    app.permitted(op, key)
+}
+fn unavailable() -> Response {
+    error(404, "Select a resident model from GET /v1/models")
+}
+fn unauthorized() -> Response {
+    error(401, "Provide a valid local Bearer key")
+}
+fn resident(app: &App) -> Option<Value> {
+    app.shared
+        .state
+        .read()
+        .unwrap()
+        .model
+        .as_ref()
+        .map(|m| json!({"id":m["profile"],"object":"model","created":0,"owned_by":"local"}))
+}
+async fn models(State(app): State<App>, headers: HeaderMap) -> Response {
+    if !permit(&app, &headers, Access::Models) {
+        return unauthorized();
+    }
+    let data: Vec<_> = resident(&app).into_iter().collect();
+    Json(json!({"object":"list","data":data})).into_response()
+}
+async fn model(State(app): State<App>, headers: HeaderMap, Path(id): Path<String>) -> Response {
+    if !permit(&app, &headers, Access::Models) {
+        return unauthorized();
+    }
+    match resident(&app) {
+        Some(m) if m["id"] == id => Json(m).into_response(),
+        _ => unavailable(),
+    }
+}
+async fn chat(State(app): State<App>, req: Request) -> Response {
+    generate(app, req, true).await
+}
+async fn complete(State(app): State<App>, req: Request) -> Response {
+    generate(app, req, false).await
+}
+
+pub(crate) fn translate(body: &mut Value, chat: bool) -> Result<(Value, Vec<u32>)> {
+    let mut req = json!({"overrides":{}});
+    let mut ids = Vec::new();
+    if body.get("n").is_some_and(|n| !n.is_null() && n != 1) {
+        return Err("Use n=1".into());
+    }
+    if body
+        .get("stream")
+        .is_some_and(|v| !(v.is_null() || v.is_boolean()))
+    {
+        return Err("Set stream to true or false".into());
+    }
+    for key in [
+        "tools",
+        "functions",
+        "tool_choice",
+        "response_format",
+        "logit_bias",
+        "logprobs",
+        "suffix",
+        "best_of",
+        "echo",
+    ] {
+        if body
+            .get(key)
+            .is_some_and(|v| !v.is_null() && v != false && v != &json!([]))
+        {
+            return Err(format!(
+                "Use plain text generation. This route does not support {key}"
+            ));
+        }
+    }
+    for k in [
+        "temperature",
+        "top_p",
+        "top_k",
+        "min_p",
+        "max_tokens",
+        "presence_penalty",
+        "frequency_penalty",
+        "repeat_penalty",
+        "penalty_last_n",
+        "seed",
+        "enable_thinking",
+    ] {
+        if !body[k].is_null() {
+            req["overrides"][k] = body[k].clone();
+        }
+    }
+    if !body["max_completion_tokens"].is_null() {
+        if !body["max_tokens"].is_null() {
+            return Err("Choose one output length parameter".into());
+        }
+        req["overrides"]["max_tokens"] = body["max_completion_tokens"].clone();
+    }
+    if let Some(n) = req["overrides"].get("max_tokens") {
+        if n.as_u64().unwrap_or_default() == 0 {
+            return Err("Set max_tokens to a positive integer".into());
+        }
+    }
+    if let Some(v) = body["chat_template_kwargs"].get("enable_thinking") {
+        req["overrides"]["enable_thinking"] = v.clone()
+    }
+    if !body["stop"].is_null() {
+        let stops = match &body["stop"] {
+            Value::String(s) => vec![json!(s)],
+            Value::Array(a) => a.clone(),
+            _ => return Err("Use a stop string or a list of strings".into()),
+        };
+        if stops.len() > 4
+            || stops
+                .iter()
+                .any(|s| s.as_str().is_none_or(|s| s.is_empty() || s.len() > 256))
+        {
+            return Err("Supply up to four stop strings of 1 to 256 bytes".into());
+        }
+        req["stop"] = json!(stops);
+    }
+    if chat {
+        let messages = body["messages"]
+            .as_array_mut()
+            .filter(|v| !v.is_empty())
+            .ok_or("Pass a list of messages")?;
+        for m in messages {
+            if let Some(parts) = m["content"].as_array() {
+                let mut text = String::new();
+                for p in parts {
+                    if p["type"] != "text" {
+                        return Err("Use text content parts".into());
+                    }
+                    text.push_str(p["text"].as_str().ok_or("Supply text")?);
+                }
+                m["content"] = json!(text);
+            }
+            if !m["content"].is_string() {
+                return Err("Supply text for each message".into());
+            }
+        }
+        req["messages"] = body["messages"].take();
+    } else {
+        match body["prompt"].take() {
+            v @ Value::String(_) => req["prompt"] = v,
+            Value::Array(v) if !v.is_empty() => {
+                ids.reserve(v.len());
+                for id in v {
+                    ids.push(
+                        id.as_u64()
+                            .and_then(|x| x.try_into().ok())
+                            .ok_or("Pass an array of unsigned token IDs")?,
+                    );
+                }
+            }
+            _ => return Err("Pass text or a nonempty array of token IDs as prompt".into()),
+        }
+    }
+    Ok((req, ids))
+}
+
+struct Reply {
+    chat: bool,
+    id: String,
+    model: String,
+    created: u64,
+    details: bool,
+    usage: bool,
+}
+impl Reply {
+    fn message(&self, choices: Value, stream: bool) -> Value {
+        let object = match (self.chat, stream) {
+            (true, true) => "chat.completion.chunk",
+            (true, false) => "chat.completion",
+            _ => "text_completion",
+        };
+        json!({"id":self.id,"object":object,"created":self.created,"model":self.model,"choices":choices})
+    }
+    fn chunk(&self, delta: Value, reason: Value) -> Value {
+        let choice = if self.chat {
+            json!({"index":0,"delta":delta,"finish_reason":reason,"logprobs":null})
+        } else {
+            json!({"index":0,"text":delta["content"].as_str().unwrap_or(""),"finish_reason":reason,"logprobs":null})
+        };
+        let mut v = self.message(json!([choice]), true);
+        if self.usage {
+            v["usage"] = Value::Null;
+        }
+        v
+    }
+}
+fn usage(stats: &Value) -> Value {
+    let p = stats["prompt_tokens"].as_u64().unwrap_or_default();
+    let n = stats["completion_tokens"].as_u64().unwrap_or_default();
+    json!({"prompt_tokens":p,"completion_tokens":n,"total_tokens":p+n})
+}
+fn event(v: Value) -> std::result::Result<SseEvent, std::convert::Infallible> {
+    Ok(SseEvent::default().data(v.to_string()))
+}
+async fn generate(app: App, req: Request, chat: bool) -> Response {
+    let arrival = Instant::now();
+    if !permit(&app, req.headers(), Access::Inference) {
+        return unauthorized();
+    }
+    let Ok(data) = to_bytes(req.into_body(), 8 << 20).await else {
+        return error(413, "Request exceeds 8 MiB");
+    };
+    let Ok(mut body) = serde_json::from_slice::<Value>(&data) else {
+        return error(400, "Supply a JSON request");
+    };
+    let Some(model) = body["model"].as_str().map(str::to_owned) else {
+        return error(400, "Supply a model ID");
+    };
+    if resident(&app).is_none_or(|m| m["id"] != model) {
+        return unavailable();
+    }
+    let (request, ids) = match translate(&mut body, chat) {
+        Ok(v) => v,
+        Err(e) => return error(400, &e),
+    };
+    let mut rx = match app.generate(model.clone(), request, ids, arrival) {
+        Ok(v) => v,
+        Err(e) => return error(429, &e),
+    };
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let prefix = if chat { "chatcmpl" } else { "cmpl" };
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default();
+    let reply = Reply {
+        chat,
+        model,
+        id: format!(
+            "{prefix}-{}-{}",
+            now.as_micros(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ),
+        created: now.as_secs(),
+        details: body["lwie_details"] == true,
+        usage: body["stream_options"]["include_usage"] == true,
+    };
+    let Some(first) = rx.recv().await else {
+        return error(500, "Generation stopped");
+    };
+    if let Event::Error(e) = first {
+        return error(400, &e);
+    }
+    if body["stream"] == true {
+        let stream = async_stream::stream! {
+            let mut item=Some(first);
+            if chat{yield event(reply.chunk(json!({"role":"assistant","content":""}),Value::Null));}
+            while let Some(next)=item{
+                match next{
+                    Event::Token(id,text)=>{
+                        if !text.is_empty()||reply.details{
+                            let mut v=reply.chunk(json!({"content":text}),Value::Null);
+                            if reply.details{v["lwie_token_id"]=json!(id);}
+                            yield event(v);
+                        }
+                    }
+                    Event::End(stats)=>{
+                        if stats["tail"].as_str().is_some_and(|s|!s.is_empty()){
+                            yield event(reply.chunk(json!({"content":stats["tail"]}),Value::Null));
+                        }
+                        let mut v=reply.chunk(json!({}),stats["finish_reason"].clone());
+                        if reply.details{v["lwie_timing"]=stats["timing"].clone();}
+                        yield event(v);
+                        if reply.usage{
+                            let mut v=reply.message(json!([]),true);v["usage"]=usage(&stats);yield event(v);
+                        }
+                        yield Ok(SseEvent::default().data("[DONE]"));break;
+                    }
+                    Event::Error(e)=>{yield event(json!({"error":{"message":e,"type":"server_error"}}));break;}
+                }
+                item=rx.recv().await;
+            }
+        };
+        return Sse::new(stream)
+            .keep_alive(KeepAlive::default())
+            .into_response();
+    }
+    let mut output = String::new();
+    let mut tokens = Vec::new();
+    let mut item = Some(first);
+    while let Some(next) = item {
+        match next {
+            Event::Token(id, text) => {
+                output.push_str(&text);
+                if reply.details {
+                    tokens.push(id)
+                }
+            }
+            Event::End(stats) => {
+                output.push_str(stats["tail"].as_str().unwrap_or(""));
+                let mut choice =
+                    json!({"index":0,"finish_reason":stats["finish_reason"],"logprobs":null});
+                if chat {
+                    choice["message"] = json!({"role":"assistant","content":output})
+                } else {
+                    choice["text"] = json!(output)
+                }
+                let mut result = reply.message(json!([choice]), false);
+                result["usage"] = usage(&stats);
+                if reply.details {
+                    result["lwie_token_ids"] = json!(tokens);
+                    result["lwie_timing"] = stats["timing"].clone();
+                }
+                return Json(result).into_response();
+            }
+            Event::Error(e) => return error(500, &e),
+        }
+        item = rx.recv().await;
+    }
+    error(500, "Incomplete generation")
+}

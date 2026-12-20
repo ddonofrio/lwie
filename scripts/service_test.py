@@ -1,0 +1,164 @@
+"""Exercise the actual daemon, Unix control client protocol and local HTTP stack."""
+import http.client
+import json
+import os
+from pathlib import Path
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+
+ROOT = Path(__file__).resolve().parents[1]
+BIN = ROOT / 'target' / 'debug'
+FIXTURE = BIN / ('liblwie_test_fixture.' + ('dylib' if sys.platform == 'darwin' else 'so'))
+
+
+class LocalService(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory(dir='/tmp')
+        self.addCleanup(tmp.cleanup)
+        self.home = Path(tmp.name)
+        self.socket = self.home / 'control.sock'
+        profiles = self.home / 'profiles'
+        profiles.mkdir()
+        self.models = self.home / 'models'
+        self.models.mkdir()
+        for name in ('first', 'second'):
+            profile = json.loads((ROOT / 'profiles' / 'omnicoder-9b.json').read_text())
+            profile.update(id=name, model='test/' + name, header_sha256=name, architecture='fixture')
+            (profiles / (name + '.json')).write_text(json.dumps(profile))
+            (self.models / (name + '.gguf')).write_text(name)
+        self.env = dict(os.environ, LWIE_HOME=str(self.home), LWIE_MODULE_PATH=str(FIXTURE),
+                        LWIE_PROFILE_DIR=str(profiles), LWIE_API_KEY='unit-test-key',
+                        LWIE_MODEL_PATH=str(self.models))
+        self.config = {'listen': '127.0.0.1:0', 'auth': {'enabled': True, 'models': False}}
+        (self.home / 'config.json').write_text(json.dumps(self.config))
+        self.start()
+
+    def start(self):
+        self.daemon = subprocess.Popen([BIN / 'lwied'], env=self.env, cwd=self.home,
+                                       stderr=subprocess.PIPE, text=True)
+        self.addCleanup(self.close, self.daemon)
+        for _ in range(300):
+            if self.socket.exists() or self.daemon.poll() is not None:
+                break
+            time.sleep(.01)
+        if self.daemon.poll() is not None:
+            self.fail(self.daemon.stderr.read())
+        self.base = self.call('status')['base_url'].split('/')[2]
+
+    def close(self, daemon):
+        if daemon.poll() is None:
+            daemon.terminate()
+            daemon.wait(timeout=5)
+        log = daemon.stderr.read()
+        daemon.stderr.close()
+        self.assertNotIn('unit-test-key', log)
+        self.assertNotIn('private text', log)
+
+    def call(self, op, key='unit-test-key', expect_error=False, **fields):
+        with socket.socket(socket.AF_UNIX) as s:
+            s.settimeout(4)
+            s.connect(str(self.socket))
+            s.sendall((json.dumps(dict(fields, op=op, key=key)) + '\n').encode())
+            with s.makefile('rb') as f:
+                result = json.loads(f.readline())
+        if expect_error:
+            self.assertIn('error', result)
+            return result['error']
+        self.assertIn('result', result)
+        return result['result']
+
+    def load(self, name='first'):
+        return self.call('load', path=str(self.models / (name + '.gguf')), settings={})
+
+    def http(self, path, body=None, key='unit-test-key', code=200, disconnect=False):
+        conn = http.client.HTTPConnection(self.base, timeout=4)
+        headers = {'Content-Type': 'application/json'}
+        if key:
+            headers['Authorization'] = 'Bearer ' + key
+        try:
+            conn.request('GET' if body is None else 'POST', '/v1/' + path,
+                         json.dumps(body) if body is not None else None, headers)
+            r = conn.getresponse()
+            self.assertEqual(r.status, code)
+            if disconnect:
+                self.assertIn(b'data:', r.readline())
+                return
+            raw = r.read().decode()
+            if r.getheader('Content-Type').startswith('text/event-stream'):
+                lines = [line[5:].strip() for line in raw.splitlines() if line.startswith('data:')]
+                self.assertEqual(lines[-1], '[DONE]')
+                return [json.loads(v) for v in lines[:-1]]
+            return json.loads(raw)
+        finally:
+            conn.close()
+
+    def test_permissions_and_persistence(self):
+        self.assertEqual(self.http('models', key=None)['data'], [])
+        self.call('load', key=None, expect_error=True)
+        self.load()
+        for key in (None, 'wrong'):
+            self.http('chat/completions', {}, key=key, code=401)
+        self.assertNotIn('unit-test-key', json.dumps(self.call('config')))
+        config = self.call('config')['config']
+        config['auth'].update(models=True, inference=False)
+        self.call('configure', config=config, persist=False)
+        self.http('models', key=None, code=401)
+        self.http('completions', {'model': 'first', 'prompt': 'test'}, key=None)
+        self.call('reload')
+        self.http('models', key=None)
+        self.call('configure', config=config, persist=True)
+        self.call('configure', config={'listen': '0.0.0.0:1234'}, expect_error=True)
+        self.assertEqual(self.call('config')['config'], config)
+        self.call('stop')
+        self.assertEqual(self.daemon.wait(timeout=4), 0)
+        self.start()
+        self.http('models', key=None, code=401)
+        self.assertEqual(self.call('config')['config'], config)
+
+    def test_generation_controls_and_eject(self):
+        self.assertFalse(self.load()['reused'])
+        self.assertTrue(self.load()['reused'])
+        self.assertEqual(self.http('models')['data'][0]['id'], 'first')
+        self.assertEqual(self.http('models/first')['object'], 'model')
+        self.http('models/missing', code=404)
+        self.http('completions', {'model': 'missing', 'prompt': [1]}, code=404)
+        data = dict(model='first', messages=[dict(role='user', content='private text')])
+        self.assertEqual(self.http('chat/completions', data)['choices'][0]['message']['content'], 'Hi é!')
+        chunks = self.http('chat/completions', dict(data, stream=True, stream_options={'include_usage': True}))
+        self.assertEqual(chunks[-1]['usage']['completion_tokens'], 4)
+        self.assertEqual(chunks[0]['choices'][0]['delta']['role'], 'assistant')
+        self.assertEqual(chunks[-2]['choices'][0]['finish_reason'], 'stop')
+        self.assertEqual(''.join(c['choices'][0]['delta'].get('content', '') for c in chunks[:-1]), 'Hi é!')
+        completion = self.http('completions', dict(model='first', prompt=[3, 5], lwie_details=True, stop=' é'))
+        self.assertEqual(completion['choices'][0]['text'], 'Hi')
+        self.assertEqual(completion['lwie_token_ids'], [0, 1, 2])
+        self.http('completions', dict(model='first', prompt='slow', stream=True), disconnect=True)
+        self.assertEqual(self.call('set', settings={'top_k': 25})['settings']['top_k'], 25)
+        self.call('set', settings={'context': 1}, expect_error=True)
+        self.assertEqual(self.call('reset')['settings']['top_k'], 20)
+        self.assertEqual(self.load('second')['profile'], 'second')
+        self.call('eject', model='first', expect_error=True)
+        self.assertTrue(self.call('eject', model='second')['ejected'])
+        self.assertIsNone(self.call('status')['model'])
+        self.assertEqual(self.http('models')['data'], [])
+
+    def test_only_local_http_authority(self):
+        conn = http.client.HTTPConnection(self.base, timeout=4)
+        try:
+            conn.request('GET', '/v1/models', headers={'Host': 'external.example'})
+            self.assertEqual(conn.getresponse().status, 403)
+        finally:
+            conn.close()
+
+    def test_singleton(self):
+        second = subprocess.run([BIN / 'lwied'], env=self.env, capture_output=True, timeout=4)
+        self.assertNotEqual(second.returncode, 0)
+        self.assertEqual(self.call('status')['pid'], self.daemon.pid)
+
+
+if __name__ == '__main__':
+    unittest.main()

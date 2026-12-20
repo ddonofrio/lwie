@@ -10,6 +10,7 @@ if [ -f Cargo.toml ]; then
         cargo clippy --locked --workspace --all-targets --no-deps -- -D warnings
         cargo build --locked --workspace
         cargo test --locked --workspace
+        python3 -B scripts/service_test.py
     fi
 fi
 if [ "$(uname -s)" = Darwin ] && [ "${1:-}" != --staged ]; then

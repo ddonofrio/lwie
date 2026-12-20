@@ -1,0 +1,199 @@
+//! A single thread owns the GPU state from discovery through final release.
+use crate::{Result, Shared};
+use lwie::Engine;
+use serde_json::{json, Value};
+use std::time::Instant;
+use tokio::sync::{mpsc, oneshot};
+
+pub enum Event {
+    Token(u32, String),
+    End(Value),
+    Error(String),
+}
+pub struct Request {
+    pub model: String,
+    pub body: Value,
+    pub ids: Vec<u32>,
+    pub arrival: Instant,
+    pub tx: mpsc::Sender<Event>,
+}
+pub enum Job {
+    Shutdown,
+    Manage(Value, oneshot::Sender<Result<Value>>),
+    Generate(Request),
+}
+
+pub fn decode(bytes: &mut Vec<u8>, piece: &[u8]) -> String {
+    bytes.extend_from_slice(piece);
+    let mut out = String::new();
+    loop {
+        match std::str::from_utf8(bytes) {
+            Ok(text) => {
+                out.push_str(text);
+                bytes.clear();
+                break;
+            }
+            Err(err) => {
+                let good = err.valid_up_to();
+                out.push_str(std::str::from_utf8(&bytes[..good]).unwrap());
+                bytes.drain(..good);
+                if let Some(len) = err.error_len() {
+                    bytes.drain(..len);
+                    out.push('�');
+                } else {
+                    break;
+                }
+            }
+        }
+    }
+    out
+}
+
+fn manage(engine: &mut Engine, cmd: &Value) -> Result<Value> {
+    let path = || {
+        cmd["path"]
+            .as_str()
+            .filter(|s| std::path::Path::new(s).is_absolute())
+            .ok_or("Pass an absolute model path")
+    };
+    match cmd["op"].as_str() {
+        Some("inspect") => engine.inspect(path()?),
+        Some("load") => engine.load(path()?, &cmd["settings"]),
+        Some("set") => engine.set(&cmd["settings"]),
+        Some("reset") => engine.reset(),
+        Some("eject") => {
+            let active = engine.info()?;
+            if cmd["model"] != active["profile"] {
+                return Err(format!("Select the resident model {}", active["profile"]));
+            }
+            Ok(json!({"ejected":engine.eject()}))
+        }
+        _ => Err("Unknown model command".into()),
+    }
+}
+
+fn generate(shared: &Shared, engine: &mut Engine, req: &Request) -> Result<()> {
+    if req.tx.is_closed() {
+        return Ok(());
+    }
+    if engine.info()?["profile"] != req.model {
+        return Err("The resident model changed before generation".into());
+    }
+    let start = Instant::now();
+    let queue = start.duration_since(req.arrival).as_secs_f64() * 1000.;
+    let mut first = None;
+    let mut pending = Vec::new();
+    let mut held = String::new();
+    let mut stopped = false;
+    let stops: Vec<&str> = req.body["stop"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .collect();
+    shared.log(format!("Starting {} · queue {queue:.2} ms", req.model));
+    let mut stats = engine.run(&req.body, &req.ids, &mut |id, bytes| {
+        if first.is_none() {
+            first = Some(Instant::now());
+            shared.log(format!(
+                "Generating · first token {:.2} ms",
+                req.arrival.elapsed().as_secs_f64() * 1000.
+            ));
+        }
+        if shared.stopping() || req.tx.is_closed() {
+            return false;
+        }
+        let mut text = decode(&mut pending, bytes);
+        if !stops.is_empty() {
+            held.push_str(&text);
+            if let Some(n) = stops.iter().filter_map(|s| held.find(s)).min() {
+                text = held[..n].to_string();
+                held.clear();
+                stopped = true;
+            } else {
+                let keep = held
+                    .char_indices()
+                    .find(|(i, _)| stops.iter().any(|s| s.starts_with(&held[*i..])))
+                    .map(|(i, _)| i)
+                    .unwrap_or(held.len());
+                text = held.drain(..keep).collect();
+            }
+        }
+        req.tx.try_send(Event::Token(id, text)).is_ok() && !stopped
+    })?;
+    let end = Instant::now();
+    let first = first.unwrap_or(end);
+    let total = end.duration_since(req.arrival).as_secs_f64() * 1000.;
+    let count = stats["completion_tokens"].as_u64().unwrap_or(0);
+    let decode = end.duration_since(first).as_secs_f64();
+    let speed = if decode > 0. {
+        count.saturating_sub(1) as f64 / decode
+    } else {
+        0.
+    };
+    if stopped {
+        stats["finish_reason"] = json!("stop")
+    }
+    if stats["finish_reason"] == "cancelled" {
+        shared.log("Generation cancelled".to_owned());
+        return Err("Generation cancelled or consumer too slow".into());
+    }
+    held.push_str(&String::from_utf8_lossy(&pending));
+    stats["tail"] = json!(held);
+    stats["timing"] = json!({"queue_ms":queue,"first_ms":first.duration_since(req.arrival).as_secs_f64()*1000.,
+        "elapsed_ms":total,"tokens_per_second":speed});
+    shared.log(format!(
+        "Completed · {count} tokens · {total:.2} ms · {speed:.2} tokens/s after first"
+    ));
+    req.tx
+        .try_send(Event::End(stats))
+        .map_err(|_| "Client disconnected".to_owned())
+}
+
+pub fn serve(shared: Shared, mut jobs: mpsc::Receiver<Job>, ready: oneshot::Sender<Result<()>>) {
+    let mut engine = match Engine::discover() {
+        Ok(v) => v,
+        Err(e) => {
+            let _ = ready.send(Err(e));
+            return;
+        }
+    };
+    let _ = ready.send(Ok(()));
+    while let Some(job) = jobs.blocking_recv() {
+        if shared.stopping() {
+            break;
+        }
+        match job {
+            Job::Shutdown => break,
+            Job::Manage(cmd, tx) => {
+                let op = cmd["op"].as_str().unwrap_or_default();
+                if op == "load" {
+                    shared.state.write().unwrap().loading = Some(cmd["path"].clone());
+                }
+                let result = manage(&mut engine, &cmd);
+                {
+                    let mut state = shared.state.write().unwrap();
+                    state.model = engine.info().ok();
+                    state.loading = None;
+                }
+                if op != "inspect" {
+                    shared.log(format!(
+                        "{op} · {}",
+                        if result.is_ok() {
+                            "complete"
+                        } else {
+                            "rejected"
+                        }
+                    ));
+                }
+                let _ = tx.send(result);
+            }
+            Job::Generate(req) => {
+                if let Err(e) = generate(&shared, &mut engine, &req) {
+                    let _ = req.tx.try_send(Event::Error(e));
+                }
+            }
+        }
+    }
+    engine.eject();
+}

@@ -111,7 +111,9 @@ impl Home {
             .create(&path)
             .map_err(err)?;
         let metadata = path.symlink_metadata().map_err(err)?;
-        if !metadata.is_dir() || metadata.mode() & 0o077 != 0 {
+        // SAFETY: geteuid reads the effective UID and accepts no arguments.
+        let owner = unsafe { libc::geteuid() };
+        if !metadata.is_dir() || metadata.uid() != owner || metadata.mode() & 0o077 != 0 {
             return Err(format!(
                 "Use a private directory with mode 700 for {}",
                 path.display()

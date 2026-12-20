@@ -19,3 +19,4 @@ Add the note and its index entry with the change. Preserve previous decisions an
 - [Keep chat roles and system instructions in order](2026-12-20-chat-turns.md)
 - [Open a model through the public SDK](2026-12-20-embedded-sdk.md)
 - [Separate local service control from inference](2026-12-20-service-control.md)
+- [Serve text through the local daemon](2026-12-20-local-daemon.md)

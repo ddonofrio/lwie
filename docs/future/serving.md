@@ -1,6 +1,6 @@
 # Serving and client applications
 
-**Proposed.** Applications can embed the native SDK directly. For shared access, a separate daemon would link the same SDK and keep models resident between requests. A CLI and a graphical client would control that daemon.
+The [local daemon](../../daemon/README.md) serves HTTP and the [administration client](../../control/README.md) manages the resident model. This proposal covers terminal and graphical controls.
 
 ```mermaid
 flowchart LR
@@ -15,7 +15,7 @@ flowchart LR
 
 The daemon owns admission, queues, priorities, cancellation, lifecycle and HTTP. Both clients discover supported controls and current values through the same configuration contract. A request can set its own reasoning mode. The service must demonstrate independent sessions and report queueing, time to the first emitted token and total elapsed time from the client's perspective.
 
-The control transport, service configuration and scheduling policy remain open design choices.
+The local control transport uses a private Unix socket.
 
 ## First run
 
@@ -69,20 +69,3 @@ lwie stop
 ```
 
 The first asks the daemon to release the selected model through the SDK. The second stops the service. Test each independently, including an idle daemon, a busy model, repeated attachment and interruption during loading.
-
-## OpenAI client interoperability
-
-The daemon serves a local HTTP interface. Use the [Bearer authentication scheme](https://developers.openai.com/api/reference/overview/) with a local LWIE API key. Keep credentials in protected runtime storage. Expose only authentication status in logs and configuration exports. Apply authentication before lookup, inference and stream creation when key protection is enabled.
-
-- [List models](https://developers.openai.com/api/reference/resources/models/methods/list/) returns a list of model objects with usable identifiers.
-- [Chat completions](https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create/) supplies complete responses and streaming chunks, including finish reasons and token usage.
-
-Verify each endpoint with a real client directed at the local base URL. Exercise a valid key, missing and incorrect credentials, an unknown model, ordinary text, incremental output, cancellation and another request after disconnect. Keep service management distinct from the inference API.
-
-## Service configuration
-
-On startup the daemon loads local configuration. Authentication is optional. The operator controls the overall switch and key requirements independently for discovery, inference and model management. A public list and protected chat are one valid combination. The administration interface that changes policy has its own authorization.
-
-An SDK administration client can read the effective service configuration, apply a runtime override and explicitly persist it for later starts. Validate the complete candidate before making it active. A failed validation preserves the last working settings. Key material is write-only. Keep management transport outside the native inference library.
-
-Exercise each permission independently, verify live changes on the next request, check both persistence choices after a restart and confirm that exported settings contain only the key status.

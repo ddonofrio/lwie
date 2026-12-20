@@ -39,6 +39,7 @@ The first target pairs Qwen3.5 with Apple M5 Pro, starting with OmniCoder-9B Q8_
 | [sdk](sdk/README.md) | Embedding the Rust library |
 | [profiles](profiles/README.md) | Choosing chat templates and generation defaults |
 | [control](control/README.md) | Managing a local service from an application |
+| [daemon](daemon/README.md) | Serving HTTP and configuring access |
 | [Checks](scripts/README.md) | Verifying a change locally |
 | [Review template](.github/README.md) | Preparing a pull request |
 
