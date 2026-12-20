@@ -1,5 +1,6 @@
 use super::Settings;
 use compute::{
+    attention_dispatch::ChunkedReader,
     bpe::ByteBpe,
     chat::{self, Specials},
     gguf,
@@ -152,6 +153,7 @@ impl State {
         let specials = Specials::from_gguf(&data);
         let bpe = ByteBpe::from_gguf(data)?;
         let mut model = NativeModel::load(reader, len, s.context)?;
+        model.set_prefill_width(s.prefill_width)?;
         match s.prefill.as_str() {
             "fp16" => model.set_fp16_prefill(true)?,
             "hybrid" => model.set_hybrid_prefill(true)?,
@@ -229,6 +231,12 @@ impl State {
         }
         self.model
             .set_sampling((params.temperature > 0.).then_some(params))?;
+        self.model
+            .set_chunked_reader(match s.chunked_reader.as_str() {
+                "serial" => ChunkedReader::Serial,
+                "split" => ChunkedReader::Split,
+                _ => ChunkedReader::Auto,
+            });
         self.model.set_attention_path(s.attention.parse()?)?;
         self.model.set_kv_sharing(s.kv_sharing.parse()?)?;
         self.model.set_matrix_reader(s.attention_matrix.parse()?)?;

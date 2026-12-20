@@ -222,9 +222,7 @@ impl std::str::FromStr for PrefillAttention {
 /// SIMD group and merge the chunks with more threads.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ChunkedReader {
-    /// The split kernels: in the timing fixture they were faster at every
-    /// context measured (3,000 to 50,000 positions, 1 to 8 rows; see the log
-    /// entry 2026-12-19-lwie-chunked-reader-at-the-bus.md).
+    /// Select split kernels automatically for supported table sizes.
     Auto,
     Serial,
     Split,
@@ -238,16 +236,6 @@ pub const SPLIT_MERGE_MAX_CHUNKS: u32 = 2048;
 const SPLIT_MERGE_GROUPS: u32 = 4;
 
 impl ChunkedReader {
-    /// `LWIE_CHUNKED_READER=auto|serial|split`; `auto` when unset.
-    pub fn from_env() -> io::Result<Self> {
-        match std::env::var("LWIE_CHUNKED_READER").as_deref() {
-            Err(_) | Ok("auto") => Ok(Self::Auto),
-            Ok("serial") => Ok(Self::Serial),
-            Ok("split") => Ok(Self::Split),
-            Ok(_) => Err(io::Error::new(io::ErrorKind::InvalidInput, "LWIE_CHUNKED_READER must be auto, serial or split")),
-        }
-    }
-
     /// Whether a launch whose last row sees `end` positions runs the split
     /// kernel A, and whether it merges with the split kernel B.
     pub const fn split(self, end: u32) -> (bool, bool) {
@@ -352,9 +340,13 @@ impl AttentionDispatch {
             epsilon_bytes: epsilon.to_le_bytes(),
             kv_sharing: KvSharing::default(),
             path: AttentionPath::default(),
-            reader: ChunkedReader::from_env()?,
+            reader: ChunkedReader::Auto,
             matrix: MatrixReader::default(),
         })
+    }
+
+    pub(crate) fn set_chunked_reader(&mut self, reader: ChunkedReader) {
+        self.reader = reader;
     }
 
     pub(crate) fn set_kv_sharing(&mut self, policy: KvSharing) -> io::Result<()> {

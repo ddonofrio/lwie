@@ -8,3 +8,5 @@ See [development](DEVELOPMENT.md) for the local test matrix. This private Rust p
 - [Sampling](src/sample.rs) and [chat encoding](src/chat.rs) implement operations used with a resolved profile. The [fixtures](tests/fixtures/qwen35.rs) let contributors exercise the contract with synthetic directories.
 
 The feature set in the [manifest](Cargo.toml) compiles tiled and split feed-forward weights, FP16 K/V storage, matrix attention, prepared recurrent gates, FP16 prompt operations and exact vocabulary selection. Runtime selection depends on the request shape.
+
+The native model owns its wide prompt block selection and chunked reader. Its setters retain the same automatic width and reader selection for the default configuration. The [module controls](../plugin/README.md#model-local-tuning) provide explicit choices to each instance.

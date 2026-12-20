@@ -104,6 +104,8 @@ pub struct NativeModel {
     #[cfg(feature="prefill-hybrid")]
     hybrid_enabled: bool,
     #[cfg(feature="prefill-hybrid")]
+    prefill_width: Option<usize>,
+    #[cfg(feature="prefill-hybrid")]
     hybrid_dense: Vec<f32>,
     #[cfg(feature = "prefill-fp16")]
     half_skipped_host_workspace: bool,
@@ -229,6 +231,8 @@ impl NativeModel {
             #[cfg(feature="prefill-hybrid")]
             hybrid_enabled: false,
             #[cfg(feature="prefill-hybrid")]
+            prefill_width: None,
+            #[cfg(feature="prefill-hybrid")]
             hybrid_dense: Vec::new(),
             #[cfg(feature = "prefill-fp16")]
             half_skipped_host_workspace: false,
@@ -264,6 +268,22 @@ impl NativeModel {
 
     /// Positions consumed so far.
     pub fn position(&self) -> usize { self.position }
+
+    /// Choose a chunked kernel for this model.
+    pub fn set_chunked_reader(&mut self, reader: crate::attention_dispatch::ChunkedReader) {
+        self.dispatch.set_chunked_reader(reader);
+    }
+
+    /// Set a fixed width in tokens or let each prompt choose its automatic width.
+    #[cfg(feature="prefill-hybrid")]
+    pub fn set_prefill_width(&mut self, width: usize) -> io::Result<()> {
+        self.prefill_width = match width {
+            0 => None,
+            1024 | 2048 | 4096 => Some(width),
+            _ => return Err(io::Error::new(io::ErrorKind::InvalidInput, "Use 0, 1024, 2048 or 4096 tokens")),
+        };
+        Ok(())
+    }
 
     /// Change the attention cache reader for subsequent tokens without resetting state.
     pub fn set_kv_sharing(&mut self, policy: KvSharing) -> io::Result<()> {
@@ -545,7 +565,7 @@ impl NativeModel {
             let half = self.half_prefill;
             #[cfg(not(feature = "prefill-fp16"))]
             let half = false;
-            return crate::prefill::hybrid_width(tokens, half).map(Some);
+            return Ok(Some(self.prefill_width.unwrap_or_else(|| crate::prefill::auto_width(tokens, half))));
         }
         let _ = tokens;
         Ok(None)

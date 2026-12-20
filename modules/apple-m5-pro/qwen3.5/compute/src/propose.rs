@@ -55,10 +55,7 @@ pub struct SuffixConfig {
 }
 
 impl Default for SuffixConfig {
-    /// Chosen with `lwie-accept` on five greedy dumps under the predicted
-    /// pass costs, where a wider pass costs little: any match proposes, up to
-    /// twice its length, from the latest occurrence. See the log entry
-    /// 2026-12-18-lwie-proposers-and-acceptance.md for the sweep.
+    /// Propose up to twice the match length from the latest occurrence.
     fn default() -> Self { Self { min_match: 1, alpha: 2.0, choice: Choice::Recent } }
 }
 

@@ -47,19 +47,9 @@ pub(crate) fn device_query_capacity(capacity: usize) -> bool {
 #[cfg(feature = "prefill-fp16")]
 pub(crate) const DICTIONARY_MAX_POSITIONS: usize = 896;
 
-/// Width of the wide hybrid block for a prompt. `LWIE_PREFILL_WIDTH` picks
-/// 1024, 2048 or 4096 for every route, or `auto` (the default): 2048 for the
-/// FP16 route once a prompt fills a block of that width, 1024 otherwise.
+/// Automatic wide block width for the selected prompt and arithmetic.
 #[cfg(feature="prefill-hybrid")]
-pub(crate) fn hybrid_width(prompt:usize,half:bool)->io::Result<usize> {
-    let raw=std::env::var("LWIE_PREFILL_WIDTH").unwrap_or_else(|_|"auto".into());
-    if raw=="auto" { return Ok(auto_width(prompt,half)); }
-    raw.parse().ok().filter(|w| [1024,2048,4096].contains(w)).ok_or_else(||
-        io::Error::new(io::ErrorKind::InvalidInput,"LWIE_PREFILL_WIDTH must be auto, 1024, 2048 or 4096"))
-}
-
-#[cfg(feature="prefill-hybrid")]
-fn auto_width(prompt:usize,half:bool)->usize {
+pub(crate) fn auto_width(prompt:usize,half:bool)->usize {
     if half && prompt>HALF_FULL_WIDTH {HALF_FULL_WIDTH} else {HYBRID_FULL_WIDTH}
 }
 

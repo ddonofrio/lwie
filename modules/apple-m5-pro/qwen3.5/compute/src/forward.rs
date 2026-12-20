@@ -37,6 +37,10 @@ impl DecodeDispatch {
         })
     }
 
+    pub(crate) fn set_chunked_reader(&mut self, reader: crate::attention_dispatch::ChunkedReader) {
+        self.attention.set_chunked_reader(reader);
+    }
+
     pub(crate) fn set_kv_sharing(&mut self, policy: KvSharing) -> io::Result<()> {
         self.attention.set_kv_sharing(policy)
     }

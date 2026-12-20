@@ -50,8 +50,7 @@ const EPSILON: f32 = 1e-6;
 
 /// Cost of a pass of each width, in plain steps: the pass plus a rollback
 /// (about 0.95 ms), measured in place on the M5 Pro with the chunked reader at
-/// 13 to 4,252 tokens of context (see the log entry
-/// 2026-12-18-lwie-speculative-step.md). Width 1 is the plain step. The one
+/// 13 to 4,252 tokens of context. Width 1 is the plain step. The one
 /// place the pass size policy reads.
 pub const PASS_COST: [(usize, f64); 4] = [(1, 1.0), (2, 1.09), (4, 1.13), (8, 1.60)];
 
@@ -89,7 +88,7 @@ pub fn carry(available: usize, p: f64) -> usize {
 pub const SPLIT_LANE_MS: [f64; MAX_WIDTH] = [1.310e-4, 1.712e-4, 2.312e-4, 2.912e-4, 3.428e-4, 3.944e-4, 4.460e-4, 4.976e-4];
 /// Its serial kernels (`LWIE_CHUNKED_READER=serial`), which read the whole
 /// cache once per row: 2.02e-4 ms per position for the first row and 0.9e-4
-/// for each further one (see 2026-12-19-lwie-speculation-two-sequences.md).
+/// for each further one.
 pub const SERIAL_LANE_MS: [f64; MAX_WIDTH] = [2.02e-4, 2.92e-4, 3.82e-4, 4.72e-4, 5.62e-4, 6.52e-4, 7.42e-4, 8.32e-4];
 /// The tensor-operation reader (`attention-matrix`) reads the cache once
 /// for all rows of a lane: 1.30e-4 for the first row and 0.05e-4 for each
