@@ -168,6 +168,20 @@ class LocalService(unittest.TestCase):
         self.assertEqual(short['incomplete_details']['reason'], 'max_output_tokens')
         self.http('responses', dict(req, previous_response_id='test'), code=400)
 
+    def test_replay_checks_every_token_and_byte(self):
+        import replay
+        self.load()
+        address = f'http://{self.base}/v1'
+        def run(ids, data):
+            return replay.measure(address, 'first', [1, 2, 3], ids, data, 'unit-test-key')
+        row = run([0, 1, 2, 3], 'Hi é!'.encode())
+        self.assertEqual(len(row['times_ns']), 4)
+        self.assertGreaterEqual(row['elapsed_ns'], row['times_ns'][-1])
+        with self.assertRaisesRegex(ValueError, 'ID at 2'):
+            run([0, 1, 8, 3], 'Hi é!'.encode())
+        with self.assertRaisesRegex(ValueError, 'bytes'):
+            run([0, 1, 2, 3], b'other')
+
     def test_only_local_http_authority(self):
         conn = http.client.HTTPConnection(self.base, timeout=4)
         try:
