@@ -6,7 +6,7 @@
 
 **Less time to the first token. More tokens per second.**
 
-LWIE, pronounced *Louie*, is a native inference engine specialized for each combination of model architecture and hardware. A developer can spend time once arranging weights for a particular GPU and save that work every time a user asks the model a question.
+LWIE, pronounced *Louie*, is a native inference engine specialized for each combination of model architecture and hardware. At load time, the module arranges the model weights for the selected GPU. Each subsequent request reuses that layout.
 
 **Development · 0.0.1.** Try the [Rust SDK](sdk/README.md) on Apple M5 Pro. Explore the [design](docs/README.md) or the [contributor guide](DEVELOPMENT.md).
 
