@@ -49,3 +49,7 @@ Install trusted native libraries. They run with the application's memory and per
 - `set(&json!({"top_k": 32}))` updates the session atomically. `reset` restores the original load settings. The `overrides` object applies to just one request.
 - `run` accepts one text conversation, a raw `prompt` string or a borrowed slice of token IDs. Supply the full history for each conversation. Return `true` to continue from the token callback and `false` to cancel. Decode complete UTF-8 sequences across token boundaries. The result gives token counts, finish reason and device state.
 - The [measurement example](examples/measure.rs) compares two consecutive requests against a JSON array of expected IDs. Use it with a separate JSON array of input IDs and the same GGUF used to create the reference.
+
+## Controlling a separate process
+
+Enable the optional `service` feature for a [local administration client](../control/README.md). The default SDK links the inference interface only.

@@ -111,7 +111,16 @@ name = "lwie"
 version = "0.0.1"
 dependencies = [
  "libloading",
+ "lwie-control",
  "lwie-module-api",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "lwie-control"
+version = "0.0.1"
+dependencies = [
  "serde",
  "serde_json",
 ]

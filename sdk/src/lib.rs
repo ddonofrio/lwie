@@ -284,3 +284,7 @@ fn hardware() -> String {
     }
     std::env::consts::ARCH.to_owned()
 }
+
+/// Local control client for applications managing a separate daemon.
+#[cfg(feature = "service")]
+pub use lwie_control as service;
