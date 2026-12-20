@@ -57,7 +57,14 @@ fn manage(engine: &mut Engine, cmd: &Value) -> Result<Value> {
             .ok_or("Pass an absolute model path")
     };
     match cmd["op"].as_str() {
-        Some("inspect") => engine.inspect(path()?),
+        Some("inspect") => {
+            engine.refresh()?;
+            engine.inspect(path()?)
+        }
+        Some("refresh") => {
+            engine.refresh()?;
+            Ok(json!({"refreshed":true}))
+        }
         Some("load") => engine.load(path()?, &cmd["settings"]),
         Some("set") => engine.set(&cmd["settings"]),
         Some("reset") => engine.reset(),

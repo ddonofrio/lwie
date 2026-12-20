@@ -234,6 +234,9 @@ impl Client {
         }
         Err("The daemon closed this connection".into())
     }
+    pub fn refresh(&self) -> Result<Value> {
+        self.call(json!({"op":"refresh"}))
+    }
     pub fn config(&self) -> Result<Config> {
         serde_json::from_value(self.call(json!({"op":"config"}))?["config"].take()).map_err(err)
     }

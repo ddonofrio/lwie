@@ -477,6 +477,7 @@ name = "lwie"
 version = "0.0.1"
 dependencies = [
  "libloading",
+ "log",
  "lwie-control",
  "lwie-module-api",
  "serde",

@@ -26,3 +26,7 @@ The operator supplies `LWIE_API_KEY` at process launch or creates a private `api
 ## Model commands
 
 Pass an absolute path and an object of settings to `client.load`. Use `status` to see the loaded model, `set` to apply session values, and `eject` with the resident profile ID to release it. `stream` delivers each event to a callback until the command completes. Returning false ends the subscription.
+
+## Discover new modules
+
+Use `lwie refresh` or `Client::refresh` after installing [trusted native modules](../module-api/README.md) or [model profiles](../profiles/README.md). The active model retains its library and settings. The next selection uses the updated catalog.

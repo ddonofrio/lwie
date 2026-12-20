@@ -135,7 +135,7 @@ async fn execute(cmd: Value, socket: &mut UnixStream, app: &App) -> Result<Value
                 }
             }
         }
-        "load" | "inspect" | "eject" | "reset" | "set" => {
+        "load" | "refresh" | "inspect" | "eject" | "reset" | "set" => {
             let (tx, rx) = oneshot::channel();
             app.worker
                 .try_send(Job::Manage(cmd, tx))

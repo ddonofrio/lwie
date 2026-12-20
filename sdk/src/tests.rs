@@ -46,6 +46,7 @@ lwie_module_api::export_module!(TestModel);
 fn engine() -> Engine {
     Engine {
         device: "Test".into(),
+        roots: vec![],
         sources: vec![Source::Fixture(lwie_module_v1)],
         profiles: profiles(),
         active: None,
@@ -132,4 +133,48 @@ fn rejected_settings_preserve_the_active_model_and_request_plans_show_sources() 
     assert_eq!(e.info().unwrap()["sources"]["temperature"], "profile");
     assert!(e.load("second.gguf", &json!({"top_k":100})).is_err());
     assert_eq!(e.info().unwrap()["profile"], "omnicoder-9b");
+}
+
+#[test]
+fn discovery_can_refresh_without_replacing_a_resident() {
+    let mut e = engine();
+    e.load("a.gguf", &json!({})).unwrap();
+    let mut changed = engine();
+    changed.profiles.push(changed.profiles[0].clone());
+    e.replace_catalog(changed);
+    assert!(e.inspect("b.gguf").is_err());
+    assert_eq!(e.info().unwrap()["profile"], "omnicoder-9b");
+    assert_eq!(LIVE.get(), 1);
+}
+
+struct Other(TestModel);
+impl Module for Other {
+    fn describe() -> Value {
+        let mut d = TestModel::describe();
+        d["id"] = json!("test/alternate");
+        d
+    }
+    fn probe(_: &str) -> Result<Value> {
+        Ok(json!({"header_sha256":profiles()[1].header_sha256}))
+    }
+    fn load(path: &str, settings: &Value) -> Result<Self> {
+        TestModel::load(path, settings).map(Self)
+    }
+    fn run(&mut self, req: &Value, ids: &[u32], emit: &mut Emit<'_>) -> Result<Value> {
+        self.0.run(req, ids, emit)
+    }
+}
+unsafe extern "C" fn other(raw: *mut lwie_module_api::Frame) {
+    // SAFETY: the host calls this fixture through the V1 entry contract.
+    unsafe { lwie_module_api::serve::<Other>(raw) }
+}
+#[test]
+fn replacement_can_select_another_module() {
+    let mut e = engine();
+    e.sources.push(Source::Fixture(other));
+    e.load("a.gguf", &json!({})).unwrap();
+    let next = e.load("bad.gguf", &json!({})).unwrap();
+    assert_eq!(next["module"], "test/alternate");
+    assert_eq!(next["profile"], "qwen3.5-9b");
+    assert_eq!(LIVE.get(), 1);
 }

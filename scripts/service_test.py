@@ -209,6 +209,8 @@ class LocalService(unittest.TestCase):
         self.assertEqual(cfg['settings']['top_k'], 32)
         self.assertEqual(cfg['settings']['interval'], 6)
         self.assertEqual(json.loads(self.cli('export'))['profile'], 'first')
+        self.assertIn('Refreshed', self.cli('refresh'))
+        self.assertEqual(self.call('status')['model']['settings']['top_k'], 32)
         self.assertIn('Reusing', self.cli('-m', 'first', '--console', lines='exit\n'))
         self.assertIn('Released first', self.cli('eject', 'first'))
         self.assertIsNone(self.call('status')['model'])

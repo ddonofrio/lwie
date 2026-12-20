@@ -79,6 +79,8 @@ enum Action {
     Restart,
     /// Read configuration and credentials again
     Reload,
+    /// Rediscover installed profiles and modules
+    Refresh,
     /// Read or change policy, e.g. lwie config auth.models=false --persist
     Config {
         #[arg(value_name = "KEY=VALUE")]
@@ -319,6 +321,10 @@ fn command(client: &Client, action_name: Action) -> Result<()> {
             println!("Released {model}. The daemon is available.");
         }
         Action::Export => pretty(&resident(client)?),
+        Action::Refresh => {
+            client.refresh()?;
+            println!("Refreshed modules and model profiles.");
+        }
         Action::Reload => pretty(&action(client, "reload")?),
         Action::Config { settings, persist } => {
             if settings.is_empty() {

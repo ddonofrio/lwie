@@ -25,3 +25,4 @@ Add the note and its index entry with the change. Preserve previous decisions an
 - [Make prompt width and chunked reader settings local to each model](2026-12-20-reader-controls.md)
 - [Serve stateless Responses and test the OpenAI client](2026-12-20-text-responses.md)
 - [Check reference tokens through the HTTP stream](2026-12-20-http-replay.md)
+- [Refresh module discovery while a model is resident](2026-12-20-refresh.md)

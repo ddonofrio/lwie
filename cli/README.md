@@ -85,3 +85,7 @@ lwie config auth.enabled=true auth.models=false auth.inference=true --persist
 ```
 
 A command with `--persist` also updates the next startup. A command with just the settings applies for the life of the daemon. `lwie reload` reads the saved file and credentials. `lwie restart` starts a fresh, empty service. Use `lwie config log=debug` for control events and `lwie config log=info` to restore normal logging.
+
+## Discover new modules
+
+Use `lwie refresh` or `Client::refresh` after installing [trusted native modules](../module-api/README.md) or [model profiles](../profiles/README.md). The active model retains its library and settings. The next selection uses the updated catalog.

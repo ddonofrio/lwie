@@ -79,6 +79,7 @@ impl Resident {
 /// Models, module handles and GPU resources belong to this engine's thread.
 pub struct Engine {
     device: String,
+    roots: Vec<PathBuf>,
     sources: Vec<Source>,
     profiles: Vec<Profile>,
     active: Option<Resident>,
@@ -104,12 +105,16 @@ impl Engine {
     /// The caller selects trusted native library files or installation directories.
     pub fn from_paths(paths: impl IntoIterator<Item = PathBuf>) -> Result<Self> {
         let mut libraries = Vec::new();
-        for path in paths {
+        let roots: Vec<_> = paths
+            .into_iter()
+            .map(|p| std::path::absolute(p).map_err(|e| e.to_string()))
+            .collect::<Result<_>>()?;
+        for path in &roots {
             if path.is_file() {
-                libraries.push(path);
+                libraries.push(path.clone());
             } else {
                 for file in
-                    std::fs::read_dir(&path).map_err(|e| format!("{}: {e}", path.display()))?
+                    std::fs::read_dir(path).map_err(|e| format!("{}: {e}", path.display()))?
                 {
                     let path = file.map_err(|e| e.to_string())?.path();
                     let name = path.file_name().unwrap().to_string_lossy();
@@ -137,10 +142,28 @@ impl Engine {
         }
         Ok(Self {
             device: hardware(),
+            roots,
             sources: libraries.into_iter().map(Source::Library).collect(),
             profiles: models,
             active: None,
         })
+    }
+
+    /// Rescan trusted installation locations. The active instance retains its
+    /// loaded library and original configuration until replacement or eject.
+    pub fn refresh(&mut self) -> Result<()> {
+        let catalog = Self::from_paths(self.roots.clone())?;
+        self.replace_catalog(catalog);
+        Ok(())
+    }
+    fn replace_catalog(&mut self, catalog: Self) {
+        self.sources = catalog.sources;
+        self.profiles = catalog.profiles;
+        log::debug!(
+            "Discovered {} modules and {} profiles",
+            self.sources.len(),
+            self.profiles.len()
+        );
     }
 
     pub fn device(&self) -> &str {
@@ -193,6 +216,12 @@ impl Engine {
             config["path"] = json!(path);
             config["artifact"] = meta;
             config["reused"] = json!(false);
+            log::debug!(
+                "Resolved {} on {} with {}",
+                config["profile"],
+                self.device,
+                config["module"]
+            );
             return Ok((backend, config));
         }
         Err(format!(
@@ -233,10 +262,15 @@ impl Engine {
         };
         r.update(config.clone())?;
         self.active = Some(r);
+        log::info!("Loaded {} with {}", config["profile"], config["module"]);
         Ok(config)
     }
     pub fn eject(&mut self) -> bool {
-        self.active.take().is_some()
+        let released = self.active.take().is_some();
+        if released {
+            log::info!("Released the resident model");
+        }
+        released
     }
     pub fn info(&self) -> Result<Value> {
         self.active
@@ -274,6 +308,7 @@ impl Engine {
             Some(changes) => self.resolve(changes)?,
             None => self.info()?,
         };
+        log::debug!("Starting generation with {}", config["profile"]);
         let mut body = req.clone();
         body["validate"] = json!(false);
         self.active

@@ -40,7 +40,7 @@ fn answer(path: &str) -> Result<String> {
 
 Use one thread per engine. `inspect` reads metadata and the tensor directory. `load` prepares weights, returning the selected [module and profile](../docs/architecture/selection.md). Repeating the same path keeps the model resident and returns `reused: true`. Replacement checks the next file, template and settings and releases the previous weights before allocating the next set. A device allocation failure leaves the engine empty. `eject` returns true when it releases a resident. Dropping the engine also releases it.
 
-Install trusted native libraries. They run with the application's memory and permissions. `Engine::from_paths` takes an explicit set of files or directories. A new discovery sees libraries installed since the previous discovery. A resident owns its library through the final callback and resource release.
+Install trusted native libraries. They run with the application's memory and permissions. `Engine::from_paths` takes an explicit set of files or directories. Call `refresh` to rescan installation directories and model profiles while the current model keeps its original settings. Eject a resident before replacing its own library on disk. A subsequent load can select the new code. A resident owns its library through the final callback and resource release.
 
 ## Settings and generation
 
@@ -54,3 +54,7 @@ Install trusted native libraries. They run with the application's memory and per
 ## Controlling a separate process
 
 Enable the optional `service` feature for a [local administration client](../control/README.md). The default SDK links the inference interface only.
+
+## Logging
+
+Use the host application’s Rust `log` subscriber. Select `info` to observe model loads and releases, or `debug` for selection and request boundaries. The application owns formatting and output.
