@@ -34,3 +34,4 @@ Add the note and its index entry with the change. Preserve previous decisions an
 - [Define the bytes used to identify a GGUF profile](2026-12-20-header-identity.md)
 - [Clarify the lifetime of generation state and shared settings](2026-12-20-daemon-sessions.md)
 - [Explain how a GPU weight layout is reused](2026-12-20-weight-preparation.md)
+- [Name the graphical client proposal after its subject](2026-12-20-graphical-client.md)
