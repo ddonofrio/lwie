@@ -31,3 +31,8 @@ lefthook-local.yml
 .vscode/
 __pycache__/
 *.pyc
+
+# Local experiments and raw evidence
+/benchmarks/experiments/
+/benchmarks/.venv/
+/.ruff_cache/
