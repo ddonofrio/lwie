@@ -58,7 +58,7 @@ def validate(files):
             require(str(p.with_name('README.md')), path)
         if NOTE.fullmatch(path):
             require('.agents/notes/README.md', path)
-        if re.fullmatch(r'modules/[^/]+/[^/]+/Cargo.toml', path):
+        if re.fullmatch(r'modules/[^/]+/[^/]+/(?:plugin/|compute/)?Cargo.toml', path):
             for name in ['README.md', 'DEVELOPMENT.md']:
                 if str(p.with_name(name)) not in files:
                     errors.append(f'Add {p.with_name(name)}')

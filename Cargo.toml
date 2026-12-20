@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["module-api"]
+members = ["module-api", "modules/apple-m5-pro/qwen3.5/plugin"]
 exclude = ["modules/apple-m5-pro/qwen3.5/compute"]
 
 [workspace.package]
@@ -12,3 +12,4 @@ publish = false
 [workspace.dependencies]
 serde_json = { version = "1", features = ["preserve_order"] }
 serde = { version = "1", features = ["derive"] }
+lwie-module-api = { path = "module-api" }

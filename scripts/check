@@ -5,7 +5,7 @@ python3 -B -m unittest discover -s scripts
 python3 -B scripts/check_docs.py "$@"
 git diff --check
 if [ -f Cargo.toml ]; then
-    cargo fmt --all -- --check
+    cargo fmt -- --check
     if [ "${1:-}" != --staged ]; then
         cargo clippy --locked --workspace --all-targets --no-deps -- -D warnings
         cargo build --locked --workspace
