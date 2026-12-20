@@ -2612,3 +2612,7 @@ impl MtpHead {
         Ok(())
     }
 }
+
+#[cfg(feature = "bench-mtp")]
+#[path = "fixed_mtp.rs"]
+pub mod fixed;

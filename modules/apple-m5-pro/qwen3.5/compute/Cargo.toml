@@ -33,3 +33,4 @@ sequences = ["speculative"]
 mtp = ["speculative"]
 
 sampling = ["vocab-prune"]
+bench-mtp = ["mtp", "sequences"]

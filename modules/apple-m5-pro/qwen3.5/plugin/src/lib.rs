@@ -8,6 +8,8 @@ mod metal;
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Settings {
+    #[cfg(feature = "bench-mtp")]
+    mtp_head: String,
     context: usize,
     prefill: String,
     prefill_attention: String,
@@ -19,7 +21,7 @@ struct Settings {
 }
 
 fn options() -> Value {
-    json!({
+    let value = json!({
         "context":{"default":102400,"minimum":2,"maximum":262144,"scope":"load","help":"Context capacity in tokens (2 to 262144)"},
         "prefill":{"default":"fp16","enum":["fp16","hybrid","blocked","scalar"],"scope":"load","help":"Prompt processing: fp16, hybrid, blocked or scalar"},
         "prefill_width":{"default":0,"enum":[0,1024,2048,4096],"scope":"load","help":"Wide prompt block in tokens: 0 selects automatically, or 1024, 2048, 4096"},
@@ -28,7 +30,15 @@ fn options() -> Value {
         "attention":{"default":"chunked","enum":["chunked","legacy"],"scope":"session","help":"Decode attention: chunked or legacy"},
         "attention_matrix":{"default":"auto","choices":["auto","lanes:N","from:N","always","off"],"threshold_minimum":1,"scope":"session","help":"Matrix reader: auto, lanes:N, from:N, always or off"},
         "kv_sharing":{"default":"auto","choices":["auto","auto:N","always","off"],"threshold_minimum":1,"scope":"session","help":"Legacy K/V reader: auto, auto:N, always or off"}
-    })
+    });
+    #[cfg(feature = "bench-mtp")]
+    {
+        let mut value = value;
+        value["mtp_head"] = json!({"default":"","scope":"load","help":"GGUF prediction head for fixed-depth measurement"});
+        value
+    }
+    #[cfg(not(feature = "bench-mtp"))]
+    value
 }
 fn settings(v: &Value) -> Result<Settings> {
     let mut defaults = options();

@@ -131,10 +131,14 @@ static void trial(const json &job, const json &observed, const llama_vocab *voca
     std::cout << result << std::endl;
 }
 
+#include "mtp.hpp"
+
 int main() try {
     json job;
     std::cin >> job;
-    check(job.at("decoding")=="greedy" && job.at("mtp")==false, "Use greedy decoding and MTP off");
+    bool mtp=job.at("mtp");
+    check(job.at("decoding")=="greedy", "Use greedy decoding");
+    if(mtp)check(job.at("concurrency")==1 && job.at("draft_depth")==4,"MTP requires one sequence and four draft tokens");
     auto config = job.at("configuration");
     std::vector<Lane> lanes;
     for (const auto &name : job.at("input_files")) {
@@ -150,10 +154,14 @@ int main() try {
     llama_backend_init();
     auto mp = llama_model_default_params();
     mp.n_gpu_layers = 999;
+    mp.load_mtp=mtp;
+    // The pinned combined GGUF contains the target plus the verified 15 tensors.
+    std::string path=mtp?job.at("draft_model").at("path"):job.at("model");
     auto model = std::unique_ptr<llama_model, decltype(&llama_model_free)>(
-        llama_model_load_from_file(job.at("model").get<std::string>().c_str(), mp), llama_model_free);
+        llama_model_load_from_file(path.c_str(), mp), llama_model_free);
     check(bool(model), "Model load");
     auto cp = llama_context_default_params();
+    cp.n_rs_seq=mtp?4:0;
     cp.n_seq_max = uint32_t(lanes.size());
     cp.n_ctx = cp.n_seq_max*job.at("context_capacity").get<uint32_t>();
     cp.n_batch = config.at("batch");
@@ -167,6 +175,8 @@ int main() try {
     auto batch = std::unique_ptr<llama_batch_ext, decltype(&llama_batch_ext_free)>(
         llama_batch_ext_init(ctx.get()), llama_batch_ext_free);
     check(bool(batch), "Batch allocation");
+    std::unique_ptr<Head> head;
+    if(mtp)head=std::make_unique<Head>(model.get(),ctx.get(),cp);
     ns load_ns = now()-load;
     config["batch"]=llama_n_batch(ctx.get());
     config["microbatch"]=llama_n_ubatch(ctx.get());
@@ -182,7 +192,16 @@ int main() try {
         {"clock","CLOCK_MONOTONIC"},{"selection",job.at("explicit").get<bool>()?"explicit":"automatic"},
         {"draft_depth",0},{"draft_model",nullptr},{"options",{{"gpu_layers",999},{"flash_attention",true}}},
         {"dispatch",{{"threads_batch",llama_n_threads_batch(ctx.get())},{"sequences",llama_n_seq_max(ctx.get())}}}};
-    for (bool reset : {false,true}) trial(job,observed,llama_model_get_vocab(model.get()),ctx.get(),batch.get(),lanes,reset,load_ns);
+    if(mtp){
+        observed["draft_model"]=job.at("draft_model");
+        observed["draft_depth"]=common_speculative_n_max(head->spec.get());
+        observed["dispatch"]["draft_path"]="draft-mtp";
+    }
+    for (bool reset : {false,true}) {
+        if(mtp)mtp_trial(job,observed,llama_model_get_vocab(model.get()),ctx.get(),*head,lanes[0].prompt,reset,load_ns);
+        else trial(job,observed,llama_model_get_vocab(model.get()),ctx.get(),batch.get(),lanes,reset,load_ns);
+    }
+    head.reset();
     batch.reset();
     ctx.reset();
     model.reset();

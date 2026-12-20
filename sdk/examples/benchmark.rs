@@ -19,8 +19,15 @@ fn now() -> u64 {
 }
 
 fn input(job: &Value) -> Result<Vec<u32>> {
-    if job["concurrency"] != 1 || job["mtp"] != false || job["decoding"] != "greedy" {
-        return Err("This adapter measures one greedy sequence with MTP off".into());
+    if job["concurrency"] != 1
+        || (job["mtp"] != false
+            && (job["draft_depth"] != 4 || job["draft_model"]["path"].as_str().is_none()))
+        || job["decoding"] != "greedy"
+    {
+        return Err(
+            "This adapter measures one greedy sequence, optionally with a four-token MTP head"
+                .into(),
+        );
     }
     let file = job["input_files"][0].as_str().ok_or("Supply input IDs")?;
     let ids: Vec<u32> = serde_json::from_slice(&std::fs::read(file).map_err(|e| e.to_string())?)
@@ -45,6 +52,10 @@ fn main() -> Result<()> {
         json!({})
     };
     let n = job["output_tokens"].as_u64().ok_or("Output budget")? as usize;
+    let mtp = job["mtp"] == true;
+    if mtp {
+        args["mtp_head"] = job["draft_model"]["path"].clone();
+    }
     args["context"] = job["context_capacity"].clone();
     args["max_tokens"] = json!(n);
     args["temperature"] = json!(0.0);
@@ -63,12 +74,12 @@ fn main() -> Result<()> {
         .as_object()
         .ok_or("Missing module descriptor")?
     {
-        if spec["owner"] == "module" && key != "context" {
+        if spec["owner"] == "module" && key != "context" && key != "mtp_head" {
             options[key] = info["settings"][key].clone();
         }
     }
     let generation = json!({"profile":info["profile"],"sampler_order":["greedy"],"parameters":{"temperature":info["settings"]["temperature"]},"seed":info["settings"]["seed"],"stopping":"eog-or-budget"});
-    let observed = json!({"options":options,"decoding":"greedy","generation":generation,"draft_model":null,"draft_depth":0,
+    let observed = json!({"options":options,"decoding":"greedy","generation":generation,"draft_model":job["draft_model"],"draft_depth":if mtp {4} else {0},
         "clock":"CLOCK_MONOTONIC","selection":if explicit {"explicit"} else {"automatic"},
         "configuration":job["configuration"],"settings":info["settings"],"module":info["module"],"ready":info["device"],
         "dispatch":{"batch":"module-selected","microbatch":"module-selected","threads":1,"cache_precision":"f16","prefill":info["settings"]["prefill"],"prefix_reuse":false,"lookup":false,"speculation":"off"}});
@@ -90,17 +101,24 @@ fn main() -> Result<()> {
         for v in bytes {
             write!(hex, "{v:02x}").unwrap();
         }
-        let request = json!({"request_id":"r0","arrival_ns":start,
+        let mut request = json!({"request_id":"r0","arrival_ns":start,
             "prefill_start_ns":native["prefill_start_ns"],"prefill_end_ns":native["prefill_end_ns"],
             "first_token_ns":times.first(),"last_token_ns":times.last(),"delivery_end_ns":end,
             "actual_input":stats["prompt_tokens"],"actual_output":stats["completion_tokens"],
             "context_capacity":stats["device"]["context"],"occupied_at_first":stats["prompt_tokens"],
             "cache_hits":0,"token_times_ns":times});
+        let enabled = stats["mtp_steps"].is_array();
+        if enabled {
+            request["mtp_steps"] = stats["mtp_steps"].clone();
+        }
+        if enabled != mtp {
+            return Err("MTP activation differs from request".into());
+        }
         println!(
             "{}",
             json!({"visit":if reset {"reset"}else{"first"},"batch_start_ns":start,"batch_end_ns":end,
             "requests":[request],"outputs":[{"ids":output,"bytes_hex":hex}],"clock_origin":"host monotonic",
-            "load_ns":(!reset).then_some(load_ns),"reset_ns":native["reset_ns"],"mtp_enabled":false,
+            "load_ns":(!reset).then_some(load_ns),"reset_ns":native["reset_ns"],"mtp_enabled":enabled,
             "gpu_allocated_bytes":stats["device"]["metal_bytes"],"observed":observed})
         );
     }

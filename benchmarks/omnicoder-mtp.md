@@ -37,3 +37,18 @@ The two original models share 398 of the 427 target payloads. The other 29 are F
 ## Scope of the evidence
 
 The 18 December implementation used LWIE's head reader with the full Qwen file and stock llama.cpp b13368 with the combined file. That LWIE run also allowed suffix lookup. The stock run selected its draft length per case. These observations establish how to supply the weights. The standard measurement calls for MTP alone, four draft tokens per full step, and separate counts for accepted drafts, corrections and bonus tokens. Report new measurements under their own protocol and keep file identity, adapter support and measured performance as separate checks.
+
+## Measure four-token proposals
+
+The benchmark-only module build enables the fixed-depth path. From the project root build the [public SDK adapter](../sdk/examples/benchmark.rs) and [native module](../modules/apple-m5-pro/qwen3.5/plugin/README.md) together.
+
+```sh
+cargo build --locked --release --features lwie-module-qwen35/bench-mtp \
+  -p lwie-module-qwen35 -p lwie --example benchmark --lib
+```
+
+Use the [stock build command](README.md#native-adapters) with the matching `libllama-common` shared library. Both arms keep the target in the model field. For the enabled arms set `mtp` to true and `draft_depth` to 4. Pin the path and SHA-256 of `nextn-only.gguf` in the LWIE arm's `draft_model` field. In the stock arm pin `omnicoder-mtp.gguf` there. Each process loads one target. The stock [draft adapter](adapters/mtp.hpp) opens the combined file once, requests the built-in head and uses stock sequence rollback. LWIE [verifies each proposal](../modules/apple-m5-pro/qwen3.5/compute/src/fixed_mtp.rs) using its existing greedy pass, automatic prompt policy and context vocabulary with a 16,384-row prefix.
+
+The first emitted ID is the target's anchor. Each step submits four drafts or the remaining output budget, whichever is smaller. A fully accepted step can emit one additional target token. At the first disagreement the target supplies a correction. The ledger records both categories separately. Verify that accepted drafts plus additional tokens and corrections equal the output count after the anchor. Include rollback and catch-up in the cost of the submission that performs them. For the final LWIE step charge the final state update to verification.
+
+The benchmark feature leaves the ordinary module build and model profile intact. A short native check using 18 input IDs and 16 output IDs exercised both visits with each engine. Both MTP paths proposed 29 drafts and accepted eight in each visit. All 16 IDs and decoded bytes matched ordinary greedy output. This fixture verifies execution and counting only.

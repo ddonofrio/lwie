@@ -10,3 +10,5 @@ See [development](DEVELOPMENT.md) for the local test matrix. This private Rust p
 The feature set in the [manifest](Cargo.toml) compiles tiled and split feed-forward weights, FP16 K/V storage, matrix attention, prepared recurrent gates, FP16 prompt operations and exact vocabulary selection. Runtime selection depends on the request shape.
 
 The native model owns its wide prompt block selection and chunked reader. Its setters retain the same automatic width and reader selection for the default configuration. The [module controls](../plugin/README.md#model-local-tuning) provide explicit choices to each instance.
+
+The optional [four-draft measurement loop](src/fixed_mtp.rs) uses the existing verification and rollback primitives. The [prediction protocol](../../../../benchmarks/omnicoder-mtp.md#measure-four-token-proposals) specifies how it receives weights and accounts for proposals.

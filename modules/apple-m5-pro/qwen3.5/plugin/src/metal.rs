@@ -36,6 +36,8 @@ pub struct State {
     bpe: ByteBpe,
     specials: Specials,
     used: bool,
+    #[cfg(feature = "bench-mtp")]
+    head: Option<compute::native_model::mtp::MtpHead>,
 }
 
 fn bad(msg: &str) -> io::Error {
@@ -167,6 +169,15 @@ impl State {
         let specials = Specials::from_gguf(&data);
         let bpe = ByteBpe::from_gguf(data)?;
         let mut model = NativeModel::load(reader, len, s.context)?;
+        #[cfg(feature = "bench-mtp")]
+        let head = if s.mtp_head.is_empty() {
+            None
+        } else {
+            model.enable_speculation()?;
+            let mut head = compute::native_model::mtp::MtpHead::load(&model, &s.mtp_head)?;
+            head.set_variants(&[compute::mtp::DraftVocab::Context(16384)])?;
+            Some(head)
+        };
         model.set_prefill_width(s.prefill_width)?;
         match s.prefill.as_str() {
             "fp16" => model.set_fp16_prefill(true)?,
@@ -179,6 +190,8 @@ impl State {
             bpe,
             specials,
             used: false,
+            #[cfg(feature = "bench-mtp")]
+            head,
         })
     }
 
@@ -243,6 +256,16 @@ impl State {
                 "Supply a nonempty prompt and fit the output limit within the context",
             ));
         }
+        #[cfg(feature = "bench-mtp")]
+        if self.head.is_some()
+            && (params.temperature != 0.0
+                || req["native_timing"] != true
+                || input.len() + max > self.model.capacity())
+        {
+            return Err(bad(
+                "Use greedy native MTP measurement and reserve the full output budget",
+            ));
+        }
         self.model
             .set_sampling((params.temperature > 0.).then_some(params))?;
         self.model
@@ -263,6 +286,44 @@ impl State {
         }
         self.used = true;
         let prefill_start = native_phase_clock(measured);
+        #[cfg(feature = "bench-mtp")]
+        if let Some(head) = &mut self.head {
+            use compute::native_model::mtp::{fixed, prefill_with_head_as, PrefillHead};
+            let first = prefill_with_head_as(&mut self.model, head, input, PrefillHead::Auto)?;
+            let finish = native_phase_clock(true).unwrap();
+            let begin = prefill_start.unwrap();
+            let mut count = 0;
+            let mut reason = "length";
+            let mut deliver = |id| {
+                count += 1;
+                let stop = qwen35::ends_generation(id, self.bpe.eos());
+                let bytes = if stop {
+                    Vec::new()
+                } else {
+                    self.specials.decode(&self.bpe, id)?
+                };
+                if !emit.token(id, &bytes) {
+                    reason = "cancelled";
+                    return Ok(false);
+                }
+                if stop {
+                    reason = "stop";
+                    return Ok(false);
+                }
+                Ok(true)
+            };
+            let steps = if deliver(first)? {
+                fixed::run(&mut self.model, head, input, first, max - 1, deliver)?
+            } else {
+                Vec::new()
+            };
+            let rows: Vec<_>=steps.into_iter().map(|s|json!({"depth":s.proposed,"proposed":s.proposed,"accepted":s.accepted,"rejected":s.proposed-s.accepted,"bonus":s.bonus,"fallback":s.fallback,"draft_ns":s.draft_ns,"verify_ns":s.verify_ns})).collect();
+            return Ok(
+                json!({"prompt_tokens":input.len(),"completion_tokens":count,"finish_reason":reason,
+                "device":self.status(),"mtp_steps":rows,
+                "native_timing":{"prefill_start_ns":begin,"prefill_end_ns":finish,"reset_ns":reset_start.map_or(0, |t| begin-t)}}),
+            );
+        }
         let mut id = self.model.greedy(input)?;
         let prefill_end = native_phase_clock(measured);
         let mut count = 0;

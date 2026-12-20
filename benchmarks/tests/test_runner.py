@@ -62,3 +62,39 @@ class Runner(unittest.TestCase):
         import os
 
         self.assertGreater(sample(os.getpid()), 0)
+
+
+class DraftAdapter(unittest.TestCase):
+    def test_native_step_totals(self):
+        from tools.runner import native_counters
+
+        steps = [
+            dict(
+                depth=4,
+                proposed=4,
+                accepted=2,
+                rejected=2,
+                bonus=0,
+                fallback=1,
+                draft_ns=12,
+                verify_ns=21,
+            ),
+            dict(
+                depth=2,
+                proposed=2,
+                accepted=2,
+                rejected=0,
+                bonus=0,
+                fallback=0,
+                draft_ns=9,
+                verify_ns=19,
+            ),
+        ]
+        counts = native_counters(steps, 4)
+        self.assertEqual(counts["draft_tokens_accepted"], 4)
+        self.assertEqual(counts["draft_tokens_proposed"], 6)
+        self.assertEqual(counts["verification_steps"], 2)
+        self.assertEqual(counts["verification_time_ns"], 40)
+        self.assertEqual(counts["fallback_tokens"], 1)
+        with self.assertRaises(ValueError):
+            native_counters(steps, 0)

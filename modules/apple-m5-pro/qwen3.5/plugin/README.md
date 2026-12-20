@@ -17,3 +17,5 @@ Use `prefill_width` at load to select the wide prompt block. Zero preserves auto
 ## Native measurements
 
 A prepared SDK request with `native_timing: true` captures the start and end of the synchronous prompt submission and the cost of native reset on the host monotonic clock. For this module the Metal submission includes the final vocabulary projection and fused greedy selection. The interval ends on return from that operation, before text decoding and delivery. The [benchmark adapter](../../../../sdk/examples/benchmark.rs) measures the subsequent delivery boundary independently. Ordinary generation keeps phase timing disabled.
+
+The optional `bench-mtp` feature supports [fixed-depth prediction trials](../../../../benchmarks/omnicoder-mtp.md#measure-four-token-proposals). The measured load takes a verified `mtp_head` path. The default empty value runs ordinary inference. The head path requires greedy decoding and the native timing request.

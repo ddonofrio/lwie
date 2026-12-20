@@ -27,3 +27,5 @@ The [runner](tools/runner.py) verifies the full model, executable and library ha
 ## Unavailable cases
 
 Freeze a reference file with `ids` and `bytes_hex` for every runnable lane. When every arm in a case has a predeclared capability reason, a hashed file with `{"unavailable":"reason"}` can record why a reference would require unsupported execution. Preserve the input IDs for that case. A comparative point requires a qualifying candidate. The coverage file identifies an isolated control, a missing arm or an unavailable metric.
+
+For [fixed-depth MTP](omnicoder-mtp.md#measure-four-token-proposals) an adapter can supply raw `mtp_steps` per request. The runner computes totals, checks depth and reconciles every output after the anchor. Pin the actual head container for each engine. Record draft and verification durations on each submission, including the final truncated proposal.

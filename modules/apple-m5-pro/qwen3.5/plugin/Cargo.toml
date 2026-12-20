@@ -17,3 +17,6 @@ serde.workspace = true
 compute = { package = "lwie-qwen35-metal", path = "../compute" }
 sha2 = "0.10"
 libc = "0.2"
+
+[features]
+bench-mtp = ["compute/bench-mtp"]
