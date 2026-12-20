@@ -1,0 +1,198 @@
+//! Synchronous native module boundary. Rust allocations stay with their owner.
+
+use serde_json::{json, Value};
+use std::ffi::c_void;
+use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::{ptr, slice};
+
+pub type Result<T> = std::result::Result<T, String>;
+#[derive(serde::Serialize, serde::Deserialize)]
+struct Reply(Result<Value>);
+
+pub type Output<'a> = dyn FnMut(u32, &[u8]) -> bool + 'a;
+
+pub trait Module: Sized {
+    fn describe() -> Value;
+    fn probe(path: &str) -> Result<Value>;
+    fn load(path: &str, settings: &Value) -> Result<Self>;
+    fn status(&self) -> Value {
+        json!({})
+    }
+    fn run(&mut self, request: &Value, ids: &[u32], emit: &mut Emit<'_>) -> Result<Value>;
+}
+
+/// V1 sends one JSON control record per operation. Token IDs use a borrowed
+/// array, and output tokens reach the host synchronously as raw bytes.
+#[repr(C)]
+pub struct Frame {
+    handle: *mut c_void,
+    command: *const u8,
+    length: usize,
+    ids: *const u32,
+    count: usize,
+    context: *mut c_void,
+    output: unsafe extern "C" fn(*mut c_void, u32, *const u8, usize) -> bool,
+    finish: unsafe extern "C" fn(*mut c_void, *const u8, usize),
+}
+
+pub type Entry = unsafe extern "C" fn(*mut Frame);
+pub const SYMBOL: &[u8] = b"lwie_module_v1\0";
+
+pub struct Emit<'a>(&'a Frame);
+
+impl Emit<'_> {
+    pub fn token(&mut self, id: u32, bytes: &[u8]) -> bool {
+        // SAFETY: the host's context and callbacks remain live for this call.
+        unsafe { (self.0.output)(self.0.context, id, bytes.as_ptr(), bytes.len()) }
+    }
+}
+
+fn dispatch<M: Module>(frame: &mut Frame) -> Result<Value> {
+    // SAFETY: entry provides valid borrowed input for the entire call.
+    let bytes = unsafe { slice::from_raw_parts(frame.command, frame.length) };
+    let request: Value = serde_json::from_slice(bytes).map_err(|e| e.to_string())?;
+    let path = || request["path"].as_str().ok_or("Supply a model path");
+    let handle = frame.handle.cast::<M>();
+    match request["op"].as_str() {
+        Some("describe") => Ok(M::describe()),
+        Some("probe") => M::probe(path()?),
+        Some("load") if handle.is_null() => {
+            let model = M::load(path()?, &request["settings"])?;
+            let info = model.status();
+            frame.handle = Box::into_raw(Box::new(model)).cast();
+            Ok(info)
+        }
+        Some("load") => Err("Release the resident instance first".into()),
+        Some("close") => {
+            if !handle.is_null() {
+                frame.handle = ptr::null_mut();
+                // SAFETY: this module allocated the unique handle in load.
+                unsafe { drop(Box::from_raw(handle)) };
+            }
+            Ok(Value::Null)
+        }
+        Some("run") if handle.is_null() => Err("Load a model first".into()),
+        Some("run") => {
+            // SAFETY: the owner serializes calls and retains input IDs until return.
+            let (model, ids) =
+                unsafe { (&mut *handle, slice::from_raw_parts(frame.ids, frame.count)) };
+            model.run(&request, ids, &mut Emit(frame))
+        }
+        _ => Err("Unknown module operation".into()),
+    }
+}
+
+/// # Safety
+/// The caller supplies one exclusive, initialized frame and a handle from this module.
+#[doc(hidden)]
+pub unsafe fn serve<M: Module>(raw: *mut Frame) {
+    // SAFETY: the caller keeps the frame alive until finish returns.
+    let frame = unsafe { &mut *raw };
+    let result = catch_unwind(AssertUnwindSafe(|| dispatch::<M>(frame)))
+        .unwrap_or_else(|_| Err("Module panicked".into()));
+    let response = serde_json::to_vec(&Reply(result)).expect("JSON response");
+    // SAFETY: the callback consumes all bytes synchronously.
+    unsafe { (frame.finish)(frame.context, response.as_ptr(), response.len()) }
+}
+
+#[macro_export]
+macro_rules! export_module {
+    ($implementation:ty) => {
+        /// # Safety
+        /// The SDK owns the frame and serializes access to its instance.
+        #[no_mangle]
+        pub unsafe extern "C" fn lwie_module_v1(frame: *mut $crate::Frame) {
+            // SAFETY: this is the versioned entry point for this implementation.
+            unsafe { $crate::serve::<$implementation>(frame) }
+        }
+    };
+}
+
+struct Receiver<'a> {
+    output: &'a mut Output<'a>,
+    response: Option<Result<Value>>,
+    panicked: bool,
+}
+
+unsafe extern "C" fn output(raw: *mut c_void, id: u32, data: *const u8, len: usize) -> bool {
+    // SAFETY: call supplied the Receiver and the module borrows the token bytes.
+    let (receiver, bytes) = unsafe {
+        (
+            &mut *raw.cast::<Receiver<'_>>(),
+            slice::from_raw_parts(data, len),
+        )
+    };
+    catch_unwind(AssertUnwindSafe(|| (receiver.output)(id, bytes))).unwrap_or_else(|_| {
+        receiver.panicked = true;
+        false
+    })
+}
+unsafe extern "C" fn finish(raw: *mut c_void, data: *const u8, len: usize) {
+    // SAFETY: response bytes and receiver are live through this callback.
+    let (receiver, bytes) = unsafe {
+        (
+            &mut *raw.cast::<Receiver<'_>>(),
+            slice::from_raw_parts(data, len),
+        )
+    };
+    receiver.response = Some(
+        serde_json::from_slice::<Reply>(bytes)
+            .map(|r| r.0)
+            .unwrap_or_else(|e| Err(e.to_string())),
+    );
+}
+
+/// A single owner of one module handle. Calls require exclusive access.
+pub struct Instance {
+    entry: Entry,
+    handle: *mut c_void,
+}
+
+impl Instance {
+    /// # Safety
+    /// The caller must retain a trusted V1 library through the drop of this object.
+    pub unsafe fn new(entry: Entry) -> Self {
+        Self {
+            entry,
+            handle: ptr::null_mut(),
+        }
+    }
+
+    pub fn control(&mut self, request: &Value) -> Result<Value> {
+        self.call(request, &[], &mut |_, _| true)
+    }
+
+    pub fn call(&mut self, request: &Value, ids: &[u32], sink: &mut Output<'_>) -> Result<Value> {
+        let command = serde_json::to_vec(request).map_err(|e| e.to_string())?;
+        let mut receiver = Receiver {
+            output: sink,
+            response: None,
+            panicked: false,
+        };
+        let mut frame = Frame {
+            handle: self.handle,
+            command: command.as_ptr(),
+            length: command.len(),
+            ids: ids.as_ptr(),
+            count: ids.len(),
+            context: ptr::from_mut(&mut receiver).cast(),
+            output,
+            finish,
+        };
+        // SAFETY: self owns the handle, local arrays and receiver outlive the call.
+        unsafe { (self.entry)(&mut frame) };
+        self.handle = frame.handle;
+        if receiver.panicked {
+            return Err("Token callback panicked".into());
+        }
+        receiver.response.ok_or("Missing module response")?
+    }
+}
+
+impl Drop for Instance {
+    fn drop(&mut self) {
+        if !self.handle.is_null() {
+            let _ = self.control(&json!({"op":"close"}));
+        }
+    }
+}

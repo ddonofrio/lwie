@@ -35,6 +35,7 @@ The first target pairs Qwen3.5 with Apple M5 Pro, starting with OmniCoder-9B Q8_
 | [Development](DEVELOPMENT.md) | Making and reviewing a change |
 | [Agent instructions](AGENTS.md) | Working with a coding agent |
 | [Project records](.agents/README.md) | Finding the reasons and checks behind a change |
+| [module-api](module-api/README.md) | Native interface for dynamically loaded modules |
 | [Checks](scripts/README.md) | Verifying a change locally |
 | [Review template](.github/README.md) | Preparing a pull request |
 

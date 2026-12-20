@@ -1,0 +1,14 @@
+[workspace]
+resolver = "2"
+members = ["module-api"]
+exclude = ["modules/apple-m5-pro/qwen3.5/compute"]
+
+[workspace.package]
+version = "0.0.1"
+edition = "2021"
+license = "AGPL-3.0-only"
+publish = false
+
+[workspace.dependencies]
+serde_json = { version = "1", features = ["preserve_order"] }
+serde = { version = "1", features = ["derive"] }

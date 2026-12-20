@@ -14,3 +14,4 @@ Add the note and its index entry with the change. Preserve previous decisions an
 - [Document performance research for module authors](2026-12-20-research.md)
 - [Add local checks, Git hooks and CI](2026-12-20-checks.md)
 - [Establish the Qwen3.5 compute library](2026-12-20-compute.md)
+- [Establish the native module interface](2026-12-20-module-api.md)
