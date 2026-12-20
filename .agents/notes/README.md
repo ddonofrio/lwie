@@ -21,3 +21,4 @@ Add the note and its index entry with the change. Preserve previous decisions an
 - [Separate local service control from inference](2026-12-20-service-control.md)
 - [Serve text through the local daemon](2026-12-20-local-daemon.md)
 - [Start a local model and attach a console](2026-12-20-terminal-client.md)
+- [Preserve the active model through configuration checks](2026-12-20-preflight.md)

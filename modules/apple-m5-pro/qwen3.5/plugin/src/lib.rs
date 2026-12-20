@@ -18,12 +18,12 @@ struct Settings {
 
 fn options() -> Value {
     json!({
-        "context":{"default":102400,"scope":"load","help":"Context capacity in tokens (2 to 262144)"},
-        "prefill":{"default":"fp16","scope":"load","help":"Prompt processing: fp16, hybrid, blocked or scalar"},
-        "prefill_attention":{"default":"auto","scope":"session","help":"Prompt attention: auto, auto:N, query or block"},
-        "attention":{"default":"chunked","scope":"session","help":"Decode attention: chunked or legacy"},
-        "attention_matrix":{"default":"auto","scope":"session","help":"Matrix reader: auto, lanes:N, from:N, always or off"},
-        "kv_sharing":{"default":"auto","scope":"session","help":"Legacy K/V reader: auto, auto:N, always or off"}
+        "context":{"default":102400,"minimum":2,"maximum":262144,"scope":"load","help":"Context capacity in tokens (2 to 262144)"},
+        "prefill":{"default":"fp16","enum":["fp16","hybrid","blocked","scalar"],"scope":"load","help":"Prompt processing: fp16, hybrid, blocked or scalar"},
+        "prefill_attention":{"default":"auto","choices":["auto","auto:N","query","block"],"threshold_minimum":1,"scope":"session","help":"Prompt attention: auto, auto:N, query or block"},
+        "attention":{"default":"chunked","enum":["chunked","legacy"],"scope":"session","help":"Decode attention: chunked or legacy"},
+        "attention_matrix":{"default":"auto","choices":["auto","lanes:N","from:N","always","off"],"threshold_minimum":1,"scope":"session","help":"Matrix reader: auto, lanes:N, from:N, always or off"},
+        "kv_sharing":{"default":"auto","choices":["auto","auto:N","always","off"],"threshold_minimum":1,"scope":"session","help":"Legacy K/V reader: auto, auto:N, always or off"}
     })
 }
 fn settings(v: &Value) -> Result<Settings> {
@@ -96,6 +96,12 @@ impl Module for Qwen {
         {
             Err(format!("{path} requires Apple M5 Pro on macOS"))
         }
+    }
+    fn validate(options: &Value, template: &str) -> Result<()> {
+        if !matches!(template, "qwen35" | "qwen35-merged-system") {
+            return Err("Select a supported Qwen3.5 chat template".into());
+        }
+        settings(options).map(|_| ())
     }
     fn load(path: &str, options: &Value) -> Result<Self> {
         let s = settings(options)?;

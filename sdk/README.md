@@ -38,7 +38,7 @@ fn answer(path: &str) -> Result<String> {
 
 ## Lifetime
 
-Use one thread per engine. `inspect` reads metadata and the tensor directory. `load` prepares weights, returning the selected [module and profile](../docs/architecture/selection.md). Repeating the same path keeps the model resident and returns `reused: true`. Replacement checks the next file and releases the previous weights before allocating the next set. A device allocation failure leaves the engine empty. `eject` returns true when it releases a resident. Dropping the engine also releases it.
+Use one thread per engine. `inspect` reads metadata and the tensor directory. `load` prepares weights, returning the selected [module and profile](../docs/architecture/selection.md). Repeating the same path keeps the model resident and returns `reused: true`. Replacement checks the next file, template and settings and releases the previous weights before allocating the next set. A device allocation failure leaves the engine empty. `eject` returns true when it releases a resident. Dropping the engine also releases it.
 
 Install trusted native libraries. They run with the application's memory and permissions. `Engine::from_paths` takes an explicit set of files or directories. A new discovery sees libraries installed since the previous discovery. A resident owns its library through the final callback and resource release.
 
@@ -47,6 +47,7 @@ Install trusted native libraries. They run with the application's memory and per
 - `info` returns settings, sources, option descriptions, hardware, device allocation at load, module version and profile identity. `export` writes this snapshot to a JSON file.
 - `load(path, &json!({"context": 8192}))` selects capacity at preparation time. Use `eject` before changing a load setting on the same path.
 - `set(&json!({"top_k": 32}))` updates the session atomically. `reset` restores the original load settings. The `overrides` object applies to just one request.
+- `resolve(&json!({"top_k": 24}))` returns the effective configuration for a prospective request with each override marked as a request source. Each setting describes its type, scope and default. Numeric limits and module choices accompany the descriptions. With penalties enabled, keep `top_k + penalty_last_n` at or below 128.
 - `run` accepts one text conversation, a raw `prompt` string or a borrowed slice of token IDs. Supply the full history for each conversation. Return `true` to continue from the token callback and `false` to cancel. Decode complete UTF-8 sequences across token boundaries. The result gives token counts, finish reason and device state.
 - The [measurement example](examples/measure.rs) compares two consecutive requests against a JSON array of expected IDs. Use it with a separate JSON array of input IDs and the same GGUF used to create the reference.
 

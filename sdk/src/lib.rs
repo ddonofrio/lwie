@@ -187,6 +187,9 @@ impl Engine {
             }
             let mut config = configuration(&manifest, profile)?;
             apply(&mut config, changes, "load")?;
+            backend.instance.control(&json!({"op":"validate","settings":select(&config,"module"),"template":config["template"]}))?;
+            config["library"] = json!(backend.path);
+            config["engine_version"] = json!(env!("CARGO_PKG_VERSION"));
             config["path"] = json!(path);
             config["artifact"] = meta;
             config["reused"] = json!(false);
@@ -257,14 +260,20 @@ impl Engine {
         let r = self.active.as_mut().ok_or("Load a model first")?;
         r.update(r.initial.clone())
     }
+    /// Resolve a request snapshot with the same precedence as generation.
+    pub fn resolve(&self, overrides: &Value) -> Result<Value> {
+        let mut config = self.info()?;
+        apply(&mut config, overrides, "request")?;
+        Ok(config)
+    }
     pub fn run(&mut self, req: &Value, ids: &[u32], emit: &mut Output<'_>) -> Result<Value> {
         if !req.is_object() {
             return Err("Expected a request object".into());
         }
-        let mut config = self.info()?;
-        if let Some(changes) = req.get("overrides") {
-            apply(&mut config, changes, "request")?;
-        }
+        let config = match req.get("overrides") {
+            Some(changes) => self.resolve(changes)?,
+            None => self.info()?,
+        };
         let mut body = req.clone();
         body["validate"] = json!(false);
         self.active

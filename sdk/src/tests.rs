@@ -21,6 +21,12 @@ impl Module for TestModel {
         let i = usize::from(path.ends_with("second.gguf"));
         Ok(json!({"header_sha256":profiles()[i].header_sha256}))
     }
+    fn validate(settings: &Value, _: &str) -> Result<()> {
+        if settings["threshold"] == 0 {
+            return Err("invalid threshold".into());
+        }
+        Ok(())
+    }
     fn load(_: &str, _: &Value) -> Result<Self> {
         assert_eq!(LIVE.get(), 0, "previous model must release first");
         LIVE.set(1);
@@ -109,4 +115,21 @@ fn file_names_cannot_resolve_unknown_metadata_or_incompatible_devices() {
     e.device = "Another device".into();
     assert!(e.load("omnicoder-9b.gguf", &json!({})).is_err());
     assert_eq!(LIVE.get(), 0);
+}
+
+#[test]
+fn rejected_settings_preserve_the_active_model_and_request_plans_show_sources() {
+    let mut e = engine();
+    e.load("a.gguf", &json!({})).unwrap();
+    assert!(e.load("second.gguf", &json!({"threshold":0})).is_err());
+    assert_eq!(e.info().unwrap()["profile"], "omnicoder-9b");
+    let resolved = e.resolve(&json!({"temperature":0.2})).unwrap();
+    assert_eq!(resolved["sources"]["temperature"], "request");
+    assert_eq!(resolved["settings"]["temperature"], 0.2);
+    assert_eq!(resolved["options"]["temperature"]["type"], "number");
+    assert_eq!(resolved["options"]["top_k"]["maximum"], 128);
+    assert_eq!(resolved["engine_version"], env!("CARGO_PKG_VERSION"));
+    assert_eq!(e.info().unwrap()["sources"]["temperature"], "profile");
+    assert!(e.load("second.gguf", &json!({"top_k":100})).is_err());
+    assert_eq!(e.info().unwrap()["profile"], "omnicoder-9b");
 }

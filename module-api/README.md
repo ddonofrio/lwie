@@ -8,6 +8,7 @@ A call borrows a frame for its duration. Its operation is one JSON record. The o
 | --- | --- |
 | `describe` | Hardware, architecture, identity and tunable settings |
 | `probe` | Inspect a GGUF path and report compatibility before loading weights |
+| `validate` | Check resolved execution settings and the template before replacing the resident model |
 | `load` | Create one instance from a path and resolved settings |
 | `run` | Execute a request in the module, with optional borrowed token IDs |
 | `close` | Release the module-owned instance and clear the handle |

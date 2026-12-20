@@ -14,6 +14,10 @@ pub type Output<'a> = dyn FnMut(u32, &[u8]) -> bool + 'a;
 pub trait Module: Sized {
     fn describe() -> Value;
     fn probe(path: &str) -> Result<Value>;
+    /// Check a proposed setup before the host retires its current model.
+    fn validate(_settings: &Value, _template: &str) -> Result<()> {
+        Ok(())
+    }
     fn load(path: &str, settings: &Value) -> Result<Self>;
     fn status(&self) -> Value {
         json!({})
@@ -56,6 +60,13 @@ fn dispatch<M: Module>(frame: &mut Frame) -> Result<Value> {
     match request["op"].as_str() {
         Some("describe") => Ok(M::describe()),
         Some("probe") => M::probe(path()?),
+        Some("validate") => {
+            M::validate(
+                &request["settings"],
+                request["template"].as_str().ok_or("Select a template")?,
+            )?;
+            Ok(Value::Null)
+        }
         Some("load") if handle.is_null() => {
             let model = M::load(path()?, &request["settings"])?;
             let info = model.status();

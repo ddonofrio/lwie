@@ -52,6 +52,17 @@ pub(crate) fn configuration(manifest: &Value, profile: &Profile) -> Result<Value
             return Err(format!("Missing default for {name}"));
         }
         def["owner"] = json!("module");
+        if def.get("type").is_none() {
+            def["type"] = json!(match &def["default"] {
+                Value::Number(n) if n.is_i64() || n.is_u64() => "integer",
+                Value::Number(_) => "number",
+                Value::Bool(_) => "boolean",
+                Value::String(_) => "string",
+                Value::Object(_) => "object",
+                Value::Array(_) => "array",
+                Value::Null => return Err(format!("Supply a type for {name}")),
+            });
+        }
         values[name] = def["default"].clone();
         sources[name] = json!("module");
     }
@@ -64,6 +75,19 @@ pub(crate) fn configuration(manifest: &Value, profile: &Profile) -> Result<Value
             return Err(format!("Duplicate setting {name}"));
         }
         options[name] = json!({"owner":"profile","scope":"request","default":value,"help":generation_help(name)?});
+        let constraints = match name.as_str() {
+            "enable_thinking" => json!({"type":"boolean"}),
+            "top_k" => json!({"type":"integer","minimum":1,"maximum":128}),
+            "penalty_last_n" => json!({"type":"integer","minimum":0,"maximum":64}),
+            "seed" => json!({"type":"integer","minimum":0,"maximum":u64::MAX}),
+            "max_tokens" => json!({"type":"integer","minimum":1,"maximum":u32::MAX}),
+            "top_p" | "min_p" => json!({"type":"number","minimum":0,"maximum":1}),
+            "repeat_penalty" => json!({"type":"number","minimum":1,"maximum":f32::MAX}),
+            _ => json!({"type":"number","minimum":0,"maximum":f32::MAX}),
+        };
+        for (k, v) in constraints.as_object().unwrap() {
+            options[name][k] = v.clone();
+        }
         values[name] = value.clone();
         sources[name] = json!("profile");
     }
@@ -121,6 +145,12 @@ fn validate(v: &Value) -> Result<()> {
         if !v[k].as_u64().is_some_and(|n| (min..=max).contains(&n)) {
             return Err(format!("Set {k} between {min} and {max}"));
         }
+    }
+    let penalized = v["presence_penalty"].as_f64().unwrap() > 0.0
+        || v["frequency_penalty"].as_f64().unwrap() > 0.0
+        || v["repeat_penalty"].as_f64().unwrap() > 1.0;
+    if penalized && v["top_k"].as_u64().unwrap() + v["penalty_last_n"].as_u64().unwrap() > 128 {
+        return Err("Use top_k plus penalty_last_n of at most 128 with penalties".into());
     }
     if !v["enable_thinking"].is_boolean() {
         return Err("Use true or false for enable_thinking".into());
