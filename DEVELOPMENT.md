@@ -2,6 +2,19 @@
 
 **Performance by default is the first acceptance rule.** A module qualifies only if an ordinary SDK load selects the fastest verified execution for that device and workload and applies the independent model profile. Demonstrate both in the [module checks](modules/DEVELOPMENT.md).
 
+## Local checks
+
+Use Git, Python 3.9 or newer, stable Rust with rustfmt and Clippy, and Lefthook 2. On macOS, install the command line tools and use Homebrew for Lefthook. From a fresh clone run
+
+```sh
+rustup component add rustfmt clippy
+brew install lefthook
+lefthook install
+./scripts/check
+```
+
+The [checks](scripts/README.md) run in CI and before a push. Pre-commit checks staged documentation, change records and source formatting. Run device checks separately on the supported hardware and report their status.
+
 ## One change at a time
 
 1. Read the [project overview](README.md), [standing orders](AGENTS.md) and relevant local guides. Name the problem, smallest useful change, affected interfaces and acceptance criteria.

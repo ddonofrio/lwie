@@ -12,3 +12,4 @@ Add the note and its index entry with the change. Preserve previous decisions an
 - [Separate service permissions from model settings](2026-12-20-service-configuration.md)
 - [Keep local inputs and build products private](2026-12-20-workspace.md)
 - [Document performance research for module authors](2026-12-20-research.md)
+- [Add local checks, Git hooks and CI](2026-12-20-checks.md)
