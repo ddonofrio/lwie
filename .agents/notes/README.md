@@ -16,3 +16,4 @@ Add the note and its index entry with the change. Preserve previous decisions an
 - [Establish the Qwen3.5 compute library](2026-12-20-compute.md)
 - [Establish the native module interface](2026-12-20-module-api.md)
 - [Package the Qwen3.5 module as a native library](2026-12-20-qwen-module.md)
+- [Keep chat roles and system instructions in order](2026-12-20-chat-turns.md)

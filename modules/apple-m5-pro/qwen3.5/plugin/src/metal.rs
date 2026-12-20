@@ -41,6 +41,109 @@ fn bad(msg: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, msg)
 }
 
+fn chat_parts(req: &Value) -> io::Result<Vec<chat::Part>> {
+    let messages = req["messages"]
+        .as_array()
+        .ok_or_else(|| bad("Supply messages, a prompt or token IDs"))?;
+    let (last, prior) = messages
+        .split_last()
+        .ok_or_else(|| bad("Supply a user message"))?;
+    if last["role"] != "user" {
+        return Err(bad("End the conversation with a user message"));
+    }
+    let mut body =
+        json!({"messages":[last],"enable_thinking":req["generation"]["enable_thinking"]});
+    if let Some(tools) = req.get("tools") {
+        body["tools"] = tools.clone();
+    }
+    let mut request = chat::Request::from_json(&body.to_string())?;
+    let mut history = prior;
+    let mut system = vec![];
+    while let Some(first) = history.first() {
+        if first["role"] != "system" && first["role"] != "developer" {
+            break;
+        }
+        system.push(
+            first["content"]
+                .as_str()
+                .ok_or_else(|| bad("Use a text system message"))?
+                .trim(),
+        );
+        history = &history[1..];
+    }
+    match req["template"].as_str() {
+        Some("qwen35") if system.len() <= 1 => (),
+        Some("qwen35") => return Err(bad("Combine the system instructions into one message")),
+        Some("qwen35-merged-system") => (),
+        _ => return Err(bad("Select a supported Qwen3.5 chat template")),
+    }
+    if !system.is_empty() {
+        request.system = Some(system.join("\n"));
+    }
+    if history.is_empty() {
+        return request.parts();
+    }
+    let mut parts = request.parts()?;
+    let start = parts
+        .windows(2)
+        .rposition(|pair| {
+            !pair[0].input
+                && pair[0].text.ends_with("<|im_start|>")
+                && pair[1].input
+                && pair[1].text == "user"
+        })
+        .map(|i| i + 1)
+        .ok_or_else(|| bad("Invalid conversation format"))?;
+    let mut extra = Vec::new();
+    if history.len() % 2 != 0 {
+        return Err(bad("Supply complete user and assistant turns"));
+    }
+    for (i, message) in history.iter().enumerate() {
+        let role = message["role"]
+            .as_str()
+            .ok_or_else(|| bad("Supply a message role"))?;
+        let text = message["content"]
+            .as_str()
+            .ok_or_else(|| bad("Use text messages"))?;
+        if role != ["user", "assistant"][i % 2] {
+            return Err(bad("Alternate user and assistant messages"));
+        }
+        let content = match role {
+            "assistant" => text
+                .rsplit("</think>")
+                .next()
+                .unwrap()
+                .trim_start_matches('\n'),
+            "user" => text,
+            _ => {
+                return Err(bad(
+                    "Use a leading system message followed by user and assistant messages",
+                ))
+            }
+        };
+        extra.extend([
+            chat::Part {
+                text: role.into(),
+                input: true,
+            },
+            chat::Part {
+                text: "\n".into(),
+                input: false,
+            },
+            chat::Part {
+                text: content.trim().into(),
+                input: true,
+            },
+            chat::Part {
+                text: "<|im_end|>\n<|im_start|>".into(),
+                input: false,
+            },
+        ]);
+    }
+    parts.splice(start..start, extra);
+    Ok(parts)
+}
+
 impl State {
     pub fn open(path: &str, s: &Settings) -> io::Result<Self> {
         let mut reader = BufReader::new(File::open(path)?);
@@ -72,92 +175,7 @@ impl State {
         if let Some(text) = req["prompt"].as_str() {
             return compute::text::encode(&self.bpe, text);
         }
-        let messages = req["messages"]
-            .as_array()
-            .ok_or_else(|| bad("Supply messages, a prompt or token IDs"))?;
-        let (last, prior) = messages
-            .split_last()
-            .ok_or_else(|| bad("Supply a user message"))?;
-        if last["role"] != "user" {
-            return Err(bad("End the conversation with a user message"));
-        }
-        let mut body =
-            json!({"messages":[last],"enable_thinking":req["generation"]["enable_thinking"]});
-        if let Some(tools) = req.get("tools") {
-            body["tools"] = tools.clone();
-        }
-        let mut request = chat::Request::from_json(&body.to_string())?;
-        let mut history = prior;
-        let mut system = vec![];
-        while let Some(first) = history.first() {
-            if first["role"] != "system" && first["role"] != "developer" {
-                break;
-            }
-            system.push(
-                first["content"]
-                    .as_str()
-                    .ok_or_else(|| bad("Use a text system message"))?
-                    .trim(),
-            );
-            history = &history[1..];
-        }
-        if !system.is_empty() {
-            request.system = Some(system.join("\n"));
-        }
-        if history.is_empty() {
-            return chat::prompt(&request, &self.specials, &self.bpe);
-        }
-        let mut parts = request.parts()?;
-        let start = parts
-            .iter()
-            .position(|p| p.text == "user" && p.input)
-            .and_then(|i| i.checked_sub(1))
-            .ok_or_else(|| bad("Invalid conversation format"))?;
-        let mut extra = Vec::new();
-        for message in history {
-            let role = message["role"]
-                .as_str()
-                .ok_or_else(|| bad("Supply a message role"))?;
-            let text = message["content"]
-                .as_str()
-                .ok_or_else(|| bad("Use text messages"))?;
-            let content = match role {
-                "assistant" => text
-                    .rsplit("</think>")
-                    .next()
-                    .unwrap()
-                    .trim_start_matches('\n'),
-                "user" => text,
-                _ => {
-                    return Err(bad(
-                        "Use a leading system message followed by user and assistant messages",
-                    ))
-                }
-            };
-            extra.extend([
-                chat::Part {
-                    text: "<|im_start|>".into(),
-                    input: false,
-                },
-                chat::Part {
-                    text: role.into(),
-                    input: true,
-                },
-                chat::Part {
-                    text: "\n".into(),
-                    input: false,
-                },
-                chat::Part {
-                    text: content.trim().into(),
-                    input: true,
-                },
-                chat::Part {
-                    text: "<|im_end|>\n".into(),
-                    input: false,
-                },
-            ]);
-        }
-        parts.splice(start..start, extra);
+        let parts = chat_parts(req)?;
         let mut tokens = Vec::new();
         for part in parts {
             tokens.extend(self.specials.encode(&self.bpe, &part.text, !part.input)?);
@@ -245,5 +263,32 @@ impl State {
             json!({"prompt_tokens":input.len(),"completion_tokens":count,"finish_reason":reason,
             "device":self.status()}),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn history_preserves_user_delimiters_and_closes_system_before_turn_one() {
+        let mut req = json!({"template":"qwen35","generation":{"enable_thinking":false},"messages":[
+ {"role":"system","content":"user"},{"role":"user","content":"a"},
+ {"role":"assistant","content":"<think>discarded</think>\nb"},{"role":"user","content":"user"}]});
+        let s: String = chat_parts(&req)
+            .unwrap()
+            .into_iter()
+            .map(|p| p.text)
+            .collect();
+        assert_eq!(s,"<|im_start|>system\nuser<|im_end|>\n<|im_start|>user\na<|im_end|>\n<|im_start|>assistant\nb<|im_end|>\n<|im_start|>user\nuser<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n");
+        req["messages"][1]["role"] = json!("developer");
+        assert!(chat_parts(&req).is_err());
+        req["messages"].as_array_mut().unwrap().remove(2);
+        req["template"] = json!("qwen35-merged-system");
+        assert!(chat_parts(&req)
+            .unwrap()
+            .iter()
+            .any(|p| p.input && p.text == "user\na"));
+        req["template"] = json!("other");
+        assert!(chat_parts(&req).is_err());
     }
 }
