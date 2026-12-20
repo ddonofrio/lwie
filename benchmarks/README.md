@@ -27,3 +27,9 @@ Each process owns two UUIDs. The [ledger](tools/ledger.py) writes each start und
 | A sensor verifies a declared exclusion | A linked `decisions.jsonl` entry references the original run ID and rule. Another linked decision can reinstate it. |
 
 The [figure specification](schemas/figures-v1.json) fixes names, units, filters, panels and the reference arm. The [synthetic generator](tools/fixture.py) creates artificial observations with identifiable revisions for offline tests.
+
+### Compare matched rounds
+
+The [analysis](tools/aggregate.py) checks the A/A range, both dispatch modes, warm-ups and every expected arm in each numbered round. A paired reduction requires complete, validated rounds. Each resample draws whole rounds with replacement using the frozen seed. Report the 2.5th and 97.5th percentiles of the resampled statistic. Use the paired latency ratio for speedup. Report the median of per-trial observations and pool the actual counts for draft acceptance.
+
+The noise estimate takes the largest arm range and maximum deviation of paired savings from their median. A comparison qualifies only with a repeated direction, noise within budget and noise at most one fifth of the effect. Keep inconclusive observations in tables. The [plotter](tools/plot.py) writes separate first and reset directories, CSVs containing each point's run IDs, and a coverage file per figure. The history view orders builds by UTC revision date. The synthetic and measured paths use distinct input checks.

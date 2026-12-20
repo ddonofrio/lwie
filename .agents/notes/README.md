@@ -37,3 +37,4 @@ Add the note and its index entry with the change. Preserve previous decisions an
 - [Name the graphical client proposal after its subject](2026-12-20-graphical-client.md)
 - [Define benchmark schedules and measured intervals](2026-12-20-benchmark-protocol.md)
 - [Preserve benchmark attempts and validate their evidence](2026-12-20-benchmark-ledger.md)
+- [Generate paired statistics and traceable figures](2026-12-20-benchmark-figures.md)
