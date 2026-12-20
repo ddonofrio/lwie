@@ -39,3 +39,4 @@ Add the note and its index entry with the change. Preserve previous decisions an
 - [Preserve benchmark attempts and validate their evidence](2026-12-20-benchmark-ledger.md)
 - [Generate paired statistics and traceable figures](2026-12-20-benchmark-figures.md)
 - [Execute frozen benchmarks and reproduce the offline archive](2026-12-20-benchmark-runner.md)
+- [Measure loaded LWIE and stock llama.cpp through shared adapters](2026-12-20-native-measurements.md)

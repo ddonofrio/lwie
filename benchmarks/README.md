@@ -65,3 +65,19 @@ The [figure specification](schemas/figures-v1.json) fixes names, units, filters,
 The [analysis](tools/aggregate.py) checks the A/A range, both dispatch modes, warm-ups and every expected arm in each numbered round. A paired reduction requires complete, validated rounds. Each resample draws whole rounds with replacement using the frozen seed. Report the 2.5th and 97.5th percentiles of the resampled statistic. Use the paired latency ratio for speedup. Report the median of per-trial observations and pool the actual counts for draft acceptance.
 
 The noise estimate takes the largest arm range and maximum deviation of paired savings from their median. A comparison qualifies only with a repeated direction, noise within budget and noise at most one fifth of the effect. Keep inconclusive observations in tables. The [plotter](tools/plot.py) writes separate first and reset directories, CSVs containing each point's run IDs, and a coverage file per figure. The history view orders builds by UTC revision date. The synthetic and measured paths use distinct input checks.
+
+## Native adapters
+
+Use a stock llama.cpp checkout at `7b923e60af99239b876f33c192b736623ab573cf` for the tested extended batch API. Build its shared libraries using the stock CMake configuration and Metal on Apple silicon. Keep an isolated output directory for each build. Set `LLAMA_SRC` and `LLAMA_LIB` to the checkout and its directory of built shared libraries.
+
+```sh
+mkdir -p .build
+benchmarks/adapters/build-llama.sh "$LLAMA_SRC" "$LLAMA_LIB" .build/stock-adapter
+cargo build --release --locked -p lwie-module-qwen35 -p lwie --example benchmark --lib
+```
+
+[The stock executable](adapters/llama.cpp) accepts equal-length greedy lanes, a shared context with one sequence per lane, FP16 K/V, Flash Attention and GPU offload. Pin the executable and all linked engine libraries. Use the adapter name `llama` and options `{"gpu_layers":999,"flash_attention":true}`. Prompt timing ends after synchronization on the final logits. The first output includes the greedy sampler and detokenization.
+
+[The Rust executable](../sdk/examples/benchmark.rs) runs the public SDK with the native library as the first entry in `libraries`. Use adapter name `lwie`. Pin all module options except the case's context capacity. Set the default check case to compare automatic settings with explicitly supplied values. The [Metal prompt interval](../modules/apple-m5-pro/qwen3.5/plugin/README.md#native-measurements) includes the fused vocabulary selection. Capture the different prompt endpoints and batching policies in `declared_differences`. The configuration's host batch, microbatch and thread controls apply to stock llama.cpp. LWIE records its module-controlled dispatch in `observed.dispatch` and the selected options in `observed.settings`.
+
+Both adapters use pretokenized input, a greedy sampler, the named model profile, a fixed seed, `{"temperature":0.0}`, and `eog-or-budget` stopping. Mark MTP-on cases as unsupported for these adapters. The current public LWIE adapter supports one sequence. Use the module's actual parallel limits before reserving memory. The runner records process RSS for both engines and the Metal allocator separately where available. Stock llama.cpp measures the process directly. LWIE measures the public library path. Use the common `loaded` scope for this comparison and a distinct experiment for client timing.

@@ -476,6 +476,7 @@ checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
 name = "lwie"
 version = "0.0.1"
 dependencies = [
+ "libc",
  "libloading",
  "log",
  "lwie-control",
@@ -515,6 +516,7 @@ dependencies = [
 name = "lwie-module-qwen35"
 version = "0.0.1"
 dependencies = [
+ "libc",
  "lwie-module-api",
  "lwie-qwen35-metal",
  "serde",

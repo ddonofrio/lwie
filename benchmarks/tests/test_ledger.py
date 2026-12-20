@@ -78,3 +78,30 @@ class Attempts(unittest.TestCase):
         write(path, m)
         with self.assertRaises(ValueError):
             Bundle(self.root)
+
+    def test_numeric_identity_and_energy_contract(self):
+        from tools.validate import check
+
+        with Ledger(self.b) as log:
+            a, _ = log.begin(self.event)
+            row = log.finish(a, observe(self.b, a))
+        for key, bad in (
+            ("schema_version", 2),
+            ("actual_concurrency", 1.0),
+            ("started_at", "2026-99-99T11:00:00Z"),
+        ):
+            with self.assertRaises(ValueError):
+                check("run", dict(row, **{key: bad}))
+        obs = observe(self.b, a)
+        obs["energy"]["generation"]["average_power_mw"] = 100
+        with self.assertRaises(ValueError):
+            self.b.record(a, obs)
+
+    def test_reject_inconsistent_measured_settings(self):
+        with Ledger(self.b) as log:
+            a, _ = log.begin(self.event)
+        for key in ["clock", "draft_depth", "input_sha256", "selection"]:
+            obs = observe(self.b, a)
+            obs["observed"][key] = "x"
+            with self.assertRaises(ValueError):
+                self.b.record(a, obs)

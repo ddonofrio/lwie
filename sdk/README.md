@@ -58,3 +58,7 @@ Enable the optional `service` feature for a [local administration client](../con
 ## Logging
 
 Use the host application’s Rust `log` subscriber. Select `info` to observe model loads and releases, or `debug` for selection and request boundaries. The application owns formatting and output.
+
+## Measure a loaded request
+
+The [benchmark adapter](examples/benchmark.rs) uses `Engine::from_paths` with the pinned module search path, automatic model selection and public load, generation and eject operations. Follow the [benchmark protocol](../benchmarks/README.md#native-adapters) to freeze prepared input IDs, build settings and reference outputs. The [measurement example](examples/measure.rs) also supports a direct two-visit check with a local input and reference.

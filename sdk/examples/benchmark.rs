@@ -1,0 +1,122 @@
+//! Public SDK adapter for the external benchmark runner.
+use lwie::{Engine, Result};
+use serde_json::{json, Value};
+use std::fmt::Write;
+use std::io::Read;
+use std::path::PathBuf;
+
+fn now() -> u64 {
+    let mut t = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    // SAFETY: the OS writes a timespec to a valid local variable.
+    assert_eq!(
+        unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut t) },
+        0
+    );
+    t.tv_sec as u64 * 1_000_000_000 + t.tv_nsec as u64
+}
+
+fn input(job: &Value) -> Result<Vec<u32>> {
+    if job["concurrency"] != 1 || job["mtp"] != false || job["decoding"] != "greedy" {
+        return Err("This adapter measures one greedy sequence with MTP off".into());
+    }
+    let file = job["input_files"][0].as_str().ok_or("Supply input IDs")?;
+    let ids: Vec<u32> = serde_json::from_slice(&std::fs::read(file).map_err(|e| e.to_string())?)
+        .map_err(|e| e.to_string())?;
+    if job["input_tokens"] != ids.len() {
+        return Err("Input length mismatch".into());
+    }
+    Ok(ids)
+}
+
+fn main() -> Result<()> {
+    let mut text = String::new();
+    std::io::stdin()
+        .read_to_string(&mut text)
+        .map_err(|e| e.to_string())?;
+    let job: Value = serde_json::from_str(&text).map_err(|e| e.to_string())?;
+    let ids = input(&job)?;
+    let explicit = job["explicit"] == true;
+    let mut args = if explicit {
+        job["options"].clone()
+    } else {
+        json!({})
+    };
+    let n = job["output_tokens"].as_u64().ok_or("Output budget")? as usize;
+    args["context"] = job["context_capacity"].clone();
+    args["max_tokens"] = json!(n);
+    args["temperature"] = json!(0.0);
+    args["seed"] = job["generation"]["seed"].clone();
+    let module = PathBuf::from(
+        job["libraries"][0]
+            .as_str()
+            .ok_or("Pin the native module")?,
+    );
+    let load = now();
+    let mut engine = Engine::from_paths([module])?;
+    let info = engine.load(job["model"].as_str().ok_or("Supply GGUF path")?, &args)?;
+    let load_ns = now() - load;
+    let mut options = json!({});
+    for (key, spec) in info["options"]
+        .as_object()
+        .ok_or("Missing module descriptor")?
+    {
+        if spec["owner"] == "module" && key != "context" {
+            options[key] = info["settings"][key].clone();
+        }
+    }
+    let generation = json!({"profile":info["profile"],"sampler_order":["greedy"],"parameters":{"temperature":info["settings"]["temperature"]},"seed":info["settings"]["seed"],"stopping":"eog-or-budget"});
+    let observed = json!({"options":options,"decoding":"greedy","generation":generation,"draft_model":null,"draft_depth":0,
+        "clock":"CLOCK_MONOTONIC","selection":if explicit {"explicit"} else {"automatic"},
+        "configuration":job["configuration"],"settings":info["settings"],"module":info["module"],"ready":info["device"],
+        "dispatch":{"batch":"module-selected","microbatch":"module-selected","threads":1,"cache_precision":"f16","prefill":info["settings"]["prefill"],"prefix_reuse":false,"lookup":false,"speculation":"off"}});
+    for reset in [false, true] {
+        let mut output = Vec::with_capacity(n);
+        let mut bytes = Vec::with_capacity(n * 8);
+        let mut times = Vec::with_capacity(n);
+        let req = json!({"native_timing":true});
+        let start = now();
+        let stats = engine.run(&req, &ids, &mut |id, token| {
+            times.push(now());
+            output.push(id);
+            bytes.extend_from_slice(token);
+            true
+        })?;
+        let end = now();
+        let native = &stats["native_timing"];
+        let mut hex = String::with_capacity(2 * bytes.len());
+        for v in bytes {
+            write!(hex, "{v:02x}").unwrap();
+        }
+        let request = json!({"request_id":"r0","arrival_ns":start,
+            "prefill_start_ns":native["prefill_start_ns"],"prefill_end_ns":native["prefill_end_ns"],
+            "first_token_ns":times.first(),"last_token_ns":times.last(),"delivery_end_ns":end,
+            "actual_input":stats["prompt_tokens"],"actual_output":stats["completion_tokens"],
+            "context_capacity":stats["device"]["context"],"occupied_at_first":stats["prompt_tokens"],
+            "cache_hits":0,"token_times_ns":times});
+        println!(
+            "{}",
+            json!({"visit":if reset {"reset"}else{"first"},"batch_start_ns":start,"batch_end_ns":end,
+            "requests":[request],"outputs":[{"ids":output,"bytes_hex":hex}],"clock_origin":"host monotonic",
+            "load_ns":(!reset).then_some(load_ns),"reset_ns":native["reset_ns"],"mtp_enabled":false,
+            "gpu_allocated_bytes":stats["device"]["metal_bytes"],"observed":observed})
+        );
+    }
+    engine.eject();
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn rejects_multiple_sequences_and_draft_requests_before_loading() {
+        for (c, m) in [(2, false), (1, true)] {
+            assert!(input(&json!({"concurrency":c,"mtp":m,"decoding":"greedy"}))
+                .unwrap_err()
+                .contains("one greedy sequence"));
+        }
+    }
+}

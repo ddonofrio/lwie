@@ -13,3 +13,7 @@ The `validate` operation checks the template and tuning settings before allocati
 ## Model-local tuning
 
 Use `prefill_width` at load to select the wide prompt block. Zero preserves automatic selection. Fixed widths are 1024, 2048 and 4096 tokens. The `chunked_reader` session setting selects `auto`, `serial` or `split`. For example, `lwie -m omnicoder --set prefill-width=2048 --set chunked-reader=split` applies both explicitly. Use an ordinary load to retain automatic decisions. [Model-aware help](../../../../cli/README.md) lists the remaining controls.
+
+## Native measurements
+
+A prepared SDK request with `native_timing: true` captures the start and end of the synchronous prompt submission and the cost of native reset on the host monotonic clock. For this module the Metal submission includes the final vocabulary projection and fused greedy selection. The interval ends on return from that operation, before text decoding and delivery. The [benchmark adapter](../../../../sdk/examples/benchmark.rs) measures the subsequent delivery boundary independently. Ordinary generation keeps phase timing disabled.

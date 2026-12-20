@@ -9,7 +9,7 @@ from functools import cache
 from pathlib import Path
 from uuid import UUID
 
-from jsonschema import Draft202012Validator, FormatChecker
+from jsonschema import Draft202012Validator, FormatChecker, validators
 
 from tools.matrix import plan
 from tools.metrics import integrate, mtp_totals, require, windows
@@ -91,10 +91,29 @@ def checked(root, ref):
 def validator(name):
     schema = read(HOME / "schemas" / f"{name}-v1.json")
     Draft202012Validator.check_schema(schema)
-    return Draft202012Validator(schema, format_checker=FormatChecker())
+    checker = Draft202012Validator.TYPE_CHECKER.redefine(
+        "integer", lambda checker, value: type(value) is int
+    )
+    return validators.extend(Draft202012Validator, type_checker=checker)(
+        schema, format_checker=FormatChecker()
+    )
 
 
 def check(name, data):
+    for key in ("created_at", "started_at", "ended_at", "revision_utc"):
+        if key in data:
+            require(
+                isinstance(data[key], str)
+                and "T" in data[key]
+                and datetime.fromisoformat(data[key]).tzinfo == timezone.utc,
+                "UTC date-time",
+            )
+    if name == "experiment":
+        for arm in data.get("engines", {}).values():
+            require(
+                datetime.fromisoformat(arm["revision_utc"]).tzinfo == timezone.utc,
+                "Revision timestamp",
+            )
     err = next(validator(name).iter_errors(data), None)
     if err:
         raise ValueError(f"{name} {err.json_path}: {err.message[:240]}")
@@ -137,6 +156,14 @@ def verify_energy(row, obs):
         else:
             require([t for t, v in trace] == interval, "Counter endpoints")
             amount = trace[-1][1] - trace[0][1]
+        duration = interval[1] - interval[0]
+        require(
+            duration > 0
+            and abs(item["average_power_mw"] * duration - amount * 1_000_000)
+            <= 500_000,
+            "Average power and energy",
+        )
+        require(item["peak_power_mw"] >= item["average_power_mw"], "Peak power")
         if item["basis"] == "net":
             amount -= round(
                 item["idle_power_mw"] * (interval[1] - interval[0]) / 1_000_000
@@ -383,6 +410,31 @@ class Bundle:
                 "MTP fallback",
             )
             require(settings["clock"] == self.p["clock"], "Clock source")
+            if e["adapter"] == "lwie":
+                dispatch = settings["dispatch"]
+                require(
+                    settings["settings"]["context"] == c["context_capacity"]
+                    and settings["settings"]["max_tokens"] == c["output_tokens"],
+                    "SDK capacity and budget",
+                )
+                for name in (
+                    "cache_precision",
+                    "prefix_reuse",
+                    "lookup",
+                    "speculation",
+                ):
+                    require(
+                        dispatch[name] == self.m["configuration"][name],
+                        "SDK dispatch " + name,
+                    )
+                require(dispatch["prefill"] == e["options"]["prefill"], "SDK prefill")
+            if e["adapter"] == "llama":
+                require(
+                    settings["dispatch"]["threads_batch"]
+                    == self.m["configuration"]["threads"]
+                    and settings["dispatch"]["sequences"] == c["concurrency"],
+                    "Stock batch dispatch",
+                )
             require(
                 settings["selection"]
                 == (
@@ -503,6 +555,39 @@ def validate(b):
         )
     markers = {f.parent.name for f in (b.root / "evidence").glob("*/start.json")}
     require(markers == ids.keys(), "Unfinished markers. Run recover.")
+    trials = {r["trial_id"]: r for r in ids.values() if r["visit"] == "first"}
+    if not b.m["synthetic"]:
+        for r in ids.values():
+            if r["status"] not in ("completed", "partial", "mismatch"):
+                continue
+            first = trials[r["trial_id"]]
+            source = b.directory(first)
+            require(
+                {"pins.json", "job.json", "stdout.jsonl", "rss.json"}
+                <= first["evidence"].keys(),
+                "Missing process evidence",
+            )
+            pinned = read(source / "pins.json")
+            e = b.m["engines"][r["engine"]]
+            require(
+                pinned["command"] == e["command"]
+                and all(
+                    item in pinned["verified"]
+                    for item in [b.m["model"]["gguf"], e["binary"], *e["libraries"]]
+                ),
+                "Process identities",
+            )
+            raw = parse(
+                (source / "stdout.jsonl")
+                .read_bytes()
+                .splitlines()[int(r["visit"] == "reset")]
+            )
+            require(
+                raw["visit"] == r["visit"]
+                and raw["outputs"]
+                == read(b.directory(r) / "observation.json")["outputs"],
+                "Raw adapter outputs",
+            )
     visits = Counter(k[0] for k in seen)
     require(all(v == 2 for v in visits.values()), "Incomplete visit pair")
     head = None

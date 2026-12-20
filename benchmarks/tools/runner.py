@@ -216,7 +216,7 @@ def memory(obs, rss, missing):
 def normalize(raw, visit, rss, b, c):
     require(raw["visit"] == visit, "Native visit order")
     for x in raw["requests"]:
-        x["clock_id"] = raw["observed"]["clock"]
+        x.setdefault("clock_id", raw["observed"]["clock"])
         if not raw["mtp_enabled"]:
             totals = mtp_totals([], 0)
             totals.pop("accepted_per_verification")

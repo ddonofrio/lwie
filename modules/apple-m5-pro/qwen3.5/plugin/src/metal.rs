@@ -145,6 +145,20 @@ fn chat_parts(req: &Value) -> io::Result<Vec<chat::Part>> {
     Ok(parts)
 }
 
+// Use the observer's timebase. Ordinary generation takes the clock-free branch.
+fn native_phase_clock(enabled: bool) -> Option<u64> {
+    enabled.then(|| {
+        let mut t = libc::timespec {
+            tv_sec: 0,
+            tv_nsec: 0,
+        };
+        // SAFETY: t is writable and CLOCK_MONOTONIC is a valid system clock.
+        let result = unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut t) };
+        assert_eq!(result, 0);
+        t.tv_sec as u64 * 1_000_000_000 + t.tv_nsec as u64
+    })
+}
+
 impl State {
     pub fn open(path: &str, s: &Settings) -> io::Result<Self> {
         let mut reader = BufReader::new(File::open(path)?);
@@ -242,11 +256,15 @@ impl State {
         self.model.set_matrix_reader(s.attention_matrix.parse()?)?;
         self.model
             .set_prefill_attention(s.prefill_attention.parse()?);
+        let measured = req.get("native_timing").and_then(Value::as_bool) == Some(true);
+        let reset_start = native_phase_clock(measured && self.used);
         if self.used {
             self.model.reset()?;
         }
         self.used = true;
+        let prefill_start = native_phase_clock(measured);
         let mut id = self.model.greedy(input)?;
+        let prefill_end = native_phase_clock(measured);
         let mut count = 0;
         let reason = loop {
             count += 1;
@@ -267,16 +285,26 @@ impl State {
             }
             id = self.model.greedy(&[id])?;
         };
-        Ok(
-            json!({"prompt_tokens":input.len(),"completion_tokens":count,"finish_reason":reason,
-            "device":self.status()}),
-        )
+        let mut result = json!({"prompt_tokens":input.len(),"completion_tokens":count,"finish_reason":reason,
+            "device":self.status()});
+        if let (Some(a), Some(z)) = (prefill_start, prefill_end) {
+            result["native_timing"] = json!({"prefill_start_ns":a,"prefill_end_ns":z,
+                "reset_ns":reset_start.map_or(0, |t| a-t)});
+        }
+        Ok(result)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn native_clocks_are_opt_in_and_monotonic() {
+        assert_eq!(native_phase_clock(false), None);
+        let start = native_phase_clock(true).unwrap();
+        assert!(start > 0 && native_phase_clock(true).unwrap() >= start);
+    }
+
     #[test]
     fn history_preserves_user_delimiters_and_closes_system_before_turn_one() {
         let mut req = json!({"template":"qwen35","generation":{"enable_thinking":false},"messages":[

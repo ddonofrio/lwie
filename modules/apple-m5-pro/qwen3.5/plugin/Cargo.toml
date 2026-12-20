@@ -16,3 +16,4 @@ serde.workspace = true
 [target.'cfg(all(target_os = "macos", target_arch = "aarch64"))'.dependencies]
 compute = { package = "lwie-qwen35-metal", path = "../compute" }
 sha2 = "0.10"
+libc = "0.2"
