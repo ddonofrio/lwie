@@ -32,3 +32,4 @@ Add the note and its index entry with the change. Preserve previous decisions an
 - [Explain the unique profile check and how to retry](2026-12-20-unique-profile.md)
 - [Distinguish serialized replacement from planned concurrent retirement](2026-12-20-replacement-lifetime.md)
 - [Define the bytes used to identify a GGUF profile](2026-12-20-header-identity.md)
+- [Clarify the lifetime of generation state and shared settings](2026-12-20-daemon-sessions.md)

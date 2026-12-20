@@ -84,6 +84,12 @@ The private control socket checks the local user identity. The `management` flag
 
 ## Lifetime and capacity
 
-One worker owns one resident model. The daemon accepts up to 16 queued jobs in order. A full queue returns HTTP 429. Generation returns a stream of valid UTF-8 fragments. A disconnected consumer cancels at a token boundary. Each request starts with fresh session state. Eject releases the model and keeps the listener running. Stopping the daemon releases both.
+One worker owns one resident model. The daemon accepts up to 16 queued jobs in order. A full queue returns HTTP 429. Generation returns a stream of valid UTF-8 fragments. A disconnected consumer cancels at a token boundary.
+
+Each request starts a fresh generation from the supplied input. The client sends the conversation history it wants the model to use. The [terminal console](../cli/README.md#load-chat-and-release) keeps its own history between messages.
+
+Settings changed with `set` belong to the resident model. All clients share those values on subsequent requests. A request override applies only to that request and expires at completion. The next request uses the shared values again. `reset` restores the settings from the original load, including explicit launch options. Use `clear` in the console to start a new conversation with the current settings.
+
+Eject releases the model and its shared settings while keeping the listener running. Stopping the daemon releases both.
 
 Use [module discovery](../control/README.md#discover-new-modules) to make a newly installed module available to the running service.
