@@ -42,3 +42,4 @@ Add the note and its index entry with the change. Preserve previous decisions an
 - [Measure loaded LWIE and stock llama.cpp through shared adapters](2026-12-20-native-measurements.md)
 - [Record unavailable cases and gate isolated control points](2026-12-20-benchmark-coverage.md)
 - [Record OmniCoder integration verification and latency precision](2026-12-20-sdk-verification.md)
+- [Document OmniCoder verification with the Qwen3.5 prediction head](2026-12-21-omnicoder-mtp-identity.md)
