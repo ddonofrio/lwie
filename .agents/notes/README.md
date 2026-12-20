@@ -10,3 +10,4 @@ Add the note and its index entry with the change. Preserve previous decisions an
 - [Distinguish client exit from releasing a model](2026-12-20-terminal.md)
 - [Specify local lookup and authenticated client requests](2026-12-20-client-contract.md)
 - [Separate service permissions from model settings](2026-12-20-service-configuration.md)
+- [Keep local inputs and build products private](2026-12-20-workspace.md)
