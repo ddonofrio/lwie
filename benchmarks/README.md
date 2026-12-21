@@ -85,3 +85,5 @@ Both adapters use pretokenized input, a greedy sampler, the named model profile,
 ## Engineering checks
 
 [SDK and service overhead, 20 December 2026](results/sdk-2026-12-20.md) records the standalone Metal, embedded and HTTP delivery timings for OmniCoder at 102,400 capacity. It reports 32 real visits and their resolution limits. The stock comparison uses its own protocol and evidence.
+
+[Paired generation, 21 December 2026](results/paired-0.0.1/report.md) records the first projection cache and five-bit vocabulary screen on one native two-sequence session. The report separates exact output checks, observed timings and the maintainer's decision to keep both defaults.
