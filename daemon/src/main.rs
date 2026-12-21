@@ -1,0 +1,180 @@
+mod control;
+mod http;
+mod responses;
+#[cfg(test)]
+mod tests;
+mod worker;
+
+use lwie::service::{Access, Auth, Config, Home, Level, Result};
+use serde_json::{json, Value};
+use std::{
+    fs,
+    net::SocketAddr,
+    os::unix::fs::PermissionsExt,
+    sync::{Arc, RwLock},
+    time::Instant,
+};
+use subtle::ConstantTimeEq;
+use tokio::{
+    net::{TcpListener, UnixListener},
+    sync::{broadcast, mpsc, oneshot, watch},
+};
+
+struct Policy {
+    config: Config,
+    key: Option<String>,
+}
+struct State {
+    model: Option<Value>,
+    loading: Option<Value>,
+}
+#[derive(Clone)]
+struct Shared {
+    state: Arc<RwLock<State>>,
+    policy: Arc<RwLock<Policy>>,
+    events: broadcast::Sender<String>,
+    stop: watch::Sender<bool>,
+}
+#[derive(Clone)]
+struct App {
+    shared: Shared,
+    home: Home,
+    address: SocketAddr,
+    worker: mpsc::Sender<worker::Job>,
+}
+
+fn authorized(policy: &Auth, op: Access, expected: Option<&str>, key: Option<&str>) -> bool {
+    !policy.requires(op)
+        || match (expected, key) {
+            (Some(a), Some(b)) => bool::from(a.as_bytes().ct_eq(b.as_bytes())),
+            _ => false,
+        }
+}
+impl Shared {
+    fn stopping(&self) -> bool {
+        *self.stop.borrow()
+    }
+    fn log(&self, message: String) {
+        if !matches!(
+            self.policy.read().unwrap().config.log,
+            Level::Error | Level::Warn
+        ) {
+            let _ = self.events.send(message.clone());
+            eprintln!("{message}");
+        }
+    }
+}
+impl App {
+    fn permitted(&self, op: Access, key: Option<&str>) -> bool {
+        let p = self.shared.policy.read().unwrap();
+        authorized(&p.config.auth, op, p.key.as_deref(), key)
+    }
+    fn status(&self) -> Value {
+        let state = self.shared.state.read().unwrap();
+        json!({"base_url":format!("http://{}/v1",self.address),"pid":std::process::id(),
+            "model":state.model,"loading":state.loading,"version":env!("CARGO_PKG_VERSION")})
+    }
+    fn generate(
+        &self,
+        model: String,
+        body: Value,
+        ids: Vec<u32>,
+        arrival: Instant,
+    ) -> Result<mpsc::Receiver<worker::Event>> {
+        let (tx, rx) = mpsc::channel(256);
+        self.worker
+            .try_send(worker::Job::Generate(worker::Request {
+                model,
+                body,
+                ids,
+                arrival,
+                tx,
+            }))
+            .map_err(|_| "The request queue is full. Try again shortly".to_string())?;
+        self.shared.log("Received inference request".into());
+        Ok(rx)
+    }
+}
+
+#[tokio::main(worker_threads = 2)]
+async fn main() {
+    if let Err(e) = run().await {
+        eprintln!("lwied: {e}");
+        std::process::exit(1)
+    }
+}
+
+async fn run() -> Result<()> {
+    let home = Home::discover()?;
+    let lock = fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(home.path().join("daemon.lock"))
+        .map_err(|e| e.to_string())?;
+    lock.try_lock()
+        .map_err(|_| "A daemon already owns this service directory")?;
+    let config = home.read()?;
+    let key = home.credential()?;
+    config.validate(key.is_some())?;
+    let tcp = TcpListener::bind(config.listen).await.map_err(|e| {
+        format!(
+            "Choose an available address in config.json. {}: {e}",
+            config.listen
+        )
+    })?;
+    let address = tcp.local_addr().map_err(|e| e.to_string())?;
+    let (stop, mut shutdown) = watch::channel(false);
+    let shared = Shared {
+        state: Arc::new(RwLock::new(State {
+            model: None,
+            loading: None,
+        })),
+        policy: Arc::new(RwLock::new(Policy { config, key })),
+        events: broadcast::channel(512).0,
+        stop,
+    };
+    let (tx, rx) = mpsc::channel(16);
+    let (ready, wait) = oneshot::channel();
+    let worker_shared = shared.clone();
+    let worker = std::thread::Builder::new()
+        .name("lwie-engine".into())
+        .stack_size(8 << 20)
+        .spawn(move || worker::serve(worker_shared, rx, ready))
+        .map_err(|e| e.to_string())?;
+    wait.await.map_err(|_| "SDK initialization failed")??;
+    let socket = home.socket();
+    if let Ok(meta) = socket.symlink_metadata() {
+        use std::os::unix::fs::FileTypeExt;
+        if !meta.file_type().is_socket() {
+            return Err("Choose a private service directory with an available control.sock".into());
+        }
+        fs::remove_file(&socket).map_err(|e| e.to_string())?;
+    }
+    let listener = UnixListener::bind(&socket).map_err(|e| e.to_string())?;
+    fs::set_permissions(&socket, fs::Permissions::from_mode(0o600)).map_err(|e| e.to_string())?;
+    let app = App {
+        shared: shared.clone(),
+        home,
+        address,
+        worker: tx,
+    };
+    let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+        .map_err(|e| e.to_string())?;
+    shared.log(format!("Listening on http://{address}/v1"));
+    let result = tokio::select! {
+        result=axum::serve(tcp,http::routes(app.clone()))=>result.map_err(|e|e.to_string()),
+        result=control::accept(listener,app.clone())=>result,
+        _=shutdown.changed()=>Ok(()),
+        _=tokio::signal::ctrl_c()=>Ok(()),
+        _=term.recv()=>Ok(()),
+    };
+    shared.stop.send_replace(true);
+    let _ = fs::remove_file(&socket);
+    let _ = app.worker.try_send(worker::Job::Shutdown);
+    drop(app);
+    worker
+        .join()
+        .map_err(|_| "Inference worker stopped unexpectedly")?;
+    result
+}

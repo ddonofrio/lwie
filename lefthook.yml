@@ -1,0 +1,9 @@
+pre-commit:
+  commands:
+    staged:
+      run: ./scripts/check --staged
+
+pre-push:
+  commands:
+    verify:
+      run: ./scripts/check

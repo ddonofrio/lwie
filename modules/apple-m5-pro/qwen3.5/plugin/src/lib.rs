@@ -1,0 +1,201 @@
+use lwie_module_api::{Emit, Module, Result};
+use serde::Deserialize;
+use serde_json::{json, Value};
+
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+mod metal;
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Settings {
+    #[cfg(feature = "bench-mtp")]
+    mtp_head: String,
+    context: usize,
+    prefill: String,
+    prefill_attention: String,
+    prefill_width: usize,
+    chunked_reader: String,
+    attention: String,
+    attention_matrix: String,
+    kv_sharing: String,
+}
+
+fn options() -> Value {
+    let value = json!({
+        "context":{"default":102400,"minimum":2,"maximum":262144,"scope":"load","help":"Context capacity in tokens (2 to 262144)"},
+        "prefill":{"default":"fp16","enum":["fp16","hybrid","blocked","scalar"],"scope":"load","help":"Prompt processing: fp16, hybrid, blocked or scalar"},
+        "prefill_width":{"default":0,"enum":[0,1024,2048,4096],"scope":"load","help":"Wide prompt block in tokens: 0 selects automatically, or 1024, 2048, 4096"},
+        "chunked_reader":{"default":"auto","enum":["auto","split","serial"],"scope":"session","help":"Chunked attention reader: auto, split or serial"},
+        "prefill_attention":{"default":"auto","choices":["auto","auto:N","query","block"],"threshold_minimum":1,"scope":"session","help":"Prompt attention: auto, auto:N, query or block"},
+        "attention":{"default":"chunked","enum":["chunked","legacy"],"scope":"session","help":"Decode attention: chunked or legacy"},
+        "attention_matrix":{"default":"auto","choices":["auto","lanes:N","from:N","always","off"],"threshold_minimum":1,"scope":"session","help":"Matrix reader: auto, lanes:N, from:N, always or off"},
+        "kv_sharing":{"default":"auto","choices":["auto","auto:N","always","off"],"threshold_minimum":1,"scope":"session","help":"Legacy K/V reader: auto, auto:N, always or off"}
+    });
+    #[cfg(feature = "bench-mtp")]
+    {
+        let mut value = value;
+        value["mtp_head"] = json!({"default":"","scope":"load","help":"GGUF prediction head for fixed-depth measurement"});
+        value
+    }
+    #[cfg(not(feature = "bench-mtp"))]
+    value
+}
+fn settings(v: &Value) -> Result<Settings> {
+    let mut defaults = options();
+    for x in defaults.as_object_mut().unwrap().values_mut() {
+        *x = x["default"].take();
+    }
+    for (key, value) in v.as_object().ok_or("Expected module settings")? {
+        defaults[key] = value.clone();
+    }
+    let s: Settings = serde_json::from_value(defaults).map_err(|e| e.to_string())?;
+    if !(2..=262144).contains(&s.context) {
+        return Err("Use a context between 2 and 262144 tokens".into());
+    }
+    if !matches!(s.prefill.as_str(), "fp16" | "hybrid" | "blocked" | "scalar") {
+        return Err("Choose fp16, hybrid, blocked or scalar prefill".into());
+    }
+    if !matches!(s.attention.as_str(), "chunked" | "legacy") {
+        return Err("Choose chunked or legacy attention".into());
+    }
+    if !matches!(s.chunked_reader.as_str(), "auto" | "serial" | "split") {
+        return Err("Use auto, serial or split for chunked_reader".into());
+    }
+    if !matches!(s.prefill_width, 0 | 1024 | 2048 | 4096) {
+        return Err("Use 0, 1024, 2048 or 4096 for prefill_width".into());
+    }
+    let threshold = |s: &str, prefix: &str| {
+        s.strip_prefix(prefix)
+            .and_then(|n| n.parse::<std::num::NonZeroU32>().ok())
+            .is_some()
+    };
+    for (name, v, choices, prefixes) in [
+        (
+            "kv_sharing",
+            s.kv_sharing.as_str(),
+            &["auto", "always", "off"][..],
+            &["auto:"][..],
+        ),
+        (
+            "attention_matrix",
+            &s.attention_matrix,
+            &["auto", "always", "off"],
+            &["lanes:", "from:"],
+        ),
+        (
+            "prefill_attention",
+            &s.prefill_attention,
+            &["auto", "block", "query"],
+            &["auto:"],
+        ),
+    ] {
+        if !(choices.contains(&v) || prefixes.iter().any(|p| threshold(v, p))) {
+            return Err(format!("Invalid {name}. {}", options()[name]["help"]));
+        }
+    }
+    Ok(s)
+}
+
+struct Qwen {
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    state: metal::State,
+}
+
+impl Module for Qwen {
+    fn describe() -> Value {
+        json!({"id":"apple-m5-pro/qwen3.5","hardware":"Apple M5 Pro","architecture":"qwen35",
+            "version":env!("CARGO_PKG_VERSION"),"options":options(),
+            "features":["kv-fp16","vocab-prune","split-ffn","ffn-down-tile","recurrent-gates-fused","attention-matrix","kv-shared","prefill-fp16"]})
+    }
+    fn probe(path: &str) -> Result<Value> {
+        #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+        {
+            metal::probe(path).map_err(|e| e.to_string())
+        }
+        #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
+        {
+            Err(format!("{path} requires Apple M5 Pro on macOS"))
+        }
+    }
+    fn validate(options: &Value, template: &str) -> Result<()> {
+        if !matches!(template, "qwen35" | "qwen35-merged-system") {
+            return Err("Select a supported Qwen3.5 chat template".into());
+        }
+        settings(options).map(|_| ())
+    }
+    fn load(path: &str, options: &Value) -> Result<Self> {
+        let s = settings(options)?;
+        #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+        {
+            Ok(Self {
+                state: metal::State::open(path, &s).map_err(|e| e.to_string())?,
+            })
+        }
+        #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
+        {
+            let _ = s;
+            Err(format!("{path} requires Apple M5 Pro on macOS"))
+        }
+    }
+    fn status(&self) -> Value {
+        #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+        {
+            self.state.status()
+        }
+        #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
+        {
+            Value::Null
+        }
+    }
+    fn run(&mut self, req: &Value, ids: &[u32], emit: &mut Emit<'_>) -> Result<Value> {
+        let s = settings(&req["module"])?;
+        #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+        {
+            self.state
+                .run(&s, req, ids, emit)
+                .map_err(|e| e.to_string())
+        }
+        #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
+        {
+            let _ = (s, ids, emit);
+            Err("Run this module on Apple M5 Pro".into())
+        }
+    }
+}
+lwie_module_api::export_module!(Qwen);
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use lwie_module_api::Module;
+    use serde_json::json;
+
+    #[test]
+    fn each_model_selects_its_own_reader_and_width() {
+        let defaults = settings(&json!({})).unwrap();
+        assert_eq!(defaults.chunked_reader, "auto");
+        assert_eq!(defaults.prefill_width, 0);
+        for n in [1024, 2048, 4096] {
+            let fixed = settings(&json!({"chunked_reader":"serial","prefill_width":n})).unwrap();
+            assert_eq!(fixed.prefill_width, n);
+        }
+        assert!(settings(&json!({"prefill_width":1100})).is_err());
+        assert!(settings(&json!({"chunked_reader":"unknown"})).is_err());
+    }
+    #[test]
+    fn only_execution_defaults_live_here() {
+        let d = Qwen::describe();
+        assert_eq!(d["hardware"], "Apple M5 Pro");
+        assert_eq!(d["options"]["context"]["default"], 102400);
+        assert!(d["options"].get("temperature").is_none());
+    }
+    #[test]
+    fn tuning_ranges_and_unsupported_combinations_are_checked_before_load() {
+        assert!(settings(&json!({"context":0})).is_err());
+        assert!(settings(&json!({"attention_matrix":"from:0"})).is_err());
+        assert!(settings(
+            &json!({"kv_sharing":"auto:2048","attention":"legacy","attention_matrix":"off"})
+        )
+        .is_ok());
+        assert!(settings(&json!({"typo":1})).is_err());
+    }
+}

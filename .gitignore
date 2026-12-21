@@ -1,0 +1,38 @@
+# Rust and Apple build products
+target/
+.build/
+*.dSYM/
+*.air
+*.metallib
+*.profraw
+*.profdata
+*.rs.bk
+.DS_Store
+
+# Local weights and measurements
+*.gguf
+*.safetensors
+*.gguf.part
+*.trace/
+*.log
+/.lwie/
+
+# Credentials and private settings
+.env
+.env.*
+!.env.example
+*.key
+*.pem
+/daemon.local.toml
+lefthook-local.yml
+
+# Editor and script caches
+.idea/
+.vscode/
+__pycache__/
+*.pyc
+
+# Local experiments and raw evidence
+/benchmarks/experiments/
+/benchmarks/.venv/
+/.ruff_cache/

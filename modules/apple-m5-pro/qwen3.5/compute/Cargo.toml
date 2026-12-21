@@ -1,0 +1,36 @@
+[package]
+name = "lwie-qwen35-metal"
+version = "0.0.1"
+edition = "2021"
+license = "AGPL-3.0-only"
+publish = false
+
+[lib]
+name = "lwie"
+path = "src/lib.rs"
+
+[features]
+default = ["sequences", "mtp", "sampling", "attention-matrix", "recurrent-gates-fused", "prefill-fp16", "kv-shared"]
+batch-verify = []
+split-ffn = []
+vocab-prune = []
+ffn-down-tile = []
+kv-shared = []
+recurrent-gates-fused = []
+kv-fp16 = []
+attention-chunked = []
+attention-matrix = ["attention-chunked", "kv-fp16"]
+
+prefill-blocked = []
+
+prefill-hybrid = ["prefill-blocked"]
+prefill-fp16 = ["prefill-hybrid"]
+
+speculative = ["prefill-blocked", "split-ffn", "ffn-down-tile", "vocab-prune"]
+
+sequences = ["speculative"]
+
+mtp = ["speculative"]
+
+sampling = ["vocab-prune"]
+bench-mtp = ["mtp", "sequences"]

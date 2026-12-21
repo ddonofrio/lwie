@@ -1,0 +1,95 @@
+# Serve a local model
+
+`lwied` owns the loaded model and serves HTTP on `http://127.0.0.1:8080/v1` by default. Local applications manage the service through the [control client](../control/README.md). To embed inference in your own process, use the [Rust SDK](../sdk/README.md). For service changes, see [development](DEVELOPMENT.md).
+
+## Connect an application
+
+Use the [CLI](../cli/README.md) to start the service and load a [supported model](../profiles/README.md). Use the base URL printed at startup and the ID returned by the models endpoint. For example, with the default local policy and OmniCoder loaded, run
+
+```sh
+curl -s http://127.0.0.1:8080/v1/models
+curl -N http://127.0.0.1:8080/v1/chat/completions \
+  -H 'Content-Type: application/json' \
+  -d '{"model":"omnicoder-9b","messages":[{"role":"user","content":"Name a moon of Jupiter."}],"stream":true,"enable_thinking":false}'
+```
+
+An application using the OpenAI Python client can direct requests to LWIE.
+
+```python
+import os
+from openai import OpenAI
+
+client = OpenAI(base_url="http://127.0.0.1:8080/v1",
+                api_key=os.getenv("LWIE_API_KEY", "local"))
+model = client.models.list().data[0].id
+reply = client.chat.completions.create(
+    model=model,
+    messages=[{"role": "user", "content": "What is 4 + 5?"}],
+    extra_body={"enable_thinking": False},
+)
+print(reply.choices[0].message.content)
+```
+
+## HTTP scope
+
+| Endpoint | Behavior |
+| --- | --- |
+| `GET /health` | Process health |
+| `GET /v1/models` | List the currently served model, or an empty list |
+| `GET /v1/models/{id}` | Retrieve one served model |
+| `POST /v1/chat/completions` | One assistant reply to a text conversation |
+| `POST /v1/responses` | One stateless text response or a sequence of typed events |
+| `POST /v1/completions` | Continue a string or an array of token IDs |
+
+The [models](https://developers.openai.com/api/reference/resources/models/methods/list/) and [chat completions](https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create/) routes implement a text subset of the OpenAI interface. The completions routes support a JSON response and server-sent events with `stream: true`. Select `stream_options.include_usage` for usage before `[DONE]`. Send the full [message history](../modules/apple-m5-pro/qwen3.5/plugin/README.md) per request. Use a single choice and up to four stop strings. Send plain text or text content parts. The request size limit is 8 MiB.
+
+Use `max_completion_tokens` or `max_tokens`, `temperature`, `top_p`, `seed`, `presence_penalty` and `frequency_penalty`. LWIE also accepts `top_k`, `min_p`, `repeat_penalty`, `penalty_last_n` and `enable_thinking`. A value applies for one request. `lwie_details: true` adds token IDs and server timings for comparisons. Client measurements include transport and parsing.
+
+### Text Responses
+
+Send a string or message list as `input`. Use `instructions` for a leading instruction, `max_output_tokens` for an output budget and `store=False` for stateless execution. Include previous turns in each new request. For [typed streaming](https://developers.openai.com/api/docs/guides/streaming-responses), collect `response.output_text.delta` and check for the final `response.completed` event. A length limit produces `response.incomplete`.
+
+```python
+response = client.responses.create(
+    model=model, input="Name a moon of Jupiter.", store=False,
+    extra_body={"enable_thinking": False},
+)
+print(response.output_text)
+```
+
+This interface supports synchronous text requests. Use the local control client for model administration and application storage for conversation history. See the [client interoperability test](../scripts/openai_client.py).
+
+## Local policy
+
+The daemon reads `~/.lwie/config.json` at startup. Set `LWIE_HOME` to select a different private directory. The default configuration is
+
+```json
+{
+  "listen": "127.0.0.1:8080",
+  "log": "info",
+  "auth": {
+    "enabled": false,
+    "models": true,
+    "inference": true,
+    "management": true
+  }
+}
+```
+
+Use a loopback address. A port of zero selects an available port. Use `error`, `warn`, `info`, `debug` or `trace` for logging. Normal logs show lifecycle and timings. Debug also shows control operation names. Keep credentials, prompts and generated text in their respective clients.
+
+**Local requests are open by default.** To require a key, supply `LWIE_API_KEY` at startup or create `api.key` with mode `600` in the service directory. Set `auth.enabled` to true. For a public catalog with protected inference, set `auth.models` to false and `auth.inference` to true. Send `Authorization: Bearer <key>` for protected HTTP operations. A client library that requires a key argument can use `local` when authentication is disabled.
+
+The private control socket checks the local user identity. The `management` flag additionally protects load, settings, eject and stop commands. Local configuration administration uses the owner's socket permission. The [SDK control client](../control/README.md) can read, apply and save an updated policy. Reload reads saved policy and credentials. Restart to change the listening address.
+
+## Lifetime and capacity
+
+One worker owns one resident model. The daemon accepts up to 16 queued jobs in order. A full queue returns HTTP 429. Generation returns a stream of valid UTF-8 fragments. A disconnected consumer cancels at a token boundary.
+
+Each request starts a fresh generation from the supplied input. The client sends the conversation history it wants the model to use. The [terminal console](../cli/README.md#load-chat-and-release) keeps its own history between messages.
+
+Settings changed with `set` belong to the resident model. All clients share those values on subsequent requests. A request override applies only to that request and expires at completion. The next request uses the shared values again. `reset` restores the settings from the original load, including explicit launch options. Use `clear` in the console to start a new conversation with the current settings.
+
+Eject releases the model and its shared settings while keeping the listener running. Stopping the daemon releases both.
+
+Use [module discovery](../control/README.md#discover-new-modules) to make a newly installed module available to the running service.

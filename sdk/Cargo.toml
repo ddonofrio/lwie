@@ -1,0 +1,20 @@
+[package]
+name = "lwie"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+lwie-module-api.workspace = true
+log = "0.4"
+libloading = "0.8"
+serde.workspace = true
+serde_json.workspace = true
+lwie-control = { path = "../control", optional = true }
+
+[features]
+service = ["dep:lwie-control"]
+
+[dev-dependencies]
+libc = "0.2"

@@ -1,0 +1,296 @@
+"""Exercise the actual daemon, Unix control client protocol and local HTTP stack."""
+import http.client
+import json
+import os
+from pathlib import Path
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+
+ROOT = Path(__file__).resolve().parents[1]
+BIN = ROOT / 'target' / 'debug'
+FIXTURE = BIN / ('liblwie_test_fixture.' + ('dylib' if sys.platform == 'darwin' else 'so'))
+
+
+class LocalService(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory(dir='/tmp')
+        self.addCleanup(tmp.cleanup)
+        self.home = Path(tmp.name)
+        self.socket = self.home / 'control.sock'
+        profiles = self.home / 'profiles'
+        profiles.mkdir()
+        self.models = self.home / 'models'
+        self.models.mkdir()
+        for name in ('first', 'second'):
+            profile = json.loads((ROOT / 'profiles' / 'omnicoder-9b.json').read_text())
+            profile.update(id=name, model='test/' + name, header_sha256=name, architecture='fixture')
+            (profiles / (name + '.json')).write_text(json.dumps(profile))
+            (self.models / (name + '.gguf')).write_text(name)
+        self.env = dict(os.environ, HOME=str(self.home), HF_HUB_CACHE=str(self.home / "hub"),
+                        LWIE_HOME=str(self.home), LWIE_MODULE_PATH=str(FIXTURE),
+                        LWIE_PROFILE_DIR=str(profiles), LWIE_API_KEY='unit-test-key',
+                        LWIE_MODEL_PATH=str(self.models))
+        self.config = {'listen': '127.0.0.1:0', 'auth': {'enabled': True, 'models': False}}
+        (self.home / 'config.json').write_text(json.dumps(self.config))
+        self.start()
+
+    def start(self):
+        self.daemon = subprocess.Popen([BIN / 'lwied'], env=self.env, cwd=self.home,
+                                       stderr=subprocess.PIPE, text=True)
+        self.addCleanup(self.close, self.daemon)
+        for _ in range(300):
+            if self.socket.exists() or self.daemon.poll() is not None:
+                break
+            time.sleep(.01)
+        if self.daemon.poll() is not None:
+            self.fail(self.daemon.stderr.read())
+        self.base = self.call('status')['base_url'].split('/')[2]
+
+    def close(self, daemon):
+        if daemon.poll() is None:
+            daemon.terminate()
+            daemon.wait(timeout=5)
+        log = daemon.stderr.read()
+        daemon.stderr.close()
+        self.assertNotIn('unit-test-key', log)
+        self.assertNotIn('private text', log)
+
+    def call(self, op, key='unit-test-key', expect_error=False, **fields):
+        with socket.socket(socket.AF_UNIX) as s:
+            s.settimeout(4)
+            s.connect(str(self.socket))
+            s.sendall((json.dumps(dict(fields, op=op, key=key)) + '\n').encode())
+            with s.makefile('rb') as f:
+                result = json.loads(f.readline())
+        if expect_error:
+            self.assertIn('error', result)
+            return result['error']
+        self.assertIn('result', result)
+        return result['result']
+
+    def load(self, name='first'):
+        return self.call('load', path=str(self.models / (name + '.gguf')), settings={})
+
+    def http(self, path, body=None, key='unit-test-key', code=200, disconnect=False):
+        conn = http.client.HTTPConnection(self.base, timeout=4)
+        headers = {'Content-Type': 'application/json'}
+        if key:
+            headers['Authorization'] = 'Bearer ' + key
+        try:
+            conn.request('GET' if body is None else 'POST', '/v1/' + path,
+                         json.dumps(body) if body is not None else None, headers)
+            r = conn.getresponse()
+            self.assertEqual(r.status, code)
+            if disconnect:
+                self.assertIn(b'data:', r.readline())
+                return
+            raw = r.read().decode()
+            if r.getheader('Content-Type').startswith('text/event-stream'):
+                lines = [line[5:].strip() for line in raw.splitlines() if line.startswith('data:')]
+                if path == 'responses':
+                    return [json.loads(v) for v in lines]
+                self.assertEqual(lines[-1], '[DONE]')
+                return [json.loads(v) for v in lines[:-1]]
+            return json.loads(raw)
+        finally:
+            conn.close()
+
+    def test_permissions_and_persistence(self):
+        self.assertEqual(self.http('models', key=None)['data'], [])
+        self.call('load', key=None, expect_error=True)
+        self.load()
+        for key in (None, 'wrong'):
+            self.http('chat/completions', {}, key=key, code=401)
+        self.assertNotIn('unit-test-key', json.dumps(self.call('config')))
+        config = self.call('config')['config']
+        config['auth'].update(models=True, inference=False)
+        self.call('configure', config=config, persist=False)
+        self.http('models', key=None, code=401)
+        self.http('completions', {'model': 'first', 'prompt': 'test'}, key=None)
+        self.call('reload')
+        self.http('models', key=None)
+        self.call('configure', config=config, persist=True)
+        self.call('configure', config={'listen': '0.0.0.0:1234'}, expect_error=True)
+        self.assertEqual(self.call('config')['config'], config)
+        self.call('stop')
+        self.assertEqual(self.daemon.wait(timeout=4), 0)
+        self.start()
+        self.http('models', key=None, code=401)
+        self.assertEqual(self.call('config')['config'], config)
+
+    def test_generation_controls_and_eject(self):
+        self.assertFalse(self.load()['reused'])
+        self.assertTrue(self.load()['reused'])
+        self.assertEqual(self.http('models')['data'][0]['id'], 'first')
+        self.assertEqual(self.http('models/first')['object'], 'model')
+        self.http('models/missing', code=404)
+        self.http('completions', {'model': 'missing', 'prompt': [1]}, code=404)
+        data = dict(model='first', messages=[dict(role='user', content='private text')])
+        self.assertEqual(self.http('chat/completions', data)['choices'][0]['message']['content'], 'Hi é!')
+        chunks = self.http('chat/completions', dict(data, stream=True, stream_options={'include_usage': True}))
+        self.assertEqual(chunks[-1]['usage']['completion_tokens'], 4)
+        self.assertEqual(chunks[0]['choices'][0]['delta']['role'], 'assistant')
+        self.assertEqual(chunks[-2]['choices'][0]['finish_reason'], 'stop')
+        self.assertEqual(''.join(c['choices'][0]['delta'].get('content', '') for c in chunks[:-1]), 'Hi é!')
+        completion = self.http('completions', dict(model='first', prompt=[3, 5], lwie_details=True, stop=' é'))
+        self.assertEqual(completion['choices'][0]['text'], 'Hi')
+        self.assertEqual(completion['lwie_token_ids'], [0, 1, 2])
+        self.http('completions', dict(model='first', prompt='slow', stream=True), disconnect=True)
+        self.assertEqual(self.call('set', settings={'top_k': 25})['settings']['top_k'], 25)
+        self.call('set', settings={'context': 1}, expect_error=True)
+        self.assertEqual(self.call('reset')['settings']['top_k'], 20)
+        self.assertEqual(self.load('second')['profile'], 'second')
+        self.call('eject', model='first', expect_error=True)
+        self.assertTrue(self.call('eject', model='second')['ejected'])
+        self.assertIsNone(self.call('status')['model'])
+        self.assertEqual(self.http('models')['data'], [])
+
+    def test_text_responses(self):
+        self.load()
+        req = dict(model='first', input='hello', instructions='reply briefly', store=False)
+        self.http('responses', req, key=None, code=401)
+        reply = self.http('responses', req)
+        self.assertEqual(reply['status'], 'completed')
+        self.assertEqual(reply['output'][0]['content'][0]['text'], 'Hi é!')
+        self.assertEqual(reply['usage']['output_tokens'], 4)
+        messages = [dict(role='user', content=[dict(type='input_text', text='test')])]
+        events = self.http('responses', dict(req, input=messages, stream=True))
+        self.assertEqual([x['sequence_number'] for x in events], list(range(len(events))))
+        self.assertEqual(events[0]['type'], 'response.created')
+        self.assertEqual(events[-1]['type'], 'response.completed')
+        self.assertEqual(''.join(x['delta'] for x in events if x['type'] == 'response.output_text.delta'), 'Hi é!')
+        short = self.http('responses', dict(req, max_output_tokens=1))
+        self.assertEqual(short['status'], 'incomplete')
+        self.assertEqual(short['incomplete_details']['reason'], 'max_output_tokens')
+        self.http('responses', dict(req, previous_response_id='test'), code=400)
+
+    def test_replay_checks_every_token_and_byte(self):
+        import replay
+        self.load()
+        address = f'http://{self.base}/v1'
+        def run(ids, data):
+            return replay.measure(address, 'first', [1, 2, 3], ids, data, 'unit-test-key')
+        row = run([0, 1, 2, 3], 'Hi é!'.encode())
+        self.assertEqual(len(row['times_ns']), 4)
+        self.assertGreaterEqual(row['elapsed_ns'], row['times_ns'][-1])
+        with self.assertRaisesRegex(ValueError, 'ID at 2'):
+            run([0, 1, 8, 3], 'Hi é!'.encode())
+        with self.assertRaisesRegex(ValueError, 'bytes'):
+            run([0, 1, 2, 3], b'other')
+
+    def test_only_local_http_authority(self):
+        conn = http.client.HTTPConnection(self.base, timeout=4)
+        try:
+            conn.request('GET', '/v1/models', headers={'Host': 'external.example'})
+            self.assertEqual(conn.getresponse().status, 403)
+        finally:
+            conn.close()
+
+    def cli(self, *args, lines='', code=0):
+        result = subprocess.run([BIN / 'lwie', *args], input=lines, cwd=self.home, env=self.env,
+                                capture_output=True, text=True, timeout=6)
+        self.assertEqual(result.returncode, code, result.stderr)
+        return result.stdout + result.stderr
+
+    def test_console_and_model_help(self):
+        help_text = self.cli('-m', 'FIRST', '--help')
+        self.assertIn('Step interval', help_text)
+        self.assertIsNone(self.call('status')['model'])
+        out = self.cli('-m', 'first', '--console', '--temp', '0.2',
+                       lines='list\nset top-k=32\nset interval=6\nhello\nexport snapshot.json\nexit\n')
+        self.assertIn('Hi é!', out)
+        self.assertIn('lwie eject first', out)
+        cfg = json.loads((self.home / 'snapshot.json').read_text())
+        self.assertEqual(cfg['settings']['temperature'], .2)
+        self.assertEqual(cfg['settings']['top_k'], 32)
+        self.assertEqual(cfg['settings']['interval'], 6)
+        self.assertEqual(json.loads(self.cli('export'))['profile'], 'first')
+        self.assertIn('Refreshed', self.cli('refresh'))
+        self.assertEqual(self.call('status')['model']['settings']['top_k'], 32)
+        self.assertIn('Reusing', self.cli('-m', 'first', '--console', lines='exit\n'))
+        self.assertIn('Released first', self.cli('eject', 'first'))
+        self.assertIsNone(self.call('status')['model'])
+        self.assertIn('Several models matched', self.cli('-m', '.gguf', code=1))
+
+    def test_interrupt_and_automatic_start(self):
+        import signal
+        self.cli('stop')
+        self.daemon.wait(timeout=4)
+        for args in (['-m', 'first'], ['--console']):
+            client = subprocess.Popen([BIN / 'lwie', *args], cwd=self.home, env=self.env,
+                                      stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                      stderr=subprocess.PIPE, text=True)
+            try:
+                for _ in range(100):
+                    if self.socket.exists() and self.call('status')['model']:
+                        break
+                    time.sleep(.025)
+                time.sleep(.12)
+                client.send_signal(signal.SIGINT)
+                client.wait(timeout=4)  # Keep stdin open through delivery of SIGINT.
+                out, err = client.communicate(timeout=4)
+                self.assertIn('lwie eject first', err, (out, err))
+                self.assertEqual(client.returncode, 130)
+                self.assertEqual(self.call('status')['model']['profile'], 'first')
+            except BaseException:
+                if client.poll() is None:
+                    client.kill()
+                    client.wait()
+                if self.socket.exists():
+                    self.call('stop')
+                raise
+        self.cli('restart')
+        self.assertIsNone(self.call('status')['model'])
+        self.assertIn('Daemon stopped', self.cli('stop'))
+
+    def test_choose_one_match_in_a_terminal(self):
+        import pty
+        master, slave = pty.openpty()
+        try:
+            with subprocess.Popen([BIN / 'lwie', '-m', '.gguf', '--console'],
+                                  env=self.env, cwd=self.home, stdin=slave, stdout=subprocess.PIPE,
+                                  stderr=subprocess.PIPE, text=True) as client:
+                try:
+                    os.write(master, b'2\nexit\n')
+                    out, err = client.communicate(timeout=5)
+                except subprocess.TimeoutExpired:
+                    client.kill()
+                    client.wait()
+                    raise
+                self.assertEqual(client.returncode, 0, err)
+                self.assertIn('Choose a model', err)
+                self.assertIn('Ready · second', out)
+                self.assertEqual(self.call('status')['model']['profile'], 'second')
+        finally:
+            os.close(slave)
+            os.close(master)
+
+    def test_close_reader_while_eject_waits(self):
+        from concurrent.futures import ThreadPoolExecutor
+        self.load()
+        conn = http.client.HTTPConnection(self.base, timeout=4)
+        conn.request('POST', '/v1/completions',
+                     json.dumps(dict(model='first', prompt='slow', stream=True)),
+                     {'Content-Type': 'application/json', 'Authorization': 'Bearer unit-test-key'})
+        with conn.getresponse() as reply, ThreadPoolExecutor(max_workers=1) as pool:
+            self.assertIn(b'data:', reply.readline())
+            pending = pool.submit(self.call, 'eject', model='first')
+            self.assertEqual(self.call('status')['model']['profile'], 'first')
+            self.assertFalse(pending.done())
+            reply.close()
+            conn.close()
+            self.assertTrue(pending.result(timeout=3)['ejected'])
+        self.assertIsNone(self.call('status')['model'])
+
+    def test_singleton(self):
+        second = subprocess.run([BIN / 'lwied'], env=self.env, capture_output=True, timeout=4)
+        self.assertNotEqual(second.returncode, 0)
+        self.assertEqual(self.call('status')['pid'], self.daemon.pid)
+
+
+if __name__ == '__main__':
+    unittest.main()

@@ -1,0 +1,1 @@
+{"prompt":"<|im_start|>system\nBe brief.<|im_end|>\n<|im_start|>user\nline one\n\n  line two<|im_end|>\n<|im_start|>assistant\n<think>\n"}

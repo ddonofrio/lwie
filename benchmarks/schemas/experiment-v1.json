@@ -1,0 +1,713 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/ddonofrio/lwie/benchmarks/schemas/experiment-v1.json",
+  "title": "experiment",
+  "$defs": {
+    "file": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "path",
+        "sha256"
+      ],
+      "properties": {
+        "path": {
+          "type": "string",
+          "minLength": 1
+        },
+        "sha256": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        }
+      }
+    },
+    "engine": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "color",
+        "adapter",
+        "version",
+        "commit",
+        "revision_utc",
+        "compiler",
+        "flags",
+        "build_path",
+        "binary",
+        "libraries",
+        "command",
+        "options",
+        "mtp",
+        "draft_depth",
+        "draft_model",
+        "unsupported"
+      ],
+      "properties": {
+        "name": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._-]{0,119}$"
+        },
+        "color": {
+          "type": "string",
+          "pattern": "^#[a-fA-F0-9]{6}$"
+        },
+        "adapter": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._-]{0,119}$"
+        },
+        "version": {
+          "type": "string",
+          "minLength": 1
+        },
+        "commit": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{40}$"
+        },
+        "revision_utc": {
+          "type": "string",
+          "format": "date-time",
+          "pattern": "Z$"
+        },
+        "compiler": {
+          "type": "string",
+          "minLength": 1
+        },
+        "flags": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "minItems": 0
+        },
+        "build_path": {
+          "type": "string",
+          "minLength": 1
+        },
+        "binary": {
+          "$ref": "#/$defs/file"
+        },
+        "libraries": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/file"
+          },
+          "minItems": 0
+        },
+        "command": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "minItems": 1
+        },
+        "options": {
+          "type": "object",
+          "minProperties": 1,
+          "additionalProperties": {}
+        },
+        "mtp": {
+          "type": "boolean"
+        },
+        "draft_depth": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "draft_model": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/file"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "unsupported": {
+          "type": "object",
+          "minProperties": 0,
+          "additionalProperties": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      }
+    },
+    "lane": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "fixture_id",
+        "source_sha256",
+        "tokens",
+        "reference"
+      ],
+      "properties": {
+        "fixture_id": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._-]{0,119}$"
+        },
+        "source_sha256": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "tokens": {
+          "$ref": "#/$defs/file"
+        },
+        "reference": {
+          "$ref": "#/$defs/file"
+        }
+      }
+    },
+    "case": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "case_id",
+        "workload_id",
+        "comparison_group",
+        "dataset_id",
+        "content_class",
+        "input_tokens",
+        "output_tokens",
+        "concurrency",
+        "context_capacity",
+        "decoding",
+        "arms",
+        "lanes",
+        "subsets"
+      ],
+      "properties": {
+        "case_id": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._-]{0,119}$"
+        },
+        "workload_id": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._-]{0,119}$"
+        },
+        "comparison_group": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._-]{0,119}$"
+        },
+        "dataset_id": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._-]{0,119}$"
+        },
+        "content_class": {
+          "enum": [
+            "code",
+            "prose",
+            "conversation"
+          ]
+        },
+        "input_tokens": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "output_tokens": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "concurrency": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "context_capacity": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "decoding": {
+          "enum": [
+            "greedy",
+            "sampled"
+          ]
+        },
+        "arms": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._-]{0,119}$"
+          },
+          "minItems": 1,
+          "uniqueItems": true
+        },
+        "lanes": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/lane"
+          },
+          "minItems": 1
+        },
+        "subsets": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._-]{0,119}$"
+          },
+          "minItems": 1
+        }
+      }
+    }
+  },
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "experiment_id",
+    "created_at",
+    "parent",
+    "synthetic",
+    "hypothesis_id",
+    "objective",
+    "baseline",
+    "candidate",
+    "scope",
+    "review_link",
+    "hardware",
+    "environment",
+    "model",
+    "engines",
+    "configuration",
+    "generation",
+    "protocol",
+    "validation",
+    "cases",
+    "figures"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": 1
+    },
+    "experiment_id": {
+      "type": "string",
+      "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._-]{0,119}$"
+    },
+    "created_at": {
+      "type": "string",
+      "format": "date-time",
+      "pattern": "Z$"
+    },
+    "parent": {
+      "anyOf": [
+        {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._-]{0,119}$"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "synthetic": {
+      "type": "boolean"
+    },
+    "hypothesis_id": {
+      "type": "string",
+      "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._-]{0,119}$"
+    },
+    "objective": {
+      "type": "string",
+      "minLength": 1
+    },
+    "baseline": {
+      "type": "string",
+      "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._-]{0,119}$"
+    },
+    "candidate": {
+      "type": "string",
+      "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._-]{0,119}$"
+    },
+    "scope": {
+      "enum": [
+        "loaded",
+        "sdk",
+        "client",
+        "native"
+      ]
+    },
+    "review_link": {
+      "type": "string",
+      "minLength": 1
+    },
+    "hardware": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "manufacturer",
+        "device",
+        "cpu",
+        "gpu",
+        "memory_bytes",
+        "limits"
+      ],
+      "properties": {
+        "manufacturer": {
+          "type": "string",
+          "minLength": 1
+        },
+        "device": {
+          "type": "string",
+          "minLength": 1
+        },
+        "cpu": {
+          "type": "string",
+          "minLength": 1
+        },
+        "gpu": {
+          "type": "string",
+          "minLength": 1
+        },
+        "memory_bytes": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "limits": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    "environment": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "os",
+        "driver",
+        "runtime",
+        "power_policy",
+        "tools"
+      ],
+      "properties": {
+        "os": {
+          "type": "string",
+          "minLength": 1
+        },
+        "driver": {
+          "type": "string",
+          "minLength": 1
+        },
+        "runtime": {
+          "type": "string",
+          "minLength": 1
+        },
+        "power_policy": {
+          "type": "string",
+          "minLength": 1
+        },
+        "tools": {
+          "type": "object",
+          "minProperties": 1,
+          "additionalProperties": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      }
+    },
+    "model": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "architecture",
+        "parameters",
+        "quantization",
+        "tokenizer",
+        "chat_template",
+        "gguf"
+      ],
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "architecture": {
+          "type": "string",
+          "minLength": 1
+        },
+        "parameters": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "quantization": {
+          "type": "string",
+          "minLength": 1
+        },
+        "tokenizer": {
+          "type": "string",
+          "minLength": 1
+        },
+        "chat_template": {
+          "type": "string",
+          "minLength": 1
+        },
+        "gguf": {
+          "$ref": "#/$defs/file"
+        }
+      }
+    },
+    "engines": {
+      "type": "object",
+      "minProperties": 2,
+      "additionalProperties": {
+        "$ref": "#/$defs/engine"
+      },
+      "propertyNames": {
+        "type": "string",
+        "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._-]{0,119}$"
+      }
+    },
+    "configuration": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "batch",
+        "microbatch",
+        "threads",
+        "cache_precision",
+        "prefill",
+        "lookup",
+        "speculation",
+        "prefix_reuse"
+      ],
+      "properties": {
+        "batch": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "microbatch": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "threads": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "cache_precision": {
+          "type": "string",
+          "minLength": 1
+        },
+        "prefill": {
+          "type": "string",
+          "minLength": 1
+        },
+        "lookup": {
+          "type": "boolean"
+        },
+        "speculation": {
+          "type": "string",
+          "minLength": 1
+        },
+        "prefix_reuse": {
+          "type": "boolean"
+        }
+      }
+    },
+    "generation": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "profile",
+        "sampler_order",
+        "parameters",
+        "seed",
+        "stopping"
+      ],
+      "properties": {
+        "profile": {
+          "type": "string",
+          "minLength": 1
+        },
+        "sampler_order": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "minItems": 1
+        },
+        "parameters": {
+          "type": "object",
+          "minProperties": 1,
+          "additionalProperties": {}
+        },
+        "seed": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "stopping": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    "protocol": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "aa_blocks",
+        "repetitions",
+        "warmups",
+        "order",
+        "visits",
+        "reset",
+        "exclusion_rules",
+        "stopping_rule",
+        "noise_budget_ns",
+        "confidence",
+        "bootstrap_samples",
+        "bootstrap_seed",
+        "timeout_s",
+        "rest_s",
+        "launch_policy",
+        "clock",
+        "energy",
+        "history_case",
+        "default_check",
+        "declared_differences"
+      ],
+      "properties": {
+        "aa_blocks": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "repetitions": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "warmups": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "order": {
+          "const": "mirrored-v1"
+        },
+        "visits": {
+          "const": [
+            "first",
+            "reset"
+          ]
+        },
+        "reset": {
+          "type": "string",
+          "minLength": 1
+        },
+        "exclusion_rules": {
+          "type": "object",
+          "minProperties": 0,
+          "additionalProperties": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "stopping_rule": {
+          "type": "string",
+          "minLength": 1
+        },
+        "noise_budget_ns": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "confidence": {
+          "const": "paired-bootstrap-95"
+        },
+        "bootstrap_samples": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "bootstrap_seed": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "timeout_s": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "rest_s": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "launch_policy": {
+          "type": "string",
+          "minLength": 1
+        },
+        "clock": {
+          "type": "string",
+          "minLength": 1
+        },
+        "energy": {
+          "type": "string",
+          "minLength": 1
+        },
+        "history_case": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._-]{0,119}$"
+        },
+        "default_check": {
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._-]{0,119}$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "declared_differences": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "minItems": 0
+        }
+      }
+    },
+    "validation": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "checks",
+        "tolerances",
+        "thresholds",
+        "reference"
+      ],
+      "properties": {
+        "checks": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "minItems": 1
+        },
+        "tolerances": {
+          "type": "string",
+          "minLength": 1
+        },
+        "thresholds": {
+          "type": "string",
+          "minLength": 1
+        },
+        "reference": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    "cases": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/case"
+      },
+      "minItems": 1
+    },
+    "figures": {
+      "$ref": "#/$defs/file"
+    }
+  }
+}

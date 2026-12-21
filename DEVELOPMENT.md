@@ -1,0 +1,47 @@
+# Developing LWIE
+
+**Performance by default is the first acceptance rule.** A module qualifies only if an ordinary SDK load selects the fastest verified execution for that device and workload and applies the independent model profile. Demonstrate both in the [module checks](modules/DEVELOPMENT.md).
+
+## Local checks
+
+Use Git, Python 3.9 or newer, stable Rust with rustfmt and Clippy, and Lefthook 2. On macOS, install the command line tools and use Homebrew for Lefthook. From a fresh clone run
+
+```sh
+rustup component add rustfmt clippy
+brew install lefthook
+lefthook install
+./scripts/check
+```
+
+The [checks](scripts/README.md) run in CI and before a push. Pre-commit checks staged documentation, change records and source formatting. Run device checks separately on the supported hardware and report their status.
+
+## One change at a time
+
+1. Read the [project overview](README.md), [standing orders](AGENTS.md) and relevant local guides. Name the problem, smallest useful change, affected interfaces and acceptance criteria.
+2. Write a focused test first and record why it fails. For an editorial change, state the reading or navigation check that verifies it.
+3. Implement the smallest change that satisfies the test. Protect the reference behavior. For inference work, pin the sources, tools, weights, flags and expected outputs before editing.
+4. Run the focused check, full relevant suite and documentation checks. Report commands, actual counts and outcomes separately for passed, failed and pending work. A pending required check keeps acceptance open.
+5. Update [current documentation](docs/DEVELOPMENT.md), the parent index and a [dated development note](.agents/notes/README.md) with the change. Use affirmative English. State mandatory rules with precise conditions.
+6. Submit one independently reviewable change with an imperative title. Complete the [pull request template](.github/PULL_REQUEST_TEMPLATE.md) with risks, evidence, approval requirements and rollback. Merge only after the required checks pass and the maintainer authorizes it.
+
+Keep model weights, user prompts, credentials and machine-specific logs in local storage. Publish small synthetic fixtures and reviewed evidence summaries. Match every dependency's license to its distribution and retain attribution and notices.
+
+## Commit attribution
+
+The designer of a change is its Git author. Use the person's configured name and email for a human design. Credit an implementing agent as co-author. Use the agent's identity for an agent design, including work requested by a person. Add other contributors with `Co-authored-by: Name <email>` after a blank line. Preserve trailers when squashing and retain existing history.
+
+| Agent | Git identity |
+| --- | --- |
+| Codex | `Codex <codex@openai.com>` |
+| Claude | `Claude <noreply@anthropic.com>` |
+| Kilo Code | `Kilo Code <240665456+kiloconnect[bot]@users.noreply.github.com>` |
+| GitHub Copilot | `Copilot <198982749+Copilot@users.noreply.github.com>` |
+| Cursor | `Cursor Agent <cursoragent@cursor.com>` |
+| DeepSeek Harness | `DeepSeek Harness <288162816+deepseek-harness@users.noreply.github.com>` |
+| LittleWhale | `LittleWhale <agent@littlewhale.invalid>` |
+
+## Releases
+
+LWIE has one development version, `0.0.1`, across its components. Keep it through ordinary development. Before stability, implement the current contract directly and reset saved development data when formats change.
+
+Published versions follow [Semantic Versioning](https://semver.org/). A maintainer can choose a release candidate or proceed directly to `1.0.0`. Pin the source, fixtures, features and supported combinations. Confirm the public contract and run correctness, device, integration, documentation and performance acceptance. On explicit release approval, update version metadata, create an annotated `v<version>` tag and publish matching GitHub release notes with evidence and limitations. Protect published tags. From the stable API onward, increment patch for compatible fixes, minor for compatible features and major for breaking changes.

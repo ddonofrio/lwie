@@ -1,0 +1,334 @@
+//! Embedded, single-resident inference SDK.
+mod config;
+#[cfg(test)]
+mod tests;
+use config::{apply, configuration, select};
+pub use config::{profiles, Profile};
+use libloading::Library;
+use lwie_module_api::{Entry, Instance, SYMBOL};
+pub use lwie_module_api::{Output, Result};
+use serde_json::{json, Value};
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+
+enum Source {
+    Library(PathBuf),
+    #[cfg(test)]
+    Fixture(Entry),
+}
+
+// Fields drop in declaration order. The library must outlive the module-owned instance.
+struct Backend {
+    instance: Instance,
+    _library: Option<Rc<Library>>,
+    path: PathBuf,
+}
+impl Source {
+    fn connect(&self, cached: Option<&Backend>) -> Result<Backend> {
+        let (entry, library, path) = match self {
+            Self::Library(path) => {
+                let library = if let Some(current) = cached.filter(|c| c.path == *path) {
+                    current._library.clone().ok_or("Missing module library")?
+                } else {
+                    // SAFETY: module paths are an explicitly trusted installation source.
+                    Rc::new(unsafe { Library::new(path) }.map_err(|e| e.to_string())?)
+                };
+                // SAFETY: the module's V1 symbol has the shared Entry contract.
+                let entry = unsafe { *library.get::<Entry>(SYMBOL).map_err(|e| e.to_string())? };
+                (entry, Some(library), path.clone())
+            }
+            #[cfg(test)]
+            Self::Fixture(entry) => (*entry, None, PathBuf::new()),
+        };
+        // SAFETY: Backend retains the library until the instance drops.
+        Ok(Backend {
+            instance: unsafe { Instance::new(entry) },
+            _library: library,
+            path,
+        })
+    }
+}
+
+struct Resident {
+    backend: Backend,
+    config: Value,
+    initial: Value,
+}
+
+impl Resident {
+    fn request(
+        &mut self,
+        mut req: Value,
+        config: &Value,
+        ids: &[u32],
+        emit: &mut Output<'_>,
+    ) -> Result<Value> {
+        req["op"] = json!("run");
+        req["module"] = select(config, "module");
+        req["generation"] = select(config, "profile");
+        req["template"] = config["template"].clone();
+        self.backend.instance.call(&req, ids, emit)
+    }
+    fn update(&mut self, candidate: Value) -> Result<Value> {
+        self.request(json!({"validate":true}), &candidate, &[], &mut |_, _| true)?;
+        self.config = candidate;
+        Ok(self.config.clone())
+    }
+}
+
+/// Models, module handles and GPU resources belong to this engine's thread.
+pub struct Engine {
+    device: String,
+    roots: Vec<PathBuf>,
+    sources: Vec<Source>,
+    profiles: Vec<Profile>,
+    active: Option<Resident>,
+}
+
+impl Engine {
+    /// Discover trusted modules next to the executable or in LWIE_MODULE_PATH.
+    pub fn discover() -> Result<Self> {
+        let mut paths = Vec::new();
+        if let Some(var) = std::env::var_os("LWIE_MODULE_PATH") {
+            paths.extend(std::env::split_paths(&var).filter(|p| !p.as_os_str().is_empty()));
+        } else {
+            let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+            let dir = exe.parent().ok_or("Missing installation directory")?;
+            paths.push(dir.to_owned());
+            if dir.ends_with("examples") || dir.ends_with("deps") {
+                paths.push(dir.parent().unwrap().to_owned());
+            }
+        }
+        Self::from_paths(paths)
+    }
+
+    /// The caller selects trusted native library files or installation directories.
+    pub fn from_paths(paths: impl IntoIterator<Item = PathBuf>) -> Result<Self> {
+        let mut libraries = Vec::new();
+        let roots: Vec<_> = paths
+            .into_iter()
+            .map(|p| std::path::absolute(p).map_err(|e| e.to_string()))
+            .collect::<Result<_>>()?;
+        for path in &roots {
+            if path.is_file() {
+                libraries.push(path.clone());
+            } else {
+                for file in
+                    std::fs::read_dir(path).map_err(|e| format!("{}: {e}", path.display()))?
+                {
+                    let path = file.map_err(|e| e.to_string())?.path();
+                    let name = path.file_name().unwrap().to_string_lossy();
+                    if name.starts_with(&format!("{}lwie_module_", std::env::consts::DLL_PREFIX))
+                        && name.ends_with(std::env::consts::DLL_SUFFIX)
+                    {
+                        libraries.push(path);
+                    }
+                }
+            }
+        }
+        libraries.sort();
+        libraries.dedup();
+        let mut models = profiles();
+        if let Some(dir) = std::env::var_os("LWIE_PROFILE_DIR") {
+            for entry in std::fs::read_dir(dir).map_err(|e| e.to_string())? {
+                let p = entry.map_err(|e| e.to_string())?.path();
+                if p.extension().is_some_and(|e| e == "json") {
+                    models.push(
+                        serde_json::from_slice(&std::fs::read(p).map_err(|e| e.to_string())?)
+                            .map_err(|e| e.to_string())?,
+                    );
+                }
+            }
+        }
+        Ok(Self {
+            device: hardware(),
+            roots,
+            sources: libraries.into_iter().map(Source::Library).collect(),
+            profiles: models,
+            active: None,
+        })
+    }
+
+    /// Rescan trusted installation locations. The active instance retains its
+    /// loaded library and original configuration until replacement or eject.
+    pub fn refresh(&mut self) -> Result<()> {
+        let catalog = Self::from_paths(self.roots.clone())?;
+        self.replace_catalog(catalog);
+        Ok(())
+    }
+    fn replace_catalog(&mut self, catalog: Self) {
+        self.sources = catalog.sources;
+        self.profiles = catalog.profiles;
+        log::debug!(
+            "Discovered {} modules and {} profiles",
+            self.sources.len(),
+            self.profiles.len()
+        );
+    }
+
+    pub fn device(&self) -> &str {
+        &self.device
+    }
+
+    fn prepare(&self, path: &str, changes: &Value) -> Result<(Backend, Value)> {
+        let mut reasons = Vec::new();
+        for source in &self.sources {
+            let mut backend = match source.connect(self.active.as_ref().map(|r| &r.backend)) {
+                Ok(x) => x,
+                Err(e) => {
+                    reasons.push(e);
+                    continue;
+                }
+            };
+            let manifest = backend.instance.control(&json!({"op":"describe"}))?;
+            if manifest["hardware"] != self.device {
+                reasons.push(format!(
+                    "{} targets {}",
+                    manifest["id"], manifest["hardware"]
+                ));
+                continue;
+            }
+            let meta = match backend.instance.control(&json!({"op":"probe","path":path})) {
+                Ok(x) => x,
+                Err(e) => {
+                    reasons.push(e);
+                    continue;
+                }
+            };
+            let mut compatible = self.profiles.iter().filter(|p| {
+                meta["header_sha256"] == p.header_sha256
+                    && manifest["architecture"] == p.architecture
+            });
+            let profile = compatible.next().ok_or_else(|| {
+                format!(
+                    "Install a profile for GGUF header {}",
+                    meta["header_sha256"]
+                )
+            })?;
+            if compatible.next().is_some() {
+                return Err("Multiple profiles match this GGUF header".into());
+            }
+            let mut config = configuration(&manifest, profile)?;
+            apply(&mut config, changes, "load")?;
+            backend.instance.control(&json!({"op":"validate","settings":select(&config,"module"),"template":config["template"]}))?;
+            config["library"] = json!(backend.path);
+            config["engine_version"] = json!(env!("CARGO_PKG_VERSION"));
+            config["path"] = json!(path);
+            config["artifact"] = meta;
+            config["reused"] = json!(false);
+            log::debug!(
+                "Resolved {} on {} with {}",
+                config["profile"],
+                self.device,
+                config["module"]
+            );
+            return Ok((backend, config));
+        }
+        Err(format!(
+            "No compatible module for {}. Check LWIE_MODULE_PATH. {}",
+            self.device,
+            reasons.join(". ")
+        ))
+    }
+
+    pub fn inspect(&self, path: &str) -> Result<Value> {
+        Ok(self.prepare(path, &json!({}))?.1)
+    }
+    /// Validate the replacement before releasing the old weights. At most one
+    /// model is resident. A device allocation failure leaves an empty engine.
+    pub fn load(&mut self, path: &str, changes: &Value) -> Result<Value> {
+        if let Some(r) = &mut self.active {
+            if r.config["path"] == path {
+                if changes != &json!({}) {
+                    let mut next = r.config.clone();
+                    apply(&mut next, changes, "session")?;
+                    r.update(next)?;
+                }
+                let mut state = r.config.clone();
+                state["reused"] = json!(true);
+                return Ok(state);
+            }
+        }
+        let (mut backend, mut config) = self.prepare(path, changes)?;
+        self.eject();
+        let device = backend
+            .instance
+            .control(&json!({"op":"load","path":path,"settings":select(&config,"module")}))?;
+        config["device"] = device;
+        let mut r = Resident {
+            backend,
+            config: config.clone(),
+            initial: config.clone(),
+        };
+        r.update(config.clone())?;
+        self.active = Some(r);
+        log::info!("Loaded {} with {}", config["profile"], config["module"]);
+        Ok(config)
+    }
+    pub fn eject(&mut self) -> bool {
+        let released = self.active.take().is_some();
+        if released {
+            log::info!("Released the resident model");
+        }
+        released
+    }
+    pub fn info(&self) -> Result<Value> {
+        self.active
+            .as_ref()
+            .map(|r| r.config.clone())
+            .ok_or_else(|| "Load a model first".into())
+    }
+    pub fn export(&self, path: impl AsRef<Path>) -> Result<()> {
+        std::fs::write(
+            path,
+            serde_json::to_vec_pretty(&self.info()?).map_err(|e| e.to_string())?,
+        )
+        .map_err(|e| e.to_string())
+    }
+    pub fn set(&mut self, changes: &Value) -> Result<Value> {
+        let mut next = self.info()?;
+        apply(&mut next, changes, "session")?;
+        self.active.as_mut().unwrap().update(next)
+    }
+    pub fn reset(&mut self) -> Result<Value> {
+        let r = self.active.as_mut().ok_or("Load a model first")?;
+        r.update(r.initial.clone())
+    }
+    /// Resolve a request snapshot with the same precedence as generation.
+    pub fn resolve(&self, overrides: &Value) -> Result<Value> {
+        let mut config = self.info()?;
+        apply(&mut config, overrides, "request")?;
+        Ok(config)
+    }
+    pub fn run(&mut self, req: &Value, ids: &[u32], emit: &mut Output<'_>) -> Result<Value> {
+        if !req.is_object() {
+            return Err("Expected a request object".into());
+        }
+        let config = match req.get("overrides") {
+            Some(changes) => self.resolve(changes)?,
+            None => self.info()?,
+        };
+        log::debug!("Starting generation with {}", config["profile"]);
+        let mut body = req.clone();
+        body["validate"] = json!(false);
+        self.active
+            .as_mut()
+            .unwrap()
+            .request(body, &config, ids, emit)
+    }
+}
+
+fn hardware() -> String {
+    #[cfg(target_os = "macos")]
+    if let Ok(result) = std::process::Command::new("/usr/sbin/sysctl")
+        .args(["-n", "machdep.cpu.brand_string"])
+        .output()
+    {
+        return String::from_utf8_lossy(&result.stdout).trim().to_owned();
+    }
+    std::env::consts::ARCH.to_owned()
+}
+
+/// Local control client for applications managing a separate daemon.
+#[cfg(feature = "service")]
+pub use lwie_control as service;

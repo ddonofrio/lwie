@@ -1,0 +1,21 @@
+{
+  "id": "omnicoder-9b",
+  "model": "Tesslate/OmniCoder-9B",
+  "architecture": "qwen35",
+  "header_sha256": "e240aadf4fcc2154478aba4880ea411341e70fe33c2610e337b1b99075259e15",
+  "source": "https://huggingface.co/Tesslate/OmniCoder-9B#recommended-sampling-parameters",
+  "template": "qwen35",
+  "settings": {
+    "enable_thinking": true,
+    "temperature": 0.6,
+    "top_k": 20,
+    "top_p": 0.95,
+    "min_p": 0.0,
+    "presence_penalty": 0.0,
+    "frequency_penalty": 0.0,
+    "repeat_penalty": 1.0,
+    "penalty_last_n": 64,
+    "seed": 0,
+    "max_tokens": 1024
+  }
+}

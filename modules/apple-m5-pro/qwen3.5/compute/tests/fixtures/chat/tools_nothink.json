@@ -1,0 +1,37 @@
+{
+ "messages": [
+  {
+   "role": "user",
+   "content": "Create hello.txt containing Hello."
+  }
+ ],
+ "tools": [
+  {
+   "type": "function",
+   "function": {
+    "name": "write_file",
+    "description": "Write a file to disk, replacing it if it exists.",
+    "parameters": {
+     "type": "object",
+     "properties": {
+      "path": {
+       "type": "string",
+       "description": "Path of the file to write, relative to the project root."
+      },
+      "content": {
+       "type": "string",
+       "description": "The complete content of the file."
+      }
+     },
+     "required": [
+      "path",
+      "content"
+     ]
+    }
+   }
+  }
+ ],
+ "chat_template_kwargs": {
+  "enable_thinking": false
+ }
+}

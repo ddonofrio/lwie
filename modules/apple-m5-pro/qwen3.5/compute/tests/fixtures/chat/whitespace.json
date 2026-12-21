@@ -1,0 +1,12 @@
+{
+ "messages": [
+  {
+   "role": "system",
+   "content": "  \n\tBe brief.\n\n"
+  },
+  {
+   "role": "user",
+   "content": "\n  line one\n\n  line two  \n\n"
+  }
+ ]
+}

@@ -1,0 +1,59 @@
+{
+ "tokens": [
+  248045,
+  8678,
+  198,
+  3320,
+  9522,
+  13,
+  248046,
+  198,
+  248045,
+  846,
+  198,
+  1021,
+  799,
+  271,
+  220,
+  1500,
+  1330,
+  248046,
+  198,
+  248045,
+  74455,
+  198,
+  248068,
+  198
+ ],
+ "prompt": "<|im_start|>system\nBe brief.<|im_end|>\n<|im_start|>user\nline one\n\n  line two<|im_end|>\n<|im_start|>assistant\n<think>\n",
+ "parts": [
+  {
+   "input": false,
+   "text": "<|im_start|>system\n"
+  },
+  {
+   "input": true,
+   "text": "Be brief."
+  },
+  {
+   "input": false,
+   "text": "<|im_end|>\n<|im_start|>"
+  },
+  {
+   "input": true,
+   "text": "user"
+  },
+  {
+   "input": false,
+   "text": "\n"
+  },
+  {
+   "input": true,
+   "text": "line one\n\n  line two"
+  },
+  {
+   "input": false,
+   "text": "<|im_end|>\n<|im_start|>assistant\n<think>\n"
+  }
+ ]
+}

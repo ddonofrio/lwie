@@ -1,0 +1,4 @@
+#!/bin/sh
+set -eu
+cd "$(dirname "$0")/.."
+cargo build --target-dir target --release --locked -p lwie-cli -p lwied -p lwie-module-qwen35

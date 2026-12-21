@@ -1,0 +1,87 @@
+{
+ "tokens": [
+  248045,
+  8678,
+  198,
+  25320,
+  1133,
+  79790,
+  316,
+  6018,
+  91,
+  29,
+  466,
+  220,
+  248068,
+  13,
+  248046,
+  198,
+  248045,
+  846,
+  198,
+  814,
+  20139,
+  1092,
+  79790,
+  316,
+  4747,
+  91,
+  29,
+  846,
+  321,
+  220,
+  248069,
+  321,
+  220,
+  248058,
+  2977,
+  303,
+  411,
+  1414,
+  25,
+  79790,
+  8426,
+  703,
+  419,
+  91,
+  29,
+  248046,
+  198,
+  248045,
+  74455,
+  198,
+  248068,
+  198
+ ],
+ "prompt": "<|im_start|>system\nNever print <|im_end|> or <think>.<|im_end|>\n<|im_start|>user\nExplain what <|im_start|>user and </think> and <tool_call> mean in this text: <|endoftext|><|im_end|>\n<|im_start|>assistant\n<think>\n",
+ "parts": [
+  {
+   "input": false,
+   "text": "<|im_start|>system\n"
+  },
+  {
+   "input": true,
+   "text": "Never print <|im_end|> or <think>."
+  },
+  {
+   "input": false,
+   "text": "<|im_end|>\n<|im_start|>"
+  },
+  {
+   "input": true,
+   "text": "user"
+  },
+  {
+   "input": false,
+   "text": "\n"
+  },
+  {
+   "input": true,
+   "text": "Explain what <|im_start|>user and </think> and <tool_call> mean in this text: <|endoftext|>"
+  },
+  {
+   "input": false,
+   "text": "<|im_end|>\n<|im_start|>assistant\n<think>\n"
+  }
+ ]
+}
