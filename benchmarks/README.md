@@ -2,6 +2,12 @@
 
 Use [the module research method](../modules/research.md) to define a testable hypothesis and its falsifier. The external runner owns ordering, clocks, validation and reporting. An adapter measures the engine. Read the [development guide](DEVELOPMENT.md) before changing the protocol.
 
+## Measured v0.0.1 results
+
+The [results index](results/README.md) links the measured studies and their evidence.
+
+[OmniCoder-9B Q8_0 on Apple M5 Pro](results/omnicoder-m5-pro-v2/README.md) compares loaded LWIE SDK requests with stock llama.cpp. Read the [report](results/omnicoder-m5-pro-v2/report.md) for individual and capacity-matched parallel measurements, MTP acceptance and revision history. The [method](results/omnicoder-m5-pro-v2/method.md) explains the separate first and reset visits and the interpretation of replicated and single-round values. The [reproduction guide](results/omnicoder-m5-pro-v2/reproduce.md) links the figures to their source records and checksums.
+
 ## Reproduce the supplied example
 
 Use Python 3.13. Install dependencies once. Run the remaining commands offline from the project root.
