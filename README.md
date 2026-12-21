@@ -51,7 +51,7 @@ The first target pairs Qwen3.5 with Apple M5 Pro, starting with OmniCoder-9B Q8_
 
 | Start here | For |
 | --- | --- |
-| [Documentation](docs/README.md) | Architecture and planned integrations |
+| [Documentation](docs/README.md) | Architecture, model profiles and local inference |
 | [Modules](modules/README.md) | Building and measuring a specialized implementation |
 | [Development](DEVELOPMENT.md) | Making and reviewing a change |
 | [Agent instructions](AGENTS.md) | Working with a coding agent |
