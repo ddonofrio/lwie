@@ -37,13 +37,36 @@ print(reply.choices[0].message.content)
 | `GET /health` | Process health |
 | `GET /v1/models` | List the currently served model, or an empty list |
 | `GET /v1/models/{id}` | Retrieve one served model |
-| `POST /v1/chat/completions` | One assistant reply to a text conversation |
-| `POST /v1/responses` | One stateless text response or a sequence of typed events |
+| `POST /v1/chat/completions` | One assistant reply or tool calls for a text conversation |
+| `POST /v1/responses` | One stateless text response, function calls or a sequence of typed events |
 | `POST /v1/completions` | Continue a string or an array of token IDs |
 
 The [models](https://developers.openai.com/api/reference/resources/models/methods/list/) and [chat completions](https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create/) routes implement a text subset of the OpenAI interface. The completions routes support a JSON response and server-sent events with `stream: true`. Select `stream_options.include_usage` for usage before `[DONE]`. Send the full [message history](../modules/apple-m5-pro/qwen3.5/plugin/README.md) per request. Use a single choice and up to four stop strings. Send plain text or text content parts. The request size limit is 8 MiB.
 
 Use `max_completion_tokens` or `max_tokens`, `temperature`, `top_p`, `seed`, `presence_penalty` and `frequency_penalty`. LWIE also accepts `top_k`, `min_p`, `repeat_penalty`, `penalty_last_n` and `enable_thinking`. A value applies for one request. `lwie_details: true` adds token IDs and server timings for comparisons. Client measurements include transport and parsing.
+
+### Tool calls
+
+Declare function tools with `tools` in the [chat completions format](https://developers.openai.com/api/docs/guides/function-calling). The model decides when to call them. Use `tool_choice` `auto` or omit it; `none` hides the tools for that request. Other choices return HTTP 400 because the engine does not constrain generation. A reply with calls has `finish_reason: "tool_calls"`, `message.tool_calls` with JSON string arguments and any text the model wrote before the first call as `content`. Streaming sends that text as it is generated and then one `tool_calls` delta per call. Set `parallel_tool_calls: false` to keep only the first call.
+
+Return each result as a `tool` message after the assistant message that carries its `tool_calls`, then send the conversation again. With reasoning enabled the reply contains the reasoning text before `</think>`. The module never reads calls inside that reasoning. If the output ends inside an incomplete call, the reply returns that markup as text.
+
+```python
+tools = [{"type": "function", "function": {
+    "name": "read_file", "description": "Read a file.",
+    "parameters": {"type": "object", "properties": {"path": {"type": "string"}},
+                   "required": ["path"]}}}]
+messages = [{"role": "user", "content": "Summarize README.md."}]
+reply = client.chat.completions.create(model=model, messages=messages, tools=tools)
+message = reply.choices[0].message
+messages.append(message)
+for call in message.tool_calls or []:
+    path = json.loads(call.function.arguments)["path"]
+    messages.append({"role": "tool", "tool_call_id": call.id, "content": open(path).read()})
+reply = client.chat.completions.create(model=model, messages=messages, tools=tools)
+```
+
+The Responses route accepts `function` tools, `function_call` and `function_call_output` input items and returns `function_call` output items. In a stream each call produces `response.function_call_arguments.delta` and `response.function_call_arguments.done`. Input `reasoning` items are ignored.
 
 ### Text Responses
 

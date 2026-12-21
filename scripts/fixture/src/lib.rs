@@ -52,9 +52,29 @@ impl Module for Fixture {
                 break;
             }
         }
-        Ok(
-            json!({"finish_reason":reason,"prompt_tokens":ids.len().max(1),"completion_tokens":count}),
-        )
+        let mut result = json!({"finish_reason":reason,"prompt_tokens":ids.len().max(1),"completion_tokens":count});
+        // With tools, report one call per declared tool, as a module that
+        // parsed its own output would. A query of "broken" returns an
+        // incomplete call as text instead.
+        if let Some(tools) = req["tools"].as_array() {
+            let query = req["messages"]
+                .as_array()
+                .and_then(|m| m.last())
+                .map(|m| &m["content"]);
+            if query == Some(&json!("broken")) {
+                result["tool_calls"] = json!([]);
+                result["unparsed_text"] = json!("<tool_call>\n<function=");
+            } else {
+                result["tool_calls"] = json!(tools
+                    .iter()
+                    .map(
+                        |t| json!({"name":t["function"]["name"],"arguments":{"path":"a.txt","n":2}})
+                    )
+                    .collect::<Vec<_>>());
+                result["unparsed_text"] = json!("");
+            }
+        }
+        Ok(result)
     }
 }
 lwie_module_api::export_module!(Fixture);

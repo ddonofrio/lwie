@@ -146,6 +146,10 @@ fn generate(shared: &Shared, engine: &mut Engine, req: &Request) -> Result<()> {
         return Err("Generation cancelled or consumer too slow".into());
     }
     held.push_str(&String::from_utf8_lossy(&pending));
+    // Text a module withheld as a possible tool call and then returned.
+    if !stopped {
+        held.push_str(stats["unparsed_text"].as_str().unwrap_or(""));
+    }
     stats["tail"] = json!(held);
     stats["timing"] = json!({"queue_ms":queue,"first_ms":first.duration_since(req.arrival).as_secs_f64()*1000.,
         "elapsed_ms":total,"tokens_per_second":speed});

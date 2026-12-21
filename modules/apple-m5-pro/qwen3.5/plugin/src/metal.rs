@@ -1,12 +1,7 @@
-use super::Settings;
+use super::{tools::Calls, Settings};
 use compute::{
-    attention_dispatch::ChunkedReader,
-    bpe::ByteBpe,
-    chat::{self, Specials},
-    gguf,
-    native_model::NativeModel,
-    qwen35,
-    sample::Params,
+    attention_dispatch::ChunkedReader, bpe::ByteBpe, chat::Specials, gguf,
+    native_model::NativeModel, qwen35, sample::Params,
 };
 use lwie_module_api::Emit;
 use serde_json::{json, Value};
@@ -42,109 +37,6 @@ pub struct State {
 
 fn bad(msg: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, msg)
-}
-
-fn chat_parts(req: &Value) -> io::Result<Vec<chat::Part>> {
-    let messages = req["messages"]
-        .as_array()
-        .ok_or_else(|| bad("Supply messages, a prompt or token IDs"))?;
-    let (last, prior) = messages
-        .split_last()
-        .ok_or_else(|| bad("Supply a user message"))?;
-    if last["role"] != "user" {
-        return Err(bad("End the conversation with a user message"));
-    }
-    let mut body =
-        json!({"messages":[last],"enable_thinking":req["generation"]["enable_thinking"]});
-    if let Some(tools) = req.get("tools") {
-        body["tools"] = tools.clone();
-    }
-    let mut request = chat::Request::from_json(&body.to_string())?;
-    let mut history = prior;
-    let mut system = vec![];
-    while let Some(first) = history.first() {
-        if first["role"] != "system" && first["role"] != "developer" {
-            break;
-        }
-        system.push(
-            first["content"]
-                .as_str()
-                .ok_or_else(|| bad("Use a text system message"))?
-                .trim(),
-        );
-        history = &history[1..];
-    }
-    match req["template"].as_str() {
-        Some("qwen35") if system.len() <= 1 => (),
-        Some("qwen35") => return Err(bad("Combine the system instructions into one message")),
-        Some("qwen35-merged-system") => (),
-        _ => return Err(bad("Select a supported Qwen3.5 chat template")),
-    }
-    if !system.is_empty() {
-        request.system = Some(system.join("\n"));
-    }
-    if history.is_empty() {
-        return request.parts();
-    }
-    let mut parts = request.parts()?;
-    let start = parts
-        .windows(2)
-        .rposition(|pair| {
-            !pair[0].input
-                && pair[0].text.ends_with("<|im_start|>")
-                && pair[1].input
-                && pair[1].text == "user"
-        })
-        .map(|i| i + 1)
-        .ok_or_else(|| bad("Invalid conversation format"))?;
-    let mut extra = Vec::new();
-    if history.len() % 2 != 0 {
-        return Err(bad("Supply complete user and assistant turns"));
-    }
-    for (i, message) in history.iter().enumerate() {
-        let role = message["role"]
-            .as_str()
-            .ok_or_else(|| bad("Supply a message role"))?;
-        let text = message["content"]
-            .as_str()
-            .ok_or_else(|| bad("Use text messages"))?;
-        if role != ["user", "assistant"][i % 2] {
-            return Err(bad("Alternate user and assistant messages"));
-        }
-        let content = match role {
-            "assistant" => text
-                .rsplit("</think>")
-                .next()
-                .unwrap()
-                .trim_start_matches('\n'),
-            "user" => text,
-            _ => {
-                return Err(bad(
-                    "Use a leading system message followed by user and assistant messages",
-                ))
-            }
-        };
-        extra.extend([
-            chat::Part {
-                text: role.into(),
-                input: true,
-            },
-            chat::Part {
-                text: "\n".into(),
-                input: false,
-            },
-            chat::Part {
-                text: content.trim().into(),
-                input: true,
-            },
-            chat::Part {
-                text: "<|im_end|>\n<|im_start|>".into(),
-                input: false,
-            },
-        ]);
-    }
-    parts.splice(start..start, extra);
-    Ok(parts)
 }
 
 // Use the observer's timebase. Ordinary generation takes the clock-free branch.
@@ -204,7 +96,7 @@ impl State {
         if let Some(text) = req["prompt"].as_str() {
             return compute::text::encode(&self.bpe, text);
         }
-        let parts = chat_parts(req)?;
+        let parts = crate::template::render(req).map_err(|e| bad(&e))?;
         let mut tokens = Vec::new();
         for part in parts {
             tokens.extend(self.specials.encode(&self.bpe, &part.text, !part.input)?);
@@ -324,6 +216,11 @@ impl State {
                 "native_timing":{"prefill_start_ns":begin,"prefill_end_ns":finish,"reset_ns":reset_start.map_or(0, |t| begin-t)}}),
             );
         }
+        let mut calls = if req["messages"].is_array() && ids.is_empty() {
+            Calls::new(&req["tools"], g["enable_thinking"] != false)
+        } else {
+            None
+        };
         let mut id = self.model.greedy(input)?;
         let prefill_end = native_phase_clock(measured);
         let mut count = 0;
@@ -335,7 +232,11 @@ impl State {
             } else {
                 self.specials.decode(&self.bpe, id)?
             };
-            if !emit.token(id, &bytes) {
+            let delivered = match &mut calls {
+                Some(calls) => emit.token(id, &calls.push(&bytes)),
+                None => emit.token(id, &bytes),
+            };
+            if !delivered {
                 break "cancelled";
             }
             if stop {
@@ -348,6 +249,11 @@ impl State {
         };
         let mut result = json!({"prompt_tokens":input.len(),"completion_tokens":count,"finish_reason":reason,
             "device":self.status()});
+        if let Some(calls) = calls {
+            let (tool_calls, text) = calls.finish();
+            result["tool_calls"] = json!(tool_calls);
+            result["unparsed_text"] = json!(String::from_utf8_lossy(&text));
+        }
         if let (Some(a), Some(z)) = (prefill_start, prefill_end) {
             result["native_timing"] = json!({"prefill_start_ns":a,"prefill_end_ns":z,
                 "reset_ns":reset_start.map_or(0, |t| a-t)});
@@ -364,28 +270,5 @@ mod tests {
         assert_eq!(native_phase_clock(false), None);
         let start = native_phase_clock(true).unwrap();
         assert!(start > 0 && native_phase_clock(true).unwrap() >= start);
-    }
-
-    #[test]
-    fn history_preserves_user_delimiters_and_closes_system_before_turn_one() {
-        let mut req = json!({"template":"qwen35","generation":{"enable_thinking":false},"messages":[
- {"role":"system","content":"user"},{"role":"user","content":"a"},
- {"role":"assistant","content":"<think>discarded</think>\nb"},{"role":"user","content":"user"}]});
-        let s: String = chat_parts(&req)
-            .unwrap()
-            .into_iter()
-            .map(|p| p.text)
-            .collect();
-        assert_eq!(s,"<|im_start|>system\nuser<|im_end|>\n<|im_start|>user\na<|im_end|>\n<|im_start|>assistant\nb<|im_end|>\n<|im_start|>user\nuser<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n");
-        req["messages"][1]["role"] = json!("developer");
-        assert!(chat_parts(&req).is_err());
-        req["messages"].as_array_mut().unwrap().remove(2);
-        req["template"] = json!("qwen35-merged-system");
-        assert!(chat_parts(&req)
-            .unwrap()
-            .iter()
-            .any(|p| p.input && p.text == "user\na"));
-        req["template"] = json!("other");
-        assert!(chat_parts(&req).is_err());
     }
 }
