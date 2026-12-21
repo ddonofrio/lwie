@@ -45,6 +45,14 @@ The [models](https://developers.openai.com/api/reference/resources/models/method
 
 Use `max_completion_tokens` or `max_tokens`, `temperature`, `top_p`, `seed`, `presence_penalty` and `frequency_penalty`. LWIE also accepts `top_k`, `min_p`, `repeat_penalty`, `penalty_last_n` and `enable_thinking`. A value applies for one request. `lwie_details: true` adds token IDs and server timings for comparisons. Client measurements include transport and parsing.
 
+### Context window
+
+Each model entry reports the context capacity selected at load, in tokens, as `context_length` and `max_model_len`. Both fields hold the same value. Clients can use either name to size a conversation. The prompt and the generated tokens share this capacity. Select it with the `context` [load setting](../sdk/README.md); a new value takes effect on the next load.
+
+```json
+{"id":"omnicoder-9b","object":"model","created":0,"owned_by":"local","context_length":102400,"max_model_len":102400}
+```
+
 ### Tool calls
 
 Declare function tools with `tools` in the [chat completions format](https://developers.openai.com/api/docs/guides/function-calling). The model decides when to call them. Use `tool_choice` `auto` or omit it; `none` hides the tools for that request. Other choices return HTTP 400 because the engine does not constrain generation. A reply with calls has `finish_reason: "tool_calls"`, `message.tool_calls` with JSON string arguments and any text the model wrote before the first call as `content`. Streaming sends that text as it is generated and then one `tool_calls` delta per call. Set `parallel_tool_calls: false` to keep only the first call.

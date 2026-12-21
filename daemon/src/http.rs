@@ -104,7 +104,17 @@ fn resident(app: &App) -> Option<Value> {
         .unwrap()
         .model
         .as_ref()
-        .map(|m| json!({"id":m["profile"],"object":"model","created":0,"owned_by":"local"}))
+        .map(describe)
+}
+/// The OpenAI model object plus the context capacity selected at load, under
+/// the names used by OpenRouter (`context_length`) and vLLM (`max_model_len`).
+fn describe(config: &Value) -> Value {
+    let mut model = json!({"id":config["profile"],"object":"model","created":0,"owned_by":"local"});
+    if let Some(context) = config["settings"]["context"].as_u64() {
+        model["context_length"] = json!(context);
+        model["max_model_len"] = json!(context);
+    }
+    model
 }
 async fn models(State(app): State<App>, headers: HeaderMap) -> Response {
     if !permit(&app, &headers, Access::Models) {

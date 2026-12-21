@@ -149,6 +149,15 @@ class LocalService(unittest.TestCase):
         self.assertIsNone(self.call('status')['model'])
         self.assertEqual(self.http('models')['data'], [])
 
+    def test_models_publish_loaded_context(self):
+        path = str(self.models / 'first.gguf')
+        for settings, expected in (({}, 256), ({'context': 512}, 512)):
+            self.call('load', path=path, settings=settings)
+            for entry in (self.http('models')['data'][0], self.http('models/first')):
+                self.assertEqual(entry['context_length'], expected)
+                self.assertEqual(entry['max_model_len'], expected)
+            self.call('eject', model='first')
+
     def test_text_responses(self):
         self.load()
         req = dict(model='first', input='hello', instructions='reply briefly', store=False)
