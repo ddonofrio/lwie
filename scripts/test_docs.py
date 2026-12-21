@@ -13,6 +13,22 @@ class DocumentationTests(unittest.TestCase):
     def test_valid_tree(self):
         self.assertEqual(validate(self.files), [])
 
+    def test_github_metadata_uses_the_root_readme(self):
+        self.files['.github/workflows/check.yml'] = ''
+        self.assertEqual(validate(self.files), [])
+
+    def test_github_readme_shadows_the_repository_homepage(self):
+        for name in ['README.md', 'Readme.rst', 'readme', 'README.MARKDOWN']:
+            with self.subTest(name=name):
+                path = '.github/' + name
+                files = self.files | {path: '# Repository\n'}
+                files['README.md'] += f'[Previously linked]({path})\n'
+                self.assertIn('root README.md', str(validate(files)))
+
+    def test_other_project_directories_still_require_their_index(self):
+        self.files['tool/file.rs'] = ''
+        self.assertIn('Add tool/README.md', validate(self.files))
+
     def test_link_must_resolve(self):
         self.files['README.md'] += '[Guide](missing.md)\n'
         self.assertIn('missing.md', str(validate(self.files)))

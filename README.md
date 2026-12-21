@@ -8,7 +8,9 @@
 
 LWIE, pronounced *Louie*, is a native inference engine specialized for each combination of model architecture and hardware. At load time, the module arranges the model weights for the selected GPU. Each subsequent request reuses that layout.
 
-**Development · 0.0.1.** Try the [Rust SDK](sdk/README.md) on Apple M5 Pro. Explore the [design](docs/README.md) or the [contributor guide](DEVELOPMENT.md).
+During prompt processing, a block of tokens shares the cost of staging the weights. During generation, the module keeps state on the GPU and combines operations to reduce memory traffic. See [how Qwen3.5 runs on Apple M5 Pro](docs/architecture/qwen35-metal.md) for the execution paths, trade-offs and evidence.
+
+**Development · 0.0.1.** [Build, install and verify LWIE on a Mac](docs/install.md). Try the [Rust SDK](sdk/README.md) on Apple M5 Pro. Explore the [design](docs/README.md) or the [contributor guide](DEVELOPMENT.md).
 
 ## Try a local model
 
@@ -51,7 +53,7 @@ The first target pairs Qwen3.5 with Apple M5 Pro, starting with OmniCoder-9B Q8_
 
 | Start here | For |
 | --- | --- |
-| [Documentation](docs/README.md) | Architecture and planned integrations |
+| [Documentation](docs/README.md) | Architecture, model profiles and local inference |
 | [Modules](modules/README.md) | Building and measuring a specialized implementation |
 | [Development](DEVELOPMENT.md) | Making and reviewing a change |
 | [Agent instructions](AGENTS.md) | Working with a coding agent |
@@ -63,6 +65,6 @@ The first target pairs Qwen3.5 with Apple M5 Pro, starting with OmniCoder-9B Q8_
 | [daemon](daemon/README.md) | Serving HTTP and configuring access |
 | [benchmarks](benchmarks/README.md) | Recording and reproducing matched measurements |
 | [Checks](scripts/README.md) | Verifying a change locally |
-| [Review template](.github/README.md) | Preparing a pull request |
+| [Review template](.github/PULL_REQUEST_TEMPLATE.md) | Preparing a pull request |
 
 LWIE is distributed under the [GNU Affero General Public License, version 3](LICENSE).

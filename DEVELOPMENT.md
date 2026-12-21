@@ -4,6 +4,8 @@
 
 ## Local checks
 
+For a new environment, follow the [installation and verification walkthrough](docs/install.md).
+
 Use Git, Python 3.9 or newer, stable Rust with rustfmt and Clippy, and Lefthook 2. On macOS, install the command line tools and use Homebrew for Lefthook. From a fresh clone run
 
 ```sh
@@ -13,7 +15,7 @@ lefthook install
 ./scripts/check
 ```
 
-The [checks](scripts/README.md) run in CI and before a push. Pre-commit checks staged documentation, change records and source formatting. Run device checks separately on the supported hardware and report their status.
+The [continuous integration workflow](.github/workflows/check.yml) runs the [contributor checks](scripts/README.md) on macOS and Linux. Lefthook runs them locally before each push. Pre-commit checks staged documentation, change records and source formatting. Run device checks separately on the supported hardware and report their status.
 
 ## One change at a time
 
