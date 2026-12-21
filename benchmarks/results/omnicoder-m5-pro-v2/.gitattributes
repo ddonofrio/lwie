@@ -1,0 +1,5 @@
+# Preserve the generated CSV bytes and Matplotlib's SVG path formatting.
+data/results/**/*.csv -text !eol whitespace=cr-at-eol
+parallel-data/results/**/*.csv -text !eol whitespace=cr-at-eol
+data/results/**/*.svg whitespace=-blank-at-eol
+parallel-data/results/**/*.svg whitespace=-blank-at-eol

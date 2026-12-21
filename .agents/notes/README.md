@@ -52,3 +52,4 @@ Add the note and its index entry with the change. Preserve previous decisions an
 - [Show the root README on the repository homepage](2026-12-21-repository-front-page.md)
 - [Trace the Qwen3.5 execution paths on Apple M5 Pro](2026-12-21-execution-paths.md)
 - [Verify installation and inference from a clean checkout](2026-12-21-mac-walkthrough.md)
+- [Close the OmniCoder-9B v0.0.1 benchmark study](2026-12-21-omnicoder-v0-0-1-benchmarks.md)
