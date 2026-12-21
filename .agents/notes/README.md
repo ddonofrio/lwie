@@ -50,3 +50,4 @@ Add the note and its index entry with the change. Preserve previous decisions an
 - [Record paired execution and the decision to retain both defaults](2026-12-21-qualify-pairs.md)
 - [Keep the documentation index focused on shipped behavior](2026-12-21-current-guides.md)
 - [Show the root README on the repository homepage](2026-12-21-repository-front-page.md)
+- [Trace the Qwen3.5 execution paths on Apple M5 Pro](2026-12-21-execution-paths.md)
