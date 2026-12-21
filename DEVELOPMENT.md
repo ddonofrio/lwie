@@ -13,7 +13,7 @@ lefthook install
 ./scripts/check
 ```
 
-The [checks](scripts/README.md) run in CI and before a push. Pre-commit checks staged documentation, change records and source formatting. Run device checks separately on the supported hardware and report their status.
+The [continuous integration workflow](.github/workflows/check.yml) runs the [contributor checks](scripts/README.md) on macOS and Linux. Lefthook runs them locally before each push. Pre-commit checks staged documentation, change records and source formatting. Run device checks separately on the supported hardware and report their status.
 
 ## One change at a time
 

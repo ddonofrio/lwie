@@ -3,7 +3,7 @@
 Run `./scripts/check` from the repository root. See the [development guide](DEVELOPMENT.md) to add a check.
 
 - [check](check) runs the common checks locally, before a push and in CI.
-- [check_docs.py](check_docs.py) checks tracked guides, relative links, heading anchors, module guides, Markdown whitespace and the note index. The staged mode also verifies the change record.
+- [check_docs.py](check_docs.py) checks tracked guides, relative links, heading anchors, module guides, the root README as the GitHub homepage, Markdown whitespace and the note index. The staged mode also verifies the change record.
 - [test_docs.py](test_docs.py) uses small in-memory trees to exercise broken and valid links.
 - [service_test.py](service_test.py) exercises a daemon with the [native test fixture](fixture/README.md), a numbered terminal choice and model release while a stream is active.
 - [build](build) produces the release CLI, daemon and Metal module in `target/release`.

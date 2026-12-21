@@ -63,6 +63,6 @@ The first target pairs Qwen3.5 with Apple M5 Pro, starting with OmniCoder-9B Q8_
 | [daemon](daemon/README.md) | Serving HTTP and configuring access |
 | [benchmarks](benchmarks/README.md) | Recording and reproducing matched measurements |
 | [Checks](scripts/README.md) | Verifying a change locally |
-| [Review template](.github/README.md) | Preparing a pull request |
+| [Review template](.github/PULL_REQUEST_TEMPLATE.md) | Preparing a pull request |
 
 LWIE is distributed under the [GNU Affero General Public License, version 3](LICENSE).

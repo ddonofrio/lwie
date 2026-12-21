@@ -48,3 +48,4 @@ Add the note and its index entry with the change. Preserve previous decisions an
 - [Check MTP proposals against remaining output slots](2026-12-21-draft-tail.md)
 - [Enable exact projection reuse and five-bit screening for eligible pairs](2026-12-21-paired-defaults.md)
 - [Keep the documentation index focused on shipped behavior](2026-12-21-current-guides.md)
+- [Show the root README on the repository homepage](2026-12-21-repository-front-page.md)

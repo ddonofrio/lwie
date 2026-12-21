@@ -50,8 +50,14 @@ def validate(files):
         if target not in links.get(path, set()):
             errors.append(f'{path}: add a link to {target}')
 
+    for folder in {s.split('/')[0] for s in files if '/' in s} - {'.github'}:
+        if f'{folder}/README.md' not in files:
+            errors.append(f'Add {folder}/README.md')
+
     for path in files:
         p = Path(path)
+        if p.parent == Path('.github') and p.stem.casefold() == 'readme':
+            errors.append(f'{path}: use the root README.md for the repository homepage')
         if p.name == 'README.md' and len(p.parts) > 1:
             require(str(p.parent.parent / 'README.md'), path)
         if p.name == 'DEVELOPMENT.md':
@@ -81,9 +87,6 @@ def main():
             if path.endswith('.md'):
                 files[path] = git('show', ':' + path) if args.staged else Path(path).read_text()
     errors = validate(files)
-    for folder in {s.split('/')[0] for s in files if '/' in s}:
-        if f'{folder}/README.md' not in files:
-            errors.append(f'Add {folder}/README.md')
     for required in ['README.md', 'AGENTS.md', 'DEVELOPMENT.md', '.agents/notes/README.md']:
         if required not in files:
             errors.append(f'Add {required}')
