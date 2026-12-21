@@ -13,6 +13,8 @@ A call borrows a frame for its duration. Its operation is one JSON record. The o
 | `run` | Execute a request in the module, with optional borrowed token IDs |
 | `close` | Release the module-owned instance and clear the handle |
 
+Use `output_budget` in `run` to fit the requested output within the context. It returns the shared error for a prompt that exceeds the capacity.
+
 A host serializes calls to a given instance and keeps the library alive until the instance drops. A module is native code in the application's process. Install libraries from trusted sources in a dedicated location.
 
 ## Measure the call boundary

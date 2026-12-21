@@ -47,7 +47,7 @@ Use `max_completion_tokens` or `max_tokens`, `temperature`, `top_p`, `seed`, `pr
 
 ### Context window
 
-Each model entry reports the context capacity selected at load, in tokens, as `context_length` and `max_model_len`. Both fields hold the same value. Clients can use either name to size a conversation. The prompt and the generated tokens share this capacity. Select it with the `context` [load setting](../sdk/README.md); a new value takes effect on the next load.
+Each model entry reports the context capacity selected at load, in tokens, as `context_length` and `max_model_len`. Both fields hold the same value. Clients can use either name to size a conversation. The prompt and the generated tokens share this capacity. An output limit larger than the remaining space ends at the context, and the reply finishes with `length`. A prompt longer than the context returns HTTP 400 with the code `context_length_exceeded`, which lets an application shorten the conversation and retry. Select the capacity with the `context` [load setting](../sdk/README.md); a new value takes effect on the next load.
 
 ```json
 {"id":"omnicoder-9b","object":"model","created":0,"owned_by":"local","context_length":102400,"max_model_len":102400}

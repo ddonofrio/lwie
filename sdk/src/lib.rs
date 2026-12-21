@@ -6,7 +6,7 @@ use config::{apply, configuration, select};
 pub use config::{profiles, Profile};
 use libloading::Library;
 use lwie_module_api::{Entry, Instance, SYMBOL};
-pub use lwie_module_api::{Output, Result};
+pub use lwie_module_api::{Output, Result, CONTEXT_EXCEEDED};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;

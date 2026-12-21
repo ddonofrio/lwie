@@ -1,5 +1,5 @@
 //! Explicit test library. The production library scanner only matches lwie_module_*.
-use lwie_module_api::{Emit, Module, Result};
+use lwie_module_api::{output_budget, Emit, Module, Result};
 use serde_json::{json, Value};
 
 struct Fixture;
@@ -35,6 +35,9 @@ impl Module for Fixture {
         if req["validate"] == true {
             return Ok(json!({}));
         }
+        let context = req["module"]["context"].as_u64().unwrap() as usize;
+        let requested = req["generation"]["max_tokens"].as_u64().unwrap() as usize;
+        let max = output_budget(context, ids.len().max(1), requested)?;
         let mut count = 0;
         let mut reason = "stop";
         let pieces: [&[u8]; 4] = [b"Hi ", &[0xc3], &[0xa9], b"!"];
@@ -47,7 +50,7 @@ impl Module for Fixture {
                 reason = "cancelled";
                 break;
             }
-            if count == req["generation"]["max_tokens"].as_u64().unwrap() {
+            if count == max {
                 reason = "length";
                 break;
             }

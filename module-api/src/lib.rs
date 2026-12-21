@@ -9,6 +9,25 @@ pub type Result<T> = std::result::Result<T, String>;
 #[derive(serde::Serialize, serde::Deserialize)]
 struct Reply(Result<Value>);
 
+/// Leading text of the error for a prompt longer than the context. Clients
+/// recognize this OpenAI wording and shorten the conversation.
+pub const CONTEXT_EXCEEDED: &str = "This model's maximum context length is ";
+
+/// Output tokens a request may generate after a `prompt` of token IDs. A limit
+/// beyond the remaining context ends there, and the reply finishes with
+/// `length`. The last output token needs no context position.
+pub fn output_budget(capacity: usize, prompt: usize, requested: usize) -> Result<usize> {
+    if prompt == 0 {
+        return Err("Supply a nonempty prompt".into());
+    }
+    if prompt > capacity {
+        return Err(format!(
+            "{CONTEXT_EXCEEDED}{capacity} tokens. However, your prompt resulted in {prompt} tokens. Reduce the length of the prompt"
+        ));
+    }
+    Ok(requested.min(capacity - prompt + 1))
+}
+
 pub type Output<'a> = dyn FnMut(u32, &[u8]) -> bool + 'a;
 
 pub trait Module: Sized {
@@ -205,5 +224,20 @@ impl Drop for Instance {
         if !self.handle.is_null() {
             let _ = self.control(&json!({"op":"close"}));
         }
+    }
+}
+
+#[cfg(test)]
+mod budget {
+    use super::*;
+    #[test]
+    fn output_ends_at_the_context_and_long_prompts_fail() {
+        assert_eq!(output_budget(100, 40, 20), Ok(20));
+        assert_eq!(output_budget(100, 40, 61), Ok(61));
+        assert_eq!(output_budget(100, 40, 32_000), Ok(61));
+        assert_eq!(output_budget(100, 100, usize::MAX), Ok(1));
+        let error = output_budget(100, 101, 1).unwrap_err();
+        assert!(error.starts_with(CONTEXT_EXCEEDED) && error.contains("101 tokens"));
+        assert!(output_budget(100, 0, 1).is_err());
     }
 }

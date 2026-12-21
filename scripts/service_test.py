@@ -158,6 +158,22 @@ class LocalService(unittest.TestCase):
                 self.assertEqual(entry['max_model_len'], expected)
             self.call('eject', model='first')
 
+    def test_output_limit_fits_the_context(self):
+        self.call('load', path=str(self.models / 'first.gguf'), settings={'context': 4})
+        # Two prompt tokens leave room for three outputs: the last one is
+        # returned without occupying the context.
+        body = dict(model='first', prompt=[3, 5], max_tokens=32000)
+        reply = self.http('completions', body)
+        self.assertEqual(reply['usage']['completion_tokens'], 3)
+        self.assertEqual(reply['choices'][0]['finish_reason'], 'length')
+        self.assertEqual(self.http('completions', dict(body, max_tokens=2))['usage']['completion_tokens'], 2)
+        for stream in (False, True):
+            long = dict(body, prompt=[1] * 5, stream=stream)
+            error = self.http('completions', long, code=400)['error']
+            self.assertEqual(error['code'], 'context_length_exceeded')
+            self.assertIn('maximum context length is 4 tokens', error['message'])
+            self.assertIn('5 tokens', error['message'])
+
     def test_text_responses(self):
         self.load()
         req = dict(model='first', input='hello', instructions='reply briefly', store=False)

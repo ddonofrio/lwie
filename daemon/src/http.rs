@@ -65,6 +65,9 @@ async fn local_request(req: Request, next: axum::middleware::Next) -> Response {
 
 pub(crate) fn error(code: u16, message: &str) -> Response {
     let (kind, reason) = match code {
+        400 if message.starts_with(lwie::CONTEXT_EXCEEDED) => {
+            ("invalid_request_error", "context_length_exceeded")
+        }
         401 => ("authentication_error", "invalid_api_key"),
         404 => ("invalid_request_error", "model_not_found"),
         429 => ("rate_limit_error", "queue_full"),

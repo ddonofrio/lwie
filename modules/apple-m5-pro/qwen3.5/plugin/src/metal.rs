@@ -3,7 +3,7 @@ use compute::{
     attention_dispatch::ChunkedReader, bpe::ByteBpe, chat::Specials, gguf,
     native_model::NativeModel, qwen35, sample::Params,
 };
-use lwie_module_api::Emit;
+use lwie_module_api::{output_budget, Emit};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::fs::File;
@@ -140,14 +140,10 @@ impl State {
         } else {
             ids
         };
-        if input.is_empty()
-            || max == 0
-            || input.len().saturating_add(max - 1) > self.model.capacity()
-        {
-            return Err(bad(
-                "Supply a nonempty prompt and fit the output limit within the context",
-            ));
+        if max == 0 {
+            return Err(bad("Set max_tokens to a positive integer"));
         }
+        let max = output_budget(self.model.capacity(), input.len(), max).map_err(|e| bad(&e))?;
         #[cfg(feature = "bench-mtp")]
         if self.head.is_some()
             && (params.temperature != 0.0

@@ -57,3 +57,4 @@ Add the note and its index entry with the change. Preserve previous decisions an
 - [Serve tool calls through chat completions and Responses](2026-12-21-tool-calls.md)
 - [Publish the loaded context window](2026-12-21-context-window.md)
 - [Start versioned alpha development at 0.1.0-alpha](2026-12-21-alpha-version.md)
+- [Fit the output limit within the context](2026-12-21-output-budget.md)
