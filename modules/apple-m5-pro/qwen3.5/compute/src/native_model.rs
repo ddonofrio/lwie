@@ -132,7 +132,9 @@ pub struct NativeModel {
     #[cfg(feature = "sequences")]
     parked: Vec<usize>,
     #[cfg(feature = "sequences")]
-    cache_first_projection: bool,
+    pair_options: sequences::PairOptions,
+    #[cfg(feature = "sequences")]
+    pair_counts: (usize, usize, usize),
     #[cfg(feature = "sequences")]
     prepared_pair: Option<pair_readiness::PreparedPair>,
     poisoned: bool,
@@ -153,6 +155,8 @@ impl NativeModel {
     /// `load` with `sequences` sequences of `capacity` positions each,
     /// sequence 0 selected and reset; the others are reset by the caller.
     fn open<R: Read + Seek>(mut reader: R, file_len: u64, capacity: usize, sequences: usize) -> io::Result<Self> {
+        #[cfg(feature = "sequences")]
+        let pair_options = sequences::PairOptions::for_session(sequences)?;
         reader.seek(SeekFrom::Start(0))?;
         let directory = gguf::inspect(&mut reader, file_len)?;
         let device = object(unsafe { lwie_metal_device() }, "No Apple Silicon Metal device")?;
@@ -251,7 +255,9 @@ impl NativeModel {
             #[cfg(feature = "sequences")]
             parked: vec![0; sequences],
             #[cfg(feature = "sequences")]
-            cache_first_projection: std::env::var("LWIE_FIRST_PROJECTION_CACHE").as_deref() == Ok("1"),
+            pair_options,
+            #[cfg(feature = "sequences")]
+            pair_counts: (0, 0, 0),
             #[cfg(feature = "sequences")]
             prepared_pair: None,
             bindings, dispatch, queue, pipelines, buffers, handles, position: 0, poisoned: false };
@@ -337,6 +343,8 @@ impl NativeModel {
         self.handles.push(buffer.0);
         self.resident_bytes += scratch.len as u64;
         self.speculation = Some(Speculation { _buffer: buffer, slot, scratch });
+        #[cfg(all(feature = "sequences", feature = "sampling"))]
+        if self.sequences() == 2 { self.prepare_paired_sampling(); }
         Ok(())
     }
 
@@ -600,7 +608,7 @@ impl NativeModel {
             #[cfg(feature = "sequences")]
             slot,
             #[cfg(feature = "sequences")]
-            first_projection: self.cache_first_projection.then(Default::default),
+            first_projection: self.pair_options.first_projection_cache.then(Default::default),
         };
         #[cfg(feature="prefill-hybrid")]
         if let Some(width)=wide_hybrid.filter(|&w|!current.is_some_and(|b|b.plan.has_wide_hybrid(w))) {

@@ -392,6 +392,8 @@ fn plain_pairs_reuse_layer_zero_outputs_and_survive_prefill_reuse() {
     let mut model = NativeModel::load_sequences(BufReader::new(file), len, block + 32, 2).unwrap();
     model.enable_speculation().unwrap();
     model.allocate_blocked_prefill(None).unwrap();
+    assert!(model.blocked_prefill.as_ref().unwrap().first_projection.is_some(),
+        "A fresh pair owns its first projection cache");
     let pairs = [[42, 99], [99, 42], [42, 311], [311, 311], [99, 42], [42, 99]];
     let drive = |model: &mut NativeModel| {
         let mut results = Vec::new();
@@ -411,12 +413,16 @@ fn plain_pairs_reuse_layer_zero_outputs_and_survive_prefill_reuse() {
     };
     model.blocked_prefill.as_mut().unwrap().first_projection = None;
     let baseline = drive(&mut model);
+    assert_eq!(model.pair_optimization_counts(), (0, 0, 0));
     model.reset_sequence(0).unwrap();
     model.reset_sequence(1).unwrap();
     model.blocked_prefill.as_mut().unwrap().first_projection = Some(Box::default());
     let allocated = model.metal_allocated_bytes();
     assert_eq!(drive(&mut model), baseline);
     assert_eq!(model.metal_allocated_bytes(), allocated);
+    let (hits, saves, screened) = model.pair_optimization_counts();
+    assert_eq!((hits + saves, screened), (pairs.len(), 0));
+    assert!(hits > 0 && saves > 0);
     println!("FIRST_CACHE_METAL_BYTES baseline={allocated} candidate={}", model.metal_allocated_bytes());
 }
 

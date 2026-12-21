@@ -46,3 +46,4 @@ Add the note and its index entry with the change. Preserve previous decisions an
 - [Exercise the prediction head in both benchmark adapters](2026-12-21-head-measurement.md)
 - [Preserve the four primary rotations across historical builds](2026-12-21-historical-rotation.md)
 - [Check MTP proposals against remaining output slots](2026-12-21-draft-tail.md)
+- [Enable exact projection reuse and five-bit screening for eligible pairs](2026-12-21-paired-defaults.md)

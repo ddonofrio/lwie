@@ -61,6 +61,8 @@ impl NativeModel {
         if let Some(spec) = self.speculation.as_mut() { spec.scratch.top = params.map(|p| p.candidates()); }
         self.sampling.params = params;
         self.sampling.counts = Counts::default();
+        #[cfg(feature = "sequences")]
+        if self.sequences() == 2 { self.prepare_paired_sampling(); }
         Ok(())
     }
 

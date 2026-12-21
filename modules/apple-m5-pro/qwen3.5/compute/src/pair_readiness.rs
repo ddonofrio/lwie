@@ -175,7 +175,7 @@ impl NativeModel {
             #[cfg(feature = "prefill-hybrid")]
             working_set_bytes,
             _buffer: buffer, plan, slot,
-            first_projection: self.cache_first_projection.then(Default::default),
+            first_projection: self.pair_options.first_projection_cache.then(Default::default),
         });
         #[cfg(feature = "prefill-fp16")]
         { self.half_skipped_host_workspace |= staging.is_some(); }

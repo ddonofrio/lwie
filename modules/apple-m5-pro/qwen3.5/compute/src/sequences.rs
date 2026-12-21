@@ -23,6 +23,38 @@ use crate::{
     speculate::{width_for, Journal, JournalLane, Lane, Pass, MAX_WIDTH},
 };
 
+/// Settings for two ordinary sequences sharing one set of model weights.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PairOptions {
+    /// Reuse exact first-layer projections across paired steps.
+    pub first_projection_cache: bool,
+    /// Screen vocabulary rows before exact top-20 scoring for recommended sampling.
+    pub five_bit_vocabulary: bool,
+}
+
+impl Default for PairOptions {
+    fn default() -> Self {
+        Self { first_projection_cache: true, five_bit_vocabulary: cfg!(feature = "sampling") }
+    }
+}
+
+impl PairOptions {
+    pub(super) fn for_session(sequences: usize) -> io::Result<Self> {
+        if sequences != 2 {
+            return Ok(Self { first_projection_cache: false, five_bit_vocabulary: false });
+        }
+        let switch = |key| match std::env::var(key).as_deref() {
+            Ok("0") => Ok(false),
+            Ok("1") | Err(std::env::VarError::NotPresent) => Ok(true),
+            _ => Err(io::Error::new(io::ErrorKind::InvalidInput, format!("Set {key} to 0 or 1"))),
+        };
+        Ok(Self {
+            first_projection_cache: switch("LWIE_FIRST_PROJECTION_CACHE")?,
+            five_bit_vocabulary: cfg!(feature = "sampling") && switch("LWIE_PAIRED_SAMPLING")?,
+        })
+    }
+}
+
 /// Keep the verifier geometry and agree only on the visible prefix.
 fn bounded_verdict(ids: &[u32], tokens: &[u32], limit: usize) -> io::Result<crate::agreement::Accepted> {
     let n = ids.len().min(limit);
@@ -39,6 +71,24 @@ impl NativeModel {
         for s in 1..sequences { model.reset_sequence(s)?; }
         Ok(model)
     }
+
+    /// Configure an ordinary pair before scratch and prompt preparation.
+    pub fn set_pair_options(&mut self, options: PairOptions) -> io::Result<()> {
+        if self.sequences() != 2 || self.speculation.is_some() || self.blocked_prefill.is_some()
+            || (options.five_bit_vocabulary && !cfg!(feature = "sampling"))
+        {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "Configure the pair at load time with supported options"));
+        }
+        self.pair_options = options;
+        Ok(())
+    }
+
+    /// Requested optimizations. Each dispatch also checks its runtime eligibility.
+    pub fn pair_options(&self) -> PairOptions { self.pair_options }
+
+    /// Successful paired passes that restored two rows, saved rows, or used
+    /// the five-bit screen. Take deltas across visits on this resident model.
+    pub fn pair_optimization_counts(&self) -> (usize, usize, usize) { self.pair_counts }
 
     /// Sequences the session holds.
     pub fn sequences(&self) -> usize { self.bindings.workspace.sequences() }
@@ -226,7 +276,7 @@ impl NativeModel {
         }
         let verify = matches!(purpose, Pass::Archive | Pass::Verdict);
         let cached = match lanes {
-            [(_, [a]), (_, [b])] if !verify => self.blocked_prefill.as_ref().and_then(|p| {
+            [(_, [a]), (_, [b])] if !verify && journal.is_none() => self.blocked_prefill.as_ref().and_then(|p| {
                 let storage = Slice { buffer: p.slot, byte_offset: 0 };
                 p.first_projection.as_ref().filter(|_| p.plan.bytes() >= CACHE_BYTES)
                     .map(|cache| cache.plan(storage, [*a, *b]))
@@ -234,6 +284,8 @@ impl NativeModel {
             _ => None,
         };
         let spec = self.speculation.as_ref().ok_or_else(|| io::Error::other("Speculation is not enabled"))?;
+        #[cfg(feature = "sampling")]
+        let mut filtered = false;
         let command = Pending::begin(&self.queue)?;
         {
             let mut encoder = unsafe { MetalEncoder::new(command.encoder.0, &self.pipelines, &self.handles)? };
@@ -249,7 +301,10 @@ impl NativeModel {
                 #[cfg(feature = "sampling")]
                 let output = match (self.paired_sampling.as_ref(), lanes, output) {
                     (Some(side), [(_, [_]), (_, [_])], Pass::Tokens)
-                        if super::paired_sampling::eligible(self.sampling()) => Pass::PairedSample(side.binding),
+                        if super::paired_sampling::eligible(self.sampling()) => {
+                            filtered = true;
+                            Pass::PairedSample(side.binding)
+                        },
                     _ => output,
                 };
                 spec.scratch.encode_lanes(&mut encoder, &self.bindings, self.dispatch.attention(), &passes, width, output, cached)?;
@@ -259,10 +314,16 @@ impl NativeModel {
         let completed = command.finish();
         if let Some(pass) = cached {
             let cache = self.blocked_prefill.as_mut().and_then(|p| p.first_projection.as_deref_mut()).unwrap();
-            if completed.is_ok() { cache.complete(pass); }
+            if completed.is_ok() {
+                cache.complete(pass);
+                if pass.restores() { self.pair_counts.0 += 1; }
+                else { self.pair_counts.1 += 1; }
+            }
             else { *cache = Default::default(); }
         }
         completed?;
+        #[cfg(feature = "sampling")]
+        if filtered { self.pair_counts.2 += 1; }
         // With sampling, each column's token is drawn with its sequence's
         // seed and position from the column's exact top candidates.
         #[cfg(feature = "sampling")]

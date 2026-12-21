@@ -7,3 +7,5 @@ The [compute library](compute/README.md) specializes the 9B text trunk for GGUF 
 The first device target is Apple M5 Pro with Metal TensorOps. OmniCoder-9B Q8_0 supplies the primary verification case. The [verified Qwen3.5 prediction head](../../../benchmarks/omnicoder-mtp.md) supplies 15 additional tensors for drafting with OmniCoder. Loading the entire Qwen target remains a separate device check.
 
 The [native module](plugin/README.md) exposes the compute library to the SDK.
+
+See [paired generation defaults](compute/README.md#paired-generation-defaults) for how two sequences share the first projection cache and when the recommended sampler uses five-bit vocabulary pruning.

@@ -84,6 +84,7 @@ fn one_pair(model: &mut NativeModel, params: Option<Params>, filtered: bool) -> 
     let dense_owner = if filtered { None } else { model.paired_sampling.take() };
     let before = model.metal_allocated_bytes();
     TEST_STEPS.set(0);
+    let screened = model.pair_optimization_counts().2;
     let mut reply = [vec![], vec![]];
     let prompts = [[248044, 198, 257, 18232, 220, 320], [248044, 198, 1970, 558, 31, 220]];
     for (lane, prompt) in prompts.iter().enumerate() {
@@ -100,6 +101,7 @@ fn one_pair(model: &mut NativeModel, params: Option<Params>, filtered: bool) -> 
     assert_eq!([model.position_of(0), model.position_of(1)], [Some(18), Some(19)]);
     assert_eq!(model.metal_allocated_bytes(), before);
     if !filtered { model.paired_sampling = dense_owner; }
+    assert_eq!(model.pair_optimization_counts().2 - screened, TEST_STEPS.get());
     (reply, TEST_STEPS.get())
 }
 
@@ -117,6 +119,7 @@ fn production_pair_uses_prepared_sampler_and_keeps_exact_ids_and_scores() {
     assert_eq!(model.handles.len(), handles);
 
     model.set_sampling(Some(Params::recommended(10))).unwrap();
+    assert!(model.paired_sampling.is_some(), "Recommended paired sampling prepares the fifth plane automatically");
     assert!(model.prepare_paired_sampling());
     let after = model.metal_allocated_bytes();
     assert!(after >= before + SIDE_BYTES as u64);
@@ -153,4 +156,32 @@ fn production_pair_uses_prepared_sampler_and_keeps_exact_ids_and_scores() {
         assert_eq!(bit_scores(screens), bit_scores(control));
         assert_eq!(screened_logits, dense_logits);
     }
+}
+
+#[test]
+#[ignore = "requires OmniCoder on Metal and exclusive machine access"]
+fn pair_defaults_follow_both_setup_orders_and_explicit_controls() {
+    use crate::native_model::sequences::PairOptions;
+    for enabled in [false, true] {
+        let file = File::open(env::var_os("LWIE_TEST_GGUF").unwrap()).unwrap();
+        let len = file.metadata().unwrap().len();
+        let mut model = NativeModel::load_sequences(BufReader::new(file), len, 128, 2).unwrap();
+        assert_eq!(model.pair_options(), PairOptions::default());
+        let opts = PairOptions { first_projection_cache: enabled, five_bit_vocabulary: enabled };
+        model.set_pair_options(opts).unwrap();
+        model.set_sampling(Some(Params::recommended(10))).unwrap();
+        assert!(model.paired_sampling.is_none());
+        model.enable_speculation().unwrap();
+        assert_eq!(model.paired_sampling.is_some(), enabled);
+        assert!(model.set_pair_options(opts).is_err());
+        assert_eq!(model.pair_options(), opts);
+        assert_eq!(model.pair_optimization_counts(), (0, 0, 0));
+    }
+}
+
+#[test]
+fn single_sequence_uses_ordinary_selection_and_projection() {
+    use crate::native_model::sequences::PairOptions;
+    assert_eq!(PairOptions::for_session(1).unwrap(),
+        PairOptions { first_projection_cache: false, five_bit_vocabulary: false });
 }

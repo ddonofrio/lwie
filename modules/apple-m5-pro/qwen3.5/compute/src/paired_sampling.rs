@@ -51,7 +51,8 @@ impl NativeModel {
     /// sampling policies and single or speculative steps always use their
     /// established selection paths.
     pub fn prepare_paired_sampling(&mut self) -> bool {
-        if !eligible(self.sampling()) || self.sequences() != 2 || self.speculation.is_none()
+        if !self.pair_options.five_bit_vocabulary || !eligible(self.sampling())
+            || self.sequences() != 2 || self.speculation.is_none()
             || self.bindings.vocab_prune.is_none() || self.poisoned
         {
             return false;
