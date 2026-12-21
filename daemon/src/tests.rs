@@ -57,3 +57,65 @@ fn raw_completion_preserves_ids_and_rejects_bad_options() {
         assert!(http::translate(&mut invalid, false).is_err());
     }
 }
+#[test]
+fn translate_tools_and_tool_history() {
+    let tool = json!({"type":"function","function":{"name":"read","parameters":{"type":"object"}}});
+    let mut body = json!({"messages":[
+        {"role":"user","content":"Read a"},
+        {"role":"assistant","content":null,"tool_calls":[{"id":"c","type":"function","function":{"name":"read","arguments":"{\"path\":\"a\"}"}}]},
+        {"role":"tool","tool_call_id":"c","content":[{"type":"text","text":"body"}]}],
+        "tools":[tool.clone()],"tool_choice":"auto"});
+    let (request, _) = http::translate(&mut body, true).unwrap();
+    assert_eq!(request["tools"], json!([tool]));
+    assert_eq!(
+        request["messages"][1]["tool_calls"][0]["function"]["arguments"],
+        json!({"path":"a"})
+    );
+    assert_eq!(request["messages"][2]["content"], "body");
+    let mut none = json!({"messages":[{"role":"user","content":"x"}],"tools":[tool.clone()],"tool_choice":"none"});
+    assert!(http::translate(&mut none, true)
+        .unwrap()
+        .0
+        .get("tools")
+        .is_none());
+    for mut invalid in [
+        json!({"messages":[{"role":"user","content":"x"}],"tools":[tool.clone()],"tool_choice":"required"}),
+        json!({"messages":[{"role":"user","content":"x"}],"tools":[{"type":"web_search"}]}),
+        json!({"messages":[{"role":"user","content":"x"}],"tools":[{"type":"function","function":{}}]}),
+        json!({"messages":[{"role":"assistant","content":null,"tool_calls":[{"function":{"name":"read","arguments":"[1]"}}]}]}),
+        json!({"messages":[{"role":"user","content":null}]}),
+        json!({"messages":[{"role":"user","content":"x"}],"functions":[{"name":"f"}]}),
+    ] {
+        assert!(http::translate(&mut invalid, true).is_err(), "{invalid}");
+    }
+}
+#[test]
+fn generated_calls_use_string_arguments() {
+    let stats =
+        json!({"tool_calls":[{"name":"a","arguments":{"x":1}},{"name":"b","arguments":{}}]});
+    let calls = http::generated_calls(&stats, "id", true);
+    assert_eq!(calls[0]["function"]["arguments"], "{\"x\":1}");
+    assert_eq!(calls[1]["id"], "call_id_1");
+    assert_eq!(http::generated_calls(&stats, "id", false).len(), 1);
+}
+#[test]
+fn responses_items_become_chat_messages() {
+    let mut body = json!({"instructions":"s","tools":[{"type":"function","name":"read","parameters":{"type":"object"}}],
+        "input":[{"role":"user","content":"Read a"},
+        {"type":"reasoning","summary":[]},
+        {"type":"function_call","call_id":"c1","name":"read","arguments":"{}"},
+        {"type":"function_call","call_id":"c2","name":"read","arguments":"{}"},
+        {"type":"function_call_output","call_id":"c1","output":"one"},
+        {"type":"function_call_output","call_id":"c2","output":[{"type":"input_text","text":"two"}]}]});
+    responses::translate(&mut body).unwrap();
+    assert_eq!(body["tools"][0]["function"]["name"], "read");
+    let m = &body["messages"];
+    assert_eq!(m.as_array().unwrap().len(), 5);
+    assert_eq!(m[2]["tool_calls"].as_array().unwrap().len(), 2);
+    assert_eq!(
+        (m[3]["role"].as_str(), m[4]["content"].as_str()),
+        (Some("tool"), Some("two"))
+    );
+    let mut other = json!({"input":[{"type":"web_search_call"}]});
+    assert!(responses::translate(&mut other).is_err());
+}

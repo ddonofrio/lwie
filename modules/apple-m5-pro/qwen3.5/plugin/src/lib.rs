@@ -4,6 +4,8 @@ use serde_json::{json, Value};
 
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 mod metal;
+pub mod template;
+pub mod tools;
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]

@@ -168,6 +168,44 @@ class LocalService(unittest.TestCase):
         self.assertEqual(short['incomplete_details']['reason'], 'max_output_tokens')
         self.http('responses', dict(req, previous_response_id='test'), code=400)
 
+    def test_tool_calls(self):
+        self.load()
+        tool = dict(type='function', function=dict(name='write_file', parameters=dict(type='object')))
+        history = [dict(role='user', content='Write a'),
+                   dict(role='assistant', content=None, tool_calls=[dict(
+                       id='c0', type='function', function=dict(name='write_file', arguments='{}'))]),
+                   dict(role='tool', tool_call_id='c0', content='ok')]
+        req = dict(model='first', messages=history, tools=[tool])
+        reply = self.http('chat/completions', req)['choices'][0]
+        self.assertEqual(reply['finish_reason'], 'tool_calls')
+        self.assertEqual(reply['message']['content'], 'Hi é!')
+        call = reply['message']['tool_calls'][0]
+        self.assertEqual(call['function']['name'], 'write_file')
+        self.assertEqual(json.loads(call['function']['arguments']), {'path': 'a.txt', 'n': 2})
+        chunks = self.http('chat/completions', dict(req, stream=True))
+        deltas = [c['choices'][0]['delta'] for c in chunks]
+        self.assertEqual([d['tool_calls'][0]['index'] for d in deltas if 'tool_calls' in d], [0])
+        self.assertEqual(chunks[-1]['choices'][0]['finish_reason'], 'tool_calls')
+        plain = self.http('chat/completions', dict(req, tool_choice='none'))['choices'][0]
+        self.assertEqual(plain['finish_reason'], 'stop')
+        broken = self.http('chat/completions', dict(req, messages=[dict(role='user', content='broken')]))
+        self.assertEqual(broken['choices'][0]['message']['content'], 'Hi é!<tool_call>\n<function=')
+        self.http('chat/completions', dict(req, tool_choice='required'), code=400)
+
+        tools = [dict(type='function', name='write_file', parameters=dict(type='object'))]
+        items = [dict(role='user', content='Write a'),
+                 dict(type='function_call', call_id='c0', name='write_file', arguments='{}'),
+                 dict(type='function_call_output', call_id='c0', output='ok')]
+        response = self.http('responses', dict(model='first', input=items, tools=tools, store=False))
+        self.assertEqual([x['type'] for x in response['output']], ['message', 'function_call'])
+        self.assertEqual(response['output'][1]['name'], 'write_file')
+        self.assertEqual(response['tool_choice'], 'auto')
+        events = self.http('responses', dict(model='first', input=items, tools=tools, stream=True))
+        self.assertEqual([x['sequence_number'] for x in events], list(range(len(events))))
+        done = [x for x in events if x['type'] == 'response.function_call_arguments.done']
+        self.assertEqual((done[0]['output_index'], json.loads(done[0]['arguments'])), (1, {'path': 'a.txt', 'n': 2}))
+        self.assertTrue(events[-1]['response']['output'][1]['call_id'].startswith('call_'))
+
     def test_replay_checks_every_token_and_byte(self):
         import replay
         self.load()

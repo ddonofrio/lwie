@@ -142,9 +142,8 @@ pub(crate) fn translate(body: &mut Value, chat: bool) -> Result<(Value, Vec<u32>
         return Err("Set stream to true or false".into());
     }
     for key in [
-        "tools",
         "functions",
-        "tool_choice",
+        "function_call",
         "response_format",
         "logit_bias",
         "logprobs",
@@ -223,11 +222,15 @@ pub(crate) fn translate(body: &mut Value, chat: bool) -> Result<(Value, Vec<u32>
                 }
                 m["content"] = json!(text);
             }
-            if !m["content"].is_string() {
+            let calls = tool_calls(m)?;
+            if !m["content"].is_string() && !(calls && m["content"].is_null()) {
                 return Err("Supply text for each message".into());
             }
         }
         req["messages"] = body["messages"].take();
+        if let Some(tools) = tools(body)? {
+            req["tools"] = tools;
+        }
     } else {
         match body["prompt"].take() {
             v @ Value::String(_) => req["prompt"] = v,
@@ -247,6 +250,89 @@ pub(crate) fn translate(body: &mut Value, chat: bool) -> Result<(Value, Vec<u32>
     Ok((req, ids))
 }
 
+/// Validate function tools and apply `tool_choice`. Returns the tools to
+/// declare to the model.
+fn tools(body: &Value) -> Result<Option<Value>> {
+    let list = match &body["tools"] {
+        Value::Null => return Ok(None),
+        Value::Array(list) => list,
+        _ => return Err("Pass tools as a list".into()),
+    };
+    for tool in list {
+        if tool["type"] != "function" {
+            return Err("Declare each tool with type function".into());
+        }
+        if tool["function"]["name"].as_str().is_none_or(str::is_empty) {
+            return Err("Give each tool a function name".into());
+        }
+        let parameters = &tool["function"]["parameters"];
+        if !(parameters.is_null() || parameters.is_object()) {
+            return Err("Describe tool parameters with a JSON schema object".into());
+        }
+    }
+    match &body["tool_choice"] {
+        Value::Null => (),
+        Value::String(s) if s == "auto" => (),
+        Value::String(s) if s == "none" => return Ok(None),
+        _ => {
+            return Err(
+                "Use tool_choice auto or none. The model decides when to call a tool".into(),
+            )
+        }
+    }
+    Ok((!list.is_empty()).then(|| json!(list)))
+}
+
+/// Normalize an assistant message's `tool_calls`: each call's arguments
+/// become a JSON object. Returns whether the message holds calls.
+fn tool_calls(message: &mut Value) -> Result<bool> {
+    let Some(calls) = message.get_mut("tool_calls") else {
+        return Ok(false);
+    };
+    if calls.is_null() {
+        return Ok(false);
+    }
+    if message["role"] != "assistant" {
+        return Err("Only assistant messages carry tool_calls".into());
+    }
+    let calls = message["tool_calls"]
+        .as_array_mut()
+        .ok_or("Pass tool_calls as a list")?;
+    for call in calls.iter_mut() {
+        let function = &mut call["function"];
+        if function["name"].as_str().is_none_or(str::is_empty) {
+            return Err("Name the function of each tool call".into());
+        }
+        let arguments = match function["arguments"].take() {
+            Value::Null => json!({}),
+            Value::String(text) if text.trim().is_empty() => json!({}),
+            Value::String(text) => serde_json::from_str(&text)
+                .map_err(|_| "Pass tool call arguments as a JSON object")?,
+            v => v,
+        };
+        if !arguments.is_object() {
+            return Err("Pass tool call arguments as a JSON object".into());
+        }
+        function["arguments"] = arguments;
+    }
+    Ok(!calls.is_empty())
+}
+
+/// The calls a generation produced, in the OpenAI shape with string
+/// arguments. With `parallel_tool_calls: false` only the first is kept.
+pub(crate) fn generated_calls(stats: &Value, id: &str, parallel: bool) -> Vec<Value> {
+    let calls = stats["tool_calls"].as_array().cloned().unwrap_or_default();
+    calls
+        .into_iter()
+        .take(if parallel { usize::MAX } else { 1 })
+        .enumerate()
+        .map(|(i, call)| {
+            json!({"id":format!("call_{id}_{i}"),"type":"function","function":{
+                "name":call["name"],"arguments":call["arguments"].to_string()}})
+        })
+        .collect()
+}
+
 struct Reply {
     chat: bool,
     id: String,
@@ -254,6 +340,7 @@ struct Reply {
     created: u64,
     details: bool,
     usage: bool,
+    parallel: bool,
 }
 impl Reply {
     fn message(&self, choices: Value, stream: bool) -> Value {
@@ -303,6 +390,8 @@ async fn generate(app: App, req: Request, chat: bool) -> Response {
     if resident(&app).is_none_or(|m| m["id"] != model) {
         return unavailable();
     }
+    let declared = json!({"tools":body["tools"].clone(),"tool_choice":body["tool_choice"].clone(),
+        "parallel_tool_calls":body["parallel_tool_calls"].clone()});
     if responses {
         if let Err(e) = crate::responses::translate(&mut body) {
             return error(400, &e);
@@ -332,6 +421,7 @@ async fn generate(app: App, req: Request, chat: bool) -> Response {
         created: now.as_secs(),
         details: body["lwie_details"] == true,
         usage: body["stream_options"]["include_usage"] == true,
+        parallel: body["parallel_tool_calls"] != false,
     };
     let Some(first) = rx.recv().await else {
         return error(500, "Generation stopped");
@@ -345,6 +435,7 @@ async fn generate(app: App, req: Request, chat: bool) -> Response {
             &reply.id,
             reply.created,
             body["stream"] == true,
+            &declared,
             first,
             rx,
         )
@@ -367,7 +458,14 @@ async fn generate(app: App, req: Request, chat: bool) -> Response {
                         if stats["tail"].as_str().is_some_and(|s|!s.is_empty()){
                             yield event(reply.chunk(json!({"content":stats["tail"]}),Value::Null));
                         }
-                        let mut v=reply.chunk(json!({}),stats["finish_reason"].clone());
+                        let calls=generated_calls(&stats,&reply.id,reply.parallel);
+                        for (i,call) in calls.iter().enumerate(){
+                            let mut call=call.clone();
+                            call["index"]=json!(i);
+                            yield event(reply.chunk(json!({"tool_calls":[call]}),Value::Null));
+                        }
+                        let reason=if calls.is_empty(){stats["finish_reason"].clone()}else{json!("tool_calls")};
+                        let mut v=reply.chunk(json!({}),reason);
                         if reply.details{v["lwie_timing"]=stats["timing"].clone();}
                         yield event(v);
                         if reply.usage{
@@ -399,7 +497,17 @@ async fn generate(app: App, req: Request, chat: bool) -> Response {
                 output.push_str(stats["tail"].as_str().unwrap_or(""));
                 let mut choice =
                     json!({"index":0,"finish_reason":stats["finish_reason"],"logprobs":null});
-                if chat {
+                let calls = generated_calls(&stats, &reply.id, reply.parallel);
+                if chat && !calls.is_empty() {
+                    let content = if output.trim().is_empty() {
+                        Value::Null
+                    } else {
+                        json!(output)
+                    };
+                    choice["message"] =
+                        json!({"role":"assistant","content":content,"tool_calls":calls});
+                    choice["finish_reason"] = json!("tool_calls");
+                } else if chat {
                     choice["message"] = json!({"role":"assistant","content":output})
                 } else {
                     choice["text"] = json!(output)

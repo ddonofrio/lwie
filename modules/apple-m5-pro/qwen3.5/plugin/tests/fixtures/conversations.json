@@ -1,0 +1,28 @@
+[
+ {"name":"agent_loop","enable_thinking":true,"messages":[
+  {"role":"system","content":"Be brief."},
+  {"role":"user","content":"Earlier question"},
+  {"role":"assistant","content":"<think>\nold thought\n</think>\n\nOld answer."},
+  {"role":"user","content":"Create a.txt and list files."},
+  {"role":"assistant","content":"I will do both.","reasoning_content":"Need two calls.","tool_calls":[
+    {"id":"call_1","type":"function","function":{"name":"write_file","arguments":{"path":"a.txt","content":"Hello\nWorld","mode":420,"force":true,"meta":{"k":"é","n":[1,2]},"none":null}}},
+    {"id":"call_2","type":"function","function":{"name":"list_files","arguments":{}}}]},
+  {"role":"tool","tool_call_id":"call_1","content":"ok"},
+  {"role":"tool","tool_call_id":"call_2","content":"a.txt\nb.txt"},
+  {"role":"assistant","content":"<think>\nchecked\n</think>\n\n  ","tool_calls":[{"function":{"name":"list_files","arguments":{"dir":"."}}}]},
+  {"role":"tool","content":" done "}
+ ],"tools":[
+  {"type":"function","function":{"name":"write_file","description":"Write a file.","parameters":{"type":"object","properties":{"path":{"type":"string"},"content":{"type":"string"}},"required":["path","content"]}}},
+  {"type":"function","function":{"name":"list_files","description":"","parameters":{"type":"object","properties":{}}}}]},
+ {"name":"tools_nothink_history","enable_thinking":false,"messages":[
+  {"role":"user","content":"Hi"},
+  {"role":"assistant","content":null,"tool_calls":[{"type":"function","function":{"name":"list_files","arguments":{"dir":"src"}}}]},
+  {"role":"tool","content":"main.rs"},
+  {"role":"assistant","content":"Found main.rs."},
+  {"role":"user","content":"Thanks"}
+ ],"tools":[{"type":"function","function":{"name":"list_files","description":"List.","parameters":{"type":"object","properties":{"dir":{"type":"string"}}}}}]},
+ {"name":"no_tools_after_query","enable_thinking":true,"messages":[
+  {"role":"user","content":"Q"},
+  {"role":"assistant","content":"<think>r</think>A"}
+ ],"tools":null}
+]

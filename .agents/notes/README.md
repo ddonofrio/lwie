@@ -54,3 +54,4 @@ Add the note and its index entry with the change. Preserve previous decisions an
 - [Verify installation and inference from a clean checkout](2026-12-21-mac-walkthrough.md)
 - [Close the OmniCoder-9B v0.0.1 benchmark study](2026-12-21-omnicoder-v0-0-1-benchmarks.md)
 - [Link the v0.0.1 comparisons from the project overview](2026-12-21-readme-performance.md)
+- [Serve tool calls through chat completions and Responses](2026-12-21-tool-calls.md)
