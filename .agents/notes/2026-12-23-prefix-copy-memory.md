@@ -8,4 +8,6 @@ The second review asked for a check through the plugin. [The chat example](../..
 
 Prompt blocks can now [share weight expansions](2026-12-23-packed-prompt-operands.md), and then the next block updates a layer before the previous block runs the layer after it. No moment between two blocks holds every recurrent state of one position. Each recurrent layer therefore copies its own state right after the update, inside the block. A resumed prompt reserves shared memory only for the blocks that it runs. Near the limit of the working set the copies come first, because they save later prompts more than sharing saves this one, and the prompt then runs without sharing.
 
+The branch now holds the automatic count of shared blocks. With three copies the expected peak is at the memory limit near 9,000 tokens, so PREFIX-01 says how to measure it and what to do above it.
+
 Validation on Linux: `./scripts/check`, the compute unit tests that build there, and type checks for `aarch64-apple-darwin`. No Metal code ran. The device checks and measurements remain open. This note extends [the first one](2026-12-23-prefix-reuse.md).
