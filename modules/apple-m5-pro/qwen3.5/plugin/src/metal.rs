@@ -228,9 +228,14 @@ impl State {
         // A session with a head accepts another reader only at its first
         // position, and the fixed depth feeds the head the whole prompt.
         let whole = fixed_depth || (self.head.is_some() && s.attention != "chunked");
-        self.model
-            .set_prefix_snapshots(if whole { 0 } else { s.prefix_snapshots })?;
-        let reused = self.model.begin(input, &stable)?;
+        self.model.set_prefix_snapshots(s.prefix_snapshots)?;
+        let reused = if whole {
+            // Drops the copies and keeps their memory for the next request.
+            self.model.reset()?;
+            0
+        } else {
+            self.model.begin(input, &stable)?
+        };
         self.model.set_attention_path(s.attention.parse()?)?;
         let prefill_start = native_phase_clock(measured);
         #[cfg(feature = "bench-mtp")]

@@ -37,6 +37,13 @@ cargo run --release -p lwie --example prefix -- MODEL.gguf INPUT.json 10000 1050
 
 Each arm prints four prompts. `cold` allocates the memory of the copies, `reset` drops them, `first` shares nothing and finds the memory in place, and `follow_up` extends `first`. The run fails when the arms differ in an ID or a byte. Repeat it with `1800 2600`, which crosses the block width and runs in full by design, and with `100000 100500`.
 
+The second example goes through the chat template. A conversation with separate system, query and prompt ends takes three copies. A tool result, a new query and another conversation with the same system text then resume from one copy each. It takes the pair count and the same modes, and `legacy` selects the legacy attention reader, which processes whole prompts when the head is loaded. It fails on a different output or an unexpected `cached_tokens`.
+
+```sh
+cargo run --release -p lwie --example prefix_chat -- MODEL.gguf 5
+cargo run --release -p lwie --example prefix_chat -- MODEL.gguf 1 legacy
+```
+
 ## Check paired generation defaults
 
 Set `LWIE_TEST_GGUF` to OmniCoder-9B Q8_0. Run the three device checks sequentially on an idle Apple M5 Pro with the standard features.

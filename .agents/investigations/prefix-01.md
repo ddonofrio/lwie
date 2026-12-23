@@ -26,14 +26,15 @@ The Splash study [SPLASH-01](splash-01.md) found that the plugin resets the mode
 
 Prompt arithmetic depends on the block schedule, and the state after generated tokens comes from other kernels. A copy therefore serves only a prompt that runs the same blocks up to it, and only prompt blocks leave copies. The cost is that up to one block before the divergence is processed again.
 
-Two limits follow from the single sequence. A short unrelated request between two turns replaces the prefix. A conversation that grows past 2,048 tokens changes block width and runs once in full. The served prediction head takes nothing from the prompt except the last position's hidden state, so a resumed prompt needs no copy of the head.
+Two limits follow from the single sequence. A short unrelated request between two turns replaces the prefix. A conversation that grows past 2,048 tokens changes block width and runs once in full. Reusing the narrower blocks would change the bits of the longer prompt. The loss is at most 2,048 positions, once per conversation, and prompts that start past that length never meet it. The served prediction head takes nothing from the prompt except the last position's hidden state, so a resumed prompt needs no copy of the head.
 
 ## Evidence
 
+- Three copies and the template's points: [the chat example](../../sdk/examples/prefix_chat.rs), which also measures an unshared prompt that takes all three
 - Plan and tests: [prefix.rs](../../modules/apple-m5-pro/qwen3.5/compute/src/prefix.rs)
 - Session: [native_prefix.rs](../../modules/apple-m5-pro/qwen3.5/compute/src/native_prefix.rs) with two ignored device checks
 - Encoded blocks: the trace tests in [prefill.rs](../../modules/apple-m5-pro/qwen3.5/compute/src/prefill.rs)
-- **Missing.** Every device check and measurement. The SDK example sends IDs, so a prompt there takes one copy. The cost of three needs a chat request with separate system and query ends.
+- **Missing.** Every device check and measurement.
 - **Default.** The maintainer's rule is that a measured improvement is on by default. Three copies stay the default if the measurements meet the invariants above.
 
 ## History

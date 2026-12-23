@@ -6,44 +6,14 @@
 //! model's recommended sampler with a fixed seed. `plain` leaves the
 //! prediction head out. Different output fails.
 use lwie::{Engine, Result};
-use serde_json::{json, Value};
-use std::{collections::HashMap, env, fs, time::Instant};
+use serde_json::json;
+use std::{collections::HashMap, env, fs};
+use visit::{rate, visit};
+
+mod visit;
 
 /// Enough IDs for one full block of the widest automatic schedule.
 const UNRELATED: usize = 2100;
-
-struct Visit {
-    ids: Vec<u32>,
-    bytes: Vec<u8>,
-    token_ms: Vec<f64>,
-    stats: Value,
-}
-
-fn visit(engine: &mut Engine, input: &[u32], outputs: usize) -> Result<Visit> {
-    let (mut ids, mut bytes) = (Vec::with_capacity(outputs), Vec::new());
-    let mut token_ms = Vec::with_capacity(outputs);
-    let start = Instant::now();
-    let stats = engine.run(&json!({}), input, &mut |id, token| {
-        token_ms.push(start.elapsed().as_secs_f64() * 1e3);
-        ids.push(id);
-        bytes.extend_from_slice(token);
-        ids.len() < outputs
-    })?;
-    Ok(Visit {
-        ids,
-        bytes,
-        token_ms,
-        stats,
-    })
-}
-
-/// Tokens per second after the first one.
-fn rate(token_ms: &[f64]) -> Option<f64> {
-    match token_ms {
-        [first, .., last] => Some((token_ms.len() - 1) as f64 * 1e3 / (last - first)),
-        _ => None,
-    }
-}
 
 fn main() -> Result<()> {
     let args: Vec<_> = env::args().skip(1).collect();
@@ -108,7 +78,7 @@ fn main() -> Result<()> {
             ("first", &input[..first], outputs),
             ("follow_up", &input[..follow], outputs),
         ] {
-            let v = visit(&mut engine, ids, count)?;
+            let v = visit(&mut engine, &json!({}), ids, count)?;
             println!(
                 "{}",
                 json!({"pair":n,"arm":arm,"prompt":prompt,"first_ms":v.token_ms.first(),"tokens_per_s":rate(&v.token_ms),
