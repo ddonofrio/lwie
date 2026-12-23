@@ -10,7 +10,7 @@ This record answers [issue 23](https://github.com/ddonofrio/lwie/issues/23). The
 | `Engine::embed` and `normalize` in the [SDK](../../sdk/README.md#embeddings) | Shipped, tested on Linux |
 | `POST /v1/embeddings` and the second listener in the [daemon](../../daemon/README.md#embeddings) | Shipped, on by default from 0.4.0-alpha |
 | Embeddings in the [Qwen3.5 module](#the-qwen35-module) | Implemented in 0.4.0-alpha. Device checks passed |
-| Correctness, memory and speed on Apple M5 Pro | [Measured](#results) at `ee2c427`. The later [short prompt change](../../.agents/investigations/prefill-06.md) needs its own checks |
+| Correctness, memory and speed on Apple M5 Pro | [Measured](#results) at `ee2c427`, and again with the [short input routes](#short-inputs) |
 | Turning the service on by default | Done in 0.4.0-alpha |
 
 ## Findings
@@ -41,7 +41,7 @@ This holds only while each generation request starts from a reset. A future prom
 
 ### The weights stay single
 
-The embedding path uses the resident `NativeModel`: its buffers, pipelines and queue. It allocates no weight buffer. Its only allocations are the prompt scratch that generation allocates for the same prompt length (`allocate_blocked_prefill`, FP16 staging) and a 16 KiB host vector per input. Idle availability costs one listener socket and no GPU work.
+The embedding path uses the resident `NativeModel`: its buffers, pipelines and queue. It allocates no weight buffer. Its only allocations are the prompt scratch that generation prompts also use (`allocate_blocked_prefill`, FP16 staging) and a 16 KiB host vector per input. Idle availability costs one listener socket and no GPU work.
 
 ### A generative checkpoint gives weak semantic vectors
 
@@ -92,7 +92,11 @@ Decisions taken in this contract, each cheap to change:
 
 `hidden` records its IDs in the sampler's history, as `greedy` does, so the history always equals the IDs the session holds and generation can continue from that point. The step profile (`LWIE_STEP_PROFILE`) stays on the generation path.
 
-The [device checks](../../modules/apple-m5-pro/qwen3.5/compute/src/hidden_check.rs) compare `hidden` bit for bit with the vector that `greedy` leaves, for prompts of 1, 16, 17, 256, 257, 1,025, 2,049 and 4,097 IDs. These sizes cross the limit of the [short prompt passes](../../.agents/investigations/prefill-06.md), `hybrid::MIN_PROMPT` (257) and the wide block widths. They also check a repeated visit, equal Metal allocation, and equal generated IDs before and after each embedding.
+The [device checks](../../modules/apple-m5-pro/qwen3.5/compute/src/hidden_check.rs) compare `hidden` with the vector that `greedy` leaves, for prompts of 1 to 4,097 IDs. Up to 16 IDs they require equal bits. Above that they require a cosine similarity of at least 0.999, because `hidden` takes the [short input routes](#short-inputs). The sizes cross every route limit and the wide block widths. They also check a repeated visit, equal Metal allocation, and equal generated IDs before and after each embedding.
+
+#### Short inputs
+
+An embedding prompt takes the fastest [measured route](../../.agents/investigations/prefill-06.md) for its length: exact passes up to 32 IDs, FP16 operands from 33, and one padded block for the rest of any longer prompt. The last two round differently from the blocks of a generation prompt. That is within the approved tolerance of embeddings, but it changed some generated tokens in long answers. Generation therefore keeps its own blocks and shares only the passes of 2 to 16 IDs, which equal plain steps bit for bit.
 
 ### Plugin: the `embed` operation
 
@@ -130,7 +134,7 @@ The protocol, fixed before the runs. Use OmniCoder-9B Q8_0, the pinned llama.cpp
 
 | Question | Method | Acceptance |
 | --- | --- | --- |
-| Internal correctness | Compute device tests of step 1 | Bit-identical bytes |
+| Internal correctness | Compute device tests of step 1 | Bit-identical bytes up to 16 IDs, cosine similarity at least 0.999 with the generation route above |
 | Agreement with the reference | `benchmarks/embeddings.py agree` against stock `llama-server --embeddings --pooling last` with the same input IDs, at 16, 512, 4,096 and 32,768 IDs. Both services apply the same normalization | Cosine similarity at least 0.999 and a reported maximum absolute difference, approved by the maintainer on 2026-12-23 before the test. The prompt path uses FP16 operands and FP16 K/V, so bit equality with an FP32 reference is not expected |
 | HTTP fidelity | `POST /v1/embeddings` with `float` and `base64` against the vector of the [SDK example](../../sdk/examples/embeddings.rs) for the same IDs | Base64 bytes identical to the normalized SDK vector. Float values round-trip to the same `f32` |
 | OpenAI client | [`scripts/openai_client.py`](../../scripts/openai_client.py) calls `client.embeddings.create` against the fixture. Repeat the call against the loaded model | Unit-length vectors of 4,096 values |
@@ -157,7 +161,22 @@ Mac mini, Apple M5 Pro, 24 GB, OmniCoder-9B Q8_0, commit `ee2c427`, 23 December 
 | 10,000 | 7,433 (7,406 to 7,485) | 11,263 (11,188 to 11,570) | 0.9999991 | 8.3e-5 |
 | 32,768 | 26,208 (26,081 to 26,255) | 42,557 (42,187 to 43,720) | 0.9999985 | 1.4e-4 |
 
-The speed comparison is indicative. LWIE ran through the SDK and llama.cpp over HTTP with little free memory. The largest size used a physical batch of 16,384 and a context of 33,024 in llama.cpp, because a batch of 32,768 didn't answer within eight minutes. LWIE is slower on short inputs. [PREFILL-06](../../.agents/investigations/prefill-06.md) covers the cause and the change.
+The speed comparison is indicative. LWIE ran through the SDK and llama.cpp over HTTP with little free memory. The largest size used a physical batch of 16,384 and a context of 33,024 in llama.cpp, because a batch of 32,768 didn't answer within eight minutes. LWIE is slower on short inputs.
+
+**With the short input routes.** Measured at `31b17eb` with the prediction head loaded, except 128 and 512 IDs, measured at `d4cbd93`. Every size kept a cosine similarity of at least 0.999997. One visit per size for 128 and 512.
+
+| Input IDs | LWIE SDK, median ms | llama.cpp, median ms |
+| ---: | ---: | ---: |
+| 16 | 78 | 52 |
+| 128 | 204 to 206 | 134 |
+| 512 | 438 | 459 |
+| 2,048 | 1,463 | 1,940 |
+| 4,096 | 2,766 | 4,021 |
+| 8,192 | 5,470 | 8,582 |
+| 10,000 | 6,923 | 10,779 |
+| 32,768 | 24,158 | 41,478 |
+
+The remaining results are from `ee2c427`.
 
 - **Internal correctness.** Both device checks passed bit for bit.
 - **HTTP.** The vectors equal the SDK's at all eight sizes, with medians of 439, 517, 590, 1,726, 3,186, 6,417, 7,614 and 26,311 ms. The OpenAI client 3.76.1 received two unit vectors of 4,096 values.

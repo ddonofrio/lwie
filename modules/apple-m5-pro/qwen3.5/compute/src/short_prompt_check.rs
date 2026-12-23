@@ -1,5 +1,5 @@
-//! Exact passes for short prompts against plain steps, and the single padded
-//! tail block against the former separate tile. Run each check alone:
+//! Exact passes for short prompts against plain steps, and the routes of
+//! embeddings against those of a generation prompt. Run each check alone:
 //!
 //! ```sh
 //! LWIE_TEST_GGUF=/path/to/omnicoder-9b-q8_0.gguf \
@@ -17,12 +17,12 @@ const SPLIT_TAIL: &str = "LWIE_TEST_SPLIT_PREFILL_TAIL";
 enum Route {
     /// One plain step per position: the reference.
     Serial,
-    /// The former route: a separate block for the last partial tile, and FP16
-    /// operands from 257 IDs only.
+    /// The blocks of a generation prompt: a separate one for the last partial
+    /// tile, and FP16 operands from 257 IDs only.
     Split,
     /// One padded tail, FP16 operands from 257 IDs only.
     Merged,
-    /// One padded tail with FP16 operands: the default from 33 IDs.
+    /// One padded tail with FP16 operands: the default of `hidden` from 33 IDs.
     MergedHalf,
     /// Exact passes.
     Passes,
@@ -69,8 +69,7 @@ fn hidden(model: &mut NativeModel, route: Route, ids: &[u32]) -> Vec<f32> {
 }
 
 /// The prompt's final vector and the first `count` generated IDs.
-fn generate(model: &mut NativeModel, route: Route, ids: &[u32], count: usize) -> (Vec<f32>, Vec<u32>) {
-    choose(model, route);
+fn generate(model: &mut NativeModel, ids: &[u32], count: usize) -> (Vec<f32>, Vec<u32>) {
     model.reset().unwrap();
     let mut out = vec![model.greedy(ids).unwrap()];
     let vector = model.read_normalized().unwrap();
@@ -121,7 +120,9 @@ fn short_prompt_passes_match_plain_steps_bit_for_bit() {
                 if offset > 0 { model.greedy(&ids[..offset]).unwrap(); }
                 choose(&mut model, route);
                 if route == Route::Passes { assert!(model.runs_exact_passes(n)); }
-                let first = model.greedy(&ids[offset..end]).unwrap();
+                // Generation takes the passes up to 16 IDs, embeddings all of them.
+                let first = if n < crate::prefill::MIN_PROMPT { model.greedy(&ids[offset..end]).unwrap() }
+                    else { model.hidden(&ids[offset..end]).unwrap(); 0 };
                 let vector: Vec<u32> = model.read_normalized().unwrap().iter().map(|v| v.to_bits()).collect();
                 (first, vector, state(&mut model, end))
             };
@@ -135,27 +136,25 @@ fn short_prompt_passes_match_plain_steps_bit_for_bit() {
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
-/// The default may round differently from the former route. It must keep the
-/// IDs and stay as close to plain steps. The long sizes end in a
+/// The default routes of `hidden` against the state of a generation prompt.
+/// Generation runs the same IDs before and after. The long sizes end in a
 /// padded tail after wide blocks: at the full width, and past 49,152.
 #[test]
 #[ignore = "loads OmniCoder and requires exclusive GPU access"]
-fn short_prompt_merged_tail_keeps_the_generated_ids() {
+fn short_prompt_vectors_stay_within_the_embedding_tolerance() {
     let (mut model, ids) = load(DEFAULT_CONTEXT);
     let ids = ids.repeat(18);
     let mut failures = Vec::new();
-    for n in [33, 34, 40, 47, 48, 49, 63, 64, 65, 80, 96, 100, 128, 129, 160, 192, 200, 224, 255, 256, 257, 258, 288, 300, 511, 512, 513, 1000, 1026, 2047,
-        2050, 2900, 4095, 4096, 6143, 10_000, 49_154, 51_199, 52_000]
+    for n in [17, 24, 32, 33, 34, 40, 47, 48, 49, 63, 64, 65, 80, 96, 100, 128, 129, 160, 192, 200, 224, 255, 256, 257,
+        258, 288, 300, 511, 512, 513, 1000, 1026, 2047, 2050, 2900, 4095, 4096, 6143, 10_000, 49_154, 51_199, 52_000]
     {
-        let prompt = &ids[..n];
-        let (split, old) = generate(&mut model, Route::Split, prompt, 32);
-        let (merged, new) = generate(&mut model, Route::MergedHalf, prompt, 32);
-        let reference = if n <= 513 { hidden(&mut model, Route::Serial, prompt) } else { split.clone() };
-        let (before, after) = (cosine(&split, &reference), cosine(&merged, &reference));
-        println!("MERGED_TAIL n={n} split_cosine={before:.9} merged_cosine={after:.9} same_ids={}", old == new);
-        if old != new || after < 0.999 { failures.push(format!("{n}: {old:?} against {new:?}, cosine {after}")); }
+        let (expected, before) = generate(&mut model, &ids[..n], 8);
+        model.reset().unwrap();
+        let close = cosine(&model.hidden(&ids[..n]).unwrap(), &expected);
+        let same = generate(&mut model, &ids[..n], 8).1 == before;
+        println!("SHORT_PROMPT_VECTOR n={n} cosine={close:.9} generation_unchanged={same}");
+        if close < 0.999 || !same { failures.push(format!("{n}: cosine {close}, generation unchanged {same}")); }
     }
-    restore_defaults(&mut model);
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
@@ -178,7 +177,7 @@ fn short_prompt_routes_measure() {
     restore_defaults(&mut model);
 }
 
-/// Every small remainder after complete tiles, for `MIN_MERGED_PARTIAL`.
+/// Every small remainder after complete tiles.
 #[test]
 #[ignore = "measures the GPU; requires exclusive machine access"]
 fn short_prompt_remainders_measure() {

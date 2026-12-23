@@ -27,7 +27,7 @@ Set `LWIE_TEST_GGUF` to OmniCoder-9B Q8_0 and `LWIE_MTP_GGUF` to its [prediction
 cargo test --locked --release --lib hidden_state_ -- --ignored --test-threads=1 --nocapture
 ```
 
-Require bit-identical vectors at every prompt size, equal Metal allocation and unchanged generated IDs, also with the head loaded and drafting.
+Require bit-identical vectors up to 16 IDs and a cosine similarity of at least 0.999 above, equal Metal allocation and unchanged generated IDs, also with the head loaded and drafting.
 
 ## Check short prompts
 
@@ -36,7 +36,7 @@ Set `LWIE_TEST_GGUF` to OmniCoder-9B Q8_0 and run each check alone on an idle Ap
 ```sh
 for check in \
   short_prompt_passes_match_plain_steps_bit_for_bit \
-  short_prompt_merged_tail_keeps_the_generated_ids \
+  short_prompt_vectors_stay_within_the_embedding_tolerance \
   short_prompt_routes_measure \
   short_prompt_remainders_measure \
   short_prompt_long_tails_measure
@@ -45,7 +45,7 @@ do
 done
 ```
 
-Require bit-identical passes and unchanged generated IDs. The measurement prints the median time of each route by prompt size. Keep `SHORT_PROMPT` at the largest size where the passes win and `MIN_MERGED_PARTIAL` at the smallest remainder where padding wins. The long measurement runs the former route twice; the difference between those two is the noise.
+Require bit-identical passes, vectors within the tolerance and unchanged generated IDs. The measurement prints the median time of each route by prompt size. Keep `SHORT_PROMPT` at the largest size where the passes win. Only embeddings take the padded tail and FP16 operands below 257 IDs, because both change some generated tokens. Compare generation with `main` over 1,024 tokens after any change to its routes. The long measurement runs the former route twice; the difference between those two is the noise.
 
 ## Check paired generation defaults
 

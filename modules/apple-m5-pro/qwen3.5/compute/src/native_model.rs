@@ -86,8 +86,8 @@ struct BlockedPrefill {
 pub(crate) const SPECULATIVE_PATH: AttentionPath =
     if cfg!(feature = "attention-chunked") { AttentionPath::Chunked } else { AttentionPath::Legacy };
 
-/// Longest prompt that runs in exact passes instead of prefill blocks. A
-/// block first repacks every weight matrix, which a few positions don't repay.
+/// Longest embedding prompt that runs in exact passes instead of prefill
+/// blocks. A block first repacks every weight matrix, which a few positions don't repay.
 #[cfg(feature = "speculative")]
 pub(crate) const SHORT_PROMPT: usize = 32;
 
@@ -763,8 +763,10 @@ impl NativeModel {
 
     /// Process all provided IDs in order and return the final normalized
     /// hidden state of the last one, the vector the output head reads. The
-    /// prompt takes [`Self::greedy`]'s routes and ends before the vocabulary
-    /// selection.
+    /// prompt ends before the vocabulary selection. Up to 16 IDs the vector is
+    /// the one that [`Self::greedy`] leaves. A longer prompt takes the fastest
+    /// route, whose rounding differs within the tolerance of embeddings: exact
+    /// passes to 32 IDs, then FP16 operands and one block for the last rows.
     pub fn hidden(&mut self, tokens: &[u32]) -> io::Result<Vec<f32>> {
         let end = self.advance(tokens, None, true, false)?;
         let values = self.read_normalized()?;
@@ -811,7 +813,10 @@ impl NativeModel {
         self.stage(tokens);
 
         #[cfg(feature = "speculative")]
-        let exact = head.is_none() && self.runs_exact_passes(tokens.len());
+        // Passes equal plain steps. Longer generation prompts keep their
+        // blocks, whose rounding differs from both.
+        let exact = head.is_none() && (!select || tokens.len() < crate::prefill::MIN_PROMPT)
+            && self.runs_exact_passes(tokens.len());
         #[cfg(not(feature = "speculative"))]
         let exact = false;
         #[cfg(feature = "prefill-blocked")]
@@ -824,6 +829,7 @@ impl NativeModel {
             #[cfg(feature="prefill-hybrid")]
             let started=hybrid::host_seconds();
             self.allocate_blocked_prefill(wide_hybrid)?;
+            if let Some(blocked) = self.blocked_prefill.as_mut() { blocked.plan.one_tail = !select; }
             #[cfg(feature = "sequences")]
             if let Some(cache) = self.blocked_prefill.as_mut().and_then(|b| b.first_projection.as_deref_mut()) {
                 *cache = Default::default();
@@ -834,7 +840,7 @@ impl NativeModel {
             }
         }
         #[cfg(feature="prefill-hybrid")]
-        if use_blocked && self.hybrid_enabled && tokens.len()>=hybrid::min_prompt(self.uses_half_operands()) {
+        if use_blocked && self.hybrid_enabled && tokens.len()>=hybrid::min_prompt(!select && self.uses_half_operands()) {
             self.poisoned=true;
             let started=hybrid::host_seconds();
             let mut dense=std::mem::take(&mut self.hybrid_dense);

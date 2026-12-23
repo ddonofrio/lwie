@@ -14,18 +14,18 @@ Read from code at `ee2c427`, not yet confirmed by a stage profile:
 - **Every block repacks every weight matrix.** Up to 256 IDs, `Workspace::project_layout` transposes each Q8_0 matrix into scratch before the product, whatever the block's width. From 257 IDs, before this change, the FP16 route expanded each matrix instead. The cost per block hardly depends on the number of positions.
 - **The last partial tile was a block of its own.** 128 IDs ran as a block of 96, a padded block of 32 with 31 live positions and one plain step, so the weights were packed twice.
 
-Three changes follow, all by default.
+Three changes follow. All serve embeddings by default. Generation takes only the passes, up to 16 IDs, because the other two changed generated tokens.
 
-1. **Exact passes for up to 32 IDs.** `Scratch::encode_prompt` uses the multi-position kernels of [SPEC-01](spec-01.md), which read each weight once for up to 16 positions without repacking and equal plain steps bit for bit. The pass ends at the final normalized row, with no snapshot, archive or scores. Its scratch adds 2.8 MB. The code comments priced a speculative pass of 8 at 1.6 plain steps and predicted 58.5 ms for 16. Prediction: 16 IDs in 50 to 60 ms. The limit of 32 is an estimate; the measurement below sets it.
+1. **Exact passes for up to 32 IDs.** `Scratch::encode_prompt` uses the multi-position kernels of [SPEC-01](spec-01.md), which read each weight once for up to 16 positions without repacking and equal plain steps bit for bit. The pass ends at the final normalized row, with no snapshot, archive or scores. Its scratch adds 2.8 MB. The code comments priced a speculative pass of 8 at 1.6 plain steps and predicted 58.5 ms for 16. Prediction: 16 IDs in 50 to 60 ms. The limit of 32 was an estimate, and the measurement below confirmed it. Generation stops at 16, where its plain steps end: from 17 IDs `main` runs blocks, whose rounding differs from the passes.
 2. **One padded tail.** The rest of a prompt after its full blocks is one block, padded to 32 positions. Prediction: one block's packing saved for most prompt lengths, up to about 200 ms.
 
 3. **FP16 operands from 33 IDs.** The FP16 route began at 257 IDs, although each block pays for its weights there once as well. The device measurement below moved the limit to the first length that the exact passes leave.
 
 Failure conditions: any bit difference between passes and plain steps, a changed generated ID with the merged tail, or a slower median at any measured size.
 
-The merged tail changes which kernel and which CPU share compute the last positions of almost every longer prompt. The [second review](https://github.com/ddonofrio/lwie/pull/31#pullrequestreview-6480460609) therefore asked for equal output and time at long contexts, and for every remainder of 1 to 15 positions. `MIN_MERGED_PARTIAL` keeps the former rule for the remainders where padding loses.
+The merged tail changes which kernel and which CPU share compute the last positions of almost every longer prompt. The [second review](https://github.com/ddonofrio/lwie/pull/31#pullrequestreview-6480460609) therefore asked for equal output and time at long contexts, and for every remainder of 1 to 15 positions.
 
-An encoder that also feeds the MTP head keeps the former route for short prompts. The served path runs the prompt before the head starts, so its short prompts take the exact passes. [SPLASH-02](splash-02.md) shares one expansion between neighbouring blocks from 257 IDs, which also removes most of what the merged tail saves there. Its kernels that read packed weights lost and left the code. A product without expansion could still shorten prompts below about 500 IDs.
+An encoder that also feeds the MTP head runs 2 to 16 IDs on its former route. The served path runs the prompt before the head starts, so its short prompts take the exact passes. [SPLASH-02](splash-02.md) shares one expansion between neighbouring blocks from 257 IDs, which also removes most of what the merged tail saves there. Its kernels that read packed weights lost and left the code. A product without expansion could still shorten prompts below about 500 IDs.
 
 ## Evidence
 
@@ -51,9 +51,19 @@ An encoder that also feeds the MTP head keeps the former route for short prompts
   | 2,900 | 2,046.0 | 2,009.2 | the same route | |
 
   The lowest cosine similarity with plain steps was 0.99999988, up to 257 IDs. So each length takes the route that won there: exact passes to 32 IDs, FP16 blocks from 33.
-- 2026-12-23 · Remainders after complete tiles, 5 visits. After 256 positions, padding took 301 to 303 ms for 1, 4, 8 and 15 live rows, against 303, 336, 397 and 539 ms. `MIN_MERGED_PARTIAL` stays at 1. After 32 positions with FP32 operands, 1 and 4 rows lost by 45 and 12 ms; the default no longer uses that route.
-- 2026-12-23 · Correctness at `31b17eb` and the combination before it: the passes equal plain steps bit for bit, the padded tail keeps the generated IDs up to 52,000 IDs, and the SDK output equals `main` (`bdfc5a6`) at 5 to 48,000 prompt tokens, greedy and sampled, with the prediction head. One of 25 checks failed: it compares a prompt that feeds the head with one that does not, and at 20 IDs only the second takes the exact passes. It now compares both on the blocks.
-- **Missing.** The output checks for FP16 operands from 33 to 256 IDs.
+- 2026-12-23 · Remainders after complete tiles, 5 visits. After 256 positions, padding took 301 to 303 ms for 1, 4, 8 and 15 live rows, against 303, 336, 397 and 539 ms. So every remainder is padded. After 32 positions with FP32 operands, 1 and 4 rows lost by 45 and 12 ms; no default uses that route.
+- 2026-12-23 · Correctness at `31b17eb` and the combination before it: the passes equal plain steps bit for bit, the padded tail keeps the generated IDs up to 52,000 IDs, and the SDK output equals `main` (`bdfc5a6`) over 256 output tokens at 5 to 48,000 prompt tokens, greedy and sampled, with the prediction head.
+- 2026-12-23 · Output against `main` over 1,024 tokens, eight prompts of 32 to 256 IDs, greedy and sampled. `main` repeats itself exactly.
+
+  | Commit | Routes of generation | Requests that differ |
+  | --- | --- | --- |
+  | `31b17eb` | Passes to 32 IDs, padded tail | 1 of 16: 170 IDs sampled, from token 989 |
+  | `d4cbd93` | The same and FP16 operands from 33 IDs | 4 of 16: 127 IDs greedy from token 833 and sampled from 243, 205 sampled from 907, 256 sampled from 438 |
+
+  At `31b17eb` eight more requests of 300 to 10,000 IDs equalled `main`. The padded tail is the probable cause at `31b17eb`; it was not isolated.
+- 2026-12-23 · Cosine similarity against llama.cpp at `d4cbd93`: at least 0.9999993 at 16, 33, 64, 128, 200, 256 and 512 IDs.
+- Raw data: `.build/embeddings-evidence` on the measuring machine.
+- **Missing.** The output comparison for the final routes, where only embeddings take the ones that round differently.
 
 ## History
 
@@ -61,7 +71,8 @@ An encoder that also feeds the MTP head keeps the former route for short prompts
 - 2026-12-23 · Merged with multi-token prediction. A new device check follows short prompts with the prediction head and compares the output with plain steps.
 - 2026-12-23 · Combined with the shared expansions of SPLASH-02. The padded tail is now one entry of the block list that groups share. The planning and memory layout tests pass on Linux in a copy of the crate; no device check has run.
 - 2026-12-23 · Measured on the device. The FP16 route halves the time from 64 to 256 IDs, so it now begins at 33.
+- 2026-12-23 · Limited to embeddings. The faster routes changed long answers, and the [output rule](../notes/2026-12-23-splash-output-rule.md) asks for equal tokens. An embedding has an approved tolerance instead.
 
 ## Next step
 
-Check on the device that FP16 operands keep the generated IDs from 33 to 256 prompt IDs, against the former route and against `main`. Confirm if they do.
+Repeat the comparison with `main` over 1,024 output tokens at the final revision and the vector checks at 17 IDs or more. Confirm if the output is equal.
