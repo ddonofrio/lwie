@@ -98,7 +98,7 @@ python3 benchmarks/embeddings.py agree --sdk sdk.jsonl --reference http://127.0.
 python3 benchmarks/embeddings.py load --interval 1 prompt-10000.json ids-512.json
 ```
 
-For `--reference`, serve the same GGUF with the pinned stock `llama-server`, started with `--embeddings --pooling last --port 8090`, a context that holds the largest input, and a batch and microbatch of the same size. `agree` reports the cosine similarity, the largest absolute difference and the request times. Both models stay resident during that comparison, so take speed figures from a run with one service at a time. `load` reports generation with and without embedding arrivals in ABBA order.
+For `--reference`, serve the same GGUF with the pinned stock `llama-server`, started with `--embeddings --pooling last --port 8090`, a context that holds the largest input, and a batch and microbatch of the same size. `agree` reports the cosine similarity, the largest absolute difference and the request times. Give `--lwie ''` before `agree` to compare the SDK output with the reference while only the reference is loaded. Use that form when the Mac cannot hold both models, and take speed figures from a run with one service at a time. `load` reports generation with and without embedding arrivals in ABBA order.
 
 ## Engineering checks
 

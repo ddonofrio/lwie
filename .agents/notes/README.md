@@ -65,4 +65,4 @@ Add the note and its index entry with the change. Preserve previous decisions an
 - [Add the scalar reference for int8 prompt operands](2026-12-23-int8-operand-reference.md)
 - [Apply the output rule to the Splash verdicts](2026-12-23-splash-output-rule.md)
 - [Return embeddings from the Qwen3.5 module](2026-12-23-qwen-embeddings.md)
-- [Fix the tolerance for the embeddings comparison](2026-12-23-embeddings-tolerance.md)
+- [Fix the tolerance and compare embeddings one engine at a time](2026-12-23-embeddings-tolerance.md)

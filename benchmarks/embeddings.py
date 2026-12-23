@@ -69,10 +69,10 @@ def agree(args):
             if visits:
                 record[name + '_ns'] = [ns for _, ns in visits]
                 record[name + '_stable'] = len({v for v, _ in visits}) == 1
-        ours = rows['lwie'][0][0]
+        ours = rows['lwie'][0][0] if rows['lwie'] else sdk[path.resolve()]
         if rows['reference']:
             record.update(compare(ours, rows['reference'][0][0]))
-        if path.resolve() in sdk:
+        if rows['lwie'] and path.resolve() in sdk:
             record['sdk_identical'] = ours == sdk[path.resolve()]
         print(json.dumps(record), flush=True)
 
@@ -136,7 +136,8 @@ def load(args):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument('--lwie', default='http://127.0.0.1:8080')
+    parser.add_argument('--lwie', default='http://127.0.0.1:8080',
+                        help='base URL of the daemon; empty compares the SDK output with the reference')
     parser.add_argument('--model', default='omnicoder-9b')
     commands = parser.add_subparsers(required=True)
     p = commands.add_parser('agree')
