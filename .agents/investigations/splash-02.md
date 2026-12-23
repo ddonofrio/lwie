@@ -24,10 +24,11 @@ FP16 prefill expands each Q8_0 tensor into a device buffer per block, about 28 G
 - 2026-12-23 · Opened from the Splash study with the record written before implementation.
 - 2026-12-23 · Moved to Prototype. Both variants run for the feed-forward projections behind an explicit choice, and the default stays `prefill-fp16`. The recheck of the plan against the code changed four points, listed in the [study note](../../modules/splash/prefill.md#what-the-prototype-changed). Device measurements are pending.
 - 2026-12-23 · A review of [pull request 32](https://github.com/ddonofrio/lwie/pull/32) tightened the protocol: an unchanged control arm, eight matched rounds, sampled fixtures and Metal allocation. It also set the consequence of a 02a result that is not bit-equal and raised the scope question below.
+- 2026-12-23 · macOS CI compiled the kernel source. Its GPU could not build the pipelines, so the scalar comparison waits for the M5 Pro. The output comparison now covers 1,024 tokens and runs apart from the timing.
 
 ## Next step
 
-Run the three measurements of the [compute guide](../../modules/apple-m5-pro/qwen3.5/compute/DEVELOPMENT.md#compare-prompt-operands) on the idle M5 Pro: the stage profile, the product rates and the comparison on the model. Repeat a winning choice through the SDK.
+Run the steps of the [compute guide](../../modules/apple-m5-pro/qwen3.5/compute/DEVELOPMENT.md#compare-prompt-operands) in order on the idle M5 Pro. Repeat a winning choice through the SDK.
 
 **02a.** Bit equality is required. If the device shows any different bit, 02a falls under the output rule of 02b and needs maintainer approval.
 

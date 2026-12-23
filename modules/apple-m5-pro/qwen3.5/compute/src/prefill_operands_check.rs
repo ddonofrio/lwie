@@ -55,6 +55,8 @@ impl Bench {
             include_str!("prefill_int8.metal")].join("\n");
         // A library that does not compile is an error in the source.
         let (_, states) = unsafe { raw::library(device.0, &source, &names) }.unwrap();
+        let missing = NAMES.iter().zip(&states).filter(|(_, state)| state.is_none()).map(|((name, _), _)| *name).collect::<Vec<_>>();
+        if !missing.is_empty() { report(&format!("no pipeline for {}", missing.join(", "))); }
         let states = states.into_iter().collect::<Option<Vec<_>>>()?;
         for int8 in [false, true] {
             if let Err(error) = unsafe { Pipelines::compile_packed_prefill(device.0, queue.0, int8) } {
@@ -299,18 +301,20 @@ fn live_state(model: &mut NativeModel, kept: usize) -> Vec<Vec<u8>> {
 
 /// Outputs, memory and prompt time of the three choices on one loaded model.
 /// Staged runs as two arms, whose difference is the noise of the instrument.
-/// LWIE_TEST_LONG_IDS adds prompts from comma-separated files of IDs, and
-/// LWIE_TEST_ROUNDS sets the timed rounds (0 compares outputs only).
+/// LWIE_TEST_LONG_IDS adds prompts from comma-separated files of IDs.
+/// LWIE_TEST_OUTPUTS sets the compared output tokens (0 only times) and
+/// LWIE_TEST_ROUNDS the timed rounds (0 only compares). Time in a process of its
+/// own: a prompt that follows a long generation gives a biased time.
 #[test]
 #[cfg(feature = "sampling")]
 #[ignore = "loads the 9B model and requires exclusive GPU access"]
 fn prefill_operands_report_outputs_and_prompt_time() {
     use std::{env, fs::{self, File}, io::BufReader, time::Instant};
     use crate::sample::Params;
-    const OUTPUTS: usize = 512;
     const ARMS: [(&str, PrefillOperands); 4] = [("staged", PrefillOperands::Staged),
         ("staged_again", PrefillOperands::Staged), ("packed", PrefillOperands::Packed), ("int8", PrefillOperands::Int8)];
-    let rounds: usize = env::var("LWIE_TEST_ROUNDS").map_or(8, |v| v.parse().unwrap());
+    let count = |name: &str, default: usize| env::var(name).map_or(default, |v| v.parse().unwrap());
+    let (outputs, rounds) = (count("LWIE_TEST_OUTPUTS", 1024), count("LWIE_TEST_ROUNDS", 0));
     let file = File::open(env::var_os("LWIE_TEST_GGUF").expect("point at OmniCoder Q8_0")).unwrap();
     let size = file.metadata().unwrap().len();
     let mut reader = BufReader::new(file);
@@ -325,11 +329,12 @@ fn prefill_operands_report_outputs_and_prompt_time() {
         prompts.push((path.to_string(), ids));
     }
     let longest = prompts.iter().map(|(_, ids)| ids.len()).max().unwrap();
-    let mut model = NativeModel::load(reader, size, longest + OUTPUTS + 1).unwrap();
+    let mut model = NativeModel::load(reader, size, longest + outputs + 1).unwrap();
     model.set_fp16_prefill(true).unwrap();
     for (name, prompt) in &prompts {
         let n = prompt.len();
         for (policy, params) in [("greedy", None), ("sampled", Some(Params::recommended(20261223)))] {
+            if outputs == 0 { break; }
             let mut reference: Option<(Vec<u32>, Vec<Vec<u8>>)> = None;
             for (arm, choice) in ARMS {
                 model.set_prefill_operands(choice).unwrap();
@@ -337,12 +342,12 @@ fn prefill_operands_report_outputs_and_prompt_time() {
                 model.set_sampling(params).unwrap();
                 let mut ids = vec![model.greedy(prompt).unwrap()];
                 let state = live_state(&mut model, n);
-                while ids.len() < OUTPUTS { ids.push(model.greedy(&[*ids.last().unwrap()]).unwrap()); }
+                while ids.len() < outputs { ids.push(model.greedy(&[*ids.last().unwrap()]).unwrap()); }
                 let metal = model.metal_allocated_bytes();
                 let (want, exact) = reference.get_or_insert_with(|| (ids.clone(), state.clone()));
                 let differs = ids.iter().zip(want.iter()).position(|(a, b)| a != b);
                 println!("PREFILL_OUTPUT prompt={name} n={n} policy={policy} arm={arm} first_different_output={differs:?} \
-                    of={OUTPUTS} state_bit_equal={} metal_bytes={metal}", &state == exact);
+                    of={outputs} state_bit_equal={} metal_bytes={metal}", &state == exact);
             }
         }
         model.set_sampling(None).unwrap();
