@@ -1,16 +1,17 @@
 //! One expansion of each weight tensor for several prompt blocks.
 //!
 //! Every block of a prompt expands the same tensors in the same order. The
-//! hybrid encoder records the dispatches of neighbouring blocks, each with its
-//! own workspace, and this module interleaves them: an expansion, then the work
-//! up to the next expansion for every block in prompt order. A block reads the
-//! caches and recurrent state of the block before it at one point of a layer,
-//! where that block has already written them. The dispatches and their operands
+//! hybrid encoder records the dispatches of neighbouring blocks and this module
+//! interleaves them: the expansions of one turn, then the work of that turn for
+//! every block in prompt order. A block reads the caches and recurrent state of
+//! the block before it at one point of a layer, where that block has already
+//! written them. The dispatches and their operands
 //! do not change, so the results are bit-equal.
 use std::io;
 use super::hybrid::{Stage, StagedWeights};
 use crate::metal::{Encoder, Kernel, Slice};
 use crate::native_encoder::MetalEncoder;
+use crate::prefill::Turn;
 
 #[derive(Clone, Debug, PartialEq)]
 pub(super) enum Op {
@@ -21,6 +22,8 @@ pub(super) enum Op {
     DeviceQueries { groups: u32, inputs: [Slice; 4], packed: Slice, params: [u8; 8] },
     #[cfg(feature = "sequences")]
     RecurrentInputs([Slice; 7], u32),
+    /// The start of a layer.
+    Layer,
     Barrier,
 }
 
@@ -76,8 +79,9 @@ impl Target<'_> {
 
 /// Interleave recorded blocks between their common expansions. Blocks whose
 /// expansions differ run one after the other, as recorded.
-pub(super) fn interleave(blocks: Vec<Vec<Op>>) -> Vec<Op> {
-    let expansions = |block: &Vec<Op>| block.iter().filter(|op| matches!(op, Op::Weights(..))).cloned().collect::<Vec<_>>();
+pub(super) fn interleave(blocks: Vec<Vec<Op>>, turn: Turn) -> Vec<Op> {
+    let expansions = |block: &Vec<Op>| block.iter().filter(|op| matches!(op, Op::Weights(..) | Op::Layer)).cloned()
+        .collect::<Vec<_>>();
     let shared = blocks.windows(2).all(|pair| expansions(&pair[0]) == expansions(&pair[1]));
     let size = blocks.iter().map(Vec::len).sum::<usize>();
     let mut order = Vec::with_capacity(size + size / 4);
@@ -88,15 +92,23 @@ pub(super) fn interleave(blocks: Vec<Vec<Op>>) -> Vec<Op> {
         }
         return order;
     }
+    let starts = |op: &Op| match turn { Turn::Tensor => matches!(op, Op::Weights(..)), Turn::Layer => *op == Op::Layer };
     let mut blocks = blocks.into_iter().map(|ops| ops.into_iter().peekable()).collect::<Vec<_>>();
     while blocks.iter_mut().any(|ops| ops.peek().is_some()) {
+        let mut work = Vec::new();
         for (index, ops) in blocks.iter_mut().enumerate() {
-            if let Some(expansion) = ops.next_if(|op| matches!(op, Op::Weights(..))) {
-                if index == 0 { order.push(expansion); }
+            let mut first = true;
+            while let Some(op) = ops.next_if(|op| std::mem::take(&mut first) || !starts(op)) {
+                match op {
+                    Op::Weights(..) => if index == 0 { order.push(op); },
+                    Op::Layer => {}
+                    _ => work.push(op),
+                }
             }
-            while let Some(op) = ops.next_if(|op| !matches!(op, Op::Weights(..))) { order.push(op); }
-            order.push(Op::Barrier);
+            work.push(Op::Barrier);
         }
+        order.push(Op::Barrier);
+        order.append(&mut work);
     }
     order
 }
@@ -114,16 +126,25 @@ mod tests {
     #[test]
     fn blocks_share_expansions_and_keep_their_order() {
         let block = |id| vec![work(id), weights(1), Op::Barrier, work(id + 1), weights(2), work(id + 2)];
-        assert_eq!(interleave(vec![block(10), block(20)]), [
-            work(10), Op::Barrier, work(20), Op::Barrier,
-            weights(1), Op::Barrier, work(11), Op::Barrier, Op::Barrier, work(21), Op::Barrier,
-            weights(2), work(12), Op::Barrier, work(22), Op::Barrier,
+        assert_eq!(interleave(vec![block(10), block(20)], Turn::Tensor), [
+            Op::Barrier, work(10), Op::Barrier, work(20), Op::Barrier,
+            weights(1), Op::Barrier, Op::Barrier, work(11), Op::Barrier, Op::Barrier, work(21), Op::Barrier,
+            weights(2), Op::Barrier, work(12), Op::Barrier, work(22), Op::Barrier,
+        ]);
+    }
+
+    #[test]
+    fn whole_layers_expand_their_tensors_first() {
+        let block = |id| vec![work(id), weights(1), work(id + 1), weights(2), work(id + 2), Op::Layer, weights(3), work(id + 3)];
+        assert_eq!(interleave(vec![block(10), block(20)], Turn::Layer), [
+            weights(1), weights(2), Op::Barrier, work(10), work(11), work(12), Op::Barrier, work(20), work(21), work(22), Op::Barrier,
+            weights(3), Op::Barrier, work(13), Op::Barrier, work(23), Op::Barrier,
         ]);
     }
 
     #[test]
     fn blocks_with_other_expansions_run_as_recorded() {
         let blocks = [vec![weights(1), work(1)], vec![weights(2), work(2)]];
-        assert_eq!(interleave(blocks.to_vec()), [weights(1), work(1), Op::Barrier, weights(2), work(2), Op::Barrier]);
+        assert_eq!(interleave(blocks.to_vec(), Turn::Tensor), [weights(1), work(1), Op::Barrier, weights(2), work(2), Op::Barrier]);
     }
 }

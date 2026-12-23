@@ -5,6 +5,8 @@ use super::*;
 use crate::metal::{Encoder, Kernel};
 #[cfg(feature = "prefill-fp16")]
 use super::prefill_shared::{Op, Target};
+#[cfg(feature = "prefill-fp16")]
+use crate::prefill::{SharedLayout, Turn};
 
 pub(super) const WORKSPACE_WORDS: usize = 4096 * 12288 * WIDE_CPU_PERCENT as usize / 100;
 pub(super) const MIN_PROMPT: usize = 257;
@@ -233,9 +235,12 @@ fn shared_place(w: Slice, m: u32, k: u32) -> Slice {
 /// The blocks per expansion, the memory of the later blocks and their record.
 #[cfg(feature = "prefill-fp16")]
 struct SharedBlocks {
-    count: usize,
+    layout: SharedLayout,
     workspace: Slice,
     inputs: Slice,
+    /// The FP16 tensors of the current layer and the free bytes after them.
+    placed: Vec<StagedWeights>,
+    bank: usize,
     recorded: Vec<Vec<Op>>,
 }
 
@@ -299,6 +304,8 @@ thread_local! {
     #[cfg(feature = "sequences")]
     pub(super) static RECURRENT_WEIGHT_FILLS: std::cell::Cell<[usize; 2]> =
         const { std::cell::Cell::new([0; 2]) };
+    /// Bytes of the latest shared workspace, which lives while a prompt runs.
+    pub(super) static SHARED_BYTES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     pub(super) static HEAD_MAJOR_ATTENTION_TEST: std::cell::Cell<(bool, usize)> =
         const { std::cell::Cell::new((true, 0)) };
     pub(super) static REGISTER_ATTENTION_TEST: std::cell::Cell<usize> =
@@ -672,9 +679,22 @@ impl HybridEncoder<'_> {
         self.encoder()?.dispatch(Kernel::PrefillHalfWeight, m * k / 512, 128, &[source, w], Some((2, params.as_flattened())))
     }
 
-    /// Where W holds the expanded `tensor`.
-    fn weights_place(&self, w: Slice, m: u32, k: u32) -> Slice {
-        if self.record.is_some() { shared_place(w, m, k) } else { w }
+    /// Where the expanded `tensor` goes. When blocks take turns by layer, the
+    /// first feed-forward tensor uses W and the others follow each other in
+    /// the bank.
+    fn weights_place(&mut self, w: Slice, tensor: StagedWeights) -> io::Result<Slice> {
+        let StagedWeights { m, k, .. } = tensor;
+        if self.record.is_none() { return Ok(w); }
+        let Some(shared) = self.shared.as_mut() else { return Ok(w); };
+        if shared.layout.turn == Turn::Tensor { return Ok(shared_place(w, m, k)); }
+        let bytes = m as usize * k as usize * size_of::<u16>();
+        let first = bytes == HALF_WEIGHT_BYTES && !shared.placed.iter().any(|t| (t.m, t.k) == (m, k) || (t.m, t.k) == (k, m));
+        shared.placed.push(tensor);
+        if first { return Ok(w); }
+        let place = Slice { byte_offset: shared.workspace.byte_offset + shared.bank, ..shared.workspace };
+        shared.bank += bytes;
+        if shared.bank > shared.layout.bank { return Err(io::Error::other("A layer exceeds the bank of shared weights")); }
+        Ok(place)
     }
 
     /// Multiply packed weights by a staged FP16 input, whose writer has
@@ -722,8 +742,9 @@ impl HybridEncoder<'_> {
         let args = |words: [u32; 5]| words.map(u32::to_le_bytes);
         for (i, m) in [RECURRENT_QKV as u32, k].into_iter().enumerate() {
             let geometry = args([m, k / 32, k, m, n / 32]);
-            let w = self.weights_place(w, m, k);
-            self.expand_weights(StagedWeights { source: weights[i], layout: 0, m, k }, w)?;
+            let tensor = StagedWeights { source: weights[i], layout: 0, m, k };
+            let w = self.weights_place(w, tensor)?;
+            self.expand_weights(tensor, w)?;
             #[cfg(all(test, feature = "prefill-fp16", feature = "sequences"))]
             if m == RECURRENT_QKV as u32 {
                 RECURRENT_WEIGHT_FILL.set(Some((weights[i], w, m as usize * k as usize * size_of::<u16>(), true)));
@@ -940,8 +961,11 @@ impl Encoder for HybridEncoder<'_> {
                     let xs=word(p.1,2);
                     let operands = operands_for(self.operands, m, k, n);
                     let tensor = StagedWeights { source, layout, m, k };
-                    let w = self.weights_place(w, m, k);
-                    if operands == PrefillOperands::Staged { self.expand_weights(tensor, w)?; }
+                    let w = if operands == PrefillOperands::Staged {
+                        let place = self.weights_place(w, tensor)?;
+                        self.expand_weights(tensor, place)?;
+                        place
+                    } else { w };
                     #[cfg(all(test, feature = "prefill-fp16", feature = "sequences"))]
                     if m == crate::qwen35::RECURRENT_QKV as u32 {
                         RECURRENT_WEIGHT_FILL.set(Some((source, w, m as usize * k as usize * size_of::<u16>(), false)));
@@ -1056,11 +1080,12 @@ pub(super) fn half_staging_sizes(width: usize) -> [usize; 2] {
 
 impl crate::prefill::PrefillEncoder for HybridEncoder<'_> {
     #[cfg(feature = "prefill-fp16")]
-    fn shared_blocks(&self) -> Option<(usize, Slice)> { self.shared.as_ref().map(|s| (s.count, s.workspace)) }
+    fn shared_blocks(&self) -> Option<(SharedLayout, Slice)> { self.shared.as_ref().map(|s| (s.layout, s.workspace)) }
 
     #[cfg(feature = "prefill-fp16")]
     fn record_block(&mut self, inputs: Option<Slice>) -> io::Result<()> {
         let shared = self.shared.as_mut().ok_or_else(|| io::Error::other("No workspace for shared weights"))?;
+        (shared.bank, shared.placed) = (0, Vec::new());
         if let Some(block) = self.record.replace(Default::default()) { shared.recorded.push(block.into_inner()); }
         if let Some((_, x)) = self.half_slots.as_mut() { *x = inputs.unwrap_or(shared.inputs); }
         self.staged_half_input = None;
@@ -1069,15 +1094,23 @@ impl crate::prefill::PrefillEncoder for HybridEncoder<'_> {
     }
 
     #[cfg(feature = "prefill-fp16")]
+    fn begin_layer(&mut self) {
+        if let (Some(record), Some(shared)) = (self.record.as_ref(), self.shared.as_mut()) {
+            record.borrow_mut().push(Op::Layer);
+            (shared.bank, shared.placed) = (0, Vec::new());
+        }
+    }
+
+    #[cfg(feature = "prefill-fp16")]
     fn run_recorded(&mut self) -> io::Result<()> {
         let shared = self.shared.as_mut().ok_or_else(|| io::Error::other("No workspace for shared weights"))?;
         let mut blocks = std::mem::take(&mut shared.recorded);
-        let inputs = shared.inputs;
+        let (inputs, turn) = (shared.inputs, shared.layout.turn);
         blocks.extend(self.record.take().map(|block| block.into_inner()));
         if let Some((_, x)) = self.half_slots.as_mut() { *x = inputs; }
         self.staged_half_input = None;
         self.share_half_input = false;
-        for op in super::prefill_shared::interleave(blocks) {
+        for op in super::prefill_shared::interleave(blocks, turn) {
             match op {
                 Op::Mark(block, stage) => self.enter((block, stage))?,
                 Op::Weights(tensor, place) => self.expand_weights(tensor, place)?,
@@ -1087,6 +1120,7 @@ impl crate::prefill::PrefillEncoder for HybridEncoder<'_> {
                     self.live()?.dispatch_device_query_attention(groups, inputs, packed, &params)?,
                 #[cfg(feature = "sequences")]
                 Op::RecurrentInputs(bindings, ring_start) => self.live()?.prepare_recurrent_inputs(bindings, ring_start)?,
+                Op::Layer => {}
                 Op::Barrier => self.live()?.buffer_barrier()?,
             }
         }
@@ -1141,6 +1175,8 @@ impl crate::prefill::PrefillEncoder for HybridEncoder<'_> {
     fn check_recurrent_weight_witness(&self, weight: Slice, destination: Slice) {
         let (source, written, bytes, dictionary) = RECURRENT_WEIGHT_FILL.take()
             .expect("this recurrent layer did not fill W before owner preparation");
+        let layered = self.record.is_some() && self.shared.as_ref().is_some_and(|s| s.layout.turn == Turn::Layer);
+        let destination = if layered { written } else { destination };
         assert_eq!((source, written, bytes), (weight, destination, crate::prefill::FULL_RECURRENT_QKV_BYTES));
         let mut counts = RECURRENT_WEIGHT_FILLS.get();
         counts[usize::from(dictionary)] += 1;
@@ -1172,6 +1208,13 @@ impl crate::prefill::PrefillEncoder for HybridEncoder<'_> {
         // dictionary paths. QKV, Z and rank have finished their reads. Its
         // consumer uses this temporary before the next O weight expansion.
         self.range(weights, crate::prefill::FULL_RECURRENT_QKV_BYTES).ok()?;
+        // A bank holds the tensors of the layer until its last block has run.
+        // The space after them is free.
+        if let Some(shared) = self.shared.as_ref().filter(|s| self.record.is_some() && s.layout.turn == Turn::Layer) {
+            let layout = shared.layout;
+            return (layout.blocks - layout.bank >= crate::prefill::FULL_RECURRENT_QKV_BYTES)
+                .then_some(Slice { byte_offset: shared.workspace.byte_offset + layout.bank, ..shared.workspace });
+        }
         Some(weights)
     }
 
@@ -1229,17 +1272,20 @@ pub(super) fn execute(model: &mut NativeModel, tokens: &[u32], end: usize, dense
         half_slots=Some((Slice{buffer:base,byte_offset:0},Slice{buffer:base+1,byte_offset:0}));
         if let PrefillOperands::Shared(count) = model.prefill_operands {
             let count = usize::from(count);
-            let size = model.blocked_prefill.as_ref().map_or(0, |p| p.plan.shared_bytes(tokens.len(), count));
+            let layout = model.blocked_prefill.as_ref().and_then(|p| p.plan.shared_layout(tokens.len(), count, staged.is_some()));
+            let size = layout.map_or(0, |layout| layout.bytes);
             let limit = unsafe { lwie_metal_max_buffer(model.device.0) };
             // Without room, every block expands its own weights.
-            if size != 0 && size <= limit && (rec == 0 || bytes + size as u64 <= rec) {
+            if let Some(layout) = layout.filter(|_| size <= limit && (rec == 0 || bytes + size as u64 <= rec)) {
                 if let Ok(buffer) = object(unsafe { lwie_metal_shared_buffer(model.device.0, size) },
                     "Cannot allocate the workspace of shared prompt blocks")
                 {
                     let workspace = Slice { buffer: handles.len(), byte_offset: 0 };
                     handles.to_mut().push(buffer.0);
                     extras.push(buffer);
-                    shared = Some(SharedBlocks { count, workspace, inputs: Slice { buffer: base + 1, byte_offset: 0 },
+                    #[cfg(test)]
+                    SHARED_BYTES.set(size);
+                    shared = Some(SharedBlocks { layout, workspace, placed: Vec::new(), bank: 0, inputs: Slice { buffer: base + 1, byte_offset: 0 },
                         recorded: Vec::new() });
                 }
             }

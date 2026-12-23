@@ -339,8 +339,8 @@ fn live_state(model: &mut NativeModel, kept: usize) -> Vec<Vec<u8>> {
 
 /// Outputs, memory and prompt time of the choices on one loaded model. Staged
 /// runs as two arms, whose difference is the noise of the instrument.
-/// LWIE_TEST_ARMS names the others: shared2 (default), shared3 and shared4, whose
-/// blocks share expansions, wide (blocks of 4,096), packed and int8.
+/// LWIE_TEST_ARMS names the others: shared and a number of blocks per
+/// expansion (default shared4), wide (blocks of 4,096), packed and int8.
 /// LWIE_TEST_LONG_IDS adds prompts from comma-separated files of IDs, and
 /// LWIE_TEST_PREFIXES adds the first tokens of the code prompt at each length.
 /// LWIE_TEST_FIXTURES=0 leaves out the 3K code and prose prompts.
@@ -355,15 +355,14 @@ fn prefill_operands_report_outputs_and_prompt_time() {
     use std::{env, fs::{self, File}, io::BufReader, time::Instant};
     use crate::sample::Params;
     let mut arms = vec![("staged", PrefillOperands::Staged), ("staged_again", PrefillOperands::Staged)];
-    for name in env::var("LWIE_TEST_ARMS").as_deref().unwrap_or("shared2").split(',') {
+    let names = env::var("LWIE_TEST_ARMS").unwrap_or("shared4".to_string());
+    for name in names.split(',') {
         arms.push(match name {
-            "shared2" => ("shared2", PrefillOperands::Shared(2)),
-            "shared3" => ("shared3", PrefillOperands::Shared(3)),
-            "shared4" => ("shared4", PrefillOperands::Shared(4)),
-            "wide" => ("wide", PrefillOperands::Staged),
-            "packed" => ("packed", PrefillOperands::Packed),
-            "int8" => ("int8", PrefillOperands::Int8),
-            _ => panic!("unknown arm {name}"),
+            "wide" => (name, PrefillOperands::Staged),
+            "packed" => (name, PrefillOperands::Packed),
+            "int8" => (name, PrefillOperands::Int8),
+            _ => (name, PrefillOperands::Shared(name.strip_prefix("shared").and_then(|n| n.parse().ok())
+                .unwrap_or_else(|| panic!("unknown arm {name}")))),
         });
     }
     let width = |arm: &str| if arm == "wide" { 4096 } else { 0 };
@@ -404,10 +403,11 @@ fn prefill_operands_report_outputs_and_prompt_time() {
                 let state = live_state(&mut model, n);
                 while ids.len() < outputs { ids.push(model.greedy(&[*ids.last().unwrap()]).unwrap()); }
                 let metal = model.metal_allocated_bytes();
+                let extra = super::hybrid::SHARED_BYTES.take();
                 let (want, exact) = reference.get_or_insert_with(|| (ids.clone(), state.clone()));
                 let differs = ids.iter().zip(want.iter()).position(|(a, b)| a != b);
                 println!("PREFILL_OUTPUT prompt={name} n={n} policy={policy} arm={arm} first_different_output={differs:?} \
-                    of={outputs} state_bit_equal={} metal_bytes={metal}", &state == exact);
+                    of={outputs} state_bit_equal={} metal_bytes={metal} shared_bytes={extra}", &state == exact);
             }
         }
         model.set_sampling(None).unwrap();

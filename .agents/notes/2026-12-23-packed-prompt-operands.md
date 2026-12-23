@@ -14,7 +14,7 @@ The first run on the M5 Pro failed in the test itself: it read an FP16 NaN with 
 
 The first product rates refuted both kernels in wide blocks: decoding inside the product repeats the expansion, and the int8 kernel is several times slower than FP16. They also showed that weight staging is worth about 12% of a 10K prompt. A third choice, `Ahead`, therefore keeps the staged matrix and expands the next tensor while the current product runs. It needs 100 MB more of staging memory.
 
-Int8 operands then changed tokens in three of ten output comparisons, so they are out whatever their speed. Overlapping two dispatches saved nothing. Expanding a share of the next tensor in every threadgroup of the product gained 3% to 8% in one of two shapes. The next candidate lets neighbouring blocks share one expansion of each tensor.
+Int8 operands then changed tokens in three of ten output comparisons, so they are out whatever their speed. Overlapping two dispatches saved nothing. Expanding a share of the next tensor in every threadgroup of the product gained 3% to 8% in one of two shapes. Letting neighbouring blocks share one expansion of each tensor saves about 75 ms for every round of expansions avoided, 3% to 13% from 500 to 10,000 tokens, with bit-equal outputs.
 
 The module had two load options for the first kernels. They are gone, because those kernels lost on the device.
 
