@@ -2,16 +2,16 @@
 
 **Decision.** LWIE serves embeddings from the weights that already serve generation. A module pools one vector per input inside its own execution path. The host carries the vectors to OpenAI-compatible clients on a second listener. One model, one process and one copy of the weights serve both.
 
-This record answers [issue 23](https://github.com/ddonofrio/lwie/issues/23). The investigation journal tracks it as [EMBED-01](../../.agents/investigations/embed-01.md). It has three parts: the host contract that shipped in 0.2.0-alpha, the Qwen3.5 module on Apple M5 Pro that follows in 0.3.0-alpha, and the measurements that remain open. Every statement about the device is a reading of the code, first at `ea92652` and again at `930c5bf` before the module was written. **No inference, benchmark or device check ran for this record.** Each device claim stays open until its measurement lands, as the [module criteria](../../modules/DEVELOPMENT.md) require.
+This record answers [issue 23](https://github.com/ddonofrio/lwie/issues/23). The investigation journal tracks it as [EMBED-01](../../.agents/investigations/embed-01.md). It has three parts: the host contract that shipped in 0.2.0-alpha, the Qwen3.5 module on Apple M5 Pro that follows in 0.3.0-alpha, and the [measurements](#results) on that machine. The findings below are readings of the code, first at `ea92652` and again at `930c5bf` before the module was written. The results name the commit they ran at.
 
 | Part | State |
 | --- | --- |
 | `embed` operation in the [module interface](../../module-api/README.md) | Shipped, tested on Linux with synthetic modules |
 | `Engine::embed` and `normalize` in the [SDK](../../sdk/README.md#embeddings) | Shipped, tested on Linux |
-| `POST /v1/embeddings` and the second listener in the [daemon](../../daemon/README.md#embeddings) | Shipped, off by default, tested on Linux with the fixture module |
-| Embeddings in the [Qwen3.5 module](#the-qwen35-module) | Implemented in 0.3.0-alpha. Type-checked for Apple silicon. Never run on the device |
-| Correctness, memory and speed on Apple M5 Pro | Open. Protocol below |
-| Turning the service on by default | Open. Depends on the device evidence |
+| `POST /v1/embeddings` and the second listener in the [daemon](../../daemon/README.md#embeddings) | Shipped, on by default from 0.3.0-alpha |
+| Embeddings in the [Qwen3.5 module](#the-qwen35-module) | Implemented in 0.3.0-alpha. Device checks passed |
+| Correctness, memory and speed on Apple M5 Pro | [Measured](#results) at `ee2c427`. The later [short prompt change](../../.agents/investigations/prefill-06.md) needs its own checks |
+| Turning the service on by default | Done in 0.3.0-alpha |
 
 ## Findings
 
@@ -73,7 +73,7 @@ The OpenAI Python client sends `encoding_format: "base64"` when the caller names
 
 **SDK.** `Engine::embed(&request, &ids, &mut sink)` checks that the resident configuration lists `embeddings`, sends the session settings and forwards each vector as `&[f32]`. `Engine::info` exposes the module's `embeddings` descriptor. `lwie::normalize` scales to unit length.
 
-**Daemon.** The [policy](../../control/src/lib.rs) has `embeddings.enabled` (default false) and `embeddings.listen` (default `127.0.0.1:8081`). When enabled, the daemon binds the second listener at startup and serves [`POST /v1/embeddings`](../../daemon/src/embeddings.rs) on both listeners. The second listener also serves `/health` and the model routes, and lists a model only if its module provides embeddings. An embedding request is one job in the existing queue, with the `inference` permission. The worker normalizes each vector, rejects non-finite values and checks the count.
+**Daemon.** The [policy](../../control/src/lib.rs) has `embeddings.enabled` (default true) and `embeddings.listen` (default `127.0.0.1:8081`). When enabled, the daemon binds the second listener at startup and serves [`POST /v1/embeddings`](../../daemon/src/embeddings.rs) on both listeners. The second listener also serves `/health` and the model routes, and lists a model only if its module provides embeddings. An embedding request is one job in the existing queue, with the `inference` permission. The worker normalizes each vector, rejects non-finite values and checks the count.
 
 Decisions taken in this contract, each cheap to change:
 
@@ -82,7 +82,7 @@ Decisions taken in this contract, each cheap to change:
 - **Both listeners serve the route.** A client with one base URL works, and a client configured the llama.cpp way with a second URL works.
 - **Unsupported model.** The route returns HTTP 400 with the module's message. The embeddings catalog lists nothing.
 - **`dimensions`.** Accepted only when equal to the model's size. Truncation has no trained meaning for these vectors.
-- **Off by default.** The Qwen3.5 module has no device evidence yet. Turn the default on in the change that qualifies the Qwen3.5 module, after the measurements below.
+- **On by default.** The [results](#results) met the approved tolerance and showed no idle cost. A main address that takes port 8081 keeps working: the daemon reports the conflict and serves the route there.
 
 ## The Qwen3.5 module
 
@@ -104,13 +104,9 @@ The [plugin](../../modules/apple-m5-pro/qwen3.5/plugin/src/lib.rs) reports 4,096
 
 A `bench-mtp` load with a prediction head returns an error. That build measures fixed-depth prediction only.
 
-### Turn on the default
-
-Run the [measurements](#measurements-on-apple-m5-pro). Then set `embeddings.enabled` to true by default in [`control/src/lib.rs`](../../control/src/lib.rs), update the [service guide](../../daemon/README.md#embeddings), and record the evidence in the Qwen3.5 guides and a dated note.
-
 ## Scheduling and isolation
 
-**Stage 1, in this contract: one queue.** Embedding and generation jobs share the worker's queue of 16. Both sockets accept requests at any time. Execution is serial on the engine thread, in arrival order. An embedding request behind a generation waits for that generation to finish. A generation behind a batch of embeddings waits for the batch. With the measured rates of the [v0.0.1 report](../../benchmarks/results/omnicoder-m5-pro-v2/report.md) (about 850 input tokens/s at 110K and about 88 generated tokens/s at 10K), a 1,024-token answer occupies the worker for roughly 12 s after its prompt, and that is the longest wait a default generation adds to an embedding. These figures come from generation runs. Short-prompt embedding rates are unmeasured.
+**Stage 1, in this contract: one queue.** Embedding and generation jobs share the worker's queue of 16. Both sockets accept requests at any time. Execution is serial on the engine thread, in arrival order. An embedding request behind a generation waits for that generation to finish. A generation behind a batch of embeddings waits for the batch. With the measured rates of the [v0.0.1 report](../../benchmarks/results/omnicoder-m5-pro-v2/report.md) (about 850 input tokens/s at 110K and about 88 generated tokens/s at 10K), a 1,024-token answer occupies the worker for roughly 12 s after its prompt, and that is the longest wait a default generation adds to an embedding. These figures come from generation runs. The [mixed load](#results) measured the wait.
 
 This stage needs no change to scheduling or the ABI, adds no memory and cannot affect generation when no embedding request arrives.
 
@@ -130,7 +126,7 @@ An interleaved embedding still stalls generation for its own duration, because t
 
 ## Measurements on Apple M5 Pro
 
-All open. Use OmniCoder-9B Q8_0, the pinned llama.cpp commit and an idle machine. Follow the [research method](../../modules/research.md) for comparisons. Agree on each tolerance with the maintainer before running the comparison. The [embedding measurement guide](../../benchmarks/README.md#embedding-measurements) has the commands.
+The protocol, fixed before the runs. Use OmniCoder-9B Q8_0, the pinned llama.cpp commit and an idle machine. Follow the [research method](../../modules/research.md) for comparisons. Agree on each tolerance with the maintainer before running the comparison. The [embedding measurement guide](../../benchmarks/README.md#embedding-measurements) has the commands.
 
 | Question | Method | Acceptance |
 | --- | --- | --- |
@@ -144,13 +140,41 @@ All open. Use OmniCoder-9B Q8_0, the pinned llama.cpp commit and an idle machine
 | Mixed load | A fixed generation workload with embedding requests arriving at fixed intervals: generation first-token latency, generation rate, embedding latency including queue time | Report. Input to the stage 2 decision |
 | Isolation | Generation token IDs for a fixed greedy request with and without embedding requests between repetitions | Identical IDs and bytes |
 
+### Results
+
+Mac mini, Apple M5 Pro, 24 GB, OmniCoder-9B Q8_0, commit `ee2c427`, 23 December 2026. The inputs were real token IDs of Rust code. LWIE ran seven visits per size and llama.cpp five.
+
+**Agreement and speed.** Every size passed the approved cosine similarity of 0.999.
+
+| Input IDs | LWIE SDK, median ms (range) | llama.cpp, median ms (range) | Cosine similarity | Maximum difference |
+| ---: | ---: | ---: | ---: | ---: |
+| 16 | 444 (438 to 446) | 52 (52 to 77) | 0.999999999 | 9.7e-6 |
+| 128 | 518 (517 to 520) | 135 (134 to 139) | 0.9999996 | 5.4e-5 |
+| 512 | 595 (591 to 597) | 469 (467 to 469) | 0.9999993 | 1.7e-4 |
+| 2,048 | 1,880 (1,829 to 1,903) | 2,001 (1,992 to 2,036) | 0.9999993 | 1.0e-4 |
+| 4,096 | 3,484 (3,412 to 3,490) | 4,158 (4,150 to 4,251) | 0.9999973 | 1.4e-4 |
+| 8,192 | 6,437 (6,302 to 6,476) | 9,005 (8,860 to 9,046) | 0.9999995 | 9.0e-5 |
+| 10,000 | 7,433 (7,406 to 7,485) | 11,263 (11,188 to 11,570) | 0.9999991 | 8.3e-5 |
+| 32,768 | 26,208 (26,081 to 26,255) | 42,557 (42,187 to 43,720) | 0.9999985 | 1.4e-4 |
+
+The speed comparison is indicative. LWIE ran through the SDK and llama.cpp over HTTP with little free memory. The largest size used a physical batch of 16,384 and a context of 33,024 in llama.cpp, because a batch of 32,768 didn't answer within eight minutes. LWIE is slower on short inputs. [PREFILL-06](../../.agents/investigations/prefill-06.md) covers the cause and the change.
+
+- **Internal correctness.** Both device checks passed bit for bit.
+- **HTTP.** The vectors equal the SDK's at all eight sizes, with medians of 439, 517, 590, 1,726, 3,186, 6,417, 7,614 and 26,311 ms. The OpenAI client 3.76.1 received two unit vectors of 4,096 values.
+- **Memory.** `metal_bytes` was equal for an embedding and a generation of the same length, 11.01 to 11.37 GB by size. The process footprint was not recorded.
+- **Isolation.** The generated text was identical in every comparison.
+- **Idle cost.** Eight processes in ABBA and BAAB order, 12 requests per group. First text took 7,839 ms (7,641 to 8,107) with the service on and 7,799 ms (7,666 to 8,194) with it off. Generation took 8,233 ms (8,116 to 8,255) and 8,226 ms (8,182 to 8,239). The differences are below the spread between processes.
+- **Mixed load.** Eight generations of 512 IDs after a 10,000-ID prompt, four of them with one 512-ID embedding per second. Generation after the first text took 16,467 to 16,582 ms with embeddings and 16,427 to 16,501 ms without. Served embeddings took 17.5 to 24.2 s, against 0.59 s alone. In each loaded generation 16 were served and 7 or 8 received HTTP 429 because the queue was full.
+
+The raw data stays on the measuring machine in `.build/embeddings-evidence`.
+
 ## Decisions
 
 Settled on 2026-12-23, the first five from the repository's own rules:
 
 1. **Special tokens in text inputs.** Parse them. The [module criteria](../../modules/DEVELOPMENT.md) require agreement with an independent reference, and llama.cpp parses special spellings in embedding inputs. An embedding input has no conversation roles that a spelling could forge.
 2. **Input format per model.** Raw text with no added tokens, as llama.cpp does for a GGUF without `add_eos_token`. A model profile gains an embedding format when a purpose-trained model needs one.
-3. **Default on.** After qualification. The [first standing order](../../AGENTS.md) admits a default only with device evidence.
+3. **Default on.** Done, with the results above. The [first standing order](../../AGENTS.md) admits a default only with device evidence.
 4. **A separate `embeddings` permission.** Keep `auth.inference`. The [project workflow](../../DEVELOPMENT.md) asks for the smallest useful change, and no operator needs the split today.
-5. **Stage 2.** After the mixed-load measurement.
+5. **Stage 2.** Not part of this change. The mixed load shows the cost of one queue: embeddings wait for the whole generation, and generation keeps its speed.
 6. **Tolerance against the reference.** Cosine similarity of at least 0.999. The maintainer approved it before any test, as the module criteria require.
