@@ -1,4 +1,4 @@
-# Record who designs, implements and reviews
+# Assign design and approval to the most capable model
 
 The maintainer asked for the project's way of working with agents to be written into the repository. The most capable model available designs each feature, writes its ticket and approves the resulting pull request, preferably as the same agent, which has the context. The general-purpose model writes the code and the documentation. Every pull request gets a peer review because this development is sensitive.
 
