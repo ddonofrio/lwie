@@ -23,7 +23,7 @@ Failure conditions: any bit difference between passes and plain steps, a changed
 
 The merged tail changes which kernel and which CPU share compute the last positions of almost every longer prompt. The [second review](https://github.com/ddonofrio/lwie/pull/31#pullrequestreview-6480460609) therefore asked for equal output and time at long contexts, and for every remainder of 1 to 15 positions. `MIN_MERGED_PARTIAL` keeps the former rule for the remainders where padding loses.
 
-An encoder that also feeds the MTP head keeps the former route for short prompts. The served path runs the prompt before the head starts, so its short prompts take the exact passes. A kernel that multiplies many positions without repacking could shorten 64 to 512 IDs further. The prototype for [issue 28](https://github.com/ddonofrio/lwie/issues/28) reads packed weights; its results decide whether it serves these lengths.
+An encoder that also feeds the MTP head keeps the former route for short prompts. The served path runs the prompt before the head starts, so its short prompts take the exact passes. [SPLASH-02](splash-02.md) shares one expansion between neighbouring blocks from 257 IDs, which also removes most of what the merged tail saves there. Its kernels that read packed weights lost and left the code. A product without expansion could still shorten prompts below about 500 IDs.
 
 ## Evidence
 
@@ -35,6 +35,7 @@ An encoder that also feeds the MTP head keeps the former route for short prompts
 
 - 2026-12-23 · Opened from the embeddings measurements, with both changes implemented and unmeasured.
 - 2026-12-23 · Merged with multi-token prediction. A new device check follows short prompts with the prediction head and compares the output with plain steps.
+- 2026-12-23 · Combined with the shared expansions of SPLASH-02. The padded tail is now one entry of the block list that groups share. The planning and memory layout tests pass on Linux in a copy of the crate; no device check has run.
 
 ## Next step
 
