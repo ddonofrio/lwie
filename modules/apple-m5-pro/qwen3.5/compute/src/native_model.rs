@@ -80,8 +80,16 @@ struct BlockedPrefill {
 /// The attention reader of every step once speculation is enabled: the one
 /// whose arithmetic the pass's n-row attention has.
 #[cfg(feature = "speculative")]
-const SPECULATIVE_PATH: AttentionPath =
+pub(crate) const SPECULATIVE_PATH: AttentionPath =
     if cfg!(feature = "attention-chunked") { AttentionPath::Chunked } else { AttentionPath::Legacy };
+
+/// Whether a session with speculation enabled can read attention through
+/// `path`: always the pass's own, another one only for a whole sequence of
+/// plain steps, chosen before its first position.
+#[cfg(feature = "speculative")]
+fn speculative_session_accepts(path: AttentionPath, position: usize, sequences: usize) -> bool {
+    path == SPECULATIVE_PATH || (position == 0 && sequences == 1)
+}
 
 #[cfg(feature = "speculative")]
 struct Speculation {
@@ -307,9 +315,10 @@ impl NativeModel {
     /// without resetting state. Chunked needs the attention-chunked feature.
     pub fn set_attention_path(&mut self, path: AttentionPath) -> io::Result<()> {
         #[cfg(feature = "speculative")]
-        if self.speculation.is_some() && path != SPECULATIVE_PATH {
+        if self.speculation.is_some()
+            && !speculative_session_accepts(path, self.position, self.bindings.workspace.sequences()) {
             return Err(io::Error::new(io::ErrorKind::Unsupported,
-                "Every step of a speculative session reads attention with the pass's arithmetic"));
+                "Reset a speculative session before choosing an attention reader its passes do not use"));
         }
         self.dispatch.set_attention_path(path)
     }
@@ -318,7 +327,8 @@ impl NativeModel {
     /// here on every step, plain ones included, reads attention with the
     /// pass's arithmetic: the chunked reader in a build with
     /// `attention-chunked`, the legacy one otherwise. A plain step with other
-    /// arithmetic would leave a state the pass does not reproduce.
+    /// arithmetic would leave a state the pass does not reproduce, so another
+    /// reader serves only a whole sequence, and passes refuse it.
     /// Call before blocked prefill allocates its scratch.
     #[cfg(feature = "speculative")]
     pub fn enable_speculation(&mut self) -> io::Result<()> {
@@ -346,6 +356,19 @@ impl NativeModel {
         #[cfg(all(feature = "sequences", feature = "sampling"))]
         if self.sequences() == 2 { self.prepare_paired_sampling(); }
         Ok(())
+    }
+
+    /// Whether the pass's scratch, `head` further bytes and the widest prompt
+    /// arena with its staging fit the recommended working set.
+    #[cfg(all(feature = "speculative", feature = "prefill-fp16"))]
+    fn speculation_fits(&self, head: u64) -> bool {
+        const WIDEST: usize = 4096;
+        let recommended = unsafe { lwie_metal_working_set(self.device.0) };
+        let scratch = crate::speculate::Scratch::new(0, self.bindings.workspace.sequences()).len;
+        let wide_rows = unsafe { lwie_metal_is_m5_pro(self.device.0) };
+        let arena = crate::prefill::Plan::new(0, wide_rows).with_wide_hybrid(WIDEST).bytes();
+        let staging: usize = hybrid::half_staging_sizes(WIDEST).iter().sum();
+        recommended == 0 || self.resident_bytes + head + (scratch + arena + staging) as u64 <= recommended
     }
 
     /// Consume `pass` (the anchor, then the proposals) in one pass, keep the
@@ -2563,6 +2586,20 @@ mod weight_readiness_check {
             expected = Some(ids);
             model.reset().unwrap();
         }
+    }
+}
+
+#[cfg(all(test, feature = "speculative", feature = "attention-chunked"))]
+mod speculative_path_tests {
+    use super::*;
+
+    #[test]
+    fn a_speculative_session_takes_another_reader_only_for_a_whole_sequence() {
+        assert!(speculative_session_accepts(AttentionPath::Chunked, 0, 1));
+        assert!(speculative_session_accepts(AttentionPath::Chunked, 7, 2));
+        assert!(speculative_session_accepts(AttentionPath::Legacy, 0, 1));
+        assert!(!speculative_session_accepts(AttentionPath::Legacy, 1, 1));
+        assert!(!speculative_session_accepts(AttentionPath::Legacy, 0, 2));
     }
 }
 

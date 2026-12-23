@@ -787,6 +787,9 @@ impl Scratch {
         #[cfg(feature = "sequences")]
         let archive = archive || (purpose == Pass::Verdict && transaction.is_none());
         let invalid = || io::Error::new(io::ErrorKind::InvalidInput, "Invalid speculative pass");
+        if plan.path() != crate::native_model::SPECULATIVE_PATH {
+            return Err(io::Error::new(io::ErrorKind::Unsupported, "A pass reads attention with its own arithmetic"));
+        }
         let n: usize = lanes.iter().map(|l| l.ids.len()).sum();
         if n == 0 || n > width.positions() { return Err(invalid()); }
         for (i, lane) in lanes.iter().enumerate() {

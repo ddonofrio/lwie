@@ -14,7 +14,7 @@ This study answers [issue #21](https://github.com/ddonofrio/lwie/issues/21). It 
 
 | ID | Candidate | Qwen3.5 verdict | Reason in one line | Note |
 | --- | --- | --- | --- | --- |
-| SPLASH-04 | Multi-token prediction in the service | **Adopt first** | The benchmark build already measures 2.8× generation at 10K. The standard build serves plain steps. | [Speculation](speculation.md) |
+| SPLASH-04 | Multi-token prediction in the service | **Adopted** | Served by default since 0.3.0-alpha when the prediction head is beside the model. The [journal entry](../../.agents/investigations/splash-04.md) holds the measurements. | [Speculation](speculation.md) |
 | SPLASH-02b | Int8 prompt operands for Q8_0 | **Adopt as an experiment** | Q8_0 codes are int8 already. Splash reports twice the FP16 product rate on M5. It rounds activations, so it enters only where the measured outputs stay equal. | [Prefill](prefill.md) |
 | SPLASH-02a | Decode weights in registers during prefill | **Adopt with 02b** | Removes about 28 GB of staging traffic per block. The bound on its own is about 7% of a block. | [Prefill](prefill.md) |
 | SPLASH-07 | GPU-ordered weights for every projection | **Postpone, measure first** | Single-row decode already moves about 250 GB/s on a 307 GB/s device. Layout changes the bytes read by zero. | [Weight layout](weight-layout.md) |

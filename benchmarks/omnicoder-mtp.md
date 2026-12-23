@@ -15,7 +15,7 @@ The local file name of the target may also be `omnicoder.gguf`. Match the comple
 
 ### LWIE
 
-Open the target with the OmniCoder profile. The [head reader](../modules/apple-m5-pro/qwen3.5/compute/src/mtp.rs) binds the 15 named tensors by shape and type. [MtpHead::load](../modules/apple-m5-pro/qwen3.5/compute/src/mtp_session.rs) can read those tensors from the standalone head or from the full Qwen file. It allocates the extra block, its cache and scratch space against the resident target's device budget. The target supplies the embedding and output matrices. A session retains a single target model. A full Qwen model load would be a different experiment.
+Open the target with the OmniCoder profile. The [head reader](../modules/apple-m5-pro/qwen3.5/compute/src/mtp.rs) binds the 15 named tensors by shape and type. [MtpHead::load](../modules/apple-m5-pro/qwen3.5/compute/src/mtp_session.rs) can read those tensors from the standalone head or from the full Qwen file. It allocates the extra block, its cache and scratch space against the resident target's device budget. The target supplies the embedding and output matrices. The [preparation script](../scripts/prediction_head.py) writes the standalone head beside the target, where the [standard module](../modules/apple-m5-pro/qwen3.5/plugin/README.md#multi-token-prediction) loads it by default. A session retains a single target model. A full Qwen model load would be a different experiment.
 
 ### Stock llama.cpp
 
@@ -40,14 +40,14 @@ The 18 December implementation used LWIE's head reader with the full Qwen file a
 
 ## Measure four-token proposals
 
-The benchmark-only module build enables the fixed-depth path. From the project root build the [public SDK adapter](../sdk/examples/benchmark.rs) and [native module](../modules/apple-m5-pro/qwen3.5/plugin/README.md) together.
+The standard module serves the adaptive loop, which also proposes repeated text and chooses its draft length. The benchmark-only module build adds the fixed-depth path for this protocol. From the project root build the [public SDK adapter](../sdk/examples/benchmark.rs) and [native module](../modules/apple-m5-pro/qwen3.5/plugin/README.md) together.
 
 ```sh
 cargo build --locked --release --features lwie-module-qwen35/bench-mtp \
   -p lwie-module-qwen35 -p lwie --example benchmark --lib
 ```
 
-Use the [stock build command](README.md#native-adapters) with the matching `libllama-common` shared library. Both arms keep the target in the model field. For the enabled arms set `mtp` to true and `draft_depth` to 4. Pin the path and SHA-256 of `nextn-only.gguf` in the LWIE arm's `draft_model` field. In the stock arm pin `omnicoder-mtp.gguf` there. Each process loads one target. The stock [draft adapter](adapters/mtp.hpp) opens the combined file once, requests the built-in head and uses stock sequence rollback. LWIE [verifies each proposal](../modules/apple-m5-pro/qwen3.5/compute/src/fixed_mtp.rs) using its existing greedy pass, automatic prompt policy and context vocabulary with a 16,384-row prefix.
+Use the [stock build command](README.md#native-adapters) with the matching `libllama-common` shared library. Both arms keep the target in the model field. Pin `mtp_head` to `off` in the plain LWIE arm. For the enabled arms set `mtp` to true and `draft_depth` to 4. Pin the path and SHA-256 of `nextn-only.gguf` in the LWIE arm's `draft_model` field. In the stock arm pin `omnicoder-mtp.gguf` there. Each process loads one target. The stock [draft adapter](adapters/mtp.hpp) opens the combined file once, requests the built-in head and uses stock sequence rollback. LWIE [verifies each proposal](../modules/apple-m5-pro/qwen3.5/compute/src/fixed_mtp.rs) using its existing greedy pass, automatic prompt policy and context vocabulary with a 16,384-row prefix.
 
 The first emitted ID is the target's anchor. Each step submits four drafts or the remaining output budget, whichever is smaller. A fully accepted step can emit one additional target token. At the first disagreement the target supplies a correction. The ledger records both categories separately. Recompute the remaining budget after each step. For example, with three output slots left, a correction at the first position leaves two slots for another proposal. A bonus uses one available slot after a fully accepted proposal. Verify that accepted drafts plus additional tokens and corrections equal the output count after the anchor. Include rollback and catch-up in the cost of the submission that performs them. For the final LWIE step charge the final state update to verification.
 
