@@ -65,3 +65,4 @@ Add the note and its index entry with the change. Preserve previous decisions an
 - [Add the scalar reference for int8 prompt operands](2026-12-23-int8-operand-reference.md)
 - [Apply the output rule to the Splash verdicts](2026-12-23-splash-output-rule.md)
 - [Resume a prompt after the prefix it shares with the previous one](2026-12-23-prefix-reuse.md)
+- [Keep the memory of dropped prefix copies](2026-12-23-prefix-copy-memory.md)

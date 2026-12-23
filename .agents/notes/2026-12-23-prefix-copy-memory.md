@@ -1,0 +1,7 @@
+# Keep the memory of dropped prefix copies
+
+A review of [pull request 33](https://github.com/ddonofrio/lwie/pull/33) found that every request without a shared prefix released the copies of the recurrent state and allocated them again while its prompt ran. That cost fell on the time to first token of the case that gains nothing. [The session](../../modules/apple-m5-pro/qwen3.5/compute/src/native_prefix.rs) now keeps the buffers across a reset and drops only their contents. Setting `prefix_snapshots` to 0 still releases them.
+
+[The SDK comparison](../../sdk/examples/prefix.rs) gained a control mode that measures noise, a mode with the recommended sampler, token times and a failure when the arms differ in an ID or a byte. [PREFIX-01](../investigations/prefix-01.md) states the noise budget and the extra prompt lengths.
+
+Validation on Linux: `./scripts/check`, the compute unit tests that build there, and type checks for `aarch64-apple-darwin`. No Metal code ran. The device checks and measurements remain open, as does the approval of three copies by default. This note extends [the first one](2026-12-23-prefix-reuse.md).
