@@ -8,10 +8,11 @@ use crate::{
     q8::{Q8_BYTES, Q8_VALUES},
 };
 
-const NAMES: [(&str, u32); 8] = [
+const NAMES: [(&str, u32); 10] = [
     ("lwie_prefill_half_weight", 128), ("lwie_prefill_half_tile64", 64),
     ("lwie_prefill_packed_tile", 64), ("lwie_prefill_packed_up", 64), ("lwie_prefill_int8_codes", 128),
     ("lwie_prefill_int8_rows", 64), ("lwie_prefill_int8_tiles", 64), ("lwie_prefill_int8_up", 64),
+    ("lwie_prefill_ahead_first", 64), ("lwie_prefill_ahead_last", 64),
 ];
 /// Positions in `NAMES`.
 const WEIGHT: usize = 0;
@@ -22,6 +23,8 @@ const CODES: usize = 4;
 const ROWS: usize = 5;
 const TILES: usize = 6;
 const INT8_UP: usize = 7;
+const AHEAD_FIRST: usize = 8;
+const AHEAD_LAST: usize = 9;
 
 /// Past the test harness's capture, so that a passing log tells a run from a skip.
 fn report(line: &str) {
@@ -60,7 +63,7 @@ impl Bench {
         let queue = OwnedMetal(unsafe { lwie_metal_queue(device.0) });
         let names = NAMES.map(|(name, threads)| (name.to_string(), threads));
         let source = [include_str!("prefill_half.metal"), include_str!("prefill_packed.metal"),
-            include_str!("prefill_int8.metal")].join("\n");
+            include_str!("prefill_int8.metal"), include_str!("prefill_ahead.metal")].join("\n");
         // A library that does not compile is an error in the source.
         let (_, states) = unsafe { raw::library(device.0, &source, &names) }.unwrap();
         let missing = NAMES.iter().zip(&states).filter(|(_, state)| state.is_none()).map(|((name, _), _)| *name).collect::<Vec<_>>();
@@ -273,30 +276,45 @@ fn packed_products_report_rates_at_feed_forward_shapes() {
         let code = [(CODES, (n * k / 8192) as u32, &[x, h, scales][..], &[][..])];
         let int8 = [(product, groups, &[w, h, scales, out][..], &params[..])];
 
+        // The product expands a share of the next tensor in each threadgroup.
+        let shared = [&dense[..], &[m as u32, (k / 32) as u32, layout, groups]].concat();
+        let shared_slices = [h, x, out, w, at(4, 0)];
+        let ahead = [AHEAD_FIRST, AHEAD_LAST].map(|kernel| [(kernel, groups, &shared_slices[..], &shared[..])]);
+
         bench.run(&buffers, &expand);
         bench.run(&buffers, &multiply);
         let reference = contents(&y, n * m * 4).to_vec();
         bench.run(&buffers, &tile);
         let same = reference == contents(&y, n * m * 4);
+        for work in &ahead {
+            contents(&next, m * k * 2).fill(0);
+            contents(&y, n * m * 4).fill(0);
+            bench.run(&buffers, work);
+            assert!(reference == contents(&y, n * m * 4), "product differs with an expansion inside");
+            assert!(contents(&staged, m * k * 2) == contents(&next, m * k * 2), "expansion differs inside a product");
+        }
 
-        let mut times: [Vec<f64>; 6] = Default::default();
+        let mut times: [Vec<f64>; 8] = Default::default();
         for round in 0..ROUNDS + 1 {
             // The first round warms up. The order is mirrored in the others.
-            let mut sample = [0.0; 6];
-            let mut arms = [0, 1, 2, 3];
+            let mut sample = [0.0; 8];
+            let mut arms = [0, 1, 2, 3, 4, 5];
             if round % 2 == 1 { arms.reverse(); }
             for arm in arms {
                 match arm {
                     0 => { sample[0] = bench.run(&buffers, &expand); sample[1] = bench.run(&buffers, &multiply); }
                     1 => sample[2] = bench.run(&buffers, &tile),
                     2 => sample[5] = bench.run_with(&buffers, &overlap, false),
+                    // `staged` holds int8 codes after the last arm.
+                    3 | 4 => { bench.run(&buffers, &expand); sample[3 + arm] = bench.run(&buffers, &ahead[arm - 3]); }
                     _ => { sample[3] = bench.run(&buffers, &code); sample[4] = bench.run(&buffers, &int8); }
                 }
             }
             if round > 0 { times.iter_mut().zip(sample).for_each(|(all, s)| all.push(s * 1e3)); }
         }
         println!("PREFILL_RATE shape={m}x{k}x{n} packed_bit_equal={same}");
-        for (name, all) in ["expand_weights", "fp16_product", "packed_product", "code_inputs", "int8_product", "fp16_product_and_next_weights"].iter().zip(&mut times) {
+        for (name, all) in ["expand_weights", "fp16_product", "packed_product", "code_inputs", "int8_product", "fp16_product_and_next_weights",
+            "next_weights_first_in_product", "next_weights_last_in_product"].iter().zip(&mut times) {
             all.sort_by(f64::total_cmp);
             let median = (all[ROUNDS / 2 - 1] + all[ROUNDS / 2]) / 2.0;
             println!("PREFILL_RATE shape={m}x{k}x{n} stage={name} median_ms={median:.3} min_ms={:.3} max_ms={:.3} tflops={:.2}",

@@ -14,6 +14,8 @@ The first run on the M5 Pro failed in the test itself: it read an FP16 NaN with 
 
 The first product rates refuted both kernels in wide blocks: decoding inside the product repeats the expansion, and the int8 kernel is several times slower than FP16. They also showed that weight staging is worth about 12% of a 10K prompt. A third choice, `Ahead`, therefore keeps the staged matrix and expands the next tensor while the current product runs. It needs 100 MB more of staging memory.
 
+Int8 operands then changed tokens in three of ten output comparisons, so they are out whatever their speed. Overlapping two dispatches saved nothing. The next kernels expand a share of the next tensor in every threadgroup of the product.
+
 The module had two load options for the first kernels. They are gone, because those kernels lost on the device.
 
 Open work: every measurement on the Apple M5 Pro. The product rates come first because they can refute the int8 variant without a model. Output equality on the greedy and sampled fixtures then decides the scope, length by length: a choice that wins only at some prompt lengths is selected there.

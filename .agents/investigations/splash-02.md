@@ -30,12 +30,20 @@ FP16 prefill expands each Q8_0 tensor into a device buffer per block, about 28 G
 - 2026-12-23 · On the M5 Pro both kernels matched the scalar references in the three layouts, after a fix to the test's own FP16 decoder.
 - 2026-12-23 · Product rates of the first kernels, two runs of eight rounds. 02a is bit-equal in all eight shapes. In blocks of 2,048 positions the staged product takes 7.9 to 8.2 ms plus 0.54 ms of expansion, 02a takes 12.9 to 13.8 ms and the int8 product 51 to 58 ms. 02a wins only in blocks of 64. The int8 kernel runs at 3 to 5 TFLOP/s against 24 to 26 for FP16, so this kernel is refuted and the reason is open.
 - 2026-12-23 · Weight staging takes 11.6% to 11.9% of the stage time of a 10K prompt, not the 2% that would refute the idea. The expansion moves about 280 GB/s for 0.54 ms, while the product reads its weights at about 13 GB/s. That suggested **02c**, below.
+- 2026-12-23 · **02b refuted by its invariant.** With int8 operands, 3 of the 10 output comparisons that ran int8 changed a token: the 3,000-token code prompt, greedy at output 374 and sampled at 171, and the 4,252-token prose prompt, sampled at 29. The prompts of 1,024, 2,048 and 10,000 code tokens kept all 1,024 outputs, so no prompt length predicts equality. A faster int8 kernel would not change this, because the rounding of the activations does. 02a kept every output and state bit.
+- 2026-12-23 · **02c refuted at the product level.** The overlapped pair takes the same time as both dispatches in turn at all eight shapes, within the spread. A likely reason is that the GPU issues the threadgroups of the second dispatch after those of the first. That suggested **02d**, below.
 
 ## Variant 02c, expansion that overlaps the preceding product
 
 **Mechanism.** The FP16 route expands a tensor, waits, multiplies and waits again. The next tensor is known, because every block runs the same sequence. 02c expands it into a second half of the staging buffer while the current product runs. The product leaves most of the memory bandwidth free, so the expansion should cost little there. The products read the same FP16 bytes, so outputs must be bit-equal.
 
 **Prediction.** Prompt time falls 5% to 11% at 10K, with 11.9% as the ceiling. **Cost.** 100,663,296 more bytes of staging. **Falsifier.** The overlapped pair takes as long as the product plus the expansion, or any output or live state differs. **Competing explanation.** Both dispatches compete for the same shader cores, and the overlap only moves the time.
+
+## Variant 02d, expansion inside the product's threadgroups
+
+**Mechanism.** Every threadgroup of the product also expands an equal share of the next tensor. A core then holds groups that wait for the matrix units and groups that move weights, which two separate dispatches do not achieve. The share runs before the product or between the product and its store. Outputs and expanded bytes must be bit-equal.
+
+**Prediction.** The fused dispatch takes less than the product plus 60% of a separate expansion in blocks of 1,024 and 2,048. **Falsifier.** It saves less than 40% of the expansion in both orders. The ceiling for the prompt stays at 11.9%.
 
 ## Next step
 
