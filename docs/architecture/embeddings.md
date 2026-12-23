@@ -92,7 +92,7 @@ Decisions taken in this contract, each cheap to change:
 
 `hidden` records its IDs in the sampler's history, as `greedy` does, so the history always equals the IDs the session holds and generation can continue from that point. The step profile (`LWIE_STEP_PROFILE`) stays on the generation path.
 
-The [device checks](../../modules/apple-m5-pro/qwen3.5/compute/src/hidden_check.rs) compare `hidden` bit for bit with the vector that `greedy` leaves, for prompts of 1, 16, 17, 256, 257, 1,025, 2,049 and 4,097 IDs. These sizes cross `prefill::MIN_PROMPT` (17), `hybrid::MIN_PROMPT` (257) and the wide block widths. They also check a repeated visit, equal Metal allocation, and equal generated IDs before and after each embedding.
+The [device checks](../../modules/apple-m5-pro/qwen3.5/compute/src/hidden_check.rs) compare `hidden` bit for bit with the vector that `greedy` leaves, for prompts of 1, 16, 17, 256, 257, 1,025, 2,049 and 4,097 IDs. These sizes cross the limit of the [short prompt passes](../../.agents/investigations/prefill-06.md), `hybrid::MIN_PROMPT` (257) and the wide block widths. They also check a repeated visit, equal Metal allocation, and equal generated IDs before and after each embedding.
 
 ### Plugin: the `embed` operation
 

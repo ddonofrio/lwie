@@ -66,3 +66,4 @@ Add the note and its index entry with the change. Preserve previous decisions an
 - [Apply the output rule to the Splash verdicts](2026-12-23-splash-output-rule.md)
 - [Return embeddings from the Qwen3.5 module](2026-12-23-qwen-embeddings.md)
 - [Fix the tolerance and compare embeddings one engine at a time](2026-12-23-embeddings-tolerance.md)
+- [Shorten the time of short prompts](2026-12-23-short-prompts.md)

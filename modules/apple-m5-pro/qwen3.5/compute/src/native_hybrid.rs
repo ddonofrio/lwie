@@ -6,6 +6,14 @@ use crate::metal::{Encoder, Kernel};
 
 pub(super) const WORKSPACE_WORDS: usize = 4096 * 12288 * WIDE_CPU_PERCENT as usize / 100;
 pub(super) const MIN_PROMPT: usize = 257;
+
+#[cfg(not(test))]
+pub(super) fn min_prompt() -> usize { MIN_PROMPT }
+/// A measurement can move the threshold.
+#[cfg(test)]
+pub(super) fn min_prompt() -> usize {
+    std::env::var("LWIE_TEST_HYBRID_MIN_PROMPT").ok().map_or(MIN_PROMPT, |n| n.parse().unwrap())
+}
 const CPU_PERCENT: u32 = 20;
 const WIDE_CPU_PERCENT: u32 = 28;
 const WIDE_MIN_POSITIONS: u32 = 960;

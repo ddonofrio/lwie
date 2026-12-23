@@ -83,6 +83,11 @@ struct BlockedPrefill {
 const SPECULATIVE_PATH: AttentionPath =
     if cfg!(feature = "attention-chunked") { AttentionPath::Chunked } else { AttentionPath::Legacy };
 
+/// Longest prompt that runs in exact passes instead of prefill blocks. A
+/// block first repacks every weight matrix, which a few positions don't repay.
+#[cfg(feature = "speculative")]
+pub(crate) const SHORT_PROMPT: usize = 32;
+
 #[cfg(feature = "speculative")]
 struct Speculation {
     _buffer: OwnedMetal,
@@ -113,6 +118,11 @@ pub struct NativeModel {
     blocked_prefill: Option<BlockedPrefill>,
     #[cfg(feature = "speculative")]
     speculation: Option<Speculation>,
+    /// Handle of the short prompts' scratch, one of `buffers`.
+    #[cfg(feature = "speculative")]
+    prompt_slot: usize,
+    #[cfg(feature = "speculative")]
+    short_prompt: usize,
     #[cfg(feature = "sampling")]
     sampling: sampling::State,
     #[cfg(feature = "prefill-blocked")]
@@ -165,6 +175,8 @@ impl NativeModel {
         let bytes = bindings.buffer_lengths().iter().try_fold(0_u64, |sum, &len| {
             sum.checked_add(len as u64).ok_or_else(|| io::Error::other("Metal memory total overflow"))
         })?;
+        #[cfg(feature = "speculative")]
+        let bytes = bytes + crate::speculate::Scratch::prompt(0).len as u64;
         let recommended = unsafe { lwie_metal_working_set(device.0) };
         if recommended != 0 && bytes > recommended {
             return Err(io::Error::other(format!(
@@ -221,6 +233,13 @@ impl NativeModel {
             .map(|upload| upload.destination.buffer).collect();
         let weights: Vec<_> = uploaded_buffers.into_iter().map(|index| buffers[index].0).collect();
         let lease = unsafe { lwie_metal_prepare_weights(device.0, queue.0, weights.as_ptr(), weights.len()) };
+        #[cfg(feature = "speculative")]
+        let prompt_slot = buffers.len();
+        #[cfg(feature = "speculative")]
+        buffers.push(object(
+            unsafe { lwie_metal_shared_buffer(device.0, crate::speculate::Scratch::prompt(prompt_slot).len) },
+            "Couldn't allocate short prompt scratch",
+        )?);
         let handles = buffers.iter().map(|object| object.0).collect();
         let mut model = Self {
             _weight_residency: (!lease.is_null()).then_some(OwnedMetal(lease)),
@@ -244,6 +263,10 @@ impl NativeModel {
             blocked_prefill: None,
             #[cfg(feature = "speculative")]
             speculation: None,
+            #[cfg(feature = "speculative")]
+            prompt_slot,
+            #[cfg(feature = "speculative")]
+            short_prompt: SHORT_PROMPT,
             #[cfg(feature = "sampling")]
             sampling: Default::default(),
             #[cfg(feature = "prefill-blocked")]
@@ -708,6 +731,14 @@ impl NativeModel {
         Ok(bytes.chunks_exact(4).map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]])).collect())
     }
 
+    /// Whether a prompt of `count` IDs runs in exact passes: it is short and
+    /// a pass reads attention with the arithmetic of plain steps.
+    #[cfg(feature = "speculative")]
+    fn runs_exact_passes(&self, count: usize) -> bool {
+        self.prefill_enabled && (2..=self.short_prompt).contains(&count)
+            && self.dispatch.attention().plain_rows(self.position, count)
+    }
+
     /// Run all provided IDs on the device, with the vocabulary selection
     /// after the last one if `select` is set, and return the end position.
     /// The session stays poisoned until the caller reads the result.
@@ -730,8 +761,12 @@ impl NativeModel {
         #[cfg(feature = "sampling")]
         self.stage(tokens);
 
+        #[cfg(feature = "speculative")]
+        let exact = head.is_none() && self.runs_exact_passes(tokens.len());
+        #[cfg(not(feature = "speculative"))]
+        let exact = false;
         #[cfg(feature = "prefill-blocked")]
-        let use_blocked=self.prefill_enabled && tokens.len()>=crate::prefill::min_prompt();
+        let use_blocked=!exact && self.prefill_enabled && tokens.len()>=crate::prefill::min_prompt();
         #[cfg(feature = "prefill-blocked")]
         if use_blocked {
             let wide_hybrid=self.blocked_wide_width(tokens.len())?;
@@ -750,7 +785,7 @@ impl NativeModel {
             }
         }
         #[cfg(feature="prefill-hybrid")]
-        if use_blocked && self.hybrid_enabled && tokens.len()>=hybrid::MIN_PROMPT {
+        if use_blocked && self.hybrid_enabled && tokens.len()>=hybrid::min_prompt() {
             self.poisoned=true;
             let started=hybrid::host_seconds();
             let mut dense=std::mem::take(&mut self.hybrid_dense);
@@ -790,6 +825,18 @@ impl NativeModel {
             } else {0};
             #[cfg(not(feature = "prefill-blocked"))]
             let consumed=0;
+            #[cfg(feature = "speculative")]
+            let consumed = if exact {
+                let scratch = crate::speculate::Scratch::prompt(self.prompt_slot);
+                let normalized = self.bindings.workspace.ffn().normalized;
+                let mut start = self.position;
+                for ids in tokens.chunks(crate::speculate::PROMPT_WIDTH) {
+                    scratch.encode_prompt(&mut encoder, &self.bindings, self.dispatch.attention(), start, ids, normalized)?;
+                    start += ids.len();
+                }
+                if select { self.dispatch.encode_selection(&mut encoder, &self.bindings)?; }
+                tokens.len()
+            } else { consumed };
             for (offset, &token) in tokens[consumed..].iter().enumerate() {
                 let position = self.position + consumed + offset;
                 feed_before(&mut encoder, &self.bindings, head, base, position, token)?;
@@ -1687,7 +1734,7 @@ mod blocked_prefill_checks {
             model.set_blocked_prefill(true).unwrap();
             assert_eq!(model.handles.len(),base_handles);
             let first=model.greedy(&ids[offset..]).unwrap();
-            assert_eq!(model.handles.len(),base_handles+usize::from(ids.len()-offset>=crate::prefill::MIN_PROMPT));
+            assert_eq!(model.handles.len(),base_handles+usize::from(ids.len()-offset>SHORT_PROMPT));
             let (b,got)=eval(&mut model,first);
             let mut max=0f32;let mut rms=0f64;
             for (&a,&b) in a.iter().zip(&b) {let d=(a-b).abs(); assert!(d.is_finite()); max=max.max(d);rms+=f64::from(d).powi(2);}
@@ -2598,6 +2645,10 @@ mod weight_readiness_check {
 #[cfg(all(test, feature = "prefill-fp16"))]
 #[path = "hidden_check.rs"]
 mod hidden_check;
+
+#[cfg(all(test, feature = "prefill-fp16", feature = "sequences"))]
+#[path = "short_prompt_check.rs"]
+mod short_prompt_check;
 
 #[cfg(all(test, feature = "prefill-fp16", feature = "sequences", feature = "sampling", feature = "mtp"))]
 #[path = "prefill_recurrent_inputs_check.rs"]

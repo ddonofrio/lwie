@@ -38,10 +38,12 @@ const KEY_VALUE: usize = KV_WIDTH as usize;
 const QKV: usize = RECURRENT_QKV as usize;
 const RANK: usize = RECURRENT_RANK as usize;
 const VOCAB: usize = VOCABULARY as usize;
-/// The widest pass; narrower passes use the first columns of each plane.
+/// The widest speculative pass; narrower passes use the first columns of each plane.
 pub const MAX_WIDTH: usize = 8;
 /// Pass widths the engine runs, narrowest first.
 pub const WIDTHS: [SpecWidth; 3] = [SpecWidth::Two, SpecWidth::Four, SpecWidth::Eight];
+/// The widest pass over known prompt positions, which selects no token.
+pub(crate) const PROMPT_WIDTH: usize = 16;
 const RECURRENT_LAYERS: usize = LAYERS / 4 * 3;
 const STATE_BYTES: usize = RANK * 128 * 128 * 4;
 const HISTORY_BYTES: usize = 3 * QKV * 4;
@@ -316,6 +318,8 @@ fn at(slice: Slice, bytes: usize) -> Slice { Slice { byte_offset: slice.byte_off
 /// What a caller will read or replay after the pass.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Pass {
+    /// Known prompt positions: end at the final normalized rows.
+    Trunk,
     /// Only the selected IDs or sampler candidates will be consumed.
     Tokens,
     /// Tokens for an ordinary pair with the prepared fifth-bit screen.
@@ -418,6 +422,14 @@ impl Scratch {
     /// Scratch for a workspace of `sequences` sequences: the planes are
     /// shared, the snapshot is kept once per sequence.
     pub(crate) fn new(buffer: usize, sequences: usize) -> Self {
+        Self::layout(buffer, MAX_WIDTH, Some(sequences.max(1)))
+    }
+
+    /// Scratch of `encode_prompt`: the trunk's planes for `PROMPT_WIDTH`
+    /// positions, without room for scores, an archive or a snapshot.
+    pub(crate) fn prompt(buffer: usize) -> Self { Self::layout(buffer, PROMPT_WIDTH, None) }
+
+    fn layout(buffer: usize, positions: usize, sequences: Option<usize>) -> Self {
         let mut len = 0;
         let mut place = |bytes: usize| {
             let slice = Slice { buffer, byte_offset: len };
@@ -426,7 +438,7 @@ impl Scratch {
         };
         let mut plane = |width: usize| {
             let stride = width.div_ceil(64) * 64;
-            Plane { slice: place(stride * 4 * MAX_WIDTH), stride }
+            Plane { slice: place(stride * 4 * positions), stride }
         };
         let qkv = plane(QKV);
         let alpha = plane(RANK);
@@ -440,14 +452,16 @@ impl Scratch {
         let activated = plane(INTERMEDIATE);
         let key = plane(KEY_VALUE);
         let value = plane(KEY_VALUE);
-        let logits = plane(VOCAB);
-        let tiles = plane(output::TILES * 2);
+        // Only a pass that selects tokens or rolls back uses the rest.
+        let full = usize::from(sequences.is_some());
+        let logits = plane(full * VOCAB);
+        let tiles = plane(full * output::TILES * 2);
         #[cfg(feature = "sampling")]
-        let top_plane = plane((crate::vocab_prune::TILE_CANDIDATE_BYTES + crate::vocab_prune::TOP_BYTES) / 4);
-        let tokens = place(MAX_WIDTH * 4);
+        let top_plane = plane(full * (crate::vocab_prune::TILE_CANDIDATE_BYTES + crate::vocab_prune::TOP_BYTES) / 4);
+        let tokens = place(full * MAX_WIDTH * 4);
         let archive_bytes = hidden.slice.byte_offset - qkv.slice.byte_offset;
-        let archive = place(archive_bytes * RECURRENT_LAYERS);
-        let snapshot = place((STATE_BYTES + HISTORY_BYTES) * RECURRENT_LAYERS * sequences.max(1));
+        let archive = place(full * archive_bytes * RECURRENT_LAYERS);
+        let snapshot = place((STATE_BYTES + HISTORY_BYTES) * RECURRENT_LAYERS * sequences.unwrap_or(0));
         Self { hidden, norm, qkv, alpha, beta, z, gates, mixed, projected, activated, key, value, logits, tiles,
             #[cfg(feature = "sampling")]
             top_plane,
@@ -714,7 +728,15 @@ impl Scratch {
         column: usize, start: usize, n: usize) -> io::Result<()>
     {
         #[cfg(feature = "attention-chunked")]
-        { let _ = KV_FP16_ENABLED; plan.encode_chunked_rows(e, work, self.qkv.at(column), self.mixed.at(column), start, n) }
+        {
+            let _ = KV_FP16_ENABLED;
+            // A launch reads at most this many rows. Each ends with a barrier.
+            for row in (0..n).step_by(attention_dispatch::ATTENTION_MAX_ROWS) {
+                let rows = (n - row).min(attention_dispatch::ATTENTION_MAX_ROWS);
+                plan.encode_chunked_rows(e, work, self.qkv.at(column + row), self.mixed.at(column + row), start + row, rows)?;
+            }
+            Ok(())
+        }
         #[cfg(not(feature = "attention-chunked"))]
         {
             let _ = plan;
@@ -734,6 +756,19 @@ impl Scratch {
         ids: &[u32], width: SpecWidth) -> io::Result<()>
     {
         self.encode_lanes(e, b, plan, &[Lane { sequence: b.workspace.selected(), start, ids }], width, Pass::Archive, None)
+    }
+
+    /// Encode known prompt positions of the selected sequence in one pass of
+    /// up to `PROMPT_WIDTH`, with the arithmetic of plain steps, and leave the
+    /// last position's final normalized row in `normalized`.
+    pub(crate) fn encode_prompt(&self, e: &mut impl Encoder, b: &Bindings, plan: &AttentionDispatch, start: usize,
+        ids: &[u32], normalized: Slice) -> io::Result<()>
+    {
+        let width = SpecWidth::ALL.into_iter().find(|w| w.positions() >= ids.len().max(1))
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "Prompt pass wider than the widest instance"))?;
+        self.encode_lanes(e, b, plan, &[Lane { sequence: b.workspace.selected(), start, ids }], width, Pass::Trunk, None)?;
+        copy(e, self.final_row(ids.len() - 1), normalized, HIDDEN * 4)?;
+        e.buffer_barrier()
     }
 
     /// Encode one pass over several sequences' lanes, the lanes' IDs in
@@ -765,12 +800,12 @@ impl Scratch {
             if let Some(weights) = norm { self.normalize(e, n, None, weights)?; }
             return Ok(());
         }
-        let mut ids = [0; MAX_WIDTH];
+        let mut ids = [0; PROMPT_WIDTH];
         for (dst, id) in ids[..n].iter_mut().zip(lanes.iter().flat_map(|lane| lane.ids)) {
             *dst = *id;
         }
         debug_assert_eq!((self.hidden.stride, self.norm.stride), (HIDDEN, HIDDEN));
-        embedding::encode_rows::<MAX_WIDTH>(e, table, self.hidden.slice, &ids[..n],
+        embedding::encode_rows::<PROMPT_WIDTH>(e, table, self.hidden.slice, &ids[..n],
             norm.map(|weights| (weights, self.norm.slice)))
     }
 
@@ -908,6 +943,7 @@ impl Scratch {
             let next_norm = b.layers().get(index + 1).map_or(b.output_norm, |l| l.norm);
             self.normalize(e, n, Some(self.projected), next_norm)?;
         }
+        if purpose == Pass::Trunk { return Ok(()); }
         #[cfg(feature = "sampling")]
         let greedy = self.top.is_none();
         #[cfg(not(feature = "sampling"))]
@@ -1058,6 +1094,17 @@ fn params<const N: usize>(words: [u32; N]) -> [u8; 20] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn prompt_scratch_holds_only_the_trunk_planes_of_its_width() {
+        let s = Scratch::prompt(7);
+        assert_eq!(s.hidden.slice.byte_offset, (QKV + 64 + 64) * 4 * PROMPT_WIDTH);
+        assert_eq!(s.logits.slice.byte_offset, s.len);
+        assert_eq!(s.snapshot.byte_offset, s.len);
+        assert_eq!(s.final_row(PROMPT_WIDTH - 1).byte_offset, s.norm.slice.byte_offset + (PROMPT_WIDTH - 1) * HIDDEN * 4);
+        assert!(s.len < 4 << 20);
+        assert_eq!(SpecWidth::ALL.map(SpecWidth::positions).last(), Some(&PROMPT_WIDTH));
+    }
 
     #[test]
     fn the_policy_carries_proposals_only_into_a_pass_they_are_expected_to_repay() {

@@ -26,6 +26,12 @@ fn legacy_tail() -> bool { std::env::var_os("LWIE_TEST_LEGACY_PREFILL_TAIL").is_
 #[cfg(not(test))]
 fn legacy_tail() -> bool { false }
 
+/// Test the former separate block for the last partial tile.
+#[cfg(test)]
+pub(crate) fn split_tail() -> bool { legacy_tail() || std::env::var_os("LWIE_TEST_SPLIT_PREFILL_TAIL").is_some() }
+#[cfg(not(test))]
+fn split_tail() -> bool { false }
+
 pub(crate) fn min_prompt() -> usize {
     if legacy_tail() { TILE + 1 } else { MIN_PROMPT }
 }
@@ -505,7 +511,10 @@ impl Workspace {
                     #[cfg(not(feature = "prefill-fp16"))]
                     let device_queries = false;
                     if !device_queries {
-                        e.dispatch(attention, (self.n * if paired { 2 } else { 4 }) as u32,
+                        // An odd block pairs its last live row with a padding
+                        // row, whose key is the slot of the ID kept for decode.
+                        let rows = if paired { self.n.next_multiple_of(2) } else { self.n };
+                        e.dispatch(attention, (rows * if paired { 2 } else { 4 }) as u32,
                             128, &inputs, Some((4, &(start as u32).to_le_bytes())))?;
                     }
                     e.buffer_barrier()?;
@@ -686,8 +695,17 @@ impl Plan {
             full.encode(e, b, start + consumed, &tokens[consumed..consumed + full.n], head, true)?;
             consumed += full.n;
         }
-        // Keep the remaining complete 32-position tiles in a single block
-        // so each projection packs its weights only once for this tail.
+        // Every block packs each weight matrix once, whatever its width. Run
+        // the rest as one block and pad its last tile: the projections don't
+        // exchange data across positions, and stateful dispatches and cache
+        // writes see only the live prefix.
+        let rest = tokens.len() - 1 - consumed;
+        if rest >= TILE && !split_tail() {
+            let mut work = full.tail(rest.next_multiple_of(TILE));
+            work.n = rest;
+            work.encode(e, b, start + consumed, &tokens[consumed..consumed + rest], head, false)?;
+            return Ok(consumed + rest);
+        }
         let tail = (tokens.len() - 1 - consumed) / TILE * TILE;
         if tail != 0 {
             let work = full.tail(tail);
