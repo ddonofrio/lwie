@@ -73,6 +73,11 @@ impl State {
         model.set_prefill_width(s.prefill_width)?;
         match s.prefill.as_str() {
             "fp16" => model.set_fp16_prefill(true)?,
+            "fp16-packed" | "int8" => {
+                use compute::native_model::PrefillOperands::{Int8, Packed};
+                model.set_fp16_prefill(true)?;
+                model.set_prefill_operands(if s.prefill == "int8" { Int8 } else { Packed })?
+            }
             "hybrid" => model.set_hybrid_prefill(true)?,
             "blocked" => model.set_blocked_prefill(true)?,
             _ => (),

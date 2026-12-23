@@ -1,6 +1,6 @@
 # SPLASH-02 · Read packed Q8_0 weights in prompt products
 
-**Status.** Open · **Stage.** Analysis · **Scope.** Qwen3.5 on Apple M5 Pro, FP16 prefill · **Opened.** 2026-12-23
+**Status.** Open · **Stage.** Prototype · **Scope.** Qwen3.5 on Apple M5 Pro, FP16 prefill · **Opened.** 2026-12-23
 
 ## Reason
 
@@ -14,13 +14,16 @@ FP16 prefill expands each Q8_0 tensor into a device buffer per block, about 28 G
 
 - Record and plan: [Splash study, prefill.md](../../modules/splash/prefill.md)
 - Code: [int8_operands.rs](../../modules/apple-m5-pro/qwen3.5/compute/src/int8_operands.rs), the scalar reference for 02b with unit tests
+- Kernels: [prefill_packed.metal](../../modules/apple-m5-pro/qwen3.5/compute/src/prefill_packed.metal) for 02a and [prefill_int8.metal](../../modules/apple-m5-pro/qwen3.5/compute/src/prefill_int8.metal) for 02b. Routing: `project_packed` in [native_hybrid.rs](../../modules/apple-m5-pro/qwen3.5/compute/src/native_hybrid.rs)
+- Checks: [prefill_operands_check.rs](../../modules/apple-m5-pro/qwen3.5/compute/src/prefill_operands_check.rs) holds the synthetic comparison with the scalar references, the product-rate measurement and the comparison on the loaded model
 - Issue [#28](https://github.com/ddonofrio/lwie/issues/28)
 - **Missing.** Every device measurement. All figures are estimates from code reading and the v0.0.1 report.
 
 ## History
 
 - 2026-12-23 · Opened from the Splash study with the record written before implementation.
+- 2026-12-23 · Moved to Prototype. Both variants run for the feed-forward projections behind an explicit choice, and the default stays `prefill-fp16`. The recheck of the plan against the code changed four points, listed in the [study note](../../modules/splash/prefill.md#what-the-prototype-changed). Device measurements are pending.
 
 ## Next step
 
-Run the prompt stage profile and the `matmul2d` product-rate probe on the device. 02a is refuted if weight staging is under 2% of prompt time. 02b is refuted if int8 is under 1.3× FP16.
+Run the three measurements of the [compute guide](../../modules/apple-m5-pro/qwen3.5/compute/DEVELOPMENT.md#compare-prompt-operands) on the idle M5 Pro: the stage profile, the product rates and the comparison on the model. Then run the sampled fixtures through the SDK. 02a is refuted if weight staging is under 2% of prompt time. 02b is refuted if int8 is under 1.3× FP16.

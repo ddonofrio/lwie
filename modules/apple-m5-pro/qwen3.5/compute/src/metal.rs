@@ -162,6 +162,19 @@ pub enum Kernel { Q8MatVec, PrepareHeads, Attention, Convolution, DeltaInputs, D
     PrefillDictionaryScatter,
     #[cfg(feature="prefill-fp16")]
     PrefillHalfUp,
+    /// Prompt products that read packed Q8_0 weights, for `PrefillOperands`.
+    #[cfg(feature = "prefill-fp16")]
+    PrefillPackedTile,
+    #[cfg(feature = "prefill-fp16")]
+    PrefillPackedUp,
+    #[cfg(feature = "prefill-fp16")]
+    PrefillInt8Codes,
+    #[cfg(feature = "prefill-fp16")]
+    PrefillInt8Rows,
+    #[cfg(feature = "prefill-fp16")]
+    PrefillInt8Tiles,
+    #[cfg(feature = "prefill-fp16")]
+    PrefillInt8Up,
     #[cfg(feature="prefill-fp16")]
     PrefillHalfDeltaTwo,
     #[cfg(feature = "prefill-fp16")]

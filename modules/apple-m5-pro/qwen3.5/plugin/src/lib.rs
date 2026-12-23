@@ -25,7 +25,7 @@ struct Settings {
 fn options() -> Value {
     let value = json!({
         "context":{"default":102400,"minimum":2,"maximum":262144,"scope":"load","help":"Context capacity in tokens (2 to 262144)"},
-        "prefill":{"default":"fp16","enum":["fp16","hybrid","blocked","scalar"],"scope":"load","help":"Prompt processing: fp16, hybrid, blocked or scalar"},
+        "prefill":{"default":"fp16","enum":["fp16","fp16-packed","int8","hybrid","blocked","scalar"],"scope":"load","help":"Prompt processing: fp16, fp16-packed, int8, hybrid, blocked or scalar. The experimental int8 choice rounds prompt activations"},
         "prefill_width":{"default":0,"enum":[0,1024,2048,4096],"scope":"load","help":"Wide prompt block in tokens: 0 selects automatically, or 1024, 2048, 4096"},
         "chunked_reader":{"default":"auto","enum":["auto","split","serial"],"scope":"session","help":"Chunked attention reader: auto, split or serial"},
         "prefill_attention":{"default":"auto","choices":["auto","auto:N","query","block"],"threshold_minimum":1,"scope":"session","help":"Prompt attention: auto, auto:N, query or block"},
@@ -54,8 +54,11 @@ fn settings(v: &Value) -> Result<Settings> {
     if !(2..=262144).contains(&s.context) {
         return Err("Use a context between 2 and 262144 tokens".into());
     }
-    if !matches!(s.prefill.as_str(), "fp16" | "hybrid" | "blocked" | "scalar") {
-        return Err("Choose fp16, hybrid, blocked or scalar prefill".into());
+    if !matches!(
+        s.prefill.as_str(),
+        "fp16" | "fp16-packed" | "int8" | "hybrid" | "blocked" | "scalar"
+    ) {
+        return Err("Choose fp16, fp16-packed, int8, hybrid, blocked or scalar prefill".into());
     }
     if !matches!(s.attention.as_str(), "chunked" | "legacy") {
         return Err("Choose chunked or legacy attention".into());
@@ -180,6 +183,14 @@ mod tests {
             let fixed = settings(&json!({"chunked_reader":"serial","prefill_width":n})).unwrap();
             assert_eq!(fixed.prefill_width, n);
         }
+        assert_eq!(defaults.prefill, "fp16");
+        for choice in ["fp16-packed", "int8"] {
+            assert_eq!(
+                settings(&json!({"prefill":choice})).unwrap().prefill,
+                choice
+            );
+        }
+        assert!(settings(&json!({"prefill":"int4"})).is_err());
         assert!(settings(&json!({"prefill_width":1100})).is_err());
         assert!(settings(&json!({"chunked_reader":"unknown"})).is_err());
     }

@@ -35,3 +35,16 @@ done
 ```
 
 Require exact token and score parity, cache invalidation across prefill, both setup orders and per-session controls. For performance qualification compare both defaults with each technique alone and with full recomputation. Hold both independent prompts, capacity, seed, sampler and output budget fixed. Report counter deltas for each first and reset visit. Keep this two-lane sampling experiment separate from single-request greedy measurements.
+
+## Compare prompt operands
+
+The feed-forward products of the FP16 prefill have three operand choices: `Staged` (default), `Packed` and `Int8`. [SPLASH-02](../../../../.agents/investigations/splash-02.md) holds the hypotheses and their falsifiers. The ordinary test run compares both packed kernels with the scalar references on synthetic weights when the device offers the tensor operations.
+
+Run the measurements one at a time on an idle Apple M5 Pro. The first needs no model.
+
+```sh
+cargo test --locked --release --lib packed_products_report_rates_at_feed_forward_shapes -- --ignored --test-threads=1 --nocapture
+cargo test --locked --release --lib prefill_operands_report_outputs_and_prompt_time -- --ignored --test-threads=1 --nocapture
+```
+
+Set `LWIE_TEST_GGUF` to OmniCoder-9B Q8_0 for the second. `LWIE_TEST_LONG_IDS` adds prompts from comma-separated paths of ID arrays. It reports the first output token that differs from `Staged`, whether the live state is bit-equal, and the prompt time of each choice in mirrored order. `LWIE_PREFILL_PROFILE=stages` splits prompt time by stage.

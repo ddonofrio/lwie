@@ -69,6 +69,8 @@ enum Stage {
     DictionaryInputs,
     #[cfg(feature = "prefill-fp16")]
     DictionaryScatter,
+    #[cfg(feature = "prefill-fp16")]
+    QuantizeInputs(u32, u32),
     StageWeights(u32, u32), StageInputs(u32, u32), Multiply(u32, u32), Attention, Convolution,
     DeltaInputs, DeltaStep, DeltaOutput, Norm, Activate, AttentionPrepare, KvPack, Embed, Vocab, Other,
 }
@@ -81,6 +83,8 @@ impl std::fmt::Display for Stage {
             Self::Multiply(m, k) => write!(f, "multiply_{m}x{k}"),
             #[cfg(feature = "prefill-fp16")]
             Self::UpActivate(m, k) => write!(f, "up_activate_{m}x{k}"),
+            #[cfg(feature = "prefill-fp16")]
+            Self::QuantizeInputs(m, k) => write!(f, "quantize_inputs_{m}x{k}"),
             #[cfg(feature = "prefill-fp16")]
             Self::DictionaryInputs => f.write_str("dictionary_inputs"),
             #[cfg(feature = "prefill-fp16")]
@@ -220,6 +224,11 @@ struct HybridEncoder<'a> {
     interleaved_pack: bool,
     #[cfg(feature="prefill-fp16")]
     half_slots: Option<(Slice,Slice)>,
+    #[cfg(feature = "prefill-fp16")]
+    operands: PrefillOperands,
+    /// W still holds the int8 codes of the input in `staged_half_input`.
+    #[cfg(feature = "prefill-fp16")]
+    coded_input: bool,
     #[cfg(feature = "prefill-fp16")]
     full_half_block: bool,
     #[cfg(all(feature = "prefill-fp16", feature = "sequences"))]
@@ -365,6 +374,17 @@ fn device_query_block(choice: crate::attention_dispatch::PrefillAttention, first
     (selected == Kernel::PrefillAttentionBlockHalfRegisters).then_some((groups, params))
 }
 
+/// The operands a projection of the FP16 route uses under a session choice.
+#[cfg(feature = "prefill-fp16")]
+fn operands_for(choice: PrefillOperands, m: u32, k: u32, n: u32) -> PrefillOperands {
+    let ffn = matches!((m, k), (12288, 4096) | (4096, 12288));
+    if ffn && n % 64 == 0 && int8_bytes(k, n) <= half_staging_sizes(0)[0] { choice } else { PrefillOperands::Staged }
+}
+
+/// Codes and scales of one projection input, which replace the staged weights in W.
+#[cfg(feature = "prefill-fp16")]
+fn int8_bytes(k: u32, n: u32) -> usize { k as usize * n as usize / 16 * 17 }
+
 fn percent(m: u32, k: u32, n: u32) -> u32 {
     if n < MIN_POSITIONS {
         return 0;
@@ -394,6 +414,25 @@ mod tests {
                 assert!(percent(m, k, n) == 0 || use_fp16(m, k, n), "projection {m} × {k} at {n}");
             }
         }
+    }
+
+    #[test]
+    #[cfg(feature = "prefill-fp16")]
+    fn packed_operands_cover_whole_feed_forward_tiles_and_fit_the_weight_slot() {
+        use PrefillOperands::{Int8, Packed, Staged};
+        for choice in [Packed, Int8] {
+            for n in [64, 1024, 2048, 4096] {
+                for (m, k) in [(12288, 4096), (4096, 12288)] {
+                    assert_eq!(operands_for(choice, m, k, n), choice);
+                    assert!(int8_bytes(k, n) <= half_staging_sizes(n as usize)[0]);
+                }
+                assert_eq!(operands_for(choice, 8192, 4096, n), Staged);
+                assert_eq!(operands_for(choice, 4096, 4096, n), Staged);
+            }
+            assert_eq!(operands_for(choice, 12288, 4096, 96), Staged);
+        }
+        assert_eq!(int8_bytes(4096, 64), 4096 * 64 + 4096 * 64 / 64 * 4);
+        assert_eq!(operands_for(Staged, 12288, 4096, 2048), Staged);
     }
 
     #[test]
@@ -566,6 +605,42 @@ thread_local! {
 
 #[cfg(feature = "prefill-fp16")]
 impl HybridEncoder<'_> {
+    /// Multiply packed weights by a staged FP16 input, whose writer has
+    /// finished. `coded` says that W already holds the input's int8 codes.
+    fn project_packed(&mut self, operands: PrefillOperands, [weights, input, w, output]: [Slice; 4],
+        gate: Option<Slice>, coded: bool, params: [u32; 5]) -> io::Result<()>
+    {
+        let [m, blocks, layout, _, nt] = params;
+        let (k, n) = (blocks * 32, nt * 32);
+        let args = params.map(u32::to_le_bytes);
+        let scales = Slice { byte_offset: w.byte_offset + k as usize * n as usize, ..w };
+        let int8 = operands == PrefillOperands::Int8;
+        if int8 && !coded {
+            self.observe_as(Kernel::PrefillInt8Codes, 0, None, Some(Stage::QuantizeInputs(m, k)))?;
+            self.encoder()?.dispatch(Kernel::PrefillInt8Codes, n * k / 8192, 128, &[input, w, scales], None)?;
+            self.encoder()?.buffer_barrier()?;
+        }
+        let kernel = match (int8, gate.is_some(), layout) {
+            (false, false, _) => Kernel::PrefillPackedTile,
+            (false, true, _) => Kernel::PrefillPackedUp,
+            (true, false, 2) => Kernel::PrefillInt8Tiles,
+            (true, false, _) => Kernel::PrefillInt8Rows,
+            (true, true, 0 | 1) => Kernel::PrefillInt8Up,
+            (true, true, _) => return Err(io::Error::other("Invalid weight layout for the fused up projection")),
+        };
+        let mut bindings = [weights; 5];
+        let mut used = 1;
+        for slice in if int8 { [Some(w), Some(scales)] } else { [Some(input), None] }.into_iter()
+            .chain([gate, Some(output)]).flatten()
+        {
+            bindings[used] = slice;
+            used += 1;
+        }
+        let stage = if gate.is_some() { Stage::UpActivate(m, k) } else { Stage::Multiply(m, k) };
+        self.observe_as(kernel, 0, None, Some(stage))?;
+        self.encoder()?.dispatch(kernel, m / 64 * (n / 64), 64, &bindings[..used], Some((used, args.as_flattened())))
+    }
+
     fn encode_first_recurrent_dictionary(&mut self, [w, x]: [Slice; 2], weights: [Slice; 2],
         norm: Slice, dense: [Slice; 2], temporary: [Slice; 2], dictionary: &DictionaryRows,
     ) -> io::Result<()> {
@@ -767,6 +842,8 @@ impl Encoder for HybridEncoder<'_> {
                 #[cfg(feature="prefill-fp16")]
                 let staged_half_input = self.staged_half_input.take();
                 #[cfg(feature = "prefill-fp16")]
+                let coded_input = std::mem::take(&mut self.coded_input);
+                #[cfg(feature = "prefill-fp16")]
                 let gate_half_norm = std::mem::take(&mut self.gate_half_norm);
                 #[cfg(feature = "prefill-fp16")]
                 if gate_half_norm {
@@ -791,12 +868,16 @@ impl Encoder for HybridEncoder<'_> {
                     let (source,layout)=self.weight.take().ok_or_else(||io::Error::other("Missing FP16 prefill weights"))?;
                     let param=|v:[u32;4]|v.map(u32::to_le_bytes).concat();
                     let xs=word(p.1,2);
-                    self.observe_as(Kernel::PrefillHalfWeight,0,None,Some(Stage::StageWeights(m,k)))?;
-                    self.encoder()?.dispatch(Kernel::PrefillHalfWeight,m*k/512,128,&[source,w],Some((2,&param([m,k/32,layout,0]))))?;
+                    let operands = operands_for(self.operands, m, k, n);
+                    if operands == PrefillOperands::Staged {
+                        self.observe_as(Kernel::PrefillHalfWeight,0,None,Some(Stage::StageWeights(m,k)))?;
+                        self.encoder()?.dispatch(Kernel::PrefillHalfWeight,m*k/512,128,&[source,w],Some((2,&param([m,k/32,layout,0]))))?;
+                    }
                     #[cfg(all(test, feature = "prefill-fp16", feature = "sequences"))]
                     if m == crate::qwen35::RECURRENT_QKV as u32 {
                         RECURRENT_WEIGHT_FILL.set(Some((source, w, m as usize * k as usize * size_of::<u16>(), false)));
                     }
+                    let mut coded = false;
                     if !direct_half_input {
                         let input = HalfInput { source: bindings[1], positions: n, columns: k, stride: xs };
                         // Fused up follows its gate with the same norm. Its
@@ -816,6 +897,7 @@ impl Encoder for HybridEncoder<'_> {
                             let (enabled, count) = FFN_INPUT_STAGING.get();
                             FFN_INPUT_STAGING.set((enabled, count + 1));
                         }
+                        coded = reuse && coded_input;
                         if !reuse {
                             self.observe_as(Kernel::PrefillHalfInput,0,None,Some(Stage::StageInputs(m,k)))?;
                             self.encoder()?.dispatch(Kernel::PrefillHalfInput,n*k/512,128,&[bindings[1],x],Some((2,&param([k,xs,0,0]))))?;
@@ -827,6 +909,27 @@ impl Encoder for HybridEncoder<'_> {
                         }
                     }
                     self.encoder()?.buffer_barrier()?;
+                    if operands != PrefillOperands::Staged {
+                        let input = if direct_half_input { bindings[1] } else { x };
+                        let gate = self.up_gate.take();
+                        if gate.is_some_and(|gate| direct_half_input || n != DIRECT_HALF_POSITIONS
+                            || m != crate::qwen35::FFN as u32 || word(p.1, 3) != m || gate == bindings[2])
+                        {
+                            return Err(io::Error::other("Invalid fused up projection"));
+                        }
+                        self.project_packed(operands, [source, input, w, bindings[2]], gate, coded,
+                            [m, k / 32, layout, word(p.1, 3), n / 32])?;
+                        self.coded_input = operands == PrefillOperands::Int8 && self.staged_half_input.is_some();
+                        if gate.is_some() {
+                            self.half_activation_source = Some(bindings[2]);
+                            #[cfg(test)]
+                            {
+                                FUSED_ACTIVATIONS.set(FUSED_ACTIVATIONS.get() + 1);
+                                UP_EPILOGUES.set(UP_EPILOGUES.get() + 1);
+                            }
+                        }
+                        return Ok(());
+                    }
                     let mut args=[0u8;20];
                     args.copy_from_slice(p.1);
                     args[8..12].copy_from_slice(&k.to_le_bytes());
@@ -1060,6 +1163,10 @@ pub(super) fn execute(model: &mut NativeModel, tokens: &[u32], end: usize, dense
         weight:None,dense,
         #[cfg(feature="prefill-fp16")]
         half_slots,
+        #[cfg(feature = "prefill-fp16")]
+        operands: model.prefill_operands,
+        #[cfg(feature = "prefill-fp16")]
+        coded_input: false,
         #[cfg(feature="prefill-fp16")]
         direct_half_activation: head.is_none()
             && (!cfg!(test) || std::env::var_os("LWIE_TEST_UNFUSED_HALF_ACTIVATE").is_none()),
@@ -1118,6 +1225,10 @@ pub(super) fn profile_step(model:&NativeModel,position:usize,token:u32,mode:Prof
         handles:&model.handles,weight:None,dense:&mut dense,
         #[cfg(feature="prefill-fp16")]
         half_slots:None,
+        #[cfg(feature = "prefill-fp16")]
+        operands: PrefillOperands::Staged,
+        #[cfg(feature = "prefill-fp16")]
+        coded_input: false,
         #[cfg(feature="prefill-fp16")]
         direct_half_activation: false,
         #[cfg(feature = "prefill-fp16")]

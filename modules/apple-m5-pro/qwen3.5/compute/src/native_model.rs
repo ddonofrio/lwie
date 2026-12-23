@@ -90,6 +90,21 @@ struct Speculation {
     scratch: crate::speculate::Scratch,
 }
 
+/// How the FP16 prefill multiplies the feed-forward weights of whole tiles of
+/// 64 positions. Other shapes and the remaining projections stay `Staged`.
+#[cfg(feature = "prefill-fp16")]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PrefillOperands {
+    /// Expand each tensor to an FP16 buffer, then multiply it.
+    #[default]
+    Staged,
+    /// Expand the same FP16 values inside the product, in threadgroup memory.
+    Packed,
+    /// Multiply the Q8_0 codes by activations rounded to int8. Outputs differ
+    /// from the other two choices.
+    Int8,
+}
+
 pub struct NativeModel {
     // Release the queue-scoped lease before dropping the model's Metal owners.
     _weight_residency: Option<OwnedMetal>,
@@ -97,6 +112,8 @@ pub struct NativeModel {
     paired_sampling: Option<paired_sampling::Side>,
     #[cfg(feature="prefill-fp16")]
     half_prefill:bool,
+    #[cfg(feature = "prefill-fp16")]
+    prefill_operands: PrefillOperands,
     #[cfg(feature = "prefill-fp16")]
     dictionary_rows: Option<hybrid::DictionaryRows>,
     #[cfg(feature="prefill-fp16")]
@@ -228,6 +245,8 @@ impl NativeModel {
             paired_sampling: None,
             #[cfg(feature="prefill-fp16")]
             half_prefill:false,
+            #[cfg(feature = "prefill-fp16")]
+            prefill_operands: PrefillOperands::default(),
             #[cfg(feature = "prefill-fp16")]
             dictionary_rows: None,
             #[cfg(feature="prefill-fp16")]
@@ -535,6 +554,22 @@ impl NativeModel {
         if enabled && cfg!(feature = "kv-fp16") {
             unsafe { self.pipelines.try_enable_prefill_registers(self.device.0, self.queue.0); }
         }
+        Ok(())
+    }
+
+    /// Choose the operands of the feed-forward products in later FP16 prompts.
+    /// The choice compiles its kernels on first use and an unsupported device
+    /// keeps the previous choice.
+    #[cfg(feature = "prefill-fp16")]
+    pub fn set_prefill_operands(&mut self, choice: PrefillOperands) -> io::Result<()> {
+        if choice != PrefillOperands::Staged {
+            if !self.half_prefill {
+                return Err(io::Error::new(io::ErrorKind::InvalidInput, "Packed prompt operands require FP16 prefill"));
+            }
+            let int8 = choice == PrefillOperands::Int8;
+            unsafe { self.pipelines.enable_packed_prefill(self.device.0, self.queue.0, int8)?; }
+        }
+        self.prefill_operands = choice;
         Ok(())
     }
 
@@ -908,6 +943,10 @@ impl Pending {
 impl Drop for Pending {
     fn drop(&mut self) { self.end(); }
 }
+
+#[cfg(all(test, feature = "prefill-fp16", feature = "speculative"))]
+#[path = "prefill_operands_check.rs"]
+mod prefill_operands_check;
 
 #[cfg(all(test, feature = "speculative"))]
 #[path = "spec_q8_check.rs"]
