@@ -283,7 +283,7 @@ impl State {
         let mut passes = None;
         let prefill_end;
         if let Some(head) = head {
-            let first = prefill_with_head_as(model, head, input, PrefillHead::Auto)?;
+            let first = prefill_with_head_as(model, head, input, PrefillHead::Empty)?;
             prefill_end = native_phase_clock(measured);
             if deliver(first)? {
                 passes = Some(stream_mtp(

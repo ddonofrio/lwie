@@ -15,7 +15,7 @@ The local file name of the target may also be `omnicoder.gguf`. Match the comple
 
 ### LWIE
 
-Open the target with the OmniCoder profile. The [head reader](../modules/apple-m5-pro/qwen3.5/compute/src/mtp.rs) binds the 15 named tensors by shape and type. [MtpHead::load](../modules/apple-m5-pro/qwen3.5/compute/src/mtp_session.rs) can read those tensors from the standalone head or from the full Qwen file. It allocates the extra block, its cache and scratch space against the resident target's device budget. The target supplies the embedding and output matrices. A session retains a single target model. A full Qwen model load would be a different experiment.
+Open the target with the OmniCoder profile. The [head reader](../modules/apple-m5-pro/qwen3.5/compute/src/mtp.rs) binds the 15 named tensors by shape and type. [MtpHead::load](../modules/apple-m5-pro/qwen3.5/compute/src/mtp_session.rs) can read those tensors from the standalone head or from the full Qwen file. It allocates the extra block, its cache and scratch space against the resident target's device budget. The target supplies the embedding and output matrices. The [preparation script](../scripts/prediction_head.py) writes the standalone head beside the target, where the [standard module](../modules/apple-m5-pro/qwen3.5/plugin/README.md#multi-token-prediction) loads it by default. A session retains a single target model. A full Qwen model load would be a different experiment.
 
 ### Stock llama.cpp
 
@@ -40,7 +40,7 @@ The 18 December implementation used LWIE's head reader with the full Qwen file a
 
 ## Measure four-token proposals
 
-The benchmark-only module build enables the fixed-depth path. From the project root build the [public SDK adapter](../sdk/examples/benchmark.rs) and [native module](../modules/apple-m5-pro/qwen3.5/plugin/README.md) together.
+The standard module serves the adaptive loop, which also proposes repeated text and chooses its draft length. The benchmark-only module build adds the fixed-depth path for this protocol. From the project root build the [public SDK adapter](../sdk/examples/benchmark.rs) and [native module](../modules/apple-m5-pro/qwen3.5/plugin/README.md) together.
 
 ```sh
 cargo build --locked --release --features lwie-module-qwen35/bench-mtp \

@@ -218,13 +218,25 @@ fn summary(status: &Value) {
             model,
             status["model"]["module"].as_str().unwrap_or_default(),
             status["model"]["path"].as_str().unwrap_or_default()
-        )
+        );
+        if let Some(line) = prediction(&status["model"]["device"]["speculation"]) {
+            println!("{line}")
+        }
     } else {
         println!("Idle. Load a model with lwie -m model.gguf.")
     }
     if let Some(path) = status["loading"].as_str() {
         println!("Loading {path}")
     }
+}
+/// Whether the loaded module drafts tokens, and why it does not.
+fn prediction(speculation: &Value) -> Option<String> {
+    let state = if speculation["enabled"].as_bool()? {
+        "on"
+    } else {
+        speculation["reason"].as_str().unwrap_or("off")
+    };
+    Some(format!("Multi-token prediction · {state}"))
 }
 fn detach(client: &Client) {
     if let Ok(status) = client.status() {
@@ -421,6 +433,19 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn status_says_whether_the_module_drafts_tokens() {
+        let line = |v| prediction(&v);
+        assert_eq!(line(Value::Null), None);
+        assert_eq!(
+            line(json!({"enabled":true})).unwrap(),
+            "Multi-token prediction · on"
+        );
+        assert_eq!(
+            line(json!({"enabled":false,"reason":"No file"})).unwrap(),
+            "Multi-token prediction · No file"
+        );
+    }
     #[test]
     fn overrides_are_explicit_and_typed() {
         let args = Args::try_parse_from([
