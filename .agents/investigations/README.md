@@ -66,7 +66,7 @@ Entries dated before 23 December 2026 were backfilled from the repository at `ea
 | [SPLASH-05](splash-05.md) | Can Qwen4-35B-A3B run on 24 GiB with resident slots for frequent experts and direct SSD reads for the rest? | Open | Future Qwen4 module on Apple M5 Pro |
 | [SPLASH-06](splash-06.md) | Does a block-diffusion draft model beat the model's own prediction head per verified pass? | Open | Qwen3.5 on Apple M5 Pro |
 | [SPLASH-07](splash-07.md) | Do the attention and recurrent projections read slower than the feed-forward tensors because they keep GGUF order? | Open | Qwen3.5 on Apple M5 Pro, decode |
-| [EMBED-01](embed-01.md) | Can one resident model serve embeddings beside generation? | Open | SDK, module interface, daemon |
+| [EMBED-01](embed-01.md) | Can one resident model serve embeddings beside generation? | Confirmed | SDK, module interface, daemon |
 
 ### Qwen3.5 on Apple M5 Pro · generation
 
@@ -94,3 +94,4 @@ Entries dated before 23 December 2026 were backfilled from the repository at `ea
 | [PREFILL-03](prefill-03.md) | Do FP16 operands and fused activation stores speed up prefill within tolerance? | Unrecorded | Default prompt path |
 | [PREFILL-04](prefill-04.md) | Which prompt attention kernel should each block use? | Unrecorded | Block, head-major, register and device-query variants |
 | [PREFILL-05](prefill-05.md) | Do a first-layer dictionary and multi-row delta kernels remove repeated recurrent work? | Unrecorded | Recurrent layers during prefill |
+| [PREFILL-06](prefill-06.md) | Which routes shorten short prompts, for generation with equal outputs and for embeddings within tolerance? | Confirmed | Prompts below about 1,000 positions |

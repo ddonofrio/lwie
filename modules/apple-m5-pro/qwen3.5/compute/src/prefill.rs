@@ -26,6 +26,12 @@ fn legacy_tail() -> bool { std::env::var_os("LWIE_TEST_LEGACY_PREFILL_TAIL").is_
 #[cfg(not(test))]
 fn legacy_tail() -> bool { false }
 
+/// Measure embeddings with the blocks of a generation prompt.
+#[cfg(test)]
+pub(crate) fn split_tail() -> bool { legacy_tail() || std::env::var_os("LWIE_TEST_SPLIT_PREFILL_TAIL").is_some() }
+#[cfg(not(test))]
+fn split_tail() -> bool { false }
+
 pub(crate) fn min_prompt() -> usize {
     if legacy_tail() { TILE + 1 } else { MIN_PROMPT }
 }
@@ -572,7 +578,10 @@ impl Workspace {
                     #[cfg(not(feature = "prefill-fp16"))]
                     let device_queries = false;
                     if !device_queries {
-                        e.dispatch(attention, (self.n * if paired { 2 } else { 4 }) as u32,
+                        // An odd block pairs its last live row with a padding
+                        // row, whose key is the slot of the ID kept for decode.
+                        let rows = if paired { self.n.next_multiple_of(2) } else { self.n };
+                        e.dispatch(attention, (rows * if paired { 2 } else { 4 }) as u32,
                             128, &inputs, Some((4, &(start as u32).to_le_bytes())))?;
                     }
                     e.buffer_barrier()?;
@@ -679,6 +688,9 @@ pub(crate) struct Plan {
     widths: [Workspace; CHUNK_WIDTHS.len()],
     #[cfg(feature="prefill-hybrid")]
     wide_hybrid: Option<Workspace>,
+    /// Pad the whole remainder of a prompt into one block. Its operands round
+    /// differently from two blocks, so it serves embeddings only.
+    pub(crate) one_tail: bool,
 }
 
 impl Plan {
@@ -687,6 +699,7 @@ impl Plan {
             widths: CHUNK_WIDTHS.map(|n| Workspace::new(buffer, n, wide_rows)),
             #[cfg(feature="prefill-hybrid")]
             wide_hybrid: None,
+            one_tail: false,
         }
     }
 
@@ -750,7 +763,7 @@ impl Plan {
     /// recurrent inputs. `None` for a single block.
     #[cfg(feature = "prefill-fp16")]
     pub(crate) fn shared_layout(&self, prompt: usize, count: usize, scratch: bool) -> Option<SharedLayout> {
-        let blocks = Self::blocks(self.full_for(prompt), prompt);
+        let blocks = self.blocks(self.full_for(prompt), prompt);
         let groups = groups(&blocks, count);
         if groups.iter().all(|group| group.len() < 2) { return None; }
         [Turn::Tensor, Turn::Layer].map(|turn| {
@@ -762,7 +775,7 @@ impl Plan {
     }
 
     /// The blocks of at least one tile that a prompt runs as.
-    fn blocks(full: &Workspace, prompt: usize) -> Vec<Block> {
+    fn blocks(&self, full: &Workspace, prompt: usize) -> Vec<Block> {
         let mut blocks = Vec::new();
         let mut consumed = 0;
         let mut push = |work: Workspace, full: bool| {
@@ -773,9 +786,17 @@ impl Plan {
         };
         let mut done = 0;
         while done + full.n < prompt { done = push(full.clone(), true); }
+        let rest = prompt.saturating_sub(1 + done);
+        if self.one_tail && rest >= TILE && !split_tail() {
+            // Each projection packs its weights only once for the rest.
+            let mut work = full.tail(rest.next_multiple_of(TILE));
+            work.n = rest;
+            push(work, false);
+            return blocks;
+        }
         // Keep the remaining complete 32-position tiles in a single block
         // so each projection packs its weights only once for this tail.
-        let tail = prompt.saturating_sub(1 + done) / TILE * TILE;
+        let tail = rest / TILE * TILE;
         if tail != 0 { done = push(full.tail(tail), false); }
         // The last partial tile uses the existing workspace. Projection
         // lanes do not exchange data across positions; stateful dispatches
@@ -801,7 +822,7 @@ impl Plan {
     fn encode_with_width(&self,e:&mut impl PrefillEncoder,b:&Bindings,start:usize,
                          tokens:&[u32],full:&Workspace,head:Option<&HeadFeed>)->io::Result<usize> {
         if tokens.is_empty() { return Ok(0); }
-        let blocks = Self::blocks(full, tokens.len());
+        let blocks = self.blocks(full, tokens.len());
         let mut consumed = blocks.last().map_or(0, |block| block.positions.end);
         #[cfg(feature = "prefill-fp16")]
         let shared = e.shared_blocks();
@@ -1006,55 +1027,57 @@ mod alias_tests {
             let mut plan = Plan::new(9, true).with_wide_hybrid(HALF_FULL_WIDTH);
             if compact { plan.wide_hybrid = Some(Workspace::for_prepared(9, HALF_FULL_WIDTH, true)); }
             for prompt in [257, 497, 500, 2049, 3000, 4097, 6145, 10_000, 10_017] {
-                let full = plan.full_for(prompt);
-                let blocks = Plan::blocks(full, prompt);
-                let mut position = 0;
-                for block in &blocks {
-                    assert_eq!((block.positions.start, block.positions.len()), (position, block.work.n));
-                    position = block.positions.end;
-                }
-                assert!((1..=MIN_PADDED_TAIL).contains(&(prompt - position)), "{prompt}");
-                for count in 1..=8 {
-                    let groups = groups(&blocks, count);
-                    assert_eq!(groups.iter().map(|group| group.len()).sum::<usize>(), blocks.len());
-                    let Some(layout) = plan.shared_layout(prompt, count, compact) else {
-                        assert!(groups.iter().all(|group| group.len() == 1));
-                        continue;
-                    };
-                    let mut widest = 0;
-                    for group in groups {
-                        let first = &group[0].work;
-                        let mut place = offset(base, layout.blocks);
-                        for block in &group[1..] {
-                            let (work, inputs) = block.work.beside(place, first, layout.turn);
-                            let end = place.byte_offset + block.work.beside_len(layout.turn);
-                            let own = [work.hidden, work.norm];
-                            let rest = [work.projected, work.gate, work.up, work.qkv, work.z, work.mixed, work.key,
-                                work.value, work.alpha, work.beta, work.gates];
-                            let planes = own.iter().chain(if layout.turn == Turn::Tensor { &rest[..] } else { &[] });
-                            for &plane in planes {
-                                let range = extent(plane, work.storage_n);
-                                assert!(plane.slice.buffer == base.buffer && range.start >= place.byte_offset
-                                    && range.end <= inputs.map_or(end, |x| x.byte_offset), "{prompt} {count}");
-                            }
-                            assert!(!extent(work.hidden, work.storage_n).contains(&work.norm.slice.byte_offset));
-                            if layout.turn == Turn::Layer {
-                                // What the first block keeps between layers is out of reach.
-                                assert!(work.storage_n <= first.storage_n);
-                                let live = extent(first.norm, first.storage_n).end;
-                                assert!(rest.iter().all(|p| p.slice.buffer == 9 && p.slice.byte_offset >= live));
-                            }
-                            assert_eq!(work.packed.buffer, 9);
-                            // Rank weights pack while the first block still holds its mixer planes.
-                            for plane in [first.hidden, first.norm, first.qkv, first.z, first.mixed, first.key, first.value,
-                                first.alpha, first.beta, first.gates] {
-                                assert!(extent(plane, first.storage_n).end <= first.packed.byte_offset);
-                            }
-                            place = offset(base, end);
-                        }
-                        widest = widest.max(place.byte_offset);
+                for one_tail in [false, true] {
+                    plan.one_tail = one_tail;
+                    let blocks = plan.blocks(plan.full_for(prompt), prompt);
+                    let mut position = 0;
+                    for block in &blocks {
+                        assert_eq!((block.positions.start, block.positions.len()), (position, block.work.n));
+                        position = block.positions.end;
                     }
-                    assert_eq!(layout.bytes, widest);
+                    assert!((1..=MIN_PADDED_TAIL).contains(&(prompt - position)), "{prompt}");
+                    for count in 1..=8 {
+                        let groups = groups(&blocks, count);
+                        assert_eq!(groups.iter().map(|group| group.len()).sum::<usize>(), blocks.len());
+                        let Some(layout) = plan.shared_layout(prompt, count, compact) else {
+                            assert!(groups.iter().all(|group| group.len() == 1));
+                            continue;
+                        };
+                        let mut widest = 0;
+                        for group in groups {
+                            let first = &group[0].work;
+                            let mut place = offset(base, layout.blocks);
+                            for block in &group[1..] {
+                                let (work, inputs) = block.work.beside(place, first, layout.turn);
+                                let end = place.byte_offset + block.work.beside_len(layout.turn);
+                                let own = [work.hidden, work.norm];
+                                let rest = [work.projected, work.gate, work.up, work.qkv, work.z, work.mixed, work.key,
+                                    work.value, work.alpha, work.beta, work.gates];
+                                let planes = own.iter().chain(if layout.turn == Turn::Tensor { &rest[..] } else { &[] });
+                                for &plane in planes {
+                                    let range = extent(plane, work.storage_n);
+                                    assert!(plane.slice.buffer == base.buffer && range.start >= place.byte_offset
+                                        && range.end <= inputs.map_or(end, |x| x.byte_offset), "{prompt} {count}");
+                                }
+                                assert!(!extent(work.hidden, work.storage_n).contains(&work.norm.slice.byte_offset));
+                                if layout.turn == Turn::Layer {
+                                    // What the first block keeps between layers is out of reach.
+                                    assert!(work.storage_n <= first.storage_n);
+                                    let live = extent(first.norm, first.storage_n).end;
+                                    assert!(rest.iter().all(|p| p.slice.buffer == 9 && p.slice.byte_offset >= live));
+                                }
+                                assert_eq!(work.packed.buffer, 9);
+                                // Rank weights pack while the first block still holds its mixer planes.
+                                for plane in [first.hidden, first.norm, first.qkv, first.z, first.mixed, first.key, first.value,
+                                    first.alpha, first.beta, first.gates] {
+                                    assert!(extent(plane, first.storage_n).end <= first.packed.byte_offset);
+                                }
+                                place = offset(base, end);
+                            }
+                            widest = widest.max(place.byte_offset);
+                        }
+                        assert_eq!(layout.bytes, widest);
+                    }
                 }
             }
         }

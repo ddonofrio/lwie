@@ -7,6 +7,7 @@ use serde_json::{json, Value};
     allow(dead_code)
 )]
 mod delivery;
+pub mod embeddings;
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 mod metal;
 pub mod template;
@@ -112,6 +113,7 @@ impl Module for Qwen {
     fn describe() -> Value {
         json!({"id":"apple-m5-pro/qwen3.5","hardware":"Apple M5 Pro","architecture":"qwen35",
             "version":env!("CARGO_PKG_VERSION"),"options":options(),
+            "embeddings":{"dimensions":embeddings::DIMENSIONS,"pooling":[embeddings::POOLING]},
             "features":["kv-fp16","vocab-prune","split-ffn","ffn-down-tile","recurrent-gates-fused","attention-matrix","kv-shared","prefill-fp16"]})
     }
     fn probe(path: &str) -> Result<Value> {
@@ -168,6 +170,21 @@ impl Module for Qwen {
             Err("Run this module on Apple M5 Pro".into())
         }
     }
+    fn embed(&mut self, req: &Value, ids: &[u32], emit: &mut Emit<'_>) -> Result<Value> {
+        let s = settings(&req["module"])?;
+        let inputs = embeddings::inputs(req, ids)?;
+        #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+        {
+            self.state
+                .embed(&s, &inputs, emit)
+                .map_err(|e| e.to_string())
+        }
+        #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
+        {
+            let _ = (s, inputs, emit);
+            Err("Run this module on Apple M5 Pro".into())
+        }
+    }
 }
 lwie_module_api::export_module!(Qwen);
 #[cfg(test)]
@@ -198,6 +215,10 @@ mod tests {
         assert_eq!(d["hardware"], "Apple M5 Pro");
         assert_eq!(d["options"]["context"]["default"], 102400);
         assert!(d["options"].get("temperature").is_none());
+        assert_eq!(
+            d["embeddings"],
+            json!({"dimensions":4096,"pooling":["last"]})
+        );
     }
     #[test]
     fn tuning_ranges_and_unsupported_combinations_are_checked_before_load() {

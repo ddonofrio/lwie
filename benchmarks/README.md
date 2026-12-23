@@ -88,6 +88,18 @@ cargo build --release --locked -p lwie-module-qwen35 -p lwie --example benchmark
 
 Both adapters use pretokenized input, a greedy sampler, the named model profile, a fixed seed, `{"temperature":0.0}`, and `eog-or-budget` stopping. For MTP, follow the [verified OmniCoder and Qwen3.5 file layout](omnicoder-mtp.md). Require a draft-capable adapter and recorded verification steps for an enabled series. The [MTP build and settings](omnicoder-mtp.md#measure-four-token-proposals) enable the separate four-draft path. The current public LWIE adapter supports one sequence. Use the module's actual parallel limits before reserving memory. The runner records process RSS for both engines and the Metal allocator separately where available. Stock llama.cpp measures the process directly. LWIE measures the public library path. Use the common `loaded` scope for this comparison and a distinct experiment for client timing.
 
+## Embedding measurements
+
+[embeddings.py](embeddings.py) needs only the Python standard library and a running daemon with [embeddings enabled](../daemon/README.md#embeddings) and local authentication off. Prepare each input as a JSON array of token IDs. Run the [SDK example](../sdk/examples/embeddings.rs) first, with no other model loaded. It reads one job from stdin with `library`, `model`, `context_capacity`, `input_files`, `visits` and `output_tokens`, and reports time, Metal allocation, repeatability and the greedy IDs before and after.
+
+```sh
+cargo run --release --locked -p lwie --example embeddings < job.json > sdk.jsonl
+python3 benchmarks/embeddings.py agree --sdk sdk.jsonl --reference http://127.0.0.1:8090 ids-16.json ids-512.json
+python3 benchmarks/embeddings.py load --interval 1 prompt-10000.json ids-512.json
+```
+
+For `--reference`, serve the same GGUF with the pinned stock `llama-server`, started with `--embeddings --pooling last --port 8090`, a context that holds the largest input, and a batch and microbatch of the same size. `agree` reports the cosine similarity, the largest absolute difference and the request times. Give `--lwie ''` before `agree` to compare the SDK output with the reference while only the reference is loaded. Use that form when the Mac cannot hold both models, and take speed figures from a run with one service at a time. `load` reports generation with and without embedding arrivals in ABBA order.
+
 ## Engineering checks
 
 [SDK and service overhead, 20 December 2026](results/sdk-2026-12-20.md) records the standalone Metal, embedded and HTTP delivery timings for OmniCoder at 102,400 capacity. It reports 32 real visits and their resolution limits. The stock comparison uses its own protocol and evidence.
