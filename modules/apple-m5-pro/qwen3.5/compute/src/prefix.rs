@@ -5,7 +5,7 @@
 //! a position therefore needs a copy of every recurrent state taken there.
 //!
 //! The prompt path rounds differently at different block widths. Copies are
-//! taken only between full blocks of a prompt, and a copy serves only a
+//! taken only at the end of full blocks of a prompt, and a copy serves only a
 //! prompt that would run the same blocks up to it. The resumed request then
 //! performs the work a request from position zero performs after that point,
 //! on the same bits. State left by generated tokens never serves a prompt.

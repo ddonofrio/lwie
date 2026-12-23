@@ -74,6 +74,14 @@ Keep each step a separate reviewable change behind a compute feature. The defaul
 
 Speculative passes and plain decode keep their exact kernels. Int8 operands apply to prompt blocks only.
 
+## What the device showed
+
+Neither variant entered. The [journal entry](../../.agents/investigations/splash-02.md) holds the figures.
+
+- **02a** is bit-equal and slower in blocks wider than 64 positions. Decoding inside the product repeats the expansion for every 64 positions.
+- **02b** changed tokens in 3 of 10 output comparisons, and its kernel ran several times slower than FP16.
+- Weight staging took about 12% of a 10,000-token prompt. LWIE now expands each tensor once for up to eight neighbouring blocks. That keeps every kernel and every output bit, and saves 3% to 13% of prompt time from 500 to 100,000 tokens.
+
 ## Risks
 
 - The int8 `matmul2d` variant and the cooperative tensor API need the Metal version that provides Metal Performance Primitives tensor operations. Confirm the deployment target in [the device code](../apple-m5-pro/qwen3.5/compute/src/metal.rs) before step 2.

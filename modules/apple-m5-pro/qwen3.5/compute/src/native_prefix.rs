@@ -252,8 +252,12 @@ mod tests {
                 let mut next = ids[..shared.min(len)].to_vec();
                 next.extend(ids.iter().rev().take(len - next.len()));
                 model.set_prefix_snapshots(0).unwrap();
+                // The reference runs one block at a time. The other prompts
+                // interleave theirs when they share weight expansions.
+                let blocks = std::mem::replace(&mut model.shared_blocks, 1);
                 assert_eq!(model.begin(&next, &[]).unwrap(), 0);
                 let id = model.prompt(&next).unwrap();
+                model.shared_blocks = blocks;
                 let whole = (live(&mut model, len), generate(&mut model, id, 32));
 
                 model.set_prefix_snapshots(3).unwrap();
