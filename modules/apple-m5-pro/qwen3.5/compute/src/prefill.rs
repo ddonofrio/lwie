@@ -20,6 +20,9 @@ const CHUNK_WIDTHS: [usize; 2] = [512, 4];
 const TILE: usize = 32;
 const MIN_PADDED_TAIL: usize = 16;
 pub(crate) const MIN_PROMPT: usize = MIN_PADDED_TAIL + 1;
+/// Fewest live rows in the last tile that a wider tail block pads. Fewer
+/// run as steps after the complete tiles.
+const MIN_MERGED_PARTIAL: usize = 1;
 
 #[cfg(test)]
 fn legacy_tail() -> bool { std::env::var_os("LWIE_TEST_LEGACY_PREFILL_TAIL").is_some() }
@@ -700,7 +703,8 @@ impl Plan {
         // exchange data across positions, and stateful dispatches and cache
         // writes see only the live prefix.
         let rest = tokens.len() - 1 - consumed;
-        if rest >= TILE && !split_tail() {
+        let partial = rest % TILE;
+        if rest >= TILE && (partial == 0 || partial >= MIN_MERGED_PARTIAL) && !split_tail() {
             let mut work = full.tail(rest.next_multiple_of(TILE));
             work.n = rest;
             work.encode(e, b, start + consumed, &tokens[consumed..consumed + rest], head, false)?;

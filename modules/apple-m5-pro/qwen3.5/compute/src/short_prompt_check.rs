@@ -9,6 +9,7 @@ use super::*;
 use crate::{attention_inputs::KV_SLOT_BYTES, decode_workspace::Persistent};
 use std::{env, fs::File, io::BufReader, time::Instant};
 
+const DEFAULT_CONTEXT: usize = 102_400;
 const HYBRID_MIN: &str = "LWIE_TEST_HYBRID_MIN_PROMPT";
 const SPLIT_TAIL: &str = "LWIE_TEST_SPLIT_PREFILL_TAIL";
 
@@ -66,12 +67,37 @@ fn hidden(model: &mut NativeModel, route: Route, ids: &[u32]) -> Vec<f32> {
     model.hidden(ids).unwrap()
 }
 
-fn generate(model: &mut NativeModel, route: Route, ids: &[u32], count: usize) -> Vec<u32> {
+/// The prompt's final vector and the first `count` generated IDs.
+fn generate(model: &mut NativeModel, route: Route, ids: &[u32], count: usize) -> (Vec<f32>, Vec<u32>) {
     choose(model, route);
     model.reset().unwrap();
     let mut out = vec![model.greedy(ids).unwrap()];
+    let vector = model.read_normalized().unwrap();
     while out.len() < count { out.push(model.greedy(&[out[out.len() - 1]]).unwrap()); }
-    out
+    (vector, out)
+}
+
+/// Median, fastest and slowest milliseconds of `hidden` on each route, and
+/// its last vector. Visit 0 warms every route; alternate visits reverse the
+/// order to balance drift.
+fn measure(model: &mut NativeModel, routes: &[Route], ids: &[u32], visits: usize) -> Vec<([f64; 3], Vec<f32>)> {
+    let mut times = vec![Vec::new(); routes.len()];
+    let mut vectors = vec![Vec::new(); routes.len()];
+    for visit in 0..=visits {
+        let mut order: Vec<usize> = (0..routes.len()).collect();
+        if visit % 2 == 1 { order.reverse(); }
+        for i in order {
+            choose(model, routes[i]);
+            model.reset().unwrap();
+            let begin = Instant::now();
+            vectors[i] = model.hidden(ids).unwrap();
+            if visit > 0 { times[i].push(begin.elapsed().as_secs_f64() * 1e3); }
+        }
+    }
+    times.into_iter().zip(vectors).map(|(mut t, vector)| {
+        t.sort_by(f64::total_cmp);
+        ([t[visits / 2], t[0], t[visits - 1]], vector)
+    }).collect()
 }
 
 fn cosine(a: &[f32], b: &[f32]) -> f64 {
@@ -109,20 +135,22 @@ fn short_prompt_passes_match_plain_steps_bit_for_bit() {
 }
 
 /// The merged tail may round differently. It must keep the IDs and stay as
-/// close to plain steps as the separate tile was.
+/// close to plain steps as the separate tile was. The long sizes end in a
+/// padded tail after wide blocks: at the full width, and past 49,152.
 #[test]
 #[ignore = "loads OmniCoder and requires exclusive GPU access"]
 fn short_prompt_merged_tail_keeps_the_generated_ids() {
-    let (mut model, ids) = load(3000);
+    let (mut model, ids) = load(DEFAULT_CONTEXT);
+    let ids = ids.repeat(18);
     let mut failures = Vec::new();
-    for n in [33, 34, 47, 49, 63, 64, 65, 100, 128, 200, 256, 257, 288, 300, 511, 512, 513, 1000, 1025, 2047, 2049, 2900] {
+    for n in [34, 47, 49, 63, 64, 65, 100, 128, 200, 256, 257, 258, 288, 300, 511, 512, 513, 1000, 1026, 2047,
+        2050, 2900, 4095, 4096, 6143, 10_000, 49_154, 51_199, 52_000]
+    {
         let prompt = &ids[..n];
-        let split = hidden(&mut model, Route::Split, prompt);
-        let merged = hidden(&mut model, Route::Merged, prompt);
+        let (split, old) = generate(&mut model, Route::Split, prompt, 32);
+        let (merged, new) = generate(&mut model, Route::Merged, prompt, 32);
         let reference = if n <= 513 { hidden(&mut model, Route::Serial, prompt) } else { split.clone() };
         let (before, after) = (cosine(&split, &reference), cosine(&merged, &reference));
-        let old = generate(&mut model, Route::Split, prompt, 16);
-        let new = generate(&mut model, Route::Merged, prompt, 16);
         println!("MERGED_TAIL n={n} split_cosine={before:.9} merged_cosine={after:.9} same_ids={}", old == new);
         if old != new || after < 0.999 { failures.push(format!("{n}: {old:?} against {new:?}, cosine {after}")); }
     }
@@ -130,38 +158,52 @@ fn short_prompt_merged_tail_keeps_the_generated_ids() {
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
-/// Milliseconds to a prompt's final vector on each route, for the thresholds.
+/// Milliseconds to a prompt's final vector on each route, for `SHORT_PROMPT`.
 #[test]
 #[ignore = "measures the GPU; requires exclusive machine access"]
 fn short_prompt_routes_measure() {
-    const VISITS: usize = 7;
     let (mut model, ids) = load(3000);
     for n in [2, 4, 8, 12, 16, 17, 24, 32, 33, 40, 48, 64, 80, 96, 128, 192, 256, 257, 384, 512, 1024, 2047, 2900] {
         let mut routes = vec![Route::Split, Route::Merged];
-        if (17..257).contains(&n) { routes.push(Route::MergedHalf); }
+        if (33..257).contains(&n) { routes.push(Route::MergedHalf); }
         if n <= 192 { routes.push(Route::Passes); }
         let reference = (n <= 257).then(|| hidden(&mut model, Route::Serial, &ids[..n]));
-        let mut times = vec![Vec::new(); routes.len()];
-        let mut close = vec![f64::NAN; routes.len()];
-        // Visit 0 warms every route. Alternate the order to balance drift.
-        for visit in 0..=VISITS {
-            let mut order: Vec<usize> = (0..routes.len()).collect();
-            if visit % 2 == 1 { order.reverse(); }
-            for i in order {
-                choose(&mut model, routes[i]);
-                model.reset().unwrap();
-                let begin = Instant::now();
-                let values = model.hidden(&ids[..n]).unwrap();
-                let ms = begin.elapsed().as_secs_f64() * 1e3;
-                if visit > 0 { times[i].push(ms); }
-                if let Some(reference) = &reference { close[i] = cosine(&values, reference); }
-            }
+        for (route, (ms, vector)) in routes.iter().zip(measure(&mut model, &routes, &ids[..n], 7)) {
+            let close = reference.as_ref().map_or(f64::NAN, |r| cosine(&vector, r));
+            println!("SHORT_PROMPT n={n} route={route:?} median_ms={:.2} min_ms={:.2} max_ms={:.2} cosine={close:.9}",
+                ms[0], ms[1], ms[2]);
         }
-        for (i, route) in routes.iter().enumerate() {
-            times[i].sort_by(f64::total_cmp);
-            println!("SHORT_PROMPT n={n} route={route:?} median_ms={:.2} min_ms={:.2} max_ms={:.2} cosine={:.9}",
-                times[i][VISITS / 2], times[i][0], times[i][VISITS - 1], close[i]);
+    }
+    restore_defaults(&mut model);
+}
+
+/// Every small remainder after complete tiles, for `MIN_MERGED_PARTIAL`.
+#[test]
+#[ignore = "measures the GPU; requires exclusive machine access"]
+fn short_prompt_remainders_measure() {
+    let (mut model, ids) = load(3000);
+    for tiles in [32, 96, 256, 512, 2048] {
+        for live in [1, 2, 3, 4, 6, 8, 12, 15] {
+            // One more ID is kept for the token path.
+            let n = tiles + live + 1;
+            let result = measure(&mut model, &[Route::Split, Route::Merged], &ids[..n], 7);
+            println!("REMAINDER tiles={tiles} live={live} split_ms={:.2} merged_ms={:.2} saved_ms={:.2}",
+                result[0].0[0], result[1].0[0], result[0].0[0] - result[1].0[0]);
         }
+    }
+    restore_defaults(&mut model);
+}
+
+/// Long prompts, with the former route measured twice to show the noise.
+#[test]
+#[ignore = "measures the GPU; requires exclusive machine access"]
+fn short_prompt_long_tails_measure() {
+    let (mut model, ids) = load(DEFAULT_CONTEXT);
+    let ids = ids.repeat(18);
+    for (n, visits) in [(4095, 9), (6143, 9), (10_000, 9), (51_199, 5)] {
+        let result = measure(&mut model, &[Route::Split, Route::Merged, Route::Split], &ids[..n], visits);
+        println!("LONG_TAIL n={n} split_ms={:.2} merged_ms={:.2} split_again_ms={:.2}",
+            result[0].0[0], result[1].0[0], result[2].0[0]);
     }
     restore_defaults(&mut model);
 }

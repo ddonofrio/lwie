@@ -21,6 +21,8 @@ Two changes follow, both by default.
 
 Failure conditions: any bit difference between passes and plain steps, a changed generated ID with the merged tail, or a slower median at any measured size.
 
+The merged tail changes which kernel and which CPU share compute the last positions of almost every longer prompt. The [second review](https://github.com/ddonofrio/lwie/pull/31#pullrequestreview-6480460609) therefore asked for equal output and time at long contexts, and for every remainder of 1 to 15 positions. `MIN_MERGED_PARTIAL` keeps the former rule for the remainders where padding loses.
+
 An encoder that also feeds the MTP head keeps the former route for short prompts. A kernel that multiplies many positions without repacking could shorten 64 to 512 IDs further. That is a separate question.
 
 ## Evidence
