@@ -30,19 +30,11 @@ Keep model weights, user prompts, credentials and machine-specific logs in local
 
 ## Design, implementation and review
 
-When agents do the development, the most capable model available designs the features and approves the pull requests. The general-purpose model does the rest of the work.
+When agents do the development, the work is divided by role:
 
-1. The most capable model designs the feature and writes its ticket on GitHub.
-2. The general-purpose model writes the code, the documentation and everything else, and opens the pull request.
-3. The model that wrote the ticket receives the pull request, checks that the work was done well and approves it or leaves its notes. Prefer the same agent, because it has the context.
-
-These pairs are examples, current in December 2026:
-
-| Provider | Most capable: design and approval | General purpose: implementation |
-| --- | --- | --- |
-| Anthropic | Claude Fable | Claude Opus |
-| OpenAI | GPT Astra | GPT Sol |
-| Google | Gemini Argon | Gemini Flash |
+1. The most capable model available, for example Astra, Fable or Gemini Pro, designs the feature and writes its ticket on GitHub.
+2. The general-purpose model, for example Gemini Flash, Opus or Sol, writes the code, the documentation and everything else, and opens the pull request.
+3. The pull request goes back to the same model that wrote the ticket, so that it keeps the context. It approves the work or leaves its notes.
 
 This development is sensitive, so every pull request gets a peer review, with or without a prior ticket. When the maintainer is available, an agent can ask them for it. When the maintainer is away, the most capable model approves the pull request or leaves its notes.
 
