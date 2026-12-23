@@ -64,7 +64,7 @@ The int8 prefill tile ([`gguf_prefill_int8_tile.h`][int8tile], [`int8_activation
 
 Keep each step a separate reviewable change behind a compute feature. The default prefill stays `prefill-fp16` until the measurement and the approval exist.
 
-1. **Scalar references, CPU only.** Add pure Rust functions with unit tests: activation quantization per the rule above, and the Q8_0 int8 product with the two-level fold. They are the oracles for the kernels. They build and test on any host.
+1. **Scalar references, CPU only. Done.** [`int8_operands.rs`](../apple-m5-pro/qwen3.5/compute/src/int8_operands.rs) holds activation quantization per the rule above and the Q8_0 int8 product with the two-level fold, with unit tests. They are the oracles for the kernels. No execution path calls them yet.
 2. **Product-rate probe.** Add a check binary that times `matmul2d` in FP16 and int8 over synthetic buffers at 12,288 × 4,096 × 1,024 and 4,096 × 12,288 × 1,024. This is measurement 3 of the [baseline](baseline.md#the-first-three-measurements). Stop here if it falsifies 02b.
 3. **Lane probe.** Add the start-up probe for the cooperative-tensor map.
 4. **02a kernel.** `lwie_prefill_q8_matrix`: read the 34-byte blocks, or the planes where a layout feature provides them, write FP16 `scale * code` into the right-hand tensor, multiply. Feature `prefill-registers`. Remove the weight staging buffer from `half_staging_sizes` under the feature. Compare bit-for-bit with `prefill-fp16`.
