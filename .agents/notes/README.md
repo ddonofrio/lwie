@@ -66,3 +66,4 @@ Add the note and its index entry with the change. Preserve previous decisions an
 - [Apply the output rule to the Splash verdicts](2026-12-23-splash-output-rule.md)
 - [Divide agent development by role](2026-12-23-agent-roles.md)
 - [Record the prompt Splash feeds Qwen4](2026-12-23-qwen4-prompt.md)
+- [Cover the Qwen4 prompt rules with reference cases](2026-12-23-qwen4-prompt-cases.md)
