@@ -94,3 +94,9 @@ Entries dated before 23 December 2026 were backfilled from the repository at `ea
 | [PREFILL-03](prefill-03.md) | Do FP16 operands and fused activation stores speed up prefill within tolerance? | Unrecorded | Default prompt path |
 | [PREFILL-04](prefill-04.md) | Which prompt attention kernel should each block use? | Unrecorded | Block, head-major, register and device-query variants |
 | [PREFILL-05](prefill-05.md) | Do a first-layer dictionary and multi-row delta kernels remove repeated recurrent work? | Unrecorded | Recurrent layers during prefill |
+
+### Qwen4 on Apple M5 Pro
+
+| ID | Question | Status | Scope |
+| --- | --- | --- | --- |
+| [QWEN4-13](qwen4-13.md) | Which exact token sequence does the Splash launch feed Qwen4 for a chat request? | Open | Qwen4-35B-A3B UD-IQ4_XS, Splash 1.9.1 |
