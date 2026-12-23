@@ -73,7 +73,7 @@ pub struct Embeddings {
 impl Default for Embeddings {
     fn default() -> Self {
         Self {
-            enabled: false,
+            enabled: true,
             listen: "127.0.0.1:8081".parse().unwrap(),
         }
     }
@@ -104,12 +104,6 @@ impl Config {
         }
         if !self.embeddings.listen.ip().is_loopback() {
             return Err("Use a loopback address for embeddings, e.g. 127.0.0.1:8081".into());
-        }
-        if self.embeddings.enabled
-            && self.embeddings.listen.port() != 0
-            && self.embeddings.listen == self.listen
-        {
-            return Err("Choose a separate port for embeddings, e.g. 127.0.0.1:8081".into());
         }
         if self.auth.enabled && !key_available {
             return Err("Set LWIE_API_KEY or create api.key in the service directory".into());

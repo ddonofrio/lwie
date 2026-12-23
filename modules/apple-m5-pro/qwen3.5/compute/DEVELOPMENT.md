@@ -19,6 +19,59 @@ cargo test --locked --release --lib sampling_chat_format_matches_the_reference_e
 
 The remaining ignored tests target specific models, external fixtures and device conditions. Select each explicitly after checking its requirements. Keep the final newlines of text fixtures intact because token positions depend on every byte.
 
+## Check prompt prefixes
+
+The plan and the encoded blocks have unit tests that need no model. On an idle M5 Pro, set `LWIE_TEST_GGUF` to OmniCoder-9B Q8_0 and `LWIE_MTP_GGUF` to the [prediction head](../../../../benchmarks/omnicoder-mtp.md), then compare a resumed prompt with a whole one bit by bit.
+
+```sh
+cargo test --locked --release --lib a_resumed_prompt_leaves -- --ignored --test-threads=1 --nocapture
+```
+
+Measure the first token of a follow-up prompt through the SDK from the repository root. The arguments are the first prompt's length, the follow-up's length, the outputs and the number of mirrored pairs. Run `control` first: both arms then process whole prompts, and their difference is the noise. `sampled` replaces greedy decoding with the recommended sampler and a fixed seed. A load includes the prediction head beside the model, and `plain` leaves it out.
+
+```sh
+cargo run --release -p lwie --example prefix -- MODEL.gguf INPUT.json 10000 10500 64 10 control
+cargo run --release -p lwie --example prefix -- MODEL.gguf INPUT.json 10000 10500 64 10
+cargo run --release -p lwie --example prefix -- MODEL.gguf INPUT.json 10000 10500 64 10 sampled
+```
+
+Each arm prints four prompts. `cold` allocates the memory of the copies, `reset` drops them, `first` shares nothing and finds the memory in place, and `follow_up` extends `first`. The run fails when the arms differ in an ID or a byte. Repeat it with `1800 2600`, which crosses the block width and runs in full by design, and with `100000 100500`.
+
+The second example goes through the chat template. A conversation with separate system, query and prompt ends takes three copies. A tool result, a new query and another conversation with the same system text then resume from one copy each. An embedding drops the prefix, so the same conversation then runs in full and its next turn resumes again. It takes the pair count and the same modes, and `legacy` selects the legacy attention reader, which processes whole prompts when the head is loaded. It fails on a different output or an unexpected `cached_tokens`.
+
+```sh
+cargo run --release -p lwie --example prefix_chat -- MODEL.gguf 5
+cargo run --release -p lwie --example prefix_chat -- MODEL.gguf 1 legacy
+```
+
+## Check the hidden state for embeddings
+
+Set `LWIE_TEST_GGUF` to OmniCoder-9B Q8_0 and `LWIE_MTP_GGUF` to its [prediction head](../plugin/README.md#multi-token-prediction). Run the three checks on an idle Apple M5 Pro.
+
+```sh
+cargo test --locked --release --lib hidden_state_ -- --ignored --test-threads=1 --nocapture
+```
+
+Require bit-identical vectors up to 16 IDs and a cosine similarity of at least 0.999 above, equal Metal allocation and unchanged generated IDs, also with the head loaded and drafting.
+
+## Check short prompts
+
+Set `LWIE_TEST_GGUF` to OmniCoder-9B Q8_0 and run each check alone on an idle Apple M5 Pro.
+
+```sh
+for check in \
+  short_prompt_passes_match_plain_steps_bit_for_bit \
+  short_prompt_vectors_stay_within_the_embedding_tolerance \
+  short_prompt_routes_measure \
+  short_prompt_remainders_measure \
+  short_prompt_long_tails_measure
+do
+  cargo test --locked --release --lib "$check" -- --ignored --test-threads=1 --nocapture || exit 1
+done
+```
+
+Require bit-identical passes, vectors within the tolerance and unchanged generated IDs. The measurement prints the median time of each route by prompt size. Keep `SHORT_PROMPT` at the largest size where the passes win. Only embeddings take the padded tail and FP16 operands below 257 IDs, because both change some generated tokens. Compare generation with `main` over 1,024 tokens after any change to its routes. The long measurement runs the former route twice; the difference between those two is the noise.
+
 ## Check paired generation defaults
 
 Set `LWIE_TEST_GGUF` to OmniCoder-9B Q8_0. Run the three device checks sequentially on an idle Apple M5 Pro with the standard features.

@@ -18,6 +18,16 @@ pub struct Part {
 
 struct Parts(Vec<Part>);
 
+/// A rendered prompt and how much of it later prompts are likely to repeat.
+#[derive(Debug)]
+pub struct Prompt {
+    pub parts: Vec<Part>,
+    /// Numbers of leading parts, most useful first: through the last user
+    /// query, after which a new query drops the reasoning, and through the
+    /// system block, which other conversations share.
+    pub stable: Vec<usize>,
+}
+
 impl Parts {
     fn push(&mut self, text: &str, input: bool) {
         if text.is_empty() {
@@ -30,6 +40,10 @@ impl Parts {
                 input,
             }),
         }
+    }
+    /// Leading parts that no later push extends: template text may still grow.
+    fn complete(&self) -> usize {
+        self.0.len() - usize::from(self.0.last().is_some_and(|p| !p.input))
     }
     fn template(&mut self, text: &str) {
         self.push(text, false);
@@ -151,7 +165,7 @@ fn role(message: &Value) -> &str {
 
 /// Render a chat request: `messages`, optional `tools`, the profile's
 /// `template` and `generation.enable_thinking`.
-pub fn render(req: &Value) -> Result<Vec<Part>, String> {
+pub fn render(req: &Value) -> Result<Prompt, String> {
     let messages = req["messages"]
         .as_array()
         .filter(|m| !m.is_empty())
@@ -204,6 +218,8 @@ pub fn render(req: &Value) -> Result<Vec<Part>, String> {
         out.template("<|im_end|>\n");
     }
 
+    let system_end = out.complete();
+
     // The last user message that is a query rather than wrapped tool output.
     let mut last_query = None;
     for (i, m) in messages.iter().enumerate().rev() {
@@ -216,6 +232,7 @@ pub fn render(req: &Value) -> Result<Vec<Part>, String> {
         }
     }
     let last_query = last_query.ok_or("No user query found in messages.")?;
+    let mut query_end = 0;
 
     for (i, message) in messages.iter().enumerate().skip(leading) {
         let content = trim(text(message)?);
@@ -226,6 +243,9 @@ pub fn render(req: &Value) -> Result<Vec<Part>, String> {
                 out.input("user");
                 out.template("\n");
                 out.input(content);
+                if i == last_query {
+                    query_end = out.complete();
+                }
                 out.template("<|im_end|>\n");
             }
             "assistant" => {
@@ -317,7 +337,10 @@ pub fn render(req: &Value) -> Result<Vec<Part>, String> {
     } else {
         "<think>\n\n</think>\n\n"
     });
-    Ok(out.0)
+    Ok(Prompt {
+        parts: out.0,
+        stable: vec![query_end, system_end],
+    })
 }
 
 #[cfg(test)]

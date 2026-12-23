@@ -2,16 +2,16 @@
 
 **Decision.** LWIE serves embeddings from the weights that already serve generation. A module pools one vector per input inside its own execution path. The host carries the vectors to OpenAI-compatible clients on a second listener. One model, one process and one copy of the weights serve both.
 
-This record answers [issue 23](https://github.com/ddonofrio/lwie/issues/23). The investigation journal tracks it as [EMBED-01](../../.agents/investigations/embed-01.md). It has three parts: the contract that ships in 0.2.0-alpha, the plan for the Qwen3.5 module on Apple M5 Pro, and the measurements that remain open. Every statement about the device is a reading of the code at `ea92652`. **No inference, benchmark or device check ran for this record.** Each device claim stays open until its measurement lands, as the [module criteria](../../modules/DEVELOPMENT.md) require.
+This record answers [issue 23](https://github.com/ddonofrio/lwie/issues/23). The investigation journal tracks it as [EMBED-01](../../.agents/investigations/embed-01.md). It has three parts: the host contract that shipped in 0.2.0-alpha, the Qwen3.5 module on Apple M5 Pro that follows in 0.4.0-alpha, and the [measurements](#results) on that machine. The findings below are readings of the code, first at `ea92652` and again at `930c5bf` before the module was written. The results name the commit they ran at.
 
 | Part | State |
 | --- | --- |
 | `embed` operation in the [module interface](../../module-api/README.md) | Shipped, tested on Linux with synthetic modules |
 | `Engine::embed` and `normalize` in the [SDK](../../sdk/README.md#embeddings) | Shipped, tested on Linux |
-| `POST /v1/embeddings` and the second listener in the [daemon](../../daemon/README.md#embeddings) | Shipped, off by default, tested on Linux with the fixture module |
-| Embeddings in the Qwen3.5 module | Planned below. The module reports no embeddings |
-| Correctness, memory and speed on Apple M5 Pro | Open. Protocol below |
-| Turning the service on by default | Open. Depends on the device evidence |
+| `POST /v1/embeddings` and the second listener in the [daemon](../../daemon/README.md#embeddings) | Shipped, on by default from 0.4.0-alpha |
+| Embeddings in the [Qwen3.5 module](#the-qwen35-module) | Implemented in 0.4.0-alpha. Device checks passed |
+| Correctness, memory and speed on Apple M5 Pro | [Measured](#results) at `ee2c427`, and again with the [short input routes](#short-inputs) |
+| Turning the service on by default | Done in 0.4.0-alpha |
 
 ## Findings
 
@@ -25,13 +25,13 @@ So the embedding of a text with last-token pooling is the content of `normalized
 
 ### Last-token pooling costs a prompt pass without the vocabulary selection
 
-The [prompt planner](../../modules/apple-m5-pro/qwen3.5/compute/src/prefill.rs) always leaves the final input ID to the token path (`encode_with_width` retains at least the last ID). In [`consume`](../../modules/apple-m5-pro/qwen3.5/compute/src/native_model.rs) and in the hybrid [`execute`](../../modules/apple-m5-pro/qwen3.5/compute/src/native_hybrid.rs), that final position runs `encode_greedy`, which is `encode_token` followed by the vocabulary selection. An embedding request replaces `encode_greedy` with `encode_token` for the final position and reads 16,384 bytes from shared memory.
+The [prompt planner](../../modules/apple-m5-pro/qwen3.5/compute/src/prefill.rs) always leaves the final input ID to the token path (`encode_with_width` retains at least the last ID). In [`consume`](../../modules/apple-m5-pro/qwen3.5/compute/src/native_model.rs) and in the hybrid [`execute`](../../modules/apple-m5-pro/qwen3.5/compute/src/native_hybrid.rs), that final position runs `encode_greedy`, which is `encode_token` followed by the vocabulary selection. An embedding request runs `encode_token` alone for the final position and reads 16,384 bytes from shared memory.
 
 Earlier positions need no change. Without an MTP head a block stops its last layer at the K/V write (`complete = head.is_some()` in `Workspace::encode`), and the fast prompt routes stay eligible (`share`, `direct_half_activation`, `single_register` and `recurrent_inputs` all require `head.is_none()`). The prompt work of an embedding request therefore equals the prompt work of a generation request with the same IDs. Expected cost per input: one reset, one prompt pass, no vocabulary selection.
 
 ### Mean pooling needs new device work and is slower
 
-Mean pooling needs the final normalized state of every position. A block produces those rows only when its last layer completes, which today happens only for an MTP head (`HeadFeed`). That mode turns off the four fast routes listed above and adds the last layer's attention and feed-forward work for every position. It also needs a new kernel that accumulates the rows of the `norm` plane, plus the same accumulation for the serial tail. The module plan below starts with last-token pooling and keeps mean pooling as a separate, measured change.
+Mean pooling needs the final normalized state of every position. A block produces those rows only when its last layer completes, which today happens only for an MTP head (`HeadFeed`). That mode turns off the four fast routes listed above and adds the last layer's attention and feed-forward work for every position. It also needs a new kernel that accumulates the rows of the `norm` plane, plus the same accumulation for the serial tail. The module provides last-token pooling. Mean pooling is a separate, measured change.
 
 ### Request state is already isolated
 
@@ -41,7 +41,7 @@ This holds only while each generation request starts from a reset. A future prom
 
 ### The weights stay single
 
-The embedding path uses the resident `NativeModel`: its buffers, pipelines and queue. It allocates no weight buffer. Its only allocations are the prompt scratch that generation allocates for the same prompt length (`allocate_blocked_prefill`, FP16 staging) and a 16 KiB host vector per input. Idle availability costs one listener socket and no GPU work.
+The embedding path uses the resident `NativeModel`: its buffers, pipelines and queue. It allocates no weight buffer. Its only allocations are the prompt scratch that generation prompts also use (`allocate_blocked_prefill`, FP16 staging) and a 16 KiB host vector per input. Idle availability costs one listener socket and no GPU work.
 
 ### A generative checkpoint gives weak semantic vectors
 
@@ -53,12 +53,12 @@ The service is useful where the same model's own representation is wanted, or wh
 
 Read from llama.cpp at the pinned commit. The service matches these points unless noted.
 
-| Topic | llama.cpp server | LWIE 0.2.0-alpha |
+| Topic | llama.cpp server | LWIE |
 | --- | --- | --- |
-| Source vector | `result_norm`, after the output normalization | Module's choice; the Qwen3.5 plan uses the same point |
-| Pooling | From GGUF metadata or `--pooling`. A model without metadata resolves to `none`, and `/v1/embeddings` rejects `none` | Module reports its modes. Qwen3.5 plan: `last` |
+| Source vector | `result_norm`, after the output normalization | Module's choice; Qwen3.5 uses the same point |
+| Pooling | From GGUF metadata or `--pooling`. A model without metadata resolves to `none`, and `/v1/embeddings` rejects `none` | Module reports its modes. Qwen3.5: `last` |
 | Normalization | `embd_normalize` 2 by default: divide by the Euclidean norm, accumulated in `double`. Zero stays zero | Same arithmetic in `lwie::normalize`. Always applied on the HTTP route |
-| Tokenization | `add_special` and `parse_special` both true | Open decision, see below |
+| Tokenization | `add_special` and `parse_special` both true | Module's choice; Qwen3.5 parses special spellings and adds no token |
 | Input shapes | String, list of strings, list of token IDs, list of token ID lists | Same |
 | `encoding_format` | `float` or `base64` of the native 32-bit values | Same, little-endian |
 | Response | `object`, `data[].embedding`, `index`, `model`, `usage.prompt_tokens`, `usage.total_tokens` | Same |
@@ -73,7 +73,7 @@ The OpenAI Python client sends `encoding_format: "base64"` when the caller names
 
 **SDK.** `Engine::embed(&request, &ids, &mut sink)` checks that the resident configuration lists `embeddings`, sends the session settings and forwards each vector as `&[f32]`. `Engine::info` exposes the module's `embeddings` descriptor. `lwie::normalize` scales to unit length.
 
-**Daemon.** The [policy](../../control/src/lib.rs) has `embeddings.enabled` (default false) and `embeddings.listen` (default `127.0.0.1:8081`). When enabled, the daemon binds the second listener at startup and serves [`POST /v1/embeddings`](../../daemon/src/embeddings.rs) on both listeners. The second listener also serves `/health` and the model routes, and lists a model only if its module provides embeddings. An embedding request is one job in the existing queue, with the `inference` permission. The worker normalizes each vector, rejects non-finite values and checks the count.
+**Daemon.** The [policy](../../control/src/lib.rs) has `embeddings.enabled` (default true) and `embeddings.listen` (default `127.0.0.1:8081`). When enabled, the daemon binds the second listener at startup and serves [`POST /v1/embeddings`](../../daemon/src/embeddings.rs) on both listeners. The second listener also serves `/health` and the model routes, and lists a model only if its module provides embeddings. An embedding request is one job in the existing queue, with the `inference` permission. The worker normalizes each vector, rejects non-finite values and checks the count.
 
 Decisions taken in this contract, each cheap to change:
 
@@ -82,55 +82,43 @@ Decisions taken in this contract, each cheap to change:
 - **Both listeners serve the route.** A client with one base URL works, and a client configured the llama.cpp way with a second URL works.
 - **Unsupported model.** The route returns HTTP 400 with the module's message. The embeddings catalog lists nothing.
 - **`dimensions`.** Accepted only when equal to the model's size. Truncation has no trained meaning for these vectors.
-- **Off by default.** No shipped module provides embeddings yet. A listener that can serve nothing stays closed. Turn the default on in the change that qualifies the Qwen3.5 module, after the measurements below.
+- **On by default.** The [results](#results) met the approved tolerance and showed no idle cost. A main address that takes port 8081 keeps working: the daemon reports the conflict and serves the route there.
 
-## Plan for the Qwen3.5 module
+## The Qwen3.5 module
 
-Follow the [project workflow](../../DEVELOPMENT.md) and the [module criteria](../../modules/DEVELOPMENT.md). Write each test first. All steps run on Apple M5 Pro.
+### Compute: the final hidden state
 
-### 1. Compute: return the final hidden state
+[`NativeModel::hidden`](../../modules/apple-m5-pro/qwen3.5/compute/src/native_model.rs) and `greedy` share one function, `advance`, that checks the IDs, selects the prompt route and runs the device work. A flag states whether the last position ends with the vocabulary selection. `greedy` sets it and reads the selected ID. `hidden` clears it and reads the 4,096 values of `normalized`. The prompt therefore takes the same serial, blocked or hybrid route for both, with the same allocations.
 
-In [`native_model.rs`](../../modules/apple-m5-pro/qwen3.5/compute/src/native_model.rs) add `pub fn hidden(&mut self, tokens: &[u32]) -> io::Result<Vec<f32>>`.
+`hidden` records its IDs in the sampler's history, as `greedy` does, so the history always equals the IDs the session holds and generation can continue from that point. The step profile (`LWIE_STEP_PROFILE`) stays on the generation path.
 
-- Share `consume`'s checks (capacity, nonempty, poisoned, vocabulary range) and its three routes. Give `consume` and `hybrid::execute` a parameter that selects the last position's encoder: `encode_greedy` for generation, `encode_token` for embeddings. The two call sites are the serial loop in `consume` and the tail loop at the end of `execute`.
-- Keep `_plain_prefill` true and `head` `None`, so the prompt takes the same routes as generation.
-- After `command.finish()`, read `WIDTH * 4` bytes at `self.bindings.workspace.ffn().normalized.start` with `buffer_bytes`, convert from little-endian, set `self.position = end` and clear `poisoned`. Mirror `read_selected_token`.
-- Skip the sampler's `stage` call. The caller resets before the next request.
-- The step-profile branch (`LWIE_STEP_PROFILE`) stays on the generation path only.
+The [device checks](../../modules/apple-m5-pro/qwen3.5/compute/src/hidden_check.rs) compare `hidden` with the vector that `greedy` leaves, for prompts of 1 to 4,097 IDs. Up to 16 IDs they require equal bits. Above that they require a cosine similarity of at least 0.999, because `hidden` takes the [short input routes](#short-inputs). The sizes cross every route limit and the wide block widths. They also check a repeated visit, equal Metal allocation, and equal generated IDs before and after each embedding.
 
-Device tests in the compute crate, marked ignored like the other model checks and run with `LWIE_TEST_GGUF`:
+#### Short inputs
 
-- `hidden(ids)` equals, bit for bit, the bytes of `normalized` captured after `greedy(ids)` on a fresh session, for prompts of 1, 16, 17, 256, 257, 1,025, 2,049 and 4,097 IDs. These sizes cross `prefill::MIN_PROMPT` (17), `hybrid::MIN_PROMPT` (257) and the wide block widths.
-- `hidden` twice with a reset between gives identical bytes.
-- `greedy` output IDs for a fixed prompt are identical before and after an interleaved `hidden` call with resets. This is the isolation check.
-- `metal_allocated_bytes()` after `hidden` equals its value after `greedy` on the same prompt.
+An embedding prompt takes the fastest [measured route](../../.agents/investigations/prefill-06.md) for its length: exact passes up to 32 IDs, FP16 operands from 33, and one padded block for the rest of any longer prompt. The last two round differently from the blocks of a generation prompt. That is within the approved tolerance of embeddings, but it changed some generated tokens in long answers. Generation therefore keeps its own blocks and shares only the passes of 2 to 16 IDs, which equal plain steps bit for bit.
 
-### 2. Plugin: implement `embed`
+### Plugin: the `embed` operation
 
-In the [plugin](../../modules/apple-m5-pro/qwen3.5/plugin/src/lib.rs) add `"embeddings": {"dimensions": 4096, "pooling": ["last"]}` to `describe` and implement `Module::embed`. In [`metal.rs`](../../modules/apple-m5-pro/qwen3.5/plugin/src/metal.rs) add `State::embed`:
+The [plugin](../../modules/apple-m5-pro/qwen3.5/plugin/src/lib.rs) reports 4,096 dimensions and `last` pooling. [The request reader](../../modules/apple-m5-pro/qwen3.5/plugin/src/embeddings.rs) splits the inputs and runs on every platform. [`State::embed`](../../modules/apple-m5-pro/qwen3.5/plugin/src/metal.rs) then
 
-1. Parse `settings(&req["module"])` and apply the session controls exactly as `run` does (`set_chunked_reader`, `set_attention_path`, `set_kv_sharing`, `set_matrix_reader`, `set_prefill_attention`).
-2. Call `set_sampling(None)`. An active sampler disables `single_register` and `recurrent_inputs` in the hybrid route, and generation sets its own sampler on its next request.
-3. Split the inputs: texts from `req["input"]`, or `ids` by `req["lengths"]`. Reject a `pooling` other than `last`.
-4. For each input: tokenize a text, check the size with `output_budget(capacity, n, 1)` so a long input returns the shared `CONTEXT_EXCEEDED` wording, reset when `self.used`, set `self.used`, call `model.hidden`, then `emit.vector(index, &values)`. Stop with an error when the callback returns false.
-5. Reply `{"prompt_tokens", "dimensions": 4096, "pooling": "last", "device": status}`.
-6. With the `bench-mtp` head loaded, return an error. That build measures fixed-depth prediction only.
+1. tokenizes every text and checks every size against the context, so a request with one long input fails before any device work,
+2. turns the sampler off, because an active sampler disables two fast prompt routes, and applies the session controls that generation applies. Generation sets its own sampler on every request,
+3. resets, runs `hidden` and emits the vector for each input, and stops when the callback returns false.
 
-Check every input's size before the first device call, so a request with one long input fails before any work.
-
-### 3. Qualify and turn on the default
-
-Run the [measurements](#measurements-on-apple-m5-pro). Then set `embeddings.enabled` to true by default in [`control/src/lib.rs`](../../control/src/lib.rs), update the [service guide](../../daemon/README.md#embeddings), and record the evidence in the Qwen3.5 guides and a dated note.
+A loaded [prediction head](../../modules/apple-m5-pro/qwen3.5/plugin/README.md#multi-token-prediction) takes no part in an embedding. The prompt runs as a generation prompt does, and the head starts over after the next one. The [results](#results) predate the head, and its [device check](../../modules/apple-m5-pro/qwen3.5/compute/DEVELOPMENT.md#check-the-hidden-state-for-embeddings) is pending.
 
 ## Scheduling and isolation
 
-**Stage 1, in this contract: one queue.** Embedding and generation jobs share the worker's queue of 16. Both sockets accept requests at any time. Execution is serial on the engine thread, in arrival order. An embedding request behind a generation waits for that generation to finish. A generation behind a batch of embeddings waits for the batch. With the measured rates of the [v0.0.1 report](../../benchmarks/results/omnicoder-m5-pro-v2/report.md) (about 850 input tokens/s at 110K and about 88 generated tokens/s at 10K), a 1,024-token answer occupies the worker for roughly 12 s after its prompt, and that is the longest wait a default generation adds to an embedding. These figures come from generation runs. Short-prompt embedding rates are unmeasured.
+**Stage 1, in this contract: one queue.** Embedding and generation jobs share the worker's queue of 16. Both sockets accept requests at any time. Execution is serial on the engine thread, in arrival order. An embedding request behind a generation waits for that generation to finish. A generation behind a batch of embeddings waits for the batch. With the measured rates of the [v0.0.1 report](../../benchmarks/results/omnicoder-m5-pro-v2/report.md) (about 850 input tokens/s at 110K and about 88 generated tokens/s at 10K), a 1,024-token answer occupies the worker for roughly 12 s after its prompt, and that is the longest wait a default generation adds to an embedding. These figures come from generation runs. The [mixed load](#results) measured the wait.
 
 This stage needs no change to scheduling or the ABI, adds no memory and cannot affect generation when no embedding request arrives.
 
 **Cancellation.** A disconnected embeddings client cancels between inputs, when the worker sees the closed reply channel in the vector callback. One input is one Metal command and runs to completion, as a generation prompt does today.
 
 **Context.** Each input may use the full loaded context. The limit is per input.
+
+**Scratch reuse.** The prompt scratch holds one wide block width at a time. An automatic load uses a width of 1,024 for prompts of 1,025 to 2,048 IDs and 2,048 above that. Shorter prompts keep the current scratch. An embedding of 1,025 to 2,048 IDs between two longer prompts makes the next long prompt allocate its scratch again, as a generation request of that length does today. The mixed-load measurement shows the cost.
 
 **Stage 2, only if measurements justify it: interleave at token boundaries.** To let a short embedding request run during a long generation, the module needs a second sequence with its own recurrent state and K/V, and the generation loop needs a point where it yields. Three facts from the code set the cost:
 
@@ -142,25 +130,70 @@ An interleaved embedding still stalls generation for its own duration, because t
 
 ## Measurements on Apple M5 Pro
 
-All open. Use OmniCoder-9B Q8_0, the pinned llama.cpp commit and an idle machine. Follow the [benchmark protocol](../../benchmarks/README.md) for schedules and the [research method](../../modules/research.md) for comparisons. Agree on each tolerance with the maintainer before running the comparison.
+The protocol, fixed before the runs. Use OmniCoder-9B Q8_0, the pinned llama.cpp commit and an idle machine. Follow the [research method](../../modules/research.md) for comparisons. Agree on each tolerance with the maintainer before running the comparison. The [embedding measurement guide](../../benchmarks/README.md#embedding-measurements) has the commands.
 
 | Question | Method | Acceptance |
 | --- | --- | --- |
-| Internal correctness | Compute device tests of step 1 | Bit-identical bytes |
-| Agreement with the reference | Extend the [stock adapter](../../benchmarks/adapters/llama.cpp) to enable embeddings with last-token pooling and write the raw vector for prepared input IDs. Compare with `Engine::embed` on the same IDs, before normalization, at 16, 512, 4,096 and 32,768 IDs | Proposed: cosine similarity at least 0.999 and a reported maximum absolute difference. Maintainer approval required. The prompt path uses FP16 operands and FP16 K/V, so bit equality with an FP32 reference is not expected |
-| HTTP fidelity | `POST /v1/embeddings` with `float` and `base64` against the SDK vector for the same IDs | Base64 bytes identical to the normalized SDK vector. Float values round-trip to the same `f32` |
-| OpenAI client | Extend [`scripts/openai_client.py`](../../scripts/openai_client.py) with `client.embeddings.create` | Unit-length vectors of 4,096 values |
+| Internal correctness | Compute device tests of step 1 | Bit-identical bytes up to 16 IDs, cosine similarity at least 0.999 with the generation route above |
+| Agreement with the reference | `benchmarks/embeddings.py agree` against stock `llama-server --embeddings --pooling last` with the same input IDs, at 16, 512, 4,096 and 32,768 IDs. Both services apply the same normalization | Cosine similarity at least 0.999 and a reported maximum absolute difference, approved by the maintainer on 2026-12-23 before the test. The prompt path uses FP16 operands and FP16 K/V, so bit equality with an FP32 reference is not expected |
+| HTTP fidelity | `POST /v1/embeddings` with `float` and `base64` against the vector of the [SDK example](../../sdk/examples/embeddings.rs) for the same IDs | Base64 bytes identical to the normalized SDK vector. Float values round-trip to the same `f32` |
+| OpenAI client | [`scripts/openai_client.py`](../../scripts/openai_client.py) calls `client.embeddings.create` against the fixture. Repeat the call against the loaded model | Unit-length vectors of 4,096 values |
 | Weight duplication | `device.metal_bytes` from the module status and process footprint after load, after the first generation, and after the first embedding of the same length | No growth beyond the prompt scratch that generation allocates for that length |
 | Idle cost | Generation latency and rate with the service enabled and no embedding traffic, A/B against disabled, in ABBA blocks | Difference within the study's precision criterion |
 | Embedding throughput | Inputs of 16, 128, 512, 2,048 and 8,192 IDs, first and reset visits: time per input and input tokens/s through the SDK and through HTTP | Report. Compare with llama.cpp serving the same model with `--embeddings --pooling last` |
 | Mixed load | A fixed generation workload with embedding requests arriving at fixed intervals: generation first-token latency, generation rate, embedding latency including queue time | Report. Input to the stage 2 decision |
 | Isolation | Generation token IDs for a fixed greedy request with and without embedding requests between repetitions | Identical IDs and bytes |
 
-## Open decisions for the maintainer
+### Results
 
-1. **Special tokens in text inputs.** llama.cpp parses special spellings such as `<|im_end|>` in embedding inputs. Parsing matches the reference for text inputs. Plain encoding treats client text as data. Recommended: parse, to match the reference, and compare engines on token-ID inputs, where the question does not arise. The plugin has both encoders: `Specials::encode(bpe, text, true)` and `compute::text::encode`.
-2. **Input format per model.** Purpose-trained Qwen embedding models append the end token and accept an instruction prefix. A [model profile](selection.md) could carry an optional `embeddings` object with a prefix, a suffix and the pooling mode. Recommended: start with raw text and no added tokens, as llama.cpp does for a GGUF without `add_eos_token`.
-3. **Tolerance against the reference.** See the table above.
-4. **Default on.** After qualification, per step 3 of the plan.
-5. **A separate `embeddings` permission.** The route uses `auth.inference` today. Add a flag only if an operator needs embeddings open and generation protected.
-6. **Stage 2.** After the mixed-load measurement.
+Mac mini, Apple M5 Pro, 24 GB, OmniCoder-9B Q8_0, commit `ee2c427`, 23 December 2026. The inputs were real token IDs of Rust code. LWIE ran seven visits per size and llama.cpp five.
+
+**Agreement and speed.** Every size passed the approved cosine similarity of 0.999.
+
+| Input IDs | LWIE SDK, median ms (range) | llama.cpp, median ms (range) | Cosine similarity | Maximum difference |
+| ---: | ---: | ---: | ---: | ---: |
+| 16 | 444 (438 to 446) | 52 (52 to 77) | 0.999999999 | 9.7e-6 |
+| 128 | 518 (517 to 520) | 135 (134 to 139) | 0.9999996 | 5.4e-5 |
+| 512 | 595 (591 to 597) | 469 (467 to 469) | 0.9999993 | 1.7e-4 |
+| 2,048 | 1,880 (1,829 to 1,903) | 2,001 (1,992 to 2,036) | 0.9999993 | 1.0e-4 |
+| 4,096 | 3,484 (3,412 to 3,490) | 4,158 (4,150 to 4,251) | 0.9999973 | 1.4e-4 |
+| 8,192 | 6,437 (6,302 to 6,476) | 9,005 (8,860 to 9,046) | 0.9999995 | 9.0e-5 |
+| 10,000 | 7,433 (7,406 to 7,485) | 11,263 (11,188 to 11,570) | 0.9999991 | 8.3e-5 |
+| 32,768 | 26,208 (26,081 to 26,255) | 42,557 (42,187 to 43,720) | 0.9999985 | 1.4e-4 |
+
+The speed comparison is indicative. LWIE ran through the SDK and llama.cpp over HTTP with little free memory. The largest size used a physical batch of 16,384 and a context of 33,024 in llama.cpp, because a batch of 32,768 didn't answer within eight minutes. LWIE is slower on short inputs.
+
+**With the short input routes.** Measured at `31b17eb` with the prediction head loaded, except 128 and 512 IDs, measured at `d4cbd93`. Every size kept a cosine similarity of at least 0.999997. One visit per size for 128 and 512.
+
+| Input IDs | LWIE SDK, median ms | llama.cpp, median ms |
+| ---: | ---: | ---: |
+| 16 | 78 | 52 |
+| 128 | 204 to 206 | 134 |
+| 512 | 438 | 459 |
+| 2,048 | 1,463 | 1,940 |
+| 4,096 | 2,766 | 4,021 |
+| 8,192 | 5,470 | 8,582 |
+| 10,000 | 6,923 | 10,779 |
+| 32,768 | 24,158 | 41,478 |
+
+The remaining results are from `ee2c427`.
+
+- **Internal correctness.** Both device checks passed bit for bit.
+- **HTTP.** The vectors equal the SDK's at all eight sizes, with medians of 439, 517, 590, 1,726, 3,186, 6,417, 7,614 and 26,311 ms. The OpenAI client 3.76.1 received two unit vectors of 4,096 values.
+- **Memory.** `metal_bytes` was equal for an embedding and a generation of the same length, 11.01 to 11.37 GB by size. The process footprint was not recorded.
+- **Isolation.** The generated text was identical in every comparison.
+- **Idle cost.** Eight processes in ABBA and BAAB order, 12 requests per group. First text took 7,839 ms (7,641 to 8,107) with the service on and 7,799 ms (7,666 to 8,194) with it off. Generation took 8,233 ms (8,116 to 8,255) and 8,226 ms (8,182 to 8,239). The differences are below the spread between processes.
+- **Mixed load.** Eight generations of 512 IDs after a 10,000-ID prompt, four of them with one 512-ID embedding per second. Generation after the first text took 16,467 to 16,582 ms with embeddings and 16,427 to 16,501 ms without. Served embeddings took 17.5 to 24.2 s, against 0.59 s alone. In each loaded generation 16 were served and 7 or 8 received HTTP 429 because the queue was full.
+
+The raw data stays on the measuring machine in `.build/embeddings-evidence`.
+
+## Decisions
+
+Settled on 2026-12-23, the first five from the repository's own rules:
+
+1. **Special tokens in text inputs.** Parse them. The [module criteria](../../modules/DEVELOPMENT.md) require agreement with an independent reference, and llama.cpp parses special spellings in embedding inputs. An embedding input has no conversation roles that a spelling could forge.
+2. **Input format per model.** Raw text with no added tokens, as llama.cpp does for a GGUF without `add_eos_token`. A model profile gains an embedding format when a purpose-trained model needs one.
+3. **Default on.** Done, with the results above. The [first standing order](../../AGENTS.md) admits a default only with device evidence.
+4. **A separate `embeddings` permission.** Keep `auth.inference`. The [project workflow](../../DEVELOPMENT.md) asks for the smallest useful change, and no operator needs the split today.
+5. **Stage 2.** Not part of this change. The mixed load shows the cost of one queue: embeddings wait for the whole generation, and generation keeps its speed.
+6. **Tolerance against the reference.** Cosine similarity of at least 0.999. The maintainer approved it before any test, as the module criteria require.

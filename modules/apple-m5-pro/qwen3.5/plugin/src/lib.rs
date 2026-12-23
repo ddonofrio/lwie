@@ -7,6 +7,7 @@ use serde_json::{json, Value};
     allow(dead_code)
 )]
 mod delivery;
+pub mod embeddings;
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 mod metal;
 pub mod template;
@@ -25,6 +26,7 @@ struct Settings {
     attention: String,
     attention_matrix: String,
     kv_sharing: String,
+    prefix_snapshots: usize,
 }
 
 fn options() -> Value {
@@ -38,7 +40,8 @@ fn options() -> Value {
         "prefill_attention":{"default":"auto","choices":["auto","auto:N","query","block"],"threshold_minimum":1,"scope":"session","help":"Prompt attention: auto, auto:N, query or block"},
         "attention":{"default":"chunked","enum":["chunked","legacy"],"scope":"session","help":"Decode attention: chunked or legacy"},
         "attention_matrix":{"default":"auto","choices":["auto","lanes:N","from:N","always","off"],"threshold_minimum":1,"scope":"session","help":"Matrix reader: auto, lanes:N, from:N, always or off"},
-        "kv_sharing":{"default":"auto","choices":["auto","auto:N","always","off"],"threshold_minimum":1,"scope":"session","help":"Legacy K/V reader: auto, auto:N, always or off"}
+        "kv_sharing":{"default":"auto","choices":["auto","auto:N","always","off"],"threshold_minimum":1,"scope":"session","help":"Legacy K/V reader: auto, auto:N, always or off"},
+        "prefix_snapshots":{"default":3,"minimum":0,"maximum":8,"scope":"session","help":"Copies of the recurrent state (about 53 MB each) kept so that the next prompt resumes after a shared prefix: 0 to 8, 0 processes every prompt in full"}
     })
 }
 fn settings(v: &Value) -> Result<Settings> {
@@ -52,6 +55,9 @@ fn settings(v: &Value) -> Result<Settings> {
     let s: Settings = serde_json::from_value(defaults).map_err(|e| e.to_string())?;
     if !(2..=262144).contains(&s.context) {
         return Err("Use a context between 2 and 262144 tokens".into());
+    }
+    if s.prefix_snapshots > 8 {
+        return Err("Use 0 to 8 prefix snapshots".into());
     }
     if s.mtp_head.is_empty() {
         return Err("Use auto, off or a GGUF path for mtp_head".into());
@@ -112,7 +118,8 @@ impl Module for Qwen {
     fn describe() -> Value {
         json!({"id":"apple-m5-pro/qwen3.5","hardware":"Apple M5 Pro","architecture":"qwen35",
             "version":env!("CARGO_PKG_VERSION"),"options":options(),
-            "features":["kv-fp16","vocab-prune","split-ffn","ffn-down-tile","recurrent-gates-fused","attention-matrix","kv-shared","prefill-fp16"]})
+            "embeddings":{"dimensions":embeddings::DIMENSIONS,"pooling":[embeddings::POOLING]},
+            "features":["kv-fp16","vocab-prune","split-ffn","ffn-down-tile","recurrent-gates-fused","attention-matrix","kv-shared","prefill-fp16","prefix-reuse"]})
     }
     fn probe(path: &str) -> Result<Value> {
         #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
@@ -168,6 +175,21 @@ impl Module for Qwen {
             Err("Run this module on Apple M5 Pro".into())
         }
     }
+    fn embed(&mut self, req: &Value, ids: &[u32], emit: &mut Emit<'_>) -> Result<Value> {
+        let s = settings(&req["module"])?;
+        let inputs = embeddings::inputs(req, ids)?;
+        #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+        {
+            self.state
+                .embed(&s, &inputs, emit)
+                .map_err(|e| e.to_string())
+        }
+        #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
+        {
+            let _ = (s, inputs, emit);
+            Err("Run this module on Apple M5 Pro".into())
+        }
+    }
 }
 lwie_module_api::export_module!(Qwen);
 #[cfg(test)]
@@ -198,6 +220,10 @@ mod tests {
         assert_eq!(d["hardware"], "Apple M5 Pro");
         assert_eq!(d["options"]["context"]["default"], 102400);
         assert!(d["options"].get("temperature").is_none());
+        assert_eq!(
+            d["embeddings"],
+            json!({"dimensions":4096,"pooling":["last"]})
+        );
     }
     #[test]
     fn tuning_ranges_and_unsupported_combinations_are_checked_before_load() {
@@ -208,5 +234,8 @@ mod tests {
         )
         .is_ok());
         assert!(settings(&json!({"typo":1})).is_err());
+        assert_eq!(settings(&json!({})).unwrap().prefix_snapshots, 3);
+        assert!(settings(&json!({"prefix_snapshots":0})).is_ok());
+        assert!(settings(&json!({"prefix_snapshots":9})).is_err());
     }
 }
