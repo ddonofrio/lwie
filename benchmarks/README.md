@@ -1,6 +1,6 @@
 # Reproducible benchmarks
 
-Use [the module research method](../modules/research.md) to define a testable hypothesis and its falsifier. The external runner owns ordering, clocks, validation and reporting. An adapter measures the engine. Read the [development guide](DEVELOPMENT.md) before changing the protocol.
+Use [the module research method](../modules/research.md) to define a testable hypothesis and its falsifier, and record it in the [investigation journal](../.agents/investigations/README.md) before the first run. The external runner owns ordering, clocks, validation and reporting. An adapter measures the engine. Read the [development guide](DEVELOPMENT.md) before changing the protocol.
 
 ## Measured v0.0.1 results
 

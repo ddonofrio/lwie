@@ -399,7 +399,7 @@ impl Acceptance {
     pub fn tokens_per_pass(&self, n: usize) -> f64 { self.loops[n - 1].mean_per_pass() }
 
     /// For draft length n, the share of passes whose i-th drafted token was
-    /// accepted, i = 1..=n (the statistic the M2 report lists by position).
+    /// accepted, i = 1..=n.
     pub fn accepted_by_position(&self, n: usize) -> Vec<f64> {
         let r = &self.loops[n - 1];
         (1..=n).map(|i| r.per_pass.iter().enumerate().skip(i + 1).map(|(_, &c)| c).sum::<usize>() as f64

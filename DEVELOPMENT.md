@@ -19,11 +19,11 @@ The [continuous integration workflow](.github/workflows/check.yml) runs the [con
 
 ## One change at a time
 
-1. Read the [project overview](README.md), [standing orders](AGENTS.md) and relevant local guides. Name the problem, smallest useful change, affected interfaces and acceptance criteria.
+1. Read the [project overview](README.md), [standing orders](AGENTS.md) and relevant local guides. Name the problem, smallest useful change, affected interfaces and acceptance criteria. Before an investigation, search the [investigation journal](.agents/investigations/README.md) and follow [its rules](.agents/investigations/README.md#before-you-start). Start only if the journal has an entry for your question, opened or continued by you.
 2. Write a focused test first and record why it fails. For an editorial change, state the reading or navigation check that verifies it.
 3. Implement the smallest change that satisfies the test. Protect the reference behavior. For inference work, pin the sources, tools, weights, flags and expected outputs before editing.
 4. Run the focused check, full relevant suite and documentation checks. Report commands, actual counts and outcomes separately for passed, failed and pending work. A pending required check keeps acceptance open.
-5. Update [current documentation](docs/DEVELOPMENT.md), the parent index and a [dated development note](.agents/notes/README.md) with the change. Use affirmative English. State mandatory rules with precise conditions.
+5. Update [current documentation](docs/DEVELOPMENT.md), the parent index and a [dated development note](.agents/notes/README.md) with the change. For an investigation, update its journal entry and index row with every change of stage or status. Use affirmative English. State mandatory rules with precise conditions.
 6. Submit one independently reviewable change with an imperative title. Complete the [pull request template](.github/PULL_REQUEST_TEMPLATE.md) with risks, evidence, approval requirements and rollback. Merge only after the required checks pass and the maintainer authorizes it.
 
 Keep model weights, user prompts, credentials and machine-specific logs in local storage. Publish small synthetic fixtures and reviewed evidence summaries. Match every dependency's license to its distribution and retain attribution and notices.
@@ -44,6 +44,6 @@ The designer of a change is its Git author. Use the person's configured name and
 
 ## Releases
 
-LWIE has one version across its components, currently `0.1.1-alpha`. Increment it in every change merged to `main`: raise minor for a feature and patch for a fix, documentation or maintenance. Keep the `-alpha` suffix until the maintainer chooses another stage. Update the workspace and compute manifests, both lock files, the [README](README.md) and the [installation guide](docs/install.md) together. Before stability, implement the current contract directly and reset saved development data when formats change.
+LWIE has one version across its components, currently `0.1.2-alpha`. Increment it in every change merged to `main`: raise minor for a feature and patch for a fix, documentation or maintenance. Keep the `-alpha` suffix until the maintainer chooses another stage. Update the workspace and compute manifests, both lock files, the [README](README.md) and the [installation guide](docs/install.md) together. Before stability, implement the current contract directly and reset saved development data when formats change.
 
 Published versions follow [Semantic Versioning](https://semver.org/). A maintainer can choose a release candidate or proceed directly to `1.0.0`. Pin the source, fixtures, features and supported combinations. Confirm the public contract and run correctness, device, integration, documentation and performance acceptance. On explicit release approval, update version metadata, create an annotated `v<version>` tag and publish matching GitHub release notes with evidence and limitations. Protect published tags. From the stable API onward, increment patch for compatible fixes, minor for compatible features and major for breaking changes.

@@ -6,7 +6,7 @@ Follow the [project workflow](../DEVELOPMENT.md). Define the target hardware, OS
 
 ## Research method
 
-[How to find a faster way](research.md) covers hypothesis selection, an experiment record, A/A and A/B comparisons, and a worked example. Use it before changing the execution path.
+[How to find a faster way](research.md) covers hypothesis selection, an experiment record, A/A and A/B comparisons, and a worked example. Use it before changing the execution path. Its first step is to read the [investigation journal](../.agents/investigations/README.md), which holds the record of every experiment.
 
 ## Required evidence
 
@@ -15,6 +15,6 @@ Follow the [project workflow](../DEVELOPMENT.md). Define the target hardware, OS
 3. **Integration.** Exercise loading, inference, reset, repeated requests, long contexts, errors, resource release and supported concurrency through the public SDK.
 4. **Outputs.** Match every deterministic token ID and decoded byte. Match seeds, sampler semantics and stopping rules for sampled runs. Agree on any numerical tolerance before testing.
 5. **Performance.** Verify the isolated effect, then measure the complete loaded request. Check initial and reset paths separately, including prompt time, first emitted token, next-token latency, generation rate, total time and memory. Measure loading separately.
-6. **Documentation.** Supply a README, local development guide, linked parent index, reproducible tests, hypothesis record and dated note. Report each result at its measured scope.
+6. **Documentation.** Supply a README, local development guide, linked parent index, reproducible tests, the [journal entry](../.agents/investigations/README.md) holding the hypothesis record, and a dated note. Report each result at its measured scope.
 
 When extracting an existing implementation, freeze a reference build and outputs first. Preserve arithmetic, execution order, kernels, cache layout, placement and settings. Changes that could affect output or speed require explicit maintainer approval before implementation. Missing evidence keeps the affected claim open.

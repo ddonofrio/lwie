@@ -132,13 +132,13 @@ impl Costs {
         Self::new(label, points)
     }
 
-    /// Predicted, not measured: the midpoints of the step costs the code
-    /// study R1 predicts at short context (single step 30.0 ms measured).
+    /// Predicted, not measured: the midpoints of the step costs a code
+    /// study predicted at short context (single step 30.0 ms measured).
     pub fn predicted_short() -> Self {
         Self::new("predicted, short context", vec![(1, 30.0), (2, 34.0), (4, 34.5), (8, 39.0), (16, 58.5)]).unwrap()
     }
 
-    /// Predicted, not measured: R1's midpoints at 3,000 tokens of context
+    /// Predicted, not measured: that study's midpoints at 3,000 tokens of context
     /// (single step 36.4 ms measured).
     pub fn predicted_3000() -> Self {
         Self::new("predicted, 3,000 context", vec![(1, 36.4), (2, 41.0), (4, 41.5), (8, 46.5), (16, 70.0)]).unwrap()

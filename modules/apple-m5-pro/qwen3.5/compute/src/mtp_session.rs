@@ -786,7 +786,7 @@ impl MtpHead {
 
     /// Cost of one drafted token with the loop's vocabulary variant (the
     /// first), in plain steps of `PLAIN_STEP_MS`: the head's layer plus the
-    /// vocabulary step, as measured in C7 (exact) or derived from the bytes
+    /// vocabulary step, as measured on the M5 Pro (exact) or derived from the bytes
     /// each variant reads at the bandwidth its kernel reached.
     pub fn draft_cost(&self) -> f64 {
         const LAYER_MS: f64 = 1.0;
@@ -1074,7 +1074,7 @@ impl MtpHead {
     }
 }
 
-/// A plain step's length in milliseconds, the unit of the draft cost (C5's
+/// A plain step's length in milliseconds, the unit of the draft cost (measured
 /// plain steps took 30.6 to 32.1 ms).
 pub const PLAIN_STEP_MS: f64 = 31.0;
 
