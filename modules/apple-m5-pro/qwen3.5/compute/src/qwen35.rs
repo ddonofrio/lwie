@@ -21,23 +21,13 @@ pub struct Common<'a> {
 
 pub enum Mixer<'a> {
     Recurrent {
-        qkv: &'a Tensor,
-        gate: &'a Tensor,
-        convolution: &'a Tensor,
-        dt_bias: &'a Tensor,
-        a: &'a Tensor,
-        alpha: &'a Tensor,
-        beta: &'a Tensor,
-        norm: &'a Tensor,
-        output: &'a Tensor,
+        qkv: &'a Tensor, gate: &'a Tensor, convolution: &'a Tensor,
+        dt_bias: &'a Tensor, a: &'a Tensor, alpha: &'a Tensor,
+        beta: &'a Tensor, norm: &'a Tensor, output: &'a Tensor,
     },
     Attention {
-        q: &'a Tensor,
-        k: &'a Tensor,
-        v: &'a Tensor,
-        output: &'a Tensor,
-        q_norm: &'a Tensor,
-        k_norm: &'a Tensor,
+        q: &'a Tensor, k: &'a Tensor, v: &'a Tensor, output: &'a Tensor,
+        q_norm: &'a Tensor, k_norm: &'a Tensor,
     },
 }
 
@@ -69,9 +59,7 @@ fn take<'a>(
     dimensions: &[u64],
     kind: TensorType,
 ) -> Result<&'a Tensor, LayoutError> {
-    let tensor = tensors
-        .remove(name)
-        .ok_or_else(|| LayoutError(format!("Missing tensor {name}")))?;
+    let tensor = tensors.remove(name).ok_or_else(|| LayoutError(format!("Missing tensor {name}")))?;
     if tensor.dimensions.as_slice() != dimensions || tensor.kind != kind {
         return Err(LayoutError(format!(
             "Tensor {name} has {:?} {:?}; expected {:?} {kind:?}",
@@ -98,12 +86,7 @@ pub fn bind(directory: &Directory) -> Result<ModelLayout<'_>, LayoutError> {
 
     for index in 0..LAYERS {
         let mut get = |suffix: &str, dimensions: &[u64], kind| {
-            take(
-                &mut inputs,
-                &format!("blk.{index}.{suffix}"),
-                dimensions,
-                kind,
-            )
+            take(&mut inputs, &format!("blk.{index}.{suffix}"), dimensions, kind)
         };
         let common = Common {
             norm: get("attn_norm.weight", &[WIDTH], F32)?,
@@ -140,8 +123,7 @@ pub fn bind(directory: &Directory) -> Result<ModelLayout<'_>, LayoutError> {
     if inputs.keys().any(|name| name.starts_with("blk.32.")) {
         // Plain generation consumes the trunk. Check the complete optional head
         // independently and leave every other unexpected tensor visible.
-        let head =
-            crate::mtp::bind_head(directory).map_err(|error| LayoutError(error.to_string()))?;
+        let head = crate::mtp::bind_head(directory).map_err(|error| LayoutError(error.to_string()))?;
         for tensor in head.tensors() {
             inputs.remove(tensor.name.as_str());
         }
@@ -149,12 +131,7 @@ pub fn bind(directory: &Directory) -> Result<ModelLayout<'_>, LayoutError> {
     if let Some(name) = inputs.keys().min() {
         return Err(LayoutError(format!("Unexpected tensor {name}")));
     }
-    Ok(ModelLayout {
-        embedding,
-        output_norm,
-        output,
-        layers,
-    })
+    Ok(ModelLayout { embedding, output_norm, output, layers })
 }
 
 /// The tokens llama.cpp b13368 ends generation on for this vocabulary: the
@@ -177,14 +154,9 @@ mod end_tests {
 
     #[test]
     fn every_end_token_of_the_reference_ends_generation_unless_ends_are_disabled() {
-        for id in END_OF_GENERATION {
-            assert!(ends_generation(id, 248046));
-            assert!(!ends_generation(id, u32::MAX));
-        }
+        for id in END_OF_GENERATION { assert!(ends_generation(id, 248046)); assert!(!ends_generation(id, u32::MAX)); }
         assert!(ends_generation(7, 7));
         // <|im_start|>, <think>, <tool_call> and ordinary text do not end it.
-        for id in [248045, 248068, 248058, 13] {
-            assert!(!ends_generation(id, 248046));
-        }
+        for id in [248045, 248068, 248058, 13] { assert!(!ends_generation(id, 248046)); }
     }
 }

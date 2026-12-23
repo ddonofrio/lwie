@@ -69,6 +69,6 @@ Add the note and its index entry with the change. Preserve previous decisions an
 - [Fix the tolerance and compare embeddings one engine at a time](2026-12-23-embeddings-tolerance.md)
 - [Shorten the time of short prompts](2026-12-23-short-prompts.md)
 - [Turn embeddings on by default](2026-12-23-embeddings-default.md)
-- [Serve embeddings beside a prediction head](2026-12-23-embeddings-with-head.md)
+- [Serve embeddings with a prediction head loaded](2026-12-23-embeddings-with-head.md)
 - [Serve multi-token prediction in the standard build](2026-12-23-serve-mtp.md)
 - [Run prompts and short outputs as plain steps with a head loaded](2026-12-23-mtp-review.md)

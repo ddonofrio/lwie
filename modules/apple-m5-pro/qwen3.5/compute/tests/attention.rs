@@ -12,13 +12,9 @@ fn gates_weighted_values_over_the_visible_prefix() {
 fn normalizes_large_scores_without_overflow() {
     let mut out = [0., 0.];
     attention_head(
-        &[1000., 1000.],
-        &[0., 0.],
-        &[2., 2., 2., 2.],
-        &[2., 6., 6., 2.],
-        &mut out,
-    )
-    .unwrap();
+        &[1000., 1000.], &[0., 0.],
+        &[2., 2., 2., 2.], &[2., 6., 6., 2.], &mut out,
+    ).unwrap();
     assert_eq!(out, [2., 2.]);
 }
 
@@ -26,9 +22,7 @@ fn normalizes_large_scores_without_overflow() {
 fn rejects_partial_or_empty_caches_before_writing() {
     let mut out = [9., 9.];
     for (keys, values) in [
-        (&[][..], &[][..]),
-        (&[0.; 3][..], &[0.; 3][..]),
-        (&[0.; 2][..], &[0.; 4][..]),
+        (&[][..], &[][..]), (&[0.; 3][..], &[0.; 3][..]), (&[0.; 2][..], &[0.; 4][..]),
     ] {
         assert!(attention_head(&[0.; 2], &[0.; 2], keys, values, &mut out).is_err());
     }

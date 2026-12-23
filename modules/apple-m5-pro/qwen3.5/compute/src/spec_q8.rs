@@ -25,24 +25,13 @@ pub(crate) struct Shape {
 
 impl Shape {
     pub(crate) const fn new(rows: u32, hold: u32, simds: u32, split: u32) -> Self {
-        Self {
-            rows,
-            hold,
-            simds,
-            split,
-        }
+        Self { rows, hold, simds, split }
     }
-    pub(crate) const fn rows_per_group(self) -> u32 {
-        self.simds / self.split * self.rows
-    }
-    pub(crate) const fn threads(self) -> u32 {
-        self.simds * 32
-    }
+    pub(crate) const fn rows_per_group(self) -> u32 { self.simds / self.split * self.rows }
+    pub(crate) const fn threads(self) -> u32 { self.simds * 32 }
 }
 
-const fn s(rows: u32, hold: u32, simds: u32, split: u32) -> Shape {
-    Shape::new(rows, hold, simds, split)
-}
+const fn s(rows: u32, hold: u32, simds: u32, split: u32) -> Shape { Shape::new(rows, hold, simds, split) }
 
 /// The shape of each table instance, by layout then width (2, 4, 8, 16), the
 /// fastest measured in place on the M5 Pro. This table is the one source of
@@ -64,14 +53,9 @@ pub(crate) fn instance(name: &str, layout: SpecLayout, positions: usize, shape: 
         SpecLayout::RowBlocks | SpecLayout::DownTile => "LWIE_SPEC_ONE_ARGS",
         SpecLayout::GateUp | SpecLayout::Vocab => "LWIE_SPEC_TWO_ARGS",
     };
-    let Shape {
-        rows, hold, split, ..
-    } = shape;
-    format!(
-        "template [[host_name(\"{name}\")]] kernel void {}<{}, {rows}, {hold}, {split}>({args});\n",
-        layout.template(),
-        positions / split as usize
-    )
+    let Shape { rows, hold, split, .. } = shape;
+    format!("template [[host_name(\"{name}\")]] kernel void {}<{}, {rows}, {hold}, {split}>({args});\n",
+        layout.template(), positions / split as usize)
 }
 
 /// The instantiations behind `metal::SPEC_ENTRIES`, appended to the library.
@@ -79,12 +63,8 @@ pub(crate) fn instances() -> String {
     let mut out = String::new();
     for layout in SpecLayout::ALL {
         for width in SpecWidth::ALL {
-            out.push_str(&instance(
-                crate::metal::SPEC_ENTRIES[layout.index()][width.index()],
-                layout,
-                width.positions(),
-                shape(layout, width),
-            ));
+            out.push_str(&instance(crate::metal::SPEC_ENTRIES[layout.index()][width.index()], layout,
+                width.positions(), shape(layout, width)));
         }
     }
     out
@@ -107,23 +87,13 @@ impl Projection {
     /// and every column is aligned for float4 loads.
     pub(crate) fn threadgroups_for(&self, shape: Shape) -> io::Result<u32> {
         let per = shape.rows_per_group();
-        let fits = per > 0
-            && shape.hold <= 1
-            && shape.simds % shape.split == 0
+        let fits = per > 0 && shape.hold <= 1 && shape.simds % shape.split == 0
             && self.width.positions() % shape.split as usize == 0
-            && self.rows > 0
-            && self.rows % per == 0
-            && self.columns > 0
-            && self.columns % 32 == 0
-            && self.x_stride >= self.columns
-            && self.x_stride % 4 == 0
-            && self.y_stride >= self.rows
+            && self.rows > 0 && self.rows % per == 0 && self.columns > 0 && self.columns % 32 == 0
+            && self.x_stride >= self.columns && self.x_stride % 4 == 0 && self.y_stride >= self.rows
             && (self.layout != SpecLayout::DownTile || self.rows % 4 == 0);
         if !fits {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "Invalid multi-position projection shape",
-            ));
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "Invalid multi-position projection shape"));
         }
         Ok(self.rows / per)
     }
@@ -134,10 +104,7 @@ impl Projection {
 
     pub(crate) fn params_bytes(&self) -> [u8; 16] {
         let mut bytes = [0; 16];
-        for (i, v) in [self.rows, self.columns / 32, self.x_stride, self.y_stride]
-            .into_iter()
-            .enumerate()
-        {
+        for (i, v) in [self.rows, self.columns / 32, self.x_stride, self.y_stride].into_iter().enumerate() {
             bytes[i * 4..i * 4 + 4].copy_from_slice(&v.to_le_bytes());
         }
         bytes
@@ -145,36 +112,19 @@ impl Projection {
 
     /// `weights` is one slice, or the gate and up planes, or the vocabulary's
     /// high and low planes.
-    pub(crate) fn encode(
-        &self,
-        encoder: &mut impl Encoder,
-        weights: &[Slice],
-        x: Slice,
-        y: Slice,
-    ) -> io::Result<()> {
+    pub(crate) fn encode(&self, encoder: &mut impl Encoder, weights: &[Slice], x: Slice, y: Slice)
+        -> io::Result<()>
+    {
         let groups = self.threadgroups()?;
         let threads = shape(self.layout, self.width).threads();
         let two = matches!(self.layout, SpecLayout::GateUp | SpecLayout::Vocab);
         let params = self.params_bytes();
         match (two, weights) {
-            (false, [w]) => encoder.dispatch(
-                Kernel::Spec(self.layout, self.width),
-                groups,
-                threads,
-                &[*w, x, y],
-                Some((3, &params)),
-            ),
-            (true, [a, b]) => encoder.dispatch(
-                Kernel::Spec(self.layout, self.width),
-                groups,
-                threads,
-                &[*a, *b, x, y],
-                Some((4, &params)),
-            ),
-            _ => Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "Wrong weight planes for the layout",
-            )),
+            (false, [w]) => encoder.dispatch(Kernel::Spec(self.layout, self.width), groups, threads,
+                &[*w, x, y], Some((3, &params))),
+            (true, [a, b]) => encoder.dispatch(Kernel::Spec(self.layout, self.width), groups, threads,
+                &[*a, *b, x, y], Some((4, &params))),
+            _ => Err(io::Error::new(io::ErrorKind::InvalidInput, "Wrong weight planes for the layout")),
         }
     }
 }
@@ -189,14 +139,9 @@ mod tests {
         for layout in SpecLayout::ALL {
             for width in SpecWidth::ALL {
                 let name = crate::metal::SPEC_ENTRIES[layout.index()][width.index()];
-                let Shape {
-                    rows, hold, split, ..
-                } = shape(layout, width);
-                let line = format!(
-                    "[[host_name(\"{name}\")]] kernel void {}<{}, {rows}, {hold}, {split}>",
-                    layout.template(),
-                    width.positions() / split as usize
-                );
+                let Shape { rows, hold, split, .. } = shape(layout, width);
+                let line = format!("[[host_name(\"{name}\")]] kernel void {}<{}, {rows}, {hold}, {split}>",
+                    layout.template(), width.positions() / split as usize);
                 assert_eq!(text.matches(&line).count(), 1, "{name}");
             }
         }
@@ -210,30 +155,14 @@ mod tests {
 
     #[test]
     fn a_shape_the_groups_do_not_cover_exactly_is_refused() {
-        let p = Projection {
-            layout: SpecLayout::RowBlocks,
-            width: SpecWidth::Four,
-            rows: 4096,
-            columns: 4096,
-            x_stride: 4096,
-            y_stride: 4096,
-        };
+        let p = Projection { layout: SpecLayout::RowBlocks, width: SpecWidth::Four, rows: 4096, columns: 4096,
+            x_stride: 4096, y_stride: 4096 };
         let per = shape(p.layout, p.width).rows_per_group();
         assert_eq!(p.threadgroups().unwrap(), 4096 / per);
         assert!(Projection { rows: 4095, ..p }.threadgroups().is_err());
         assert!(Projection { columns: 4080, ..p }.threadgroups().is_err());
-        assert!(Projection {
-            x_stride: 4097,
-            ..p
-        }
-        .threadgroups()
-        .is_err());
-        assert!(Projection {
-            y_stride: 1024,
-            ..p
-        }
-        .threadgroups()
-        .is_err());
+        assert!(Projection { x_stride: 4097, ..p }.threadgroups().is_err());
+        assert!(Projection { y_stride: 1024, ..p }.threadgroups().is_err());
         assert!(p.threadgroups_for(Shape::new(2, 0, 4, 3)).is_err());
         assert!(p.threadgroups_for(Shape::new(2, 2, 4, 1)).is_err());
     }
@@ -246,19 +175,10 @@ mod tests {
 
     #[test]
     fn params_carry_rows_blocks_and_strides() {
-        let p = Projection {
-            layout: SpecLayout::Vocab,
-            width: SpecWidth::Two,
-            rows: 248_320,
-            columns: 4096,
-            x_stride: 4096,
-            y_stride: 248_320,
-        };
+        let p = Projection { layout: SpecLayout::Vocab, width: SpecWidth::Two, rows: 248_320, columns: 4096,
+            x_stride: 4096, y_stride: 248_320 };
         let b = p.params_bytes();
         let word = |i: usize| u32::from_le_bytes(b[i * 4..i * 4 + 4].try_into().unwrap());
-        assert_eq!(
-            [word(0), word(1), word(2), word(3)],
-            [248_320, 128, 4096, 248_320]
-        );
+        assert_eq!([word(0), word(1), word(2), word(3)], [248_320, 128, 4096, 248_320]);
     }
 }

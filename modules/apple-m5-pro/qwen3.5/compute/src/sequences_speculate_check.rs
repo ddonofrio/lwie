@@ -10,26 +10,15 @@
 //!   split-ffn,ffn-down-tile,recurrent-gates-fused,vocab-prune,attention-chunked,speculative,sequences,mtp \
 //!   -- --ignored --nocapture --test-threads=1 sequences_speculat
 //! ```
-use super::sequences_check::{
-    alone, check_prompts, differences, digest, int_array, load, median, plain_alone, restore, save,
-    tokenizer, Alone, Saved, PYTHON, QUIJOTE_TEXT,
-};
 use super::*;
+use super::sequences_check::{alone, check_prompts, differences, digest, int_array, load, median, plain_alone,
+    restore, save, tokenizer, Alone, Saved, PYTHON, QUIJOTE_TEXT};
 use std::{env, fs};
 
 /// Pass `[tokens[done], ...]` of `rows` IDs whose first `keep - 1`
 /// proposals are the sequence's own continuation `tokens` and the next differs.
 fn lane_ids(tokens: &[u32], done: usize, rows: usize, keep: usize) -> Vec<u32> {
-    (0..rows)
-        .map(|i| {
-            if i < keep {
-                tokens[done + i]
-            } else if i == keep {
-                tokens[done + i] ^ 1
-            } else {
-                1000 + 7919 * i as u32
-            }
-        })
+    (0..rows).map(|i| if i < keep { tokens[done + i] } else if i == keep { tokens[done + i] ^ 1 } else { 1000 + 7919 * i as u32 })
         .collect()
 }
 
@@ -40,9 +29,7 @@ fn sequences_speculative_lanes_roll_back_each_sequence_to_its_plain_steps() {
     let prompts = check_prompts();
     let mut model = load(prompts.iter().map(Vec::len).max().unwrap() + STEPS + 2 * MAX_WIDTH);
     let mut failures = Vec::new();
-    let reference: Vec<Alone> = (0..2)
-        .map(|a| alone(&mut model, a, &prompts[a], STEPS + MAX_WIDTH))
-        .collect();
+    let reference: Vec<Alone> = (0..2).map(|a| alone(&mut model, a, &prompts[a], STEPS + MAX_WIDTH)).collect();
     for a in 0..2 {
         model.select(a).unwrap();
         model.reset().unwrap();
@@ -53,38 +40,23 @@ fn sequences_speculative_lanes_roll_back_each_sequence_to_its_plain_steps() {
     // way round, both rejected in part, both accepted, a lone anchor next to
     // a full lane, and the lanes in both orders.
     let schedule: [((usize, usize), (usize, usize), bool); 8] = [
-        ((4, 1), (4, 4), false),
-        ((4, 4), (4, 1), false),
-        ((3, 2), (5, 3), true),
-        ((2, 2), (2, 2), false),
-        ((1, 1), (7, 7), true),
-        ((7, 3), (1, 1), false),
-        ((4, 1), (4, 4), true),
-        ((2, 1), (3, 1), false),
+        ((4, 1), (4, 4), false), ((4, 4), (4, 1), false), ((3, 2), (5, 3), true), ((2, 2), (2, 2), false),
+        ((1, 1), (7, 7), true), ((7, 3), (1, 1), false), ((4, 1), (4, 4), true), ((2, 1), (3, 1), false),
     ];
     let mut done = [0_usize; 2];
     for (pass, &(l0, l1, swapped)) in schedule.iter().enumerate() {
         let shape = [l0, l1];
-        let ids: Vec<Vec<u32>> = (0..2)
-            .map(|a| lane_ids(&reference[a].tokens, done[a], shape[a].0, shape[a].1))
-            .collect();
+        let ids: Vec<Vec<u32>> = (0..2).map(|a| lane_ids(&reference[a].tokens, done[a], shape[a].0, shape[a].1)).collect();
         let order = if swapped { [1, 0] } else { [0, 1] };
         let lanes: Vec<(usize, &[u32])> = order.iter().map(|&a| (a, &ids[a][..])).collect();
         let verdicts = model.speculate_sequences(&lanes).unwrap();
         for (&a, verdict) in order.iter().zip(&verdicts) {
             let keep = shape[a].1;
             let case = format!("pass {pass} sequence {a} rows {} keep {keep}", shape[a].0);
-            let want = crate::agreement::Accepted {
-                keep,
-                next: reference[a].tokens[done[a] + keep],
-            };
-            if *verdict != want {
-                failures.push(format!("{case}: verdict {verdict:?} against {want:?}"));
-            }
+            let want = crate::agreement::Accepted { keep, next: reference[a].tokens[done[a] + keep] };
+            if *verdict != want { failures.push(format!("{case}: verdict {verdict:?} against {want:?}")); }
             done[a] += keep;
-            if model.position_of(a) != Some(prompts[a].len() + done[a]) {
-                failures.push(format!("{case}: position"));
-            }
+            if model.position_of(a) != Some(prompts[a].len() + done[a]) { failures.push(format!("{case}: position")); }
             let state = digest(&mut model, a, 0, prompts[a].len() + done[a]);
             failures.extend(differences(&case, &reference[a].states[done[a]], &state));
         }
@@ -93,21 +65,11 @@ fn sequences_speculative_lanes_roll_back_each_sequence_to_its_plain_steps() {
     for a in 0..2 {
         model.select(a).unwrap();
         let next = model.greedy(&[reference[a].tokens[done[a]]]).unwrap();
-        if next != reference[a].tokens[done[a] + 1] {
-            failures.push(format!("sequence {a}: next plain step"));
-        }
+        if next != reference[a].tokens[done[a] + 1] { failures.push(format!("sequence {a}: next plain step")); }
         let state = digest(&mut model, a, 0, prompts[a].len() + done[a] + 1);
-        failures.extend(differences(
-            &format!("sequence {a} after a plain step"),
-            &reference[a].states[done[a] + 1],
-            &state,
-        ));
+        failures.extend(differences(&format!("sequence {a} after a plain step"), &reference[a].states[done[a] + 1], &state));
     }
-    println!(
-        "SEQ_ROLLBACK passes={} kept={done:?} failures={}",
-        schedule.len(),
-        failures.len()
-    );
+    println!("SEQ_ROLLBACK passes={} kept={done:?} failures={}", schedule.len(), failures.len());
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
@@ -117,10 +79,7 @@ fn sequences_speculative_lanes_roll_back_each_sequence_to_its_plain_steps() {
 fn load_head(model: &NativeModel) -> Option<Head> {
     let path = env::var_os("LWIE_MTP_GGUF")?;
     let mut head = Head::load(model, path).unwrap();
-    let variant: crate::mtp::DraftVocab = env::var("LWIE_MTP_VOCAB")
-        .unwrap_or_else(|_| super::super::mtp::DEFAULT_VOCAB.into())
-        .parse()
-        .unwrap();
+    let variant: crate::mtp::DraftVocab = env::var("LWIE_MTP_VOCAB").unwrap_or_else(|_| super::super::mtp::DEFAULT_VOCAB.into()).parse().unwrap();
     head.set_variants(&[variant]).unwrap();
     Some(head)
 }
@@ -128,15 +87,9 @@ fn load_head(model: &NativeModel) -> Option<Head> {
 /// Speculative modes to run: `LWIE_SEQ_SPECULATE` (`lookup,mtp` by
 /// default; `mtp` only in a build with the head and `LWIE_MTP_GGUF` set).
 fn modes() -> Vec<String> {
-    env::var("LWIE_SEQ_SPECULATE")
-        .unwrap_or_else(|_| "lookup,mtp".into())
-        .split(',')
-        .filter(|m| {
-            *m == "lookup"
-                || (*m == "mtp" && cfg!(feature = "mtp") && env::var_os("LWIE_MTP_GGUF").is_some())
-        })
-        .map(String::from)
-        .collect()
+    env::var("LWIE_SEQ_SPECULATE").unwrap_or_else(|_| "lookup,mtp".into()).split(',')
+        .filter(|m| *m == "lookup" || (*m == "mtp" && cfg!(feature = "mtp") && env::var_os("LWIE_MTP_GGUF").is_some()))
+        .map(String::from).collect()
 }
 
 /// The dump pairs, speculating: the joint loop in each mode must give each
@@ -146,45 +99,26 @@ fn modes() -> Vec<String> {
 #[ignore = "loads OmniCoder and generates thousands of tokens; requires exclusive machine access"]
 fn sequences_speculative_joint_returns_each_sequence_alone_ids_on_the_dumps() {
     let dir = env::var_os("LWIE_TEST_DUMPS").expect("point at the dump directory");
-    let tokens: usize = env::var("LWIE_SEQ_TOKENS")
-        .ok()
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(512);
+    let tokens: usize = env::var("LWIE_SEQ_TOKENS").ok().and_then(|v| v.parse().ok()).unwrap_or(512);
     let pairs = env::var("LWIE_SEQ_PAIRS").unwrap_or(
-        "python-3000+quijote-13,python-3000+quijote-3000,code-edit-store+python-trite-upper".into(),
-    );
+        "python-3000+quijote-13,python-3000+quijote-3000,code-edit-store+python-trite-upper".into());
     let read = |case: &str| {
-        let text =
-            fs::read_to_string(std::path::Path::new(&dir).join(format!("{case}.json"))).unwrap();
-        (
-            int_array(&text, "prompt_ids"),
-            int_array(&text, "output_ids"),
-        )
+        let text = fs::read_to_string(std::path::Path::new(&dir).join(format!("{case}.json"))).unwrap();
+        (int_array(&text, "prompt_ids"), int_array(&text, "output_ids"))
     };
     let mut failures = Vec::new();
     for pair in pairs.split(',') {
         let cases: Vec<&str> = pair.split('+').collect();
         let dumps: Vec<_> = cases.iter().map(|c| read(c)).collect();
-        let mut model =
-            load(dumps.iter().map(|d| d.0.len()).max().unwrap() + tokens + 2 * MAX_WIDTH);
+        let mut model = load(dumps.iter().map(|d| d.0.len()).max().unwrap() + tokens + 2 * MAX_WIDTH);
         let prompts: Vec<&[u32]> = dumps.iter().map(|d| &d.0[..]).collect();
         let max = [tokens, tokens - tokens / 4];
-        let own: Vec<Vec<u32>> = (0..2)
-            .map(|s| plain_alone(&mut model, 0, prompts[s], max[s]))
-            .collect();
+        let own: Vec<Vec<u32>> = (0..2).map(|s| plain_alone(&mut model, 0, prompts[s], max[s])).collect();
         #[cfg(feature = "mtp")]
         let mut head = load_head(&model);
         #[cfg(feature = "mtp")]
-        println!(
-            "SEQ_SPEC_DEFAULTS vocab={:?} prefill={:?}",
-            head.as_ref().map(|h| h.variants().to_vec()),
-            prompts
-                .iter()
-                .map(|p| super::super::mtp::PrefillHead::from_env()
-                    .unwrap()
-                    .for_prompt(p.len()))
-                .collect::<Vec<_>>()
-        );
+        println!("SEQ_SPEC_DEFAULTS vocab={:?} prefill={:?}", head.as_ref().map(|h| h.variants().to_vec()),
+            prompts.iter().map(|p| super::super::mtp::PrefillHead::from_env().unwrap().for_prompt(p.len())).collect::<Vec<_>>());
         for mode in modes() {
             #[cfg(feature = "mtp")]
             let h = if mode == "mtp" { head.as_mut() } else { None };
@@ -199,15 +133,10 @@ fn sequences_speculative_joint_returns_each_sequence_alone_ids_on_the_dumps() {
                     same_as_dump={} lookup={:?} head={:?} rows={:?} joint_tps={:.2}", cases[s], got == &own[s], &got[..] == dump,
                     run.lookup[s], run.head[s], run.rows[s],
                     (got.len() - 1) as f64 / run.joint.sequences[s].joint.as_secs_f64());
-                if got != &own[s] {
-                    failures.push(format!("{pair} {mode} sequence {s}: differs at {first:?}"));
-                }
+                if got != &own[s] { failures.push(format!("{pair} {mode} sequence {s}: differs at {first:?}")); }
             }
             let generated: usize = run.joint.sequences.iter().map(|g| g.output.len() - 1).sum();
-            println!(
-                "SEQ_SPEC_PAIR {pair} mode={mode} aggregate_tps={:.2}",
-                generated as f64 / run.joint.joint.as_secs_f64()
-            );
+            println!("SEQ_SPEC_PAIR {pair} mode={mode} aggregate_tps={:.2}", generated as f64 / run.joint.joint.as_secs_f64());
         }
     }
     println!("SEQ_SPEC_PAIR failures={}", failures.len());
@@ -221,20 +150,10 @@ fn named_prompt(name: &str) -> Vec<u32> {
     match name {
         "python" => crate::text::encode(&tokenizer(), PYTHON).unwrap(),
         "quijote" => crate::text::encode(&tokenizer(), QUIJOTE_TEXT).unwrap()[..3000].to_vec(),
-        _ if !name.contains('/') => int_array(
-            &fs::read_to_string(
-                std::path::Path::new(&env::var_os("LWIE_TEST_DUMPS").expect("dump directory"))
-                    .join(format!("{name}.json")),
-            )
-            .unwrap(),
-            "prompt_ids",
-        ),
-        _ => fs::read_to_string(name)
-            .unwrap()
-            .split(|c: char| !c.is_ascii_digit())
-            .filter(|p| !p.is_empty())
-            .map(|p| p.parse().unwrap())
-            .collect(),
+        _ if !name.contains('/') => int_array(&fs::read_to_string(std::path::Path::new(
+            &env::var_os("LWIE_TEST_DUMPS").expect("dump directory")).join(format!("{name}.json"))).unwrap(), "prompt_ids"),
+        _ => fs::read_to_string(name).unwrap().split(|c: char| !c.is_ascii_digit()).filter(|p| !p.is_empty())
+            .map(|p| p.parse().unwrap()).collect(),
     }
 }
 
@@ -252,25 +171,15 @@ fn named_prompt(name: &str) -> Vec<u32> {
 #[test]
 #[ignore = "loads OmniCoder and generates thousands of tokens; requires exclusive machine access"]
 fn sequences_speculation_measure() {
-    let tokens: usize = env::var("LWIE_SEQ_TOKENS")
-        .ok()
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(512);
-    let rounds: usize = env::var("LWIE_SEQ_ROUNDS")
-        .ok()
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(1);
+    let tokens: usize = env::var("LWIE_SEQ_TOKENS").ok().and_then(|v| v.parse().ok()).unwrap_or(512);
+    let rounds: usize = env::var("LWIE_SEQ_ROUNDS").ok().and_then(|v| v.parse().ok()).unwrap_or(1);
     let names = env::var("LWIE_SEQ_PROMPTS").unwrap_or("python,code-edit-store".into());
     let prompts: Vec<Vec<u32>> = names.split(',').map(named_prompt).collect();
     assert_eq!(prompts.len(), 2);
     let longest = prompts.iter().map(Vec::len).max().unwrap();
     let mut model = load(longest + tokens + 2 * MAX_WIDTH + 16);
     #[cfg(feature = "mtp")]
-    let mut head = if modes().iter().any(|m| m == "mtp") {
-        load_head(&model)
-    } else {
-        None
-    };
+    let mut head = if modes().iter().any(|m| m == "mtp") { load_head(&model) } else { None };
     let mut firsts = [0; 2];
     for a in 0..2 {
         model.select(a).unwrap();
@@ -279,101 +188,53 @@ fn sequences_speculation_measure() {
         #[cfg(feature = "mtp")]
         {
             firsts[a] = match head.as_mut() {
-                Some(h) => {
-                    h.select(a).unwrap();
-                    super::super::mtp::prefill_with_head(&mut model, h, &prompts[a]).unwrap()
-                }
+                Some(h) => { h.select(a).unwrap(); super::super::mtp::prefill_with_head(&mut model, h, &prompts[a]).unwrap() }
                 None => model.greedy(&prompts[a]).unwrap(),
             };
         }
         #[cfg(not(feature = "mtp"))]
-        {
-            firsts[a] = model.greedy(&prompts[a]).unwrap();
-        }
-        println!(
-            "SEQ_MEASURE prompt {a} ids={} first_token_ms={:.0}",
-            prompts[a].len(),
-            t.elapsed().as_secs_f64() * 1e3
-        );
+        { firsts[a] = model.greedy(&prompts[a]).unwrap(); }
+        println!("SEQ_MEASURE prompt {a} ids={} first_token_ms={:.0}", prompts[a].len(), t.elapsed().as_secs_f64() * 1e3);
     }
     let saved: Vec<Saved> = (0..2).map(|a| save(&mut model, a)).collect();
     #[cfg(feature = "mtp")]
     let pending: Vec<Vec<u8>> = match head.as_mut() {
-        Some(h) => (0..2)
-            .map(|a| {
-                h.select(a).unwrap();
-                h.pending_row().unwrap()
-            })
-            .collect(),
+        Some(h) => (0..2).map(|a| { h.select(a).unwrap(); h.pending_row().unwrap() }).collect(),
         None => Vec::new(),
     };
     let lens = [prompts[0].len(), prompts[1].len()];
-    macro_rules! back {
-        () => {{
-            for a in 0..2 {
-                restore(&mut model, a, &saved[a], lens[a]);
-            }
-            #[cfg(feature = "mtp")]
-            if let Some(h) = head.as_mut() {
-                for a in 0..2 {
-                    h.select(a).unwrap();
-                    h.set_pending_row(&pending[a]).unwrap();
-                }
-            }
-        }};
-    }
+    macro_rules! back { () => {{
+        for a in 0..2 { restore(&mut model, a, &saved[a], lens[a]); }
+        #[cfg(feature = "mtp")]
+        if let Some(h) = head.as_mut() { for a in 0..2 { h.select(a).unwrap(); h.set_pending_row(&pending[a]).unwrap(); } }
+    }}; }
 
     // `LWIE_SEQ_QUICK`: generation only, against the plain parallel run.
     let quick = env::var_os("LWIE_SEQ_QUICK").is_some();
     // Pass times, wall clock, median of 7; a lone row is a plain step.
     let ids = |a: usize, rows: usize| -> Vec<u32> {
-        std::iter::once(firsts[a])
-            .chain((1..rows as u32).map(|i| 1000 + 7919 * i))
-            .collect()
+        std::iter::once(firsts[a]).chain((1..rows as u32).map(|i| 1000 + 7919 * i)).collect()
     };
     let time = |model: &mut NativeModel, shape: &[(usize, usize)]| -> f64 {
         let lane_ids: Vec<Vec<u32>> = shape.iter().map(|&(a, rows)| ids(a, rows)).collect();
-        let lanes: Vec<(usize, &[u32])> = shape
-            .iter()
-            .zip(&lane_ids)
-            .map(|(&(a, _), i)| (a, &i[..]))
-            .collect();
+        let lanes: Vec<(usize, &[u32])> = shape.iter().zip(&lane_ids).map(|(&(a, _), i)| (a, &i[..])).collect();
         let mut v = Vec::new();
         for _ in 0..7 {
             let t = Instant::now();
-            if lanes.len() == 1 && lanes[0].1.len() == 1 {
-                model.select(lanes[0].0).unwrap();
-                model.greedy(lanes[0].1).unwrap();
-            } else {
-                model.pass_lanes(&lanes, Pass::Archive).unwrap();
-            }
+            if lanes.len() == 1 && lanes[0].1.len() == 1 { model.select(lanes[0].0).unwrap(); model.greedy(lanes[0].1).unwrap(); }
+            else { model.pass_lanes(&lanes, Pass::Archive).unwrap(); }
             v.push(t.elapsed().as_secs_f64() * 1e3);
-            for a in 0..2 {
-                model.set_position_of(a, lens[a]);
-            }
+            for a in 0..2 { model.set_position_of(a, lens[a]); }
         }
         median(&v).0
     };
     back!();
     for a in (0..2).filter(|_| !quick) {
-        let row: Vec<String> = [1, 2, 4, 8]
-            .iter()
-            .map(|&r| format!("{r}:{:.2}", time(&mut model, &[(a, r)])))
-            .collect();
-        println!(
-            "SEQ_PASS_ONE sequence={a} context={} ms_by_rows={}",
-            lens[a],
-            row.join(",")
-        );
+        let row: Vec<String> = [1, 2, 4, 8].iter().map(|&r| format!("{r}:{:.2}", time(&mut model, &[(a, r)]))).collect();
+        println!("SEQ_PASS_ONE sequence={a} context={} ms_by_rows={}", lens[a], row.join(","));
     }
-    for (r0, r1) in [(1, 1), (2, 2), (4, 4), (1, 4), (4, 1), (2, 1), (1, 2)]
-        .into_iter()
-        .filter(|_| !quick)
-    {
-        println!(
-            "SEQ_PASS_TWO contexts={lens:?} rows=({r0},{r1}) ms={:.2}",
-            time(&mut model, &[(0, r0), (1, r1)])
-        );
+    for (r0, r1) in [(1, 1), (2, 2), (4, 4), (1, 4), (4, 1), (2, 1), (1, 2)].into_iter().filter(|_| !quick) {
+        println!("SEQ_PASS_TWO contexts={lens:?} rows=({r0},{r1}) ms={:.2}", time(&mut model, &[(0, r0), (1, r1)]));
     }
 
     // The chunked reader alone at each sequence's context, the same layer
@@ -396,52 +257,19 @@ fn sequences_speculation_measure() {
                 for _ in 0..5 {
                     let command = Pending::begin(&model.queue).unwrap();
                     {
-                        let mut e = unsafe {
-                            MetalEncoder::new(command.encoder.0, &model.pipelines, &model.handles)
-                                .unwrap()
-                        };
+                        let mut e = unsafe { MetalEncoder::new(command.encoder.0, &model.pipelines, &model.handles).unwrap() };
                         for _ in 0..8 {
                             match part {
-                                0 => model
-                                    .dispatch
-                                    .attention()
-                                    .encode_chunked_rows(
-                                        &mut e, &work, queries, outputs, start, rows,
-                                    )
-                                    .unwrap(),
+                                0 => model.dispatch.attention().encode_chunked_rows(&mut e, &work, queries, outputs, start, rows).unwrap(),
                                 1 => {
-                                    let kernel = if crate::attention_inputs::KV_FP16_ENABLED {
-                                        Kernel::AttentionChunksF16
-                                    } else {
-                                        Kernel::AttentionChunks
-                                    };
-                                    e.dispatch(
-                                        kernel,
-                                        rows as u32
-                                            * crate::attention_dispatch::attention_chunks(end)
-                                            * 4,
-                                        128,
-                                        &[
-                                            queries,
-                                            work.key_cache,
-                                            work.value_cache,
-                                            outputs,
-                                            work.partials,
-                                        ],
-                                        Some((5, &params)),
-                                    )
-                                    .unwrap();
+                                    let kernel = if crate::attention_inputs::KV_FP16_ENABLED { Kernel::AttentionChunksF16 } else { Kernel::AttentionChunks };
+                                    e.dispatch(kernel, rows as u32 * crate::attention_dispatch::attention_chunks(end) * 4, 128,
+                                        &[queries, work.key_cache, work.value_cache, outputs, work.partials], Some((5, &params))).unwrap();
                                     e.buffer_barrier().unwrap();
                                 }
                                 _ => {
-                                    e.dispatch(
-                                        Kernel::AttentionMerge,
-                                        rows as u32 * 16,
-                                        64,
-                                        &[queries, work.partials, outputs],
-                                        Some((3, &params)),
-                                    )
-                                    .unwrap();
+                                    e.dispatch(Kernel::AttentionMerge, rows as u32 * 16, 64, &[queries, work.partials, outputs],
+                                        Some((3, &params))).unwrap();
                                     e.buffer_barrier().unwrap();
                                 }
                             }
@@ -466,21 +294,12 @@ fn sequences_speculation_measure() {
         model.select(a).unwrap();
         let t = Instant::now();
         let mut out = vec![firsts[a]];
-        while out.len() < tokens {
-            let next = model.greedy(&[*out.last().unwrap()]).unwrap();
-            out.push(next);
-        }
+        while out.len() < tokens { let next = model.greedy(&[*out.last().unwrap()]).unwrap(); out.push(next); }
         alone_plain[a] = t.elapsed().as_secs_f64();
         reference.push(out);
     }
-    if !quick {
-        println!(
-            "SEQ_RUN plain_alone tps=[{:.2},{:.2}] one_after_the_other_tps={:.2}",
-            generated / alone_plain[0],
-            generated / alone_plain[1],
-            2.0 * generated / (alone_plain[0] + alone_plain[1])
-        );
-    }
+    if !quick { println!("SEQ_RUN plain_alone tps=[{:.2},{:.2}] one_after_the_other_tps={:.2}", generated / alone_plain[0],
+        generated / alone_plain[1], 2.0 * generated / (alone_plain[0] + alone_plain[1])); }
     let mut failures = Vec::new();
     let prompt_refs: Vec<&[u32]> = prompts.iter().map(Vec::as_slice).collect();
     for round in 0..rounds {
@@ -488,37 +307,24 @@ fn sequences_speculation_measure() {
         let t = Instant::now();
         let mut out = [vec![firsts[0]], vec![firsts[1]]];
         while out[0].len() < tokens {
-            let next = model
-                .step_sequences(&[(0, *out[0].last().unwrap()), (1, *out[1].last().unwrap())])
-                .unwrap();
+            let next = model.step_sequences(&[(0, *out[0].last().unwrap()), (1, *out[1].last().unwrap())]).unwrap();
             out[0].push(next[0]);
             out[1].push(next[1]);
         }
         let seconds = t.elapsed().as_secs_f64();
         // Quick: the plain parallel run is the reference (it equals each alone, checked elsewhere).
-        if reference.is_empty() {
-            reference = out.to_vec();
-        }
-        if out[..] != reference[..] {
-            failures.push(format!("round {round}: plain parallel IDs differ"));
-        }
-        println!(
-            "SEQ_RUN round={round} plain_parallel aggregate_tps={:.2}",
-            2.0 * generated / seconds
-        );
+        if reference.is_empty() { reference = out.to_vec(); }
+        if out[..] != reference[..] { failures.push(format!("round {round}: plain parallel IDs differ")); }
+        println!("SEQ_RUN round={round} plain_parallel aggregate_tps={:.2}", 2.0 * generated / seconds);
         // Each mode; the head once per draft vocabulary of `LWIE_SEQ_VOCABS`.
         let mut runs: Vec<(String, Option<String>)> = Vec::new();
         for mode in modes() {
             if mode == "mtp" {
                 match env::var("LWIE_SEQ_VOCABS") {
-                    Ok(list) => {
-                        runs.extend(list.split(',').map(|v| (mode.clone(), Some(v.to_string()))))
-                    }
+                    Ok(list) => runs.extend(list.split(',').map(|v| (mode.clone(), Some(v.to_string())))),
                     Err(_) => runs.push((mode, None)),
                 }
-            } else {
-                runs.push((mode, None));
-            }
+            } else { runs.push((mode, None)); }
         }
         for (mode, vocab) in runs {
             #[cfg(feature = "mtp")]
@@ -539,51 +345,27 @@ fn sequences_speculation_measure() {
                         let v: Vec<f64> = (0..5).map(|_| h.time(&mut model, p).unwrap()).collect();
                         median(&v).0
                     };
-                    let (vocab_ms, layer_ms, chain) = (
-                        part(Part::Vocab { variant: 0 }),
-                        part(Part::Layer),
-                        part(Part::Chain { variant: 0, k: 4 }),
-                    );
+                    let (vocab_ms, layer_ms, chain) = (part(Part::Vocab { variant: 0 }), part(Part::Layer), part(Part::Chain { variant: 0, k: 4 }));
                     println!("SEQ_DRAFT vocab={v} sequence={a} context={} subset={:?} build_ms={build_ms:.1} vocab_ms={vocab_ms:.3} \
                         layer_ms={layer_ms:.3} chain4_ms_per_token={:.3}", lens[a], head.as_ref().unwrap().vocab_state(), chain / 4.0);
                 }
             }
-            let mode = match &vocab {
-                Some(v) => format!("{mode}[{v}]"),
-                None => mode,
-            };
+            let mode = match &vocab { Some(v) => format!("{mode}[{v}]"), None => mode };
             back!();
             let now = (Duration::ZERO, Instant::now());
             #[cfg(feature = "mtp")]
-            let h = if mode.starts_with("mtp") {
-                head.as_mut()
-            } else {
-                None
-            };
+            let h = if mode.starts_with("mtp") { head.as_mut() } else { None };
             #[cfg(not(feature = "mtp"))]
             let h = None;
-            let run = speculate_from(
-                &mut model,
-                &prompt_refs,
-                &firsts,
-                &[now, now],
-                &[tokens, tokens],
-                u32::MAX,
-                h,
-            )
-            .unwrap();
+            let run = speculate_from(&mut model, &prompt_refs, &firsts, &[now, now], &[tokens, tokens], u32::MAX, h).unwrap();
             for a in 0..2 {
-                if run.joint.sequences[a].output != reference[a] {
-                    failures.push(format!("round {round} {mode} joint: sequence {a} differs"));
-                }
+                if run.joint.sequences[a].output != reference[a] { failures.push(format!("round {round} {mode} joint: sequence {a} differs")); }
             }
             println!("SEQ_RUN round={round} {mode}_parallel aggregate_tps={:.2} per_sequence_tps=[{:.2},{:.2}] lookup={:?} head={:?} \
                 rows={:?} drafted={:?} vocab={:?} vocab_build_ms={:.1}", 2.0 * generated / run.joint.joint.as_secs_f64(),
                 generated / run.joint.sequences[0].joint.as_secs_f64(), generated / run.joint.sequences[1].joint.as_secs_f64(),
                 run.lookup, run.head, run.rows, run.drafted, run.vocab, run.vocab_build.as_secs_f64() * 1e3);
-            if quick {
-                continue;
-            }
+            if quick { continue; }
             // Each alone, through the one-sequence loop.
             let mut seconds = [0.0; 2];
             for a in 0..2 {
@@ -596,33 +378,20 @@ fn sequences_speculation_measure() {
                     p.reserve(model.capacity());
                     p.observe(&prompts[a]);
                     p.observe(&[firsts[a]]);
-                    crate::speculate::generate(&mut model, &mut p, firsts[a], tokens, u32::MAX)
-                        .unwrap()
-                        .0
+                    crate::speculate::generate(&mut model, &mut p, firsts[a], tokens, u32::MAX).unwrap().0
                 } else {
                     #[cfg(feature = "mtp")]
                     {
                         let h = head.as_mut().unwrap();
                         h.select(a).unwrap();
-                        super::super::mtp::generate_mtp(
-                            &mut model,
-                            h,
-                            &prompts[a],
-                            firsts[a],
-                            tokens,
-                            u32::MAX,
-                            super::super::mtp::CatchUp::from_env().unwrap(),
-                        )
-                        .unwrap()
-                        .0
+                        super::super::mtp::generate_mtp(&mut model, h, &prompts[a], firsts[a], tokens, u32::MAX,
+                            super::super::mtp::CatchUp::from_env().unwrap()).unwrap().0
                     }
                     #[cfg(not(feature = "mtp"))]
                     unreachable!()
                 };
                 seconds[a] = t.elapsed().as_secs_f64();
-                if got != reference[a] {
-                    failures.push(format!("round {round} {mode} alone: sequence {a} differs"));
-                }
+                if got != reference[a] { failures.push(format!("round {round} {mode} alone: sequence {a} differs")); }
             }
             println!("SEQ_RUN round={round} {mode}_alone tps=[{:.2},{:.2}] one_after_the_other_tps={:.2}",
                 generated / seconds[0], generated / seconds[1], 2.0 * generated / (seconds[0] + seconds[1]));
@@ -648,30 +417,14 @@ fn speculative_head_only_drafts_the_prefix_carried_by_each_lane() {
     let plain = generate(&mut model, &prompts, &[32, 24], u32::MAX).unwrap();
     let stop = plain.sequences[0].output[8];
     let mut carried = 0;
-    for (limits, eos) in [
-        ([32, 24], u32::MAX),
-        ([1, 13], u32::MAX),
-        ([19, 1], u32::MAX),
-        ([32, 24], stop),
-        ([1, 1], u32::MAX),
-    ] {
-        let run =
-            generate_speculative(&mut model, &prompts, &limits, eos, Some(&mut head)).unwrap();
+    for (limits, eos) in [([32, 24], u32::MAX), ([1, 13], u32::MAX), ([19, 1], u32::MAX),
+                          ([32, 24], stop), ([1, 1], u32::MAX)] {
+        let run = generate_speculative(&mut model, &prompts, &limits, eos, Some(&mut head)).unwrap();
         for s in 0..2 {
             let ids = &plain.sequences[s].output[..limits[s]];
-            let n = ids
-                .iter()
-                .position(|&id| crate::qwen35::ends_generation(id, eos))
-                .map_or(ids.len(), |i| i + 1);
-            assert_eq!(
-                run.joint.sequences[s].output,
-                &ids[..n],
-                "lane {s}, limits {limits:?}"
-            );
-            assert_eq!(
-                run.drafted[s], run.head[s].1,
-                "unoffered drafts in lane {s}, limits {limits:?}"
-            );
+            let n = ids.iter().position(|&id| crate::qwen35::ends_generation(id, eos)).map_or(ids.len(), |i| i + 1);
+            assert_eq!(run.joint.sequences[s].output, &ids[..n], "lane {s}, limits {limits:?}");
+            assert_eq!(run.drafted[s], run.head[s].1, "unoffered drafts in lane {s}, limits {limits:?}");
             carried += run.head[s].1;
         }
     }
@@ -679,9 +432,6 @@ fn speculative_head_only_drafts_the_prefix_carried_by_each_lane() {
     let lookup = generate_speculative(&mut model, &prompts, &[15, 11], u32::MAX, None).unwrap();
     assert_eq!(lookup.drafted, [0, 0]);
     for (s, n) in [15, 11].into_iter().enumerate() {
-        assert_eq!(
-            lookup.joint.sequences[s].output,
-            &plain.sequences[s].output[..n]
-        );
+        assert_eq!(lookup.joint.sequences[s].output, &plain.sequences[s].output[..n]);
     }
 }

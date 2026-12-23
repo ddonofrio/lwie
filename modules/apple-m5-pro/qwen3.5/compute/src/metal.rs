@@ -1,7 +1,7 @@
 //! Host-side ABI for the first packed Metal kernel. No Metal device is opened here.
 
-use crate::q8::{Q8_BYTES, Q8_VALUES};
 use std::{io, mem::size_of};
+use crate::q8::{Q8_BYTES, Q8_VALUES};
 
 pub const Q8_MATVEC_SOURCE: &str = include_str!("q8_matvec.metal");
 pub const Q8_MATVEC_ENTRY: &str = "lwie_q8_matvec";
@@ -22,10 +22,7 @@ pub struct Q8Dispatch {
 impl Q8Dispatch {
     pub fn new(rows: usize, columns: usize) -> io::Result<Self> {
         fn invalid() -> io::Error {
-            io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "Invalid Metal Q8_0 matrix dimensions",
-            )
+            io::Error::new(io::ErrorKind::InvalidInput, "Invalid Metal Q8_0 matrix dimensions")
         }
 
         if rows == 0 || columns == 0 || columns % Q8_VALUES != 0 {
@@ -38,9 +35,7 @@ impl Q8Dispatch {
         Ok(Self {
             threadgroups,
             threads_per_group: ROWS_PER_GROUP * Q8_SIMD_WIDTH,
-            weights_bytes: rows
-                .checked_mul(blocks)
-                .and_then(|n| n.checked_mul(Q8_BYTES))
+            weights_bytes: rows.checked_mul(blocks).and_then(|n| n.checked_mul(Q8_BYTES))
                 .ok_or_else(invalid)?,
             input_bytes: columns.checked_mul(size_of::<f32>()).ok_or_else(invalid)?,
             output_bytes: rows.checked_mul(size_of::<f32>()).ok_or_else(invalid)?,
@@ -111,33 +106,13 @@ pub struct Slice {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Kernel {
-    Q8MatVec,
-    PrepareHeads,
-    Attention,
-    Convolution,
-    DeltaInputs,
-    DeltaStep,
-    DeltaOutput,
-    ResidualRms,
-    FfnGateUp,
-    Embedding,
-    ArgmaxTiles,
-    ArgmaxFinal,
-    #[cfg(feature = "batch-verify")]
-    Q8Two,
-    #[cfg(any(feature = "batch-verify", feature = "prefill-blocked"))]
-    Q8Four,
-    #[cfg(feature = "batch-verify")]
-    FfnTwo,
-    #[cfg(any(feature = "batch-verify", feature = "prefill-blocked"))]
-    FfnFour,
-    #[cfg(feature = "batch-verify")]
-    BatchStateCopy,
-    #[cfg(feature = "batch-verify")]
-    Q8Eight,
-    #[cfg(feature = "batch-verify")]
-    FfnEight,
+pub enum Kernel { Q8MatVec, PrepareHeads, Attention, Convolution, DeltaInputs, DeltaStep, DeltaOutput, ResidualRms, FfnGateUp, Embedding, ArgmaxTiles, ArgmaxFinal, #[cfg(feature = "batch-verify")] Q8Two,
+    #[cfg(any(feature = "batch-verify", feature = "prefill-blocked"))] Q8Four,
+    #[cfg(feature = "batch-verify")] FfnTwo,
+    #[cfg(any(feature = "batch-verify", feature = "prefill-blocked"))] FfnFour,
+    #[cfg(feature = "batch-verify")] BatchStateCopy,
+    #[cfg(feature = "batch-verify")] Q8Eight,
+    #[cfg(feature = "batch-verify")] FfnEight,
     #[cfg(feature = "prefill-blocked")]
     PrefillPack,
     #[cfg(feature = "prefill-blocked")]
@@ -164,47 +139,44 @@ pub enum Kernel {
     PrefillRms,
     #[cfg(feature = "prefill-blocked")]
     PrefillTileWide,
-    #[cfg(feature = "prefill-blocked")]
+    #[cfg(feature="prefill-blocked")]
     PrefillCacheLive,
-    #[cfg(feature = "prefill-blocked")]
+    #[cfg(feature="prefill-blocked")]
     PrefillEmbed,
-    #[cfg(feature = "prefill-blocked")]
+    #[cfg(feature="prefill-blocked")]
     PrefillEmbedNorm,
-    #[cfg(feature = "prefill-hybrid")]
+    #[cfg(feature="prefill-hybrid")]
     PrefillTileInterleaved,
-    #[cfg(feature = "prefill-fp16")]
+    #[cfg(feature="prefill-fp16")]
     PrefillHalfProjection,
-    #[cfg(feature = "prefill-fp16")]
-    PrefillHalfTile64,
-    #[cfg(feature = "prefill-fp16")]
-    PrefillHalfFfnRms,
-    #[cfg(feature = "prefill-fp16")]
-    PrefillHalfTile128x32,
-    #[cfg(feature = "prefill-fp16")]
+    #[cfg(feature="prefill-fp16")] PrefillHalfTile64,
+    #[cfg(feature="prefill-fp16")] PrefillHalfFfnRms,
+    #[cfg(feature="prefill-fp16")] PrefillHalfTile128x32,
+    #[cfg(feature="prefill-fp16")]
     PrefillHalfWeight,
-    #[cfg(feature = "prefill-fp16")]
+    #[cfg(feature="prefill-fp16")]
     PrefillHalfInput,
     #[cfg(feature = "prefill-fp16")]
     PrefillDictionaryInputs,
     #[cfg(feature = "prefill-fp16")]
     PrefillDictionaryScatter,
-    #[cfg(feature = "prefill-fp16")]
+    #[cfg(feature="prefill-fp16")]
     PrefillHalfUp,
-    #[cfg(feature = "prefill-fp16")]
+    #[cfg(feature="prefill-fp16")]
     PrefillHalfDeltaTwo,
     #[cfg(feature = "prefill-fp16")]
     PrefillHalfDeltaFour,
-    #[cfg(feature = "prefill-fp16")]
+    #[cfg(feature="prefill-fp16")]
     PrefillAttentionBlock,
-    #[cfg(feature = "prefill-fp16")]
+    #[cfg(feature="prefill-fp16")]
     PrefillAttentionBlockHalf,
-    #[cfg(feature = "prefill-fp16")]
+    #[cfg(feature="prefill-fp16")]
     PrefillAttentionBlockHalfHeadMajor,
-    #[cfg(feature = "prefill-fp16")]
+    #[cfg(feature="prefill-fp16")]
     PrefillAttentionBlockHalfRegisters,
-    #[cfg(feature = "prefill-blocked")]
+    #[cfg(feature="prefill-blocked")]
     PrefillAttentionPair,
-    #[cfg(feature = "prefill-blocked")]
+    #[cfg(feature="prefill-blocked")]
     PrefillAttentionPairHalf,
     #[cfg(feature = "vocab-prune")]
     VocabNorm,
@@ -242,17 +214,9 @@ pub enum Kernel {
     AttentionChunksSplitF16,
     #[cfg(feature = "attention-chunked")]
     AttentionMergeSplit,
-    #[cfg(all(
-        feature = "sequences",
-        feature = "attention-chunked",
-        feature = "kv-fp16"
-    ))]
+    #[cfg(all(feature = "sequences", feature = "attention-chunked", feature = "kv-fp16"))]
     AttentionChunksSplitF16Pair,
-    #[cfg(all(
-        feature = "sequences",
-        feature = "attention-chunked",
-        feature = "kv-fp16"
-    ))]
+    #[cfg(all(feature = "sequences", feature = "attention-chunked", feature = "kv-fp16"))]
     AttentionMergeSplitPair,
     /// The matrix reader's span kernel for 8, 16 or 32 query rows (up to 2,
     /// 4 or 8 positions), and its merge.
@@ -351,12 +315,7 @@ pub enum SpecLayout {
 /// Positions computed by one pass over the weights.
 #[cfg(feature = "speculative")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum SpecWidth {
-    Two,
-    Four,
-    Eight,
-    Sixteen,
-}
+pub enum SpecWidth { Two, Four, Eight, Sixteen }
 
 #[cfg(feature = "speculative")]
 pub const SPEC_SOURCE: &str = include_str!("spec_q8.metal");
@@ -364,9 +323,7 @@ pub const SPEC_SOURCE: &str = include_str!("spec_q8.metal");
 #[cfg(feature = "speculative")]
 impl SpecLayout {
     pub const ALL: [Self; 4] = [Self::RowBlocks, Self::GateUp, Self::DownTile, Self::Vocab];
-    pub(crate) const fn index(self) -> usize {
-        self as usize
-    }
+    pub(crate) const fn index(self) -> usize { self as usize }
     pub(crate) const fn template(self) -> &'static str {
         match self {
             Self::RowBlocks => "lwie_spec_rows",
@@ -380,42 +337,18 @@ impl SpecLayout {
 #[cfg(feature = "speculative")]
 impl SpecWidth {
     pub const ALL: [Self; 4] = [Self::Two, Self::Four, Self::Eight, Self::Sixteen];
-    pub(crate) const fn index(self) -> usize {
-        self as usize
-    }
-    pub const fn positions(self) -> usize {
-        2 << self.index()
-    }
+    pub(crate) const fn index(self) -> usize { self as usize }
+    pub const fn positions(self) -> usize { 2 << self.index() }
 }
 
 /// Entry points of the multi-position projections, by layout then width.
 /// `spec_q8::instances` instantiates each with its shape from `spec_q8::SHAPES`.
 #[cfg(feature = "speculative")]
 pub(crate) const SPEC_ENTRIES: [[&str; 4]; 4] = [
-    [
-        "lwie_spec_rows_2",
-        "lwie_spec_rows_4",
-        "lwie_spec_rows_8",
-        "lwie_spec_rows_16",
-    ],
-    [
-        "lwie_spec_gate_up_2",
-        "lwie_spec_gate_up_4",
-        "lwie_spec_gate_up_8",
-        "lwie_spec_gate_up_16",
-    ],
-    [
-        "lwie_spec_down_2",
-        "lwie_spec_down_4",
-        "lwie_spec_down_8",
-        "lwie_spec_down_16",
-    ],
-    [
-        "lwie_spec_vocab_2",
-        "lwie_spec_vocab_4",
-        "lwie_spec_vocab_8",
-        "lwie_spec_vocab_16",
-    ],
+    ["lwie_spec_rows_2", "lwie_spec_rows_4", "lwie_spec_rows_8", "lwie_spec_rows_16"],
+    ["lwie_spec_gate_up_2", "lwie_spec_gate_up_4", "lwie_spec_gate_up_8", "lwie_spec_gate_up_16"],
+    ["lwie_spec_down_2", "lwie_spec_down_4", "lwie_spec_down_8", "lwie_spec_down_16"],
+    ["lwie_spec_vocab_2", "lwie_spec_vocab_4", "lwie_spec_vocab_8", "lwie_spec_vocab_16"],
 ];
 
 /// Adapter contract for a serial Metal compute encoder. Set only the supplied
@@ -429,9 +362,7 @@ pub trait Encoder {
     /// Return true when the next full up projection will also produce
     /// the activation, in the up plane ready for the down projection.
     #[cfg(feature = "prefill-blocked")]
-    fn fuse_prefill_up(&mut self, _gate: Slice) -> bool {
-        false
-    }
+    fn fuse_prefill_up(&mut self, _gate: Slice) -> bool { false }
 
     /// Stage the full feed-forward norm directly into the half input.
     /// The bindings are hidden, residual, RMS weight and logical norm.
@@ -448,41 +379,23 @@ pub trait Encoder {
     /// Project the immutable first recurrent input through a bounded
     /// dictionary. A false result leaves the regular projections to the caller.
     #[cfg(feature = "prefill-fp16")]
-    fn project_first_recurrent(
-        &mut self,
-        _weights: [Slice; 2],
-        _norm: Slice,
-        _dense: [Slice; 2],
-        _temporary: [Slice; 2],
-        _tokens: &[u32],
-    ) -> io::Result<bool> {
-        Ok(false)
-    }
+    fn project_first_recurrent(&mut self, _weights: [Slice; 2], _norm: Slice,
+        _dense: [Slice; 2], _temporary: [Slice; 2], _tokens: &[u32],
+    ) -> io::Result<bool> { Ok(false) }
 
     fn dispatch(
-        &mut self,
-        kernel: Kernel,
-        threadgroups: u32,
-        threads_per_group: u32,
-        buffers: &[Slice],
-        inline: Option<(usize, &[u8])>,
+        &mut self, kernel: Kernel, threadgroups: u32, threads_per_group: u32,
+        buffers: &[Slice], inline: Option<(usize, &[u8])>,
     ) -> io::Result<()>;
     fn buffer_barrier(&mut self) -> io::Result<()>;
 }
 
-pub(crate) fn project_q8(
-    encoder: &mut impl Encoder,
-    shape: &Q8Dispatch,
-    weights: Slice,
-    input: Slice,
-    result: Slice,
-) -> io::Result<()> {
+pub(crate) fn project_q8(encoder: &mut impl Encoder, shape: &Q8Dispatch, weights: Slice, input: Slice, result: Slice)
+    -> io::Result<()>
+{
     encoder.dispatch(
-        Kernel::Q8MatVec,
-        shape.threadgroups,
-        shape.threads_per_group,
-        &[weights, input, result],
-        Some((3, &shape.params_bytes())),
+        Kernel::Q8MatVec, shape.threadgroups, shape.threads_per_group,
+        &[weights, input, result], Some((3, &shape.params_bytes())),
     )
 }
 

@@ -22,37 +22,21 @@
 use std::io;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct Accepted {
-    pub keep: usize,
-    pub next: u32,
-}
+pub struct Accepted { pub keep: usize, pub next: u32 }
 
-fn invalid(message: &str) -> io::Error {
-    io::Error::new(io::ErrorKind::InvalidInput, message)
-}
+fn invalid(message: &str) -> io::Error { io::Error::new(io::ErrorKind::InvalidInput, message) }
 
 /// Apply the rule above. `output` holds one model token per pass position,
 /// so `output.len()` is the width the pass computed. A pass with no anchor,
 /// or with more IDs than the pass computed (a proposal longer than the pass
 /// allows), or fewer, is an error.
 pub fn agreement(pass: &[u32], output: &[u32]) -> io::Result<Accepted> {
-    if pass.is_empty() {
-        return Err(invalid("A pass consumes at least its anchor"));
-    }
+    if pass.is_empty() { return Err(invalid("A pass consumes at least its anchor")); }
     if pass.len() != output.len() {
-        return Err(invalid(
-            "A pass yields exactly one model token per consumed ID",
-        ));
+        return Err(invalid("A pass yields exactly one model token per consumed ID"));
     }
-    let keep = 1 + pass[1..]
-        .iter()
-        .zip(output)
-        .take_while(|(proposal, model)| proposal == model)
-        .count();
-    Ok(Accepted {
-        keep,
-        next: output[keep - 1],
-    })
+    let keep = 1 + pass[1..].iter().zip(output).take_while(|(proposal, model)| proposal == model).count();
+    Ok(Accepted { keep, next: output[keep - 1] })
 }
 
 #[cfg(test)]
@@ -64,71 +48,36 @@ mod tests {
 
     #[test]
     fn no_proposal_is_a_single_step() {
-        assert_eq!(
-            agreement(&[88557], &[175891]).unwrap(),
-            Accepted {
-                keep: 1,
-                next: 175891
-            }
-        );
+        assert_eq!(agreement(&[88557], &[175891]).unwrap(), Accepted { keep: 1, next: 175891 });
     }
 
     #[test]
     fn every_proposal_accepted_emits_the_token_after_the_last() {
         let pass = [88557, 175891, 71349, 11];
-        assert_eq!(
-            agreement(&pass, &OUT).unwrap(),
-            Accepted { keep: 4, next: 874 }
-        );
+        assert_eq!(agreement(&pass, &OUT).unwrap(), Accepted { keep: 4, next: 874 });
     }
 
     #[test]
     fn first_proposal_rejected_keeps_only_the_anchor() {
         let pass = [88557, 220, 71349, 11];
-        assert_eq!(
-            agreement(&pass, &OUT).unwrap(),
-            Accepted {
-                keep: 1,
-                next: 175891
-            }
-        );
+        assert_eq!(agreement(&pass, &OUT).unwrap(), Accepted { keep: 1, next: 175891 });
     }
 
     #[test]
     fn rejection_in_the_middle_discards_everything_after_it() {
-        assert_eq!(
-            agreement(&[88557, 175891, 220, 11], &OUT).unwrap(),
-            Accepted {
-                keep: 2,
-                next: 71349
-            }
-        );
-        assert_eq!(
-            agreement(&[88557, 175891, 71349, 220], &OUT).unwrap(),
-            Accepted { keep: 3, next: 11 }
-        );
+        assert_eq!(agreement(&[88557, 175891, 220, 11], &OUT).unwrap(), Accepted { keep: 2, next: 71349 });
+        assert_eq!(agreement(&[88557, 175891, 71349, 220], &OUT).unwrap(), Accepted { keep: 3, next: 11 });
         // A later proposal that happens to match does not revive a rejected one.
-        assert_eq!(
-            agreement(&[88557, 220, 71349, 11], &[175891, 9, 9, 9]).unwrap(),
-            Accepted {
-                keep: 1,
-                next: 175891
-            }
-        );
+        assert_eq!(agreement(&[88557, 220, 71349, 11], &[175891, 9, 9, 9]).unwrap(),
+            Accepted { keep: 1, next: 175891 });
     }
 
     #[test]
     fn widths_other_than_powers_of_two_work() {
-        assert_eq!(
-            agreement(&[5, 6, 7], &[6, 7, 8]).unwrap(),
-            Accepted { keep: 3, next: 8 }
-        );
+        assert_eq!(agreement(&[5, 6, 7], &[6, 7, 8]).unwrap(), Accepted { keep: 3, next: 8 });
         let pass: Vec<u32> = (0..16).collect();
         let out: Vec<u32> = (1..17).collect();
-        assert_eq!(
-            agreement(&pass, &out).unwrap(),
-            Accepted { keep: 16, next: 16 }
-        );
+        assert_eq!(agreement(&pass, &out).unwrap(), Accepted { keep: 16, next: 16 });
     }
 
     #[test]

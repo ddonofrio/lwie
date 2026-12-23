@@ -30,9 +30,7 @@ pub struct NoProposer;
 
 impl Proposer for NoProposer {
     fn observe(&mut self, _ids: &[u32]) {}
-    fn propose(&mut self, _max: usize, out: &mut Vec<u32>) {
-        out.clear();
-    }
+    fn propose(&mut self, _max: usize, out: &mut Vec<u32>) { out.clear(); }
 }
 
 /// Which earlier occurrence of the matched suffix supplies the continuation
@@ -58,13 +56,7 @@ pub struct SuffixConfig {
 
 impl Default for SuffixConfig {
     /// Propose up to twice the match length from the latest occurrence.
-    fn default() -> Self {
-        Self {
-            min_match: 1,
-            alpha: 2.0,
-            choice: Choice::Recent,
-        }
-    }
+    fn default() -> Self { Self { min_match: 1, alpha: 2.0, choice: Choice::Recent } }
 }
 
 /// Longest match lengths the index distinguishes. A longer match counts as
@@ -78,15 +70,9 @@ const NONE: u32 = u32::MAX;
 #[derive(Default)]
 struct Identity(u64);
 impl Hasher for Identity {
-    fn finish(&self) -> u64 {
-        self.0
-    }
-    fn write(&mut self, _: &[u8]) {
-        unreachable!("keys are u64")
-    }
-    fn write_u64(&mut self, value: u64) {
-        self.0 = value;
-    }
+    fn finish(&self) -> u64 { self.0 }
+    fn write(&mut self, _: &[u8]) { unreachable!("keys are u64") }
+    fn write_u64(&mut self, value: u64) { self.0 = value; }
 }
 
 fn mix(mut x: u64) -> u64 {
@@ -120,15 +106,8 @@ pub struct SuffixLookup {
 
 impl SuffixLookup {
     pub fn new(config: SuffixConfig) -> Self {
-        Self {
-            config,
-            tokens: Vec::new(),
-            hashes: [0; MAX_MATCH],
-            latest: HashMap::default(),
-            chain: Vec::new(),
-            candidates: Vec::new(),
-            tally: Vec::new(),
-        }
+        Self { config, tokens: Vec::new(), hashes: [0; MAX_MATCH], latest: HashMap::default(),
+            chain: Vec::new(), candidates: Vec::new(), tally: Vec::new() }
     }
 
     /// Make room for `tokens` more observed IDs, so that the index does not
@@ -139,9 +118,7 @@ impl SuffixLookup {
         self.latest.reserve(tokens * MAX_MATCH);
     }
 
-    fn key(k: usize, hash: u64) -> u64 {
-        mix(hash ^ (k as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15))
-    }
+    fn key(k: usize, hash: u64) -> u64 { mix(hash ^ (k as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15)) }
 
     fn push(&mut self, id: u32) {
         let end = self.tokens.len();
@@ -149,14 +126,9 @@ impl SuffixLookup {
         self.chain.resize(self.chain.len() + MAX_MATCH, NONE);
         let mut hash = 0u64;
         for k in 1..=MAX_MATCH.min(end + 1) {
-            hash = mix(hash
-                .wrapping_add(u64::from(self.tokens[end + 1 - k]))
-                .wrapping_add(k as u64));
+            hash = mix(hash.wrapping_add(u64::from(self.tokens[end + 1 - k])).wrapping_add(k as u64));
             self.hashes[k - 1] = hash;
-            let previous = self
-                .latest
-                .insert(Self::key(k, hash), end as u32)
-                .unwrap_or(NONE);
+            let previous = self.latest.insert(Self::key(k, hash), end as u32).unwrap_or(NONE);
             self.chain[end * MAX_MATCH + k - 1] = previous;
         }
     }
@@ -171,9 +143,7 @@ impl SuffixLookup {
             while at != NONE {
                 let end = at as usize;
                 at = self.chain[end * MAX_MATCH + k - 1];
-                if end + 1 >= k && self.tokens[end + 1 - k..=end] == *suffix {
-                    return Some(end);
-                }
+                if end + 1 >= k && self.tokens[end + 1 - k..=end] == *suffix { return Some(end); }
             }
             None
         })
@@ -185,11 +155,7 @@ impl SuffixLookup {
         let (mut low, mut high) = (0, MAX_MATCH.min(self.tokens.len().saturating_sub(1)));
         while low < high {
             let mid = (low + high).div_ceil(2);
-            if self.occurrences(mid).next().is_some() {
-                low = mid
-            } else {
-                high = mid - 1
-            }
+            if self.occurrences(mid).next().is_some() { low = mid } else { high = mid - 1 }
         }
         low
     }
@@ -199,53 +165,30 @@ impl SuffixLookup {
     /// continues a periodic sequence the way an overlapping LZ77 copy does.
     fn after(&self, end: usize, j: usize, out: &[u32]) -> u32 {
         let index = end + 1 + j;
-        self.tokens
-            .get(index)
-            .copied()
-            .unwrap_or_else(|| out[index - self.tokens.len()])
+        self.tokens.get(index).copied().unwrap_or_else(|| out[index - self.tokens.len()])
     }
 }
 
 impl Proposer for SuffixLookup {
-    fn observe(&mut self, ids: &[u32]) {
-        for &id in ids {
-            self.push(id);
-        }
-    }
+    fn observe(&mut self, ids: &[u32]) { for &id in ids { self.push(id); } }
 
     fn propose(&mut self, max: usize, out: &mut Vec<u32>) {
         out.clear();
-        if self.tokens.is_empty() {
-            return;
-        }
+        if self.tokens.is_empty() { return; }
         let matched = self.match_len();
-        if matched == 0 || matched < self.config.min_match {
-            return;
-        }
+        if matched == 0 || matched < self.config.min_match { return; }
         let budget = max.min((self.config.alpha * matched as f64).floor() as usize);
-        if budget == 0 {
-            return;
-        }
+        if budget == 0 { return; }
         match self.config.choice {
             Choice::Recent => {
-                let end = self
-                    .occurrences(matched)
-                    .next()
-                    .expect("a match has an occurrence");
-                for j in 0..budget {
-                    let id = self.after(end, j, out);
-                    out.push(id);
-                }
+                let end = self.occurrences(matched).next().expect("a match has an occurrence");
+                for j in 0..budget { let id = self.after(end, j, out); out.push(id); }
             }
             Choice::Frequent => {
                 let mut candidates = std::mem::take(&mut self.candidates);
                 let mut tally = std::mem::take(&mut self.tally);
                 candidates.clear();
-                candidates.extend(
-                    self.occurrences(matched)
-                        .take(MAX_OCCURRENCES)
-                        .map(|e| e as u32),
-                );
+                candidates.extend(self.occurrences(matched).take(MAX_OCCURRENCES).map(|e| e as u32));
                 for j in 0..budget {
                     // Tally in order of first appearance; candidates are latest
                     // first, so the first strict maximum wins ties.
@@ -258,11 +201,7 @@ impl Proposer for SuffixLookup {
                         }
                     }
                     let mut best = tally[0];
-                    for &entry in &tally[1..] {
-                        if entry.1 > best.1 {
-                            best = entry;
-                        }
-                    }
+                    for &entry in &tally[1..] { if entry.1 > best.1 { best = entry; } }
                     let id = best.0;
                     candidates.retain(|&e| self.after(e as usize, j, out) == id);
                     out.push(id);
@@ -285,11 +224,7 @@ mod tests {
     }
 
     fn lookup(min_match: usize, alpha: f64, choice: Choice, history: &[u32]) -> SuffixLookup {
-        let mut p = SuffixLookup::new(SuffixConfig {
-            min_match,
-            alpha,
-            choice,
-        });
+        let mut p = SuffixLookup::new(SuffixConfig { min_match, alpha, choice });
         p.observe(history);
         p
     }
@@ -313,12 +248,7 @@ mod tests {
     #[test]
     fn the_longer_match_wins_over_a_more_recent_shorter_one() {
         // [7, 3] last occurred followed by 8, but [6, 7, 3] occurred earlier followed by 4.
-        let mut p = lookup(
-            1,
-            10.0,
-            Choice::Recent,
-            &[6, 7, 3, 4, 0, 7, 3, 8, 0, 6, 7, 3],
-        );
+        let mut p = lookup(1, 10.0, Choice::Recent, &[6, 7, 3, 4, 0, 7, 3, 8, 0, 6, 7, 3]);
         assert_eq!(p.match_len(), 3);
         assert_eq!(proposal(&mut p, 1), [4]);
     }
@@ -326,10 +256,7 @@ mod tests {
     #[test]
     fn the_gate_declines_short_matches() {
         let history = [1, 2, 5, 3, 2];
-        assert_eq!(
-            proposal(&mut lookup(1, 10.0, Choice::Recent, &history), 4),
-            [5, 3, 2, 5]
-        );
+        assert_eq!(proposal(&mut lookup(1, 10.0, Choice::Recent, &history), 4), [5, 3, 2, 5]);
         assert!(proposal(&mut lookup(2, 10.0, Choice::Recent, &history), 4).is_empty());
         // No earlier occurrence at all.
         assert!(proposal(&mut lookup(1, 10.0, Choice::Recent, &[1, 2, 3]), 4).is_empty());
@@ -339,22 +266,10 @@ mod tests {
     #[test]
     fn the_proposal_length_grows_with_the_match() {
         let history = [1, 2, 3, 4, 5, 6, 7, 8, 1, 2, 3];
-        assert_eq!(
-            proposal(&mut lookup(1, 1.0, Choice::Recent, &history), 8),
-            [4, 5, 6]
-        );
-        assert_eq!(
-            proposal(&mut lookup(1, 0.5, Choice::Recent, &history), 8),
-            [4]
-        );
-        assert_eq!(
-            proposal(&mut lookup(1, 2.0, Choice::Recent, &history), 8),
-            [4, 5, 6, 7, 8, 1]
-        );
-        assert_eq!(
-            proposal(&mut lookup(1, 2.0, Choice::Recent, &history), 2),
-            [4, 5]
-        );
+        assert_eq!(proposal(&mut lookup(1, 1.0, Choice::Recent, &history), 8), [4, 5, 6]);
+        assert_eq!(proposal(&mut lookup(1, 0.5, Choice::Recent, &history), 8), [4]);
+        assert_eq!(proposal(&mut lookup(1, 2.0, Choice::Recent, &history), 8), [4, 5, 6, 7, 8, 1]);
+        assert_eq!(proposal(&mut lookup(1, 2.0, Choice::Recent, &history), 2), [4, 5]);
         assert!(proposal(&mut lookup(1, 2.0, Choice::Recent, &history), 0).is_empty());
     }
 
@@ -370,20 +285,11 @@ mod tests {
     fn recent_and_frequent_settle_disagreement_differently() {
         // The longest match is [1, 2]: followed by 3 twice, then by 4 most recently.
         let history = [1, 2, 3, 7, 1, 2, 3, 8, 1, 2, 4, 9, 1, 2];
-        assert_eq!(
-            proposal(&mut lookup(1, 1.0, Choice::Recent, &history), 1),
-            [4]
-        );
-        assert_eq!(
-            proposal(&mut lookup(1, 1.0, Choice::Frequent, &history), 1),
-            [3]
-        );
+        assert_eq!(proposal(&mut lookup(1, 1.0, Choice::Recent, &history), 1), [4]);
+        assert_eq!(proposal(&mut lookup(1, 1.0, Choice::Frequent, &history), 1), [3]);
         // A tie goes to the latest occurrence.
         let history = [1, 2, 3, 7, 1, 2, 4, 8, 1, 2];
-        assert_eq!(
-            proposal(&mut lookup(1, 1.0, Choice::Frequent, &history), 1),
-            [4]
-        );
+        assert_eq!(proposal(&mut lookup(1, 1.0, Choice::Frequent, &history), 1), [4]);
     }
 
     #[test]
@@ -391,24 +297,15 @@ mod tests {
         // The longest match is [1]: "1 2 3" twice, "1 2 5" once, "1 7 7" once (latest).
         // Votes: 2 (3 of 4), then among those three: 3 (2 of 3).
         let history = [1, 2, 3, 10, 1, 2, 3, 11, 1, 2, 5, 12, 1, 7, 7, 13, 1];
-        assert_eq!(
-            proposal(&mut lookup(1, 10.0, Choice::Frequent, &history), 2),
-            [2, 3]
-        );
+        assert_eq!(proposal(&mut lookup(1, 10.0, Choice::Frequent, &history), 2), [2, 3]);
     }
 
     #[test]
     fn observing_in_pieces_equals_observing_at_once() {
         let history: Vec<u32> = (0..400).map(|i| (i * i % 37) as u32).collect();
         let mut whole = lookup(1, 1.0, Choice::Frequent, &history);
-        let mut pieces = SuffixLookup::new(SuffixConfig {
-            min_match: 1,
-            alpha: 1.0,
-            choice: Choice::Frequent,
-        });
-        for chunk in history.chunks(7) {
-            pieces.observe(chunk);
-        }
+        let mut pieces = SuffixLookup::new(SuffixConfig { min_match: 1, alpha: 1.0, choice: Choice::Frequent });
+        for chunk in history.chunks(7) { pieces.observe(chunk); }
         assert_eq!(whole.match_len(), pieces.match_len());
         assert_eq!(proposal(&mut whole, 8), proposal(&mut pieces, 8));
     }
@@ -416,19 +313,14 @@ mod tests {
     #[test]
     fn match_length_agrees_with_a_brute_force_search() {
         // A small alphabet makes many repeats; compare at every prefix.
-        let history: Vec<u32> = (0..300u32)
-            .map(|i| (i.wrapping_mul(2_654_435_761) >> 13) % 3)
-            .collect();
+        let history: Vec<u32> = (0..300u32).map(|i| (i.wrapping_mul(2_654_435_761) >> 13) % 3).collect();
         let mut p = SuffixLookup::new(SuffixConfig::default());
         for end in 0..history.len() {
             p.observe(&history[end..=end]);
             let seen = &history[..=end];
-            let brute = (0..=MAX_MATCH.min(end))
-                .rev()
-                .find(|&k| {
-                    k == 0 || (k - 1..end).any(|e| seen[e + 1 - k..=e] == seen[end + 1 - k..])
-                })
-                .unwrap();
+            let brute = (0..=MAX_MATCH.min(end)).rev().find(|&k| {
+                k == 0 || (k - 1..end).any(|e| seen[e + 1 - k..=e] == seen[end + 1 - k..])
+            }).unwrap();
             assert_eq!(p.match_len(), brute, "prefix ending at {end}");
         }
     }

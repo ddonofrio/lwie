@@ -1,8 +1,4 @@
-use lwie::{
-    decode_workspace::DecodeWorkspace,
-    ffn::reference_row,
-    q8::{Q8Row, Q8_BYTES},
-};
+use lwie::{decode_workspace::DecodeWorkspace, ffn::reference_row, q8::{Q8Row, Q8_BYTES}};
 
 fn packed(code: i8, half_scale: u16) -> [u8; Q8_BYTES] {
     let mut row = [code as u8; Q8_BYTES];

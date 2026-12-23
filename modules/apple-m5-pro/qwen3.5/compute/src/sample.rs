@@ -41,9 +41,7 @@ pub struct Params {
     pub seed: u64,
 }
 
-fn invalid(message: impl Into<String>) -> io::Error {
-    io::Error::new(io::ErrorKind::InvalidInput, message.into())
-}
+fn invalid(message: impl Into<String>) -> io::Error { io::Error::new(io::ErrorKind::InvalidInput, message.into()) }
 
 impl Params {
     /// The recommended parameters of Tesslate/OmniCoder-9B's model card
@@ -51,79 +49,40 @@ impl Params {
     /// are also Qwen/Qwen3.5-9B's for thinking on precise coding tasks
     /// (with min-p 0 and repetition penalty 1). Penalties stay off.
     pub fn recommended(seed: u64) -> Self {
-        Self {
-            temperature: 0.6,
-            top_k: 20,
-            top_p: 0.95,
-            min_p: 0.0,
-            presence_penalty: 0.0,
-            frequency_penalty: 0.0,
-            repeat_penalty: 1.0,
-            penalty_last_n: 64,
-            seed,
-        }
+        Self { temperature: 0.6, top_k: 20, top_p: 0.95, min_p: 0.0, presence_penalty: 0.0,
+            frequency_penalty: 0.0, repeat_penalty: 1.0, penalty_last_n: 64, seed }
     }
 
     pub fn penalized(&self) -> bool {
         self.penalty_last_n > 0
-            && (self.presence_penalty != 0.0
-                || self.frequency_penalty != 0.0
-                || self.repeat_penalty != 1.0)
+            && (self.presence_penalty != 0.0 || self.frequency_penalty != 0.0 || self.repeat_penalty != 1.0)
     }
 
     /// Candidates the selection must return for the chain to be exact.
     pub fn candidates(&self) -> usize {
-        self.top_k
-            + if self.penalized() {
-                self.penalty_last_n
-            } else {
-                0
-            }
+        self.top_k + if self.penalized() { self.penalty_last_n } else { 0 }
     }
 
     /// Seeds of the decode step's first selection: four, as greedy selection
     /// takes, when [`partial_survivors`] can often settle the chain from
     /// them; all the candidates when it never can.
     pub fn first_seeds(&self) -> usize {
-        if self.penalized() || self.top_p >= 1.0 {
-            self.candidates()
-        } else {
-            self.candidates().min(4)
-        }
+        if self.penalized() || self.top_p >= 1.0 { self.candidates() } else { self.candidates().min(4) }
     }
 
     pub fn validate(&self) -> io::Result<()> {
-        let finite = [
-            self.temperature,
-            self.top_p,
-            self.min_p,
-            self.presence_penalty,
-            self.frequency_penalty,
-            self.repeat_penalty,
-        ]
-        .iter()
-        .all(|v| v.is_finite());
-        if !finite {
-            return Err(invalid("Sampling parameters must be finite"));
-        }
-        if self.top_k == 0 {
-            return Err(invalid("top_k must be at least 1"));
-        }
+        let finite = [self.temperature, self.top_p, self.min_p, self.presence_penalty, self.frequency_penalty,
+            self.repeat_penalty].iter().all(|v| v.is_finite());
+        if !finite { return Err(invalid("Sampling parameters must be finite")); }
+        if self.top_k == 0 { return Err(invalid("top_k must be at least 1")); }
         if self.penalized() && self.penalty_last_n > MAX_PENALTY_WINDOW {
-            return Err(invalid(format!(
-                "penalty_last_n must be at most {MAX_PENALTY_WINDOW}"
-            )));
+            return Err(invalid(format!("penalty_last_n must be at most {MAX_PENALTY_WINDOW}")));
         }
-        if self.presence_penalty < 0.0 || self.frequency_penalty < 0.0 || self.repeat_penalty < 1.0
-        {
-            return Err(invalid(
-                "Penalties may only lower scores: presence and frequency >= 0, repeat >= 1",
-            ));
+        if self.presence_penalty < 0.0 || self.frequency_penalty < 0.0 || self.repeat_penalty < 1.0 {
+            return Err(invalid("Penalties may only lower scores: presence and frequency >= 0, repeat >= 1"));
         }
         if self.candidates() > MAX_CANDIDATES {
-            return Err(invalid(format!(
-                "top_k plus the penalty window must be at most {MAX_CANDIDATES}"
-            )));
+            return Err(invalid(format!("top_k plus the penalty window must be at most {MAX_CANDIDATES}")));
         }
         Ok(())
     }
@@ -135,33 +94,13 @@ impl Params {
         let mut params = Self::recommended(0);
         for item in text.split(',').map(str::trim).filter(|s| !s.is_empty()) {
             match item {
-                "recommended" => {
-                    params = Self {
-                        seed: params.seed,
-                        ..Self::recommended(0)
-                    };
-                    continue;
-                }
-                "greedy" => {
-                    params.temperature = 0.0;
-                    params.top_k = 1;
-                    continue;
-                }
+                "recommended" => { params = Self { seed: params.seed, ..Self::recommended(0) }; continue; }
+                "greedy" => { params.temperature = 0.0; params.top_k = 1; continue; }
                 _ => {}
             }
-            let (key, value) = item
-                .split_once('=')
-                .ok_or_else(|| invalid(format!("Unknown sampling setting {item}")))?;
-            let float = || {
-                value
-                    .parse::<f32>()
-                    .map_err(|_| invalid(format!("Bad value for {key}")))
-            };
-            let count = || {
-                value
-                    .parse::<usize>()
-                    .map_err(|_| invalid(format!("Bad value for {key}")))
-            };
+            let (key, value) = item.split_once('=').ok_or_else(|| invalid(format!("Unknown sampling setting {item}")))?;
+            let float = || value.parse::<f32>().map_err(|_| invalid(format!("Bad value for {key}")));
+            let count = || value.parse::<usize>().map_err(|_| invalid(format!("Bad value for {key}")));
             match key {
                 "temp" | "temperature" => params.temperature = float()?,
                 "top_k" => params.top_k = count()?,
@@ -197,13 +136,8 @@ fn order(a: &Candidate, b: &Candidate) -> std::cmp::Ordering {
 pub fn top(mut scores: Vec<Candidate>, n: usize) -> Vec<Candidate> {
     scores.retain(|c| !c.1.is_nan());
     let n = n.min(scores.len());
-    if n == 0 {
-        return Vec::new();
-    }
-    if n < scores.len() {
-        scores.select_nth_unstable_by(n - 1, order);
-        scores.truncate(n);
-    }
+    if n == 0 { return Vec::new(); }
+    if n < scores.len() { scores.select_nth_unstable_by(n - 1, order); scores.truncate(n); }
     scores.sort_unstable_by(order);
     scores
 }
@@ -223,25 +157,14 @@ pub fn uniform(seed: u64, position: u64) -> f64 {
 /// Counts of each ID in the last `penalty_last_n` IDs of `history`.
 fn window(params: &Params, history: &[u32]) -> HashMap<u32, i32> {
     let mut counts = HashMap::new();
-    for &id in &history[history.len().saturating_sub(params.penalty_last_n)..] {
-        *counts.entry(id).or_insert(0) += 1;
-    }
+    for &id in &history[history.len().saturating_sub(params.penalty_last_n)..] { *counts.entry(id).or_insert(0) += 1; }
     counts
 }
 
 /// llama.cpp's penalty arithmetic on one score.
 fn penalize(params: &Params, logit: f32, count: i32) -> f32 {
-    let mut l = if logit <= 0.0 {
-        logit * params.repeat_penalty
-    } else {
-        logit / params.repeat_penalty
-    };
-    l -= count as f32 * params.frequency_penalty
-        + if count > 0 {
-            params.presence_penalty
-        } else {
-            0.0
-        };
+    let mut l = if logit <= 0.0 { logit * params.repeat_penalty } else { logit / params.repeat_penalty };
+    l -= count as f32 * params.frequency_penalty + if count > 0 { params.presence_penalty } else { 0.0 };
     l
 }
 
@@ -253,39 +176,23 @@ fn survivors(params: &Params, candidates: &[Candidate], history: &[u32]) -> Vec<
     if params.penalized() {
         let counts = window(params, history);
         for c in &mut cur {
-            if let Some(&n) = counts.get(&c.0) {
-                c.1 = penalize(params, c.1, n);
-            }
+            if let Some(&n) = counts.get(&c.0) { c.1 = penalize(params, c.1, n); }
         }
         cur.sort_by(order);
     }
     cur.truncate(params.top_k);
-    if cur.is_empty() {
-        return cur;
-    }
+    if cur.is_empty() { return cur; }
     if params.top_p < 1.0 {
         // llama_sampler_softmax_impl then the cumulative walk, in f32.
         let max = cur[0].1;
         let mut sum = 0.0f32;
-        let mut p: Vec<f32> = cur
-            .iter()
-            .map(|c| {
-                let e = (c.1 - max).exp();
-                sum += e;
-                e
-            })
-            .collect();
-        for v in &mut p {
-            *v /= sum;
-        }
+        let mut p: Vec<f32> = cur.iter().map(|c| { let e = (c.1 - max).exp(); sum += e; e }).collect();
+        for v in &mut p { *v /= sum; }
         let mut cum = 0.0f32;
         let mut last = cur.len();
         for (i, v) in p.iter().enumerate() {
             cum += v;
-            if cum >= params.top_p {
-                last = i + 1;
-                break;
-            }
+            if cum >= params.top_p { last = i + 1; break; }
         }
         cur.truncate(last);
     }
@@ -294,9 +201,7 @@ fn survivors(params: &Params, candidates: &[Candidate], history: &[u32]) -> Vec<
 
 /// The stages after top-p: min-p and temperature.
 fn after_top_p(params: &Params, mut cur: Vec<Candidate>) -> Vec<Candidate> {
-    if cur.is_empty() {
-        return cur;
-    }
+    if cur.is_empty() { return cur; }
     if params.min_p > 0.0 {
         let floor = cur[0].1 + params.min_p.ln();
         let keep = 1 + cur[1..].iter().take_while(|c| c.1 >= floor).count();
@@ -305,9 +210,7 @@ fn after_top_p(params: &Params, mut cur: Vec<Candidate>) -> Vec<Candidate> {
     if params.temperature <= 0.0 {
         cur.truncate(1);
     } else {
-        for c in &mut cur {
-            c.1 /= params.temperature;
-        }
+        for c in &mut cur { c.1 /= params.temperature; }
     }
     cur
 }
@@ -323,20 +226,10 @@ const MARGIN: f64 = 1e-4;
 /// margin), which are then those of [`distribution`] over the true best
 /// candidates; `None` when the chain needs more candidates. Without
 /// penalties only.
-pub fn partial_survivors(
-    params: &Params,
-    known: &[Candidate],
-    below: f32,
-) -> Option<Vec<Candidate>> {
-    if params.penalized() || known.is_empty() {
-        return None;
-    }
-    if known.len() >= params.top_k {
-        return Some(survivors(params, known, &[]));
-    }
-    if params.top_p >= 1.0 || !below.is_finite() {
-        return None;
-    }
+pub fn partial_survivors(params: &Params, known: &[Candidate], below: f32) -> Option<Vec<Candidate>> {
+    if params.penalized() || known.is_empty() { return None; }
+    if known.len() >= params.top_k { return Some(survivors(params, known, &[])); }
+    if params.top_p >= 1.0 || !below.is_finite() { return None; }
     let max = f64::from(known[0].1);
     let e: Vec<f64> = known.iter().map(|c| (f64::from(c.1) - max).exp()).collect();
     let lo: f64 = e.iter().sum();
@@ -346,13 +239,9 @@ pub fn partial_survivors(
     for (i, v) in e.iter().enumerate() {
         cum += v;
         // Stops here whatever the unknown scores are.
-        if cum / hi >= p * (1.0 + MARGIN) {
-            return Some(after_top_p(params, known[..=i].to_vec()));
-        }
+        if cum / hi >= p * (1.0 + MARGIN) { return Some(after_top_p(params, known[..=i].to_vec())); }
         // Might stop here or later: undecided.
-        if cum / lo >= p * (1.0 - MARGIN) {
-            return None;
-        }
+        if cum / lo >= p * (1.0 - MARGIN) { return None; }
     }
     None
 }
@@ -360,35 +249,23 @@ pub fn partial_survivors(
 /// The probability of each surviving ID, best first, as the draw sees them.
 pub fn distribution(params: &Params, candidates: &[Candidate], history: &[u32]) -> Vec<(u32, f64)> {
     let cur = survivors(params, candidates, history);
-    if cur.len() == 1 {
-        return vec![(cur[0].0, 1.0)];
-    }
+    if cur.len() == 1 { return vec![(cur[0].0, 1.0)]; }
     let max = cur.first().map_or(0.0, |c| c.1);
     let p: Vec<f32> = cur.iter().map(|c| (c.1 - max).exp()).collect();
     let sum: f64 = p.iter().map(|&v| f64::from(v)).sum();
-    cur.iter()
-        .zip(p)
-        .map(|(c, v)| (c.0, f64::from(v) / sum))
-        .collect()
+    cur.iter().zip(p).map(|(c, v)| (c.0, f64::from(v) / sum)).collect()
 }
 
 /// The token at `position` (the number of IDs before it): llama.cpp's draw,
 /// the first survivor at which the running sum of probabilities reaches the
 /// position's uniform number. `history` holds the IDs before it.
-pub fn choose(
-    params: &Params,
-    candidates: &[Candidate],
-    history: &[u32],
-    position: u64,
-) -> Option<u32> {
+pub fn choose(params: &Params, candidates: &[Candidate], history: &[u32], position: u64) -> Option<u32> {
     draw(params, &survivors(params, candidates, history), position)
 }
 
 /// The draw of [`choose`] over the chain's survivors.
 pub fn draw(params: &Params, cur: &[Candidate], position: u64) -> Option<u32> {
-    if cur.len() <= 1 {
-        return cur.first().map(|c| c.0);
-    }
+    if cur.len() <= 1 { return cur.first().map(|c| c.0); }
     let max = cur[0].1;
     let p: Vec<f32> = cur.iter().map(|c| (c.1 - max).exp()).collect();
     let sum: f64 = p.iter().map(|&v| f64::from(v)).sum();
@@ -396,9 +273,7 @@ pub fn draw(params: &Params, cur: &[Candidate], position: u64) -> Option<u32> {
     let mut run = 0.0f64;
     for (c, v) in cur.iter().zip(&p) {
         run += f64::from(*v);
-        if run >= target {
-            return Some(c.0);
-        }
+        if run >= target { return Some(c.0); }
     }
     cur.last().map(|c| c.0)
 }
@@ -414,27 +289,15 @@ mod tests {
         if params.penalized() {
             let start = history.len().saturating_sub(params.penalty_last_n);
             for (id, l) in logits.iter_mut().enumerate() {
-                let n = history[start..]
-                    .iter()
-                    .filter(|&&h| h as usize == id)
-                    .count() as i32;
+                let n = history[start..].iter().filter(|&&h| h as usize == id).count() as i32;
                 if n > 0 {
-                    *l = if *l <= 0.0 {
-                        *l * params.repeat_penalty
-                    } else {
-                        *l / params.repeat_penalty
-                    };
+                    *l = if *l <= 0.0 { *l * params.repeat_penalty } else { *l / params.repeat_penalty };
                     *l -= n as f32 * params.frequency_penalty + params.presence_penalty;
                 }
             }
         }
         let mut ids: Vec<u32> = (0..logits.len() as u32).collect();
-        ids.sort_by(|&a, &b| {
-            logits[b as usize]
-                .partial_cmp(&logits[a as usize])
-                .unwrap()
-                .then(a.cmp(&b))
-        });
+        ids.sort_by(|&a, &b| logits[b as usize].partial_cmp(&logits[a as usize]).unwrap().then(a.cmp(&b)));
         ids.truncate(params.top_k);
         let mut kept: Vec<(u32, f32)> = ids.iter().map(|&i| (i, logits[i as usize])).collect();
         if params.top_p < 1.0 {
@@ -445,106 +308,47 @@ mod tests {
             let mut n = kept.len();
             for (i, v) in e.iter().enumerate() {
                 cum += v / total;
-                if cum >= params.top_p {
-                    n = i + 1;
-                    break;
-                }
+                if cum >= params.top_p { n = i + 1; break; }
             }
             kept.truncate(n);
         }
         if params.min_p > 0.0 {
             let floor = kept[0].1 + params.min_p.ln();
             let mut n = 1;
-            while n < kept.len() && kept[n].1 >= floor {
-                n += 1;
-            }
+            while n < kept.len() && kept[n].1 >= floor { n += 1; }
             kept.truncate(n);
         }
-        if params.temperature <= 0.0 {
-            return vec![(kept[0].0, 1.0)];
-        }
-        if kept.len() == 1 {
-            return vec![(kept[0].0, 1.0)];
-        }
+        if params.temperature <= 0.0 { return vec![(kept[0].0, 1.0)]; }
+        if kept.len() == 1 { return vec![(kept[0].0, 1.0)]; }
         let scaled: Vec<f32> = kept.iter().map(|k| k.1 / params.temperature).collect();
         let e: Vec<f32> = scaled.iter().map(|&s| (s - scaled[0]).exp()).collect();
         let total: f64 = e.iter().map(|&v| f64::from(v)).sum();
-        kept.iter()
-            .zip(e)
-            .map(|(k, v)| (k.0, f64::from(v) / total))
-            .collect()
+        kept.iter().zip(e).map(|(k, v)| (k.0, f64::from(v) / total)).collect()
     }
 
     /// Deterministic synthetic scores: a few high ones over a broad body,
     /// with repeated values to exercise ties.
     fn scores(seed: u64, n: usize) -> Vec<f32> {
-        (0..n)
-            .map(|i| {
-                let u = uniform(seed, i as u64);
-                let base = (u * 20.0 - 10.0) as f32;
-                if i % 97 == 0 {
-                    base + 8.0
-                } else if i % 131 == 0 {
-                    3.25
-                } else {
-                    base
-                }
-            })
-            .collect()
+        (0..n).map(|i| {
+            let u = uniform(seed, i as u64);
+            let base = (u * 20.0 - 10.0) as f32;
+            if i % 97 == 0 { base + 8.0 } else if i % 131 == 0 { 3.25 } else { base }
+        }).collect()
     }
 
     fn candidates(scores: &[f32], n: usize) -> Vec<Candidate> {
-        top(
-            scores
-                .iter()
-                .enumerate()
-                .map(|(i, &s)| (i as u32, s))
-                .collect(),
-            n,
-        )
+        top(scores.iter().enumerate().map(|(i, &s)| (i as u32, s)).collect(), n)
     }
 
     fn settings() -> Vec<Params> {
         let r = Params::recommended(1);
         vec![
             r,
-            Params {
-                temperature: 1.0,
-                top_p: 0.8,
-                top_k: 20,
-                ..r
-            },
-            Params {
-                temperature: 0.7,
-                top_p: 1.0,
-                top_k: 40,
-                min_p: 0.05,
-                ..r
-            },
-            Params {
-                temperature: 1.0,
-                top_p: 0.95,
-                top_k: 64,
-                presence_penalty: 1.5,
-                ..r
-            },
-            Params {
-                temperature: 0.8,
-                top_p: 0.9,
-                top_k: 30,
-                frequency_penalty: 0.4,
-                repeat_penalty: 1.1,
-                penalty_last_n: 32,
-                ..r
-            },
-            Params {
-                temperature: 2.0,
-                top_p: 0.5,
-                top_k: 5,
-                min_p: 0.2,
-                presence_penalty: 2.0,
-                ..r
-            },
+            Params { temperature: 1.0, top_p: 0.8, top_k: 20, ..r },
+            Params { temperature: 0.7, top_p: 1.0, top_k: 40, min_p: 0.05, ..r },
+            Params { temperature: 1.0, top_p: 0.95, top_k: 64, presence_penalty: 1.5, ..r },
+            Params { temperature: 0.8, top_p: 0.9, top_k: 30, frequency_penalty: 0.4, repeat_penalty: 1.1, penalty_last_n: 32, ..r },
+            Params { temperature: 2.0, top_p: 0.5, top_k: 5, min_p: 0.2, presence_penalty: 2.0, ..r },
         ]
     }
 
@@ -554,9 +358,7 @@ mod tests {
             let s = scores(case, 5000);
             // History with IDs among the best ones, so that penalties move the top k.
             let best = candidates(&s, 200);
-            let history: Vec<u32> = (0..80)
-                .map(|i| best[(i * 7 + case as usize) % 200].0)
-                .collect();
+            let history: Vec<u32> = (0..80).map(|i| best[(i * 7 + case as usize) % 200].0).collect();
             for params in settings() {
                 params.validate().unwrap();
                 let fast = distribution(&params, &candidates(&s, params.candidates()), &history);
@@ -564,12 +366,7 @@ mod tests {
                 assert_eq!(fast.len(), plain.len(), "case {case} {params:?}");
                 for (a, b) in fast.iter().zip(&plain) {
                     assert_eq!(a.0, b.0, "case {case} {params:?}");
-                    assert!(
-                        (a.1 - b.1).abs() <= 1e-12,
-                        "case {case} {params:?}: {} {}",
-                        a.1,
-                        b.1
-                    );
+                    assert!((a.1 - b.1).abs() <= 1e-12, "case {case} {params:?}: {} {}", a.1, b.1);
                 }
                 let total: f64 = fast.iter().map(|p| p.1).sum();
                 assert!((total - 1.0).abs() < 1e-9);
@@ -580,22 +377,13 @@ mod tests {
     #[test]
     fn penalties_need_the_wider_candidate_list() {
         // A penalized token at the top pushes the 21st one into the top 20.
-        let r = Params {
-            presence_penalty: 50.0,
-            ..Params::recommended(3)
-        };
+        let r = Params { presence_penalty: 50.0, ..Params::recommended(3) };
         let s = scores(9, 3000);
         let best = candidates(&s, 64);
         let history: Vec<u32> = best[..10].iter().map(|c| c.0).collect();
         let narrow = distribution(&r, &candidates(&s, r.top_k), &history);
         let wide = distribution(&r, &candidates(&s, r.candidates()), &history);
-        assert_eq!(
-            wide,
-            reference(&r, &s, &history)
-                .iter()
-                .copied()
-                .collect::<Vec<_>>()
-        );
+        assert_eq!(wide, reference(&r, &s, &history).iter().copied().collect::<Vec<_>>());
         assert_ne!(narrow, wide);
     }
 
@@ -608,18 +396,8 @@ mod tests {
             let mut s = scores(case + 500, 3000);
             let lead = (case % 7) as f32 * 1.5;
             s[(case as usize * 13) % 3000] += lead;
-            for params in [
-                Params::recommended(1),
-                Params {
-                    top_p: 0.8,
-                    temperature: 0.7,
-                    ..Params::recommended(1)
-                },
-                Params {
-                    min_p: 0.1,
-                    ..Params::recommended(1)
-                },
-            ] {
+            for params in [Params::recommended(1), Params { top_p: 0.8, temperature: 0.7, ..Params::recommended(1) },
+                           Params { min_p: 0.1, ..Params::recommended(1) }] {
                 let full = candidates(&s, params.candidates());
                 for m in [1, 2, 4, 8] {
                     // What the decode step's first selection knows: the best m, and that the rest are below.
@@ -642,20 +420,10 @@ mod tests {
         for case in 0..50u64 {
             let s = scores(case + 100, 4000);
             let greedy = crate::output::reference_greedy(&s).unwrap();
-            for params in [
-                Params {
-                    temperature: 0.0,
-                    ..Params::recommended(case)
-                },
-                Params {
-                    top_k: 1,
-                    ..Params::recommended(case)
-                },
-            ] {
+            for params in [Params { temperature: 0.0, ..Params::recommended(case) },
+                           Params { top_k: 1, ..Params::recommended(case) }] {
                 let c = candidates(&s, params.candidates());
-                for position in 0..20 {
-                    assert_eq!(choose(&params, &c, &[], position), Some(greedy));
-                }
+                for position in 0..20 { assert_eq!(choose(&params, &c, &[], position), Some(greedy)); }
             }
         }
     }
@@ -669,17 +437,10 @@ mod tests {
         let dist = distribution(&params, &c, &[]);
         let mut hits = HashMap::new();
         let n = 200_000u64;
-        for position in 0..n {
-            *hits
-                .entry(choose(&params, &c, &[], position).unwrap())
-                .or_insert(0u64) += 1;
-        }
+        for position in 0..n { *hits.entry(choose(&params, &c, &[], position).unwrap()).or_insert(0u64) += 1; }
         for (id, p) in dist {
             let seen = hits.get(&id).copied().unwrap_or(0) as f64 / n as f64;
-            assert!(
-                (seen - p).abs() < 5.0 * (p * (1.0 - p) / n as f64).sqrt() + 1e-4,
-                "{id}: {seen} vs {p}"
-            );
+            assert!((seen - p).abs() < 5.0 * (p * (1.0 - p) / n as f64).sqrt() + 1e-4, "{id}: {seen} vs {p}");
         }
     }
 
@@ -693,15 +454,9 @@ mod tests {
 
     #[test]
     fn parameters_parse_and_refuse_what_the_selection_cannot_serve() {
-        assert_eq!(
-            Params::parse("recommended,seed=9").unwrap(),
-            Params::recommended(9)
-        );
+        assert_eq!(Params::parse("recommended,seed=9").unwrap(), Params::recommended(9));
         let p = Params::parse("temp=1,top_k=40,top_p=1,presence=1.5").unwrap();
-        assert_eq!(
-            (p.temperature, p.top_k, p.presence_penalty, p.candidates()),
-            (1.0, 40, 1.5, 104)
-        );
+        assert_eq!((p.temperature, p.top_k, p.presence_penalty, p.candidates()), (1.0, 40, 1.5, 104));
         assert!(Params::parse("top_k=0").is_err());
         assert!(Params::parse("top_k=100,presence=1").is_err());
         assert!(Params::parse("presence=-1").is_err());

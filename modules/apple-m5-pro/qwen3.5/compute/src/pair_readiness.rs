@@ -1,7 +1,5 @@
-use super::{
-    lwie_metal_is_m5_pro, lwie_metal_max_buffer, lwie_metal_shared_buffer, lwie_metal_working_set,
-    object, BlockedPrefill, NativeModel,
-};
+use super::{lwie_metal_is_m5_pro, lwie_metal_max_buffer, lwie_metal_shared_buffer,
+            lwie_metal_working_set, object, BlockedPrefill, NativeModel};
 use crate::prefill::Plan;
 use std::io;
 
@@ -27,19 +25,11 @@ pub(super) struct PreparedPair {
 
 impl PreparedPair {
     pub(super) fn select(&mut self, current: &mut Plan, width: Option<usize>) -> bool {
-        let Some(width) = width else {
-            return true;
-        };
+        let Some(width) = width else { return true; };
         #[cfg(feature = "prefill-hybrid")]
         {
-            if current.has_wide_hybrid(width) {
-                return true;
-            }
-            if let Some(plan) = self
-                .other_plan
-                .as_mut()
-                .filter(|p| p.has_wide_hybrid(width))
-            {
+            if current.has_wide_hybrid(width) { return true; }
+            if let Some(plan) = self.other_plan.as_mut().filter(|p| p.has_wide_hybrid(width)) {
                 std::mem::swap(plan, current);
                 return true;
             }
@@ -49,18 +39,10 @@ impl PreparedPair {
     }
 }
 
-fn fits_prepared_pair(
-    resident: u64,
-    arena: usize,
-    limit: usize,
-    recommended: u64,
-    other: [usize; 4],
-) -> bool {
-    arena <= limit
-        && std::iter::once(arena)
-            .chain(other)
-            .try_fold(resident, |total, bytes| total.checked_add(bytes as u64))
-            .is_some_and(|total| recommended == 0 || total <= recommended)
+fn fits_prepared_pair(resident: u64, arena: usize, limit: usize, recommended: u64, other: [usize; 4]) -> bool {
+    arena <= limit && std::iter::once(arena).chain(other)
+        .try_fold(resident, |total, bytes| total.checked_add(bytes as u64))
+        .is_some_and(|total| recommended == 0 || total <= recommended)
 }
 
 impl NativeModel {
@@ -72,35 +54,24 @@ impl NativeModel {
     /// Returns false when this mode does not need preparation or a reservation
     /// is unavailable. Requests still use the ordinary allocation path.
     pub fn prepare_plain_pair(&mut self) -> io::Result<bool> {
-        if self.sequences() != 2
-            || self.speculation.is_none()
-            || !self.prefill_enabled
-            || self.position_of(0) != Some(0)
-            || self.position_of(1) != Some(0)
+        if self.sequences() != 2 || self.speculation.is_none() || !self.prefill_enabled
+            || self.position_of(0) != Some(0) || self.position_of(1) != Some(0)
             || self.capacity() < crate::prefill::min_prompt()
         {
             return Ok(false);
         }
         #[cfg(feature = "sampling")]
-        if self.sampling().is_some() {
-            return Ok(false);
-        }
+        if self.sampling().is_some() { return Ok(false); }
 
         let widest = self.blocked_wide_width(self.capacity())?;
         #[cfg(feature = "prefill-hybrid")]
         let minimum = if widest.is_some() {
             self.blocked_wide_width(crate::prefill::MIN_WIDE_HYBRID_PROMPT)?
-        } else {
-            None
-        };
+        } else { None };
         #[cfg(not(feature = "prefill-hybrid"))]
         let minimum = None;
         let widths = [minimum, widest];
-        if self
-            .prepared_pair
-            .as_ref()
-            .is_some_and(|pair| pair.widths == widths)
-        {
+        if self.prepared_pair.as_ref().is_some_and(|pair| pair.widths == widths) {
             #[cfg(feature = "prefill-fp16")]
             self.prepare_device_queries(widths);
             #[cfg(feature = "prefill-fp16")]
@@ -124,29 +95,21 @@ impl NativeModel {
         #[cfg(not(feature = "prefill-hybrid"))]
         let plan = base();
         #[cfg(feature = "prefill-hybrid")]
-        let other_plan = widths[0]
-            .filter(|&n| Some(n) != widths[1])
-            .map(|n| with_width(Some(n)));
+        let other_plan = widths[0].filter(|&n| Some(n) != widths[1]).map(|n| with_width(Some(n)));
         let allocation_bytes = plan.bytes();
         #[cfg(feature = "prefill-hybrid")]
         let allocation_bytes = allocation_bytes.max(other_plan.as_ref().map_or(0, Plan::bytes));
         #[cfg(feature = "prefill-hybrid")]
-        let working_set_bytes = plan
-            .working_set_bytes()
+        let working_set_bytes = plan.working_set_bytes()
             .max(other_plan.as_ref().map_or(0, Plan::working_set_bytes));
         #[cfg(not(feature = "prefill-hybrid"))]
         let working_set_bytes = allocation_bytes;
         #[cfg(feature = "prefill-hybrid")]
         let uses_hybrid = self.hybrid_enabled && self.capacity() >= super::hybrid::MIN_PROMPT;
         #[cfg(feature = "prefill-hybrid")]
-        let dense_words = if uses_hybrid {
-            self.hybrid_dense_words()
-        } else {
-            0
-        };
+        let dense_words = if uses_hybrid { self.hybrid_dense_words() } else { 0 };
         #[cfg(feature = "prefill-hybrid")]
-        let additional_host_bytes =
-            self.hybrid_dense.capacity().max(dense_words) * size_of::<f32>();
+        let additional_host_bytes = self.hybrid_dense.capacity().max(dense_words) * size_of::<f32>();
         #[cfg(not(feature = "prefill-hybrid"))]
         let additional_host_bytes = 0;
         let limit = unsafe { lwie_metal_max_buffer(self.device.0) };
@@ -155,9 +118,7 @@ impl NativeModel {
         #[cfg(feature = "prefill-fp16")]
         let half_sizes = if self.half_prefill && uses_hybrid {
             Some(super::hybrid::half_staging_sizes(plan.widest()))
-        } else {
-            None
-        };
+        } else { None };
         #[cfg(feature = "prefill-fp16")]
         let half_bytes = half_sizes.map_or(0, |sizes| sizes.into_iter().sum::<usize>());
         #[cfg(not(feature = "prefill-fp16"))]
@@ -168,20 +129,12 @@ impl NativeModel {
         #[cfg(not(feature = "prefill-hybrid"))]
         let old_plan = current.map_or(0, |p| p.plan.bytes());
         #[cfg(feature = "prefill-fp16")]
-        let old_stage = self
-            .prepared_pair
-            .as_ref()
-            .and_then(|p| p.staging.as_ref())
-            .map_or(0, |p| p.bytes);
+        let old_stage = self.prepared_pair.as_ref().and_then(|p| p.staging.as_ref()).map_or(0, |p| p.bytes);
         #[cfg(not(feature = "prefill-fp16"))]
         let old_stage = 0;
-        if !fits_prepared_pair(
-            self.resident_bytes,
-            working_set_bytes,
-            limit,
-            recommended,
-            [old_plan, half_bytes, old_stage, additional_host_bytes],
-        ) {
+        if !fits_prepared_pair(self.resident_bytes, working_set_bytes, limit, recommended,
+            [old_plan, half_bytes, old_stage, additional_host_bytes])
+        {
             return Ok(false);
         }
         #[cfg(feature = "prefill-fp16")]
@@ -195,67 +148,37 @@ impl NativeModel {
                 let left = counter.get();
                 counter.set(left.and_then(|n| n.checked_sub(1)));
                 left == Some(0)
-            }) {
-                return None;
-            }
-            object(
-                unsafe { lwie_metal_shared_buffer(self.device.0, bytes) },
-                "Could not reserve configured prefill scratch",
-            )
-            .ok()
+            }) { return None; }
+            object(unsafe { lwie_metal_shared_buffer(self.device.0, bytes) },
+                   "Could not reserve configured prefill scratch").ok()
         };
-        let Some(buffer) = allocate(allocation_bytes) else {
-            return Ok(false);
-        };
+        let Some(buffer) = allocate(allocation_bytes) else { return Ok(false); };
         #[cfg(feature = "prefill-fp16")]
         let staging = if let Some([w, x]) = half_sizes {
-            let Some(weights) = allocate(w) else {
-                return Ok(false);
-            };
-            let Some(inputs) = allocate(x) else {
-                return Ok(false);
-            };
+            let Some(weights) = allocate(w) else { return Ok(false); };
+            let Some(inputs) = allocate(x) else { return Ok(false); };
             let mut handles = self.handles.clone();
-            if replacing {
-                handles[slot] = buffer.0;
-            } else {
-                handles.push(buffer.0);
-            }
+            if replacing { handles[slot] = buffer.0; }
+            else { handles.push(buffer.0); }
             handles.extend([weights.0, inputs.0]);
-            Some(HalfStaging {
-                _buffers: [weights, inputs],
-                handles,
-                bytes: half_bytes,
-            })
-        } else {
-            None
-        };
+            Some(HalfStaging { _buffers: [weights, inputs], handles, bytes: half_bytes })
+        } else { None };
         // Do not change any live handles before all reservations succeed.
         #[cfg(feature = "prefill-hybrid")]
         if self.reserve_hybrid_dense(dense_words).is_err() {
             return Ok(false);
         }
 
-        if replacing {
-            self.handles[slot] = buffer.0;
-        } else {
-            self.handles.push(buffer.0);
-        }
+        if replacing { self.handles[slot] = buffer.0; }
+        else { self.handles.push(buffer.0); }
         self.blocked_prefill = Some(BlockedPrefill {
             #[cfg(feature = "prefill-hybrid")]
             working_set_bytes,
-            _buffer: buffer,
-            plan,
-            slot,
-            first_projection: self
-                .pair_options
-                .first_projection_cache
-                .then(Default::default),
+            _buffer: buffer, plan, slot,
+            first_projection: self.pair_options.first_projection_cache.then(Default::default),
         });
         #[cfg(feature = "prefill-fp16")]
-        {
-            self.half_skipped_host_workspace |= staging.is_some();
-        }
+        { self.half_skipped_host_workspace |= staging.is_some(); }
         self.prepared_pair = Some(PreparedPair {
             widths,
             #[cfg(feature = "prefill-hybrid")]
@@ -275,24 +198,16 @@ impl NativeModel {
         let width = crate::prefill::HALF_FULL_WIDTH;
         let last_end = (self.capacity().saturating_sub(1) / width * width)
             .min(super::hybrid::DEVICE_QUERY_LAST_END);
-        if !cfg!(feature = "kv-fp16")
-            || !self.half_prefill
+        if !cfg!(feature = "kv-fp16") || !self.half_prefill
             || !crate::prefill::device_query_capacity(self.capacity())
-            || !widths.contains(&Some(width))
-            || !self.prefill_attention.block(last_end as u32)
+            || !widths.contains(&Some(width)) || !self.prefill_attention.block(last_end as u32)
         {
             return;
         }
         #[cfg(test)]
-        let (attempts, bytes, started) = (
-            self.pipelines.device_q_setup_attempts,
-            self.metal_allocated_bytes(),
-            std::time::Instant::now(),
-        );
-        unsafe {
-            self.pipelines
-                .try_enable_prefill_device_q(self.device.0, self.queue.0);
-        }
+        let (attempts, bytes, started) = (self.pipelines.device_q_setup_attempts,
+            self.metal_allocated_bytes(), std::time::Instant::now());
+        unsafe { self.pipelines.try_enable_prefill_device_q(self.device.0, self.queue.0); }
         #[cfg(test)]
         if self.pipelines.device_q_setup_attempts != attempts {
             eprintln!("device-query optional_config_ms={:.3} allocated_before={bytes} allocated_after={} ready={}",
@@ -309,26 +224,12 @@ impl NativeModel {
         {
             return;
         }
-        let Some(pair) = self
-            .prepared_pair
-            .as_ref()
-            .filter(|pair| pair.staging.is_some())
-        else {
-            return;
-        };
-        let compatible = self
-            .blocked_prefill
-            .as_ref()
-            .is_some_and(|plan| plan.plan.has_recurrent_source())
-            || pair
-                .other_plan
-                .as_ref()
-                .is_some_and(Plan::has_recurrent_source);
+        let Some(pair) = self.prepared_pair.as_ref().filter(|pair| pair.staging.is_some()) else { return; };
+        let compatible = self.blocked_prefill.as_ref().is_some_and(|plan| plan.plan.has_recurrent_source())
+            || pair.other_plan.as_ref().is_some_and(Plan::has_recurrent_source);
         if compatible {
             // Successful FP16 staging already passed the native M5 Pro gate.
-            unsafe {
-                self.pipelines.try_enable_recurrent_inputs(self.device.0);
-            }
+            unsafe { self.pipelines.try_enable_recurrent_inputs(self.device.0); }
         }
     }
 }
@@ -348,30 +249,15 @@ mod checks {
         assert_eq!(compact.working_set_bytes(), booked);
 
         let staging = super::super::hybrid::half_staging_sizes(crate::prefill::HALF_FULL_WIDTH)
-            .into_iter()
-            .sum::<usize>();
+            .into_iter().sum::<usize>();
         for (old_plan, old_stage) in [(0, 0), (booked, staging), (booked, 0)] {
             let other = [old_plan, staging, old_stage, 0];
             let threshold = resident + (booked + other.into_iter().sum::<usize>()) as u64;
             for plan in [&original, &compact] {
                 let arena = plan.working_set_bytes();
-                assert!(!fits_prepared_pair(
-                    resident,
-                    arena,
-                    booked,
-                    threshold - 1,
-                    other
-                ));
-                assert!(fits_prepared_pair(
-                    resident, arena, booked, threshold, other
-                ));
-                assert!(fits_prepared_pair(
-                    resident,
-                    arena,
-                    booked,
-                    threshold + 1,
-                    other
-                ));
+                assert!(!fits_prepared_pair(resident, arena, booked, threshold - 1, other));
+                assert!(fits_prepared_pair(resident, arena, booked, threshold, other));
+                assert!(fits_prepared_pair(resident, arena, booked, threshold + 1, other));
                 assert!(!fits_prepared_pair(resident, arena, booked - 1, 0, other));
                 assert!(fits_prepared_pair(resident, arena, booked, 0, other));
                 assert!(fits_prepared_pair(resident, arena, booked + 1, 0, other));
@@ -408,13 +294,7 @@ mod checks {
         let capacity = 307 * 1024 * 1024;
         assert!(!unsafe { super::super::lwie_metal_buffer_range(id, 0, capacity) }.is_null());
         assert!(unsafe { super::super::lwie_metal_buffer_range(id, 0, capacity + 1) }.is_null());
-        let stage = &model
-            .prepared_pair
-            .as_ref()
-            .unwrap()
-            .staging
-            .as_ref()
-            .unwrap();
+        let stage = &model.prepared_pair.as_ref().unwrap().staging.as_ref().unwrap();
         let stage_handles: Vec<_> = stage._buffers.iter().map(|b| b.0).collect();
         assert_eq!(model.hybrid_dense.capacity(), 0);
         assert!(model.prepare_plain_pair().unwrap());
@@ -424,17 +304,8 @@ mod checks {
             assert!(plan.plan.has_wide_hybrid(width));
             assert_eq!(plan._buffer.0, id);
             assert_eq!(plan.working_set_bytes, bytes);
-            let stage = &model
-                .prepared_pair
-                .as_ref()
-                .unwrap()
-                .staging
-                .as_ref()
-                .unwrap();
-            assert_eq!(
-                stage._buffers.iter().map(|b| b.0).collect::<Vec<_>>(),
-                stage_handles
-            );
+            let stage = &model.prepared_pair.as_ref().unwrap().staging.as_ref().unwrap();
+            assert_eq!(stage._buffers.iter().map(|b| b.0).collect::<Vec<_>>(), stage_handles);
         }
         assert_eq!(model.position_of(0), Some(0));
         assert_eq!(model.position_of(1), Some(0));
@@ -464,13 +335,7 @@ mod checks {
             let mut ids = vec![[a, b]];
             for _ in 1..33 {
                 let [a, b] = *ids.last().unwrap();
-                ids.push(
-                    model
-                        .step_sequences(&[(0, a), (1, b)])
-                        .unwrap()
-                        .try_into()
-                        .unwrap(),
-                );
+                ids.push(model.step_sequences(&[(0, a), (1, b)]).unwrap().try_into().unwrap());
             }
             assert_eq!(model.position_of(0), Some(2081 + 32));
             assert_eq!(model.position_of(1), Some(1057 + 32));
@@ -488,4 +353,5 @@ mod checks {
         model.allocate_blocked_prefill(Some(4096)).unwrap();
         assert!(model.prepared_pair.is_none());
     }
+
 }
