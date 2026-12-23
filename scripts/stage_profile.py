@@ -16,7 +16,7 @@ PRODUCTS = {
 }
 PROMPT_KINDS = {
     'weight staging': ('stage_weights_',),
-    'input staging': ('stage_inputs_', 'quantize_inputs_'),
+    'input staging': ('stage_inputs_',),
     'products': ('multiply_', 'up_activate_'),
     'attention': ('attention',),
 }

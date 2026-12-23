@@ -6,4 +6,6 @@ Two findings shaped it. The step profile adds all layers of a shape together, so
 
 The maintainer's rule for measurements also applies: a technique is discarded only where it cannot gain, after looking for a better approach, and is enabled where it pays. The decision rules therefore judge each pass width and length by itself.
 
+The protocol follows the shared weight expansions of [SPLASH-02](../investigations/splash-02.md). One expansion now serves several prompt blocks, so prompt shares are read over the whole prompt, and the 300-token prompt, which has one block, joins the run. The plain step and its products are unchanged. Repeated prompts run with prefix reuse off.
+
 Validation: `python3 -B -m unittest discover -s scripts` on Linux with synthetic logs. The engine is unchanged. The device run is pending and waits for issues #23, #27, #28 and #30 on `main`.

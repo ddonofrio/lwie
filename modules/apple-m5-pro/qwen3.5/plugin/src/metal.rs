@@ -1,13 +1,28 @@
-use super::{tools::Calls, Settings};
+use super::{delivery::Delivery, tools::Calls, Settings};
 use compute::{
-    attention_dispatch::ChunkedReader, bpe::ByteBpe, chat::Specials, gguf,
-    native_model::NativeModel, qwen35, sample::Params,
+    attention_dispatch::{ChunkedReader, MatrixReader},
+    bpe::ByteBpe,
+    chat::Specials,
+    gguf,
+    mtp::DraftVocab,
+    native_model::{
+        mtp::{stream_mtp, CatchUp, LoopStats, MtpHead},
+        NativeModel,
+    },
+    qwen35,
+    sample::Params,
 };
 use lwie_module_api::{output_budget, Emit};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::fs::File;
 use std::io::{self, BufReader, Read, Seek};
+use std::path::{Path, PathBuf};
+
+/// The standalone head's file name beside the model.
+const HEAD_FILE: &str = "nextn-only.gguf";
+/// Output rows every draft scores, before the request's own tokens.
+const DRAFT_ROWS: u32 = 16_384;
 
 pub fn probe(path: &str) -> io::Result<Value> {
     let mut file = BufReader::new(File::open(path)?);
@@ -31,8 +46,18 @@ pub struct State {
     bpe: ByteBpe,
     specials: Specials,
     used: bool,
-    #[cfg(feature = "bench-mtp")]
-    head: Option<compute::native_model::mtp::MtpHead>,
+    head: Option<MtpHead>,
+    /// The head's file, or why requests run plain steps.
+    speculation: Value,
+}
+
+/// The head beside the model, as named or behind a symbolic link.
+fn neighbor(model: &Path) -> Option<PathBuf> {
+    [Some(model.to_owned()), model.canonicalize().ok()]
+        .into_iter()
+        .flatten()
+        .filter_map(|p| Some(p.parent()?.join(HEAD_FILE)))
+        .find(|p| p.is_file())
 }
 
 fn bad(msg: &str) -> io::Error {
@@ -53,6 +78,19 @@ fn native_phase_clock(enabled: bool) -> Option<u64> {
     })
 }
 
+/// Whether a request drafts tokens. A pass reproduces chunked attention steps,
+/// and an output of one or two tokens ends before a draft can repay its cost.
+fn drafts(max: usize, attention: &str) -> bool {
+    max > 2 && attention == "chunked"
+}
+
+/// Passes by width and, per proposer, the proposals carried and accepted.
+fn report(stats: &LoopStats) -> Value {
+    let source = |(passes, proposed, accepted): (usize, usize, usize)| json!({"passes":passes,"proposed":proposed,"accepted":accepted});
+    json!({"passes":{"1":stats.passes[1],"2":stats.passes[2],"4":stats.passes[4],"8":stats.passes[8]},
+        "lookup":source(stats.lookup),"head":source(stats.head),"drafted":stats.drafted})
+}
+
 impl State {
     pub fn open(path: &str, s: &Settings) -> io::Result<Self> {
         let mut reader = BufReader::new(File::open(path)?);
@@ -61,18 +99,36 @@ impl State {
         let specials = Specials::from_gguf(&data);
         let bpe = ByteBpe::from_gguf(data)?;
         let mut model = NativeModel::load(reader, len, s.context)?;
-        #[cfg(feature = "bench-mtp")]
-        let head = if s.mtp_head.is_empty() {
-            None
-        } else {
-            model.enable_speculation()?;
-            let mut head = compute::native_model::mtp::MtpHead::load(&model, &s.mtp_head)?;
-            head.set_variants(&[compute::mtp::DraftVocab::Context(16384)])?;
-            Some(head)
+        let named = !matches!(s.mtp_head.as_str(), "auto" | "off");
+        let (file, plain) = match s.mtp_head.as_str() {
+            "off" => (None, "Disabled by mtp_head=off".to_owned()),
+            "auto" => (
+                neighbor(Path::new(path)),
+                format!("Place {HEAD_FILE} beside the model"),
+            ),
+            file => (Some(file.into()), String::new()),
+        };
+        let (head, speculation) = match file {
+            None => (None, json!({"enabled":false,"reason":plain})),
+            // A named head that exceeds the working set is a load error.
+            Some(file) if !named && !MtpHead::fits(&model, &file)? => (
+                None,
+                json!({"enabled":false,"reason":"The prediction head exceeds the Metal working set. Load a smaller context"}),
+            ),
+            Some(file) => {
+                model.enable_speculation()?;
+                let mut head = MtpHead::load(&model, &file)?;
+                head.set_variants(&[DraftVocab::Context(DRAFT_ROWS)])?;
+                let info = json!({"enabled":true,"head":file,"head_bytes":head.resident_bytes()});
+                (Some(head), info)
+            }
         };
         model.set_prefill_width(s.prefill_width)?;
         match s.prefill.as_str() {
-            "fp16" => model.set_fp16_prefill(true)?,
+            "fp16" => {
+                model.set_fp16_prefill(true)?;
+                model.set_shared_prompt_blocks(s.prefill_shared_blocks)?;
+            }
             "hybrid" => model.set_hybrid_prefill(true)?,
             "blocked" => model.set_blocked_prefill(true)?,
             _ => (),
@@ -82,14 +138,14 @@ impl State {
             bpe,
             specials,
             used: false,
-            #[cfg(feature = "bench-mtp")]
             head,
+            speculation,
         })
     }
 
     pub fn status(&self) -> Value {
         json!({"context":self.model.capacity(),"position":self.model.position(),
-            "metal_bytes":self.model.metal_allocated_bytes()})
+            "metal_bytes":self.model.metal_allocated_bytes(),"speculation":self.speculation})
     }
 
     fn tokenize(&self, req: &Value) -> io::Result<Vec<u32>> {
@@ -144,16 +200,6 @@ impl State {
             return Err(bad("Set max_tokens to a positive integer"));
         }
         let max = output_budget(self.model.capacity(), input.len(), max).map_err(|e| bad(&e))?;
-        #[cfg(feature = "bench-mtp")]
-        if self.head.is_some()
-            && (params.temperature != 0.0
-                || req["native_timing"] != true
-                || input.len() + max > self.model.capacity())
-        {
-            return Err(bad(
-                "Use greedy native MTP measurement and reserve the full output budget",
-            ));
-        }
         self.model
             .set_sampling((params.temperature > 0.).then_some(params))?;
         self.model
@@ -162,9 +208,15 @@ impl State {
                 "split" => ChunkedReader::Split,
                 _ => ChunkedReader::Auto,
             });
-        self.model.set_attention_path(s.attention.parse()?)?;
         self.model.set_kv_sharing(s.kv_sharing.parse()?)?;
-        self.model.set_matrix_reader(s.attention_matrix.parse()?)?;
+        // Passes must score each position as a plain step does. The matrix
+        // reader rounds queries to FP16, so automatic selection leaves it out.
+        let matrix = if self.head.is_some() && s.attention_matrix == "auto" {
+            MatrixReader::Off
+        } else {
+            s.attention_matrix.parse()?
+        };
+        self.model.set_matrix_reader(matrix)?;
         self.model
             .set_prefill_attention(s.prefill_attention.parse()?);
         let measured = req.get("native_timing").and_then(Value::as_bool) == Some(true);
@@ -173,9 +225,14 @@ impl State {
             self.model.reset()?;
         }
         self.used = true;
+        // A session with a head accepts another reader at its first position.
+        self.model.set_attention_path(s.attention.parse()?)?;
         let prefill_start = native_phase_clock(measured);
+        // The benchmark build measures a fixed depth on greedy timed requests.
         #[cfg(feature = "bench-mtp")]
-        if let Some(head) = &mut self.head {
+        if let Some(head) = self.head.as_mut().filter(|_| {
+            measured && params.temperature == 0.0 && input.len() < self.model.capacity()
+        }) {
             use compute::native_model::mtp::{fixed, prefill_with_head_as, PrefillHead};
             let first = prefill_with_head_as(&mut self.model, head, input, PrefillHead::Auto)?;
             let finish = native_phase_clock(true).unwrap();
@@ -212,43 +269,50 @@ impl State {
                 "native_timing":{"prefill_start_ns":begin,"prefill_end_ns":finish,"reset_ns":reset_start.map_or(0, |t| begin-t)}}),
             );
         }
-        let mut calls = if req["messages"].is_array() && ids.is_empty() {
+        let calls = if req["messages"].is_array() && ids.is_empty() {
             Calls::new(&req["tools"], g["enable_thinking"] != false)
         } else {
             None
         };
-        let mut id = self.model.greedy(input)?;
-        let prefill_end = native_phase_clock(measured);
-        let mut count = 0;
-        let reason = loop {
-            count += 1;
-            let stop = qwen35::ends_generation(id, self.bpe.eos());
-            let bytes = if stop {
-                Vec::new()
+        let head = self.head.as_mut().filter(|_| drafts(max, &s.attention));
+        let (bpe, specials) = (&self.bpe, &self.specials);
+        let mut sink = |id: u32, bytes: &[u8]| emit.token(id, bytes);
+        let mut delivery = Delivery::new(max, calls, &mut sink);
+        let mut deliver = |id: u32| -> io::Result<bool> {
+            Ok(if qwen35::ends_generation(id, bpe.eos()) {
+                delivery.token(id, None)
             } else {
-                self.specials.decode(&self.bpe, id)?
-            };
-            let delivered = match &mut calls {
-                Some(calls) => emit.token(id, &calls.push(&bytes)),
-                None => emit.token(id, &bytes),
-            };
-            if !delivered {
-                break "cancelled";
-            }
-            if stop {
-                break "stop";
-            }
-            if count == max {
-                break "length";
-            }
-            id = self.model.greedy(&[id])?;
+                delivery.token(id, Some(&specials.decode(bpe, id)?))
+            })
         };
-        let mut result = json!({"prompt_tokens":input.len(),"completion_tokens":count,"finish_reason":reason,
-            "device":self.status()});
-        if let Some(calls) = calls {
-            let (tool_calls, text) = calls.finish();
-            result["tool_calls"] = json!(tool_calls);
-            result["unparsed_text"] = json!(String::from_utf8_lossy(&text));
+        let model = &mut self.model;
+        let mut passes = None;
+        let mut id = model.greedy(input)?;
+        let prefill_end = native_phase_clock(measured);
+        if let Some(head) = head {
+            // The head prepares once the first token is on its way.
+            if deliver(id)? {
+                head.follow(model, id)?;
+                passes = Some(stream_mtp(
+                    model,
+                    head,
+                    input,
+                    id,
+                    max - 1,
+                    CatchUp::Lazy,
+                    deliver,
+                )?);
+            }
+        } else {
+            while deliver(id)? {
+                id = model.greedy(&[id])?;
+            }
+        }
+        let mut result = delivery.finish();
+        result["prompt_tokens"] = json!(input.len());
+        result["device"] = self.status();
+        if let Some(stats) = passes {
+            result["speculation"] = report(&stats);
         }
         if let (Some(a), Some(z)) = (prefill_start, prefill_end) {
             result["native_timing"] = json!({"prefill_start_ns":a,"prefill_end_ns":z,
@@ -261,6 +325,29 @@ impl State {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn the_head_is_found_beside_the_model_and_behind_a_link() {
+        let dir = std::env::temp_dir().join(format!("lwie-head-{}", std::process::id()));
+        let (store, links) = (dir.join("store"), dir.join("links"));
+        std::fs::create_dir_all(&store).unwrap();
+        std::fs::create_dir_all(&links).unwrap();
+        std::fs::write(store.join("model.gguf"), b"").unwrap();
+        let link = links.join("model.gguf");
+        std::os::unix::fs::symlink(store.join("model.gguf"), &link).unwrap();
+        assert_eq!(neighbor(&link), None);
+        std::fs::write(store.join(HEAD_FILE), b"").unwrap();
+        let real = store.canonicalize().unwrap().join(HEAD_FILE);
+        assert_eq!(neighbor(&link), Some(real));
+        std::fs::write(links.join(HEAD_FILE), b"").unwrap();
+        assert_eq!(neighbor(&link), Some(links.join(HEAD_FILE)));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+    #[test]
+    fn short_outputs_and_other_attention_readers_take_plain_steps() {
+        assert!(!drafts(1, "chunked") && !drafts(2, "chunked"));
+        assert!(drafts(3, "chunked"));
+        assert!(!drafts(1024, "legacy"));
+    }
     #[test]
     fn native_clocks_are_opt_in_and_monotonic() {
         assert_eq!(native_phase_clock(false), None);

@@ -59,6 +59,14 @@ class StageProfileTests(unittest.TestCase):
         for kind, share in {'weight staging': .2, 'input staging': .1, 'products': .5, 'attention': .15, 'other': .05}.items():
             self.assertAlmostEqual(split['shares'][kind], share)
 
+    def test_blocks_that_share_an_expansion_add_up(self):
+        log = ('prefill_stage block=0 width=2048 stage=stage_weights_12288x4096 gpu_ms=1.000 buffers=1\n'
+               'prefill_stage block=0 width=2048 stage=multiply_12288x4096 gpu_ms=5.000 buffers=1\n'
+               'prefill_stage block=1 width=1024 stage=multiply_12288x4096 gpu_ms=4.000 buffers=1\n' + step(busy=10))
+        shares = prompt(log)[0]['shares']
+        self.assertAlmostEqual(shares['weight staging'], .1)
+        self.assertAlmostEqual(shares['products'], .9)
+
     def test_a_family_behind_at_one_width_keeps_the_question_open(self):
         level = dict(GateUp=260, Down=250, Recurrent=255, Attention=250)
         log = family_log(**level) + family_log(n=4, **{**level, 'Recurrent': 208})

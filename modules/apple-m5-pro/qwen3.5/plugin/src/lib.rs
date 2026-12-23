@@ -2,6 +2,11 @@ use lwie_module_api::{Emit, Module, Result};
 use serde::Deserialize;
 use serde_json::{json, Value};
 
+#[cfg_attr(
+    not(all(target_os = "macos", target_arch = "aarch64")),
+    allow(dead_code)
+)]
+mod delivery;
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 mod metal;
 pub mod template;
@@ -10,12 +15,12 @@ pub mod tools;
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Settings {
-    #[cfg(feature = "bench-mtp")]
     mtp_head: String,
     context: usize,
     prefill: String,
     prefill_attention: String,
     prefill_width: usize,
+    prefill_shared_blocks: usize,
     chunked_reader: String,
     attention: String,
     attention_matrix: String,
@@ -23,24 +28,18 @@ struct Settings {
 }
 
 fn options() -> Value {
-    let value = json!({
+    json!({
         "context":{"default":102400,"minimum":2,"maximum":262144,"scope":"load","help":"Context capacity in tokens (2 to 262144)"},
+        "mtp_head":{"default":"auto","choices":["auto","off","PATH"],"scope":"load","help":"Prediction head: auto (nextn-only.gguf beside the model), off, or a GGUF path"},
         "prefill":{"default":"fp16","enum":["fp16","hybrid","blocked","scalar"],"scope":"load","help":"Prompt processing: fp16, hybrid, blocked or scalar"},
         "prefill_width":{"default":0,"enum":[0,1024,2048,4096],"scope":"load","help":"Wide prompt block in tokens: 0 selects automatically, or 1024, 2048, 4096"},
+        "prefill_shared_blocks":{"default":0,"minimum":0,"maximum":16,"scope":"load","help":"FP16 prompt blocks per weight expansion: 0 selects automatically, 1 turns sharing off, up to 16. More blocks save time and use more memory while a prompt runs"},
         "chunked_reader":{"default":"auto","enum":["auto","split","serial"],"scope":"session","help":"Chunked attention reader: auto, split or serial"},
         "prefill_attention":{"default":"auto","choices":["auto","auto:N","query","block"],"threshold_minimum":1,"scope":"session","help":"Prompt attention: auto, auto:N, query or block"},
         "attention":{"default":"chunked","enum":["chunked","legacy"],"scope":"session","help":"Decode attention: chunked or legacy"},
         "attention_matrix":{"default":"auto","choices":["auto","lanes:N","from:N","always","off"],"threshold_minimum":1,"scope":"session","help":"Matrix reader: auto, lanes:N, from:N, always or off"},
         "kv_sharing":{"default":"auto","choices":["auto","auto:N","always","off"],"threshold_minimum":1,"scope":"session","help":"Legacy K/V reader: auto, auto:N, always or off"}
-    });
-    #[cfg(feature = "bench-mtp")]
-    {
-        let mut value = value;
-        value["mtp_head"] = json!({"default":"","scope":"load","help":"GGUF prediction head for fixed-depth measurement"});
-        value
-    }
-    #[cfg(not(feature = "bench-mtp"))]
-    value
+    })
 }
 fn settings(v: &Value) -> Result<Settings> {
     let mut defaults = options();
@@ -54,6 +53,9 @@ fn settings(v: &Value) -> Result<Settings> {
     if !(2..=262144).contains(&s.context) {
         return Err("Use a context between 2 and 262144 tokens".into());
     }
+    if s.mtp_head.is_empty() {
+        return Err("Use auto, off or a GGUF path for mtp_head".into());
+    }
     if !matches!(s.prefill.as_str(), "fp16" | "hybrid" | "blocked" | "scalar") {
         return Err("Choose fp16, hybrid, blocked or scalar prefill".into());
     }
@@ -65,6 +67,9 @@ fn settings(v: &Value) -> Result<Settings> {
     }
     if !matches!(s.prefill_width, 0 | 1024 | 2048 | 4096) {
         return Err("Use 0, 1024, 2048 or 4096 for prefill_width".into());
+    }
+    if s.prefill_shared_blocks > 16 {
+        return Err("Use 0 to 16 for prefill_shared_blocks".into());
     }
     let threshold = |s: &str, prefix: &str| {
         s.strip_prefix(prefix)
@@ -176,6 +181,10 @@ mod tests {
         let defaults = settings(&json!({})).unwrap();
         assert_eq!(defaults.chunked_reader, "auto");
         assert_eq!(defaults.prefill_width, 0);
+        assert_eq!(defaults.prefill_shared_blocks, 0);
+        assert!(settings(&json!({"prefill_shared_blocks":17})).is_err());
+        assert_eq!(defaults.mtp_head, "auto");
+        assert!(settings(&json!({"mtp_head":""})).is_err());
         for n in [1024, 2048, 4096] {
             let fixed = settings(&json!({"chunked_reader":"serial","prefill_width":n})).unwrap();
             assert_eq!(fixed.prefill_width, n);

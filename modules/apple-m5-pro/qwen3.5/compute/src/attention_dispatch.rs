@@ -365,6 +365,9 @@ impl AttentionDispatch {
         Ok(())
     }
 
+    #[cfg(feature = "speculative")]
+    pub(crate) fn path(&self) -> AttentionPath { self.path }
+
     /// Choose where the matrix reader replaces the chunked one, for
     /// subsequent launches. Anything but `Off` needs the attention-matrix
     /// feature and the FP16 cache.
