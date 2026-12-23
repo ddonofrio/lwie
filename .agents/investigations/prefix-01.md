@@ -32,7 +32,7 @@ Two limits follow from the single sequence. A short unrelated request between tw
 - Session: [native_prefix.rs](../../modules/apple-m5-pro/qwen3.5/compute/src/native_prefix.rs) with two ignored device checks
 - Encoded blocks: the trace tests in [prefill.rs](../../modules/apple-m5-pro/qwen3.5/compute/src/prefill.rs)
 - **Missing.** Every device check and measurement. The SDK example sends IDs, so a prompt there takes one copy. The cost of three needs a chat request with separate system and query ends.
-- **Open question.** Three copies by default need the maintainer's approval with the measured saving, unshared cost and memory.
+- **Default.** The maintainer's rule is that a measured improvement is on by default. Three copies stay the default if the measurements meet the invariants above.
 
 ## History
 
