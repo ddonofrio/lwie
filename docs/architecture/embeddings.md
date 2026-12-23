@@ -2,7 +2,7 @@
 
 **Decision.** LWIE serves embeddings from the weights that already serve generation. A module pools one vector per input inside its own execution path. The host carries the vectors to OpenAI-compatible clients on a second listener. One model, one process and one copy of the weights serve both.
 
-This record answers [issue 23](https://github.com/ddonofrio/lwie/issues/23). It has three parts: the contract that ships in 0.2.0-alpha, the plan for the Qwen3.5 module on Apple M5 Pro, and the measurements that remain open. Every statement about the device is a reading of the code at `ea92652`. **No inference, benchmark or device check ran for this record.** Each device claim stays open until its measurement lands, as the [module criteria](../../modules/DEVELOPMENT.md) require.
+This record answers [issue 23](https://github.com/ddonofrio/lwie/issues/23). The investigation journal tracks it as [EMBED-01](../../.agents/investigations/embed-01.md). It has three parts: the contract that ships in 0.2.0-alpha, the plan for the Qwen3.5 module on Apple M5 Pro, and the measurements that remain open. Every statement about the device is a reading of the code at `ea92652`. **No inference, benchmark or device check ran for this record.** Each device claim stays open until its measurement lands, as the [module criteria](../../modules/DEVELOPMENT.md) require.
 
 | Part | State |
 | --- | --- |

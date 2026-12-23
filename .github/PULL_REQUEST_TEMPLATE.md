@@ -12,7 +12,7 @@ List commands, counts, results and the reason for each pending check.
 
 ## Performance / Evidence
 
-Link the experiment, baseline, measured scope, repetitions, evidence and decision. For editorial changes, explain why behavior stays the same.
+Link the investigation journal entry, baseline, measured scope, repetitions, evidence and decision. For editorial changes, explain why behavior stays the same.
 
 ## Notes
 

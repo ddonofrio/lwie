@@ -955,8 +955,8 @@ impl crate::prefill::PrefillEncoder for HybridEncoder<'_> {
             return None;
         }
         // QKV's FP16 expansion fills this prefix of W in both the dense and
-        // dictionary paths. QKV, Z and rank have finished their reads. P29
-        // consumes this temporary before the next O weight expansion.
+        // dictionary paths. QKV, Z and rank have finished their reads. Its
+        // consumer uses this temporary before the next O weight expansion.
         self.range(weights, crate::prefill::FULL_RECURRENT_QKV_BYTES).ok()?;
         Some(weights)
     }

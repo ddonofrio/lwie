@@ -11,6 +11,7 @@ Start with the question you need to answer.
 | How does Lwie choose code and settings? | [Architecture decisions](architecture/README.md) |
 | How do I serve a model locally? | [HTTP API and configuration](../daemon/README.md) |
 | How do I add an implementation for a GPU? | [Modules](../modules/README.md) |
+| What has already been investigated, and how did it end? | [Investigation journal](../.agents/investigations/README.md) |
 | How do I update a guide? | [Writing documentation](DEVELOPMENT.md) |
 
 The `assets/` folder holds the original [Little Whale icon](assets/little-whale-logo.png).

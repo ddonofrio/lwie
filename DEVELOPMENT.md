@@ -19,11 +19,11 @@ The [continuous integration workflow](.github/workflows/check.yml) runs the [con
 
 ## One change at a time
 
-1. Read the [project overview](README.md), [standing orders](AGENTS.md) and relevant local guides. Name the problem, smallest useful change, affected interfaces and acceptance criteria.
+1. Read the [project overview](README.md), [standing orders](AGENTS.md) and relevant local guides. Name the problem, smallest useful change, affected interfaces and acceptance criteria. Before an investigation, search the [investigation journal](.agents/investigations/README.md) and follow [its rules](.agents/investigations/README.md#before-you-start). Start only if the journal has an entry for your question, opened or continued by you.
 2. Write a focused test first and record why it fails. For an editorial change, state the reading or navigation check that verifies it.
 3. Implement the smallest change that satisfies the test. Protect the reference behavior. For inference work, pin the sources, tools, weights, flags and expected outputs before editing.
 4. Run the focused check, full relevant suite and documentation checks. Report commands, actual counts and outcomes separately for passed, failed and pending work. A pending required check keeps acceptance open.
-5. Update [current documentation](docs/DEVELOPMENT.md), the parent index and a [dated development note](.agents/notes/README.md) with the change. Use affirmative English. State mandatory rules with precise conditions.
+5. Update [current documentation](docs/DEVELOPMENT.md), the parent index and a [dated development note](.agents/notes/README.md) with the change. For an investigation, update its journal entry and index row with every change of stage or status. Use affirmative English. State mandatory rules with precise conditions.
 6. Submit one independently reviewable change with an imperative title. Complete the [pull request template](.github/PULL_REQUEST_TEMPLATE.md) with risks, evidence, approval requirements and rollback. Merge only after the required checks pass and the maintainer authorizes it.
 
 Keep model weights, user prompts, credentials and machine-specific logs in local storage. Publish small synthetic fixtures and reviewed evidence summaries. Match every dependency's license to its distribution and retain attribution and notices.

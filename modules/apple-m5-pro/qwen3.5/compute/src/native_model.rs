@@ -2285,7 +2285,7 @@ mod compact_prefill_checks {
                 let up = hybrid::UP_EPILOGUES.get();
                 let metal = hybrid::LATE_ATTENTION_TEST_STAGED_BYTES.replace(None).unwrap();
                 println!("FFN_X direct_norm={direct_norm} width={width} prompt={n} enabled={enabled} fused={fused} rms_half={rms} reused={ffn} up={up} attention={attention} first={first} staged_metal={metal}");
-                assert_eq!(ffn, if direct_norm || enabled { expected } else { 0 }, "P55 actual reused input count");
+                assert_eq!(ffn, if direct_norm || enabled { expected } else { 0 }, "actual reused input count");
                 assert_eq!(rms, if direct_norm && enabled && !missing { expected } else { 0 }, "actual half RMS count");
                 assert_eq!(model.pipelines.half_ffn_rms_handle(), half_rms);
                 assert_eq!(model.pipelines.register_setup_attempts, setup);
@@ -2476,7 +2476,7 @@ mod compact_prefill_checks {
                 println!("F06_PRODUCT case={label} parameter={parameter} prompt={} offset={} dictionary={enable} dispatched={routed} up={up} first={first} gpu_allocated={}",
                     ids.len(), prefix.len(), model.metal_allocated_bytes());
                 assert_eq!(routed, if enable { expected } else { 0 }, "dictionary routing for {label} {parameter}");
-                assert_eq!(up, 31 * ((ids.len()-1)/2048), "P23 routing for {label} {parameter}");
+                assert_eq!(up, 31 * ((ids.len()-1)/2048), "routing for {label} {parameter}");
                 let plan = model.blocked_prefill.as_ref().unwrap().plan.bytes();
                 (first, live(&mut model, ids.len()+prefix.len()), plan)
             };
