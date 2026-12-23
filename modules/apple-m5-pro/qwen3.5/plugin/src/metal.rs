@@ -125,7 +125,10 @@ impl State {
         };
         model.set_prefill_width(s.prefill_width)?;
         match s.prefill.as_str() {
-            "fp16" => model.set_fp16_prefill(true)?,
+            "fp16" => {
+                model.set_fp16_prefill(true)?;
+                model.set_shared_prompt_blocks(s.prefill_shared_blocks)?;
+            }
             "hybrid" => model.set_hybrid_prefill(true)?,
             "blocked" => model.set_blocked_prefill(true)?,
             _ => (),

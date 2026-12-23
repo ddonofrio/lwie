@@ -16,6 +16,9 @@ use crate::{
 #[cfg(feature="prefill-hybrid")]
 #[path="native_hybrid.rs"]
 mod hybrid;
+#[cfg(feature = "prefill-fp16")]
+#[path = "prefill_shared.rs"]
+mod prefill_shared;
 
 #[cfg(all(test, feature = "sequences", feature = "prefill-fp16"))]
 #[path = "prefill_delta_four_check.rs"]
@@ -105,6 +108,9 @@ pub struct NativeModel {
     paired_sampling: Option<paired_sampling::Side>,
     #[cfg(feature="prefill-fp16")]
     half_prefill:bool,
+    #[cfg(feature = "prefill-fp16")]
+    /// Zero selects the count by prompt length.
+    shared_blocks: usize,
     #[cfg(feature = "prefill-fp16")]
     dictionary_rows: Option<hybrid::DictionaryRows>,
     #[cfg(feature="prefill-fp16")]
@@ -236,6 +242,8 @@ impl NativeModel {
             paired_sampling: None,
             #[cfg(feature="prefill-fp16")]
             half_prefill:false,
+            #[cfg(feature = "prefill-fp16")]
+            shared_blocks: 0,
             #[cfg(feature = "prefill-fp16")]
             dictionary_rows: None,
             #[cfg(feature="prefill-fp16")]
@@ -558,6 +566,20 @@ impl NativeModel {
         if enabled && cfg!(feature = "kv-fp16") {
             unsafe { self.pipelines.try_enable_prefill_registers(self.device.0, self.queue.0); }
         }
+        Ok(())
+    }
+
+    /// Let up to `blocks` neighbouring blocks of later FP16 prompts read one
+    /// expansion of each weight tensor. Zero selects the count by prompt length
+    /// and one turns sharing off. The outputs and the state do not change. A
+    /// prompt with several blocks holds more scratch while it runs, and expands
+    /// per block when that does not fit.
+    #[cfg(feature = "prefill-fp16")]
+    pub fn set_shared_prompt_blocks(&mut self, blocks: usize) -> io::Result<()> {
+        if blocks > 16 {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "Share weights between 1 and 16 prompt blocks, or 0 to select"));
+        }
+        self.shared_blocks = blocks;
         Ok(())
     }
 
@@ -931,6 +953,10 @@ impl Pending {
 impl Drop for Pending {
     fn drop(&mut self) { self.end(); }
 }
+
+#[cfg(all(test, feature = "prefill-fp16", feature = "speculative"))]
+#[path = "prefill_shared_check.rs"]
+mod prefill_shared_check;
 
 #[cfg(all(test, feature = "speculative"))]
 #[path = "spec_q8_check.rs"]

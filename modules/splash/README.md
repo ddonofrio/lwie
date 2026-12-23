@@ -15,8 +15,8 @@ This study answers [issue #21](https://github.com/ddonofrio/lwie/issues/21). It 
 | ID | Candidate | Qwen3.5 verdict | Reason in one line | Note |
 | --- | --- | --- | --- | --- |
 | SPLASH-04 | Multi-token prediction in the service | **Adopted** | Served by default since 0.3.0-alpha when the prediction head is beside the model. The [journal entry](../../.agents/investigations/splash-04.md) holds the measurements. | [Speculation](speculation.md) |
-| SPLASH-02b | Int8 prompt operands for Q8_0 | **Adopt as an experiment** | Q8_0 codes are int8 already. Splash reports twice the FP16 product rate on M5. It rounds activations, so it enters only where the measured outputs stay equal. | [Prefill](prefill.md) |
-| SPLASH-02a | Decode weights in registers during prefill | **Adopt with 02b** | Removes about 28 GB of staging traffic per block. The bound on its own is about 7% of a block. | [Prefill](prefill.md) |
+| SPLASH-02b | Int8 prompt operands for Q8_0 | **Rejected** | It rounds activations, and 3 of 10 output comparisons on the M5 Pro changed a token. | [Prefill](prefill.md#what-the-device-showed) |
+| SPLASH-02a | Decode weights in registers during prefill | **Replaced** | The exact product is slower in wide blocks. Sharing one expansion between prompt blocks removes most of the staging instead. | [Prefill](prefill.md#what-the-device-showed) |
 | SPLASH-07 | GPU-ordered weights for every projection | **Postpone, measure first** | Single-row decode already moves about 250 GB/s on a 307 GB/s device. Layout changes the bytes read by zero. | [Weight layout](weight-layout.md) |
 | SPLASH-03 | 8-bit K/V cache | **Postpone** | Bounded at about 15% of generation at 110K and 1.5% at 10K. It changes output scores. | [K/V cache](kv-cache.md) |
 | SPLASH-05 | Experts and n-gram table between RAM and SSD | **Postpone to a Qwen4 module** | Qwen3.5-9B is dense. The technique is required for Qwen4-35B-A3B on 24 GB. | [Qwen4](qwen4.md) |

@@ -411,6 +411,8 @@ mod coexist {
         let prompts = [fixture("LWIE_TEST_RECURRENT_INPUT_A")?, fixture("LWIE_TEST_RECURRENT_INPUT_B")?];
         let mut tape = object(unsafe { lwie_metal_shared_buffer(model.device.0, BYTES) }, "Coexistence tape")?;
         let all = Slice { buffer: 0, byte_offset: 0 };
+        // The tape copies planes while a block encodes, before a shared block runs.
+        model.set_shared_prompt_blocks(1)?;
         let resident = model.metal_allocated_bytes();
         let mut baseline: Option<([Vec<u32>; 2], Image, Vec<u8>)> = None;
 
