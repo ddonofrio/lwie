@@ -684,7 +684,36 @@ impl NativeModel {
     /// on its positions, each serial step catches it up on its own, in
     /// order, and the head's pending row ends holding the last position's
     /// final normalized hidden state. The trunk's work is the same.
-    fn consume(&mut self, tokens: &[u32], head: Option<&FedHead>, _plain_prefill: bool) -> io::Result<u32> {
+    fn consume(&mut self, tokens: &[u32], head: Option<&FedHead>, plain_prefill: bool) -> io::Result<u32> {
+        let end = self.advance(tokens, head, plain_prefill, true)?;
+        self.read_selected_token(end)
+    }
+
+    /// Process all provided IDs in order and return the final normalized
+    /// hidden state of the last one, the vector the output head reads. The
+    /// prompt takes [`Self::greedy`]'s routes and ends before the vocabulary
+    /// selection.
+    pub fn hidden(&mut self, tokens: &[u32]) -> io::Result<Vec<f32>> {
+        let end = self.advance(tokens, None, true, false)?;
+        let values = self.read_normalized()?;
+        self.position = end;
+        self.poisoned = false;
+        Ok(values)
+    }
+
+    /// The normalized range after a completed step.
+    fn read_normalized(&mut self) -> io::Result<Vec<f32>> {
+        let range = self.bindings.workspace.ffn().normalized;
+        let bytes = buffer_bytes(&mut self.buffers, range, crate::qwen35::WIDTH as usize * size_of::<f32>())?;
+        Ok(bytes.chunks_exact(4).map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]])).collect())
+    }
+
+    /// Run all provided IDs on the device, with the vocabulary selection
+    /// after the last one if `select` is set, and return the end position.
+    /// The session stays poisoned until the caller reads the result.
+    fn advance(&mut self, tokens: &[u32], head: Option<&FedHead>, _plain_prefill: bool, select: bool)
+        -> io::Result<usize>
+    {
         let end = self.position.checked_add(tokens.len());
         let Some(end) = end.filter(|&end| end <= self.bindings.workspace.capacity()) else {
             return Err(io::Error::new(io::ErrorKind::InvalidInput, "Decode context capacity exceeded"));
@@ -729,20 +758,20 @@ impl NativeModel {
             if hybrid::profile_mode().is_some() {
                 eprintln!("prefill_host dense_ms={:.3}",(hybrid::host_seconds()-started)*1e3);
             }
-            let result=hybrid::execute(self,tokens,end,&mut dense,head,_plain_prefill);
+            let result=hybrid::execute(self,tokens,end,&mut dense,head,_plain_prefill,select);
             self.hybrid_dense=dense;
             #[cfg(feature = "prefill-fp16")]
             { self.half_skipped_host_workspace |= self.half_prefill; }
             result?;
-            return self.read_selected_token(end);
+            return Ok(end);
         }
         // A plain step without a head can be profiled (LWIE_STEP_PROFILE).
         #[cfg(feature="prefill-hybrid")]
-        if tokens.len()==1 && head.is_none() {
+        if select && tokens.len()==1 && head.is_none() {
             if let Some(mode)=hybrid::step_profile_mode() {
                 self.poisoned=true;
                 hybrid::profile_step(self,end-1,last,mode)?;
-                return self.read_selected_token(end);
+                return Ok(end);
             }
         }
         // The head's buffers follow the trunk's in the encoder's table.
@@ -764,7 +793,7 @@ impl NativeModel {
             for (offset, &token) in tokens[consumed..].iter().enumerate() {
                 let position = self.position + consumed + offset;
                 feed_before(&mut encoder, &self.bindings, head, base, position, token)?;
-                if position + 1 == end {
+                if select && position + 1 == end {
                     self.dispatch.encode_greedy(&mut encoder, &self.bindings, position, last)?;
                 } else {
                     self.dispatch.encode_token(&mut encoder, &self.bindings, position, token)?;
@@ -774,7 +803,7 @@ impl NativeModel {
         }
         self.poisoned = true;
         command.finish()?;
-        self.read_selected_token(end)
+        Ok(end)
     }
 
     fn read_selected_token(&mut self,end:usize)->io::Result<u32> {
@@ -2565,6 +2594,10 @@ mod weight_readiness_check {
         }
     }
 }
+
+#[cfg(all(test, feature = "prefill-fp16"))]
+#[path = "hidden_check.rs"]
+mod hidden_check;
 
 #[cfg(all(test, feature = "prefill-fp16", feature = "sequences", feature = "sampling", feature = "mtp"))]
 #[path = "prefill_recurrent_inputs_check.rs"]

@@ -977,7 +977,7 @@ impl crate::prefill::PrefillEncoder for HybridEncoder<'_> {
 }
 
 pub(super) fn execute(model: &mut NativeModel, tokens: &[u32], end: usize, dense: &mut [f32],
-    head: Option<&FedHead>, _plain_prefill: bool) -> io::Result<()> {
+    head: Option<&FedHead>, _plain_prefill: bool, select: bool) -> io::Result<()> {
     let mode=profile_mode();
     let started=host_seconds();
     #[cfg(feature="prefill-fp16")]
@@ -1096,7 +1096,7 @@ pub(super) fn execute(model: &mut NativeModel, tokens: &[u32], end: usize, dense
     for (offset,&id) in tokens[consumed..].iter().enumerate() {
         let position=model.position+consumed+offset;
         feed_before(&mut encoder,&model.bindings,head,base,position,id)?;
-        if position+1==end {
+        if select && position+1==end {
             model.dispatch.encode_greedy(&mut encoder,&model.bindings,position,id)?;
         } else {
             model.dispatch.encode_token(&mut encoder,&model.bindings,position,id)?;

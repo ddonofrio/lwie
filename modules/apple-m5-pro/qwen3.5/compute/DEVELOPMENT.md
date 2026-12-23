@@ -19,6 +19,16 @@ cargo test --locked --release --lib sampling_chat_format_matches_the_reference_e
 
 The remaining ignored tests target specific models, external fixtures and device conditions. Select each explicitly after checking its requirements. Keep the final newlines of text fixtures intact because token positions depend on every byte.
 
+## Check the hidden state for embeddings
+
+Set `LWIE_TEST_GGUF` to OmniCoder-9B Q8_0 and run both checks on an idle Apple M5 Pro.
+
+```sh
+cargo test --locked --release --lib hidden_state_ -- --ignored --test-threads=1 --nocapture
+```
+
+Require bit-identical vectors at every prompt size, equal Metal allocation and unchanged generated IDs.
+
 ## Check paired generation defaults
 
 Set `LWIE_TEST_GGUF` to OmniCoder-9B Q8_0. Run the three device checks sequentially on an idle Apple M5 Pro with the standard features.

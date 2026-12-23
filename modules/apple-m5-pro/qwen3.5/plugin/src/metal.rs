@@ -1,4 +1,8 @@
-use super::{tools::Calls, Settings};
+use super::{
+    embeddings::{Input, DIMENSIONS, POOLING},
+    tools::Calls,
+    Settings,
+};
 use compute::{
     attention_dispatch::ChunkedReader, bpe::ByteBpe, chat::Specials, gguf,
     native_model::NativeModel, qwen35, sample::Params,
@@ -6,6 +10,7 @@ use compute::{
 use lwie_module_api::{output_budget, Emit};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
+use std::borrow::Cow;
 use std::fs::File;
 use std::io::{self, BufReader, Read, Seek};
 
@@ -104,6 +109,64 @@ impl State {
         Ok(tokens)
     }
 
+    /// Set the session controls of a request.
+    fn apply(&mut self, s: &Settings) -> io::Result<()> {
+        self.model
+            .set_chunked_reader(match s.chunked_reader.as_str() {
+                "serial" => ChunkedReader::Serial,
+                "split" => ChunkedReader::Split,
+                _ => ChunkedReader::Auto,
+            });
+        self.model.set_attention_path(s.attention.parse()?)?;
+        self.model.set_kv_sharing(s.kv_sharing.parse()?)?;
+        self.model.set_matrix_reader(s.attention_matrix.parse()?)?;
+        self.model
+            .set_prefill_attention(s.prefill_attention.parse()?);
+        Ok(())
+    }
+
+    /// Emit the final hidden state of each input. Every input starts from a
+    /// reset, and the next generation request resets again.
+    pub fn embed(
+        &mut self,
+        s: &Settings,
+        inputs: &[Input<'_>],
+        emit: &mut Emit<'_>,
+    ) -> io::Result<Value> {
+        #[cfg(feature = "bench-mtp")]
+        if self.head.is_some() {
+            return Err(bad("Load without mtp_head to use embeddings"));
+        }
+        // Special spellings parse as their tokens, as in llama.cpp.
+        let mut prompts = Vec::with_capacity(inputs.len());
+        for input in inputs {
+            let tokens = match input {
+                Input::Text(text) => Cow::Owned(self.specials.encode(&self.bpe, text, true)?),
+                Input::Ids(ids) => Cow::Borrowed(*ids),
+            };
+            output_budget(self.model.capacity(), tokens.len(), 1).map_err(|e| bad(&e))?;
+            prompts.push(tokens);
+        }
+        // An active sampler turns off the fastest prompt routes. Generation
+        // sets its own on every request.
+        self.model.set_sampling(None)?;
+        self.apply(s)?;
+        for (index, tokens) in prompts.iter().enumerate() {
+            if self.used {
+                self.model.reset()?;
+            }
+            self.used = true;
+            let values = self.model.hidden(tokens)?;
+            if !emit.vector(index as u32, &values) {
+                return Err(bad("Embedding cancelled"));
+            }
+        }
+        Ok(
+            json!({"prompt_tokens":prompts.iter().map(|p| p.len()).sum::<usize>(),
+            "dimensions":DIMENSIONS,"pooling":POOLING,"device":self.status()}),
+        )
+    }
+
     pub fn run(
         &mut self,
         s: &Settings,
@@ -156,17 +219,7 @@ impl State {
         }
         self.model
             .set_sampling((params.temperature > 0.).then_some(params))?;
-        self.model
-            .set_chunked_reader(match s.chunked_reader.as_str() {
-                "serial" => ChunkedReader::Serial,
-                "split" => ChunkedReader::Split,
-                _ => ChunkedReader::Auto,
-            });
-        self.model.set_attention_path(s.attention.parse()?)?;
-        self.model.set_kv_sharing(s.kv_sharing.parse()?)?;
-        self.model.set_matrix_reader(s.attention_matrix.parse()?)?;
-        self.model
-            .set_prefill_attention(s.prefill_attention.parse()?);
+        self.apply(s)?;
         let measured = req.get("native_timing").and_then(Value::as_bool) == Some(true);
         let reset_start = native_phase_clock(measured && self.used);
         if self.used {
