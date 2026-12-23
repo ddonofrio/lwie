@@ -6,6 +6,4 @@ The study derives from the v0.0.1 report that plain decode already reads weights
 
 The work ran on a Linux host without the model or the device. Every derived figure is an estimate, and each note names the measurement that confirms or refutes it. The version moves to `0.1.2-alpha`.
 
-The first step of the int8 prompt experiment is included: a [scalar reference](../../modules/apple-m5-pro/qwen3.5/compute/src/int8_operands.rs) for activation quantization and the int8 Q8_0 product, with unit tests. No execution path calls it.
-
-Validation: `python3 -B scripts/check_docs.py` and `./scripts/check` on Linux. The macOS job runs the compute library tests. No device run applies, since execution paths are unchanged.
+Validation: `python3 -B scripts/check_docs.py` and `./scripts/check` on Linux. No device run applies to a documentation change.

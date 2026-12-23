@@ -59,3 +59,4 @@ Add the note and its index entry with the change. Preserve previous decisions an
 - [Start versioned alpha development at 0.1.0-alpha](2026-12-21-alpha-version.md)
 - [Fit the output limit within the context](2026-12-21-output-budget.md)
 - [Study Splash and decide what LWIE adopts](2026-12-23-splash-study.md)
+- [Add the scalar reference for int8 prompt operands](2026-12-23-int8-operand-reference.md)
