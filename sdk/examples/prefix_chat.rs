@@ -1,7 +1,8 @@
 //! Check and time prefix reuse through the chat template. A conversation
 //! whose system text, query and end lie in different blocks takes three
 //! copies. A tool result, a new query and another conversation with the same
-//! system text follow it. `prefix_chat MODEL.gguf PAIRS [control] [sampled]
+//! system text follow it. An embedding then drops the prefix, and the turn
+//! after that shares it again. `prefix_chat MODEL.gguf PAIRS [control] [sampled]
 //! [plain] [legacy]` fails when an arm changes an output, when a follow-up
 //! reuses nothing, or when one reuses anything that it should not.
 use lwie::{Engine, Result};
@@ -67,6 +68,12 @@ fn main() -> Result<()> {
         ("tool_result", step(&first, "Next", 60), 32),
         ("new_query", query, 32),
         ("same_system", conversation("System", "Another"), 32),
+        ("embedded", conversation("System", "Another"), 32),
+        (
+            "after_embedding",
+            step(&conversation("System", "Another"), "Tool", 300),
+            32,
+        ),
     ];
 
     let mut engine = Engine::discover()?;
@@ -89,6 +96,9 @@ fn main() -> Result<()> {
         engine.set(&json!({"prefix_snapshots":0}))?;
         engine.set(&json!({ "prefix_snapshots": limit }))?;
         for (prompt, messages, count) in &prompts {
+            if *prompt == "embedded" {
+                engine.embed(&json!({"input":["An embedding."]}), &[], &mut |_, _| true)?;
+            }
             let v = visit(&mut engine, &json!({ "messages": messages }), &[], *count)?;
             let cached = v.stats["cached_tokens"].as_u64().unwrap_or(0);
             println!(
@@ -97,7 +107,10 @@ fn main() -> Result<()> {
                     "prompt_tokens":v.stats["prompt_tokens"],"cached_tokens":cached,"device":v.stats["device"],
                     "token_ms":v.token_ms,"ids":v.ids,"bytes":v.bytes})
             );
-            let shares = matches!(*prompt, "tool_result" | "new_query" | "same_system");
+            let shares = matches!(
+                *prompt,
+                "tool_result" | "new_query" | "same_system" | "after_embedding"
+            );
             if (cached > 0) != (shares && arm == "reuse" && reuses) {
                 return Err(format!(
                     "Pair {n}: the {arm} arm reused {cached} tokens of {prompt}"
