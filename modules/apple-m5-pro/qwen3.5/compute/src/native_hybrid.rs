@@ -228,7 +228,8 @@ pub(super) struct StagedWeights { pub(super) source: Slice, pub(super) layout: u
 
 /// The place of a tensor in W while blocks share expansions. Tensors that fit
 /// leave the prefix free: there a recurrent layer of one block prepares its
-/// inputs while the next block still needs the weights.
+/// inputs while the next block still needs the weights. It never does so in
+/// the turn of a tensor that does not fit.
 #[cfg(feature = "prefill-fp16")]
 fn shared_place(w: Slice, m: u32, k: u32) -> Slice {
     let prefix = crate::prefill::FULL_RECURRENT_QKV_BYTES;
@@ -438,6 +439,29 @@ mod tests {
         for (m, k) in shapes {
             for n in (32..=4096).step_by(32) {
                 assert!(percent(m, k, n) == 0 || use_fp16(m, k, n), "projection {m} × {k} at {n}");
+            }
+        }
+    }
+
+    /// A CPU product or a full bank would fail a prompt with shared blocks.
+    #[test]
+    #[cfg(feature = "prefill-fp16")]
+    fn no_projection_of_a_layer_leaves_the_shared_fp16_route() {
+        use crate::qwen35::{FFN, KV_WIDTH, RECURRENT_QKV, RECURRENT_RANK, WIDTH};
+        let [width, ffn, kv, qkv, rank] = [WIDTH, FFN, KV_WIDTH, RECURRENT_QKV, RECURRENT_RANK].map(|n| n as u32);
+        let feed_forward = [(ffn, width), (ffn, width), (width, ffn)];
+        let recurrent = [(qkv, width), (width, width), (rank, width), (rank, width), (width, width)];
+        let attention = [(2 * width, width), (kv, width), (kv, width), (width, width)];
+        // The prediction head's own turn, when a prompt feeds it.
+        let head = [(width, 2 * width), (kv, width), (kv, width)];
+        for layer in [[&recurrent[..], &feed_forward].concat(), [&attention[..], &feed_forward].concat(), head.to_vec()] {
+            for n in (32..=2048).step_by(32) {
+                let staged = layer.iter().filter(|&&(m, k)| use_fp16(m, k, n)).collect::<Vec<_>>();
+                assert!(layer.iter().all(|&(m, k)| use_fp16(m, k, n) || percent(m, k, n) == 0), "{n}");
+                let bytes = |&&(m, k): &&(u32, u32)| m as usize * k as usize * 2;
+                // W takes the first feed-forward tensor of a layer.
+                let in_w = staged.iter().map(bytes).find(|&b| b == HALF_WEIGHT_BYTES).unwrap_or(0);
+                assert!(staged.iter().map(bytes).sum::<usize>() - in_w <= crate::prefill::LAYER_BANK_BYTES);
             }
         }
     }
