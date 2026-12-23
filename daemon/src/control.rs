@@ -91,8 +91,9 @@ async fn execute(cmd: Value, socket: &mut UnixStream, app: &App) -> Result<Value
                 } else {
                     serde_json::from_value(cmd["config"].clone()).map_err(|e| e.to_string())?
                 };
-                if cfg.listen != active.config.listen {
-                    return Err("Restart the daemon to change the listening address".into());
+                if cfg.listen != active.config.listen || cfg.embeddings != active.config.embeddings
+                {
+                    return Err("Restart the daemon to change a listening address".into());
                 }
                 let key = app.home.credential()?;
                 cfg.validate(key.is_some())?;

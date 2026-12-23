@@ -28,7 +28,24 @@ pub fn output_budget(capacity: usize, prompt: usize, requested: usize) -> Result
     Ok(requested.min(capacity - prompt + 1))
 }
 
+/// Error of a module that has no `embed` operation. Hosts match this text to
+/// report the missing capability as a client error.
+pub const EMBEDDINGS_UNSUPPORTED: &str = "This module does not provide embeddings";
+
 pub type Output<'a> = dyn FnMut(u32, &[u8]) -> bool + 'a;
+
+/// Read one embedding delivered by `Emit::vector`: little-endian `f32` values.
+pub fn vector(bytes: &[u8]) -> Result<Vec<f32>> {
+    if bytes.is_empty() || !bytes.len().is_multiple_of(4) {
+        return Err("Expected a nonempty array of 32-bit values".into());
+    }
+    Ok(bytes
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|b| f32::from_le_bytes(*b))
+        .collect())
+}
 
 pub trait Module: Sized {
     fn describe() -> Value;
@@ -42,6 +59,13 @@ pub trait Module: Sized {
         json!({})
     }
     fn run(&mut self, request: &Value, ids: &[u32], emit: &mut Emit<'_>) -> Result<Value>;
+    /// Pool one vector per input with the resident weights and deliver each
+    /// through `Emit::vector`, in input order. Text inputs arrive in
+    /// `request["input"]`. Token inputs arrive concatenated in `ids`, with
+    /// their sizes in `request["lengths"]`. The vectors are unnormalized.
+    fn embed(&mut self, _request: &Value, _ids: &[u32], _emit: &mut Emit<'_>) -> Result<Value> {
+        Err(EMBEDDINGS_UNSUPPORTED.into())
+    }
 }
 
 /// V1 sends one JSON control record per operation. Token IDs use a borrowed
@@ -67,6 +91,11 @@ impl Emit<'_> {
     pub fn token(&mut self, id: u32, bytes: &[u8]) -> bool {
         // SAFETY: the host's context and callbacks remain live for this call.
         unsafe { (self.0.output)(self.0.context, id, bytes.as_ptr(), bytes.len()) }
+    }
+    /// Deliver the embedding of input `index` as little-endian `f32` bytes.
+    pub fn vector(&mut self, index: u32, values: &[f32]) -> bool {
+        let bytes: Vec<u8> = values.iter().flat_map(|v| v.to_le_bytes()).collect();
+        self.token(index, &bytes)
     }
 }
 
@@ -107,6 +136,13 @@ fn dispatch<M: Module>(frame: &mut Frame) -> Result<Value> {
             let (model, ids) =
                 unsafe { (&mut *handle, slice::from_raw_parts(frame.ids, frame.count)) };
             model.run(&request, ids, &mut Emit(frame))
+        }
+        Some("embed") if handle.is_null() => Err("Load a model first".into()),
+        Some("embed") => {
+            // SAFETY: the owner serializes calls and retains input IDs until return.
+            let (model, ids) =
+                unsafe { (&mut *handle, slice::from_raw_parts(frame.ids, frame.count)) };
+            model.embed(&request, ids, &mut Emit(frame))
         }
         _ => Err("Unknown module operation".into()),
     }

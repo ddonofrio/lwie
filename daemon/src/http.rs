@@ -22,6 +22,18 @@ pub fn routes(app: App) -> Router {
         .route("/v1/chat/completions", post(chat))
         .route("/v1/completions", post(complete))
         .route("/v1/responses", post(chat))
+        .route("/v1/embeddings", post(crate::embeddings::create))
+        .fallback(|| async { error(404, "Unknown endpoint") })
+        .layer(axum::middleware::from_fn(local_request))
+        .with_state(app)
+}
+/// The embeddings listener: the model catalog and the embeddings route.
+pub fn embedding_routes(app: App) -> Router {
+    Router::new()
+        .route("/health", get(|| async { Json(json!({"status":"ok"})) }))
+        .route("/v1/models", get(models))
+        .route("/v1/models/{id}", get(model))
+        .route("/v1/embeddings", post(crate::embeddings::create))
         .fallback(|| async { error(404, "Unknown endpoint") })
         .layer(axum::middleware::from_fn(local_request))
         .with_state(app)
@@ -85,7 +97,7 @@ pub(crate) fn error(code: u16, message: &str) -> Response {
     }
     res
 }
-fn permit(app: &App, headers: &HeaderMap, op: Access) -> bool {
+pub(crate) fn permit(app: &App, headers: &HeaderMap, op: Access) -> bool {
     let key = headers
         .get("authorization")
         .and_then(|h| h.to_str().ok())
@@ -94,12 +106,14 @@ fn permit(app: &App, headers: &HeaderMap, op: Access) -> bool {
         .map(|(_, key)| key);
     app.permitted(op, key)
 }
-fn unavailable() -> Response {
+pub(crate) fn unavailable() -> Response {
     error(404, "Select a resident model from GET /v1/models")
 }
-fn unauthorized() -> Response {
+pub(crate) fn unauthorized() -> Response {
     error(401, "Provide a valid local Bearer key")
 }
+/// The served model. The embeddings listener lists a model only if its
+/// module provides embeddings.
 fn resident(app: &App) -> Option<Value> {
     app.shared
         .state
@@ -107,6 +121,7 @@ fn resident(app: &App) -> Option<Value> {
         .unwrap()
         .model
         .as_ref()
+        .filter(|config| !(app.dedicated && config["embeddings"].is_null()))
         .map(describe)
 }
 /// The OpenAI model object plus the context capacity selected at load, under

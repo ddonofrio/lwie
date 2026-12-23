@@ -4,4 +4,4 @@ version = 4
 
 [[package]]
 name = "lwie-qwen35-metal"
-version = "0.1.3-alpha"
+version = "0.2.1-alpha"

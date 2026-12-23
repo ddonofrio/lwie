@@ -95,7 +95,8 @@ pub(crate) fn configuration(manifest: &Value, profile: &Profile) -> Result<Value
     Ok(
         json!({"settings":values,"options":options,"sources":sources,
         "profile":profile.id,"model":profile.model,"template":profile.template,"documentation":profile.source,
-        "module":manifest["id"],"version":manifest["version"],"hardware":manifest["hardware"],"features":manifest["features"]}),
+        "module":manifest["id"],"version":manifest["version"],"hardware":manifest["hardware"],"features":manifest["features"],
+        "embeddings":manifest["embeddings"]}),
     )
 }
 

@@ -11,7 +11,10 @@ A call borrows a frame for its duration. Its operation is one JSON record. The o
 | `validate` | Check resolved execution settings and the template before replacing the resident model |
 | `load` | Create one instance from a path and resolved settings |
 | `run` | Execute a request in the module, with optional borrowed token IDs |
+| `embed` | Pool one vector per input with the resident weights. A module without embeddings returns `EMBEDDINGS_UNSUPPORTED` |
 | `close` | Release the module-owned instance and clear the handle |
+
+A module that provides embeddings lists `embeddings` in `describe` with its `dimensions` and `pooling` modes, and implements `Module::embed`. Text inputs arrive in `input`. Token inputs arrive concatenated in the borrowed array with their sizes in `lengths`. The module calls `Emit::vector` once per input, in order, with the unnormalized values. The values cross the boundary as little-endian `f32` bytes, and `vector` reads them back exactly. Returning false from the callback cancels the remaining inputs. The [embeddings decision](../docs/architecture/embeddings.md) records the contract and its rationale.
 
 Use `output_budget` in `run` to fit the requested output within the context. It returns the shared error for a prompt that exceeds the capacity.
 

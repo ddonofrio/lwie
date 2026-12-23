@@ -4,6 +4,6 @@
 
 The study derives from the v0.0.1 report that plain decode already reads weights at about 84% of the stated M5 Pro memory bandwidth. Generation therefore gains from verifying several tokens per pass, and the compute library already measures 2.8× with the model's own prediction head. Serving that head in the standard build is the first adoption. Int8 prompt operands for Q8_0 follow as an experiment that enters where a measurement shows equal outputs. Weight reordering and the 8-bit K/V cache wait for a stage profile. Expert streaming waits for a Qwen4 module.
 
-The work ran on a Linux host without the model or the device. Every derived figure is an estimate, and each note names the measurement that confirms or refutes it. The version moves to `0.1.3-alpha`.
+The work ran on a Linux host without the model or the device. Every derived figure is an estimate, and each note names the measurement that confirms or refutes it. The version moves to `0.2.1-alpha`.
 
 Validation: `python3 -B scripts/check_docs.py` and `./scripts/check` on Linux. No device run applies to a documentation change.

@@ -119,3 +119,51 @@ fn responses_items_become_chat_messages() {
     let mut other = json!({"input":[{"type":"web_search_call"}]});
     assert!(responses::translate(&mut other).is_err());
 }
+
+#[test]
+fn embedding_inputs_keep_their_shape_and_order() {
+    use embeddings::{base64, translate};
+    assert_eq!(
+        translate(&json!("one")).unwrap(),
+        (json!({"input":["one"]}), vec![], 1)
+    );
+    assert_eq!(
+        translate(&json!(["one", "two"])).unwrap(),
+        (json!({"input":["one","two"]}), vec![], 2)
+    );
+    assert_eq!(
+        translate(&json!([7, 8, 9])).unwrap(),
+        (json!({"lengths":[3]}), vec![7, 8, 9], 1)
+    );
+    assert_eq!(
+        translate(&json!([[7, 8], [9]])).unwrap(),
+        (json!({"lengths":[2,1]}), vec![7, 8, 9], 2)
+    );
+    for bad in [
+        json!(null),
+        json!(""),
+        json!([]),
+        json!(["a", ""]),
+        json!(["a", 1]),
+        json!([1, "a"]),
+        json!([[1], []]),
+        json!([[1], "a"]),
+        json!([-1]),
+        json!([1.5]),
+        json!({"text":"a"}),
+    ] {
+        assert!(translate(&bad).is_err(), "{bad}");
+    }
+    assert!(translate(&json!(vec!["a"; 2048])).is_ok());
+    assert!(translate(&json!(vec!["a"; 2049])).is_err());
+    for (plain, encoded) in [
+        ("", ""),
+        ("f", "Zg=="),
+        ("fo", "Zm8="),
+        ("foo", "Zm9v"),
+        ("foobar", "Zm9vYmFy"),
+    ] {
+        assert_eq!(base64(plain.as_bytes()), encoded);
+    }
+    assert_eq!(base64(&[0xfb, 0xff, 0xfe]), "+//+");
+}

@@ -56,6 +56,10 @@ fn the_module_owns_and_releases_the_instance_and_the_caller_can_cancel() {
     assert!(m
         .call(&json!({"op":"run"}), &[3, 4], &mut |_, _| false)
         .is_err());
+    assert_eq!(
+        m.control(&json!({"op":"embed","input":["text"]})),
+        Err(EMBEDDINGS_UNSUPPORTED.to_owned())
+    );
     m.control(&json!({"op":"close"})).unwrap();
     assert_eq!(LIVE.load(Ordering::SeqCst), 0);
     m.control(&load).unwrap();

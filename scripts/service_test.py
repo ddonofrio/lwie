@@ -3,7 +3,9 @@ import http.client
 import json
 import os
 from pathlib import Path
+import base64
 import socket
+import struct
 import subprocess
 import sys
 import tempfile
@@ -34,7 +36,8 @@ class LocalService(unittest.TestCase):
                         LWIE_HOME=str(self.home), LWIE_MODULE_PATH=str(FIXTURE),
                         LWIE_PROFILE_DIR=str(profiles), LWIE_API_KEY='unit-test-key',
                         LWIE_MODEL_PATH=str(self.models))
-        self.config = {'listen': '127.0.0.1:0', 'auth': {'enabled': True, 'models': False}}
+        self.config = {'listen': '127.0.0.1:0', 'auth': {'enabled': True, 'models': False},
+                       'embeddings': {'enabled': True, 'listen': '127.0.0.1:0'}}
         (self.home / 'config.json').write_text(json.dumps(self.config))
         self.start()
 
@@ -75,8 +78,8 @@ class LocalService(unittest.TestCase):
     def load(self, name='first'):
         return self.call('load', path=str(self.models / (name + '.gguf')), settings={})
 
-    def http(self, path, body=None, key='unit-test-key', code=200, disconnect=False):
-        conn = http.client.HTTPConnection(self.base, timeout=4)
+    def http(self, path, body=None, key='unit-test-key', code=200, disconnect=False, base=None):
+        conn = http.client.HTTPConnection(base or self.base, timeout=4)
         headers = {'Content-Type': 'application/json'}
         if key:
             headers['Authorization'] = 'Bearer ' + key
@@ -121,6 +124,94 @@ class LocalService(unittest.TestCase):
         self.start()
         self.http('models', key=None, code=401)
         self.assertEqual(self.call('config')['config'], config)
+
+    def restart(self, **embeddings):
+        self.call('stop')
+        self.assertEqual(self.daemon.wait(timeout=4), 0)
+        config = dict(self.config)
+        if embeddings:
+            config['embeddings'] = embeddings
+        else:
+            del config['embeddings']
+        (self.home / 'config.json').write_text(json.dumps(config))
+        self.start()
+
+    def test_embeddings_share_the_resident_model(self):
+        port = self.call('status')['embeddings']['base_url'].split('/')[2]
+        self.assertNotEqual(port, self.base)
+        self.assertEqual(self.http('models', base=port)['data'], [])
+        self.http('embeddings', {'model': 'first', 'input': 'abc'}, code=404)
+        self.load()
+        self.assertEqual(self.http('models', base=port)['data'][0]['id'], 'first')
+        self.http('chat/completions', {'model': 'first', 'messages': []}, base=port, code=404)
+        for key in (None, 'wrong'):
+            self.http('embeddings', {'model': 'first', 'input': 'abc'}, key=key, base=port, code=401)
+        for base in (port, self.base):
+            reply = self.http('embeddings', {'model': 'first', 'input': 'abc'}, base=base)
+            self.assertEqual(reply['object'], 'list')
+            self.assertEqual(reply['model'], 'first')
+            self.assertEqual(reply['usage'], {'prompt_tokens': 3, 'total_tokens': 3})
+            unit = reply['data'][0].pop('embedding')
+            self.assertEqual(reply['data'], [{'object': 'embedding', 'index': 0}])
+            for value, expected in zip(unit, (.6, .8, 0, 0), strict=True):
+                self.assertAlmostEqual(value, expected, places=6)
+            self.assertAlmostEqual(sum(v * v for v in unit), 1, places=6)
+        many = self.http('embeddings', {'model': 'first', 'input': ['a', 'private text'],
+                                        'encoding_format': 'float', 'dimensions': 4}, base=port)
+        self.assertEqual([d['index'] for d in many['data']], [0, 1])
+        for a, b in zip(many['data'][0]['embedding'], many['data'][1]['embedding'], strict=True):
+            self.assertAlmostEqual(a, b, places=6)
+        self.assertEqual(many['usage']['prompt_tokens'], 13)
+        packed = self.http('embeddings', {'model': 'first', 'input': [[5, 6], [7]],
+                                          'encoding_format': 'base64'}, base=port)
+        self.assertEqual(packed['usage']['total_tokens'], 3)
+        plain = self.http('embeddings', {'model': 'first', 'input': [[5, 6], [7]]}, base=port)
+        for item, same in zip(packed['data'], plain['data'], strict=True):
+            self.assertEqual(base64.b64decode(item['embedding']), struct.pack('<4f', *same['embedding']))
+        self.assertEqual(len(self.http('embeddings', {'model': 'first', 'input': [5, 6]}, base=port)['data']), 1)
+        for bad in ({'input': 'abc'}, {'model': 'first'}, {'model': 'first', 'input': ''},
+                    {'model': 'first', 'input': 'abc', 'dimensions': 8},
+                    {'model': 'first', 'input': 'abc', 'encoding_format': 'hex'}):
+            self.http('embeddings', bad, base=port, code=400)
+        self.http('embeddings', {'model': 'missing', 'input': 'abc'}, base=port, code=404)
+        self.call('eject', model='first')
+        self.call('load', path=str(self.models / 'first.gguf'), settings={'context': 4})
+        long = self.http('embeddings', {'model': 'first', 'input': [[1, 2, 3, 4, 5]]}, base=port, code=400)
+        self.assertEqual(long['error']['code'], 'context_length_exceeded')
+        self.http('embeddings', {'model': 'first', 'input': [[1, 2, 3, 4]]}, base=port)
+        text = self.http('completions', {'model': 'first', 'prompt': [3], 'max_tokens': 4})
+        self.assertEqual(text['choices'][0]['text'], 'Hi é!')
+        self.assertIn('Embedded · 1 inputs · 4 tokens', self.stop_and_read_log())
+
+    def stop_and_read_log(self):
+        self.call('stop')
+        self.assertEqual(self.daemon.wait(timeout=4), 0)
+        log = self.daemon.stderr.read()
+        self.assertNotIn('private text', log)
+        return log
+
+    def test_embeddings_follow_the_local_policy(self):
+        config = self.call('config')['config']
+        self.assertEqual(config['embeddings'], self.config['embeddings'])
+        changed = json.loads(json.dumps(config))
+        changed['embeddings']['listen'] = '127.0.0.1:1'
+        self.assertIn('Restart', self.call('configure', config=changed, expect_error=True))
+        self.restart()
+        self.assertIsNone(self.call('status')['embeddings'])
+        self.assertEqual(self.call('config')['config']['embeddings'],
+                         {'enabled': False, 'listen': '127.0.0.1:8081'})
+        self.load()
+        off = self.http('embeddings', {'model': 'first', 'input': 'abc'}, code=404)
+        self.assertIn('Enable embeddings', off['error']['message'])
+        with socket.socket() as taken:
+            taken.bind(('127.0.0.1', 0))
+            taken.listen()
+            address = '127.0.0.1:%d' % taken.getsockname()[1]
+            self.restart(enabled=True, listen=address)
+            self.assertIn(address, self.call('status')['embeddings']['error'])
+            self.load()
+            self.assertEqual(self.http('models')['data'][0]['id'], 'first')
+            self.http('embeddings', {'model': 'first', 'input': 'abc'})
 
     def test_generation_controls_and_eject(self):
         self.assertFalse(self.load()['reused'])

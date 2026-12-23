@@ -6,7 +6,7 @@ use config::{apply, configuration, select};
 pub use config::{profiles, Profile};
 use libloading::Library;
 use lwie_module_api::{Entry, Instance, SYMBOL};
-pub use lwie_module_api::{Output, Result, CONTEXT_EXCEEDED};
+pub use lwie_module_api::{Output, Result, CONTEXT_EXCEEDED, EMBEDDINGS_UNSUPPORTED};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -315,6 +315,61 @@ impl Engine {
             .as_mut()
             .unwrap()
             .request(body, &config, ids, emit)
+    }
+    /// Pool one vector per input with the resident weights. Pass texts in
+    /// `req["input"]`, or token inputs concatenated in `ids` with their sizes
+    /// in `req["lengths"]`. `sink` receives each input's index and its
+    /// unnormalized values in order. Return `false` to cancel.
+    pub fn embed(
+        &mut self,
+        req: &Value,
+        ids: &[u32],
+        sink: &mut dyn FnMut(usize, &[f32]) -> bool,
+    ) -> Result<Value> {
+        let resident = self.active.as_mut().ok_or("Load a model first")?;
+        if resident.config["embeddings"].is_null() {
+            return Err(EMBEDDINGS_UNSUPPORTED.into());
+        }
+        let mut body = json!({"op":"embed","module":select(&resident.config, "module")});
+        for key in ["input", "lengths", "pooling"] {
+            if let Some(value) = req.get(key) {
+                body[key] = value.clone();
+            }
+        }
+        log::debug!("Starting embeddings with {}", resident.config["profile"]);
+        let mut malformed = None;
+        let stats = resident
+            .backend
+            .instance
+            .call(
+                &body,
+                ids,
+                &mut |index, bytes| match lwie_module_api::vector(bytes) {
+                    Ok(values) => sink(index as usize, &values),
+                    Err(e) => {
+                        malformed = Some(e);
+                        false
+                    }
+                },
+            );
+        match malformed {
+            Some(e) => Err(e),
+            None => stats,
+        }
+    }
+}
+
+/// Scale a vector to unit Euclidean length. The norm accumulates in `f64`,
+/// like the llama.cpp reference. A zero vector stays zero.
+pub fn normalize(values: &mut [f32]) {
+    let norm = values
+        .iter()
+        .map(|&v| f64::from(v) * f64::from(v))
+        .sum::<f64>()
+        .sqrt();
+    let scale = if norm > 0. { (1. / norm) as f32 } else { 0. };
+    for v in values {
+        *v *= scale;
     }
 }
 
