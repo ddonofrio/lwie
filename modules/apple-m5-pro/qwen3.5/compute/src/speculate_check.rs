@@ -14,17 +14,26 @@ use crate::{
     propose::{Proposer, SuffixConfig, SuffixLookup},
     speculate::MAX_WIDTH,
 };
-use std::{env, fs::{self, File}, io::BufReader};
+use std::{
+    env,
+    fs::{self, File},
+    io::BufReader,
+};
 
 const VOCAB_BYTES: usize = VOCABULARY as usize * 4;
-const QUIJOTE: [u32; 13] = [1642, 632, 32779, 401, 1147, 855, 6245, 11, 401, 185523, 12371, 874, 220];
+const QUIJOTE: [u32; 13] = [
+    1642, 632, 32779, 401, 1147, 855, 6245, 11, 401, 185523, 12371, 874, 220,
+];
 
 /// The integers of the JSON array under `key`.
 pub(super) fn int_array(text: &str, key: &str) -> Vec<u32> {
     let start = text.find(&format!("\"{key}\"")).expect("key in dump");
     let open = start + text[start..].find('[').unwrap();
     let close = open + text[open..].find(']').unwrap();
-    text[open + 1..close].split(',').map(|s| s.trim().parse().unwrap()).collect()
+    text[open + 1..close]
+        .split(',')
+        .map(|s| s.trim().parse().unwrap())
+        .collect()
 }
 
 fn load(capacity: usize) -> NativeModel {
@@ -48,13 +57,20 @@ type Saved = Vec<Vec<u8>>;
 
 /// Every persistent range in full, to return to a prefix exactly.
 fn save(model: &mut NativeModel) -> Saved {
-    ranges(model, 0, model.bindings.workspace.capacity()).into_iter()
-        .map(|(s, len)| buffer_bytes(&mut model.buffers, s, len).unwrap().to_vec()).collect()
+    ranges(model, 0, model.bindings.workspace.capacity())
+        .into_iter()
+        .map(|(s, len)| buffer_bytes(&mut model.buffers, s, len).unwrap().to_vec())
+        .collect()
 }
 
 fn restore(model: &mut NativeModel, saved: &Saved, position: usize) {
-    for ((s, len), bytes) in ranges(model, 0, model.bindings.workspace.capacity()).into_iter().zip(saved) {
-        buffer_bytes(&mut model.buffers, s, len).unwrap().copy_from_slice(bytes);
+    for ((s, len), bytes) in ranges(model, 0, model.bindings.workspace.capacity())
+        .into_iter()
+        .zip(saved)
+    {
+        buffer_bytes(&mut model.buffers, s, len)
+            .unwrap()
+            .copy_from_slice(bytes);
     }
     model.position = position;
 }
@@ -64,36 +80,62 @@ fn ranges(model: &NativeModel, from: usize, to: usize) -> Vec<(Slice, usize)> {
     let mut out = Vec::new();
     for p in model.bindings.workspace.persistent() {
         match *p {
-            Persistent::Recurrent { history, state } => out.extend([(history.start, history.byte_len), (state.start, state.byte_len)]),
-            Persistent::Attention { key, value } => for r in [key, value] {
-                out.push((Slice { byte_offset: r.start.byte_offset + from * KV_SLOT_BYTES, ..r.start }, (to - from) * KV_SLOT_BYTES));
-            },
+            Persistent::Recurrent { history, state } => out.extend([
+                (history.start, history.byte_len),
+                (state.start, state.byte_len),
+            ]),
+            Persistent::Attention { key, value } => {
+                for r in [key, value] {
+                    out.push((
+                        Slice {
+                            byte_offset: r.start.byte_offset + from * KV_SLOT_BYTES,
+                            ..r.start
+                        },
+                        (to - from) * KV_SLOT_BYTES,
+                    ));
+                }
+            }
         }
     }
     out
 }
 
 fn capture(model: &mut NativeModel, from: usize, to: usize) -> Saved {
-    ranges(model, from, to).into_iter().map(|(s, len)| buffer_bytes(&mut model.buffers, s, len).unwrap().to_vec()).collect()
+    ranges(model, from, to)
+        .into_iter()
+        .map(|(s, len)| buffer_bytes(&mut model.buffers, s, len).unwrap().to_vec())
+        .collect()
 }
 
 /// Describe the first difference of each differing range.
 fn differences(what: &str, a: &Saved, b: &Saved) -> Vec<String> {
-    a.iter().zip(b).enumerate().filter(|(_, (x, y))| x != y).map(|(i, (x, y))| {
-        let first = x.iter().zip(y.iter()).position(|(p, q)| p != q).unwrap();
-        let count = x.chunks(4).zip(y.chunks(4)).filter(|(p, q)| p != q).count();
-        format!("{what}: range {i} differs in {count} words, first at byte {first}")
-    }).collect()
+    a.iter()
+        .zip(b)
+        .enumerate()
+        .filter(|(_, (x, y))| x != y)
+        .map(|(i, (x, y))| {
+            let first = x.iter().zip(y.iter()).position(|(p, q)| p != q).unwrap();
+            let count = x.chunks(4).zip(y.chunks(4)).filter(|(p, q)| p != q).count();
+            format!("{what}: range {i} differs in {count} words, first at byte {first}")
+        })
+        .collect()
 }
 
 fn logits(model: &mut NativeModel) -> Vec<u8> {
     let at = model.bindings.workspace.output().logits;
-    buffer_bytes(&mut model.buffers, at, VOCAB_BYTES).unwrap().to_vec()
+    buffer_bytes(&mut model.buffers, at, VOCAB_BYTES)
+        .unwrap()
+        .to_vec()
 }
 
 /// Plain steps over `ids`: the token after each and its logits.
 fn plain(model: &mut NativeModel, ids: &[u32]) -> (Vec<u32>, Vec<Vec<u8>>) {
-    ids.iter().map(|&id| { let t = model.greedy(&[id]).unwrap(); (t, logits(model)) }).unzip()
+    ids.iter()
+        .map(|&id| {
+            let t = model.greedy(&[id]).unwrap();
+            (t, logits(model))
+        })
+        .unzip()
 }
 
 /// Logits of the pruned plain path: every row it scored must match the pass.
@@ -103,17 +145,34 @@ fn logit_differences(position: usize, plain: &[u8], pass: &[u8]) -> Vec<String> 
     for (p, q) in plain.chunks(4).zip(pass.chunks(4)) {
         if f32::from_le_bytes(p.try_into().unwrap()).is_finite() {
             scored += 1;
-            if p != q { bad += 1; }
+            if p != q {
+                bad += 1;
+            }
         }
     }
-    if scored == 0 || bad != 0 { vec![format!("logits at {position}: {bad} of {scored} scored rows differ")] } else { vec![] }
+    if scored == 0 || bad != 0 {
+        vec![format!(
+            "logits at {position}: {bad} of {scored} scored rows differ"
+        )]
+    } else {
+        vec![]
+    }
 }
 
 /// The model's own continuation of `first` for `count` tokens, from `saved`.
-fn continuation(model: &mut NativeModel, saved: &Saved, start: usize, first: u32, count: usize) -> Vec<u32> {
+fn continuation(
+    model: &mut NativeModel,
+    saved: &Saved,
+    start: usize,
+    first: u32,
+    count: usize,
+) -> Vec<u32> {
     restore(model, saved, start);
     let mut out = vec![first];
-    while out.len() < count + 1 { let next = model.greedy(&[*out.last().unwrap()]).unwrap(); out.push(next); }
+    while out.len() < count + 1 {
+        let next = model.greedy(&[*out.last().unwrap()]).unwrap();
+        out.push(next);
+    }
     out
 }
 
@@ -127,11 +186,15 @@ fn speculative_pass_leaves_the_tokens_logits_and_state_of_plain_steps() {
         let mut first = model.greedy(&prompt).unwrap();
         for offset in 0..3 {
             // Starts at three residues of the convolution ring.
-            if offset > 0 { first = model.greedy(&[first]).unwrap(); }
+            if offset > 0 {
+                first = model.greedy(&[first]).unwrap();
+            }
             let start = model.position;
             let saved = save(&mut model);
             let own = continuation(&mut model, &saved, start, first, 8);
-            let foreign: Vec<u32> = std::iter::once(first).chain((1..8).map(|i| 1000 + 7919 * i)).collect();
+            let foreign: Vec<u32> = std::iter::once(first)
+                .chain((1..8).map(|i| 1000 + 7919 * i))
+                .collect();
             for n in [2, 3, 4, 5, 8] {
                 for (kind, ids) in [("own", &own[..n]), ("foreign", &foreign[..n])] {
                     let case = format!("prompt {} start {start} n {n} {kind}", prompt.len());
@@ -141,15 +204,25 @@ fn speculative_pass_leaves_the_tokens_logits_and_state_of_plain_steps() {
                     restore(&mut model, &saved, start);
                     let pass_tokens = model.run_pass(ids).unwrap();
                     let pass_state = capture(&mut model, start, start + n);
-                    if tokens != pass_tokens { failures.push(format!("{case}: tokens {tokens:?} against {pass_tokens:?}")); }
+                    if tokens != pass_tokens {
+                        failures.push(format!("{case}: tokens {tokens:?} against {pass_tokens:?}"));
+                    }
                     for i in 0..n {
                         let spec = model.speculation.as_ref().unwrap().scratch.logits(i);
-                        let pass_logits = model.speculation_bytes(spec, VOCAB_BYTES).unwrap().to_vec();
-                        failures.extend(logit_differences(i, &plain_logits[i], &pass_logits).into_iter().map(|d| format!("{case}: {d}")));
+                        let pass_logits =
+                            model.speculation_bytes(spec, VOCAB_BYTES).unwrap().to_vec();
+                        failures.extend(
+                            logit_differences(i, &plain_logits[i], &pass_logits)
+                                .into_iter()
+                                .map(|d| format!("{case}: {d}")),
+                        );
                     }
                     failures.extend(differences(&case, &plain_state, &pass_state));
                     checked += 1;
-                    println!("SPEC_PASS {case} tokens={tokens:?} same={}", tokens == pass_tokens);
+                    println!(
+                        "SPEC_PASS {case} tokens={tokens:?} same={}",
+                        tokens == pass_tokens
+                    );
                 }
             }
             restore(&mut model, &saved, start);
@@ -175,24 +248,53 @@ fn median(v: &mut [f64]) -> (f64, f64, f64) {
 fn speculative_measure_against_plain_on_the_dumps() {
     use std::time::Instant;
     let dir = env::var_os("LWIE_TEST_DUMPS").expect("point at the dump directory");
-    let pairs: usize = env::var("LWIE_SPEC_PAIRS").ok().and_then(|v| v.parse().ok()).unwrap_or(5);
+    let pairs: usize = env::var("LWIE_SPEC_PAIRS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(5);
     let only = env::var("LWIE_SPEC_CASES").ok();
-    let mut paths: Vec<_> = fs::read_dir(&dir).unwrap().map(|e| e.unwrap().path()).collect();
+    let mut paths: Vec<_> = fs::read_dir(&dir)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .collect();
     paths.sort();
     let mut failures = Vec::new();
     for path in paths {
         let case = path.file_stem().unwrap().to_string_lossy().to_string();
-        if only.as_ref().is_some_and(|o| !o.split(',').any(|c| c == case)) { continue; }
+        if only
+            .as_ref()
+            .is_some_and(|o| !o.split(',').any(|c| c == case))
+        {
+            continue;
+        }
         let text = fs::read_to_string(&path).unwrap();
-        let (prompt, expected) = (int_array(&text, "prompt_ids"), int_array(&text, "output_ids"));
-        let mut lengths: Vec<usize> = env::var("LWIE_SPEC_TOKENS").ok()
-            .map(|v| v.split(',').map(|s| s.parse().unwrap()).collect()).unwrap_or(vec![100, 512]);
-        match case.as_str() { "quijote-13" => lengths.push(284), "quijote-3000" => lengths.push(87), _ => {} }
+        let (prompt, expected) = (
+            int_array(&text, "prompt_ids"),
+            int_array(&text, "output_ids"),
+        );
+        let mut lengths: Vec<usize> = env::var("LWIE_SPEC_TOKENS")
+            .ok()
+            .map(|v| v.split(',').map(|s| s.parse().unwrap()).collect())
+            .unwrap_or(vec![100, 512]);
+        match case.as_str() {
+            "quijote-13" => lengths.push(284),
+            "quijote-3000" => lengths.push(87),
+            _ => {}
+        }
         let mut model = load(prompt.len() + expected.len() + MAX_WIDTH);
         let started = Instant::now();
         let first = model.greedy(&prompt).unwrap();
-        println!("SPEC_CASE {case} prompt={} first_token_ms={:.0}", prompt.len(), started.elapsed().as_secs_f64() * 1e3);
-        if first != expected[0] { failures.push(format!("{case}: first token {first} against {}", expected[0])); }
+        println!(
+            "SPEC_CASE {case} prompt={} first_token_ms={:.0}",
+            prompt.len(),
+            started.elapsed().as_secs_f64() * 1e3
+        );
+        if first != expected[0] {
+            failures.push(format!(
+                "{case}: first token {first} against {}",
+                expected[0]
+            ));
+        }
         let start = model.position;
         let saved = save(&mut model);
 
@@ -206,7 +308,9 @@ fn speculative_measure_against_plain_on_the_dumps() {
         }
         let (plain_ms, ..) = median(&mut step);
         for width in [2, 4, 8] {
-            let ids: Vec<u32> = std::iter::once(first).chain((1..width as u32).map(|i| 1000 + 7919 * i)).collect();
+            let ids: Vec<u32> = std::iter::once(first)
+                .chain((1..width as u32).map(|i| 1000 + 7919 * i))
+                .collect();
             let (mut pass, mut back) = (Vec::new(), Vec::new());
             for _ in 0..12 {
                 restore(&mut model, &saved, start);
@@ -222,7 +326,9 @@ fn speculative_measure_against_plain_on_the_dumps() {
                 rollback_ms={r:.2} [{r0:.2},{r1:.2}] pass_over_plain={:.3}", p / plain_ms);
         }
 
-        if env::var_os("LWIE_SPEC_COST_ONLY").is_some() { continue; }
+        if env::var_os("LWIE_SPEC_COST_ONLY").is_some() {
+            continue;
+        }
         for &tokens in &lengths {
             let want = &expected[..tokens];
             let mut rates = [Vec::new(), Vec::new()];
@@ -237,26 +343,51 @@ fn speculative_measure_against_plain_on_the_dumps() {
                         proposer.reserve(model.capacity());
                         proposer.observe(&prompt);
                         proposer.observe(&[first]);
-                        let (got, stats) = crate::speculate::generate(&mut model, &mut proposer, first, tokens, u32::MAX).unwrap();
+                        let (got, stats) = crate::speculate::generate(
+                            &mut model,
+                            &mut proposer,
+                            first,
+                            tokens,
+                            u32::MAX,
+                        )
+                        .unwrap();
                         last_stats = Some(stats);
                         got
                     } else {
                         let mut got = vec![first];
-                        while got.len() < tokens { let next = model.greedy(&[*got.last().unwrap()]).unwrap(); got.push(next); }
+                        while got.len() < tokens {
+                            let next = model.greedy(&[*got.last().unwrap()]).unwrap();
+                            got.push(next);
+                        }
                         got
                     };
                     let seconds = t.elapsed().as_secs_f64();
                     if got != want {
-                        let at = got.iter().zip(want).position(|(a, b)| a != b).unwrap_or(got.len().min(want.len()));
-                        failures.push(format!("{case} {tokens} {}: first differing ID at {at}",
-                            if speculative { "speculative" } else { "plain" }));
+                        let at = got
+                            .iter()
+                            .zip(want)
+                            .position(|(a, b)| a != b)
+                            .unwrap_or(got.len().min(want.len()));
+                        failures.push(format!(
+                            "{case} {tokens} {}: first differing ID at {at}",
+                            if speculative { "speculative" } else { "plain" }
+                        ));
                     }
                     rates[usize::from(speculative)].push((tokens - 1) as f64 / seconds);
                 }
             }
-            let gains: Vec<f64> = rates[1].iter().zip(&rates[0]).map(|(s, p)| s / p - 1.0).collect();
-            let (mut plain_rates, mut spec_rates, mut gains) = (rates[0].clone(), rates[1].clone(), gains);
-            let ((pm, p0, p1), (sm, s0, s1), (gm, g0, g1)) = (median(&mut plain_rates), median(&mut spec_rates), median(&mut gains));
+            let gains: Vec<f64> = rates[1]
+                .iter()
+                .zip(&rates[0])
+                .map(|(s, p)| s / p - 1.0)
+                .collect();
+            let (mut plain_rates, mut spec_rates, mut gains) =
+                (rates[0].clone(), rates[1].clone(), gains);
+            let ((pm, p0, p1), (sm, s0, s1), (gm, g0, g1)) = (
+                median(&mut plain_rates),
+                median(&mut spec_rates),
+                median(&mut gains),
+            );
             let stats = last_stats.unwrap();
             println!("SPEC_RATE {case} tokens={tokens} plain_tok_s={pm:.2} [{p0:.2},{p1:.2}] spec_tok_s={sm:.2} [{s0:.2},{s1:.2}] \
                 gain={:.1}% [{:.1},{:.1}] passes={} by_width=1:{},2:{},4:{},8:{} proposed={} accepted={} tokens_per_pass={:.3}",
@@ -284,26 +415,55 @@ fn speculative_rollback_leaves_the_state_of_the_kept_plain_steps() {
                 let case = format!("prompt {} n {n} keep {keep}", prompt.len());
                 // Proposals agree up to `keep`; the one after is wrong.
                 let mut pass = own[..n].to_vec();
-                if keep < n { pass[keep] = own[keep] ^ 1; }
+                if keep < n {
+                    pass[keep] = own[keep] ^ 1;
+                }
                 restore(&mut model, &saved, start);
                 let verdict = model.speculate(&pass).unwrap();
-                let expected = Accepted { keep, next: own[keep] };
-                if verdict != expected { failures.push(format!("{case}: verdict {verdict:?} against {expected:?}")); }
-                if model.position != start + keep { failures.push(format!("{case}: position {}", model.position)); }
+                let expected = Accepted {
+                    keep,
+                    next: own[keep],
+                };
+                if verdict != expected {
+                    failures.push(format!("{case}: verdict {verdict:?} against {expected:?}"));
+                }
+                if model.position != start + keep {
+                    failures.push(format!("{case}: position {}", model.position));
+                }
                 let spec_state = capture(&mut model, start, start + keep);
                 let spec_next = model.greedy(&[verdict.next]).unwrap();
-                let (spec_logits, spec_after) = (logits(&mut model), capture(&mut model, start, start + keep + 1));
+                let (spec_logits, spec_after) = (
+                    logits(&mut model),
+                    capture(&mut model, start, start + keep + 1),
+                );
 
                 restore(&mut model, &saved, start);
                 plain(&mut model, &own[..keep]);
                 let plain_state = capture(&mut model, start, start + keep);
                 let plain_next = model.greedy(&[own[keep]]).unwrap();
-                let (plain_logits, plain_after) = (logits(&mut model), capture(&mut model, start, start + keep + 1));
+                let (plain_logits, plain_after) = (
+                    logits(&mut model),
+                    capture(&mut model, start, start + keep + 1),
+                );
 
-                failures.extend(differences(&format!("{case} after the pass"), &plain_state, &spec_state));
-                failures.extend(differences(&format!("{case} after the next step"), &plain_after, &spec_after));
-                if spec_next != plain_next { failures.push(format!("{case}: next step {spec_next} against {plain_next}")); }
-                if spec_logits != plain_logits { failures.push(format!("{case}: next step logits differ")); }
+                failures.extend(differences(
+                    &format!("{case} after the pass"),
+                    &plain_state,
+                    &spec_state,
+                ));
+                failures.extend(differences(
+                    &format!("{case} after the next step"),
+                    &plain_after,
+                    &spec_after,
+                ));
+                if spec_next != plain_next {
+                    failures.push(format!(
+                        "{case}: next step {spec_next} against {plain_next}"
+                    ));
+                }
+                if spec_logits != plain_logits {
+                    failures.push(format!("{case}: next step logits differ"));
+                }
                 checked += 1;
             }
         }

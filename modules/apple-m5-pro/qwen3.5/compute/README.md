@@ -12,7 +12,7 @@ The feature set in the [manifest](Cargo.toml) compiles tiled and split feed-forw
 
 The native model owns its wide prompt block selection and chunked reader. Its setters retain the same automatic width and reader selection for the default configuration. The [module controls](../plugin/README.md#model-local-tuning) provide explicit choices to each instance.
 
-The optional [four-draft measurement loop](src/fixed_mtp.rs) uses the existing verification and rollback primitives. The [prediction protocol](../../../../benchmarks/omnicoder-mtp.md#measure-four-token-proposals) specifies how it receives weights and accounts for proposals.
+The [adaptive prediction loop](src/mtp_session.rs) serves generation in the [native module](../plugin/README.md#multi-token-prediction). `stream_mtp` hands each verified token to a callback in order and stops when the callback returns false. `generate_mtp` collects the same tokens for the checks. The optional [four-draft measurement loop](src/fixed_mtp.rs) uses the existing verification and rollback primitives. The [prediction protocol](../../../../benchmarks/omnicoder-mtp.md#measure-four-token-proposals) specifies how it receives weights and accounts for proposals.
 
 ## Paired generation defaults
 

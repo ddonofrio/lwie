@@ -14,13 +14,21 @@ use crate::{
     sample::{self, Params},
     vocab_prune::TOP_OFFSET,
 };
-use std::{env, fs::{self, File}, io::BufReader, time::Instant};
+use std::{
+    env,
+    fs::{self, File},
+    io::BufReader,
+    time::Instant,
+};
 
 fn int_array(text: &str, key: &str) -> Vec<u32> {
     let start = text.find(&format!("\"{key}\"")).expect("key in dump");
     let open = start + text[start..].find('[').unwrap();
     let close = open + text[open..].find(']').unwrap();
-    text[open + 1..close].split(',').map(|s| s.trim().parse().unwrap()).collect()
+    text[open + 1..close]
+        .split(',')
+        .map(|s| s.trim().parse().unwrap())
+        .collect()
 }
 
 fn stats3(v: &[f64]) -> (f64, f64, f64) {
@@ -29,7 +37,9 @@ fn stats3(v: &[f64]) -> (f64, f64, f64) {
     (s[s.len() / 2], s[0], s[s.len() - 1])
 }
 
-fn gguf() -> std::ffi::OsString { env::var_os("LWIE_TEST_GGUF").expect("point at OmniCoder Q8_0") }
+fn gguf() -> std::ffi::OsString {
+    env::var_os("LWIE_TEST_GGUF").expect("point at OmniCoder Q8_0")
+}
 
 fn load(capacity: usize) -> NativeModel {
     let path = gguf();
@@ -52,19 +62,37 @@ fn tokenizer() -> (crate::bpe::ByteBpe, Specials) {
 /// The dumps' prompts and greedy outputs, by name.
 fn dumps() -> Vec<(String, Vec<u32>, Vec<u32>)> {
     let dir = env::var_os("LWIE_TEST_DUMPS").expect("point at the dump directory");
-    let mut paths: Vec<_> = fs::read_dir(dir).unwrap().map(|e| e.unwrap().path()).collect();
+    let mut paths: Vec<_> = fs::read_dir(dir)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .collect();
     paths.sort();
-    paths.into_iter().map(|p| {
-        let text = fs::read_to_string(&p).unwrap();
-        (p.file_stem().unwrap().to_string_lossy().into(), int_array(&text, "prompt_ids"), int_array(&text, "output_ids"))
-    }).collect()
+    paths
+        .into_iter()
+        .map(|p| {
+            let text = fs::read_to_string(&p).unwrap();
+            (
+                p.file_stem().unwrap().to_string_lossy().into(),
+                int_array(&text, "prompt_ids"),
+                int_array(&text, "output_ids"),
+            )
+        })
+        .collect()
 }
 
 /// Chat fixtures with and without a tool declaration.
 pub(crate) fn chat_cases() -> Vec<(String, Request)> {
     let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/chat");
-    ["tools_system", "user"].iter().map(|n| (format!("chat-{n}"),
-        Request::from_json(&fs::read_to_string(format!("{dir}/{n}.json")).unwrap()).unwrap())).collect()
+    ["tools_system", "user"]
+        .iter()
+        .map(|n| {
+            (
+                format!("chat-{n}"),
+                Request::from_json(&fs::read_to_string(format!("{dir}/{n}.json")).unwrap())
+                    .unwrap(),
+            )
+        })
+        .collect()
 }
 
 /// Where the output starts repeating a block to its end: the earliest
@@ -76,8 +104,12 @@ pub(crate) fn loop_start(ids: &[u32]) -> Option<(usize, usize)> {
     for p in 1..=n / 3 {
         // The periodic tail with period p: walk back from the end.
         let mut t = n - p;
-        while t > 0 && ids[t - 1] == ids[t - 1 + p] { t -= 1; }
-        if n - t >= 3 * p && n - t >= 24 && best.is_none_or(|(bt, _)| t < bt) { best = Some((t, p)); }
+        while t > 0 && ids[t - 1] == ids[t - 1 + p] {
+            t -= 1;
+        }
+        if n - t >= 3 * p && n - t >= 24 && best.is_none_or(|(bt, _)| t < bt) {
+            best = Some((t, p));
+        }
     }
     best
 }
@@ -85,7 +117,9 @@ pub(crate) fn loop_start(ids: &[u32]) -> Option<(usize, usize)> {
 #[test]
 fn a_loop_is_found_where_the_output_starts_repeating() {
     let mut ids: Vec<u32> = (0..40).collect();
-    for _ in 0..10 { ids.extend([7, 8, 9]); }
+    for _ in 0..10 {
+        ids.extend([7, 8, 9]);
+    }
     assert_eq!(loop_start(&ids), Some((40, 3)));
     assert_eq!(loop_start(&(0..100).collect::<Vec<_>>()), None);
 }
@@ -97,7 +131,9 @@ fn a_loop_is_found_where_the_output_starts_repeating() {
 #[test]
 #[ignore = "loads OmniCoder; requires exclusive machine access"]
 fn sampling_top_candidates_equal_the_full_scores() {
-    let prompt: Vec<u32> = vec![1642, 632, 32779, 401, 1147, 855, 6245, 11, 401, 185523, 12371, 874, 220];
+    let prompt: Vec<u32> = vec![
+        1642, 632, 32779, 401, 1147, 855, 6245, 11, 401, 185523, 12371, 874, 220,
+    ];
     let mut model = load(prompt.len() + 80);
     model.enable_speculation().unwrap();
     let mut id = model.greedy(&prompt).unwrap();
@@ -105,37 +141,78 @@ fn sampling_top_candidates_equal_the_full_scores() {
     let mut checked = 0;
     for step in 0..40 {
         let start = model.position;
-        let saved: Vec<Vec<u8>> = model.bindings.reset_ranges().collect::<Vec<_>>().iter()
-            .map(|r| buffer_bytes(&mut model.buffers, r.start, r.byte_len).unwrap().to_vec()).collect();
+        let saved: Vec<Vec<u8>> = model
+            .bindings
+            .reset_ranges()
+            .collect::<Vec<_>>()
+            .iter()
+            .map(|r| {
+                buffer_bytes(&mut model.buffers, r.start, r.byte_len)
+                    .unwrap()
+                    .to_vec()
+            })
+            .collect();
         let ranges: Vec<_> = model.bindings.reset_ranges().collect();
         let restore = |model: &mut NativeModel| {
             for (r, bytes) in ranges.iter().zip(&saved) {
-                buffer_bytes(&mut model.buffers, r.start, r.byte_len).unwrap().copy_from_slice(bytes);
+                buffer_bytes(&mut model.buffers, r.start, r.byte_len)
+                    .unwrap()
+                    .copy_from_slice(bytes);
             }
             model.position = start;
         };
         let k = [1, 20, 40, 64, 128][step % 5];
         // The pass's full logits and its own top area (a pass of two).
-        model.set_sampling(Some(Params { top_k: k, ..Params::recommended(1) })).unwrap();
+        model
+            .set_sampling(Some(Params {
+                top_k: k,
+                ..Params::recommended(1)
+            }))
+            .unwrap();
         model.run_pass(&[id, id]).unwrap();
         let spec = &model.speculation.as_ref().unwrap().scratch;
         let (logits, area) = (spec.logits(0), spec.top_area(0));
-        let full: Vec<(u32, f32)> = model.speculation_bytes(logits, VOCABULARY as usize * 4).unwrap()
-            .chunks_exact(4).enumerate().map(|(i, b)| (i as u32, f32::from_le_bytes(b.try_into().unwrap()))).collect();
+        let full: Vec<(u32, f32)> = model
+            .speculation_bytes(logits, VOCABULARY as usize * 4)
+            .unwrap()
+            .chunks_exact(4)
+            .enumerate()
+            .map(|(i, b)| (i as u32, f32::from_le_bytes(b.try_into().unwrap())))
+            .collect();
         let want = sample::top(full, k);
-        let pass_top = crate::vocab_prune::read_top(model.speculation_bytes(area, crate::vocab_prune::TOP_BYTES).unwrap(), k);
+        let pass_top = crate::vocab_prune::read_top(
+            model
+                .speculation_bytes(area, crate::vocab_prune::TOP_BYTES)
+                .unwrap(),
+            k,
+        );
         // The plain step's pruned selection.
         restore(&mut model);
         model.stage(&[]);
         let command = Pending::begin(&model.queue).unwrap();
         {
-            let mut e = unsafe { MetalEncoder::new(command.encoder.0, &model.pipelines, &model.handles).unwrap() };
-            model.dispatch.encode_greedy(&mut e, &model.bindings, start, id).unwrap();
+            let mut e = unsafe {
+                MetalEncoder::new(command.encoder.0, &model.pipelines, &model.handles).unwrap()
+            };
+            model
+                .dispatch
+                .encode_greedy(&mut e, &model.bindings, start, id)
+                .unwrap();
         }
         command.finish().unwrap();
-        let count = u32::from_le_bytes(buffer_bytes(&mut model.buffers,
-            Slice { byte_offset: model.bindings.vocab_prune.unwrap().byte_offset + TOP_OFFSET + 4, ..model.bindings.vocab_prune.unwrap() }, 4)
-            .unwrap().try_into().unwrap());
+        let count = u32::from_le_bytes(
+            buffer_bytes(
+                &mut model.buffers,
+                Slice {
+                    byte_offset: model.bindings.vocab_prune.unwrap().byte_offset + TOP_OFFSET + 4,
+                    ..model.bindings.vocab_prune.unwrap()
+                },
+                4,
+            )
+            .unwrap()
+            .try_into()
+            .unwrap(),
+        );
         let (known, below) = model.first_selection().unwrap();
         let params = model.sampling().unwrap();
         let settled = sample::partial_survivors(&params, &known, below);
@@ -143,20 +220,35 @@ fn sampling_top_candidates_equal_the_full_scores() {
             let full_chain = sample::distribution(&params, &want, &[]);
             let partial: Vec<u32> = cur.iter().map(|c| c.0).collect();
             if partial != full_chain.iter().map(|c| c.0).collect::<Vec<_>>() {
-                failures.push(format!("step {step} k {k}: settled survivors differ from the full chain's"));
+                failures.push(format!(
+                    "step {step} k {k}: settled survivors differ from the full chain's"
+                ));
             }
         }
         let plain_top = model.selected_candidates().unwrap();
         let bits = |v: &[(u32, f32)]| v.iter().map(|c| (c.0, c.1.to_bits())).collect::<Vec<_>>();
-        if bits(&plain_top) != bits(&want) { failures.push(format!("step {step} k {k}: pruned selection differs")); }
-        if pass_top.as_ref().map(|(v, _)| bits(v)) != Some(bits(&want)) { failures.push(format!("step {step} k {k}: pass selection differs")); }
+        if bits(&plain_top) != bits(&want) {
+            failures.push(format!("step {step} k {k}: pruned selection differs"));
+        }
+        if pass_top.as_ref().map(|(v, _)| bits(v)) != Some(bits(&want)) {
+            failures.push(format!("step {step} k {k}: pass selection differs"));
+        }
         // The greedy token of today's selection.
         restore(&mut model);
         model.set_sampling(None).unwrap();
         let greedy = model.greedy(&[id]).unwrap();
-        if greedy != want[0].0 { failures.push(format!("step {step}: greedy {greedy} against top {}", want[0].0)); }
-        println!("SAMPLING_TOP step={step} k={k} first_listed={count} settled={} best={} ok={}", settled.is_some(), want[0].0,
-            failures.is_empty());
+        if greedy != want[0].0 {
+            failures.push(format!(
+                "step {step}: greedy {greedy} against top {}",
+                want[0].0
+            ));
+        }
+        println!(
+            "SAMPLING_TOP step={step} k={k} first_listed={count} settled={} best={} ok={}",
+            settled.is_some(),
+            want[0].0,
+            failures.is_empty()
+        );
         checked += 1;
         id = greedy;
     }
@@ -175,17 +267,49 @@ fn sampling_greedy_settings_reproduce_the_dumps() {
     let setting = env::var("LWIE_GREEDY_SETTING").ok();
     let mut failures = Vec::new();
     for (case, prompt, expected) in dumps() {
-        if only.as_ref().is_some_and(|o| !o.split(',').any(|c| c == case)) { continue; }
+        if only
+            .as_ref()
+            .is_some_and(|o| !o.split(',').any(|c| c == case))
+        {
+            continue;
+        }
         let mut model = load(prompt.len() + expected.len());
-        let settings = [("temp", Params { temperature: 0.0, ..Params::recommended(5) }), ("top_k", Params { top_k: 1, ..Params::recommended(5) })];
-        for params in settings.into_iter().filter(|(n, _)| setting.as_ref().is_none_or(|s| s == n)).map(|(_, p)| p) {
+        let settings = [
+            (
+                "temp",
+                Params {
+                    temperature: 0.0,
+                    ..Params::recommended(5)
+                },
+            ),
+            (
+                "top_k",
+                Params {
+                    top_k: 1,
+                    ..Params::recommended(5)
+                },
+            ),
+        ];
+        for params in settings
+            .into_iter()
+            .filter(|(n, _)| setting.as_ref().is_none_or(|s| s == n))
+            .map(|(_, p)| p)
+        {
             model.reset().unwrap();
             model.set_sampling(Some(params)).unwrap();
             let mut got = vec![model.greedy(&prompt).unwrap()];
-            while got.len() < expected.len() { let next = model.greedy(&[*got.last().unwrap()]).unwrap(); got.push(next); }
+            while got.len() < expected.len() {
+                let next = model.greedy(&[*got.last().unwrap()]).unwrap();
+                got.push(next);
+            }
             let same = got == expected;
-            println!("SAMPLING_GREEDY {case} temp={} top_k={} tokens={} equal={same} counts={:?}",
-                params.temperature, params.top_k, got.len(), model.sampling_counts());
+            println!(
+                "SAMPLING_GREEDY {case} temp={} top_k={} tokens={} equal={same} counts={:?}",
+                params.temperature,
+                params.top_k,
+                got.len(),
+                model.sampling_counts()
+            );
             if !same {
                 let at = got.iter().zip(&expected).position(|(a, b)| a != b).unwrap();
                 failures.push(format!("{case} {params:?}: first differing ID at {at}"));
@@ -203,7 +327,9 @@ fn sampling_greedy_settings_reproduce_the_dumps() {
 #[ignore = "loads OmniCoder; requires exclusive machine access"]
 fn sampling_measure_selection_cost() {
     let rounds: usize = env::var("LWIE_SELECT_ROUNDS").map_or(60, |v| v.parse().unwrap());
-    let prompt: Vec<u32> = vec![1642, 632, 32779, 401, 1147, 855, 6245, 11, 401, 185523, 12371, 874, 220];
+    let prompt: Vec<u32> = vec![
+        1642, 632, 32779, 401, 1147, 855, 6245, 11, 401, 185523, 12371, 874, 220,
+    ];
     let mut model = load(prompt.len() + 8);
     model.enable_speculation().unwrap();
     let id = model.greedy(&prompt).unwrap();
@@ -214,11 +340,19 @@ fn sampling_measure_selection_cost() {
     let arena = model.bindings.vocab_prune.unwrap();
     let work = model.bindings.workspace.output();
     #[derive(Clone, Copy, Debug)]
-    enum What { Today, Pruned(usize), Refine(usize), TodayFull, Full(usize) }
+    enum What {
+        Today,
+        Pruned(usize),
+        Refine(usize),
+        TodayFull,
+        Full(usize),
+    }
     let time = |model: &mut NativeModel, what: What| -> f64 {
         let command = Pending::begin(&model.queue).unwrap();
         {
-            let mut e = unsafe { MetalEncoder::new(command.encoder.0, &model.pipelines, &model.handles).unwrap() };
+            let mut e = unsafe {
+                MetalEncoder::new(command.encoder.0, &model.pipelines, &model.handles).unwrap()
+            };
             let spec = &model.speculation.as_ref().unwrap().scratch;
             let b = &model.bindings;
             match what {
@@ -226,24 +360,66 @@ fn sampling_measure_selection_cost() {
                     crate::vocab_prune::encode(&mut e, b.output, &work, arena).unwrap();
                     output::OutputDispatch::select(&mut e, &work).unwrap();
                 }
-                What::Pruned(k) => crate::vocab_prune::encode_top(&mut e, b.output, &work, arena, k).unwrap(),
-                What::Refine(k) => crate::vocab_prune::encode_top_refine(&mut e, b.output, &work, arena, k).unwrap(),
-                What::TodayFull => output::OutputDispatch::select(&mut e, &output::Workspace {
-                    normalized: work.normalized, logits: spec.logits(0), tiles: work.tiles, token: work.token }).unwrap(),
-                What::Full(k) => crate::vocab_prune::encode_top_full(&mut e, spec.logits(0),
-                    Slice { byte_offset: spec.top_area(0).byte_offset - crate::vocab_prune::TILE_CANDIDATE_BYTES, ..spec.top_area(0) },
-                    spec.top_area(0), k).unwrap(),
+                What::Pruned(k) => {
+                    crate::vocab_prune::encode_top(&mut e, b.output, &work, arena, k).unwrap()
+                }
+                What::Refine(k) => {
+                    crate::vocab_prune::encode_top_refine(&mut e, b.output, &work, arena, k)
+                        .unwrap()
+                }
+                What::TodayFull => output::OutputDispatch::select(
+                    &mut e,
+                    &output::Workspace {
+                        normalized: work.normalized,
+                        logits: spec.logits(0),
+                        tiles: work.tiles,
+                        token: work.token,
+                    },
+                )
+                .unwrap(),
+                What::Full(k) => crate::vocab_prune::encode_top_full(
+                    &mut e,
+                    spec.logits(0),
+                    Slice {
+                        byte_offset: spec.top_area(0).byte_offset
+                            - crate::vocab_prune::TILE_CANDIDATE_BYTES,
+                        ..spec.top_area(0)
+                    },
+                    spec.top_area(0),
+                    k,
+                )
+                .unwrap(),
             }
         }
         command.finish_timed().unwrap() * 1e6
     };
-    let kinds = [What::Today, What::Today, What::Pruned(1), What::Pruned(4), What::Pruned(20), What::Pruned(40),
-        What::Pruned(64), What::Pruned(128), What::Refine(20), What::Refine(64), What::TodayFull, What::TodayFull, What::Full(1), What::Full(20), What::Full(40), What::Full(64),
-        What::Full(128)];
+    let kinds = [
+        What::Today,
+        What::Today,
+        What::Pruned(1),
+        What::Pruned(4),
+        What::Pruned(20),
+        What::Pruned(40),
+        What::Pruned(64),
+        What::Pruned(128),
+        What::Refine(20),
+        What::Refine(64),
+        What::TodayFull,
+        What::TodayFull,
+        What::Full(1),
+        What::Full(20),
+        What::Full(40),
+        What::Full(64),
+        What::Full(128),
+    ];
     let mut us = vec![Vec::new(); kinds.len()];
     for round in 0..rounds {
         for j in 0..kinds.len() {
-            let i = if round % 2 == 0 { j } else { kinds.len() - 1 - j };
+            let i = if round % 2 == 0 {
+                j
+            } else {
+                kinds.len() - 1 - j
+            };
             us[i].push(time(&mut model, kinds[i]));
         }
     }
@@ -273,15 +449,24 @@ fn sampling_speculative_equals_plain_and_measure() {
     let params = Params::recommended(seed);
     let (bpe, specials) = tokenizer();
     let mut cases: Vec<(String, Vec<u32>)> = dumps().into_iter().map(|(c, p, _)| (c, p)).collect();
-    for (name, request) in chat_cases() { cases.push((name, chat::prompt(&request, &specials, &bpe).unwrap())); }
+    for (name, request) in chat_cases() {
+        cases.push((name, chat::prompt(&request, &specials, &bpe).unwrap()));
+    }
     let text = |ids: &[u32]| {
         let mut bytes = Vec::new();
-        for &id in ids { bytes.extend(specials.decode(&bpe, id).unwrap_or_default()); }
+        for &id in ids {
+            bytes.extend(specials.decode(&bpe, id).unwrap_or_default());
+        }
         String::from_utf8_lossy(&bytes).into_owned()
     };
     let mut failures = Vec::new();
     for (case, prompt) in cases {
-        if only.as_ref().is_some_and(|o| !o.split(',').any(|c| c == case)) { continue; }
+        if only
+            .as_ref()
+            .is_some_and(|o| !o.split(',').any(|c| c == case))
+        {
+            continue;
+        }
         let mut model = load(prompt.len() + tokens + 2 * crate::speculate::MAX_WIDTH);
         model.enable_speculation().unwrap();
         let mut head = MtpHead::load(&model, &head_path).unwrap();
@@ -290,24 +475,42 @@ fn sampling_speculative_equals_plain_and_measure() {
         let started = Instant::now();
         let first = prefill_with_head(&mut model, &mut head, &prompt).unwrap();
         let greedy_first = model.selected_candidates().unwrap()[0].0;
-        println!("SAMPLING_CASE {case} prompt={} first_token_ms={:.0} params={params:?}", prompt.len(),
-            started.elapsed().as_secs_f64() * 1e3);
+        println!(
+            "SAMPLING_CASE {case} prompt={} first_token_ms={:.0} params={params:?}",
+            prompt.len(),
+            started.elapsed().as_secs_f64() * 1e3
+        );
         let start = model.position;
         let ranges: Vec<_> = model.bindings.reset_ranges().collect();
-        let saved: Vec<Vec<u8>> = ranges.iter()
-            .map(|r| buffer_bytes(&mut model.buffers, r.start, r.byte_len).unwrap().to_vec()).collect();
+        let saved: Vec<Vec<u8>> = ranges
+            .iter()
+            .map(|r| {
+                buffer_bytes(&mut model.buffers, r.start, r.byte_len)
+                    .unwrap()
+                    .to_vec()
+            })
+            .collect();
         let pending = head.plan.work().pending;
-        let saved_pending = buffer_bytes(&mut head.buffers, pending, WIDTH_BYTES).unwrap().to_vec();
+        let saved_pending = buffer_bytes(&mut head.buffers, pending, WIDTH_BYTES)
+            .unwrap()
+            .to_vec();
         let restore = |model: &mut NativeModel, head: &mut MtpHead| {
             for (r, bytes) in ranges.iter().zip(&saved) {
-                buffer_bytes(&mut model.buffers, r.start, r.byte_len).unwrap().copy_from_slice(bytes);
+                buffer_bytes(&mut model.buffers, r.start, r.byte_len)
+                    .unwrap()
+                    .copy_from_slice(bytes);
             }
-            buffer_bytes(&mut head.buffers, pending, WIDTH_BYTES).unwrap().copy_from_slice(&saved_pending);
+            buffer_bytes(&mut head.buffers, pending, WIDTH_BYTES)
+                .unwrap()
+                .copy_from_slice(&saved_pending);
             model.position = start;
         };
         let plain = |model: &mut NativeModel, first: u32| {
             let mut got = vec![first];
-            while got.len() < tokens { let next = model.greedy(&[*got.last().unwrap()]).unwrap(); got.push(next); }
+            while got.len() < tokens {
+                let next = model.greedy(&[*got.last().unwrap()]).unwrap();
+                got.push(next);
+            }
             got
         };
         let mut reference: Option<Vec<u32>> = None;
@@ -325,13 +528,28 @@ fn sampling_speculative_equals_plain_and_measure() {
                         proposer.reserve(model.capacity());
                         crate::propose::Proposer::observe(&mut proposer, &prompt);
                         crate::propose::Proposer::observe(&mut proposer, &[first]);
-                        let (got, stats) = crate::speculate::generate(&mut model, &mut proposer, first, tokens, u32::MAX).unwrap();
+                        let (got, stats) = crate::speculate::generate(
+                            &mut model,
+                            &mut proposer,
+                            first,
+                            tokens,
+                            u32::MAX,
+                        )
+                        .unwrap();
                         lookup_stats = Some(stats);
                         got
                     }
                     _ => {
-                        let (got, stats) = generate_mtp(&mut model, &mut head, &prompt, first, tokens, u32::MAX,
-                            CatchUp::from_env().unwrap()).unwrap();
+                        let (got, stats) = generate_mtp(
+                            &mut model,
+                            &mut head,
+                            &prompt,
+                            first,
+                            tokens,
+                            u32::MAX,
+                            CatchUp::from_env().unwrap(),
+                        )
+                        .unwrap();
                         mtp_stats = Some(stats);
                         got
                     }
@@ -340,16 +558,35 @@ fn sampling_speculative_equals_plain_and_measure() {
                 match &reference {
                     None => reference = Some(got),
                     Some(want) if *want != got => {
-                        let at = got.iter().zip(want).position(|(a, b)| a != b).unwrap_or(got.len().min(want.len()));
-                        failures.push(format!("{case} round {round} mode {mode}: first differing ID at {at}"));
+                        let at = got
+                            .iter()
+                            .zip(want)
+                            .position(|(a, b)| a != b)
+                            .unwrap_or(got.len().min(want.len()));
+                        failures.push(format!(
+                            "{case} round {round} mode {mode}: first differing ID at {at}"
+                        ));
                     }
                     Some(_) => {}
                 }
             }
         }
         let reference = reference.unwrap();
-        let paired = |m: usize| stats3(&rates[m].iter().zip(&rates[0]).map(|(s, p)| s - p).collect::<Vec<_>>());
-        let ((p, p0, p1), (a, a0, a1), (l, l0, l1), (m, m0, m1)) = (stats3(&rates[0]), stats3(&rates[1]), stats3(&rates[2]), stats3(&rates[3]));
+        let paired = |m: usize| {
+            stats3(
+                &rates[m]
+                    .iter()
+                    .zip(&rates[0])
+                    .map(|(s, p)| s - p)
+                    .collect::<Vec<_>>(),
+            )
+        };
+        let ((p, p0, p1), (a, a0, a1), (l, l0, l1), (m, m0, m1)) = (
+            stats3(&rates[0]),
+            stats3(&rates[1]),
+            stats3(&rates[2]),
+            stats3(&rates[3]),
+        );
         let ((ad, ad0, ad1), (ld, ld0, ld1), (md, md0, md1)) = (paired(1), paired(2), paired(3));
         println!("SAMPLING_RATE {case} context={} tokens={tokens} plain={p:.2} [{p0:.2},{p1:.2}] plain_aa={a:.2} [{a0:.2},{a1:.2}] \
             lookup={l:.2} [{l0:.2},{l1:.2}] mtp={m:.2} [{m0:.2},{m1:.2}] aa_diff={ad:.2} [{ad0:.2},{ad1:.2}] \
@@ -368,7 +605,11 @@ fn sampling_speculative_equals_plain_and_measure() {
         restore(&mut model, &mut head);
         let greedy = plain(&mut model, greedy_first);
         model.set_sampling(Some(params)).unwrap();
-        println!("SAMPLING_LOOP {case} sampled={:?} greedy={:?}", loop_start(&reference), loop_start(&greedy));
+        println!(
+            "SAMPLING_LOOP {case} sampled={:?} greedy={:?}",
+            loop_start(&reference),
+            loop_start(&greedy)
+        );
         println!("SAMPLING_TEXT {case} sampled={:?}", text(&reference));
         println!("SAMPLING_TEXT {case} greedy={:?}", text(&greedy));
         println!("SAMPLING_IDS {case} sampled={reference:?}");
@@ -385,23 +626,45 @@ fn sampling_speculative_equals_plain_and_measure() {
 #[test]
 #[ignore = "reads the GGUF's tokenizer and the reference engine's output"]
 fn sampling_chat_format_matches_the_reference_engine() {
-    let dir = std::path::PathBuf::from(env::var_os("LWIE_CHAT_REFERENCE")
-        .unwrap_or_else(|| concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/chat").into()));
+    let dir = std::path::PathBuf::from(
+        env::var_os("LWIE_CHAT_REFERENCE")
+            .unwrap_or_else(|| concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/chat").into()),
+    );
     let (bpe, specials) = tokenizer();
-    let mut names: Vec<String> = fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
-        .filter(|n| n.ends_with(".tokens.json")).map(|n| n.trim_end_matches(".tokens.json").to_owned()).collect();
+    let mut names: Vec<String> = fs::read_dir(&dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .filter(|n| n.ends_with(".tokens.json"))
+        .map(|n| n.trim_end_matches(".tokens.json").to_owned())
+        .collect();
     names.sort();
     assert!(!names.is_empty());
     let mut failures = Vec::new();
     for name in &names {
-        let request = Request::from_json(&fs::read_to_string(dir.join(format!("{name}.json"))).unwrap()).unwrap();
-        let want = int_array(&fs::read_to_string(dir.join(format!("{name}.tokens.json"))).unwrap(), "tokens");
+        let request =
+            Request::from_json(&fs::read_to_string(dir.join(format!("{name}.json"))).unwrap())
+                .unwrap();
+        let want = int_array(
+            &fs::read_to_string(dir.join(format!("{name}.tokens.json"))).unwrap(),
+            "tokens",
+        );
         let template = fs::read_to_string(dir.join(format!("{name}.template.json"))).unwrap();
-        let rendered = chat::Json::parse(&template).unwrap().get("prompt").and_then(chat::Json::as_str).unwrap().to_owned();
+        let rendered = chat::Json::parse(&template)
+            .unwrap()
+            .get("prompt")
+            .and_then(chat::Json::as_str)
+            .unwrap()
+            .to_owned();
         let text_equal = request.render().unwrap() == rendered;
         let got = chat::prompt(&request, &specials, &bpe).unwrap();
-        println!("SAMPLING_CHAT {name} ids={} text_equal={text_equal} ids_equal={}", got.len(), got == want);
-        if !text_equal || got != want { failures.push(name.clone()); }
+        println!(
+            "SAMPLING_CHAT {name} ids={} text_equal={text_equal} ids_equal={}",
+            got.len(),
+            got == want
+        );
+        if !text_equal || got != want {
+            failures.push(name.clone());
+        }
     }
     assert!(failures.is_empty(), "{failures:?}");
 }
@@ -419,18 +682,28 @@ fn sampling_pair_returns_each_sequence_alone() {
     let blocked = env::var("LWIE_PREFILL").is_ok_and(|v| v == "fp16");
     let mode = env::var("LWIE_PAIR_MODE").unwrap_or_else(|_| "plain".into());
     let prompts: Vec<Vec<u32>> = match env::var("LWIE_PAIR_IDS") {
-        Ok(paths) => paths.split(',').map(|p| {
-            let text = fs::read_to_string(p).unwrap();
-            let open = text.find('[').unwrap();
-            let close = text.rfind(']').unwrap();
-            text[open + 1..close].split(',').map(|s| s.trim().parse().unwrap()).collect()
-        }).collect(),
+        Ok(paths) => paths
+            .split(',')
+            .map(|p| {
+                let text = fs::read_to_string(p).unwrap();
+                let open = text.find('[').unwrap();
+                let close = text.rfind(']').unwrap();
+                text[open + 1..close]
+                    .split(',')
+                    .map(|s| s.trim().parse().unwrap())
+                    .collect()
+            })
+            .collect(),
         Err(_) => {
             let (bpe, specials) = tokenizer();
-            chat_cases().iter().map(|(_, r)| chat::prompt(r, &specials, &bpe).unwrap()).collect()
+            chat_cases()
+                .iter()
+                .map(|(_, r)| chat::prompt(r, &specials, &bpe).unwrap())
+                .collect()
         }
     };
-    let capacity = prompts.iter().map(Vec::len).max().unwrap() + tokens + 2 * crate::speculate::MAX_WIDTH;
+    let capacity =
+        prompts.iter().map(Vec::len).max().unwrap() + tokens + 2 * crate::speculate::MAX_WIDTH;
     let path = gguf();
     let len = fs::metadata(&path).unwrap().len();
     let prefill = |model: &mut NativeModel| {
@@ -440,7 +713,13 @@ fn sampling_pair_returns_each_sequence_alone() {
         model.set_fp16_prefill(blocked).unwrap();
     };
     let pair = {
-        let mut model = NativeModel::load_sequences(BufReader::new(File::open(&path).unwrap()), len, capacity, 2).unwrap();
+        let mut model = NativeModel::load_sequences(
+            BufReader::new(File::open(&path).unwrap()),
+            len,
+            capacity,
+            2,
+        )
+        .unwrap();
         prefill(&mut model);
         model.set_sampling(Some(Params::recommended(seed))).unwrap();
         let refs: Vec<&[u32]> = prompts.iter().map(Vec::as_slice).collect();
@@ -448,38 +727,81 @@ fn sampling_pair_returns_each_sequence_alone() {
         let started = Instant::now();
         let outputs: Vec<Vec<u32>> = match mode.as_str() {
             "plain" => {
-                let joint = crate::native_model::sequences::generate(&mut model, &refs, &[tokens, tokens], u32::MAX).unwrap();
-                println!("SAMPLING_PAIR mode=plain steps_by_live={:?}", joint.steps_by_live);
+                let joint = crate::native_model::sequences::generate(
+                    &mut model,
+                    &refs,
+                    &[tokens, tokens],
+                    u32::MAX,
+                )
+                .unwrap();
+                println!(
+                    "SAMPLING_PAIR mode=plain steps_by_live={:?}",
+                    joint.steps_by_live
+                );
                 joint.sequences.into_iter().map(|g| g.output).collect()
             }
             _ => {
                 let mut head = (mode == "mtp").then(|| {
-                    let mut h = MtpHead::load(&model, env::var_os("LWIE_MTP_GGUF").unwrap()).unwrap();
-                    h.set_variants(&[env::var("LWIE_MTP_VOCAB").map_or(DraftVocab::High(131072), |v| v.parse().unwrap())]).unwrap();
+                    let mut h =
+                        MtpHead::load(&model, env::var_os("LWIE_MTP_GGUF").unwrap()).unwrap();
+                    h.set_variants(&[env::var("LWIE_MTP_VOCAB")
+                        .map_or(DraftVocab::High(131072), |v| v.parse().unwrap())])
+                        .unwrap();
                     h
                 });
-                let joint = crate::native_model::sequences::generate_speculative(&mut model, &refs, &[tokens, tokens],
-                    u32::MAX, head.as_mut()).unwrap();
-                println!("SAMPLING_PAIR mode={mode} lookup={:?} head={:?}", joint.lookup, joint.head);
-                joint.joint.sequences.into_iter().map(|g| g.output).collect()
+                let joint = crate::native_model::sequences::generate_speculative(
+                    &mut model,
+                    &refs,
+                    &[tokens, tokens],
+                    u32::MAX,
+                    head.as_mut(),
+                )
+                .unwrap();
+                println!(
+                    "SAMPLING_PAIR mode={mode} lookup={:?} head={:?}",
+                    joint.lookup, joint.head
+                );
+                joint
+                    .joint
+                    .sequences
+                    .into_iter()
+                    .map(|g| g.output)
+                    .collect()
             }
         };
         let generated: usize = outputs.iter().map(|o| o.len() - 1).sum();
-        println!("SAMPLING_PAIR mode={mode} seconds={:.1} tokens={generated} counts={:?}",
-            started.elapsed().as_secs_f64(), model.sampling_counts());
+        println!(
+            "SAMPLING_PAIR mode={mode} seconds={:.1} tokens={generated} counts={:?}",
+            started.elapsed().as_secs_f64(),
+            model.sampling_counts()
+        );
         outputs
     };
     let mut failures = Vec::new();
     for (s, prompt) in prompts.iter().enumerate() {
         let mut model = load(capacity);
         prefill(&mut model);
-        model.set_sampling(Some(Params::recommended(seed + s as u64))).unwrap();
+        model
+            .set_sampling(Some(Params::recommended(seed + s as u64)))
+            .unwrap();
         let mut got = vec![model.greedy(prompt).unwrap()];
-        while got.len() < tokens { let next = model.greedy(&[*got.last().unwrap()]).unwrap(); got.push(next); }
+        while got.len() < tokens {
+            let next = model.greedy(&[*got.last().unwrap()]).unwrap();
+            got.push(next);
+        }
         let same = got == pair[s];
-        println!("SAMPLING_PAIR sequence={s} seed={} prompt={} tokens={} equal_alone={same}", seed + s as u64, prompt.len(), got.len());
+        println!(
+            "SAMPLING_PAIR sequence={s} seed={} prompt={} tokens={} equal_alone={same}",
+            seed + s as u64,
+            prompt.len(),
+            got.len()
+        );
         if !same {
-            let at = got.iter().zip(&pair[s]).position(|(a, b)| a != b).unwrap_or(got.len().min(pair[s].len()));
+            let at = got
+                .iter()
+                .zip(&pair[s])
+                .position(|(a, b)| a != b)
+                .unwrap_or(got.len().min(pair[s].len()));
             failures.push(format!("sequence {s}: first differing ID at {at}"));
         }
     }

@@ -4,11 +4,13 @@ use std::io;
 
 use crate::{
     attention_dispatch::{AttentionDispatch, AttentionPath, KvSharing, MatrixReader},
+    embedding,
     ffn::{FfnDispatch, Weights as FfnWeights},
     metal::Encoder,
     model_bindings::{Bindings, BoundMixer},
+    output::OutputDispatch,
     recurrent_dispatch::RecurrentDispatch,
-    embedding, output::OutputDispatch, residual_rms,
+    residual_rms,
 };
 
 pub struct DecodeDispatch {
@@ -31,7 +33,8 @@ impl DecodeDispatch {
             recurrent: RecurrentDispatch::new(capacity, epsilon)?,
             ffn: FfnDispatch::new()?,
             output: OutputDispatch::new()?,
-            capacity, epsilon,
+            capacity,
+            epsilon,
             #[cfg(feature = "sampling")]
             top: None,
         })
@@ -53,7 +56,9 @@ impl DecodeDispatch {
     /// `vocab-prune` arena's top area (see `vocab_prune::encode_top`) rather
     /// than one ID, or go back to the ID with `None`.
     #[cfg(feature = "sampling")]
-    pub(crate) fn set_top(&mut self, k: Option<usize>) { self.top = k; }
+    pub(crate) fn set_top(&mut self, k: Option<usize>) {
+        self.top = k;
+    }
 
     pub(crate) fn set_matrix_reader(&mut self, policy: MatrixReader) -> io::Result<()> {
         self.attention.set_matrix_reader(policy)
@@ -61,18 +66,28 @@ impl DecodeDispatch {
 
     /// The attention plan, for a pass that reads n rows with its arithmetic.
     #[cfg(feature = "speculative")]
-    pub(crate) fn attention(&self) -> &AttentionDispatch { &self.attention }
+    pub(crate) fn attention(&self) -> &AttentionDispatch {
+        &self.attention
+    }
 
     /// Enqueue one token and select the next ID without a logits readback.
     pub fn encode_greedy(
-        &self, encoder: &mut impl Encoder, bindings: &Bindings, position: usize, token: u32,
+        &self,
+        encoder: &mut impl Encoder,
+        bindings: &Bindings,
+        position: usize,
+        token: u32,
     ) -> io::Result<()> {
         self.encode_token(encoder, bindings, position, token)?;
         self.encode_selection(encoder, bindings)
     }
 
     /// Select from the final normalized vector already in the workspace.
-    pub(crate) fn encode_selection(&self, encoder: &mut impl Encoder, bindings: &Bindings) -> io::Result<()> {
+    pub(crate) fn encode_selection(
+        &self,
+        encoder: &mut impl Encoder,
+        bindings: &Bindings,
+    ) -> io::Result<()> {
         let work = bindings.workspace.output();
         #[cfg(feature = "sampling")]
         if let (Some(k), Some(arena)) = (self.top, bindings.vocab_prune) {
@@ -87,17 +102,29 @@ impl DecodeDispatch {
     }
 
     pub fn encode_token(
-        &self, encoder: &mut impl Encoder, bindings: &Bindings, position: usize, token: u32,
+        &self,
+        encoder: &mut impl Encoder,
+        bindings: &Bindings,
+        position: usize,
+        token: u32,
     ) -> io::Result<()> {
         self.check_position(bindings, position)?;
-        embedding::encode(encoder, bindings.embedding, bindings.workspace.hidden().start, token)?;
+        embedding::encode(
+            encoder,
+            bindings.embedding,
+            bindings.workspace.hidden().start,
+            token,
+        )?;
         encoder.buffer_barrier()?;
         self.encode_hidden(encoder, bindings, position)
     }
 
     fn check_position(&self, bindings: &Bindings, position: usize) -> io::Result<()> {
         if position >= self.capacity || bindings.workspace.capacity() != self.capacity {
-            return Err(io::Error::new(io::ErrorKind::InvalidInput, "Invalid decode position or capacity"));
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Invalid decode position or capacity",
+            ));
         }
         Ok(())
     }
@@ -108,37 +135,72 @@ impl DecodeDispatch {
     /// On partial encoding failure the caller discards the command and resets
     /// the session if previously submitted state may have changed.
     pub fn encode_hidden(
-        &self, encoder: &mut impl Encoder, bindings: &Bindings, position: usize,
+        &self,
+        encoder: &mut impl Encoder,
+        bindings: &Bindings,
+        position: usize,
     ) -> io::Result<()> {
         self.check_position(bindings, position)?;
-        let first = bindings.layers().first().ok_or_else(||
-            io::Error::new(io::ErrorKind::InvalidData, "Empty decode model"))?;
+        let first = bindings
+            .layers()
+            .first()
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "Empty decode model"))?;
         let hidden = bindings.workspace.hidden().start;
         let scratch = bindings.workspace.ffn();
 
-        residual_rms::encode(encoder, hidden, None, first.norm, scratch.normalized, self.epsilon)?;
+        residual_rms::encode(
+            encoder,
+            hidden,
+            None,
+            first.norm,
+            scratch.normalized,
+            self.epsilon,
+        )?;
         encoder.buffer_barrier()?;
         for (index, layer) in bindings.layers().iter().enumerate() {
             match &layer.mixer {
-                BoundMixer::Recurrent { weights, work } =>
-                    self.recurrent.encode(encoder, weights, work, position)?,
-                BoundMixer::Attention { weights, work } =>
-                    self.attention.encode(encoder, weights, work, position)?,
+                BoundMixer::Recurrent { weights, work } => {
+                    self.recurrent.encode(encoder, weights, work, position)?
+                }
+                BoundMixer::Attention { weights, work } => {
+                    self.attention.encode(encoder, weights, work, position)?
+                }
             }
 
             // Mixer output is consumed before FFN reuses its scratch.
-            residual_rms::encode(encoder, hidden, Some(scratch.projected), layer.post_attention_norm,
-                                 scratch.normalized, self.epsilon)?;
+            residual_rms::encode(
+                encoder,
+                hidden,
+                Some(scratch.projected),
+                layer.post_attention_norm,
+                scratch.normalized,
+                self.epsilon,
+            )?;
             encoder.buffer_barrier()?;
-            self.ffn.encode(encoder, &FfnWeights {
-                gate: layer.ffn_gate, up: layer.ffn_up, down: layer.ffn_down,
-            }, &scratch)?;
+            self.ffn.encode(
+                encoder,
+                &FfnWeights {
+                    gate: layer.ffn_gate,
+                    up: layer.ffn_up,
+                    down: layer.ffn_down,
+                },
+                &scratch,
+            )?;
 
             // Fuse this layer's FFN residual with the next layer's input
             // norm (or the final output norm for the last layer).
-            let next_norm = bindings.layers().get(index + 1).map_or(bindings.output_norm, |l| l.norm);
-            residual_rms::encode(encoder, hidden, Some(scratch.projected), next_norm,
-                                 scratch.normalized, self.epsilon)?;
+            let next_norm = bindings
+                .layers()
+                .get(index + 1)
+                .map_or(bindings.output_norm, |l| l.norm);
+            residual_rms::encode(
+                encoder,
+                hidden,
+                Some(scratch.projected),
+                next_norm,
+                scratch.normalized,
+                self.epsilon,
+            )?;
             encoder.buffer_barrier()?;
         }
         Ok(())

@@ -1,5 +1,5 @@
-use std::{env, fs::File, io::BufReader};
 use lwie::{bpe::ByteBpe, gguf};
+use std::{env, fs::File, io::BufReader};
 
 #[test]
 #[ignore = "requires LWIE_TEST_GGUF pointing to the exact OmniCoder Q8_0 artifact; metadata only"]
@@ -16,11 +16,14 @@ fn local_omnicoder_hello_matches_the_audited_ids() {
         assert_eq!(tokenizer.encode_piece(word).unwrap(), [id]);
         assert_eq!(tokenizer.decode_bytes(id).unwrap(), word.as_bytes());
     }
-    let ids = lwie::text::encode(&tokenizer, include_str!("fixtures/python_decode_3000.py")).unwrap();
+    let ids =
+        lwie::text::encode(&tokenizer, include_str!("fixtures/python_decode_3000.py")).unwrap();
     assert_eq!(ids.len(), 3000);
-    let fingerprint = ids.iter().flat_map(|id| id.to_le_bytes()).fold(
-        0xcbf29ce484222325u64,
-        |hash, byte| (hash ^ u64::from(byte)).wrapping_mul(0x100000001b3),
-    );
+    let fingerprint = ids
+        .iter()
+        .flat_map(|id| id.to_le_bytes())
+        .fold(0xcbf29ce484222325u64, |hash, byte| {
+            (hash ^ u64::from(byte)).wrapping_mul(0x100000001b3)
+        });
     assert_eq!(fingerprint, 0x2e153d6828889106);
 }

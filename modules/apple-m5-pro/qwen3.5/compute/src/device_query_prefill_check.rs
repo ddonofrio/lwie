@@ -1,6 +1,8 @@
 use super::*;
-use crate::{attention_dispatch::PrefillAttention, attention_inputs::KV_SLOT_BYTES,
-    decode_workspace::Persistent, native_encoder::RegisterCompile};
+use crate::{
+    attention_dispatch::PrefillAttention, attention_inputs::KV_SLOT_BYTES,
+    decode_workspace::Persistent, native_encoder::RegisterCompile,
+};
 use std::time::Instant;
 
 const WIDTH: usize = crate::prefill::HALF_FULL_WIDTH;
@@ -12,11 +14,22 @@ type Ranges = Vec<(Slice, usize)>;
 type Snapshot = Vec<(Slice, Vec<u8>)>;
 
 fn advance(slice: Slice, positions: usize) -> Slice {
-    Slice { byte_offset: slice.byte_offset + positions * KV_SLOT_BYTES, ..slice }
+    Slice {
+        byte_offset: slice.byte_offset + positions * KV_SLOT_BYTES,
+        ..slice
+    }
 }
 
 fn capture(model: &mut NativeModel, ranges: &[(Slice, usize)]) -> io::Result<Snapshot> {
-    ranges.iter().map(|&(slice, size)| Ok((slice, buffer_bytes(&mut model.buffers, slice, size)?.to_vec()))).collect()
+    ranges
+        .iter()
+        .map(|&(slice, size)| {
+            Ok((
+                slice,
+                buffer_bytes(&mut model.buffers, slice, size)?.to_vec(),
+            ))
+        })
+        .collect()
 }
 
 fn restore(model: &mut NativeModel, snapshot: &Snapshot) -> io::Result<()> {
@@ -29,7 +42,10 @@ fn restore(model: &mut NativeModel, snapshot: &Snapshot) -> io::Result<()> {
 fn matches(model: &mut NativeModel, snapshot: &Snapshot) -> io::Result<()> {
     for (slot, (slice, bytes)) in snapshot.iter().enumerate() {
         let current = buffer_bytes(&mut model.buffers, *slice, bytes.len())?;
-        assert!(current == bytes, "device-query proof differed in retained range {slot}");
+        assert!(
+            current == bytes,
+            "device-query proof differed in retained range {slot}"
+        );
     }
     Ok(())
 }
@@ -39,8 +55,10 @@ fn planes(model: &NativeModel, lane: usize) -> (Ranges, Vec<Slice>) {
     let mut cache = Vec::new();
     for state in model.bindings.workspace.persistent_of(lane).unwrap() {
         match state {
-            Persistent::Recurrent { history, state } =>
-                recurrent.extend([(history.start, history.byte_len), (state.start, state.byte_len)]),
+            Persistent::Recurrent { history, state } => recurrent.extend([
+                (history.start, history.byte_len),
+                (state.start, state.byte_len),
+            ]),
             Persistent::Attention { key, value } => cache.extend([key.start, value.start]),
         }
     }
@@ -48,9 +66,16 @@ fn planes(model: &NativeModel, lane: usize) -> (Ranges, Vec<Slice>) {
 }
 
 fn inputs() -> Vec<u32> {
-    let path = std::env::var_os("LWIE_TEST_DEVICE_Q_IDS").expect("fixed real code prompt token IDs");
-    std::fs::read_to_string(path).unwrap().trim().trim_start_matches('[').trim_end_matches(']')
-        .split(',').map(|word| word.trim().parse().unwrap()).collect()
+    let path =
+        std::env::var_os("LWIE_TEST_DEVICE_Q_IDS").expect("fixed real code prompt token IDs");
+    std::fs::read_to_string(path)
+        .unwrap()
+        .trim()
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .split(',')
+        .map(|word| word.trim().parse().unwrap())
+        .collect()
 }
 
 fn configure() -> io::Result<NativeModel> {
@@ -81,16 +106,28 @@ struct Case {
 }
 
 impl Case {
-    fn new(model: &mut NativeModel, first: usize, len: usize, true_history: bool) -> io::Result<Self> {
+    fn new(
+        model: &mut NativeModel,
+        first: usize,
+        len: usize,
+        true_history: bool,
+    ) -> io::Result<Self> {
         let (mut mutable, cache) = planes(model, 1);
         let output = model.bindings.workspace.output();
-        mutable.extend([(output.normalized, crate::qwen35::WIDTH as usize * 4),
-            (output.logits, VOL_COUNT * 4)]);
-        let block = cache.iter().map(|&slice| (advance(slice, first), len * KV_SLOT_BYTES));
+        mutable.extend([
+            (output.normalized, crate::qwen35::WIDTH as usize * 4),
+            (output.logits, VOL_COUNT * 4),
+        ]);
+        let block = cache
+            .iter()
+            .map(|&slice| (advance(slice, first), len * KV_SLOT_BYTES));
         mutable.extend(block);
         let mut historical = Vec::new();
         if true_history {
-            let prefix: Vec<_> = cache.iter().map(|&slice| (slice, first * KV_SLOT_BYTES)).collect();
+            let prefix: Vec<_> = cache
+                .iter()
+                .map(|&slice| (slice, first * KV_SLOT_BYTES))
+                .collect();
             historical = capture(model, &prefix)?;
         } else {
             for &slice in &cache {
@@ -99,10 +136,22 @@ impl Case {
         }
         let end = first + len;
         for &slice in &cache {
-            buffer_bytes(&mut model.buffers, advance(slice, end), GUARD * KV_SLOT_BYTES)?.fill(0xa7);
+            buffer_bytes(
+                &mut model.buffers,
+                advance(slice, end),
+                GUARD * KV_SLOT_BYTES,
+            )?
+            .fill(0xa7);
         }
         let before = capture(model, &mutable)?;
-        Ok(Self { first, end, before, historical, checked: mutable, cache })
+        Ok(Self {
+            first,
+            end,
+            before,
+            historical,
+            checked: mutable,
+            cache,
+        })
     }
 
     fn set(&self, model: &mut NativeModel) -> io::Result<()> {
@@ -116,14 +165,23 @@ impl Case {
         assert_eq!(model.position_of(1), Some(self.end));
         if self.historical.is_empty() {
             for &slice in &self.cache {
-                assert!(buffer_bytes(&mut model.buffers, slice, self.first * KV_SLOT_BYTES)?.iter().all(|&b| b == 0));
+                assert!(
+                    buffer_bytes(&mut model.buffers, slice, self.first * KV_SLOT_BYTES)?
+                        .iter()
+                        .all(|&b| b == 0)
+                );
             }
         } else {
             matches(model, &self.historical)?;
         }
         for &slice in &self.cache {
-            assert!(buffer_bytes(&mut model.buffers, advance(slice, self.end), GUARD * KV_SLOT_BYTES)?
-                .iter().all(|&b| b == 0xa7));
+            assert!(buffer_bytes(
+                &mut model.buffers,
+                advance(slice, self.end),
+                GUARD * KV_SLOT_BYTES
+            )?
+            .iter()
+            .all(|&b| b == 0xa7));
         }
         Ok(())
     }
@@ -134,14 +192,23 @@ const VOL_COUNT: usize = crate::qwen35::VOCABULARY as usize;
 fn assert_scores(model: &mut NativeModel, token: u32) -> io::Result<()> {
     let output = model.bindings.workspace.output();
     let scores = buffer_bytes(&mut model.buffers, output.logits, VOL_COUNT * 4)?;
-    let scores: Vec<_> = scores.chunks_exact(4).map(|w| f32::from_le_bytes(w.try_into().unwrap())).collect();
+    let scores: Vec<_> = scores
+        .chunks_exact(4)
+        .map(|w| f32::from_le_bytes(w.try_into().unwrap()))
+        .collect();
     assert!(scores[token as usize].is_finite());
     assert_eq!(crate::output::reference_greedy(&scores), Some(token));
     Ok(())
 }
 
-fn compare_arm(model: &mut NativeModel, case: &Case, prompt: &[u32], enabled: bool, expected: usize,
-    baseline: Option<&(u32, Snapshot)>) -> io::Result<(u32, Snapshot)> {
+fn compare_arm(
+    model: &mut NativeModel,
+    case: &Case,
+    prompt: &[u32],
+    enabled: bool,
+    expected: usize,
+    baseline: Option<&(u32, Snapshot)>,
+) -> io::Result<(u32, Snapshot)> {
     case.set(model)?;
     let previous = hybrid::DEVICE_Q_TEST.replace((enabled, 0));
     hybrid::DEVICE_Q_TRACE.with_borrow_mut(|trace| *trace = Some(Vec::new()));
@@ -155,9 +222,12 @@ fn compare_arm(model: &mut NativeModel, case: &Case, prompt: &[u32], enabled: bo
     assert_eq!(trace.len(), expected);
     assert_eq!(hybrid::DEVICE_Q_TEST.replace(previous).1, expected);
     let blocked = model.blocked_prefill.as_ref().unwrap();
-    assert!(trace.iter().all(|(first, slice)| *first as usize == case.first
-        && slice.byte_offset == PANEL_OFFSET && slice.buffer == blocked.slot
-        && model.handles[slice.buffer] == blocked._buffer.0));
+    assert!(trace
+        .iter()
+        .all(|(first, slice)| *first as usize == case.first
+            && slice.byte_offset == PANEL_OFFSET
+            && slice.buffer == blocked.slot
+            && model.handles[slice.buffer] == blocked._buffer.0));
     assert_eq!(model.pipelines.device_q_setup_attempts, compiled);
     assert!(model.prepared_pair.is_some());
     assert_eq!(model.handles, handles);
@@ -213,8 +283,16 @@ fn device_query_prefill_ready_shapes_preserve_exact_plain_pair_state() -> io::Re
     }
 
     let (mut idle, idle_cache) = planes(&model, 0);
-    idle.extend(idle_cache.iter().map(|&slice| (slice, GUARD * KV_SLOT_BYTES)));
-    idle.extend(idle_cache.iter().map(|&slice| (advance(slice, CAPACITY - GUARD), GUARD * KV_SLOT_BYTES)));
+    idle.extend(
+        idle_cache
+            .iter()
+            .map(|&slice| (slice, GUARD * KV_SLOT_BYTES)),
+    );
+    idle.extend(
+        idle_cache
+            .iter()
+            .map(|&slice| (advance(slice, CAPACITY - GUARD), GUARD * KV_SLOT_BYTES)),
+    );
     let idle = capture(&mut model, &idle)?;
 
     let len = WIDTH + 1;
@@ -225,10 +303,27 @@ fn device_query_prefill_ready_shapes_preserve_exact_plain_pair_state() -> io::Re
     let early = Case::new(&mut model, WIDTH, len, true)?;
     let early_prompt = &ids[WIDTH..WIDTH + len];
     let oracle = compare_arm(&mut model, &early, early_prompt, false, 0, None)?;
-    compare_arm(&mut model, &early, early_prompt, true, ATTENDED, Some(&oracle))?;
-    compare_arm(&mut model, &early, early_prompt, true, ATTENDED, Some(&oracle))?;
+    compare_arm(
+        &mut model,
+        &early,
+        early_prompt,
+        true,
+        ATTENDED,
+        Some(&oracle),
+    )?;
+    compare_arm(
+        &mut model,
+        &early,
+        early_prompt,
+        true,
+        ATTENDED,
+        Some(&oracle),
+    )?;
 
-    for mode in [RegisterCompile::WrongMap, RegisterCompile::LibraryUnavailable] {
+    for mode in [
+        RegisterCompile::WrongMap,
+        RegisterCompile::LibraryUnavailable,
+    ] {
         let before = model.metal_allocated_bytes();
         let attempts = model.pipelines.device_q_setup_attempts;
         model.pipelines.set_device_q_compile(mode);
@@ -239,10 +334,15 @@ fn device_query_prefill_ready_shapes_preserve_exact_plain_pair_state() -> io::Re
         assert_eq!(model.pipelines.device_q_setup_attempts, attempts + 1);
         assert!(model.prepare_plain_pair()?);
         assert_eq!(model.pipelines.device_q_setup_attempts, attempts + 1);
-        eprintln!("DEVICE_Q_FALLBACK allocated_before={before} allocated_after={}", model.metal_allocated_bytes());
+        eprintln!(
+            "DEVICE_Q_FALLBACK allocated_before={before} allocated_after={}",
+            model.metal_allocated_bytes()
+        );
         compare_arm(&mut model, &early, early_prompt, true, 0, Some(&oracle))?;
     }
-    model.pipelines.set_device_q_compile(RegisterCompile::Normal);
+    model
+        .pipelines
+        .set_device_q_compile(RegisterCompile::Normal);
     model.reset()?;
     assert!(model.prepare_plain_pair()?);
     assert!(model.pipelines.supports_prefill_device_q());
@@ -265,7 +365,14 @@ fn device_query_prefill_ready_shapes_preserve_exact_plain_pair_state() -> io::Re
     let late = Case::new(&mut model, first, len, false)?;
     let late_ids = &ids[first..first + len];
     let reference = compare_arm(&mut model, &late, late_ids, false, 0, None)?;
-    compare_arm(&mut model, &late, late_ids, true, ATTENDED, Some(&reference))?;
+    compare_arm(
+        &mut model,
+        &late,
+        late_ids,
+        true,
+        ATTENDED,
+        Some(&reference),
+    )?;
     matches(&mut model, &idle)?;
     Ok(())
 }
@@ -279,11 +386,17 @@ fn device_query_prefill_real_50k_membership_and_final_bits() -> io::Result<()> {
     let size = 50_000;
     let (mut final_ranges, cache) = planes(&model, 1);
     let output = model.bindings.workspace.output();
-    final_ranges.extend([(output.normalized, crate::qwen35::WIDTH as usize * 4),
-        (output.logits, VOL_COUNT * 4)]);
+    final_ranges.extend([
+        (output.normalized, crate::qwen35::WIDTH as usize * 4),
+        (output.logits, VOL_COUNT * 4),
+    ]);
     final_ranges.extend(cache.iter().map(|&slice| (slice, size * KV_SLOT_BYTES)));
     let (mut idle, idle_cache) = planes(&model, 0);
-    idle.extend(idle_cache.iter().map(|&slice| (slice, GUARD * KV_SLOT_BYTES)));
+    idle.extend(
+        idle_cache
+            .iter()
+            .map(|&slice| (slice, GUARD * KV_SLOT_BYTES)),
+    );
     let idle = capture(&mut model, &idle)?;
     let selection = hybrid::DEVICE_Q_TEST.replace((false, 0));
     let handles = model.handles.clone();
@@ -307,15 +420,25 @@ fn device_query_prefill_real_50k_membership_and_final_bits() -> io::Result<()> {
     assert_eq!(hybrid::DEVICE_Q_TEST.replace(selection).1, 23 * ATTENDED);
     assert_eq!(trace.len(), 23 * ATTENDED);
     let blocked = model.blocked_prefill.as_ref().unwrap();
-    for (&first, group) in (2048_u32..=47_104).step_by(WIDTH).collect::<Vec<_>>().iter().zip(trace.chunks(ATTENDED)) {
-        assert!(group.iter().all(|(start, slice)| *start == first && slice.byte_offset == PANEL_OFFSET &&
-            slice.buffer == blocked.slot && model.handles[slice.buffer] == blocked._buffer.0));
+    for (&first, group) in (2048_u32..=47_104)
+        .step_by(WIDTH)
+        .collect::<Vec<_>>()
+        .iter()
+        .zip(trace.chunks(ATTENDED))
+    {
+        assert!(group.iter().all(|(start, slice)| *start == first
+            && slice.byte_offset == PANEL_OFFSET
+            && slice.buffer == blocked.slot
+            && model.handles[slice.buffer] == blocked._buffer.0));
     }
     assert_eq!(model.pipelines.device_q_setup_attempts, ready);
     assert_eq!(model.handles, handles);
     assert_eq!(model.metal_allocated_bytes(), memory);
     assert!(model.prepared_pair.is_some());
-    eprintln!("DEVICE_Q_50K first={baseline} eligible={} exact_bytes={} allocated={memory}",
-              trace.len(), exact.iter().map(|(_, bytes)| bytes.len()).sum::<usize>());
+    eprintln!(
+        "DEVICE_Q_50K first={baseline} eligible={} exact_bytes={} allocated={memory}",
+        trace.len(),
+        exact.iter().map(|(_, bytes)| bytes.len()).sum::<usize>()
+    );
     Ok(())
 }

@@ -1,30 +1,30 @@
 //! Interfaces implemented by Little Whale Inference Engine.
-pub mod gguf;
-pub mod bpe;
-pub mod qwen35;
-pub mod q8;
-pub mod int8_operands;
-pub mod metal;
-pub mod delta;
 pub mod attention;
-pub mod weights;
+pub mod attention_dispatch;
+pub mod attention_inputs;
+pub mod bpe;
 pub mod conv;
+pub mod delta;
 pub mod delta_inputs;
 pub mod delta_output;
-pub mod attention_inputs;
-pub mod attention_dispatch;
+pub mod gguf;
+pub mod int8_operands;
+pub mod metal;
+pub mod q8;
+pub mod qwen35;
+pub mod weights;
 
 pub mod recurrent_dispatch;
 
-#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-mod native_encoder;
 pub mod decode_workspace;
-pub mod model_bindings;
-pub mod residual_rms;
+pub mod embedding;
 pub mod ffn;
 pub mod forward;
-pub mod embedding;
+pub mod model_bindings;
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+mod native_encoder;
 pub mod output;
+pub mod residual_rms;
 
 #[cfg(feature = "vocab-prune")]
 mod vocab_prune;
@@ -35,10 +35,19 @@ pub mod native_model;
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 pub mod text;
 
-#[cfg(all(test, feature = "batch-verify", target_os = "macos", target_arch = "aarch64"))]
+#[cfg(all(
+    test,
+    feature = "batch-verify",
+    target_os = "macos",
+    target_arch = "aarch64"
+))]
 mod batch;
 
-#[cfg(all(feature = "prefill-blocked", target_os = "macos", target_arch = "aarch64"))]
+#[cfg(all(
+    feature = "prefill-blocked",
+    target_os = "macos",
+    target_arch = "aarch64"
+))]
 mod prefill;
 
 // Pure Rust: the acceptance rule and the proposers of the speculative step.
@@ -53,7 +62,9 @@ pub mod propose;
 pub mod simulate;
 
 #[cfg(all(feature = "speculative", feature = "batch-verify"))]
-compile_error!("speculative reads the vocab-prune and ffn-down-tile layouts, which batch-verify disables");
+compile_error!(
+    "speculative reads the vocab-prune and ffn-down-tile layouts, which batch-verify disables"
+);
 
 #[cfg(feature = "speculative")]
 #[cfg_attr(not(test), allow(dead_code))]

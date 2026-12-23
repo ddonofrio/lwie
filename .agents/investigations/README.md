@@ -62,7 +62,7 @@ Entries dated before 23 December 2026 were backfilled from the repository at `ea
 | [SPLASH-01](splash-01.md) | Which Splash techniques should LWIE adopt? | Open | Qwen3.5 and a future Qwen4 module |
 | [SPLASH-02](splash-02.md) | Do register decode (02a) and int8 operands (02b) shorten prompt processing with equal outputs? | Open | Qwen3.5 on Apple M5 Pro, FP16 prefill |
 | [SPLASH-03](splash-03.md) | Does an int8 K/V cache speed long-context generation with equal outputs? | Open | Qwen3.5 on Apple M5 Pro, 100K context |
-| [SPLASH-04](splash-04.md) | Does the adaptive MTP loop serve every request with outputs equal to plain steps and at least twice the generation rate? | Open | Qwen3.5 plugin on Apple M5 Pro, greedy and sampled |
+| [SPLASH-04](splash-04.md) | Does the adaptive MTP loop serve every request with outputs equal to plain steps and at least twice the generation rate? | Confirmed | Qwen3.5 plugin on Apple M5 Pro, greedy and sampled |
 | [SPLASH-05](splash-05.md) | Can Qwen4-35B-A3B run on 24 GiB with resident slots for frequent experts and direct SSD reads for the rest? | Open | Future Qwen4 module on Apple M5 Pro |
 | [SPLASH-06](splash-06.md) | Does a block-diffusion draft model beat the model's own prediction head per verified pass? | Open | Qwen3.5 on Apple M5 Pro |
 | [SPLASH-07](splash-07.md) | Do the attention and recurrent projections read slower than the feed-forward tensors because they keep GGUF order? | Open | Qwen3.5 on Apple M5 Pro, decode |

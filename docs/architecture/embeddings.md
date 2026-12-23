@@ -2,16 +2,16 @@
 
 **Decision.** LWIE serves embeddings from the weights that already serve generation. A module pools one vector per input inside its own execution path. The host carries the vectors to OpenAI-compatible clients on a second listener. One model, one process and one copy of the weights serve both.
 
-This record answers [issue 23](https://github.com/ddonofrio/lwie/issues/23). The investigation journal tracks it as [EMBED-01](../../.agents/investigations/embed-01.md). It has three parts: the host contract that shipped in 0.2.0-alpha, the Qwen3.5 module on Apple M5 Pro that follows in 0.3.0-alpha, and the [measurements](#results) on that machine. The findings below are readings of the code, first at `ea92652` and again at `930c5bf` before the module was written. The results name the commit they ran at.
+This record answers [issue 23](https://github.com/ddonofrio/lwie/issues/23). The investigation journal tracks it as [EMBED-01](../../.agents/investigations/embed-01.md). It has three parts: the host contract that shipped in 0.2.0-alpha, the Qwen3.5 module on Apple M5 Pro that follows in 0.4.0-alpha, and the [measurements](#results) on that machine. The findings below are readings of the code, first at `ea92652` and again at `930c5bf` before the module was written. The results name the commit they ran at.
 
 | Part | State |
 | --- | --- |
 | `embed` operation in the [module interface](../../module-api/README.md) | Shipped, tested on Linux with synthetic modules |
 | `Engine::embed` and `normalize` in the [SDK](../../sdk/README.md#embeddings) | Shipped, tested on Linux |
-| `POST /v1/embeddings` and the second listener in the [daemon](../../daemon/README.md#embeddings) | Shipped, on by default from 0.3.0-alpha |
-| Embeddings in the [Qwen3.5 module](#the-qwen35-module) | Implemented in 0.3.0-alpha. Device checks passed |
+| `POST /v1/embeddings` and the second listener in the [daemon](../../daemon/README.md#embeddings) | Shipped, on by default from 0.4.0-alpha |
+| Embeddings in the [Qwen3.5 module](#the-qwen35-module) | Implemented in 0.4.0-alpha. Device checks passed |
 | Correctness, memory and speed on Apple M5 Pro | [Measured](#results) at `ee2c427`. The later [short prompt change](../../.agents/investigations/prefill-06.md) needs its own checks |
-| Turning the service on by default | Done in 0.3.0-alpha |
+| Turning the service on by default | Done in 0.4.0-alpha |
 
 ## Findings
 
@@ -102,7 +102,7 @@ The [plugin](../../modules/apple-m5-pro/qwen3.5/plugin/src/lib.rs) reports 4,096
 2. turns the sampler off, because an active sampler disables two fast prompt routes, and applies the session controls that generation applies. Generation sets its own sampler on every request,
 3. resets, runs `hidden` and emits the vector for each input, and stops when the callback returns false.
 
-A `bench-mtp` load with a prediction head returns an error. That build measures fixed-depth prediction only.
+A loaded [prediction head](../../modules/apple-m5-pro/qwen3.5/plugin/README.md#multi-token-prediction) takes no part in an embedding. The prompt runs as a generation prompt does, and the head starts over after the next one. The [results](#results) predate the head, and its [device check](../../modules/apple-m5-pro/qwen3.5/compute/DEVELOPMENT.md#check-the-hidden-state-for-embeddings) is pending.
 
 ## Scheduling and isolation
 

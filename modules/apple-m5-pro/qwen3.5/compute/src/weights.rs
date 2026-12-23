@@ -1,7 +1,7 @@
 //! Placement of unmodified GGUF bytes in resident Metal buffers.
 
-use std::{collections::HashMap, io};
 use crate::gguf::Tensor;
+use std::{collections::HashMap, io};
 
 /// Keep tensor bindings aligned independently of the Q8_0 row stride.
 const ALIGNMENT: u64 = 256;
@@ -34,10 +34,16 @@ impl<'a> WeightPlan<'a> {
         let mut placements = HashMap::new();
         for tensor in tensors {
             if tensor.bytes == 0 || tensor.bytes > max_buffer_len {
-                return Err(invalid(format!("Tensor {} does not fit in a Metal buffer", tensor.name)));
+                return Err(invalid(format!(
+                    "Tensor {} does not fit in a Metal buffer",
+                    tensor.name
+                )));
             }
             if tensor.offset.checked_add(tensor.bytes).is_none() {
-                return Err(invalid(format!("Tensor {} exceeds the source address range", tensor.name)));
+                return Err(invalid(format!(
+                    "Tensor {} exceeds the source address range",
+                    tensor.name
+                )));
             }
             let fits = buffers.last().and_then(|&used| {
                 let start = used.checked_add(ALIGNMENT - 1)? & !(ALIGNMENT - 1);
@@ -53,13 +59,22 @@ impl<'a> WeightPlan<'a> {
                 0
             };
             let placement = Placement {
-                buffer: buffers.len() - 1, offset, source: tensor.offset, len: tensor.bytes,
+                buffer: buffers.len() - 1,
+                offset,
+                source: tensor.offset,
+                len: tensor.bytes,
             };
             if placements.insert(tensor.name.as_str(), placement).is_some() {
-                return Err(invalid(format!("Duplicate resident tensor {}", tensor.name)));
+                return Err(invalid(format!(
+                    "Duplicate resident tensor {}",
+                    tensor.name
+                )));
             }
         }
-        Ok(Self { buffers, placements })
+        Ok(Self {
+            buffers,
+            placements,
+        })
     }
 
     pub fn buffer_lengths(&self) -> &[u64] {
@@ -75,7 +90,10 @@ impl<'a> WeightPlan<'a> {
 pub(crate) fn split_q8_planes(src: &[u8], dst: &mut [u8]) -> io::Result<()> {
     use crate::q8::{Q8_BYTES, Q8_VALUES};
     if src.len() != dst.len() || src.len() % Q8_BYTES != 0 {
-        return Err(io::Error::new(io::ErrorKind::InvalidData, "Invalid Q8_0 plane length"));
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "Invalid Q8_0 plane length",
+        ));
     }
     let blocks = src.len() / Q8_BYTES;
     let (values, scales) = dst.split_at_mut(blocks * Q8_VALUES);
@@ -90,7 +108,8 @@ fn copy_q8_planes_grouped(src: &[u8], values: &mut [u8], scales: &mut [u8]) {
     const VALUES_GROUP: usize = Q8_VALUES * GROUP;
     const SCALES_GROUP: usize = 2 * GROUP;
     let whole = src.len() / SOURCE_GROUP;
-    for ((input, values_out), scales_out) in src.chunks_exact(SOURCE_GROUP)
+    for ((input, values_out), scales_out) in src
+        .chunks_exact(SOURCE_GROUP)
         .zip(values.chunks_exact_mut(VALUES_GROUP))
         .zip(scales.chunks_exact_mut(SCALES_GROUP))
     {
@@ -105,7 +124,8 @@ fn copy_q8_planes_grouped(src: &[u8], values: &mut [u8], scales: &mut [u8]) {
         }
         scales_out.copy_from_slice(group.as_flattened());
     }
-    for ((block, value), scale) in src[whole * SOURCE_GROUP..].chunks_exact(Q8_BYTES)
+    for ((block, value), scale) in src[whole * SOURCE_GROUP..]
+        .chunks_exact(Q8_BYTES)
         .zip(values[whole * VALUES_GROUP..].chunks_exact_mut(Q8_VALUES))
         .zip(scales[whole * SCALES_GROUP..].chunks_exact_mut(2))
     {
@@ -155,14 +175,27 @@ mod tests {
 
 #[cfg(feature = "ffn-down-tile")]
 pub(crate) fn load_tiled_down(reader: &mut impl io::Read, dest: &mut [u8]) -> io::Result<()> {
-    tile_down(reader, dest, crate::qwen35::WIDTH as usize, crate::qwen35::FFN as usize / 32)
+    tile_down(
+        reader,
+        dest,
+        crate::qwen35::WIDTH as usize,
+        crate::qwen35::FFN as usize / 32,
+    )
 }
 
 #[cfg(feature = "ffn-down-tile")]
-fn tile_down(reader: &mut impl io::Read, dest: &mut [u8], rows: usize, blocks: usize) -> io::Result<()> {
+fn tile_down(
+    reader: &mut impl io::Read,
+    dest: &mut [u8],
+    rows: usize,
+    blocks: usize,
+) -> io::Result<()> {
     use crate::q8::{Q8_BYTES, Q8_VALUES};
     if rows % 4 != 0 || dest.len() != rows * blocks * Q8_BYTES || blocks == 0 {
-        return Err(io::Error::new(io::ErrorKind::InvalidData, "Invalid Q8_0 down projection shape"));
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "Invalid Q8_0 down projection shape",
+        ));
     }
     let (values, scales) = dest.split_at_mut(rows * blocks * Q8_VALUES);
     let mut tile = vec![0; 4 * blocks * Q8_BYTES];
@@ -172,7 +205,8 @@ fn tile_down(reader: &mut impl io::Read, dest: &mut [u8], rows: usize, blocks: u
             for b in 0..blocks {
                 let src = (row * blocks + b) * Q8_BYTES;
                 let dst = (g * blocks + b) * 4 + row;
-                values[dst * Q8_VALUES..][..Q8_VALUES].copy_from_slice(&tile[src + 2..][..Q8_VALUES]);
+                values[dst * Q8_VALUES..][..Q8_VALUES]
+                    .copy_from_slice(&tile[src + 2..][..Q8_VALUES]);
                 scales[dst * 2..][..2].copy_from_slice(&tile[src..][..2]);
             }
         }
@@ -194,6 +228,6 @@ fn tiling_preserves_the_signed_bytes_and_scales_of_each_q8_row() {
             assert_eq!(dest[8 * 3 * 32 + block * 2..][..2], source[at..][..2]);
         }
     }
-    assert!(tile_down(&mut &source[..source.len()-1], &mut dest, 8, 3).is_err());
+    assert!(tile_down(&mut &source[..source.len() - 1], &mut dest, 8, 3).is_err());
     assert!(tile_down(&mut &source[..], &mut dest, 7, 3).is_err());
 }

@@ -8,11 +8,15 @@ pub(super) const WORKSPACE_WORDS: usize = 4096 * 12288 * WIDE_CPU_PERCENT as usi
 pub(super) const MIN_PROMPT: usize = 257;
 
 #[cfg(not(test))]
-pub(super) fn min_prompt() -> usize { MIN_PROMPT }
+pub(super) fn min_prompt() -> usize {
+    MIN_PROMPT
+}
 /// A measurement can move the threshold.
 #[cfg(test)]
 pub(super) fn min_prompt() -> usize {
-    std::env::var("LWIE_TEST_HYBRID_MIN_PROMPT").ok().map_or(MIN_PROMPT, |n| n.parse().unwrap())
+    std::env::var("LWIE_TEST_HYBRID_MIN_PROMPT")
+        .ok()
+        .map_or(MIN_PROMPT, |n| n.parse().unwrap())
 }
 const CPU_PERCENT: u32 = 20;
 const WIDE_CPU_PERCENT: u32 = 28;
@@ -23,9 +27,18 @@ extern "C" {
     fn lwie_hybrid_commit(command: *const c_void);
     fn lwie_hybrid_wait(command: *const c_void) -> i32;
     fn lwie_hybrid_product(
-        weights: *const u8, input: *const f32, output: *mut f32,
-        dense: *mut f32, m: u32, k: u32, n: u32, xstride: u32,
-        ystride: u32, start: u32, layout: u32, partitions: u32,
+        weights: *const u8,
+        input: *const f32,
+        output: *mut f32,
+        dense: *mut f32,
+        m: u32,
+        k: u32,
+        n: u32,
+        xstride: u32,
+        ystride: u32,
+        start: u32,
+        layout: u32,
+        partitions: u32,
     );
 }
 
@@ -35,7 +48,9 @@ extern "C" {
 }
 
 /// Host seconds on the clock Metal stamps command buffers with.
-pub(super) fn host_seconds() -> f64 { unsafe { lwie_metal_host_seconds() } }
+pub(super) fn host_seconds() -> f64 {
+    unsafe { lwie_metal_host_seconds() }
+}
 
 /// `coarse` records timing without adding stage boundaries. `stages` also
 /// commits the current command buffer at block or work-category boundaries.
@@ -43,7 +58,10 @@ pub(super) fn host_seconds() -> f64 { unsafe { lwie_metal_host_seconds() } }
 /// resulting dispatch graph can differ from an otherwise identical unprofiled
 /// request. Hybrid CPU/GPU projections keep their own submission boundaries.
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum ProfileMode { Coarse, Stages }
+pub(super) enum ProfileMode {
+    Coarse,
+    Stages,
+}
 
 pub(super) fn profile_mode() -> Option<ProfileMode> {
     match std::env::var("LWIE_PREFILL_PROFILE").as_deref() {
@@ -63,8 +81,13 @@ pub(super) fn step_profile_mode() -> Option<ProfileMode> {
     match std::env::var("LWIE_STEP_PROFILE").as_deref() {
         Ok("coarse") => Some(ProfileMode::Coarse),
         Ok("stages") => Some(ProfileMode::Stages),
-        Ok("alternate") => Some(if STEPS.fetch_add(1, std::sync::atomic::Ordering::Relaxed) % 2 == 0 {
-            ProfileMode::Coarse } else { ProfileMode::Stages }),
+        Ok("alternate") => Some(
+            if STEPS.fetch_add(1, std::sync::atomic::Ordering::Relaxed) % 2 == 0 {
+                ProfileMode::Coarse
+            } else {
+                ProfileMode::Stages
+            },
+        ),
         _ => None,
     }
 }
@@ -77,8 +100,21 @@ enum Stage {
     DictionaryInputs,
     #[cfg(feature = "prefill-fp16")]
     DictionaryScatter,
-    StageWeights(u32, u32), StageInputs(u32, u32), Multiply(u32, u32), Attention, Convolution,
-    DeltaInputs, DeltaStep, DeltaOutput, Norm, Activate, AttentionPrepare, KvPack, Embed, Vocab, Other,
+    StageWeights(u32, u32),
+    StageInputs(u32, u32),
+    Multiply(u32, u32),
+    Attention,
+    Convolution,
+    DeltaInputs,
+    DeltaStep,
+    DeltaOutput,
+    Norm,
+    Activate,
+    AttentionPrepare,
+    KvPack,
+    Embed,
+    Vocab,
+    Other,
 }
 
 impl std::fmt::Display for Stage {
@@ -100,46 +136,101 @@ impl std::fmt::Display for Stage {
 
 /// The shape a projection dispatch's inline words give: rows, then 32-wide blocks.
 fn shape(inline: Option<(usize, &[u8])>) -> (u32, u32) {
-    inline.filter(|(_, p)| p.len() >= 8).map_or((0, 0), |(_, p)| (word(p, 0), word(p, 1) * 32))
+    inline
+        .filter(|(_, p)| p.len() >= 8)
+        .map_or((0, 0), |(_, p)| (word(p, 0), word(p, 1) * 32))
 }
 
 fn stage(kernel: Kernel, inline: Option<(usize, &[u8])>) -> Stage {
     #[cfg(feature = "vocab-prune")]
-    if matches!(kernel, Kernel::VocabNorm | Kernel::VocabHigh | Kernel::VocabSeedTile | Kernel::VocabSeedAll
-        | Kernel::VocabExactSeed | Kernel::VocabExactKept) { return Stage::Vocab; }
+    if matches!(
+        kernel,
+        Kernel::VocabNorm
+            | Kernel::VocabHigh
+            | Kernel::VocabSeedTile
+            | Kernel::VocabSeedAll
+            | Kernel::VocabExactSeed
+            | Kernel::VocabExactKept
+    ) {
+        return Stage::Vocab;
+    }
     #[cfg(feature = "ffn-down-tile")]
-    if kernel == Kernel::FfnDownTile { return Stage::Multiply(4096, 12288); }
+    if kernel == Kernel::FfnDownTile {
+        return Stage::Multiply(4096, 12288);
+    }
     #[cfg(feature = "recurrent-gates-fused")]
-    if kernel == Kernel::RecurrentGatePair { return Stage::Multiply(64, 4096); }
+    if kernel == Kernel::RecurrentGatePair {
+        return Stage::Multiply(64, 4096);
+    }
     #[cfg(feature = "kv-shared")]
-    if kernel == Kernel::AttentionShared { return Stage::Attention; }
+    if kernel == Kernel::AttentionShared {
+        return Stage::Attention;
+    }
     #[cfg(feature = "kv-fp16")]
-    if matches!(kernel, Kernel::AttentionF16 | Kernel::AttentionSharedF16) { return Stage::Attention; }
+    if matches!(kernel, Kernel::AttentionF16 | Kernel::AttentionSharedF16) {
+        return Stage::Attention;
+    }
     #[cfg(feature = "kv-fp16")]
-    if kernel == Kernel::PackKvF16 { return Stage::KvPack; }
+    if kernel == Kernel::PackKvF16 {
+        return Stage::KvPack;
+    }
     #[cfg(feature = "attention-chunked")]
-    if matches!(kernel, Kernel::AttentionChunks | Kernel::AttentionChunksF16 | Kernel::AttentionMerge
-        | Kernel::AttentionChunksSplit | Kernel::AttentionChunksSplitF16 | Kernel::AttentionMergeSplit) {
+    if matches!(
+        kernel,
+        Kernel::AttentionChunks
+            | Kernel::AttentionChunksF16
+            | Kernel::AttentionMerge
+            | Kernel::AttentionChunksSplit
+            | Kernel::AttentionChunksSplitF16
+            | Kernel::AttentionMergeSplit
+    ) {
         return Stage::Attention;
     }
     #[cfg(feature = "prefill-fp16")]
-    if matches!(kernel, Kernel::PrefillHalfDeltaTwo | Kernel::PrefillHalfDeltaFour) { return Stage::DeltaStep; }
+    if matches!(
+        kernel,
+        Kernel::PrefillHalfDeltaTwo | Kernel::PrefillHalfDeltaFour
+    ) {
+        return Stage::DeltaStep;
+    }
     #[cfg(feature = "prefill-fp16")]
-    if kernel == Kernel::PrefillDictionaryInputs { return Stage::DictionaryInputs; }
+    if kernel == Kernel::PrefillDictionaryInputs {
+        return Stage::DictionaryInputs;
+    }
     #[cfg(feature = "prefill-fp16")]
-    if kernel == Kernel::PrefillDictionaryScatter { return Stage::DictionaryScatter; }
+    if kernel == Kernel::PrefillDictionaryScatter {
+        return Stage::DictionaryScatter;
+    }
     #[cfg(feature = "prefill-fp16")]
-    if kernel == Kernel::PrefillHalfUp { let (m, k) = shape(inline); return Stage::UpActivate(m, k); }
+    if kernel == Kernel::PrefillHalfUp {
+        let (m, k) = shape(inline);
+        return Stage::UpActivate(m, k);
+    }
     #[cfg(feature = "speculative")]
-    if matches!(kernel, Kernel::Spec(..)) { let (m, k) = shape(inline); return Stage::Multiply(m, k); }
+    if matches!(kernel, Kernel::Spec(..)) {
+        let (m, k) = shape(inline);
+        return Stage::Multiply(m, k);
+    }
     match kernel {
         Kernel::ArgmaxTiles | Kernel::ArgmaxFinal => Stage::Vocab,
-        Kernel::PrefillPack => { let (m, k) = shape(inline); Stage::StageWeights(m, k) }
-        Kernel::Q8MatVec | Kernel::PrefillTile | Kernel::PrefillTileWide | Kernel::PrefillTileInterleaved
-            | Kernel::Q8Four => { let (m, k) = shape(inline); Stage::Multiply(m, k) }
+        Kernel::PrefillPack => {
+            let (m, k) = shape(inline);
+            Stage::StageWeights(m, k)
+        }
+        Kernel::Q8MatVec
+        | Kernel::PrefillTile
+        | Kernel::PrefillTileWide
+        | Kernel::PrefillTileInterleaved
+        | Kernel::Q8Four => {
+            let (m, k) = shape(inline);
+            Stage::Multiply(m, k)
+        }
         Kernel::FfnGateUp | Kernel::FfnFour => Stage::Multiply(24576, 4096),
-        Kernel::Attention | Kernel::PrefillAttention | Kernel::PrefillAttentionHalf | Kernel::PrefillAttentionPair
-            | Kernel::PrefillAttentionPairHalf => Stage::Attention,
+        Kernel::Attention
+        | Kernel::PrefillAttention
+        | Kernel::PrefillAttentionHalf
+        | Kernel::PrefillAttentionPair
+        | Kernel::PrefillAttentionPairHalf => Stage::Attention,
         Kernel::Convolution | Kernel::PrefillConv => Stage::Convolution,
         Kernel::DeltaInputs | Kernel::PrefillDeltaInputs => Stage::DeltaInputs,
         Kernel::DeltaStep | Kernel::PrefillDeltaStep => Stage::DeltaStep,
@@ -148,7 +239,9 @@ fn stage(kernel: Kernel, inline: Option<(usize, &[u8])>) -> Stage {
         #[cfg(feature = "prefill-fp16")]
         Kernel::PrefillHalfFfnRms => Stage::Norm,
         Kernel::PrefillActivate => Stage::Activate,
-        Kernel::PrepareHeads | Kernel::PrefillPrepare | Kernel::PrefillKeys => Stage::AttentionPrepare,
+        Kernel::PrepareHeads | Kernel::PrefillPrepare | Kernel::PrefillKeys => {
+            Stage::AttentionPrepare
+        }
         Kernel::PrefillCacheLive => Stage::KvPack,
         Kernel::Embedding | Kernel::PrefillEmbed | Kernel::PrefillEmbedNorm => Stage::Embed,
         _ => Stage::Other,
@@ -167,7 +260,7 @@ struct Profile {
     committed: Vec<(((u32, u32), Stage), Pending, f64)>,
 }
 
-#[cfg(feature="prefill-fp16")]
+#[cfg(feature = "prefill-fp16")]
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct HalfInput {
     source: Slice,
@@ -203,7 +296,9 @@ impl DictionaryRows {
             let code = if let Some(&code) = self.by_id.get(&id) {
                 code
             } else {
-                if self.first.len() == DICTIONARY_MAX_POSITIONS { return false; }
+                if self.first.len() == DICTIONARY_MAX_POSITIONS {
+                    return false;
+                }
                 let code = self.first.len() as u16;
                 self.by_id.insert(id, code);
                 self.first.push((row as u16).to_le_bytes());
@@ -212,7 +307,8 @@ impl DictionaryRows {
             self.inverse.push(code.to_le_bytes());
         }
         // Every padding row reads the valid row at input position zero.
-        self.first.resize(self.first.len().div_ceil(64) * 64, [0; 2]);
+        self.first
+            .resize(self.first.len().div_ceil(64) * 64, [0; 2]);
         true
     }
 }
@@ -223,40 +319,40 @@ struct HybridEncoder<'a> {
     pending: Option<Pending>,
     pipelines: &'a Pipelines,
     handles: &'a [*const c_void],
-    weight: Option<(Slice,u32)>,
+    weight: Option<(Slice, u32)>,
     dense: &'a mut [f32],
     interleaved_pack: bool,
-    #[cfg(feature="prefill-fp16")]
-    half_slots: Option<(Slice,Slice)>,
+    #[cfg(feature = "prefill-fp16")]
+    half_slots: Option<(Slice, Slice)>,
     #[cfg(feature = "prefill-fp16")]
     full_half_block: bool,
     #[cfg(all(feature = "prefill-fp16", feature = "sequences"))]
     recurrent_inputs: bool,
-    #[cfg(feature="prefill-fp16")]
+    #[cfg(feature = "prefill-fp16")]
     direct_half_activation: bool,
     #[cfg(feature = "prefill-fp16")]
     register_full_end: usize,
     #[cfg(feature = "prefill-fp16")]
     single_register_end: usize,
-    #[cfg(feature="prefill-fp16")]
+    #[cfg(feature = "prefill-fp16")]
     up_gate: Option<Slice>,
-    #[cfg(feature="prefill-fp16")]
+    #[cfg(feature = "prefill-fp16")]
     half_activation_source: Option<Slice>,
-    #[cfg(feature="prefill-fp16")]
+    #[cfg(feature = "prefill-fp16")]
     staged_half_input: Option<HalfInput>,
     #[cfg(feature = "prefill-fp16")]
     gate_half_norm: bool,
-    #[cfg(feature="prefill-fp16")]
+    #[cfg(feature = "prefill-fp16")]
     share_half_input: bool,
     #[cfg(feature = "prefill-fp16")]
     dictionary_rows: Option<&'a mut DictionaryRows>,
     #[cfg(feature = "prefill-fp16")]
     prepared_plain_queries: bool,
-    #[cfg(feature="prefill-fp16")]
+    #[cfg(feature = "prefill-fp16")]
     attention: crate::attention_dispatch::PrefillAttention,
 }
 
-#[cfg(all(test, feature="prefill-fp16"))]
+#[cfg(all(test, feature = "prefill-fp16"))]
 thread_local! {
     #[cfg(feature = "sequences")]
     pub(super) static RECURRENT_INPUTS: std::cell::Cell<(bool, usize)> =
@@ -301,11 +397,20 @@ fn measured_register_block(first: usize) -> bool {
 }
 
 #[cfg(feature = "prefill-fp16")]
-fn register_attention(block: Kernel, first: usize, n: usize, full_end: usize, verified: bool) -> Kernel {
-    let late = block == Kernel::PrefillAttentionBlockHalfHeadMajor && measured_register_block(first);
-    let early = block == Kernel::PrefillAttentionBlockHalf && n == REGISTER_BLOCK_WIDTH
+fn register_attention(
+    block: Kernel,
+    first: usize,
+    n: usize,
+    full_end: usize,
+    verified: bool,
+) -> Kernel {
+    let late =
+        block == Kernel::PrefillAttentionBlockHalfHeadMajor && measured_register_block(first);
+    let early = block == Kernel::PrefillAttentionBlockHalf
+        && n == REGISTER_BLOCK_WIDTH
         && (FIRST_EARLY_REGISTER_BLOCK..FIRST_REGISTER_BLOCK).contains(&first)
-        && first % REGISTER_BLOCK_WIDTH == 0 && first + n <= full_end;
+        && first % REGISTER_BLOCK_WIDTH == 0
+        && first + n <= full_end;
     if verified && (late || early) {
         Kernel::PrefillAttentionBlockHalfRegisters
     } else {
@@ -318,14 +423,31 @@ const LAST_SINGLE_REGISTER_BLOCK: usize = 96_256;
 
 #[cfg(feature = "prefill-fp16")]
 fn single_register_end(full_end: usize, capacity: usize, eligible: bool) -> usize {
-    if eligible { full_end.min(capacity).min(LAST_SINGLE_REGISTER_BLOCK + REGISTER_BLOCK_WIDTH) } else { 0 }
+    if eligible {
+        full_end
+            .min(capacity)
+            .min(LAST_SINGLE_REGISTER_BLOCK + REGISTER_BLOCK_WIDTH)
+    } else {
+        0
+    }
 }
 
 #[cfg(feature = "prefill-fp16")]
-fn register_attention_for_block(block: Kernel, first: usize, n: usize, full_end: usize,
-    single_end: usize, verified: bool, full: bool) -> Kernel {
-    if verified && full && block == Kernel::PrefillAttentionBlockHalf && n == REGISTER_BLOCK_WIDTH
-        && first > LAST_REGISTER_BLOCK && first % REGISTER_BLOCK_WIDTH == 0
+fn register_attention_for_block(
+    block: Kernel,
+    first: usize,
+    n: usize,
+    full_end: usize,
+    single_end: usize,
+    verified: bool,
+    full: bool,
+) -> Kernel {
+    if verified
+        && full
+        && block == Kernel::PrefillAttentionBlockHalf
+        && n == REGISTER_BLOCK_WIDTH
+        && first > LAST_REGISTER_BLOCK
+        && first % REGISTER_BLOCK_WIDTH == 0
         && first.checked_add(n).is_some_and(|end| end <= single_end)
     {
         return Kernel::PrefillAttentionBlockHalfRegisters;
@@ -337,39 +459,69 @@ fn register_attention_for_block(block: Kernel, first: usize, n: usize, full_end:
 /// launch of the FP16 prefill, or `None` to keep it. The per-query kernels
 /// take one position (four threadgroups) or, paired, two positions (two
 /// threadgroups) per K/V head, and the block's first position at buffer 4.
-#[cfg(feature="prefill-fp16")]
-fn block_attention(choice:crate::attention_dispatch::PrefillAttention,kernel:Kernel,groups:u32,
-                   inline:Option<(usize,&[u8])>)->Option<(Kernel,u32,[u8;8])> {
-    let (block,per_position)=match kernel {
-        Kernel::PrefillAttention=>(Kernel::PrefillAttentionBlock,4),
-        Kernel::PrefillAttentionHalf=>(Kernel::PrefillAttentionBlockHalf,4),
-        Kernel::PrefillAttentionPair=>(Kernel::PrefillAttentionBlock,2),
-        Kernel::PrefillAttentionPairHalf=>(Kernel::PrefillAttentionBlockHalf,2),
-        _=>return None,
+#[cfg(feature = "prefill-fp16")]
+fn block_attention(
+    choice: crate::attention_dispatch::PrefillAttention,
+    kernel: Kernel,
+    groups: u32,
+    inline: Option<(usize, &[u8])>,
+) -> Option<(Kernel, u32, [u8; 8])> {
+    let (block, per_position) = match kernel {
+        Kernel::PrefillAttention => (Kernel::PrefillAttentionBlock, 4),
+        Kernel::PrefillAttentionHalf => (Kernel::PrefillAttentionBlockHalf, 4),
+        Kernel::PrefillAttentionPair => (Kernel::PrefillAttentionBlock, 2),
+        Kernel::PrefillAttentionPairHalf => (Kernel::PrefillAttentionBlockHalf, 2),
+        _ => return None,
     };
-    let Some((4,p))=inline else {return None};
-    let (first,n)=(word(p,0),groups/per_position);
-    if n==0 || !choice.block(first+n) {return None;}
+    let Some((4, p)) = inline else { return None };
+    let (first, n) = (word(p, 0), groups / per_position);
+    if n == 0 || !choice.block(first + n) {
+        return None;
+    }
     // Benchmark coverage was thirteen full 2,048-query blocks whose last
     // positions had 24,576 through 49,152 keys.
-    let head_major = block == Kernel::PrefillAttentionBlockHalf && n == 2048
-        && (22528..=47104).contains(&first);
+    let head_major =
+        block == Kernel::PrefillAttentionBlockHalf && n == 2048 && (22528..=47104).contains(&first);
     #[cfg(test)]
     let head_major = head_major && HEAD_MAJOR_ATTENTION_TEST.get().0;
-    let block = if head_major { Kernel::PrefillAttentionBlockHalfHeadMajor } else { block };
-    let mut params=[0u8;8];
+    let block = if head_major {
+        Kernel::PrefillAttentionBlockHalfHeadMajor
+    } else {
+        block
+    };
+    let mut params = [0u8; 8];
     params[..4].copy_from_slice(&first.to_le_bytes());
     params[4..].copy_from_slice(&n.to_le_bytes());
-    Some((block,4*n.div_ceil(crate::metal::PREFILL_ATTENTION_BLOCK_ROWS),params))
+    Some((
+        block,
+        4 * n.div_ceil(crate::metal::PREFILL_ATTENTION_BLOCK_ROWS),
+        params,
+    ))
 }
 
 #[cfg(feature = "prefill-fp16")]
-fn device_query_block(choice: crate::attention_dispatch::PrefillAttention, first: u32, full_end: usize,
-    verified: bool) -> Option<(u32, [u8; 8])> {
-    if !verified || first == 0 { return None; }
-    let (block, groups, params) = block_attention(choice, Kernel::PrefillAttentionPairHalf,
-        2 * REGISTER_BLOCK_WIDTH as u32, Some((4, &first.to_le_bytes())))?;
-    let selected = register_attention(block, first as usize, REGISTER_BLOCK_WIDTH, full_end, verified);
+fn device_query_block(
+    choice: crate::attention_dispatch::PrefillAttention,
+    first: u32,
+    full_end: usize,
+    verified: bool,
+) -> Option<(u32, [u8; 8])> {
+    if !verified || first == 0 {
+        return None;
+    }
+    let (block, groups, params) = block_attention(
+        choice,
+        Kernel::PrefillAttentionPairHalf,
+        2 * REGISTER_BLOCK_WIDTH as u32,
+        Some((4, &first.to_le_bytes())),
+    )?;
+    let selected = register_attention(
+        block,
+        first as usize,
+        REGISTER_BLOCK_WIDTH,
+        full_end,
+        verified,
+    );
     (selected == Kernel::PrefillAttentionBlockHalfRegisters).then_some((groups, params))
 }
 
@@ -383,10 +535,18 @@ fn percent(m: u32, k: u32, n: u32) -> u32 {
         return if is_ffn { 10 } else { 0 };
     }
     let is_large_projection = k == 4096 && matches!(m, 4096 | 8192);
-    if !(is_ffn || is_large_projection) { return 0; }
+    if !(is_ffn || is_large_projection) {
+        return 0;
+    }
     #[cfg(test)]
-    if std::env::var_os("LWIE_TEST_SERIAL_HYBRID_BLAS").is_some() { return CPU_PERCENT; }
-    if n >= WIDE_MIN_POSITIONS { WIDE_CPU_PERCENT } else { CPU_PERCENT }
+    if std::env::var_os("LWIE_TEST_SERIAL_HYBRID_BLAS").is_some() {
+        return CPU_PERCENT;
+    }
+    if n >= WIDE_MIN_POSITIONS {
+        WIDE_CPU_PERCENT
+    } else {
+        CPU_PERCENT
+    }
 }
 
 #[cfg(test)]
@@ -395,11 +555,21 @@ mod tests {
     #[test]
     #[cfg(feature = "prefill-fp16")]
     fn every_cpu_projection_is_eligible_for_the_half_path() {
-        let shapes = [(32, 4096), (1024, 4096), (4096, 4096), (8192, 4096),
-            (12288, 4096), (4096, 12288), (4096, 8192)];
+        let shapes = [
+            (32, 4096),
+            (1024, 4096),
+            (4096, 4096),
+            (8192, 4096),
+            (12288, 4096),
+            (4096, 12288),
+            (4096, 8192),
+        ];
         for (m, k) in shapes {
             for n in (32..=4096).step_by(32) {
-                assert!(percent(m, k, n) == 0 || use_fp16(m, k, n), "projection {m} × {k} at {n}");
+                assert!(
+                    percent(m, k, n) == 0 || use_fp16(m, k, n),
+                    "projection {m} × {k} at {n}"
+                );
             }
         }
     }
@@ -427,84 +597,161 @@ mod tests {
 }
 
 fn word(bytes: &[u8], i: usize) -> u32 {
-    u32::from_le_bytes(bytes[i*4..(i+1)*4].try_into().unwrap())
+    u32::from_le_bytes(bytes[i * 4..(i + 1) * 4].try_into().unwrap())
 }
 
 impl HybridEncoder<'_> {
     fn encoder(&self) -> io::Result<MetalEncoder<'_>> {
-        let pending=self.pending.as_ref().ok_or_else(||io::Error::other("Missing hybrid encoder"))?;
-        unsafe {MetalEncoder::new(pending.encoder.0,self.pipelines,self.handles)}
+        let pending = self
+            .pending
+            .as_ref()
+            .ok_or_else(|| io::Error::other("Missing hybrid encoder"))?;
+        unsafe { MetalEncoder::new(pending.encoder.0, self.pipelines, self.handles) }
     }
 
     fn range(&self, s: Slice, bytes: usize) -> io::Result<*mut u8> {
-        let handle=self.handles.get(s.buffer).ok_or_else(||io::Error::other("Missing hybrid buffer"))?;
-        let ptr=unsafe {lwie_metal_buffer_range(*handle,s.byte_offset,bytes)};
-        if ptr.is_null() {Err(io::Error::other("Invalid hybrid buffer range"))} else {Ok(ptr)}
+        let handle = self
+            .handles
+            .get(s.buffer)
+            .ok_or_else(|| io::Error::other("Missing hybrid buffer"))?;
+        let ptr = unsafe { lwie_metal_buffer_range(*handle, s.byte_offset, bytes) };
+        if ptr.is_null() {
+            Err(io::Error::other("Invalid hybrid buffer range"))
+        } else {
+            Ok(ptr)
+        }
     }
 
-    fn project(&mut self, kernel:Kernel, threads:u32,b:&[Slice],p:(usize,&[u8])) -> io::Result<()> {
-        let [m,k,xs,ys,n]=[word(p.1,0),word(p.1,1)*32,word(p.1,2),word(p.1,3),word(p.1,4)*32];
-        let tile_rows=if kernel==Kernel::PrefillTileWide {64}else{32};
-        let share=percent(m,k,n);
-        let partitions=if share==WIDE_CPU_PERCENT {8}else{1};
-        let cpu_rows=m*share/100/tile_rows*tile_rows;
-        let gpu_rows=m-cpu_rows;
-        let kernel=if self.interleaved_pack {Kernel::PrefillTileInterleaved} else {kernel};
-        if cpu_rows as usize*k as usize > self.dense.len() {
+    fn project(
+        &mut self,
+        kernel: Kernel,
+        threads: u32,
+        b: &[Slice],
+        p: (usize, &[u8]),
+    ) -> io::Result<()> {
+        let [m, k, xs, ys, n] = [
+            word(p.1, 0),
+            word(p.1, 1) * 32,
+            word(p.1, 2),
+            word(p.1, 3),
+            word(p.1, 4) * 32,
+        ];
+        let tile_rows = if kernel == Kernel::PrefillTileWide {
+            64
+        } else {
+            32
+        };
+        let share = percent(m, k, n);
+        let partitions = if share == WIDE_CPU_PERCENT { 8 } else { 1 };
+        let cpu_rows = m * share / 100 / tile_rows * tile_rows;
+        let gpu_rows = m - cpu_rows;
+        let kernel = if self.interleaved_pack {
+            Kernel::PrefillTileInterleaved
+        } else {
+            kernel
+        };
+        if cpu_rows as usize * k as usize > self.dense.len() {
             return Err(io::Error::other("Hybrid FP32 scratch too small"));
         }
-        let (source,layout)=self.weight.take().ok_or_else(||io::Error::other("Missing hybrid weight layout"))?;
-        let w=self.range(source,(m*k/32*34) as usize)?;
-        let x=self.range(b[1],((n-1)*xs+k) as usize*4)?;
-        let y=self.range(b[2],((n-1)*ys+m) as usize*4)?;
+        let (source, layout) = self
+            .weight
+            .take()
+            .ok_or_else(|| io::Error::other("Missing hybrid weight layout"))?;
+        let w = self.range(source, (m * k / 32 * 34) as usize)?;
+        let x = self.range(b[1], ((n - 1) * xs + k) as usize * 4)?;
+        let y = self.range(b[2], ((n - 1) * ys + m) as usize * 4)?;
 
         // This wait makes the current input and packed weight prefix ready.
-        self.pending.take().ok_or_else(||io::Error::other("Missing hybrid command"))?.finish()?;
-        let mut gpu=Pending::begin(self.queue)?;
-        unsafe {MetalEncoder::new(gpu.encoder.0,self.pipelines,self.handles)?}
-            .dispatch(kernel,gpu_rows/tile_rows*(n/32),threads,b,Some(p))?;
+        self.pending
+            .take()
+            .ok_or_else(|| io::Error::other("Missing hybrid command"))?
+            .finish()?;
+        let mut gpu = Pending::begin(self.queue)?;
+        unsafe { MetalEncoder::new(gpu.encoder.0, self.pipelines, self.handles)? }.dispatch(
+            kernel,
+            gpu_rows / tile_rows * (n / 32),
+            threads,
+            b,
+            Some(p),
+        )?;
         gpu.end();
         // Both readers see complete input/weights. The output segments do not
         // overlap even within a cache line. Join before any further dispatch.
         unsafe {
             lwie_hybrid_commit(gpu.buffer.0);
-            lwie_hybrid_product(w,x.cast(),y.cast(),self.dense.as_mut_ptr(),m,k,n,xs,ys,gpu_rows,layout,partitions);
-            if lwie_hybrid_wait(gpu.buffer.0)!=0 {
+            lwie_hybrid_product(
+                w,
+                x.cast(),
+                y.cast(),
+                self.dense.as_mut_ptr(),
+                m,
+                k,
+                n,
+                xs,
+                ys,
+                gpu_rows,
+                layout,
+                partitions,
+            );
+            if lwie_hybrid_wait(gpu.buffer.0) != 0 {
                 return Err(io::Error::other("Hybrid Metal projection did not complete"));
             }
         }
-        self.pending=Some(Pending::begin(self.queue)?);
+        self.pending = Some(Pending::begin(self.queue)?);
         Ok(())
     }
 }
 
-#[cfg(feature="prefill-fp16")]
-fn use_fp16(m:u32,k:u32,n:u32)->bool {
-    m%64==0 && k%64==0 && n>=32 && n%32==0 && m*k<=4096*12288
+#[cfg(feature = "prefill-fp16")]
+fn use_fp16(m: u32, k: u32, n: u32) -> bool {
+    m % 64 == 0 && k % 64 == 0 && n >= 32 && n % 32 == 0 && m * k <= 4096 * 12288
 }
 
 impl HybridEncoder<'_> {
     /// Follow the block and the stage; in `stages` mode, commit the current
     /// command buffer without waiting when either changes.
-    fn observe(&mut self, kernel: Kernel, groups: u32, inline: Option<(usize, &[u8])>) -> io::Result<()> {
+    fn observe(
+        &mut self,
+        kernel: Kernel,
+        groups: u32,
+        inline: Option<(usize, &[u8])>,
+    ) -> io::Result<()> {
         self.observe_as(kernel, groups, inline, None)
     }
 
-    fn observe_as(&mut self, kernel: Kernel, _groups: u32, inline: Option<(usize, &[u8])>, forced: Option<Stage>)
-        -> io::Result<()>
-    {
-        let Some(profile) = self.profile.as_mut() else { return Ok(()) };
-        if kernel == Kernel::ResidualRms && profile.block.1 != 0 { profile.block = (profile.block.0 + 1, 0); }
-        let next = (profile.block, forced.unwrap_or_else(|| stage(kernel, inline)));
+    fn observe_as(
+        &mut self,
+        kernel: Kernel,
+        _groups: u32,
+        inline: Option<(usize, &[u8])>,
+        forced: Option<Stage>,
+    ) -> io::Result<()> {
+        let Some(profile) = self.profile.as_mut() else {
+            return Ok(());
+        };
+        if kernel == Kernel::ResidualRms && profile.block.1 != 0 {
+            profile.block = (profile.block.0 + 1, 0);
+        }
+        let next = (
+            profile.block,
+            forced.unwrap_or_else(|| stage(kernel, inline)),
+        );
         let split = profile.mode == ProfileMode::Stages && profile.used && next != profile.label;
         let label = profile.label;
         profile.label = next;
         profile.used = true;
         if split {
-            let mut done = self.pending.take().ok_or_else(|| io::Error::other("Missing hybrid command"))?;
+            let mut done = self
+                .pending
+                .take()
+                .ok_or_else(|| io::Error::other("Missing hybrid command"))?;
             done.end();
             unsafe { lwie_hybrid_commit(done.buffer.0) };
-            self.profile.as_mut().unwrap().committed.push((label, done, host_seconds()));
+            self.profile
+                .as_mut()
+                .unwrap()
+                .committed
+                .push((label, done, host_seconds()));
             self.pending = Some(Pending::begin(self.queue)?);
         }
         Ok(())
@@ -513,14 +760,19 @@ impl HybridEncoder<'_> {
     /// Commit the last command buffer, wait for it and print where the time
     /// went: one `prefill_stage` line per block and stage, then the totals.
     fn finish_profiled(&mut self, mut profile: Profile) -> io::Result<()> {
-        let mut last = self.pending.take().ok_or_else(|| io::Error::other("Missing hybrid command"))?;
+        let mut last = self
+            .pending
+            .take()
+            .ok_or_else(|| io::Error::other("Missing hybrid command"))?;
         last.end();
         unsafe { lwie_hybrid_commit(last.buffer.0) };
         let committed = host_seconds();
         profile.committed.push((profile.label, last, committed));
         let failed = unsafe { lwie_hybrid_wait(profile.committed.last().unwrap().1.buffer.0) };
         let done = host_seconds();
-        if failed != 0 { return Err(io::Error::other("Metal command did not complete")); }
+        if failed != 0 {
+            return Err(io::Error::other("Metal command did not complete"));
+        }
         let mut stages: Vec<(((u32, u32), Stage), f64, usize)> = Vec::new();
         let (mut busy, mut first_start, mut last_end) = (0.0, f64::INFINITY, 0.0_f64);
         for (label, pending, _) in &profile.committed {
@@ -529,12 +781,17 @@ impl HybridEncoder<'_> {
             }
             let (mut start, mut end) = (0.0, 0.0);
             unsafe { lwie_metal_gpu_interval(pending.buffer.0, &mut start, &mut end) };
-            if end <= start { continue; }
+            if end <= start {
+                continue;
+            }
             busy += end - start;
             first_start = first_start.min(start);
             last_end = last_end.max(end);
             match stages.iter_mut().find(|s| s.0 == *label) {
-                Some(s) => { s.1 += end - start; s.2 += 1; }
+                Some(s) => {
+                    s.1 += end - start;
+                    s.2 += 1;
+                }
                 None => stages.push((*label, end - start, 1)),
             }
         }
@@ -554,10 +811,10 @@ impl HybridEncoder<'_> {
     }
 }
 
-#[cfg(feature="prefill-fp16")]
+#[cfg(feature = "prefill-fp16")]
 const DIRECT_HALF_POSITIONS: u32 = 2048;
 
-#[cfg(all(test, feature="prefill-fp16"))]
+#[cfg(all(test, feature = "prefill-fp16"))]
 thread_local! {
     pub(super) static ATTENTION_STAGING: std::cell::Cell<(bool, usize)> = const { std::cell::Cell::new((true, 0)) };
     pub(super) static FFN_INPUT_STAGING: std::cell::Cell<(bool, usize)> =
@@ -574,8 +831,14 @@ thread_local! {
 
 #[cfg(feature = "prefill-fp16")]
 impl HybridEncoder<'_> {
-    fn encode_first_recurrent_dictionary(&mut self, [w, x]: [Slice; 2], weights: [Slice; 2],
-        norm: Slice, dense: [Slice; 2], temporary: [Slice; 2], dictionary: &DictionaryRows,
+    fn encode_first_recurrent_dictionary(
+        &mut self,
+        [w, x]: [Slice; 2],
+        weights: [Slice; 2],
+        norm: Slice,
+        dense: [Slice; 2],
+        temporary: [Slice; 2],
+        dictionary: &DictionaryRows,
     ) -> io::Result<()> {
         use crate::qwen35::{RECURRENT_QKV, WIDTH};
         let k = WIDTH as u32;
@@ -584,48 +847,106 @@ impl HybridEncoder<'_> {
         for (i, m) in [RECURRENT_QKV as u32, k].into_iter().enumerate() {
             let geometry = args([m, k / 32, k, m, n / 32]);
             let weights_geometry = [m, k / 32, 0, 0].map(u32::to_le_bytes);
-            self.observe_as(Kernel::PrefillHalfWeight, 0, None, Some(Stage::StageWeights(m, k)))?;
-            self.encoder()?.dispatch(Kernel::PrefillHalfWeight, m * k / 512, 128,
-                &[weights[i], w], Some((2, weights_geometry.as_flattened())))?;
+            self.observe_as(
+                Kernel::PrefillHalfWeight,
+                0,
+                None,
+                Some(Stage::StageWeights(m, k)),
+            )?;
+            self.encoder()?.dispatch(
+                Kernel::PrefillHalfWeight,
+                m * k / 512,
+                128,
+                &[weights[i], w],
+                Some((2, weights_geometry.as_flattened())),
+            )?;
             #[cfg(all(test, feature = "prefill-fp16", feature = "sequences"))]
             if m == RECURRENT_QKV as u32 {
-                RECURRENT_WEIGHT_FILL.set(Some((weights[i], w, m as usize * k as usize * size_of::<u16>(), true)));
+                RECURRENT_WEIGHT_FILL.set(Some((
+                    weights[i],
+                    w,
+                    m as usize * k as usize * size_of::<u16>(),
+                    true,
+                )));
             }
             if i == 0 {
                 self.observe(Kernel::PrefillDictionaryInputs, 0, None)?;
-                self.encoder()?.dispatch(Kernel::PrefillDictionaryInputs, n * k / 512, 128,
-                    &[norm, x], Some((2, dictionary.first.as_flattened())))?;
+                self.encoder()?.dispatch(
+                    Kernel::PrefillDictionaryInputs,
+                    n * k / 512,
+                    128,
+                    &[norm, x],
+                    Some((2, dictionary.first.as_flattened())),
+                )?;
             }
             self.encoder()?.buffer_barrier()?;
-            self.observe_as(Kernel::PrefillHalfTile64, 0, None, Some(Stage::Multiply(m, k)))?;
-            self.encoder()?.dispatch(Kernel::PrefillHalfTile64, m / 64 * (n / 64), 64,
-                &[w, x, temporary[i]], Some((3, geometry.as_flattened())))?;
+            self.observe_as(
+                Kernel::PrefillHalfTile64,
+                0,
+                None,
+                Some(Stage::Multiply(m, k)),
+            )?;
+            self.encoder()?.dispatch(
+                Kernel::PrefillHalfTile64,
+                m / 64 * (n / 64),
+                64,
+                &[w, x, temporary[i]],
+                Some((3, geometry.as_flattened())),
+            )?;
             self.encoder()?.buffer_barrier()?;
         }
         self.observe(Kernel::PrefillDictionaryScatter, 0, None)?;
         let positions = dictionary.inverse.len() as u32;
-        self.encoder()?.dispatch(Kernel::PrefillDictionaryScatter, positions * (RECURRENT_QKV + WIDTH) as u32 / 512,
-            128, &[temporary[0], temporary[1], dense[0], dense[1]], Some((4, dictionary.inverse.as_flattened())))?;
+        self.encoder()?.dispatch(
+            Kernel::PrefillDictionaryScatter,
+            positions * (RECURRENT_QKV + WIDTH) as u32 / 512,
+            128,
+            &[temporary[0], temporary[1], dense[0], dense[1]],
+            Some((4, dictionary.inverse.as_flattened())),
+        )?;
         self.encoder()?.buffer_barrier()
     }
 }
 
 impl Encoder for HybridEncoder<'_> {
     #[cfg(feature = "prefill-fp16")]
-    fn project_first_recurrent(&mut self, weights: [Slice; 2], norm: Slice,
-        dense: [Slice; 2], temporary: [Slice; 2], tokens: &[u32],
+    fn project_first_recurrent(
+        &mut self,
+        weights: [Slice; 2],
+        norm: Slice,
+        dense: [Slice; 2],
+        temporary: [Slice; 2],
+        tokens: &[u32],
     ) -> io::Result<bool> {
-        let Some((w, x)) = self.half_slots else { return Ok(false); };
-        let Ok(tokens) = tokens.try_into() else { return Ok(false); };
+        let Some((w, x)) = self.half_slots else {
+            return Ok(false);
+        };
+        let Ok(tokens) = tokens.try_into() else {
+            return Ok(false);
+        };
         #[cfg(test)]
-        if !FIRST_RECURRENT_DICTIONARY.get().0 { return Ok(false); }
+        if !FIRST_RECURRENT_DICTIONARY.get().0 {
+            return Ok(false);
+        }
 
-        let Some(dictionary) = self.dictionary_rows.take() else { return Ok(false); };
+        let Some(dictionary) = self.dictionary_rows.take() else {
+            return Ok(false);
+        };
         let result = if dictionary.prepare(tokens) {
             self.staged_half_input = None;
             self.share_half_input = false;
-            self.encode_first_recurrent_dictionary([w, x], weights, norm, dense, temporary, dictionary).map(|()| true)
-        } else { Ok(false) };
+            self.encode_first_recurrent_dictionary(
+                [w, x],
+                weights,
+                norm,
+                dense,
+                temporary,
+                dictionary,
+            )
+            .map(|()| true)
+        } else {
+            Ok(false)
+        };
         self.dictionary_rows = Some(dictionary);
         #[cfg(test)]
         if matches!(&result, Ok(true)) {
@@ -635,31 +956,45 @@ impl Encoder for HybridEncoder<'_> {
         result
     }
 
-    #[cfg(feature="prefill-fp16")]
+    #[cfg(feature = "prefill-fp16")]
     fn fuse_prefill_up(&mut self, gate: Slice) -> bool {
-        if self.half_slots.is_none() || !self.direct_half_activation { return false; }
+        if self.half_slots.is_none() || !self.direct_half_activation {
+            return false;
+        }
         self.up_gate = Some(gate);
         true
     }
 
     fn begin_prefill_block(&mut self, positions: u32, _full: bool) {
         #[cfg(feature = "prefill-fp16")]
-        { self.full_half_block = _full && positions == crate::prefill::HALF_FULL_WIDTH as u32; }
+        {
+            self.full_half_block = _full && positions == crate::prefill::HALF_FULL_WIDTH as u32;
+        }
         if let Some(profile) = self.profile.as_mut() {
             profile.block = (profile.block.0 + 1, positions);
         }
     }
 
     #[cfg(feature = "prefill-fp16")]
-    fn stage_ffn_half_norm(&mut self, n: u32, [hidden, residual, rms, source]: [Slice; 4]) -> io::Result<bool> {
-        let Some((_, x)) = self.half_slots else { return Ok(false); };
-        if !self.full_half_block || !self.direct_half_activation || n != DIRECT_HALF_POSITIONS
+    fn stage_ffn_half_norm(
+        &mut self,
+        n: u32,
+        [hidden, residual, rms, source]: [Slice; 4],
+    ) -> io::Result<bool> {
+        let Some((_, x)) = self.half_slots else {
+            return Ok(false);
+        };
+        if !self.full_half_block
+            || !self.direct_half_activation
+            || n != DIRECT_HALF_POSITIONS
             || !self.pipelines.supports_half_ffn_rms()
         {
             return Ok(false);
         }
         #[cfg(test)]
-        if !FFN_HALF_RMS.get().0 { return Ok(false); }
+        if !FFN_HALF_RMS.get().0 {
+            return Ok(false);
+        }
         if self.gate_half_norm || self.up_gate.is_some() || self.half_activation_source.is_some() {
             return Err(io::Error::other("Incomplete FP16 feed-forward projection"));
         }
@@ -670,10 +1005,20 @@ impl Encoder for HybridEncoder<'_> {
         let epsilon = 1e-6f32.to_le_bytes();
         let inline = Some((4, epsilon.as_slice()));
         self.observe(Kernel::PrefillHalfFfnRms, n, inline)?;
-        self.encoder()?.dispatch(Kernel::PrefillHalfFfnRms, n, crate::residual_rms::THREADS,
-            &[hidden, residual, rms, x], inline)?;
+        self.encoder()?.dispatch(
+            Kernel::PrefillHalfFfnRms,
+            n,
+            crate::residual_rms::THREADS,
+            &[hidden, residual, rms, x],
+            inline,
+        )?;
         self.encoder()?.buffer_barrier()?;
-        self.staged_half_input = Some(HalfInput { source, positions: n, columns: WIDTH, stride: WIDTH });
+        self.staged_half_input = Some(HalfInput {
+            source,
+            positions: n,
+            columns: WIDTH,
+            stride: WIDTH,
+        });
         self.share_half_input = false;
         self.gate_half_norm = true;
         #[cfg(test)]
@@ -681,54 +1026,90 @@ impl Encoder for HybridEncoder<'_> {
         Ok(true)
     }
 
-    #[cfg(feature="prefill-fp16")]
+    #[cfg(feature = "prefill-fp16")]
     fn share_prefill_input(&mut self) {
         #[cfg(test)]
-        if !ATTENTION_STAGING.get().0 { return; }
+        if !ATTENTION_STAGING.get().0 {
+            return;
+        }
         self.share_half_input = self.half_slots.is_some();
     }
 
-    fn dispatch(&mut self,kernel:Kernel,groups:u32,threads:u32,bindings:&[Slice],
-                inline:Option<(usize,&[u8])>) -> io::Result<()> {
+    fn dispatch(
+        &mut self,
+        kernel: Kernel,
+        groups: u32,
+        threads: u32,
+        bindings: &[Slice],
+        inline: Option<(usize, &[u8])>,
+    ) -> io::Result<()> {
         self.observe(kernel, groups, inline)?;
-        #[cfg(feature="prefill-fp16")]
-        if !matches!(kernel, Kernel::PrefillPack | Kernel::PrefillTile | Kernel::PrefillTileWide) {
+        #[cfg(feature = "prefill-fp16")]
+        if !matches!(
+            kernel,
+            Kernel::PrefillPack | Kernel::PrefillTile | Kernel::PrefillTileWide
+        ) {
             self.staged_half_input = None;
             self.share_half_input = false;
         }
-        #[cfg(feature="prefill-fp16")]
+        #[cfg(feature = "prefill-fp16")]
         if (self.half_activation_source.is_some() || self.up_gate.is_some() || self.gate_half_norm)
-            && !matches!(kernel, Kernel::PrefillPack | Kernel::PrefillTile | Kernel::PrefillTileWide)
+            && !matches!(
+                kernel,
+                Kernel::PrefillPack | Kernel::PrefillTile | Kernel::PrefillTileWide
+            )
         {
             return Err(io::Error::other("Incomplete FP16 feed-forward projection"));
         }
-        if kernel==Kernel::PrefillPack {
-            if let Some((_,params))=inline {
-                self.weight=Some((bindings[0],word(params,4)));
-                let [m,k,n,tile_rows]=[word(params,0),word(params,1)*32,word(params,2),word(params,3)];
-                #[cfg(feature="prefill-fp16")]
-                if self.half_slots.is_some() && use_fp16(m,k,n) {return Ok(());}
-                self.interleaved_pack=tile_rows==64 && n>=384 && percent(m,k,n)!=0;
+        if kernel == Kernel::PrefillPack {
+            if let Some((_, params)) = inline {
+                self.weight = Some((bindings[0], word(params, 4)));
+                let [m, k, n, tile_rows] = [
+                    word(params, 0),
+                    word(params, 1) * 32,
+                    word(params, 2),
+                    word(params, 3),
+                ];
+                #[cfg(feature = "prefill-fp16")]
+                if self.half_slots.is_some() && use_fp16(m, k, n) {
+                    return Ok(());
+                }
+                self.interleaved_pack = tile_rows == 64 && n >= 384 && percent(m, k, n) != 0;
                 #[cfg(test)]
                 if std::env::var_os("LWIE_TEST_ROW_MAJOR_PACK").is_some() {
-                    self.interleaved_pack=false;
+                    self.interleaved_pack = false;
                 }
                 if self.interleaved_pack {
-                    let mut p: [u8;20]=params.try_into().unwrap();
+                    let mut p: [u8; 20] = params.try_into().unwrap();
                     // The CPU retains the original weight layout. Only
                     // the GPU scratch uses the interleaved destination.
-                    p[16]|=4;
-                    return self.encoder()?.dispatch(kernel,groups,threads,bindings,Some((2,&p)));
+                    p[16] |= 4;
+                    return self.encoder()?.dispatch(
+                        kernel,
+                        groups,
+                        threads,
+                        bindings,
+                        Some((2, &p)),
+                    );
                 }
             }
         }
-        #[cfg(feature="prefill-fp16")]
+        #[cfg(feature = "prefill-fp16")]
         if self.half_slots.is_some() {
-            if let Some((block, groups, params)) = block_attention(self.attention, kernel, groups, inline) {
-                let block = register_attention_for_block(block, word(&params, 0) as usize,
-                    word(&params, 1) as usize, self.register_full_end, self.single_register_end,
-                    self.pipelines.supports_prefill_registers(), self.full_half_block);
-                self.encoder()?.dispatch(block, groups, threads, bindings, Some((4, &params)))?;
+            if let Some((block, groups, params)) =
+                block_attention(self.attention, kernel, groups, inline)
+            {
+                let block = register_attention_for_block(
+                    block,
+                    word(&params, 0) as usize,
+                    word(&params, 1) as usize,
+                    self.register_full_end,
+                    self.single_register_end,
+                    self.pipelines.supports_prefill_registers(),
+                    self.full_half_block,
+                );
+                self.encoder()?
+                    .dispatch(block, groups, threads, bindings, Some((4, &params)))?;
                 #[cfg(test)]
                 if block == Kernel::PrefillAttentionBlockHalfRegisters {
                     REGISTER_ATTENTION_TEST.with(|value| value.set(value.get() + 1));
@@ -743,70 +1124,128 @@ impl Encoder for HybridEncoder<'_> {
                 return Ok(());
             }
         }
-        #[cfg(feature="prefill-fp16")]
-        if self.half_slots.is_some() && kernel==Kernel::PrefillDeltaStep && groups==1024 && threads==128 {
-            if let Some((4,p))=inline {
-                let width=word(p,0);
-                if width>=256 {
+        #[cfg(feature = "prefill-fp16")]
+        if self.half_slots.is_some()
+            && kernel == Kernel::PrefillDeltaStep
+            && groups == 1024
+            && threads == 128
+        {
+            if let Some((4, p)) = inline {
+                let width = word(p, 0);
+                if width >= 256 {
                     #[cfg(test)]
-                    let enabled=std::env::var_os("LWIE_TEST_SINGLE_DELTA_ROW").is_none();
+                    let enabled = std::env::var_os("LWIE_TEST_SINGLE_DELTA_ROW").is_none();
                     #[cfg(not(test))]
-                    let enabled=true;
+                    let enabled = true;
                     if enabled {
-                        if self.full_half_block && width == crate::prefill::HALF_FULL_WIDTH as u32
+                        if self.full_half_block
+                            && width == crate::prefill::HALF_FULL_WIDTH as u32
                             && self.pipelines.supports_half_delta_four()
                         {
                             #[cfg(test)]
                             DELTA_ROUTES.set((DELTA_ROUTES.get().0, DELTA_ROUTES.get().1 + 1));
-                            return self.encoder()?.dispatch(Kernel::PrefillHalfDeltaFour,groups/4,threads,bindings,inline);
+                            return self.encoder()?.dispatch(
+                                Kernel::PrefillHalfDeltaFour,
+                                groups / 4,
+                                threads,
+                                bindings,
+                                inline,
+                            );
                         }
                         #[cfg(test)]
                         DELTA_ROUTES.set((DELTA_ROUTES.get().0 + 1, DELTA_ROUTES.get().1));
-                        return self.encoder()?.dispatch(Kernel::PrefillHalfDeltaTwo,groups/2,threads,bindings,inline);
+                        return self.encoder()?.dispatch(
+                            Kernel::PrefillHalfDeltaTwo,
+                            groups / 2,
+                            threads,
+                            bindings,
+                            inline,
+                        );
                     }
                 }
             }
         }
-        if matches!(kernel,Kernel::PrefillTile|Kernel::PrefillTileWide) {
-            if let Some(p)=inline {
-                let [m,k,n]=[word(p.1,0),word(p.1,1)*32,word(p.1,4)*32];
-                #[cfg(feature="prefill-fp16")]
+        if matches!(kernel, Kernel::PrefillTile | Kernel::PrefillTileWide) {
+            if let Some(p) = inline {
+                let [m, k, n] = [word(p.1, 0), word(p.1, 1) * 32, word(p.1, 4) * 32];
+                #[cfg(feature = "prefill-fp16")]
                 let share_half_input = std::mem::take(&mut self.share_half_input);
-                #[cfg(feature="prefill-fp16")]
+                #[cfg(feature = "prefill-fp16")]
                 let staged_half_input = self.staged_half_input.take();
                 #[cfg(feature = "prefill-fp16")]
                 let gate_half_norm = std::mem::take(&mut self.gate_half_norm);
                 #[cfg(feature = "prefill-fp16")]
                 if gate_half_norm {
-                    let gate = HalfInput { source: bindings[1], positions: n, columns: k, stride: word(p.1, 2) };
-                    if staged_half_input != Some(gate) || m != crate::qwen35::FFN as u32
-                        || self.half_slots.is_none() || self.up_gate.is_some() || self.half_activation_source.is_some()
+                    let gate = HalfInput {
+                        source: bindings[1],
+                        positions: n,
+                        columns: k,
+                        stride: word(p.1, 2),
+                    };
+                    if staged_half_input != Some(gate)
+                        || m != crate::qwen35::FFN as u32
+                        || self.half_slots.is_none()
+                        || self.up_gate.is_some()
+                        || self.half_activation_source.is_some()
                     {
-                        return Err(io::Error::other("Missing gate consumer for the staged half norm"));
+                        return Err(io::Error::other(
+                            "Missing gate consumer for the staged half norm",
+                        ));
                     }
                 }
-                #[cfg(feature="prefill-fp16")]
+                #[cfg(feature = "prefill-fp16")]
                 let direct_half_input = if let Some(source) = self.half_activation_source.take() {
-                    if source != bindings[1] || k != crate::qwen35::FFN as u32 || m != crate::qwen35::WIDTH as u32
-                        || n != DIRECT_HALF_POSITIONS || word(p.1, 2) != k
+                    if source != bindings[1]
+                        || k != crate::qwen35::FFN as u32
+                        || m != crate::qwen35::WIDTH as u32
+                        || n != DIRECT_HALF_POSITIONS
+                        || word(p.1, 2) != k
                     {
-                        return Err(io::Error::other("Invalid down projection for direct half activation"));
+                        return Err(io::Error::other(
+                            "Invalid down projection for direct half activation",
+                        ));
                     }
                     true
-                } else { false };
-                #[cfg(feature="prefill-fp16")]
-                if let Some((w,x))=self.half_slots.filter(|_|use_fp16(m,k,n)) {
-                    let (source,layout)=self.weight.take().ok_or_else(||io::Error::other("Missing FP16 prefill weights"))?;
-                    let param=|v:[u32;4]|v.map(u32::to_le_bytes).concat();
-                    let xs=word(p.1,2);
-                    self.observe_as(Kernel::PrefillHalfWeight,0,None,Some(Stage::StageWeights(m,k)))?;
-                    self.encoder()?.dispatch(Kernel::PrefillHalfWeight,m*k/512,128,&[source,w],Some((2,&param([m,k/32,layout,0]))))?;
+                } else {
+                    false
+                };
+                #[cfg(feature = "prefill-fp16")]
+                if let Some((w, x)) = self.half_slots.filter(|_| use_fp16(m, k, n)) {
+                    let (source, layout) = self
+                        .weight
+                        .take()
+                        .ok_or_else(|| io::Error::other("Missing FP16 prefill weights"))?;
+                    let param = |v: [u32; 4]| v.map(u32::to_le_bytes).concat();
+                    let xs = word(p.1, 2);
+                    self.observe_as(
+                        Kernel::PrefillHalfWeight,
+                        0,
+                        None,
+                        Some(Stage::StageWeights(m, k)),
+                    )?;
+                    self.encoder()?.dispatch(
+                        Kernel::PrefillHalfWeight,
+                        m * k / 512,
+                        128,
+                        &[source, w],
+                        Some((2, &param([m, k / 32, layout, 0]))),
+                    )?;
                     #[cfg(all(test, feature = "prefill-fp16", feature = "sequences"))]
                     if m == crate::qwen35::RECURRENT_QKV as u32 {
-                        RECURRENT_WEIGHT_FILL.set(Some((source, w, m as usize * k as usize * size_of::<u16>(), false)));
+                        RECURRENT_WEIGHT_FILL.set(Some((
+                            source,
+                            w,
+                            m as usize * k as usize * size_of::<u16>(),
+                            false,
+                        )));
                     }
                     if !direct_half_input {
-                        let input = HalfInput { source: bindings[1], positions: n, columns: k, stride: xs };
+                        let input = HalfInput {
+                            source: bindings[1],
+                            positions: n,
+                            columns: k,
+                            stride: xs,
+                        };
                         // Fused up follows its gate with the same norm. Its
                         // new weights write W, so the adjacent X is still live.
                         let share_ffn_input = self.full_half_block && self.up_gate.is_some();
@@ -825,8 +1264,19 @@ impl Encoder for HybridEncoder<'_> {
                             FFN_INPUT_STAGING.set((enabled, count + 1));
                         }
                         if !reuse {
-                            self.observe_as(Kernel::PrefillHalfInput,0,None,Some(Stage::StageInputs(m,k)))?;
-                            self.encoder()?.dispatch(Kernel::PrefillHalfInput,n*k/512,128,&[bindings[1],x],Some((2,&param([k,xs,0,0]))))?;
+                            self.observe_as(
+                                Kernel::PrefillHalfInput,
+                                0,
+                                None,
+                                Some(Stage::StageInputs(m, k)),
+                            )?;
+                            self.encoder()?.dispatch(
+                                Kernel::PrefillHalfInput,
+                                n * k / 512,
+                                128,
+                                &[bindings[1], x],
+                                Some((2, &param([k, xs, 0, 0]))),
+                            )?;
                         }
                         // Group outputs are disjoint from the normalized
                         // source. Other compute invalidates this staging.
@@ -835,18 +1285,27 @@ impl Encoder for HybridEncoder<'_> {
                         }
                     }
                     self.encoder()?.buffer_barrier()?;
-                    let mut args=[0u8;20];
+                    let mut args = [0u8; 20];
                     args.copy_from_slice(p.1);
                     args[8..12].copy_from_slice(&k.to_le_bytes());
                     if let Some(gate) = self.up_gate.take() {
-                        if direct_half_input || n != DIRECT_HALF_POSITIONS || m != crate::qwen35::FFN as u32
-                            || k != crate::qwen35::WIDTH as u32 || word(p.1, 3) != m || gate == bindings[2]
+                        if direct_half_input
+                            || n != DIRECT_HALF_POSITIONS
+                            || m != crate::qwen35::FFN as u32
+                            || k != crate::qwen35::WIDTH as u32
+                            || word(p.1, 3) != m
+                            || gate == bindings[2]
                         {
                             return Err(io::Error::other("Invalid fused up projection"));
                         }
                         self.observe(Kernel::PrefillHalfUp, 0, Some((4, &args)))?;
-                        self.encoder()?.dispatch(Kernel::PrefillHalfUp, m/64*(n/64), 64,
-                            &[w,x,gate,bindings[2]], Some((4,&args)))?;
+                        self.encoder()?.dispatch(
+                            Kernel::PrefillHalfUp,
+                            m / 64 * (n / 64),
+                            64,
+                            &[w, x, gate, bindings[2]],
+                            Some((4, &args)),
+                        )?;
                         self.half_activation_source = Some(bindings[2]);
                         #[cfg(test)]
                         {
@@ -858,25 +1317,32 @@ impl Encoder for HybridEncoder<'_> {
                     // The preceding up tile wrote the half input to its own
                     // output plane. The usual x plane was live throughout it.
                     let x = if direct_half_input { bindings[1] } else { x };
-                    let (tile,rows,positions,workers)=if n%64==0 {
-                        (Kernel::PrefillHalfTile64,64,64,64)
-                    } else if m%128==0 {
-                        (Kernel::PrefillHalfTile128x32,128,32,128)
+                    let (tile, rows, positions, workers) = if n % 64 == 0 {
+                        (Kernel::PrefillHalfTile64, 64, 64, 64)
+                    } else if m % 128 == 0 {
+                        (Kernel::PrefillHalfTile128x32, 128, 32, 128)
                     } else {
-                        (Kernel::PrefillHalfProjection,64,32,128)
+                        (Kernel::PrefillHalfProjection, 64, 32, 128)
                     };
-                    self.observe_as(tile,0,None,Some(Stage::Multiply(m,k)))?;
-                    return self.encoder()?.dispatch(tile,m/rows*(n/positions),workers,&[w,x,bindings[2]],Some((3,&args)));
+                    self.observe_as(tile, 0, None, Some(Stage::Multiply(m, k)))?;
+                    return self.encoder()?.dispatch(
+                        tile,
+                        m / rows * (n / positions),
+                        workers,
+                        &[w, x, bindings[2]],
+                        Some((3, &args)),
+                    );
                 }
-                if percent(m,k,n)!=0 {
-                    return self.project(kernel,threads,bindings,p);
+                if percent(m, k, n) != 0 {
+                    return self.project(kernel, threads, bindings, p);
                 }
             }
         }
-        self.encoder()?.dispatch(kernel,groups,threads,bindings,inline)
+        self.encoder()?
+            .dispatch(kernel, groups, threads, bindings, inline)
     }
 
-    fn buffer_barrier(&mut self)->io::Result<()> {
+    fn buffer_barrier(&mut self) -> io::Result<()> {
         self.encoder()?.buffer_barrier()
     }
 }
@@ -895,32 +1361,49 @@ impl crate::prefill::PrefillEncoder for HybridEncoder<'_> {
             self.half_slots.is_some() && use_fp16(m, k, positions) && use_fp16(k, m, positions)
         }
         #[cfg(not(feature = "prefill-fp16"))]
-        { let _ = positions; false }
+        {
+            let _ = positions;
+            false
+        }
     }
 
     #[cfg(feature = "prefill-fp16")]
-    fn attend_with_device_queries(&mut self, first: u32, inputs: [Slice; 4], packed: Slice) -> io::Result<bool> {
+    fn attend_with_device_queries(
+        &mut self,
+        first: u32,
+        inputs: [Slice; 4],
+        packed: Slice,
+    ) -> io::Result<bool> {
         if !self.prepared_plain_queries || self.half_slots.is_none() || !self.full_half_block {
             return Ok(false);
         }
         #[cfg(test)]
-        if !DEVICE_Q_TEST.get().0 { return Ok(false); }
+        if !DEVICE_Q_TEST.get().0 {
+            return Ok(false);
+        }
 
-        let verified = self.pipelines.supports_prefill_registers() && self.pipelines.supports_prefill_device_q();
-        let Some((groups, params)) = device_query_block(self.attention, first, self.register_full_end, verified)
-            else { return Ok(false); };
+        let verified = self.pipelines.supports_prefill_registers()
+            && self.pipelines.supports_prefill_device_q();
+        let Some((groups, params)) =
+            device_query_block(self.attention, first, self.register_full_end, verified)
+        else {
+            return Ok(false);
+        };
         if self.gate_half_norm || self.up_gate.is_some() || self.half_activation_source.is_some() {
             return Err(io::Error::other("Incomplete FP16 feed-forward projection"));
         }
         self.staged_half_input = None;
         self.share_half_input = false;
         self.observe(Kernel::PrefillAttentionPairHalf, groups, None)?;
-        self.encoder()?.dispatch_device_query_attention(groups, inputs, packed, &params)?;
+        self.encoder()?
+            .dispatch_device_query_attention(groups, inputs, packed, &params)?;
         #[cfg(test)]
         {
             DEVICE_Q_TEST.set((true, DEVICE_Q_TEST.get().1 + 1));
             DEVICE_Q_TRACE.with_borrow_mut(|trace| {
-                if let Some(trace) = trace { trace.push((first, packed)); }
+                if let Some(trace) = trace {
+                    trace.push((first, packed));
+                }
             });
         }
         Ok(true)
@@ -933,27 +1416,59 @@ impl crate::prefill::PrefillEncoder for HybridEncoder<'_> {
 
     #[cfg(all(test, feature = "prefill-fp16", feature = "sequences"))]
     fn check_recurrent_weight_witness(&self, weight: Slice, destination: Slice) {
-        let (source, written, bytes, dictionary) = RECURRENT_WEIGHT_FILL.take()
+        let (source, written, bytes, dictionary) = RECURRENT_WEIGHT_FILL
+            .take()
             .expect("this recurrent layer did not fill W before owner preparation");
-        assert_eq!((source, written, bytes), (weight, destination, crate::prefill::FULL_RECURRENT_QKV_BYTES));
+        assert_eq!(
+            (source, written, bytes),
+            (
+                weight,
+                destination,
+                crate::prefill::FULL_RECURRENT_QKV_BYTES
+            )
+        );
         let mut counts = RECURRENT_WEIGHT_FILLS.get();
         counts[usize::from(dictionary)] += 1;
         RECURRENT_WEIGHT_FILLS.set(counts);
     }
 
-    #[cfg(all(test, feature = "prefill-fp16", feature = "sequences", feature = "sampling", feature = "mtp", feature = "kv-fp16"))]
-    fn capture_owner_and_queries(&mut self, start: usize, layer: usize, planes: [Slice; 3]) -> io::Result<()> {
+    #[cfg(all(
+        test,
+        feature = "prefill-fp16",
+        feature = "sequences",
+        feature = "sampling",
+        feature = "mtp",
+        feature = "kv-fp16"
+    ))]
+    fn capture_owner_and_queries(
+        &mut self,
+        start: usize,
+        layer: usize,
+        planes: [Slice; 3],
+    ) -> io::Result<()> {
         if let Some(record) = super::prefill_recurrent_inputs_check::coexist_record(start, layer)? {
-            super::prefill_recurrent_inputs_check::coexist_copy(&mut self.encoder()?, self.handles, record, planes)?;
+            super::prefill_recurrent_inputs_check::coexist_copy(
+                &mut self.encoder()?,
+                self.handles,
+                record,
+                planes,
+            )?;
         }
         Ok(())
     }
 
     #[cfg(all(feature = "prefill-fp16", feature = "sequences"))]
-    fn recurrent_inputs_destination(&self, layout: impl FnOnce() -> Option<Slice>) -> Option<Slice> {
-        if !self.recurrent_inputs || !self.full_half_block { return None; }
+    fn recurrent_inputs_destination(
+        &self,
+        layout: impl FnOnce() -> Option<Slice>,
+    ) -> Option<Slice> {
+        if !self.recurrent_inputs || !self.full_half_block {
+            return None;
+        }
         #[cfg(test)]
-        if !RECURRENT_INPUTS.get().0 { return None; }
+        if !RECURRENT_INPUTS.get().0 {
+            return None;
+        }
         let raw = layout()?;
         let (weights, inputs) = self.half_slots?;
         let owner = self.handles.get(weights.buffer)?;
@@ -965,16 +1480,22 @@ impl crate::prefill::PrefillEncoder for HybridEncoder<'_> {
         // QKV's FP16 expansion fills this prefix of W in both the dense and
         // dictionary paths. QKV, Z and rank have finished their reads. Its
         // consumer uses this temporary before the next O weight expansion.
-        self.range(weights, crate::prefill::FULL_RECURRENT_QKV_BYTES).ok()?;
+        self.range(weights, crate::prefill::FULL_RECURRENT_QKV_BYTES)
+            .ok()?;
         Some(weights)
     }
 
     #[cfg(all(feature = "prefill-fp16", feature = "sequences"))]
-    fn prepare_recurrent_inputs(&mut self, bindings: [Slice; 7], ring_start: u32) -> io::Result<()> {
+    fn prepare_recurrent_inputs(
+        &mut self,
+        bindings: [Slice; 7],
+        ring_start: u32,
+    ) -> io::Result<()> {
         if self.up_gate.is_some() || self.half_activation_source.is_some() || self.gate_half_norm {
             return Err(io::Error::other("Incomplete FP16 feed-forward projection"));
         }
-        self.encoder()?.prepare_recurrent_inputs(bindings, ring_start)?;
+        self.encoder()?
+            .prepare_recurrent_inputs(bindings, ring_start)?;
         // The intermediate rank projections have finished using staged X.
         self.staged_half_input = None;
         self.share_half_input = false;
@@ -984,91 +1505,164 @@ impl crate::prefill::PrefillEncoder for HybridEncoder<'_> {
     }
 }
 
-pub(super) fn execute(model: &mut NativeModel, tokens: &[u32], end: usize, dense: &mut [f32],
-    head: Option<&FedHead>, _plain_prefill: bool, select: bool) -> io::Result<()> {
-    let mode=profile_mode();
-    let started=host_seconds();
-    #[cfg(feature="prefill-fp16")]
-    let mut extras=Vec::new();
+pub(super) fn execute(
+    model: &mut NativeModel,
+    tokens: &[u32],
+    end: usize,
+    dense: &mut [f32],
+    head: Option<&FedHead>,
+    _plain_prefill: bool,
+    select: bool,
+) -> io::Result<()> {
+    let mode = profile_mode();
+    let started = host_seconds();
+    #[cfg(feature = "prefill-fp16")]
+    let mut extras = Vec::new();
     // The table: the trunk's buffers, the fed head's, then the FP16 staging.
-    let base=model.handles.len();
-    #[cfg_attr(not(feature="prefill-fp16"),allow(unused_mut))]
-    let mut handles=fed_handles(&model.handles,head);
-    #[cfg(feature="prefill-fp16")]
-    let mut half_slots=None;
-    #[cfg(feature="prefill-fp16")]
+    let base = model.handles.len();
+    #[cfg_attr(not(feature = "prefill-fp16"), allow(unused_mut))]
+    let mut handles = fed_handles(&model.handles, head);
+    #[cfg(feature = "prefill-fp16")]
+    let mut half_slots = None;
+    #[cfg(feature = "prefill-fp16")]
     if model.half_prefill {
-        let rec=unsafe{lwie_metal_working_set(model.device.0)};
+        let rec = unsafe { lwie_metal_working_set(model.device.0) };
         #[cfg(feature = "sequences")]
-        let staged = model.prepared_pair.as_ref().and_then(|pair| pair.staging.as_ref())
-            .filter(|_| head.is_none()).map(|ready| (&ready.handles[..], ready.bytes));
+        let staged = model
+            .prepared_pair
+            .as_ref()
+            .and_then(|pair| pair.staging.as_ref())
+            .filter(|_| head.is_none())
+            .map(|ready| (&ready.handles[..], ready.bytes));
         #[cfg(not(feature = "sequences"))]
         let staged: Option<(&[*const std::ffi::c_void], usize)> = None;
-        let sizes = half_staging_sizes(model.blocked_prefill.as_ref().map_or(1024, |p| p.plan.widest()));
+        let sizes = half_staging_sizes(
+            model
+                .blocked_prefill
+                .as_ref()
+                .map_or(1024, |p| p.plan.widest()),
+        );
         let staging_bytes = staged.map_or(sizes[0] + sizes[1], |(_, bytes)| bytes);
-        let bytes = model.resident_bytes + model.blocked_prefill.as_ref()
-            .map_or(0, |p| p.working_set_bytes as u64) + (staging_bytes + dense.len() * 4) as u64;
-        if rec!=0 && bytes>rec {return Err(io::Error::other("FP16 staging exceeds the Metal working set"));}
-        let base=handles.len();
+        let bytes = model.resident_bytes
+            + model
+                .blocked_prefill
+                .as_ref()
+                .map_or(0, |p| p.working_set_bytes as u64)
+            + (staging_bytes + dense.len() * 4) as u64;
+        if rec != 0 && bytes > rec {
+            return Err(io::Error::other(
+                "FP16 staging exceeds the Metal working set",
+            ));
+        }
+        let base = handles.len();
         if let Some((prepared_handles, _)) = staged {
             handles = std::borrow::Cow::Borrowed(prepared_handles);
         } else {
             for size in sizes {
-                extras.push(object(unsafe{lwie_metal_shared_buffer(model.device.0,size)},"Cannot allocate FP16 staging buffer")?);
+                extras.push(object(
+                    unsafe { lwie_metal_shared_buffer(model.device.0, size) },
+                    "Cannot allocate FP16 staging buffer",
+                )?);
             }
-            handles.to_mut().extend(extras.iter().map(|b|b.0));
+            handles.to_mut().extend(extras.iter().map(|b| b.0));
         }
-        half_slots=Some((Slice{buffer:base,byte_offset:0},Slice{buffer:base+1,byte_offset:0}));
+        half_slots = Some((
+            Slice {
+                buffer: base,
+                byte_offset: 0,
+            },
+            Slice {
+                buffer: base + 1,
+                byte_offset: 0,
+            },
+        ));
     }
     #[cfg(all(test, feature = "prefill-fp16"))]
     LATE_ATTENTION_TEST_STAGED_BYTES.with(|sample| {
-        if sample.get().is_some() { sample.set(Some(model.metal_allocated_bytes())); }
+        if sample.get().is_some() {
+            sample.set(Some(model.metal_allocated_bytes()));
+        }
     });
-    if mode.is_some() { eprintln!("prefill_host staging_alloc_ms={:.3}",(host_seconds()-started)*1e3); }
+    if mode.is_some() {
+        eprintln!(
+            "prefill_host staging_alloc_ms={:.3}",
+            (host_seconds() - started) * 1e3
+        );
+    }
     #[cfg(all(feature = "prefill-fp16", feature = "sequences"))]
     let prepared_plain_queries = head.is_none()
-        && model.prepared_pair.as_ref().is_some_and(|pair| pair.staging.is_some());
+        && model
+            .prepared_pair
+            .as_ref()
+            .is_some_and(|pair| pair.staging.is_some());
     #[cfg(all(feature = "prefill-fp16", feature = "sequences", feature = "sampling"))]
     let prepared_plain_queries = prepared_plain_queries && model.sampling().is_none();
     #[cfg(all(feature = "prefill-fp16", not(feature = "sequences")))]
     let prepared_plain_queries = false;
     #[cfg(all(feature = "prefill-fp16", feature = "sequences"))]
-    let recurrent_inputs = _plain_prefill && head.is_none() && mode.is_none()
-        && model.prepared_pair.as_ref().is_some_and(|pair| pair.staging.is_some())
-        && model.pipelines.supports_recurrent_inputs() && model.pipelines.supports_half_delta_four()
+    let recurrent_inputs = _plain_prefill
+        && head.is_none()
+        && mode.is_none()
+        && model
+            .prepared_pair
+            .as_ref()
+            .is_some_and(|pair| pair.staging.is_some())
+        && model.pipelines.supports_recurrent_inputs()
+        && model.pipelines.supports_half_delta_four()
         && model.prefill_attention != crate::attention_dispatch::PrefillAttention::Query;
     #[cfg(all(feature = "prefill-fp16", feature = "sequences", feature = "sampling"))]
     let recurrent_inputs = recurrent_inputs && model.sampling().is_none();
-    #[cfg(all(test, feature = "prefill-fp16", feature = "sequences", feature = "sampling", feature = "mtp", feature = "kv-fp16"))]
+    #[cfg(all(
+        test,
+        feature = "prefill-fp16",
+        feature = "sequences",
+        feature = "sampling",
+        feature = "mtp",
+        feature = "kv-fp16"
+    ))]
     if let Some(extra) = super::prefill_recurrent_inputs_check::coexist_handle(handles.len())? {
         handles.to_mut().push(extra);
     }
     #[cfg(feature = "prefill-fp16")]
-    let register_full_end = model.blocked_prefill.as_ref()
-            .filter(|p| p.plan.has_wide_hybrid(REGISTER_BLOCK_WIDTH))
-            .map_or(0, |_| {
-                // Hybrid prefill reserves one ID. A 2,048-row tail of a
-                // wider plan must keep the original early block reader.
-                model.position + tokens.len().saturating_sub(1) / REGISTER_BLOCK_WIDTH * REGISTER_BLOCK_WIDTH
-            });
+    let register_full_end = model
+        .blocked_prefill
+        .as_ref()
+        .filter(|p| p.plan.has_wide_hybrid(REGISTER_BLOCK_WIDTH))
+        .map_or(0, |_| {
+            // Hybrid prefill reserves one ID. A 2,048-row tail of a
+            // wider plan must keep the original early block reader.
+            model.position
+                + tokens.len().saturating_sub(1) / REGISTER_BLOCK_WIDTH * REGISTER_BLOCK_WIDTH
+        });
     #[cfg(feature = "prefill-fp16")]
-    let single_register = _plain_prefill && mode.is_none() && head.is_none()
-        && model.position == 0 && model.bindings.workspace.sequences() == 1;
+    let single_register = _plain_prefill
+        && mode.is_none()
+        && head.is_none()
+        && model.position == 0
+        && model.bindings.workspace.sequences() == 1;
     #[cfg(all(feature = "prefill-fp16", feature = "sampling"))]
     let single_register = single_register && model.sampling().is_none();
-    #[cfg(all(feature = "prefill-fp16", feature = "speculative"))]
-    let single_register = single_register && model.speculation.is_none();
     #[cfg(feature = "prefill-fp16")]
-    let single_register_end = single_register_end(register_full_end, model.capacity(), single_register);
-    let mut encoder=HybridEncoder {
-        profile:mode.map(|mode| Profile {mode,block:(0,0),label:((0,0),Stage::Other),used:false,started:host_seconds(),
-            committed:Vec::new()}),
-        queue:&model.queue,pending:Some(Pending::begin(&model.queue)?),pipelines:&model.pipelines,
-        handles:&handles,
-        weight:None,dense,
-        #[cfg(feature="prefill-fp16")]
+    let single_register_end =
+        single_register_end(register_full_end, model.capacity(), single_register);
+    let mut encoder = HybridEncoder {
+        profile: mode.map(|mode| Profile {
+            mode,
+            block: (0, 0),
+            label: ((0, 0), Stage::Other),
+            used: false,
+            started: host_seconds(),
+            committed: Vec::new(),
+        }),
+        queue: &model.queue,
+        pending: Some(Pending::begin(&model.queue)?),
+        pipelines: &model.pipelines,
+        handles: &handles,
+        weight: None,
+        dense,
+        #[cfg(feature = "prefill-fp16")]
         half_slots,
-        #[cfg(feature="prefill-fp16")]
+        #[cfg(feature = "prefill-fp16")]
         direct_half_activation: head.is_none()
             && (!cfg!(test) || std::env::var_os("LWIE_TEST_UNFUSED_HALF_ACTIVATE").is_none()),
         #[cfg(feature = "prefill-fp16")]
@@ -1079,54 +1673,91 @@ pub(super) fn execute(model: &mut NativeModel, tokens: &[u32], end: usize, dense
         register_full_end,
         #[cfg(feature = "prefill-fp16")]
         single_register_end,
-        #[cfg(feature="prefill-fp16")]
+        #[cfg(feature = "prefill-fp16")]
         up_gate: None,
-        #[cfg(feature="prefill-fp16")]
+        #[cfg(feature = "prefill-fp16")]
         half_activation_source: None,
-        #[cfg(feature="prefill-fp16")]
+        #[cfg(feature = "prefill-fp16")]
         staged_half_input: None,
         #[cfg(feature = "prefill-fp16")]
         gate_half_norm: false,
-        #[cfg(feature="prefill-fp16")]
+        #[cfg(feature = "prefill-fp16")]
         share_half_input: false,
-        #[cfg(feature="prefill-fp16")]
+        #[cfg(feature = "prefill-fp16")]
         dictionary_rows: model.dictionary_rows.as_mut(),
         #[cfg(feature = "prefill-fp16")]
         prepared_plain_queries,
         #[cfg(feature = "prefill-fp16")]
-        attention:model.prefill_attention,
-        interleaved_pack:false,
+        attention: model.prefill_attention,
+        interleaved_pack: false,
     };
-    let plan=&model.blocked_prefill.as_ref().ok_or_else(||io::Error::other("No blocked prefill plan"))?.plan;
-    let feed=block_feed(head,base);
-    let consumed=plan.encode_hybrid(&mut encoder,&model.bindings,model.position,tokens,feed.as_ref())?;
-    if consumed>=tokens.len() { return Err(io::Error::other("Empty hybrid prompt")); }
-    for (offset,&id) in tokens[consumed..].iter().enumerate() {
-        let position=model.position+consumed+offset;
-        feed_before(&mut encoder,&model.bindings,head,base,position,id)?;
-        if select && position+1==end {
-            model.dispatch.encode_greedy(&mut encoder,&model.bindings,position,id)?;
-        } else {
-            model.dispatch.encode_token(&mut encoder,&model.bindings,position,id)?;
-        }
-        feed_after(&mut encoder,&model.bindings,head,base)?;
+    let plan = &model
+        .blocked_prefill
+        .as_ref()
+        .ok_or_else(|| io::Error::other("No blocked prefill plan"))?
+        .plan;
+    let feed = block_feed(head, base);
+    let consumed = plan.encode_hybrid(
+        &mut encoder,
+        &model.bindings,
+        model.position,
+        tokens,
+        feed.as_ref(),
+    )?;
+    if consumed >= tokens.len() {
+        return Err(io::Error::other("Empty hybrid prompt"));
     }
-    if let Some(profile)=encoder.profile.take() { return encoder.finish_profiled(profile); }
-    encoder.pending.take().ok_or_else(||io::Error::other("Missing hybrid command"))?.finish()
+    for (offset, &id) in tokens[consumed..].iter().enumerate() {
+        let position = model.position + consumed + offset;
+        feed_before(&mut encoder, &model.bindings, head, base, position, id)?;
+        if select && position + 1 == end {
+            model
+                .dispatch
+                .encode_greedy(&mut encoder, &model.bindings, position, id)?;
+        } else {
+            model
+                .dispatch
+                .encode_token(&mut encoder, &model.bindings, position, id)?;
+        }
+        feed_after(&mut encoder, &model.bindings, head, base)?;
+    }
+    if let Some(profile) = encoder.profile.take() {
+        return encoder.finish_profiled(profile);
+    }
+    encoder
+        .pending
+        .take()
+        .ok_or_else(|| io::Error::other("Missing hybrid command"))?
+        .finish()
 }
 
 /// One plain greedy step at `position`, profiled as `execute` profiles a
 /// prompt (`LWIE_PREFILL_PROFILE`); the arithmetic is the plain step's.
-pub(super) fn profile_step(model:&NativeModel,position:usize,token:u32,mode:ProfileMode) -> io::Result<()> {
-    let mut dense=[0f32;0];
-    let mut encoder=HybridEncoder {
-        profile:Some(Profile {mode,block:(0,0),label:((0,0),Stage::Other),used:false,started:host_seconds(),
-            committed:Vec::new()}),
-        queue:&model.queue,pending:Some(Pending::begin(&model.queue)?),pipelines:&model.pipelines,
-        handles:&model.handles,weight:None,dense:&mut dense,
-        #[cfg(feature="prefill-fp16")]
-        half_slots:None,
-        #[cfg(feature="prefill-fp16")]
+pub(super) fn profile_step(
+    model: &NativeModel,
+    position: usize,
+    token: u32,
+    mode: ProfileMode,
+) -> io::Result<()> {
+    let mut dense = [0f32; 0];
+    let mut encoder = HybridEncoder {
+        profile: Some(Profile {
+            mode,
+            block: (0, 0),
+            label: ((0, 0), Stage::Other),
+            used: false,
+            started: host_seconds(),
+            committed: Vec::new(),
+        }),
+        queue: &model.queue,
+        pending: Some(Pending::begin(&model.queue)?),
+        pipelines: &model.pipelines,
+        handles: &model.handles,
+        weight: None,
+        dense: &mut dense,
+        #[cfg(feature = "prefill-fp16")]
+        half_slots: None,
+        #[cfg(feature = "prefill-fp16")]
         direct_half_activation: false,
         #[cfg(feature = "prefill-fp16")]
         full_half_block: false,
@@ -1136,30 +1767,32 @@ pub(super) fn profile_step(model:&NativeModel,position:usize,token:u32,mode:Prof
         register_full_end: 0,
         #[cfg(feature = "prefill-fp16")]
         single_register_end: 0,
-        #[cfg(feature="prefill-fp16")]
+        #[cfg(feature = "prefill-fp16")]
         up_gate: None,
-        #[cfg(feature="prefill-fp16")]
+        #[cfg(feature = "prefill-fp16")]
         half_activation_source: None,
-        #[cfg(feature="prefill-fp16")]
+        #[cfg(feature = "prefill-fp16")]
         staged_half_input: None,
         #[cfg(feature = "prefill-fp16")]
         gate_half_norm: false,
-        #[cfg(feature="prefill-fp16")]
+        #[cfg(feature = "prefill-fp16")]
         share_half_input: false,
-        #[cfg(feature="prefill-fp16")]
+        #[cfg(feature = "prefill-fp16")]
         dictionary_rows: None,
         #[cfg(feature = "prefill-fp16")]
         prepared_plain_queries: false,
         #[cfg(feature = "prefill-fp16")]
-        attention:model.prefill_attention,
-        interleaved_pack:false,
+        attention: model.prefill_attention,
+        interleaved_pack: false,
     };
-    model.dispatch.encode_greedy(&mut encoder,&model.bindings,position,token)?;
-    let profile=encoder.profile.take().unwrap();
+    model
+        .dispatch
+        .encode_greedy(&mut encoder, &model.bindings, position, token)?;
+    let profile = encoder.profile.take().unwrap();
     encoder.finish_profiled(profile)
 }
 
-#[cfg(all(test,feature="prefill-fp16"))]
+#[cfg(all(test, feature = "prefill-fp16"))]
 mod block_attention_tests {
     use super::*;
     use crate::attention_dispatch::PrefillAttention;
@@ -1168,7 +1801,11 @@ mod block_attention_tests {
     fn dictionary_layout_keeps_first_occurrences_and_bounds() {
         use crate::prefill::HALF_FULL_WIDTH;
         let mut map = DictionaryRows::new();
-        let caps = (map.by_id.capacity(), map.first.capacity(), map.inverse.capacity());
+        let caps = (
+            map.by_id.capacity(),
+            map.first.capacity(),
+            map.inverse.capacity(),
+        );
         for unique in [1, 64, 65, 895, 896, 897, HALF_FULL_WIDTH, 65] {
             let ids = std::array::from_fn(|i| (100 + i % unique) as u32);
             assert_eq!(map.prepare(&ids), unique <= 896);
@@ -1183,14 +1820,27 @@ mod block_attention_tests {
                     assert_eq!(ids[u16::from_le_bytes(source) as usize], ids[i]);
                 }
             }
-            assert_eq!((map.by_id.capacity(), map.first.capacity(), map.inverse.capacity()), caps);
+            assert_eq!(
+                (
+                    map.by_id.capacity(),
+                    map.first.capacity(),
+                    map.inverse.capacity()
+                ),
+                caps
+            );
         }
     }
 
     #[test]
     fn prefill_dictionary_profile_names_inputs_and_scatter() {
-        assert_eq!(stage(Kernel::PrefillDictionaryInputs, None).to_string(), "dictionary_inputs");
-        assert_eq!(stage(Kernel::PrefillDictionaryScatter, None).to_string(), "dictionary_scatter");
+        assert_eq!(
+            stage(Kernel::PrefillDictionaryInputs, None).to_string(),
+            "dictionary_inputs"
+        );
+        assert_eq!(
+            stage(Kernel::PrefillDictionaryScatter, None).to_string(),
+            "dictionary_scatter"
+        );
     }
 
     #[test]
@@ -1203,23 +1853,53 @@ mod block_attention_tests {
         assert_eq!(mark.to_string(), "up_activate_12288x4096");
     }
 
-    fn first(position:u32)->[u8;4] { position.to_le_bytes() }
+    fn first(position: u32) -> [u8; 4] {
+        position.to_le_bytes()
+    }
 
     #[test]
     fn every_per_query_launch_becomes_one_block_launch_of_the_same_cache_precision() {
-        let p=first(3000);
-        for (kernel,groups,block) in [
-            (Kernel::PrefillAttention,4*17,Kernel::PrefillAttentionBlock),
-            (Kernel::PrefillAttentionHalf,4*17,Kernel::PrefillAttentionBlockHalf),
-            (Kernel::PrefillAttentionPair,2*512,Kernel::PrefillAttentionBlock),
-            (Kernel::PrefillAttentionPairHalf,2*1024,Kernel::PrefillAttentionBlockHalf),
+        let p = first(3000);
+        for (kernel, groups, block) in [
+            (
+                Kernel::PrefillAttention,
+                4 * 17,
+                Kernel::PrefillAttentionBlock,
+            ),
+            (
+                Kernel::PrefillAttentionHalf,
+                4 * 17,
+                Kernel::PrefillAttentionBlockHalf,
+            ),
+            (
+                Kernel::PrefillAttentionPair,
+                2 * 512,
+                Kernel::PrefillAttentionBlock,
+            ),
+            (
+                Kernel::PrefillAttentionPairHalf,
+                2 * 1024,
+                Kernel::PrefillAttentionBlockHalf,
+            ),
         ] {
-            let n=groups/if matches!(kernel,Kernel::PrefillAttention|Kernel::PrefillAttentionHalf) {4} else {2};
-            let (got,launch,params)=block_attention(PrefillAttention::Block,kernel,groups,Some((4,&p))).unwrap();
-            assert_eq!(got,block);
-            assert_eq!(launch,4*n.div_ceil(crate::metal::PREFILL_ATTENTION_BLOCK_ROWS));
-            assert_eq!(params[..4],p);
-            assert_eq!(u32::from_le_bytes(params[4..].try_into().unwrap()),n);
+            let n = groups
+                / if matches!(
+                    kernel,
+                    Kernel::PrefillAttention | Kernel::PrefillAttentionHalf
+                ) {
+                    4
+                } else {
+                    2
+                };
+            let (got, launch, params) =
+                block_attention(PrefillAttention::Block, kernel, groups, Some((4, &p))).unwrap();
+            assert_eq!(got, block);
+            assert_eq!(
+                launch,
+                4 * n.div_ceil(crate::metal::PREFILL_ATTENTION_BLOCK_ROWS)
+            );
+            assert_eq!(params[..4], p);
+            assert_eq!(u32::from_le_bytes(params[4..].try_into().unwrap()), n);
         }
     }
 
@@ -1227,24 +1907,51 @@ mod block_attention_tests {
     fn late_full_fp16_attention_uses_only_the_measured_head_major_route() {
         let route = |position: u32, n: u32, kernel: Kernel, groups_per_position: u32| {
             let at = first(position);
-            block_attention(PrefillAttention::Block, kernel, n * groups_per_position, Some((4, &at))).unwrap()
+            block_attention(
+                PrefillAttention::Block,
+                kernel,
+                n * groups_per_position,
+                Some((4, &at)),
+            )
+            .unwrap()
         };
         for position in (22528..=47104).step_by(2048) {
-            for (kernel, groups) in [(Kernel::PrefillAttentionHalf, 4), (Kernel::PrefillAttentionPairHalf, 2)] {
+            for (kernel, groups) in [
+                (Kernel::PrefillAttentionHalf, 4),
+                (Kernel::PrefillAttentionPairHalf, 2),
+            ] {
                 let (block, launch, params) = route(position, 2048, kernel, groups);
-                assert_eq!(crate::native_encoder::entry(block), "lwie_prefill_attention_block_half_head_major",
-                    "unexpected full-block route at {position}");
-                assert_eq!(launch, 4 * 2048 / crate::metal::PREFILL_ATTENTION_BLOCK_ROWS);
+                assert_eq!(
+                    crate::native_encoder::entry(block),
+                    "lwie_prefill_attention_block_half_head_major",
+                    "unexpected full-block route at {position}"
+                );
+                assert_eq!(
+                    launch,
+                    4 * 2048 / crate::metal::PREFILL_ATTENTION_BLOCK_ROWS
+                );
                 assert_eq!(params[..4], position.to_le_bytes());
                 assert_eq!(params[4..], 2048_u32.to_le_bytes());
             }
         }
         for (start, width) in [(22527, 2048), (47105, 2048), (22528, 2047), (22528, 2049)] {
-            assert_eq!(route(start, width, Kernel::PrefillAttentionHalf, 4).0, Kernel::PrefillAttentionBlockHalf);
+            assert_eq!(
+                route(start, width, Kernel::PrefillAttentionHalf, 4).0,
+                Kernel::PrefillAttentionBlockHalf
+            );
         }
-        assert_eq!(route(22528, 2048, Kernel::PrefillAttention, 4).0, Kernel::PrefillAttentionBlock);
+        assert_eq!(
+            route(22528, 2048, Kernel::PrefillAttention, 4).0,
+            Kernel::PrefillAttentionBlock
+        );
         let at = first(22528);
-        assert!(block_attention(PrefillAttention::Query, Kernel::PrefillAttentionHalf, 4 * 2048, Some((4, &at))).is_none());
+        assert!(block_attention(
+            PrefillAttention::Query,
+            Kernel::PrefillAttentionHalf,
+            4 * 2048,
+            Some((4, &at))
+        )
+        .is_none());
     }
 
     #[test]
@@ -1257,38 +1964,103 @@ mod block_attention_tests {
         assert_eq!(end, 98_304);
         for start in (49_152..98_304).step_by(width) {
             let at = (start as u32).to_le_bytes();
-            let (block, groups, params) = block_attention(Block, Kernel::PrefillAttentionPairHalf,
-                2 * width as u32, Some((4, &at))).unwrap();
+            let (block, groups, params) = block_attention(
+                Block,
+                Kernel::PrefillAttentionPairHalf,
+                2 * width as u32,
+                Some((4, &at)),
+            )
+            .unwrap();
             assert_eq!(block, ordinary);
             assert_eq!(groups, 1024);
             assert_eq!(word(&params, 0), start as u32);
             assert_eq!(word(&params, 1), width as u32);
-            assert_eq!(register_attention_for_block(block, start, width, end, end, true, true), registers);
-            assert_eq!(register_attention_for_block(block, start, width, end, end, false, true), ordinary);
-            assert_eq!(register_attention_for_block(block, start, width, end, end, true, false), ordinary);
-            assert_eq!(register_attention_for_block(block, start, width, end, 0, true, true), ordinary);
-            assert_eq!(register_attention_for_block(block, start, width, end, start + width - 1, true, true), ordinary);
-            assert!(block_attention(Query, Kernel::PrefillAttentionPairHalf, 2 * width as u32, Some((4, &at))).is_none());
+            assert_eq!(
+                register_attention_for_block(block, start, width, end, end, true, true),
+                registers
+            );
+            assert_eq!(
+                register_attention_for_block(block, start, width, end, end, false, true),
+                ordinary
+            );
+            assert_eq!(
+                register_attention_for_block(block, start, width, end, end, true, false),
+                ordinary
+            );
+            assert_eq!(
+                register_attention_for_block(block, start, width, end, 0, true, true),
+                ordinary
+            );
+            assert_eq!(
+                register_attention_for_block(
+                    block,
+                    start,
+                    width,
+                    end,
+                    start + width - 1,
+                    true,
+                    true
+                ),
+                ordinary
+            );
+            assert!(block_attention(
+                Query,
+                Kernel::PrefillAttentionPairHalf,
+                2 * width as u32,
+                Some((4, &at))
+            )
+            .is_none());
             assert!(device_query_block(Block, start as u32, end, true).is_none());
         }
         for start in [49_151, 49_153, 96_257, 98_304, usize::MAX] {
-            assert_eq!(register_attention_for_block(ordinary, start, width, usize::MAX, end, true, true), ordinary);
+            assert_eq!(
+                register_attention_for_block(ordinary, start, width, usize::MAX, end, true, true),
+                ordinary
+            );
         }
         for actual_width in [31, 32, 1_664, 2_047, 2_049, 4_096, usize::MAX] {
-            assert_eq!(register_attention_for_block(ordinary, 49_152, actual_width, end, end, true, true), ordinary);
+            assert_eq!(
+                register_attention_for_block(ordinary, 49_152, actual_width, end, end, true, true),
+                ordinary
+            );
         }
-        assert_eq!(register_attention_for_block(Kernel::PrefillAttentionBlock, 49_152, width, end, end, true, true),
-            Kernel::PrefillAttentionBlock);
-        assert_eq!(register_attention_for_block(ordinary, 0, width, end, end, true, true), registers);
+        assert_eq!(
+            register_attention_for_block(
+                Kernel::PrefillAttentionBlock,
+                49_152,
+                width,
+                end,
+                end,
+                true,
+                true
+            ),
+            Kernel::PrefillAttentionBlock
+        );
+        assert_eq!(
+            register_attention_for_block(ordinary, 0, width, end, end, true, true),
+            registers
+        );
         let head_major = Kernel::PrefillAttentionBlockHalfHeadMajor;
-        assert_eq!(register_attention_for_block(head_major, 47_104, width, end, 0, true, true), registers);
-        assert_eq!(register_attention_for_block(head_major, 47_104, width, end, end, false, true), head_major);
+        assert_eq!(
+            register_attention_for_block(head_major, 47_104, width, end, 0, true, true),
+            registers
+        );
+        assert_eq!(
+            register_attention_for_block(head_major, 47_104, width, end, end, false, true),
+            head_major
+        );
         assert_eq!(single_register_end(98_304, 98_303, true), 98_303);
         assert_eq!(single_register_end(100_000, 102_400, false), 0);
         let limited = single_register_end(98_304, 51_199, true);
-        assert_eq!(register_attention_for_block(ordinary, 49_152, width, end, limited, true, true), ordinary);
+        assert_eq!(
+            register_attention_for_block(ordinary, 49_152, width, end, limited, true, true),
+            ordinary
+        );
         let exact = single_register_end(98_304, 51_200, true);
-        assert_eq!(register_attention_for_block(ordinary, 49_152, width, end, exact, true, true), registers);
+        assert_eq!(
+            register_attention_for_block(ordinary, 49_152, width, end, exact, true, true),
+            registers
+        );
     }
 
     #[test]
@@ -1297,14 +2069,33 @@ mod block_attention_tests {
         let registers = Kernel::PrefillAttentionBlockHalfRegisters;
         let width = REGISTER_BLOCK_WIDTH;
         for start in (FIRST_REGISTER_BLOCK..=LAST_REGISTER_BLOCK).step_by(width) {
-            assert_eq!(register_attention(head_major, start, width, 0, true), registers);
-            assert_eq!(register_attention(head_major, start, width, 0, false), head_major);
-            for ordinary in [Kernel::PrefillAttentionBlockHalf, Kernel::PrefillAttentionBlock] {
-                assert_eq!(register_attention(ordinary, start, width, 0, true), ordinary);
+            assert_eq!(
+                register_attention(head_major, start, width, 0, true),
+                registers
+            );
+            assert_eq!(
+                register_attention(head_major, start, width, 0, false),
+                head_major
+            );
+            for ordinary in [
+                Kernel::PrefillAttentionBlockHalf,
+                Kernel::PrefillAttentionBlock,
+            ] {
+                assert_eq!(
+                    register_attention(ordinary, start, width, 0, true),
+                    ordinary
+                );
             }
         }
-        for start in [FIRST_REGISTER_BLOCK - 1, FIRST_REGISTER_BLOCK + 1, LAST_REGISTER_BLOCK + 1] {
-            assert_eq!(register_attention(head_major, start, width, 0, true), head_major);
+        for start in [
+            FIRST_REGISTER_BLOCK - 1,
+            FIRST_REGISTER_BLOCK + 1,
+            LAST_REGISTER_BLOCK + 1,
+        ] {
+            assert_eq!(
+                register_attention(head_major, start, width, 0, true),
+                head_major
+            );
         }
     }
 
@@ -1320,7 +2111,10 @@ mod block_attention_tests {
             assert!(device_query_block(Query, first, 49152, true).is_none());
         }
         for first in [0, 2047, 2049, 22527, 22529, 47105, 49152] {
-            assert!(device_query_block(Block, first, 52000, true).is_none(), "{first}");
+            assert!(
+                device_query_block(Block, first, 52000, true).is_none(),
+                "{first}"
+            );
         }
         assert!(device_query_block(Block, 2048, 4095, true).is_none());
     }
@@ -1332,33 +2126,70 @@ mod block_attention_tests {
         let first = FIRST_EARLY_REGISTER_BLOCK;
         for start in (first..FIRST_REGISTER_BLOCK).step_by(width) {
             let end = start + width;
-            assert_eq!(register_attention(half, start, width, end, true),
-                Kernel::PrefillAttentionBlockHalfRegisters);
+            assert_eq!(
+                register_attention(half, start, width, end, true),
+                Kernel::PrefillAttentionBlockHalfRegisters
+            );
             assert_eq!(register_attention(half, start, width, end, false), half);
             assert_eq!(register_attention(half, start, width, start, true), half);
             assert_eq!(register_attention(half, start, width - 1, end, true), half);
-            assert_eq!(register_attention(half, start, width + 1, end + 1, true), half);
-            assert_eq!(register_attention(half, start + 1, width, end + 1, true), half);
-            assert_eq!(register_attention(Kernel::PrefillAttentionBlock, start, width, end, true),
-                Kernel::PrefillAttentionBlock);
+            assert_eq!(
+                register_attention(half, start, width + 1, end + 1, true),
+                half
+            );
+            assert_eq!(
+                register_attention(half, start + 1, width, end + 1, true),
+                half
+            );
+            assert_eq!(
+                register_attention(Kernel::PrefillAttentionBlock, start, width, end, true),
+                Kernel::PrefillAttentionBlock
+            );
         }
         if let Some(previous) = first.checked_sub(width) {
             assert_eq!(register_attention(half, previous, width, first, true), half);
         }
         let inline = (first as u32).to_le_bytes();
-        assert!(block_attention(PrefillAttention::Query, Kernel::PrefillAttentionHalf,
-            4 * width as u32, Some((4, &inline))).is_none());
+        assert!(block_attention(
+            PrefillAttention::Query,
+            Kernel::PrefillAttentionHalf,
+            4 * width as u32,
+            Some((4, &inline))
+        )
+        .is_none());
     }
 
     #[test]
     fn the_choice_and_the_threshold_keep_the_per_query_kernels() {
-        let p=first(100);
-        assert!(block_attention(PrefillAttention::Query,Kernel::PrefillAttentionHalf,64,Some((4,&p))).is_none());
-        let at=|t:u32| PrefillAttention::Auto(std::num::NonZeroU32::new(t).unwrap());
+        let p = first(100);
+        assert!(block_attention(
+            PrefillAttention::Query,
+            Kernel::PrefillAttentionHalf,
+            64,
+            Some((4, &p))
+        )
+        .is_none());
+        let at = |t: u32| PrefillAttention::Auto(std::num::NonZeroU32::new(t).unwrap());
         // 100 cached keys before a block of 16 positions: its last sees 116.
-        assert!(block_attention(at(116),Kernel::PrefillAttentionHalf,64,Some((4,&p))).is_some());
-        assert!(block_attention(at(117),Kernel::PrefillAttentionHalf,64,Some((4,&p))).is_none());
-        assert!(block_attention(PrefillAttention::Block,Kernel::PrefillTile,64,Some((4,&p))).is_none());
-        assert!(block_attention(PrefillAttention::Block,Kernel::PrefillAttentionHalf,64,None).is_none());
+        assert!(
+            block_attention(at(116), Kernel::PrefillAttentionHalf, 64, Some((4, &p))).is_some()
+        );
+        assert!(
+            block_attention(at(117), Kernel::PrefillAttentionHalf, 64, Some((4, &p))).is_none()
+        );
+        assert!(block_attention(
+            PrefillAttention::Block,
+            Kernel::PrefillTile,
+            64,
+            Some((4, &p))
+        )
+        .is_none());
+        assert!(block_attention(
+            PrefillAttention::Block,
+            Kernel::PrefillAttentionHalf,
+            64,
+            None
+        )
+        .is_none());
     }
 }

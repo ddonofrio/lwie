@@ -26,7 +26,7 @@ The code reading at `ea92652` predicts that the service is feasible with one cop
 
 - 2026-12-23 · Opened from issue #23.
 - 2026-12-23 · Moved to Prototype. The host contract shipped in 0.2.0-alpha, off by default, with the analysis and plan. Read from code only; no model was loaded.
-- 2026-12-23 · Implemented in the Qwen3.5 module for 0.3.0-alpha, with the device checks and measurement tools. The stage stays Prototype: no model was loaded.
+- 2026-12-23 · Implemented in the Qwen3.5 module, with the device checks and measurement tools. The stage stays Prototype: no model was loaded.
 - 2026-12-23 · The maintainer approved a cosine similarity of at least 0.999 against llama.cpp, before any test.
 - 2026-12-23 · Moved to Device test. Every measurement ran at `ee2c427` and passed, so the service is on by default. LWIE was slower than llama.cpp up to 512 IDs and faster from 2,048, which opened [PREFILL-06](prefill-06.md).
 

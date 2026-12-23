@@ -21,13 +21,13 @@ The remaining ignored tests target specific models, external fixtures and device
 
 ## Check the hidden state for embeddings
 
-Set `LWIE_TEST_GGUF` to OmniCoder-9B Q8_0 and run both checks on an idle Apple M5 Pro.
+Set `LWIE_TEST_GGUF` to OmniCoder-9B Q8_0 and `LWIE_MTP_GGUF` to its [prediction head](../plugin/README.md#multi-token-prediction). Run the three checks on an idle Apple M5 Pro.
 
 ```sh
 cargo test --locked --release --lib hidden_state_ -- --ignored --test-threads=1 --nocapture
 ```
 
-Require bit-identical vectors at every prompt size, equal Metal allocation and unchanged generated IDs.
+Require bit-identical vectors at every prompt size, equal Metal allocation and unchanged generated IDs, also with the head loaded and drafting.
 
 ## Check short prompts
 

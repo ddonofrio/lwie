@@ -22,7 +22,9 @@ Time to first token rose from 7.451 s to 7.524 s. The head adds 258.6 MB.
 
 ## The gap in LWIE
 
-The compute library already holds the whole mechanism. The plugin serves none of it by default.
+This section describes the studied revision. The [native module](../apple-m5-pro/qwen3.5/plugin/README.md#multi-token-prediction) has served the mechanism since version 0.3.0-alpha. The [journal entry](../../.agents/investigations/splash-04.md) holds the measurements.
+
+At that revision the compute library already held the whole mechanism. The plugin served none of it by default.
 
 | Piece | State | Where |
 | --- | --- | --- |
@@ -35,7 +37,7 @@ The compute library already holds the whole mechanism. The plugin serves none of
 
 Under `bench-mtp` the plugin accepts a head only for greedy requests that set `native_timing` and reserve the whole output budget. It rejects every other request, and it bypasses the tool-call parser. The OmniCoder profile samples at temperature 0.6 by default, so an ordinary request can never take the fast path today.
 
-LWIE draws each sampled token from a function of the seed and the position. A verification pass therefore returns exactly the tokens that plain sampled steps return, and speculation stays exact under sampling. Splash needs recursive rejection sampling for the same guarantee, because its draft and target draw independently.
+LWIE draws each sampled token from a function of the seed and the position. A verification pass therefore returns exactly the tokens that plain sampled steps return when it scores each row with the same arithmetic. The matrix attention reader rounds queries to FP16, and the device check found a sampled request at 9,313 prompt tokens whose output it changed. The module therefore verifies with the exact chunked reader. Splash needs recursive rejection sampling for the same guarantee, because its draft and target draw independently.
 
 ## Hypothesis record, SPLASH-04
 

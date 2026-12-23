@@ -13,7 +13,10 @@
 //! head's own K/V cache, then `RMSNorm(x)·shared_head_norm`, the model's own
 //! output matrix and the arg-max. The normalized output is the next `h` of a
 //! chained draft.
-use std::{io::{self, Read, Seek}, mem::size_of};
+use std::{
+    io::{self, Read, Seek},
+    mem::size_of,
+};
 
 use crate::{
     attention_inputs::KV_SLOT_BYTES,
@@ -41,7 +44,9 @@ pub const CONTEXT_ROWS: usize = 32_768;
 /// Bytes of one output row's high planes in the `vocab-prune` layout.
 pub const HIGH_ROW_BYTES: usize = WIDTH as usize / 32 * 18;
 
-fn invalid(message: String) -> io::Error { io::Error::new(io::ErrorKind::InvalidData, message) }
+fn invalid(message: String) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, message)
+}
 
 /// The head's tensors, borrowed from the second file's directory.
 pub struct HeadLayout<'a> {
@@ -65,9 +70,23 @@ pub struct HeadLayout<'a> {
 impl<'a> HeadLayout<'a> {
     /// In the order the head uses them, which is also their resident order.
     pub fn tensors(&self) -> [&'a Tensor; 15] {
-        [self.enorm, self.hnorm, self.eh_proj, self.attn_norm, self.q, self.k, self.v, self.q_norm,
-         self.k_norm, self.output, self.post_attention_norm, self.ffn_gate, self.ffn_up, self.ffn_down,
-         self.shared_head_norm]
+        [
+            self.enorm,
+            self.hnorm,
+            self.eh_proj,
+            self.attn_norm,
+            self.q,
+            self.k,
+            self.v,
+            self.q_norm,
+            self.k_norm,
+            self.output,
+            self.post_attention_norm,
+            self.ffn_gate,
+            self.ffn_up,
+            self.ffn_down,
+            self.shared_head_norm,
+        ]
     }
 }
 
@@ -79,13 +98,17 @@ pub fn bind_head(directory: &Directory) -> io::Result<HeadLayout<'_>> {
     let get = |suffix: &str, dimensions: &[u64], kind: TensorType| -> io::Result<&Tensor> {
         let name = format!("blk.{HEAD_LAYER}.{suffix}");
         let mut found = directory.tensors.iter().filter(|t| t.name == name);
-        let tensor = found.next().ok_or_else(|| invalid(format!("MTP head tensor {name} is missing")))?;
+        let tensor = found
+            .next()
+            .ok_or_else(|| invalid(format!("MTP head tensor {name} is missing")))?;
         if found.next().is_some() {
             return Err(invalid(format!("MTP head tensor {name} appears twice")));
         }
         if tensor.dimensions != dimensions || tensor.kind != kind {
-            return Err(invalid(format!("MTP head tensor {name} has {:?} {:?}; expected {dimensions:?} {kind:?}",
-                tensor.dimensions, tensor.kind)));
+            return Err(invalid(format!(
+                "MTP head tensor {name} has {:?} {:?}; expected {dimensions:?} {kind:?}",
+                tensor.dimensions, tensor.kind
+            )));
         }
         Ok(tensor)
     };
@@ -206,17 +229,30 @@ impl HeadPlan {
     /// The same plan with one set of work ranges (K/V cache, residual,
     /// pending row, drafted IDs, backlog ring) per sequence, sequence 0
     /// selected; the weights are shared. One sequence gives `new`'s plan.
-    pub fn with_sequences(head: &HeadLayout<'_>, capacity: usize, device_limit: usize, sequences: usize)
-        -> io::Result<Self>
-    {
-        let bad = || io::Error::new(io::ErrorKind::InvalidInput, "MTP head plan exceeds device limits");
-        if capacity == 0 || sequences == 0 { return Err(bad()); }
+    pub fn with_sequences(
+        head: &HeadLayout<'_>,
+        capacity: usize,
+        device_limit: usize,
+        sequences: usize,
+    ) -> io::Result<Self> {
+        let bad = || {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "MTP head plan exceeds device limits",
+            )
+        };
+        if capacity == 0 || sequences == 0 {
+            return Err(bad());
+        }
         let cache = capacity.checked_mul(KV_SLOT_BYTES).ok_or_else(bad)?;
         let mut used = 0_usize;
         let mut place = |len: usize| -> io::Result<Slice> {
             let start = used.checked_add(ALIGNMENT - 1).ok_or_else(bad)? & !(ALIGNMENT - 1);
             used = start.checked_add(len).ok_or_else(bad)?;
-            Ok(Slice { buffer: 0, byte_offset: start })
+            Ok(Slice {
+                buffer: 0,
+                byte_offset: start,
+            })
         };
         let mut works = Vec::with_capacity(sequences);
         for _ in 0..sequences {
@@ -235,16 +271,26 @@ impl HeadPlan {
                 vocab_ids: place(CONTEXT_ROWS * size_of::<u32>())?,
             });
         }
-        if used > device_limit { return Err(bad()); }
+        if used > device_limit {
+            return Err(bad());
+        }
         let mut lengths = vec![used];
 
         let tensors = head.tensors();
-        let plan = WeightPlan::new(tensors.iter().copied(), u64::try_from(device_limit).map_err(|_| bad())?)?;
-        for &len in plan.buffer_lengths() { lengths.push(usize::try_from(len).map_err(|_| bad())?); }
+        let plan = WeightPlan::new(
+            tensors.iter().copied(),
+            u64::try_from(device_limit).map_err(|_| bad())?,
+        )?;
+        for &len in plan.buffer_lengths() {
+            lengths.push(usize::try_from(len).map_err(|_| bad())?);
+        }
         let resolve = |tensor: &Tensor| -> io::Result<Upload> {
             let item = plan.placement(&tensor.name).ok_or_else(bad)?;
             Ok(Upload {
-                destination: Slice { buffer: 1 + item.buffer, byte_offset: usize::try_from(item.offset).map_err(|_| bad())? },
+                destination: Slice {
+                    buffer: 1 + item.buffer,
+                    byte_offset: usize::try_from(item.offset).map_err(|_| bad())?,
+                },
                 source_offset: item.source,
                 byte_len: usize::try_from(item.len).map_err(|_| bad())?,
                 split_ffn: cfg!(feature = "split-ffn")
@@ -252,47 +298,94 @@ impl HeadPlan {
                 tile_down: tile_down() && std::ptr::eq(tensor, head.ffn_down),
             })
         };
-        let uploads = tensors.iter().map(|&t| resolve(t)).collect::<io::Result<Vec<_>>>()?;
+        let uploads = tensors
+            .iter()
+            .map(|&t| resolve(t))
+            .collect::<io::Result<Vec<_>>>()?;
         let at = |tensor: &Tensor| resolve(tensor).map(|u| u.destination);
         let weights = HeadWeights {
-            eh_proj: at(head.eh_proj)?, enorm: at(head.enorm)?, hnorm: at(head.hnorm)?,
-            shared_head_norm: at(head.shared_head_norm)?, attn_norm: at(head.attn_norm)?,
-            q: at(head.q)?, k: at(head.k)?, v: at(head.v)?, q_norm: at(head.q_norm)?, k_norm: at(head.k_norm)?,
-            output: at(head.output)?, post_attention_norm: at(head.post_attention_norm)?,
-            ffn_gate: at(head.ffn_gate)?, ffn_up: at(head.ffn_up)?, ffn_down: at(head.ffn_down)?,
+            eh_proj: at(head.eh_proj)?,
+            enorm: at(head.enorm)?,
+            hnorm: at(head.hnorm)?,
+            shared_head_norm: at(head.shared_head_norm)?,
+            attn_norm: at(head.attn_norm)?,
+            q: at(head.q)?,
+            k: at(head.k)?,
+            v: at(head.v)?,
+            q_norm: at(head.q_norm)?,
+            k_norm: at(head.k_norm)?,
+            output: at(head.output)?,
+            post_attention_norm: at(head.post_attention_norm)?,
+            ffn_gate: at(head.ffn_gate)?,
+            ffn_up: at(head.ffn_up)?,
+            ffn_down: at(head.ffn_down)?,
         };
-        Ok(Self { weights, works, selected: 0, uploads, lengths })
+        Ok(Self {
+            weights,
+            works,
+            selected: 0,
+            uploads,
+            lengths,
+        })
     }
 
-    pub fn weights(&self) -> &HeadWeights { &self.weights }
+    pub fn weights(&self) -> &HeadWeights {
+        &self.weights
+    }
     /// The selected sequence's work ranges.
-    pub fn work(&self) -> &HeadWork { &self.works[self.selected] }
+    pub fn work(&self) -> &HeadWork {
+        &self.works[self.selected]
+    }
     /// Sequence `s`'s work ranges.
-    pub fn work_of(&self, s: usize) -> Option<&HeadWork> { self.works.get(s) }
-    pub fn sequences(&self) -> usize { self.works.len() }
+    pub fn work_of(&self, s: usize) -> Option<&HeadWork> {
+        self.works.get(s)
+    }
+    pub fn sequences(&self) -> usize {
+        self.works.len()
+    }
     /// The sequence `work` answers for.
-    pub fn selected(&self) -> usize { self.selected }
+    pub fn selected(&self) -> usize {
+        self.selected
+    }
     /// Make `s` the sequence `work` answers for.
     pub fn select(&mut self, s: usize) -> io::Result<()> {
-        if s >= self.works.len() { return Err(io::Error::new(io::ErrorKind::InvalidInput, "No such sequence")); }
+        if s >= self.works.len() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "No such sequence",
+            ));
+        }
         self.selected = s;
         Ok(())
     }
-    pub fn uploads(&self) -> &[Upload] { &self.uploads }
-    pub fn buffer_lengths(&self) -> &[usize] { &self.lengths }
+    pub fn uploads(&self) -> &[Upload] {
+        &self.uploads
+    }
+    pub fn buffer_lengths(&self) -> &[usize] {
+        &self.lengths
+    }
     /// Extra resident bytes the head adds to the loaded engine.
-    pub fn resident_bytes(&self) -> u64 { self.lengths.iter().map(|&n| n as u64).sum() }
+    pub fn resident_bytes(&self) -> u64 {
+        self.lengths.iter().map(|&n| n as u64).sum()
+    }
 }
 
 #[cfg(feature = "ffn-down-tile")]
-fn tile_down() -> bool { crate::ffn::TILE_DOWN }
+fn tile_down() -> bool {
+    crate::ffn::TILE_DOWN
+}
 #[cfg(not(feature = "ffn-down-tile"))]
-fn tile_down() -> bool { false }
+fn tile_down() -> bool {
+    false
+}
 
 /// Map a slice of the head's buffer table into the encoder's table, where
 /// the head's buffers follow the trunk's `base` buffers.
 pub fn rebase(slice: Slice, base: usize) -> Slice {
-    Slice { buffer: base + slice.buffer, ..slice }
+    Slice {
+        buffer: base + slice.buffer,
+        ..slice
+    }
 }
 
 /// How a drafted token is chosen from the head's output. The draft is only a
@@ -337,13 +430,21 @@ impl DraftVocab {
     }
 
     /// Threadgroups of the first arg-max reduction, 512 scores each.
-    pub fn argmax_tiles(self) -> u32 { self.rows().div_ceil(512) }
+    pub fn argmax_tiles(self) -> u32 {
+        self.rows().div_ceil(512)
+    }
 
     /// A comma-separated list of 1 to `MAX_VARIANTS` variants.
     pub fn parse_list(text: &str) -> io::Result<Vec<Self>> {
-        let list = text.split(',').map(str::parse).collect::<io::Result<Vec<_>>>()?;
+        let list = text
+            .split(',')
+            .map(str::parse)
+            .collect::<io::Result<Vec<_>>>()?;
         if list.len() > MAX_VARIANTS {
-            return Err(io::Error::new(io::ErrorKind::InvalidInput, "At most four MTP vocabulary variants"));
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "At most four MTP vocabulary variants",
+            ));
         }
         Ok(list)
     }
@@ -353,8 +454,11 @@ impl std::str::FromStr for DraftVocab {
     type Err = io::Error;
 
     fn from_str(value: &str) -> io::Result<Self> {
-        let rows = |n: &str| n.parse::<u32>().ok()
-            .filter(|&n| n > 0 && n % 4 == 0 && u64::from(n) <= VOCABULARY);
+        let rows = |n: &str| {
+            n.parse::<u32>()
+                .ok()
+                .filter(|&n| n > 0 && n % 4 == 0 && u64::from(n) <= VOCABULARY)
+        };
         let all = VOCABULARY as u32;
         match value {
             "exact" => Some(Self::Exact),
@@ -371,10 +475,16 @@ impl std::str::FromStr for DraftVocab {
 /// Drafts recorded by shadow drafting, offered back as a [`Proposer`] so the
 /// speculative loop can be replayed exactly. `drafts[j]` was drafted right
 /// after output token j was produced and guesses output tokens j + 1, ...
-struct Recorded<'a> { drafts: &'a [Vec<u32>], prompt: usize, observed: usize }
+struct Recorded<'a> {
+    drafts: &'a [Vec<u32>],
+    prompt: usize,
+    observed: usize,
+}
 
 impl Proposer for Recorded<'_> {
-    fn observe(&mut self, ids: &[u32]) { self.observed += ids.len(); }
+    fn observe(&mut self, ids: &[u32]) {
+        self.observed += ids.len();
+    }
     fn propose(&mut self, max: usize, out: &mut Vec<u32>) {
         out.clear();
         let anchor = self.observed - self.prompt - 1;
@@ -396,34 +506,64 @@ pub struct Acceptance {
 
 impl Acceptance {
     /// Mean tokens one pass emits with draft length n, its own token included.
-    pub fn tokens_per_pass(&self, n: usize) -> f64 { self.loops[n - 1].mean_per_pass() }
+    pub fn tokens_per_pass(&self, n: usize) -> f64 {
+        self.loops[n - 1].mean_per_pass()
+    }
 
     /// For draft length n, the share of passes whose i-th drafted token was
     /// accepted, i = 1..=n.
     pub fn accepted_by_position(&self, n: usize) -> Vec<f64> {
         let r = &self.loops[n - 1];
-        (1..=n).map(|i| r.per_pass.iter().enumerate().skip(i + 1).map(|(_, &c)| c).sum::<usize>() as f64
-            / r.passes.max(1) as f64).collect()
+        (1..=n)
+            .map(|i| {
+                r.per_pass
+                    .iter()
+                    .enumerate()
+                    .skip(i + 1)
+                    .map(|(_, &c)| c)
+                    .sum::<usize>() as f64
+                    / r.passes.max(1) as f64
+            })
+            .collect()
     }
 }
 
 /// Replay greedy generation of `output` with the recorded `drafts`, one draft
 /// per output token, for draft lengths 1 to `max_n`.
-pub fn acceptance(prompt: &[u32], output: &[u32], drafts: &[Vec<u32>], max_n: usize) -> io::Result<Acceptance> {
-    if drafts.len() != output.len() || max_n == 0 || drafts.iter().any(|d| d.len() < max_n.min(output.len())) {
-        return Err(io::Error::new(io::ErrorKind::InvalidInput, "One draft of at least max_n IDs per output token"));
+pub fn acceptance(
+    prompt: &[u32],
+    output: &[u32],
+    drafts: &[Vec<u32>],
+    max_n: usize,
+) -> io::Result<Acceptance> {
+    if drafts.len() != output.len()
+        || max_n == 0
+        || drafts.iter().any(|d| d.len() < max_n.min(output.len()))
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "One draft of at least max_n IDs per output token",
+        ));
     }
     let mut matched = vec![(0, 0); max_n];
     for (j, draft) in drafts.iter().enumerate() {
         for (i, &id) in draft.iter().take(max_n).enumerate() {
-            let Some(&actual) = output.get(j + 1 + i) else { break };
+            let Some(&actual) = output.get(j + 1 + i) else {
+                break;
+            };
             matched[i].1 += 1;
             matched[i].0 += usize::from(id == actual);
         }
     }
-    let loops = (1..=max_n).map(|n| {
-        let mut recorded = Recorded { drafts, prompt: prompt.len(), observed: 0 };
-        replay(prompt, output, &mut recorded, n + 1)
-    }).collect::<io::Result<Vec<_>>>()?;
+    let loops = (1..=max_n)
+        .map(|n| {
+            let mut recorded = Recorded {
+                drafts,
+                prompt: prompt.len(),
+                observed: 0,
+            };
+            replay(prompt, output, &mut recorded, n + 1)
+        })
+        .collect::<io::Result<Vec<_>>>()?;
     Ok(Acceptance { matched, loops })
 }

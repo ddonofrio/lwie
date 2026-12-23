@@ -10,7 +10,7 @@ The plan was checked against the code at `930c5bf` and held, with three changes:
 
 The [plugin](../../modules/apple-m5-pro/qwen3.5/plugin/src/metal.rs) reports 4,096 dimensions with last-token pooling and checks every input before the first device call. Five of the six open decisions were settled from the repository's rules, and the decision record lists each reason. The tolerance against the reference stays with the maintainer.
 
-This change is version 0.3.0-alpha. It also adds the [device checks](../../modules/apple-m5-pro/qwen3.5/compute/src/hidden_check.rs), an [SDK example](../../sdk/examples/embeddings.rs), a [service comparison](../../benchmarks/embeddings.py) with [tests](../../benchmarks/tests/test_embeddings.py) and an embeddings call in the [OpenAI client check](../../scripts/openai_client.py).
+This change is version 0.4.0-alpha. It also adds the [device checks](../../modules/apple-m5-pro/qwen3.5/compute/src/hidden_check.rs), an [SDK example](../../sdk/examples/embeddings.rs), a [service comparison](../../benchmarks/embeddings.py) with [tests](../../benchmarks/tests/test_embeddings.py) and an embeddings call in the [OpenAI client check](../../scripts/openai_client.py).
 
 Validation on Linux: `./scripts/check` passed. The compute crate and the plugin type-check for `aarch64-apple-darwin`, with and without `bench-mtp`, and the plugin passes Clippy for that target. The SDK example, both modes of the comparison and the OpenAI client ran against the synthetic fixture module.
 

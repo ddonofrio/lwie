@@ -40,7 +40,9 @@ struct Header<R> {
 
 impl<R: Read + Seek> Header<R> {
     fn advance(&mut self, count: u64) -> io::Result<()> {
-        self.position = self.position.checked_add(count)
+        self.position = self
+            .position
+            .checked_add(count)
             .filter(|&end| end <= self.limit)
             .ok_or_else(|| invalid("GGUF directory exceeds its bound or file length"))?;
         Ok(())
@@ -100,8 +102,11 @@ impl<R: Read + Seek> Header<R> {
                     self.string(false)?;
                 }
             } else {
-                self.skip(width(element)?.checked_mul(count)
-                    .ok_or_else(|| invalid("GGUF array size overflows"))?)?;
+                self.skip(
+                    width(element)?
+                        .checked_mul(count)
+                        .ok_or_else(|| invalid("GGUF array size overflows"))?,
+                )?;
             }
         } else {
             self.skip(width(kind)?)?;
@@ -128,7 +133,9 @@ fn span(kind: TensorType, dimensions: &[u64]) -> io::Result<u64> {
     if dimensions[0] % block != 0 || dimensions.contains(&0) {
         return Err(invalid("Unsupported GGUF tensor dimensions"));
     }
-    dimensions[1..].iter().try_fold(dimensions[0] / block, |n, d| n.checked_mul(*d))
+    dimensions[1..]
+        .iter()
+        .try_fold(dimensions[0] / block, |n, d| n.checked_mul(*d))
         .and_then(|n| n.checked_mul(bytes))
         .ok_or_else(|| invalid("GGUF tensor size overflows"))
 }
@@ -136,7 +143,11 @@ fn span(kind: TensorType, dimensions: &[u64]) -> io::Result<u64> {
 /// Reads the supported model directory from offset zero and validates every tensor span.
 pub fn inspect<R: Read + Seek>(mut reader: R, file_len: u64) -> io::Result<Directory> {
     reader.seek(SeekFrom::Start(0))?;
-    let mut r = Header { reader, position: 0, limit: file_len.min(MAX_DIRECTORY) };
+    let mut r = Header {
+        reader,
+        position: 0,
+        limit: file_len.min(MAX_DIRECTORY),
+    };
     if r.read::<4>()? != *b"GGUF" || r.u32()? != 3 {
         return Err(invalid("LWIE requires a little-endian GGUF v3 file"));
     }
@@ -196,16 +207,29 @@ pub fn inspect<R: Read + Seek>(mut reader: R, file_len: u64) -> io::Result<Direc
             return Err(invalid("Misaligned GGUF tensor offset"));
         }
         let bytes = span(kind, &dimensions)?;
-        tensors.push(Tensor { name, dimensions, kind, offset: relative, bytes });
+        tensors.push(Tensor {
+            name,
+            dimensions,
+            kind,
+            offset: relative,
+            bytes,
+        });
     }
 
-    let data_offset = r.position.checked_add(alignment - 1)
-        .ok_or_else(|| invalid("GGUF data offset overflows"))? & !(alignment - 1);
+    let data_offset = r
+        .position
+        .checked_add(alignment - 1)
+        .ok_or_else(|| invalid("GGUF data offset overflows"))?
+        & !(alignment - 1);
     let mut spans = Vec::with_capacity(tensors.len());
     for tensor in &mut tensors {
-        tensor.offset = data_offset.checked_add(tensor.offset)
+        tensor.offset = data_offset
+            .checked_add(tensor.offset)
             .ok_or_else(|| invalid("GGUF tensor offset overflows"))?;
-        let end = tensor.offset.checked_add(tensor.bytes).filter(|&end| end <= file_len)
+        let end = tensor
+            .offset
+            .checked_add(tensor.bytes)
+            .filter(|&end| end <= file_len)
             .ok_or_else(|| invalid("GGUF tensor extends past the file"))?;
         spans.push((tensor.offset, end));
     }
@@ -213,7 +237,10 @@ pub fn inspect<R: Read + Seek>(mut reader: R, file_len: u64) -> io::Result<Direc
     if spans.windows(2).any(|pair| pair[0].1 > pair[1].0) {
         return Err(invalid("Overlapping GGUF tensor spans"));
     }
-    Ok(Directory { data_offset, tensors })
+    Ok(Directory {
+        data_offset,
+        tensors,
+    })
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -240,7 +267,11 @@ impl<R: Read + Seek> Header<R> {
 /// Reads the embedded Qwen byte-BPE tables. The raw-text MVP does not apply a chat template.
 pub fn read_tokenizer<R: Read + Seek>(mut reader: R, file_len: u64) -> io::Result<TokenizerData> {
     reader.seek(SeekFrom::Start(0))?;
-    let mut r = Header { reader, position: 0, limit: file_len.min(MAX_DIRECTORY) };
+    let mut r = Header {
+        reader,
+        position: 0,
+        limit: file_len.min(MAX_DIRECTORY),
+    };
     if r.read::<4>()? != *b"GGUF" || r.u32()? != 3 {
         return Err(invalid("LWIE requires a little-endian GGUF v3 file"));
     }
@@ -264,16 +295,27 @@ pub fn read_tokenizer<R: Read + Seek>(mut reader: R, file_len: u64) -> io::Resul
             "tokenizer.ggml.pre" if ty == 8 => pre = Some(r.string(true)?),
             "tokenizer.ggml.tokens" if ty == 9 => {
                 let len = r.array_len(8)?;
-                tokens = Some((0..len).map(|_| r.string(true)).collect::<io::Result<Vec<_>>>()?);
+                tokens = Some(
+                    (0..len)
+                        .map(|_| r.string(true))
+                        .collect::<io::Result<Vec<_>>>()?,
+                );
             }
             "tokenizer.ggml.token_type" if ty == 9 => {
                 let len = r.array_len(5)?;
-                token_types = Some((0..len).map(|_| r.read::<4>().map(i32::from_le_bytes))
-                    .collect::<io::Result<Vec<_>>>()?);
+                token_types = Some(
+                    (0..len)
+                        .map(|_| r.read::<4>().map(i32::from_le_bytes))
+                        .collect::<io::Result<Vec<_>>>()?,
+                );
             }
             "tokenizer.ggml.merges" if ty == 9 => {
                 let len = r.array_len(8)?;
-                merges = Some((0..len).map(|_| r.string(true)).collect::<io::Result<Vec<_>>>()?);
+                merges = Some(
+                    (0..len)
+                        .map(|_| r.string(true))
+                        .collect::<io::Result<Vec<_>>>()?,
+                );
             }
             "tokenizer.ggml.eos_token_id" if ty == 4 => eos = Some(r.u32()?),
             _ => r.skip_value(ty)?,
@@ -284,7 +326,8 @@ pub fn read_tokenizer<R: Read + Seek>(mut reader: R, file_len: u64) -> io::Resul
     }
     let data = TokenizerData {
         tokens: tokens.ok_or_else(|| invalid("GGUF tokenizer tokens are missing"))?,
-        token_types: token_types.ok_or_else(|| invalid("GGUF tokenizer token types are missing"))?,
+        token_types: token_types
+            .ok_or_else(|| invalid("GGUF tokenizer token types are missing"))?,
         merges: merges.ok_or_else(|| invalid("GGUF tokenizer merges are missing"))?,
         eos: eos.ok_or_else(|| invalid("GGUF tokenizer EOS is missing"))?,
     };
@@ -331,7 +374,11 @@ mod tests {
             absolute_seeks: 0,
             relative_failures: 0,
         };
-        let mut header = Header { reader: BufReader::with_capacity(16, reader), position: 0, limit: 32 };
+        let mut header = Header {
+            reader: BufReader::with_capacity(16, reader),
+            position: 0,
+            limit: 32,
+        };
         assert_eq!(header.read::<1>().unwrap(), [0]);
         header.skip(0).unwrap();
         header.skip(5).unwrap();
@@ -342,25 +389,45 @@ mod tests {
         assert_eq!(header.reader.get_ref().absolute_seeks, 1);
         assert_eq!(header.reader.get_ref().relative_failures, 1);
         assert_eq!(header.read::<1>().unwrap(), [23]);
-        assert_eq!(header.skip(9).unwrap_err().kind(), io::ErrorKind::InvalidData);
+        assert_eq!(
+            header.skip(9).unwrap_err().kind(),
+            io::ErrorKind::InvalidData
+        );
         assert_eq!(header.reader.get_ref().absolute_seeks, 1);
     }
 
     #[test]
     fn metadata_skip_checks_declared_bound_overflow_and_actual_eof() {
         let reader = Cursor::new([7u8, 11]);
-        let mut header = Header { reader, position: 0, limit: MAX_DIRECTORY };
+        let mut header = Header {
+            reader,
+            position: 0,
+            limit: MAX_DIRECTORY,
+        };
         header.skip(0).unwrap();
         assert_eq!(header.read::<1>().unwrap(), [7]);
         header.skip(MAX_DIRECTORY - 1).unwrap();
         assert_eq!(header.reader.position(), MAX_DIRECTORY);
-        assert_eq!(header.skip(1).unwrap_err().kind(), io::ErrorKind::InvalidData);
-        assert_eq!(header.skip(u64::MAX).unwrap_err().kind(), io::ErrorKind::InvalidData);
+        assert_eq!(
+            header.skip(1).unwrap_err().kind(),
+            io::ErrorKind::InvalidData
+        );
+        assert_eq!(
+            header.skip(u64::MAX).unwrap_err().kind(),
+            io::ErrorKind::InvalidData
+        );
         assert_eq!(header.reader.position(), MAX_DIRECTORY);
 
         let reader = Cursor::new([7u8, 11]);
-        let mut truncated = Header { reader, position: 0, limit: 8 };
+        let mut truncated = Header {
+            reader,
+            position: 0,
+            limit: 8,
+        };
         truncated.skip(4).unwrap();
-        assert_eq!(truncated.read::<1>().unwrap_err().kind(), io::ErrorKind::UnexpectedEof);
+        assert_eq!(
+            truncated.read::<1>().unwrap_err().kind(),
+            io::ErrorKind::UnexpectedEof
+        );
     }
 }

@@ -14,11 +14,19 @@ pub fn delta_step(
     out: &mut [f32],
 ) -> io::Result<()> {
     let width = q.len();
-    if width == 0 || k.len() != width || v.len() != width || out.len() != width
+    if width == 0
+        || k.len() != width
+        || v.len() != width
+        || out.len() != width
         || width.checked_mul(width) != Some(state.len())
-        || !log_decay.is_finite() || log_decay > 0.0 || !(0.0..=1.0).contains(&beta)
+        || !log_decay.is_finite()
+        || log_decay > 0.0
+        || !(0.0..=1.0).contains(&beta)
     {
-        return Err(io::Error::new(io::ErrorKind::InvalidInput, "Invalid delta step shape or gates"));
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Invalid delta step shape or gates",
+        ));
     }
     let decay = log_decay.exp();
     let scale = (width as f32).sqrt().recip();

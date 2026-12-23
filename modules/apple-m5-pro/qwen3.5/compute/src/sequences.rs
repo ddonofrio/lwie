@@ -12,7 +12,10 @@
 //! (`speculate::Scratch::encode_lanes`). Each sequence's token, retained logits and
 //! state are those of a plain step of that sequence alone, bit for bit
 //! (checked on the real model below).
-use std::{io, time::{Duration, Instant}};
+use std::{
+    io,
+    time::{Duration, Instant},
+};
 
 use super::{buffer_bytes, NativeModel, Pending};
 use crate::{
@@ -34,19 +37,28 @@ pub struct PairOptions {
 
 impl Default for PairOptions {
     fn default() -> Self {
-        Self { first_projection_cache: true, five_bit_vocabulary: cfg!(feature = "sampling") }
+        Self {
+            first_projection_cache: true,
+            five_bit_vocabulary: cfg!(feature = "sampling"),
+        }
     }
 }
 
 impl PairOptions {
     pub(super) fn for_session(sequences: usize) -> io::Result<Self> {
         if sequences != 2 {
-            return Ok(Self { first_projection_cache: false, five_bit_vocabulary: false });
+            return Ok(Self {
+                first_projection_cache: false,
+                five_bit_vocabulary: false,
+            });
         }
         let switch = |key| match std::env::var(key).as_deref() {
             Ok("0") => Ok(false),
             Ok("1") | Err(std::env::VarError::NotPresent) => Ok(true),
-            _ => Err(io::Error::new(io::ErrorKind::InvalidInput, format!("Set {key} to 0 or 1"))),
+            _ => Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("Set {key} to 0 or 1"),
+            )),
         };
         Ok(Self {
             first_projection_cache: switch("LWIE_FIRST_PROJECTION_CACHE")?,
@@ -56,7 +68,11 @@ impl PairOptions {
 }
 
 /// Keep the verifier geometry and agree only on the visible prefix.
-fn bounded_verdict(ids: &[u32], tokens: &[u32], limit: usize) -> io::Result<crate::agreement::Accepted> {
+fn bounded_verdict(
+    ids: &[u32],
+    tokens: &[u32],
+    limit: usize,
+) -> io::Result<crate::agreement::Accepted> {
     let n = ids.len().min(limit);
     crate::agreement::agreement(&ids[..n], &tokens[..n])
 }
@@ -64,42 +80,62 @@ fn bounded_verdict(ids: &[u32], tokens: &[u32], limit: usize) -> io::Result<crat
 impl NativeModel {
     /// Load the model with `sequences` sequences of `capacity` positions
     /// each, every one reset, sequence 0 selected.
-    pub fn load_sequences<R: io::Read + io::Seek>(reader: R, file_len: u64, capacity: usize, sequences: usize)
-        -> io::Result<Self>
-    {
+    pub fn load_sequences<R: io::Read + io::Seek>(
+        reader: R,
+        file_len: u64,
+        capacity: usize,
+        sequences: usize,
+    ) -> io::Result<Self> {
         let mut model = Self::open(reader, file_len, capacity, sequences)?;
-        for s in 1..sequences { model.reset_sequence(s)?; }
+        for s in 1..sequences {
+            model.reset_sequence(s)?;
+        }
         Ok(model)
     }
 
     /// Configure an ordinary pair before scratch and prompt preparation.
     pub fn set_pair_options(&mut self, options: PairOptions) -> io::Result<()> {
-        if self.sequences() != 2 || self.speculation.is_some() || self.blocked_prefill.is_some()
+        if self.sequences() != 2
+            || self.speculation.is_some()
+            || self.blocked_prefill.is_some()
             || (options.five_bit_vocabulary && !cfg!(feature = "sampling"))
         {
-            return Err(io::Error::new(io::ErrorKind::InvalidInput, "Configure the pair at load time with supported options"));
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Configure the pair at load time with supported options",
+            ));
         }
         self.pair_options = options;
         Ok(())
     }
 
     /// Requested optimizations. Each dispatch also checks its runtime eligibility.
-    pub fn pair_options(&self) -> PairOptions { self.pair_options }
+    pub fn pair_options(&self) -> PairOptions {
+        self.pair_options
+    }
 
     /// Successful paired passes that restored two rows, saved rows, or used
     /// the five-bit screen. Take deltas across visits on this resident model.
-    pub fn pair_optimization_counts(&self) -> (usize, usize, usize) { self.pair_counts }
+    pub fn pair_optimization_counts(&self) -> (usize, usize, usize) {
+        self.pair_counts
+    }
 
     /// Sequences the session holds.
-    pub fn sequences(&self) -> usize { self.bindings.workspace.sequences() }
+    pub fn sequences(&self) -> usize {
+        self.bindings.workspace.sequences()
+    }
 
     /// The sequence `greedy`, `speculate`, `reset` and `position` act on.
-    pub fn selected(&self) -> usize { self.bindings.workspace.selected() }
+    pub fn selected(&self) -> usize {
+        self.bindings.workspace.selected()
+    }
 
     /// Make `s` the sequence every single-sequence method acts on.
     pub fn select(&mut self, s: usize) -> io::Result<()> {
         let old = self.selected();
-        if s == old { return Ok(()); }
+        if s == old {
+            return Ok(());
+        }
         self.bindings.select(s)?;
         self.parked[old] = self.position;
         self.position = self.parked[s];
@@ -108,17 +144,29 @@ impl NativeModel {
 
     /// Positions sequence `s` has consumed.
     pub fn position_of(&self, s: usize) -> Option<usize> {
-        if s == self.selected() { Some(self.position) } else { self.parked.get(s).copied() }
+        if s == self.selected() {
+            Some(self.position)
+        } else {
+            self.parked.get(s).copied()
+        }
     }
 
     fn set_position_of(&mut self, s: usize, position: usize) {
-        if s == self.selected() { self.position = position } else { self.parked[s] = position }
+        if s == self.selected() {
+            self.position = position
+        } else {
+            self.parked[s] = position
+        }
     }
 
     /// Start sequence `s` afresh; no other sequence changes.
     pub fn reset_sequence(&mut self, s: usize) -> io::Result<()> {
-        let ranges: Vec<_> = self.bindings.workspace.reset_ranges_of(s)
-            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "No such sequence"))?.collect();
+        let ranges: Vec<_> = self
+            .bindings
+            .workspace
+            .reset_ranges_of(s)
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "No such sequence"))?
+            .collect();
         self.poisoned = true;
         for range in ranges {
             buffer_bytes(&mut self.buffers, range.start, range.byte_len)?.fill(0);
@@ -142,9 +190,15 @@ impl NativeModel {
     /// One pass over lanes of any length: each sequence consumes its IDs at
     /// its next positions and keeps them all. Returns the greedy token after
     /// each column, lanes in order.
-    pub(crate) fn run_lanes(&mut self, lanes: &[(usize, &[u32])], purpose: Pass) -> io::Result<Vec<u32>> {
+    pub(crate) fn run_lanes(
+        &mut self,
+        lanes: &[(usize, &[u32])],
+        purpose: Pass,
+    ) -> io::Result<Vec<u32>> {
         let (starts, tokens) = self.pass_lanes(lanes, purpose)?;
-        for (&(sequence, ids), start) in lanes.iter().zip(starts) { self.set_position_of(sequence, start + ids.len()); }
+        for (&(sequence, ids), start) in lanes.iter().zip(starts) {
+            self.set_position_of(sequence, start + ids.len());
+        }
         Ok(tokens)
     }
 
@@ -155,30 +209,53 @@ impl NativeModel {
     /// other sequence as the pass left it. Each sequence's position advances
     /// by its `keep`. The state left in each sequence is the one plain steps
     /// over its kept IDs leave.
-    pub fn speculate_sequences(&mut self, lanes: &[(usize, &[u32])]) -> io::Result<Vec<crate::agreement::Accepted>> {
+    pub fn speculate_sequences(
+        &mut self,
+        lanes: &[(usize, &[u32])],
+    ) -> io::Result<Vec<crate::agreement::Accepted>> {
         self.speculate_sequences_limited(lanes, &[usize::MAX; MAX_WIDTH])
     }
 
-    fn speculate_sequences_limited(&mut self, lanes: &[(usize, &[u32])], limits: &[usize; MAX_WIDTH])
-        -> io::Result<Vec<crate::agreement::Accepted>>
-    {
+    fn speculate_sequences_limited(
+        &mut self,
+        lanes: &[(usize, &[u32])],
+        limits: &[usize; MAX_WIDTH],
+    ) -> io::Result<Vec<crate::agreement::Accepted>> {
         let (starts, tokens) = self.pass_lanes_mode(lanes, Pass::Verdict, None, limits)?;
         let mut verdicts = Vec::with_capacity(lanes.len());
         let mut replays = Vec::new();
         let mut column = 0;
         for (&(sequence, ids), &start) in lanes.iter().zip(&starts) {
-            let verdict = bounded_verdict(ids, &tokens[column..column + ids.len()], limits[verdicts.len()])?;
-            if verdict.keep < ids.len() { replays.push((sequence, column, start, verdict.keep)); }
+            let verdict = bounded_verdict(
+                ids,
+                &tokens[column..column + ids.len()],
+                limits[verdicts.len()],
+            )?;
+            if verdict.keep < ids.len() {
+                replays.push((sequence, column, start, verdict.keep));
+            }
             verdicts.push(verdict);
             column += ids.len();
         }
         if !replays.is_empty() {
-            let spec = self.speculation.as_ref().ok_or_else(|| io::Error::other("Speculation is not enabled"))?;
+            let spec = self
+                .speculation
+                .as_ref()
+                .ok_or_else(|| io::Error::other("Speculation is not enabled"))?;
             let command = Pending::begin(&self.queue)?;
             {
-                let mut encoder = unsafe { MetalEncoder::new(command.encoder.0, &self.pipelines, &self.handles)? };
+                let mut encoder = unsafe {
+                    MetalEncoder::new(command.encoder.0, &self.pipelines, &self.handles)?
+                };
                 for &(sequence, column, start, keep) in &replays {
-                    spec.scratch.encode_replay_lane(&mut encoder, &self.bindings, sequence, column, start, keep)?;
+                    spec.scratch.encode_replay_lane(
+                        &mut encoder,
+                        &self.bindings,
+                        sequence,
+                        column,
+                        start,
+                        keep,
+                    )?;
                 }
             }
             self.poisoned = true;
@@ -194,28 +271,46 @@ impl NativeModel {
     /// A verify transaction inside the grouped generation loop. The
     /// accepted recurrent factors stay pending until the next pass or a drain.
     #[cfg(test)]
-    fn speculate_with_journal(&mut self, lanes: &[(usize, &[u32])], journal: &mut Option<Journal>)
-        -> io::Result<Vec<crate::agreement::Accepted>>
-    {
+    fn speculate_with_journal(
+        &mut self,
+        lanes: &[(usize, &[u32])],
+        journal: &mut Option<Journal>,
+    ) -> io::Result<Vec<crate::agreement::Accepted>> {
         self.speculate_with_journal_limited(lanes, journal, &[usize::MAX; MAX_WIDTH])
     }
 
-    fn speculate_with_journal_limited(&mut self, lanes: &[(usize, &[u32])], journal: &mut Option<Journal>,
-                                      limits: &[usize; MAX_WIDTH]) -> io::Result<Vec<crate::agreement::Accepted>>
-    {
+    fn speculate_with_journal_limited(
+        &mut self,
+        lanes: &[(usize, &[u32])],
+        journal: &mut Option<Journal>,
+        limits: &[usize; MAX_WIDTH],
+    ) -> io::Result<Vec<crate::agreement::Accepted>> {
         let bank = journal.as_ref().map_or(0, |previous| 1 - previous.bank);
-        let (starts, tokens) = self.pass_lanes_mode(lanes, Pass::Verdict, Some((bank, journal.as_ref())), limits)?;
+        let (starts, tokens) =
+            self.pass_lanes_mode(lanes, Pass::Verdict, Some((bank, journal.as_ref())), limits)?;
         let mut verdicts = Vec::with_capacity(lanes.len());
         let mut kept = Vec::new();
         let mut column = 0;
         for (&(sequence, ids), &start) in lanes.iter().zip(&starts) {
-            let verdict = bounded_verdict(ids, &tokens[column..column + ids.len()], limits[verdicts.len()]);
+            let verdict = bounded_verdict(
+                ids,
+                &tokens[column..column + ids.len()],
+                limits[verdicts.len()],
+            );
             let verdict = match verdict {
                 Ok(verdict) => verdict,
-                Err(error) => { self.poisoned = true; return Err(error); }
+                Err(error) => {
+                    self.poisoned = true;
+                    return Err(error);
+                }
             };
             if ids.len() > 1 {
-                kept.push(JournalLane { sequence, column, start, keep: verdict.keep });
+                kept.push(JournalLane {
+                    sequence,
+                    column,
+                    start,
+                    keep: verdict.keep,
+                });
             }
             verdicts.push(verdict);
             column += ids.len();
@@ -228,15 +323,22 @@ impl NativeModel {
     }
 
     fn drain_journal(&mut self, journal: &mut Option<Journal>) -> io::Result<()> {
-        let Some(pending) = journal.as_ref() else { return Ok(()) };
+        let Some(pending) = journal.as_ref() else {
+            return Ok(());
+        };
         // If a drain fails before submission, returning would still abandon
         // live factors. Require reset on any failure until the drain succeeds.
         self.poisoned = true;
-        let spec = self.speculation.as_ref().ok_or_else(|| io::Error::other("Speculation is not enabled"))?;
+        let spec = self
+            .speculation
+            .as_ref()
+            .ok_or_else(|| io::Error::other("Speculation is not enabled"))?;
         let command = Pending::begin(&self.queue)?;
         {
-            let mut encoder = unsafe { MetalEncoder::new(command.encoder.0, &self.pipelines, &self.handles)? };
-            spec.scratch.encode_journal_commit(&mut encoder, &self.bindings, pending)?;
+            let mut encoder =
+                unsafe { MetalEncoder::new(command.encoder.0, &self.pipelines, &self.handles)? };
+            spec.scratch
+                .encode_journal_commit(&mut encoder, &self.bindings, pending)?;
         }
         command.finish()?;
         self.poisoned = false;
@@ -248,82 +350,152 @@ impl NativeModel {
     /// without moving it; for an eager verdict or full archive, first snapshot every sequence whose
     /// lane carries proposals and archive the recurrent inputs for a
     /// rollback. Returns each lane's start and the token after each column.
-    fn pass_lanes(&mut self, lanes: &[(usize, &[u32])], purpose: Pass) -> io::Result<(Vec<usize>, Vec<u32>)> {
+    fn pass_lanes(
+        &mut self,
+        lanes: &[(usize, &[u32])],
+        purpose: Pass,
+    ) -> io::Result<(Vec<usize>, Vec<u32>)> {
         self.pass_lanes_mode(lanes, purpose, None, &[usize::MAX; MAX_WIDTH])
     }
 
-    fn pass_lanes_mode(&mut self, lanes: &[(usize, &[u32])], purpose: Pass,
+    fn pass_lanes_mode(
+        &mut self,
+        lanes: &[(usize, &[u32])],
+        purpose: Pass,
         journal: Option<(usize, Option<&Journal>)>,
         #[cfg_attr(not(feature = "sampling"), allow(unused_variables))] limits: &[usize; MAX_WIDTH],
     ) -> io::Result<(Vec<usize>, Vec<u32>)> {
         if self.poisoned {
-            return Err(io::Error::other("Reset the session after a failed Metal submission"));
+            return Err(io::Error::other(
+                "Reset the session after a failed Metal submission",
+            ));
         }
-        if lanes.iter().flat_map(|l| l.1).any(|&id| u64::from(id) >= VOCABULARY) {
-            return Err(io::Error::new(io::ErrorKind::InvalidInput, "Token outside the supported vocabulary"));
+        if lanes
+            .iter()
+            .flat_map(|l| l.1)
+            .any(|&id| u64::from(id) >= VOCABULARY)
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Token outside the supported vocabulary",
+            ));
         }
         let n: usize = lanes.iter().map(|l| l.1.len()).sum();
-        let width = width_for(n)
-            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "Pass wider than the widest instance"))?;
+        let width = width_for(n).ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Pass wider than the widest instance",
+            )
+        })?;
         let mut passes = Vec::with_capacity(lanes.len());
         for &(sequence, ids) in lanes {
-            let start = self.position_of(sequence)
+            let start = self
+                .position_of(sequence)
                 .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "No such sequence"))?;
             if start + ids.len() > self.capacity() {
-                return Err(io::Error::new(io::ErrorKind::InvalidInput, "Decode context capacity exceeded"));
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "Decode context capacity exceeded",
+                ));
             }
-            passes.push(Lane { sequence, start, ids });
+            passes.push(Lane {
+                sequence,
+                start,
+                ids,
+            });
         }
         let verify = matches!(purpose, Pass::Archive | Pass::Verdict);
         let cached = match lanes {
-            [(_, [a]), (_, [b])] if !verify && journal.is_none() => self.blocked_prefill.as_ref().and_then(|p| {
-                let storage = Slice { buffer: p.slot, byte_offset: 0 };
-                p.first_projection.as_ref().filter(|_| p.plan.bytes() >= CACHE_BYTES)
-                    .map(|cache| cache.plan(storage, [*a, *b]))
-            }),
+            [(_, [a]), (_, [b])] if !verify && journal.is_none() => {
+                self.blocked_prefill.as_ref().and_then(|p| {
+                    let storage = Slice {
+                        buffer: p.slot,
+                        byte_offset: 0,
+                    };
+                    p.first_projection
+                        .as_ref()
+                        .filter(|_| p.plan.bytes() >= CACHE_BYTES)
+                        .map(|cache| cache.plan(storage, [*a, *b]))
+                })
+            }
             _ => None,
         };
-        let spec = self.speculation.as_ref().ok_or_else(|| io::Error::other("Speculation is not enabled"))?;
+        let spec = self
+            .speculation
+            .as_ref()
+            .ok_or_else(|| io::Error::other("Speculation is not enabled"))?;
         #[cfg(feature = "sampling")]
         let mut filtered = false;
         let command = Pending::begin(&self.queue)?;
         {
-            let mut encoder = unsafe { MetalEncoder::new(command.encoder.0, &self.pipelines, &self.handles)? };
+            let mut encoder =
+                unsafe { MetalEncoder::new(command.encoder.0, &self.pipelines, &self.handles)? };
             if let Some((bank, previous)) = journal {
-                spec.scratch.encode_transaction_lanes(&mut encoder, &self.bindings, self.dispatch.attention(),
-                    &passes, width, bank, previous)?;
+                spec.scratch.encode_transaction_lanes(
+                    &mut encoder,
+                    &self.bindings,
+                    self.dispatch.attention(),
+                    &passes,
+                    width,
+                    bank,
+                    previous,
+                )?;
             } else {
                 let proposals = verify && passes.iter().any(|l| l.ids.len() > 1);
                 for lane in passes.iter().filter(|l| proposals && l.ids.len() > 1) {
-                    spec.scratch.encode_snapshot_of(&mut encoder, &self.bindings, lane.sequence)?;
+                    spec.scratch
+                        .encode_snapshot_of(&mut encoder, &self.bindings, lane.sequence)?;
                 }
-                let output = if verify && !proposals { Pass::Full } else { purpose };
+                let output = if verify && !proposals {
+                    Pass::Full
+                } else {
+                    purpose
+                };
                 #[cfg(feature = "sampling")]
                 let output = match (self.paired_sampling.as_ref(), lanes, output) {
                     (Some(side), [(_, [_]), (_, [_])], Pass::Tokens)
-                        if super::paired_sampling::eligible(self.sampling()) => {
-                            filtered = true;
-                            Pass::PairedSample(side.binding)
-                        },
+                        if super::paired_sampling::eligible(self.sampling()) =>
+                    {
+                        filtered = true;
+                        Pass::PairedSample(side.binding)
+                    }
                     _ => output,
                 };
-                spec.scratch.encode_lanes(&mut encoder, &self.bindings, self.dispatch.attention(), &passes, width, output, cached)?;
+                spec.scratch.encode_lanes(
+                    &mut encoder,
+                    &self.bindings,
+                    self.dispatch.attention(),
+                    &passes,
+                    width,
+                    output,
+                    cached,
+                )?;
             }
         }
         self.poisoned = true;
         let completed = command.finish();
         if let Some(pass) = cached {
-            let cache = self.blocked_prefill.as_mut().and_then(|p| p.first_projection.as_deref_mut()).unwrap();
+            let cache = self
+                .blocked_prefill
+                .as_mut()
+                .and_then(|p| p.first_projection.as_deref_mut())
+                .unwrap();
             if completed.is_ok() {
                 cache.complete(pass);
-                if pass.restores() { self.pair_counts.0 += 1; }
-                else { self.pair_counts.1 += 1; }
+                if pass.restores() {
+                    self.pair_counts.0 += 1;
+                } else {
+                    self.pair_counts.1 += 1;
+                }
+            } else {
+                *cache = Default::default();
             }
-            else { *cache = Default::default(); }
         }
         completed?;
         #[cfg(feature = "sampling")]
-        if filtered { self.pair_counts.2 += 1; }
+        if filtered {
+            self.pair_counts.2 += 1;
+        }
         // With sampling, each column's token is drawn with its sequence's
         // seed and position from the column's exact top candidates.
         #[cfg(feature = "sampling")]
@@ -332,12 +504,17 @@ impl NativeModel {
             self.poisoned = false;
             return Ok((passes.iter().map(|l| l.start).collect(), tokens));
         }
-        let tokens = (0..n).map(|i| {
-            let bytes = self.speculation_bytes(self.speculation.as_ref().unwrap().scratch.token(i), 4)?;
-            let id = u32::from_le_bytes(bytes.try_into().unwrap());
-            if u64::from(id) >= VOCABULARY { return Err(io::Error::other("Metal pass had no valid greedy token")); }
-            Ok(id)
-        }).collect::<io::Result<Vec<_>>>()?;
+        let tokens = (0..n)
+            .map(|i| {
+                let bytes =
+                    self.speculation_bytes(self.speculation.as_ref().unwrap().scratch.token(i), 4)?;
+                let id = u32::from_le_bytes(bytes.try_into().unwrap());
+                if u64::from(id) >= VOCABULARY {
+                    return Err(io::Error::other("Metal pass had no valid greedy token"));
+                }
+                Ok(id)
+            })
+            .collect::<io::Result<Vec<_>>>()?;
         self.poisoned = false;
         Ok((passes.iter().map(|l| l.start).collect(), tokens))
     }
@@ -373,10 +550,23 @@ pub struct Joint {
 /// live sequence advances one token per pass until it has `max[i]` tokens
 /// or emits `eos`; a single live sequence takes plain steps. Each
 /// sequence's output equals its own plain greedy generation alone.
-pub fn generate(model: &mut NativeModel, prompts: &[&[u32]], max: &[usize], eos: u32) -> io::Result<Joint> {
+pub fn generate(
+    model: &mut NativeModel,
+    prompts: &[&[u32]],
+    max: &[usize],
+    eos: u32,
+) -> io::Result<Joint> {
     let count = prompts.len();
-    if count == 0 || count > model.sequences() || max.len() != count || max.contains(&0) || count > MAX_WIDTH {
-        return Err(io::Error::new(io::ErrorKind::InvalidInput, "One prompt and one token limit per sequence"));
+    if count == 0
+        || count > model.sequences()
+        || max.len() != count
+        || max.contains(&0)
+        || count > MAX_WIDTH
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "One prompt and one token limit per sequence",
+        ));
     }
     let started = Instant::now();
     let mut outputs = Vec::with_capacity(count);
@@ -390,10 +580,19 @@ pub fn generate(model: &mut NativeModel, prompts: &[&[u32]], max: &[usize], eos:
         firsts.push((started.elapsed(), Instant::now()));
     }
     let joint_started = Instant::now();
-    let done = |s: usize, outputs: &[Vec<u32>]| outputs[s].len() >= max[s] || outputs[s].last().is_some_and(|&t| crate::qwen35::ends_generation(t, eos));
+    let done = |s: usize, outputs: &[Vec<u32>]| {
+        outputs[s].len() >= max[s]
+            || outputs[s]
+                .last()
+                .is_some_and(|&t| crate::qwen35::ends_generation(t, eos))
+    };
     let mut last = vec![None; count];
     let mut steps_by_live = [0; MAX_WIDTH + 1];
-    for s in 0..count { if done(s, &outputs) { last[s] = Some(Instant::now()); } }
+    for s in 0..count {
+        if done(s, &outputs) {
+            last[s] = Some(Instant::now());
+        }
+    }
     loop {
         let live: Vec<usize> = (0..count).filter(|&s| last[s].is_none()).collect();
         let tokens = match live.as_slice() {
@@ -403,7 +602,10 @@ pub fn generate(model: &mut NativeModel, prompts: &[&[u32]], max: &[usize], eos:
                 vec![model.greedy(&[*outputs[s].last().unwrap()])?]
             }
             _ => {
-                let lanes: Vec<(usize, u32)> = live.iter().map(|&s| (s, *outputs[s].last().unwrap())).collect();
+                let lanes: Vec<(usize, u32)> = live
+                    .iter()
+                    .map(|&s| (s, *outputs[s].last().unwrap()))
+                    .collect();
                 model.step_sequences(&lanes)?
             }
         };
@@ -411,16 +613,36 @@ pub fn generate(model: &mut NativeModel, prompts: &[&[u32]], max: &[usize], eos:
         let now = Instant::now();
         for (&s, token) in live.iter().zip(tokens) {
             outputs[s].push(token);
-            if done(s, &outputs) { last[s] = Some(now); }
+            if done(s, &outputs) {
+                last[s] = Some(now);
+            }
         }
     }
-    let end = last.iter().flatten().max().copied().unwrap_or(joint_started);
-    let sequences = outputs.into_iter().zip(firsts).zip(last).map(|((output, (first_token, first_at)), last)| {
-        let last = last.unwrap_or(first_at);
-        Generated { output, first_token, decode: last.saturating_duration_since(first_at),
-            joint: last.saturating_duration_since(joint_started) }
-    }).collect();
-    Ok(Joint { sequences, joint: end.saturating_duration_since(joint_started), steps_by_live })
+    let end = last
+        .iter()
+        .flatten()
+        .max()
+        .copied()
+        .unwrap_or(joint_started);
+    let sequences = outputs
+        .into_iter()
+        .zip(firsts)
+        .zip(last)
+        .map(|((output, (first_token, first_at)), last)| {
+            let last = last.unwrap_or(first_at);
+            Generated {
+                output,
+                first_token,
+                decode: last.saturating_duration_since(first_at),
+                joint: last.saturating_duration_since(joint_started),
+            }
+        })
+        .collect();
+    Ok(Joint {
+        sequences,
+        joint: end.saturating_duration_since(joint_started),
+        steps_by_live,
+    })
 }
 
 /// The longest draft the head makes.
@@ -465,12 +687,24 @@ pub struct SpeculativeJoint {
 /// head drafts the selected prefix. Acceptance and rollback are per sequence. A single
 /// live sequence with nothing to carry takes a plain step. Each sequence's
 /// output equals its own plain greedy generation alone.
-pub fn generate_speculative(model: &mut NativeModel, prompts: &[&[u32]], max: &[usize], eos: u32,
-    mut head: Option<&mut Head>) -> io::Result<SpeculativeJoint>
-{
+pub fn generate_speculative(
+    model: &mut NativeModel,
+    prompts: &[&[u32]],
+    max: &[usize],
+    eos: u32,
+    mut head: Option<&mut Head>,
+) -> io::Result<SpeculativeJoint> {
     let count = prompts.len();
-    if count == 0 || count > model.sequences() || max.len() != count || max.contains(&0) || count > MAX_WIDTH {
-        return Err(io::Error::new(io::ErrorKind::InvalidInput, "One prompt and one token limit per sequence"));
+    if count == 0
+        || count > model.sequences()
+        || max.len() != count
+        || max.contains(&0)
+        || count > MAX_WIDTH
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "One prompt and one token limit per sequence",
+        ));
     }
     let started = Instant::now();
     let mut outputs: Vec<u32> = Vec::with_capacity(count);
@@ -480,7 +714,10 @@ pub fn generate_speculative(model: &mut NativeModel, prompts: &[&[u32]], max: &[
         model.reset()?;
         let first = match head.as_deref_mut() {
             #[cfg(feature = "mtp")]
-            Some(h) => { h.select(s)?; super::mtp::prefill_with_head(model, h, prompt)? }
+            Some(h) => {
+                h.select(s)?;
+                super::mtp::prefill_with_head(model, h, prompt)?
+            }
             #[cfg(not(feature = "mtp"))]
             Some(h) => match *h {},
             None => model.consume(prompt, None, false)?,
@@ -495,75 +732,149 @@ pub fn generate_speculative(model: &mut NativeModel, prompts: &[&[u32]], max: &[
 /// consumed `prompts[s]` (and, with `head`, the head is ready to draft after
 /// it), its first token is `firsts[s]`, which was known at `at[s]` (the time
 /// from the start of the run, and the instant).
-pub fn speculate_from(model: &mut NativeModel, prompts: &[&[u32]], firsts: &[u32], at: &[(Duration, Instant)],
-    max: &[usize], eos: u32, head: Option<&mut Head>) -> io::Result<SpeculativeJoint>
-{
+pub fn speculate_from(
+    model: &mut NativeModel,
+    prompts: &[&[u32]],
+    firsts: &[u32],
+    at: &[(Duration, Instant)],
+    max: &[usize],
+    eos: u32,
+    head: Option<&mut Head>,
+) -> io::Result<SpeculativeJoint> {
     let defer = std::env::var("LWIE_SPEC_RECURRENCE").as_deref() == Ok("deferred");
     let mut journal = None;
-    let result = speculate_from_inner(model, prompts, firsts, at, max, eos, head, defer, &mut journal);
-    if !model.poisoned { model.drain_journal(&mut journal)?; }
+    let result = speculate_from_inner(
+        model,
+        prompts,
+        firsts,
+        at,
+        max,
+        eos,
+        head,
+        defer,
+        &mut journal,
+    );
+    if !model.poisoned {
+        model.drain_journal(&mut journal)?;
+    }
     result
 }
 
 fn install_limit(proposed: &[u32], remaining: usize, eos: u32) -> usize {
     // An agreeing end symbol is emitted as the verifier's next token so
     // neither the end symbol nor any subsequent proposal is consumed.
-    let stop = proposed.iter().take(remaining).position(|&id| crate::qwen35::ends_generation(id, eos));
+    let stop = proposed
+        .iter()
+        .take(remaining)
+        .position(|&id| crate::qwen35::ends_generation(id, eos));
     stop.map_or(remaining, |i| remaining.min(i + 1))
 }
 
-fn speculate_from_inner(model: &mut NativeModel, prompts: &[&[u32]], firsts: &[u32], at: &[(Duration, Instant)],
-    max: &[usize], eos: u32, mut head: Option<&mut Head>, defer: bool, journal: &mut Option<Journal>,
+fn speculate_from_inner(
+    model: &mut NativeModel,
+    prompts: &[&[u32]],
+    firsts: &[u32],
+    at: &[(Duration, Instant)],
+    max: &[usize],
+    eos: u32,
+    mut head: Option<&mut Head>,
+    defer: bool,
+    journal: &mut Option<Journal>,
 ) -> io::Result<SpeculativeJoint> {
     use crate::{
         propose::{Proposer, SuffixConfig, SuffixLookup},
         speculate::{carry, draft_length, pass_rate, plan_lanes, Acceptance, LaneDraft},
     };
     let count = prompts.len();
-    if count == 0 || count > model.sequences() || max.len() != count || firsts.len() != count || at.len() != count
-        || max.contains(&0) || count > MAX_WIDTH {
-        return Err(io::Error::new(io::ErrorKind::InvalidInput, "One prompt and one token limit per sequence"));
+    if count == 0
+        || count > model.sequences()
+        || max.len() != count
+        || firsts.len() != count
+        || at.len() != count
+        || max.contains(&0)
+        || count > MAX_WIDTH
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "One prompt and one token limit per sequence",
+        ));
     }
     let mut outputs: Vec<Vec<u32>> = firsts.iter().map(|&first| vec![first]).collect();
     let firsts = at.to_vec();
     let joint_started = Instant::now();
     let mut result = SpeculativeJoint {
-        lookup: vec![(0, 0, 0); count], head: vec![(0, 0, 0); count],
-        rows: vec![[0; MAX_WIDTH + 1]; count], drafted: vec![0; count], ..Default::default()
+        lookup: vec![(0, 0, 0); count],
+        head: vec![(0, 0, 0); count],
+        rows: vec![[0; MAX_WIDTH + 1]; count],
+        drafted: vec![0; count],
+        ..Default::default()
     };
-    let mut lookups: Vec<SuffixLookup> = prompts.iter().zip(&outputs).map(|(prompt, out)| {
-        let mut lookup = SuffixLookup::new(SuffixConfig::default());
-        lookup.reserve(model.capacity());
-        lookup.observe(prompt);
-        lookup.observe(out);
-        lookup
-    }).collect();
+    let mut lookups: Vec<SuffixLookup> = prompts
+        .iter()
+        .zip(&outputs)
+        .map(|(prompt, out)| {
+            let mut lookup = SuffixLookup::new(SuffixConfig::default());
+            lookup.reserve(model.capacity());
+            lookup.observe(prompt);
+            lookup.observe(out);
+            lookup
+        })
+        .collect();
     let built = Instant::now();
     if let Some(h) = head.as_deref_mut() {
-        for s in 0..count { head_vocab(model, h, s, prompts[s], None, true)?; head_vocab(model, h, s, &outputs[s], None, false)?; }
+        for s in 0..count {
+            head_vocab(model, h, s, prompts[s], None, true)?;
+            head_vocab(model, h, s, &outputs[s], None, false)?;
+        }
     }
     result.vocab_build = built.elapsed();
     #[cfg(feature = "mtp")]
-    let per_draft = head.as_deref_mut().map_or(0.0, |h| { let _ = h.select(0); h.draft_cost() });
+    let per_draft = head.as_deref_mut().map_or(0.0, |h| {
+        let _ = h.select(0);
+        h.draft_cost()
+    });
     #[cfg(not(feature = "mtp"))]
     let per_draft = 0.0;
     let has_head = head.is_some();
-    let (mut from_lookup, mut from_head) = (vec![Acceptance::new(); count], vec![Acceptance::new(); count]);
+    let (mut from_lookup, mut from_head) = (
+        vec![Acceptance::new(); count],
+        vec![Acceptance::new(); count],
+    );
     let mut guesses: Vec<Vec<u32>> = vec![Vec::with_capacity(64); count];
     #[cfg_attr(not(feature = "mtp"), allow(unused_mut))]
     let mut drafts: Vec<Vec<u32>> = vec![Vec::new(); count];
     let mut use_lookup = vec![true; count];
     // Which proposer sequence `s`'s next lane uses and how many tokens the
     // head drafts for it, as the one-sequence loop decides.
-    let choose = |guesses: &[u32], lookup_p: f64, head_p: f64, room: usize, context: usize| -> (bool, usize) {
-        if !has_head { return (true, 0); }
+    let choose = |guesses: &[u32],
+                  lookup_p: f64,
+                  head_p: f64,
+                  room: usize,
+                  context: usize|
+     -> (bool, usize) {
+        if !has_head {
+            return (true, 0);
+        }
         let k = draft_length(DRAFT_MAX.min(MAX_WIDTH - 1), head_p, per_draft, context).min(room);
         let carried = carry(guesses.len(), lookup_p);
-        if carried > 0 && pass_rate(carried, lookup_p, 0.0) >= pass_rate(k, head_p, per_draft) { (true, 0) } else { (false, k) }
+        if carried > 0 && pass_rate(carried, lookup_p, 0.0) >= pass_rate(k, head_p, per_draft) {
+            (true, 0)
+        } else {
+            (false, k)
+        }
     };
-    let done = |s: usize, outputs: &[Vec<u32>]| outputs[s].len() >= max[s] || outputs[s].last().is_some_and(|&t| crate::qwen35::ends_generation(t, eos));
+    let done = |s: usize, outputs: &[Vec<u32>]| {
+        outputs[s].len() >= max[s]
+            || outputs[s]
+                .last()
+                .is_some_and(|&t| crate::qwen35::ends_generation(t, eos))
+    };
     let mut last = vec![None; count];
-    for s in 0..count { if done(s, &outputs) { last[s] = Some(Instant::now()); } }
+    for s in 0..count {
+        if done(s, &outputs) {
+            last[s] = Some(Instant::now());
+        }
+    }
     let mut passes: Vec<Vec<u32>> = vec![Vec::with_capacity(MAX_WIDTH); count];
     // For a live lane the preceding pass still owns its final rows. Keep
     // their column and count until the head catches up, before reusing them.
@@ -577,24 +888,51 @@ fn speculate_from_inner(model: &mut NativeModel, prompts: &[&[u32]], firsts: &[u
     let mut was_plain = false;
     loop {
         let live: Vec<usize> = (0..count).filter(|&s| last[s].is_none()).collect();
-        if live.is_empty() { break; }
+        if live.is_empty() {
+            break;
+        }
         // The joint policy only reads lengths and acceptance estimates.
         // Plan the full offers before generating the chosen prefix.
         let mut intended = [0; MAX_WIDTH];
-        let lanes: Vec<LaneDraft> = live.iter().map(|&s| {
-            let position = model.position_of(s).unwrap();
-            let space = model.capacity().saturating_sub(position + 1);
-            let room = space.min(max[s] - outputs[s].len());
-            guesses[s].clear();
-            lookups[s].propose(MAX_WIDTH - 1, &mut guesses[s]);
-            (use_lookup[s], intended[s]) = choose(&guesses[s], from_lookup[s].0, from_head[s].0, room, position);
-            let (available, p) = if use_lookup[s] { (guesses[s].len(), from_lookup[s].0) }
-                else { (intended[s], from_head[s].0) };
-            LaneDraft { context: position, available: available.min(space), p, per_proposal: 0.0 }
-        }).collect();
+        let lanes: Vec<LaneDraft> = live
+            .iter()
+            .map(|&s| {
+                let position = model.position_of(s).unwrap();
+                let space = model.capacity().saturating_sub(position + 1);
+                let room = space.min(max[s] - outputs[s].len());
+                guesses[s].clear();
+                lookups[s].propose(MAX_WIDTH - 1, &mut guesses[s]);
+                (use_lookup[s], intended[s]) = choose(
+                    &guesses[s],
+                    from_lookup[s].0,
+                    from_head[s].0,
+                    room,
+                    position,
+                );
+                let (available, p) = if use_lookup[s] {
+                    (guesses[s].len(), from_lookup[s].0)
+                } else {
+                    (intended[s], from_head[s].0)
+                };
+                LaneDraft {
+                    context: position,
+                    available: available.min(space),
+                    p,
+                    per_proposal: 0.0,
+                }
+            })
+            .collect();
         let plan = plan_lanes(&lanes);
         #[cfg(all(test, feature = "mtp", feature = "prefill-fp16", feature = "kv-fp16"))]
-        let plan = paired_catch_up_check::plan(&live, &lanes, &mut use_lookup, &guesses, plan, &outputs, max);
+        let plan = paired_catch_up_check::plan(
+            &live,
+            &lanes,
+            &mut use_lookup,
+            &guesses,
+            plan,
+            &outputs,
+            max,
+        );
         if let Some(h) = head.as_deref_mut() {
             #[cfg(feature = "mtp")]
             {
@@ -613,9 +951,18 @@ fn speculate_from_inner(model: &mut NativeModel, prompts: &[&[u32]], firsts: &[u
                         #[cfg(test)]
                         let reuse_anchor = if !was_plain && !kept.is_empty() {
                             super::mtp::anchor_audit::record(s, start, kept.len(), reuse_anchor)
-                        } else { reuse_anchor };
-                        tails.push(HeadTail { lane: s, start, column, kept,
-                            anchor: *outputs[s].last().unwrap(), depth, reuse_anchor });
+                        } else {
+                            reuse_anchor
+                        };
+                        tails.push(HeadTail {
+                            lane: s,
+                            start,
+                            column,
+                            kept,
+                            anchor: *outputs[s].last().unwrap(),
+                            depth,
+                            reuse_anchor,
+                        });
                     }
                 }
                 if was_plain {
@@ -624,7 +971,8 @@ fn speculate_from_inner(model: &mut NativeModel, prompts: &[&[u32]], firsts: &[u
                     let tail = &tails[0];
                     debug_assert!(!tail.reuse_anchor);
                     h.select(tail.lane)?;
-                    let ids = h.plain_tail(model, tail.start, tail.kept[0], tail.anchor, tail.depth)?;
+                    let ids =
+                        h.plain_tail(model, tail.start, tail.kept[0], tail.anchor, tail.depth)?;
                     head_anchors[tail.lane] = tail.completed_anchor(h, &ids);
                     result.drafted[tail.lane] += ids.len();
                     drafts[tail.lane] = ids;
@@ -640,10 +988,16 @@ fn speculate_from_inner(model: &mut NativeModel, prompts: &[&[u32]], firsts: &[u
         }
         let mut limits = [usize::MAX; MAX_WIDTH];
         for (i, (&s, &carried)) in live.iter().zip(&plan).enumerate() {
-            let (proposals, estimate) = if use_lookup[s] { (&guesses[s], &mut from_lookup[s]) } else { (&drafts[s], &mut from_head[s]) };
+            let (proposals, estimate) = if use_lookup[s] {
+                (&guesses[s], &mut from_lookup[s])
+            } else {
+                (&drafts[s], &mut from_head[s])
+            };
             // The feedback uses logical availability, even if a zero-width
             // offer let the head skip its whole chain.
-            if carried == 0 && (!proposals.is_empty() || intended[s] > 0) { estimate.idle(); }
+            if carried == 0 && (!proposals.is_empty() || intended[s] > 0) {
+                estimate.idle();
+            }
             let proposed = &proposals[..carried];
             limits[i] = install_limit(proposed, max[s] - outputs[s].len(), eos);
             passes[s].clear();
@@ -672,19 +1026,26 @@ fn speculate_from_inner(model: &mut NativeModel, prompts: &[&[u32]], firsts: &[u
             let keep = verdict.keep;
             result.rows[s][carried + 1] += 1;
             if judged > 0 {
-                let (estimate, source) = if use_lookup[s] { (&mut from_lookup[s], &mut result.lookup[s]) }
-                    else { (&mut from_head[s], &mut result.head[s]) };
+                let (estimate, source) = if use_lookup[s] {
+                    (&mut from_lookup[s], &mut result.lookup[s])
+                } else {
+                    (&mut from_head[s], &mut result.head[s])
+                };
                 estimate.judge(judged, keep - 1);
                 source.0 += 1;
                 source.1 += carried;
                 source.2 += keep - 1;
-                if use_lookup[s] { lookups[s].feedback(judged, keep - 1); }
+                if use_lookup[s] {
+                    lookups[s].feedback(judged, keep - 1);
+                }
             }
             let mut emitted = passes[s][1..keep].to_vec();
             emitted.push(verdict.next);
             #[cfg(feature = "sampling")]
-            if model.sampling().is_some() && (outputs[s].len() + keep == max[s] ||
-                crate::qwen35::ends_generation(verdict.next, eos)) {
+            if model.sampling().is_some()
+                && (outputs[s].len() + keep == max[s]
+                    || crate::qwen35::ends_generation(verdict.next, eos))
+            {
                 model.finish_sampled_sequence(s);
             }
             if let Some(h) = head.as_deref_mut() {
@@ -693,13 +1054,19 @@ fn speculate_from_inner(model: &mut NativeModel, prompts: &[&[u32]], firsts: &[u
             }
             if !use_lookup[s] && !guesses[s].is_empty() {
                 let seen = guesses[s].len().min(emitted.len());
-                let hits = guesses[s].iter().zip(&emitted).take_while(|(g, e)| g == e).count();
+                let hits = guesses[s]
+                    .iter()
+                    .zip(&emitted)
+                    .take_while(|(g, e)| g == e)
+                    .count();
                 from_lookup[s].judge(seen, hits);
             }
             lookups[s].observe(&emitted);
             debug_assert!(outputs[s].len() + emitted.len() <= max[s]);
             outputs[s].extend(emitted);
-            if done(s, &outputs) { last[s] = Some(now); }
+            if done(s, &outputs) {
+                last[s] = Some(now);
+            }
         }
         result.joint.steps_by_live[live.len()] += 1;
         #[cfg(feature = "mtp")]
@@ -710,21 +1077,44 @@ fn speculate_from_inner(model: &mut NativeModel, prompts: &[&[u32]], firsts: &[u
                 previous[s] = (column, verdict.keep);
                 column += passes[s].len();
                 head_anchors[s] = head_anchors[s].take().filter(|draft| {
-                    draft.confirmed(s, use_lookup[s], model.position_of(s), verdict.keep, &passes[s])
+                    draft.confirmed(
+                        s,
+                        use_lookup[s],
+                        model.position_of(s),
+                        verdict.keep,
+                        &passes[s],
+                    )
                 });
             }
         }
     }
-    let end = last.iter().flatten().max().copied().unwrap_or(joint_started);
-    result.joint.sequences = outputs.into_iter().zip(firsts).zip(last).map(|((output, (first_token, first_at)), last)| {
-        let last = last.unwrap_or(first_at);
-        Generated { output, first_token, decode: last.saturating_duration_since(first_at),
-            joint: last.saturating_duration_since(joint_started) }
-    }).collect();
+    let end = last
+        .iter()
+        .flatten()
+        .max()
+        .copied()
+        .unwrap_or(joint_started);
+    result.joint.sequences = outputs
+        .into_iter()
+        .zip(firsts)
+        .zip(last)
+        .map(|((output, (first_token, first_at)), last)| {
+            let last = last.unwrap_or(first_at);
+            Generated {
+                output,
+                first_token,
+                decode: last.saturating_duration_since(first_at),
+                joint: last.saturating_duration_since(joint_started),
+            }
+        })
+        .collect();
     result.joint.joint = end.saturating_duration_since(joint_started);
     #[cfg(feature = "mtp")]
     if let Some(h) = head.as_deref_mut() {
-        for s in 0..count { h.select(s)?; result.vocab.push(h.vocab_state()); }
+        for s in 0..count {
+            h.select(s)?;
+            result.vocab.push(h.vocab_state());
+        }
     }
     Ok(result)
 }
@@ -733,18 +1123,34 @@ fn speculate_from_inner(model: &mut NativeModel, prompts: &[&[u32]], firsts: &[u
 /// next) the verdict on its head's drafts first, then the IDs it consumed
 /// or emitted; with `start`, a new vocabulary from `ids`.
 #[cfg(feature = "mtp")]
-fn head_vocab(model: &mut NativeModel, head: &mut Head, s: usize, ids: &[u32], judged: Option<(usize, usize, u32)>,
-    start: bool) -> io::Result<()>
-{
+fn head_vocab(
+    model: &mut NativeModel,
+    head: &mut Head,
+    s: usize,
+    ids: &[u32],
+    judged: Option<(usize, usize, u32)>,
+    start: bool,
+) -> io::Result<()> {
     head.select(s)?;
-    if let Some((carried, keep, next)) = judged { head.judge_vocab(carried, keep, next); }
-    if start { head.start_vocab(model, ids) } else { head.observe_vocab(model, ids) }
+    if let Some((carried, keep, next)) = judged {
+        head.judge_vocab(carried, keep, next);
+    }
+    if start {
+        head.start_vocab(model, ids)
+    } else {
+        head.observe_vocab(model, ids)
+    }
 }
 
 #[cfg(not(feature = "mtp"))]
-fn head_vocab(_: &mut NativeModel, head: &mut Head, _: usize, _: &[u32], _: Option<(usize, usize, u32)>, _: bool)
-    -> io::Result<()>
-{
+fn head_vocab(
+    _: &mut NativeModel,
+    head: &mut Head,
+    _: usize,
+    _: &[u32],
+    _: Option<(usize, usize, u32)>,
+    _: bool,
+) -> io::Result<()> {
     match *head {}
 }
 
@@ -763,14 +1169,28 @@ struct HeadAnchor {
 
 #[cfg(feature = "mtp")]
 impl HeadAnchor {
-    fn confirmed(self, lane: usize, lookup: bool, position: Option<usize>, keep: usize, pass: &[u32]) -> bool {
-        !lookup && usize::from(self.lane) == lane && keep > 0 && pass.first() == Some(&self.token) &&
-            position.is_some() && position == self.position.checked_add(keep)
+    fn confirmed(
+        self,
+        lane: usize,
+        lookup: bool,
+        position: Option<usize>,
+        keep: usize,
+        pass: &[u32],
+    ) -> bool {
+        !lookup
+            && usize::from(self.lane) == lane
+            && keep > 0
+            && pass.first() == Some(&self.token)
+            && position.is_some()
+            && position == self.position.checked_add(keep)
     }
 
     fn matches(self, lane: usize, origin: Option<usize>, position: usize, kept: &[u32]) -> bool {
-        usize::from(self.lane) == lane && origin == Some(self.origin) && self.position == position &&
-            position >= self.origin && kept.first() == Some(&self.token)
+        usize::from(self.lane) == lane
+            && origin == Some(self.origin)
+            && self.position == position
+            && position >= self.origin
+            && kept.first() == Some(&self.token)
     }
 }
 
@@ -790,23 +1210,39 @@ impl HeadTail<'_> {
     // Only call after successful submission and reading this lane's draft IDs.
     fn completed_anchor(&self, head: &Head, drafts: &[u32]) -> Option<HeadAnchor> {
         debug_assert_eq!(head.selected(), self.lane);
-        if !crate::attention_inputs::KV_FP16_ENABLED || drafts.is_empty() || drafts.len() != self.depth {
+        if !crate::attention_inputs::KV_FP16_ENABLED
+            || drafts.is_empty()
+            || drafts.len() != self.depth
+        {
             return None;
         }
-        Some(HeadAnchor { lane: u8::try_from(self.lane).ok()?, origin: head.joint_cache_origin(self.lane)?,
-            position: self.start + self.kept.len(), token: self.anchor })
+        Some(HeadAnchor {
+            lane: u8::try_from(self.lane).ok()?,
+            origin: head.joint_cache_origin(self.lane)?,
+            position: self.start + self.kept.len(),
+            token: self.anchor,
+        })
     }
 }
 
 #[cfg(all(feature = "mtp", feature = "kv-fp16"))]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum PairedCatchUp { OneRow, TwoRows }
+enum PairedCatchUp {
+    OneRow,
+    TwoRows,
+}
 
 #[cfg(all(feature = "mtp", feature = "kv-fp16"))]
 fn paired_catch_up(sequences: usize, tails: &[HeadTail<'_>]) -> Option<PairedCatchUp> {
-    if sequences != 2 || !crate::attention_inputs::KV_FP16_ENABLED { return None; }
-    let [a, b] = tails else { return None; };
-    if !matches!((a.lane, b.lane), (0, 1) | (1, 0)) || !a.reuse_anchor || !b.reuse_anchor { return None; }
+    if sequences != 2 || !crate::attention_inputs::KV_FP16_ENABLED {
+        return None;
+    }
+    let [a, b] = tails else {
+        return None;
+    };
+    if !matches!((a.lane, b.lane), (0, 1) | (1, 0)) || !a.reuse_anchor || !b.reuse_anchor {
+        return None;
+    }
     match (a.kept.len(), b.kept.len()) {
         (2, 2) => Some(PairedCatchUp::OneRow),
         (3, 3) => Some(PairedCatchUp::TwoRows),
@@ -816,7 +1252,10 @@ fn paired_catch_up(sequences: usize, tails: &[HeadTail<'_>]) -> Option<PairedCat
 
 #[cfg(all(feature = "mtp", feature = "kv-fp16"))]
 impl HeadTail<'_> {
-    fn catch_up<const N: usize>(&self, spec: &crate::speculate::Scratch) -> super::mtp::CatchUpLane<N> {
+    fn catch_up<const N: usize>(
+        &self,
+        spec: &crate::speculate::Scratch,
+    ) -> super::mtp::CatchUpLane<N> {
         debug_assert_eq!(self.kept.len(), N + 1);
         super::mtp::CatchUpLane {
             sequence: self.lane,
@@ -830,15 +1269,21 @@ impl HeadTail<'_> {
 
 /// Catch the selected lanes up from real trunk rows and draft in one command.
 #[cfg(feature = "mtp")]
-fn head_tails(model: &mut NativeModel, head: &mut Head, tails: &[HeadTail<'_>],
+fn head_tails(
+    model: &mut NativeModel,
+    head: &mut Head,
+    tails: &[HeadTail<'_>],
     completed: &mut [Option<HeadAnchor>; MAX_WIDTH],
 ) -> io::Result<Vec<(usize, Vec<u32>)>> {
-    if tails.is_empty() { return Ok(Vec::new()); }
+    if tails.is_empty() {
+        return Ok(Vec::new());
+    }
     let prepared = head.uses_prepared_vocab(model);
     #[cfg(feature = "kv-fp16")]
     let paired_catch_up = paired_catch_up(model.sequences(), tails);
     #[cfg(all(test, feature = "mtp", feature = "prefill-fp16", feature = "kv-fp16"))]
-    let paired_catch_up = paired_catch_up.filter(|&route| paired_catch_up_check::allows_batch(route));
+    let paired_catch_up =
+        paired_catch_up.filter(|&route| paired_catch_up_check::allows_batch(route));
     #[cfg(all(test, feature = "mtp", feature = "prefill-fp16", feature = "kv-fp16"))]
     paired_catch_up_check::before(head, tails, paired_catch_up)?;
     let handles = head.table(model);
@@ -846,17 +1291,27 @@ fn head_tails(model: &mut NativeModel, head: &mut Head, tails: &[HeadTail<'_>],
     let command = Pending::begin(&model.queue)?;
     {
         let mut e = unsafe { MetalEncoder::new(command.encoder.0, &model.pipelines, &handles)? };
-        let spec = &model.speculation.as_ref().ok_or_else(|| io::Error::other("Speculation is not enabled"))?.scratch;
+        let spec = &model
+            .speculation
+            .as_ref()
+            .ok_or_else(|| io::Error::other("Speculation is not enabled"))?
+            .scratch;
         let shared = match tails {
             [a, b] if crate::attention_inputs::KV_FP16_ENABLED && a.depth > 0 && b.depth > 0 => {
-                Some([a, b].map(|tail| super::mtp::DraftLane { sequence: tail.lane,
-                    position: tail.start + tail.kept.len(), anchor: tail.anchor, length: tail.depth }))
+                Some([a, b].map(|tail| super::mtp::DraftLane {
+                    sequence: tail.lane,
+                    position: tail.start + tail.kept.len(),
+                    anchor: tail.anchor,
+                    length: tail.depth,
+                }))
             }
             _ => None,
         };
         #[cfg(feature = "kv-fp16")]
         if let Some(route) = paired_catch_up {
-            let [a, b] = tails else { unreachable!("checked paired catch-up tails") };
+            let [a, b] = tails else {
+                unreachable!("checked paired catch-up tails")
+            };
             match route {
                 PairedCatchUp::OneRow => {
                     let lanes = [a, b].map(|tail| tail.catch_up::<1>(spec));
@@ -874,23 +1329,48 @@ fn head_tails(model: &mut NativeModel, head: &mut Head, tails: &[HeadTail<'_>],
             if paired_catch_up.is_some() {
                 if draft != 0 {
                     head.select(tail.lane)?;
-                    head.encode_draft_from(&mut e, &model.bindings, base, super::mtp::Token::Host(tail.anchor),
-                        head.pending(base), tail.start + tail.kept.len(), 0, draft, 0, prepared)?;
+                    head.encode_draft_from(
+                        &mut e,
+                        &model.bindings,
+                        base,
+                        super::mtp::Token::Host(tail.anchor),
+                        head.pending(base),
+                        tail.start + tail.kept.len(),
+                        0,
+                        draft,
+                        0,
+                        prepared,
+                    )?;
                 }
                 continue;
             }
             head.select(tail.lane)?;
-            head.encode_lane_tail(&mut e, &model.bindings, base, spec, tail.start, tail.column,
-                tail.kept, tail.anchor, draft, tail.reuse_anchor, prepared)?;
+            head.encode_lane_tail(
+                &mut e,
+                &model.bindings,
+                base,
+                spec,
+                tail.start,
+                tail.column,
+                tail.kept,
+                tail.anchor,
+                draft,
+                tail.reuse_anchor,
+                prepared,
+            )?;
         }
-        if let Some(lanes) = shared { head.encode_paired_drafts(&mut e, &model.bindings, base, spec, lanes, prepared)?; }
+        if let Some(lanes) = shared {
+            head.encode_paired_drafts(&mut e, &model.bindings, base, spec, lanes, prepared)?;
+        }
     }
     model.poisoned = true;
     command.finish()?;
     model.poisoned = false;
     let mut drafts = Vec::new();
     for tail in tails {
-        if tail.depth == 0 { continue; }
+        if tail.depth == 0 {
+            continue;
+        }
         head.select(tail.lane)?;
         let ids = head.read_drafts(tail.depth)?.swap_remove(0);
         completed[tail.lane] = tail.completed_anchor(head, &ids);
@@ -916,23 +1396,31 @@ mod journal_checks {
     use std::{fs::File, io::BufReader};
 
     fn prompt(model: &mut NativeModel, ids: &[Vec<u32>; 2]) -> Vec<u32> {
-        (0..ids.len()).map(|s| {
-            model.select(s).unwrap();
-            model.reset().unwrap();
-            model.greedy(&ids[s]).unwrap()
-        }).collect()
+        (0..ids.len())
+            .map(|s| {
+                model.select(s).unwrap();
+                model.reset().unwrap();
+                model.greedy(&ids[s]).unwrap()
+            })
+            .collect()
     }
 
     fn recurrent(model: &mut NativeModel) -> Vec<Vec<u8>> {
-        let ranges: Vec<_> = (0..2).flat_map(|s| model.bindings.workspace.persistent_of(s).unwrap().to_vec())
+        let ranges: Vec<_> = (0..2)
+            .flat_map(|s| model.bindings.workspace.persistent_of(s).unwrap().to_vec())
             .filter_map(|p| match p {
                 Persistent::Recurrent { history, state } => Some([state, history]),
                 Persistent::Attention { .. } => None,
             })
             .flatten()
             .collect();
-        ranges.into_iter()
-            .map(|r| super::super::buffer_bytes(&mut model.buffers, r.start, r.byte_len).unwrap().to_vec())
+        ranges
+            .into_iter()
+            .map(|r| {
+                super::super::buffer_bytes(&mut model.buffers, r.start, r.byte_len)
+                    .unwrap()
+                    .to_vec()
+            })
             .collect()
     }
 
@@ -943,10 +1431,16 @@ mod journal_checks {
         let file = File::open(path).unwrap();
         let size = file.metadata().unwrap().len();
         let mut reader = BufReader::new(file);
-        let tokenizer = crate::bpe::ByteBpe::from_gguf(crate::gguf::read_tokenizer(&mut reader, size).unwrap()).unwrap();
+        let tokenizer =
+            crate::bpe::ByteBpe::from_gguf(crate::gguf::read_tokenizer(&mut reader, size).unwrap())
+                .unwrap();
         let ids = [
             crate::text::encode(&tokenizer, "def lower(text):\n    return text.").unwrap(),
-            crate::text::encode(&tokenizer, "The original source reports the following results:").unwrap(),
+            crate::text::encode(
+                &tokenizer,
+                "The original source reports the following results:",
+            )
+            .unwrap(),
         ];
         let mut model = NativeModel::load_sequences(reader, size, 256, 2).unwrap();
         model.enable_speculation().unwrap();
@@ -955,7 +1449,9 @@ mod journal_checks {
         for (s, tokens) in gold.iter_mut().enumerate() {
             model.select(s).unwrap();
             tokens.push(first[s]);
-            for _ in 0..20 { tokens.push(model.greedy(&[*tokens.last().unwrap()]).unwrap()); }
+            for _ in 0..20 {
+                tokens.push(model.greedy(&[*tokens.last().unwrap()]).unwrap());
+            }
         }
 
         let mut cursor = [0; 2];
@@ -967,12 +1463,21 @@ mod journal_checks {
             &[(0, 1, 1), (1, 2, 1)],
             &[(1, 5, 3)],
         ] {
-            let proposals: Vec<Vec<u32>> = schedule.iter().map(|&(s, width, keep)| {
-                let mut lane = gold[s][cursor[s]..cursor[s] + width].to_vec();
-                if keep < width { lane[keep] = (lane[keep] + 1) % VOCABULARY as u32; }
-                lane
-            }).collect();
-            let lanes: Vec<_> = schedule.iter().zip(&proposals).map(|(&(s, _, _), ids)| (s, &ids[..])).collect();
+            let proposals: Vec<Vec<u32>> = schedule
+                .iter()
+                .map(|&(s, width, keep)| {
+                    let mut lane = gold[s][cursor[s]..cursor[s] + width].to_vec();
+                    if keep < width {
+                        lane[keep] = (lane[keep] + 1) % VOCABULARY as u32;
+                    }
+                    lane
+                })
+                .collect();
+            let lanes: Vec<_> = schedule
+                .iter()
+                .zip(&proposals)
+                .map(|(&(s, _, _), ids)| (s, &ids[..]))
+                .collect();
             let verdicts = model.speculate_with_journal(&lanes, &mut journal).unwrap();
             for (&(s, _, keep), v) in schedule.iter().zip(verdicts) {
                 cursor[s] += keep;
@@ -982,7 +1487,10 @@ mod journal_checks {
         }
         let invalid = [VOCABULARY as u32];
         assert_eq!(
-            model.speculate_with_journal(&[(1, &invalid)], &mut journal).unwrap_err().kind(),
+            model
+                .speculate_with_journal(&[(1, &invalid)], &mut journal)
+                .unwrap_err()
+                .kind(),
             io::ErrorKind::InvalidInput,
         );
         assert!(journal.is_some());
@@ -991,7 +1499,10 @@ mod journal_checks {
         model.drain_journal(&mut journal).unwrap();
         assert!(journal.is_none());
         model.select(1).unwrap();
-        assert_eq!(model.greedy(&[gold[1][cursor[1]]]).unwrap(), gold[1][cursor[1] + 1]);
+        assert_eq!(
+            model.greedy(&[gold[1][cursor[1]]]).unwrap(),
+            gold[1][cursor[1] + 1]
+        );
         cursor[1] += 1;
         let actual = recurrent(&mut model);
 
@@ -1015,6 +1526,12 @@ mod paired_anchor_check;
 #[path = "paired_catch_up_check.rs"]
 mod paired_catch_up_check;
 
-#[cfg(all(test, feature = "sampling", feature = "mtp", feature = "prefill-fp16", feature = "kv-fp16"))]
+#[cfg(all(
+    test,
+    feature = "sampling",
+    feature = "mtp",
+    feature = "prefill-fp16",
+    feature = "kv-fp16"
+))]
 #[path = "d52_check.rs"]
 mod d52_check;
