@@ -4,4 +4,4 @@ An embedding resets the session, so the conversation before it can no longer sha
 
 The example builds and passes the repository checks on Linux. It has not run on a device.
 
-The branch also takes the [FP16 blocks for prompts from 33 tokens](2026-12-23-fp16-short-prompts.md). Those prompts fit in one block, so they take no copy.
+The branch also takes the [short prompt routes](2026-12-23-fp16-short-prompts.md). They fit in one block, so they take no copy, and the single padded tail serves only embeddings.

@@ -1985,9 +1985,6 @@ mod prefill_feed_check {
         let longest = *lengths.iter().max().unwrap();
         let mut model = NativeModel::load(reader, size, longest + generate + 2 * crate::speculate::MAX_WIDTH).unwrap();
         model.enable_speculation().unwrap();
-        // A prompt that feeds the head has no exact passes. Compare both sides
-        // on the blocks.
-        model.short_prompt = 0;
         let mut head = MtpHead::load(&model, env::var_os("LWIE_MTP_GGUF").expect("point at the MTP GGUF")).unwrap();
         head.set_variants(&["high:131072".parse().unwrap()]).unwrap();
         let mut failures = Vec::new();

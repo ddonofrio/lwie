@@ -20,7 +20,7 @@ The code reading at `ea92652` predicts that the service is feasible with one cop
 - Qwen3.5 module: [`hidden`](../../modules/apple-m5-pro/qwen3.5/compute/src/native_model.rs), its [device checks](../../modules/apple-m5-pro/qwen3.5/compute/src/hidden_check.rs), [`embed`](../../modules/apple-m5-pro/qwen3.5/plugin/src/metal.rs) and the [development note](../notes/2026-12-23-qwen-embeddings.md)
 - Measurement tools: [SDK example](../../sdk/examples/embeddings.rs) and [service comparison](../../benchmarks/embeddings.py)
 - Raw data: `.build/embeddings-evidence` on the measuring machine
-- **Missing.** The process footprint, and the checks of the final revision, which changes the [short prompt route](prefill-06.md).
+- **Missing.** The process footprint, and the checks of the final revision, which gives embeddings their own [short prompt routes](prefill-06.md).
 
 ## History
 
@@ -29,6 +29,7 @@ The code reading at `ea92652` predicts that the service is feasible with one cop
 - 2026-12-23 · Implemented in the Qwen3.5 module, with the device checks and measurement tools. The stage stays Prototype: no model was loaded.
 - 2026-12-23 · The maintainer approved a cosine similarity of at least 0.999 against llama.cpp, before any test.
 - 2026-12-23 · Moved to Device test. Every measurement ran at `ee2c427` and passed, so the service is on by default. LWIE was slower than llama.cpp up to 512 IDs and faster from 2,048, which opened [PREFILL-06](prefill-06.md).
+- 2026-12-23 · With the prediction head loaded and the short routes, the cosine similarity against llama.cpp stayed at 0.999997 or more in a run of eight sizes and one of seven. LWIE is now slower only up to 256 IDs.
 
 ## Next step
 

@@ -10,15 +10,18 @@ use crate::prefill::{SharedLayout, Turn};
 
 pub(super) const WORKSPACE_WORDS: usize = 4096 * 12288 * WIDE_CPU_PERCENT as usize / 100;
 const MIN_PROMPT: usize = 257;
-/// FP16 operands win from the first prompt longer than the exact passes.
+/// FP16 operands win from the first prompt longer than the exact passes. Below
+/// `MIN_PROMPT` they changed generated tokens, so only embeddings, which have
+/// a tolerance, use them there.
 const HALF_MIN_PROMPT: usize = 33;
 
-/// Shortest prompt of the hybrid route, with FP16 operands or without.
-pub(super) fn min_prompt(half: bool) -> usize {
+/// Shortest prompt of the hybrid route. `half_vector` is a prompt with FP16
+/// operands whose result is its hidden state.
+pub(super) fn min_prompt(half_vector: bool) -> usize {
     // A measurement can move the threshold.
     #[cfg(test)]
     if let Ok(n) = std::env::var("LWIE_TEST_HYBRID_MIN_PROMPT") { return n.parse().unwrap(); }
-    if half { HALF_MIN_PROMPT } else { MIN_PROMPT }
+    if half_vector { HALF_MIN_PROMPT } else { MIN_PROMPT }
 }
 const CPU_PERCENT: u32 = 20;
 const WIDE_CPU_PERCENT: u32 = 28;

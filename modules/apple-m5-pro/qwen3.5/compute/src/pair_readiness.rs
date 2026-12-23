@@ -105,7 +105,7 @@ impl NativeModel {
         #[cfg(not(feature = "prefill-hybrid"))]
         let working_set_bytes = allocation_bytes;
         #[cfg(feature = "prefill-hybrid")]
-        let uses_hybrid = self.hybrid_enabled && self.capacity() >= super::hybrid::min_prompt(self.uses_half_operands());
+        let uses_hybrid = self.hybrid_enabled && self.capacity() >= super::hybrid::min_prompt(false);
         #[cfg(feature = "prefill-hybrid")]
         let dense_words = if uses_hybrid { self.hybrid_dense_words() } else { 0 };
         #[cfg(feature = "prefill-hybrid")]
