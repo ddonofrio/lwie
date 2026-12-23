@@ -82,13 +82,18 @@ impl Bench {
 
     /// Dispatch in order with a barrier after each and return the GPU seconds.
     fn run(&self, buffers: &[&OwnedMetal], work: &[(usize, u32, &[Slice], &[u32])]) -> f64 {
+        self.run_with(buffers, work, true)
+    }
+
+    /// `ordered` false lets the dispatches overlap.
+    fn run_with(&self, buffers: &[&OwnedMetal], work: &[(usize, u32, &[Slice], &[u32])], ordered: bool) -> f64 {
         let handles = buffers.iter().map(|b| b.0).collect::<Vec<_>>();
         let pending = Pending::begin(&self.queue).unwrap();
         let mut encoder = unsafe { MetalEncoder::new(pending.encoder.0, &self.pipelines, &handles) }.unwrap();
         for &(state, groups, slices, params) in work {
             let inline = params.iter().flat_map(|v| v.to_le_bytes()).collect::<Vec<_>>();
             encoder.dispatch_raw(&self.states[state], groups, NAMES[state].1, slices, &inline).unwrap();
-            crate::metal::Encoder::buffer_barrier(&mut encoder).unwrap();
+            if ordered { crate::metal::Encoder::buffer_barrier(&mut encoder).unwrap(); }
         }
         pending.finish_timed().unwrap()
     }
@@ -251,7 +256,8 @@ fn packed_products_report_rates_at_feed_forward_shapes() {
         contents(&wb, packed.len()).copy_from_slice(&arrange(&packed, m, k, layout));
         let (staged, xb, y) = (bench.buffer(m * k * 2), bench.buffer(n * k * 2), bench.buffer(n * m * 4));
         contents(&xb, n * k * 2).copy_from_slice(&bytes[..n * k * 2]);
-        let buffers = [&wb, &staged, &xb, &y];
+        let next = bench.buffer(m * k * 2);
+        let buffers = [&wb, &staged, &xb, &y, &next];
         let (w, h, x, out) = (at(0, 0), at(1, 0), at(2, 0), at(3, 0));
         let scales = at(1, n * k);
         let shape = [m as u32, (k / 32) as u32, layout, 0];
@@ -261,6 +267,8 @@ fn packed_products_report_rates_at_feed_forward_shapes() {
         let product = if layout == 2 { TILES } else { ROWS };
         let expand = [(WEIGHT, (m * k / 512) as u32, &[w, h][..], &shape[..])];
         let multiply = [(TILE64, groups, &[h, x, out][..], &dense[..])];
+        // The product of this tensor while the next one expands elsewhere.
+        let overlap = [multiply[0], (WEIGHT, (m * k / 512) as u32, &[w, at(4, 0)][..], &shape[..])];
         let tile = [(PACKED, groups, &[w, x, out][..], &params[..])];
         let code = [(CODES, (n * k / 8192) as u32, &[x, h, scales][..], &[][..])];
         let int8 = [(product, groups, &[w, h, scales, out][..], &params[..])];
@@ -271,23 +279,24 @@ fn packed_products_report_rates_at_feed_forward_shapes() {
         bench.run(&buffers, &tile);
         let same = reference == contents(&y, n * m * 4);
 
-        let mut times: [Vec<f64>; 5] = Default::default();
+        let mut times: [Vec<f64>; 6] = Default::default();
         for round in 0..ROUNDS + 1 {
             // The first round warms up. The order is mirrored in the others.
-            let mut sample = [0.0; 5];
-            let mut arms = [0, 1, 2];
+            let mut sample = [0.0; 6];
+            let mut arms = [0, 1, 2, 3];
             if round % 2 == 1 { arms.reverse(); }
             for arm in arms {
                 match arm {
                     0 => { sample[0] = bench.run(&buffers, &expand); sample[1] = bench.run(&buffers, &multiply); }
                     1 => sample[2] = bench.run(&buffers, &tile),
+                    2 => sample[5] = bench.run_with(&buffers, &overlap, false),
                     _ => { sample[3] = bench.run(&buffers, &code); sample[4] = bench.run(&buffers, &int8); }
                 }
             }
             if round > 0 { times.iter_mut().zip(sample).for_each(|(all, s)| all.push(s * 1e3)); }
         }
         println!("PREFILL_RATE shape={m}x{k}x{n} packed_bit_equal={same}");
-        for (name, all) in ["expand_weights", "fp16_product", "packed_product", "code_inputs", "int8_product"].iter().zip(&mut times) {
+        for (name, all) in ["expand_weights", "fp16_product", "packed_product", "code_inputs", "int8_product", "fp16_product_and_next_weights"].iter().zip(&mut times) {
             all.sort_by(f64::total_cmp);
             let median = (all[ROUNDS / 2 - 1] + all[ROUNDS / 2]) / 2.0;
             println!("PREFILL_RATE shape={m}x{k}x{n} stage={name} median_ms={median:.3} min_ms={:.3} max_ms={:.3} tflops={:.2}",
@@ -310,8 +319,9 @@ fn live_state(model: &mut NativeModel, kept: usize) -> Vec<Vec<u8>> {
     ranges.into_iter().map(|(start, len)| buffer_bytes(&mut model.buffers, start, len).unwrap().to_vec()).collect()
 }
 
-/// Outputs, memory and prompt time of the three choices on one loaded model.
-/// Staged runs as two arms, whose difference is the noise of the instrument.
+/// Outputs, memory and prompt time of the choices on one loaded model. Staged
+/// runs as two arms, whose difference is the noise of the instrument.
+/// LWIE_TEST_ARMS names the others: ahead (default), packed and int8.
 /// LWIE_TEST_LONG_IDS adds prompts from comma-separated files of IDs, and
 /// LWIE_TEST_PREFIXES adds the first tokens of the code prompt at each length.
 /// LWIE_TEST_FIXTURES=0 leaves out the 3K code and prose prompts.
@@ -325,8 +335,15 @@ fn live_state(model: &mut NativeModel, kept: usize) -> Vec<Vec<u8>> {
 fn prefill_operands_report_outputs_and_prompt_time() {
     use std::{env, fs::{self, File}, io::BufReader, time::Instant};
     use crate::sample::Params;
-    const ARMS: [(&str, PrefillOperands); 4] = [("staged", PrefillOperands::Staged),
-        ("staged_again", PrefillOperands::Staged), ("packed", PrefillOperands::Packed), ("int8", PrefillOperands::Int8)];
+    let mut arms = vec![("staged", PrefillOperands::Staged), ("staged_again", PrefillOperands::Staged)];
+    for name in env::var("LWIE_TEST_ARMS").as_deref().unwrap_or("ahead").split(',') {
+        arms.push(match name {
+            "ahead" => ("ahead", PrefillOperands::Ahead),
+            "packed" => ("packed", PrefillOperands::Packed),
+            "int8" => ("int8", PrefillOperands::Int8),
+            _ => panic!("unknown arm {name}"),
+        });
+    }
     let count = |name: &str, default: usize| env::var(name).map_or(default, |v| v.parse().unwrap());
     let (outputs, rounds) = (count("LWIE_TEST_OUTPUTS", 1024), count("LWIE_TEST_ROUNDS", 0));
     let file = File::open(env::var_os("LWIE_TEST_GGUF").expect("point at OmniCoder Q8_0")).unwrap();
@@ -355,7 +372,7 @@ fn prefill_operands_report_outputs_and_prompt_time() {
         for (policy, params) in [("greedy", None), ("sampled", Some(Params::recommended(20261223)))] {
             if outputs == 0 { break; }
             let mut reference: Option<(Vec<u32>, Vec<Vec<u8>>)> = None;
-            for (arm, choice) in ARMS {
+            for &(arm, choice) in &arms {
                 model.set_prefill_operands(choice).unwrap();
                 model.reset().unwrap();
                 model.set_sampling(params).unwrap();
@@ -371,17 +388,17 @@ fn prefill_operands_report_outputs_and_prompt_time() {
         }
         model.set_sampling(None).unwrap();
         if rounds == 0 { continue; }
-        let mut times: [Vec<f64>; ARMS.len()] = Default::default();
+        let mut times = vec![Vec::new(); arms.len()];
         for round in 0..=rounds {
             // The first round warms up. The order is mirrored in the others.
-            let mut order = [0, 1, 2, 3];
+            let mut order = (0..arms.len()).collect::<Vec<_>>();
             if round % 2 == 1 { order.reverse(); }
             for arm in order {
                 // The same run precedes every sample, whatever its arm.
                 model.set_prefill_operands(PrefillOperands::Staged).unwrap();
                 model.reset().unwrap();
                 model.greedy(&before).unwrap();
-                model.set_prefill_operands(ARMS[arm].1).unwrap();
+                model.set_prefill_operands(arms[arm].1).unwrap();
                 model.reset().unwrap();
                 let start = Instant::now();
                 model.greedy(prompt).unwrap();
@@ -389,7 +406,7 @@ fn prefill_operands_report_outputs_and_prompt_time() {
                 if round > 0 { times[arm].push(ms); }
             }
         }
-        for ((arm, _), all) in ARMS.iter().zip(&times) {
+        for ((arm, _), all) in arms.iter().zip(&times) {
             println!("PREFILL_TIME prompt={name} n={n} arm={arm} samples_ms={all:.2?}");
             let saved = all.iter().zip(&times[0]).map(|(candidate, control)| control - candidate).collect();
             let (time, saving) = (spread(all.clone()), spread(saved));

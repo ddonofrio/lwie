@@ -90,14 +90,18 @@ struct Speculation {
     scratch: crate::speculate::Scratch,
 }
 
-/// How the FP16 prefill multiplies the feed-forward weights of whole tiles of
-/// 64 positions. Other shapes and the remaining projections stay `Staged`.
+/// How the FP16 prefill reads its weights. `Packed` and `Int8` apply to the
+/// feed-forward products in whole tiles of 64 positions, and every other
+/// product stays `Staged` under them.
 #[cfg(feature = "prefill-fp16")]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum PrefillOperands {
     /// Expand each tensor to an FP16 buffer, then multiply it.
     #[default]
     Staged,
+    /// `Staged` for every projection, but the next tensor expands while the
+    /// current product runs. The products read the same bytes.
+    Ahead,
     /// Expand the same FP16 values inside the product, in threadgroup memory.
     Packed,
     /// Multiply the Q8_0 codes by activations rounded to int8. Outputs differ
@@ -114,6 +118,9 @@ pub struct NativeModel {
     half_prefill:bool,
     #[cfg(feature = "prefill-fp16")]
     prefill_operands: PrefillOperands,
+    /// Which tensor follows each one in a prompt block.
+    #[cfg(feature = "prefill-fp16")]
+    weight_order: Vec<(hybrid::StagedWeights, hybrid::StagedWeights)>,
     #[cfg(feature = "prefill-fp16")]
     dictionary_rows: Option<hybrid::DictionaryRows>,
     #[cfg(feature="prefill-fp16")]
@@ -247,6 +254,8 @@ impl NativeModel {
             half_prefill:false,
             #[cfg(feature = "prefill-fp16")]
             prefill_operands: PrefillOperands::default(),
+            #[cfg(feature = "prefill-fp16")]
+            weight_order: Vec::new(),
             #[cfg(feature = "prefill-fp16")]
             dictionary_rows: None,
             #[cfg(feature="prefill-fp16")]
@@ -564,10 +573,12 @@ impl NativeModel {
     pub fn set_prefill_operands(&mut self, choice: PrefillOperands) -> io::Result<()> {
         if choice != PrefillOperands::Staged {
             if !self.half_prefill {
-                return Err(io::Error::new(io::ErrorKind::InvalidInput, "Packed prompt operands require FP16 prefill"));
+                return Err(io::Error::new(io::ErrorKind::InvalidInput, "This choice of prompt operands requires FP16 prefill"));
             }
-            let int8 = choice == PrefillOperands::Int8;
-            unsafe { self.pipelines.enable_packed_prefill(self.device.0, self.queue.0, int8)?; }
+            if choice != PrefillOperands::Ahead {
+                let int8 = choice == PrefillOperands::Int8;
+                unsafe { self.pipelines.enable_packed_prefill(self.device.0, self.queue.0, int8)?; }
+            }
         }
         self.prefill_operands = choice;
         Ok(())

@@ -85,6 +85,10 @@ The prototype covers the feed-forward projections in tiles of 64 positions. Read
 
 02b codes the FP16 input that the staged route already prepares. Codes and scales use the weight staging buffer, which 02b leaves free, so memory stays equal. The gate and up projections share one coding in full blocks of 2,048. The GPU computes the whole feed-forward product in this route: the CPU share of step 6 belongs to the FP32 hybrid path.
 
+## What the first device run showed
+
+The [journal entry](../../.agents/investigations/splash-02.md) holds the figures. Decoding inside the product repeats the expansion for every 64 positions, and that costs more than the staging it removes in blocks wider than 64. Weight staging itself is a larger share of prompt time than estimated above. The next variant, 02c, keeps the staged matrix and expands it while the preceding product runs.
+
 ## Risks
 
 - The int8 `matmul2d` variant and the cooperative tensor API need the Metal version that provides Metal Performance Primitives tensor operations. Confirm the deployment target in [the device code](../apple-m5-pro/qwen3.5/compute/src/metal.rs) before step 2.

@@ -213,6 +213,46 @@ impl DictionaryRows {
     }
 }
 
+/// One tensor that the FP16 route expands.
+#[cfg(feature = "prefill-fp16")]
+#[derive(Clone, Copy, PartialEq)]
+pub(super) struct StagedWeights { source: Slice, layout: u32, m: u32, k: u32 }
+
+/// Expands the next tensor while the current product runs. W has two halves:
+/// the product reads one and the expansion writes the other. `order` holds the
+/// tensor that followed each one the last time, so a wrong guess costs a
+/// wasted expansion and never a wrong product.
+#[cfg(feature = "prefill-fp16")]
+struct WeightsAhead<'a> {
+    order: &'a mut Vec<(StagedWeights, StagedWeights)>,
+    previous: Option<StagedWeights>,
+    /// The half that the latest product reads.
+    half: usize,
+    ready: Option<StagedWeights>,
+}
+
+#[cfg(feature = "prefill-fp16")]
+impl WeightsAhead<'_> {
+    /// Record `next` as the successor of the previous tensor.
+    fn learn(&mut self, next: StagedWeights) {
+        if let Some(previous) = self.previous.replace(next) {
+            match self.order.iter_mut().find(|(tensor, _)| *tensor == previous) {
+                Some((_, successor)) => *successor = next,
+                None => self.order.push((previous, next)),
+            }
+        }
+    }
+}
+
+/// The place of a tensor in one half of W. Tensors that fit leave the prefix
+/// free, where a recurrent layer prepares its inputs between two products.
+#[cfg(feature = "prefill-fp16")]
+fn weights_place(w: Slice, half: usize, m: u32, k: u32) -> Slice {
+    let prefix = crate::prefill::FULL_RECURRENT_QKV_BYTES;
+    let fits = m as usize * k as usize * size_of::<u16>() <= HALF_WEIGHT_BYTES - prefix;
+    Slice { byte_offset: w.byte_offset + half * HALF_WEIGHT_BYTES + if fits { prefix } else { 0 }, ..w }
+}
+
 struct HybridEncoder<'a> {
     profile: Option<Profile>,
     queue: &'a OwnedMetal,
@@ -226,6 +266,8 @@ struct HybridEncoder<'a> {
     half_slots: Option<(Slice,Slice)>,
     #[cfg(feature = "prefill-fp16")]
     operands: PrefillOperands,
+    #[cfg(feature = "prefill-fp16")]
+    ahead: Option<WeightsAhead<'a>>,
     /// W still holds the int8 codes of the input in `staged_half_input`.
     #[cfg(feature = "prefill-fp16")]
     coded_input: bool,
@@ -378,7 +420,8 @@ fn device_query_block(choice: crate::attention_dispatch::PrefillAttention, first
 #[cfg(feature = "prefill-fp16")]
 fn operands_for(choice: PrefillOperands, m: u32, k: u32, n: u32) -> PrefillOperands {
     let ffn = matches!((m, k), (12288, 4096) | (4096, 12288));
-    if ffn && n % 64 == 0 && int8_bytes(k, n) <= half_staging_sizes(0)[0] { choice } else { PrefillOperands::Staged }
+    let packed = matches!(choice, PrefillOperands::Packed | PrefillOperands::Int8);
+    if packed && ffn && n % 64 == 0 && int8_bytes(k, n) <= half_staging_sizes(0)[0] { choice } else { PrefillOperands::Staged }
 }
 
 /// Codes and scales of one projection input, which replace the staged weights in W.
@@ -605,6 +648,52 @@ thread_local! {
 
 #[cfg(feature = "prefill-fp16")]
 impl HybridEncoder<'_> {
+    fn expand_weights(&mut self, tensor: StagedWeights, w: Slice) -> io::Result<()> {
+        let StagedWeights { source, layout, m, k } = tensor;
+        let params = [m, k / 32, layout, 0].map(u32::to_le_bytes);
+        self.encoder()?.dispatch(Kernel::PrefillHalfWeight, m * k / 512, 128, &[source, w], Some((2, params.as_flattened())))
+    }
+
+    /// The staged FP16 matrix of `tensor`, expanded now unless it is ready.
+    /// The caller's barrier must precede the product.
+    fn staged_weights(&mut self, tensor: StagedWeights, w: Slice) -> io::Result<Slice> {
+        let StagedWeights { m, k, .. } = tensor;
+        let Some(ahead) = self.ahead.as_mut() else {
+            self.observe_as(Kernel::PrefillHalfWeight, 0, None, Some(Stage::StageWeights(m, k)))?;
+            self.expand_weights(tensor, w)?;
+            return Ok(w);
+        };
+        ahead.learn(tensor);
+        ahead.half ^= 1;
+        let ready = ahead.ready.take() == Some(tensor);
+        let place = weights_place(w, ahead.half, m, k);
+        if !ready {
+            self.observe_as(Kernel::PrefillHalfWeight, 0, None, Some(Stage::StageWeights(m, k)))?;
+            self.expand_weights(tensor, place)?;
+        }
+        Ok(place)
+    }
+
+    /// Expand the tensor that should follow `tensor` into the other half of W.
+    /// No barrier separates it from the product that follows this call.
+    fn expand_ahead(&mut self, tensor: StagedWeights, w: Slice) -> io::Result<()> {
+        let Some(ahead) = self.ahead.as_mut() else { return Ok(()); };
+        let Some(&(_, next)) = ahead.order.iter().find(|(current, _)| *current == tensor) else { return Ok(()); };
+        ahead.ready = Some(next);
+        let place = weights_place(w, ahead.half ^ 1, next.m, next.k);
+        self.expand_weights(next, place)
+    }
+
+    /// Another writer takes the first half of W up to `bytes`.
+    fn overwrite_weights(&mut self, bytes: usize) {
+        if let Some(ahead) = self.ahead.as_mut() {
+            let base = Slice { buffer: 0, byte_offset: 0 };
+            if ahead.half == 1 && ahead.ready.is_some_and(|t| weights_place(base, 0, t.m, t.k).byte_offset < bytes) {
+                ahead.ready = None;
+            }
+        }
+    }
+
     /// Multiply packed weights by a staged FP16 input, whose writer has
     /// finished. `coded` says that W already holds the input's int8 codes.
     fn project_packed(&mut self, operands: PrefillOperands, [weights, input, w, output]: [Slice; 4],
@@ -691,6 +780,7 @@ impl Encoder for HybridEncoder<'_> {
         let result = if dictionary.prepare(tokens) {
             self.staged_half_input = None;
             self.share_half_input = false;
+            self.overwrite_weights(crate::prefill::FULL_RECURRENT_QKV_BYTES);
             self.encode_first_recurrent_dictionary([w, x], weights, norm, dense, temporary, dictionary).map(|()| true)
         } else { Ok(false) };
         self.dictionary_rows = Some(dictionary);
@@ -869,10 +959,9 @@ impl Encoder for HybridEncoder<'_> {
                     let param=|v:[u32;4]|v.map(u32::to_le_bytes).concat();
                     let xs=word(p.1,2);
                     let operands = operands_for(self.operands, m, k, n);
-                    if operands == PrefillOperands::Staged {
-                        self.observe_as(Kernel::PrefillHalfWeight,0,None,Some(Stage::StageWeights(m,k)))?;
-                        self.encoder()?.dispatch(Kernel::PrefillHalfWeight,m*k/512,128,&[source,w],Some((2,&param([m,k/32,layout,0]))))?;
-                    }
+                    let tensor = StagedWeights { source, layout, m, k };
+                    let whole = w;
+                    let w = if operands == PrefillOperands::Staged { self.staged_weights(tensor, w)? } else { w };
                     #[cfg(all(test, feature = "prefill-fp16", feature = "sequences"))]
                     if m == crate::qwen35::RECURRENT_QKV as u32 {
                         RECURRENT_WEIGHT_FILL.set(Some((source, w, m as usize * k as usize * size_of::<u16>(), false)));
@@ -930,6 +1019,7 @@ impl Encoder for HybridEncoder<'_> {
                         }
                         return Ok(());
                     }
+                    self.expand_ahead(tensor, whole)?;
                     let mut args=[0u8;20];
                     args.copy_from_slice(p.1);
                     args[8..12].copy_from_slice(&k.to_le_bytes());
@@ -977,8 +1067,12 @@ impl Encoder for HybridEncoder<'_> {
 }
 
 #[cfg(feature = "prefill-fp16")]
+const HALF_WEIGHT_BYTES: usize = 4096 * 12288 * 2;
+
+/// W and X. W has two halves for `WeightsAhead`.
+#[cfg(feature = "prefill-fp16")]
 pub(super) fn half_staging_sizes(width: usize) -> [usize; 2] {
-    [4096 * 12288 * 2, width.max(1024) * 12288 * 2]
+    [2 * HALF_WEIGHT_BYTES, width.max(1024) * 12288 * 2]
 }
 
 impl crate::prefill::PrefillEncoder for HybridEncoder<'_> {
@@ -1069,6 +1163,7 @@ impl crate::prefill::PrefillEncoder for HybridEncoder<'_> {
         if self.up_gate.is_some() || self.half_activation_source.is_some() || self.gate_half_norm {
             return Err(io::Error::other("Incomplete FP16 feed-forward projection"));
         }
+        self.overwrite_weights(crate::prefill::FULL_RECURRENT_QKV_BYTES);
         self.encoder()?.prepare_recurrent_inputs(bindings, ring_start)?;
         // The intermediate rank projections have finished using staged X.
         self.staged_half_input = None;
@@ -1166,6 +1261,10 @@ pub(super) fn execute(model: &mut NativeModel, tokens: &[u32], end: usize, dense
         #[cfg(feature = "prefill-fp16")]
         operands: model.prefill_operands,
         #[cfg(feature = "prefill-fp16")]
+        ahead: (model.prefill_operands == PrefillOperands::Ahead).then_some(WeightsAhead {
+            order: &mut model.weight_order, previous: None, half: 0, ready: None,
+        }),
+        #[cfg(feature = "prefill-fp16")]
         coded_input: false,
         #[cfg(feature="prefill-fp16")]
         direct_half_activation: head.is_none()
@@ -1227,6 +1326,8 @@ pub(super) fn profile_step(model:&NativeModel,position:usize,token:u32,mode:Prof
         half_slots:None,
         #[cfg(feature = "prefill-fp16")]
         operands: PrefillOperands::Staged,
+        #[cfg(feature = "prefill-fp16")]
+        ahead: None,
         #[cfg(feature = "prefill-fp16")]
         coded_input: false,
         #[cfg(feature="prefill-fp16")]

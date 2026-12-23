@@ -12,4 +12,6 @@ The multi-token prediction work ([issue 27](https://github.com/ddonofrio/lwie/is
 
 The first run on the M5 Pro failed in the test itself: it read an FP16 NaN with the decoder of weight scales, which covers finite values only. With a complete decoder in the test, both kernels match the scalar references in the three layouts.
 
+The first product rates refuted both kernels in wide blocks: decoding inside the product repeats the expansion, and the int8 kernel is several times slower than FP16. They also showed that weight staging is worth about 12% of a 10K prompt. A third choice, `Ahead`, therefore keeps the staged matrix and expands the next tensor while the current product runs. It needs 100 MB more of staging memory.
+
 Open work: every measurement on the Apple M5 Pro. The product rates come first because they can refute the int8 variant without a model. Output equality on the greedy and sampled fixtures then decides the scope, length by length: a choice that wins only at some prompt lengths is selected there.
