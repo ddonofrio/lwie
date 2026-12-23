@@ -53,7 +53,7 @@ pub(crate) fn auto_width(prompt:usize,half:bool)->usize {
     if half && prompt>HALF_FULL_WIDTH {HALF_FULL_WIDTH} else {HYBRID_FULL_WIDTH}
 }
 
-#[cfg(all(feature = "prefill-fp16", feature = "sequences"))]
+#[cfg(feature = "prefill-fp16")]
 pub(crate) const FULL_RECURRENT_QKV_BYTES: usize = QKV * HALF_FULL_WIDTH * size_of::<f32>();
 
 /// What a block hands the model's MTP head: its weights and cache, as
@@ -750,7 +750,7 @@ impl Plan {
         [Turn::Tensor, Turn::Layer].map(|turn| {
             let blocks = groups.iter().map(|group| group[1..].iter().map(|block| block.work.beside_len(turn)).sum::<usize>())
                 .max().unwrap_or(0);
-            let (bank, scratch) = if turn == Turn::Layer { (LAYER_BANK_BYTES, if scratch { FULL_QKV_BYTES } else { 0 }) } else { (0, 0) };
+            let (bank, scratch) = if turn == Turn::Layer { (LAYER_BANK_BYTES, if scratch { FULL_RECURRENT_QKV_BYTES } else { 0 }) } else { (0, 0) };
             SharedLayout { count, turn, bank, blocks: bank + scratch, bytes: bank + scratch + blocks }
         }).into_iter().min_by_key(|layout| layout.bytes)
     }
@@ -846,10 +846,6 @@ pub(crate) enum Turn {
 /// uses W: two feed-forward tensors, QKV, Z and the output projection.
 #[cfg(feature = "prefill-fp16")]
 const LAYER_BANK_BYTES: usize = 2 * HIDDEN * (2 * INTERMEDIATE + QKV + 2 * HIDDEN);
-
-/// Scratch where a recurrent layer prepares its inputs, after the bank.
-#[cfg(feature = "prefill-fp16")]
-const FULL_QKV_BYTES: usize = QKV * HALF_FULL_WIDTH * size_of::<f32>();
 
 /// The memory with which the blocks of a prompt share expansions.
 #[cfg(feature = "prefill-fp16")]

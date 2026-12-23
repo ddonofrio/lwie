@@ -326,9 +326,7 @@ fn pipeline_index(kernel: Kernel) -> usize {
         Kernel::PrefillHalfWeight | Kernel::PrefillHalfProjection | Kernel::PrefillHalfInput | Kernel::PrefillHalfUp | Kernel::PrefillHalfTile64 | Kernel::PrefillHalfTile128x32 | Kernel::PrefillHalfDeltaTwo | Kernel::PrefillHalfDeltaFour
             | Kernel::PrefillHalfFfnRms | Kernel::PrefillDictionaryInputs | Kernel::PrefillDictionaryScatter
             | Kernel::PrefillAttentionBlock | Kernel::PrefillAttentionBlockHalf
-            | Kernel::PrefillAttentionBlockHalfHeadMajor | Kernel::PrefillAttentionBlockHalfRegisters
-            | Kernel::PrefillPackedTile | Kernel::PrefillPackedUp | Kernel::PrefillInt8Codes
-            | Kernel::PrefillInt8Rows | Kernel::PrefillInt8Tiles | Kernel::PrefillInt8Up =>
+            | Kernel::PrefillAttentionBlockHalfHeadMajor | Kernel::PrefillAttentionBlockHalfRegisters =>
             unreachable!("FP16 prefill uses a separate Metal library"),
         #[cfg(feature = "attention-matrix")]
         Kernel::AttentionMatrix8 | Kernel::AttentionMatrix16 | Kernel::AttentionMatrix32 | Kernel::AttentionMatrixMerge =>
@@ -522,18 +520,6 @@ pub(crate) fn entry(kernel: Kernel) -> &'static str {
         #[cfg(feature = "prefill-fp16")]
         Kernel::PrefillHalfTile128x32 => "lwie_prefill_half_tile128x32",
         #[cfg(feature = "prefill-fp16")]
-        Kernel::PrefillPackedTile => "lwie_prefill_packed_tile",
-        #[cfg(feature = "prefill-fp16")]
-        Kernel::PrefillPackedUp => "lwie_prefill_packed_up",
-        #[cfg(feature = "prefill-fp16")]
-        Kernel::PrefillInt8Codes => "lwie_prefill_int8_codes",
-        #[cfg(feature = "prefill-fp16")]
-        Kernel::PrefillInt8Rows => "lwie_prefill_int8_rows",
-        #[cfg(feature = "prefill-fp16")]
-        Kernel::PrefillInt8Tiles => "lwie_prefill_int8_tiles",
-        #[cfg(feature = "prefill-fp16")]
-        Kernel::PrefillInt8Up => "lwie_prefill_int8_up",
-        #[cfg(feature = "prefill-fp16")]
         Kernel::PrefillHalfDeltaTwo => "lwie_prefill_half_delta_two",
         #[cfg(feature = "prefill-fp16")]
         Kernel::PrefillHalfDeltaFour => "lwie_prefill_half_delta_four",
@@ -693,16 +679,6 @@ const HALF_ENTRIES: &[(Kernel,u32)] = &[
     (Kernel::PrefillAttentionBlockHalfHeadMajor,128),
 ];
 
-/// The kernels of the optional packed-weight prompt products, with their
-/// threadgroup widths.
-#[cfg(feature = "prefill-fp16")]
-const PACKED_ENTRIES: &[(Kernel, u32)] = &[(Kernel::PrefillPackedTile, 64), (Kernel::PrefillPackedUp, 64)];
-#[cfg(feature = "prefill-fp16")]
-const INT8_ENTRIES: &[(Kernel, u32)] = &[
-    (Kernel::PrefillInt8Codes, 128), (Kernel::PrefillInt8Rows, 64),
-    (Kernel::PrefillInt8Tiles, 64), (Kernel::PrefillInt8Up, 64),
-];
-
 #[cfg(feature = "prefill-fp16")]
 struct HalfPipelines {
     states: [OwnedMetal; HALF_ENTRIES.len()],
@@ -748,8 +724,6 @@ pub(crate) struct Pipelines {
     half: Option<HalfPipelines>,
     #[cfg(feature="prefill-fp16")]
     half_checked:bool,
-    #[cfg(feature = "prefill-fp16")]
-    packed: Vec<(Kernel, OwnedMetal)>,
     #[cfg(all(feature = "prefill-fp16", feature = "sequences"))]
     recurrent_inputs: Option<OwnedMetal>,
     #[cfg(all(feature = "prefill-fp16", feature = "sequences"))]
@@ -828,8 +802,6 @@ impl Pipelines {
             half: None,
             #[cfg(feature="prefill-fp16")]
             half_checked:false,
-            #[cfg(feature = "prefill-fp16")]
-            packed: Vec::new(),
             #[cfg(all(feature = "prefill-fp16", feature = "sequences"))]
             recurrent_inputs: None,
             #[cfg(all(feature = "prefill-fp16", feature = "sequences"))]
@@ -976,50 +948,6 @@ impl Pipelines {
             };
             self.half_checked = true;
         }
-    }
-
-    /// Compile the products that read packed weights, once per kind. The caller
-    /// passes the live device and its queue.
-    #[cfg(feature = "prefill-fp16")]
-    pub(crate) unsafe fn enable_packed_prefill(&mut self, device: *const c_void, queue: *const c_void, int8: bool)
-        -> io::Result<()>
-    {
-        let first = if int8 { Kernel::PrefillInt8Codes } else { Kernel::PrefillPackedTile };
-        if self.packed.iter().any(|(kernel, _)| *kernel == first) { return Ok(()); }
-        self.packed.extend(unsafe { Self::compile_packed_prefill(device, queue, int8)? });
-        Ok(())
-    }
-
-    /// # Safety
-    /// The caller passes a live MTLDevice and a queue of that device.
-    #[cfg(feature = "prefill-fp16")]
-    pub(crate) unsafe fn compile_packed_prefill(device: *const c_void, queue: *const c_void, int8: bool)
-        -> io::Result<Vec<(Kernel, OwnedMetal)>>
-    {
-        let source = format!("{}\n{}\n{}", include_str!("prefill_half.metal"), include_str!("prefill_packed.metal"),
-            if int8 { include_str!("prefill_int8.metal") } else { "" });
-        let mut error = [0; 1024];
-        let library = OwnedMetal(unsafe {
-            lwie_metal_library(device, source.as_ptr(), source.len(), error.as_mut_ptr(), error.len())
-        });
-        if library.0.is_null() { return Err(setup_error("Packed prefill library", &error)); }
-        let mut pipeline = |name: &str, threads| {
-            error.fill(0);
-            let handle = OwnedMetal(unsafe {
-                lwie_metal_pipeline(device, library.0, name.as_ptr(), name.len(), threads,
-                    error.as_mut_ptr(), error.len())
-            });
-            if handle.0.is_null() { Err(setup_error(name, &error)) } else { Ok(handle) }
-        };
-        if int8 {
-            let probe = pipeline("lwie_prefill_int8_probe", 64)?;
-            if unsafe { lwie_metal_probe_lanes(queue, probe.0, 64) } != 1 {
-                return Err(io::Error::new(io::ErrorKind::Unsupported,
-                    "Int8 prefill requires 64 products per thread in one element order"));
-            }
-        }
-        let entries = if int8 { INT8_ENTRIES } else { PACKED_ENTRIES };
-        entries.iter().map(|&(kernel, threads)| Ok((kernel, pipeline(entry(kernel), threads)?))).collect()
     }
 
     #[cfg(all(test, feature = "prefill-fp16"))]
@@ -1323,10 +1251,6 @@ impl Pipelines {
         #[cfg(feature = "prefill-fp16")]
         if kernel == Kernel::PrefillHalfFfnRms {
             return self.half.as_ref().and_then(|half| half.ffn_rms.as_ref()).map_or(ptr::null(), |p| p.0);
-        }
-        #[cfg(feature="prefill-fp16")]
-        if PACKED_ENTRIES.iter().chain(INT8_ENTRIES).any(|&(k, _)| k == kernel) {
-            return self.packed.iter().find(|(k, _)| *k == kernel).map_or(ptr::null(), |(_, state)| state.0);
         }
         #[cfg(feature="prefill-fp16")]
         if let Some(i)=HALF_ENTRIES.iter().position(|&(k,_)|k==kernel) {

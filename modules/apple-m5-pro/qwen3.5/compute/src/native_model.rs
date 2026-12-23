@@ -101,25 +101,9 @@ struct Speculation {
     scratch: crate::speculate::Scratch,
 }
 
-/// How the FP16 prefill reads its weights. `Packed` and `Int8` apply to the
-/// feed-forward products in whole tiles of 64 positions, and every other
-/// product stays `Staged` under them.
+/// Prompt blocks that read one expansion of the FP16 weights by default.
 #[cfg(feature = "prefill-fp16")]
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum PrefillOperands {
-    /// Expand each tensor to an FP16 buffer, then multiply it.
-    #[default]
-    Staged,
-    /// `Staged` for every projection, but up to this many neighbouring blocks
-    /// read one expansion of each tensor. The products read the same bytes.
-    /// Each block after the first needs a workspace of its own.
-    Shared(u8),
-    /// Expand the same FP16 values inside the product, in threadgroup memory.
-    Packed,
-    /// Multiply the Q8_0 codes by activations rounded to int8. Outputs differ
-    /// from the other two choices.
-    Int8,
-}
+const SHARED_PROMPT_BLOCKS: usize = 8;
 
 pub struct NativeModel {
     // Release the queue-scoped lease before dropping the model's Metal owners.
@@ -129,7 +113,7 @@ pub struct NativeModel {
     #[cfg(feature="prefill-fp16")]
     half_prefill:bool,
     #[cfg(feature = "prefill-fp16")]
-    prefill_operands: PrefillOperands,
+    shared_blocks: usize,
     #[cfg(feature = "prefill-fp16")]
     dictionary_rows: Option<hybrid::DictionaryRows>,
     #[cfg(feature="prefill-fp16")]
@@ -262,7 +246,7 @@ impl NativeModel {
             #[cfg(feature="prefill-fp16")]
             half_prefill:false,
             #[cfg(feature = "prefill-fp16")]
-            prefill_operands: PrefillOperands::default(),
+            shared_blocks: SHARED_PROMPT_BLOCKS,
             #[cfg(feature = "prefill-fp16")]
             dictionary_rows: None,
             #[cfg(feature="prefill-fp16")]
@@ -588,21 +572,16 @@ impl NativeModel {
         Ok(())
     }
 
-    /// Choose the operands of the feed-forward products in later FP16 prompts.
-    /// The choice compiles its kernels on first use and an unsupported device
-    /// keeps the previous choice.
+    /// Let up to `blocks` neighbouring blocks of later FP16 prompts read one
+    /// expansion of each weight tensor. One turns sharing off. The outputs and
+    /// the state do not change. A prompt with several blocks holds more scratch
+    /// while it runs, and expands per block when that does not fit.
     #[cfg(feature = "prefill-fp16")]
-    pub fn set_prefill_operands(&mut self, choice: PrefillOperands) -> io::Result<()> {
-        if choice != PrefillOperands::Staged {
-            if !self.half_prefill {
-                return Err(io::Error::new(io::ErrorKind::InvalidInput, "This choice of prompt operands requires FP16 prefill"));
-            }
-            if !matches!(choice, PrefillOperands::Shared(_)) {
-                let int8 = choice == PrefillOperands::Int8;
-                unsafe { self.pipelines.enable_packed_prefill(self.device.0, self.queue.0, int8)?; }
-            }
+    pub fn set_shared_prompt_blocks(&mut self, blocks: usize) -> io::Result<()> {
+        if !(1..=16).contains(&blocks) {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "Share weights between 1 and 16 prompt blocks"));
         }
-        self.prefill_operands = choice;
+        self.shared_blocks = blocks;
         Ok(())
     }
 
@@ -978,8 +957,8 @@ impl Drop for Pending {
 }
 
 #[cfg(all(test, feature = "prefill-fp16", feature = "speculative"))]
-#[path = "prefill_operands_check.rs"]
-mod prefill_operands_check;
+#[path = "prefill_shared_check.rs"]
+mod prefill_shared_check;
 
 #[cfg(all(test, feature = "speculative"))]
 #[path = "spec_q8_check.rs"]

@@ -1,6 +1,6 @@
 //! Scalar reference for prompt products with int8 operands on both sides (SPLASH-02b).
 //! A Q8_0 row keeps its codes. Activations round to int8 with one scale per 64 inputs.
-//! Device kernels compare against these functions. The experimental int8 prefill choice runs the device form.
+//! Device kernels compare against these functions. No execution path calls them yet.
 
 use crate::q8::{half_to_f32, Q8_BYTES, Q8_VALUES};
 use std::io;

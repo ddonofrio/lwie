@@ -36,26 +36,19 @@ done
 
 Require exact token and score parity, cache invalidation across prefill, both setup orders and per-session controls. For performance qualification compare both defaults with each technique alone and with full recomputation. Hold both independent prompts, capacity, seed, sampler and output budget fixed. Report counter deltas for each first and reset visit. Keep this two-lane sampling experiment separate from single-request greedy measurements.
 
-## Compare prompt operands
+## Measure shared weight expansions
 
-The feed-forward products of the FP16 prefill have four operand choices: `Staged` (default), `Shared`, `Packed` and `Int8`. `Shared` applies to every FP16 product: up to the given number of neighbouring blocks read one expansion of each tensor. [SPLASH-02](../../../../.agents/investigations/splash-02.md) holds the hypotheses and their falsifiers. The ordinary test run compares both packed kernels with the scalar references on synthetic weights when the device offers the tensor operations.
-
-Run the measurements in this order, one at a time, on an idle Apple M5 Pro. Set `LWIE_TEST_GGUF` to OmniCoder-9B Q8_0, and `IDS_10K` and `IDS_100K` to the ID arrays of the 10K and 100K code prompts.
+The FP16 prefill expands each tensor once for up to eight neighbouring prompt blocks. `set_shared_prompt_blocks(1)` expands the weights for every block. [SPLASH-02](../../../../.agents/investigations/splash-02.md) holds the measurements. Run these steps one at a time on an idle Apple M5 Pro. Set `LWIE_TEST_GGUF` to OmniCoder-9B Q8_0, and `IDS_10K` and `IDS_100K` to the ID arrays of the 10K and 100K code prompts.
 
 ```sh
-# 1. Correctness. It must print "scalar references matched", not "skipped".
-cargo test --locked --release --lib packed_products_match_the_scalar_references_in_every_layout -- --test-threads=1 --nocapture
-# 2. Product rates. No model. Int8 under 1.3 times the FP16 product refutes 02b.
-cargo test --locked --release --lib packed_products_report_rates_at_feed_forward_shapes -- --ignored --test-threads=1 --nocapture
-# 3. Stage shares. stage_weights under 2% of prompt time refutes 02a.
-LWIE_PREFILL_PROFILE=stages LWIE_TEST_OUTPUTS=1 LWIE_TEST_LONG_IDS="$IDS_10K" cargo test --locked --release --lib prefill_operands_report_outputs_and_prompt_time -- --ignored --test-threads=1 --nocapture
-# 4. Outputs and memory from 256 tokens to 10K, 1,024 outputs each. No times.
-LWIE_TEST_PREFIXES=256,512,1024,2048 LWIE_TEST_LONG_IDS="$IDS_10K" cargo test --locked --release --lib prefill_operands_report_outputs_and_prompt_time -- --ignored --test-threads=1 --nocapture
-# 5. Eight matched rounds from 256 tokens to 10K, in a process that generates no text.
-LWIE_TEST_PREFIXES=256,512,1024,2048 LWIE_TEST_OUTPUTS=0 LWIE_TEST_ROUNDS=8 LWIE_TEST_LONG_IDS="$IDS_10K" cargo test --locked --release --lib prefill_operands_report_outputs_and_prompt_time -- --ignored --test-threads=1 --nocapture
-# 6. The same pair at 100K.
-LWIE_TEST_FIXTURES=0 LWIE_TEST_LONG_IDS="$IDS_100K" cargo test --locked --release --lib prefill_operands_report_outputs_and_prompt_time -- --ignored --test-threads=1 --nocapture
-LWIE_TEST_OUTPUTS=0 LWIE_TEST_ROUNDS=2 LWIE_TEST_FIXTURES=0 LWIE_TEST_LONG_IDS="$IDS_100K" cargo test --locked --release --lib prefill_operands_report_outputs_and_prompt_time -- --ignored --test-threads=1 --nocapture
+check=shared_prompt_blocks_report_outputs_and_prompt_time
+# 1. Outputs, live state and memory, 1,024 outputs each. No times.
+LWIE_TEST_PREFIXES=300,500,1000,2048,2500 LWIE_TEST_LONG_IDS="$IDS_10K" cargo test --locked --release --lib "$check" -- --ignored --test-threads=1 --nocapture
+# 2. Eight matched rounds, in a process that generates no text.
+LWIE_TEST_PREFIXES=300,500,1000,2048,2500 LWIE_TEST_OUTPUTS=0 LWIE_TEST_ROUNDS=8 LWIE_TEST_LONG_IDS="$IDS_10K" cargo test --locked --release --lib "$check" -- --ignored --test-threads=1 --nocapture
+# 3. The same pair at 100K.
+LWIE_TEST_FIXTURES=0 LWIE_TEST_OUTPUTS=128 LWIE_TEST_LONG_IDS="$IDS_100K" cargo test --locked --release --lib "$check" -- --ignored --test-threads=1 --nocapture
+LWIE_TEST_FIXTURES=0 LWIE_TEST_OUTPUTS=0 LWIE_TEST_ROUNDS=4 LWIE_TEST_LONG_IDS="$IDS_100K" cargo test --locked --release --lib "$check" -- --ignored --test-threads=1 --nocapture
 ```
 
-The runs on the model compare `Staged` with `Shared(4)`. Set `LWIE_TEST_ARMS` to a comma-separated list of `shared` followed by a number of blocks, `wide` (blocks of 4,096), `packed` and `int8` to choose the arms. The output runs use each prompt greedily and with the recommended sampler at a fixed seed. They report the first output token that differs from `Staged`, whether the live state is bit-equal and the Metal allocation. Prompt times come from separate processes, because a prompt that follows a long generation gives a biased time. The same untimed prompt precedes every timed one. `Staged` runs as two arms: the spread of `staged_again` is the noise. Accept a gain only when that noise is at most one fifth of it. Read every length and block width on its own. A choice that wins at some lengths and loses at others is a candidate for a selection by length. Repeat a winning choice through the SDK with the module option `prefill` before any claim about the engine.
+`LWIE_TEST_ARMS` takes a comma-separated list of `shared` followed by a number of blocks, and `wide` for blocks of 4,096 positions. The output runs compare each arm with `staged`, greedily and with the recommended sampler at a fixed seed: the first different token, the live state and the workspace that exists while the prompt runs. Require equal outputs and state. The same untimed prompt precedes every timed one. `staged` runs as two arms, and the spread of `staged_again` is the noise. Accept a gain only when that noise is at most one fifth of it.
