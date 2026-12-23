@@ -16,6 +16,9 @@ use crate::{
 #[cfg(feature="prefill-hybrid")]
 #[path="native_hybrid.rs"]
 mod hybrid;
+#[cfg(feature = "prefill-fp16")]
+#[path = "prefill_shared.rs"]
+mod prefill_shared;
 
 #[cfg(all(test, feature = "sequences", feature = "prefill-fp16"))]
 #[path = "prefill_delta_four_check.rs"]
@@ -80,8 +83,16 @@ struct BlockedPrefill {
 /// The attention reader of every step once speculation is enabled: the one
 /// whose arithmetic the pass's n-row attention has.
 #[cfg(feature = "speculative")]
-const SPECULATIVE_PATH: AttentionPath =
+pub(crate) const SPECULATIVE_PATH: AttentionPath =
     if cfg!(feature = "attention-chunked") { AttentionPath::Chunked } else { AttentionPath::Legacy };
+
+/// Whether a session with speculation enabled can read attention through
+/// `path`: always the pass's own, another one only for a whole sequence of
+/// plain steps, chosen before its first position.
+#[cfg(feature = "speculative")]
+fn speculative_session_accepts(path: AttentionPath, position: usize, sequences: usize) -> bool {
+    path == SPECULATIVE_PATH || (position == 0 && sequences == 1)
+}
 
 #[cfg(feature = "speculative")]
 struct Speculation {
@@ -97,6 +108,9 @@ pub struct NativeModel {
     paired_sampling: Option<paired_sampling::Side>,
     #[cfg(feature="prefill-fp16")]
     half_prefill:bool,
+    #[cfg(feature = "prefill-fp16")]
+    /// Zero selects the count by prompt length.
+    shared_blocks: usize,
     #[cfg(feature = "prefill-fp16")]
     dictionary_rows: Option<hybrid::DictionaryRows>,
     #[cfg(feature="prefill-fp16")]
@@ -229,6 +243,8 @@ impl NativeModel {
             #[cfg(feature="prefill-fp16")]
             half_prefill:false,
             #[cfg(feature = "prefill-fp16")]
+            shared_blocks: 0,
+            #[cfg(feature = "prefill-fp16")]
             dictionary_rows: None,
             #[cfg(feature="prefill-fp16")]
             prefill_attention:crate::attention_dispatch::PrefillAttention::default(),
@@ -307,9 +323,10 @@ impl NativeModel {
     /// without resetting state. Chunked needs the attention-chunked feature.
     pub fn set_attention_path(&mut self, path: AttentionPath) -> io::Result<()> {
         #[cfg(feature = "speculative")]
-        if self.speculation.is_some() && path != SPECULATIVE_PATH {
+        if self.speculation.is_some()
+            && !speculative_session_accepts(path, self.position, self.bindings.workspace.sequences()) {
             return Err(io::Error::new(io::ErrorKind::Unsupported,
-                "Every step of a speculative session reads attention with the pass's arithmetic"));
+                "Reset a speculative session before choosing an attention reader its passes do not use"));
         }
         self.dispatch.set_attention_path(path)
     }
@@ -318,7 +335,8 @@ impl NativeModel {
     /// here on every step, plain ones included, reads attention with the
     /// pass's arithmetic: the chunked reader in a build with
     /// `attention-chunked`, the legacy one otherwise. A plain step with other
-    /// arithmetic would leave a state the pass does not reproduce.
+    /// arithmetic would leave a state the pass does not reproduce, so another
+    /// reader serves only a whole sequence, and passes refuse it.
     /// Call before blocked prefill allocates its scratch.
     #[cfg(feature = "speculative")]
     pub fn enable_speculation(&mut self) -> io::Result<()> {
@@ -346,6 +364,19 @@ impl NativeModel {
         #[cfg(all(feature = "sequences", feature = "sampling"))]
         if self.sequences() == 2 { self.prepare_paired_sampling(); }
         Ok(())
+    }
+
+    /// Whether the pass's scratch, `head` further bytes and the widest prompt
+    /// arena with its staging fit the recommended working set.
+    #[cfg(all(feature = "speculative", feature = "prefill-fp16"))]
+    fn speculation_fits(&self, head: u64) -> bool {
+        const WIDEST: usize = 4096;
+        let recommended = unsafe { lwie_metal_working_set(self.device.0) };
+        let scratch = crate::speculate::Scratch::new(0, self.bindings.workspace.sequences()).len;
+        let wide_rows = unsafe { lwie_metal_is_m5_pro(self.device.0) };
+        let arena = crate::prefill::Plan::new(0, wide_rows).with_wide_hybrid(WIDEST).bytes();
+        let staging: usize = hybrid::half_staging_sizes(WIDEST).iter().sum();
+        recommended == 0 || self.resident_bytes + head + (scratch + arena + staging) as u64 <= recommended
     }
 
     /// Consume `pass` (the anchor, then the proposals) in one pass, keep the
@@ -535,6 +566,20 @@ impl NativeModel {
         if enabled && cfg!(feature = "kv-fp16") {
             unsafe { self.pipelines.try_enable_prefill_registers(self.device.0, self.queue.0); }
         }
+        Ok(())
+    }
+
+    /// Let up to `blocks` neighbouring blocks of later FP16 prompts read one
+    /// expansion of each weight tensor. Zero selects the count by prompt length
+    /// and one turns sharing off. The outputs and the state do not change. A
+    /// prompt with several blocks holds more scratch while it runs, and expands
+    /// per block when that does not fit.
+    #[cfg(feature = "prefill-fp16")]
+    pub fn set_shared_prompt_blocks(&mut self, blocks: usize) -> io::Result<()> {
+        if blocks > 16 {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "Share weights between 1 and 16 prompt blocks, or 0 to select"));
+        }
+        self.shared_blocks = blocks;
         Ok(())
     }
 
@@ -908,6 +953,10 @@ impl Pending {
 impl Drop for Pending {
     fn drop(&mut self) { self.end(); }
 }
+
+#[cfg(all(test, feature = "prefill-fp16", feature = "speculative"))]
+#[path = "prefill_shared_check.rs"]
+mod prefill_shared_check;
 
 #[cfg(all(test, feature = "speculative"))]
 #[path = "spec_q8_check.rs"]
@@ -2563,6 +2612,20 @@ mod weight_readiness_check {
             expected = Some(ids);
             model.reset().unwrap();
         }
+    }
+}
+
+#[cfg(all(test, feature = "speculative", feature = "attention-chunked"))]
+mod speculative_path_tests {
+    use super::*;
+
+    #[test]
+    fn a_speculative_session_takes_another_reader_only_for_a_whole_sequence() {
+        assert!(speculative_session_accepts(AttentionPath::Chunked, 0, 1));
+        assert!(speculative_session_accepts(AttentionPath::Chunked, 7, 2));
+        assert!(speculative_session_accepts(AttentionPath::Legacy, 0, 1));
+        assert!(!speculative_session_accepts(AttentionPath::Legacy, 1, 1));
+        assert!(!speculative_session_accepts(AttentionPath::Legacy, 0, 2));
     }
 }
 

@@ -16,8 +16,15 @@ from tools.metrics import require
 from tools.runner import capture, clock, freeze, launch, pins, snapshot
 from tools.validate import HOME, digest, lines, read, utc, validate, write
 
-LEAVE_FREE = 2 * 1024**3
+# Beside the model and its lanes, a process can hold the prediction head and the scratch of
+# eight prompt blocks that share weight expansions. Every process waits for the same room.
+HEAD_BYTES = 840_000_000
+PROMPT_BYTES = 810_000_000
+LEAVE_FREE = 1024**3
 SHORT = 10_000
+# From 90,000 tokens the current version shares expansions between eight blocks. The pilot
+# checks that path with the largest allocation before the long schedule starts.
+LONG = 110_000
 
 
 def capacity_of(study):
@@ -120,16 +127,18 @@ def inputs(work):
 # Unscored check -------------------------------------------------------------
 
 def pilot(work):
-    """Run every build once at 10K. Check the output and record its effective settings."""
+    """Run every build once at 10K and the served one at 110K. Check outputs and record the effective settings."""
     lanes = inputs(work)
     builds = read(work / "builds.json")
     base = clock(), time.time_ns()
     log = {}
-    for shape, study in (("single", "individual"), ("parallel", "scale"), ("served", "served")):
+    for shape, study, size in (("single", "individual", SHORT), ("parallel", "scale", SHORT),
+                               ("served", "served", SHORT), ("served", "served", LONG)):
         for arm, engine in builds["engines"][shape].items():
-            lane = lanes[study, f"code-{SHORT}-lane1"]
+            name = f"{shape}-{arm}-{size // 1000}k"
+            lane = lanes[study, f"code-{size}-lane1"]
             source = work / "source" / study
-            folder = work / "pilot" / f"{shape}-{arm}"
+            folder = work / "pilot" / name
             folder.mkdir(parents=True)
             serving = shape == "served"
             write(folder / "job.json", dict(
@@ -137,7 +146,7 @@ def pilot(work):
                 input_files=[str(source / lane["tokens"]["path"])],
                 libraries=[p["path"] for p in engine["libraries"]], configuration=CONFIG, generation=GEN,
                 options={}, explicit=False, decoding="greedy",
-                concurrency=1, context_capacity=capacity_of(study), input_tokens=SHORT, output_tokens=1024,
+                concurrency=1, context_capacity=capacity_of(study), input_tokens=size, output_tokens=1024,
                 mtp=engine["mtp"], draft_depth=engine["draft_depth"], draft_model=engine["draft_model"]))
             time.sleep(REST_S)
             room(work, study, 1)
@@ -153,10 +162,11 @@ def pilot(work):
             require((seen["dispatch"]["speculation"] == "adaptive") == serving,
                     f"{shape} {arm} ran {seen['dispatch']['speculation']} speculation")
             engine["options"] = seen["options"]
-            log[f"{shape}-{arm}"] = dict(
+            log[name] = dict(
                 options=seen["options"], settings=seen.get("settings"),
+                gpu_allocated_bytes=[r["gpu_allocated_bytes"] for r in rows],
                 seconds=[(r["batch_end_ns"] - r["batch_start_ns"]) / 1e9 for r in rows])
-            print(utc(), shape, arm, log[f"{shape}-{arm}"]["seconds"], flush=True)
+            print(utc(), name, log[name]["seconds"], flush=True)
     write(work / "builds.json", builds)
     write(work / "pilot.json", dict(at=utc(), builds_sha256=digest(work / "builds.json"), checks=log))
 
@@ -193,8 +203,8 @@ def prepare(work):
 
 
 def room(work, study, width):
-    """Wait until the lanes fit with two GiB to spare, as in the v0.0.1 study."""
-    need = 9527501120 + width * (capacity_of(study) * 32768 + 52690944) + LEAVE_FREE
+    """Wait until the model, its lanes, the head and the prompt scratch fit with one GiB to spare."""
+    need = 9527501120 + width * (capacity_of(study) * 32768 + 52690944) + HEAD_BYTES + PROMPT_BYTES + LEAVE_FREE
     deadline = clock() + 900_000_000_000
     while True:
         state = capabilities()

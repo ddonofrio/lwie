@@ -16,12 +16,14 @@ The prediction is a shorter request at every length for the ordinary load agains
 
 - [Method](../../benchmarks/results/omnicoder-m5-pro-v3/method.md) and [commands](../../benchmarks/results/omnicoder-m5-pro-v3/reproduce.md)
 - Development note: [preparation](../notes/2026-12-23-second-benchmark-study.md)
-- **Missing.** Every device measurement, and the parallel instrument for the final revision.
+- Parallel driver for later versions: [install.py](../../benchmarks/results/omnicoder-m5-pro-v3/parallel/install.py), written against the prefix reuse branch of pull request #33
+- **Missing.** Every device measurement.
 
 ## History
 
 - 2026-12-23 · Opened with the schedule, limits and report generator frozen before any measurement.
+- 2026-12-23 · The parallel driver was ported and type-checked for the Mac target. The pilot gained one prompt of 110,000 tokens, because the automatic choice of eight shared blocks had no device check. No measurement yet.
 
 ## Next step
 
-Port the parallel instrument once the Qwen3.5 changes are in `main`, then run the pilot and both rounds before the machine is used for Qwen4.
+Once the Qwen3.5 changes are in `main`, run the study tests on that revision, then the pilot and both rounds before the machine is used for Qwen4.

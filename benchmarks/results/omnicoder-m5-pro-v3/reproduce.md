@@ -24,7 +24,7 @@ out=$(mktemp -d)
 
 Start once the Qwen3.5 changes are in `main` and the machine is free. `CURRENT` is the full revision under test. `MODEL` and `HEADFILE` are the target model and the standalone prediction head of the v0.0.1 study. `WORK` must be on their APFS volume and outside the home folders, because the manifests record absolute paths.
 
-The parallel instrument patches the sources of the version it measures. Port the [v0.0.1 installer](../omnicoder-m5-pro-v2/parallel/install.py) to the final revision as `parallel/install.py` in this folder first. The build stops until that file exists.
+The parallel instrument patches the sources of the version it measures. The [installer](parallel/install.py) applies the published v0.0.1 driver with the few lines that later versions need, and stops when a source line that it edits has changed. Run the study tests on the revision under test first. They apply the installer to it.
 
 ```sh
 export WORK=$(mktemp -d /private/tmp/lwie.XXXXXXXX)
@@ -38,7 +38,7 @@ alone "$BENCHPY" -B "$PROTO/run.py" "$WORK" prepare
 alone "$BENCHPY" -B "$PROTO/run.py" "$WORK" measure
 ```
 
-The [build](protocol/build.sh) makes both versions with the same compiler and records every hash. The pilot runs each build once at 10K, checks its output and records its effective settings. `prepare` freezes the manifests. `measure` continues after the last finished process when it starts again.
+The [build](protocol/build.sh) makes both versions with the same compiler and records every hash. The pilot runs each build once at 10K, and the ordinary load at 110K, checks the outputs and records the effective settings and the Metal allocation. The long run is the first device check of eight shared prompt blocks as served. `prepare` freezes the manifests. `measure` continues after the last finished process when it starts again.
 
 ## Publish
 

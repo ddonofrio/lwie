@@ -15,7 +15,9 @@ The study keeps the inputs, capacities, output budget, clocks, reference outputs
 
 The first three rows use the same settings, so their differences come from the engines. The last row shows what an application gets without choosing options. It covers the 10K to 110K coding prompts.
 
-The current version finds a prediction head beside the model and behind links. The MTP-off and fixed-depth arms therefore read an APFS clone of the model in a folder without one. Prefix reuse stays off in every arm, and the adapter must report zero cache hits, so the reset visit processes its whole prompt.
+The current version finds a prediction head beside the model and behind links. The MTP-off and fixed-depth arms therefore read an APFS clone of the model in a folder without one. Prefix reuse stays off in every arm, so the reset visit processes its whole prompt. The single-request adapter reports the positions it reused, and the pilot requires zero. The parallel driver keeps no prefix copy.
+
+Prompt blocks share weight expansions as the module selects: four blocks up to 90,000 tokens and eight from there. A process starts when the available memory covers the model, its lanes, the prediction head and that scratch, with 1 GiB to spare.
 
 ## Reused values and control points
 

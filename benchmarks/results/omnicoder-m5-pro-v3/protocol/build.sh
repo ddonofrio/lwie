@@ -14,7 +14,6 @@ test -z "$(ls -A "$WORK")"
 # The manifests keep absolute paths, and the release refuses paths of a home folder.
 case "$WORK" in /Users/*|/home/*) echo "Choose WORK outside the home folders" >&2; exit 1;; esac
 test "$(git -C "$REPO" rev-parse "$CURRENT^{commit}")" = "$CURRENT"
-test -f "$HERE/../parallel/install.py" || { echo "Port the parallel instrument to $CURRENT first" >&2; exit 1; }
 unset CARGO_TARGET_DIR LWIE_FIRST_PROJECTION_CACHE LWIE_PAIRED_SAMPLING || true
 export LWIE_SRC="$REPO"
 

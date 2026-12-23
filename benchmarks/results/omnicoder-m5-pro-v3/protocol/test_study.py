@@ -1,7 +1,10 @@
 """Check the schedule, the resumable execution and the joined values without a device."""
 
 import contextlib
+import importlib.util
 import io
+import subprocess
+import tarfile
 import tempfile
 import unittest
 from collections import Counter
@@ -177,6 +180,28 @@ class SlowMachine(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             summary, _ = summarize_all(build(Path(tmp), slow_controls=1.1), read(HOME / "schemas/figures-v1.json"))
         self.assertFalse(summary["machine_unchanged"])
+
+
+class ParallelDriver(unittest.TestCase):
+    """The installer fits the sources of the checked-out version, the one that a merge would measure."""
+
+    @unittest.skipUnless((ROOT / "modules/apple-m5-pro/qwen3.5/compute/src/native_prefix.rs").is_file(),
+                         "The installer targets versions with prefix reuse")
+    def test_installs_into_this_version(self):
+        path = ROOT / "benchmarks/results/omnicoder-m5-pro-v3/parallel/install.py"
+        spec = importlib.util.spec_from_file_location("current_install", path)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        with tempfile.TemporaryDirectory() as tmp, contextlib.redirect_stdout(io.StringIO()):
+            tree = Path(tmp) / ("0" * 40)
+            tree.mkdir()
+            data = subprocess.check_output(["git", "-C", ROOT, "archive", "HEAD", "modules", "sdk"])
+            with tarfile.open(fileobj=io.BytesIO(data)) as archive:
+                archive.extractall(tree, filter="data")
+            module.install(tree)
+            metal = (tree / "modules/apple-m5-pro/qwen3.5/plugin/src/metal.rs").read_text()
+        self.assertIn("load_sequences(reader, len, s.context, s.sequences)", metal)
+        self.assertEqual(metal.count("self.batch(input, max, emit)"), 1)
 
 
 class Readme(unittest.TestCase):
