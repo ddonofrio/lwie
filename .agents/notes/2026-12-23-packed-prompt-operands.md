@@ -8,4 +8,6 @@ Two layouts exist because memory decides. Short prompts give each further block 
 
 Sharing is on by default, because the maintainer asks that whatever improves is. The kernels that lost are removed, and commit 1b45e0c keeps them.
 
+The peer review found no output defect. It asked for the module setting `prefill_shared_blocks`, a check that no projection leaves the shared route, and a count that respects the memory allowance.
+
 Lessons for the next measurement: macOS CI compiles the Metal source but its GPU cannot build these pipelines. A prompt timed after a long generation gives a biased time, so every timed prompt follows the same untimed one.

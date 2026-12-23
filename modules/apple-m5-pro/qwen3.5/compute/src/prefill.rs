@@ -902,7 +902,7 @@ pub(crate) enum Turn {
 /// FP16 bytes of a layer's tensors beside the first feed-forward one, which
 /// uses W: two feed-forward tensors, QKV, Z and the output projection.
 #[cfg(feature = "prefill-fp16")]
-const LAYER_BANK_BYTES: usize = 2 * HIDDEN * (2 * INTERMEDIATE + QKV + 2 * HIDDEN);
+pub(crate) const LAYER_BANK_BYTES: usize = 2 * HIDDEN * (2 * INTERMEDIATE + QKV + 2 * HIDDEN);
 
 /// The memory with which the blocks of a prompt share expansions.
 #[cfg(feature = "prefill-fp16")]
