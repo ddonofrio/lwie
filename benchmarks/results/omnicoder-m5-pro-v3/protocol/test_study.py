@@ -1,0 +1,192 @@
+"""Check the schedule, the resumable execution and the joined values without a device."""
+
+import contextlib
+import io
+import tempfile
+import unittest
+from collections import Counter
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
+
+import run
+from analyze import Index, summarize_all
+from publish import replace_section
+from rehearse import FASTER, build
+from study import (CANDIDATE, CONTROLS, PAST, ROUNDS, SERVED, SPARES, STOCK, STUDIES, Study, groups, process_count,
+                   round_events)
+from tools.metrics import require
+from tools.validate import HOME, read
+
+SHORT = "code-10000-1024-x1"
+ROOT = Path(__file__).resolve().parents[4]
+
+
+class Schedule(unittest.TestCase):
+    def test_one_round_launches_only_lwie(self):
+        events = list(round_events(1))
+        self.assertEqual(len(events), process_count())
+        self.assertEqual(process_count(), 55)
+        self.assertNotIn(STOCK, {e["engine"].removesuffix("-mtp") for _, e in events})
+
+    def test_past_version_runs_at_the_control_points_only(self):
+        seen = {(o, e["case_id"]) for o, e in round_events(1) if e["engine"].startswith(PAST)}
+        self.assertEqual(seen, {(k, case) for k, names in CONTROLS.items() for case in names})
+
+    def test_second_round_reverses_the_first(self):
+        orders = []
+        for i in (1, 2):
+            found = {}
+            for owner, e in round_events(i):
+                key = "individual" if owner == "served" else owner, e["case_id"]
+                found.setdefault(key, []).append(e["engine"])
+            orders.append(found)
+        self.assertEqual(orders[0], {k: v[::-1] for k, v in orders[1].items()})
+
+    def test_trials_are_unique(self):
+        ids = Counter((o, e["trial_id"]) for i in range(1, ROUNDS + SPARES + 1) for o, e in round_events(i))
+        self.assertEqual(set(ids.values()), {1})
+
+
+class Host:
+    """Stand in for the ledgers and the launcher. `fate` names the outcome of each process."""
+
+    def __init__(self, fate=lambda owner, ev: "completed"):
+        self.fate, self.rows, self.launched = fate, {k: [] for k in STUDIES}, []
+
+    def ledger(self, bundle):
+        host = self
+
+        class Fake:
+            started = {(r["trial_id"], r["visit"]): r for r in host.rows[bundle.key]}
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_):
+                pass
+
+            def recover(self):
+                pass
+
+            def decide(self, *_):
+                pass
+        return Fake()
+
+    def launch(self, bundle, ledger, ev, refs, base):
+        outcome = self.fate(bundle.key, ev)
+        require(outcome != "stop", "Operator stop")
+        self.launched.append((bundle.key, ev["case_id"], ev["engine"], ev["iteration"]))
+        self.excluded = outcome == "noisy"
+        pair = [dict(ev, run_id=f"{ev['trial_id']}-{v}", visit=v, excluded=False, exclusion_reason=None, error=None,
+                     status="completed" if outcome == "noisy" else outcome) for v in ("first", "reset")]
+        self.rows[bundle.key] += [dict(r, excluded=self.excluded) for r in pair]
+        return pair
+
+    def execute(self):
+        with tempfile.TemporaryDirectory() as tmp, contextlib.redirect_stdout(io.StringIO()):
+            root = Path(tmp)
+            (root / "experiments").mkdir()
+            bundles = {}
+            for k in STUDIES:
+                (root / k).mkdir()
+                (root / k / "runs.jsonl").write_text("")
+                for name in ("host.json", "after.json"):
+                    (root / k / name).write_text("{}")
+                bundles[k] = SimpleNamespace(key=k, sha=k, root=root / k, p=dict(rest_s=0, exclusion_rules=dict(noise="")),
+                                             cases={c: dict(concurrency=1) for _, c, _ in groups()},
+                                             directory=lambda row, k=k: root / k)
+            with (patch.object(run, "prepare", lambda work: bundles), patch.object(run, "Ledger", self.ledger),
+                  patch.object(run, "validate", lambda b: list(self.rows[b.key])), patch.object(run, "pins", lambda b: {}),
+                  patch.object(run, "room", lambda *a: None), patch.object(run, "launch", self.launch),
+                  patch.object(run, "exclusion", lambda a, b: "noise" if self.excluded else None)):
+                run.execute(root)
+            return (root / "complete.json").exists()
+
+
+class Execution(unittest.TestCase):
+    def test_quiet_run_needs_two_rounds(self):
+        host = Host()
+        self.assertTrue(host.execute())
+        self.assertEqual(len(host.launched), ROUNDS * process_count())
+
+    def test_noisy_process_repeats_its_whole_case_once(self):
+        host = Host(lambda o, e: "noisy" if (o, e["case_id"], e["engine"], e["iteration"]) == ("served", SHORT, SERVED, 1)
+                    else "completed")
+        host.execute()
+        extra = host.launched[ROUNDS * process_count():]
+        self.assertEqual({(c, i) for _, c, _, i in extra}, {(SHORT, 3)})
+        self.assertEqual({a for _, _, a, _ in extra}, {CANDIDATE, CANDIDATE + "-mtp", PAST, PAST + "-mtp", SERVED})
+
+    def test_divergent_output_completes_its_round(self):
+        host = Host(lambda o, e: "mismatch" if e["case_id"] == SHORT else "completed")
+        host.execute()
+        self.assertEqual(len(host.launched), ROUNDS * process_count())
+
+    def test_resume_skips_finished_processes(self):
+        host = Host(lambda o, e: "stop" if len(host.launched) == 20 else "completed")
+        with self.assertRaisesRegex(ValueError, "Operator stop"):
+            host.execute()
+        host.fate = lambda o, e: "completed"
+        host.execute()
+        self.assertEqual(len(host.launched), len(set(host.launched)))
+        self.assertEqual(len(host.launched), ROUNDS * process_count())
+
+    def test_three_failures_in_a_row_stop_the_run(self):
+        host = Host(lambda o, e: "failed")
+        with self.assertRaisesRegex(ValueError, "Three processes"):
+            host.execute()
+        self.assertEqual(len(host.launched), 3)
+
+
+class Values(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.folder = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(cls.folder.cleanup)
+        cls.bundles = build(Path(cls.folder.name))
+        cls.definition = read(HOME / "schemas/figures-v1.json")
+        cls.summary, _ = summarize_all(cls.bundles, cls.definition)
+
+    def test_controls_pass_on_the_same_machine(self):
+        self.assertTrue(self.summary["machine_unchanged"])
+        self.assertEqual(len(self.summary["controls"]), 48)
+
+    def test_known_speedup_is_recovered(self):
+        change = Index(self.summary).change("individual", SHORT, CANDIDATE, PAST, "total_ns")
+        self.assertAlmostEqual(change, FASTER - 1, delta=0.01)
+
+    def test_published_values_stay_unchanged(self):
+        source = read(HOME / "results/omnicoder-m5-pro-v2/data/results/summary.json")["results"]
+        row = next(r for r in source if (r["case_id"], r["engine"], r["visit"]) == (SHORT, "llama", "first"))
+        value = Index(self.summary).value("individual", SHORT, STOCK, "total_ns")
+        self.assertEqual(value, row["stats"]["total_ns"].get("estimate", row["stats"]["total_ns"]["median"]))
+
+    def test_divergent_output_leaves_the_values(self):
+        rows = [r for r in self.summary["results"] if r["diagnostic"]]
+        self.assertTrue(rows)
+        self.assertTrue(all(not r["stats"] for r in rows))
+
+    def test_frozen_manifests_follow_the_schedule(self):
+        for key, bundle in self.bundles.items():
+            self.assertEqual(Study(bundle.root).key, key)
+
+
+class SlowMachine(unittest.TestCase):
+    def test_slower_control_points_fail(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            summary, _ = summarize_all(build(Path(tmp), slow_controls=1.1), read(HOME / "schemas/figures-v1.json"))
+        self.assertFalse(summary["machine_unchanged"])
+
+
+class Readme(unittest.TestCase):
+    def test_only_the_performance_section_changes(self):
+        text = (ROOT / "README.md").read_text(encoding="utf-8")
+        new = replace_section(text, "## Performance\n\nNew.\n")
+        self.assertEqual(new.split("## Performance\n")[0], text.split("## Performance\n")[0])
+        self.assertTrue(new.endswith(text[text.index("\n## Try a local model\n"):]))
+        self.assertIn("\nNew.\n\n## Try a local model\n", new)
+
+
+if __name__ == "__main__":
+    unittest.main()

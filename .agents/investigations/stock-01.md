@@ -32,4 +32,4 @@ The entry is Inconclusive as a whole because the per-comparison decisions are mi
 
 ## Next step
 
-Repeat the cells above 20K with eight matched rounds on an idle M5 Pro before claiming a speedup there. Reopen with a new ID for each new LWIE version or stock revision. [PARALLEL-01](parallel-01.md), [PARITY-01](parity-01.md), [ENERGY-01](energy-01.md) and [MTP-01](mtp-01.md) follow findings of this study.
+Repeat the cells above 20K with eight matched rounds on an idle M5 Pro before claiming a speedup there. Reopen with a new ID for each new LWIE version or stock revision. [PARALLEL-01](parallel-01.md), [PARITY-01](parity-01.md), [ENERGY-01](energy-01.md) and [MTP-01](mtp-01.md) follow findings of this study. [STOCK-02](stock-02.md) repeats it on a later version.

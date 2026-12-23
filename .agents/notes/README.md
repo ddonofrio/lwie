@@ -65,3 +65,4 @@ Add the note and its index entry with the change. Preserve previous decisions an
 - [Add the scalar reference for int8 prompt operands](2026-12-23-int8-operand-reference.md)
 - [Apply the output rule to the Splash verdicts](2026-12-23-splash-output-rule.md)
 - [Divide agent development by role](2026-12-23-agent-roles.md)
+- [Prepare the benchmark report that follows v0.0.1](2026-12-23-second-benchmark-study.md)
