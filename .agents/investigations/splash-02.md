@@ -26,6 +26,7 @@ FP16 prefill expands each Q8_0 tensor into a device buffer per block, about 28 G
 - 2026-12-23 · A review of [pull request 32](https://github.com/ddonofrio/lwie/pull/32) tightened the protocol: an unchanged control arm, eight matched rounds, sampled fixtures and Metal allocation. It also set the consequence of a 02a result that is not bit-equal and raised the scope question below.
 - 2026-12-23 · macOS CI compiled the kernel source. Its GPU could not build the pipelines, so the scalar comparison waits for the M5 Pro. The output comparison now covers 1,024 tokens and runs apart from the timing.
 - 2026-12-23 · The maintainer asked for a verdict per prompt length and for better approaches before any rejection. The checks now cover prompts from 256 tokens and blocks from 64 positions.
+- 2026-12-23 · On the M5 Pro both kernels matched the scalar references in the three layouts, after a fix to the test's own FP16 decoder.
 
 ## Next step
 

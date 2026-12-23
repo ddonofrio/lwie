@@ -10,4 +10,6 @@ The peer review found no defect in the kernels and asked for a stricter measurin
 
 The multi-token prediction work ([issue 27](https://github.com/ddonofrio/lwie/issues/27)) reported two lessons that the protocol adopts: compare sampled outputs of about 1,000 tokens at 10K, and time prompts in processes that generate no long text, each after the same untimed run.
 
+The first run on the M5 Pro failed in the test itself: it read an FP16 NaN with the decoder of weight scales, which covers finite values only. With a complete decoder in the test, both kernels match the scalar references in the three layouts.
+
 Open work: every measurement on the Apple M5 Pro. The product rates come first because they can refute the int8 variant without a model. Output equality on the greedy and sampled fixtures then decides the scope, length by length: a choice that wins only at some prompt lengths is selected there.

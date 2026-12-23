@@ -5,7 +5,7 @@ use super::*;
 use crate::{
     int8_operands::{dot, quantize, GROUP},
     native_encoder::raw,
-    q8::{half_to_f32, Q8_BYTES, Q8_VALUES},
+    q8::{Q8_BYTES, Q8_VALUES},
 };
 
 const NAMES: [(&str, u32); 8] = [
@@ -27,6 +27,14 @@ const INT8_UP: usize = 7;
 fn report(line: &str) {
     use std::io::Write;
     let _ = writeln!(io::stderr(), "PREFILL_OPERANDS {line}");
+}
+
+/// The Q8_0 scale decoder covers finite values. The test inputs hold a NaN.
+fn half_to_f32(value: u16) -> f32 {
+    if value >> 10 & 31 == 31 {
+        return f32::from_bits(u32::from(value & 0x8000) << 16 | 0x7f80_0000 | u32::from(value & 1023) << 13);
+    }
+    crate::q8::half_to_f32(value)
 }
 
 struct Random(u32);
