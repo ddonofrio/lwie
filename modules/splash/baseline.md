@@ -4,7 +4,7 @@
 
 These figures bound every candidate. They combine tensor shapes from the [binder](../apple-m5-pro/qwen3.5/compute/src/qwen35.rs) with timings from the [v0.0.1 report](../../benchmarks/results/omnicoder-m5-pro-v2/report.md). The device was an M5 Pro with a 16-core GPU and 24 GiB. Apple states up to 307 GB/s of memory bandwidth for M5 Pro ([announcement](https://www.apple.com/newsroom/2026/03/apple-debuts-m5-pro-and-m5-max-to-supercharge-the-most-demanding-pro-workflows/)).
 
-**All derived values are estimates.** Confirm each with `LWIE_STEP_PROFILE=stages` or `LWIE_PREFILL_PROFILE=stages` ([profile modes](../apple-m5-pro/qwen3.5/compute/src/native_hybrid.rs)) before relying on it.
+**All derived values are estimates.** Confirm each with [the measurements below](#the-first-three-measurements), which use the engine's [profile modes](../apple-m5-pro/qwen3.5/compute/src/native_hybrid.rs), before relying on it.
 
 ## Bytes one token reads
 
@@ -51,10 +51,68 @@ Prompt work is bounded by arithmetic and by operand traffic inside the product, 
 
 ## The first three measurements
 
-Run these on the M5 Pro before any candidate. They cost minutes and decide two verdicts.
+Measurements 1 and 2 decide [SPLASH-07](weight-layout.md) and [SPLASH-03](kv-cache.md) and size [SPLASH-02a](prefill.md). They belong to issue [#29](https://github.com/ddonofrio/lwie/issues/29) and wait for the device. Take them on `main` after issues [#23](https://github.com/ddonofrio/lwie/issues/23), [#27](https://github.com/ddonofrio/lwie/issues/27), [#28](https://github.com/ddonofrio/lwie/issues/28) and [#30](https://github.com/ddonofrio/lwie/issues/30), because those change the times. Measurement 3, the FP16 and int8 `matmul2d` rates that decide [SPLASH-02b](prefill.md), belongs to issue #28.
 
-1. **Decode stages.** Run a 10K greedy request with `LWIE_STEP_PROFILE=alternate`. For each `multiply_<rows>x<columns>` stage divide the packed bytes by the stage time. Report GB/s per projection family. This decides [SPLASH-07](weight-layout.md).
-2. **Prompt stages.** Run a 10K prompt with `LWIE_PREFILL_PROFILE=stages`. Report the shares of `stage_weights_*`, `stage_inputs_*` and `multiply_*`. This sizes [SPLASH-02a](prefill.md).
-3. **Product rate.** Time one `matmul2d` kernel over synthetic operands in FP16 and in int8 at the feed-forward shapes. Report multiply-adds per second for both. This decides [SPLASH-02b](prefill.md).
+### Instruments
 
-The profile modes add command boundaries, so use them for shares and use the unprofiled request for totals.
+| Figure | Instrument | Why |
+| --- | --- | --- |
+| Read rate per projection family | [`measure_multi_position_projections_in_place`](../apple-m5-pro/qwen3.5/compute/src/spec_q8_check.rs), pass `Base` | Runs every tensor of a family with the plain step's kernel in one command buffer. It separates the recurrent and attention projections, which share a kernel and shapes. |
+| Shares of a plain step | `LWIE_STEP_PROFILE=alternate` | Whole and split steps take turns. Their difference prices the command boundaries, which [stage_profile.py](../../scripts/stage_profile.py) subtracts. |
+| Shares of a prompt | `LWIE_PREFILL_PROFILE=stages`, with `coarse` as the unsplit control | Prompt stages last milliseconds, so the boundaries weigh little. |
+
+The step profile adds all layers of a shape together. A 4,096 × 4,096 product lasts about 70 µs by estimate, so the cost of a command boundary can move its rate by more than the 5% that the decision needs. The family rates therefore decide SPLASH-07 and the step profile checks them. The plain step is measured with `mtp_head=off`. The profile covers plain steps only, so its shares describe that path and the served default, which drafts, needs its own measurement.
+
+### Decision rules, fixed before the run
+
+- **SPLASH-07.** Close it if the recurrent and attention families both reach 95% of the feed-forward rate, whatever the level, because a new order then has nothing to recover. Otherwise open the experiment if either reads below 230 GB/s. Any other result leaves it postponed with the measured bound. Both processes must agree.
+- **SPLASH-03.** Close it if the `attention` stage, the only one that reads the cache, takes under 10% of a plain step at 100K. Otherwise it stays postponed with the measured share.
+- **SPLASH-02a.** Record the share of weight staging. Under 2% of prompt time refutes 02a.
+
+### Commands
+
+Use an idle M5 Pro with the service and other inference stopped. Set `MODEL` to OmniCoder-9B Q8_0, and `IDS_10K` and `IDS_100K` to the ID arrays of the 10K and 100K code prompts, all as absolute paths. Run from the repository root, one command at a time.
+
+```sh
+unset CARGO_TARGET_DIR LWIE_MODULE_PATH LWIE_PROFILE_DIR LWIE_STEP_PROFILE LWIE_PREFILL_PROFILE
+OUT="$HOME/lwie-stage-profile-$(git rev-parse --short HEAD)"
+MODULE="$PWD/target/release/liblwie_module_qwen35.dylib"
+COMPUTE=modules/apple-m5-pro/qwen3.5/compute/Cargo.toml
+mkdir -p "$OUT"
+{ git rev-parse HEAD; git status --short; sw_vers; pmset -g batt; pmset -g therm; sysctl vm.swapusage; shasum -a 256 "$IDS_10K" "$IDS_100K"; } > "$OUT/host.txt"
+
+cargo build --release --locked --workspace
+cargo build --release --locked -p lwie --example benchmark
+cargo test --release --locked --manifest-path "$COMPUTE" --lib --no-run
+python3 scripts/stage_profile.py job "$MODEL" "$MODULE" "$IDS_10K" 257 > "$OUT/decode-10k.json"
+python3 scripts/stage_profile.py job "$MODEL" "$MODULE" "$IDS_100K" 129 > "$OUT/decode-100k.json"
+python3 scripts/stage_profile.py job "$MODEL" "$MODULE" "$IDS_10K" 1 > "$OUT/prompt-10k.json"
+
+# 1. Family rates, two processes.
+for n in 1 2; do
+  LWIE_TEST_GGUF="$MODEL" cargo test --release --locked --manifest-path "$COMPUTE" --lib measure_multi_position_projections_in_place -- --ignored --test-threads=1 --nocapture > "$OUT/families-$n.log" 2>&1
+  python3 scripts/stage_profile.py families "$OUT/families-$n.log"
+done
+
+# 2. Plain steps at 10K and 100K.
+for size in 10k 100k; do
+  LWIE_STEP_PROFILE=alternate target/release/examples/benchmark < "$OUT/decode-$size.json" > "$OUT/decode-$size.out" 2> "$OUT/decode-$size.log"
+  python3 scripts/stage_profile.py decode "$OUT/decode-$size.log"
+done
+
+# 3. The 10K prompt: unprofiled, unsplit and split.
+target/release/examples/benchmark < "$OUT/prompt-10k.json" > "$OUT/prompt-10k.out"
+for mode in coarse stages; do
+  LWIE_PREFILL_PROFILE=$mode target/release/examples/benchmark < "$OUT/prompt-10k.json" > "$OUT/prompt-$mode.out" 2> "$OUT/prompt-$mode.log"
+  python3 scripts/stage_profile.py prompt "$OUT/prompt-$mode.log"
+done
+```
+
+Each benchmark process serves its request twice, before and after reset. The runs take about 8 minutes by estimate from the v0.0.1 times, of which the 100K prompts take about 4. Reserve 20 minutes with the builds.
+
+Accept the run when these hold. Otherwise report the figure without a verdict.
+
+- `spread` of each family is at most 1%, one fifth of the 5% that separates the outcomes.
+- The step profile ranks the families as the family rates do, once `boundary_part` is considered.
+- The output IDs in `decode-10k.out` begin with the reference IDs of the prompt.
+- The wall time of the split prompt is within 5% of the unprofiled `prefill_end_ns - prefill_start_ns`.

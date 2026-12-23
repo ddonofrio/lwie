@@ -19,7 +19,8 @@ The cache reader moves about 245 GB/s by estimate, so halving the bytes bounds t
 ## History
 
 - 2026-12-23 · Opened from the Splash study with the record written before implementation.
+- 2026-12-23 · Protocol prepared for issue #29. No device run yet.
 
 ## Next step
 
-Postponed. Take the attention stage share at 100K. The question closes as Rejected if attention stages are under 10% of a token. Reopen for memory when several long sequences must share 24 GiB.
+Postponed. Take the attention stage share at 100K with the [prepared protocol](../../modules/splash/baseline.md#commands), on `main` after issues #23, #27, #28 and #30. The question closes as Rejected if attention stages are under 10% of a token. Reopen for memory when several long sequences must share 24 GiB.

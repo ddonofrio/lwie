@@ -46,7 +46,7 @@ Both figures are estimates. The per-family rate is unknown until the stage profi
 | Inputs | The 10K code prompt of the v0.0.1 report, greedy, 1,024 output tokens, plain and MTP. |
 | Invariants | Token IDs equal in greedy mode. Same reduction order per row, so logits are bit-equal. Resident memory unchanged. |
 | Falsifier | The stage profile shows the interleaved families within 5% of the feed-forward rate. Then the mechanism has nothing to recover. |
-| Measurement | `LWIE_STEP_PROFILE=alternate`, bytes per `multiply_*` stage divided by stage time. Then eight matched rounds of unprofiled generation. |
+| Measurement | Read rate of each family in one command buffer, checked against `LWIE_STEP_PROFILE=alternate`, under the [rules fixed before the run](baseline.md#decision-rules-fixed-before-the-run). Then eight matched rounds of unprofiled generation. |
 | Decision | Analysis stage. Postponed until the stage profile exists. Reopen if a family reads below 230 GB/s, or when a 4-bit format arrives with a Qwen4 module, where planes are required. |
 
 ## Implementation plan if the measurement opens it
