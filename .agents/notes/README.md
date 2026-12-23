@@ -73,6 +73,6 @@ Add the note and its index entry with the change. Preserve previous decisions an
 - [Serve embeddings with a prediction head loaded](2026-12-23-embeddings-with-head.md)
 - [Combine the padded prompt tail with shared expansions](2026-12-23-padded-tail-shared.md)
 - [Use FP16 prompt blocks from 33 tokens](2026-12-23-fp16-short-prompts.md)
-- [Keep the faster short routes for embeddings only](2026-12-23-short-routes-embeddings.md)
+- [Keep the faster short routes for embeddings only, with generation equal to main](2026-12-23-short-routes-embeddings.md)
 - [Serve multi-token prediction in the standard build](2026-12-23-serve-mtp.md)
 - [Run prompts and short outputs as plain steps with a head loaded](2026-12-23-mtp-review.md)

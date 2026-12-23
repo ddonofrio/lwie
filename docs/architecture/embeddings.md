@@ -106,7 +106,7 @@ The [plugin](../../modules/apple-m5-pro/qwen3.5/plugin/src/lib.rs) reports 4,096
 2. turns the sampler off, because an active sampler disables two fast prompt routes, and applies the session controls that generation applies. Generation sets its own sampler on every request,
 3. resets, runs `hidden` and emits the vector for each input, and stops when the callback returns false.
 
-A loaded [prediction head](../../modules/apple-m5-pro/qwen3.5/plugin/README.md#multi-token-prediction) takes no part in an embedding. The prompt runs as a generation prompt does, and the head starts over after the next one. The [results](#results) predate the head, and its [device check](../../modules/apple-m5-pro/qwen3.5/compute/DEVELOPMENT.md#check-the-hidden-state-for-embeddings) is pending.
+A loaded [prediction head](../../modules/apple-m5-pro/qwen3.5/plugin/README.md#multi-token-prediction) takes no part in an embedding. The head starts over after the next generation prompt. A [device check](../../modules/apple-m5-pro/qwen3.5/compute/DEVELOPMENT.md#check-the-hidden-state-for-embeddings) alternates embeddings and drafted generations and passes.
 
 ## Scheduling and isolation
 
@@ -175,6 +175,8 @@ The speed comparison is indicative. LWIE ran through the SDK and llama.cpp over 
 | 8,192 | 5,470 | 8,582 |
 | 10,000 | 6,923 | 10,779 |
 | 32,768 | 24,158 | 41,478 |
+
+At `a0ad3c1`, the final revision, 24, 300, 301 and 2,900 IDs gave at least 0.9999983, with a maximum difference of 3.8e-4. Generation equalled `main` in 28 of 28 requests of up to 1,024 output tokens.
 
 The remaining results are from `ee2c427`.
 

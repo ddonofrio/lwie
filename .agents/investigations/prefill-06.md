@@ -1,6 +1,6 @@
 # PREFILL-06 · Shorten the time of short prompts
 
-**Status.** Open · **Stage.** Prototype · **Scope.** Prompts below about 1,000 positions, Qwen3.5 on Apple M5 Pro · **Opened.** 2026-12-23
+**Status.** Confirmed · **Stage.** Used by default · **Scope.** Prompts below about 1,000 positions, Qwen3.5 on Apple M5 Pro · **Opened.** 2026-12-23
 
 ## Reason
 
@@ -63,7 +63,8 @@ An encoder that also feeds the MTP head runs 2 to 16 IDs on its former route. Th
   At `31b17eb` eight more requests of 300 to 10,000 IDs equalled `main`. The padded tail is the probable cause at `31b17eb`; it was not isolated.
 - 2026-12-23 · Cosine similarity against llama.cpp at `d4cbd93`: at least 0.9999993 at 16, 33, 64, 128, 200, 256 and 512 IDs.
 - Raw data: `.build/embeddings-evidence` on the measuring machine.
-- **Missing.** The output comparison for the final routes, where only embeddings take the ones that round differently.
+- 2026-12-23 · Final routes at `a0ad3c1`, with the prediction head: 28 of 28 requests equal `main` in token IDs and bytes, greedy and sampled, for prompts of 2, 5, 8, 13, 16, 17, 32, 48, 63, 96, 127, 170, 205 and 256 IDs and 27,737 output tokens. They include the five that differed before. All 11 device checks pass. The vectors of `hidden` keep a cosine similarity of at least 0.9999995 with the state of a generation prompt at 42 sizes from 17 to 52,000 IDs, and generation is unchanged after each one.
+- **Missing.** At `a0ad3c1` no prompt above 256 IDs was compared with `main`. Its block plan there is the one of `main` by code reading.
 
 ## History
 
@@ -72,7 +73,8 @@ An encoder that also feeds the MTP head runs 2 to 16 IDs on its former route. Th
 - 2026-12-23 · Combined with the shared expansions of SPLASH-02. The padded tail is now one entry of the block list that groups share. The planning and memory layout tests pass on Linux in a copy of the crate; no device check has run.
 - 2026-12-23 · Measured on the device. The FP16 route halves the time from 64 to 256 IDs, so it now begins at 33.
 - 2026-12-23 · Limited to embeddings. The faster routes changed long answers, and the [output rule](../notes/2026-12-23-splash-output-rule.md) asks for equal tokens. An embedding has an approved tolerance instead.
+- 2026-12-23 · Confirmed at `a0ad3c1`. Generation equals `main`, and the embedding routes stay within tolerance.
 
 ## Next step
 
-Repeat the comparison with `main` over 1,024 output tokens at the final revision and the vector checks at 17 IDs or more. Confirm if the output is equal.
+None is required. Reopen it for a route that shortens generation prompts of 17 to 256 IDs with equal tokens, for example a product without weight expansion.
