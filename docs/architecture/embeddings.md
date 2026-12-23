@@ -135,7 +135,7 @@ All open. Use OmniCoder-9B Q8_0, the pinned llama.cpp commit and an idle machine
 | Question | Method | Acceptance |
 | --- | --- | --- |
 | Internal correctness | Compute device tests of step 1 | Bit-identical bytes |
-| Agreement with the reference | `benchmarks/embeddings.py agree` against stock `llama-server --embeddings --pooling last` with the same input IDs, at 16, 512, 4,096 and 32,768 IDs. Both services apply the same normalization | Proposed: cosine similarity at least 0.999 and a reported maximum absolute difference. Maintainer approval required. The prompt path uses FP16 operands and FP16 K/V, so bit equality with an FP32 reference is not expected |
+| Agreement with the reference | `benchmarks/embeddings.py agree` against stock `llama-server --embeddings --pooling last` with the same input IDs, at 16, 512, 4,096 and 32,768 IDs. Both services apply the same normalization | Cosine similarity at least 0.999 and a reported maximum absolute difference, approved by the maintainer on 2026-12-23 before the test. The prompt path uses FP16 operands and FP16 K/V, so bit equality with an FP32 reference is not expected |
 | HTTP fidelity | `POST /v1/embeddings` with `float` and `base64` against the vector of the [SDK example](../../sdk/examples/embeddings.rs) for the same IDs | Base64 bytes identical to the normalized SDK vector. Float values round-trip to the same `f32` |
 | OpenAI client | [`scripts/openai_client.py`](../../scripts/openai_client.py) calls `client.embeddings.create` against the fixture. Repeat the call against the loaded model | Unit-length vectors of 4,096 values |
 | Weight duplication | `device.metal_bytes` from the module status and process footprint after load, after the first generation, and after the first embedding of the same length | No growth beyond the prompt scratch that generation allocates for that length |
@@ -146,12 +146,11 @@ All open. Use OmniCoder-9B Q8_0, the pinned llama.cpp commit and an idle machine
 
 ## Decisions
 
-Settled from the repository's own rules on 2026-12-23:
+Settled on 2026-12-23, the first five from the repository's own rules:
 
 1. **Special tokens in text inputs.** Parse them. The [module criteria](../../modules/DEVELOPMENT.md) require agreement with an independent reference, and llama.cpp parses special spellings in embedding inputs. An embedding input has no conversation roles that a spelling could forge.
 2. **Input format per model.** Raw text with no added tokens, as llama.cpp does for a GGUF without `add_eos_token`. A model profile gains an embedding format when a purpose-trained model needs one.
 3. **Default on.** After qualification. The [first standing order](../../AGENTS.md) admits a default only with device evidence.
 4. **A separate `embeddings` permission.** Keep `auth.inference`. The [project workflow](../../DEVELOPMENT.md) asks for the smallest useful change, and no operator needs the split today.
 5. **Stage 2.** After the mixed-load measurement.
-
-Open for the maintainer: the **tolerance against the reference**, proposed in the table above. The module criteria require that agreement before the test.
+6. **Tolerance against the reference.** Cosine similarity of at least 0.999. The maintainer approved it before any test, as the module criteria require.

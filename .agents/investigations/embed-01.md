@@ -26,7 +26,8 @@ The code reading at `ea92652` predicts that the service is feasible with one cop
 - 2026-12-23 · Opened from issue #23.
 - 2026-12-23 · Moved to Prototype. The host contract shipped in 0.2.0-alpha, off by default, with the analysis and plan. Read from code only; no model was loaded.
 - 2026-12-23 · Implemented in the Qwen3.5 module for 0.3.0-alpha, with the device checks and measurement tools. The stage stays Prototype: no model was loaded.
+- 2026-12-23 · The maintainer approved a cosine similarity of at least 0.999 against llama.cpp, before any test.
 
 ## Next step
 
-Run the [device checks](../../modules/apple-m5-pro/qwen3.5/compute/DEVELOPMENT.md#check-the-hidden-state-for-embeddings), then the [measurements](../../docs/architecture/embeddings.md#measurements-on-apple-m5-pro) on Apple M5 Pro. Confirm only if the vectors agree with the reference within the tolerance the maintainer approves, the weights stay single and idle availability leaves generation within the study's precision. Then turn the service on by default.
+Run the [device checks](../../modules/apple-m5-pro/qwen3.5/compute/DEVELOPMENT.md#check-the-hidden-state-for-embeddings), then the [measurements](../../docs/architecture/embeddings.md#measurements-on-apple-m5-pro) on Apple M5 Pro. Confirm only if the vectors agree with the reference within the approved cosine similarity of at least 0.999, the weights stay single and idle availability leaves generation within the study's precision. Then turn the service on by default.

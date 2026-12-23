@@ -27,7 +27,15 @@ def embed(base, model, ids):
     with post(base + '/v1/embeddings', {'model': model, 'input': ids, 'encoding_format': 'base64'}) as reply:
         body = reply.read()
     elapsed = time.monotonic_ns() - start
-    return base64.b64decode(json.loads(body)['data'][0]['embedding']), elapsed
+    return vector(json.loads(body), len(ids)), elapsed
+
+
+def vector(reply, tokens):
+    """The one vector of a reply that counted exactly the supplied IDs."""
+    counted = reply['usage']['prompt_tokens']
+    if counted != tokens:
+        raise ValueError(f'The service counted {counted} tokens for {tokens} IDs')
+    return base64.b64decode(reply['data'][0]['embedding'])
 
 
 def compare(a, b):
@@ -60,12 +68,12 @@ def agree(args):
         for name, visits in rows.items():
             if visits:
                 record[name + '_ns'] = [ns for _, ns in visits]
-                record[name + '_stable'] = len({vector for vector, _ in visits}) == 1
-        vector = rows['lwie'][0][0]
+                record[name + '_stable'] = len({v for v, _ in visits}) == 1
+        ours = rows['lwie'][0][0]
         if rows['reference']:
-            record.update(compare(vector, rows['reference'][0][0]))
+            record.update(compare(ours, rows['reference'][0][0]))
         if path.resolve() in sdk:
-            record['sdk_identical'] = vector == sdk[path.resolve()]
+            record['sdk_identical'] = ours == sdk[path.resolve()]
         print(json.dumps(record), flush=True)
 
 
