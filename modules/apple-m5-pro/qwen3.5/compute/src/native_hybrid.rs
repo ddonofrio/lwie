@@ -9,14 +9,16 @@ use super::prefill_shared::{Op, Target};
 use crate::prefill::{SharedLayout, Turn};
 
 pub(super) const WORKSPACE_WORDS: usize = 4096 * 12288 * WIDE_CPU_PERCENT as usize / 100;
-pub(super) const MIN_PROMPT: usize = 257;
+const MIN_PROMPT: usize = 257;
+/// FP16 operands win from the first prompt longer than the exact passes.
+const HALF_MIN_PROMPT: usize = 33;
 
-#[cfg(not(test))]
-pub(super) fn min_prompt() -> usize { MIN_PROMPT }
-/// A measurement can move the threshold.
-#[cfg(test)]
-pub(super) fn min_prompt() -> usize {
-    std::env::var("LWIE_TEST_HYBRID_MIN_PROMPT").ok().map_or(MIN_PROMPT, |n| n.parse().unwrap())
+/// Shortest prompt of the hybrid route, with FP16 operands or without.
+pub(super) fn min_prompt(half: bool) -> usize {
+    // A measurement can move the threshold.
+    #[cfg(test)]
+    if let Ok(n) = std::env::var("LWIE_TEST_HYBRID_MIN_PROMPT") { return n.parse().unwrap(); }
+    if half { HALF_MIN_PROMPT } else { MIN_PROMPT }
 }
 const CPU_PERCENT: u32 = 20;
 const WIDE_CPU_PERCENT: u32 = 28;

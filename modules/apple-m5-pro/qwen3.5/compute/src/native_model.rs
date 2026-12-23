@@ -633,15 +633,19 @@ impl NativeModel {
         Ok(())
     }
 
+    #[cfg(feature = "prefill-hybrid")]
+    fn uses_half_operands(&self) -> bool {
+        #[cfg(feature = "prefill-fp16")]
+        { self.half_prefill }
+        #[cfg(not(feature = "prefill-fp16"))]
+        { false }
+    }
+
     #[cfg(feature = "prefill-blocked")]
     fn blocked_wide_width(&self, tokens: usize) -> io::Result<Option<usize>> {
         #[cfg(feature = "prefill-hybrid")]
         if self.hybrid_enabled && tokens >= crate::prefill::MIN_WIDE_HYBRID_PROMPT {
-            #[cfg(feature = "prefill-fp16")]
-            let half = self.half_prefill;
-            #[cfg(not(feature = "prefill-fp16"))]
-            let half = false;
-            return Ok(Some(self.prefill_width.unwrap_or_else(|| crate::prefill::auto_width(tokens, half))));
+            return Ok(Some(self.prefill_width.unwrap_or_else(|| crate::prefill::auto_width(tokens, self.uses_half_operands()))));
         }
         let _ = tokens;
         Ok(None)
@@ -830,7 +834,7 @@ impl NativeModel {
             }
         }
         #[cfg(feature="prefill-hybrid")]
-        if use_blocked && self.hybrid_enabled && tokens.len()>=hybrid::min_prompt() {
+        if use_blocked && self.hybrid_enabled && tokens.len()>=hybrid::min_prompt(self.uses_half_operands()) {
             self.poisoned=true;
             let started=hybrid::host_seconds();
             let mut dense=std::mem::take(&mut self.hybrid_dense);

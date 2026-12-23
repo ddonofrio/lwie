@@ -17,11 +17,12 @@ const SPLIT_TAIL: &str = "LWIE_TEST_SPLIT_PREFILL_TAIL";
 enum Route {
     /// One plain step per position: the reference.
     Serial,
-    /// Prefill blocks with a separate block for the last partial tile.
+    /// The former route: a separate block for the last partial tile, and FP16
+    /// operands from 257 IDs only.
     Split,
-    /// Prefill blocks with one padded tail.
+    /// One padded tail, FP16 operands from 257 IDs only.
     Merged,
-    /// The merged tail with the FP16 operands of longer prompts.
+    /// One padded tail with FP16 operands: the default from 33 IDs.
     MergedHalf,
     /// Exact passes.
     Passes,
@@ -41,14 +42,14 @@ fn load(capacity: usize) -> (NativeModel, Vec<u32>) {
 fn choose(model: &mut NativeModel, route: Route) {
     model.prefill_enabled = route != Route::Serial;
     model.short_prompt = if route == Route::Passes { usize::MAX } else { 0 };
-    env::remove_var(HYBRID_MIN);
+    env::set_var(HYBRID_MIN, if route == Route::MergedHalf { "17" } else { "257" });
     env::remove_var(SPLIT_TAIL);
     if route == Route::Split { env::set_var(SPLIT_TAIL, "1"); }
-    if route == Route::MergedHalf { env::set_var(HYBRID_MIN, "17"); }
 }
 
 fn restore_defaults(model: &mut NativeModel) {
     choose(model, Route::Merged);
+    env::remove_var(HYBRID_MIN);
     model.short_prompt = SHORT_PROMPT;
 }
 
@@ -134,8 +135,8 @@ fn short_prompt_passes_match_plain_steps_bit_for_bit() {
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
-/// The merged tail may round differently. It must keep the IDs and stay as
-/// close to plain steps as the separate tile was. The long sizes end in a
+/// The default may round differently from the former route. It must keep the
+/// IDs and stay as close to plain steps. The long sizes end in a
 /// padded tail after wide blocks: at the full width, and past 49,152.
 #[test]
 #[ignore = "loads OmniCoder and requires exclusive GPU access"]
@@ -143,12 +144,12 @@ fn short_prompt_merged_tail_keeps_the_generated_ids() {
     let (mut model, ids) = load(DEFAULT_CONTEXT);
     let ids = ids.repeat(18);
     let mut failures = Vec::new();
-    for n in [34, 47, 49, 63, 64, 65, 100, 128, 200, 256, 257, 258, 288, 300, 511, 512, 513, 1000, 1026, 2047,
+    for n in [33, 34, 40, 47, 48, 49, 63, 64, 65, 80, 96, 100, 128, 129, 160, 192, 200, 224, 255, 256, 257, 258, 288, 300, 511, 512, 513, 1000, 1026, 2047,
         2050, 2900, 4095, 4096, 6143, 10_000, 49_154, 51_199, 52_000]
     {
         let prompt = &ids[..n];
         let (split, old) = generate(&mut model, Route::Split, prompt, 32);
-        let (merged, new) = generate(&mut model, Route::Merged, prompt, 32);
+        let (merged, new) = generate(&mut model, Route::MergedHalf, prompt, 32);
         let reference = if n <= 513 { hidden(&mut model, Route::Serial, prompt) } else { split.clone() };
         let (before, after) = (cosine(&split, &reference), cosine(&merged, &reference));
         println!("MERGED_TAIL n={n} split_cosine={before:.9} merged_cosine={after:.9} same_ids={}", old == new);
@@ -186,7 +187,7 @@ fn short_prompt_remainders_measure() {
         for live in [1, 2, 3, 4, 6, 8, 12, 15] {
             // One more ID is kept for the token path.
             let n = tiles + live + 1;
-            let result = measure(&mut model, &[Route::Split, Route::Merged], &ids[..n], 7);
+            let result = measure(&mut model, &[Route::Split, Route::MergedHalf], &ids[..n], 7);
             println!("REMAINDER tiles={tiles} live={live} split_ms={:.2} merged_ms={:.2} saved_ms={:.2}",
                 result[0].0[0], result[1].0[0], result[0].0[0] - result[1].0[0]);
         }
