@@ -30,6 +30,8 @@ For wide prompts, [automatic selection](../../modules/apple-m5-pro/qwen3.5/compu
 
 The [prompt attention policy](../../modules/apple-m5-pro/qwen3.5/compute/src/attention_dispatch.rs) can read individual queries or compute [block products](../../modules/apple-m5-pro/qwen3.5/compute/src/prefill_attention_block.metal). The automatic policy selects block products when the last position in the block can see at least 64 keys. Query count, available kernels and layout determine the applicable implementation. This lets longer blocks share work across query rows while smaller inputs keep setup costs low.
 
+A follow-up prompt can [resume after the prefix it shares](../../modules/apple-m5-pro/qwen3.5/plugin/README.md#shared-prompt-prefixes) with the previous request. K/V slots are per position and stay in place. The recurrent states cover the whole sequence, so the session copies them between full blocks and continues the same block schedule from there.
+
 ## Decode reduces traffic per generated token
 
 The [resident schedule](../../modules/apple-m5-pro/qwen3.5/compute/src/forward.rs) encodes the layers in dependency order. A token passes through many kernels. The [native submission](../../modules/apple-m5-pro/qwen3.5/compute/src/native_model.rs) waits for the selected output at the command boundary. Keeping layer dependencies on the GPU saves a host round trip between successive operations.

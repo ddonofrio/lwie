@@ -19,6 +19,20 @@ cargo test --locked --release --lib sampling_chat_format_matches_the_reference_e
 
 The remaining ignored tests target specific models, external fixtures and device conditions. Select each explicitly after checking its requirements. Keep the final newlines of text fixtures intact because token positions depend on every byte.
 
+## Check prompt prefixes
+
+The plan and the encoded blocks have unit tests that need no model. On an idle M5 Pro, set `LWIE_TEST_GGUF` to OmniCoder-9B Q8_0 and `LWIE_MTP_GGUF` to the [prediction head](../../../../benchmarks/omnicoder-mtp.md), then compare a resumed prompt with a whole one bit by bit.
+
+```sh
+cargo test --locked --release --lib a_resumed_prompt_leaves -- --ignored --test-threads=1 --nocapture
+```
+
+Measure the first token of a follow-up prompt through the SDK from the repository root. The arguments are the first prompt's length, the follow-up's length, the outputs and the number of mirrored pairs.
+
+```sh
+cargo run --release -p lwie --example prefix -- MODEL.gguf INPUT.json 10000 10500 64 10
+```
+
 ## Check paired generation defaults
 
 Set `LWIE_TEST_GGUF` to OmniCoder-9B Q8_0. Run the three device checks sequentially on an idle Apple M5 Pro with the standard features.

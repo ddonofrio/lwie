@@ -33,6 +33,11 @@ pub mod mtp;
 #[path = "sequences.rs"]
 pub mod sequences;
 
+// Prompt prefixes kept between requests: the session's half of `crate::prefix`.
+#[cfg(all(feature = "prefill-fp16", feature = "speculative"))]
+#[path = "native_prefix.rs"]
+pub mod prefix;
+
 // Sampling: the session's half of `crate::sample`.
 #[cfg(feature = "sampling")]
 #[path = "native_sampling.rs"]
@@ -113,6 +118,8 @@ pub struct NativeModel {
     blocked_prefill: Option<BlockedPrefill>,
     #[cfg(feature = "speculative")]
     speculation: Option<Speculation>,
+    #[cfg(all(feature = "prefill-fp16", feature = "speculative"))]
+    prefix: prefix::State,
     #[cfg(feature = "sampling")]
     sampling: sampling::State,
     #[cfg(feature = "prefill-blocked")]
@@ -244,6 +251,8 @@ impl NativeModel {
             blocked_prefill: None,
             #[cfg(feature = "speculative")]
             speculation: None,
+            #[cfg(all(feature = "prefill-fp16", feature = "speculative"))]
+            prefix: Default::default(),
             #[cfg(feature = "sampling")]
             sampling: Default::default(),
             #[cfg(feature = "prefill-blocked")]
@@ -664,6 +673,8 @@ impl NativeModel {
     /// can borrow the model. Inactive KV slots need not be cleared.
     pub fn reset(&mut self) -> io::Result<()> {
         self.poisoned = true;
+        #[cfg(all(feature = "prefill-fp16", feature = "speculative"))]
+        self.prefix.clear();
         for range in self.bindings.reset_ranges() {
             buffer_bytes(&mut self.buffers, range.start, range.byte_len)?.fill(0);
         }
@@ -684,8 +695,17 @@ impl NativeModel {
     /// on its positions, each serial step catches it up on its own, in
     /// order, and the head's pending row ends holding the last position's
     /// final normalized hidden state. The trunk's work is the same.
-    fn consume(&mut self, tokens: &[u32], head: Option<&FedHead>, _plain_prefill: bool) -> io::Result<u32> {
-        let end = self.position.checked_add(tokens.len());
+    fn consume(&mut self, tokens: &[u32], head: Option<&FedHead>, plain_prefill: bool) -> io::Result<u32> {
+        self.consume_from(tokens, 0, head, plain_prefill)
+    }
+
+    /// [`Self::consume`] when the session already holds the first `skip` of
+    /// `tokens`, whole blocks of the hybrid prompt path. The rest runs as it
+    /// would after them in one prompt.
+    fn consume_from(&mut self, tokens: &[u32], skip: usize, head: Option<&FedHead>, _plain_prefill: bool)
+        -> io::Result<u32>
+    {
+        let end = self.position.checked_sub(skip).and_then(|origin| origin.checked_add(tokens.len()));
         let Some(end) = end.filter(|&end| end <= self.bindings.workspace.capacity()) else {
             return Err(io::Error::new(io::ErrorKind::InvalidInput, "Decode context capacity exceeded"));
         };
@@ -699,7 +719,7 @@ impl NativeModel {
             return Err(io::Error::new(io::ErrorKind::InvalidInput, "Token outside the supported vocabulary"));
         }
         #[cfg(feature = "sampling")]
-        self.stage(tokens);
+        self.stage(tokens.get(skip..).unwrap_or_default());
 
         #[cfg(feature = "prefill-blocked")]
         let use_blocked=self.prefill_enabled && tokens.len()>=crate::prefill::min_prompt();
@@ -729,13 +749,14 @@ impl NativeModel {
             if hybrid::profile_mode().is_some() {
                 eprintln!("prefill_host dense_ms={:.3}",(hybrid::host_seconds()-started)*1e3);
             }
-            let result=hybrid::execute(self,tokens,end,&mut dense,head,_plain_prefill);
+            let result=hybrid::execute(self,tokens,end,&mut dense,head,_plain_prefill,skip);
             self.hybrid_dense=dense;
             #[cfg(feature = "prefill-fp16")]
             { self.half_skipped_host_workspace |= self.half_prefill; }
             result?;
             return self.read_selected_token(end);
         }
+        if skip != 0 { return Err(io::Error::other("Only the hybrid prompt path resumes")); }
         // A plain step without a head can be profiled (LWIE_STEP_PROFILE).
         #[cfg(feature="prefill-hybrid")]
         if tokens.len()==1 && head.is_none() {

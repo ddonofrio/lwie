@@ -14,6 +14,14 @@ With tools declared, [the call reader](src/tools.rs) delivers visible text as it
 
 The `validate` operation checks the template and tuning settings before allocation. The module descriptor lists threshold forms, numeric bounds and enumerated choices for clients.
 
+## Shared prompt prefixes
+
+A request whose prompt starts like the previous one resumes after the part both share. [The session](../compute/src/native_prefix.rs) keeps the K/V slots in place and copies the recurrent states at up to three points of a prompt: its end, the end of the last user query and the end of the system block. The second point serves the next user query, which drops the earlier reasoning. The third serves another conversation with the same instructions. Each point moves back to the end of a full prompt block, 2,048 tokens for prompts over 2,048, so the tokens after it are processed again.
+
+A resumed prompt runs the blocks a request from position zero would run after that point. [The plan](../compute/src/prefix.rs) reuses a copy only when the block width and kernels match, and state left by generated tokens never serves a prompt. A prompt of up to one full block, a reset and a changed prompt setting start at position zero. The module keeps one sequence, so a request that shares nothing replaces the prefix.
+
+Each copy takes about 53 MB and is allocated when a prompt first needs it. Set `prefix_snapshots` between requests to keep 0 to 8 copies. Zero releases them and processes every prompt in full, which prompt measurements need. The reply reports `cached_tokens`, and `device.prefix_snapshot_bytes` reports the memory.
+
 ## Model-local tuning
 
 Use `prefill_width` at load to select the wide prompt block. Zero preserves automatic selection. Fixed widths are 1024, 2048 and 4096 tokens. The `chunked_reader` session setting selects `auto`, `serial` or `split`. For example, `lwie -m omnicoder --set prefill-width=2048 --set chunked-reader=split` applies both explicitly. Use an ordinary load to retain automatic decisions. [Model-aware help](../../../../cli/README.md) lists the remaining controls.

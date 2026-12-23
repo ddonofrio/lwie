@@ -67,8 +67,12 @@ fn main() -> Result<()> {
     );
     let load = now();
     let mut engine = Engine::from_paths([module])?;
-    let info = engine.load(job["model"].as_str().ok_or("Supply GGUF path")?, &args)?;
+    let mut info = engine.load(job["model"].as_str().ok_or("Supply GGUF path")?, &args)?;
     let load_ns = now() - load;
+    // Both visits process the whole prompt. Earlier modules lack the option.
+    if info["options"].get("prefix_snapshots").is_some() {
+        info = engine.set(&json!({"prefix_snapshots":0}))?;
+    }
     let mut options = json!({});
     for (key, spec) in info["options"]
         .as_object()
@@ -106,7 +110,7 @@ fn main() -> Result<()> {
             "first_token_ns":times.first(),"last_token_ns":times.last(),"delivery_end_ns":end,
             "actual_input":stats["prompt_tokens"],"actual_output":stats["completion_tokens"],
             "context_capacity":stats["device"]["context"],"occupied_at_first":stats["prompt_tokens"],
-            "cache_hits":0,"token_times_ns":times});
+            "cache_hits":stats["cached_tokens"].as_u64().unwrap_or(0),"token_times_ns":times});
         let enabled = stats["mtp_steps"].is_array();
         if enabled {
             request["mtp_steps"] = stats["mtp_steps"].clone();

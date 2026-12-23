@@ -1,0 +1,41 @@
+# PREFIX-01 · Resume after a shared prompt prefix
+
+**Status.** Open · **Stage.** Prototype · **Scope.** Qwen3.5 plugin on Apple M5 Pro, one sequence, FP16 prefill · **Opened.** 2026-12-23
+
+## Reason
+
+The Splash study [SPLASH-01](splash-01.md) found that the plugin resets the model on every request. Issue [#30](https://github.com/ddonofrio/lwie/issues/30) asks for reuse of the shared prefix. An agent turn repeats its whole conversation on each call.
+
+## Explanation
+
+| Field | Record |
+| --- | --- |
+| Observation | A 10K-token prompt costs about 7.5 s before the first token, derived from the [v0.0.1 report](../../benchmarks/results/omnicoder-m5-pro-v2/report.md). The follow-up request pays it again. |
+| Mechanism | K/V slots are per position and survive in place. The 24 recurrent layers hold one state for the whole sequence, 52.7 MB together. A copy taken between two full blocks lets a later prompt with the same IDs continue there. |
+| Competing explanation | The follow-up's cost could lie outside the shared blocks: tokenization, allocation of the FP16 staging, or the final partial block. The reuse then saves less than the skipped share of the prompt. |
+| Prediction | A 10,500-token prompt after a 10,000-token one resumes at 8,192 and processes 2,308 positions. Its first token arrives in 20% to 35% of the full time. A first prompt pays up to three copies of 52.7 MB, under 5 ms together. Memory grows by up to 158 MB when all three points differ. |
+| Control | The same build with `prefix_snapshots` 0 |
+| Inputs | OmniCoder-9B Q8_0, fixed IDs, greedy and the recommended sampler with a fixed seed, context 102,400 |
+| Invariants | Recurrent states, K/V slots, scores and output IDs equal those of the whole prompt bit for bit. Generation speed and requests without a shared prefix stay within noise. |
+| Falsifier | Any differing bit or ID, or a follow-up at 10K that saves under half of the full time to first token |
+| Measurement | [The SDK example](../../sdk/examples/prefix.rs), ten mirrored pairs after a control-against-control run, on an idle machine |
+| Decision | Pending |
+
+Prompt arithmetic depends on the block schedule, and the state after generated tokens comes from other kernels. A copy therefore serves only a prompt that runs the same blocks up to it, and only prompt blocks leave copies. The cost is that up to one block before the divergence is processed again.
+
+Two limits follow from the single sequence. A short unrelated request between two turns replaces the prefix. A conversation that grows past 2,048 tokens changes block width and runs once in full; the same holds past 8,192 tokens when the prediction head is fed.
+
+## Evidence
+
+- Plan and tests: [prefix.rs](../../modules/apple-m5-pro/qwen3.5/compute/src/prefix.rs)
+- Session: [native_prefix.rs](../../modules/apple-m5-pro/qwen3.5/compute/src/native_prefix.rs) with two ignored device checks
+- Encoded blocks: the trace tests in [prefill.rs](../../modules/apple-m5-pro/qwen3.5/compute/src/prefill.rs)
+- **Missing.** Every device check and measurement.
+
+## History
+
+- 2026-12-23 · Opened with the record. The code and its device checks were written in the same change on a machine without Metal.
+
+## Next step
+
+Run the device checks and the SDK comparison on the M5 Pro. Then connect the [served prediction head](splash-04.md) to `begin_with_head` and repeat both.

@@ -56,7 +56,8 @@ impl Module for Fixture {
                 break;
             }
         }
-        let mut result = json!({"finish_reason":reason,"prompt_tokens":ids.len().max(1),"completion_tokens":count});
+        let mut result = json!({"finish_reason":reason,"prompt_tokens":ids.len().max(1),"cached_tokens":ids.len() / 2,
+            "completion_tokens":count});
         // With tools, report one call per declared tool, as a module that
         // parsed its own output would. A query of "broken" returns an
         // incomplete call as text instead.

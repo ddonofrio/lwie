@@ -604,6 +604,60 @@ impl Workspace {
     }
 }
 
+/// Full blocks a prompt skips because their state is already in place, and
+/// the copies of the recurrent state it takes after others (`crate::prefix`).
+#[derive(Default)]
+pub(crate) struct Replay {
+    /// Positions skipped, a multiple of the full block's width.
+    pub skip: usize,
+    /// Prompt position and destination of each copy, ascending.
+    pub copies: Vec<(usize, Slice)>,
+}
+
+impl Replay {
+    /// Copy the recurrent state, and the pending row of a fed head, when the
+    /// block that ended at `consumed` asks for it.
+    #[cfg(feature = "speculative")]
+    fn encode_copy(&self, e: &mut impl Encoder, b: &Bindings, consumed: usize, head: Option<&HeadFeed>)
+        -> io::Result<()>
+    {
+        let Some(&(_, to)) = self.copies.iter().find(|c| c.0 == consumed) else { return Ok(()); };
+        e.buffer_barrier()?;
+        let mut copy = |from: Slice, at: usize, bytes: usize| {
+            let words = (bytes / 16) as u32;
+            e.dispatch(Kernel::SpecCopy, words.div_ceil(256), 256, &[from, offset(to, at)],
+                Some((2, &words.to_le_bytes())))
+        };
+        for (range, at) in recurrent_copy(b) { copy(range.start, at, range.byte_len)?; }
+        #[cfg(feature = "mtp")]
+        if let Some(head) = head { copy(head.pending, pending_offset(b), HIDDEN * 4)?; }
+        #[cfg(not(feature = "mtp"))]
+        let _ = head;
+        e.buffer_barrier()
+    }
+}
+
+/// Every recurrent range of the selected sequence and its offset in a copy.
+#[cfg(feature = "speculative")]
+pub(crate) fn recurrent_copy(b: &Bindings) -> impl Iterator<Item = (crate::decode_workspace::Range, usize)> + '_ {
+    let mut end = 0;
+    b.workspace.reset_ranges().map(move |range| {
+        let at = end;
+        end = (at + range.byte_len).next_multiple_of(256);
+        (range, at)
+    })
+}
+
+/// Where a copy holds the prediction head's pending row, after the states.
+#[cfg(feature = "speculative")]
+pub(crate) fn pending_offset(b: &Bindings) -> usize {
+    recurrent_copy(b).last().map_or(0, |(range, at)| (at + range.byte_len).next_multiple_of(256))
+}
+
+/// Bytes of one copy.
+#[cfg(feature = "speculative")]
+pub(crate) fn recurrent_copy_bytes(b: &Bindings) -> usize { pending_offset(b) + HIDDEN * 4 }
+
 pub(crate) struct Plan {
     widths: [Workspace; CHUNK_WIDTHS.len()],
     #[cfg(feature="prefill-hybrid")]
@@ -660,14 +714,24 @@ impl Plan {
     pub(crate) fn widest(&self)->usize { self.wide_hybrid.as_ref().unwrap_or(&self.widths[0]).n }
 
     #[cfg(feature="prefill-hybrid")]
-    pub(crate) fn encode_hybrid(&self,e:&mut impl PrefillEncoder,b:&Bindings,start:usize,
-                                tokens:&[u32],head:Option<&HeadFeed>)->io::Result<usize> {
-        let full=if tokens.len()>=MIN_WIDE_HYBRID_PROMPT {
+    fn hybrid_block(&self,prompt:usize)->&Workspace {
+        if prompt>=MIN_WIDE_HYBRID_PROMPT {
             self.wide_hybrid.as_ref().unwrap_or(&self.widths[0])
         } else {
             &self.widths[0]
-        };
-        self.encode_with_width(e,b,start,tokens,full,head)
+        }
+    }
+
+    /// Positions of each full block of a hybrid prompt of `prompt` IDs.
+    #[cfg(all(feature = "prefill-fp16", feature = "speculative"))]
+    pub(crate) fn hybrid_width(&self,prompt:usize)->usize { self.hybrid_block(prompt).n }
+
+    /// `tokens` is the whole prompt, whose first position is `start`, also
+    /// when `replay` skips blocks of it.
+    #[cfg(feature="prefill-hybrid")]
+    pub(crate) fn encode_hybrid(&self,e:&mut impl PrefillEncoder,b:&Bindings,start:usize,
+                                tokens:&[u32],head:Option<&HeadFeed>,replay:&Replay)->io::Result<usize> {
+        self.encode_with_width(e,b,start,tokens,self.hybrid_block(tokens.len()),head,replay)
     }
 
     /// Encode full blocks, retaining at least the last ID for greedy decode.
@@ -675,16 +739,19 @@ impl Plan {
     /// positions, in order; the caller feeds it the positions left.
     pub(crate) fn encode(&self,e:&mut impl PrefillEncoder,b:&Bindings,start:usize,
                          tokens:&[u32],head:Option<&HeadFeed>)->io::Result<usize> {
-        self.encode_with_width(e,b,start,tokens,&self.widths[0],head)
+        self.encode_with_width(e,b,start,tokens,&self.widths[0],head,&Replay::default())
     }
 
     fn encode_with_width(&self,e:&mut impl PrefillEncoder,b:&Bindings,start:usize,
-                         tokens:&[u32],full:&Workspace,head:Option<&HeadFeed>)->io::Result<usize> {
+                         tokens:&[u32],full:&Workspace,head:Option<&HeadFeed>,replay:&Replay)->io::Result<usize> {
         if tokens.is_empty() { return Ok(0); }
-        let mut consumed=0;
+        if replay.skip % full.n != 0 || replay.skip >= tokens.len() { return Err(unsupported()); }
+        let mut consumed=replay.skip;
         while consumed + full.n < tokens.len() {
             full.encode(e, b, start + consumed, &tokens[consumed..consumed + full.n], head, true)?;
             consumed += full.n;
+            #[cfg(feature = "speculative")]
+            replay.encode_copy(e, b, consumed, head)?;
         }
         // Keep the remaining complete 32-position tiles in a single block
         // so each projection packs its weights only once for this tail.
@@ -997,5 +1064,80 @@ mod alias_tests {
         assert!(!ffn(&w));
         w.key.slice = w.mixed.slice;
         assert!(!feed(&w));
+    }
+
+    /// Every dispatch of a prompt path, and nothing executed.
+    #[cfg(feature = "speculative")]
+    #[derive(Default)]
+    struct Trace(Vec<(Kernel, u32, u32, Vec<Slice>, Vec<u8>)>);
+    #[cfg(feature = "speculative")]
+    impl PrefillEncoder for Trace {}
+    #[cfg(feature = "speculative")]
+    impl Encoder for Trace {
+        fn dispatch(&mut self, k: Kernel, groups: u32, threads: u32, bindings: &[Slice],
+            inline: Option<(usize, &[u8])>) -> io::Result<()>
+        {
+            self.0.push((k, groups, threads, bindings.to_vec(), inline.map_or(Vec::new(), |(_, b)| b.to_vec())));
+            Ok(())
+        }
+        fn buffer_barrier(&mut self) -> io::Result<()> { Ok(()) }
+    }
+
+    #[cfg(feature = "speculative")]
+    #[test]
+    fn a_resumed_prompt_dispatches_the_rest_of_the_whole_prompt() {
+        let b = Bindings::new(&crate::test_directory::directory(), 8192, 2 * 1024 * 1024 * 1024).unwrap();
+        let plan = Plan::new(90, true).with_wide_hybrid(2048);
+        let ids: Vec<u32> = (0..6500).collect();
+        let run = |ids: &[u32], replay: Replay| {
+            let mut e = Trace::default();
+            let consumed = plan.encode_hybrid(&mut e, &b, 0, ids, None, &replay).unwrap();
+            (consumed, e.0)
+        };
+        let (consumed, whole) = run(&ids, Replay::default());
+        for skip in [2048, 4096, 6144] {
+            let (end, rest) = run(&ids, Replay { skip, copies: Vec::new() });
+            assert_eq!(end, consumed);
+            assert!(!rest.is_empty() && whole.ends_with(&rest));
+            // The skipped part is what a shorter prompt runs before its tail.
+            let (_, shorter) = run(&ids[..skip + 1], Replay::default());
+            assert_eq!(whole.len(), shorter.len() + rest.len());
+            assert!(whole.starts_with(&shorter));
+        }
+        for skip in [1024, 6500, 8192] {
+            let replay = Replay { skip, copies: Vec::new() };
+            assert!(plan.encode_hybrid(&mut Trace::default(), &b, 0, &ids, None, &replay).is_err());
+        }
+    }
+
+    #[cfg(feature = "speculative")]
+    #[test]
+    fn copies_hold_every_recurrent_range_at_the_end_of_their_block() {
+        let b = Bindings::new(&crate::test_directory::directory(), 8192, 2 * 1024 * 1024 * 1024).unwrap();
+        let plan = Plan::new(90, true).with_wide_hybrid(2048);
+        let ids: Vec<u32> = (0..6500).collect();
+        let run = |copies: Vec<(usize, Slice)>| {
+            let mut e = Trace::default();
+            plan.encode_hybrid(&mut e, &b, 0, &ids, None, &Replay { skip: 0, copies }).unwrap();
+            e.0
+        };
+        let to = Slice { buffer: 91, byte_offset: 0 };
+        let plain = run(Vec::new());
+        let copied = run(vec![(4096, to)]);
+        let at = copied.iter().position(|d| d.0 == Kernel::SpecCopy).unwrap();
+        let copies: Vec<_> = copied.iter().filter(|d| d.0 == Kernel::SpecCopy).collect();
+        assert_eq!(copies.len(), 48);
+        assert_eq!([&copied[..at], &copied[at + 48..]].concat(), plain);
+        let mut end = 0;
+        for (d, range) in copies.iter().zip(b.workspace.reset_ranges()) {
+            assert_eq!((d.3[0], d.3[1].buffer), (range.start, 91));
+            assert!(d.3[1].byte_offset >= end);
+            assert_eq!(u32::from_le_bytes(d.4[..].try_into().unwrap()) as usize * 16, range.byte_len);
+            end = d.3[1].byte_offset + range.byte_len;
+        }
+        assert!(end <= pending_offset(&b));
+        let mut two = Trace::default();
+        plan.encode_hybrid(&mut two, &b, 0, &ids[..4097], None, &Replay::default()).unwrap();
+        assert_eq!(copied[..at], two.0);
     }
 }

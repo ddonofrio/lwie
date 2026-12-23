@@ -905,11 +905,27 @@ impl MtpHead {
         Ok(buffer_bytes(&mut self.buffers, at, WIDTH_BYTES)?.to_vec())
     }
 
-    #[cfg(all(test, feature = "sequences"))]
+    /// The selected sequence's K and V slots of its first `n` positions.
+    #[cfg(all(test, feature = "prefill-fp16"))]
+    pub(crate) fn cache_bytes(&mut self, n: usize) -> io::Result<(Vec<u8>, Vec<u8>)> {
+        let work = *self.plan.work();
+        let mut read = |at: Slice| buffer_bytes(&mut self.buffers, at, n * crate::attention_inputs::KV_SLOT_BYTES).map(|b| b.to_vec());
+        Ok((read(work.key_cache)?, read(work.value_cache)?))
+    }
+
+    /// Restore the selected sequence's pending row.
+    #[cfg(any(feature = "prefill-fp16", all(test, feature = "sequences")))]
     pub(crate) fn set_pending_row(&mut self, row: &[u8]) -> io::Result<()> {
         let at = self.plan.work().pending;
         buffer_bytes(&mut self.buffers, at, WIDTH_BYTES)?.copy_from_slice(row);
         Ok(())
+    }
+
+    /// After a prompt that fed the head nothing: keep the last position's
+    /// hidden state, from which the head drafts after `first`.
+    #[cfg(feature = "speculative")]
+    pub(super) fn after_empty_prompt(&mut self, model: &mut NativeModel, first: u32) -> io::Result<()> {
+        self.cycle_tail(model, None, model.position, &[], Hidden::Decode, first, 0).map(|_| ())
     }
 
     /// The trunk's buffer table followed by the head's.
@@ -1215,7 +1231,7 @@ pub fn prefill_with_head_as(model: &mut NativeModel, head: &mut MtpHead, prompt:
     }
     head.reset(model.position + prompt.len())?;
     let first = model.consume(prompt, None, false)?;
-    head.cycle_tail(model, None, model.position, &[], Hidden::Decode, first, 0)?;
+    head.after_empty_prompt(model, first)?;
     Ok(first)
 }
 

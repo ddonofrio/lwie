@@ -30,7 +30,6 @@ pub struct State {
     model: NativeModel,
     bpe: ByteBpe,
     specials: Specials,
-    used: bool,
     #[cfg(feature = "bench-mtp")]
     head: Option<compute::native_model::mtp::MtpHead>,
 }
@@ -81,7 +80,6 @@ impl State {
             model,
             bpe,
             specials,
-            used: false,
             #[cfg(feature = "bench-mtp")]
             head,
         })
@@ -89,19 +87,23 @@ impl State {
 
     pub fn status(&self) -> Value {
         json!({"context":self.model.capacity(),"position":self.model.position(),
-            "metal_bytes":self.model.metal_allocated_bytes()})
+            "metal_bytes":self.model.metal_allocated_bytes(),
+            "prefix_snapshot_bytes":self.model.prefix_snapshot_bytes()})
     }
 
-    fn tokenize(&self, req: &Value) -> io::Result<Vec<u32>> {
+    /// The prompt's IDs and the lengths that later prompts are likely to share.
+    fn tokenize(&self, req: &Value) -> io::Result<(Vec<u32>, Vec<usize>)> {
         if let Some(text) = req["prompt"].as_str() {
-            return compute::text::encode(&self.bpe, text);
+            return Ok((compute::text::encode(&self.bpe, text)?, Vec::new()));
         }
-        let parts = crate::template::render(req).map_err(|e| bad(&e))?;
+        let prompt = crate::template::render(req).map_err(|e| bad(&e))?;
         let mut tokens = Vec::new();
-        for part in parts {
+        let mut ends = vec![0];
+        for part in &prompt.parts {
             tokens.extend(self.specials.encode(&self.bpe, &part.text, !part.input)?);
+            ends.push(tokens.len());
         }
-        Ok(tokens)
+        Ok((tokens, prompt.stable.iter().map(|&n| ends[n]).collect()))
     }
 
     pub fn run(
@@ -133,13 +135,12 @@ impl State {
         if req["validate"] == true {
             return Ok(self.status());
         }
-        let owned;
-        let input = if ids.is_empty() {
-            owned = self.tokenize(req)?;
-            &owned[..]
+        let (owned, stable) = if ids.is_empty() {
+            self.tokenize(req)?
         } else {
-            ids
+            Default::default()
         };
+        let input = if ids.is_empty() { &owned[..] } else { ids };
         if max == 0 {
             return Err(bad("Set max_tokens to a positive integer"));
         }
@@ -168,11 +169,17 @@ impl State {
         self.model
             .set_prefill_attention(s.prefill_attention.parse()?);
         let measured = req.get("native_timing").and_then(Value::as_bool) == Some(true);
-        let reset_start = native_phase_clock(measured && self.used);
-        if self.used {
-            self.model.reset()?;
-        }
-        self.used = true;
+        let reset_start = native_phase_clock(measured && self.model.position() != 0);
+        #[cfg(feature = "bench-mtp")]
+        let snapshots = if self.head.is_some() {
+            0
+        } else {
+            s.prefix_snapshots
+        };
+        #[cfg(not(feature = "bench-mtp"))]
+        let snapshots = s.prefix_snapshots;
+        self.model.set_prefix_snapshots(snapshots)?;
+        let reused = self.model.begin(input, &stable)?;
         let prefill_start = native_phase_clock(measured);
         #[cfg(feature = "bench-mtp")]
         if let Some(head) = &mut self.head {
@@ -217,7 +224,7 @@ impl State {
         } else {
             None
         };
-        let mut id = self.model.greedy(input)?;
+        let mut id = self.model.prompt(input)?;
         let prefill_end = native_phase_clock(measured);
         let mut count = 0;
         let reason = loop {
@@ -243,7 +250,7 @@ impl State {
             }
             id = self.model.greedy(&[id])?;
         };
-        let mut result = json!({"prompt_tokens":input.len(),"completion_tokens":count,"finish_reason":reason,
+        let mut result = json!({"prompt_tokens":input.len(),"cached_tokens":reused,"completion_tokens":count,"finish_reason":reason,
             "device":self.status()});
         if let Some(calls) = calls {
             let (tool_calls, text) = calls.finish();
