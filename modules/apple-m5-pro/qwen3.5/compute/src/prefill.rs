@@ -20,11 +20,20 @@ const CHUNK_WIDTHS: [usize; 2] = [512, 4];
 const TILE: usize = 32;
 const MIN_PADDED_TAIL: usize = 16;
 pub(crate) const MIN_PROMPT: usize = MIN_PADDED_TAIL + 1;
+/// Fewest live rows in the last tile that a wider tail block pads. Fewer
+/// run as steps after the complete tiles.
+const MIN_MERGED_PARTIAL: usize = 1;
 
 #[cfg(test)]
 fn legacy_tail() -> bool { std::env::var_os("LWIE_TEST_LEGACY_PREFILL_TAIL").is_some() }
 #[cfg(not(test))]
 fn legacy_tail() -> bool { false }
+
+/// Test the former separate block for the last partial tile.
+#[cfg(test)]
+pub(crate) fn split_tail() -> bool { legacy_tail() || std::env::var_os("LWIE_TEST_SPLIT_PREFILL_TAIL").is_some() }
+#[cfg(not(test))]
+fn split_tail() -> bool { false }
 
 pub(crate) fn min_prompt() -> usize {
     if legacy_tail() { TILE + 1 } else { MIN_PROMPT }
@@ -584,7 +593,10 @@ impl Workspace {
                     #[cfg(not(feature = "prefill-fp16"))]
                     let device_queries = false;
                     if !device_queries {
-                        e.dispatch(attention, (self.n * if paired { 2 } else { 4 }) as u32,
+                        // An odd block pairs its last live row with a padding
+                        // row, whose key is the slot of the ID kept for decode.
+                        let rows = if paired { self.n.next_multiple_of(2) } else { self.n };
+                        e.dispatch(attention, (rows * if paired { 2 } else { 4 }) as u32,
                             128, &inputs, Some((4, &(start as u32).to_le_bytes())))?;
                     }
                     e.buffer_barrier()?;
@@ -828,13 +840,22 @@ impl Plan {
         };
         let mut done = skip;
         while done + full.n < prompt { done = push(full.clone(), true); }
-        // Keep the remaining complete 32-position tiles in a single block
-        // so each projection packs its weights only once for this tail.
+        // Run the rest as one block and pad its last tile, so each projection
+        // packs its weights only once for it. Projection lanes do not
+        // exchange data across positions; stateful dispatches and cache
+        // writes see only the live prefix, not its padding.
+        let rest = prompt.saturating_sub(1 + done);
+        let partial = rest % TILE;
+        if rest >= TILE && (partial == 0 || partial >= MIN_MERGED_PARTIAL) && !split_tail() {
+            let mut work = full.tail(rest.next_multiple_of(TILE));
+            work.n = rest;
+            push(work, false);
+            return blocks;
+        }
+        // A remainder too small to pad: its complete tiles are a block.
         let tail = prompt.saturating_sub(1 + done) / TILE * TILE;
         if tail != 0 { done = push(full.tail(tail), false); }
-        // The last partial tile uses the existing workspace. Projection
-        // lanes do not exchange data across positions; stateful dispatches
-        // and cache writes see only the live prefix, not its padding.
+        // The last partial tile uses the existing workspace, padded.
         let remaining = prompt.saturating_sub(1 + done);
         if remaining >= MIN_PADDED_TAIL && !legacy_tail() {
             debug_assert!(remaining < TILE);

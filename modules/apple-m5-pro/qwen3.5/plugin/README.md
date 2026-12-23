@@ -32,6 +32,10 @@ A resumed prompt runs the blocks a request from position zero would run after th
 
 Each copy takes about 53 MB, allocated when a prompt first needs it and used again by later prompts. Set `prefix_snapshots` between requests to keep 0 to 8 copies. Zero releases them and processes every prompt in full, which prompt measurements need. The reply reports `cached_tokens`, and `device.prefix_snapshot_bytes` reports the memory. When several clients share one daemon, that count and the latency reveal how much of a prompt matched the previous request, whoever sent it.
 
+## Embeddings
+
+The module pools one 4,096-value vector per input. It is the output-normalized hidden state of the final token, the vector that the vocabulary projection reads during generation. [The request reader](src/embeddings.rs) accepts texts or token IDs and the pooling mode `last`. Special spellings in a text parse as their tokens, and no token is added. Every input starts from a reset and may use the full context. The model learned to predict text, so measure the vectors for your task before you prefer them over a purpose-trained embedding model. The [embeddings decision](../../../../docs/architecture/embeddings.md) records the design and the device measurements.
+
 ## Model-local tuning
 
 Use `prefill_width` at load to select the wide prompt block. Zero preserves automatic selection. Fixed widths are 1024, 2048 and 4096 tokens. `prefill_shared_blocks` sets how many neighbouring blocks of an FP16 prompt read one expansion of the weights. Zero, the default, selects four, or eight from 90,000 tokens on. One turns sharing off. Outputs do not change. More blocks need more memory while a prompt runs. The `chunked_reader` session setting selects `auto`, `serial` or `split`. For example, `lwie -m omnicoder --set prefill-width=2048 --set chunked-reader=split` applies both explicitly. Use an ordinary load to retain automatic decisions. [Model-aware help](../../../../cli/README.md) lists the remaining controls.

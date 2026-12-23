@@ -10,6 +10,14 @@ use crate::prefill::{SharedLayout, Turn};
 
 pub(super) const WORKSPACE_WORDS: usize = 4096 * 12288 * WIDE_CPU_PERCENT as usize / 100;
 pub(super) const MIN_PROMPT: usize = 257;
+
+#[cfg(not(test))]
+pub(super) fn min_prompt() -> usize { MIN_PROMPT }
+/// A measurement can move the threshold.
+#[cfg(test)]
+pub(super) fn min_prompt() -> usize {
+    std::env::var("LWIE_TEST_HYBRID_MIN_PROMPT").ok().map_or(MIN_PROMPT, |n| n.parse().unwrap())
+}
 const CPU_PERCENT: u32 = 20;
 const WIDE_CPU_PERCENT: u32 = 28;
 const WIDE_MIN_POSITIONS: u32 = 960;
@@ -1162,7 +1170,7 @@ pub(super) fn plain_single(model: &NativeModel) -> bool {
 }
 
 pub(super) fn execute(model: &mut NativeModel, tokens: &[u32], end: usize, dense: &mut [f32],
-    head: Option<&FedHead>, _plain_prefill: bool, skip: usize) -> io::Result<()> {
+    head: Option<&FedHead>, _plain_prefill: bool, skip: usize, select: bool) -> io::Result<()> {
     // The prompt's first position. A resumed prompt keeps the schedule of
     // the whole prompt, so every choice below is made from here.
     let origin=end-tokens.len();
@@ -1315,7 +1323,7 @@ pub(super) fn execute(model: &mut NativeModel, tokens: &[u32], end: usize, dense
     for (offset,&id) in tokens[consumed..].iter().enumerate() {
         let position=origin+consumed+offset;
         feed_before(&mut encoder,&model.bindings,head,base,position,id)?;
-        if position+1==end {
+        if select && position+1==end {
             model.dispatch.encode_greedy(&mut encoder,&model.bindings,position,id)?;
         } else {
             model.dispatch.encode_token(&mut encoder,&model.bindings,position,id)?;

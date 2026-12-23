@@ -197,9 +197,12 @@ class LocalService(unittest.TestCase):
         changed['embeddings']['listen'] = '127.0.0.1:1'
         self.assertIn('Restart', self.call('configure', config=changed, expect_error=True))
         self.restart()
-        self.assertIsNone(self.call('status')['embeddings'])
+        # Another process may own the default port, so accept its error too.
+        self.assertIsNotNone(self.call('status')['embeddings'])
         self.assertEqual(self.call('config')['config']['embeddings'],
-                         {'enabled': False, 'listen': '127.0.0.1:8081'})
+                         {'enabled': True, 'listen': '127.0.0.1:8081'})
+        self.restart(enabled=False)
+        self.assertIsNone(self.call('status')['embeddings'])
         self.load()
         off = self.http('embeddings', {'model': 'first', 'input': 'abc'}, code=404)
         self.assertIn('Enable embeddings', off['error']['message'])

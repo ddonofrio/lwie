@@ -148,7 +148,7 @@ impl NativeModel {
     }
 
     /// `reset`, unless the session is already at its start.
-    fn start_afresh(&mut self) -> io::Result<()> {
+    pub fn start_afresh(&mut self) -> io::Result<()> {
         if self.position == 0 && !self.poisoned { self.prefix.clear(); return Ok(()); }
         self.reset()
     }
@@ -157,7 +157,7 @@ impl NativeModel {
     /// `None` when it cannot leave or use a copy.
     fn prompt_schedule(&mut self, len: usize) -> io::Result<Option<Schedule>> {
         if self.prefix.limit == 0 || !self.prefill_enabled || !self.hybrid_enabled || !self.half_prefill
-            || self.bindings.workspace.sequences() != 1 || len < hybrid::MIN_PROMPT || len > self.capacity()
+            || self.bindings.workspace.sequences() != 1 || len < hybrid::min_prompt() || len > self.capacity()
         {
             return Ok(None);
         }

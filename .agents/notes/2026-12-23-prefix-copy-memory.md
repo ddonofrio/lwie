@@ -10,4 +10,6 @@ Prompt blocks can now [share weight expansions](2026-12-23-packed-prompt-operand
 
 The branch now holds the automatic count of shared blocks. With three copies the expected peak is at the memory limit near 9,000 tokens, so PREFIX-01 says how to measure it and what to do above it.
 
+Merged with [embeddings](2026-12-23-qwen-embeddings.md) and [short prompts](2026-12-23-short-prompts.md). Copies stay at full blocks, and the new padded tail only runs after them. An embedding resets the session, so it drops the prefix of the last conversation.
+
 Validation on Linux: `./scripts/check`, the compute unit tests that build there, and type checks for `aarch64-apple-darwin`. No Metal code ran. The device checks and measurements remain open. This note extends [the first one](2026-12-23-prefix-reuse.md).
