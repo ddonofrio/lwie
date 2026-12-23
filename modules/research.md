@@ -16,9 +16,9 @@ Inspect the whole machine. Count bytes crossing each memory boundary, command su
 
 ## 2. Turn a clue into a hypothesis
 
-Read the module's experiment index first. An unexpected slowdown is a useful clue. Write at least two explanations and choose the cheapest test that tells them apart. Estimate an upper bound from real call counts and measured costs. Rank experiments by potential benefit to the request.
+Read the [investigation journal](../.agents/investigations/README.md) first. It is the experiment index for every module, and [its rules](../.agents/investigations/README.md#before-you-start) decide whether you continue an entry or open one. An unexpected slowdown is a useful clue. Write at least two explanations and choose the cheapest test that tells them apart. Estimate an upper bound from real call counts and measured costs. Rank experiments by potential benefit to the request.
 
-Give each testable idea and variant a permanent ID. Keep the question's origin and implementation author distinct. Write the following record **before implementation**. Append dated observations as they arrive. Link follow-up IDs to the original.
+Give each testable idea and variant a permanent ID and its own journal entry. Keep the question's origin and implementation author distinct. Write the following record in that entry **before implementation**. Append dated observations as they arrive. Link follow-up IDs to the original.
 
 | Field | What belongs here |
 | --- | --- |
@@ -67,7 +67,7 @@ If the first token is the earliest observable endpoint, label the rate as input 
 
 ## 6. Close the loop
 
-Publish an indexed summary with the commands, build identities, raw evidence location, normalized results, limitations, decision and review link. Keep raw data in a separate local evidence directory per run. Preserve rejected and inconclusive work alongside accepted changes. Reopen a line when new evidence changes an assumption. State what changed and which test now distinguishes the alternatives.
+Publish a summary with the commands, build identities, raw evidence location, normalized results, limitations, decision and review link. Keep raw data in a separate local evidence directory per run. Link the summary from the journal entry and set the entry's status and index row in the same commit. Preserve rejected and inconclusive work alongside accepted changes. Reopen a line when new evidence changes an assumption. State what changed and which test now distinguishes the alternatives.
 
 - **Confirmed** means the proposed effect passed the prespecified checks at the named scope. Integration requires the [module acceptance criteria](DEVELOPMENT.md).
 - **Rejected** means a decisive observation refuted the prediction or violated a required invariant. Preserve the smallest reproducer.

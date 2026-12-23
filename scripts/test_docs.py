@@ -55,6 +55,21 @@ class DocumentationTests(unittest.TestCase):
         self.files['README.md'] += '[Site](https://example.org)\n```\n[x](y)\n```\n'
         self.assertEqual(validate(self.files), [])
 
+    def test_investigation_needs_an_index_entry_and_a_status(self):
+        index = '.agents/investigations/README.md'
+        entry = '.agents/investigations/tile-01.md'
+        files = self.files | {
+            '.agents/README.md': '# Records\n\n[Journal](investigations/README.md)\n',
+            index: '# Journal\n\n[TILE-01](tile-01.md)\n',
+            entry: '# TILE-01 · Reuse a tile\n\n**Status.** Rejected · **Opened.** 2026-01-01\n',
+        }
+        files['README.md'] += '[Records](.agents/README.md)\n'
+        self.assertEqual(validate(files), [])
+        self.assertIn('add a link to ' + entry, str(validate(files | {index: '# Journal\n'})))
+        for body in ['# TILE-01\n', '# TILE-01\n\n**Status.** Done\n']:
+            with self.subTest(body=body):
+                self.assertIn('state one status', str(validate(files | {entry: body})))
+
     def test_note_and_index_ship_together(self):
         self.assertTrue(check_note(['sdk/src/lib.rs']))
         self.assertTrue(check_note(['.agents/notes/README.md']))
