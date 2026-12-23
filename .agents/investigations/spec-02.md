@@ -16,12 +16,14 @@ The path is exact by construction, and the checks compare tokens, logits and sta
 
 - Code: [propose.rs](../../modules/apple-m5-pro/qwen3.5/compute/src/propose.rs), [speculate.rs](../../modules/apple-m5-pro/qwen3.5/compute/src/speculate.rs), [simulate.rs](../../modules/apple-m5-pro/qwen3.5/compute/src/simulate.rs), [agreement.rs](../../modules/apple-m5-pro/qwen3.5/compute/src/agreement.rs)
 - Checks: `speculative_measure_against_plain_on_the_dumps` in [speculate_check.rs](../../modules/apple-m5-pro/qwen3.5/compute/src/speculate_check.rs), `sampling_speculative_equals_plain_and_measure` in [sampling_check.rs](../../modules/apple-m5-pro/qwen3.5/compute/src/sampling_check.rs)
-- **Missing.** The hypothesis record, the raw measurements, the builds compared and the decision. The numbers below come from code comments and were not rerun. No acceptance rates or speedups are published, and the dump fixtures named by `LWIE_TEST_DUMPS` are outside the repository.
+- **Missing, and closed as such.** The hypothesis record, the raw measurements, the builds compared and the decision. The numbers above come from code comments and were not rerun. No acceptance rates or speedups are published, and the dump fixtures named by `LWIE_TEST_DUMPS` are outside the repository.
 
 ## History
 
-- 2026-12-23 · Backfilled from code. Outcome unrecorded.
+- 2026-12-23 · Backfilled from code. Closed as Unrecorded by maintainer decision: the missing record stays missing and the technique stands as shipped.
 
 ## Next step
+
+None is required. This entry is closed. A contributor who wants a measurement opens a new entry. A suggested starting point follows.
 
 Run the offline simulator on the published benchmark outputs to get acceptance per workload without the GPU. Then decide whether to expose the lookup proposer in the plugin, and record that decision.

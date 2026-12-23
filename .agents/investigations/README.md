@@ -8,7 +8,7 @@ An investigation is any work whose purpose is to answer a question before a deci
 
 1. Search this index and the entries for your subject, the files you plan to touch and the switch or kernel names involved.
 2. If an entry covers the question, read it and its evidence. Continue that entry when your work repeats or extends it. Open a follow-up entry and link both ways when the question, scope or protocol differs.
-3. If the entry is Rejected or Inconclusive, start only if you can name what changed since its last decision. Write that in the new record.
+3. If the entry is Rejected, Inconclusive or Unrecorded, start only if you can name what changed since its last decision. Write that in the new record.
 4. If no entry covers the question, add one with status Open **before implementation**, in the same commit as your first work on it.
 
 ## Keep the entry current
@@ -41,13 +41,13 @@ Change the status line, the History section and the index row in the same commit
 | Confirmed | The effect passed its prespecified checks at the named scope |
 | Rejected | A decisive observation refuted the prediction or violated a required invariant |
 | Inconclusive | The instrument, sample or coverage leaves the question open |
-| Unrecorded | The work predates the journal and its record of method or outcome is missing from the repository |
+| Unrecorded | The work predates the journal, its record of method or outcome is missing, and the entry is closed as it stands |
 
-The research method [defines Confirmed, Rejected and Inconclusive](../../modules/research.md#6-close-the-loop). Unrecorded applies only to entries backfilled from code and reports. Replace it when a controlled comparison or the original record supplies the outcome.
+The research method [defines Confirmed, Rejected and Inconclusive](../../modules/research.md#6-close-the-loop). Unrecorded applies only to entries backfilled from code. The maintainer closed those entries on 23 December 2026: the missing record stays missing and the technique stands as shipped. Leave such an entry as it is. To measure its technique, open a new entry and link both ways.
 
 ## Index
 
-Entries dated before 23 December 2026 were backfilled from the repository at `ea92652`. Their reasons are reconstructed from code and guides where the original record is missing, and each entry says so. Identifiers such as C5, C7, D02, D49, D52, M2, P23, P29, P55 and R1 survive in code comments and tests. They refer to working notes kept outside the repository.
+Entries dated before 23 December 2026 were backfilled from the repository at `ea92652`. Their reasons are reconstructed from code and guides where the original record is missing, and each entry says so.
 
 ### Whole engine and service
 

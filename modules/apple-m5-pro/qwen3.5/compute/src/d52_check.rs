@@ -123,7 +123,7 @@ fn d52_terminal_outputs_leave_exact_resumable_trunk_prefixes()->io::Result<()> {
 
 #[test]
 fn d52_one_output_slot_commits_only_the_lookup_anchor() {
-    // Real D49 control/candidate suffix: lane B had the anchor 285 and
+    // Real control/candidate suffix: lane B had the anchor 285 and
     // lookup wanted [641, 6066, 313]. Its next visible token was 641.
     let (anchor, guessed) = (285, [641, 6066, 313]);
     let pass=[anchor].into_iter().chain(guessed).collect::<Vec<_>>();

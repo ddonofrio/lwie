@@ -16,12 +16,14 @@ The file header still calls the projection experimental, although the default fe
 
 - Code: [vocab_prune.rs](../../modules/apple-m5-pro/qwen3.5/compute/src/vocab_prune.rs), [vocab_prune.metal](../../modules/apple-m5-pro/qwen3.5/compute/src/vocab_prune.metal), [native_sampling.rs](../../modules/apple-m5-pro/qwen3.5/compute/src/native_sampling.rs)
 - Checks: `sampling_top_candidates_equal_the_full_scores`, `sampling_measure_selection_cost` in [sampling_check.rs](../../modules/apple-m5-pro/qwen3.5/compute/src/sampling_check.rs)
-- **Missing.** The hypothesis record, the raw measurements, the builds compared and the decision. The numbers below come from code comments and were not rerun. No comparison against the unpruned projection is published.
+- **Missing, and closed as such.** The hypothesis record, the raw measurements, the builds compared and the decision. The numbers above come from code comments and were not rerun. No comparison against the unpruned projection is published.
 
 ## History
 
-- 2026-12-23 · Backfilled from code. Outcome unrecorded.
+- 2026-12-23 · Backfilled from code. Closed as Unrecorded by maintainer decision: the missing record stays missing and the technique stands as shipped.
 
 ## Next step
+
+None is required. This entry is closed. A contributor who wants a measurement opens a new entry. A suggested starting point follows.
 
 Run a paired decode comparison with and without the `vocab-prune` feature. Issue #21 asks whether the technique still pays on Qwen4.

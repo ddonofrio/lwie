@@ -17,12 +17,14 @@ Code comments still call the layer-major path experimental, though the module de
 - Code: [prefill.rs](../../modules/apple-m5-pro/qwen3.5/compute/src/prefill.rs), [prefill.metal](../../modules/apple-m5-pro/qwen3.5/compute/src/prefill.metal), [native_hybrid.rs](../../modules/apple-m5-pro/qwen3.5/compute/src/native_hybrid.rs), width selection in [native_model.rs](../../modules/apple-m5-pro/qwen3.5/compute/src/native_model.rs)
 - Checks in native_model.rs: `blocked_prefill_preserves_greedy_tokens_at_boundaries_and_continuation`, `wide_blocks_leave_the_fp16_route_bit_identical`, `compact_prefill_reuses_workspace_without_changing_live_state`, `padded_tail_preserves_live_state`
 - Profiling: `LWIE_PREFILL_PROFILE=coarse|stages`, which turns the prepared recurrent-input route off
-- **Missing.** The hypothesis record, the raw measurements, the builds compared and the decision. The numbers below come from code comments and were not rerun. No comparison of widths or of blocked against serial prefill is published.
+- **Missing, and closed as such.** The hypothesis record, the raw measurements, the builds compared and the decision. The numbers above come from code comments and were not rerun. No comparison of widths or of blocked against serial prefill is published.
 
 ## History
 
-- 2026-12-23 · Backfilled from code. Outcome unrecorded.
+- 2026-12-23 · Backfilled from code. Closed as Unrecorded by maintainer decision: the missing record stays missing and the technique stands as shipped.
 
 ## Next step
+
+None is required. This entry is closed. A contributor who wants a measurement opens a new entry. A suggested starting point follows.
 
 Measure time to first token at 10K and 100K for widths 1,024, 2,048 and 4,096 with the SDK option, in mirrored order.

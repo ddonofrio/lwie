@@ -16,12 +16,14 @@ The only published numbers are those of [PARALLEL-01](parallel-01.md): at 50K, t
 
 - Code: [sequences.rs](../../modules/apple-m5-pro/qwen3.5/compute/src/sequences.rs), [pair_readiness.rs](../../modules/apple-m5-pro/qwen3.5/compute/src/pair_readiness.rs)
 - Checks: [sequences_check.rs](../../modules/apple-m5-pro/qwen3.5/compute/src/sequences_check.rs), [sequences_speculate_check.rs](../../modules/apple-m5-pro/qwen3.5/compute/src/sequences_speculate_check.rs)
-- **Missing.** The hypothesis record, the raw measurements, the builds compared and the decision. The numbers below come from code comments and were not rerun.
+- **Missing, and closed as such.** The hypothesis record, the raw measurements, the builds compared and the decision. The numbers above come from code comments and were not rerun.
 
 ## History
 
-- 2026-12-23 · Backfilled from code. Outcome unrecorded.
+- 2026-12-23 · Backfilled from code. Closed as Unrecorded by maintainer decision: the missing record stays missing and the technique stands as shipped.
 
 ## Next step
+
+None is required. This entry is closed. A contributor who wants a measurement opens a new entry. A suggested starting point follows.
 
 Rerun the two-lane measurement at 10K and 50K and compare it with `PASS_COST` for width 2. A joint step that costs more than 1.09 plain steps points at per-lane work outside the shared projections.

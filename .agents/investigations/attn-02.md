@@ -16,12 +16,14 @@ The default policy is narrower than that finding. `MatrixReader::auto()` uses th
 
 - Code: [attention_dispatch.rs](../../modules/apple-m5-pro/qwen3.5/compute/src/attention_dispatch.rs), [attention_matrix.metal](../../modules/apple-m5-pro/qwen3.5/compute/src/attention_matrix.metal)
 - Checks: `attention_matrix_dumps_and_step_times` in [attention_matrix_check.rs](../../modules/apple-m5-pro/qwen3.5/compute/src/attention_matrix_check.rs), [attention_matrix_metal.swift](../../modules/apple-m5-pro/qwen3.5/compute/tests/attention_matrix_metal.swift)
-- **Missing.** The hypothesis record, the raw measurements, the builds compared and the decision. The numbers below come from code comments and were not rerun.
+- **Missing, and closed as such.** The hypothesis record, the raw measurements, the builds compared and the decision. The numbers above come from code comments and were not rerun.
 
 ## History
 
-- 2026-12-23 · Backfilled from code. Outcome unrecorded.
+- 2026-12-23 · Backfilled from code. Closed as Unrecorded by maintainer decision: the missing record stays missing and the technique stands as shipped.
 
 ## Next step
+
+None is required. This entry is closed. A contributor who wants a measurement opens a new entry. A suggested starting point follows.
 
 Rerun `attention_matrix_dumps_and_step_times` and publish the per-width table. This bears on [PARALLEL-01](parallel-01.md), where many lanes each launch one row.
