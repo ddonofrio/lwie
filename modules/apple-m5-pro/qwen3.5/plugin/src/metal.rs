@@ -6,7 +6,7 @@ use compute::{
     gguf,
     mtp::DraftVocab,
     native_model::{
-        mtp::{prefill_with_head_as, stream_mtp, CatchUp, LoopStats, MtpHead, PrefillHead},
+        mtp::{stream_mtp, CatchUp, LoopStats, MtpHead},
         NativeModel,
     },
     qwen35,
@@ -76,6 +76,12 @@ fn native_phase_clock(enabled: bool) -> Option<u64> {
         assert_eq!(result, 0);
         t.tv_sec as u64 * 1_000_000_000 + t.tv_nsec as u64
     })
+}
+
+/// Whether a request drafts tokens. A pass reproduces chunked attention steps,
+/// and an output of one or two tokens ends before a draft can repay its cost.
+fn drafts(max: usize, attention: &str) -> bool {
+    max > 2 && attention == "chunked"
 }
 
 /// Passes by width and, per proposer, the proposals carried and accepted.
@@ -199,7 +205,6 @@ impl State {
                 "split" => ChunkedReader::Split,
                 _ => ChunkedReader::Auto,
             });
-        self.model.set_attention_path(s.attention.parse()?)?;
         self.model.set_kv_sharing(s.kv_sharing.parse()?)?;
         // Passes must score each position as a plain step does. The matrix
         // reader rounds queries to FP16, so automatic selection leaves it out.
@@ -217,13 +222,15 @@ impl State {
             self.model.reset()?;
         }
         self.used = true;
+        // A session with a head accepts another reader at its first position.
+        self.model.set_attention_path(s.attention.parse()?)?;
         let prefill_start = native_phase_clock(measured);
         // The benchmark build measures a fixed depth on greedy timed requests.
         #[cfg(feature = "bench-mtp")]
         if let Some(head) = self.head.as_mut().filter(|_| {
             measured && params.temperature == 0.0 && input.len() < self.model.capacity()
         }) {
-            use compute::native_model::mtp::fixed;
+            use compute::native_model::mtp::{fixed, prefill_with_head_as, PrefillHead};
             let first = prefill_with_head_as(&mut self.model, head, input, PrefillHead::Auto)?;
             let finish = native_phase_clock(true).unwrap();
             let begin = prefill_start.unwrap();
@@ -264,11 +271,7 @@ impl State {
         } else {
             None
         };
-        // A pass reproduces chunked attention steps. One output needs no draft.
-        let head = self
-            .head
-            .as_mut()
-            .filter(|_| max > 1 && s.attention == "chunked");
+        let head = self.head.as_mut().filter(|_| drafts(max, &s.attention));
         let (bpe, specials) = (&self.bpe, &self.specials);
         let mut sink = |id: u32, bytes: &[u8]| emit.token(id, bytes);
         let mut delivery = Delivery::new(max, calls, &mut sink);
@@ -281,24 +284,23 @@ impl State {
         };
         let model = &mut self.model;
         let mut passes = None;
-        let prefill_end;
+        let mut id = model.greedy(input)?;
+        let prefill_end = native_phase_clock(measured);
         if let Some(head) = head {
-            let first = prefill_with_head_as(model, head, input, PrefillHead::Empty)?;
-            prefill_end = native_phase_clock(measured);
-            if deliver(first)? {
+            // The head prepares once the first token is on its way.
+            if deliver(id)? {
+                head.follow(model, id)?;
                 passes = Some(stream_mtp(
                     model,
                     head,
                     input,
-                    first,
+                    id,
                     max - 1,
                     CatchUp::Lazy,
                     deliver,
                 )?);
             }
         } else {
-            let mut id = model.greedy(input)?;
-            prefill_end = native_phase_clock(measured);
             while deliver(id)? {
                 id = model.greedy(&[id])?;
             }
@@ -336,6 +338,12 @@ mod tests {
         std::fs::write(links.join(HEAD_FILE), b"").unwrap();
         assert_eq!(neighbor(&link), Some(links.join(HEAD_FILE)));
         std::fs::remove_dir_all(dir).unwrap();
+    }
+    #[test]
+    fn short_outputs_and_other_attention_readers_take_plain_steps() {
+        assert!(!drafts(1, "chunked") && !drafts(2, "chunked"));
+        assert!(drafts(3, "chunked"));
+        assert!(!drafts(1024, "legacy"));
     }
     #[test]
     fn native_clocks_are_opt_in_and_monotonic() {

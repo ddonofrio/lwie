@@ -817,6 +817,17 @@ impl MtpHead {
         (LAYER_MS + vocab_ms) / PLAIN_STEP_MS
     }
 
+    /// Start drafting after the prompt the model just consumed by itself with
+    /// [`NativeModel::greedy`], whose token was `first`. The head's cache
+    /// starts empty at the model's position. The prompt runs as it does
+    /// without a head, and `first` can be delivered before this call.
+    #[cfg(feature = "speculative")]
+    pub fn follow(&mut self, model: &mut NativeModel, first: u32) -> io::Result<()> {
+        self.reset(model.position)?;
+        self.cycle_tail(model, None, model.position, &[], Hidden::Decode, first, 0)?;
+        Ok(())
+    }
+
     /// The second submission of a speculative cycle, after the pass's tokens
     /// were read and judged: in one command buffer, the rollback of the
     /// rejected positions (`replay`: the pass's start and kept count), the
@@ -1228,9 +1239,9 @@ pub fn prefill_with_head_as(model: &mut NativeModel, head: &mut MtpHead, prompt:
         head.reset(model.position)?;
         return model.consume(prompt, Some(head), false);
     }
-    head.reset(model.position + prompt.len())?;
+    // Not a plain prompt: paired sessions choose their kernels by this flag.
     let first = model.consume(prompt, None, false)?;
-    head.cycle_tail(model, None, model.position, &[], Hidden::Decode, first, 0)?;
+    head.follow(model, first)?;
     Ok(first)
 }
 
@@ -1291,7 +1302,8 @@ pub fn stream_mtp(model: &mut NativeModel, head: &mut MtpHead, prompt: &[u32], f
     // expected rate is at least the head's net of the drafts' cost; otherwise
     // the head's draft of the length the policy weighs worth its cost.
     let plan = |model: &NativeModel, guesses: &[u32], lookup_p: f64, head_p: f64, at: usize, left: usize| {
-        let room = model.capacity().saturating_sub(at + 1).min(left);
+        // A pass that carries c proposals can emit c + 1 tokens.
+        let room = model.capacity().saturating_sub(at + 1).min(left.saturating_sub(1));
         let k = carry_drafted(MAX_DRAFT.min(MAX_WIDTH - 1), head_p, per_draft).min(room);
         let carried = carry(guesses.len(), lookup_p);
         if carried > 0 && pass_rate(carried, lookup_p, 0.0) >= pass_rate(k, head_p, per_draft) { (true, 0) } else { (false, k) }
@@ -1307,7 +1319,7 @@ pub fn stream_mtp(model: &mut NativeModel, head: &mut MtpHead, prompt: &[u32], f
     stats.drafted += drafts.len();
     let mut pass = Vec::with_capacity(MAX_WIDTH);
     while left > 0 {
-        let room = model.capacity().saturating_sub(model.position + 1);
+        let room = model.capacity().saturating_sub(model.position + 1).min(left - 1);
         let (proposals, estimate) = if use_lookup { (&guesses, &mut from_lookup) } else { (&drafts, &mut from_head) };
         let carried = carry(proposals.len(), estimate.0).min(room);
         if carried == 0 && !proposals.is_empty() { estimate.idle(); }

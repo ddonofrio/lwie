@@ -18,7 +18,9 @@ The `mtp_head` load setting controls drafting. `auto`, the default, loads `nextn
 
 [The adaptive loop](../compute/src/mtp_session.rs) proposes tokens from the prediction head and from repeated text, and verifies them against the model in passes of up to eight positions. The verified tokens are the ones plain steps select, greedy or sampled. [One delivery path](src/delivery.rs) turns the tokens of both loops into text, tool calls and finish reasons. The result reports passes, proposals and accepted tokens per proposer under `speculation`.
 
-With a head and `attention_matrix=auto`, generation keeps the exact chunked reader for every pass width. The matrix reader rounds queries to FP16, which can change a sampled token. An explicit `attention_matrix` value remains in effect. Requests for a single token and `attention=legacy` run plain steps.
+The prompt runs exactly as it does without a head. The head prepares after the first token is delivered.
+
+With a head and `attention_matrix=auto`, generation keeps the exact chunked reader for every pass width. The matrix reader rounds queries to FP16, which can change a sampled token. An explicit `attention_matrix` value remains in effect. Requests for one or two tokens and `attention=legacy` run plain steps.
 
 The `validate` operation checks the template and tuning settings before allocation. The module descriptor lists threshold forms, numeric bounds and enumerated choices for clients.
 

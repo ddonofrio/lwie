@@ -1,6 +1,6 @@
 # SPLASH-04 · Serve multi-token prediction in the standard build
 
-**Status.** Confirmed · **Stage.** Served by default · **Scope.** Qwen3.5 plugin on Apple M5 Pro, greedy and sampled · **Opened.** 2026-12-23
+**Status.** Open · **Stage.** Review of the served default · **Scope.** Qwen3.5 plugin on Apple M5 Pro, greedy and sampled · **Opened.** 2026-12-23
 
 ## Reason
 
@@ -40,7 +40,9 @@ The short set covers greedy and sampled decoding, penalties, cancellation after 
 
 **Acceptance.** On the matched code prompt the head had 315 of 636 proposals accepted and the text lookup 429 of 482.
 
-**Time to first token.** In the rounds the first token arrived 2.7% later with the head (0.3% to 5.1%) and 4.0% later after reset (-1.5% to 9.7%). The two arms load the device differently before each prompt, so a second test equalized it: six adjacent pairs of processes, outputs of at most eight tokens. The difference was -0.01% (-0.26% to +0.24%) at 9,313 tokens. Eight more pairs gave -0.3% (-1.0% to +0.3%) at 20 tokens, -0.3% (-1.0% to +0.3%) at 298 and +0.3% (-1.5% to +2.1%) at 2,867.
+**Time to first token.** In the rounds the first token arrived 2.7% later with the head (0.3% to 5.1%) and 4.0% later after reset (-1.5% to 9.7%). The two arms load the device differently before each prompt, so a second test equalized it: six adjacent pairs of processes, outputs of at most eight tokens. The difference was -0.01% (-0.26% to +0.24%) at 9,313 tokens. Eight more pairs, without the first request of each process, gave -0.3% (-1.0% to +0.3%) at 20 tokens, -0.3% (-1.0% to +0.3%) at 298 and +0.3% (-1.5% to +2.1%) at 2,867.
+
+**First request after a load.** At 9,313 tokens it arrived 0.2% later with the head (-0.6% to +0.9%, six pairs). At 20 tokens it arrived 4.5% later (2.0% to 7.1%, eight pairs), about 12 ms once per load. The measured build prepared the head before it delivered the first token, so its first use fell inside this interval. The build now delivers the first token before that step, and its measurement is pending. This cost explains about 12 ms of the 190 ms seen in the rounds. The rest has no established cause: the arms load the device differently before each prompt.
 
 **Prompt feed.** Feeding the head during the prompt raised the first token by 4.2%, 3.2% and 7.4% at those three lengths. It changed the generation rate by -5% to +12% against an empty head. The served path starts empty.
 
@@ -51,13 +53,15 @@ The short set covers greedy and sampled decoding, penalties, cancellation after 
 - Record and plan: [Splash study, speculation.md](../../modules/splash/speculation.md)
 - Issue [#27](https://github.com/ddonofrio/lwie/issues/27)
 - Code: [plugin](../../modules/apple-m5-pro/qwen3.5/plugin/src/metal.rs), [delivery](../../modules/apple-m5-pro/qwen3.5/plugin/src/delivery.rs), [loop](../../modules/apple-m5-pro/qwen3.5/compute/src/mtp_session.rs)
-- **Missing.** The conversation replay of the plan, the report's own prompts, and context above 48,661 tokens.
+- **Missing.** Context above 48,661 tokens, matched rounds for outputs of a few tokens, the conversation replay of the plan and the report's own prompts.
 
 ## History
 
 - 2026-12-23 · Opened from the Splash study with the record written before implementation.
-- 2026-12-23 · Implemented and measured on the device. Confirmed at the scope above: 2.5× on code at 9,313 tokens with equal outputs. Prose at that length gains 1.6× to 1.7×.
+- 2026-12-23 · Implemented and measured on the device at the scope above: 2.5× on code at 9,313 tokens with equal outputs. Prose at that length gains 1.6× to 1.7×.
+
+- 2026-12-23 · Reopened by peer review. The review found that a loaded head made `attention=legacy` fail and turned off the prompt reader that greedy prompts use from 49,152 to 98,304 tokens. The code now runs the prompt as the plain path does, accepts `legacy` for whole requests, serves outputs of one or two tokens with plain steps, and stops drafting past the output budget. Every figure above predates this change.
 
 ## Next step
 
-None is required. Two leads deserve their own entries: a matrix reader whose rows equal the chunked reader bit for bit, and feeding the head after the first token instead of before it.
+Measure the revised build: greedy and sampled prompts of about 60,000, 75,000 and 100,000 tokens against `mtp_head=off`, matched rounds for outputs of two to eight tokens in milliseconds, the first request after a load, `attention=legacy`, and the output comparisons again. Confirm if every output is equal and each tested length gains. Otherwise limit drafting to the verified range. Two leads deserve their own entries: a matrix reader whose rows equal the chunked reader bit for bit, and feeding the head after the first token instead of before it.
