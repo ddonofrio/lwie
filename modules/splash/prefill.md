@@ -74,20 +74,13 @@ Keep each step a separate reviewable change behind a compute feature. The defaul
 
 Speculative passes and plain decode keep their exact kernels. Int8 operands apply to prompt blocks only.
 
-## What the prototype changed
+## What the device showed
 
-The prototype covers the feed-forward projections in tiles of 64 positions. Reading the code changed four points of the plan above.
+Neither variant entered. The [journal entry](../../.agents/investigations/splash-02.md) holds the figures.
 
-- **Choice at load, in one build.** `set_prefill_operands` selects `Staged`, `Packed` (02a) or `Int8` (02b). One binary then serves every arm of a comparison, and CI compiles all of them. These choices replace the features `prefill-registers` and `prefill-int8`.
-- **Weights read in place.** For 02b, Q8_0 blocks and split planes keep each 32-input weight block at a constant row stride, so the product reads the resident bytes through a strided tensor. The gate and up projections use split planes. The down projection uses tiles of four rows and gathers eight blocks at a time in threadgroup memory.
-- **Threadgroup decode for 02a.** The kernel expands four blocks of 64 rows to FP16 in threadgroup memory. This works with any lane map and makes step 3 optional. Writing the cooperative tensor directly remains a follow-up if the barriers prove costly.
-- **Bit equality of 02a is a measurement.** The staged product receives the full input width in one call. 02a feeds it 128 inputs at a time, and the FP32 accumulation order can differ. The product-rate check reports whether the results are bit-equal. If the products or the live state differ in any bit, 02a falls under the output rule of 02b.
-
-02b codes the FP16 input that the staged route already prepares. Codes and scales use the weight staging buffer, which 02b leaves free, so memory stays equal. The gate and up projections share one coding in full blocks of 2,048. The GPU computes the whole feed-forward product in this route: the CPU share of step 6 belongs to the FP32 hybrid path.
-
-## What the first device run showed
-
-The [journal entry](../../.agents/investigations/splash-02.md) holds the figures. Decoding inside the product repeats the expansion for every 64 positions, and that costs more than the staging it removes in blocks wider than 64. Weight staging itself is a larger share of prompt time than estimated above. The next variant, 02c, keeps the staged matrix and expands it while the preceding product runs.
+- **02a** is bit-equal and slower in blocks wider than 64 positions. Decoding inside the product repeats the expansion for every 64 positions.
+- **02b** changed tokens in 3 of 10 output comparisons, and its kernel ran several times slower than FP16.
+- Weight staging took about 12% of a 10,000-token prompt. LWIE now expands each tensor once for up to eight neighbouring blocks. That keeps every kernel and every output bit, and saves 3% to 13% of prompt time from 500 to 100,000 tokens.
 
 ## Risks
 

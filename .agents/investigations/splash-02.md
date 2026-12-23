@@ -1,6 +1,6 @@
 # SPLASH-02 · Read packed Q8_0 weights in prompt products
 
-**Status.** Open · **Stage.** Prototype · **Scope.** Qwen3.5 on Apple M5 Pro, FP16 prefill · **Opened.** 2026-12-23
+**Status.** Open · **Stage.** Device test · **Scope.** Qwen3.5 on Apple M5 Pro, FP16 prefill · **Opened.** 2026-12-23
 
 ## Reason
 
@@ -13,17 +13,17 @@ FP16 prefill expands each Q8_0 tensor into a device buffer per block, about 28 G
 ## Evidence
 
 - Record and plan: [Splash study, prefill.md](../../modules/splash/prefill.md)
-- Code: [int8_operands.rs](../../modules/apple-m5-pro/qwen3.5/compute/src/int8_operands.rs), the scalar reference for 02b with unit tests
-- Kernels: [prefill_packed.metal](../../modules/apple-m5-pro/qwen3.5/compute/src/prefill_packed.metal) for 02a and [prefill_int8.metal](../../modules/apple-m5-pro/qwen3.5/compute/src/prefill_int8.metal) for 02b. Routing: `project_packed` in [native_hybrid.rs](../../modules/apple-m5-pro/qwen3.5/compute/src/native_hybrid.rs)
-- Checks: [prefill_operands_check.rs](../../modules/apple-m5-pro/qwen3.5/compute/src/prefill_operands_check.rs) holds the synthetic comparison with the scalar references, the product-rate measurement and the comparison on the loaded model
+- Code of 02e: [prefill_shared.rs](../../modules/apple-m5-pro/qwen3.5/compute/src/prefill_shared.rs) interleaves recorded blocks, [prefill.rs](../../modules/apple-m5-pro/qwen3.5/compute/src/prefill.rs) lays out their memory and [native_hybrid.rs](../../modules/apple-m5-pro/qwen3.5/compute/src/native_hybrid.rs) records and replays them
+- Check: [prefill_shared_check.rs](../../modules/apple-m5-pro/qwen3.5/compute/src/prefill_shared_check.rs) compares outputs, live state, memory and time on the loaded model
+- The refuted kernels and their checks are in [commit 1b45e0c](https://github.com/ddonofrio/lwie/tree/1b45e0cd37719add9baa7c8dc81ae2c6df74c4cd/modules/apple-m5-pro/qwen3.5/compute/src). The [scalar reference](../../modules/apple-m5-pro/qwen3.5/compute/src/int8_operands.rs) for 02b stays.
 - Issue [#28](https://github.com/ddonofrio/lwie/issues/28)
-- Raw data of the first M5 Pro run (commit 78318f7): `.build/int8-prefill-evidence` in the maintainer's checkout
-- **Missing.** Prompt times of 02c, and the int8 output comparison.
+- Raw data of the M5 Pro runs: `.build/int8-prefill-evidence` in the maintainer's checkout
+- **Missing.** A run through the SDK with the prediction head loaded, its peak memory, and the device checks of the prompt path on the final commit.
 
 ## History
 
 - 2026-12-23 · Opened from the Splash study with the record written before implementation.
-- 2026-12-23 · Moved to Prototype. Both variants run for the feed-forward projections behind an explicit choice, and the default stays `prefill-fp16`. The recheck of the plan against the code changed four points, listed in the [study note](../../modules/splash/prefill.md#what-the-prototype-changed). Device measurements are pending.
+- 2026-12-23 · Moved to Prototype. Both variants run for the feed-forward projections behind an explicit choice, and the default stays `prefill-fp16`. The recheck of the plan against the code changed four points, listed in the [study note](../../modules/splash/prefill.md#what-the-device-showed). Device measurements are pending.
 - 2026-12-23 · A review of [pull request 32](https://github.com/ddonofrio/lwie/pull/32) tightened the protocol: an unchanged control arm, eight matched rounds, sampled fixtures and Metal allocation. It also set the consequence of a 02a result that is not bit-equal and raised the scope question below.
 - 2026-12-23 · macOS CI compiled the kernel source. Its GPU could not build the pipelines, so the scalar comparison waits for the M5 Pro. The output comparison now covers 1,024 tokens and runs apart from the timing.
 - 2026-12-23 · The maintainer asked for a verdict per prompt length and for better approaches before any rejection. The checks now cover prompts from 256 tokens and blocks from 64 positions.
@@ -36,6 +36,20 @@ FP16 prefill expands each Q8_0 tensor into a device buffer per block, about 28 G
 - 2026-12-23 · With the cost of an expansion hard to hide, **02e** removes expansions instead. 02c is out of the code.
 - 2026-12-23 · **02e works.** Eight matched rounds against `Staged`, at 4e78da4 with a full workspace per block. Three blocks per expansion save 13.0% at 500 tokens, 7.8% at 1,000, 8.7% at 2,048, 4.1% at 2,500, 6.7% at 3,000, 7.2% at 4,252 and 3.0% (219.5 ms, 210 to 225) at 10,000. A 300-token prompt has one block and does not change. Every sample from 500 tokens up favours it and the A/A difference stays within 1.4 ms in the median. Each expansion round that a prompt avoids saves about 75 ms. Greedy and sampled outputs over 128 tokens and the live state are bit-equal at eight prompts. Blocks of 4,096 positions lose 10% to 13% from 3,000 tokens up. The profile shows `stage_weights` at 537 ms with two blocks against 986 ms.
 - 2026-12-23 · A full workspace costs about 350 MB per further block. The next build lets the blocks take turns by layer when that needs less memory: all tensors of a layer expand first (336 MB) and each further block keeps 64 MB.
+- 2026-12-23 · **The layout by layer keeps the gain.** Commit 1b45e0c, eight matched rounds up to 10,000 tokens and four at 100,000. Time saved against `Staged`, median and range:
+
+  | Prompt | `Staged` | 4 blocks | 8 blocks | Scratch, 8 blocks |
+  |---|---|---|---|---|
+  | 500 | 595 ms | 76.1 ms | 75.6 ms (68.9 to 88.3), 12.7% | 5.5 MB |
+  | 2,500 | 1,834 ms | 75.1 ms | 75.7 ms (70.8 to 76.9), 4.1% | 77 MB |
+  | 3,000 | 2,238 ms | 149.4 ms | 149.6 ms (139.6 to 158.2), 6.7% | 165 MB |
+  | 4,252 | 3,093 ms | 224.1 ms | 224.2 ms (221.5 to 230.2), 7.2% | 380 MB |
+  | 10,000 | 7,248 ms | 224.3 ms | 301.3 ms (296.3 to 307.6), 4.2% | 596 MB |
+  | 100,000 | 100,359 ms | 3,020 ms | 3,413 ms (3,260 to 5,151), 3.4% | 805 MB |
+
+  Every shared sample is faster than its matched control. Up to 10,000 tokens the A/A spread is under one fifth of each gain. At 100,000 it is not when all rounds count: the first control sample took 1.7 s longer than the other three, and the A/A differences span 1,814 ms. In the other three rounds they span 247 ms and eight blocks save 3,260 to 3,429 ms. The scratch exists only while a prompt runs.
+- 2026-12-23 · Outputs and live state are bit-equal at seven prompts from 300 to 10,000 tokens over 1,024 tokens, and at 100,000 over 128, greedy and sampled, with four and eight blocks.
+- 2026-12-23 · Eight shared blocks are the default. The kernels of 02a, 02b and 02d are out of the code.
 
 ## Variant 02c, expansion that overlaps the preceding product
 
@@ -55,10 +69,12 @@ FP16 prefill expands each Q8_0 tensor into a device buffer per block, about 28 G
 
 **Prediction.** Expansions take 11.6% to 11.9% of a 10,000-token prompt in blocks of 2,048. Two blocks per expansion save 40% to 50% of that, near 5%, for about 350 MB more memory while the prompt runs. **Falsifier.** The saving at 10,000 tokens stays below 2%, or an output or state byte differs. Blocks of 4,096 positions halve the expansions too, for similar memory, but leave the kernels made for 2,048, so they run as a control.
 
+## Why the other variants stop here
+
+- **02b** rounds activations, and that changes tokens whatever the kernel. A product of FP16 activations and the int8 codes would avoid the rounding and the expansion. It is untried.
+- **02a, 02d and that product** can now remove only what sharing leaves. With eight blocks per expansion, a prompt of 100,000 tokens expands each tensor 7 times instead of 50. At about 75 ms per round that is near 0.5 s of 97 s. **Estimate.** Prompts under about 500 tokens run as one block and still pay one full round, close to 15% of a 300-token prompt. That is where a further variant could gain.
+- **More than eight blocks** save under 0.3 s at 100,000 tokens and cost 64 MB each. **Estimate.**
+
 ## Next step
 
-Run the steps of the [compute guide](../../modules/apple-m5-pro/qwen3.5/compute/DEVELOPMENT.md#compare-prompt-operands) in order on the idle M5 Pro. Repeat a winning choice through the SDK.
-
-**02a.** Bit equality is required. If the device shows any different bit, 02a falls under the output rule of 02b.
-
-**Decision rule.** The maintainer settled the scope: whatever improves under [the research rules](../../modules/research.md) is on by default, and whatever wins only at some prompt lengths is selected at those lengths. Int8 changes values by construction, so its equality is claimed for the fixtures tested and no further. Weight staging under 2% of prompt time refutes 02a, and int8 under 1.3× FP16 refutes the present 02b kernels. Before 02b is rejected as an idea, this entry must show which better kernel or operand arrangement was considered and why it would not win either.
+Run the prompt path checks and the SDK with the prediction head on the final commit, and measure peak memory against llama.cpp with its own prediction. Reduce the number of blocks if the peak passes the maintainer's allowance of 1 GB above it.
