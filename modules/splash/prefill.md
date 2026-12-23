@@ -4,7 +4,7 @@
 
 Two candidates share one kernel family. **SPLASH-02a** decodes Q8_0 weights into GPU registers inside the matrix product. **SPLASH-02b** also hands the product int8 operands on both sides.
 
-**Verdicts.** Adopt 02b as an experiment, after the product-rate measurement and with maintainer approval for its numerical contract. Build 02a as its first stage. It is exact and it is the kernel 02b extends.
+**Verdicts.** Adopt 02b as an experiment, after the product-rate measurement. It rounds activations, and the [research rule](../research.md) keeps an improvement only when it preserves outputs. So 02b enters for the cases where the measured outputs equal the FP16 path, and stays out for the rest. Build 02a as its first stage. It is exact and it is the kernel 02b extends.
 
 ## What LWIE does today
 
@@ -55,14 +55,14 @@ The int8 prefill tile ([`gguf_prefill_int8_tile.h`][int8tile], [`int8_activation
 | Prediction | Prompt time falls 2% to 7% at 10K. Minimum useful effect 1%. | Prompt tokens/s rise by at least 30% at 10K. Splash's 2× is the ceiling. |
 | Control | Same revision with `prefill-fp16`, clean build directory, same model. | The 02a build. |
 | Inputs | 10K and 100K code prompts of the v0.0.1 report, first use and after reset. | Same, plus the prose prompt and one long generation per profile sampler setting. |
-| Invariants | **Bit-equal prompt outputs** against `prefill-fp16`. This holds only if the kernel rounds `scale * code` to FP16 before the product, as the staged path does. State the choice in the kernel and test it. | First-token ID equal on every fixture. K/V and recurrent state within a stated tolerance of the FP16 path. Agreed limit on divergence, proposed: mean KL ≤ 1e-3 per token over the fixtures and equal greedy output for 256 tokens. **The maintainer sets this limit.** |
-| Falsifier | `stage_weights_*` is under 2% of prompt time in the stage profile. | The synthetic product-rate measurement shows int8 under 1.3× FP16 at the feed-forward shapes. |
+| Invariants | **Bit-equal prompt outputs** against `prefill-fp16`. This holds only if the kernel rounds `scale * code` to FP16 before the product, as the staged path does. State the choice in the kernel and test it. | **Token IDs and delivered bytes equal to `prefill-fp16`** on every fixture, greedy and sampled with a fixed seed, for the full output. Stored K/V and recurrent state differ in value by construction. Record their largest deviation as a diagnostic. It carries no allowance. |
+| Falsifier | `stage_weights_*` is under 2% of prompt time in the stage profile. | The synthetic product-rate measurement shows int8 under 1.3× FP16 at the feed-forward shapes, or a fixture's output differs in every tested scope. |
 | Measurement | `LWIE_PREFILL_PROFILE=stages` for shares, then eight matched rounds of time to first token. | Synthetic `matmul2d` rate first. Then eight matched rounds and the divergence fixture. |
-| Decision | Analysis stage. Adopt as the first stage of 02b. | Analysis stage. Adopt as an experiment. A default change needs approval, since AGENTS.md rule 3 protects numerical behavior. |
+| Decision | Analysis stage. Adopt as the first stage of 02b. | Analysis stage. Adopt as an experiment. It becomes the default for the shapes and prompt lengths where the outputs stay equal and the time falls. A fixture with a different token keeps `prefill-fp16` for its case, and the record states the scope. |
 
 ## Implementation plan
 
-Keep each step a separate reviewable change behind a compute feature. The default prefill stays `prefill-fp16` until the measurement and the approval exist.
+Keep each step a separate reviewable change behind a compute feature. The default prefill stays `prefill-fp16` until the measurement shows equal outputs.
 
 1. **Scalar references, CPU only. Done.** [`int8_operands.rs`](../apple-m5-pro/qwen3.5/compute/src/int8_operands.rs) holds activation quantization per the rule above and the Q8_0 int8 product with the two-level fold, with unit tests. They are the oracles for the kernels. No execution path calls them yet.
 2. **Product-rate probe.** Add a check binary that times `matmul2d` in FP16 and int8 over synthetic buffers at 12,288 × 4,096 × 1,024 and 4,096 × 12,288 × 1,024. This is measurement 3 of the [baseline](baseline.md#the-first-three-measurements). Stop here if it falsifies 02b.

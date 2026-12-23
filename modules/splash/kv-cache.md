@@ -40,7 +40,7 @@ Under MTP a verification pass reads the cache once for up to eight positions, so
 | Prediction | Plain generation at 110K gains 8% to 15%. At 10K under 2%. Minimum useful effect: 5% at 100K. |
 | Control | Same revision with `kv-fp16`, same prompts. |
 | Inputs | 10K, 50K and 100K code prompts, greedy and the profile sampler, 1,024 output tokens. |
-| Invariants | Outputs change. Required: first 256 greedy tokens equal on all fixtures and a divergence limit set by the maintainer. Weights and recurrent state stay exact. |
+| Invariants | Attention scores change in value. Required by the [research rule](../research.md): token IDs and delivered bytes equal to the FP16 cache on every fixture, greedy and sampled with a fixed seed. The layout enters only for the cases where that holds. Weights and recurrent state stay exact. |
 | Falsifier | `LWIE_STEP_PROFILE=stages` at 100K shows attention stages under 10% of a token, or a synthetic int8 score kernel reads no faster than the FP16 one. |
 | Measurement | Stage shares at 100K first. Then eight matched rounds at 100K. |
 | Decision | Analysis stage. Postponed. The stage share costs minutes and can be taken with the first measurements. |
