@@ -373,7 +373,7 @@ impl Workspace {
     }
 
     fn encode(&self,e:&mut impl PrefillEncoder, b:&Bindings, start:usize, tokens:&[u32],
-              head:Option<&HeadFeed>,_full_block:bool)->io::Result<()> {
+              head:Option<&HeadFeed>,_full_block:bool,_copy:Option<Slice>)->io::Result<()> {
         debug_assert_eq!(tokens.len(),self.n);
         // Without a head the last layer stops at its K/V, the only part of
         // it later decode reads. With one it runs to the output norm.
@@ -398,6 +398,8 @@ impl Workspace {
         #[cfg(not(all(feature = "prefill-fp16", feature = "sequences")))]
         let recurrent: Option<Slice> = None;
         self.embed(e,b.embedding,tokens,Some(b.layers().first().ok_or_else(unsupported)?.norm))?;
+        #[cfg(feature = "speculative")]
+        let mut copy = _copy.map(|to| (to, recurrent_copy(b)));
         for (index,layer) in b.layers().iter().enumerate() {
             let last=index+1==b.layers().len();
             match &layer.mixer {
@@ -444,6 +446,16 @@ impl Workspace {
                     #[cfg(all(test, feature = "prefill-fp16", feature = "sequences", feature = "sampling", feature = "mtp", feature = "kv-fp16"))]
                     if share {
                         e.capture_owner_and_queries(start, index, [work.history, work.state, self.mixed.slice])?;
+                    }
+                    // The next block may run this layer before this block runs
+                    // the next one, so each layer copies its own state.
+                    #[cfg(feature = "speculative")]
+                    if let Some((to, ranges)) = copy.as_mut() {
+                        for (range, at) in ranges.by_ref().take(2) {
+                            let words = (range.byte_len / 16) as u32;
+                            e.dispatch(Kernel::SpecCopy, words.div_ceil(256), 256, &[range.start, offset(*to, at)],
+                                Some((2, &words.to_le_bytes())))?;
+                        }
                     }
                     e.dispatch(Kernel::PrefillDeltaOutput,(self.n*32) as u32,32,
                         &[self.mixed.slice,self.z.slice,w.norm],Some((3,&eps)))?;
@@ -615,22 +627,14 @@ pub(crate) struct Replay {
 }
 
 impl Replay {
-    /// Copy the recurrent state after the block that ended at `consumed` when
-    /// a copy is due there.
-    #[cfg(feature = "speculative")]
-    fn encode_copy(&self, e: &mut impl Encoder, b: &Bindings, consumed: usize) -> io::Result<()> {
-        let Some(&(_, to)) = self.copies.iter().find(|c| c.0 == consumed) else { return Ok(()); };
-        e.buffer_barrier()?;
-        for (range, at) in recurrent_copy(b) {
-            let words = (range.byte_len / 16) as u32;
-            e.dispatch(Kernel::SpecCopy, words.div_ceil(256), 256, &[range.start, offset(to, at)],
-                Some((2, &words.to_le_bytes())))?;
-        }
-        e.buffer_barrier()
+    /// The destination of the copy due at the end of the block at `consumed`.
+    fn copy_at(&self, consumed: usize) -> Option<Slice> {
+        self.copies.iter().find(|c| c.0 == consumed).map(|c| c.1)
     }
 }
 
-/// Every recurrent range of the selected sequence and its offset in a copy.
+/// Every recurrent range of the selected sequence and its offset in a copy,
+/// two for each recurrent layer in order.
 #[cfg(feature = "speculative")]
 pub(crate) fn recurrent_copy(b: &Bindings) -> impl Iterator<Item = (crate::decode_workspace::Range, usize)> + '_ {
     let mut end = 0;
@@ -737,17 +741,16 @@ impl Plan {
         if replay.skip % full.n != 0 || replay.skip >= tokens.len() { return Err(unsupported()); }
         let mut consumed=replay.skip;
         while consumed + full.n < tokens.len() {
-            full.encode(e, b, start + consumed, &tokens[consumed..consumed + full.n], head, true)?;
-            consumed += full.n;
-            #[cfg(feature = "speculative")]
-            replay.encode_copy(e, b, consumed)?;
+            let end = consumed + full.n;
+            full.encode(e, b, start + consumed, &tokens[consumed..end], head, true, replay.copy_at(end))?;
+            consumed = end;
         }
         // Keep the remaining complete 32-position tiles in a single block
         // so each projection packs its weights only once for this tail.
         let tail = (tokens.len() - 1 - consumed) / TILE * TILE;
         if tail != 0 {
             let work = full.tail(tail);
-            work.encode(e, b, start + consumed, &tokens[consumed..consumed + tail], head, false)?;
+            work.encode(e, b, start + consumed, &tokens[consumed..consumed + tail], head, false, None)?;
             consumed += tail;
         }
         // The last partial tile uses the existing workspace. Projection
@@ -758,12 +761,12 @@ impl Plan {
             debug_assert!(remaining < TILE);
             let mut work = full.tail(TILE);
             work.n = remaining;
-            work.encode(e, b, start + consumed, &tokens[consumed..consumed+remaining], head, false)?;
+            work.encode(e, b, start + consumed, &tokens[consumed..consumed+remaining], head, false, None)?;
             return Ok(consumed + remaining);
         }
         let small = &self.widths[1];
         while consumed + small.n < tokens.len() {
-            small.encode(e, b, start + consumed, &tokens[consumed..consumed + small.n], head, false)?;
+            small.encode(e, b, start + consumed, &tokens[consumed..consumed + small.n], head, false, None)?;
             consumed += small.n;
         }
         Ok(consumed)
@@ -1113,10 +1116,17 @@ mod alias_tests {
         let to = Slice { buffer: 91, byte_offset: 0 };
         let plain = run(Vec::new());
         let copied = run(vec![(4096, to)]);
-        let at = copied.iter().position(|d| d.0 == Kernel::SpecCopy).unwrap();
         let copies: Vec<_> = copied.iter().filter(|d| d.0 == Kernel::SpecCopy).collect();
         assert_eq!(copies.len(), 48);
-        assert_eq!([&copied[..at], &copied[at + 48..]].concat(), plain);
+        assert_eq!(copied.iter().filter(|d| d.0 != Kernel::SpecCopy).cloned().collect::<Vec<_>>(), plain);
+        // Each layer copies right after its own state update in the block that
+        // ends there, so a block that runs beside it cannot have changed it.
+        let steps: Vec<_> = copied.iter().enumerate().filter(|(_, d)| d.0 == Kernel::PrefillDeltaStep).collect();
+        for (i, pair) in copies.chunks(2).enumerate() {
+            let (at, step) = steps[24 + i];
+            assert_eq!([&copied[at + 1], &copied[at + 2]], [pair[0], pair[1]]);
+            assert_eq!(step.3[2], pair[1].3[0]);
+        }
         let mut end = 0;
         for (d, range) in copies.iter().zip(b.workspace.reset_ranges()) {
             assert_eq!((d.3[0], d.3[1].buffer), (range.start, 91));
@@ -1125,8 +1135,5 @@ mod alias_tests {
             end = d.3[1].byte_offset + range.byte_len;
         }
         assert_eq!(end, recurrent_copy_bytes(&b));
-        let mut two = Trace::default();
-        plan.encode_hybrid(&mut two, &b, 0, &ids[..4097], None, &Replay::default()).unwrap();
-        assert_eq!(copied[..at], two.0);
     }
 }
