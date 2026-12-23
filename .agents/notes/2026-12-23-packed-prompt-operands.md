@@ -4,6 +4,6 @@
 
 The [packed kernels](../../modules/apple-m5-pro/qwen3.5/compute/src/prefill_packed.metal) expand weights in threadgroup memory. The [int8 kernels](../../modules/apple-m5-pro/qwen3.5/compute/src/prefill_int8.metal) code the activations and read the weights in place where their layout allows it. `set_prefill_operands` and the module's `prefill` option select them. The [study note](../../modules/splash/prefill.md#what-the-prototype-changed) lists where the prototype departs from the plan, and [SPLASH-02](../investigations/splash-02.md) records the stage.
 
-The work ran in a cloud checkout on Linux, where the Apple code was type-checked and Metal is unavailable. The [checks](../../modules/apple-m5-pro/qwen3.5/compute/src/prefill_operands_check.rs) compare the kernels with the [scalar reference](2026-12-23-int8-operand-reference.md) wherever the device offers the tensor operations.
+macOS CI compiles the kernels: its first run rejected `char` operands, because the tensor operations accept `int8_t` only. The work ran in a cloud checkout on Linux, where the Apple code was type-checked and Metal is unavailable. The [checks](../../modules/apple-m5-pro/qwen3.5/compute/src/prefill_operands_check.rs) compare the kernels with the [scalar reference](2026-12-23-int8-operand-reference.md) wherever the device offers the tensor operations.
 
 Open work: every measurement on the Apple M5 Pro. The product rates come first because they can refute the int8 variant without a model. Output equality on the greedy and sampled fixtures then decides the scope.

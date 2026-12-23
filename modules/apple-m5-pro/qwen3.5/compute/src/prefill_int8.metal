@@ -26,7 +26,7 @@ kernel void lwie_prefill_int8_codes(device const half4 *x [[buffer(0)]],device c
 
 constant constexpr uint INT8_STEP = 8;
 constant constexpr uint INT8_LANE = PACKED_TILE*PACKED_TILE/PACKED_THREADS;
-using Int8Operands = decltype(tensor(static_cast<device char *>(nullptr),
+using Int8Operands = decltype(tensor(static_cast<device int8_t *>(nullptr),
     dextents<int,2>(0,0),array<int,2>{1,0}).slice(0,0));
 using Int8Operation = matmul2d<matmul2d_descriptor(PACKED_TILE,PACKED_TILE,32,false,true,false),
     execution_simdgroups<PACKED_THREADS/32>>;
@@ -35,15 +35,15 @@ using Int8Operation = matmul2d<matmul2d_descriptor(PACKED_TILE,PACKED_TILE,32,fa
 // stride, so the product reads the resident bytes in place. Tiles of four
 // rows have no such stride: every step gathers eight blocks first.
 template<bool Tiled,bool Up,typename Output>
-static inline void prefill_int8_project(device uchar *w,device char *codes,device const float *scales,
+static inline void prefill_int8_project(device uchar *w,device int8_t *codes,device const float *scales,
     device const float *gate,device Output *y,constant LwiePackedParameters &p,
-    threadgroup char *tile,threadgroup float *weight_scales,threadgroup float *input_scales,uint group,uint t) {
+    threadgroup int8_t *tile,threadgroup float *weight_scales,threadgroup float *input_scales,uint group,uint t) {
     const uint k=p.blocks*32,n=p.nt*32;
     const uint row=group/(n/PACKED_TILE)*PACKED_TILE,pos=group%(n/PACKED_TILE)*PACKED_TILE;
     const uint block_bytes=p.layout==0 ? 34 : 32,head=p.layout==0 ? 2 : 0;
     auto X=tensor(codes,dextents<int,2>(k,n),array<int,2>{1,int(k)});
     auto T=tensor(tile,dextents<int,2>(INT8_STEP*32,PACKED_TILE),array<int,2>{1,int(INT8_STEP*32)});
-    device char *rows=reinterpret_cast<device char *>(w+row*p.blocks*block_bytes+head);
+    device int8_t *rows=reinterpret_cast<device int8_t *>(w+row*p.blocks*block_bytes+head);
     Int8Operation op;
     float total[INT8_LANE];
     #pragma unroll
@@ -109,7 +109,7 @@ static inline void prefill_int8_project(device uchar *w,device char *codes,devic
     }
 }
 
-kernel void lwie_prefill_int8_rows(device uchar *w [[buffer(0)]],device char *codes [[buffer(1)]],
+kernel void lwie_prefill_int8_rows(device uchar *w [[buffer(0)]],device int8_t *codes [[buffer(1)]],
     device const float *scales [[buffer(2)]],device float *y [[buffer(3)]],
     constant LwiePackedParameters &p [[buffer(4)]],
     uint group [[threadgroup_position_in_grid]],uint t [[thread_index_in_threadgroup]]) {
@@ -117,16 +117,16 @@ kernel void lwie_prefill_int8_rows(device uchar *w [[buffer(0)]],device char *co
     prefill_int8_project<false,false>(w,codes,scales,nullptr,y,p,nullptr,weight_scales,input_scales,group,t);
 }
 
-kernel void lwie_prefill_int8_tiles(device uchar *w [[buffer(0)]],device char *codes [[buffer(1)]],
+kernel void lwie_prefill_int8_tiles(device uchar *w [[buffer(0)]],device int8_t *codes [[buffer(1)]],
     device const float *scales [[buffer(2)]],device float *y [[buffer(3)]],
     constant LwiePackedParameters &p [[buffer(4)]],
     uint group [[threadgroup_position_in_grid]],uint t [[thread_index_in_threadgroup]]) {
     threadgroup float weight_scales[INT8_STEP*PACKED_TILE],input_scales[INT8_STEP/2*PACKED_TILE];
-    threadgroup char tile[PACKED_TILE*INT8_STEP*32];
+    threadgroup int8_t tile[PACKED_TILE*INT8_STEP*32];
     prefill_int8_project<true,false>(w,codes,scales,nullptr,y,p,tile,weight_scales,input_scales,group,t);
 }
 
-kernel void lwie_prefill_int8_up(device uchar *w [[buffer(0)]],device char *codes [[buffer(1)]],
+kernel void lwie_prefill_int8_up(device uchar *w [[buffer(0)]],device int8_t *codes [[buffer(1)]],
     device const float *scales [[buffer(2)]],device const float *gate [[buffer(3)]],device half *y [[buffer(4)]],
     constant LwiePackedParameters &p [[buffer(5)]],
     uint group [[threadgroup_position_in_grid]],uint t [[thread_index_in_threadgroup]]) {
@@ -138,9 +138,9 @@ kernel void lwie_prefill_int8_up(device uchar *w [[buffer(0)]],device char *code
 // product. Verify both on the device before the kernels are used.
 kernel void lwie_prefill_int8_probe(device uint *status [[buffer(0)]],uint t [[thread_index_in_threadgroup]]) {
     Int8Operation op;
-    using Gathered=decltype(tensor(static_cast<threadgroup char *>(nullptr),
+    using Gathered=decltype(tensor(static_cast<threadgroup int8_t *>(nullptr),
         dextents<int,2>(0,0),array<int,2>{1,0}).slice(0,0));
-    using InPlace=decltype(tensor(static_cast<device char *>(nullptr),
+    using InPlace=decltype(tensor(static_cast<device int8_t *>(nullptr),
         dextents<int,2>(0,0),array<int,2>{1,0}));
     auto place=op.get_destination_cooperative_tensor<Int8Operands,Int8Operands,int>();
     auto gathered=op.get_destination_cooperative_tensor<Int8Operands,Gathered,int>();
