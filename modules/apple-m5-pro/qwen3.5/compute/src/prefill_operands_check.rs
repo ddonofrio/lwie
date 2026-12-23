@@ -224,41 +224,44 @@ fn packed_products_match_the_scalar_references_in_every_layout() {
 }
 
 /// The product-rate measurement of SPLASH-02: GPU time of each route at the
-/// feed-forward shapes over synthetic operands. It needs no model.
+/// feed-forward shapes over synthetic operands, for blocks of several widths.
+/// It needs no model.
 #[test]
 #[ignore = "measures the Apple M5 Pro and requires an idle GPU"]
 fn packed_products_report_rates_at_feed_forward_shapes() {
-    const N: usize = 2048;
+    const WIDEST: usize = 2048;
     const ROUNDS: usize = 8;
     let bench = Bench::new().expect("Metal tensor operations");
     let mut random = Random(2028);
     let packed = weights(4096, 12288, &mut random);
-    let x = inputs(N * 12288, &mut random);
+    let x = inputs(WIDEST * 12288, &mut random);
     let bytes = x.iter().flat_map(|h| h.to_le_bytes()).collect::<Vec<_>>();
-    for (m, k, layout) in [(12288usize, 4096usize, 1u32), (4096, 12288, 2)] {
+    for (n, (m, k, layout)) in [64, 256, 1024, WIDEST].into_iter()
+        .flat_map(|n| [(12288usize, 4096usize, 1u32), (4096, 12288, 2)].map(|shape| (n, shape)))
+    {
         let wb = bench.buffer(packed.len());
         contents(&wb, packed.len()).copy_from_slice(&arrange(&packed, m, k, layout));
-        let (staged, xb, y) = (bench.buffer(m * k * 2), bench.buffer(N * k * 2), bench.buffer(N * m * 4));
-        contents(&xb, N * k * 2).copy_from_slice(&bytes[..N * k * 2]);
+        let (staged, xb, y) = (bench.buffer(m * k * 2), bench.buffer(n * k * 2), bench.buffer(n * m * 4));
+        contents(&xb, n * k * 2).copy_from_slice(&bytes[..n * k * 2]);
         let buffers = [&wb, &staged, &xb, &y];
         let (w, h, x, out) = (at(0, 0), at(1, 0), at(2, 0), at(3, 0));
-        let scales = at(1, N * k);
+        let scales = at(1, n * k);
         let shape = [m as u32, (k / 32) as u32, layout, 0];
-        let dense = [m as u32, (k / 32) as u32, k as u32, m as u32, (N / 32) as u32];
-        let params = [m as u32, (k / 32) as u32, layout, m as u32, (N / 32) as u32];
-        let groups = (m / 64 * (N / 64)) as u32;
+        let dense = [m as u32, (k / 32) as u32, k as u32, m as u32, (n / 32) as u32];
+        let params = [m as u32, (k / 32) as u32, layout, m as u32, (n / 32) as u32];
+        let groups = (m / 64 * (n / 64)) as u32;
         let product = if layout == 2 { TILES } else { ROWS };
         let expand = [(WEIGHT, (m * k / 512) as u32, &[w, h][..], &shape[..])];
         let multiply = [(TILE64, groups, &[h, x, out][..], &dense[..])];
         let tile = [(PACKED, groups, &[w, x, out][..], &params[..])];
-        let code = [(CODES, (N * k / 8192) as u32, &[x, h, scales][..], &[][..])];
+        let code = [(CODES, (n * k / 8192) as u32, &[x, h, scales][..], &[][..])];
         let int8 = [(product, groups, &[w, h, scales, out][..], &params[..])];
 
         bench.run(&buffers, &expand);
         bench.run(&buffers, &multiply);
-        let reference = contents(&y, N * m * 4).to_vec();
+        let reference = contents(&y, n * m * 4).to_vec();
         bench.run(&buffers, &tile);
-        let same = reference == contents(&y, N * m * 4);
+        let same = reference == contents(&y, n * m * 4);
 
         let mut times: [Vec<f64>; 5] = Default::default();
         for round in 0..ROUNDS + 1 {
@@ -275,12 +278,12 @@ fn packed_products_report_rates_at_feed_forward_shapes() {
             }
             if round > 0 { times.iter_mut().zip(sample).for_each(|(all, s)| all.push(s * 1e3)); }
         }
-        println!("PREFILL_RATE shape={m}x{k}x{N} packed_bit_equal={same}");
+        println!("PREFILL_RATE shape={m}x{k}x{n} packed_bit_equal={same}");
         for (name, all) in ["expand_weights", "fp16_product", "packed_product", "code_inputs", "int8_product"].iter().zip(&mut times) {
             all.sort_by(f64::total_cmp);
             let median = (all[ROUNDS / 2 - 1] + all[ROUNDS / 2]) / 2.0;
-            println!("PREFILL_RATE shape={m}x{k}x{N} stage={name} median_ms={median:.3} min_ms={:.3} max_ms={:.3} tflops={:.2}",
-                all[0], all[ROUNDS - 1], 2e-9 * (m * k * N) as f64 / median);
+            println!("PREFILL_RATE shape={m}x{k}x{n} stage={name} median_ms={median:.3} min_ms={:.3} max_ms={:.3} tflops={:.2}",
+                all[0], all[ROUNDS - 1], 2e-9 * (m * k * n) as f64 / median);
         }
     }
 }
@@ -301,7 +304,8 @@ fn live_state(model: &mut NativeModel, kept: usize) -> Vec<Vec<u8>> {
 
 /// Outputs, memory and prompt time of the three choices on one loaded model.
 /// Staged runs as two arms, whose difference is the noise of the instrument.
-/// LWIE_TEST_LONG_IDS adds prompts from comma-separated files of IDs.
+/// LWIE_TEST_LONG_IDS adds prompts from comma-separated files of IDs, and
+/// LWIE_TEST_PREFIXES adds the first tokens of the code prompt at each length.
 /// LWIE_TEST_OUTPUTS sets the compared output tokens (0 only times) and
 /// LWIE_TEST_ROUNDS the timed rounds (0 only compares). Time in a process of its
 /// own: a prompt that follows a long generation gives a biased time.
@@ -321,7 +325,9 @@ fn prefill_operands_report_outputs_and_prompt_time() {
     let tokenizer = crate::bpe::ByteBpe::from_gguf(gguf::read_tokenizer(&mut reader, size).unwrap()).unwrap();
     let code = crate::text::encode(&tokenizer, include_str!("../tests/fixtures/python_decode_3000.py")).unwrap();
     let prose = crate::text::encode(&tokenizer, include_str!("../tests/fixtures/quijote_3000.txt")).unwrap();
-    let mut prompts = vec![("code".to_string(), code), ("prose".to_string(), prose)];
+    let mut prompts = env::var("LWIE_TEST_PREFIXES").iter().flat_map(|list| list.split(',')).filter(|n| !n.is_empty())
+        .map(|n| ("code_prefix".to_string(), code[..n.trim().parse().unwrap()].to_vec())).collect::<Vec<_>>();
+    prompts.extend([("code".to_string(), code), ("prose".to_string(), prose)]);
     for path in env::var("LWIE_TEST_LONG_IDS").iter().flat_map(|list| list.split(',')).filter(|p| !p.is_empty()) {
         let text = fs::read_to_string(path).unwrap();
         let ids = text.trim().trim_start_matches('[').trim_end_matches(']').split(',')
