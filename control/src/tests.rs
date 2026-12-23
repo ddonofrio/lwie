@@ -36,12 +36,12 @@ fn validate_before_saving_and_round_trip() {
         0o600
     );
     assert!(serde_json::from_str::<Config>(r#"{"key":"secret"}"#).is_err());
-    assert!(!cfg.embeddings.enabled);
+    assert!(cfg.embeddings.enabled);
     assert_eq!(cfg.embeddings.listen, "127.0.0.1:8081".parse().unwrap());
     cfg.listen = "127.0.0.1:17890".parse().unwrap();
-    cfg.embeddings.enabled = true;
+    // The daemon reports a taken address and keeps serving generation.
     cfg.embeddings.listen = cfg.listen;
-    assert!(cfg.validate(true).is_err());
+    cfg.validate(true).unwrap();
     cfg.embeddings.listen = "127.0.0.1:0".parse().unwrap();
     cfg.validate(true).unwrap();
     cfg.embeddings.listen = "0.0.0.0:8081".parse().unwrap();

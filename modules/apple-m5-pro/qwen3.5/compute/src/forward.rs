@@ -68,6 +68,11 @@ impl DecodeDispatch {
         &self, encoder: &mut impl Encoder, bindings: &Bindings, position: usize, token: u32,
     ) -> io::Result<()> {
         self.encode_token(encoder, bindings, position, token)?;
+        self.encode_selection(encoder, bindings)
+    }
+
+    /// Select from the final normalized vector already in the workspace.
+    pub(crate) fn encode_selection(&self, encoder: &mut impl Encoder, bindings: &Bindings) -> io::Result<()> {
         let work = bindings.workspace.output();
         #[cfg(feature = "sampling")]
         if let (Some(k), Some(arena)) = (self.top, bindings.vocab_prune) {

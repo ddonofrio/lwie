@@ -9,7 +9,20 @@ use super::prefill_shared::{Op, Target};
 use crate::prefill::{SharedLayout, Turn};
 
 pub(super) const WORKSPACE_WORDS: usize = 4096 * 12288 * WIDE_CPU_PERCENT as usize / 100;
-pub(super) const MIN_PROMPT: usize = 257;
+const MIN_PROMPT: usize = 257;
+/// FP16 operands win from the first prompt longer than the exact passes. Below
+/// `MIN_PROMPT` they changed generated tokens, so only embeddings, which have
+/// a tolerance, use them there.
+const HALF_MIN_PROMPT: usize = 33;
+
+/// Shortest prompt of the hybrid route. `half_vector` is a prompt with FP16
+/// operands whose result is its hidden state.
+pub(super) fn min_prompt(half_vector: bool) -> usize {
+    // A measurement can move the threshold.
+    #[cfg(test)]
+    if let Ok(n) = std::env::var("LWIE_TEST_HYBRID_MIN_PROMPT") { return n.parse().unwrap(); }
+    if half_vector { HALF_MIN_PROMPT } else { MIN_PROMPT }
+}
 const CPU_PERCENT: u32 = 20;
 const WIDE_CPU_PERCENT: u32 = 28;
 const WIDE_MIN_POSITIONS: u32 = 960;
@@ -1153,7 +1166,7 @@ impl crate::prefill::PrefillEncoder for HybridEncoder<'_> {
 }
 
 pub(super) fn execute(model: &mut NativeModel, tokens: &[u32], end: usize, dense: &mut [f32],
-    head: Option<&FedHead>, _plain_prefill: bool) -> io::Result<()> {
+    head: Option<&FedHead>, _plain_prefill: bool, select: bool) -> io::Result<()> {
     let mode=profile_mode();
     let started=host_seconds();
     #[cfg(feature="prefill-fp16")]
@@ -1296,7 +1309,7 @@ pub(super) fn execute(model: &mut NativeModel, tokens: &[u32], end: usize, dense
     for (offset,&id) in tokens[consumed..].iter().enumerate() {
         let position=model.position+consumed+offset;
         feed_before(&mut encoder,&model.bindings,head,base,position,id)?;
-        if position+1==end {
+        if select && position+1==end {
             model.dispatch.encode_greedy(&mut encoder,&model.bindings,position,id)?;
         } else {
             model.dispatch.encode_token(&mut encoder,&model.bindings,position,id)?;
