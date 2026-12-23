@@ -40,6 +40,7 @@ print(reply.choices[0].message.content)
 | `POST /v1/chat/completions` | One assistant reply or tool calls for a text conversation |
 | `POST /v1/responses` | One stateless text response, function calls or a sequence of typed events |
 | `POST /v1/completions` | Continue a string or an array of token IDs |
+| `POST /v1/embeddings` | One unit vector per input from the resident model, when [embeddings](#embeddings) are enabled |
 
 The [models](https://developers.openai.com/api/reference/resources/models/methods/list/) and [chat completions](https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create/) routes implement a text subset of the OpenAI interface. The completions routes support a JSON response and server-sent events with `stream: true`. Select `stream_options.include_usage` for usage before `[DONE]`. Send the full [message history](../modules/apple-m5-pro/qwen3.5/plugin/README.md) per request. Use a single choice and up to four stop strings. Send plain text or text content parts. The request size limit is 8 MiB.
 
@@ -90,6 +91,20 @@ print(response.output_text)
 
 This interface supports synchronous text requests. Use the local control client for model administration and application storage for conversation history. See the [client interoperability test](../scripts/openai_client.py).
 
+### Embeddings
+
+Set `embeddings.enabled` to true in the [local policy](#local-policy) and restart the daemon. The daemon then opens a second listener, `http://127.0.0.1:8081/v1` by default, and serves `POST /v1/embeddings` on both addresses. The embeddings address also serves `/health` and the model routes, and lists a model only if its module provides embeddings. Both services use the one resident model. `lwie status` prints the embeddings address, and the control status reports it under `embeddings.base_url`.
+
+```sh
+curl -s http://127.0.0.1:8081/v1/embeddings \
+  -H 'Content-Type: application/json' \
+  -d '{"model":"omnicoder-9b","input":["first text","second text"]}'
+```
+
+The route follows the [OpenAI embeddings interface](https://developers.openai.com/api/reference/resources/embeddings/methods/create). Send `input` as a string, a list of up to 2,048 strings, a list of token IDs or a list of token ID lists. Each input returns one vector scaled to unit Euclidean length. Use `encoding_format` `float` or `base64`; base64 carries little-endian 32-bit values, the form the OpenAI clients request by default. `dimensions` accepts the model's own vector size. `usage` reports the input tokens. An input longer than the context returns HTTP 400 with the code `context_length_exceeded`.
+
+Embeddings need a module that provides them. With another module the route returns HTTP 400 and the embeddings address lists no model. The Qwen3.5 module on Apple M5 Pro reports no embeddings in this version; the [embeddings decision](../docs/architecture/embeddings.md) describes the remaining device work. Embedding requests share the inference permission and the request queue with generation, so a request waits for the generation ahead of it. If the embeddings address is unavailable at startup, the daemon keeps serving generation, reports the reason under `embeddings.error` in the status and serves the route on the main address.
+
 ## Local policy
 
 The daemon reads `~/.lwie/config.json` at startup. Set `LWIE_HOME` to select a different private directory. The default configuration is
@@ -97,6 +112,10 @@ The daemon reads `~/.lwie/config.json` at startup. Set `LWIE_HOME` to select a d
 ```json
 {
   "listen": "127.0.0.1:8080",
+  "embeddings": {
+    "enabled": false,
+    "listen": "127.0.0.1:8081"
+  },
   "log": "info",
   "auth": {
     "enabled": false,
@@ -107,11 +126,11 @@ The daemon reads `~/.lwie/config.json` at startup. Set `LWIE_HOME` to select a d
 }
 ```
 
-Use a loopback address. A port of zero selects an available port. Use `error`, `warn`, `info`, `debug` or `trace` for logging. Normal logs show lifecycle and timings. Debug also shows control operation names. Keep credentials, prompts and generated text in their respective clients.
+Use loopback addresses, and a separate port for embeddings. A port of zero selects an available port. Use `error`, `warn`, `info`, `debug` or `trace` for logging. Normal logs show lifecycle and timings. Debug also shows control operation names. Keep credentials, prompts and generated text in their respective clients.
 
 **Local requests are open by default.** To require a key, supply `LWIE_API_KEY` at startup or create `api.key` with mode `600` in the service directory. Set `auth.enabled` to true. For a public catalog with protected inference, set `auth.models` to false and `auth.inference` to true. Send `Authorization: Bearer <key>` for protected HTTP operations. A client library that requires a key argument can use `local` when authentication is disabled.
 
-The private control socket checks the local user identity. The `management` flag additionally protects load, settings, eject and stop commands. Local configuration administration uses the owner's socket permission. The [SDK control client](../control/README.md) can read, apply and save an updated policy. Reload reads saved policy and credentials. Restart to change the listening address.
+The private control socket checks the local user identity. The `management` flag additionally protects load, settings, eject and stop commands. Local configuration administration uses the owner's socket permission. The [SDK control client](../control/README.md) can read, apply and save an updated policy. Reload reads saved policy and credentials. Restart to change a listening address or the embeddings switch.
 
 ## Lifetime and capacity
 

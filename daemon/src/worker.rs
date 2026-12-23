@@ -17,8 +17,18 @@ pub struct Request {
     pub arrival: Instant,
     pub tx: mpsc::Sender<Event>,
 }
+/// Unit vectors in input order and the module's report.
+pub type Embedded = (Vec<Vec<f32>>, Value);
+pub struct Embed {
+    pub model: String,
+    pub body: Value,
+    pub ids: Vec<u32>,
+    pub arrival: Instant,
+    pub tx: oneshot::Sender<Result<Embedded>>,
+}
 pub enum Job {
     Shutdown,
+    Embed(Embed),
     Manage(Value, oneshot::Sender<Result<Value>>),
     Generate(Request),
 }
@@ -161,6 +171,36 @@ fn generate(shared: &Shared, engine: &mut Engine, req: &Request) -> Result<()> {
         .map_err(|_| "Client disconnected".to_owned())
 }
 
+fn embed(shared: &Shared, engine: &mut Engine, req: &Embed) -> Result<Embedded> {
+    if engine.info()?["profile"] != req.model {
+        return Err("The resident model changed before embedding".into());
+    }
+    let queue = req.arrival.elapsed().as_secs_f64() * 1000.;
+    let mut vectors: Vec<Vec<f32>> = Vec::new();
+    let mut invalid = None;
+    let stats = engine.embed(&req.body, &req.ids, &mut |index, values| {
+        if index != vectors.len() || values.iter().any(|v| !v.is_finite()) {
+            invalid = Some("The module returned an invalid embedding");
+            return false;
+        }
+        let mut unit = values.to_vec();
+        lwie::normalize(&mut unit);
+        vectors.push(unit);
+        !(shared.stopping() || req.tx.is_closed())
+    });
+    if let Some(reason) = invalid {
+        return Err(reason.into());
+    }
+    let stats = stats?;
+    shared.log(format!(
+        "Embedded · {} inputs · {} tokens · queue {queue:.2} ms · {:.2} ms",
+        vectors.len(),
+        stats["prompt_tokens"].as_u64().unwrap_or(0),
+        req.arrival.elapsed().as_secs_f64() * 1000.
+    ));
+    Ok((vectors, stats))
+}
+
 pub fn serve(shared: Shared, mut jobs: mpsc::Receiver<Job>, ready: oneshot::Sender<Result<()>>) {
     let mut engine = match Engine::discover() {
         Ok(v) => v,
@@ -198,6 +238,12 @@ pub fn serve(shared: Shared, mut jobs: mpsc::Receiver<Job>, ready: oneshot::Send
                     ));
                 }
                 let _ = tx.send(result);
+            }
+            Job::Embed(req) => {
+                if !req.tx.is_closed() {
+                    let result = embed(&shared, &mut engine, &req);
+                    let _ = req.tx.send(result);
+                }
             }
             Job::Generate(req) => {
                 if let Err(e) = generate(&shared, &mut engine, &req) {

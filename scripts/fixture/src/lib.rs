@@ -19,6 +19,7 @@ impl Module for Fixture {
         #[cfg(not(target_os = "macos"))]
         let hardware = std::env::consts::ARCH;
         json!({"hardware":hardware,"id":"test","architecture":"fixture","version":"0.0.1",
+        "embeddings":{"dimensions":4,"pooling":["last"]},
         "options":{"context":{"scope":"load","default":256,"help":"Fixture capacity"},"interval":{"scope":"session","default":4,"help":"Step interval"}}})
     }
     fn probe(path: &str) -> Result<Value> {
@@ -78,6 +79,39 @@ impl Module for Fixture {
             }
         }
         Ok(result)
+    }
+    /// One vector per input along (3, 4, 0, 0), scaled by its token count. A
+    /// text input counts one token per byte. The input "slow" waits.
+    fn embed(&mut self, req: &Value, ids: &[u32], emit: &mut Emit<'_>) -> Result<Value> {
+        let context = req["module"]["context"].as_u64().unwrap() as usize;
+        let sizes: Vec<usize> = match req["input"].as_array() {
+            Some(texts) => texts
+                .iter()
+                .map(|t| {
+                    if t == "slow" {
+                        std::thread::sleep(std::time::Duration::from_millis(300))
+                    }
+                    t.as_str().map_or(0, str::len)
+                })
+                .collect(),
+            None => req["lengths"]
+                .as_array()
+                .ok_or("Supply input or lengths")?
+                .iter()
+                .map(|n| n.as_u64().unwrap() as usize)
+                .collect(),
+        };
+        if req["input"].is_null() && sizes.iter().sum::<usize>() != ids.len() {
+            return Err("Token lengths do not match the IDs".into());
+        }
+        for (index, &n) in sizes.iter().enumerate() {
+            output_budget(context, n, 1)?;
+            let scale = n as f32;
+            if !emit.vector(index as u32, &[3. * scale, 4. * scale, 0., 0.]) {
+                return Err("Embedding cancelled".into());
+            }
+        }
+        Ok(json!({"prompt_tokens":sizes.iter().sum::<usize>(),"dimensions":4,"pooling":"last"}))
     }
 }
 lwie_module_api::export_module!(Fixture);

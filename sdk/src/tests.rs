@@ -152,6 +152,7 @@ impl Module for Other {
     fn describe() -> Value {
         let mut d = TestModel::describe();
         d["id"] = json!("test/alternate");
+        d["embeddings"] = json!({"dimensions":2,"pooling":["last"]});
         d
     }
     fn probe(_: &str) -> Result<Value> {
@@ -162,6 +163,16 @@ impl Module for Other {
     }
     fn run(&mut self, req: &Value, ids: &[u32], emit: &mut Emit<'_>) -> Result<Value> {
         self.0.run(req, ids, emit)
+    }
+    fn embed(&mut self, req: &Value, ids: &[u32], emit: &mut Emit<'_>) -> Result<Value> {
+        assert_eq!(req["module"]["threshold"], 4);
+        for (index, text) in req["input"].as_array().into_iter().flatten().enumerate() {
+            let n = text.as_str().unwrap().len() as f32;
+            if !emit.vector(index as u32, &[3. * n, 4. * n]) {
+                return Err("interrupted".into());
+            }
+        }
+        Ok(json!({"prompt_tokens":ids.len(),"pooling":req["pooling"]}))
     }
 }
 unsafe extern "C" fn other(raw: *mut lwie_module_api::Frame) {
@@ -177,4 +188,41 @@ fn replacement_can_select_another_module() {
     assert_eq!(next["module"], "test/alternate");
     assert_eq!(next["profile"], "qwen3.5-9b");
     assert_eq!(LIVE.get(), 1);
+}
+
+#[test]
+fn embeddings_need_a_capable_resident_and_arrive_exact_and_in_order() {
+    let mut e = engine();
+    e.sources.push(Source::Fixture(other));
+    let request = json!({"input":["a","bb"],"pooling":"last","ignored":true});
+    assert!(e.embed(&request, &[], &mut |_, _| true).is_err());
+    e.load("a.gguf", &json!({})).unwrap();
+    assert_eq!(
+        e.embed(&request, &[], &mut |_, _| true),
+        Err(EMBEDDINGS_UNSUPPORTED.to_owned())
+    );
+    let info = e.load("bad.gguf", &json!({})).unwrap();
+    assert_eq!(info["embeddings"]["dimensions"], 2);
+    let mut seen = vec![];
+    let stats = e
+        .embed(&request, &[], &mut |index, values| {
+            seen.push((index, values.to_vec()));
+            true
+        })
+        .unwrap();
+    assert_eq!(seen, [(0, vec![3., 4.]), (1, vec![6., 8.])]);
+    assert_eq!(stats["pooling"], "last");
+    assert!(e.embed(&request, &[], &mut |_, _| false).is_err());
+    // Generation still runs on the same resident afterwards.
+    assert!(e.run(&json!({}), &[1], &mut |_, _| true).is_ok());
+}
+
+#[test]
+fn normalization_gives_unit_length_and_keeps_zero() {
+    let mut v = [3.0_f32, 4.0, 0.0];
+    normalize(&mut v);
+    assert_eq!(v, [0.6, 0.8, 0.0]);
+    let mut zero = [0.0_f32; 4];
+    normalize(&mut zero);
+    assert_eq!(zero, [0.0; 4]);
 }

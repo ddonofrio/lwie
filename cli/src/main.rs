@@ -202,6 +202,16 @@ fn summary(status: &Value) {
         status["base_url"].as_str().unwrap_or_default(),
         status["pid"]
     );
+    match &status["embeddings"] {
+        Value::Null => (),
+        e => println!(
+            "Embeddings · {}",
+            e["base_url"]
+                .as_str()
+                .or(e["error"].as_str())
+                .unwrap_or_default()
+        ),
+    }
     if let Some(model) = status["model"]["profile"].as_str() {
         println!(
             "{} · {} · {}",

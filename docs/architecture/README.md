@@ -4,5 +4,6 @@ These decisions define the contracts that guide implementation. The [project ove
 
 - [Execution modules and model profiles](selection.md) explains the two independent choices made when opening a model.
 - [How LWIE runs Qwen3.5 on Apple M5 Pro](qwen35-metal.md) traces weight preparation, prompt processing and generation through the implementation.
+- [Embeddings from the resident model](embeddings.md) defines the embeddings contract across the module interface, SDK and daemon, and the evaluation plan for the Qwen3.5 module.
 
 Add a decision when the rationale spans components. Put the observable behavior and examples in the component guide.

@@ -1,4 +1,5 @@
 mod control;
+mod embeddings;
 mod http;
 mod responses;
 #[cfg(test)]
@@ -40,6 +41,11 @@ struct App {
     shared: Shared,
     home: Home,
     address: SocketAddr,
+    /// The embeddings listener when the service is enabled: its bound address
+    /// or the reason it could not open.
+    embeddings: Option<std::result::Result<SocketAddr, String>>,
+    /// This copy serves the embeddings listener.
+    dedicated: bool,
     worker: mpsc::Sender<worker::Job>,
 }
 
@@ -71,8 +77,32 @@ impl App {
     }
     fn status(&self) -> Value {
         let state = self.shared.state.read().unwrap();
+        let embeddings = self.embeddings.as_ref().map(|listener| match listener {
+            Ok(address) => json!({"base_url":format!("http://{address}/v1")}),
+            Err(reason) => json!({"error":reason}),
+        });
         json!({"base_url":format!("http://{}/v1",self.address),"pid":std::process::id(),
-            "model":state.model,"loading":state.loading,"version":env!("CARGO_PKG_VERSION")})
+            "model":state.model,"loading":state.loading,"version":env!("CARGO_PKG_VERSION"),
+            "embeddings":embeddings})
+    }
+    fn embed(
+        &self,
+        model: String,
+        body: Value,
+        ids: Vec<u32>,
+    ) -> Result<oneshot::Receiver<Result<worker::Embedded>>> {
+        let (tx, rx) = oneshot::channel();
+        self.worker
+            .try_send(worker::Job::Embed(worker::Embed {
+                model,
+                body,
+                ids,
+                arrival: Instant::now(),
+                tx,
+            }))
+            .map_err(|_| "The request queue is full. Try again shortly".to_string())?;
+        self.shared.log("Received embeddings request".into());
+        Ok(rx)
     }
     fn generate(
         &self,
@@ -124,6 +154,30 @@ async fn run() -> Result<()> {
         )
     })?;
     let address = tcp.local_addr().map_err(|e| e.to_string())?;
+    // Generation owns the service. An unavailable embeddings address leaves
+    // it running and appears in the status.
+    let mut second = None;
+    let embeddings = if config.embeddings.enabled {
+        let wanted = config.embeddings.listen;
+        let bound = match TcpListener::bind(wanted).await {
+            Ok(listener) => listener.local_addr().map(|a| (listener, a)),
+            Err(e) => Err(e),
+        };
+        Some(match bound {
+            Ok((listener, address)) => {
+                second = Some(listener);
+                Ok(address)
+            }
+            Err(e) => {
+                let reason =
+                    format!("Choose an available embeddings address in config.json. {wanted}: {e}");
+                eprintln!("lwied: {reason}");
+                Err(reason)
+            }
+        })
+    } else {
+        None
+    };
     let (stop, mut shutdown) = watch::channel(false);
     let shared = Shared {
         state: Arc::new(RwLock::new(State {
@@ -157,13 +211,31 @@ async fn run() -> Result<()> {
         shared: shared.clone(),
         home,
         address,
+        embeddings,
+        dedicated: false,
         worker: tx,
+    };
+    let dedicated = App {
+        dedicated: true,
+        ..app.clone()
+    };
+    let serve_embeddings = async move {
+        match second {
+            Some(listener) => axum::serve(listener, http::embedding_routes(dedicated))
+                .await
+                .map_err(|e| e.to_string()),
+            None => std::future::pending().await,
+        }
     };
     let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
         .map_err(|e| e.to_string())?;
     shared.log(format!("Listening on http://{address}/v1"));
+    if let Some(Ok(address)) = &app.embeddings {
+        shared.log(format!("Embeddings on http://{address}/v1"));
+    }
     let result = tokio::select! {
         result=axum::serve(tcp,http::routes(app.clone()))=>result.map_err(|e|e.to_string()),
+        result=serve_embeddings=>result,
         result=control::accept(listener,app.clone())=>result,
         _=shutdown.changed()=>Ok(()),
         _=tokio::signal::ctrl_c()=>Ok(()),

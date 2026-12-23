@@ -51,6 +51,22 @@ Install trusted native libraries. They run with the application's memory and per
 - `run` accepts one text conversation, a raw `prompt` string or a borrowed slice of token IDs. Supply the full history for each conversation. Return `true` to continue from the token callback and `false` to cancel. Decode complete UTF-8 sequences across token boundaries. The result gives token counts, finish reason and device state.
 - The [measurement example](examples/measure.rs) compares two consecutive requests against a JSON array of expected IDs. Use it with a separate JSON array of input IDs and the same GGUF used to create the reference.
 
+## Embeddings
+
+`info` reports `embeddings` with the vector size and pooling modes when the selected module provides them. `embed` then pools one vector per input with the resident weights.
+
+```rust
+let mut vectors = Vec::new();
+let stats = engine.embed(&json!({"input": ["first text", "second text"]}), &[], &mut |_, values| {
+    let mut unit = values.to_vec();
+    lwie::normalize(&mut unit);
+    vectors.push(unit);
+    true
+})?;
+```
+
+Pass texts in `input`, or pass token inputs concatenated in the slice with their sizes in `lengths`. The callback receives each input's index and its unnormalized `f32` values in order. Return `false` to cancel the remaining inputs. `normalize` scales a vector to unit Euclidean length. A module without embeddings returns `EMBEDDINGS_UNSUPPORTED`. The Qwen3.5 module on Apple M5 Pro reports no embeddings in this version. Its [implementation plan](../docs/architecture/embeddings.md#plan-for-the-qwen35-module) lists the device work.
+
 ## Controlling a separate process
 
 Enable the optional `service` feature for a [local administration client](../control/README.md). The default SDK links the inference interface only.
