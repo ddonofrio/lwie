@@ -4,6 +4,8 @@
 
 **Verdict: postpone to a Qwen4 module.** Qwen3.5-9B is dense and fits in memory, so keeping experts on the SSD has nothing to act on there. Qwen4-35B-A3B needs it: its smallest useful files are larger than the device's memory. This note records the architecture and the storage design so a `modules/apple-m5-pro/qwen4/` module can start from it.
 
+**Superseded in part.** The [Qwen4 design](../apple-m5-pro/qwen4/README.md) checks the architecture against Splash and llama.cpp and corrects two statements below: the routed experts take 18 GB or more, and the prediction module is one extra block that Splash leaves unused.
+
 Everything here comes from Splash's reader ([`Qwen4Exp.hpp`][q4]) and documentation. **Nothing was run.** Verify each shape against the GGUF metadata before writing a binder.
 
 ## Architecture

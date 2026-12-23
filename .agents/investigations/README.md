@@ -68,6 +68,18 @@ Entries dated before 23 December 2026 were backfilled from the repository at `ea
 | [SPLASH-07](splash-07.md) | Do the attention and recurrent projections read slower than the feed-forward tensors because they keep GGUF order? | Open | Qwen3.5 on Apple M5 Pro, decode |
 | [EMBED-01](embed-01.md) | Can one resident model serve embeddings beside generation? | Open | SDK, module interface, daemon |
 
+### Qwen4 on Apple M5 Pro
+
+| ID | Question | Status | Scope |
+| --- | --- | --- | --- |
+| [QWEN4-01](qwen4-01.md) | Can LWIE run Qwen4-35B-A3B faster than Splash on the 24 GiB Mac mini? | Open | Design of a Qwen4 module |
+| [QWEN4-02](qwen4-02.md) | What does Splash reach with Qwen4-35B-A3B on this device? | Open | Splash 1.9.1, `UD-Q4_K_M`, 2K and 10K prompts |
+| [QWEN4-03](qwen4-03.md) | How many experts must stay resident for under 2% misses? | Open | Router trace, offline simulation |
+| [QWEN4-04](qwen4-04.md) | Is a direct read into a file-layout slot cheaper than stage and repack? | Open | Expert store |
+| [QWEN4-05](qwen4-05.md) | Does the model's prediction block draft well enough to replace a draft model? | Open | Greedy and sampled generation |
+| [QWEN4-06](qwen4-06.md) | Does one fused kernel per mix beat separate dispatches? | Open | Decode, 1 to 16 rows |
+| [QWEN4-07](qwen4-07.md) | Can exact vocabulary selection prune a 4-bit head? | Open | Output head, greedy and top-k |
+
 ### Qwen3.5 on Apple M5 Pro · generation
 
 | ID | Question | Status | Scope |

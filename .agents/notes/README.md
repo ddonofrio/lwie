@@ -64,3 +64,4 @@ Add the note and its index entry with the change. Preserve previous decisions an
 - [Study Splash and decide what LWIE adopts](2026-12-23-splash-study.md)
 - [Add the scalar reference for int8 prompt operands](2026-12-23-int8-operand-reference.md)
 - [Apply the output rule to the Splash verdicts](2026-12-23-splash-output-rule.md)
+- [Design the Qwen4-35B-A3B module](2026-12-23-qwen4-design.md)
