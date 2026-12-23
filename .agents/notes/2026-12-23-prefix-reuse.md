@@ -8,6 +8,6 @@ Decisions:
 - **Three copies by default.** The template marks the end of the last user query and of the system block. A new query changes the prompt right after the previous one, because the template drops earlier reasoning. Each copy takes about 53 MB, allocated on first use and skipped when the working set lacks room. Dropped copies leave their memory to the next prompt. The maintainer confirms this default with the measured figures.
 - **Measurements process whole prompts.** The benchmark adapter and the two-visit example set `prefix_snapshots` to 0.
 
-The daemon reports reused tokens as `cached_tokens` in both usage formats. The compute library also resumes prompts that feed the prediction head. The plugin does not use that entry yet: serving the head is issue [#27](https://github.com/ddonofrio/lwie/issues/27).
+The daemon reports reused tokens as `cached_tokens` in both usage formats. The compute library also resumes prompts before generation with the prediction head. The plugin does not use that entry yet: serving the head is issue [#27](https://github.com/ddonofrio/lwie/issues/27).
 
 Validation on Linux: `./scripts/check`, the compute library's unit tests that build there, and type checks with Clippy for `aarch64-apple-darwin`. The trace tests run in the macOS job. No Metal code ran. The device checks, the time to first token and the memory are pending on the M5 Pro, and the change waits for them. The version moves to `0.3.0-alpha`.

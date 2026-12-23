@@ -24,7 +24,7 @@ The Splash study [SPLASH-01](splash-01.md) found that the plugin resets the mode
 
 Prompt arithmetic depends on the block schedule, and the state after generated tokens comes from other kernels. A copy therefore serves only a prompt that runs the same blocks up to it, and only prompt blocks leave copies. The cost is that up to one block before the divergence is processed again.
 
-Two limits follow from the single sequence. A short unrelated request between two turns replaces the prefix. A conversation that grows past 2,048 tokens changes block width and runs once in full; the same holds past 8,192 tokens when the prediction head is fed.
+Two limits follow from the single sequence. A short unrelated request between two turns replaces the prefix. A conversation that grows past 2,048 tokens changes block width and runs once in full. The served prediction head takes nothing from the prompt except the last position's hidden state, so a resumed prompt needs no copy of the head.
 
 ## Evidence
 
@@ -38,7 +38,8 @@ Two limits follow from the single sequence. A short unrelated request between tw
 
 - 2026-12-23 · Opened with the record. The code and its device checks were written in the same change on a machine without Metal.
 - 2026-12-23 · A review of the code asked for a stated noise budget, a control mode and a fixed cost for unshared prompts. The session now keeps the memory of dropped copies.
+- 2026-12-23 · Support for a head fed with the prompt was removed. The [served head](splash-04.md) uses the empty mode at every length.
 
 ## Next step
 
-Run the device checks and the SDK comparison on the M5 Pro. Then connect the [served prediction head](splash-04.md) to `begin_with_head` and repeat both.
+Run the device checks and the SDK comparison on the M5 Pro. Connect the [served prediction head](splash-04.md) through `prompt_with_head` first, once its change is on main.

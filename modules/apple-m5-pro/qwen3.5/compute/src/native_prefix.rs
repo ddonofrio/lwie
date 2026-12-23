@@ -7,8 +7,7 @@ use std::{ffi::c_void, io};
 
 #[cfg(feature = "mtp")]
 use super::mtp::{prefill_with_head_as, MtpHead, PrefillHead};
-use super::{buffer_bytes, hybrid, lwie_metal_shared_buffer, lwie_metal_working_set, object, FedHead, NativeModel,
-    OwnedMetal};
+use super::{buffer_bytes, hybrid, lwie_metal_shared_buffer, lwie_metal_working_set, object, NativeModel, OwnedMetal};
 use crate::{
     metal::Slice,
     prefill::{recurrent_copy, recurrent_copy_bytes},
@@ -27,16 +26,13 @@ pub(super) struct State {
     ids: Vec<u32>,
     schedule: Option<Schedule>,
     copies: Vec<Copy>,
+    /// Length of the prompt that `begin` announced; 0 without one.
+    announced: usize,
     /// Copies the prompt that `begin` announced takes while it runs.
     taking: Vec<Copy>,
     /// Memory of dropped copies. A new buffer costs the prompt that first
     /// writes it, so requests that share nothing use these again.
     spare: Vec<OwnedMetal>,
-    /// Length of that prompt; 0 when none is announced.
-    announced: usize,
-    /// The prediction head's pending row at the resumed position.
-    #[cfg(feature = "mtp")]
-    row: Vec<u8>,
 }
 
 impl State {
@@ -91,13 +87,8 @@ impl NativeModel {
     /// [`Self::prompt`] and the same IDs. `stable` lists prompt lengths that
     /// later prompts are likely to share, most useful first.
     pub fn begin(&mut self, tokens: &[u32], stable: &[usize]) -> io::Result<usize> {
-        self.begin_as(tokens, stable, false)
-    }
-
-    /// [`Self::begin`]; `fed` when the prompt also feeds the prediction head.
-    fn begin_as(&mut self, tokens: &[u32], stable: &[usize], fed: bool) -> io::Result<usize> {
         self.prefix.abandon();
-        let Some(schedule) = self.prompt_schedule(tokens.len(), fed)? else {
+        let Some(schedule) = self.prompt_schedule(tokens.len())? else {
             self.start_afresh()?;
             return Ok(0);
         };
@@ -141,17 +132,17 @@ impl NativeModel {
 
     /// Process the prompt that [`Self::begin`] announced, except the IDs it
     /// found processed, and return the first token after it.
-    pub fn prompt(&mut self, tokens: &[u32]) -> io::Result<u32> { self.prompt_as(tokens, None, true) }
+    pub fn prompt(&mut self, tokens: &[u32]) -> io::Result<u32> { self.prompt_as(tokens, true) }
 
-    /// [`Self::prompt`] with the head and the plain flag of `consume`.
-    pub(super) fn prompt_as(&mut self, tokens: &[u32], head: Option<&FedHead>, plain: bool) -> io::Result<u32> {
+    /// [`Self::prompt`] with the plain flag of `consume`.
+    fn prompt_as(&mut self, tokens: &[u32], plain: bool) -> io::Result<u32> {
         let announced = std::mem::take(&mut self.prefix.announced);
-        if announced == 0 { return self.consume(tokens, head, plain); }
-        if tokens != self.prefix.ids || self.prefix.schedule.is_some_and(|s| s.fed != head.is_some()) {
+        if announced == 0 { return self.consume(tokens, None, plain); }
+        if tokens != self.prefix.ids {
             self.prefix.abandon();
             return Err(io::Error::new(io::ErrorKind::InvalidInput, "The prompt differs from the announced one"));
         }
-        let result = self.consume_from(tokens, self.position, head, plain);
+        let result = self.consume_from(tokens, self.position, None, plain);
         let taken = std::mem::take(&mut self.prefix.taking);
         if result.is_ok() {
             self.prefix.copies.extend(taken);
@@ -169,7 +160,7 @@ impl NativeModel {
 
     /// The schedule of a whole prompt of `len` IDs from position zero, or
     /// `None` when it cannot leave or use a copy.
-    fn prompt_schedule(&mut self, len: usize, fed: bool) -> io::Result<Option<Schedule>> {
+    fn prompt_schedule(&mut self, len: usize) -> io::Result<Option<Schedule>> {
         if self.prefix.limit == 0 || !self.prefill_enabled || !self.hybrid_enabled || !self.half_prefill
             || self.bindings.workspace.sequences() != 1 || len < hybrid::MIN_PROMPT || len > self.capacity()
         {
@@ -183,8 +174,7 @@ impl NativeModel {
         Ok(Some(Schedule {
             width,
             attention: self.prefill_attention,
-            single_register: !fed && hybrid::plain_single(self),
-            fed,
+            single_register: hybrid::plain_single(self),
         }))
     }
 
@@ -208,49 +198,20 @@ impl NativeModel {
                 Slice { buffer: 0, byte_offset: at }, range.byte_len)?;
             buffer_bytes(&mut self.buffers, range.start, range.byte_len)?.copy_from_slice(from);
         }
-        #[cfg(feature = "mtp")]
-        {
-            let at = Slice { buffer: 0, byte_offset: crate::prefill::pending_offset(&self.bindings) };
-            let from = buffer_bytes(std::slice::from_mut(&mut self.prefix.copies[index].buffer), at, ROW_BYTES)?;
-            self.prefix.row.clear();
-            self.prefix.row.extend_from_slice(from);
-        }
         self.position = position;
         self.poisoned = false;
         Ok(())
     }
 }
 
+/// Process the prompt that [`NativeModel::begin`] announced and leave the head
+/// ready to draft after it, as [`PrefillHead::Empty`] does. That mode feeds the
+/// head nothing from the prompt, so a resumed prompt needs nothing of it.
 #[cfg(feature = "mtp")]
-const ROW_BYTES: usize = crate::qwen35::WIDTH as usize * 4;
-
-/// [`NativeModel::begin`] for a prompt that [`prompt_with_head`] processes
-/// with the same `mode`. A fed head's cache keeps the shared positions, as
-/// the model's does.
-#[cfg(feature = "mtp")]
-pub fn begin_with_head(model: &mut NativeModel, head: &mut MtpHead, tokens: &[u32], stable: &[usize], mode: PrefillHead)
-    -> io::Result<usize>
-{
-    let fed = mode.for_prompt(tokens.len()) == PrefillHead::Feed;
-    let reused = model.begin_as(tokens, stable, fed)?;
-    if reused != 0 && fed {
-        head.reset(0)?;
-        head.set_pending_row(&model.prefix.row)?;
-    }
-    Ok(reused)
-}
-
-/// Process the prompt that [`begin_with_head`] announced and leave the head
-/// ready to draft, as `prefill_with_head_as` does for a whole prompt.
-#[cfg(feature = "mtp")]
-pub fn prompt_with_head(model: &mut NativeModel, head: &mut MtpHead, tokens: &[u32], mode: PrefillHead) -> io::Result<u32> {
-    if model.position == 0 && model.prefix.announced == 0 { return prefill_with_head_as(model, head, tokens, mode); }
-    if mode.for_prompt(tokens.len()) == PrefillHead::Feed {
-        if model.position == 0 { head.reset(0)?; }
-        return model.prompt_as(tokens, Some(head), false);
-    }
+pub fn prompt_with_head(model: &mut NativeModel, head: &mut MtpHead, tokens: &[u32]) -> io::Result<u32> {
+    if model.prefix.announced == 0 { return prefill_with_head_as(model, head, tokens, PrefillHead::Empty); }
     head.reset(tokens.len())?;
-    let first = model.prompt_as(tokens, None, false)?;
+    let first = model.prompt_as(tokens, false)?;
     head.after_empty_prompt(model, first)?;
     Ok(first)
 }
@@ -337,17 +298,11 @@ mod tests {
         assert_eq!(model.prefix_snapshot_bytes(), 0);
     }
 
-    /// The head's K/V slots of the first `n` positions and its pending row.
-    #[cfg(feature = "mtp")]
-    fn head_state(head: &mut MtpHead, n: usize) -> [Vec<u8>; 3] {
-        let (keys, values) = head.cache_bytes(n).unwrap();
-        [keys, values, head.pending_row().unwrap()]
-    }
-
     #[test]
     #[cfg(feature = "mtp")]
     #[ignore = "loads the 9B model and its prediction head and requires exclusive GPU access"]
     fn a_resumed_prompt_leaves_the_head_as_a_whole_one() {
+        use crate::native_model::mtp::{generate_mtp, CatchUp};
         let file = File::open(env::var_os("LWIE_TEST_GGUF").expect("point at OmniCoder Q8_0")).unwrap();
         let size = file.metadata().unwrap().len();
         let mut reader = BufReader::new(file);
@@ -358,26 +313,21 @@ mod tests {
         model.enable_speculation().unwrap();
         let mut head = MtpHead::load(&model, env::var_os("LWIE_MTP_GGUF").expect("point at the head")).unwrap();
         model.set_fp16_prefill(true).unwrap();
-        // Fed prompts, empty ones, and a fed prompt that grows past the limit.
-        for (first, len, mode, resume) in [
-            (5000, 6000, PrefillHead::Feed, 4096), (9000, 10_000, PrefillHead::Empty, 8192),
-            (7000, 9000, PrefillHead::Auto, 0), (9000, 7000, PrefillHead::Auto, 0),
-        ] {
+        for (first, len, resume) in [(5000, 6000, 4096), (7000, 9000, 6144), (9000, 7000, 4096), (1500, 3000, 0)] {
             let mut run = |limit: usize, before: bool| {
                 model.set_prefix_snapshots(0).unwrap();
                 model.set_prefix_snapshots(limit).unwrap();
                 if before {
-                    begin_with_head(&mut model, &mut head, &ids[..first], &[], mode).unwrap();
-                    let id = prompt_with_head(&mut model, &mut head, &ids[..first], mode).unwrap();
-                    crate::native_model::mtp::generate_mtp(&mut model, &mut head, &ids[..first], id, 40, u32::MAX,
-                        crate::native_model::mtp::CatchUp::Lazy).unwrap();
+                    // The second point is what a shorter follow-up resumes at.
+                    model.begin(&ids[..first], &[5000.min(first)]).unwrap();
+                    let id = prompt_with_head(&mut model, &mut head, &ids[..first]).unwrap();
+                    generate_mtp(&mut model, &mut head, &ids[..first], id, 40, u32::MAX, CatchUp::Lazy).unwrap();
                 }
-                let reused = begin_with_head(&mut model, &mut head, &ids[..len], &[], mode).unwrap();
-                let id = prompt_with_head(&mut model, &mut head, &ids[..len], mode).unwrap();
-                let fed = mode.for_prompt(len) == PrefillHead::Feed;
-                let state = (live(&mut model, len), head_state(&mut head, if fed { len } else { 0 }));
-                let (output, stats) = crate::native_model::mtp::generate_mtp(&mut model, &mut head, &ids[..len], id, 64,
-                    u32::MAX, crate::native_model::mtp::CatchUp::Lazy).unwrap();
+                let reused = model.begin(&ids[..len], &[]).unwrap();
+                let id = prompt_with_head(&mut model, &mut head, &ids[..len]).unwrap();
+                let state = (live(&mut model, len), head.pending_row().unwrap());
+                let (output, stats) =
+                    generate_mtp(&mut model, &mut head, &ids[..len], id, 64, u32::MAX, CatchUp::Lazy).unwrap();
                 (reused, state, output, stats.head, stats.lookup)
             };
             let whole = run(0, false);
@@ -385,7 +335,7 @@ mod tests {
             assert_eq!((whole.0, resumed.0), (0, resume), "{first} {len}");
             assert!(whole.1 == resumed.1, "state differs after {first} {len}");
             assert_eq!((whole.2, whole.3, whole.4), (resumed.2, resumed.3, resumed.4));
-            println!("PREFIX_HEAD first={first} len={len} mode={mode:?} resume={resume}");
+            println!("PREFIX_HEAD first={first} len={len} resume={resume}");
         }
     }
 }

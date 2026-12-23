@@ -615,24 +615,17 @@ pub(crate) struct Replay {
 }
 
 impl Replay {
-    /// Copy the recurrent state, and the pending row of a fed head, when the
-    /// block that ended at `consumed` asks for it.
+    /// Copy the recurrent state after the block that ended at `consumed` when
+    /// a copy is due there.
     #[cfg(feature = "speculative")]
-    fn encode_copy(&self, e: &mut impl Encoder, b: &Bindings, consumed: usize, head: Option<&HeadFeed>)
-        -> io::Result<()>
-    {
+    fn encode_copy(&self, e: &mut impl Encoder, b: &Bindings, consumed: usize) -> io::Result<()> {
         let Some(&(_, to)) = self.copies.iter().find(|c| c.0 == consumed) else { return Ok(()); };
         e.buffer_barrier()?;
-        let mut copy = |from: Slice, at: usize, bytes: usize| {
-            let words = (bytes / 16) as u32;
-            e.dispatch(Kernel::SpecCopy, words.div_ceil(256), 256, &[from, offset(to, at)],
-                Some((2, &words.to_le_bytes())))
-        };
-        for (range, at) in recurrent_copy(b) { copy(range.start, at, range.byte_len)?; }
-        #[cfg(feature = "mtp")]
-        if let Some(head) = head { copy(head.pending, pending_offset(b), HIDDEN * 4)?; }
-        #[cfg(not(feature = "mtp"))]
-        let _ = head;
+        for (range, at) in recurrent_copy(b) {
+            let words = (range.byte_len / 16) as u32;
+            e.dispatch(Kernel::SpecCopy, words.div_ceil(256), 256, &[range.start, offset(to, at)],
+                Some((2, &words.to_le_bytes())))?;
+        }
         e.buffer_barrier()
     }
 }
@@ -648,15 +641,11 @@ pub(crate) fn recurrent_copy(b: &Bindings) -> impl Iterator<Item = (crate::decod
     })
 }
 
-/// Where a copy holds the prediction head's pending row, after the states.
-#[cfg(feature = "speculative")]
-pub(crate) fn pending_offset(b: &Bindings) -> usize {
-    recurrent_copy(b).last().map_or(0, |(range, at)| (at + range.byte_len).next_multiple_of(256))
-}
-
 /// Bytes of one copy.
 #[cfg(feature = "speculative")]
-pub(crate) fn recurrent_copy_bytes(b: &Bindings) -> usize { pending_offset(b) + HIDDEN * 4 }
+pub(crate) fn recurrent_copy_bytes(b: &Bindings) -> usize {
+    recurrent_copy(b).last().map_or(0, |(range, at)| at + range.byte_len)
+}
 
 pub(crate) struct Plan {
     widths: [Workspace; CHUNK_WIDTHS.len()],
@@ -751,7 +740,7 @@ impl Plan {
             full.encode(e, b, start + consumed, &tokens[consumed..consumed + full.n], head, true)?;
             consumed += full.n;
             #[cfg(feature = "speculative")]
-            replay.encode_copy(e, b, consumed, head)?;
+            replay.encode_copy(e, b, consumed)?;
         }
         // Keep the remaining complete 32-position tiles in a single block
         // so each projection packs its weights only once for this tail.
@@ -1135,7 +1124,7 @@ mod alias_tests {
             assert_eq!(u32::from_le_bytes(d.4[..].try_into().unwrap()) as usize * 16, range.byte_len);
             end = d.3[1].byte_offset + range.byte_len;
         }
-        assert!(end <= pending_offset(&b));
+        assert_eq!(end, recurrent_copy_bytes(&b));
         let mut two = Trace::default();
         plan.encode_hybrid(&mut two, &b, 0, &ids[..4097], None, &Replay::default()).unwrap();
         assert_eq!(copied[..at], two.0);

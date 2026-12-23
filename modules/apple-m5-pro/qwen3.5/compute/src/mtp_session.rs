@@ -905,16 +905,7 @@ impl MtpHead {
         Ok(buffer_bytes(&mut self.buffers, at, WIDTH_BYTES)?.to_vec())
     }
 
-    /// The selected sequence's K and V slots of its first `n` positions.
-    #[cfg(all(test, feature = "prefill-fp16"))]
-    pub(crate) fn cache_bytes(&mut self, n: usize) -> io::Result<(Vec<u8>, Vec<u8>)> {
-        let work = *self.plan.work();
-        let mut read = |at: Slice| buffer_bytes(&mut self.buffers, at, n * crate::attention_inputs::KV_SLOT_BYTES).map(|b| b.to_vec());
-        Ok((read(work.key_cache)?, read(work.value_cache)?))
-    }
-
-    /// Restore the selected sequence's pending row.
-    #[cfg(any(feature = "prefill-fp16", all(test, feature = "sequences")))]
+    #[cfg(all(test, feature = "sequences"))]
     pub(crate) fn set_pending_row(&mut self, row: &[u8]) -> io::Result<()> {
         let at = self.plan.work().pending;
         buffer_bytes(&mut self.buffers, at, WIDTH_BYTES)?.copy_from_slice(row);

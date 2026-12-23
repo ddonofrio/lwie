@@ -23,9 +23,6 @@ pub struct Schedule {
     pub attention: PrefillAttention,
     /// Late blocks may use the register reader reserved for plain prompts.
     pub single_register: bool,
-    /// Every block also catches the prediction head's cache up, which takes
-    /// other kernels and leaves the head a cache of the whole prompt.
-    pub fed: bool,
 }
 
 /// What one prompt does with the copies held for the previous one.
