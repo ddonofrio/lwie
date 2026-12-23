@@ -23,6 +23,12 @@ const ROWS: usize = 5;
 const TILES: usize = 6;
 const INT8_UP: usize = 7;
 
+/// Past the test harness's capture, so that a passing log tells a run from a skip.
+fn report(line: &str) {
+    use std::io::Write;
+    let _ = writeln!(io::stderr(), "PREFILL_OPERANDS {line}");
+}
+
 struct Random(u32);
 impl Random {
     fn next(&mut self) -> u32 {
@@ -52,7 +58,7 @@ impl Bench {
         let states = states.into_iter().collect::<Option<Vec<_>>>()?;
         for int8 in [false, true] {
             if let Err(error) = unsafe { Pipelines::compile_packed_prefill(device.0, queue.0, int8) } {
-                println!("PREFILL_OPERANDS int8={int8} {error}");
+                report(&format!("int8={int8} {error}"));
                 return None;
             }
         }
@@ -123,7 +129,7 @@ fn at(buffer: usize, byte_offset: usize) -> Slice { Slice { buffer, byte_offset 
 #[test]
 fn packed_products_match_the_scalar_references_in_every_layout() {
     let Some(bench) = Bench::new() else {
-        println!("PREFILL_OPERANDS skipped: no Metal device with the required tensor operations");
+        report("skipped: no Metal device with the required tensor operations");
         return;
     };
     const M: usize = 128;
@@ -212,7 +218,7 @@ fn packed_products_match_the_scalar_references_in_every_layout() {
             }
         }
     }
-    println!("PREFILL_OPERANDS references matched in 3 layouts");
+    report("scalar references matched in 3 layouts");
 }
 
 /// The product-rate measurement of SPLASH-02: GPU time of each route at the
