@@ -1785,7 +1785,7 @@ mod blocked_prefill_checks {
             model.set_blocked_prefill(true).unwrap();
             assert_eq!(model.handles.len(),base_handles);
             let first=model.greedy(&ids[offset..]).unwrap();
-            assert_eq!(model.handles.len(),base_handles+usize::from(ids.len()-offset>SHORT_PROMPT));
+            assert_eq!(model.handles.len(),base_handles+usize::from(ids.len()-offset>=crate::prefill::MIN_PROMPT));
             let (b,got)=eval(&mut model,first);
             let mut max=0f32;let mut rms=0f64;
             for (&a,&b) in a.iter().zip(&b) {let d=(a-b).abs(); assert!(d.is_finite()); max=max.max(d);rms+=f64::from(d).powi(2);}
