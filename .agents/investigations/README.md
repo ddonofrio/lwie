@@ -1,0 +1,96 @@
+# Investigation journal
+
+Read this index before starting an investigation. It lists every question the project has studied, why, and how it ended. Rejected and inconclusive work stays here so that the next contributor builds on it.
+
+An investigation is any work whose purpose is to answer a question before a decision: a performance hypothesis, a comparison with another engine, a feasibility study or a diagnostic. The [research method](../../modules/research.md) explains how to design and measure one. This journal is where its record lives. The [development log](../notes/README.md) records each change that landed.
+
+## Before you start
+
+1. Search this index and the entries for your subject, the files you plan to touch and the switch or kernel names involved.
+2. If an entry covers the question, read it and its evidence. Continue that entry when your work repeats or extends it. Open a follow-up entry and link both ways when the question, scope or protocol differs.
+3. If the entry is Rejected, Inconclusive or Unrecorded, start only if you can name what changed since its last decision. Write that in the new record.
+4. If no entry covers the question, add one with status Open **before implementation**, in the same commit as your first work on it.
+
+## Keep the entry current
+
+Each investigation has one file in this folder named after its ID in lower case, such as `tile-01.md`, and one row in the index below. Use a short uppercase topic and a two-digit number. An ID is permanent. Keep the IDs used in earlier reports and code as aliases.
+
+Begin the file with its heading and one status line.
+
+```markdown
+# TILE-01 · Reuse a decoded tile
+
+**Status.** Open · **Stage.** Analysis · **Scope.** Qwen3.5 on Apple M5 Pro · **Opened.** 2026-12-23
+```
+
+Follow it with these sections.
+
+| Section | What belongs here |
+| --- | --- |
+| Reason | The observation or request that raised the question, and who asked |
+| Explanation | The mechanism, the prediction and the [experiment record](../../modules/research.md#2-turn-a-clue-into-a-hypothesis) for a measured hypothesis |
+| Evidence | Links to code, tests, reports, raw data locations, issues and pull requests. Name each missing item |
+| History | One dated line for the opening and for every change of stage or status, with the reason |
+| Next step | The next decisive test and the condition for reopening |
+
+Change the status line, the History section and the index row in the same commit as the work that caused the change. [The documentation check](../../scripts/README.md) requires the index link and exactly one status line in each entry.
+
+| Status | Meaning |
+| --- | --- |
+| Open | The question is recorded and work is planned or in progress |
+| Confirmed | The effect passed its prespecified checks at the named scope |
+| Rejected | A decisive observation refuted the prediction or violated a required invariant |
+| Inconclusive | The instrument, sample or coverage leaves the question open |
+| Unrecorded | The work predates the journal, its record of method or outcome is missing, and the entry is closed as it stands |
+
+The research method [defines Confirmed, Rejected and Inconclusive](../../modules/research.md#6-close-the-loop). Unrecorded applies only to entries backfilled from code. The maintainer closed those entries on 23 December 2026: the missing record stays missing and the technique stands as shipped. Leave such an entry as it is. To measure its technique, open a new entry and link both ways.
+
+## Index
+
+Entries dated before 23 December 2026 were backfilled from the repository at `ea92652`. Their reasons are reconstructed from code and guides where the original record is missing, and each entry says so.
+
+### Whole engine and service
+
+| ID | Question | Status | Scope |
+| --- | --- | --- | --- |
+| [STOCK-01](stock-01.md) | How does loaded LWIE 0.0.1 compare with stock llama.cpp across context sizes? | Inconclusive | OmniCoder-9B Q8_0, M5 Pro, SDK |
+| [PARALLEL-01](parallel-01.md) | Does aggregate generation scale with concurrent native sequences? | Inconclusive | 1 to 8 lanes, 10K and 50K |
+| [PARITY-01](parity-01.md) | Why does the 10K conversation diverge from stock at output token 770? | Inconclusive | Greedy, 131,072 positions |
+| [ENERGY-01](energy-01.md) | Can the benchmark report energy per token? | Inconclusive | Benchmark instruments |
+| [SDK-01](sdk-01.md) | Do the SDK and HTTP service add latency over the standalone Metal path? | Inconclusive | 100K prompt, 1 ms target |
+| [BOUNDARY-01](boundary-01.md) | What does one call through the V1 module boundary cost? | Confirmed | Synthetic module, host CPU |
+| [SPLASH-01](splash-01.md) | Which Splash techniques should LWIE adopt? | Open | Qwen3.5 and a future Qwen4 module |
+| [SPLASH-02](splash-02.md) | Do register decode (02a) and int8 operands (02b) shorten prompt processing with equal outputs? | Open | Qwen3.5 on Apple M5 Pro, FP16 prefill |
+| [SPLASH-03](splash-03.md) | Does an int8 K/V cache speed long-context generation with equal outputs? | Open | Qwen3.5 on Apple M5 Pro, 100K context |
+| [SPLASH-04](splash-04.md) | Does the adaptive MTP loop serve every request with outputs equal to plain steps and at least twice the generation rate? | Open | Qwen3.5 plugin on Apple M5 Pro, greedy and sampled |
+| [SPLASH-05](splash-05.md) | Can Qwen4-35B-A3B run on 24 GiB with resident slots for frequent experts and direct SSD reads for the rest? | Open | Future Qwen4 module on Apple M5 Pro |
+| [SPLASH-06](splash-06.md) | Does a block-diffusion draft model beat the model's own prediction head per verified pass? | Open | Qwen3.5 on Apple M5 Pro |
+| [SPLASH-07](splash-07.md) | Do the attention and recurrent projections read slower than the feed-forward tensors because they keep GGUF order? | Open | Qwen3.5 on Apple M5 Pro, decode |
+| [EMBED-01](embed-01.md) | Can one resident model serve embeddings beside generation? | Open | SDK, module interface, daemon |
+
+### Qwen3.5 on Apple M5 Pro · generation
+
+| ID | Question | Status | Scope |
+| --- | --- | --- | --- |
+| [PAIR-01](pair-01.md) | Do the first projection cache and five-bit screen speed up an ordinary pair? | Inconclusive | Two sampled 10K lanes |
+| [DECODE-01](decode-01.md) | Do fused residual, feed-forward and recurrent-gate kernels cut per-token traffic? | Unrecorded | Single-token decode |
+| [VOCAB-01](vocab-01.md) | Can the vocabulary step skip rows that cannot win and stay exact? | Unrecorded | Q8_0 output head, greedy and top-k |
+| [KV-01](kv-01.md) | Does FP16 K/V storage keep outputs and reduce attention traffic? | Unrecorded | Attention cache |
+| [ATTN-01](attn-01.md) | Which single-row attention reader is fastest: legacy, shared, serial or split chunks? | Unrecorded | Decode attention |
+| [ATTN-02](attn-02.md) | From which context length does the matrix reader beat the chunked reader? | Unrecorded | Lanes of 1 to 8 rows |
+| [SPEC-01](spec-01.md) | What does a multi-position pass cost relative to a plain step? | Unrecorded | Passes of 2, 4, 8 and 16 positions |
+| [SPEC-02](spec-02.md) | Does a suffix-lookup proposer make speculative generation faster? | Unrecorded | Greedy and sampled generation |
+| [SEQ-01](seq-01.md) | Is advancing two sequences together faster than one after the other? | Unrecorded | Native sessions with two lanes |
+| [MTP-01](mtp-01.md) | How does fixed four-token MTP compare with stock draft-mtp? | Inconclusive | `bench-mtp` build |
+| [MTP-02](mtp-02.md) | Which draft vocabulary, catch-up and prompt policy make the adaptive MTP loop pay? | Unrecorded | Compute library only |
+| [MTP-03](mtp-03.md) | Do paired MTP runs leave exact, resumable state at terminal outputs? | Unrecorded | Two lanes with the head |
+
+### Qwen3.5 on Apple M5 Pro · prompt processing
+
+| ID | Question | Status | Scope |
+| --- | --- | --- | --- |
+| [PREFILL-01](prefill-01.md) | Does layer-major block prefill beat serial prompt steps, and at which width? | Unrecorded | Blocks of 1,024 to 4,096 positions |
+| [PREFILL-02](prefill-02.md) | Does splitting FP32 projections between CPU and GPU help? | Unrecorded | Opt-in hybrid path |
+| [PREFILL-03](prefill-03.md) | Do FP16 operands and fused activation stores speed up prefill within tolerance? | Unrecorded | Default prompt path |
+| [PREFILL-04](prefill-04.md) | Which prompt attention kernel should each block use? | Unrecorded | Block, head-major, register and device-query variants |
+| [PREFILL-05](prefill-05.md) | Do a first-layer dictionary and multi-row delta kernels remove repeated recurrent work? | Unrecorded | Recurrent layers during prefill |

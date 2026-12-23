@@ -53,7 +53,7 @@ Prompt work is bounded by arithmetic and by operand traffic inside the product, 
 
 Run these on the M5 Pro before any candidate. They cost minutes and decide two verdicts.
 
-1. **Decode stages.** Run a 10K greedy request with `LWIE_STEP_PROFILE=alternate`. For each `multiply_<rows>x<columns>` stage divide the packed bytes by the stage time. Report GB/s per projection family. This decides [SPLASH-01](weight-layout.md).
+1. **Decode stages.** Run a 10K greedy request with `LWIE_STEP_PROFILE=alternate`. For each `multiply_<rows>x<columns>` stage divide the packed bytes by the stage time. Report GB/s per projection family. This decides [SPLASH-07](weight-layout.md).
 2. **Prompt stages.** Run a 10K prompt with `LWIE_PREFILL_PROFILE=stages`. Report the shares of `stage_weights_*`, `stage_inputs_*` and `multiply_*`. This sizes [SPLASH-02a](prefill.md).
 3. **Product rate.** Time one `matmul2d` kernel over synthetic operands in FP16 and in int8 at the feed-forward shapes. Report multiply-adds per second for both. This decides [SPLASH-02b](prefill.md).
 

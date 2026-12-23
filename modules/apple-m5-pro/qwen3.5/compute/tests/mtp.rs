@@ -55,7 +55,7 @@ fn the_head_is_found_by_name_among_the_trunk_tensors() {
     assert_eq!(head.ffn_down.name, "blk.32.ffn_down.weight");
     assert_eq!(head.tensors().len(), 15);
     assert_eq!(head.tensors().iter().map(|t| t.bytes).sum::<u64>(), HEAD_BYTES);
-    assert_eq!(HEAD_BYTES, 258_557_952, "the M2 report's total");
+    assert_eq!(HEAD_BYTES, 258_557_952, "the head's total tensor bytes");
 }
 
 #[test]

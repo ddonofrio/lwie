@@ -8,6 +8,8 @@ from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
 NOTE = re.compile(r'\.agents/notes/\d{4}-\d{2}-\d{2}-[a-z0-9-]+\.md$')
+ENTRY = re.compile(r'\.agents/investigations/[a-z0-9]+(?:-[a-z0-9]+)*\.md$')
+STATUS = re.compile(r'^\*\*Status\.\*\* (Open|Confirmed|Rejected|Inconclusive|Unrecorded)\b', re.M)
 LINK = re.compile(r'\]\(([^) ]+)\)|<img [^>]*src="([^"]+)"')
 
 
@@ -64,6 +66,10 @@ def validate(files):
             require(str(p.with_name('README.md')), path)
         if NOTE.fullmatch(path):
             require('.agents/notes/README.md', path)
+        if ENTRY.fullmatch(path):
+            require('.agents/investigations/README.md', path)
+            if len(STATUS.findall(files[path])) != 1:
+                errors.append(f'{path}: state one status, such as **Status.** Open')
         if re.fullmatch(r'modules/[^/]+/[^/]+/(?:plugin/|compute/)?Cargo.toml', path):
             for name in ['README.md', 'DEVELOPMENT.md']:
                 if str(p.with_name(name)) not in files:

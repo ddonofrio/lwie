@@ -64,7 +64,7 @@ In dependency order. Items 1 to 4 are CPU work with scalar references.
 2. **Scalar forward reference.** Hyper-connection mixing, routed experts, sparse attention selection and the n-gram lookup, checked against llama.cpp logits. llama.cpp supports the architecture from its pull request 33626.
 3. **Router trace and ARC simulation**, as in the record above.
 4. **Expert store.** Slots, ARC, direct reads. The design transfers from Splash as described. The read-ahead needs the next block's router input, which is available one block early only approximately. Measure its hit rate.
-5. **Kernels.** Expert products at 2,048 × 512 are small. Batch the 9 experts of a layer in one dispatch. Plane layouts are required for 4-bit formats, which is where [SPLASH-01](weight-layout.md) reopens.
+5. **Kernels.** Expert products at 2,048 × 512 are small. Batch the 9 experts of a layer in one dispatch. Plane layouts are required for 4-bit formats, which is where [SPLASH-07](weight-layout.md) reopens.
 6. **K/V in the trained 4-bit format**, where [SPLASH-03](kv-cache.md) reopens.
 7. **Speculation.** The built-in prediction module fills the role of `blk.32` here. llama.cpp serves it with a draft depth of 2.
 

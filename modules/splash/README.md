@@ -17,10 +17,12 @@ This study answers [issue #21](https://github.com/ddonofrio/lwie/issues/21). It 
 | SPLASH-04 | Multi-token prediction in the service | **Adopt first** | The benchmark build already measures 2.8× generation at 10K. The standard build serves plain steps. | [Speculation](speculation.md) |
 | SPLASH-02b | Int8 prompt operands for Q8_0 | **Adopt as an experiment** | Q8_0 codes are int8 already. Splash reports twice the FP16 product rate on M5. It rounds activations, so it enters only where the measured outputs stay equal. | [Prefill](prefill.md) |
 | SPLASH-02a | Decode weights in registers during prefill | **Adopt with 02b** | Removes about 28 GB of staging traffic per block. The bound on its own is about 7% of a block. | [Prefill](prefill.md) |
-| SPLASH-01 | GPU-ordered weights for every projection | **Postpone, measure first** | Single-row decode already moves about 250 GB/s on a 307 GB/s device. Layout changes the bytes read by zero. | [Weight layout](weight-layout.md) |
+| SPLASH-07 | GPU-ordered weights for every projection | **Postpone, measure first** | Single-row decode already moves about 250 GB/s on a 307 GB/s device. Layout changes the bytes read by zero. | [Weight layout](weight-layout.md) |
 | SPLASH-03 | 8-bit K/V cache | **Postpone** | Bounded at about 15% of generation at 110K and 1.5% at 10K. It changes output scores. | [K/V cache](kv-cache.md) |
 | SPLASH-05 | Experts and n-gram table between RAM and SSD | **Postpone to a Qwen4 module** | Qwen3.5-9B is dense. The technique is required for Qwen4-35B-A3B on 24 GB. | [Qwen4](qwen4.md) |
 | SPLASH-06 | DFlash draft model instead of the MTP head | **Postpone** | A Qwen3.5-9B DFlash draft exists. It costs about 2 GB and new kernels. Serve the existing head first. | [Speculation](speculation.md) |
+
+The [investigation journal](../../.agents/investigations/README.md) holds one entry per ID. SPLASH-01 there is this study as a whole.
 
 Read [where the time goes](baseline.md) first. It derives the bounds the verdicts rest on.
 

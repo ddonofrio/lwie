@@ -1,4 +1,4 @@
-# SPLASH-01 · GPU-ordered weights
+# SPLASH-07 · GPU-ordered weights
 
 [Back to the Splash study](README.md)
 
@@ -38,7 +38,7 @@ Both figures are estimates. The per-family rate is unknown until the stage profi
 
 | Field | Content |
 | --- | --- |
-| ID | SPLASH-01 |
+| ID | SPLASH-07 |
 | Observation | Recurrent and attention projections read 34-byte interleaved blocks. Feed-forward tensors and the head read planes. Evidence: load loop in `native_model.rs`. Per-family rates are unmeasured. |
 | Mechanism | Separating scales from codes aligns each 32-byte code run to the loader, so one `simdgroup` iteration issues aligned vector loads. Competing explanation: the memory bus is saturated either way and the order has no effect. |
 | Prediction | If the interleaved families read below 230 GB/s, repacking brings them to the feed-forward rate. Minimum useful effect: 1.0% of plain generation time at 10K. Cost ceiling: zero additional bytes at rest, load time within 2%. |
