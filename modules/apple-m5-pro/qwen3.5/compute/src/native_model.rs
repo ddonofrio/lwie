@@ -348,6 +348,19 @@ impl NativeModel {
         Ok(())
     }
 
+    /// Whether the pass's scratch, `head` further bytes and the widest prompt
+    /// arena with its staging fit the recommended working set.
+    #[cfg(all(feature = "speculative", feature = "prefill-fp16"))]
+    fn speculation_fits(&self, head: u64) -> bool {
+        const WIDEST: usize = 4096;
+        let recommended = unsafe { lwie_metal_working_set(self.device.0) };
+        let scratch = crate::speculate::Scratch::new(0, self.bindings.workspace.sequences()).len;
+        let wide_rows = unsafe { lwie_metal_is_m5_pro(self.device.0) };
+        let arena = crate::prefill::Plan::new(0, wide_rows).with_wide_hybrid(WIDEST).bytes();
+        let staging: usize = hybrid::half_staging_sizes(WIDEST).iter().sum();
+        recommended == 0 || self.resident_bytes + head + (scratch + arena + staging) as u64 <= recommended
+    }
+
     /// Consume `pass` (the anchor, then the proposals) in one pass, keep the
     /// longest prefix the model agrees with and roll the rest back. The
     /// position advances by `keep`; `next` is the model's token after the

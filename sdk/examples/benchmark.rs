@@ -53,9 +53,11 @@ fn main() -> Result<()> {
     };
     let n = job["output_tokens"].as_u64().ok_or("Output budget")? as usize;
     let mtp = job["mtp"] == true;
-    if mtp {
-        args["mtp_head"] = job["draft_model"]["path"].clone();
-    }
+    args["mtp_head"] = if mtp {
+        job["draft_model"]["path"].clone()
+    } else {
+        json!("off")
+    };
     args["context"] = job["context_capacity"].clone();
     args["max_tokens"] = json!(n);
     args["temperature"] = json!(0.0);

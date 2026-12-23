@@ -254,6 +254,21 @@ impl MtpHead {
         Ok(result)
     }
 
+    /// Whether the head at `path`, the pass's scratch and the widest prompt
+    /// arena fit Metal's recommended working set beside the model. Refuses a
+    /// file without a valid head. Reads no tensor payload.
+    #[cfg(all(feature = "speculative", feature = "prefill-fp16"))]
+    pub fn fits(model: &NativeModel, path: impl AsRef<Path>) -> io::Result<bool> {
+        let file = File::open(path)?;
+        let len = file.metadata()?.len();
+        let directory = head::read_head(io::BufReader::new(file), len)?;
+        let layout = head::bind_head(&directory)?;
+        let workspace = &model.bindings.workspace;
+        let limit = unsafe { lwie_metal_max_buffer(model.device.0) }.min(isize::MAX as usize);
+        let plan = HeadPlan::with_sequences(&layout, workspace.capacity(), limit, workspace.sequences())?;
+        Ok(model.speculation_fits(plan.resident_bytes()))
+    }
+
     /// The sequence the head acts on: its cache, pending row, drafted IDs,
     /// backlog and origin. Select it with the model's own sequence.
     pub fn selected(&self) -> usize { self.plan.selected() }
@@ -1219,9 +1234,26 @@ pub fn prefill_with_head_as(model: &mut NativeModel, head: &mut MtpHead, prompt:
     Ok(first)
 }
 
-/// Continue greedy generation from `first`, the model's token after the
-/// prompt, with the suffix lookup and the MTP head as proposers, until `max`
-/// tokens (`first` included) or `eos`. The model has consumed the prompt and
+/// [`stream_mtp`] collecting its tokens: `first`, then every verified token
+/// until `max` tokens (`first` included) or `eos`.
+#[cfg(feature = "speculative")]
+pub fn generate_mtp(model: &mut NativeModel, head: &mut MtpHead, prompt: &[u32], first: u32, max: usize, eos: u32,
+                    catch_up: CatchUp) -> io::Result<(Vec<u32>, LoopStats)>
+{
+    let mut generated = Vec::with_capacity(max);
+    generated.push(first);
+    if crate::qwen35::ends_generation(first, eos) { return Ok((generated, LoopStats::default())); }
+    let stats = stream_mtp(model, head, prompt, first, max.saturating_sub(1), catch_up, |token| {
+        generated.push(token);
+        Ok(!crate::qwen35::ends_generation(token, eos))
+    })?;
+    Ok((generated, stats))
+}
+
+/// Continue generation from `first`, the model's token after the prompt,
+/// with the suffix lookup and the MTP head as proposers. `emit` receives each
+/// verified token in order, `first` excluded, at most `remaining` times, and
+/// returns false to end the generation. The model has consumed the prompt and
 /// the head is ready to draft after it (`prefill_with_head`).
 ///
 /// Each cycle: the lookup's proposal when the policy would carry it (it is
@@ -1229,12 +1261,14 @@ pub fn prefill_with_head_as(model: &mut NativeModel, head: &mut MtpHead, prompt:
 /// the pass and its verdict; then one more command buffer with the rollback,
 /// the head's catch-up of the kept positions and, unless the lookup will
 /// propose next, a draft whose length the policy weighs against its cost.
-/// Each proposer has its own acceptance estimate. Every token still comes
-/// from a verified pass, so the output is that of plain greedy steps.
+/// Each proposer has its own acceptance estimate. Every token comes from a
+/// verified pass under the model's own selection (greedy, or the sampler's
+/// draw at that position), so the output is that of plain steps.
 #[cfg(feature = "speculative")]
-pub fn generate_mtp(model: &mut NativeModel, head: &mut MtpHead, prompt: &[u32], first: u32, max: usize, eos: u32,
-                    catch_up: CatchUp) -> io::Result<(Vec<u32>, LoopStats)>
+pub fn stream_mtp(model: &mut NativeModel, head: &mut MtpHead, prompt: &[u32], first: u32, remaining: usize,
+                  catch_up: CatchUp, mut emit: impl FnMut(u32) -> io::Result<bool>) -> io::Result<LoopStats>
 {
+    if remaining == 0 { return Ok(LoopStats::default()); }
     let lazy = catch_up == CatchUp::Lazy;
     head.clock = TailClock::default();
     head.clock_flushes = 0;
@@ -1249,8 +1283,7 @@ pub fn generate_mtp(model: &mut NativeModel, head: &mut MtpHead, prompt: &[u32],
     let per_draft = head.draft_cost();
     let (mut from_lookup, mut from_head) = (Acceptance::new(), Acceptance::new());
     let mut stats = LoopStats::default();
-    let mut generated = Vec::with_capacity(max + MAX_WIDTH);
-    generated.push(first);
+    let mut left = remaining;
     let mut id = first;
     let mut guesses = Vec::with_capacity(64);
     // Which proposer the pass after the anchor at `at` uses, and how many
@@ -1264,7 +1297,7 @@ pub fn generate_mtp(model: &mut NativeModel, head: &mut MtpHead, prompt: &[u32],
         if carried > 0 && pass_rate(carried, lookup_p, 0.0) >= pass_rate(k, head_p, per_draft) { (true, 0) } else { (false, k) }
     };
     lookup.propose(MAX_WIDTH - 1, &mut guesses);
-    let (mut use_lookup, k) = plan(model, &guesses, from_lookup.0, from_head.0, model.position, max.saturating_sub(1));
+    let (mut use_lookup, k) = plan(model, &guesses, from_lookup.0, from_head.0, model.position, left);
     let mut drafts = if lazy {
         head.start_lazy(model)?;
         head.lazy_tail(model, None, id, k)?
@@ -1273,7 +1306,7 @@ pub fn generate_mtp(model: &mut NativeModel, head: &mut MtpHead, prompt: &[u32],
     };
     stats.drafted += drafts.len();
     let mut pass = Vec::with_capacity(MAX_WIDTH);
-    while generated.len() < max && !crate::qwen35::ends_generation(id, eos) {
+    while left > 0 {
         let room = model.capacity().saturating_sub(model.position + 1);
         let (proposals, estimate) = if use_lookup { (&guesses, &mut from_lookup) } else { (&drafts, &mut from_head) };
         let carried = carry(proposals.len(), estimate.0).min(room);
@@ -1320,15 +1353,15 @@ pub fn generate_mtp(model: &mut NativeModel, head: &mut MtpHead, prompt: &[u32],
         }
         lookup.observe(&emitted);
         for token in emitted {
-            if generated.len() == max || crate::qwen35::ends_generation(id, eos) { break; }
-            generated.push(token);
+            if left == 0 { break; }
             id = token;
+            left = if emit(token)? { left - 1 } else { 0 };
         }
-        let done = generated.len() >= max || crate::qwen35::ends_generation(id, eos);
+        let done = left == 0;
         guesses.clear();
         if !done { lookup.propose(MAX_WIDTH - 1, &mut guesses); }
         let k = if done { 0 } else {
-            let (lookup_next, k) = plan(model, &guesses, from_lookup.0, from_head.0, model.position, max - generated.len());
+            let (lookup_next, k) = plan(model, &guesses, from_lookup.0, from_head.0, model.position, left);
             use_lookup = lookup_next;
             k
         };
@@ -1354,7 +1387,7 @@ pub fn generate_mtp(model: &mut NativeModel, head: &mut MtpHead, prompt: &[u32],
     }
     stats.clock = head.clock;
     stats.flushes = head.clock_flushes;
-    Ok((generated, stats))
+    Ok(stats)
 }
 
 /// The console's `LWIE_SPECULATE=mtp`: load the head named by `LWIE_MTP_GGUF`
