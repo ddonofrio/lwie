@@ -26,7 +26,7 @@ The `validate` operation checks the template and tuning settings before allocati
 
 ## Model-local tuning
 
-Use `prefill_width` at load to select the wide prompt block. Zero preserves automatic selection. Fixed widths are 1024, 2048 and 4096 tokens. The `chunked_reader` session setting selects `auto`, `serial` or `split`. For example, `lwie -m omnicoder --set prefill-width=2048 --set chunked-reader=split` applies both explicitly. Use an ordinary load to retain automatic decisions. [Model-aware help](../../../../cli/README.md) lists the remaining controls.
+Use `prefill_width` at load to select the wide prompt block. Zero preserves automatic selection. Fixed widths are 1024, 2048 and 4096 tokens. `prefill_shared_blocks` sets how many neighbouring blocks of an FP16 prompt read one expansion of the weights. The default is 8, and 1 turns sharing off. Outputs do not change. More blocks need more memory while a prompt runs. The `chunked_reader` session setting selects `auto`, `serial` or `split`. For example, `lwie -m omnicoder --set prefill-width=2048 --set chunked-reader=split` applies both explicitly. Use an ordinary load to retain automatic decisions. [Model-aware help](../../../../cli/README.md) lists the remaining controls.
 
 ## Native measurements
 
