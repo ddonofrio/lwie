@@ -65,3 +65,4 @@ Add the note and its index entry with the change. Preserve previous decisions an
 - [Add the scalar reference for int8 prompt operands](2026-12-23-int8-operand-reference.md)
 - [Apply the output rule to the Splash verdicts](2026-12-23-splash-output-rule.md)
 - [Serve multi-token prediction in the standard build](2026-12-23-serve-mtp.md)
+- [Run prompts and short outputs as plain steps with a head loaded](2026-12-23-mtp-review.md)
