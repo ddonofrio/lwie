@@ -21,12 +21,14 @@ What this journal already holds for each:
 ## Evidence
 
 - Issue [#21](https://github.com/ddonofrio/lwie/issues/21)
-- **Missing.** Any measurement. The issue states that none of the techniques was measured in isolation.
+- Study: [modules/splash](../../modules/splash/README.md), with a verdict, an experiment record and a plan per candidate
+- **Missing.** Any measurement. The issue states that none of the techniques was measured in isolation. The study ran without the model or the device.
 
 ## History
 
 - 2026-12-23 · Opened from issue #21.
+- 2026-12-23 · Analysis complete. Verdicts: adopt [SPLASH-04](splash-04.md) first and [SPLASH-02](splash-02.md) as an experiment. Postpone [SPLASH-03](splash-03.md), [SPLASH-05](splash-05.md), [SPLASH-06](splash-06.md) and [SPLASH-07](splash-07.md). The study also raised prompt-prefix reuse, issue [#30](https://github.com/ddonofrio/lwie/issues/30).
 
 ## Next step
 
-Follow issue #21. Give each adopted candidate its own entry and ID before implementation.
+Each candidate continues in its own entry. This entry closes when the device measurements of issue [#29](https://github.com/ddonofrio/lwie/issues/29) settle the postponed candidates.
