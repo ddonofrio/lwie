@@ -11,13 +11,15 @@ The [embeddings measurements](embed-01.md) found LWIE slower than llama.cpp on s
 Read from code at `ee2c427`, not yet confirmed by a stage profile:
 
 - **2 to 16 IDs run as plain steps.** `advance` starts blocks at `prefill::MIN_PROMPT` (17). Sixteen steps at about 28 ms give the measured 444 ms.
-- **Every block repacks every weight matrix.** Up to 256 IDs, `Workspace::project_layout` transposes each Q8_0 matrix into scratch before the product, whatever the block's width. From 257 IDs the FP16 route expands each matrix instead. The cost per block hardly depends on the number of positions.
+- **Every block repacks every weight matrix.** Up to 256 IDs, `Workspace::project_layout` transposes each Q8_0 matrix into scratch before the product, whatever the block's width. From 257 IDs, before this change, the FP16 route expanded each matrix instead. The cost per block hardly depends on the number of positions.
 - **The last partial tile was a block of its own.** 128 IDs ran as a block of 96, a padded block of 32 with 31 live positions and one plain step, so the weights were packed twice.
 
-Two changes follow, both by default.
+Three changes follow, all by default.
 
 1. **Exact passes for up to 32 IDs.** `Scratch::encode_prompt` uses the multi-position kernels of [SPEC-01](spec-01.md), which read each weight once for up to 16 positions without repacking and equal plain steps bit for bit. The pass ends at the final normalized row, with no snapshot, archive or scores. Its scratch adds 2.8 MB. The code comments priced a speculative pass of 8 at 1.6 plain steps and predicted 58.5 ms for 16. Prediction: 16 IDs in 50 to 60 ms. The limit of 32 is an estimate; the measurement below sets it.
 2. **One padded tail.** The rest of a prompt after its full blocks is one block, padded to 32 positions. Prediction: one block's packing saved for most prompt lengths, up to about 200 ms.
+
+3. **FP16 operands from 33 IDs.** The FP16 route began at 257 IDs, although each block pays for its weights there once as well. The device measurement below moved the limit to the first length that the exact passes leave.
 
 Failure conditions: any bit difference between passes and plain steps, a changed generated ID with the merged tail, or a slower median at any measured size.
 
@@ -29,14 +31,37 @@ An encoder that also feeds the MTP head keeps the former route for short prompts
 
 - Code: [native_model.rs](../../modules/apple-m5-pro/qwen3.5/compute/src/native_model.rs), [speculate.rs](../../modules/apple-m5-pro/qwen3.5/compute/src/speculate.rs) and [prefill.rs](../../modules/apple-m5-pro/qwen3.5/compute/src/prefill.rs)
 - Checks and measurement: [short_prompt_check.rs](../../modules/apple-m5-pro/qwen3.5/compute/src/short_prompt_check.rs)
-- **Missing.** Every device result for the two changes. They are type-checked only.
+- 2026-12-23 · Mac mini, Apple M5 Pro, 24 GB, commit `31b17eb` (with multi-token prediction and shared expansions), the final hidden state of a code prompt, median ms of 7 visits:
+
+  | IDs | Former route | Padded tail, FP32 | Padded tail, FP16 | Exact passes |
+  | ---: | ---: | ---: | ---: | ---: |
+  | 2 | 54.4 | 54.3 | | 28.1 |
+  | 8 | 216.6 | 217.1 | | 41.0 |
+  | 16 | 433.7 | 433.6 | | 77.9 |
+  | 17 | 189.7 | 189.7 | | 105.7 |
+  | 32 | 191.1 | 191.3 | | 155.6 |
+  | 33 | 191.3 | 191.3 | 180.8 | 183.3 |
+  | 48 | 455.9 | 266.0 | 187.4 | 234.1 |
+  | 64 | 356.7 | 267.6 | 190.3 | 312.1 |
+  | 128 | 515.8 | 430.6 | 209.9 | 679.6 |
+  | 192 | 676.8 | 592.5 | 245.7 | 1,010.3 |
+  | 256 | 839.6 | 755.8 | 284.2 | |
+  | 512 | 513.8 | 453.2 | the same route | |
+  | 1,024 | 865.1 | 803.6 | the same route | |
+  | 2,900 | 2,046.0 | 2,009.2 | the same route | |
+
+  The lowest cosine similarity with plain steps was 0.99999988, up to 257 IDs. So each length takes the route that won there: exact passes to 32 IDs, FP16 blocks from 33.
+- 2026-12-23 · Remainders after complete tiles, 5 visits. After 256 positions, padding took 301 to 303 ms for 1, 4, 8 and 15 live rows, against 303, 336, 397 and 539 ms. `MIN_MERGED_PARTIAL` stays at 1. After 32 positions with FP32 operands, 1 and 4 rows lost by 45 and 12 ms; the default no longer uses that route.
+- 2026-12-23 · Correctness at `31b17eb` and the combination before it: the passes equal plain steps bit for bit, the padded tail keeps the generated IDs up to 52,000 IDs, and the SDK output equals `main` (`bdfc5a6`) at 5 to 48,000 prompt tokens, greedy and sampled, with the prediction head. One of 25 checks failed: it compares a prompt that feeds the head with one that does not, and at 20 IDs only the second takes the exact passes. It now compares both on the blocks.
+- **Missing.** The output checks for FP16 operands from 33 to 256 IDs.
 
 ## History
 
 - 2026-12-23 · Opened from the embeddings measurements, with both changes implemented and unmeasured.
 - 2026-12-23 · Merged with multi-token prediction. A new device check follows short prompts with the prediction head and compares the output with plain steps.
 - 2026-12-23 · Combined with the shared expansions of SPLASH-02. The padded tail is now one entry of the block list that groups share. The planning and memory layout tests pass on Linux in a copy of the crate; no device check has run.
+- 2026-12-23 · Measured on the device. The FP16 route halves the time from 64 to 256 IDs, so it now begins at 33.
 
 ## Next step
 
-Run the [short prompt checks](../../modules/apple-m5-pro/qwen3.5/compute/DEVELOPMENT.md#check-short-prompts) on Apple M5 Pro. Give each length the route that wins there: set `SHORT_PROMPT` to the largest size at which the passes win, and compare the FP16 route below 257 IDs. Before dropping a route, check that no better form of it exists. Pin `mtp_head=off` in both arms to compare with the earlier figures. Then repeat the llama.cpp comparison at 16, 128 and 512 IDs without memory pressure.
+Check on the device that FP16 operands keep the generated IDs from 33 to 256 prompt IDs, against the former route and against `main`. Confirm if they do.
