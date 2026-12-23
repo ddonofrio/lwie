@@ -306,9 +306,11 @@ fn live_state(model: &mut NativeModel, kept: usize) -> Vec<Vec<u8>> {
 /// Staged runs as two arms, whose difference is the noise of the instrument.
 /// LWIE_TEST_LONG_IDS adds prompts from comma-separated files of IDs, and
 /// LWIE_TEST_PREFIXES adds the first tokens of the code prompt at each length.
+/// LWIE_TEST_FIXTURES=0 leaves out the 3K code and prose prompts.
 /// LWIE_TEST_OUTPUTS sets the compared output tokens (0 only times) and
 /// LWIE_TEST_ROUNDS the timed rounds (0 only compares). Time in a process of its
-/// own: a prompt that follows a long generation gives a biased time.
+/// own: a prompt that follows a long generation gives a biased time. Every timed
+/// prompt also follows the same untimed one.
 #[test]
 #[cfg(feature = "sampling")]
 #[ignore = "loads the 9B model and requires exclusive GPU access"]
@@ -327,14 +329,17 @@ fn prefill_operands_report_outputs_and_prompt_time() {
     let prose = crate::text::encode(&tokenizer, include_str!("../tests/fixtures/quijote_3000.txt")).unwrap();
     let mut prompts = env::var("LWIE_TEST_PREFIXES").iter().flat_map(|list| list.split(',')).filter(|n| !n.is_empty())
         .map(|n| ("code_prefix".to_string(), code[..n.trim().parse().unwrap()].to_vec())).collect::<Vec<_>>();
-    prompts.extend([("code".to_string(), code), ("prose".to_string(), prose)]);
+    let before = code.clone();
+    if count("LWIE_TEST_FIXTURES", 1) != 0 {
+        prompts.extend([("code".to_string(), code), ("prose".to_string(), prose)]);
+    }
     for path in env::var("LWIE_TEST_LONG_IDS").iter().flat_map(|list| list.split(',')).filter(|p| !p.is_empty()) {
         let text = fs::read_to_string(path).unwrap();
         let ids = text.trim().trim_start_matches('[').trim_end_matches(']').split(',')
             .map(|id| id.trim().parse().unwrap()).collect();
         prompts.push((path.to_string(), ids));
     }
-    let longest = prompts.iter().map(|(_, ids)| ids.len()).max().unwrap();
+    let longest = prompts.iter().map(|(_, ids)| ids.len()).max().unwrap().max(before.len());
     let mut model = NativeModel::load(reader, size, longest + outputs + 1).unwrap();
     model.set_fp16_prefill(true).unwrap();
     for (name, prompt) in &prompts {
@@ -364,6 +369,10 @@ fn prefill_operands_report_outputs_and_prompt_time() {
             let mut order = [0, 1, 2, 3];
             if round % 2 == 1 { order.reverse(); }
             for arm in order {
+                // The same run precedes every sample, whatever its arm.
+                model.set_prefill_operands(PrefillOperands::Staged).unwrap();
+                model.reset().unwrap();
+                model.greedy(&before).unwrap();
                 model.set_prefill_operands(ARMS[arm].1).unwrap();
                 model.reset().unwrap();
                 let start = Instant::now();
