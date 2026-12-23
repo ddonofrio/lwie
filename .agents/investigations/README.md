@@ -72,13 +72,15 @@ Entries dated before 23 December 2026 were backfilled from the repository at `ea
 
 | ID | Question | Status | Scope |
 | --- | --- | --- | --- |
-| [QWEN4-01](qwen4-01.md) | Can LWIE run Qwen4-35B-A3B faster than Splash on the 24 GiB Mac mini? | Open | Design of a Qwen4 module |
-| [QWEN4-02](qwen4-02.md) | What does Splash reach with Qwen4-35B-A3B on this device? | Open | Splash 1.9.1, `UD-Q4_K_M`, 2K and 10K prompts |
-| [QWEN4-03](qwen4-03.md) | How many experts must stay resident for under 2% misses? | Open | Router trace, offline simulation |
-| [QWEN4-04](qwen4-04.md) | Is a direct read into a file-layout slot cheaper than stage and repack? | Open | Expert store |
-| [QWEN4-05](qwen4-05.md) | Does the model's prediction block draft well enough to replace a draft model? | Open | Greedy and sampled generation |
-| [QWEN4-06](qwen4-06.md) | Does one fused kernel per mix beat separate dispatches? | Open | Decode, 1 to 16 rows |
-| [QWEN4-07](qwen4-07.md) | Can exact vocabulary selection prune a 4-bit head? | Open | Output head, greedy and top-k |
+| [QWEN4-01](qwen4-01.md) | Can LWIE run Qwen4-35B-A3B faster than Splash on the 24 GiB Mac mini? | Open | Frame of the Qwen4 design |
+| [QWEN4-02](qwen4-02.md) | What does Splash reach with Qwen4-35B-A3B on this device? | Open | Splash 1.9.1 as the maintainer launches it, `UD-IQ4_XS`, 131,072 positions |
+| [QWEN4-03](qwen4-03.md) | Which experts must stay in memory, and how few uses then miss? | Open | Residency, neighbors on the SSD, read-ahead |
+| [QWEN4-04](qwen4-04.md) | Is one direct read of a contiguous expert cheaper than stage and repack? | Open | Expert layout file and miss path |
+| [QWEN4-05](qwen4-05.md) | How should speculation run on a mixture of experts at temperature 1.0? | Open | Draft, verify rows, acceptance |
+| [QWEN4-06](qwen4-06.md) | How few dispatches can a token take, and what do fused mixes save? | Open | Decode kernels |
+| [QWEN4-07](qwen4-07.md) | Can exact selection of the top 20 prune a 4-bit head? | Open | Output head, sampling with `top_k` 20 |
+| [QWEN4-08](qwen4-08.md) | How many more experts fit in this machine's 24 GiB? | Open | Byte map of the device |
+| [QWEN4-09](qwen4-09.md) | How short can the time to the first token be with experts on the SSD? | Open | Prompt path, state reuse, images |
 
 ### Qwen3.5 on Apple M5 Pro · generation
 

@@ -1,40 +1,43 @@
 # Qwen4-35B-A3B on Apple M5 Pro · design
 
-**Status: design only. No code exists and nothing here was measured.** The goal is to run Qwen4-35B-A3B on the 24 GiB Mac mini faster than Splash 1.9.1 does on the same machine and file. This folder holds the research and the plan an implementer starts from. The [investigation journal](../../../.agents/investigations/README.md) tracks it as QWEN4-01.
+**Status: design on paper. No code exists and nothing here was measured by LWIE.** The goal is to run Qwen4-35B-A3B on the 24 GiB Mac mini faster than Splash runs it on that same machine, with the same settings the maintainer serves it with today. The [investigation journal](../../../.agents/investigations/README.md) tracks it as QWEN4-01.
+
+The design is split. This folder holds the frame that every part shares. Each remaining part is a design task with its own ticket, so that one designer can hold one part in full.
 
 | Note | Content |
 | --- | --- |
-| [Architecture reference](architecture.md) | Sizes, tensors and the forward pass, checked against Splash and llama.cpp |
-| [Memory plan and expert store](memory.md) | What stays in memory, what stays on the SSD, and how a miss is served |
-| [How to beat Splash](speed.md) | Cost model, baseline protocol and one hypothesis record per lever |
-| [Work packages](work.md) | Ten changes in dependency order with tests and acceptance |
+| [Target and baseline](baseline.md) | The Splash launch to match, the fidelity contract, and how the baseline and its noise are measured |
+| [Where the advantage is](opportunities.md) | The request on this machine in bytes and milliseconds, and the ranked places to look |
+| [Architecture reference](architecture.md) | What the model computes: sizes, tensors and the forward pass |
 
-## Findings
+## What is fixed
 
-1. **The architecture is settled.** Splash and llama.cpp implement the same model independently and agree on every formula in the reference. The published configuration and the GGUF header remain to be compared, because the study host cannot reach Hugging Face.
-2. **There is no published number to beat.** Splash states that it has not measured this model's `UD-Q4_K_M` file on a 24 GB Mac. The baseline is a measurement on this device.
-3. **Memory decides the speed here.** The file is 35.2 GB. The 11.5 GB n-gram table streams from the SSD at 16 small rows a token. Of the 18 to 22 GB of routed experts, 72% to 100% fit, depending on the device's Metal budget. Splash measured 11% to 23% more decode per extra GiB of experts on 24 GB.
-4. **The plan's advantage over Splash is three things.** Spend no memory on a separate draft model and draft with the model's own prediction block, which Splash leaves unused. Read a missed expert straight into the place the kernel reads it, without Splash's staging and repack. Score only the vocabulary rows that can win, where Splash scores all of them.
-5. **A fully resident step reads about 1.9 GB**, against 7.9 GB for Qwen3.5-9B. The bandwidth bound is about 130 plain tokens a second before speculation. **Estimate.**
-6. **Long contexts cost little.** Past 2,048 tokens each query attends to 512 selected blocks of 4 tokens. The context length sets memory, and barely the time per token.
+1. **The number to beat is what Splash does on this Mac.** The maintainer's launch records 103.9 and 110.3 tokens/s on code with vision on. The [baseline protocol](baseline.md#baseline-protocol) measures it again with its noise before any LWIE figure is compared.
+2. **Every parameter equals the maintainer's Splash launch**: file, context capacity, key/value format, draft block, reasoning effort and sampling. [The table](baseline.md#reference-configuration) lists them.
+3. **Fidelity is judged against Splash: 98% agreement.** [The contract](baseline.md#fidelity-contract) says how it is counted.
+4. **The method is the project's own.** [How to find a faster way](../../research.md) applies in full: start from the real request, count the bytes that cross each memory boundary, use what this exact chip and memory size allow, and add up the small gains. The architecture reference says what to compute. It gives no advantage by itself: an engine that computes the same steps the same way as Splash runs at Splash's speed.
 
-Two statements of the earlier [Splash study note](../../splash/qwen4.md) are corrected here. The routed experts need 18 GB or more at 4 bits, so "16 GB of slots" holds at most 86% of them. The prediction module is one extra block of the same shape as a trunk attention layer, and Splash does not use it.
+## Open with the maintainer
 
-## Decisions for the maintainer
+Both stay open in every design task until the maintainer answers.
 
-1. **Output contract.** Splash agrees with llama.cpp on the first-ranked token at 97.8% to 98.1% of positions for the predecessor model, and llama.cpp's own CPU and Metal backends agree at 96.5% to 96.9%. Token-for-token equality with llama.cpp over 1,024 outputs is out of reach for a 4-bit mixture of experts. Proposal: the LWIE scalar reference is the exact control for every kernel and for speculation, and agreement with llama.cpp is reported as a statistic with a floor of 98% over 4,096 positions.
-2. **Key/value format.** FP16 as llama.cpp stores it, or the 4-bit NVFP4 format the model was trained with. The 4-bit format returns about 0.5 GB to the experts at 32K and changes scores against the llama.cpp reference. Proposal: FP16 by default, NVFP4 as a later experiment with its own record.
-3. **Default context capacity.** Each 32K tokens of capacity costs about 0.68 GB of expert store in FP16. Proposal: 32,768 by default, larger as a load option.
-4. **File.** Proposal: the Unsloth `UD-Q4_K_M` file, the one Splash recommends from 24 GB, so the comparison runs on identical weights.
+1. **Draft.** Use the same DFlash2 draft model as the Splash launch, or draft with the model's own prediction block and give the 790 MB to experts.
+2. **Images.** Serve images in the first version, as the launch does, or text first.
 
-## Measurements requested on the device
+## Design tasks
 
-In this order. None was run.
+Each task reads this folder first, designs on paper, writes one note here and its [hypothesis records](../../research.md#2-turn-a-clue-into-a-hypothesis) in the journal, and lists the implementation tickets that follow from it. A task specifies its measurements. It runs none.
 
-1. **Header dump** of the Qwen4 GGUF on the device: metadata and tensor directory only. A few seconds of reading. It settles the byte budget, the quantization types and whether the prediction block is in the file.
-2. **Metal budget**: `recommendedMaxWorkingSetSize` and free memory with the usual applications open.
-3. **Splash baseline**, [QWEN4-02](speed.md#baseline): the full protocol with Splash's own counters.
-4. **Router trace**, [QWEN4-03](speed.md#qwen4-03--how-many-experts-must-stay-resident): needs the trace tool of work package 3 and llama.cpp on the device.
+| Task | Ticket | Journal | Starts from |
+| --- | --- | --- | --- |
+| Byte map of the 24 GiB | [#35](https://github.com/ddonofrio/lwie/issues/35) | QWEN4-08 | [More experts in memory](opportunities.md#1--more-experts-in-memory) |
+| Expert miss path and on-disk layout | [#36](https://github.com/ddonofrio/lwie/issues/36) | QWEN4-03, QWEN4-04 | [A cheaper miss](opportunities.md#2--a-cheaper-miss) |
+| Speculation loop for a mixture of experts | [#37](https://github.com/ddonofrio/lwie/issues/37) | QWEN4-05 | [Speculation](opportunities.md#3--speculation-that-knows-it-is-a-mixture-of-experts) |
+| Token-path kernels and dispatch budget | [#38](https://github.com/ddonofrio/lwie/issues/38) | QWEN4-06 | [The token path](opportunities.md#4--the-token-path) |
+| Exact top-k selection on the 4-bit head | [#39](https://github.com/ddonofrio/lwie/issues/39) | QWEN4-07 | [The output head](opportunities.md#5--the-output-head) |
+| Prompt path, state reuse and images | [#40](https://github.com/ddonofrio/lwie/issues/40) | QWEN4-09 | [Time to the first token](opportunities.md#6--time-to-the-first-token) |
+
+The first three interact through one resource, the bytes of expert store, so their notes state what each assumes of the others.
 
 ## Sources and license
 

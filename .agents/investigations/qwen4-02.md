@@ -4,20 +4,21 @@
 
 ## Reason
 
-Raised by the Qwen4 design [QWEN4-01](qwen4-01.md).
+Raised by the Qwen4 design [QWEN4-01](qwen4-01.md). The maintainer set it as the number to beat.
 
 ## Explanation
 
-Splash publishes no figure for this file on a 24 GB Mac. The [baseline protocol](../../modules/apple-m5-pro/qwen4/speed.md#baseline) fixes the requests, rounds, metrics and the Splash counters to record.
+The maintainer's launch records 103.9 and 110.3 tokens/s on code with the settings of the [reference configuration](../../modules/apple-m5-pro/qwen4/baseline.md#reference-configuration). The [baseline protocol](../../modules/apple-m5-pro/qwen4/baseline.md#baseline-protocol) measures it again in three series, determines the noise from an A/A pilot and derives the number of runs from it.
 
 ## Evidence
 
-- Protocol: [speed plan](../../modules/apple-m5-pro/qwen4/speed.md#baseline)
-- **Missing.** Every device measurement. All figures are estimates from code reading.
+- Protocol: [target and baseline](../../modules/apple-m5-pro/qwen4/baseline.md#baseline-protocol)
+- **Missing.** The measurement. The recorded rates come from the launch notes and were not repeated.
 
 ## History
 
 - 2026-12-23 · Opened with the record written before implementation.
+- 2026-12-23 · The maintainer fixed the frame: the baseline is his Splash launch, every setting equals it, fidelity is 98% against Splash. The first design was withdrawn as a restatement of Splash's techniques. The design is split into tasks.
 
 ## Next step
 

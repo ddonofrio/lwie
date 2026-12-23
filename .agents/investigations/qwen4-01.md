@@ -8,18 +8,19 @@ The maintainer asked on 2026-12-23 for Qwen4-35B-A3B as the next supported model
 
 ## Explanation
 
-The [design](../../modules/apple-m5-pro/qwen4/README.md) verifies the architecture against Splash 1.9.1 and llama.cpp, plans memory for 24 GiB and names the levers: no separate draft model, direct reads of missed experts, exact vocabulary selection. QWEN4-02 to QWEN4-07 hold the measured questions.
+The [design](../../modules/apple-m5-pro/qwen4/README.md) fixes the frame: the settings of the maintainer's Splash launch, 98% agreement with Splash, and a baseline measured on this device. [Where the advantage is](../../modules/apple-m5-pro/qwen4/opportunities.md) prices one request on this machine in bytes and ranks six places to look. Each is a design task with its own ticket. QWEN4-02 to QWEN4-09 hold the questions.
 
 ## Evidence
 
-- Design: [README](../../modules/apple-m5-pro/qwen4/README.md), [architecture](../../modules/apple-m5-pro/qwen4/architecture.md), [memory](../../modules/apple-m5-pro/qwen4/memory.md), [speed](../../modules/apple-m5-pro/qwen4/speed.md), [work packages](../../modules/apple-m5-pro/qwen4/work.md)
-- Sources: Splash `4250b866`, llama.cpp `fb681a34`
-- **Missing.** The published configuration and the GGUF header, which the study host cannot reach. Every device measurement.
+- Design: [README](../../modules/apple-m5-pro/qwen4/README.md), [target and baseline](../../modules/apple-m5-pro/qwen4/baseline.md), [opportunities](../../modules/apple-m5-pro/qwen4/opportunities.md), [architecture](../../modules/apple-m5-pro/qwen4/architecture.md)
+- Sources: Splash `4250b866`, llama.cpp `fb681a34`, the maintainer's launch script and notes on the device
+- **Missing.** The header of the model file and every device measurement. All figures are estimates on paper.
 
 ## History
 
 - 2026-12-23 · Opened with the record written before implementation.
+- 2026-12-23 · The maintainer fixed the frame: the baseline is his Splash launch, every setting equals it, fidelity is 98% against Splash. The first design was withdrawn as a restatement of Splash's techniques. The design is split into tasks.
 
 ## Next step
 
-The maintainer decides the four open points of the design. Then the header dump and the baseline QWEN4-02.
+The six design tasks. The device facts are recorded when the device is free.

@@ -2,14 +2,14 @@
 
 [Back to the Qwen4 design](README.md)
 
-This note specifies the forward pass that a binder and a scalar reference implement. Two independent implementations agree on every statement here: Splash 1.9.1 and llama.cpp. Where one of them is the only source, the line says so.
+This note specifies the forward pass that a binder and a scalar reference implement. It says what the model computes. Where the time goes on this machine, and where LWIE can run it faster, is the subject of [the opportunities note](opportunities.md). Two implementations were read for every statement here, Splash 1.9.1 and llama.cpp. Where one of them is the only source, the line says so.
 
 | Pinned source | Revision | Files read |
 | --- | --- | --- |
 | Splash | [`4250b866`][splash] | [`Qwen4Exp.hpp`][q4h], [`Qwen4Exp.cpp`][q4c], [`Qwen4ExpTarget.cpp`][q4t], [`Qwen4Steps.cpp`][q4s], [`GgufImage.cpp`][gguf], [`hyper_connection.metal`][hck], [`ngram_embedding.metal`][ngk], [`block_indexer.metal`][bik], [`MoE.hpp`][moe] |
 | llama.cpp | [`fb681a34`][llama] | [`src/models/qwen4exp.cpp`][lq4] |
 
-**Open check.** The published `config.json` and the GGUF header were out of reach: the study host has no route to Hugging Face. [Work package 1](work.md#wp1--binder-and-header-fixture) dumps the header of the file on the device and compares it with the tables below before any other code is written. A mismatch reopens this note.
+**Open check.** The published `config.json` and the GGUF header were out of reach: the study host has no route to Hugging Face. [The header of the file on the device](opportunities.md#what-each-task-needs-from-the-device) is compared with the tables below before any code is written. A mismatch reopens this note.
 
 ## Sizes
 
@@ -87,7 +87,7 @@ Per layer, under `blk.<i>.`. Shapes are rows × columns.
 
 Outside the layers: `token_embd.weight` (V × H), `output.weight` (V × H, or tied to the embedding when absent), `output_hc_norm`, `output_hc_down`, `output_hc_up` (the final mix, without injection rows) and `per_layer_token_embd.weight` (160 M × 128).
 
-An expert is one contiguous slab of its tensor, because the expert index is the outermost dimension. [The expert store](memory.md#expert-store) depends on that.
+An expert is one contiguous slab of its tensor, because the expert index is the outermost dimension. [The miss path](opportunities.md#2--a-cheaper-miss) depends on that.
 
 ## Forward pass
 
@@ -134,7 +134,7 @@ Tokens group into blocks of 4 by position. A block is complete once its fourth t
 
 State to keep per sequence and attention layer: the pooled key of every complete block (BF16, 256 bytes per block) and the raw keys of the up to 3 tokens of the open block.
 
-**Tie rule, unverified.** `relu` makes a block score exactly zero when all four heads are negative. When fewer than 512 blocks score above zero, the choice among zero-score blocks decides the output. llama.cpp takes `ggml_top_k`, documented as unordered. Splash uses a radix select. [Work package 2](work.md#wp2--scalar-reference) reads the tie behaviour of `ggml_top_k` and matches it.
+**Tie rule, unverified.** `relu` makes a block score exactly zero when all four heads are negative. When fewer than 512 blocks score above zero, the choice among zero-score blocks decides the output. llama.cpp takes `ggml_top_k`, documented as unordered. Splash uses a radix select. Fidelity is counted against Splash, so the [kernel design](https://github.com/ddonofrio/lwie/issues/38) reads the tie behaviour of Splash's select and matches it.
 
 ### Feed-forward block
 
