@@ -23,7 +23,12 @@ FP16 prefill expands each Q8_0 tensor into a device buffer per block, about 28 G
 
 - 2026-12-23 · Opened from the Splash study with the record written before implementation.
 - 2026-12-23 · Moved to Prototype. Both variants run for the feed-forward projections behind an explicit choice, and the default stays `prefill-fp16`. The recheck of the plan against the code changed four points, listed in the [study note](../../modules/splash/prefill.md#what-the-prototype-changed). Device measurements are pending.
+- 2026-12-23 · A review of [pull request 32](https://github.com/ddonofrio/lwie/pull/32) tightened the protocol: an unchanged control arm, eight matched rounds, sampled fixtures and Metal allocation. It also set the consequence of a 02a result that is not bit-equal and raised the scope question below.
 
 ## Next step
 
-Run the three measurements of the [compute guide](../../modules/apple-m5-pro/qwen3.5/compute/DEVELOPMENT.md#compare-prompt-operands) on the idle M5 Pro: the stage profile, the product rates and the comparison on the model. Then run the sampled fixtures through the SDK. 02a is refuted if weight staging is under 2% of prompt time. 02b is refuted if int8 is under 1.3× FP16.
+Run the three measurements of the [compute guide](../../modules/apple-m5-pro/qwen3.5/compute/DEVELOPMENT.md#compare-prompt-operands) on the idle M5 Pro: the stage profile, the product rates and the comparison on the model. Repeat a winning choice through the SDK.
+
+**02a.** Bit equality is required. If the device shows any different bit, 02a falls under the output rule of 02b and needs maintainer approval.
+
+**Open question for the maintainer, with the numbers in hand.** Int8 changes values by construction, and equal tokens on the fixtures show equality for those prompts only. The engine selects by shape and prompt length, and a prompt's content is neither. So 02b can stay an explicit option, or become a default whose equality is shown on a named set of fixtures and no further. 02a is refuted if weight staging is under 2% of prompt time. 02b is refuted if int8 is under 1.3× FP16.

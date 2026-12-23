@@ -283,6 +283,7 @@ fn packed_products_report_rates_at_feed_forward_shapes() {
     }
 }
 
+#[cfg(feature = "sampling")]
 fn live_state(model: &mut NativeModel, kept: usize) -> Vec<Vec<u8>> {
     use crate::{attention_inputs::KV_SLOT_BYTES, decode_workspace::Persistent};
     let mut ranges = Vec::new();
@@ -296,14 +297,20 @@ fn live_state(model: &mut NativeModel, kept: usize) -> Vec<Vec<u8>> {
     ranges.into_iter().map(|(start, len)| buffer_bytes(&mut model.buffers, start, len).unwrap().to_vec()).collect()
 }
 
-/// Outputs and prompt time of the three choices on one loaded model.
-/// LWIE_TEST_LONG_IDS may name comma-separated files of IDs to add prompts.
+/// Outputs, memory and prompt time of the three choices on one loaded model.
+/// Staged runs as two arms, whose difference is the noise of the instrument.
+/// LWIE_TEST_LONG_IDS adds prompts from comma-separated files of IDs, and
+/// LWIE_TEST_ROUNDS sets the timed rounds (0 compares outputs only).
 #[test]
+#[cfg(feature = "sampling")]
 #[ignore = "loads the 9B model and requires exclusive GPU access"]
 fn prefill_operands_report_outputs_and_prompt_time() {
     use std::{env, fs::{self, File}, io::BufReader, time::Instant};
+    use crate::sample::Params;
     const OUTPUTS: usize = 512;
-    const ROUNDS: usize = 4;
+    const ARMS: [(&str, PrefillOperands); 4] = [("staged", PrefillOperands::Staged),
+        ("staged_again", PrefillOperands::Staged), ("packed", PrefillOperands::Packed), ("int8", PrefillOperands::Int8)];
+    let rounds: usize = env::var("LWIE_TEST_ROUNDS").map_or(8, |v| v.parse().unwrap());
     let file = File::open(env::var_os("LWIE_TEST_GGUF").expect("point at OmniCoder Q8_0")).unwrap();
     let size = file.metadata().unwrap().len();
     let mut reader = BufReader::new(file);
@@ -320,38 +327,55 @@ fn prefill_operands_report_outputs_and_prompt_time() {
     let longest = prompts.iter().map(|(_, ids)| ids.len()).max().unwrap();
     let mut model = NativeModel::load(reader, size, longest + OUTPUTS + 1).unwrap();
     model.set_fp16_prefill(true).unwrap();
-    let choices = [PrefillOperands::Staged, PrefillOperands::Packed, PrefillOperands::Int8];
     for (name, prompt) in &prompts {
-        let mut reference: Option<(Vec<u32>, Vec<Vec<u8>>)> = None;
-        for choice in choices {
-            model.set_prefill_operands(choice).unwrap();
-            model.reset().unwrap();
-            let mut ids = vec![model.greedy(prompt).unwrap()];
-            let state = live_state(&mut model, prompt.len());
-            while ids.len() < OUTPUTS { ids.push(model.greedy(&[*ids.last().unwrap()]).unwrap()); }
-            let Some((want, exact)) = &reference else { reference = Some((ids, state)); continue; };
-            let differs = ids.iter().zip(want).position(|(a, b)| a != b);
-            println!("PREFILL_OPERANDS prompt={name} n={} choice={choice:?} first_different_output={differs:?} of {OUTPUTS} \
-                state_bit_equal={}", prompt.len(), &state == exact);
+        let n = prompt.len();
+        for (policy, params) in [("greedy", None), ("sampled", Some(Params::recommended(20261223)))] {
+            let mut reference: Option<(Vec<u32>, Vec<Vec<u8>>)> = None;
+            for (arm, choice) in ARMS {
+                model.set_prefill_operands(choice).unwrap();
+                model.reset().unwrap();
+                model.set_sampling(params).unwrap();
+                let mut ids = vec![model.greedy(prompt).unwrap()];
+                let state = live_state(&mut model, n);
+                while ids.len() < OUTPUTS { ids.push(model.greedy(&[*ids.last().unwrap()]).unwrap()); }
+                let metal = model.metal_allocated_bytes();
+                let (want, exact) = reference.get_or_insert_with(|| (ids.clone(), state.clone()));
+                let differs = ids.iter().zip(want.iter()).position(|(a, b)| a != b);
+                println!("PREFILL_OUTPUT prompt={name} n={n} policy={policy} arm={arm} first_different_output={differs:?} \
+                    of={OUTPUTS} state_bit_equal={} metal_bytes={metal}", &state == exact);
+            }
         }
-        let mut times: [Vec<f64>; 3] = Default::default();
-        for round in 0..=ROUNDS {
-            let mut arms = [0, 1, 2];
-            if round % 2 == 1 { arms.reverse(); }
-            for arm in arms {
-                model.set_prefill_operands(choices[arm]).unwrap();
+        model.set_sampling(None).unwrap();
+        if rounds == 0 { continue; }
+        let mut times: [Vec<f64>; ARMS.len()] = Default::default();
+        for round in 0..=rounds {
+            // The first round warms up. The order is mirrored in the others.
+            let mut order = [0, 1, 2, 3];
+            if round % 2 == 1 { order.reverse(); }
+            for arm in order {
+                model.set_prefill_operands(ARMS[arm].1).unwrap();
                 model.reset().unwrap();
                 let start = Instant::now();
                 model.greedy(prompt).unwrap();
-                if round > 0 { times[arm].push(start.elapsed().as_secs_f64() * 1e3); }
+                let ms = start.elapsed().as_secs_f64() * 1e3;
+                if round > 0 { times[arm].push(ms); }
             }
         }
-        for (choice, mut all) in choices.iter().zip(times) {
-            all.sort_by(f64::total_cmp);
-            let median = (all[ROUNDS / 2 - 1] + all[ROUNDS / 2]) / 2.0;
-            println!("PREFILL_OPERANDS prompt={name} n={} choice={choice:?} prompt_ms={median:.2} min={:.2} max={:.2} tokens_s={:.1}",
-                prompt.len(), all[0], all[ROUNDS - 1], prompt.len() as f64 * 1e3 / median);
+        for ((arm, _), all) in ARMS.iter().zip(&times) {
+            println!("PREFILL_TIME prompt={name} n={n} arm={arm} samples_ms={all:.2?}");
+            let saved = all.iter().zip(&times[0]).map(|(candidate, control)| control - candidate).collect();
+            let (time, saving) = (spread(all.clone()), spread(saved));
+            println!("PREFILL_TIME prompt={name} n={n} arm={arm} median_ms={:.2} min={:.2} max={:.2} tokens_s={:.1} \
+                saving_ms={:.2} saving_min={:.2} saving_max={:.2}", time[1], time[0], time[2],
+                n as f64 * 1e3 / time[1], saving[1], saving[0], saving[2]);
         }
     }
     model.set_prefill_operands(PrefillOperands::Staged).unwrap();
+}
+
+/// Minimum, median and maximum.
+#[cfg(feature = "sampling")]
+fn spread(mut all: Vec<f64>) -> [f64; 3] {
+    all.sort_by(f64::total_cmp);
+    [all[0], (all[(all.len() - 1) / 2] + all[all.len() / 2]) / 2.0, all[all.len() - 1]]
 }

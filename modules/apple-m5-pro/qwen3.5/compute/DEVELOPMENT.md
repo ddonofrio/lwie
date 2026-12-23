@@ -40,11 +40,17 @@ Require exact token and score parity, cache invalidation across prefill, both se
 
 The feed-forward products of the FP16 prefill have three operand choices: `Staged` (default), `Packed` and `Int8`. [SPLASH-02](../../../../.agents/investigations/splash-02.md) holds the hypotheses and their falsifiers. The ordinary test run compares both packed kernels with the scalar references on synthetic weights when the device offers the tensor operations.
 
-Run the measurements one at a time on an idle Apple M5 Pro. The first needs no model.
+Run the measurements in this order, one at a time, on an idle Apple M5 Pro. Set `LWIE_TEST_GGUF` to OmniCoder-9B Q8_0, and `IDS_10K` and `IDS_100K` to the ID arrays of the 10K and 100K code prompts.
 
 ```sh
+# 1. Product rates. No model. Int8 under 1.3 times the FP16 product refutes 02b.
 cargo test --locked --release --lib packed_products_report_rates_at_feed_forward_shapes -- --ignored --test-threads=1 --nocapture
-cargo test --locked --release --lib prefill_operands_report_outputs_and_prompt_time -- --ignored --test-threads=1 --nocapture
+# 2. Stage shares. stage_weights under 2% of prompt time refutes 02a.
+LWIE_PREFILL_PROFILE=stages LWIE_TEST_ROUNDS=0 LWIE_TEST_LONG_IDS="$IDS_10K" cargo test --locked --release --lib prefill_operands_report_outputs_and_prompt_time -- --ignored --test-threads=1 --nocapture
+# 3. Outputs, memory and eight matched rounds at 3K and 10K.
+LWIE_TEST_LONG_IDS="$IDS_10K" cargo test --locked --release --lib prefill_operands_report_outputs_and_prompt_time -- --ignored --test-threads=1 --nocapture
+# 4. Outputs and two matched rounds at 100K.
+LWIE_TEST_ROUNDS=2 LWIE_TEST_LONG_IDS="$IDS_100K" cargo test --locked --release --lib prefill_operands_report_outputs_and_prompt_time -- --ignored --test-threads=1 --nocapture
 ```
 
-Set `LWIE_TEST_GGUF` to OmniCoder-9B Q8_0 for the second. `LWIE_TEST_LONG_IDS` adds prompts from comma-separated paths of ID arrays. It reports the first output token that differs from `Staged`, whether the live state is bit-equal, and the prompt time of each choice in mirrored order. `LWIE_PREFILL_PROFILE=stages` splits prompt time by stage.
+Steps 3 and 4 run each prompt greedily and with the recommended sampler at a fixed seed. They report the first output token that differs from `Staged`, whether the live state is bit-equal, the Metal allocation and the prompt time. `Staged` runs as two arms: the spread of `staged_again` is the noise. Accept a gain only when that noise is at most one fifth of it. Repeat a winning choice through the SDK with the module option `prefill` before any claim about the engine.

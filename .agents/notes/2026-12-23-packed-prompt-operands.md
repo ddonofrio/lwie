@@ -6,4 +6,6 @@ The [packed kernels](../../modules/apple-m5-pro/qwen3.5/compute/src/prefill_pack
 
 macOS CI compiles the kernels: its first run rejected `char` operands, because the tensor operations accept `int8_t` only. The work ran in a cloud checkout on Linux, where the Apple code was type-checked and Metal is unavailable. The [checks](../../modules/apple-m5-pro/qwen3.5/compute/src/prefill_operands_check.rs) compare the kernels with the [scalar reference](2026-12-23-int8-operand-reference.md) wherever the device offers the tensor operations.
 
+The peer review found no defect in the kernels and asked for a stricter measuring protocol, which the check and the [compute guide](../../modules/apple-m5-pro/qwen3.5/compute/DEVELOPMENT.md#compare-prompt-operands) now follow.
+
 Open work: every measurement on the Apple M5 Pro. The product rates come first because they can refute the int8 variant without a model. Output equality on the greedy and sampled fixtures then decides the scope.
