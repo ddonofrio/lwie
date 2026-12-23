@@ -58,4 +58,4 @@ Add the note and its index entry with the change. Preserve previous decisions an
 - [Publish the loaded context window](2026-12-21-context-window.md)
 - [Start versioned alpha development at 0.1.0-alpha](2026-12-21-alpha-version.md)
 - [Fit the output limit within the context](2026-12-21-output-budget.md)
-- [Evaluate embeddings from the resident model and ship the host contract](2026-12-23-embeddings.md)
+- [Evaluate embeddings from the resident model and ship the host side](2026-12-23-embeddings.md)
