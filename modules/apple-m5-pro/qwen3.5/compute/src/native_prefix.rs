@@ -178,14 +178,16 @@ impl NativeModel {
         }))
     }
 
-    /// Copies that fit beside the prompt's own memory in the working set.
+    /// Copies that fit the working set beside everything else on the device,
+    /// a loaded prediction head included, and the staging of a prompt.
     fn prefix_room(&self) -> usize {
         let recommended = unsafe { lwie_metal_working_set(self.device.0) };
         if recommended == 0 { return usize::MAX; }
-        let (workspace, widest) = self.blocked_prefill.as_ref().map_or((0, 0), |b| (b.working_set_bytes, b.plan.widest()));
+        let widest = self.blocked_prefill.as_ref().map_or(0, |b| b.plan.widest());
         let staging: usize = hybrid::half_staging_sizes(widest).iter().sum();
-        let used = self.resident_bytes + (workspace + staging) as u64;
-        (recommended.saturating_sub(used) / recurrent_copy_bytes(&self.bindings).max(1) as u64) as usize
+        let others = self.metal_allocated_bytes().saturating_sub(self.prefix_snapshot_bytes() as u64);
+        let free = recommended.saturating_sub(others + staging as u64);
+        (free / recurrent_copy_bytes(&self.bindings).max(1) as u64) as usize
     }
 
     /// Put the recurrent state copied at `position` back in place.
