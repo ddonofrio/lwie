@@ -69,7 +69,7 @@ static inline void prefill_int8_project(device uchar *w,device int8_t *codes,dev
             const uint j=2*g;
             auto A0=X.slice((b+j)*32,pos);
             auto A1=X.slice((b+j+1)*32,pos);
-            auto fold=[&](auto S0,auto S1) {
+            auto fold=[&](thread auto &S0,thread auto &S1) {
                 #pragma unroll
                 for (uint16_t i=0;i<INT8_LANE;++i) {
                     const auto xy=S0.get_multidimensional_index(i);
