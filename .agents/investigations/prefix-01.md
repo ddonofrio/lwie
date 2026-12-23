@@ -13,12 +13,13 @@ The Splash study [SPLASH-01](splash-01.md) found that the plugin resets the mode
 | Observation | A 10K-token prompt costs about 7.5 s before the first token, derived from the [v0.0.1 report](../../benchmarks/results/omnicoder-m5-pro-v2/report.md). The follow-up request pays it again. |
 | Mechanism | K/V slots are per position and survive in place. The 24 recurrent layers hold one state for the whole sequence, 52.7 MB together. A copy taken between two full blocks lets a later prompt with the same IDs continue there. |
 | Competing explanation | The follow-up's cost could lie outside the shared blocks: tokenization, allocation of the FP16 staging, or the final partial block. The reuse then saves less than the skipped share of the prompt. |
-| Prediction | A 10,500-token prompt after a 10,000-token one resumes at 8,192 and processes 2,308 positions. Its first token arrives in 20% to 35% of the full time. A first prompt pays up to three copies of 52.7 MB, under 5 ms together. Memory grows by up to 158 MB when all three points differ. |
+| Prediction | A 10,500-token prompt after a 10,000-token one resumes at 8,192 and processes 2,308 positions. Its first token arrives in 20% to 35% of the full time. A prompt that shares nothing pays up to three copies of 52.7 MB, under 5 ms together. The first one also allocates their memory, which later prompts use again. Memory grows by up to 158 MB when all three points differ. |
 | Control | The same build with `prefix_snapshots` 0 |
 | Inputs | OmniCoder-9B Q8_0, fixed IDs, greedy and the recommended sampler with a fixed seed, context 102,400 |
-| Invariants | Recurrent states, K/V slots, scores and output IDs equal those of the whole prompt bit for bit. Generation speed and requests without a shared prefix stay within noise. |
+| Invariants | Recurrent states, K/V slots, scores and output IDs equal those of the whole prompt bit for bit. Requests without a shared prefix and generation speed stay within the noise budget. |
+| Noise budget | Follow-up: at most 1 s at 10K, one fifth of the predicted saving of about 5 s. First token of an unshared prompt and generation speed: the largest absolute deviation of paired differences in the control run is at most 0.5%, about 38 ms at 10K, and the median paired difference of the comparison stays inside the figure that the control run records. |
 | Falsifier | Any differing bit or ID, or a follow-up at 10K that saves under half of the full time to first token |
-| Measurement | [The SDK example](../../sdk/examples/prefix.rs), ten mirrored pairs after a control-against-control run, on an idle machine |
+| Measurement | [The SDK example](../../sdk/examples/prefix.rs), ten mirrored pairs after a control-against-control run, greedy and sampled, on an idle machine. Lengths 10,000 to 10,500, 1,800 to 2,600 and 100,000 to 100,500 |
 | Decision | Pending |
 
 Prompt arithmetic depends on the block schedule, and the state after generated tokens comes from other kernels. A copy therefore serves only a prompt that runs the same blocks up to it, and only prompt blocks leave copies. The cost is that up to one block before the divergence is processed again.
@@ -30,11 +31,13 @@ Two limits follow from the single sequence. A short unrelated request between tw
 - Plan and tests: [prefix.rs](../../modules/apple-m5-pro/qwen3.5/compute/src/prefix.rs)
 - Session: [native_prefix.rs](../../modules/apple-m5-pro/qwen3.5/compute/src/native_prefix.rs) with two ignored device checks
 - Encoded blocks: the trace tests in [prefill.rs](../../modules/apple-m5-pro/qwen3.5/compute/src/prefill.rs)
-- **Missing.** Every device check and measurement.
+- **Missing.** Every device check and measurement. The SDK example sends IDs, so a prompt there takes one copy. The cost of three needs a chat request with separate system and query ends.
+- **Open question.** Three copies by default need the maintainer's approval with the measured saving, unshared cost and memory.
 
 ## History
 
 - 2026-12-23 · Opened with the record. The code and its device checks were written in the same change on a machine without Metal.
+- 2026-12-23 · A review of the code asked for a stated noise budget, a control mode and a fixed cost for unshared prompts. The session now keeps the memory of dropped copies.
 
 ## Next step
 

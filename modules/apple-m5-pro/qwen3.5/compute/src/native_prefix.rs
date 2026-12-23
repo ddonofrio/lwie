@@ -1,7 +1,8 @@
 //! The resident session's half of [`crate::prefix`]: copies of the recurrent
 //! state, taken between the full blocks of an FP16 prompt, and the start of a
 //! request from one of them. K/V slots stay where they are. Everything that
-//! starts a sequence another way goes through `reset`, which drops the copies.
+//! starts a sequence another way goes through `reset`, which drops the copies
+//! and keeps their memory for the next ones.
 use std::{ffi::c_void, io};
 
 #[cfg(feature = "mtp")]
@@ -28,6 +29,9 @@ pub(super) struct State {
     copies: Vec<Copy>,
     /// Copies the prompt that `begin` announced takes while it runs.
     taking: Vec<Copy>,
+    /// Memory of dropped copies. A new buffer costs the prompt that first
+    /// writes it, so requests that share nothing use these again.
+    spare: Vec<OwnedMetal>,
     /// Length of that prompt; 0 when none is announced.
     announced: usize,
     /// The prediction head's pending row at the resumed position.
@@ -36,8 +40,23 @@ pub(super) struct State {
 }
 
 impl State {
+    /// Forget the prompt and its copies. Their memory stays.
     pub(super) fn clear(&mut self) {
-        *self = Self { limit: self.limit, ..Self::default() };
+        let mut spare = std::mem::take(&mut self.spare);
+        spare.extend(self.copies.drain(..).chain(self.taking.drain(..)).map(|copy| copy.buffer));
+        *self = Self { limit: self.limit, spare, ..Self::default() };
+    }
+
+    /// Copies for a prompt that never ran hold nothing.
+    fn abandon(&mut self) {
+        self.announced = 0;
+        self.spare.extend(self.taking.drain(..).map(|copy| copy.buffer));
+    }
+
+    /// Release the memory that `limit` copies cannot use.
+    fn trim(&mut self, limit: usize) {
+        self.copies.truncate(limit);
+        self.spare.truncate(limit - self.copies.len());
     }
 
     /// Positions and buffers of the copies the running prompt takes.
@@ -55,14 +74,16 @@ impl NativeModel {
             return Err(io::Error::new(io::ErrorKind::InvalidInput, "Too many prefix snapshots"));
         }
         self.prefix.limit = limit;
+        self.prefix.abandon();
         if limit == 0 { self.prefix.clear(); }
-        self.prefix.copies.truncate(limit);
+        self.prefix.trim(limit);
         Ok(())
     }
 
-    /// Bytes the copies hold.
+    /// Bytes allocated for copies, including memory that waits for one.
     pub fn prefix_snapshot_bytes(&self) -> usize {
-        self.prefix.copies.len() * recurrent_copy_bytes(&self.bindings)
+        let p = &self.prefix;
+        (p.copies.len() + p.taking.len() + p.spare.len()) * recurrent_copy_bytes(&self.bindings)
     }
 
     /// Start a request whose prompt is `tokens`, in place of `reset`. Returns
@@ -75,8 +96,7 @@ impl NativeModel {
 
     /// [`Self::begin`]; `fed` when the prompt also feeds the prediction head.
     fn begin_as(&mut self, tokens: &[u32], stable: &[usize], fed: bool) -> io::Result<usize> {
-        self.prefix.announced = 0;
-        self.prefix.taking.clear();
+        self.prefix.abandon();
         let Some(schedule) = self.prompt_schedule(tokens.len(), fed)? else {
             self.start_afresh()?;
             return Ok(0);
@@ -93,14 +113,15 @@ impl NativeModel {
         } else {
             self.restore(plan.resume)?;
         }
-        // `reset` dropped every copy. Otherwise reuse the memory of those
-        // that no longer serve.
-        let (kept, mut free): (Vec<_>, Vec<_>) = std::mem::take(&mut self.prefix.copies).into_iter()
+        // Reuse the memory of the copies that no longer serve.
+        let (kept, dropped): (Vec<_>, Vec<_>) = std::mem::take(&mut self.prefix.copies).into_iter()
             .partition(|c| plan.keep.contains(&c.position));
         self.prefix.copies = kept;
+        self.prefix.spare.extend(dropped.into_iter().map(|copy| copy.buffer));
+        self.prefix.trim(limit);
         for position in plan.capture {
-            let buffer = match free.pop() {
-                Some(copy) => copy.buffer,
+            let buffer = match self.prefix.spare.pop() {
+                Some(buffer) => buffer,
                 // Without memory for a copy the prompt still runs.
                 None => match object(unsafe {
                     lwie_metal_shared_buffer(self.device.0, recurrent_copy_bytes(&self.bindings))
@@ -127,12 +148,16 @@ impl NativeModel {
         let announced = std::mem::take(&mut self.prefix.announced);
         if announced == 0 { return self.consume(tokens, head, plain); }
         if tokens != self.prefix.ids || self.prefix.schedule.is_some_and(|s| s.fed != head.is_some()) {
-            self.prefix.taking.clear();
+            self.prefix.abandon();
             return Err(io::Error::new(io::ErrorKind::InvalidInput, "The prompt differs from the announced one"));
         }
         let result = self.consume_from(tokens, self.position, head, plain);
         let taken = std::mem::take(&mut self.prefix.taking);
-        if result.is_ok() { self.prefix.copies.extend(taken); }
+        if result.is_ok() {
+            self.prefix.copies.extend(taken);
+        } else {
+            self.prefix.spare.extend(taken.into_iter().map(|copy| copy.buffer));
+        }
         result
     }
 
@@ -301,9 +326,15 @@ mod tests {
         }
         model.begin(&ids[..9000], &[]).unwrap();
         model.prompt(&ids[..9000]).unwrap();
+        // A reset drops the copies, and their memory serves the next prompt.
+        let held = model.prefix_snapshot_bytes();
+        assert_ne!(held, 0);
         model.reset().unwrap();
-        assert_eq!((model.prefix_snapshot_bytes(), model.begin(&ids[..9000], &[]).unwrap()), (0, 0));
+        assert_eq!((model.begin(&ids[..9000], &[]).unwrap(), model.prefix_snapshot_bytes()), (0, held));
         assert!(model.prompt(&ids[..8999]).is_err());
+        assert_eq!(model.prefix_snapshot_bytes(), held);
+        model.set_prefix_snapshots(0).unwrap();
+        assert_eq!(model.prefix_snapshot_bytes(), 0);
     }
 
     /// The head's K/V slots of the first `n` positions and its pending row.

@@ -20,7 +20,7 @@ A request whose prompt starts like the previous one resumes after the part both 
 
 A resumed prompt runs the blocks a request from position zero would run after that point. [The plan](../compute/src/prefix.rs) reuses a copy only when the block width and kernels match, and state left by generated tokens never serves a prompt. A prompt of up to one full block, a reset and a changed prompt setting start at position zero. The module keeps one sequence, so a request that shares nothing replaces the prefix.
 
-Each copy takes about 53 MB and is allocated when a prompt first needs it. Set `prefix_snapshots` between requests to keep 0 to 8 copies. Zero releases them and processes every prompt in full, which prompt measurements need. The reply reports `cached_tokens`, and `device.prefix_snapshot_bytes` reports the memory.
+Each copy takes about 53 MB, allocated when a prompt first needs it and used again by later prompts. Set `prefix_snapshots` between requests to keep 0 to 8 copies. Zero releases them and processes every prompt in full, which prompt measurements need. The reply reports `cached_tokens`, and `device.prefix_snapshot_bytes` reports the memory. When several clients share one daemon, that count and the latency reveal how much of a prompt matched the previous request, whoever sent it.
 
 ## Model-local tuning
 

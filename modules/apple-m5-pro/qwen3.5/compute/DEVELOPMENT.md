@@ -27,11 +27,15 @@ The plan and the encoded blocks have unit tests that need no model. On an idle M
 cargo test --locked --release --lib a_resumed_prompt_leaves -- --ignored --test-threads=1 --nocapture
 ```
 
-Measure the first token of a follow-up prompt through the SDK from the repository root. The arguments are the first prompt's length, the follow-up's length, the outputs and the number of mirrored pairs.
+Measure the first token of a follow-up prompt through the SDK from the repository root. The arguments are the first prompt's length, the follow-up's length, the outputs and the number of mirrored pairs. Run `control` first: both arms then process whole prompts, and their difference is the noise. `sampled` replaces greedy decoding with the recommended sampler and a fixed seed.
 
 ```sh
+cargo run --release -p lwie --example prefix -- MODEL.gguf INPUT.json 10000 10500 64 10 control
 cargo run --release -p lwie --example prefix -- MODEL.gguf INPUT.json 10000 10500 64 10
+cargo run --release -p lwie --example prefix -- MODEL.gguf INPUT.json 10000 10500 64 10 sampled
 ```
+
+Each arm prints four prompts. `cold` allocates the memory of the copies, `reset` drops them, `first` shares nothing and finds the memory in place, and `follow_up` extends `first`. The run fails when the arms differ in an ID or a byte. Repeat it with `1800 2600`, which crosses the block width and runs in full by design, and with `100000 100500`.
 
 ## Check paired generation defaults
 

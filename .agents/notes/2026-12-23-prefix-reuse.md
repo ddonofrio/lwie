@@ -5,7 +5,7 @@ Issue [#30](https://github.com/ddonofrio/lwie/issues/30) asked the Qwen3.5 modul
 Decisions:
 
 - **Equal bits over longest reuse.** A resumed prompt keeps the block schedule of the whole prompt. Copies sit at full-block ends, and generated tokens are processed again when a later prompt repeats them.
-- **Three copies by default.** The template marks the end of the last user query and of the system block. A new query changes the prompt right after the previous one, because the template drops earlier reasoning. Each copy takes about 53 MB, allocated on first use and skipped when the working set lacks room.
+- **Three copies by default.** The template marks the end of the last user query and of the system block. A new query changes the prompt right after the previous one, because the template drops earlier reasoning. Each copy takes about 53 MB, allocated on first use and skipped when the working set lacks room. Dropped copies leave their memory to the next prompt. The maintainer confirms this default with the measured figures.
 - **Measurements process whole prompts.** The benchmark adapter and the two-visit example set `prefix_snapshots` to 0.
 
 The daemon reports reused tokens as `cached_tokens` in both usage formats. The compute library also resumes prompts that feed the prediction head. The plugin does not use that entry yet: serving the head is issue [#27](https://github.com/ddonofrio/lwie/issues/27).
