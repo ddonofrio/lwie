@@ -60,3 +60,4 @@ Add the note and its index entry with the change. Preserve previous decisions an
 - [Fit the output limit within the context](2026-12-21-output-budget.md)
 - [Keep a journal of investigations](2026-12-23-investigation-journal.md)
 - [Remove labels of missing working notes](2026-12-23-working-note-labels.md)
+- [Evaluate embeddings from the resident model and ship the host side](2026-12-23-embeddings.md)

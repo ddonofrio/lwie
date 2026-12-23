@@ -63,10 +63,27 @@ pub enum Level {
     Trace,
 }
 
+/// The embeddings service of the resident model and its own listener.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default, deny_unknown_fields)]
+pub struct Embeddings {
+    pub enabled: bool,
+    pub listen: SocketAddr,
+}
+impl Default for Embeddings {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            listen: "127.0.0.1:8081".parse().unwrap(),
+        }
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default, deny_unknown_fields)]
 pub struct Config {
     pub listen: SocketAddr,
+    pub embeddings: Embeddings,
     pub auth: Auth,
     pub log: Level,
 }
@@ -74,6 +91,7 @@ impl Default for Config {
     fn default() -> Self {
         Self {
             listen: "127.0.0.1:8080".parse().unwrap(),
+            embeddings: Embeddings::default(),
             auth: Auth::default(),
             log: Level::Info,
         }
@@ -83,6 +101,15 @@ impl Config {
     pub fn validate(&self, key_available: bool) -> Result<()> {
         if !self.listen.ip().is_loopback() {
             return Err("Use a loopback address, e.g. 127.0.0.1:8080".into());
+        }
+        if !self.embeddings.listen.ip().is_loopback() {
+            return Err("Use a loopback address for embeddings, e.g. 127.0.0.1:8081".into());
+        }
+        if self.embeddings.enabled
+            && self.embeddings.listen.port() != 0
+            && self.embeddings.listen == self.listen
+        {
+            return Err("Choose a separate port for embeddings, e.g. 127.0.0.1:8081".into());
         }
         if self.auth.enabled && !key_available {
             return Err("Set LWIE_API_KEY or create api.key in the service directory".into());
