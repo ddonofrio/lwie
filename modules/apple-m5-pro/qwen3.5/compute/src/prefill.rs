@@ -62,6 +62,12 @@ pub(crate) fn auto_width(prompt:usize,half:bool)->usize {
     if half && prompt>HALF_FULL_WIDTH {HALF_FULL_WIDTH} else {HYBRID_FULL_WIDTH}
 }
 
+/// Blocks that share one expansion of the weights. The scratch of eight takes
+/// 805 MB. The peak above llama.cpp stays under 1 GB with it only for long
+/// prompts, where the K/V cache of llama.cpp has grown.
+#[cfg(feature = "prefill-fp16")]
+pub(crate) fn auto_shared_blocks(prompt: usize) -> usize { if prompt >= 90_000 { 8 } else { 4 } }
+
 #[cfg(feature = "prefill-fp16")]
 pub(crate) const FULL_RECURRENT_QKV_BYTES: usize = QKV * HALF_FULL_WIDTH * size_of::<f32>();
 
@@ -1075,6 +1081,9 @@ mod alias_tests {
         }
         let layout = |prompt, count| Plan::new(9, true).with_wide_hybrid(HALF_FULL_WIDTH).shared_layout(prompt, count, false);
         assert!(layout(2049, 2).is_none());
+        assert_eq!([257, 10_000, 89_999, 90_000, 262_144].map(auto_shared_blocks), [4, 4, 4, 8, 8]);
+        assert!([2049, 3000, 10_000, 17_000, 89_999].iter()
+            .all(|&n| layout(n, auto_shared_blocks(n)).map_or(0, |l| l.bytes) <= 512 << 20));
         assert_eq!(layout(4097, 2).unwrap().turn, Turn::Tensor);
         assert_eq!(layout(10_000, 4).unwrap().turn, Turn::Layer);
     }

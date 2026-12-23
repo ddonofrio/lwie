@@ -34,7 +34,7 @@ fn options() -> Value {
         "mtp_head":{"default":"auto","choices":["auto","off","PATH"],"scope":"load","help":"Prediction head: auto (nextn-only.gguf beside the model), off, or a GGUF path"},
         "prefill":{"default":"fp16","enum":["fp16","hybrid","blocked","scalar"],"scope":"load","help":"Prompt processing: fp16, hybrid, blocked or scalar"},
         "prefill_width":{"default":0,"enum":[0,1024,2048,4096],"scope":"load","help":"Wide prompt block in tokens: 0 selects automatically, or 1024, 2048, 4096"},
-        "prefill_shared_blocks":{"default":8,"minimum":1,"maximum":16,"scope":"load","help":"FP16 prompt blocks per weight expansion (1 to 16). More blocks save time and use more memory while a prompt runs"},
+        "prefill_shared_blocks":{"default":0,"minimum":0,"maximum":16,"scope":"load","help":"FP16 prompt blocks per weight expansion: 0 selects automatically, 1 turns sharing off, up to 16. More blocks save time and use more memory while a prompt runs"},
         "chunked_reader":{"default":"auto","enum":["auto","split","serial"],"scope":"session","help":"Chunked attention reader: auto, split or serial"},
         "prefill_attention":{"default":"auto","choices":["auto","auto:N","query","block"],"threshold_minimum":1,"scope":"session","help":"Prompt attention: auto, auto:N, query or block"},
         "attention":{"default":"chunked","enum":["chunked","legacy"],"scope":"session","help":"Decode attention: chunked or legacy"},
@@ -69,8 +69,8 @@ fn settings(v: &Value) -> Result<Settings> {
     if !matches!(s.prefill_width, 0 | 1024 | 2048 | 4096) {
         return Err("Use 0, 1024, 2048 or 4096 for prefill_width".into());
     }
-    if !(1..=16).contains(&s.prefill_shared_blocks) {
-        return Err("Use 1 to 16 for prefill_shared_blocks".into());
+    if s.prefill_shared_blocks > 16 {
+        return Err("Use 0 to 16 for prefill_shared_blocks".into());
     }
     let threshold = |s: &str, prefix: &str| {
         s.strip_prefix(prefix)
@@ -198,8 +198,7 @@ mod tests {
         let defaults = settings(&json!({})).unwrap();
         assert_eq!(defaults.chunked_reader, "auto");
         assert_eq!(defaults.prefill_width, 0);
-        assert_eq!(defaults.prefill_shared_blocks, 8);
-        assert!(settings(&json!({"prefill_shared_blocks":0})).is_err());
+        assert_eq!(defaults.prefill_shared_blocks, 0);
         assert!(settings(&json!({"prefill_shared_blocks":17})).is_err());
         assert_eq!(defaults.mtp_head, "auto");
         assert!(settings(&json!({"mtp_head":""})).is_err());

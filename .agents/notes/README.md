@@ -64,7 +64,7 @@ Add the note and its index entry with the change. Preserve previous decisions an
 - [Study Splash and decide what LWIE adopts](2026-12-23-splash-study.md)
 - [Add the scalar reference for int8 prompt operands](2026-12-23-int8-operand-reference.md)
 - [Apply the output rule to the Splash verdicts](2026-12-23-splash-output-rule.md)
-- [Share one FP16 weight expansion between neighbouring prompt blocks, with a setting for the count and its effect on prepared pairs](2026-12-23-packed-prompt-operands.md)
+- [Share one FP16 weight expansion between neighbouring prompt blocks, counted by prompt length to respect the memory allowance](2026-12-23-packed-prompt-operands.md)
 - [Divide agent development by role](2026-12-23-agent-roles.md)
 - [Return embeddings from the Qwen3.5 module](2026-12-23-qwen-embeddings.md)
 - [Fix the tolerance and compare embeddings one engine at a time](2026-12-23-embeddings-tolerance.md)

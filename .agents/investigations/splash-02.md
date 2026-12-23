@@ -1,6 +1,6 @@
 # SPLASH-02 · Read packed Q8_0 weights in prompt products
 
-**Status.** Open · **Stage.** Device test · **Scope.** Qwen3.5 on Apple M5 Pro, FP16 prefill · **Opened.** 2026-12-23
+**Status.** Confirmed · **Stage.** Used by default · **Scope.** Qwen3.5 on Apple M5 Pro, FP16 prefill · **Opened.** 2026-12-23
 
 ## Reason
 
@@ -18,7 +18,6 @@ FP16 prefill expands each Q8_0 tensor into a device buffer per block, about 28 G
 - The refuted kernels and their checks are in [commit 1b45e0c](https://github.com/ddonofrio/lwie/tree/1b45e0cd37719add9baa7c8dc81ae2c6df74c4cd/modules/apple-m5-pro/qwen3.5/compute/src). The [scalar reference](../../modules/apple-m5-pro/qwen3.5/compute/src/int8_operands.rs) for 02b stays.
 - Issue [#28](https://github.com/ddonofrio/lwie/issues/28)
 - Raw data of the M5 Pro runs: `.build/int8-prefill-evidence` in the maintainer's checkout
-- **Missing.** A run through the SDK with the prediction head loaded, its peak memory, and the device checks of the prompt path on the final commit.
 
 ## History
 
@@ -49,7 +48,18 @@ FP16 prefill expands each Q8_0 tensor into a device buffer per block, about 28 G
 
   Every shared sample is faster than its matched control. Up to 10,000 tokens the A/A spread is under one fifth of each gain. At 100,000 it is not when all rounds count: the first control sample took 1.7 s longer than the other three, and the A/A differences span 1,814 ms. In the other three rounds they span 247 ms and eight blocks save 3,260 to 3,429 ms. The scratch exists only while a prompt runs.
 - 2026-12-23 · Outputs and live state are bit-equal at seven prompts from 300 to 10,000 tokens over 1,024 tokens, and at 100,000 over 128, greedy and sampled, with four and eight blocks.
-- 2026-12-23 · Eight shared blocks are the default. The kernels of 02a, 02b and 02d are out of the code.
+- 2026-12-23 · The kernels of 02a, 02b and 02d are out of the code.
+- 2026-12-23 · **Through the SDK, prediction head loaded**, commit 9096a73 with up to eight blocks against main at 19436cb. Every output token is equal at 9,313 tokens (1,024 outputs) and 97,452 (128), before and after reset. Time to first token in fresh ABBA pairs with equal predecessors: 288 ms less at 9,313 tokens (97 to 340, 4.4%, 8 of 8 pairs) and 247 ms less after reset (178 to 289). At 97,452 tokens 2.8 s less (2.6%, 2 of 2 pairs) and 2.1 s after reset.
+- 2026-12-23 · **Peak memory from load to first token**, context 102,400, head loaded, physical footprint with mapped files, against llama.cpp with its own prediction:
+
+  | Prompt | llama.cpp | 1 block | 2 | 4 | 8 |
+  |---|---|---|---|---|---|
+  | 9,313 | 13.87 GB | +0.31 GB | +0.66 GB | +0.84 GB | +0.88 GB |
+  | 97,452 | 14.20 GB | +0.00 GB | +0.35 GB | +0.54 GB | +0.81 GB |
+
+  The footprint alone leaves out the 9.8 GB of weights that llama.cpp maps from its file. The peaks are from two runs at the shorter prompt and one at the longer.
+- 2026-12-23 · **The count follows the memory allowance** of 1 GB above llama.cpp. Eight blocks would pass it near 17,000 tokens, and at 10,000 once the prefix copies of issue 30 add 0.16 GB. **Estimate.** The engine shares between four blocks, and between eight from 90,000 tokens on.
+- 2026-12-23 · The device checks of the prompt path pass, except five that fail equally on main: `fused_up_reuses_full_block_input_without_changing_prefill`, `fused_ffn_rms_writes_exact_half_input_for_full_blocks`, `compact_prefill_reuses_workspace_without_changing_live_state`, `dedicated_four_row_prefill_preserves_pair_readiness_carry_and_tails`, and `blocked_prefill_feeds_the_head_without_changing_the_trunk` at an added length of 2,900.
 
 ## Variant 02c, expansion that overlaps the preceding product
 
@@ -77,4 +87,4 @@ FP16 prefill expands each Q8_0 tensor into a device buffer per block, about 28 G
 
 ## Next step
 
-Run the prompt path checks and the SDK with the prediction head on the final commit, and measure peak memory against llama.cpp with its own prediction. Reduce the number of blocks if the peak passes the maintainer's allowance of 1 GB above it.
+None is required. The selection of four or eight blocks combines settings that were measured one by one. The final benchmark report ([issue 57](https://github.com/ddonofrio/lwie/issues/57)) measures it as served.

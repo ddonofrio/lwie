@@ -106,10 +106,6 @@ struct Speculation {
     scratch: crate::speculate::Scratch,
 }
 
-/// Prompt blocks that read one expansion of the FP16 weights by default.
-#[cfg(feature = "prefill-fp16")]
-const SHARED_PROMPT_BLOCKS: usize = 8;
-
 pub struct NativeModel {
     // Release the queue-scoped lease before dropping the model's Metal owners.
     _weight_residency: Option<OwnedMetal>,
@@ -118,6 +114,7 @@ pub struct NativeModel {
     #[cfg(feature="prefill-fp16")]
     half_prefill:bool,
     #[cfg(feature = "prefill-fp16")]
+    /// Zero selects the count by prompt length.
     shared_blocks: usize,
     #[cfg(feature = "prefill-fp16")]
     dictionary_rows: Option<hybrid::DictionaryRows>,
@@ -265,7 +262,7 @@ impl NativeModel {
             #[cfg(feature="prefill-fp16")]
             half_prefill:false,
             #[cfg(feature = "prefill-fp16")]
-            shared_blocks: SHARED_PROMPT_BLOCKS,
+            shared_blocks: 0,
             #[cfg(feature = "prefill-fp16")]
             dictionary_rows: None,
             #[cfg(feature="prefill-fp16")]
@@ -596,13 +593,14 @@ impl NativeModel {
     }
 
     /// Let up to `blocks` neighbouring blocks of later FP16 prompts read one
-    /// expansion of each weight tensor. One turns sharing off. The outputs and
-    /// the state do not change. A prompt with several blocks holds more scratch
-    /// while it runs, and expands per block when that does not fit.
+    /// expansion of each weight tensor. Zero selects the count by prompt length
+    /// and one turns sharing off. The outputs and the state do not change. A
+    /// prompt with several blocks holds more scratch while it runs, and expands
+    /// per block when that does not fit.
     #[cfg(feature = "prefill-fp16")]
     pub fn set_shared_prompt_blocks(&mut self, blocks: usize) -> io::Result<()> {
-        if !(1..=16).contains(&blocks) {
-            return Err(io::Error::new(io::ErrorKind::InvalidInput, "Share weights between 1 and 16 prompt blocks"));
+        if blocks > 16 {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "Share weights between 1 and 16 prompt blocks, or 0 to select"));
         }
         self.shared_blocks = blocks;
         Ok(())

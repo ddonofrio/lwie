@@ -19,7 +19,7 @@ fn live_state(model: &mut NativeModel, kept: usize) -> Vec<Vec<u8>> {
 /// Outputs, memory and prompt time on one loaded model. `staged` expands the
 /// weights for every block. It runs as two arms, whose difference is the noise of the instrument.
 /// LWIE_TEST_ARMS names the others: shared and a number of blocks per
-/// expansion (default shared8), and wide (blocks of 4,096).
+/// expansion (default shared0, the count that the engine selects), and wide (blocks of 4,096).
 /// LWIE_TEST_LONG_IDS adds prompts from comma-separated files of IDs, and
 /// LWIE_TEST_PREFIXES adds the first tokens of the code prompt at each length.
 /// LWIE_TEST_FIXTURES=0 leaves out the 3K code and prose prompts.
@@ -34,7 +34,7 @@ fn shared_prompt_blocks_report_outputs_and_prompt_time() {
     use std::{env, fs::{self, File}, io::BufReader, time::Instant};
     use crate::sample::Params;
     let mut arms = vec![("staged", 1), ("staged_again", 1)];
-    let names = env::var("LWIE_TEST_ARMS").unwrap_or("shared8".to_string());
+    let names = env::var("LWIE_TEST_ARMS").unwrap_or("shared0".to_string());
     for name in names.split(',') {
         arms.push(match name {
             "wide" => (name, 1),
