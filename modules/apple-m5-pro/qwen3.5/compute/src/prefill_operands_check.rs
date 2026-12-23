@@ -339,7 +339,8 @@ fn live_state(model: &mut NativeModel, kept: usize) -> Vec<Vec<u8>> {
 
 /// Outputs, memory and prompt time of the choices on one loaded model. Staged
 /// runs as two arms, whose difference is the noise of the instrument.
-/// LWIE_TEST_ARMS names the others: ahead (default), packed and int8.
+/// LWIE_TEST_ARMS names the others: shared2 (default), shared3 and shared4, whose
+/// blocks share expansions, wide (blocks of 4,096), packed and int8.
 /// LWIE_TEST_LONG_IDS adds prompts from comma-separated files of IDs, and
 /// LWIE_TEST_PREFIXES adds the first tokens of the code prompt at each length.
 /// LWIE_TEST_FIXTURES=0 leaves out the 3K code and prose prompts.
@@ -354,14 +355,18 @@ fn prefill_operands_report_outputs_and_prompt_time() {
     use std::{env, fs::{self, File}, io::BufReader, time::Instant};
     use crate::sample::Params;
     let mut arms = vec![("staged", PrefillOperands::Staged), ("staged_again", PrefillOperands::Staged)];
-    for name in env::var("LWIE_TEST_ARMS").as_deref().unwrap_or("ahead").split(',') {
+    for name in env::var("LWIE_TEST_ARMS").as_deref().unwrap_or("shared2").split(',') {
         arms.push(match name {
-            "ahead" => ("ahead", PrefillOperands::Ahead),
+            "shared2" => ("shared2", PrefillOperands::Shared(2)),
+            "shared3" => ("shared3", PrefillOperands::Shared(3)),
+            "shared4" => ("shared4", PrefillOperands::Shared(4)),
+            "wide" => ("wide", PrefillOperands::Staged),
             "packed" => ("packed", PrefillOperands::Packed),
             "int8" => ("int8", PrefillOperands::Int8),
             _ => panic!("unknown arm {name}"),
         });
     }
+    let width = |arm: &str| if arm == "wide" { 4096 } else { 0 };
     let count = |name: &str, default: usize| env::var(name).map_or(default, |v| v.parse().unwrap());
     let (outputs, rounds) = (count("LWIE_TEST_OUTPUTS", 1024), count("LWIE_TEST_ROUNDS", 0));
     let file = File::open(env::var_os("LWIE_TEST_GGUF").expect("point at OmniCoder Q8_0")).unwrap();
@@ -392,6 +397,7 @@ fn prefill_operands_report_outputs_and_prompt_time() {
             let mut reference: Option<(Vec<u32>, Vec<Vec<u8>>)> = None;
             for &(arm, choice) in &arms {
                 model.set_prefill_operands(choice).unwrap();
+                model.set_prefill_width(width(arm)).unwrap();
                 model.reset().unwrap();
                 model.set_sampling(params).unwrap();
                 let mut ids = vec![model.greedy(prompt).unwrap()];
@@ -414,6 +420,7 @@ fn prefill_operands_report_outputs_and_prompt_time() {
             for arm in order {
                 // The same run precedes every sample, whatever its arm.
                 model.set_prefill_operands(PrefillOperands::Staged).unwrap();
+                model.set_prefill_width(width(arms[arm].0)).unwrap();
                 model.reset().unwrap();
                 model.greedy(&before).unwrap();
                 model.set_prefill_operands(arms[arm].1).unwrap();

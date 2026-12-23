@@ -124,6 +124,19 @@ pub(crate) trait PrefillEncoder: Encoder {
     #[cfg(feature = "prefill-hybrid")]
     fn use_half_ffn(&self, _positions: u32) -> bool { false }
 
+    /// The blocks that share one expansion of the weights, and the memory for
+    /// the workspaces and inputs of all but the first of them.
+    #[cfg(feature = "prefill-fp16")]
+    fn shared_blocks(&self) -> Option<(usize, Slice)> { None }
+
+    /// Record the next block, whose staged inputs go to `inputs` or to X.
+    #[cfg(feature = "prefill-fp16")]
+    fn record_block(&mut self, _inputs: Option<Slice>) -> io::Result<()> { Err(unsupported()) }
+
+    /// Encode the recorded blocks with one expansion of each tensor.
+    #[cfg(feature = "prefill-fp16")]
+    fn run_recorded(&mut self) -> io::Result<()> { Err(unsupported()) }
+
     #[cfg(feature = "prefill-fp16")]
     fn attend_with_device_queries(&mut self, _first: u32, _queries: [Slice; 4], _packed: Slice)
         -> io::Result<bool> { Ok(false) }
@@ -153,6 +166,7 @@ pub(crate) trait PrefillEncoder: Encoder {
 
 impl PrefillEncoder for crate::native_encoder::MetalEncoder<'_> {}
 
+#[derive(Clone)]
 struct Workspace {
     wide_rows: bool,
     compact_ffn: bool,
@@ -238,6 +252,31 @@ impl Workspace {
             return Self::for_prepared(self.hidden.slice.buffer, positions, self.wide_rows);
         }
         original
+    }
+
+    /// Bytes of the planes, without the packing buffer.
+    #[cfg(feature = "prefill-fp16")]
+    fn planes_len(&self) -> usize {
+        if self.compact_ffn { self.up.at(self.storage_n).byte_offset } else { self.packed.byte_offset }
+    }
+
+    /// Bytes of a workspace and staged inputs beside the first block's.
+    #[cfg(feature = "prefill-fp16")]
+    fn beside_len(&self) -> usize { self.planes_len() + self.storage_n * INTERMEDIATE * 2 }
+
+    /// The same layout at `base`, and its place for staged inputs. It packs
+    /// its small projections in `packed`, which no block holds for longer.
+    #[cfg(feature = "prefill-fp16")]
+    fn beside(&self, base: Slice, packed: Slice) -> (Self, Slice) {
+        let mut work = self.clone();
+        for plane in [&mut work.hidden, &mut work.norm, &mut work.qkv, &mut work.z, &mut work.alpha, &mut work.beta,
+            &mut work.gates, &mut work.mixed, &mut work.projected, &mut work.gate, &mut work.up, &mut work.key, &mut work.value]
+        {
+            plane.slice = offset(base, plane.slice.byte_offset);
+        }
+        work.packed = packed;
+        work.len = base.byte_offset + self.planes_len();
+        (work, offset(base, self.planes_len()))
     }
 
     fn ffn_planes(&self, half: bool) -> (Plane, Plane, bool) {
@@ -662,12 +701,53 @@ impl Plan {
     #[cfg(feature="prefill-hybrid")]
     pub(crate) fn encode_hybrid(&self,e:&mut impl PrefillEncoder,b:&Bindings,start:usize,
                                 tokens:&[u32],head:Option<&HeadFeed>)->io::Result<usize> {
-        let full=if tokens.len()>=MIN_WIDE_HYBRID_PROMPT {
+        self.encode_with_width(e,b,start,tokens,self.full_for(tokens.len()),head)
+    }
+
+    #[cfg(feature="prefill-hybrid")]
+    fn full_for(&self, prompt: usize) -> &Workspace {
+        if prompt>=MIN_WIDE_HYBRID_PROMPT {
             self.wide_hybrid.as_ref().unwrap_or(&self.widths[0])
         } else {
             &self.widths[0]
+        }
+    }
+
+    /// Bytes beside the plan for `encode_hybrid` to share expansions between
+    /// up to `count` blocks of a prompt, or zero when it has a single block.
+    #[cfg(feature = "prefill-fp16")]
+    pub(crate) fn shared_bytes(&self, prompt: usize, count: usize) -> usize {
+        groups(&Self::blocks(self.full_for(prompt), prompt), count).iter()
+            .map(|group| group[1..].iter().map(|block| block.work.beside_len()).sum()).max().unwrap_or(0)
+    }
+
+    /// The blocks of at least one tile that a prompt runs as.
+    fn blocks(full: &Workspace, prompt: usize) -> Vec<Block> {
+        let mut blocks = Vec::new();
+        let mut consumed = 0;
+        let mut push = |work: Workspace, full: bool| {
+            let positions = consumed..consumed + work.n;
+            consumed += work.n;
+            blocks.push(Block { work, positions, full });
+            consumed
         };
-        self.encode_with_width(e,b,start,tokens,full,head)
+        let mut done = 0;
+        while done + full.n < prompt { done = push(full.clone(), true); }
+        // Keep the remaining complete 32-position tiles in a single block
+        // so each projection packs its weights only once for this tail.
+        let tail = prompt.saturating_sub(1 + done) / TILE * TILE;
+        if tail != 0 { done = push(full.tail(tail), false); }
+        // The last partial tile uses the existing workspace. Projection
+        // lanes do not exchange data across positions; stateful dispatches
+        // and cache writes see only the live prefix, not its padding.
+        let remaining = prompt.saturating_sub(1 + done);
+        if remaining >= MIN_PADDED_TAIL && !legacy_tail() {
+            debug_assert!(remaining < TILE);
+            let mut work = full.tail(TILE);
+            work.n = remaining;
+            push(work, false);
+        }
+        blocks
     }
 
     /// Encode full blocks, retaining at least the last ID for greedy decode.
@@ -681,29 +761,30 @@ impl Plan {
     fn encode_with_width(&self,e:&mut impl PrefillEncoder,b:&Bindings,start:usize,
                          tokens:&[u32],full:&Workspace,head:Option<&HeadFeed>)->io::Result<usize> {
         if tokens.is_empty() { return Ok(0); }
-        let mut consumed=0;
-        while consumed + full.n < tokens.len() {
-            full.encode(e, b, start + consumed, &tokens[consumed..consumed + full.n], head, true)?;
-            consumed += full.n;
-        }
-        // Keep the remaining complete 32-position tiles in a single block
-        // so each projection packs its weights only once for this tail.
-        let tail = (tokens.len() - 1 - consumed) / TILE * TILE;
-        if tail != 0 {
-            let work = full.tail(tail);
-            work.encode(e, b, start + consumed, &tokens[consumed..consumed + tail], head, false)?;
-            consumed += tail;
-        }
-        // The last partial tile uses the existing workspace. Projection
-        // lanes do not exchange data across positions; stateful dispatches
-        // and cache writes see only the live prefix, not its padding.
-        let remaining = tokens.len() - 1 - consumed;
-        if remaining >= MIN_PADDED_TAIL && !legacy_tail() {
-            debug_assert!(remaining < TILE);
-            let mut work = full.tail(TILE);
-            work.n = remaining;
-            work.encode(e, b, start + consumed, &tokens[consumed..consumed+remaining], head, false)?;
-            return Ok(consumed + remaining);
+        let blocks = Self::blocks(full, tokens.len());
+        let mut consumed = blocks.last().map_or(0, |block| block.positions.end);
+        #[cfg(feature = "prefill-fp16")]
+        let shared = e.shared_blocks();
+        #[cfg(feature = "prefill-fp16")]
+        let groups = groups(&blocks, shared.map_or(1, |(count, _)| count));
+        #[cfg(not(feature = "prefill-fp16"))]
+        let groups = blocks.chunks(1);
+        for group in groups {
+            #[cfg(feature = "prefill-fp16")]
+            if let Some((_, mut place)) = shared.filter(|_| group.len() > 1) {
+                for (index, Block { work, positions, full }) in group.iter().enumerate() {
+                    let beside = (index != 0).then(|| work.beside(place, group[0].work.packed));
+                    e.record_block(beside.as_ref().map(|&(_, inputs)| inputs))?;
+                    if index != 0 { place = offset(place, work.beside_len()); }
+                    beside.as_ref().map_or(work, |(work, _)| work)
+                        .encode(e, b, start + positions.start, &tokens[positions.clone()], head, *full)?;
+                }
+                e.run_recorded()?;
+                continue;
+            }
+            for Block { work, positions, full } in group {
+                work.encode(e, b, start + positions.start, &tokens[positions.clone()], head, *full)?;
+            }
         }
         let small = &self.widths[1];
         while consumed + small.n < tokens.len() {
@@ -712,6 +793,28 @@ impl Plan {
         }
         Ok(consumed)
     }
+}
+
+struct Block {
+    work: Workspace,
+    positions: std::ops::Range<usize>,
+    full: bool,
+}
+
+/// The blocks that share expansions, `count` at a time. A padded last tile
+/// needs little memory, so it joins the group before it.
+#[cfg(feature = "prefill-fp16")]
+fn groups(blocks: &[Block], count: usize) -> Vec<&[Block]> {
+    let mut groups = Vec::new();
+    let mut rest = blocks;
+    while !rest.is_empty() {
+        let mut size = count.max(1).min(rest.len());
+        if rest.len() == size + 1 && rest[size].work.n < TILE { size += 1; }
+        let (group, later) = rest.split_at(size);
+        groups.push(group);
+        rest = later;
+    }
+    groups
 }
 
 fn offset(s:Slice,bytes:usize)->Slice {Slice {byte_offset:s.byte_offset+bytes,..s}}
@@ -823,6 +926,61 @@ mod tests {
 mod alias_tests {
     use super::*;
     use std::ops::Range;
+
+    #[test]
+    #[cfg(feature = "prefill-fp16")]
+    fn blocks_that_share_expansions_cover_the_prompt_in_separate_memory() {
+        let base = Slice { buffer: 11, byte_offset: 0 };
+        for compact in [false, true] {
+            let mut plan = Plan::new(9, true).with_wide_hybrid(HALF_FULL_WIDTH);
+            if compact { plan.wide_hybrid = Some(Workspace::for_prepared(9, HALF_FULL_WIDTH, true)); }
+            for prompt in [257, 497, 500, 2049, 3000, 4097, 6145, 10_000, 10_017] {
+                let full = plan.full_for(prompt);
+                let blocks = Plan::blocks(full, prompt);
+                let mut position = 0;
+                for block in &blocks {
+                    assert_eq!((block.positions.start, block.positions.len()), (position, block.work.n));
+                    position = block.positions.end;
+                }
+                assert!((1..=MIN_PADDED_TAIL).contains(&(prompt - position)), "{prompt}");
+                for count in 1..=4 {
+                    let bytes = plan.shared_bytes(prompt, count);
+                    let groups = groups(&blocks, count);
+                    assert_eq!(groups.iter().map(|group| group.len()).sum::<usize>(), blocks.len());
+                    let mut widest = 0;
+                    for group in groups {
+                        let mut place = base;
+                        for block in &group[1..] {
+                            let first = &group[0].work;
+                            let (work, inputs) = block.work.beside(place, first.packed);
+                            for plane in [work.hidden, work.norm, work.projected, work.gate, work.up, work.qkv, work.z,
+                                work.mixed, work.key, work.value, work.alpha, work.beta, work.gates] {
+                                let range = extent(plane, work.storage_n);
+                                assert!(plane.slice.buffer == base.buffer && range.start >= place.byte_offset
+                                    && range.end <= inputs.byte_offset, "{prompt} {count}");
+                            }
+                            assert_eq!(work.packed.buffer, 9);
+                            // Rank weights pack while the first block still holds its mixer planes.
+                            for plane in [first.hidden, first.norm, first.qkv, first.z, first.mixed, first.key, first.value,
+                                first.alpha, first.beta, first.gates] {
+                                assert!(extent(plane, first.storage_n).end <= first.packed.byte_offset);
+                            }
+                            place = offset(place, block.work.beside_len());
+                        }
+                        widest = widest.max(place.byte_offset);
+                    }
+                    assert_eq!(bytes, widest);
+                }
+            }
+        }
+        assert_eq!(plan_bytes(2049), 0);
+        assert!(plan_bytes(4097) > 0);
+    }
+
+    #[cfg(feature = "prefill-fp16")]
+    fn plan_bytes(prompt: usize) -> usize {
+        Plan::new(9, true).with_wide_hybrid(HALF_FULL_WIDTH).shared_bytes(prompt, 2)
+    }
 
     fn extent(plane: Plane, n: usize) -> Range<usize> {
         plane.slice.byte_offset..plane.slice.byte_offset + plane.stride * 4 * n

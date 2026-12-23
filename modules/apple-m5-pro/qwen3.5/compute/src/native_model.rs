@@ -16,6 +16,9 @@ use crate::{
 #[cfg(feature="prefill-hybrid")]
 #[path="native_hybrid.rs"]
 mod hybrid;
+#[cfg(feature = "prefill-fp16")]
+#[path = "prefill_shared.rs"]
+mod prefill_shared;
 
 #[cfg(all(test, feature = "sequences", feature = "prefill-fp16"))]
 #[path = "prefill_delta_four_check.rs"]
@@ -107,9 +110,10 @@ pub enum PrefillOperands {
     /// Expand each tensor to an FP16 buffer, then multiply it.
     #[default]
     Staged,
-    /// `Staged` for every projection, but the next tensor expands while the
-    /// current product runs. The products read the same bytes.
-    Ahead,
+    /// `Staged` for every projection, but up to this many neighbouring blocks
+    /// read one expansion of each tensor. The products read the same bytes.
+    /// Each block after the first needs a workspace of its own.
+    Shared(u8),
     /// Expand the same FP16 values inside the product, in threadgroup memory.
     Packed,
     /// Multiply the Q8_0 codes by activations rounded to int8. Outputs differ
@@ -126,9 +130,6 @@ pub struct NativeModel {
     half_prefill:bool,
     #[cfg(feature = "prefill-fp16")]
     prefill_operands: PrefillOperands,
-    /// Which tensor follows each one in a prompt block.
-    #[cfg(feature = "prefill-fp16")]
-    weight_order: Vec<(hybrid::StagedWeights, hybrid::StagedWeights)>,
     #[cfg(feature = "prefill-fp16")]
     dictionary_rows: Option<hybrid::DictionaryRows>,
     #[cfg(feature="prefill-fp16")]
@@ -262,8 +263,6 @@ impl NativeModel {
             half_prefill:false,
             #[cfg(feature = "prefill-fp16")]
             prefill_operands: PrefillOperands::default(),
-            #[cfg(feature = "prefill-fp16")]
-            weight_order: Vec::new(),
             #[cfg(feature = "prefill-fp16")]
             dictionary_rows: None,
             #[cfg(feature="prefill-fp16")]
@@ -598,7 +597,7 @@ impl NativeModel {
             if !self.half_prefill {
                 return Err(io::Error::new(io::ErrorKind::InvalidInput, "This choice of prompt operands requires FP16 prefill"));
             }
-            if choice != PrefillOperands::Ahead {
+            if !matches!(choice, PrefillOperands::Shared(_)) {
                 let int8 = choice == PrefillOperands::Int8;
                 unsafe { self.pipelines.enable_packed_prefill(self.device.0, self.queue.0, int8)?; }
             }

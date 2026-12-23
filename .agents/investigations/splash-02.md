@@ -32,6 +32,8 @@ FP16 prefill expands each Q8_0 tensor into a device buffer per block, about 28 G
 - 2026-12-23 · Weight staging takes 11.6% to 11.9% of the stage time of a 10K prompt, not the 2% that would refute the idea. The expansion moves about 280 GB/s for 0.54 ms, while the product reads its weights at about 13 GB/s. That suggested **02c**, below.
 - 2026-12-23 · **02b refuted by its invariant.** With int8 operands, 3 of the 10 output comparisons that ran int8 changed a token: the 3,000-token code prompt, greedy at output 374 and sampled at 171, and the 4,252-token prose prompt, sampled at 29. The prompts of 1,024, 2,048 and 10,000 code tokens kept all 1,024 outputs, so no prompt length predicts equality. A faster int8 kernel would not change this, because the rounding of the activations does. 02a kept every output and state bit.
 - 2026-12-23 · **02c refuted at the product level.** The overlapped pair takes the same time as both dispatches in turn at all eight shapes, within the spread. A likely reason is that the GPU issues the threadgroups of the second dispatch after those of the first. That suggested **02d**, below.
+- 2026-12-23 · **02d saves time in one shape only.** With 12,288 × 4,096 weights the fused dispatch takes 0.3 ms less at 1,024 positions (6% to 8%) and 0.26 to 0.29 ms less at 2,048 (3%), in both runs. With 4,096 × 12,288 the change is -1% to +0.5%, and at 256 positions both shapes lose 3% to 11%. Results are bit-equal. Two of the three feed-forward expansions of a layer could gain, which bounds the whole prompt at about 1.5%. **Estimate.**
+- 2026-12-23 · With the cost of an expansion hard to hide, **02e** removes expansions instead. 02c is out of the code.
 
 ## Variant 02c, expansion that overlaps the preceding product
 
@@ -44,6 +46,12 @@ FP16 prefill expands each Q8_0 tensor into a device buffer per block, about 28 G
 **Mechanism.** Every threadgroup of the product also expands an equal share of the next tensor. A core then holds groups that wait for the matrix units and groups that move weights, which two separate dispatches do not achieve. The share runs before the product or between the product and its store. Outputs and expanded bytes must be bit-equal.
 
 **Prediction.** The fused dispatch takes less than the product plus 60% of a separate expansion in blocks of 1,024 and 2,048. **Falsifier.** It saves less than 40% of the expansion in both orders. The ceiling for the prompt stays at 11.9%.
+
+## Variant 02e, one expansion for several blocks
+
+**Mechanism.** Every block of a prompt expands the same tensors in the same order. The encoder records neighbouring blocks, each with a workspace of its own, and interleaves them: one expansion, then the work of every block up to the next expansion, in prompt order. A block finds the caches and recurrent state of the block before it already written, because both reach that point of a layer in the same interval. Kernels, operands and widths stay as they are, so outputs and state must be bit-equal. The partial last block and the padded last tile join too, so a 3,000-token prompt drops from two or three expansions of each tensor to one or two.
+
+**Prediction.** Expansions take 11.6% to 11.9% of a 10,000-token prompt in blocks of 2,048. Two blocks per expansion save 40% to 50% of that, near 5%, for about 350 MB more memory while the prompt runs. **Falsifier.** The saving at 10,000 tokens stays below 2%, or an output or state byte differs. Blocks of 4,096 positions halve the expansions too, for similar memory, but leave the kernels made for 2,048, so they run as a control.
 
 ## Next step
 
