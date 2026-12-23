@@ -7,3 +7,7 @@ A module implements inference for one hardware target and model architecture. Th
 Place each implementation under `modules/<hardware>/<architecture>/`. Add the hardware README to this index and the architecture README to its hardware index. Give contributors a tested device matrix, examples, fixtures and instructions for reproducing the measurements.
 
 - [Apple M5 Pro](apple-m5-pro/README.md) · Metal inference on Apple Silicon
+
+Studies of other engines sit beside the modules. Each one gives its candidate techniques a verdict and a hypothesis record under the [research method](research.md).
+
+- [Splash study](splash/README.md) · Verdicts and implementation plans for the Splash techniques
