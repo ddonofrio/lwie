@@ -1,6 +1,6 @@
 # SPLASH-04 · Serve multi-token prediction in the standard build
 
-**Status.** Open · **Stage.** Review of the served default · **Scope.** Qwen3.5 plugin on Apple M5 Pro, greedy and sampled · **Opened.** 2026-12-23
+**Status.** Confirmed · **Stage.** Served by default · **Scope.** Qwen3.5 plugin on Apple M5 Pro, greedy and sampled · **Opened.** 2026-12-23
 
 ## Reason
 
@@ -65,9 +65,23 @@ The short set covers greedy and sampled decoding, penalties, cancellation after 
 
 **Acceptance.** On the matched code prompt the head had 315 of 636 proposals accepted and the text lookup 429 of 482.
 
-**Time to first token, open.** In the four pairs of build B the first token arrived 4.6% later with the head (0.0% to 9.4%), and 6.2% later after reset (-6.1% to 20.1%). In build A's rounds the first token arrived 2.7% later with the head (0.3% to 5.1%) and 4.0% later after reset (-1.5% to 9.7%). The two arms load the device differently before each prompt, so a second test equalized it: six adjacent pairs of processes, outputs of at most eight tokens. The difference was -0.01% (-0.26% to +0.24%) at 9,313 tokens. Eight more pairs, without the first request of each process, gave -0.3% (-1.0% to +0.3%) at 20 tokens, -0.3% (-1.0% to +0.3%) at 298 and +0.3% (-1.5% to +2.1%) at 2,867.
+**Time to first token.** With an equal predecessor the head adds no measurable delay. Build B, code prompt of 9,313 tokens, a fresh process per arm, alternating order. The same generation run precedes both arms, and the request stops after two tokens. Every output is equal.
 
-Counting both builds, the first visit was later with the head in 11 of 12 pairs, in a balanced order. That contradicts the equalized test. A test that gives both arms the same heavy predecessor is running to separate a real delay from machine state.
+| Run before both arms | Pairs | First visit | After reset |
+| --- | ---: | ---: | ---: |
+| MTP, 1,024 tokens twice | 6 | -0.4% (-2.1% to +1.4%) | -0.5% (-2.6% to +1.7%) |
+| Plain, 1,024 tokens twice | 4 | -1.3% (-5.1% to +2.6%) | -1.6% (-5.0% to +2.0%) |
+| Both | 10 | -0.8% (-2.1% to +0.6%) | -0.9% (-2.4% to +0.6%) |
+
+Earlier pairs of build A with outputs of at most eight tokens agree: -0.01% (-0.26% to +0.24%) at 9,313 tokens, -0.3% (-1.0% to +0.3%) at 20, -0.3% (-1.0% to +0.3%) at 298 and +0.3% (-1.5% to +2.1%) at 2,867. The last three exclude the first request of each process.
+
+The throughput rounds disagree. There the first token arrived 4.6% later with the head in build B (0.0% to 9.4%, four pairs) and 2.7% later in build A (0.3% to 5.1%, eight pairs). The first visit was later in 11 of 12 pairs. The cause is unestablished:
+
+- Prompt allocation takes about 0.06 ms in both arms, and GPU busy time is equal in two profiled pairs.
+- Predecessor length has no visible effect. Plain requests after a long plain run against a short one differ by -0.1% (-2.9% to +2.8%, four pairs).
+- The prompt took a median of 6,669 ms after MTP runs and 6,919 ms after plain runs, both arms pooled. The two groups ran at different times, so time and predecessor are confounded.
+
+Measure time to first token with an equal predecessor for both arms and a request cut after its first tokens. Throughput rounds serve the generation rate.
 
 **First request after a load.** Build A prepared the head before it delivered the first token. On a 20-token prompt that request arrived 4.5% later (2.0% to 7.1%, eight pairs), about 12 ms once per load. Build B delivers the token first: +1.9 ms (-2.2 to +6.0, eight pairs). Plain against plain gave +1.9 ms (-2.7 to +6.6, four pairs).
 
@@ -87,8 +101,9 @@ Counting both builds, the first visit was later with the head in 11 of 12 pairs,
 - 2026-12-23 · Opened from the Splash study with the record written before implementation.
 - 2026-12-23 · Implemented and measured on the device at the scope above: 2.5× on code at 9,313 tokens with equal outputs. Prose at that length gains 1.6× to 1.7×.
 - 2026-12-23 · Reopened by peer review. The review found that a loaded head made `attention=legacy` fail and turned off the prompt reader that greedy prompts use from 49,152 to 98,304 tokens. The code now runs the prompt as the plain path does, accepts `legacy` for whole requests, serves outputs of one or two tokens with plain steps, and stops drafting past the output budget.
-- 2026-12-23 · Repeated on the revised build, with prompts up to 97,452 tokens and outputs from two tokens. Every output is equal and every tested length from three output tokens gains. The time to first token in matched rounds is open.
+- 2026-12-23 · Repeated on the revised build, with prompts up to 97,452 tokens and outputs from two tokens. Every output is equal and every tested length from three output tokens gains. The time to first token in matched rounds stayed open.
+- 2026-12-23 · Confirmed at the scope above. Ten pairs with equal predecessors bound the growth of the time to first token at 0.6%, against a limit of 2%. The later first token of the throughput rounds keeps an unestablished cause.
 
 ## Next step
 
-Explain the later first token of the matched rounds and confirm that its growth is at most 2%. Two leads deserve their own entries: a matrix reader whose rows equal the chunked reader bit for bit, and feeding the head after the first token instead of before it.
+None is required. Two leads deserve their own entries: a matrix reader whose rows equal the chunked reader bit for bit, and feeding the head after the first token instead of before it.

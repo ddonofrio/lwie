@@ -3,7 +3,8 @@
 //! IDs, the length of the first prompt, the length of the follow-up, both
 //! taken from the start of the array, the output length and the pair count.
 //! `control` runs both arms in full to measure the noise. `sampled` uses the
-//! model's recommended sampler with a fixed seed. Different output fails.
+//! model's recommended sampler with a fixed seed. `plain` leaves the
+//! prediction head out. Different output fails.
 use lwie::{Engine, Result};
 use serde_json::{json, Value};
 use std::{collections::HashMap, env, fs, time::Instant};
@@ -48,7 +49,7 @@ fn main() -> Result<()> {
     let args: Vec<_> = env::args().skip(1).collect();
     let [model, input, first, follow, outputs, pairs, modes @ ..] = &args[..] else {
         return Err(
-            "Use prefix MODEL.gguf INPUT.json FIRST FOLLOW_UP OUTPUTS PAIRS [control] [sampled]"
+            "Use prefix MODEL.gguf INPUT.json FIRST FOLLOW_UP OUTPUTS PAIRS [control] [sampled] [plain]"
                 .into(),
         );
     };
@@ -58,11 +59,11 @@ fn main() -> Result<()> {
     };
     let (first, follow) = (number(first)?, number(follow)?);
     let (outputs, pairs) = (number(outputs)?, number(pairs)?);
-    if let Some(mode) = modes.iter().find(|m| *m != "control" && *m != "sampled") {
+    let known = ["control", "sampled", "plain"];
+    if let Some(mode) = modes.iter().find(|m| !known.contains(&m.as_str())) {
         return Err(format!("Unknown mode {mode}"));
     }
-    let control = modes.iter().any(|m| m == "control");
-    let sampled = modes.iter().any(|m| m == "sampled");
+    let [control, sampled, plain] = known.map(|k| modes.iter().any(|m| m == k));
     let input: Vec<u32> = serde_json::from_slice(&fs::read(input).map_err(|e| e.to_string())?)
         .map_err(|e| e.to_string())?;
     if first == 0 || first > follow || follow > input.len() || outputs == 0 {
@@ -70,14 +71,15 @@ fn main() -> Result<()> {
     }
     let unrelated: Vec<u32> = input.iter().rev().take(UNRELATED).copied().collect();
     let mut engine = Engine::discover()?;
-    let info = engine.load(
-        model,
-        &if sampled {
-            json!({"seed":7})
-        } else {
-            json!({"temperature":0.0})
-        },
-    )?;
+    let mut load = if sampled {
+        json!({"seed":7})
+    } else {
+        json!({"temperature":0.0})
+    };
+    if plain {
+        load["mtp_head"] = json!("off");
+    }
+    let info = engine.load(model, &load)?;
     if sampled && info["settings"]["temperature"].as_f64() == Some(0.) {
         return Err("The model recommends greedy decoding".into());
     }
@@ -85,7 +87,7 @@ fn main() -> Result<()> {
     println!(
         "{}",
         json!({"ready":info["device"],"settings":info["settings"],"module":info["module"],"version":info["version"],
-            "control":control,"sampled":sampled})
+            "control":control,"sampled":sampled,"plain":plain})
     );
     let mut expected: HashMap<&str, (Vec<u32>, Vec<u8>)> = HashMap::new();
     // Mirrored orders spread drift over both arms.

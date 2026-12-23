@@ -27,7 +27,7 @@ The plan and the encoded blocks have unit tests that need no model. On an idle M
 cargo test --locked --release --lib a_resumed_prompt_leaves -- --ignored --test-threads=1 --nocapture
 ```
 
-Measure the first token of a follow-up prompt through the SDK from the repository root. The arguments are the first prompt's length, the follow-up's length, the outputs and the number of mirrored pairs. Run `control` first: both arms then process whole prompts, and their difference is the noise. `sampled` replaces greedy decoding with the recommended sampler and a fixed seed.
+Measure the first token of a follow-up prompt through the SDK from the repository root. The arguments are the first prompt's length, the follow-up's length, the outputs and the number of mirrored pairs. Run `control` first: both arms then process whole prompts, and their difference is the noise. `sampled` replaces greedy decoding with the recommended sampler and a fixed seed. A load includes the prediction head beside the model, and `plain` leaves it out.
 
 ```sh
 cargo run --release -p lwie --example prefix -- MODEL.gguf INPUT.json 10000 10500 64 10 control
