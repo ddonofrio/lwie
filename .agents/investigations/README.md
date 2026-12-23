@@ -60,7 +60,7 @@ Entries dated before 23 December 2026 were backfilled from the repository at `ea
 | [SDK-01](sdk-01.md) | Do the SDK and HTTP service add latency over the standalone Metal path? | Inconclusive | 100K prompt, 1 ms target |
 | [BOUNDARY-01](boundary-01.md) | What does one call through the V1 module boundary cost? | Confirmed | Synthetic module, host CPU |
 | [SPLASH-01](splash-01.md) | Which Splash techniques should LWIE adopt? | Open | Qwen3.5 and a future Qwen4 module |
-| [SPLASH-02](splash-02.md) | Which way of preparing Q8_0 weights shortens prompt processing with equal outputs? | Open | Qwen3.5 on Apple M5 Pro, FP16 prefill |
+| [SPLASH-02](splash-02.md) | Which way of preparing Q8_0 weights shortens prompt processing with equal outputs? | Confirmed | Qwen3.5 on Apple M5 Pro, FP16 prefill |
 | [SPLASH-03](splash-03.md) | Does an int8 K/V cache speed long-context generation with equal outputs? | Open | Qwen3.5 on Apple M5 Pro, 100K context |
 | [SPLASH-04](splash-04.md) | Does the adaptive MTP loop serve every request with outputs equal to plain steps and at least twice the generation rate? | Confirmed | Qwen3.5 plugin on Apple M5 Pro, greedy and sampled |
 | [SPLASH-05](splash-05.md) | Can Qwen4-35B-A3B run on 24 GiB with resident slots for frequent experts and direct SSD reads for the rest? | Open | Future Qwen4 module on Apple M5 Pro |

@@ -38,7 +38,7 @@ Require exact token and score parity, cache invalidation across prefill, both se
 
 ## Measure shared weight expansions
 
-The FP16 prefill expands each tensor once for up to eight neighbouring prompt blocks. `set_shared_prompt_blocks(1)` expands the weights for every block. [SPLASH-02](../../../../.agents/investigations/splash-02.md) holds the measurements. Run these steps one at a time on an idle Apple M5 Pro. Set `LWIE_TEST_GGUF` to OmniCoder-9B Q8_0, and `IDS_10K` and `IDS_100K` to the ID arrays of the 10K and 100K code prompts.
+The FP16 prefill expands each tensor once for up to four neighbouring prompt blocks, or eight in prompts of 90,000 tokens or more. `set_shared_prompt_blocks(1)` expands the weights for every block. [SPLASH-02](../../../../.agents/investigations/splash-02.md) holds the measurements. Run these steps one at a time on an idle Apple M5 Pro. Set `LWIE_TEST_GGUF` to OmniCoder-9B Q8_0, and `IDS_10K` and `IDS_100K` to the ID arrays of the 10K and 100K code prompts.
 
 ```sh
 check=shared_prompt_blocks_report_outputs_and_prompt_time
@@ -51,4 +51,4 @@ LWIE_TEST_FIXTURES=0 LWIE_TEST_OUTPUTS=128 LWIE_TEST_LONG_IDS="$IDS_100K" cargo 
 LWIE_TEST_FIXTURES=0 LWIE_TEST_OUTPUTS=0 LWIE_TEST_ROUNDS=4 LWIE_TEST_LONG_IDS="$IDS_100K" cargo test --locked --release --lib "$check" -- --ignored --test-threads=1 --nocapture
 ```
 
-`LWIE_TEST_ARMS` takes a comma-separated list of `shared` followed by a number of blocks, and `wide` for blocks of 4,096 positions. The output runs compare each arm with `staged`, greedily and with the recommended sampler at a fixed seed: the first different token, the live state and the workspace that exists while the prompt runs. Require equal outputs and state. The same untimed prompt precedes every timed one. `staged` runs as two arms, and the spread of `staged_again` is the noise. Accept a gain only when that noise is at most one fifth of it.
+`LWIE_TEST_ARMS` takes a comma-separated list of `shared` followed by a number of blocks (`shared0`, the default, selects it as the engine does), and `wide` for blocks of 4,096 positions. The output runs compare each arm with `staged`, greedily and with the recommended sampler at a fixed seed: the first different token, the live state and the workspace that exists while the prompt runs. Require equal outputs and state. The same untimed prompt precedes every timed one. `staged` runs as two arms, and the spread of `staged_again` is the noise. Accept a gain only when that noise is at most one fifth of it.
