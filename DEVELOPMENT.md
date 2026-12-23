@@ -30,13 +30,21 @@ Keep model weights, user prompts, credentials and machine-specific logs in local
 
 ## Design, implementation and review
 
-Claude Fable designs and reviews. Claude Opus implements.
+When agents do the development, the most capable model available designs the features and approves the pull requests. The general-purpose model does the rest of the work.
 
-1. When a change needs a design, Fable designs it and creates the tickets.
-2. Opus implements the tickets and submits the pull requests.
-3. Fable reviews those pull requests to check that the work was done well. Prefer the agent that designed the change, because it has the context.
+1. The most capable model designs the feature and writes its ticket on GitHub.
+2. The general-purpose model writes the code, the documentation and everything else, and opens the pull request.
+3. The model that wrote the ticket receives the pull request, checks that the work was done well and approves it or leaves its notes. Prefer the same agent, because it has the context.
 
-This development is sensitive, so every pull request gets a peer review, with or without a prior design. When the maintainer is available, an agent can ask them for it. When the maintainer is away, Fable approves the pull request or leaves its notes.
+These pairs are examples, current in December 2026:
+
+| Provider | Most capable: design and approval | General purpose: implementation |
+| --- | --- | --- |
+| Anthropic | Claude Fable | Claude Opus |
+| OpenAI | GPT Astra | GPT Sol |
+| Google | Gemini Argon | Gemini Flash |
+
+This development is sensitive, so every pull request gets a peer review, with or without a prior ticket. When the maintainer is available, an agent can ask them for it. When the maintainer is away, the most capable model approves the pull request or leaves its notes.
 
 ## Commit attribution
 
