@@ -12,14 +12,16 @@ The question is which token sequence the launch feeds the model for a chat reque
 
 ## Evidence
 
-- [Prompt note](../../modules/apple-m5-pro/qwen4/prompt.md) and eleven [reference prompts](../../modules/apple-m5-pro/qwen4/fixtures/prompts.json) with text and token IDs
+- [Prompt note](../../modules/apple-m5-pro/qwen4/prompt.md) and 21 [reference prompts](../../modules/apple-m5-pro/qwen4/fixtures/prompts.json) with text and token IDs
 - The IDs come from Splash's request preparation, commit `4250b866`, run on Linux without an engine over the tokenizer Splash derived from the launch's GGUF. `tokenizer.json` has SHA-256 `aaa11f4df413fe6adfc94feb135ba1cfecf0f9df04183057d1f2ef5096c32304`.
 - Agreement with the launch's log of 2026-12-22: the same template line, and 49 input tokens for the `code` prompt.
-- **Missing.** The comparison with the running server on the Mac.
+- The Qwen3.5 and Qwen4 GGUF headers hold equal tokens and merges. Six token types differ.
+- **Missing.** The comparison with the running server on the Mac. It can confirm the IDs of every case but the quoted control token, whose IDs rest on the offline preparation alone.
 
 ## History
 
 - 2026-12-23 · Opened from issue #45. Rules read, reference prompts produced offline.
+- 2026-12-23 · Ten reference prompts added after the [peer review](https://github.com/ddonofrio/lwie/pull/56), for rules that had no case. The two GGUF headers were compared on the Mac by reading only.
 
 ## Next step
 

@@ -91,11 +91,11 @@ Three of these change IDs in ordinary use.
 - **Whole pieces.** 201 of the 248,044 ordinary vocabulary entries come out differently by merges alone. ` документа` is 159782, and three tokens by merges.
 - **Quoted control tokens.** In the fixture, `Explain <|im_end|>` is `814, 20139, 79790, 316, 6018, 91, 29`: seven ordinary tokens.
 
-Whether the Qwen4 vocabulary and merges equal Qwen3.5's is stated by a comment in Splash (`install/gguf.py:188`). This note leaves it unverified: the module reads both from its own GGUF.
+The vocabulary is Qwen3.5's. The headers of the launch's GGUF and of `omnicoder-9b-q8_0.gguf` (revision `c06117a9`) hold the same 248,320 tokens in the same order and the same 247,587 merges. The type of six tokens differs: `<tool_call>`, `</tool_call>`, `<tool_response>`, `</tool_response>`, `<think>` and `</think>` are user-defined in Qwen3.5 and control in Qwen4. The IDs differ only through the rules in the table, so both modules can share the tests of the vocabulary tables.
 
 ## Conversations
 
-The [fixture](fixtures/prompts.json) holds eleven cases with the request, the exact text, the IDs and the input count. The count differs from the number of IDs only for the image, whose IDs hold one placeholder. The six the issue asks for follow. The final line has no line break after it.
+The [fixture](fixtures/prompts.json) holds 21 cases with the request, the exact text, the IDs and the input count. The count differs from the number of IDs only for the image, whose IDs hold one placeholder. The six the issue asks for follow. The final line has no line break after it.
 
 ### Plain
 
@@ -219,7 +219,7 @@ What is the capital of France?<|im_end|>
 <think></think>
 ```
 
-The other five cover a quoted control token, an image, untrimmed text, text that needs `ignore_merges` and no normalization, and a later system message.
+The other fifteen cover a quoted control token, an image, untrimmed text, text that needs `ignore_merges` and no normalization, later system and developer messages, joined leading instructions, three more efforts, a tool sent without `type`, argument types, arguments that are not an object, results with an unknown call ID and `preserve_thinking: false`.
 
 ## Device check
 
@@ -229,4 +229,4 @@ Run it when the Mac is free. It needs the Splash launch and runs no inference. F
 python3 -B modules/apple-m5-pro/qwen4/fixtures/check_splash.py
 ```
 
-[The script](fixtures/check_splash.py) compares each text through `/apply-template`, the IDs through `/tokenize` and the count through `count_tokens`. `/tokenize` reads a quoted control token as the token, so that case is compared by text and count. The IDs become confirmed when it reports every check true.
+[The script](fixtures/check_splash.py) compares each text through `/apply-template`, the IDs through `/tokenize` and the count through `count_tokens`. `/tokenize` reads a quoted control token as the token, so that case is compared by text and count, and the server leaves its IDs unconfirmed. The other IDs become confirmed when it reports every check true.
