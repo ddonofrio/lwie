@@ -982,8 +982,6 @@ pub(super) fn plain_single(model: &NativeModel) -> bool {
     let plain = profile_mode().is_none() && model.bindings.workspace.sequences() == 1;
     #[cfg(feature = "sampling")]
     let plain = plain && model.sampling().is_none();
-    #[cfg(feature = "speculative")]
-    let plain = plain && model.speculation.is_none();
     plain
 }
 

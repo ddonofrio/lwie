@@ -5,8 +5,6 @@
 //! and keeps their memory for the next ones.
 use std::{ffi::c_void, io};
 
-#[cfg(feature = "mtp")]
-use super::mtp::{prefill_with_head_as, MtpHead, PrefillHead};
 use super::{buffer_bytes, hybrid, lwie_metal_shared_buffer, lwie_metal_working_set, object, NativeModel, OwnedMetal};
 use crate::{
     metal::Slice,
@@ -132,17 +130,14 @@ impl NativeModel {
 
     /// Process the prompt that [`Self::begin`] announced, except the IDs it
     /// found processed, and return the first token after it.
-    pub fn prompt(&mut self, tokens: &[u32]) -> io::Result<u32> { self.prompt_as(tokens, true) }
-
-    /// [`Self::prompt`] with the plain flag of `consume`.
-    fn prompt_as(&mut self, tokens: &[u32], plain: bool) -> io::Result<u32> {
+    pub fn prompt(&mut self, tokens: &[u32]) -> io::Result<u32> {
         let announced = std::mem::take(&mut self.prefix.announced);
-        if announced == 0 { return self.consume(tokens, None, plain); }
+        if announced == 0 { return self.consume(tokens, None, true); }
         if tokens != self.prefix.ids {
             self.prefix.abandon();
             return Err(io::Error::new(io::ErrorKind::InvalidInput, "The prompt differs from the announced one"));
         }
-        let result = self.consume_from(tokens, self.position, None, plain);
+        let result = self.consume_from(tokens, self.position, None, true);
         let taken = std::mem::take(&mut self.prefix.taking);
         if result.is_ok() {
             self.prefix.copies.extend(taken);
@@ -204,18 +199,6 @@ impl NativeModel {
         self.poisoned = false;
         Ok(())
     }
-}
-
-/// Process the prompt that [`NativeModel::begin`] announced and leave the head
-/// ready to draft after it, as [`PrefillHead::Empty`] does. That mode feeds the
-/// head nothing from the prompt, so a resumed prompt needs nothing of it.
-#[cfg(feature = "mtp")]
-pub fn prompt_with_head(model: &mut NativeModel, head: &mut MtpHead, tokens: &[u32]) -> io::Result<u32> {
-    if model.prefix.announced == 0 { return prefill_with_head_as(model, head, tokens, PrefillHead::Empty); }
-    head.reset(tokens.len())?;
-    let first = model.prompt_as(tokens, false)?;
-    head.after_empty_prompt(model, first)?;
-    Ok(first)
 }
 
 #[cfg(all(test, feature = "sampling"))]
@@ -304,7 +287,7 @@ mod tests {
     #[cfg(feature = "mtp")]
     #[ignore = "loads the 9B model and its prediction head and requires exclusive GPU access"]
     fn a_resumed_prompt_leaves_the_head_as_a_whole_one() {
-        use crate::native_model::mtp::{generate_mtp, CatchUp};
+        use crate::native_model::mtp::{generate_mtp, CatchUp, MtpHead};
         let file = File::open(env::var_os("LWIE_TEST_GGUF").expect("point at OmniCoder Q8_0")).unwrap();
         let size = file.metadata().unwrap().len();
         let mut reader = BufReader::new(file);
@@ -322,11 +305,13 @@ mod tests {
                 if before {
                     // The second point is what a shorter follow-up resumes at.
                     model.begin(&ids[..first], &[5000.min(first)]).unwrap();
-                    let id = prompt_with_head(&mut model, &mut head, &ids[..first]).unwrap();
+                    let id = model.prompt(&ids[..first]).unwrap();
+                    head.follow(&mut model, id).unwrap();
                     generate_mtp(&mut model, &mut head, &ids[..first], id, 40, u32::MAX, CatchUp::Lazy).unwrap();
                 }
                 let reused = model.begin(&ids[..len], &[]).unwrap();
-                let id = prompt_with_head(&mut model, &mut head, &ids[..len]).unwrap();
+                let id = model.prompt(&ids[..len]).unwrap();
+                head.follow(&mut model, id).unwrap();
                 let state = (live(&mut model, len), head.pending_row().unwrap());
                 let (output, stats) =
                     generate_mtp(&mut model, &mut head, &ids[..len], id, 64, u32::MAX, CatchUp::Lazy).unwrap();

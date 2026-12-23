@@ -44,4 +44,4 @@ Two limits follow from the single sequence. A short unrelated request between tw
 
 ## Next step
 
-Run the device checks and the SDK comparison on the M5 Pro. Connect the [served prediction head](splash-04.md) through `prompt_with_head` first, once its change is on main.
+Run the device checks and the SDK comparison on the M5 Pro with the [served prediction head](splash-04.md) and without it.

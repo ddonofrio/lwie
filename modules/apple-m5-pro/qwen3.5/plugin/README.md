@@ -10,7 +10,17 @@ For chat, the supplied profile selects the template. [The renderer](src/template
 
 Declared tools appear in the system block. Assistant `tool_calls` take objects as arguments and render in the template's `<tool_call>` format. Consecutive tool results share one user turn. [The tests](src/template/tests.rs) compare the single-turn renderings with llama.cpp's references and multi-turn tool conversations with the stored template rendered in Jinja.
 
-With tools declared, [the call reader](src/tools.rs) delivers visible text as it is generated and withholds the output from the first `<tool_call>` after the reasoning. At completion the result lists the parsed calls in `tool_calls`. Parameter values follow the declared JSON schema types. Values without a declared type are read as JSON where possible and otherwise kept as strings. Output that does not form complete calls returns in `unparsed_text`. Prediction-head measurement runs deliver raw text.
+With tools declared, [the call reader](src/tools.rs) delivers visible text as it is generated and withholds the output from the first `<tool_call>` after the reasoning. At completion the result lists the parsed calls in `tool_calls`. Parameter values follow the declared JSON schema types. Values without a declared type are read as JSON where possible and otherwise kept as strings. Output that does not form complete calls returns in `unparsed_text`.
+
+## Multi-token prediction
+
+The `mtp_head` load setting controls drafting. `auto`, the default, loads `nextn-only.gguf` from the model's directory, or from the directory a model symlink points to. The [preparation script](../../../../scripts/prediction_head.py) creates that file. A path selects another head, and a path that cannot be loaded fails the load. A damaged `nextn-only.gguf` also fails it. `off` serves plain steps. With `auto`, a missing head or a memory requirement above the device's recommended working set also serves plain steps. SDK `info` reports the choice and its reason under `device.speculation`, and `lwie status` prints it.
+
+[The adaptive loop](../compute/src/mtp_session.rs) proposes tokens from the prediction head and from repeated text, and verifies them against the model in passes of up to eight positions. The verified tokens are the ones plain steps select, greedy or sampled. [One delivery path](src/delivery.rs) turns the tokens of both loops into text, tool calls and finish reasons. The result reports passes, proposals and accepted tokens per proposer under `speculation`.
+
+The prompt runs exactly as it does without a head. The head prepares after the first token is delivered.
+
+With a head and `attention_matrix=auto`, generation keeps the exact chunked reader for every pass width. The matrix reader rounds queries to FP16, which can change a sampled token. An explicit `attention_matrix` value remains in effect. Requests for one or two tokens and `attention=legacy` run plain steps.
 
 The `validate` operation checks the template and tuning settings before allocation. The module descriptor lists threshold forms, numeric bounds and enumerated choices for clients.
 
@@ -18,7 +28,7 @@ The `validate` operation checks the template and tuning settings before allocati
 
 A request whose prompt starts like the previous one resumes after the part both share. [The session](../compute/src/native_prefix.rs) keeps the K/V slots in place and copies the recurrent states at up to three points of a prompt: its end, the end of the last user query and the end of the system block. The second point serves the next user query, which drops the earlier reasoning. The third serves another conversation with the same instructions. Each point moves back to the end of a full prompt block, 2,048 tokens for prompts over 2,048, so the tokens after it are processed again.
 
-A resumed prompt runs the blocks a request from position zero would run after that point. [The plan](../compute/src/prefix.rs) reuses a copy only when the block width and kernels match, and state left by generated tokens never serves a prompt. A prompt of up to one full block, a reset and a changed prompt setting start at position zero. The module keeps one sequence, so a request that shares nothing replaces the prefix.
+A resumed prompt runs the blocks a request from position zero would run after that point. [The plan](../compute/src/prefix.rs) reuses a copy only when the block width and kernels match, and state left by generated tokens never serves a prompt. A prompt of up to one full block, a reset, a changed prompt setting and `attention=legacy` with a prediction head start at position zero. The module keeps one sequence, so a request that shares nothing replaces the prefix.
 
 Each copy takes about 53 MB, allocated when a prompt first needs it and used again by later prompts. Set `prefix_snapshots` between requests to keep 0 to 8 copies. Zero releases them and processes every prompt in full, which prompt measurements need. The reply reports `cached_tokens`, and `device.prefix_snapshot_bytes` reports the memory. When several clients share one daemon, that count and the latency reveal how much of a prompt matched the previous request, whoever sent it.
 
@@ -30,4 +40,4 @@ Use `prefill_width` at load to select the wide prompt block. Zero preserves auto
 
 A prepared SDK request with `native_timing: true` captures the start and end of the synchronous prompt submission and the cost of native reset on the host monotonic clock. For this module the Metal submission includes the final vocabulary projection and fused greedy selection. The interval ends on return from that operation, before text decoding and delivery. The [benchmark adapter](../../../../sdk/examples/benchmark.rs) measures the subsequent delivery boundary independently. Ordinary generation keeps phase timing disabled.
 
-The optional `bench-mtp` feature supports [fixed-depth prediction trials](../../../../benchmarks/omnicoder-mtp.md#measure-four-token-proposals). The measured load takes a verified `mtp_head` path. The default empty value runs ordinary inference. The head path requires greedy decoding and the native timing request.
+The optional `bench-mtp` feature supports [fixed-depth prediction trials](../../../../benchmarks/omnicoder-mtp.md#measure-four-token-proposals). A greedy request with `native_timing: true` then takes the fixed-depth path. Every other request takes the adaptive loop of the standard build.
