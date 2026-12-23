@@ -64,7 +64,7 @@ Add the note and its index entry with the change. Preserve previous decisions an
 - [Study Splash and decide what LWIE adopts](2026-12-23-splash-study.md)
 - [Add the scalar reference for int8 prompt operands](2026-12-23-int8-operand-reference.md)
 - [Apply the output rule to the Splash verdicts](2026-12-23-splash-output-rule.md)
-- [Share one FP16 weight expansion between neighbouring prompt blocks, with a setting for the count](2026-12-23-packed-prompt-operands.md)
+- [Share one FP16 weight expansion between neighbouring prompt blocks, with a setting for the count and its effect on prepared pairs](2026-12-23-packed-prompt-operands.md)
 - [Divide agent development by role](2026-12-23-agent-roles.md)
 - [Serve multi-token prediction in the standard build](2026-12-23-serve-mtp.md)
 - [Run prompts and short outputs as plain steps with a head loaded](2026-12-23-mtp-review.md)
