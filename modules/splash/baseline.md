@@ -65,9 +65,11 @@ The step profile adds all layers of a shape together. A 4,096 × 4,096 product l
 
 ### Decision rules, fixed before the run
 
-- **SPLASH-07.** Close it if the recurrent and attention families both reach 95% of the feed-forward rate, whatever the level, because a new order then has nothing to recover. Otherwise open the experiment if either reads below 230 GB/s. Any other result leaves it postponed with the measured bound. Both processes must agree.
-- **SPLASH-03.** Close it if the `attention` stage, the only one that reads the cache, takes under 10% of a plain step at 100K. Otherwise it stays postponed with the measured share.
-- **SPLASH-02a.** Record the share of weight staging. Under 2% of prompt time refutes 02a.
+A technique can gain at some lengths and lose at others. Each rule therefore closes only the range it measured, and a technique that gains in part of the range is enabled for that part. Before any question closes, its journal entry also names the other ways to reach the same gain and why each one fails.
+
+- **SPLASH-07.** Weight reads do not depend on the context, so the range here is the pass width: the plain step and passes of 2, 4, 8 and 16 positions. At each width compare the recurrent and attention families with the faster of the two feed-forward layouts. A family below 95% of it opens the experiment for that family and those widths, with `recoverable_share` as the bound. The question closes only if both families reach 95% at every width. Both processes must agree. This replaces the 230 GB/s threshold of issue #29, which could leave a recoverable gap unexplored.
+- **SPLASH-03.** Record the time and share of the `attention` stage, the only one that reads the cache, at 10K, 50K and 100K. A share under 10% at 100K closes the question up to 100K for plain steps only. Longer contexts stay open, because the share grows with the length. The served path drafts, and its passes read the cache once or more per pass, so it needs its own figure before it closes: the v0.0.1 report already shows 3.0 ms of 14.3 ms per token added between 10K and 110K. With a share of 10% or more at some length, the next step is the synthetic int8 score kernel, and the three times give the length from which it can pay.
+- **SPLASH-02a.** Expanding the weights costs the same for every block, so its share is largest in short prompts. Record it at 1K and 10K. Under 2% refutes 02a for that length and longer ones only.
 
 ### Commands
 
@@ -79,13 +81,18 @@ OUT="$HOME/lwie-stage-profile-$(git rev-parse --short HEAD)"
 MODULE="$PWD/target/release/liblwie_module_qwen35.dylib"
 COMPUTE=modules/apple-m5-pro/qwen3.5/compute/Cargo.toml
 mkdir -p "$OUT"
+take() { python3 -c 'import json, sys; json.dump(json.load(open(sys.argv[1]))[:int(sys.argv[2])], open(sys.argv[3], "w"))' "$@"; }
+take "$IDS_100K" 50000 "$OUT/ids-50k.json"
+take "$IDS_10K" 1000 "$OUT/ids-1k.json"
 { git rev-parse HEAD; git status --short; sw_vers; pmset -g batt; pmset -g therm; sysctl vm.swapusage; shasum -a 256 "$IDS_10K" "$IDS_100K"; } > "$OUT/host.txt"
 
 cargo build --release --locked --workspace
 cargo build --release --locked -p lwie --example benchmark
 cargo test --release --locked --manifest-path "$COMPUTE" --lib --no-run
 python3 scripts/stage_profile.py job "$MODEL" "$MODULE" "$IDS_10K" 257 > "$OUT/decode-10k.json"
+python3 scripts/stage_profile.py job "$MODEL" "$MODULE" "$OUT/ids-50k.json" 129 > "$OUT/decode-50k.json"
 python3 scripts/stage_profile.py job "$MODEL" "$MODULE" "$IDS_100K" 129 > "$OUT/decode-100k.json"
+python3 scripts/stage_profile.py job "$MODEL" "$MODULE" "$OUT/ids-1k.json" 1 > "$OUT/prompt-1k.json"
 python3 scripts/stage_profile.py job "$MODEL" "$MODULE" "$IDS_10K" 1 > "$OUT/prompt-10k.json"
 
 # 1. Family rates, two processes.
@@ -94,25 +101,27 @@ for n in 1 2; do
   python3 scripts/stage_profile.py families "$OUT/families-$n.log"
 done
 
-# 2. Plain steps at 10K and 100K.
-for size in 10k 100k; do
+# 2. Plain steps at 10K, 50K and 100K.
+for size in 10k 50k 100k; do
   LWIE_STEP_PROFILE=alternate target/release/examples/benchmark < "$OUT/decode-$size.json" > "$OUT/decode-$size.out" 2> "$OUT/decode-$size.log"
   python3 scripts/stage_profile.py decode "$OUT/decode-$size.log"
 done
 
-# 3. The 10K prompt: unprofiled, unsplit and split.
-target/release/examples/benchmark < "$OUT/prompt-10k.json" > "$OUT/prompt-10k.out"
-for mode in coarse stages; do
-  LWIE_PREFILL_PROFILE=$mode target/release/examples/benchmark < "$OUT/prompt-10k.json" > "$OUT/prompt-$mode.out" 2> "$OUT/prompt-$mode.log"
-  python3 scripts/stage_profile.py prompt "$OUT/prompt-$mode.log"
+# 3. The 1K and 10K prompts: unprofiled, unsplit and split.
+for size in 1k 10k; do
+  target/release/examples/benchmark < "$OUT/prompt-$size.json" > "$OUT/prompt-$size.out"
+  for mode in coarse stages; do
+    LWIE_PREFILL_PROFILE=$mode target/release/examples/benchmark < "$OUT/prompt-$size.json" > "$OUT/prompt-$size-$mode.out" 2> "$OUT/prompt-$size-$mode.log"
+    python3 scripts/stage_profile.py prompt "$OUT/prompt-$size-$mode.log"
+  done
 done
 ```
 
-Each benchmark process serves its request twice, before and after reset. The runs take about 8 minutes by estimate from the v0.0.1 times, of which the 100K prompts take about 4. Reserve 20 minutes with the builds.
+Each benchmark process serves its request twice, before and after reset. The runs take about 11 minutes by estimate from the v0.0.1 times, of which the 50K and 100K prompts take about 6. Reserve 25 minutes with the builds.
 
 Accept the run when these hold. Otherwise report the figure without a verdict.
 
-- `spread` of each family is at most 1%, one fifth of the 5% that separates the outcomes.
+- `spread` of each family is at most 1%, one fifth of the 5% that separates the outcomes. The tool answers `repeat` for a noisier width. Raise `LWIE_SPEC_ROUNDS` and run it again.
 - The step profile ranks the families as the family rates do, once `boundary_part` is considered.
 - The output IDs in `decode-10k.out` begin with the reference IDs of the prompt.
-- The wall time of the split prompt is within 5% of the unprofiled `prefill_end_ns - prefill_start_ns`.
+- The wall time of each split prompt is within 5% of the unprofiled `prefill_end_ns - prefill_start_ns`.

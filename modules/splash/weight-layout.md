@@ -2,7 +2,7 @@
 
 [Back to the Splash study](README.md)
 
-**Verdict: postpone, measure first.** Run the decode stage measurement in [where the time goes](baseline.md#the-first-three-measurements). Open the experiment only for a projection family that reads below 230 GB/s.
+**Verdict: postpone, measure first.** Run the decode stage measurement in [where the time goes](baseline.md#the-first-three-measurements). Open the experiment for the projection families and pass widths that read below 95% of the faster feed-forward layout.
 
 ## What Splash does
 
@@ -41,13 +41,13 @@ Both figures are estimates. The per-family rate is unknown until the stage profi
 | ID | SPLASH-07 |
 | Observation | Recurrent and attention projections read 34-byte interleaved blocks. Feed-forward tensors and the head read planes. Evidence: load loop in `native_model.rs`. Per-family rates are unmeasured. |
 | Mechanism | Separating scales from codes aligns each 32-byte code run to the loader, so one `simdgroup` iteration issues aligned vector loads. Competing explanation: the memory bus is saturated either way and the order has no effect. |
-| Prediction | If the interleaved families read below 230 GB/s, repacking brings them to the feed-forward rate. Minimum useful effect: 1.0% of plain generation time at 10K. Cost ceiling: zero additional bytes at rest, load time within 2%. |
+| Prediction | If the interleaved families read below 95% of the faster feed-forward layout at some pass width, repacking brings them to the feed-forward rate. Minimum useful effect: 1.0% of plain generation time at 10K. Cost ceiling: zero additional bytes at rest, load time within 2%. |
 | Control | Same revision with the repack feature off, clean build directory, same model file. |
 | Inputs | The 10K code prompt of the v0.0.1 report, greedy, 1,024 output tokens, plain and MTP. |
 | Invariants | Token IDs equal in greedy mode. Same reduction order per row, so logits are bit-equal. Resident memory unchanged. |
-| Falsifier | The stage profile shows the interleaved families within 5% of the feed-forward rate. Then the mechanism has nothing to recover. |
+| Falsifier | The interleaved families read within 5% of the faster feed-forward layout at every pass width. Then the mechanism has nothing to recover. |
 | Measurement | Read rate of each family in one command buffer, checked against `LWIE_STEP_PROFILE=alternate`, under the [rules fixed before the run](baseline.md#decision-rules-fixed-before-the-run). Then eight matched rounds of unprofiled generation. |
-| Decision | Analysis stage. Postponed until the stage profile exists. Reopen if a family reads below 230 GB/s, or when a 4-bit format arrives with a Qwen4 module, where planes are required. |
+| Decision | Analysis stage. Postponed until the family rates exist. Reopen for the families and widths below 95% of the faster feed-forward layout, or when a 4-bit format arrives with a Qwen4 module, where planes are required. |
 
 ## Implementation plan if the measurement opens it
 

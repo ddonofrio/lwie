@@ -22,9 +22,12 @@ def total(rows):
     return sum(ms for ms, _ in rows.values())
 
 
-def family_log(**rates):
-    return '\n'.join(f'SPEC_TIME pass=Base scope=Some({n}) n=1 median_ms=2.000 min_ms=1.990 max_ms=2.010 '
-                     f'ratio_total=NaN tfma_s=0.1 weight_gb_s={r}' for n, r in rates.items())
+def family_log(n=1, spread=0.01, **rates):
+    name = 'Base' if n == 1 else f'Table({n})'
+    half = spread  # On each side of a 2 ms median, so the range is `spread` of it.
+    return ''.join(f'SPEC_TIME pass={name} scope={scope} n={n} median_ms={ms:.3f} min_ms={ms - half:.3f} '
+                   f'max_ms={ms + half:.3f} ratio_total=NaN tfma_s=0.1 weight_gb_s={rate}\n'
+                   for scope, ms, rate in [*((f'Some({k})', 2, v) for k, v in rates.items()), ('None', 10, 250)])
 
 
 class StageProfileTests(unittest.TestCase):
@@ -56,17 +59,26 @@ class StageProfileTests(unittest.TestCase):
         for kind, share in {'weight staging': .2, 'input staging': .1, 'products': .5, 'attention': .15, 'other': .05}.items():
             self.assertAlmostEqual(split['shares'][kind], share)
 
-    def test_family_verdicts(self):
-        def verdict(recurrent, attention, forward=260):
-            log = family_log(GateUp=forward, Down=forward, Recurrent=recurrent, Attention=attention)
-            return families(log)['splash_07']
-        self.assertEqual(verdict(250, 255), 'close')
-        self.assertEqual(verdict(220, 255), 'open')
-        self.assertEqual(verdict(240, 255), 'undecided')
-        # Equal rates leave the layout nothing to recover, whatever their level.
-        self.assertEqual(verdict(220, 221, forward=225), 'close')
-        with self.assertRaises(ValueError):
-            families(family_log(GateUp=250))
+    def test_a_family_behind_at_one_width_keeps_the_question_open(self):
+        level = dict(GateUp=260, Down=250, Recurrent=255, Attention=250)
+        log = family_log(**level) + family_log(n=4, **{**level, 'Recurrent': 208})
+        report = families(log)
+        self.assertEqual(report['widths'][1]['verdict'], 'nothing to recover')
+        self.assertEqual(report['widths'][4]['behind'], ['Recurrent'])
+        # 2 ms of 10 could fall by a fifth, and the attention family by 1/26.
+        self.assertAlmostEqual(report['widths'][4]['recoverable_share'], 0.04 + 0.2 / 26)
+        self.assertEqual(report['splash_07'], 'open')
+        self.assertEqual(families(family_log(**level))['splash_07'], 'nothing to recover')
+
+    def test_noise_never_closes_a_width(self):
+        level = dict(GateUp=250, Down=250, Recurrent=250, Attention=250)
+        self.assertEqual(families(family_log(spread=0.03, **level))['splash_07'], 'repeat')
+
+    def test_a_missing_family_or_plain_step_is_refused(self):
+        level = dict(GateUp=250, Down=250, Recurrent=250, Attention=250)
+        for log in [family_log(GateUp=250), family_log(n=4, **level)]:
+            with self.assertRaises(ValueError):
+                families(log)
 
 
 if __name__ == '__main__':

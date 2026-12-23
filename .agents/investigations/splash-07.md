@@ -20,7 +20,8 @@ Raised by the Splash study [SPLASH-01](splash-01.md) for issue [#21](https://git
 
 - 2026-12-23 · Opened from the Splash study with the record written before implementation.
 - 2026-12-23 · Protocol prepared for issue #29. The decision moves from the step profile to the rate of each whole family, because command boundaries can bias stages of about 70 µs by more than the 5% margin. No device run yet.
+- 2026-12-23 · The maintainer asked that a technique is discarded only where it cannot gain, and only after looking for a better approach. The rule now covers every pass width and drops the 230 GB/s threshold.
 
 ## Next step
 
-Postponed. Run the [prepared protocol](../../modules/splash/baseline.md#commands) on `main` after issues #23, #27, #28 and #30. Its [rules](../../modules/splash/baseline.md#decision-rules-fixed-before-the-run) reject the question if every family is within 5% of the feed-forward rate, and otherwise open the experiment for a family that reads below 230 GB/s.
+Postponed. Run the [prepared protocol](../../modules/splash/baseline.md#commands) on `main` after issues #23, #27, #28 and #30. Its [rules](../../modules/splash/baseline.md#decision-rules-fixed-before-the-run) close the question only if both families read within 5% of the faster feed-forward layout at every pass width. Otherwise the experiment opens for the families and widths that fall behind.

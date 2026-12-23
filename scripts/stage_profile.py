@@ -98,26 +98,33 @@ def prompt(text):
 
 def families(text):
     """Read rates of whole families in one command buffer each, from
-    `measure_multi_position_projections_in_place`, and the SPLASH-07 verdict."""
-    rates, spans, ms = {}, {}, {}
+    `measure_multi_position_projections_in_place`, and what SPLASH-07 can
+    recover at each pass width. Width 1 is the plain step."""
+    passes = {}
     for line in text.splitlines():
-        f = fields(line) if 'SPEC_TIME pass=Base ' in line else {}
-        scope = re.fullmatch(r'Some\((\w+)\)', f.get('scope', ''))
+        f = fields(line) if re.search(r'SPEC_TIME pass=(Base|Table)\b', line) else {}
+        scope = re.fullmatch(r'Some\((\w+)\)|None', f.get('scope', ''))
         if scope:
-            name = scope[1]
-            rates[name], ms[name] = float(f['weight_gb_s']), float(f['median_ms'])
-            spans[name] = (float(f['max_ms']) - float(f['min_ms'])) / ms[name]
-    missing = {*FEED_FORWARD, *CANDIDATES} - set(rates)
-    if missing:
-        raise ValueError(f'The log lacks {sorted(missing)}')
-    forward = sum(rates[n] * ms[n] for n in FEED_FORWARD) / sum(ms[n] for n in FEED_FORWARD)
-    if all(rates[n] >= 0.95 * forward for n in CANDIDATES):
-        verdict = 'close'
-    elif any(rates[n] < 230 for n in CANDIDATES):
-        verdict = 'open'
-    else:
-        verdict = 'undecided'
-    return {'gb_s': rates, 'spread': spans, 'feed_forward_gb_s': forward, 'splash_07': verdict}
+            ms = float(f['median_ms'])
+            passes.setdefault(int(f['n']), {})[scope[1] or 'all'] = {
+                'ms': ms, 'gb_s': float(f['weight_gb_s']), 'spread': (float(f['max_ms']) - float(f['min_ms'])) / ms}
+    if 1 not in passes:
+        raise ValueError('The log lacks the plain step')
+    widths = {}
+    for n, rows in sorted(passes.items()):
+        missing = {*FEED_FORWARD, *CANDIDATES, 'all'} - set(rows)
+        if missing:
+            raise ValueError(f'Width {n} lacks {sorted(missing)}')
+        # The better feed-forward layout shows what a reordered family can reach.
+        best = max(rows[name]['gb_s'] for name in FEED_FORWARD)
+        behind = [name for name in CANDIDATES if rows[name]['gb_s'] < 0.95 * best]
+        noisy = any(rows[name]['spread'] > 0.01 for name in (*FEED_FORWARD, *CANDIDATES))
+        bound = sum(max(0, rows[name]['ms'] * (1 - rows[name]['gb_s'] / best)) for name in CANDIDATES) / rows['all']['ms']
+        widths[n] = {'families': rows, 'best_feed_forward_gb_s': best, 'behind': behind, 'recoverable_share': bound,
+                     'verdict': 'repeat' if noisy else 'open' if behind else 'nothing to recover'}
+    verdicts = [w['verdict'] for w in widths.values()]
+    overall = next((v for v in ('open', 'repeat') if v in verdicts), 'nothing to recover')
+    return {'widths': widths, 'splash_07': overall}
 
 
 def job(args):
