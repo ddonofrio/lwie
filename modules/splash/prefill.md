@@ -78,7 +78,7 @@ Speculative passes and plain decode keep their exact kernels. Int8 operands appl
 
 The prototype covers the feed-forward projections in tiles of 64 positions. Reading the code changed four points of the plan above.
 
-- **Choice at load, in one build.** `set_prefill_operands` and the module's `prefill` option select `fp16`, `fp16-packed` (02a) or `int8` (02b). One binary then serves every arm of a comparison, and CI compiles all of them. These choices replace the features `prefill-registers` and `prefill-int8`.
+- **Choice at load, in one build.** `set_prefill_operands` selects `Staged`, `Packed` (02a) or `Int8` (02b). One binary then serves every arm of a comparison, and CI compiles all of them. These choices replace the features `prefill-registers` and `prefill-int8`.
 - **Weights read in place.** For 02b, Q8_0 blocks and split planes keep each 32-input weight block at a constant row stride, so the product reads the resident bytes through a strided tensor. The gate and up projections use split planes. The down projection uses tiles of four rows and gathers eight blocks at a time in threadgroup memory.
 - **Threadgroup decode for 02a.** The kernel expands four blocks of 64 rows to FP16 in threadgroup memory. This works with any lane map and makes step 3 optional. Writing the cooperative tensor directly remains a follow-up if the barriers prove costly.
 - **Bit equality of 02a is a measurement.** The staged product receives the full input width in one call. 02a feeds it 128 inputs at a time, and the FP32 accumulation order can differ. The product-rate check reports whether the results are bit-equal. If the products or the live state differ in any bit, 02a falls under the output rule of 02b.

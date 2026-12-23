@@ -1246,8 +1246,6 @@ pub(super) fn execute(model: &mut NativeModel, tokens: &[u32], end: usize, dense
         && model.position == 0 && model.bindings.workspace.sequences() == 1;
     #[cfg(all(feature = "prefill-fp16", feature = "sampling"))]
     let single_register = single_register && model.sampling().is_none();
-    #[cfg(all(feature = "prefill-fp16", feature = "speculative"))]
-    let single_register = single_register && model.speculation.is_none();
     #[cfg(feature = "prefill-fp16")]
     let single_register_end = single_register_end(register_full_end, model.capacity(), single_register);
     let mut encoder=HybridEncoder {
