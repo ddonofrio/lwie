@@ -2,10 +2,11 @@ use lwie_qwen4_metal::dense::{Layout, Part, Weights};
 use lwie_qwen4_metal::dense_product::{prepare, Choice, DenseProducts, Kernel, Rows, Shape, MOST_ROWS};
 use lwie_qwen4_metal::files::ModelFiles;
 use lwie_qwen4_metal::gguf;
-use lwie_qwen4_metal::metal::{footprint, Device, Pipeline, View, HARDWARE};
+use lwie_qwen4_metal::metal::{footprint, Device, Pipeline, Running, View, HARDWARE};
 use lwie_qwen4_metal::output::sampler::{draw, Settings, Uniforms};
 use lwie_qwen4_metal::output::{best_of, Head, Selection, MOST_KEPT};
 use lwie_qwen4_metal::qwen4;
+use std::collections::HashMap;
 use std::error::Error;
 use std::hint::black_box;
 use std::io;
@@ -17,6 +18,7 @@ const PASSES: [usize; 5] = [1, 2, 4, 8, 16];
 const REPEATS: usize = 3;
 /// Bytes read before each command, so that the head comes from memory.
 const SCRUB: usize = 64 << 20;
+const ROUNDS: usize = 24;
 const KEEP: usize = Settings::LAUNCH.top_k;
 
 /// Reads a span and computes nothing else. A group reads 32 KiB.
@@ -44,6 +46,8 @@ enum Arm {
     /// The scores in registers, and in the matrix units, whatever the module takes.
     Registers,
     Matrix,
+    /// The scores with one choice of the screen.
+    Own(Choice),
     /// The selection alone, over scores that are already there: the tokens it
     /// keeps and the SIMD groups of its first kernel.
     Select(usize, usize),
@@ -58,6 +62,18 @@ const ARMS: [Arm; 13] = [
     Arm::Select(KEEP, 4), Arm::Select(KEEP, 2), Arm::Select(KEEP, 8), Arm::Select(MOST_KEPT, 4), Arm::Read,
 ];
 
+impl Arm {
+    fn name(self) -> String {
+        match self {
+            Self::Own(Choice { matrix, simds, parts, spread, ahead, .. }) => format!(
+                "{}-{simds}-{parts}{}{}", if matrix { "matrix" } else { "lanes" },
+                if spread { "-spread" } else { "" }, if ahead > 0 { format!("-ahead{ahead}") } else { String::new() },
+            ),
+            arm => format!("{arm:?}"),
+        }
+    }
+}
+
 struct Bench {
     device: Device,
     weights: Weights,
@@ -68,6 +84,7 @@ struct Bench {
     head: Head,
     /// By the SIMD groups of the first kernel: 2, 4 and 8.
     selections: [Selection; 3],
+    screened: HashMap<(Choice, usize), Kernel>,
     read: Pipeline,
     shape: Shape,
     hidden: View,
@@ -79,8 +96,9 @@ struct Bench {
 }
 
 impl Bench {
-    /// GPU milliseconds of one command, the read before the arm included.
-    fn command(&mut self, arm: Arm, rows: usize) -> io::Result<f64> {
+    /// GPU milliseconds of one command. The read before the arm is part of it, or
+    /// with `alone` a command of its own.
+    fn command(&mut self, arm: Arm, rows: usize, alone: bool) -> io::Result<f64> {
         let embedding = self.weights.buffer(Part::Embedding);
         let span = embedding.view(self.scrubbed, SCRUB)?;
         self.scrubbed = (self.scrubbed + SCRUB) % (embedding.length() / SCRUB * SCRUB);
@@ -88,7 +106,12 @@ impl Bench {
         // In the same command, as in a pass: a head with a command of its own takes
         // about 0.2 ms more (QWEN4-31).
         command.dispatch(&self.read, &[&span, &self.best], &[(SCRUB / 16) as u32], SCRUB / READ_BYTES);
-        command.barrier();
+        let earlier = if alone {
+            Some(std::mem::replace(&mut command, self.device.command()?).commit())
+        } else {
+            command.barrier();
+            None
+        };
         let hidden = Rows { view: &self.hidden, stride: self.shape.inputs };
         let scores = Rows { view: &self.scores, stride: self.shape.outputs };
         match arm {
@@ -98,6 +121,9 @@ impl Bench {
             Arm::Registers | Arm::Matrix => {
                 let kernel = &self.units[usize::from(matches!(arm, Arm::Matrix))][rows.ilog2() as usize];
                 kernel.encode(&mut command, self.shape, &self.matrix, hidden, Rows { view: &self.made, ..scores }, None, rows);
+            }
+            Arm::Own(choice) => {
+                self.screened[&(choice, rows)].encode(&mut command, self.shape, &self.matrix, hidden, Rows { view: &self.made, ..scores }, None, rows);
             }
             Arm::Blocks => self.selections[1].encode_blocks(&mut command, scores, None, rows),
             // The keys are those of the last selection, which any scores give.
@@ -111,13 +137,73 @@ impl Bench {
             }
         }
         let times = command.commit().wait()?;
+        earlier.map(Running::wait).transpose()?;
         Ok((times.end - times.start) * 1e3)
     }
 
-    fn visit(&mut self, arm: Arm, rows: usize) -> io::Result<f64> {
-        self.command(arm, rows)?;
-        let mut times = (0..REPEATS).map(|_| self.command(arm, rows)).collect::<io::Result<Vec<_>>>()?;
+    fn visit(&mut self, arm: Arm, rows: usize, alone: bool) -> io::Result<f64> {
+        self.command(arm, rows, alone)?;
+        let mut times = (0..REPEATS).map(|_| self.command(arm, rows, alone)).collect::<io::Result<Vec<_>>>()?;
         Ok(median(&mut times))
+    }
+
+    /// Every arm in every round, in mirrored orders. One list of times for each arm.
+    fn rounds(&mut self, arms: &[Arm], rows: usize, alone: bool, rounds: usize) -> io::Result<Vec<Vec<f64>>> {
+        let mut times = vec![Vec::new(); arms.len()];
+        for round in 0..rounds {
+            // Another arm starts each pair of rounds, and the second of a pair mirrors the first.
+            let mut order: Vec<_> = (0..arms.len()).collect();
+            order.rotate_left(round / 2 % arms.len());
+            if round % 2 == 1 {
+                order.reverse();
+            }
+            for arm in order {
+                times[arm].push(self.visit(arms[arm], rows, alone)?);
+            }
+        }
+        Ok(times)
+    }
+
+    /// Every choice of the matrix units for the product, after the read of the same
+    /// command and in a command of its own.
+    fn screen(&mut self) -> Result<(), Box<dyn Error>> {
+        let groups = [(4, 1), (4, 2), (4, 4), (8, 1), (8, 2), (8, 4), (8, 8), (16, 8), (16, 16)];
+        let choices: Vec<_> = groups.iter()
+            .flat_map(|&(simds, parts)| [Choice::units(simds, parts), Choice::units(simds, parts).spread()])
+            .filter(|choice| choice.valid(self.shape) && !(choice.spread && choice.parts == 1))
+            .collect();
+        println!("rows\torder\tarm\tms\tleast\tmost\tagainst_module\tleast\tmost");
+        for rows in [4, 8, 16] {
+            let choices: Vec<_> = choices.iter().copied().filter(|choice| choice.fits(rows)).collect();
+            for &choice in &choices {
+                self.screened.insert((choice, rows), Kernel::new(&self.device, self.shape, choice, rows, false)?);
+            }
+            // `Matrix` repeats the choice of the module, for the noise.
+            let arms: Vec<_> = [Arm::Nothing, Arm::Scores, Arm::Matrix].into_iter().chain(choices.into_iter().map(Arm::Own)).collect();
+            for alone in [false, true] {
+                let mut times = self.rounds(&arms, rows, alone, ROUNDS)?;
+                if alone {
+                    // The read has a command of its own, and there is nothing to take off.
+                    times[0].fill(0.0);
+                }
+                print(&format!("{rows}\t{}", if alone { "alone" } else { "after" }), &arms, times);
+            }
+        }
+        Ok(())
+    }
+}
+
+/// One line for each arm. `arms` starts with `Nothing` and the arm to compare with.
+fn print(name: &str, arms: &[Arm], times: Vec<Vec<f64>>) {
+    let (nothing, first) = (times[0].clone(), times[1].clone());
+    for (arm, mut times) in arms.iter().zip(times) {
+        times.iter_mut().zip(&nothing).for_each(|(time, nothing)| *time -= nothing);
+        let mut differences: Vec<_> = times.iter().zip(first.iter().zip(&nothing)).map(|(time, (first, nothing))| time - (first - nothing)).collect();
+        let (difference, time) = (median(&mut differences), median(&mut times));
+        println!(
+            "{name}\t{}\t{time:.4}\t{:.4}\t{:.4}\t{difference:+.4}\t{:+.4}\t{:+.4}", arm.name(),
+            times[0], times[times.len() - 1], differences[0], differences[differences.len() - 1],
+        );
     }
 }
 
@@ -139,14 +225,11 @@ fn on_the_host(mut work: impl FnMut()) -> f64 {
 
 pub fn main() -> Result<(), Box<dyn Error>> {
     let arguments: Vec<_> = std::env::args().skip(1).collect();
-    let (path, rounds) = match arguments.as_slice() {
-        [path] => (path, 24),
-        [path, rounds] => (path, rounds.parse::<usize>()?),
-        _ => return Err("Pass the first file of the model and optionally the rounds".into()),
+    let (path, screen) = match arguments.as_slice() {
+        [path] => (path, false),
+        [path, mode] if mode == "screen" => (path, true),
+        _ => return Err("Pass the first file of the model and optionally the word screen".into()),
     };
-    if rounds == 0 {
-        return Err("The timing needs at least one round".into());
-    }
     let directory = gguf::open(Path::new(path))?;
     let model = qwen4::bind(&directory)?;
     let (device, files) = (Device::open()?, ModelFiles::open(&directory)?);
@@ -174,6 +257,7 @@ pub fn main() -> Result<(), Box<dyn Error>> {
         products: DenseProducts::new(&device, &[(shape, false)])?,
         units: [compile(false)?, compile(true)?],
         head: Head::new(&device, shape, MOST_ROWS)?,
+        screened: HashMap::new(),
         selections: [
             Selection::compile(&device, shape.outputs, MOST_ROWS, 2)?,
             Selection::compile(&device, shape.outputs, MOST_ROWS, 4)?,
@@ -190,37 +274,20 @@ pub fn main() -> Result<(), Box<dyn Error>> {
         weights,
     };
     // Real scores for the selection alone, and its keys for `Tokens`.
-    bench.command(Arm::Scores, MOST_ROWS)?;
+    bench.command(Arm::Scores, MOST_ROWS, false)?;
     for row in 0..MOST_ROWS {
         // SAFETY: the command has ended, and nothing uses either buffer.
         unsafe { bench.scores.write(row * shape.outputs, &bench.head.scores(row)) };
     }
-    bench.command(Arm::Blocks, MOST_ROWS)?;
+    bench.command(Arm::Blocks, MOST_ROWS, false)?;
+    if screen {
+        return bench.screen();
+    }
 
     println!("rows\tarm\tms\tleast\tmost\tagainst_head\tleast\tmost");
     for rows in PASSES {
-        let mut times = vec![Vec::new(); ARMS.len()];
-        for round in 0..rounds {
-            // Another arm starts each pair of rounds, and the second of a pair mirrors the first.
-            let mut order: Vec<_> = (0..ARMS.len()).collect();
-            order.rotate_left(round / 2 % ARMS.len());
-            if round % 2 == 1 {
-                order.reverse();
-            }
-            for arm in order {
-                times[arm].push(bench.visit(ARMS[arm], rows)?);
-            }
-        }
-        let (nothing, head) = (times[0].clone(), times[1].clone());
-        for (arm, mut times) in ARMS.iter().zip(times) {
-            times.iter_mut().zip(&nothing).for_each(|(time, nothing)| *time -= nothing);
-            let mut differences: Vec<_> = times.iter().zip(head.iter().zip(&nothing)).map(|(time, (head, nothing))| time - (head - nothing)).collect();
-            let (difference, time) = (median(&mut differences), median(&mut times));
-            println!(
-                "{rows}\t{arm:?}\t{time:.4}\t{:.4}\t{:.4}\t{difference:+.4}\t{:+.4}\t{:+.4}",
-                times[0], times[times.len() - 1], differences[0], differences[differences.len() - 1],
-            );
-        }
+        let times = bench.rounds(&ARMS, rows, false, ROUNDS)?;
+        print(&format!("{rows}"), &ARMS, times);
     }
 
     // SAFETY: every command has ended.

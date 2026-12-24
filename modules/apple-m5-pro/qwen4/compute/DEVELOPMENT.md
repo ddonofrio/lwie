@@ -83,9 +83,10 @@ cargo run --release --locked --example dense_time -- MODEL-00001-of-00002.gguf s
 cargo run --release --locked --example dense_time -- MODEL-00001-of-00002.gguf chain > chain.tsv
 cargo run --release --locked --example dense_time -- MODEL-00001-of-00002.gguf time > time.tsv
 cargo run --release --locked --example dense_time -- MODEL-00001-of-00002.gguf head > head.tsv
+cargo run --release --locked --example dense_time -- MODEL-00001-of-00002.gguf head-after > head-after.tsv
 ```
 
-`screen` runs every valid choice for each shape of matrix in two rounds, and holds the weights twice, 5 GB. `chain` does the same in four rounds for the choices over rows of f32, each product waiting for the one before, and the choices of the module come from it. `head` compares the head alone, twice, in parts and after other products. `time` runs the choices of the module in 12 rounds, for each shape, for the projections that Splash's profile counts and for the whole pass. In `free` the products of a command run at once. In `chain` each waits for the one before. `best` and `again` are the same kernels, so their difference is the noise, and `read` only reads the bytes. A number after the mode sets the rounds, and in `screen` and `chain` the start of a name after it, such as `Q5_K`, times only those matrices. The columns are the median, least and most milliseconds, the same for the difference with `best` round by round, and the rate.
+`screen` runs every valid choice for each shape of matrix in two rounds, and holds the weights twice, 5 GB. `chain` does the same in four rounds for the choices over rows of f32, each product waiting for the one before, and the choices of the module come from it. `head` compares the head alone, twice, in parts and after other products. `head-after` compares kernels of the head behind the projections at 4, 8 and 16 rows. `time` runs the choices of the module in 12 rounds, for each shape, for the projections that Splash's profile counts and for the whole pass. In `free` the products of a command run at once. In `chain` each waits for the one before. `best` and `again` are the same kernels, so their difference is the noise, and `read` only reads the bytes. A number after the mode sets the rounds, and in `screen` and `chain` the start of a name after it, such as `Q5_K`, times only those matrices. The columns are the median, least and most milliseconds, the same for the difference with `best` round by round, and the rate.
 
 ## Time the chain of a block
 
@@ -123,6 +124,8 @@ cargo run --release --locked --example head_time -- MODEL-00001-of-00002.gguf > 
 ```
 
 `Head` is the product with its selection and `Again` repeats it, so their difference is the noise. `Scores` is the product alone, and `Registers` and `Matrix` are the product in one unit. `Blocks` and `Tokens` are the two kernels of the selection apart, `Select(keep, simds)` both together, with the tokens it keeps and the SIMD groups of its first kernel, and `Read` only reads the bytes. Every command first reads 64 MB, because a head with a command of its own takes longer than one after other work. `Nothing` is that read alone, and each time is what the arm adds to it in the same round. The columns are the median, least and most milliseconds and the same for the difference with `Head`, round by round. The last lines give the time of the sampler and of the slow path on the CPU.
+
+With the word `screen` at the end, the program times the product with every choice of the matrix units at 4, 8 and 16 rows. `after` runs it behind the read of the same command, as in a pass, and `alone` in a command of its own.
 
 ## Time the expert step
 

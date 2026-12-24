@@ -69,6 +69,7 @@ Arms that lost or gained little, each against the best of the same shape and row
 
 - 2026-12-24 · The largest errors were values whose terms cancel. In one of them the f32 reference was further from an f64 sum than the kernel. The check now compares with f64 sums and bounds each rounded value by the sizes of its own terms. All 140 comparisons pass for the choices of the module, for lanes and for matrix units, and all 140 fail for matrices in the order of the file.
 - 2026-12-24 · Screened free and in a chain, then chosen from the chain, since most products of a pass wait. Q8_0 2,048 to 8,192 is the exception: its best kernel in a chain was 20% slower at once with others, so it takes one that loses up to 5% in a chain. `dense` and the tests pass again with the final choices.
+- 2026-12-24 · Two threads timed the head behind other work. The kernel chosen alone for 8 and 16 rows is 0.35 to 0.5 ms slower there, so the choice is now the one that is fast behind a wait. The [table](../../modules/apple-m5-pro/qwen4/dense-products.md#the-head) has every arm.
 
 ## Next step
 
