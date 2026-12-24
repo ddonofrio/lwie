@@ -55,6 +55,31 @@ The default is `Recent`: the expert used longest ago leaves. A policy is a [`Rep
 
 With `Recent`, a store that shrank and grew reads what a store of its final size reads, from the load that fills its last slot on.
 
+## The expert step
+
+[`ExpertStep`](compute/src/expert_step/device.rs) takes the mixed rows of a block and adds the outputs of its experts into the streams. Journal entry [QWEN4-36](../../../.agents/investigations/qwen4-36.md). It has not run on a Mac yet. The device runs three dispatches, encoded before the routes are known:
+
+1. `route` multiplies the router, chooses the best 8 experts of each row, the lower number first among equals, and looks their slots up in the table. It writes the size of the next two dispatches and a record for the host.
+2. `step_in` multiplies gate and up of every expert, the shared one too.
+3. `step_out` multiplies down and adds the rows, best expert first and the shared one last.
+
+A missing expert is handled in one of two ways:
+
+| Mechanism | What happens |
+| --- | --- |
+| `Spin` | The threadgroups of a missing expert wait in `step_in` for a memory cell while the others compute. The host follows the records, reads the expert into the staging memory and writes the cell. The threadgroups convert the expert into its slot, name it in the table and go on. A block that misses nothing never waits for the host |
+| `HostStep` | The host waits for each route. The resident experts run meanwhile, and the missing ones in a command that the host commits after the read |
+
+`Spin` needs a memory scope that Metal's public headers leave out. So a new step first checks that a running kernel sees what the host writes, and takes `HostStep` if it does not. `mechanism` and `reason` tell which one and why. A wait that reaches its bound loses the whole pass. `Finished::stalled` says so, and the caller runs the pass again with `HostStep`.
+
+```text
+chain = begin(pass, mechanism)
+for each block: encode(chain, store, block, matrices, operands)   a barrier before and after
+finished = finish(chain, store)
+```
+
+`chain.command()` takes the rest of the pass. The caller never calls `serve`, because the step does. The router and the three matrices of the shared expert stay in the order of the file: `prepare` of the [dense products](dense-products.md) must not get them.
+
 ## Counters
 
 `counters()` gives the experts routed, read and replaced, the loads that waited, the bytes read and the added time of the reads. `serve` also returns the time of each read, and the total with the conversion apart. The first fill is not counted.

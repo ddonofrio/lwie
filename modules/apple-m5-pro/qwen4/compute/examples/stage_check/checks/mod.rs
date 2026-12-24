@@ -1,6 +1,7 @@
 mod dense_product;
 mod attention;
 mod embedding;
+mod expert_step;
 mod experts;
 mod recurrent;
 mod ngram;
@@ -8,6 +9,7 @@ mod stream_mix;
 
 use lwie_qwen4_metal::check::Report;
 use lwie_qwen4_metal::dense::{Layout, Weights};
+use lwie_qwen4_metal::expert_step::Mechanism;
 use lwie_qwen4_metal::files::ModelFiles;
 use lwie_qwen4_metal::metal::Device;
 use lwie_qwen4_metal::qwen4::{self, ModelLayout};
@@ -40,12 +42,14 @@ const CHECKS: &[(&str, Build)] = &[
     ("attention-zeros", |setup| attention::check(setup, true)),
     ("embedding", |setup| embedding::check(setup, false)),
     ("embedding-zeros", |setup| embedding::check(setup, true)),
+    ("expert-store", experts::check),
+    ("expert-step", |setup| expert_step::check(setup, Mechanism::Spin)),
+    ("expert-host-step", |setup| expert_step::check(setup, Mechanism::HostStep)),
     ("dense", |setup| dense_product::check(setup, dense_product::Kind::Best)),
     ("dense-registers", |setup| dense_product::check(setup, dense_product::Kind::Registers)),
     ("dense-matrix", |setup| dense_product::check(setup, dense_product::Kind::Matrix)),
     // Matrices in the order of the file. This check has to fail.
     ("dense-unprepared", |setup| dense_product::check(setup, dense_product::Kind::Unprepared)),
-    ("expert-store", experts::check),
     ("recurrent", |setup| recurrent::check(setup, false)),
     // Reads the products of the row before. This check has to fail.
     ("recurrent-late", |setup| recurrent::check(setup, true)),

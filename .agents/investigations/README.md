@@ -124,3 +124,4 @@ Entries dated before 23 December 2026 were backfilled from the repository at `ea
 | [QWEN4-34](qwen4-34.md) | How fast can the rows of a pass attend over int8 keys and values without a step that joins partial sums? | Open | Qwen4-35B-A3B on Apple M5 Pro, up to 2,051 tokens |
 | [QWEN4-37](qwen4-37.md) | Do the n-gram rows arrive before the pass that needs them, and how large a cache do they need? | Open | Qwen4-35B-A3B UD-IQ4_XS, n-gram stage on Apple M5 Pro |
 | [QWEN4-32](qwen4-32.md) | Does a block run faster as few fused dispatches than as many small ones? | Open | Qwen4-35B-A3B UD-IQ4_XS, the dense part of the 40 blocks |
+| [QWEN4-36](qwen4-36.md) | Can the device run the expert step without waiting for the host? | Open | Expert step of Qwen4-35B-A3B, 40 blocks as a chain |

@@ -66,6 +66,8 @@ The mixes have four in the same way: `mixes`, `mixes-registers`, `mixes-matrix`,
 
 `attention` runs a text through passes of 1 to 16 rows, some of them trees with wrong guesses. It takes at most 2,051 tokens in a sequence.
 
+The expert step has two checks, `expert-step` with the kernels that wait and `expert-host-step`. Both use a store of few slots, so that most passes miss experts. They list every row whose experts differ, with both scores, and fail if those do not tie.
+
 To add a check, write a module in [the folder of the checks](examples/stage_check/checks/mod.rs) and list it in `CHECKS`.
 
 ## Time the dense products
@@ -105,6 +107,16 @@ cargo run --release --locked --example block_chain -- MODEL-00001-of-00002.gguf 
 ```
 
 `mixes` runs the choices for each half of a mix over the 80 mixes of the blocks. `chain` runs the dense part of the 40 blocks as [the journal entry](../../../../.agents/investigations/qwen4-32.md) cuts it. It first prints how far the last row of each cut is from that of `fused`. A large difference means that a cut computes something else. The last lines give the time of a wait.
+
+## Time the expert step
+
+[The program](examples/expert_step_time/main.rs) runs the 40 blocks as a chain over [recorded routes](../routing.md#input). Stop Splash and `lwied` first, and leave the machine idle.
+
+```sh
+cargo run --release --locked --example expert_step_time -- MODEL-00001-of-00002.gguf CODE-1 PROSE-1 CODE-2 PROSE-2 --prompts 125,90,120,103
+```
+
+It prints two tables, with every expert in memory and with the misses of two sizes of store. [QWEN4-36](../../../../.agents/investigations/qwen4-36.md) explains the arms. The first part holds two stores of 3,200 slots, 11 GB. The second fills up to 9,026, 15.4 GB.
 
 ## Measure the memory plan
 
