@@ -10,7 +10,7 @@ use lwie_qwen4_metal::qwen4::{self, LAYERS};
 use lwie_qwen4_metal::gguf;
 use std::{error::Error, fs, io, path::Path};
 
-/// Tokens that the store leaves room for.
+/// Tokens that the first store leaves room for. It shrinks for a longer text.
 const CONTEXT: u64 = 4096;
 /// Passes at the start of a visit that no figure counts.
 const FIRST: usize = 8;

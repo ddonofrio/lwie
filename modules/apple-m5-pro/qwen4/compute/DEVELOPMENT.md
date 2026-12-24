@@ -122,6 +122,23 @@ cargo run --release --locked --example attention_time -- 6 1000 2000 4000 8000 3
 
 [The tests of the choice](tests/choice.rs) leave out a full context, which allocates 1.5 GB. Run it on the Mac mini with `cargo test --release --locked --test choice -- --ignored`.
 
+## Time a long context
+
+[The program](examples/long_context/time.rs) reads a text of the real model in passes of 16 tokens and stops at each length of `--at`. There it times passes of 1 and 8 rows, whole and then part by part. Run the stage check of the attention first, and leave the machine idle.
+
+```sh
+cargo run --release --locked --example long_context -- MODEL-00001-of-00002.gguf SEQUENCES --at 1000,32000,100000 > long.tsv
+```
+
+| Line | Columns |
+| --- | --- |
+| `room` | The tokens of the text when the store changed its size, its slots before and after, the milliseconds of the change, and the missing experts in the 256 tokens before and after it |
+| `pass` | The tokens before the visit, the visit, the rows, the median milliseconds in all and on the device, and the mean missing experts and waits |
+| `part` | The same visit with every part in its own command. `Choice` is the scores and the choice of blocks, and `Attention` the store and the reads |
+| `memory` | The tokens, the slots and the footprint of the process |
+
+After the last length a new text starts, so the store grows back and its passes are timed again. Every timed pass keeps its rows, so the text needs 2,304 tokens past the last length. [The tests of long texts](tests/long.rs) compare with the scalar reference only in a release build: `cargo test --release --locked --test long -- --ignored`.
+
 ## Time the head
 
 [The program](examples/head_time/run.rs) times the head on the real matrix. Stop Splash and `lwied` first, and leave the machine idle.

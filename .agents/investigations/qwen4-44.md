@@ -4,7 +4,7 @@
 
 ## Reason
 
-[Issue #92](https://github.com/ddonofrio/lwie/issues/92) adds long contexts to the first Qwen4 version. This entry covers the choice of blocks and the attention over them. The memory that the expert store hands to keys and values joins it when the store and the prompt route exist.
+[Issue #92](https://github.com/ddonofrio/lwie/issues/92) adds long contexts to the first Qwen4 version. This entry covers the choice of blocks and the attention over them. It also covers the memory that the expert store hands to keys and values.
 
 ## Explanation
 
@@ -36,6 +36,8 @@
 
 - 2026-12-24 · Reviewed by reading, before any run on a Mac. The short form got its read of whole pages back, with the read in fours as an arm.
 - 2026-12-24 · Took in the attention of QWEN4-34 as it runs on the CI, whose GPU refuses groups of 1,024 threads for it. The long form and the choice now fall back to 512 and 256 threads. The emulation chooses exactly in each size. The timing fixes 1,024 for the attention.
+
+- 2026-12-24 · The engine takes the choice into its passes and moves memory between the experts and the texts. The size of the store at each length is tested on the CPU. The passes themselves have only been type-checked, and [the program for the whole engine](../../modules/apple-m5-pro/qwen4/compute/examples/long_context/time.rs) has not run.
 
 ## Next step
 

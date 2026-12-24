@@ -3,8 +3,8 @@
 #[path = "fixtures/small.rs"]
 mod small;
 
-use lwie_qwen4_metal::attention::ATTENDED;
 use lwie_qwen4_metal::engine::Tree;
+use lwie_qwen4_metal::memory::CONTEXT;
 use lwie_qwen4_metal::ngram::store::{Window, END_TOKEN};
 
 /// Two branches from the first row, one of them with a branch of its own, and a
@@ -45,9 +45,10 @@ fn a_pass_without_a_place_for_its_rows_is_refused() {
     assert!(new(0, &[Some(0)]).is_err());
     assert!(new(0, &[None, Some(2), Some(0)]).is_err());
     assert!(Tree::new(0, Window::START, &[5, 5], &[None]).is_err());
-    // The length of the longest path counts, not the number of rows.
-    assert!(new(ATTENDED - 2, &[None, Some(0), Some(0), Some(0)]).is_ok());
-    assert!(new(ATTENDED - 2, &[None, Some(0), Some(1)]).is_err());
+    // Every row takes a place, also beside another one.
+    let context = CONTEXT as u32;
+    assert!(new(context - 4, &[None, Some(0), Some(0), Some(0)]).is_ok());
+    assert!(new(context - 3, &[None, Some(0), Some(0), Some(0)]).is_err());
 }
 
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
