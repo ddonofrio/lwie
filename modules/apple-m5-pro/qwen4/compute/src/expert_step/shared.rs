@@ -166,7 +166,7 @@ mod tests {
 
     #[test]
     fn the_structures_have_the_words_of_the_source() {
-        // 18 + 5 + 16 + 128 words come before the slots of the missing experts.
+        // 27 + 6 + 32 + 128 words come before the slots of the missing experts.
         assert_eq!(offset_of!(Step, slot), 193 * 4);
         assert_eq!(offset_of!(Step, tile), (193 + 128) * 4);
         assert_eq!(size_of::<Step>(), (193 + 128 + 130 * 4 + 3 * 144 + 128 + 130 * 33) * 4);
