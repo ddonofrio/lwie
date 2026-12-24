@@ -11,6 +11,8 @@ use std::collections::BTreeSet;
 
 /// Read-ahead depths reported: how many absent experts a block reads for the next one.
 pub const DEPTHS: [usize; 4] = [1, 2, 4, 8];
+/// Score leads that a guess may need before it is read ahead.
+pub const LEADS: [f32; 5] = [0.0, 0.25, 0.5, 1.0, 1.5];
 /// Parts of each session that are counted apart, to show how much the result varies.
 pub const PARTS: usize = 4;
 
@@ -105,6 +107,9 @@ impl Replay {
 
 const NEVER: u64 = u64::MAX;
 
+/// Tokens in which a miss loses half its weight when a policy chooses between two.
+pub const WINDOW: f64 = 32.0;
+
 /// Which experts stay in the slots.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Policy {
@@ -115,6 +120,9 @@ pub enum Policy {
     /// The expert with the fewest uses leaves. A use loses half its value every
     /// so many tokens. The counts include experts that are not in a slot.
     Frequent(f64),
+    /// Follows `Recent` or `Frequent`, whichever would have missed less in the
+    /// last [`WINDOW`] tokens. Both run beside the store on expert numbers only.
+    Switching(f64),
     /// These experts stay for good, and any other is read at every load.
     Fixed(Vec<usize>),
     /// The expert whose next use is furthest away leaves, and one whose next
@@ -137,6 +145,9 @@ pub struct Outcome {
     pub other_reads: u64,
     /// For each of [`DEPTHS`], when the sessions hold predictions.
     pub ahead: Option<[Ahead; DEPTHS.len()]>,
+    /// The same for the likeliest absent expert alone, read only when its score
+    /// leads the ninth of its row by each of [`LEADS`].
+    pub sure: Option<[Ahead; LEADS.len()]>,
 }
 
 /// What reading some absent experts of the next block ahead gives, if every
@@ -159,13 +170,19 @@ impl Outcome {
 /// Runs a policy over a replay. A load may need no more experts than `slots`.
 pub fn run(replay: &Replay, sessions: &[Session], policy: &Policy, slots: usize) -> Outcome {
     assert!(slots >= replay.widest(), "{slots} slots cannot hold a load of {} experts", replay.widest());
+    let frequent = |half_life: f64| {
+        assert!(half_life > 0.0, "a half-life is a positive number of tokens");
+        Ordered::new(slots, Rank::Frequent { half_life, scores: vec![None; KEYS] })
+    };
     let mut store: Box<dyn Store> = match policy {
         Policy::Adaptive => Box::new(Adaptive::new(slots)),
         Policy::Recent => Box::new(Ordered::new(slots, Rank::Recent)),
-        Policy::Frequent(half_life) => {
-            assert!(*half_life > 0.0, "a half-life is a positive number of tokens");
-            Box::new(Ordered::new(slots, Rank::Frequent { half_life: *half_life, scores: vec![None; KEYS] }))
-        }
+        Policy::Frequent(half_life) => Box::new(frequent(*half_life)),
+        Policy::Switching(half_life) => Box::new(Switching {
+            sides: [Ordered::new(slots, Rank::Recent), frequent(*half_life)],
+            misses: [0.0; 2],
+            store: Ordered::new(slots, Rank::Recent),
+        }),
         Policy::Fixed(set) => {
             let mut held = vec![false; KEYS];
             set.iter().take(slots).for_each(|&key| held[key] = true);
@@ -177,16 +194,17 @@ pub fn run(replay: &Replay, sessions: &[Session], policy: &Policy, slots: usize)
     let mut outcome = Outcome {
         parts: vec![(0, 0); sessions.len() * PARTS],
         ahead: predicted.then(Default::default),
+        sure: predicted.then(Default::default),
         ..Outcome::default()
     };
-    let (mut missed, mut previous) = (Vec::new(), Vec::new());
+    let mut missed = Vec::new();
     for (index, load) in replay.loads.iter().enumerate() {
         let session = &sessions[load.session];
         let mut candidates = Vec::new();
         if load.counted && load.block > 0 && predicted {
             // The block before filled its slots, and this load has not begun.
             candidates = ranking(session, load);
-            candidates.retain(|&key| !store.holds(key));
+            candidates.retain(|&(key, _)| !store.holds(key));
         }
         missed.clear();
         store.load(index, load, &replay.uses[load.uses.clone()], &mut missed);
@@ -204,13 +222,18 @@ pub fn run(replay: &Replay, sessions: &[Session], policy: &Policy, slots: usize)
         outcome.uses += load.uses.len() as u64;
         outcome.misses += missed.len() as u64;
         outcome.waits += u64::from(!missed.is_empty());
-        for (ahead, depth) in outcome.ahead.iter_mut().flatten().zip(DEPTHS) {
-            previous.clear();
-            previous.extend(candidates.iter().take(depth));
-            let right = previous.iter().filter(|key| missed.contains(key)).count();
-            ahead.reads += previous.len() as u64;
+        let read = |ahead: &mut Ahead, guesses: &[(u32, f32)]| {
+            let right = guesses.iter().filter(|(key, _)| missed.contains(key)).count();
+            ahead.reads += guesses.len() as u64;
             ahead.right += right as u64;
             ahead.waits += u64::from(right < missed.len());
+        };
+        for (ahead, depth) in outcome.ahead.iter_mut().flatten().zip(DEPTHS) {
+            read(ahead, &candidates[..depth.min(candidates.len())]);
+        }
+        for (ahead, least) in outcome.sure.iter_mut().flatten().zip(LEADS) {
+            let sure = candidates.first().is_some_and(|(_, lead)| *lead >= least);
+            read(ahead, &candidates[..usize::from(sure)]);
         }
     }
     outcome
@@ -218,23 +241,25 @@ pub fn run(replay: &Replay, sessions: &[Session], policy: &Policy, slots: usize)
 
 /// The experts that the block before predicts for this load, the likeliest
 /// first: the routing weights of each row's best 8, added over the rows, as
-/// Splash ranks them (`ExpertStore.cpp`, `predictedExperts`).
-fn ranking(session: &Session, load: &Load) -> Vec<u32> {
-    let mut sums = Vec::<(u32, f32)>::new();
+/// Splash ranks them (`ExpertStore.cpp`, `predictedExperts`). Each comes with
+/// the most that its score leads the ninth of a row.
+fn ranking(session: &Session, load: &Load) -> Vec<(u32, f32)> {
+    let mut sums = Vec::<(u32, f32, f32)>::new();
     for token in load.token..load.token + load.rows {
         let Some((experts, scores)) = session.predicted(token, load.block - 1) else { continue };
         let weights: Vec<_> = scores[..USED].iter().map(|score| (score - scores[0]).exp()).collect();
         let total: f32 = weights.iter().sum();
-        for (&expert, weight) in experts.iter().zip(&weights) {
+        for ((&expert, weight), score) in experts.iter().zip(&weights).zip(scores) {
+            let lead = score - scores[USED];
             let key = (load.block * EXPERTS + usize::from(expert)) as u32;
-            match sums.iter_mut().find(|(other, _)| *other == key) {
-                Some((_, sum)) => *sum += weight / total,
-                None => sums.push((key, weight / total)),
+            match sums.iter_mut().find(|(other, ..)| *other == key) {
+                Some((_, sum, most)) => (*sum, *most) = (*sum + weight / total, most.max(lead)),
+                None => sums.push((key, weight / total, lead)),
             }
         }
     }
     sums.sort_by(|a, b| b.1.total_cmp(&a.1));
-    sums.into_iter().map(|(key, _)| key).collect()
+    sums.into_iter().map(|(key, _, lead)| (key, lead)).collect()
 }
 
 trait Store {
@@ -285,6 +310,14 @@ impl Store for Ordered {
     }
 
     fn load(&mut self, index: usize, load: &Load, uses: &[Use], missed: &mut Vec<u32>) {
+        self.follow(index, load, uses, missed, None);
+    }
+}
+
+impl Ordered {
+    /// A load that evicts no expert that `kept` holds. `kept` has as many
+    /// slots and the experts of this load.
+    fn follow(&mut self, index: usize, load: &Load, uses: &[Use], missed: &mut Vec<u32>, kept: Option<&Ordered>) {
         // The experts of the load leave the order, so none of them can be evicted.
         for one in uses {
             match self.held[one.key as usize] {
@@ -293,8 +326,11 @@ impl Store for Ordered {
             }
         }
         while self.order.len() + uses.len() > self.slots {
-            let (_, key) = self.order.pop_first().expect("the load fits in the slots");
-            self.held[key as usize] = None;
+            // The first to leave that the followed store, if any, does not hold either.
+            let leaving = self.order.iter().find(|(_, key)| kept.is_none_or(|kept| !kept.holds(*key)));
+            let leaving = *leaving.expect("the load fits in the slots");
+            self.order.remove(&leaving);
+            self.held[leaving.1 as usize] = None;
         }
         for (at, one) in uses.iter().enumerate() {
             let rank = match &mut self.rank {
@@ -312,6 +348,31 @@ impl Store for Ordered {
             self.held[one.key as usize] = Some(rank);
             self.order.insert((rank, one.key));
         }
+    }
+}
+
+/// Two policies that hold no experts, and the store that follows the better one.
+struct Switching {
+    sides: [Ordered; 2],
+    /// Misses of each side, the old ones faded.
+    misses: [f64; 2],
+    store: Ordered,
+}
+
+impl Store for Switching {
+    fn holds(&self, key: u32) -> bool {
+        self.store.holds(key)
+    }
+
+    fn load(&mut self, index: usize, load: &Load, uses: &[Use], missed: &mut Vec<u32>) {
+        let fade = (-(load.rows as f64) / BLOCKS as f64 / WINDOW).exp2();
+        for (side, misses) in self.sides.iter_mut().zip(&mut self.misses) {
+            let mut missed = Vec::new();
+            side.load(index, load, uses, &mut missed);
+            *misses = *misses * fade + missed.len() as f64;
+        }
+        let better = &self.sides[usize::from(self.misses[1] < self.misses[0])];
+        self.store.follow(index, load, uses, missed, Some(better));
     }
 }
 
