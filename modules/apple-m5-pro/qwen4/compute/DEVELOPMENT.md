@@ -68,7 +68,7 @@ The mixes have four in the same way: `mixes`, `mixes-registers`, `mixes-matrix`,
 
 `output` runs the head and its selection over every row, in passes of the same sizes. The selection has to equal a full sort of the kernel's own scores. The program prints each place where it differs from the scalar scores, with both scores, because tokens closer than the error of the product can swap. It also prints the overlap of the odds. `output-unprepared` has to fail.
 
-`attention` runs a text through passes of 1 to 16 rows, some of them trees with wrong guesses. It takes at most 2,051 tokens in a sequence.
+`attention` runs a text through passes of 1 to 16 rows, some of them trees with wrong guesses. Past 2,051 tokens it also compares the positions that each row attends to, and prints how many choices change because the index keys are in BF16. Give it sequences of 3,000 to 8,000 tokens for that.
 
 The expert step has three checks: `expert-step` with the kernels that wait, `expert-guesses` with the guesses for reading ahead as well, and `expert-host-step`. All use a store of few slots, so that most passes miss experts. They list every row whose experts differ, with both scores, and fail if those do not tie.
 
@@ -159,6 +159,14 @@ cargo run --release --locked --example plain_step -- MODEL-00001-of-00002.gguf t
 | `total mean` | The mean of `total` |
 
 `one` and `again` are the same form, so their difference is the noise. A line that begins with `#` gives the dispatches of a step, or the time of a part when each runs in a command of its own. The parts add up to more than a step.
+
+Lengths after the rounds replace the two short histories. Past 2,051 tokens it times the scores and the choice of blocks too.
+
+```sh
+cargo run --release --locked --example attention_time -- 6 1000 2000 4000 8000 32000 100000 131000
+```
+
+[The tests of the choice](tests/choice.rs) leave out a full context, which allocates 1.5 GB. Run it on the Mac mini with `cargo test --release --locked --test choice -- --ignored`.
 
 ## Measure the memory plan
 

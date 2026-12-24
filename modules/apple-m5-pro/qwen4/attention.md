@@ -2,7 +2,7 @@
 
 [Back to the module](README.md) · [QWEN4-34](../../../.agents/investigations/qwen4-34.md) · [Issue #82](https://github.com/ddonofrio/lwie/issues/82)
 
-Every fourth block of the trunk has full attention, ten in all. This note covers how their keys and values are stored and the kernels that read them while a row attends to every token, up to 2,051 of them: 512 complete blocks of four tokens and the three after them. **Nothing here has been timed yet.**
+Every fourth block of the trunk has full attention, ten in all. This note covers how their keys and values are stored and the kernels that read them. A row attends to every token up to 2,051 of them: 512 complete blocks of four tokens and the three after them. [Past that](#past-2051-tokens) it chooses 512 blocks. **Nothing here has been timed yet.**
 
 ## A pass
 
@@ -13,7 +13,7 @@ Every fourth block of the trunk has full attention, ten in all. This note covers
 | Attend | `lwie_attention` | The queries and the history | The gated rows of the 16 heads |
 | Output product, added into the streams | Issue #79 | The gated rows | The streams |
 
-The product of the index queries is needed only past 2,051 tokens, by issue #92.
+The product of the index queries is needed only past 2,051 tokens.
 
 `lwie_attention_keep` runs once for all ten blocks when the host knows which rows stay, in the draft command. It moves their keys and values to their positions, and keeps their index keys. A plain step needs it too, for the index keys. It moves nothing there.
 
@@ -53,4 +53,40 @@ Splash computes eight query heads together over a part of the history, and a sec
 
 Stored codes have to equal the reference's. So the store kernel turns off reassociation and fused products, keeps the 16 partial sums of the reference, and uses the correctly rounded division and square root. Attention itself keeps f32 and may add in another order, within 1e-5.
 
-**Index keys are rounded.** The design stores them in BF16, and the reference scores blocks with f32 keys. The two can choose different blocks when scores are close. Issue #92 has to allow for it.
+**Index keys are rounded.** The design stores them in BF16, and the reference scores blocks with f32 keys. The two can choose different blocks when scores are close. The reference's mode `Int8Bf16` rounds them too, and the choice is compared with that mode.
+
+## Past 2,051 tokens
+
+[QWEN4-44](../../../.agents/investigations/qwen4-44.md) · [Issue #92](https://github.com/ddonofrio/lwie/issues/92)
+
+A pass takes this way when one of its rows sees more than 2,051 tokens.
+
+| Step of a block | Kernel | Waits for |
+| --- | --- | --- |
+| Store, as above | `lwie_attention_store` | The products |
+| Score: the positive part of query times key, summed over the four index heads | `lwie_choice_score` | The products. It runs beside the store |
+| Choose the best 512 complete blocks, the earlier one first among equals | `lwie_choice_select` | The scores |
+| Attend to them and to the tokens after the last complete block | `lwie_attention` with `CHOSEN` | The store and the choice |
+
+So a block has one more wait than in a short context. The scores need no step before them because each group norms and rotates the queries it uses, and one group pools the keys of the blocks that the pass itself completes. The store computes those keys again for the extents.
+
+**The scores have the bits of the reference.** Two scores that differ in their last bit can change places, so another order of sums can change the choice. The kernel keeps the 16 partial sums and rounds each product. One lane holds one key in registers and scores it for eight rows.
+
+**The choice counts, it does not sort.** A score is never negative, so its bits order as the scores do. One group of 1,024 threads counts a row's scores in 4,096 bins, goes on inside the bin of the 512th score, and needs at most three turns. The list holds the blocks in the order of the text.
+
+**The attention counts places in the list, not positions.** So a row whose list holds every block gives the bits of the short form, and a row of a tree gives those of its plain step.
+
+**Extents by address.** A full context has 32 extents, more than a kernel can bind. The kernels of this way read their addresses from a list. Metal does not see such reads. The store and the scores bind the raw index keys that `lwie_attention_keep` writes, so their command waits for the one before. What stores a prompt's keys has to write them too. A command does not keep those extents alive either, so the cache has to outlive it.
+
+**Room.** The scores take 64 bytes for each block of four tokens, 2.1 MB at 131,072 tokens, and the lists 67 KB. All ten blocks share them. A prompt takes up to 64 rows at a time and four times the room for scores. The memory plan has no line for them yet.
+
+**The order of the values.** A page of 32 tokens holds the values of one dimension together. That suits a row that reads every token. A chosen block is four tokens of a page, and its values lie in every eighth part of the page's lines. With `RUN` at 4 they lie together. The timing compares both. The order is that of the stored bytes, so one has to serve short and long contexts.
+
+**The short form keeps its own read.** It reads whole pages of committed values, and the long form reads four tokens at a time. The macro `FOURS` gives the short form the other read, for the timing.
+
+### A conversation that starts again
+
+The rotations of the last 64 positions and the raw keys of the open block of four belong to the end of the sequence.
+
+- **A shorter or a new conversation in the same cache** writes rotations over places that a running pass can still read. Wait for the last command first.
+- **Going back to a token inside a block of four** leaves the raw keys of other tokens in that block. Go back to a multiple of four and run the tokens after it again. The index keys of the blocks before it stay right.

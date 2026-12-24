@@ -11,6 +11,9 @@ using namespace metal;
 //            any number that follow each other. They are all kept, so the index
 //            keys go to their places at once
 //   RING     positions whose rotations the memory holds
+//   CHOSEN   1 attends to the blocks of tokens that choice.metal lists for a row
+//   FOURS    1 reads the values in fours, as `CHOSEN` has to, and not by whole pages
+//   RUN      tokens whose values lie together for each dimension, 32 or 4
 #ifndef ZEROS
 #define ZEROS 0
 #endif
@@ -26,6 +29,15 @@ using namespace metal;
 #ifndef RING
 #define RING 64
 #endif
+#ifndef CHOSEN
+#define CHOSEN 0
+#endif
+#ifndef FOURS
+#define FOURS CHOSEN
+#endif
+#ifndef RUN
+#define RUN 32
+#endif
 
 // Stored codes have to equal those of the scalar reference, so sums keep its
 // order and every product is rounded before it is added.
@@ -36,8 +48,9 @@ constant constexpr uint HEADS = 16, KV_HEADS = 2, HEAD = 256, INDEX_HEAD = 128, 
 constant constexpr uint SHARED = HEADS / KV_HEADS;
 constant constexpr uint EXTENT = 4096, PAGE = 32, BLOCKS = EXTENT / POOL;
 constant constexpr uint ROWS = 16;
-// Every token is attended up to 512 complete blocks and three more tokens.
-constant constexpr uint ATTENDED = 2051, PAGES = (ATTENDED + PAGE - 1) / PAGE;
+// A row attends to at most 512 complete blocks and three more tokens. Up to so
+// many it attends to all of them. Its list of blocks takes `LIST` places.
+constant constexpr uint BUDGET = 512, ATTENDED = BUDGET * POOL + POOL - 1, LIST = 520, PAGES = (ATTENDED + PAGE - 1) / PAGE;
 
 // One block's part of an extent, in bytes from its start.
 constant constexpr ulong KEYS = 0, VALUES = KEYS + ulong(KV_HEADS) * EXTENT * HEAD;
@@ -45,6 +58,11 @@ constant constexpr ulong KEY_SCALES = VALUES + ulong(KV_HEADS) * EXTENT * HEAD;
 constant constexpr ulong VALUE_SCALES = KEY_SCALES + KV_HEADS * EXTENT * 4;
 constant constexpr ulong INDEX = VALUE_SCALES + KV_HEADS * EXTENT * 4;
 constant constexpr ulong REGION = INDEX + ulong(BLOCKS) * INDEX_HEAD * 2;
+
+// The extents of a sequence by their number.
+struct Extent {
+    device const uchar *bytes;
+};
 
 #if CHAIN
 struct Row {
@@ -76,13 +94,13 @@ Row row_of(constant uint *table, uint row) {
 #endif
 
 // Where a key head's token lies. Keys are contiguous for a token. Values are
-// contiguous for a dimension over the 32 tokens of a page.
+// contiguous for a dimension over `RUN` tokens.
 ulong key_at(uint token, uint dimension) {
     return ulong(token) * HEAD + dimension;
 }
 
 ulong value_at(uint token, uint dimension) {
-    return ulong(token / PAGE * HEAD + dimension) * PAGE + token % PAGE;
+    return ulong(token / RUN * HEAD + dimension) * RUN + token % RUN;
 }
 
 ulong side_at(ulong part, uint side, uint width) {
@@ -130,6 +148,24 @@ ushort bf16(float value) {
     return ushort((bits + 0x7fff + ((bits >> 16) & 1)) >> 16);
 }
 
+// The index key of the block of four tokens that ends at `position`, before it is
+// rounded. The raw keys of tokens before the pass are in `open`.
+constant constexpr uint INDEX_PART = INDEX_HEAD / LANES;
+void block_key(thread float (&own)[INDEX_PART], Row place, uint committed, uint position, device const float *open,
+               device const float *index_in, device const float *index_norm, device const float *rotations, uint lane) {
+    const uint first = position - (POOL - 1);
+    for (uint j = 0; j < INDEX_PART; ++j) {
+        float sum = 0;
+        for (uint token = first; token <= position; ++token) {
+            device const float *raw = token < committed ? open + token % POOL * INDEX_HEAD
+                                                        : index_in + place.at(token - committed) * INDEX_HEAD;
+            sum += raw[lane + LANES * j];
+        }
+        own[j] = sum * 0.25f;
+    }
+    norm_and_rotate<INDEX_PART>(own, index_norm, rotations + first % RING * 2 * PAIRS, lane);
+}
+
 // Norms, rotates and stores the rows of a pass in one attention block. A group
 // is one SIMD group with one head of a row: 16 queries, two keys, two values, and
 // the index key of the block of four tokens that the row completes. A row's keys
@@ -163,26 +199,15 @@ kernel void lwie_attention_store(device const float *queries_in [[buffer(0)]],
         if (position % POOL != POOL - 1) {
             return;
         }
-        constexpr uint M = INDEX_HEAD / LANES;
-        const uint first = position - (POOL - 1);
-        float own[M];
-        for (uint j = 0; j < M; ++j) {
-            float sum = 0;
-            for (uint token = first; token <= position; ++token) {
-                device const float *raw = token < committed ? open + token % POOL * INDEX_HEAD
-                                                            : index_in + place.at(token - committed) * INDEX_HEAD;
-                sum += raw[lane + LANES * j];
-            }
-            own[j] = sum * 0.25f;
-        }
-        norm_and_rotate<M>(own, index_norm, rotations + first % RING * 2 * PAIRS, lane);
+        float own[INDEX_PART];
+        block_key(own, place, committed, position, open, index_in, index_norm, rotations, lane);
 #if CHAIN
         device uchar *own_extent = position / EXTENT == committed / EXTENT ? extent : next_extent;
         device ushort *indexed = (device ushort *)(own_extent + block * REGION + INDEX) + position % EXTENT / POOL * INDEX_HEAD;
 #else
         device ushort *indexed = index_out + row * INDEX_HEAD;
 #endif
-        for (uint j = 0; j < M; ++j) {
+        for (uint j = 0; j < INDEX_PART; ++j) {
             indexed[lane + LANES * j] = bf16(own[j]);
         }
         return;
@@ -226,16 +251,38 @@ kernel void lwie_attention_store(device const float *queries_in [[buffer(0)]],
 }
 
 #if !CHAIN
+// One block's part of the extent that holds a token, and the token's place in it.
+struct Stored {
+    device const uchar *region;
+    uint token;
+};
+
+uint slot_of(Row place, uint committed, uint token) {
+    return token < committed ? token : committed + place.at(token - committed);
+}
+
 // Attends from each query head to every token that its row sees, and applies the
 // gate of the head. Each step divides its work by the position of a token, never
 // by the shape of the pass, so a row of a tree has the bits of a plain step.
+// With `CHOSEN` the tokens are those of the row's list of blocks, in order, and
+// they are counted in place of their positions.
 //
 //   constants: block, committed tokens, then the table of rows
-kernel void lwie_attention(device const uchar *extent [[buffer(0)]],
+kernel void lwie_attention(
+#if CHOSEN
+                           device const Extent *extents [[buffer(0)]],
+#else
+                           device const uchar *extent [[buffer(0)]],
+#endif
                            device const float *queries [[buffer(1)]],
                            device const float *queries_in [[buffer(2)]],
                            device float *output [[buffer(3)]],
+#if CHOSEN
+                           device const ushort *chosen [[buffer(4)]],
+                           constant uint *constants [[buffer(5)]],
+#else
                            constant uint *constants [[buffer(4)]],
+#endif
                            uint group [[threadgroup_position_in_grid]],
                            uint thread_index [[thread_index_in_threadgroup]],
                            uint simd [[simdgroup_index_in_threadgroup]],
@@ -248,12 +295,24 @@ kernel void lwie_attention(device const uchar *extent [[buffer(0)]],
 
     const uint row = group / (HEADS / QUERIES), head = group % (HEADS / QUERIES) * QUERIES, side = head / SHARED;
     const Row place = row_of(constants + 2, row);
-    const uint committed = constants[1], tokens = committed + place.depth + 1, pages = (tokens + PAGE - 1) / PAGE;
-    device const uchar *region = extent + constants[0] * REGION;
-    device const char *keys = (device const char *)(region + side_at(KEYS, side, HEAD));
-    device const char *values = (device const char *)(region + side_at(VALUES, side, HEAD));
-    device const float *key_scales = (device const float *)(region + side_at(KEY_SCALES, side, 4));
-    device const float *value_scales = (device const float *)(region + side_at(VALUE_SCALES, side, 4));
+    const uint committed = constants[1], seen = committed + place.depth + 1;
+    const ulong keys = side_at(KEYS, side, HEAD), values = side_at(VALUES, side, HEAD);
+    const ulong key_scales = side_at(KEY_SCALES, side, 4), value_scales = side_at(VALUE_SCALES, side, 4);
+#if CHOSEN
+    // The list ends with the block after the last complete one.
+    threadgroup ushort list[BUDGET + 1];
+    const uint taken = min(seen / POOL, BUDGET), tokens = taken * POOL + seen % POOL;
+    for (uint i = thread_index; i <= taken; i += SIMDS * LANES) {
+        list[i] = chosen[row * LIST + i];
+    }
+    #define TOKEN(index) (uint(list[(index) / POOL]) * POOL + (index) % POOL)
+    #define STORED(slot) (Stored{extents[(slot) / EXTENT].bytes + constants[0] * REGION, (slot) % EXTENT})
+#else
+    const uint tokens = seen;
+    #define TOKEN(index) (index)
+    #define STORED(slot) (Stored{extent + constants[0] * REGION, slot})
+#endif
+    const uint pages = (tokens + PAGE - 1) / PAGE;
 
     for (uint i = thread_index; i < QUERIES * HEAD; i += SIMDS * LANES) {
         ((threadgroup float *)query)[i] = queries[(row * HEADS + head) * HEAD + i];
@@ -271,8 +330,8 @@ kernel void lwie_attention(device const uchar *extent [[buffer(0)]],
         if (token >= tokens) {
             break;
         }
-        const uint slot = token < committed ? token : committed + place.at(token - committed);
-        device const char4 *key = (device const char4 *)(keys + key_at(slot, 0));
+        const Stored stored = STORED(slot_of(place, committed, TOKEN(token)));
+        device const char4 *key = (device const char4 *)(stored.region + keys + key_at(stored.token, 0));
         float4 sums[QUERIES];
         for (uint q = 0; q < QUERIES; ++q) {
             sums[q] = 0;
@@ -283,7 +342,7 @@ kernel void lwie_attention(device const uchar *extent [[buffer(0)]],
                 sums[q] = fma(codes, query[q][i], sums[q]);
             }
         }
-        const float scale = key_scales[slot] * 0.0625f;
+        const float scale = ((device const float *)(stored.region + key_scales))[stored.token] * 0.0625f;
         for (uint q = 0; q < QUERIES; ++q) {
             scores[q][turn] = ((sums[q].x + sums[q].y) + (sums[q].z + sums[q].w)) * scale;
             highest[q] = max(highest[q], scores[q][turn]);
@@ -310,11 +369,12 @@ kernel void lwie_attention(device const uchar *extent [[buffer(0)]],
         if (page >= pages) {
             break;
         }
-        const uint slot = token < committed ? token : token < tokens ? committed + place.at(token - committed) : 0;
+        const Stored stored = STORED(token < tokens ? slot_of(place, committed, TOKEN(token)) : 0);
+        const float value_scale = ((device const float *)(stored.region + value_scales))[stored.token];
         for (uint q = 0; q < QUERIES; ++q) {
             const float weight = token < tokens ? exp(scores[q][turn] - highest[q]) : 0;
             sums[q] += weight;
-            ((threadgroup float *)weights[q])[token] = weight * value_scales[slot];
+            ((threadgroup float *)weights[q])[token] = weight * value_scale;
         }
     }
     for (uint q = 0; q < QUERIES; ++q) {
@@ -334,16 +394,24 @@ kernel void lwie_attention(device const uchar *extent [[buffer(0)]],
     for (uint page = 0; page < pages; ++page) {
         const uint first = page * PAGE + part * SHARE;
         char4 codes[SHARE / 4];
+#if !FOURS
         if ((page + 1) * PAGE <= committed) {
-            device const char4 *stored = (device const char4 *)(values + value_at(first, dimension));
             for (uint i = 0; i < SHARE / 4; ++i) {
-                codes[i] = stored[i];
+                codes[i] = *(device const char4 *)(extent + constants[0] * REGION + values + value_at(first + 4 * i, dimension));
             }
-        } else {
-            for (uint i = 0; i < SHARE; ++i) {
-                const uint token = first + i;
-                const uint slot = token < committed ? token : token < tokens ? committed + place.at(token - committed) : 0;
-                codes[i / 4][i % 4] = values[value_at(slot, dimension)];
+        } else
+#endif
+        for (uint i = 0; i < SHARE / 4; ++i) {
+            // Four tokens that follow each other. The committed ones lie together.
+            const uint four = first + 4 * i, token = four < tokens ? TOKEN(four) : 0;
+            if (four + 4 <= tokens && token + 4 <= committed) {
+                const Stored stored = STORED(token);
+                codes[i] = *(device const char4 *)(stored.region + values + value_at(stored.token, dimension));
+                continue;
+            }
+            for (uint j = 0; j < 4; ++j) {
+                const Stored stored = STORED(four + j < tokens ? slot_of(place, committed, token + j) : 0);
+                codes[i][j] = ((device const char *)(stored.region + values))[value_at(stored.token, dimension)];
             }
         }
         for (uint i = 0; i < SHARE / 4; ++i) {
@@ -365,6 +433,9 @@ kernel void lwie_attention(device const uchar *extent [[buffer(0)]],
         }
     }
 }
+
+#undef TOKEN
+#undef STORED
 
 // Makes the first rows of a path committed tokens, in every attention block. The
 // first groups keep the raw index keys of the open block of four tokens and the
