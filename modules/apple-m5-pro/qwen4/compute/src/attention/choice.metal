@@ -2,10 +2,14 @@
 // choice.rs puts attention.metal before this source and compiles both in safe
 // math. ../../../attention.md holds the design, and REFERENCE.md the formulas.
 //
-//   SCORERS  SIMD groups that score one run of blocks, 4 or 8
+//   SCORERS   SIMD groups that score one run of blocks, 4 or 8
+//   COUNTERS  SIMD groups that choose the blocks of a row, 8, 16 or 32
 
 #ifndef SCORERS
 #define SCORERS 8
+#endif
+#ifndef COUNTERS
+#define COUNTERS 32
 #endif
 
 constant constexpr uint INDEX_HEADS = 4;
@@ -144,7 +148,7 @@ kernel void lwie_choice_score(device const float *index_queries [[buffer(0)]],
 
 // Lists the best 512 blocks of a row in the order of the text, the earlier block
 // first among equal scores, and after them the block of the tokens past the last
-// complete one. One group of 1,024 threads takes a row.
+// complete one. One group takes a row.
 //
 // A score is not negative, so its bits order as it does. Each turn counts the
 // scores of a band in 4,096 bins of equal width and goes on inside the bin of
@@ -156,15 +160,15 @@ kernel void lwie_choice_select(device const uint *scores [[buffer(0)]],
                                uint index [[thread_index_in_threadgroup]],
                                uint simd [[simdgroup_index_in_threadgroup]],
                                uint lane [[thread_index_in_simdgroup]]) {
-    constexpr uint THREADS = 1024, SIMD_GROUPS = THREADS / LANES, BITS = 12, BINS = 1 << BITS, SHARE = BINS / THREADS;
+    constexpr uint SIMD_GROUPS = COUNTERS, THREADS = SIMD_GROUPS * LANES, BITS = 12, BINS = 1 << BITS, SHARE = BINS / THREADS;
     threadgroup atomic_uint bins[BINS];
     threadgroup uint before[2][SIMD_GROUPS];
     threadgroup uint found[3];
     const uint complete = complete_of(choice, row);
     device ushort *list = chosen + row * LIST;
     if (complete <= BUDGET) {
-        if (index <= complete) {
-            list[index] = ushort(index);
+        for (uint i = index; i <= complete; i += THREADS) {
+            list[i] = ushort(i);
         }
         return;
     }
@@ -179,7 +183,7 @@ kernel void lwie_choice_select(device const uint *scores [[buffer(0)]],
         before[0][simd] = largest;
     }
     threadgroup_barrier(mem_flags::mem_threadgroup);
-    largest = simd_max(before[0][lane]);
+    largest = simd_max(lane < SIMD_GROUPS ? before[0][lane % SIMD_GROUPS] : 0);
 
     // The band is `low` to `low + width`. Scores above it are chosen.
     uint low = 0, width = largest, wanted = BUDGET;
@@ -207,7 +211,7 @@ kernel void lwie_choice_select(device const uint *scores [[buffer(0)]],
             before[0][simd] = all;
         }
         threadgroup_barrier(mem_flags::mem_threadgroup);
-        uint higher = simd_shuffle(simd_prefix_exclusive_sum(before[0][lane]), ushort(simd)) + simd_prefix_exclusive_sum(sum);
+        uint higher = simd_shuffle(simd_prefix_exclusive_sum(lane < SIMD_GROUPS ? before[0][lane % SIMD_GROUPS] : 0), ushort(simd)) + simd_prefix_exclusive_sum(sum);
         for (uint i = 0; i < SHARE; ++i) {
             if (higher < wanted && higher + held[i] >= wanted) {
                 found[0] = BINS - 1 - (index * SHARE + i);
@@ -246,8 +250,8 @@ kernel void lwie_choice_select(device const uint *scores [[buffer(0)]],
         before[1][simd] = inside;
     }
     threadgroup_barrier(mem_flags::mem_threadgroup);
-    above = simd_shuffle(simd_prefix_exclusive_sum(before[0][lane]), ushort(simd));
-    inside = simd_shuffle(simd_prefix_exclusive_sum(before[1][lane]), ushort(simd));
+    above = simd_shuffle(simd_prefix_exclusive_sum(lane < SIMD_GROUPS ? before[0][lane % SIMD_GROUPS] : 0), ushort(simd));
+    inside = simd_shuffle(simd_prefix_exclusive_sum(lane < SIMD_GROUPS ? before[1][lane % SIMD_GROUPS] : 0), ushort(simd));
     for (uint word = from; word < to; ++word) {
         const uint i = word * LANES + lane, value = i < complete ? score[i] : 0;
         const bool known = i < complete && value >= low;

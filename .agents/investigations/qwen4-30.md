@@ -21,7 +21,7 @@
 | Measurement | Footprint, memory pressure and swap every second for ten minutes, at a short context and with keys and values for 131,072 tokens. The device reads the store during the hold, as inference would. The first read against the later ones tells whether a new store is resident before its first command |
 | Decision | If an arm fails, the store shrinks until neither happens, and the plan takes the slots that fit |
 
-The dense tensors of the file take 2,463,085,056 bytes. The design used 2,445,492,224, which is Splash's figure for its own form of them. With the size of the file and Splash's 406,208,512 bytes for the draft, the plan gives 9,026 and 8,177 slots.
+The dense tensors of the file take 2,463,085,056 bytes. The design used 2,445,492,224, which is Splash's figure for its own form of them. With the size of the file and Splash's 406,208,512 bytes for the draft and 16,389,120 bytes for the output head, which the design left out, the plan gives 9,016 and 8,167 slots.
 
 ## Evidence
 

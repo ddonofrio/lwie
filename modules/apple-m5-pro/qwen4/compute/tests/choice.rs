@@ -235,7 +235,7 @@ impl Bench {
 
 #[test]
 fn a_choice_of_every_token_has_the_bits_of_the_whole_history() {
-    for macros in [&[][..], &[("QUERIES", 2)], &[("SIMDS", 16)], &[("RUN", 4)]] {
+    for macros in [&[][..], &[("QUERIES", 2)], &[("SIMDS", 16), ("COUNTERS", 16)], &[("RUN", 4), ("COUNTERS", 8)]] {
         let mut bench = Bench::new(macros);
         let [mut whole, mut chosen] = [(); 2].map(|()| Cache::new(&bench.device).unwrap());
         for start in [0, 16, 32] {
