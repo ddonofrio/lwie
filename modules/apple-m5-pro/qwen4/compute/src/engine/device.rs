@@ -17,6 +17,7 @@ use crate::recurrent::{self, Memory, Recurrent, Step, Tape};
 use crate::reference::DRAFT_BLOCKS;
 use crate::stream_mix::{MixWeights, Scratch, StreamMixes};
 use std::io;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 const FLOAT: usize = size_of::<f32>();
@@ -44,6 +45,10 @@ pub struct Form {
     /// Commits the embedding and block 0 while the host still encodes the rest
     /// and reads the n-gram rows. Without it a step is one command.
     pub early: bool,
+    /// With `early`, the blocks of each later command, so that the device works on
+    /// the first ones while the host encodes the others. Such a command is
+    /// committed only once the n-gram rows are there. Zero leaves the rest in one.
+    pub blocks: usize,
     /// Kept rows that may wait before the recurrent state is written. A session
     /// has the value of its start.
     pub patience: usize,
@@ -55,7 +60,7 @@ pub struct Form {
 
 impl Default for Form {
     fn default() -> Self {
-        Self { early: false, patience: recurrent::ROWS, host_step: false, apart: false }
+        Self { early: false, blocks: 0, patience: recurrent::ROWS, host_step: false, apart: false }
     }
 }
 
@@ -340,14 +345,18 @@ impl Engine {
             kernels.work.tokens.write(0, &tree.tokens);
         }
         let step = session.tape.pass(&tree.parents);
-        let plan = Plan { form: *form, settings, session, step: &step, attended: &tree.attended, rows: count, keeps };
+        let arrived = AtomicBool::new(false);
+        let plan = Plan { form: *form, settings, session, step: &step, attended: &tree.attended, rows: count, keeps, arrived: &arrived };
 
         let packed = session.ngram.packed.part(0, count * TOKEN_BYTES)?;
         let mut fetch = || {
             let start = Instant::now();
             // SAFETY: no command that reads the rows is committed before this ends.
             let fetched = rows.fetch(&tree.windows, unsafe { packed.bytes_mut() });
-            fetched.map(|_| start.elapsed())
+            fetched.map(|_| {
+                arrived.store(true, Ordering::Release);
+                start.elapsed()
+            })
         };
         // SAFETY: the chain before has finished.
         let mut chain = unsafe { experts.begin(Pass { rows: count, session: 0, token: session.tokens as usize }, mechanism)? };
@@ -475,6 +484,17 @@ struct Plan<'a> {
     rows: usize,
     /// Whether the pass makes its only row a token of the text.
     keeps: bool,
+    /// Set once the packed n-gram rows are in their place.
+    arrived: &'a AtomicBool,
+}
+
+impl Plan<'_> {
+    /// Whether the host commits what it has encoded up to this block.
+    fn ends_command(&self, block: usize) -> bool {
+        let Form { early, blocks, apart, .. } = self.form;
+        early && !apart && blocks > 0 && block >= NGRAM_BLOCK && (block + 1 - NGRAM_BLOCK).is_multiple_of(blocks)
+            && self.arrived.load(Ordering::Acquire)
+    }
 }
 
 /// The chain, with what each of its commands computes when the parts run apart.
@@ -630,6 +650,9 @@ impl Kernels {
             // SAFETY: a session steps alone, and the engine changes the store here only.
             unsafe { experts.encode(encoder.chain, store, index, &block.experts, operands)? };
             encoder.end(Part::Experts)?;
+            if plan.ends_command(index) {
+                encoder.chain.split(encoder.device)?;
+            }
         }
 
         if plan.keeps {

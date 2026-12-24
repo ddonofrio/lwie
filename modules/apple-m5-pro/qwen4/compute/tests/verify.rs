@@ -174,7 +174,8 @@ mod device {
         let mut bench = Bench { engine: engine(&device, &small), device };
 
         chains(&mut bench, &text);
-        for form in [Form::default(), Form { early: true, ..Form::default() }, Form { patience: 0, ..Form::default() },
+        for form in [Form::default(), Form { early: true, ..Form::default() },
+                     Form { early: true, blocks: 1, ..Form::default() }, Form { patience: 0, ..Form::default() },
                      Form { host_step: true, ..Form::default() }, Form { apart: true, ..Form::default() }] {
             bench.engine.form = form;
             trees(&mut bench);
