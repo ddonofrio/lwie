@@ -93,10 +93,10 @@ pub enum Norm {
 }
 
 impl Norm {
-    /// How a pass of `rows` rows norms. These were the fastest in a chain of the
-    /// dense part of the 40 blocks on an Apple M5 Pro.
+    /// How a pass of `rows` rows norms: the faster of the two forms without a dispatch
+    /// before the halves.
     pub const fn of(rows: usize) -> Self {
-        if rows > 1 && rows <= 4 { Self::Once } else { Self::Before }
+        if rows == 1 { Self::Each } else { Self::Once }
     }
 
     /// Whether the mix can add the output of the block before.

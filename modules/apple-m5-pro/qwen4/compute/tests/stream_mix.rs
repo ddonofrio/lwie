@@ -32,12 +32,6 @@ fn a_part_that_spans_two_streams_is_refused() {
 }
 
 #[test]
-fn a_dispatch_before_the_halves_norms_where_it_was_faster() {
-    let ahead: Vec<_> = (1..=16).filter(|&rows| Norm::of(rows).adds()).collect();
-    assert_eq!(ahead, [1, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]);
-}
-
-#[test]
 fn a_group_shares_no_more_than_32_kib() {
     // The sums of the parts fill the memory, and the squares of the streams need more.
     let choice = Choice::units(32, 32);

@@ -124,23 +124,23 @@ The [screen](dense-products-screen.md) has the fastest arm of every kind, and th
 
 [`StreamMixes`](compute/src/stream_mix.rs) runs a mix in two halves, [designed in issue #80](https://github.com/ddonofrio/lwie/issues/80).
 
-1. `encode_down` reads the four streams of each row. It leaves the low-rank rows, the stream weights and what the norm needs in a `Scratch`. At one row and from five rows on, it first runs a small dispatch that norms the streams.
+1. `encode_down` reads the four streams of each row. It leaves the low-rank rows, the stream weights and what the norm needs in a `Scratch`. With `Norm::Given` or `Norm::Before` it first runs a small dispatch for the scales or the normed streams.
 2. `encode_up` reads the scratch and the same streams, and writes the mixed row of 2,048 values.
 
 The second waits for the first, so put a barrier between them. All mixes of a pass can share one scratch. The output mix writes no weights.
 
-**Who adds the output of a block** depends on the rows of the pass:
+**Who adds the output of a block** depends on the norm of the pass:
 
 | `StreamMixes::adds(rows)` | The product that ends the block | The next `encode_down` |
 | --- | --- | --- |
-| `false`, at two to four rows | Adds into the streams with `encode_add` and the stream weights | Takes `None` |
-| `true`, at any other number | Writes a plain row with `encode` | Takes that row as `added` and adds it before it norms |
+| `false`, for `Each` and `Once` | Adds into the streams with `encode_add` and the stream weights | Takes `None` |
+| `true`, for `Given` and `Before` | Writes a plain row with `encode` | Takes that row as `added` and adds it before it norms |
 
-A caller that always uses `encode_add` and passes `None` gets the same results up to rounding, without the gain.
+A caller that always uses `encode_add` and passes `None` stays right with every norm.
 
 **The bits of a mixed row depend on the rows of its pass.** The forms of the norm multiply in another order, and from four rows on the matrix units round the rows. On the Mac mini the last row of the chain differs between `Each`, `Once` and `Before` at one row already, by 6 to 7 parts in 10 million of its size. So the same token in passes of one and of two rows can differ in its last bits.
 
-`Norm::of` holds the choice. The dense part of the 40 blocks took these milliseconds, medians of 12 rounds in each of two runs ([journal](../../../.agents/investigations/qwen4-32.md)):
+`Norm::of` holds the choice: `Each` at one row and `Once` from two on. `Before` is faster in the chain below at one row and at 8 and 16, but behind the expert step it was level. It becomes the choice where the whole pass confirms the gain. The dense part of the 40 blocks took these milliseconds, medians of 12 rounds in each of two runs ([journal](../../../.agents/investigations/qwen4-32.md)):
 
 | Norm | 1 row | 2 rows | 4 rows | 8 rows | 16 rows |
 | --- | ---: | ---: | ---: | ---: | ---: |
