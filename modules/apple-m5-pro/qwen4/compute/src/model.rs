@@ -34,7 +34,9 @@ impl Model {
         Ok(Self { plan, dense, draft: None, files, directory, device })
     }
 
-    /// Reads a draft into device memory. The plan holds `draft::Sizes::total` for it.
+    /// Reads a draft into device memory. The plan holds `draft::Sizes::total`
+    /// for it. A run needs the head in the order of the dense products, and
+    /// `dense_product::prepare` may give it that order after this call.
     pub fn add_draft(&mut self, folder: &Folder) -> io::Result<()> {
         let model = qwen4::bind(&self.directory).map_err(io::Error::other)?;
         let (embedding, head) = (self.dense.view(model.trunk.embedding)?, self.dense.view(model.trunk.output)?);
