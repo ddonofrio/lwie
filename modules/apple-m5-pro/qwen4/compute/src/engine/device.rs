@@ -15,7 +15,7 @@ use crate::output::{Candidate, Head, Selection};
 use crate::qwen4::{bind, Mixer, Trunk, NGRAM_BLOCK, WIDTH};
 use crate::recurrent::{self, Memory, Recurrent, Step, Tape};
 use crate::reference::DRAFT_BLOCKS;
-use crate::stream_mix::{MixWeights, Norm, Scratch, StreamMixes};
+use crate::stream_mix::{MixWeights, Scratch, StreamMixes};
 use std::io;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
@@ -641,11 +641,11 @@ impl Kernels {
             shapes.push((added.shape, true));
         }
         let attention = attention::Kernels::new(device)?;
-        let attention = if settings.registers { attention.always(attention::Form::Registers { heads: 1 }) } else { attention };
-        let (products, mixes) = if settings.registers {
-            (DenseProducts::alike(device, &shapes)?, StreamMixes::with(device, |half, _, _| half.in_registers(), |_| Norm::of(1))?)
+        let (products, mixes, attention, ngram) = if settings.registers {
+            let attention = attention.always(attention::Form::Registers { heads: 1 });
+            (DenseProducts::alike(device, &shapes)?, StreamMixes::alike(device)?, attention, NgramKernels::alike(device)?)
         } else {
-            (DenseProducts::new(device, &shapes)?, StreamMixes::new(device)?)
+            (DenseProducts::new(device, &shapes)?, StreamMixes::new(device)?, attention, NgramKernels::new(device)?)
         };
         let rows = |bytes: usize| io::Result::Ok(device.buffer(MOST_ROWS * bytes)?.whole());
         Ok(Self {
@@ -656,7 +656,7 @@ impl Kernels {
             mixes,
             recurrent: Recurrent::new(device)?,
             attention,
-            ngram: NgramKernels::new(device)?,
+            ngram,
             ngram_tensors: NgramTensors::new(weights, &trunk.ngram)?,
             blocks,
             output_mix: MixWeights::new(weights, &trunk.output_mix)?,

@@ -324,7 +324,7 @@ mod device {
             Self::build(device, matrices, if device.name() == HARDWARE { Kind::Fastest } else { Kind::Registers })
         }
 
-        /// The same with `Choice::alike`.
+        /// The same with `Choice::alike`, and one kernel for passes of every size.
         pub fn alike(device: &Device, matrices: &[(Shape, bool)]) -> io::Result<Self> {
             Self::build(device, matrices, Kind::Alike)
         }
@@ -332,7 +332,7 @@ mod device {
         fn build(device: &Device, matrices: &[(Shape, bool)], kind: Kind) -> io::Result<Self> {
             let mut wanted = HashSet::new();
             for &(shape, add) in matrices {
-                for rows in [1, 2, 4, 8, 16] {
+                for rows in [1, 2, 4, 8, 16].map(|rows| kind.class(rows)) {
                     wanted.insert((kind.choice(shape, rows), shape.format, rows, add));
                     // Three rows share the kernel class of four, whose choice is the same.
                 }
@@ -366,7 +366,7 @@ mod device {
         }
 
         fn kernel(&self, shape: Shape, rows: usize, add: bool) -> &Kernel {
-            let class = row_class(rows);
+            let class = self.kind.class(rows);
             self.kernels.get(&(self.kind.choice(shape, class), shape.format, class, add))
                 .unwrap_or_else(|| panic!("No kernel was compiled for {shape:?}"))
         }
@@ -382,6 +382,12 @@ mod device {
     }
 
     impl Kind {
+        /// The rows that the kernel of a pass is compiled for. One kernel for every
+        /// size: fast math can order the same sums in another way in each of several.
+        fn class(self, rows: usize) -> usize {
+            if matches!(self, Self::Alike) { MOST_ROWS } else { row_class(rows) }
+        }
+
         fn choice(self, shape: Shape, rows: usize) -> Choice {
             match self {
                 Self::Fastest => Choice::new(shape, rows),

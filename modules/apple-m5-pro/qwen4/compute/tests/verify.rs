@@ -58,6 +58,7 @@ mod device {
     use super::expected::{Expected, Found};
     use super::small::{engine, Small, BLOCKS, CAPTURES, VOCABULARY};
     use super::{PARENTS, TOKENS};
+    use lwie_qwen4_metal::check::difference;
     use lwie_qwen4_metal::engine::{Engine, Form, Session, Settings};
     use lwie_qwen4_metal::expert_step::{Mechanism, Options};
     use lwie_qwen4_metal::recurrent::ROWS;
@@ -86,6 +87,15 @@ mod device {
         scores: Vec<f32>,
         /// For each block. Empty if the blocks share a scratch.
         experts: Vec<Vec<u32>>,
+    }
+
+    impl Row {
+        /// Where two rows differ, and by how much, from the first captured block to the head.
+        fn apart(&self, other: &Self) -> String {
+            let blocks = self.captures.chunks(WIDTH).zip(other.captures.chunks(WIDTH));
+            let parts = blocks.chain([(&self.hidden[..], &other.hidden[..]), (&self.scores[..], &other.scores[..])]);
+            parts.map(|(one, other)| format!("{:.1e}", difference(one, other).mean)).collect::<Vec<_>>().join(" ")
+        }
     }
 
     /// The rows of a text, one after another.
@@ -285,7 +295,7 @@ mod device {
         let longest = first(16);
         for rows in 1..16 {
             for (row, found) in first(rows).iter().enumerate() {
-                assert!(*found == longest[row], "row {row} of a chain of {rows}");
+                assert!(*found == longest[row], "row {row} of a chain of {rows}, {}", found.apart(&longest[row]));
             }
         }
     }
@@ -311,7 +321,8 @@ mod device {
                 read.extend(bench.steps(&mut session, &TEXT[2..]));
                 (read, bench.left(&mut session))
             });
-            assert!(ends[0] == ends[1], "the path of row {row}");
+            let apart: Vec<_> = ends[0].0.iter().zip(&ends[1].0).map(|(alone, beside)| alone.apart(beside)).collect();
+            assert!(ends[0] == ends[1], "the path of row {row}, {apart:?}");
         }
     }
 
