@@ -1,6 +1,7 @@
 mod dense_product;
 mod embedding;
 mod stream_mix;
+mod recurrent;
 
 use lwie_qwen4_metal::check::Report;
 use lwie_qwen4_metal::dense::{Layout, Weights};
@@ -43,6 +44,9 @@ const CHECKS: &[(&str, Build)] = &[
     ("mixes-matrix", |setup| stream_mix::check(setup, stream_mix::Kind::Matrix)),
     // Kernels that expect normed streams. This check has to fail.
     ("mixes-unnormed", |setup| stream_mix::check(setup, stream_mix::Kind::Unnormed)),
+    ("recurrent", |setup| recurrent::check(setup, false)),
+    // Reads the products of the row before. This check has to fail.
+    ("recurrent-late", |setup| recurrent::check(setup, true)),
 ];
 
 /// "What is the capital of France?" in the chat format of ../../../fixtures/prompts.json.

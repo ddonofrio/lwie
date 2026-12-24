@@ -48,7 +48,7 @@ cargo run --release --locked --example stage_check -- MODEL-00001-of-00002.gguf 
 cargo run --release --locked --example stage_check -- MODEL-00001-of-00002.gguf embedding-zeros
 ```
 
-It prints the root mean square and the largest error of each output, both over the root mean square of the scalar result, and exits with an error when the largest one passes the limit of the kernel. `embedding` has to pass and `embedding-zeros`, a kernel that writes zeros, has to fail. A third argument names a file of sequences, one line of token IDs for each. The reference takes about 25 tokens a second.
+It prints the root mean square and the largest error of each output, both over the root mean square of the scalar result, and exits with an error when the largest one passes the limit of the kernel. `embedding` has to pass and `embedding-zeros`, a kernel that writes zeros, has to fail. `recurrent` checks [the recurrent step](../recurrent-step.md) one row at a time and in trees, and `recurrent-late`, which reads the products of the row before, has to fail. A third argument names a file of sequences, one line of token IDs for each. The reference takes about 25 tokens a second.
 
 The dense products have four checks. `dense` runs the choices of the module, `dense-registers` and `dense-matrix` one unit for all of them, and `dense-unprepared`, which reads matrices in the order of the file, has to fail. Each compares passes of 1, 2, 3, 4, 8, 11 and 16 rows and prints the worst block of each matrix.
 
@@ -77,6 +77,12 @@ cargo run --release --locked --example block_chain -- MODEL-00001-of-00002.gguf 
 ```
 
 `mixes` runs the choices for each half of a mix over the 80 mixes of the blocks. `chain` runs the dense part of the 40 blocks as [the journal entry](../../../../.agents/investigations/qwen4-32.md) cuts it. It first prints how far the last row of each cut is from that of `fused`. A large difference means that a cut computes something else. The last lines give the time of a wait.
+
+## Time the recurrent step
+
+[The timing](examples/recurrent_step/timing.rs) runs the 30 recurrent blocks on synthetic rows, in several forms of the kernel and for several trees. Run it alone on the machine.
+
+cargo run --release --locked --example recurrent_step -- 100
 
 ## Measure the memory plan
 

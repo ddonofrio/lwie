@@ -112,3 +112,5 @@ Entries dated before 23 December 2026 were backfilled from the repository at `ea
 | [QWEN4-30](qwen4-30.md) | Is the memory plan of the first Qwen4 version livable? | Open | Qwen4-35B-A3B UD-IQ4_XS, resident memory without inference |
 | [QWEN4-31](qwen4-31.md) | Do LWIE's dense products reach Splash's bandwidth from 1 to 16 rows? | Open | Qwen4-35B-A3B UD-IQ4_XS, isolated kernels |
 | [QWEN4-32](qwen4-32.md) | Does a block run faster as few fused dispatches than as many small ones? | Open | Qwen4-35B-A3B UD-IQ4_XS, the dense part of the 40 blocks |
+| [QWEN4-33](qwen4-33.md) | Can one read and one write of the recurrent state serve all the rows of a tree? | Open | Qwen4-35B-A3B, isolated kernel, 1 to 16 rows |
+| [QWEN4-48](qwen4-48.md) | Does writing the recurrent state in some passes only save time? | Open | Qwen4-35B-A3B, isolated kernel, 1 to 16 rows |
