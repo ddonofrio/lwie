@@ -212,13 +212,13 @@ fn resident(setup: &Setup<'_>, bench: &Bench<'_>, session: &Session, all_rows: &
         options(Mechanism::HostStep),
         Options { one_buffer: Some(one_buffer.clone()), ..options(Mechanism::Spin) },
         Options { chaining: Chaining::Never, ..options(Mechanism::Spin) },
-        Options { chaining: Chaining::Always, ..options(Mechanism::Spin) },
+        Options { chaining: Chaining::Resident, ..options(Mechanism::Spin) },
     ].iter().map(|options| ExpertStep::new(setup.device, options)).collect::<io::Result<Vec<_>>>()?;
     let arms = [
         ("spin", 0, Way::Whole), ("the passes alone", 0, Way::PassesAlone), ("spin, choice and sum apart", 1, Way::Whole),
         ("host step", 2, Way::Whole), ("spin again", 0, Way::Whole),
         ("the passes alone over one buffer", ONE_BUFFER, Way::PassesAlone), ("the passes alone again", 0, Way::PassesAlone),
-        ("spin, two passes", 4, Way::Whole), ("the two passes alone", 4, Way::PassesAlone), ("spin, always chained", 5, Way::Whole),
+        ("spin, two passes", 4, Way::Whole), ("the two passes alone", 4, Way::PassesAlone), ("spin, a second step", 5, Way::Whole),
     ];
     println!("\n## Every expert in memory\n\nMilliseconds of 40 blocks: medians of {rounds} rounds, and the least and most of the paired difference.\n");
     println!("| Rows | Arm | Time | Without work | Against the first | Least | Most |\n| ---: | --- | ---: | ---: | ---: | ---: | ---: |");
@@ -276,11 +276,11 @@ struct Misses {
 fn missing(setup: &Setup<'_>, bench: &Bench<'_>, sessions: &[Session], slots: usize, misses: &Misses) -> Result<(), Box<dyn Error>> {
     let (last, session) = (sessions.len() - 1, sessions.last().expect("there is a sequence"));
     let arms = [
-        ("spin", Mechanism::Spin, Conversion::Later, Chaining::Resident),
+        ("spin", Mechanism::Spin, Conversion::First, Chaining::Resident),
         ("spin, always chained", Mechanism::Spin, Conversion::Later, Chaining::Always),
-        ("spin, two passes", Mechanism::Spin, Conversion::Later, Chaining::Never),
-        ("host step", Mechanism::HostStep, Conversion::Later, Chaining::Resident),
-        ("spin, converts first", Mechanism::Spin, Conversion::First, Chaining::Resident),
+        ("spin, two passes", Mechanism::Spin, Conversion::First, Chaining::Never),
+        ("host step", Mechanism::HostStep, Conversion::First, Chaining::Resident),
+        ("spin, converts later", Mechanism::Spin, Conversion::Later, Chaining::Resident),
         ("spin, the host converts", Mechanism::Spin, Conversion::Host(convert::on_the_host), Chaining::Resident),
         ("spin, nothing converts", Mechanism::Spin, Conversion::Host(convert::never), Chaining::Resident),
     ];
@@ -289,12 +289,19 @@ fn missing(setup: &Setup<'_>, bench: &Bench<'_>, sessions: &[Session], slots: us
         let replay = Replay::new(sessions, last, rows, 2048);
         for turn in chosen.iter().chain(chosen.iter().rev()) {
             let (name, mechanism, conversion, chaining) = *arms.get(*turn).ok_or("There is no such arm")?;
+            let options = Options { mechanism: Some(mechanism), conversion, chaining, ..Options::default() };
+            let mut step = match ExpertStep::new(setup.device, &options) {
+                Err(error) if error.kind() == io::ErrorKind::Unsupported => {
+                    println!("| {slots} | {rows} | {name}: {error} |");
+                    continue;
+                }
+                step => step?,
+            };
             let mut store = setup.store(slots)?;
             for load in replay.loads.iter().filter(|load| !load.counted) {
                 // SAFETY: no command uses the store.
                 unsafe { store.serve(load, &replay.uses[load.uses.clone()])? };
             }
-            let mut step = ExpertStep::new(setup.device, &Options { mechanism: Some(mechanism), conversion, chaining, ..Options::default() })?;
             let (mut spans, mut reads, mut waits) = (Vec::new(), 0, 0);
             let end = session.tokens.len().min(session.prompt + misses.tokens);
             for token in (session.prompt..=end - rows).step_by(rows) {
