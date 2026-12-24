@@ -48,6 +48,7 @@ pub enum Conversion {
 
 /// Which blocks compute both products of their experts in one dispatch, whose
 /// down starts beside the last threadgroups of gate and up. Others wait between them.
+/// Every other device than `HARDWARE` takes `Never`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Chaining {
     Never,
@@ -64,7 +65,8 @@ pub struct Options {
     /// Whether the choice of the experts and the sum run inside the dispatches
     /// before them.
     pub joined: bool,
-    /// Leaves out the matrix units, so that passes of every size round alike.
+    /// Leaves out the matrix units and takes the same kernels for passes of every
+    /// size, which then have the same bits.
     pub registers: bool,
     /// Blocks that keep their routes apart. More than one serves measurements only.
     pub scratches: usize,
@@ -312,6 +314,7 @@ fn compile(device: &Device, system: bool, options: &Options, rows: usize, chaine
         ("STAGED", alike.into()),
         ("ROW_ONCE", alike.into()),
         ("MATRIX_FROM", if units { 3 } else { 9 }),
+        ("ONE_FORM", options.registers.into()),
         ("NIBBLE_FROM", if alike { 0 } else if !units { 9 } else if rows == 1 { 2 } else { 1 }),
     ];
     device.library(&format!("{SLOTS_SOURCE}{PASS_SOURCE}{SOURCE}"), &macros)
@@ -323,7 +326,7 @@ impl Kernels {
         let (libraries, chained) = std::thread::scope(|scope| {
             let chained = (options.chaining != Chaining::Never)
                 .then(|| scope.spawn(move || compile(device, system, options, MOST_ROWS, true)));
-            let libraries = CLASSES.map(|rows| scope.spawn(move || compile(device, system, options, rows, false)))
+            let libraries = CLASSES.map(|rows| scope.spawn(move || compile(device, system, options, if options.registers { MOST_ROWS } else { rows }, false)))
                 .into_iter().map(|one| one.join().expect("compilation does not panic")).collect::<io::Result<Vec<_>>>();
             io::Result::Ok((libraries?, chained.map(|one| one.join().expect("compilation does not panic")).transpose()?))
         })?;
@@ -383,6 +386,12 @@ fn until<T>(running: &Running, mut read: impl FnMut() -> Option<T>) -> Option<T>
 impl ExpertStep {
     /// An error of `Spin` is one only when the options ask for it.
     pub fn new(device: &Device, options: &Options) -> io::Result<Self> {
+        // No kernel waits for the host or for another threadgroup on a device where
+        // that was not measured. The virtual GPU of GitHub's runners passes the
+        // probe and then hung in chained passes, although every wait has a bound.
+        let known = device.name() == HARDWARE;
+        let alone = Options { chaining: Chaining::Never, ..options.clone() };
+        let options = if known { options } else { &alone };
         let host_step = |reason| {
             let kernels = Kernels::new(device, false, options)?.0;
             io::Result::Ok((kernels, Mechanism::HostStep, reason))
@@ -390,6 +399,7 @@ impl ExpertStep {
         let (kernels, mechanism, reason) = match options.mechanism {
             Some(Mechanism::HostStep) => host_step(None)?,
             Some(Mechanism::Spin) => (Kernels::waiting(device, options)?, Mechanism::Spin, None),
+            None if !known => host_step(Some(format!("kernels that wait run on {HARDWARE} only")))?,
             None => match Kernels::waiting(device, options) {
                 Ok(kernels) => (kernels, Mechanism::Spin, None),
                 Err(error) => host_step(Some(error.to_string()))?,

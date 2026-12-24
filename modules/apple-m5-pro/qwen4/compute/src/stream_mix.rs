@@ -85,6 +85,9 @@ pub enum Norm {
     Each,
     /// The first half computes them once, and the second applies them.
     Once,
+    /// `StreamMixes::encode_scales` has left them in a dispatch before the first half,
+    /// which can also add the output of the last block into the streams.
+    Given,
     /// Another kernel has normed the streams already.
     Before,
 }
@@ -112,6 +115,8 @@ mod device {
     use std::io;
 
     const FLOAT: usize = size_of::<f32>();
+    /// The threads of a group that computes a scale. The source needs the rest of a choice.
+    const SCALES: Choice = Choice::lanes(8, 32);
 
     /// The tensors of one mix. `prepare` has arranged both matrices.
     #[derive(Debug, Clone)]
@@ -179,7 +184,7 @@ mod device {
                 Half::Up => ("MIX_UP", "lwie_mix_up"),
             };
             let mut macros = choice.macros(shape.format, rows, false).to_vec();
-            macros.extend([(own, 1), ("LATE", (norm == Norm::Once).into()), ("NORMED", (norm == Norm::Before).into())]);
+            macros.extend([(own, 1), ("LATE", (norm == Norm::Once).into()), ("GIVEN", (norm == Norm::Given).into()), ("NORMED", (norm == Norm::Before).into())]);
             let pipeline = device.library(&source(), &macros)?.pipeline(name, choice.simds * 32)?;
             Ok(Self { pipeline, half, choice, format: shape.format, rows, norm })
         }
@@ -225,7 +230,13 @@ mod device {
 
     /// The kernels of every mix of the trunk.
     #[derive(Debug)]
-    pub struct StreamMixes(HashMap<(Half, Format, usize), Kernel>);
+    pub struct StreamMixes {
+        kernels: HashMap<(Half, Format, usize), Kernel>,
+        /// One kernel for passes of every size.
+        alike: bool,
+        scales: Pipeline,
+        adding: Pipeline,
+    }
 
     impl StreamMixes {
         pub fn new(device: &Device) -> io::Result<Self> {
@@ -236,11 +247,22 @@ mod device {
 
         /// With a choice for each half and class of rows, and a norm for each class.
         pub fn with(device: &Device, choose: impl Fn(Half, Norm, usize) -> Choice, norm: impl Fn(usize) -> Norm) -> io::Result<Self> {
+            Self::build(device, choose, norm, false)
+        }
+
+        /// In registers with one kernel for passes of every size, which then have the
+        /// same bits.
+        pub fn alike(device: &Device) -> io::Result<Self> {
+            Self::build(device, |half, _, _| half.in_registers(), |_| Norm::of(1), true)
+        }
+
+        fn build(device: &Device, choose: impl Fn(Half, Norm, usize) -> Choice, norm: impl Fn(usize) -> Norm, alike: bool) -> io::Result<Self> {
+            let classes: &[usize] = if alike { &[MOST_ROWS] } else { &[1, 2, 4, 8, 16] };
             let (rank, wide) = (MIX_RANK as usize, STREAM_WIDTH as usize);
             // The output mix has another format in its second half.
             let halves = [(Half::Down, Format::Q8_0, wide, rank), (Half::Up, Format::Q6_K, rank, wide), (Half::Up, Format::Q8_0, rank, wide)];
             let kernels = std::thread::scope(|scope| {
-                let compiling: Vec<_> = halves.iter().flat_map(|half| [1, 2, 4, 8, 16].map(|rows| (half, rows))).map(|(half, rows)| {
+                let compiling: Vec<_> = halves.iter().flat_map(|half| classes.iter().map(move |&rows| (half, rows))).map(|(half, rows)| {
                     let &(half, format, inputs, outputs) = half;
                     let norm = norm(rows);
                     let choice = choose(half, norm, rows);
@@ -251,7 +273,23 @@ mod device {
                 }).collect();
                 compiling.into_iter().map(|one| one.join().expect("compilation does not panic")).collect::<io::Result<_>>()
             })?;
-            Ok(Self(kernels))
+            let scales = |adds| {
+                let mut macros = SCALES.macros(Format::Q8_0, 1, false).to_vec();
+                macros.extend([("MIX_SCALE", 1), ("ADDS", adds)]);
+                device.library(&source(), &macros)?.pipeline("lwie_mix_scale", SCALES.simds * 32)
+            };
+            Ok(Self { kernels, alike, scales: scales(0)?, adding: scales(1)? })
+        }
+
+        /// The scales of the streams, for the kernels of `Norm::Given`, which wait for
+        /// them. It first adds the output of the block before, `added`, with the stream
+        /// weights that its mix left in `scratch`.
+        pub fn encode_scales(&self, command: &mut Command, streams: &View, added: Option<&View>, scratch: &Scratch, rows: usize) {
+            let (count, row) = (rows * STREAMS as usize, WIDTH as usize * FLOAT);
+            assert!((1..=MOST_ROWS).contains(&rows) && count * row <= streams.length());
+            assert!(added.is_none_or(|added| rows * row <= added.length()));
+            let pipeline = if added.is_some() { &self.adding } else { &self.scales };
+            command.dispatch(pipeline, &[streams, added.unwrap_or(streams), &scratch.weights, &scratch.scales], &[] as &[u32], count);
         }
 
         /// The first half. The second waits for it.
@@ -266,7 +304,8 @@ mod device {
         }
 
         fn kernel(&self, half: Half, shape: Shape, rows: usize) -> &Kernel {
-            self.0.get(&(half, shape.format, row_class(rows))).unwrap_or_else(|| panic!("No mix has {shape:?}"))
+            let class = if self.alike { MOST_ROWS } else { row_class(rows) };
+            self.kernels.get(&(half, shape.format, class)).unwrap_or_else(|| panic!("No mix has {shape:?}"))
         }
     }
 }
