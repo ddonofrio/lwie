@@ -218,20 +218,16 @@ def independent(engine, visits):
 # Runs
 
 
-def schedule(plan, stages):
-    """The processes of the stages in order, as (name, stage, engine)."""
-    found = []
-    for stage in stages:
-        engines = plan["stages"][stage]["processes"]
-        found += [(f"{stage}-{engine}-{engines[:place + 1].count(engine)}", stage, engine) for place, engine in enumerate(engines)]
-    return found
+def schedule(engines, stage):
+    """The processes of a stage in order, as (name, stage, engine)."""
+    return [(f"{stage}-{engine}-{engines[:place + 1].count(engine)}", stage, engine) for place, engine in enumerate(engines)]
 
 
 def lines(path):
     return list(versus_report.lines(path)) if path.exists() else []
 
 
-def drive(engine, name, stage, plan, prompts, args, first):
+def drive(engine, name, stage, chosen, plan, prompts, args, first):
     """One process of an engine: its checks, its start, its visits and its end."""
     out, processes = args.out / "visits.jsonl", args.out / "processes.jsonl"
     before = clear(plan, args.out, args.bases)
@@ -251,7 +247,6 @@ def drive(engine, name, stage, plan, prompts, args, first):
         started = time.monotonic()
         pids, state = server.start(log)
         load = time.monotonic() - started
-        chosen = plan["stages"][stage]
         cells = [tuple(cell.split(":")) for cell in chosen["cells"]]
         common = {"sampler": args.sampler, "pause": args.pause, "splash": engine == "splash", "engine": engine, "stage": stage}
         with out.open("a", encoding="utf-8") as file:
@@ -282,13 +277,55 @@ def run(args):
         raise Refused(f"{copy} holds another plan. Start a new folder")
     copy.write_text(json.dumps(plan, indent=2) + "\n")
     done = {row["process"].split("~")[0]: row["engine"] for row in lines(args.out / "processes.jsonl") if row["event"] == "end"}
-    for name, stage, engine in schedule(plan, args.stages or plan["stages"]):
-        if name in done:
-            print(name, "is done", flush=True)
-            continue
-        drive(engine, name, stage, plan, prompts, args, first=engine not in done.values())
-        done[name] = engine
+
+    def make(processes, chosen):
+        for name, stage, engine in processes:
+            if name in done:
+                print(name, "is done", flush=True)
+                continue
+            drive(engine, name, stage, chosen, plan, prompts, args, first=engine not in done.values())
+            done[name] = engine
+
+    for stage in args.stages or plan["stages"]:
+        make(schedule(plan["stages"][stage]["processes"], stage), plan["stages"][stage])
+        if stage == "main" and "extension" in plan:
+            extend(args.out, plan, make)
     return 0
+
+
+def extend(out, plan, make):
+    """Adds blocks of processes for the prompts of series L whose interval is still too wide.
+
+    It sees the widths and never the difference, so who is ahead cannot decide it. The
+    limit is the number of blocks in the plan. Each decision is written before its visits.
+    """
+    path = out / "extension.jsonl"
+    taken = lines(path)
+    for number, engines in enumerate(plan["extension"]["blocks"], 1):
+        if number > len(taken):
+            widths = versus_report.half_widths(versus_report.read(out)[0])
+            decision = {"block": number, "half_widths_tok_s": widths, "wide": wide(widths, plan["extension"]["half_width_tok_s"])}
+            with path.open("a", encoding="utf-8") as file:
+                file.write(json.dumps(decision) + "\n")
+            taken.append(decision)
+        chosen = taken[number - 1]["wide"]
+        if not chosen:
+            break
+        main = plan["stages"]["main"]
+        make(schedule(engines, f"extra{number}"), {**main, "cells": with_neighbors(main["cells"], chosen), "rotate": False})
+
+
+def wide(widths, most):
+    return [prompt for prompt, width in widths.items() if width is not None and width > most]
+
+
+def with_neighbors(cells, prompts):
+    """Each L cell of these prompts behind the cell that it follows in the main stage, which leaves the same experts in memory."""
+    found = []
+    for prompt in prompts:
+        place = cells.index(f"L:{prompt}")
+        found += [cells[place - 1], cells[place]]
+    return found
 
 
 # Fidelity

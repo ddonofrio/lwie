@@ -67,8 +67,12 @@ def fidelity(mix=True, prompt=True):
     ]}
 
 
-def judge(rows, own=None, growth=0, record=None):
-    return versus_report.reduce(rows, own or processes(rows, growth), PLAN, record, BETS)
+def decision(block, wide=(), width=2.0):
+    return {"block": block, "half_widths_tok_s": dict.fromkeys(versus_report.SHORT, width), "wide": list(wide)}
+
+
+def judge(rows, own=None, growth=0, record=None, extended=(decision(1),)):
+    return versus_report.reduce(rows, own or processes(rows, growth), PLAN, record, BETS, extended)
 
 
 class Statistics(unittest.TestCase):
@@ -148,6 +152,21 @@ class Acceptance(unittest.TestCase):
         self.assertIsNone(judge(session({"splash": 100, "lwie": 120}, visits=8))["goals"]["Speed"][0])
         self.assertIsNone(judge([])["result"])
         self.assertIn("Not measured.", versus_report.write(judge([]), "T"))
+
+    def test_an_added_block_that_is_missing_leaves_the_speed_open(self):
+        rows = session({"splash": 100, "lwie": 120})
+        self.assertTrue(judge(rows)["goals"]["Speed"][0])
+        self.assertIsNone(judge(rows, extended=())["goals"]["Speed"][0])
+        found = judge(rows, extended=[decision(1, ["code-new"], 5.0)])
+        self.assertIsNone(found["goals"]["Speed"][0])
+        self.assertIn("`code-new`: 64 of 96 visits in one engine", found["goals"]["Speed"][1])
+
+    def test_the_width_says_nothing_about_who_is_ahead(self):
+        rows = session({"splash": 100, "lwie": 110}, spread=3)
+        moved = [row | {"tok_s": row["tok_s"] - 40} if row["engine"] == "lwie" else row for row in rows]
+        for prompt, width in versus_report.half_widths(rows).items():
+            self.assertAlmostEqual(width, versus_report.half_widths(moved)[prompt])
+        self.assertEqual(versus.wide({"code": 4.0, "code-new": 4.1, "prose": None}, 4.0), ["code-new"])
 
     def test_memory_needs_every_length_and_level_swap(self):
         rows = session({"splash": 100, "lwie": 110})
@@ -292,6 +311,29 @@ class Runs(unittest.TestCase):
         self.assertIn("| depth-lwie-1 | LWIE |", text)
         self.assertIn("| 8265 |", text)
         self.assertEqual(len((to / "visits.tsv").read_text().splitlines()), len(visits) + 1)
+
+    def test_a_wide_interval_gets_blocks_up_to_the_limit(self):
+        rates = {"splash": 4000, "lwie": 1000}
+        rule = {"half_width_tok_s": 0, "blocks": [["splash", "lwie", "lwie", "splash"], ["lwie", "splash", "splash", "lwie"]]}
+        plan = SMALL | {"extension": rule, "stages": {"main": SMALL["stages"]["main"]}}
+        self.assertEqual(stub_engines.run(self.out, plan, PROMPTS, rates), 0)
+        ends = [row["process"] for row in self.rows("processes.jsonl") if row["event"] == "end"]
+        self.assertEqual(ends[4:], ["extra1-splash-1", "extra1-lwie-1", "extra1-lwie-2", "extra1-splash-2", "extra2-lwie-1", "extra2-splash-1", "extra2-splash-2", "extra2-lwie-2"])
+        self.assertEqual([row["wide"] for row in self.rows("extension.jsonl")], [["code"], ["code"]])
+        count = len(self.rows("visits.jsonl"))
+        self.assertEqual(stub_engines.run(self.out, plan, PROMPTS, rates), 0)
+        self.assertEqual((len(self.rows("visits.jsonl")), len(self.rows("extension.jsonl"))), (count, 2))
+        rows, own = versus_report.read(self.out)
+        found = versus_report.reduce(rows, own, plan, None, BETS, versus_report.extension(self.out))
+        self.assertEqual(found["main"]["L", "code"]["tok_s"]["lwie"]["visits"], 12)
+        self.assertEqual(found["main"]["G", "code"]["tok_s"]["lwie"]["visits"], 4)
+        self.assertIn("**It is still too wide at the limit**", versus_report.write(found, "T"))
+
+    def test_a_narrow_interval_adds_nothing(self):
+        plan = SMALL | {"extension": {"half_width_tok_s": 1e9, "blocks": [["splash", "lwie"]]}, "stages": {"main": SMALL["stages"]["main"]}}
+        self.assertEqual(stub_engines.run(self.out, plan, PROMPTS, {"splash": 4000, "lwie": 1000}), 0)
+        self.assertEqual([row["wide"] for row in self.rows("extension.jsonl")], [[]])
+        self.assertEqual(sum(row["event"] == "end" for row in self.rows("processes.jsonl")), 4)
 
     def test_a_smaller_store_of_splash_stops_the_run(self):
         self.assertEqual(stub_engines.run(self.out, SMALL, PROMPTS, {"splash": 4000, "lwie": 1000}, STUB_SLOTS="5637"), 2)

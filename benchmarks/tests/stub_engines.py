@@ -160,6 +160,7 @@ def main():
     parser.add_argument("--tokens", type=int, default=32)
     args = parser.parse_args()
     plan = json.loads((RESULTS / "qwen4-m5-pro/plan.json").read_text()) | {"tokens": args.tokens, "free_disk_gib": 0}
+    del plan["extension"]  # Splash's side is recorded, so no visits can be added to it
     for stage in plan["stages"].values():
         stage["processes"] = [engine for engine in stage["processes"] if engine == "lwie"]
     prompts = dict.fromkeys(cell.split(":")[1] for stage in plan["stages"].values() for cell in stage["cells"])

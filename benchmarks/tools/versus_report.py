@@ -125,6 +125,16 @@ def difference(ours, theirs):
     return {"value": middle[0] - middle[1], "share": (middle[0] - middle[1]) / middle[1], "low": min(float(low), one - other - reach), "high": max(float(high), one - other + reach)}
 
 
+def half_widths(rows):
+    """Half the interval of the difference in tokens/s for each prompt of series L, and nothing about its place."""
+    found = {}
+    for prompt in SHORT:
+        own = [row for row in rows if (row["series"], row["prompt"]) == ("L", prompt) and counts(row) and length_of(row) == "main"]
+        change = difference(*(by_process([row for row in own if row["engine"] == engine], "tok_s") for engine in NAMES))
+        found[prompt] = (change["high"] - change["low"]) / 2 if change else None
+    return found
+
+
 def verdict(change, better):
     if change is None:
         return "not decided"
@@ -155,15 +165,23 @@ def compare(rows, metric):
 # Acceptance
 
 
-def speed(cells, wanted):
-    """LWIE's median above Splash's on each short prompt of series L, by more than the noise."""
+def speed(cells, planned, waiting=()):
+    """LWIE's median above Splash's on each short prompt of series L, by more than the noise.
+
+    `planned` has the visits that the plan and its added blocks give each prompt. A prompt
+    in `waiting` may still get a block, and nothing is decided about it before.
+    """
     notes, marks = [], []
     for prompt in SHORT:
-        cell = cells.get(("L", prompt), {}).get("tok_s")
+        cell, wanted = cells.get(("L", prompt), {}).get("tok_s"), planned[prompt]
         fewest = min((cell[engine]["visits"] for engine in NAMES), default=0) if cell else 0
         if not cell or cell["difference"] is None or fewest < wanted:
             marks.append(None)
             notes.append(f"`{prompt}`: {fewest} of {wanted} visits in one engine" if cell else f"`{prompt}`: not measured")
+            continue
+        if prompt in waiting:
+            marks.append(None)
+            notes.append(f"`{prompt}`: the run has not decided yet whether it needs more visits")
             continue
         marks.append(cell["verdict"] == "LWIE higher")
         notes.append(f"`{prompt}`: {cell['verdict']}, {signed(cell['difference'], 1)} tokens/s")
@@ -243,11 +261,39 @@ def read(out, adopted=()):
             "free_disk_bytes": start["before"]["free_disk_bytes"], "load_s": (end or {}).get("load_s"), "slots": slots(end),
             "swap_growth_bytes": max(seen) - base if seen and base is not None else None,
         }
+    # An added process also makes the visits that come before those it was added for.
+    added = {f"extra{one['block']}": one["wide"] for one in extension(out)}
     for row in rows:
+        if row["stage"] in added and not (row["series"] == "L" and row["prompt"] in added[row["stage"]]):
+            row["left_out"] = "; ".join(filter(None, [row["left_out"], "only precedes an added visit"]))
         own = processes[row["process"]]
         if not (own.get("adopted") or own["finished"]):
             row["left_out"] = "; ".join(filter(None, [row["left_out"], "unfinished process"]))
     return rows, list(processes.values())
+
+
+def extension(out):
+    """The decisions about more visits, in order."""
+    path = out / "extension.jsonl"
+    return list(lines(path)) if path.exists() else []
+
+
+def expected(plan, extended, wanted):
+    """The visits that each prompt of series L should have, and the prompts that still wait for a decision."""
+    planned, rule = dict.fromkeys(SHORT, wanted), plan.get("extension")
+    if not rule:
+        return planned, ()
+    for one in extended:
+        for prompt in one["wide"]:
+            planned[prompt] += rule["blocks"][one["block"] - 1].count("lwie") * plan["stages"]["main"]["rounds"]
+    if len(extended) == len(rule["blocks"]):
+        return planned, ()
+    return planned, extended[-1]["wide"] if extended else SHORT
+
+
+def counts(row):
+    """Whether a visit enters the figures. Warm-ups and checks do not."""
+    return isinstance(row["round"], int) and not row["left_out"]
 
 
 def slots(end):
@@ -260,9 +306,9 @@ def slots(end):
     return ((model.get("device") or {}).get("experts") or {}).get("slots")
 
 
-def reduce(rows, processes, plan, fidelity, bets):
+def reduce(rows, processes, plan, fidelity, bets, extended=()):
     """All that the report says, as data."""
-    counted = [row for row in rows if isinstance(row["round"], int) and not row["left_out"]]
+    counted = [row for row in rows if counts(row)]
     cells = {}
     for row in counted:
         cells.setdefault((row["series"], row["prompt"], length_of(row)), []).append(row)
@@ -271,9 +317,11 @@ def reduce(rows, processes, plan, fidelity, bets):
     main = {key[:2]: cell for key, cell in compared.items() if key[2] != "depth"}
     depth = {key[:2]: cell for key, cell in compared.items() if key[2] == "depth"}
     wanted = plan["stages"]["main"]["rounds"] * plan["stages"]["main"]["processes"].count("lwie")
-    goals = {"Speed": speed(main, wanted), "Fidelity": faithful(fidelity), "Memory": memory(counted, processes, plan["memory_ceiling_bytes"])}
+    planned, waiting = expected(plan, extended, wanted)
+    # A visit that only precedes an added one also has to stay under the ceiling.
+    goals = {"Speed": speed(main, planned, waiting), "Fidelity": faithful(fidelity), "Memory": memory([row for row in rows if isinstance(row["round"], int)], processes, plan["memory_ceiling_bytes"])}
     return {"rows": rows, "counted": counted, "processes": processes, "main": main, "depth": depth, "goals": goals,
-            "result": joined([mark for mark, _ in goals.values()]), "fidelity": fidelity, "bets": bets, "plan": plan, "wanted": wanted}
+            "result": joined([mark for mark, _ in goals.values()]), "fidelity": fidelity, "bets": bets, "plan": plan, "wanted": wanted, "extended": list(extended)}
 
 
 def length_of(row):
@@ -327,6 +375,29 @@ def noise(cells):
                 reach = side["interval"]
                 body.append([f"{series} `{prompt}`", name, ", ".join(number(value, 1) for value in side["process_medians"]), f"{reach[0]:.1f}–{reach[1]:.1f}" if reach else "–"])
     return table(["Series and prompt", "Engine", "Medians of the processes, in order", "95% interval"], body)
+
+
+def visits_part(found):
+    """How many visits each prompt of series L had, and why."""
+    rule, taken = found["plan"].get("extension"), found["extended"]
+    if not rule or not taken:
+        return []
+    most, limit = rule["half_width_tok_s"], len(rule["blocks"])
+    now = half_widths(found["rows"])
+    body = []
+    for prompt in SHORT:
+        cell = found["main"].get(("L", prompt))
+        if not cell or now[prompt] is None:
+            continue
+        added = [one for one in taken if prompt in one["wide"]]
+        if not added:
+            why = f"The planned {found['wanted']}. The interval was narrow enough"
+        else:
+            before = ", then ".join(f"±{one['half_widths_tok_s'][prompt]:.1f}" for one in added)
+            why = f"The interval was {before} after the visits so far, so {len(added)} of at most {limit} blocks were added. " + ("It is narrow enough now" if now[prompt] <= most else "**It is still too wide at the limit**")
+        body.append([f"L `{prompt}`", *(cell["tok_s"][engine]["visits"] for engine in NAMES), f"±{now[prompt]:.1f}", why])
+    text = table(["Series and prompt", "LWIE", "Splash", "Half the interval now, tokens/s", "Why this number"], body)
+    return ["### Visits for each prompt", "", f"The rule was fixed before the series: a prompt whose interval of the difference is wider than ±{most} tokens/s gets another block of processes, at most {limit}. It reads the width alone and never which engine is ahead.", "", *text, ""]
 
 
 def gigabytes(values):
@@ -437,7 +508,7 @@ def write(found, title, warning=None):
              "Everything else is \"no difference shown\", whatever the medians say.",
              "", "## Generation rate", ""]
     text += comparison(main, "tok_s") if main else ["Not measured."]
-    text += ["", "The rate divides N − 1 tokens by the time from the first to the last emission, at the client, for both engines.", "", "### Noise", ""]
+    text += ["", "The rate divides N − 1 tokens by the time from the first to the last emission, at the client, for both engines.", "", *visits_part(found), "### Noise", ""]
     text += noise(main) if main else ["Not measured."]
     text += ["", "## Cycles", ""]
     for metric in ("tokens_per_cycle", "ms_per_cycle"):
@@ -479,7 +550,7 @@ def options(parser):
 def report(args):
     rows, processes = read(args.out, args.splash_visits)
     record = args.out / "fidelity.json"
-    found = reduce(rows, processes, json.loads(args.plan.read_text()), json.loads(record.read_text()) if record.exists() else None, json.loads(args.bets.read_text()))
+    found = reduce(rows, processes, json.loads(args.plan.read_text()), json.loads(record.read_text()) if record.exists() else None, json.loads(args.bets.read_text()), extension(args.out))
     warning = "Dry run. Splash's visits come from another session, so no figure here is a result." if args.splash_visits else None
     args.to.mkdir(parents=True, exist_ok=True)
     (args.to / "README.md").write_text(write(found, args.title, warning), encoding="utf-8")

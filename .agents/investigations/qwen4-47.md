@@ -17,10 +17,10 @@
 | Inputs | The prompts of QWEN4-10, 1,024 output tokens, no seed |
 | Invariants | Fidelity at the mark of [QWEN4-11](qwen4-11.md) through the passes of the L visits and through the prompt pass. Footprint under 20.03 GB. Swap does not grow |
 | Falsifier | One prompt of series L whose 95% interval of the difference reaches zero or lies below it |
-| Measurement | [The protocol](../../benchmarks/qwen4-comparison.md): 64 visits for each prompt and engine in four processes each, alternating. Three visits for each long prompt |
+| Measurement | [The protocol](../../benchmarks/qwen4-comparison.md): 64 visits for each prompt and engine in four processes each, alternating, and up to 128 to a prompt of series L whose interval is too wide. Three visits for each long prompt |
 | Decision | All three goals pass: publish. One fails: publish nothing as a default, and report the prompt or rule and the split of a cycle in #54 |
 
-Expected precision, from the baseline: 64 visits show a difference of 2 to 3 tokens/s four times in five on `code`, `prose` and `prose-new`, and 8.5 on `code-new`. A smaller gain on `code-new` can therefore miss the acceptance although it exists. The rule of the report is stricter than the baseline's, because its interval has to satisfy two methods.
+Expected precision, from the baseline: 64 visits show a difference of 2 to 3 tokens/s four times in five on `code`, `prose` and `prose-new`, and 8.5 on `code-new`. A smaller gain on `code-new` can therefore miss the acceptance although it exists, so a prompt whose half interval is over 4 tokens/s gets up to two blocks of 32 more visits. In a simulation that draws visits from the baseline's `code-new`, with an assumed drift of 1.5 tokens/s between processes, 400 sessions for each case, that raises the chance of showing a gain of 4 tokens/s from 33% to 66% and one of 6 from 59% to 93%. About a quarter of the sessions needed no block and a third needed both. Three runs with equal engines told them apart in 1%, 1.5% and 2.5% of the sessions. The simulation was a throwaway script and is not kept. The rule of the report is stricter than the baseline's, because its interval has to satisfy two methods.
 
 ## Evidence
 
