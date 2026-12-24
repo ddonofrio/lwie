@@ -120,6 +120,17 @@ With 4-2s, the first choice, every dense product took 9.63 and 10.50 ms at 8 and
 
 The [screen](dense-products-screen.md) has the fastest arm of every kind, and the [journal](../../../.agents/investigations/qwen4-31.md) what each idea gave.
 
+## The mixes
+
+[`StreamMixes`](compute/src/stream_mix.rs) runs a mix in two dispatches, [designed in issue #80](https://github.com/ddonofrio/lwie/issues/80) and not measured yet ([QWEN4-32](../../../.agents/investigations/qwen4-32.md)).
+
+1. `encode_down` reads the four streams of each row. It leaves the low-rank rows, the stream weights and the scale of each stream in a `Scratch`.
+2. `encode_up` reads the scratch and the same streams, and writes the mixed row of 2,048 values.
+
+The second waits for the first, so put a barrier between them. The product that ends the block takes the stream weights with `encode_add`. All mixes of a pass can share one scratch, because the add runs before the next mix. The output mix writes no weights.
+
+`Half::choice` starts from the fastest choices of the products alone, as far as the 32 KiB that the threads of a group share allow, because the sums of the squares need some of it. `encode_up` can store the mixed row in BF16, for the products after it that round their rows anyway. No choice of the module does so yet.
+
 ## Correctness
 
 Rows that stay in f32 have a limit of 1e-5 for the largest error over the root mean square of the outputs of its row. The matrix units take rows in BF16 and weights in FP16. The root mean square of their error, over that of their row, has a limit of 5e-3, the measure and the limit of issue #52. Each single error also has a bound of its own: 2^-8 + 2^-11 of the sum of the sizes of the terms that make the value, which is what the two roundings can move. A value whose terms cancel can have a large error next to its row's size without any fault, up to 6.8e-2 on the real model. The expected values are sums in f64.

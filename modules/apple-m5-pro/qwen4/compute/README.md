@@ -15,6 +15,7 @@ See [development](DEVELOPMENT.md) for the checks. This private Rust package hold
 - [The comparison](src/check.rs) gives the error of a kernel against the scalar result, for the [stage check](DEVELOPMENT.md#check-a-kernel-on-the-real-model).
 - [The expert store](src/expert_store/mod.rs) keeps the account of the resident experts and reads the missing ones. Its device part needs Apple silicon. [Its guide](../expert-store.md) explains both.
 - [The n-gram rows](src/ngram/store.rs) come from the second file through a cache, and [their history](src/ngram/history.rs) places the rows that the convolution reads. The [n-gram note](../ngram.md) explains both.
+- [The expert step](src/expert_step/device.rs) routes the rows of a block on the device and runs their experts, with [a wait](../expert-store.md#the-expert-step) for those that are not in memory.
 - [The head bounds](src/head.rs) are an offline study of [the output head](../head.md): which rows can be among the 20 best tokens.
 - [The sampler](src/output/sampler.rs) draws a token from the best scores of a row, and [the scalar selection](src/output.rs) finds them in the scores of the whole vocabulary.
 
@@ -22,10 +23,13 @@ See [development](DEVELOPMENT.md) for the checks. This private Rust package hold
 
 - [The device layer](src/metal/mod.rs) owns the device, its buffers, the compiled kernels and the commands. [The bridge](src/metal/bridge.m) holds its Metal calls.
 - [The model](src/model.rs) loads the dense weights and keeps them with their plan.
+- [The engine](src/engine/device.rs) runs one token through every block and gives the best ones to follow. [The note](../plain-step.md) explains its chain.
 - [The embedding](src/embedding.rs) is the first kernel: it copies the row of each token into the four streams.
-- [The attention](src/attention.rs) stores int8 keys and values and attends to them, for the rows of a tree. [Its note](../attention.md) holds the layout.
 - [The n-gram stage](src/ngram/kernels.rs) adds the gated n-gram rows and their convolution into the streams before block 1.
 - [The dense products](src/dense_product.rs) multiply every other dense matrix by the rows of a pass, in [an order](src/dense_product/arrange.rs) of the same size as the file's. [The note](../dense-products.md) explains their use.
+- [The stream mixes](src/stream_mix.rs) turn the four streams of a row into the one that a mixer, the experts or the head reads, in [two dispatches](../dense-products.md#the-mixes).
+- [The recurrent step](src/recurrent.rs) plans the rows of a pass on every machine and runs them on the device. [Its note](../recurrent-step.md) explains it.
+- [The attention](src/attention.rs) stores int8 keys and values and attends to them, for the rows of a tree. [Its note](../attention.md) holds the layout.
 - [The head](src/output.rs) scores the vocabulary for the final rows and [selects](src/output/select.metal) the best tokens of each. [The note](../head.md#the-head-of-the-engine) explains it.
 
 ## Memory plan
@@ -36,14 +40,14 @@ The plan is a pure function of the ceiling, the reserve for an image model, the 
 | --- | ---: | --- |
 | Dense weights, in the formats of the file | 2,463,085,056 | The shapes that the binder checks, plus less than 1 MB of alignment |
 | Draft | 406,208,512 | What Splash plans for its own |
-| Recurrent state, histories and the rows of a cycle | 169,672,704 | What Splash plans for one request |
+| Recurrent state, histories, captured rows and the rows between dispatches | 124,567,328 | [The engine](src/engine/mod.rs), compared with its buffers by a test |
 | N-gram row cache | 33,554,432 | The smallest size that found as many rows as Splash's 208,683,008 bytes on replies, in [QWEN4-37](../../../../.agents/investigations/qwen4-37.md) |
 | Scores and selection keys of the output head, for 16 rows | 16,389,120 | The buffers of the head in [issue #86](https://github.com/ddonofrio/lwie/issues/86) |
 | Scores and lists of the blocks that attention chooses in a long context | 8,455,168 | The buffers of [issue #92](https://github.com/ddonofrio/lwie/issues/92) |
 | Host process, pipelines, command memory, tokenizer, and experts and rows on their way from the SSD | 500,000,000 | The base alone takes 64 MB in [QWEN4-30](../../../../.agents/investigations/qwen4-30.md). The rest stays free until a larger store holds |
 | Room of the image model, left empty | 901,939,200 | [The decision](https://github.com/ddonofrio/lwie/issues/78) |
 
-Under the ceiling of 20,030,000,000 bytes this leaves room for 9,114 expert slots at an empty context and 8,265 at 131,072 tokens. The store stops at 8,866 slots, the most that held on the Mac mini with swap level. The store never has fewer than 256 slots, the experts of one block, because a prompt goes through all of them.
+Under the ceiling of 20,030,000,000 bytes this leaves room for 9,141 expert slots at an empty context and 8,291 at 131,072 tokens. The store stops at 8,866 slots, the most that held on the Mac mini with swap level. The store never has fewer than 256 slots, the experts of one block, because a prompt goes through all of them.
 
 ## Two files
 

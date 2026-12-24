@@ -1,12 +1,17 @@
-mod attention;
 mod dense_product;
+mod attention;
 mod embedding;
+mod stream_mix;
+mod recurrent;
+mod expert_step;
 mod experts;
 mod ngram;
 mod output;
+mod recurrent_rows;
 
 use lwie_qwen4_metal::check::Report;
 use lwie_qwen4_metal::dense::{Layout, Weights};
+use lwie_qwen4_metal::expert_step::{Guesses, Mechanism};
 use lwie_qwen4_metal::files::ModelFiles;
 use lwie_qwen4_metal::metal::Device;
 use lwie_qwen4_metal::qwen4::{self, ModelLayout};
@@ -42,12 +47,24 @@ const CHECKS: &[(&str, Build)] = &[
     ("embedding", |setup| embedding::check(setup, false)),
     ("embedding-zeros", |setup| embedding::check(setup, true)),
     ("expert-store", experts::check),
-    ("ngram", ngram::check),
+    ("expert-step", |setup| expert_step::check(setup, Mechanism::Spin, Guesses::Off)),
+    ("expert-guesses", |setup| expert_step::check(setup, Mechanism::Spin, Guesses::Both)),
+    ("expert-host-step", |setup| expert_step::check(setup, Mechanism::HostStep, Guesses::Off)),
     ("dense", |setup| dense_product::check(setup, dense_product::Kind::Best)),
     ("dense-registers", |setup| dense_product::check(setup, dense_product::Kind::Registers)),
     ("dense-matrix", |setup| dense_product::check(setup, dense_product::Kind::Matrix)),
     // Matrices in the order of the file. This check has to fail.
     ("dense-unprepared", |setup| dense_product::check(setup, dense_product::Kind::Unprepared)),
+    ("mixes", |setup| stream_mix::check(setup, stream_mix::Kind::Best)),
+    ("mixes-registers", |setup| stream_mix::check(setup, stream_mix::Kind::Registers)),
+    ("mixes-matrix", |setup| stream_mix::check(setup, stream_mix::Kind::Matrix)),
+    ("mixes-once", |setup| stream_mix::check(setup, stream_mix::Kind::Once)),
+    // Kernels that expect normed streams. This check has to fail.
+    ("mixes-unnormed", |setup| stream_mix::check(setup, stream_mix::Kind::Unnormed)),
+    ("recurrent", |setup| recurrent::check(setup, false)),
+    // Reads the products of the row before. This check has to fail.
+    ("recurrent-late", |setup| recurrent::check(setup, true)),
+    ("ngram", ngram::check),
     ("output", |setup| output::check(setup, output::Kind::Best)),
     ("output-registers", |setup| output::check(setup, output::Kind::Registers)),
     // The head in the order of the file. This check has to fail.

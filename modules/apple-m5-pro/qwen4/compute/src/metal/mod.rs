@@ -13,7 +13,7 @@
 
 use std::ffi::{c_char, c_void, CStr};
 use std::marker::PhantomData;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 use std::{io, mem, ptr, slice};
@@ -60,12 +60,16 @@ unsafe extern "C" {
     fn lwie_qwen4_begin(queue: Raw, command: *mut Raw, encoder: *mut Raw) -> bool;
     fn lwie_qwen4_dispatch(
         encoder: Raw, pipeline: Raw, bindings: *const Binding, count: usize,
-        constants: *const u8, length: usize, groups: usize, threads: usize,
+        constants: *const u8, length: usize, groups: Binding, threads: usize,
     );
     fn lwie_qwen4_use(encoder: Raw, buffer: Raw);
     fn lwie_qwen4_barrier(encoder: Raw);
     fn lwie_qwen4_end(encoder: Raw);
     fn lwie_qwen4_commit(command: Raw);
+    fn lwie_qwen4_ended(command: Raw) -> bool;
+    fn lwie_qwen4_event(device: Raw) -> Raw;
+    fn lwie_qwen4_event_value(event: Raw) -> u64;
+    fn lwie_qwen4_signal(command: Raw, event: Raw, value: u64);
     fn lwie_qwen4_wait(command: Raw, start: *mut f64, end: *mut f64, error: *mut c_char, capacity: usize) -> bool;
     fn lwie_qwen4_footprint() -> u64;
     fn lwie_qwen4_memory_use(values: *mut u64) -> bool;
@@ -149,6 +153,8 @@ struct Opened {
     /// macOS 15 or on a virtual device, every dispatch names those of `addressed`.
     residency: Option<Mutex<Object>>,
     addressed: Mutex<Vec<Addressed>>,
+    /// The lengths of the live buffers.
+    bytes: AtomicU64,
     queue: Object,
     device: Object,
 }
@@ -172,7 +178,7 @@ impl Device {
             let queue = Object::new(lwie_qwen4_queue(device.0), || "Metal gave no command queue".into())?;
             let set = lwie_qwen4_residency(device.0, queue.0);
             let residency = (!set.is_null()).then(|| Mutex::new(Object(set)));
-            Ok(Self(Arc::new(Opened { residency, addressed: Mutex::default(), queue, device })))
+            Ok(Self(Arc::new(Opened { residency, addressed: Mutex::default(), bytes: AtomicU64::new(0), queue, device })))
         }
     }
 
@@ -181,6 +187,11 @@ impl Device {
         // SAFETY: the array takes the name and its end.
         unsafe { lwie_qwen4_name(self.0.device.0, name.0.as_mut_ptr(), MESSAGE) };
         name.text()
+    }
+
+    /// Bytes of the live buffers, without what Metal allocates for itself.
+    pub fn buffers(&self) -> u64 {
+        self.0.bytes.load(Ordering::Relaxed)
     }
 
     /// Bytes of the device's memory that this process has allocated.
@@ -210,6 +221,7 @@ impl Device {
             // SAFETY: both objects are live, and the lock is held.
             unsafe { lwie_qwen4_residency_add(set, object.0) }
         });
+        self.0.bytes.fetch_add(length as u64, Ordering::Relaxed);
         Ok(Buffer(Arc::new(Allocation { object, contents, length, device: self.0.clone() })))
     }
 
@@ -251,6 +263,12 @@ impl Device {
         Ok(Library { object, device: self.0.clone() })
     }
 
+    /// An event whose value is zero.
+    pub fn event(&self) -> io::Result<Event> {
+        // SAFETY: the device is live.
+        Object::new(unsafe { lwie_qwen4_event(self.0.device.0) }, || "Metal gave no event".into()).map(Event)
+    }
+
     pub fn command(&self) -> io::Result<Command> {
         let (mut command, mut encoder) = (ptr::null(), ptr::null());
         // SAFETY: the queue is live. On success both places hold owned objects.
@@ -258,7 +276,8 @@ impl Device {
             return Err(io::Error::other("Metal gave no command"));
         }
         Ok(Command {
-            encoder: Encoder(Object(encoder)), command: Object(command), device: self.0.clone(), thread: PhantomData,
+            encoder: Encoder(Object(encoder)), command: Object(command), device: self.0.clone(),
+            dispatches: 0, barriers: 0, waits: true, thread: PhantomData,
         })
     }
 }
@@ -305,6 +324,7 @@ unsafe impl Sync for Allocation {}
 
 impl Drop for Allocation {
     fn drop(&mut self) {
+        self.device.bytes.fetch_sub(self.length as u64, Ordering::Relaxed);
         if self.device.residency.is_none() {
             self.device.addressed().retain(|buffer| buffer.0 != self.object.0);
         }
@@ -441,6 +461,16 @@ impl View {
         values
     }
 
+    /// The bytes as words that the host and a running command may both change.
+    /// Panics if they are not whole words.
+    pub fn words(&self) -> &[AtomicU32] {
+        let start = self.contents().cast::<AtomicU32>();
+        assert!(start.is_aligned() && self.length.is_multiple_of(4), "The view has no whole words");
+        // SAFETY: the span is aligned and inside the allocation, and the host
+        // changes it through atomics only while the result lives.
+        unsafe { slice::from_raw_parts(start, self.length / 4) }
+    }
+
     /// The first byte of `count` values.
     fn span<T>(&self, first: usize, count: usize) -> usize {
         let inside = first.checked_add(count).and_then(|end| end.checked_mul(size_of::<T>()))
@@ -502,6 +532,10 @@ pub struct Command {
     encoder: Encoder,
     command: Object,
     device: Arc<Opened>,
+    dispatches: usize,
+    barriers: usize,
+    /// Whether `barrier` does anything.
+    waits: bool,
     /// An encoder belongs to one thread at a time.
     thread: PhantomData<Raw>,
 }
@@ -511,12 +545,26 @@ impl Command {
     /// places from 0 on, and `constants` the place after them if there are any.
     /// Panics on more views or constants than Metal takes.
     pub fn dispatch<T: Plain>(&mut self, pipeline: &Pipeline, views: &[&View], constants: &[T], groups: usize) {
+        assert!(groups > 0, "Metal does not take this dispatch");
+        self.encode(pipeline, views, constants, Binding { buffer: ptr::null(), offset: groups });
+    }
+
+    /// As `dispatch`, with the number of groups that the device finds in `groups`
+    /// when the dispatch starts: three u32, of which the last two are one. The
+    /// first may be zero.
+    pub fn dispatch_indirect<T: Plain>(&mut self, pipeline: &Pipeline, views: &[&View], constants: &[T], groups: &View) {
+        assert!(groups.length >= 12 && groups.offset.is_multiple_of(4), "Metal does not take this dispatch");
+        self.encode(pipeline, views, constants, Binding { buffer: groups.buffer.0.object.0, offset: groups.offset });
+    }
+
+    fn encode<T: Plain>(&mut self, pipeline: &Pipeline, views: &[&View], constants: &[T], groups: Binding) {
         let length = mem::size_of_val(constants);
-        assert!(views.len() <= MAX_VIEWS && length <= MAX_CONSTANTS && groups > 0, "Metal does not take this dispatch");
+        assert!(views.len() <= MAX_VIEWS && length <= MAX_CONSTANTS, "Metal does not take this dispatch");
         let mut bindings = [Binding { buffer: ptr::null(), offset: 0 }; MAX_VIEWS];
         for (binding, view) in bindings.iter_mut().zip(views) {
             *binding = Binding { buffer: view.buffer.0.object.0, offset: view.offset };
         }
+        self.dispatches += 1;
         if self.device.residency.is_none() {
             for buffer in &*self.device.addressed() {
                 // SAFETY: a buffer leaves the list before it goes away, the lock
@@ -536,24 +584,59 @@ impl Command {
 
     /// Everything after this waits for everything before it.
     pub fn barrier(&mut self) {
+        if !self.waits {
+            return;
+        }
+        self.barriers += 1;
         // SAFETY: the encoder is live.
         unsafe { lwie_qwen4_barrier(self.encoder.0.0) }
     }
 
+    /// Leaves out every later barrier. The outputs are then wrong. For measurements.
+    pub fn without_barriers(&mut self) {
+        self.waits = false;
+    }
+
     pub fn commit(self) -> Running {
-        let Self { encoder, command, device, .. } = self;
+        self.end(None)
+    }
+
+    /// Commits, and gives the event `value` once the device has run the command.
+    pub fn commit_and_signal(self, event: &Event, value: u64) -> Running {
+        self.end(Some((event, value)))
+    }
+
+    fn end(self, signal: Option<(&Event, u64)>) -> Running {
+        let Self { encoder, command, device, dispatches, barriers, .. } = self;
         drop(encoder);
+        if let Some((event, value)) = signal {
+            // SAFETY: both objects are live, and the encoder has ended.
+            unsafe { lwie_qwen4_signal(command.0, event.0.0, value) };
+        }
         // SAFETY: the encoder has ended, and this is the only commit.
         unsafe { lwie_qwen4_commit(command.0) };
-        Running { command, _device: device }
+        Running { command, dispatches, barriers, _device: device }
     }
 }
 
-/// When a command ran on the device, in seconds of the host's clock.
+/// A value that commands raise as they end. The host can read it at any time.
+#[derive(Debug)]
+pub struct Event(Object);
+
+impl Event {
+    pub fn value(&self) -> u64 {
+        // SAFETY: the event is live.
+        unsafe { lwie_qwen4_event_value(self.0.0) }
+    }
+}
+
+/// When a command ran on the device, in seconds of the host's clock, and what it held.
 #[derive(Debug, Clone, Copy)]
 pub struct Times {
     pub start: f64,
     pub end: f64,
+    pub dispatches: usize,
+    pub barriers: usize,
 }
 
 impl Times {
@@ -566,12 +649,20 @@ impl Times {
 #[derive(Debug)]
 pub struct Running {
     command: Object,
+    dispatches: usize,
+    barriers: usize,
     _device: Arc<Opened>,
 }
 
 impl Running {
+    /// Whether the command has run or failed.
+    pub fn ended(&self) -> bool {
+        // SAFETY: the command is live.
+        unsafe { lwie_qwen4_ended(self.command.0) }
+    }
+
     pub fn wait(self) -> io::Result<Times> {
-        let mut times = Times { start: 0.0, end: 0.0 };
+        let mut times = Times { start: 0.0, end: 0.0, dispatches: self.dispatches, barriers: self.barriers };
         let mut error = Message::new();
         // SAFETY: the command is committed, and the places outlive the call.
         let completed = unsafe {

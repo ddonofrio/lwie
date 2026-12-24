@@ -17,7 +17,7 @@ use crate::qwen4::{self, LayoutError, Prediction, Trunk};
 use std::{io, path::Path};
 use weights::Weights;
 
-pub use blocks::{ngram_rows, AttentionOutput, ExpertsOutput, Mixed, Stored};
+pub use blocks::{ngram_rows, AttentionOutput, ExpertsOutput, Mixed, RecurrentOutput, Stored};
 pub use draft::DraftStep;
 
 /// Blocks whose output the DFlash2 draft of Splash reads.
