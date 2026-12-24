@@ -6,7 +6,7 @@ Each token uses 8 of the 256 experts of each block. All 10,240 routed experts ta
 
 ## The report
 
-[The example](compute/examples/routing.rs) reads the folders that the scalar reference records and prints Markdown tables. From the [compute library](compute/README.md) run
+[The example](compute/examples/routing.rs) reads the folders that [the scalar reference records](compute/REFERENCE.md#records) and prints Markdown tables. From the [compute library](compute/README.md) run
 
 ```sh
 cargo run --release --locked --example routing -- CODING PROSE --prompts 1033,812 --earlier 1

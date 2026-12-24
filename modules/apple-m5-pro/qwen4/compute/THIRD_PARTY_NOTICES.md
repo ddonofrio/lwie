@@ -2,7 +2,7 @@
 
 ## llama.cpp
 
-[The scalar decoders](src/decode.rs) take the block layouts, the decoding arithmetic and the `kvalues_iq4nl` table from [llama.cpp](https://github.com/ggml-org/llama.cpp/tree/7b923e60af99239b876f33c192b736623ab573cf) at `7b923e60af99239b876f33c192b736623ab573cf`. [The fixture generator](tests/fixtures/decode/generate.c) calls its decoders and packs scales the way its quantizer does. LWIE rewrote the decoders in Rust.
+[The scalar decoders](src/decode.rs) take the block layouts, the decoding arithmetic and the `kvalues_iq4nl` table from [llama.cpp](https://github.com/ggml-org/llama.cpp/tree/7b923e60af99239b876f33c192b736623ab573cf) at `7b923e60af99239b876f33c192b736623ab573cf`. [The fixture generator](tests/fixtures/decode/generate.c) calls its decoders and packs scales the way its quantizer does. LWIE rewrote the decoders in Rust. [The scalar reference](REFERENCE.md) follows the formulas of its `qwen4exp` graph in new code, and [a second generator](tests/fixtures/reference/generate.cpp) runs a tiny model with its library.
 
 ```text
 MIT License

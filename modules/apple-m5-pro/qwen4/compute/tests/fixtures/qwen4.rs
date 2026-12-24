@@ -289,6 +289,11 @@ pub fn model() -> [Contents; 2] {
     metadata.extend(CHECKED.map(|(key, value)| (own(key), Meta::U32(value))));
     metadata.extend([
         (own("rope.freq_base"), Meta::F32(10_000_000.0)),
+        (own("attention.layer_norm_rms_epsilon"), Meta::F32(1e-6)),
+        (
+            own("rope.dimension_sections"),
+            Meta::I32s(vec![11, 11, 10, 0]),
+        ),
         (own("ple.layers"), Meta::I32s(vec![1])),
         // The element types and items are those of the real file.
         (
