@@ -15,7 +15,7 @@ This is a baseline measurement. It tests no change to LWIE, so the mechanism fie
 | Field | Record |
 | --- | --- |
 | Observation | Recorded on 2026-12-22: 103.9 and 110.3 tokens/s on code, 2.6 tokens and 24.4 ms per cycle, 16.81 GB allocated on the device at start out of a budget of 19.35 GB |
-| Mechanism | Splash drafts with DFlash2, verifies up to sixteen rows per cycle and streams the experts that its store does not hold. Speed therefore follows the accepted share, which follows the text, and the hit rate of the store. |
+| Mechanism | Splash drafts with DFlash2, verifies up to eight rows per cycle with streamed experts (corrected from sixteen, the limit without them) and streams the experts that its store does not hold. Speed therefore follows the accepted share, which follows the text, and the hit rate of the store. |
 | Competing explanation | A difference between visits can also come from the state left by earlier visits, from the process (its start measures the cost of each step size) or from the machine. The pilot runs in two processes to separate them. |
 | Prediction | Series L between 95 and 125 tokens/s. Memory grows by about 11,040 bytes per token of context, 1.1 GB from a short request to 100,000 tokens. |
 | Control | Splash itself, launched by `serve.sh` without overrides, version 1.9.1 at `4250b8664936b2cfb21d556bea517c9dfe1961a8`. The pilot is an A/A comparison between two processes. |
@@ -38,6 +38,27 @@ The pilot gave n between 119 and 8,607, above the ticket's limit of 64. The coor
 - Every visit counts, a short one included. For `L code-new` the share of visits without reasoning and the rate of each kind stand beside the overall median and range.
 - Tokens per cycle and milliseconds per cycle stand beside each rate.
 
+### Plan for the sampler check, fixed before it runs
+
+The coordinating session set the count to 64 visits on 2026-12-24.
+
+- **Comparison.** G `code` with the sampler on against off: 32 visits each in one fresh process, after one warm-up that stays out of the figures. The order repeats on, off, off, on. The full `/status` and host reads before and after each visit stay in both arms.
+- **Quantities.** Time per cycle is the primary one, because it varies less with the text. Tokens/s and time to the first token stand beside it. Medians are reported per arm.
+- **Interval.** The unit is the block of four consecutive visits. Each of the 16 blocks gives the mean of its two sampled visits minus the mean of its two unsampled ones. The 95% interval is Student's t with 15 degrees of freedom over those differences. A bootstrap over blocks of the difference of medians, 10,000 draws, stands beside it as a check.
+- **Cost.** The sampler has a cost if the t interval of the time per cycle excludes zero on the slower side, or that of tokens/s does. If both include zero, the result is "no cost detected", with the slower end of each interval as the largest cost compatible with the data. That result is a bound and leaves a smaller cost possible.
+- **Smallest detectable cost.** The half-width of each interval at even odds, and the size detected at 80% from the spread between blocks.
+- **Every visit counts.** A visit with cached tokens or an error is reported and stops the reading of the check. The published baseline figures stay as they are in every case.
+- **Machine before the start.** Swap in use is 554.50 MB, against 280.69 MB before the main visits, and 11 GB of disk are free, against 18 GB. 84% of memory is free, pressure is normal, and no inference process runs. Chrome Remote Desktop uses about 16% of one core.
+
+### Plan for the repeat of the sampler check, fixed before it runs
+
+The first check ran with 5,637 expert slots. The coordinating session asked on 2026-12-24 for a repeat under the baseline's plan.
+
+- **Same plan.** The comparison, quantities, block interval, rule for a cost and detection sizes are those of the first check: G `code`, one fresh process, one warm-up, 32 visits with the sampler and 32 without, on, off, off, on.
+- **Conditions to start.** The Mac is free of other work, at least 16 GiB of disk are free, and the startup log says 6,614 slots before the first visit. If one is missing, the run stops there and is reported.
+- **Reading.** Both runs are reported in full. The repeat is the one that applies to the baseline, whatever it shows. The two are kept apart and are not pooled.
+- **Published figures.** They stay as measured in every case.
+
 ## Evidence
 
 - Issue: [#42](https://github.com/ddonofrio/lwie/issues/42)
@@ -54,21 +75,10 @@ The pilot gave n between 119 and 8,607, above the ticket's limit of 64. The coor
 - 2026-12-24 · Confirmed. All 512 main visits completed with zero cached tokens and the expected plan. The predictions held. The precision reached is stated in the report.
 - 2026-12-24 · The coordinating session relayed how the project counts the 1 GB: option A, 20.03 GB of process footprint provided swap does not grow. Diego was asked, did not pick an option, and answered that the documentation already settles it. Option A is the project's reading of that documentation.
 - 2026-12-24 · Follow-up to the [peer review](https://github.com/ddonofrio/lwie/pull/70). The report states the sampler, the bound on the rate, the detection odds, the source of the ceiling and the time per cycle. The client gained `--sampler`. The figures of the baseline are unchanged.
+- 2026-12-24 · Sampler check run with 64 visits. The rate falls by 2.4 tokens/s with the sampler (0.6 to 4.3) and the time per cycle shows no difference. The process had 5,637 expert slots, because low free disk turned the SSD cache off. Every baseline process had 6,614. The published figures stay as measured.
+- 2026-12-24 · Repeat of the sampler check run with 64 visits after the disk had 49 GiB free. The process planned 6,614 slots with the SSD cache on, as the free-disk rule predicted. No cost detected: −0.9 tokens/s with the sampler (−4.0 to +2.2) and −0.07 ms per cycle (−0.37 to +0.23). This run applies to the baseline, and its sampled median of 123.2 tokens/s matches the baseline's 123.3. The published figures stay as measured.
+- 2026-12-24 · Per-cycle figures corrected after the review of [pull request 74](https://github.com/ddonofrio/lwie/pull/74). The report merged with pull request 70 divided by `metrics.speculation.cycles`, which leaves out the cycles that verify no draft: 16% to 19% of them in series L and 0% to 6% in series G. The count is now `scheduler.decode_batches`, and the host steps of the expert store confirm it in every visit. L `code` goes from 3.08 tokens and 27.3 ms per cycle to 2.49 and 22.4. The record of 2026-12-22 already used all cycles. Rates, memory and first token are unchanged, and the sampler check still detects no cost, with −0.16 ms per cycle (−0.48 to +0.17) in the repeat. That replaces the per-cycle figure of the entry above.
 
 ## Next step
 
-**Open: the cost of the sampler.** Every visit so far read footprints and `/status` during the reply. The check runs one fresh process on G `code`: one warm-up, then 8 visits with the sampler and 8 without, in the order on, off, off, on. It is prepared and has not run. It needs the Mac free of other work for about 4 minutes.
-
-```sh
-/Users/diego/code/lwie/.build/qwen4-baseline-evidence/sampler-check.sh
-```
-
-The script starts Splash through its unchanged `serve.sh`, runs the command below from the worktree `.build/qwen4-10`, and stops Splash.
-
-```sh
-PYTHONPATH=benchmarks python3 -B -m tools.splash run $E/sampler.jsonl --prompts $E/prompts.json --process sampler-1 --cells G:code --rounds 16 --sampler alternate
-```
-
-With the spread of the main visits, 8 against 8 detects a cost of about 5.8 tokens/s, or 1.0 ms per cycle (4%), at even odds. A smaller cost stays unresolved. To detect 2% of the time per cycle takes about 64 visits (`--rounds 64`, about 11 minutes).
-
-Then compare LWIE with Splash in interleaved processes once LWIE runs this model. Reopen if the launch changes its Splash version, model files or settings.
+Compare LWIE with Splash in interleaved processes once LWIE runs this model, with the same client and sampler and 6,614 slots confirmed at every start. Count every cycle of both engines in any figure per cycle. Keep at least 16 GiB of disk free. Reopen if the launch changes its Splash version, model files or settings.
