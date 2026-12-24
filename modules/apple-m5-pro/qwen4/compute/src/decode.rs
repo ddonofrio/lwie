@@ -17,7 +17,7 @@ use std::io;
 use std::ops::Range;
 
 /// The non-linear 4-bit code values of IQ4_NL and IQ4_XS, `kvalues_iq4nl` in llama.cpp.
-const IQ4_VALUES: [i8; 16] =
+pub(crate) const IQ4_VALUES: [i8; 16] =
     [-127, -104, -83, -65, -49, -35, -22, -10, 1, 13, 25, 38, 53, 69, 89, 113];
 
 /// Values in the largest block.

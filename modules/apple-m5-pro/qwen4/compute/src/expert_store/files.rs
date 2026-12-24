@@ -31,6 +31,9 @@ const SIZES: [usize; 3] = [GATE_BYTES, GATE_BYTES, DOWN_BYTES];
 /// Where gate, up and down of an expert start in its room.
 pub type Place = [usize; 3];
 
+/// Takes the index of an expert that has arrived.
+pub type Arrived = Box<dyn Fn(usize) + Send + Sync>;
+
 /// How a request is divided. The defaults won the comparison of QWEN4-35.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Reading {
@@ -95,6 +98,16 @@ impl ExpertFiles {
     /// `room` starts on a page and has the bytes of all the rooms. Nothing else
     /// uses them during the call.
     pub unsafe fn read(&self, keys: &[u32], room: *mut u8) -> io::Result<Vec<Duration>> {
+        // SAFETY: the caller's promise.
+        unsafe { self.read_each(keys, room, Box::new(|_| ())) }
+    }
+
+    /// As [`read`](Self::read), and calls `arrived` with the index of each expert
+    /// as soon as its last byte is there, on the thread that read it.
+    ///
+    /// # Safety
+    /// As for `read`, but others may use the room of an expert that has arrived.
+    pub unsafe fn read_each(&self, keys: &[u32], room: *mut u8, arrived: Arrived) -> io::Result<Vec<Duration>> {
         assert_eq!(room as usize % PAGE, 0, "a room starts on a page");
         let start = Instant::now();
         let mut pieces = Vec::new();
@@ -131,6 +144,7 @@ impl ExpertFiles {
             let (left, time) = &marks[piece.expert];
             if left.fetch_sub(1, Ordering::AcqRel) == 1 {
                 *lock(time) = start.elapsed();
+                arrived(piece.expert);
             }
             Ok(())
         }))?;

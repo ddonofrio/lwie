@@ -120,6 +120,26 @@ With 4-2s, the first choice, every dense product took 9.63 and 10.50 ms at 8 and
 
 The [screen](dense-products-screen.md) has the fastest arm of every kind, and the [journal](../../../.agents/investigations/qwen4-31.md) what each idea gave.
 
+## The mixes
+
+[`StreamMixes`](compute/src/stream_mix.rs) runs a mix in two dispatches, [designed in issue #80](https://github.com/ddonofrio/lwie/issues/80).
+
+1. `encode_down` reads the four streams of each row. It leaves the low-rank rows, the stream weights and what the norm needs in a `Scratch`.
+2. `encode_up` reads the scratch and the same streams, and writes the mixed row of 2,048 values.
+
+The second waits for the first, so put a barrier between them. The product that ends the block takes the stream weights with `encode_add`. All mixes of a pass can share one scratch, because the add runs before the next mix. The output mix writes no weights.
+
+At one row every group of the first half computes the scales of the streams. From two rows on a few groups compute them once and the second half applies them (`Norm::of`). The 80 mixes of the blocks, each half waiting for the one before, took these milliseconds in two runs of 12 rounds:
+
+| Scales | 1 row | 2 rows | 4 rows | 8 rows | 16 rows |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| In every group | 1.844, 1.866 | 2.211, 2.216 | 2.466, 2.455 | 2.739, 2.742 | 4.490, 4.484 |
+| Once | 1.887, 1.882 | 2.096, 2.102 | 2.321, 2.318 | 2.394, 2.389 | 2.649, 2.658 |
+
+`encode_up` can store the mixed row in BF16, for products that round their rows anyway. Over the 80 mixes that changed its time by at most 0.01 ms. No choice of the module does so yet.
+
+**Two dispatches do not beat Splash's three.** With LWIE's kernels in both, the dense part of the 40 blocks is 0.17 ms faster at one row when a small dispatch norms the streams and adds the output of the block before. From two to eight rows the two are within 0.06 ms, and at 16 rows Splash's cut is 0.25 ms faster. [The journal](../../../.agents/investigations/qwen4-32.md) has every arm. `Norm::Given` with `encode_scales` is a third form, which adds the output and computes only the scales in that dispatch. It has no timing yet.
+
 ## Correctness
 
 Rows that stay in f32 have a limit of 1e-5 for the largest error over the root mean square of the outputs of its row. The matrix units take rows in BF16 and weights in FP16. The root mean square of their error, over that of their row, has a limit of 5e-3, the measure and the limit of issue #52. Each single error also has a bound of its own: 2^-8 + 2^-11 of the sum of the sizes of the terms that make the value, which is what the two roundings can move. A value whose terms cancel can have a large error next to its row's size without any fault, up to 6.8e-2 on the real model. The expected values are sums in f64.
