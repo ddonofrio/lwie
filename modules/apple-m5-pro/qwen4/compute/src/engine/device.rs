@@ -17,6 +17,7 @@ use crate::recurrent::{self, Memory, Recurrent, Step, Tape};
 use crate::reference::DRAFT_BLOCKS;
 use crate::stream_mix::{MixWeights, Scratch, StreamMixes};
 use std::io;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 const FLOAT: usize = size_of::<f32>();
@@ -44,6 +45,10 @@ pub struct Form {
     /// Commits the embedding and block 0 while the host still encodes the rest
     /// and reads the n-gram rows. Without it a step is one command.
     pub early: bool,
+    /// With `early`, the blocks of each later command, so that the device works on
+    /// the first ones while the host encodes the others. Such a command is
+    /// committed only once the n-gram rows are there. Zero leaves the rest in one.
+    pub blocks: usize,
     /// Kept rows that may wait before the recurrent state is written. A session
     /// has the value of its start.
     pub patience: usize,
@@ -55,7 +60,7 @@ pub struct Form {
 
 impl Default for Form {
     fn default() -> Self {
-        Self { early: false, patience: recurrent::ROWS, host_step: false, apart: false }
+        Self { early: false, blocks: 0, patience: recurrent::ROWS, host_step: false, apart: false }
     }
 }
 
@@ -179,6 +184,8 @@ pub struct Stepped<Best = Vec<Candidate>> {
     pub encode: Duration,
     /// The read of the n-gram rows, which runs beside the encoding.
     pub fetch: Duration,
+    /// Groups of n-gram rows that this read from the SSD.
+    pub groups: usize,
     /// When each command ran.
     pub times: Vec<Times>,
     /// With `Form::apart`, what each command computed.
@@ -259,10 +266,10 @@ impl Engine {
     /// session cannot go on.
     pub fn step(&mut self, session: &mut Session, token: u32) -> io::Result<Stepped> {
         let tree = self.tree(session, &[token], &[None])?;
-        let Stepped { mut best, total, encode, fetch, times, parts, reads, waits, repeated } = self.pass(session, &tree, true)?;
+        let Stepped { mut best, total, encode, fetch, groups, times, parts, reads, waits, repeated } = self.pass(session, &tree, true)?;
         session.advance(&tree, &[0]);
         let best = best.pop().expect("a pass has a row");
-        Ok(Stepped { best, total, encode, fetch, times, parts, reads, waits, repeated })
+        Ok(Stepped { best, total, encode, fetch, groups, times, parts, reads, waits, repeated })
     }
 
     /// Reads up to `MOST_ROWS` tokens in one pass and gives the best ones to follow
@@ -340,14 +347,18 @@ impl Engine {
             kernels.work.tokens.write(0, &tree.tokens);
         }
         let step = session.tape.pass(&tree.parents);
-        let plan = Plan { form: *form, settings, session, step: &step, attended: &tree.attended, rows: count, keeps };
+        let arrived = AtomicBool::new(false);
+        let plan = Plan { form: *form, settings, session, step: &step, attended: &tree.attended, rows: count, keeps, arrived: &arrived };
 
         let packed = session.ngram.packed.part(0, count * TOKEN_BYTES)?;
         let mut fetch = || {
             let start = Instant::now();
             // SAFETY: no command that reads the rows is committed before this ends.
             let fetched = rows.fetch(&tree.windows, unsafe { packed.bytes_mut() });
-            fetched.map(|_| start.elapsed())
+            fetched.map(|fetched| {
+                arrived.store(true, Ordering::Release);
+                (start.elapsed(), fetched.read)
+            })
         };
         // SAFETY: the chain before has finished.
         let mut chain = unsafe { experts.begin(Pass { rows: count, session: 0, token: session.tokens as usize }, mechanism)? };
@@ -370,11 +381,11 @@ impl Engine {
         // The first command can already run, so the chain also ends when the fetch failed.
         // SAFETY: the chain is of this pass, and only it uses the store.
         let finished = unsafe { experts.finish(chain, store) };
-        let fetch = fetched?;
+        let (fetch, groups) = fetched?;
         let Finished { times, reads, waits, stalled } = finished?;
         // SAFETY: the commands of the pass have ended.
         let best = (0..count).map(|row| unsafe { Selection::read(&kernels.work.best, settings.keep, row) }).collect();
-        Ok((Stepped { best, total: start.elapsed(), encode, fetch, times, parts, reads, waits, repeated: false }, stalled))
+        Ok((Stepped { best, total: start.elapsed(), encode, fetch, groups, times, parts, reads, waits, repeated: false }, stalled))
     }
 
     /// Writes the recurrent state with every token of the session. A caller that
@@ -410,6 +421,11 @@ impl Engine {
     pub fn hidden_after(&self, row: usize) -> Vec<f32> {
         // SAFETY: as above.
         unsafe { self.kernels.work.mixed.read(row * ROW, ROW) }
+    }
+
+    /// For the commands of `keep`.
+    pub fn device(&self) -> &Device {
+        &self.device
     }
 
     pub fn slots(&self) -> usize {
@@ -475,6 +491,17 @@ struct Plan<'a> {
     rows: usize,
     /// Whether the pass makes its only row a token of the text.
     keeps: bool,
+    /// Set once the packed n-gram rows are in their place.
+    arrived: &'a AtomicBool,
+}
+
+impl Plan<'_> {
+    /// Whether the host commits what it has encoded up to this block.
+    fn ends_command(&self, block: usize) -> bool {
+        let Form { early, blocks, apart, .. } = self.form;
+        early && !apart && blocks > 0 && block >= NGRAM_BLOCK && (block + 1 - NGRAM_BLOCK).is_multiple_of(blocks)
+            && self.arrived.load(Ordering::Acquire)
+    }
 }
 
 /// The chain, with what each of its commands computes when the parts run apart.
@@ -630,6 +657,9 @@ impl Kernels {
             // SAFETY: a session steps alone, and the engine changes the store here only.
             unsafe { experts.encode(encoder.chain, store, index, &block.experts, operands)? };
             encoder.end(Part::Experts)?;
+            if plan.ends_command(index) {
+                encoder.chain.split(encoder.device)?;
+            }
         }
 
         if plan.keeps {

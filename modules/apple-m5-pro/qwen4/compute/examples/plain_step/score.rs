@@ -1,5 +1,6 @@
-use super::run::option;
+use super::run::{number, option};
 use lwie_qwen4_metal::check::difference;
+use lwie_qwen4_metal::dense_product::MOST_ROWS;
 use lwie_qwen4_metal::engine::{Engine, Session};
 use lwie_qwen4_metal::reference::DRAFT_BLOCKS;
 use std::error::Error;
@@ -28,6 +29,10 @@ pub fn run(engine: &mut Engine, texts: &[Vec<u32>], arguments: &[String]) -> Res
     if prompts.len() != texts.len() || prompts.contains(&0) {
         return Err(format!("{} prompts do not fit {} texts", prompts.len(), texts.len()).into());
     }
+    let size = number(arguments, "--rows", 1)?;
+    if !(1..=MOST_ROWS).contains(&size) {
+        return Err(format!("A pass has 1 to {MOST_ROWS} rows").into());
+    }
     fs::create_dir(folder)?;
     let file = |name: &str| File::create_new(folder.join(name)).map(BufWriter::new);
     let (mut sequences, mut records, mut logits) = (file("sequences.txt")?, file("records.txt")?, file("logits.f32")?);
@@ -37,19 +42,31 @@ pub fn run(engine: &mut Engine, texts: &[Vec<u32>], arguments: &[String]) -> Res
         writeln!(sequences, "{}", text.iter().map(u32::to_string).collect::<Vec<_>>().join(" "))?;
         let start = Instant::now();
         let mut session = engine.session()?;
-        for (position, &token) in text.iter().enumerate() {
-            let stepped = engine.step(&mut session, token)?;
-            repeated += usize::from(stepped.repeated);
-            let first = Session::place(position as u32) * DRAFT_BLOCKS.len() * WIDTH;
-            // SAFETY: the step has ended.
-            let captured: Vec<f32> = unsafe { session.captures().read(first, DRAFT_BLOCKS.len() * WIDTH) };
-            for (file, row) in rows.iter_mut().zip(captured.chunks(WIDTH).chain([engine.hidden().as_slice()])) {
-                write(file, row)?;
-            }
-            let prefix = position + 1;
-            if prefix >= prompt && prefix < text.len() {
-                writeln!(records, "{index} {prefix}")?;
-                write(&mut logits, &engine.scores())?;
+        for (pass, tokens) in text.chunks(size).enumerate() {
+            // The place of the first captured row.
+            let first = if size == 1 {
+                repeated += usize::from(engine.step(&mut session, tokens[0])?.repeated);
+                Session::place(pass as u32)
+            } else {
+                let parents: Vec<_> = (0..tokens.len()).map(|row| row.checked_sub(1)).collect();
+                repeated += usize::from(engine.verify(&mut session, tokens, &parents)?.repeated);
+                let mut command = engine.device().command()?;
+                engine.keep(&mut command, &mut session, &(0..tokens.len()).collect::<Vec<_>>())?;
+                command.commit().wait()?;
+                0
+            };
+            for row in 0..tokens.len() {
+                let width = DRAFT_BLOCKS.len() * WIDTH;
+                // SAFETY: the pass has ended.
+                let captured: Vec<f32> = unsafe { session.captures().read((first + row) * width, width) };
+                for (file, row) in rows.iter_mut().zip(captured.chunks(WIDTH).chain([engine.hidden_after(row).as_slice()])) {
+                    write(file, row)?;
+                }
+                let prefix = pass * size + row + 1;
+                if prefix >= prompt && prefix < text.len() {
+                    writeln!(records, "{index} {prefix}")?;
+                    write(&mut logits, &engine.scores_after(row))?;
+                }
             }
         }
         eprintln!("Text {index}: {} tokens in {:.1} s", text.len(), start.elapsed().as_secs_f64());
@@ -57,7 +74,7 @@ pub fn run(engine: &mut Engine, texts: &[Vec<u32>], arguments: &[String]) -> Res
     for file in rows.iter_mut().chain([&mut sequences, &mut records, &mut logits]) {
         file.flush()?;
     }
-    println!("{repeated} steps ran twice because an expert came too late");
+    println!("{repeated} passes ran twice because an expert came too late");
     if let Some(other) = option(arguments, "--against")? {
         compare(folder, Path::new(other), texts)?;
     }

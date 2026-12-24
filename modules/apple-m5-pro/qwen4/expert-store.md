@@ -2,7 +2,7 @@
 
 [Back to the module](README.md) · Journal entry [QWEN4-35](../../../.agents/investigations/qwen4-35.md) · [Issue #83](https://github.com/ddonofrio/lwie/issues/83)
 
-The model has 10,240 routed experts of 1,703,936 bytes, and the [memory plan](compute/README.md#memory-plan) holds 8,177 to 9,026 of them. The store keeps them in device memory, tells kernels where each one is, and brings a missing one from the SSD. Nothing here has been timed yet.
+The model has 10,240 routed experts of 1,703,936 bytes, and the [memory plan](compute/README.md#memory-plan) holds 8,194 to 9,043 of them. The store keeps them in device memory, tells kernels where each one is, and brings a missing one from the SSD. Nothing here has been timed yet.
 
 ## Parts
 
@@ -77,6 +77,13 @@ chain = begin(pass, mechanism)
 for each block: encode(chain, store, block, matrices, operands)   a barrier before and after
 finished = finish(chain, store)
 ```
+
+`Options::guesses` lets the route also write what a read-ahead needs, and is off by default. Then the kernels have none of that code. Nothing reads ahead yet, which is [issue #107](https://github.com/ddonofrio/lwie/issues/107).
+
+| `Guesses` | For each row |
+| --- | --- |
+| `SameBlock` | The best expert that is neither in the store nor used by the pass, its score, and the score of the last expert that the row uses |
+| `Both` | Also the best 8 experts of the next block's router on the same row, with their scores. The host sums their weights over the rows and leaves out those in the store. This reads the router of the next block, 2.1 MB, which `Matrices::with_next` names |
 
 `chain.command()` takes the rest of the pass. The caller never calls `serve`, because the step does. The router and the three matrices of the shared expert stay in the order of the file: `prepare` of the [dense products](dense-products.md) must not get them.
 
