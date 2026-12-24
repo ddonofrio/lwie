@@ -28,16 +28,29 @@ This is a baseline measurement. It tests no change to LWIE, so the mechanism fie
 
 **Rates.** The client rate divides N − 1 by the time between the first and the last emission, as the [research method](../../modules/research.md#5-confirm-the-whole-path) defines it. An emission can hold several tokens, so the server's `predicted_per_second`, which leaves out the whole first emission, stands beside it.
 
+### Plan for the main visits, fixed before they run
+
+The pilot gave n between 119 and 8,607, above the ticket's limit of 64. The coordinating session decided on 2026-12-24 to stop at 64 visits per prompt and series.
+
+- **The number to beat comes from 64 fresh visits** per prompt and series. The pilot visits stay apart and serve only the noise analysis.
+- Four fresh processes of 16 rounds each. Every round holds the four prompts in series L and G, and the order rotates by one place per round. One warm-up per process is kept and left out of the figures.
+- Each median gets two 95% intervals that respect the processes: a bootstrap that resamples processes and then visits inside them (10,000 draws), and Student's t with 3 degrees of freedom over the four process medians. Conclusions use the wider one.
+- Every visit counts, a short one included. For `L code-new` the share of visits without reasoning and the rate of each kind stand beside the overall median and range.
+- Tokens per cycle and milliseconds per cycle stand beside each rate.
+
 ## Evidence
 
 - Issue: [#42](https://github.com/ddonofrio/lwie/issues/42)
 - Raw data: `.build/qwen4-baseline-evidence` in the maintainer's checkout
-- **Missing.** Every measurement.
+- Client and its test: [splash.py](../../benchmarks/tools/splash.py), [test_splash.py](../../benchmarks/tests/test_splash.py)
+- **Missing.** The main visits and the summary.
 
 ## History
 
 - 2026-12-24 · Opened with the record before the first run.
+- 2026-12-24 · The plan at start equals the expected one. Pilot run in two processes: standard deviations from 2.2 to 18.6 tokens/s, no process effect beyond the range inside one process. Series D run in three fresh processes.
+- 2026-12-24 · Plan for the main visits fixed before they ran.
 
 ## Next step
 
-Run the pilot in two processes and compute the noise and the number of visits.
+Run the main visits and write the summary.
