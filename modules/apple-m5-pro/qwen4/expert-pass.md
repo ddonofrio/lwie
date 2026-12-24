@@ -4,7 +4,7 @@
 
 Store each expert in the `tiles` layout, encode the shared expert first, and pick the kernel by the rows of the step: `tiles-walk-split4-from3` at one row and `tiles-walk-split4-from1` from two. When an expert is missing, run it in the file's order and convert it beside the down products. The kernels match the scalar decoders within the limits below, and the layout takes the bytes of the file. Every result here is about isolated kernels, not about an engine.
 
-**Splash's pass is faster from two rows when it chains both products, by 1% to 8%.** It does so only for a store that holds every expert it needs. Against the form that it runs while experts stream from the SSD, ours is [1% to 7% faster](#against-splash) up to 6 rows and level at 8.
+**Splash's pass is faster from two rows when it chains both products, by 1% to 8%.** It does so only for a store that holds every expert it needs. Against the form that it runs while experts stream from the SSD, the medians of the same run put ours [1% to 7% ahead](#against-splash) up to 6 rows and level at 8. At 1 and 6 rows that lead is under 0.1 ms, which is as much as a run moves.
 
 GPU time of 40 blocks, without the shared expert, on 2026-12-24:
 
@@ -174,7 +174,7 @@ Ours is `tiles-walk-split4` in its form `from3` at one row and `from1` from two.
 
 - **Chaining is what wins.** Splash's chained pass takes 0.05 to 0.63 ms less than our best from two rows. Without waits between dispatches, both kernels take the same time at 5 to 8 rows, 7.21 and 7.22 ms at 8, and ours takes less below. The difference is our wait between gate and up and down, not the arithmetic.
 - **At one row ours leads by 2% to 5%.** In the second run single rounds went both ways, so the lead is small.
-- **Splash does not chain while experts stream from the SSD.** It then runs the two dispatches of the third column, in which ours is 1% to 7% faster up to 6 rows. At 8 rows the first two runs give ours 1% and a third gives Splash 0.4%, so they are level. This compares medians of the same run, not pairs of a round.
+- **Splash does not chain while experts stream from the SSD** (`runtime/ops/MoE.cpp:308`). It then runs the two dispatches of the third column, in which ours is 1% to 7% faster up to 6 rows. At 8 rows the first two runs give ours 1% and a third gives Splash 0.4%, so they are level. This compares medians of the same run, not pairs of a round. The program now prints those pairs, for its next run.
 - **The shared expert first always helps ours**, by 0.08 to 0.34 ms in the forms of the table.
 - **Errors.** Splash rounds gate, up, the hidden rows and the output to BF16. Against a reference that rounds the same, it differs by at most 3.9e-3, under the limit of 5e-3.
 
@@ -214,9 +214,9 @@ Extra milliseconds over the same step of `tiles` with no expert missing, for 40 
 | 8 rows, 26, 2 GB/s | 0.42 / 0.41 | 0.57 / 0.50 | **0.24 / 0.28** | 0.73 / 0.65 |
 | 8 rows, 26, full speed | 0.36 / 0.39 | 0.56 / 0.53 | **0.19 / 0.24** | 0.66 / 0.74 |
 
-- **Run the missing expert in the file's order and convert it beside down.** It is the cheapest form at 4 and 8 rows. No block waits for a conversion.
+- **Run the missing expert in the file's order and convert it beside down.** It is the cheapest form at 4 and 8 rows, in two runs. It was not predicted, so an engine has to repeat it. No block waits for a conversion.
 - **Do not convert beside the resident experts.** That is dearer than before the block at 4 and 8 rows, against the prediction.
-- **At one row the file's order costs least.** With 14 missing experts it beats the best form of `tiles` by 0.1 to 0.2 ms. A slot has one order for every step, so this does not change the layout.
+- **At one row the file's order costs least.** With 14 missing experts it beats the best form of `tiles` by 0.1 to 0.2 ms. A slot has one order, but the conversion can wait for a command after the step. The program now times that form, and it has not run yet.
 - **`nibbles` gains nothing here.** Its best form costs 0.24 to 0.46 ms, more than the third column at 4 and 8 rows.
 - **Reads are nearly free for the GPU.** At 2 GB/s a step without missing experts takes up to 1.5% longer at 4 and 8 rows, and at full speed, 7.8 GB/s, 3% to 4%. The one-row steps vary by more than that between the runs.
 
@@ -240,6 +240,7 @@ swiftc -O tests/expert_pass_metal.swift -o "$OUT/expert_pass"
 "$OUT/expert_pass" time src/expert_pass.metal "$OUT/fixture" --slots 6000 \
   --only tiles-walk-split4 --cases same-1,step-8 | tee "$OUT/time-large.txt"
 "$OUT/expert_pass" beside src/expert_pass.metal "$OUT/fixture" "$MODEL" | tee "$OUT/beside.txt"
+"$OUT/expert_pass" beside src/expert_pass.metal "$OUT/fixture" "$MODEL" --cases rows-1-misses-14,rows-4-misses-14 | tee "$OUT/beside-later.txt"
 "$OUT/expert_pass" compare src/expert_pass.metal "$OUT/fixture" SPLASH/build/splash.metallib | tee "$OUT/compare.txt"
 LOADED=columns-walk-chained-loaded-split2-shared,columns-walk-chained-loaded-split4-shared
 LOADED=$LOADED,tiles-walk-chained-loaded-split2-shared,tiles-walk-chained-loaded-split4-shared

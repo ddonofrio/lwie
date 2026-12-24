@@ -30,7 +30,7 @@
 
 - 2026-12-24 · Opened with the record written before the run.
 - 2026-12-24 · Splash's output first failed the check at 5.8e-3, because our reference rounded only the hidden rows and Splash also rounds gate, up and the output. The limit stayed and the reference now rounds the same. The error is at most 3.9e-3.
-- 2026-12-24 · Rejected. Splash's chained pass is faster from two rows, by 0.30 to 0.31 ms at 4 rows and 0.58 to 0.63 at 8, where the noise is below 0.1. At one row ours is faster by 0.05 to 0.12 ms. Without waits both take the same time at 8 rows, so chaining is the choice that wins. Against the two dispatches that Splash uses while experts stream from the SSD, ours is 1% to 7% faster up to 6 rows and level at 8.
+- 2026-12-24 · Rejected. Splash's chained pass is faster from two rows, by 0.30 to 0.31 ms at 4 rows and 0.58 to 0.63 at 8, where the noise is below 0.1. At one row ours is faster by 0.05 to 0.12 ms. Without waits both take the same time at 8 rows, so chaining is the choice that wins. Against the two dispatches that Splash uses while experts stream from the SSD, the medians of ours are 1% to 7% lower up to 6 rows and level at 8. No pairs of a round were printed.
 
 ## Next step
 

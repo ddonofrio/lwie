@@ -1,6 +1,6 @@
 # QWEN4-25 · Run a step that misses experts beside SSD reads
 
-**Status.** Confirmed · **Stage.** Device test · **Scope.** Routed and shared experts of Qwen4-35B-A3B UD-IQ4_XS on Apple M5 Pro, isolated kernels · **Opened.** 2026-12-24
+**Status.** Confirmed · **Stage.** Device test · **Scope.** Routed and shared experts of Qwen4-35B-A3B UD-IQ4_XS on Apple M5 Pro, isolated kernels. Confirmed for the layout only: the prediction on the place of the conversion failed · **Opened.** 2026-12-24
 
 ## Reason
 
@@ -30,7 +30,8 @@
 
 - 2026-12-24 · Opened with the record written before the run.
 - 2026-12-24 · Confirmed for the layout, at 4 and 8 rows. With 26 misses at 8 rows, `tiles` converted before the block costs 0.38 to 0.43 ms and the file's order 0.70 to 0.72. Reads at 2 GB/s add at most 1.5%. One prediction failed: converting beside the resident experts costs more than before the block, 0.53 against 0.38 to 0.43. The form that the review proposed, a missing expert run in the file's order and converted beside down, is the cheapest, 0.25 to 0.28. At one row the file's order costs least.
+- 2026-12-24 · The review of pull request 77 asked for a form that runs the missing expert in the file's order and converts it in a command after the step. The program has it. Prediction: at one row the step alone then costs at most 0.15 ms more than with none missing, against 0.25 to 0.29 when it converts beside down. Falsifier: the step alone saves less than the noise.
 
 ## Next step
 
-Repeat it in the engine, where the SSD and not the CPU writes the missing experts. Reopen if a step then misses more than 26 experts.
+Run the form that converts after the step, at 1 and 4 rows. Repeat the cheapest form in the engine, where the SSD and not the CPU writes the missing experts. Reopen if a step then misses more than 26 experts.
