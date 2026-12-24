@@ -46,6 +46,9 @@ const CHECKS: &[(&str, Build)] = &[
     ("attention-late", |setup| attention::check(setup, attention::Kind::Late)),
     ("embedding", |setup| embedding::check(setup, false)),
     ("embedding-zeros", |setup| embedding::check(setup, true)),
+    ("recurrent", |setup| recurrent::check(setup, false)),
+    // Reads the products of the row before. This check has to fail.
+    ("recurrent-late", |setup| recurrent::check(setup, true)),
     ("expert-store", experts::check),
     ("expert-step", |setup| expert_step::check(setup, Mechanism::Spin, Guesses::Off)),
     ("expert-guesses", |setup| expert_step::check(setup, Mechanism::Spin, Guesses::Both)),

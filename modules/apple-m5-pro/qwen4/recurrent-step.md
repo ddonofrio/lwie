@@ -35,7 +35,7 @@ The decay of a row is `exp(a log(1 + e^x))`. It multiplies the whole state once 
 
 The tape has 32 places. A row takes a free one, and a place is free when its row neither waits nor is among the last three tokens, which the taps read. One plan serves all the blocks. A sequence starts without clearing any memory: the first passes take an empty state, and taps before the first token read nothing.
 
-The state and the tape of the 30 blocks take 118,210,560 bytes. [The memory plan](compute/README.md#memory-plan) counts them with the other buffers of a session.
+The state and the tape of the 30 blocks take 118,210,560 bytes.
 
 ## Times
 
