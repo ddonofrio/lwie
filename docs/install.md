@@ -1,6 +1,6 @@
 # Build, install and verify LWIE on a Mac
 
-This guide follows the 0.11.0-alpha development snapshot from a clean checkout through a local service, an HTTP request and an embedded Rust request. Run the shell blocks in order in one native Apple silicon terminal. Use one loaded model at a time.
+This guide follows the 0.13.0-alpha development snapshot from a clean checkout through a local service, an HTTP request and an embedded Rust request. Run the shell blocks in order in one native Apple silicon terminal. Use one loaded model at a time.
 
 ## 1. Check the target
 
@@ -48,8 +48,8 @@ Use a fresh directory. The explicit Git revision fixes the application and modul
 ```sh
 mkdir -p "$HOME/src"
 cd "$HOME/src"
-git clone https://github.com/ddonofrio/lwie.git lwie-0.11.0-alpha
-cd lwie-0.11.0-alpha
+git clone https://github.com/ddonofrio/lwie.git lwie-0.13.0-alpha
+cd lwie-0.13.0-alpha
 git switch --detach 5f618bdbecd33383d7862dac5c0339b52b2c8852
 git rev-parse HEAD
 unset CARGO_TARGET_DIR LWIE_MODULE_PATH LWIE_PROFILE_DIR
@@ -69,7 +69,7 @@ du -sh target
 Keep all three in one private directory. The CLI starts the neighboring `lwied`. The SDK looks beside the executable for trusted libraries. A custom `LWIE_MODULE_PATH` replaces that search with a colon-separated list of trusted library files or directories. `LWIE_PROFILE_DIR` adds profile JSON files to the built-in profiles. Keep both variables unset for the first run.
 
 ```sh
-export LWIE_BIN="$HOME/.local/opt/lwie-0.11.0-alpha/bin"
+export LWIE_BIN="$HOME/.local/opt/lwie-0.13.0-alpha/bin"
 install -d -m 755 "$LWIE_BIN"
 install -m 755 target/release/lwie target/release/lwied "$LWIE_BIN/"
 install -m 644 target/release/liblwie_module_qwen35.dylib "$LWIE_BIN/"

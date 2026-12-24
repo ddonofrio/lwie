@@ -24,7 +24,7 @@ A plain step is a pass of one row that keeps itself. If an expert comes too late
 
 ## Rounding
 
-Passes of different sizes use different kernels, and some round their rows to BF16. So a kept row differs from a plain step within the limit of those kernels. It has the same bits when the same kernels ran, and a refused row changes nothing. `Settings::registers` leaves out the matrix units and gives every size the choices of one row, so the number of rows changes neither the rounding nor the order of the sums. It also stops the chaining of the [expert step](expert-store.md), because a block that misses an expert sums in another order than one that chains. Checks for equal results load the engine that way. It is slower and never the default.
+Passes of different sizes use different kernels, and some round their rows to BF16. So a kept row differs from a plain step within the limit of those kernels. It has the same bits when the same kernels ran, and a refused row changes nothing. `Settings::registers` leaves out the matrix units and gives every size the choices of one row, so the rows beside a path do not change a bit of it. Other groups of the same tokens do: the recurrent step takes the rows before an output into its products, in an order that follows their places. So plain steps and a chain differ in the last bits also there, and a BF16 rounding after them can make that 1e-3 of a row. Checks for equal results load the engine that way. It is slower and never the default.
 
 ## Open measurements
 
