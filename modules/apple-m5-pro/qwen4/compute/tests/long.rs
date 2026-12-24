@@ -60,12 +60,17 @@ fn a_long_text_chooses_its_blocks_and_takes_memory_from_the_experts() {
     let small = Small::new(&text);
     let device = Device::open().unwrap();
 
-    // Without the matrix units, the rows of a pass have the bits of plain steps. One
-    // tree reaches the 513th and the 514th block. The other goes on in the second
-    // extent, where the commit moves its last rows.
+    // Without the matrix units, a wrong guess beside a path does not change a bit of
+    // it. The first trees reach the 513th and the 514th block. The others go on in the
+    // second extent, where the commit moves the last rows of a path with a gap.
     let mut exact = engine(&device, &small, Settings { registers: true, ..Settings::default() });
+    // More rows make a pass write the state sooner, so here every pass writes it.
+    exact.form.patience = 0;
     for before in [2050, 4093] {
-        a_tree_gives_what_plain_steps_give(&mut exact, &text, before);
+        a_tree_gives_what_its_path_gives(&mut exact, &text, before, 6, 0.0);
+        // The recurrent step adds the rows in the order of their places, so a gap
+        // changes the last bits, and a rounding after them makes that larger.
+        a_tree_gives_what_its_path_gives(&mut exact, &text, before, 2, LIMIT);
     }
     drop(exact);
 
@@ -97,36 +102,41 @@ fn a_long_text_chooses_its_blocks_and_takes_memory_from_the_experts() {
     }
 }
 
-fn a_tree_gives_what_plain_steps_give(engine: &mut Engine, text: &[u32], before: usize) {
-    let parents = [None, Some(0), Some(0), Some(1), Some(3), Some(4), Some(5)];
-    let tokens = &text[before..before + parents.len()];
-    let mut session = engine.session().unwrap();
-    read(engine, &mut session, &text[..before]);
-    engine.verify(&mut session, tokens, &parents).unwrap();
-    let found: Vec<_> = (0..tokens.len()).map(|row| engine.hidden_after(row)).collect();
-    let kept = [0, 1, 3, 4, 5, 6];
-    keep(engine, &mut session, &kept);
+/// Compares a path of six rows alone with the same path in a tree, whose wrong guess
+/// has the place `wrong`, and then the steps after both.
+fn a_tree_gives_what_its_path_gives(engine: &mut Engine, text: &[u32], before: usize, wrong: usize, limit: f64) {
+    const PATH: usize = 6;
+    let path = &text[before..before + PATH];
+    let mut tokens = path.to_vec();
+    tokens.insert(wrong, 5);
+    let kept: Vec<_> = (0..=PATH).filter(|&row| row != wrong).collect();
+    let mut parents: Vec<_> = (0..=PATH).map(|row| kept.iter().copied().rfind(|&other| other < row)).collect();
+    // The wrong guess stands beside the second row.
+    parents[wrong] = Some(0);
 
+    let mut read_path = |tokens: &[u32], parents: &[Option<usize>], kept: &[usize]| {
+        let mut session = engine.session().unwrap();
+        read(engine, &mut session, &text[..before]);
+        engine.verify(&mut session, tokens, parents).unwrap();
+        let mut rows: Vec<_> = kept.iter().map(|&row| engine.hidden_after(row)).collect();
+        keep(engine, &mut session, kept);
+        for &token in &text[..8] {
+            engine.step(&mut session, token).unwrap();
+            rows.push(engine.hidden());
+        }
+        (rows, session.stored(0).unwrap())
+    };
+    let (expected, alone) = read_path(path, &chain(PATH), &[0, 1, 2, 3, 4, 5]);
+    let (found, left) = read_path(&tokens, &parents, &kept);
     let mut report = Report::default();
-    let mut plain = engine.session().unwrap();
-    read(engine, &mut plain, &text[..before]);
-    for row in kept {
-        engine.step(&mut plain, tokens[row]).unwrap();
-        report.compare_rounded(format!("row {row} after {before}"), 0.0, &engine.hidden(), &found[row]);
+    for (row, (expected, found)) in expected.iter().zip(&found).enumerate() {
+        report.compare_rounded(format!("token {} after {before}", row + 1), limit, expected, found);
     }
-    // Both texts go on from the same place.
-    for &token in &text[..8] {
-        engine.step(&mut plain, token).unwrap();
-        let expected = engine.hidden();
-        engine.step(&mut session, token).unwrap();
-        report.compare_rounded(format!("{} tokens", plain.tokens()), 0.0, &expected, &engine.hidden());
-    }
-    let [expected, left] = [&plain, &session].map(|session| session.stored(0).unwrap());
     for (part, expected, left) in [
-        ("keys", expected.keys, left.keys), ("values", expected.values, left.values),
-        ("block keys", expected.block_keys, left.block_keys),
+        ("keys", alone.keys, left.keys), ("values", alone.values, left.values),
+        ("block keys", alone.block_keys, left.block_keys),
     ] {
-        report.compare_rounded(format!("{part} after {before}"), 0.0, &expected, &left);
+        report.compare_rounded(format!("{part} after {before}"), limit, &expected, &left);
     }
     assert!(report.passed(), "{report}");
 }
@@ -147,6 +157,8 @@ fn a_choice_adds_three_dispatches_and_one_wait(engine: &mut Engine, text: &[u32]
 /// the other one. That row then differs by far more than the rounding.
 const ALIKE: f64 = 0.8;
 
+/// For rows of the head: a rounded row goes through four blocks and the final mix.
+const LIMIT: f64 = 3e-2;
 /// The least share of the blocks that the reference leaves out which the engine leaves
 /// out too. Rounded rows can swap blocks with close scores.
 const SAME: f64 = 0.9;
@@ -189,8 +201,6 @@ fn reference(small: &Small, text: &[u32]) -> Expected {
 #[test]
 #[ignore = "needs a release build"]
 fn a_long_text_gives_the_choices_and_the_rows_of_the_reference() {
-    // A rounded row goes through four blocks and the final mix.
-    const LIMIT: f64 = 3e-2;
     let text = text(3000);
     let small = Small::new(&text);
     let expected = reference(&small, &text);
