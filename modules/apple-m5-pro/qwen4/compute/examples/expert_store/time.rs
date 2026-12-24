@@ -55,7 +55,7 @@ fn milliseconds(times: impl Iterator<Item = Duration>) -> String {
 
 pub fn main(arguments: impl Iterator<Item = String>) -> Result<(), Box<dyn Error>> {
     let arguments = Arguments::parse(arguments, &["--slots", "--rounds", "--threads", "--pieces"])?;
-    let slots = arguments.get("--slots", &[9026])[0];
+    let slots = arguments.get("--slots", &[8866])[0];
     let rounds = arguments.get("--rounds", &[24])[0];
     let mut arms = Vec::new();
     for threads in arguments.get("--threads", &[4, 8, 16]) {
