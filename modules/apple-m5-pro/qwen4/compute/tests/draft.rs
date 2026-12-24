@@ -5,6 +5,7 @@ mod fixture;
 
 use fixture::draft;
 use lwie_qwen4_metal::draft::pack::{pack_tile, packed_bytes, round_bf16, widen, Rounded, GROUP, GROUP_BYTES, TILE};
+use lwie_qwen4_metal::draft::list::{List, Span, LISTED, NOBODY};
 use lwie_qwen4_metal::draft::{Folder, Sizes, Vocabulary, Window};
 use serde_json::{json, Value};
 use std::fs;
@@ -161,8 +162,97 @@ fn guesses_stay_in_the_vocabulary_of_the_last_tokens() {
     assert_eq!(Vocabulary::of(&after(chinese, 64)), Vocabulary::Narrow);
     assert_eq!(Vocabulary::of(&after(other, 1)), Vocabulary::Whole);
     assert_eq!(Vocabulary::of(&[]), Vocabulary::Narrow);
-    let all = [Vocabulary::Narrow, Vocabulary::Middle, Vocabulary::Whole];
-    assert_eq!(all.map(Vocabulary::rows), [96_064, 148_608, 248_320]);
+    let all = [Vocabulary::Listed, Vocabulary::Narrow, Vocabulary::Middle, Vocabulary::Whole];
+    assert_eq!(all.map(Vocabulary::rows), [16_704, 96_064, 148_608, 248_320]);
+}
+
+/// The listed tokens, which have to agree with the rows.
+fn listed(list: &List) -> Vec<u32> {
+    let mut ids: Vec<_> = list.ids().iter().copied().filter(|&id| id != NOBODY).collect();
+    assert!(ids.iter().all(|&id| list.contains(id)));
+    ids.sort_unstable();
+    assert!(ids.windows(2).all(|pair| pair[0] < pair[1]), "a token has two rows");
+    ids
+}
+
+#[test]
+fn a_list_holds_what_the_range_lacks_once() {
+    let mut list = List::default();
+    list.start(&[5, 16_383, 16_384, 20_000, 20_000, 248_000, 248_319]);
+    assert_eq!(listed(&list), [16_384, 20_000]);
+    assert_eq!(list.changes(), [0, 1]);
+    list.offer([20_000, 30_000, 7]);
+    assert_eq!((listed(&list), list.changes()), (vec![16_384, 20_000, 30_000], vec![2]));
+    // Another text leaves nothing behind.
+    list.start(&[40_000]);
+    assert_eq!((listed(&list), list.changes()), (vec![40_000], vec![0]));
+    assert!(!list.contains(20_000) && !list.contains(5));
+}
+
+#[test]
+fn a_full_list_drops_the_tokens_seen_longest_ago() {
+    let first = 20_000;
+    let mut list = List::default();
+    list.start(&[]);
+    for token in first..first + LISTED as u32 {
+        list.offer([token]);
+    }
+    list.changes();
+    // The oldest one comes again, so it stays.
+    list.offer([first]);
+    list.offer([200_000]);
+    let ids = listed(&list);
+    assert_eq!(ids.len(), LISTED - 63);
+    assert!(list.contains(first) && list.contains(200_000));
+    assert!((first + 1..first + 65).all(|token| !list.contains(token)));
+    // Every row that changed says so, and the others keep their token.
+    for token in 100_000..100_300 {
+        list.offer([token]);
+    }
+    let changed = list.changes();
+    assert_eq!(changed.len(), 301);
+    assert!(list.ids().iter().enumerate().all(|(row, &id)| {
+        changed.contains(&(row as u16)) == (id >= 100_000) || id == NOBODY
+    }));
+    assert!(listed(&list).len() <= LISTED);
+}
+
+#[test]
+fn the_range_grows_when_the_list_misses_tokens() {
+    let mut list = List::default();
+    list.start(&[1, 2, 3]);
+    assert_eq!(list.range(), Vocabulary::Listed);
+    list.follow(&[50_000]);
+    assert_eq!(list.range(), Vocabulary::Listed);
+    // A token that is listed by now is no miss.
+    list.follow(&[50_000, 50_000]);
+    assert_eq!(list.range(), Vocabulary::Listed);
+    list.follow(&[60_000]);
+    assert_eq!(list.range(), Vocabulary::Narrow);
+    list.follow(&[100_000]);
+    assert_eq!(list.range(), Vocabulary::Narrow);
+    list.follow(&[200_000]);
+    assert_eq!(list.range(), Vocabulary::Whole);
+    list.follow(&[70_000]);
+    // The misses leave the last 32 tokens one after another.
+    let after: Vec<_> = (0..31).map(|_| { list.follow(&[9]); list.range() }).collect();
+    assert!(after[..29].iter().all(|&range| range == Vocabulary::Whole));
+    assert_eq!(after[29..], [Vocabulary::Narrow, Vocabulary::Listed]);
+}
+
+#[test]
+fn a_span_has_room_for_one_more_cycle() {
+    let mut list = List::default();
+    list.start(&[]);
+    let span = list.span();
+    assert_eq!(span, Span { range: Vocabulary::Listed, tiles: 16 });
+    list.offer(20_000..20_328);
+    assert!(list.fits(span));
+    list.offer(30_000..30_300);
+    assert!(!list.fits(span) && list.fits(list.span()));
+    list.offer(30_000..36_000);
+    assert_eq!(list.span().tiles * 32, LISTED);
+    assert!(list.fits(list.span()));
 }
 
 #[test]
@@ -177,6 +267,7 @@ fn the_memory_of_a_draft_is_known_from_its_folder() {
     // 4.5 bits for each weight of the matrices.
     let weights = 2048 * 10_240 + 256 * 2048 + 5 * (2048 * (2 * 512 + 2560 + 2048) + 3 * 2048 * 6144);
     assert_eq!(wide.matrices, weights / 16 * 9);
-    assert_eq!(wide.total(), 439_400_192);
+    assert_eq!(wide.listed, 4096 * 1680);
+    assert_eq!(wide.total(), 439_400_192 + 4096 * 1680 + 2 * 16_384);
     assert_eq!(Sizes::planned(&folder).total(), wide.total() - wide.cache / 2);
 }

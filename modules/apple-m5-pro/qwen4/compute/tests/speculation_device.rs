@@ -36,16 +36,30 @@ struct Told {
     known: usize,
     /// Tokens whose rows it was given.
     read: usize,
+    /// Tokens of the text that it was told.
+    followed: usize,
 }
 
 impl Told {
     fn new(text: &[u32]) -> Self {
-        Self { text: text.to_vec(), known: 0, read: 0 }
+        Self { text: text.to_vec(), known: 0, read: 0, followed: 0 }
     }
 }
 
 impl Guesser for Told {
+    fn follow(&mut self, text: &[u32], best: &[Vec<Candidate>]) {
+        // The first cycle has no pass before it. Later each new token was among the
+        // best ones after a row.
+        assert_eq!(best.is_empty(), self.followed == 0);
+        if self.followed > 0 {
+            assert!(self.followed < text.len());
+            assert!(text[self.followed..].iter().all(|&token| best.iter().flatten().any(|one| one.id == token)));
+        }
+        self.followed = text.len();
+    }
+
     fn encode(&mut self, command: &mut Command, text: &[u32], captures: &View, rows: &[usize]) -> io::Result<()> {
+        assert_eq!(self.followed, text.len(), "the text comes before the run");
         self.known = text.len();
         self.read(command, text.len() - 1, captures, rows)
     }

@@ -130,3 +130,4 @@ Add the note and its index entry with the change. Preserve previous decisions an
 - [Lift the cap on the Qwen4 expert store: the device has to write it as it fills](2026-12-25-qwen4-store-fill.md)
 - [Shorten the Qwen4 draft's attention and products](2026-12-25-qwen4-draft-forms.md)
 - [Keep the memory of Qwen4 resident through pauses](2026-12-25-qwen4-resident.md)
+- [Let the Qwen4 draft guess from a short list of tokens](2026-12-24-qwen4-draft-list.md)
