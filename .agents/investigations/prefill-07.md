@@ -23,7 +23,9 @@ Two more checks set the variable and passed without testing what they name. `wid
 1. The head's own work in an FP16 block is wrong or too coarse at that row.
 2. The trunk's FP16 rounding moves the hidden state that the head reads, and the head repeats the difference.
 
-The test gives the head the same input on both sides. In the check only, the blocks of the FP16 route keep the final hidden rows that they hand to the head. Plain steps of the head then write every row again from those, so what differs is the head's own arithmetic. More than 5% there fails the check, for any row. A row that is far from the serial prompt but near those steps repeats the trunk. The check prints it with its neighbours, and with how far the trunk's last keys and values are at the position before. If the trunk explains a row, the head's distance follows the trunk's.
+The test gives the head the same input on both sides. In the check only, the blocks of the FP16 route keep the final hidden rows that they hand to the head. Plain steps of the head then write every row again from those, so what differs is the head's own arithmetic. A limit there fails the check, for any row. A row that is far from the serial prompt but near those steps repeats the trunk. The check prints it with its neighbours, and with how far the trunk's last keys and values are at the position before. If the trunk explains a row, the head's distance follows the trunk's.
+
+**Limits.** The head against its own steps may differ by 5%, and the trunk against the serial one by 25%, of the largest value. Both numbers are provisional and not derived. The check prints the largest share of each. The first run on the device sets them, near ten times the head's share and near twice the trunk's, and this entry then records the measured shares. A gap between the fed blocks, or a row that no block kept, also fails.
 
 A prompt that ends at the far row was the first idea. The peer review showed that it proves nothing: up to position 2,048 it has no block of 2,048, so its trunk takes other blocks.
 
@@ -40,7 +42,8 @@ A prompt that ends at the far row was the first idea. The peer review showed tha
 
 - 2026-12-24 · Opened. Cause of four found by reading, and a test written that separates the causes of the fifth.
 - 2026-12-24 · Peer review approved the first four and found that the test of the fifth compared different trunks. It now gives the head the same hidden rows.
+- 2026-12-24 · Second review approved that form. Its two guards are in: a kept row cannot come from an earlier run, and the trunk's distance has a limit.
 
 ## Next step
 
-Run the seven checks on the device. If the head differs from its own steps on the same rows, look at `eh_proj` and the two cache projections of a block with FP16 operands. If the two widths differ in bits, correct [PREFILL-03](prefill-03.md), which says that they do not.
+Run the seven checks on the device and set the two limits from what they print. If the head differs from its own steps on the same rows, look at `eh_proj` and the two cache projections of a block with FP16 operands. If the two widths differ in bits, correct [PREFILL-03](prefill-03.md), which says that they do not.
