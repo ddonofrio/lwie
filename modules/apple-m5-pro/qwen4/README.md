@@ -7,6 +7,8 @@ This module is in development and generates no text yet. It loads the dense weig
 - [Compute library](compute/README.md) · Reader, binder, memory plan, device layer, scalar decoders and the [scalar reference](compute/REFERENCE.md) of the trunk and the prediction block
 - [Expert routing](routing.md) · How widely the experts are used, and what a store with fewer slots than experts reads
 - [The expert store](expert-store.md) · How the engine holds the experts in memory and reads a missing one
+- [Expert routing](routing.md) · How to measure what a store with fewer slots than experts reads
+- [The recurrent step](recurrent-step.md) · How the rows of a tree share one read of the recurrent state
 - [The output head](head.md) · How Splash selects the best tokens, and the bounds under study
 - [The dense products](dense-products.md) · The matrices of a pass and the kernels that multiply them
 - [Native module](plugin/README.md) · Entry point for the SDK

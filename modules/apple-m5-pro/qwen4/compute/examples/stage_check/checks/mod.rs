@@ -1,6 +1,7 @@
 mod dense_product;
 mod embedding;
 mod experts;
+mod recurrent;
 
 use lwie_qwen4_metal::check::Report;
 use lwie_qwen4_metal::dense::{Layout, Weights};
@@ -40,6 +41,9 @@ const CHECKS: &[(&str, Build)] = &[
     // Matrices in the order of the file. This check has to fail.
     ("dense-unprepared", |setup| dense_product::check(setup, dense_product::Kind::Unprepared)),
     ("expert-store", experts::check),
+    ("recurrent", |setup| recurrent::check(setup, false)),
+    // Reads the products of the row before. This check has to fail.
+    ("recurrent-late", |setup| recurrent::check(setup, true)),
 ];
 
 /// "What is the capital of France?" in the chat format of ../../../fixtures/prompts.json.

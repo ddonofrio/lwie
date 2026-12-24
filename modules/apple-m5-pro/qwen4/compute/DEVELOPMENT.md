@@ -54,7 +54,7 @@ cargo run --release --locked --example stage_check -- MODEL-00001-of-00002.gguf 
 cargo run --release --locked --example stage_check -- MODEL-00001-of-00002.gguf embedding-zeros
 ```
 
-It prints the root mean square and the largest error of each output, both over the root mean square of the scalar result, and exits with an error when the largest one passes the limit of the kernel. `embedding` has to pass and `embedding-zeros`, a kernel that writes zeros, has to fail. A third argument names a file of sequences, one line of token IDs for each. The reference takes about 25 tokens a second.
+It prints the root mean square and the largest error of each output, both over the root mean square of the scalar result, and exits with an error when the largest one passes the limit of the kernel. `embedding` has to pass and `embedding-zeros`, a kernel that writes zeros, has to fail. `recurrent` checks [the recurrent step](../recurrent-step.md) one row at a time and in trees, and `recurrent-late`, which reads the products of the row before, has to fail. A third argument names a file of sequences, one line of token IDs for each. The reference takes about 25 tokens a second.
 
 The dense products have four checks. `dense` runs the choices of the module, `dense-registers` and `dense-matrix` one unit for all of them, and `dense-unprepared`, which reads matrices in the order of the file, has to fail. Each compares passes of 1, 2, 3, 4, 8, 11 and 16 rows and prints the worst block of each matrix.
 
@@ -70,6 +70,14 @@ cargo run --release --locked --example dense_time -- MODEL-00001-of-00002.gguf t
 ```
 
 `screen` runs every valid choice for each shape of matrix in two rounds, and holds the weights twice, 5 GB. `time` runs the choices of the module in 12 rounds, for each shape, for the projections that Splash's profile counts and for the whole pass. In `free` the products of a command run at once. In `chain` each waits for the one before. `best` and `again` are the same kernels, so their difference is the noise, and `read` only reads the bytes. The columns are the median, least and most milliseconds, the same for the difference with `best` round by round, and the rate.
+
+## Time the recurrent step
+
+[The timing](examples/recurrent_step/timing.rs) runs the 30 recurrent blocks on synthetic rows, in several forms of the kernel and for several trees. Run it alone on the machine.
+
+```sh
+cargo run --release --locked --example recurrent_step -- 100
+```
 
 ## Measure the memory plan
 
