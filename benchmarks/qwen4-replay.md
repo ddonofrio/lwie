@@ -68,6 +68,16 @@ The folder `replay/` holds the cost tables, such as [the middle one](replay/cost
 | `beside` | A list like that of `rows`: how much lower the floor of a row is if a sibling stands before it |
 | `row`, `rate` | The first cost of a row and the first tokens per millisecond |
 
+## Fit other odds
+
+[`guess_odds.py`](guess_odds.py) counts, for each level, the target's odds that lie on the 16 candidates and the share that one guess keeps. It then fits odds from the draft's scores and other sources on all texts but one and scores them on that one:
+
+```sh
+python benchmarks/guess_odds.py RECORD --sources temperature text block
+```
+
+It judges one guess and not a tree. What it finds best can lose in the replay ([example](../modules/apple-m5-pro/qwen4/guessing.md#better-odds-for-the-guesses)).
+
 ## Checks
 
 - With [passes that cost nothing more](replay/costs-free-rows.json) and [fixed shapes](replay/arms-fixed-shapes.json) it gives the tokens per pass of [drafts.py](drafts.py). The note has both.
