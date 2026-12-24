@@ -108,6 +108,10 @@ mod device {
             Self { device, kernels, norms, norm_buffers, rounded: macros.contains(&("ROUNDED", 1)) }
         }
 
+        fn always(self, form: Form) -> Self {
+            Self { kernels: self.kernels.always(form), ..self }
+        }
+
         /// Runs one pass, keeps the path of `last` and gives the output of every row.
         fn pass(&self, cache: &mut Cache, rows: &Rows, read: &[u64], last: usize, attend: bool) -> Vec<f32> {
             let mut joined: [Vec<f32>; 4] = Default::default();
@@ -229,8 +233,8 @@ mod device {
 
     const TREE: [Option<usize>; 9] = [None, Some(0), Some(0), Some(1), Some(2), Some(2), None, Some(6), Some(4)];
 
-    fn agrees_with_the_scalar_form(macros: &[(&str, i64)]) -> Report {
-        let bench = Bench::new(macros);
+    fn agrees_with_the_scalar_form(macros: &[(&str, i64)], heads: usize) -> Report {
+        let bench = Bench::new(macros).always(Form::Registers { heads });
         let mut report = Report::default();
         let mut cache = Cache::new(&bench.device).unwrap();
         let mut text: Vec<u64> = Vec::new();
@@ -255,11 +259,11 @@ mod device {
 
     #[test]
     fn stored_codes_and_outputs_equal_the_scalar_form() {
-        for macros in [&[][..], &[("QUERIES", 2)], &[("SIMDS", 16)], &[("SIMDS", 8), ("QUERIES", 2)]] {
-            let report = agrees_with_the_scalar_form(macros);
-            assert!(report.passed(), "{macros:?}\n{report}");
+        for (macros, heads) in [(&[][..], 1), (&[], 2), (&[("SIMDS", 16)], 1), (&[("SIMDS", 8)], 2)] {
+            let report = agrees_with_the_scalar_form(macros, heads);
+            assert!(report.passed(), "{macros:?}, {heads} heads\n{report}");
         }
-        assert!(!agrees_with_the_scalar_form(&[("ZEROS", 1)]).passed());
+        assert!(!agrees_with_the_scalar_form(&[("ZEROS", 1)], 1).passed());
     }
 
     #[test]
@@ -272,14 +276,15 @@ mod device {
 
     #[test]
     fn a_row_of_a_tree_has_the_bits_of_plain_steps() {
-        let bench = Bench::new(&[]);
+        let bench = Bench::new(&[]).always(Form::Registers { heads: 1 });
+        let pairs = Bench::new(&[]).always(Form::Registers { heads: 2 });
         // The rows cross a page of 32 tokens, and the last page of all.
         for start in [30, 2045] {
             let mut cache = Cache::new(&bench.device).unwrap();
             bench.fill(&mut cache, 0..start);
             let read: Vec<_> = (5000..5009).collect();
             let rows = Rows::new(start as u32, &TREE);
-            let tree = bench.pass(&mut cache, &rows, &read, 8, true);
+            let tree = pairs.pass(&mut cache, &rows, &read, 8, true);
             for row in [3, 5, 7, 8] {
                 let mut plain = Cache::new(&bench.device).unwrap();
                 bench.fill(&mut plain, 0..start);
@@ -292,23 +297,19 @@ mod device {
         }
     }
 
-    /// Every form of the matrix units.
-    const UNITS: [Form; 8] = [
-        Form::Units { queries: 8, parts: 1 }, Form::Units { queries: 16, parts: 1 }, Form::Units { queries: 8, parts: 2 },
-        Form::Units { queries: 16, parts: 2 }, Form::Units { queries: 8, parts: 4 }, Form::Units { queries: 16, parts: 4 },
-        Form::Units { queries: 8, parts: 8 }, Form::Units { queries: 16, parts: 8 },
-    ];
+    /// Parts of the history in the matrix units, and tokens before the rows.
+    const UNITS: [(usize, u64); 9] = [(1, 1), (1, 30), (1, 255), (2, 256), (4, 700), (8, 2040), (8, 100), (2, 1500), (1, 2042)];
 
     /// Rows of trees and chains in the matrix units, after histories that end inside
     /// a page and cover from one turn of eight pages to all.
     #[test]
     fn matrix_units_agree_with_the_scalar_form() {
-        for (form, start) in UNITS.into_iter().zip([1, 30, 255, 256, 700, 2040, 100, 1500]).chain([(UNITS[0], 2042), (UNITS[1], 2042)]) {
+        for (parts, start) in UNITS {
             let bench = Bench::new(&[]);
             if bench.device.name() != HARDWARE {
                 return;
             }
-            let bench = Bench { kernels: bench.kernels.always(form), ..bench };
+            let bench = bench.always(Form::Units { parts });
             let mut cache = Cache::new(&bench.device).unwrap();
             bench.fill(&mut cache, 0..start);
             let (mut text, mut report): (Vec<_>, _) = ((0..start).collect(), Report::default());
@@ -316,7 +317,7 @@ mod device {
             // No row sees more than the longest history that is attended whole.
             for (parents, last) in [(&[None][..], 0), (&TREE[..2], 0), (&TREE[..5], 4), (&TREE[..8], 7), (&sixteen, 0)] {
                 let rows = Rows::new(text.len() as u32, parents);
-                if rows.longest() > ATTENDED || matches!(form, Form::Units { parts, .. } if parts * rows.count() > 64) {
+                if rows.longest() > ATTENDED || parts * rows.count() > 64 {
                     continue;
                 }
                 let read: Vec<_> = (5000..5000 + parents.len() as u64).collect();
@@ -328,25 +329,51 @@ mod device {
                 }
                 text.extend(rows.path(last).iter().map(|&row| read[row]));
             }
-            assert!(report.passed(), "{form:?} after {start} tokens\n{report}");
+            assert!(report.passed(), "{parts} parts after {start} tokens\n{report}");
         }
+    }
+
+    /// Passes whose size changes, each in the form that the module chooses for it.
+    #[test]
+    fn chosen_forms_follow_each_other() {
+        let bench = Bench::new(&[]);
+        let mut cache = Cache::new(&bench.device).unwrap();
+        bench.fill(&mut cache, 0..500);
+        let (mut text, mut report): (Vec<_>, _) = ((0..500).collect(), Report::default());
+        for parents in [&[None][..], &TREE[..2], &TREE, &TREE[..5], &TREE[..2], &[None]] {
+            let rows = Rows::new(text.len() as u32, parents);
+            let read: Vec<_> = (0..parents.len()).map(|row| 6000 + (text.len() + row) as u64).collect();
+            let last = parents.len() - 1;
+            let output = bench.pass(&mut cache, &rows, &read, last, true);
+            text.extend(rows.path(last).iter().map(|&row| read[row]));
+            let (expected, bounds) = bench.attended_within(&text);
+            report.compare_bounded(format!("{} rows", parents.len()), 5e-3, &expected, &output[last * OUTPUT_WIDTH..], &bounds);
+        }
+        bench.compare_stored(&cache, &text, &mut report);
+        assert!(report.passed(), "{report}");
     }
 
     #[test]
     fn rows_stored_in_bf16_are_the_rounded_rows() {
         let read: Vec<_> = (5000..5009).collect();
-        let [exact, stored] = [&[][..], &[("ROUNDED", 1)]].map(|macros| {
-            let bench = Bench::new(macros);
-            let mut cache = Cache::new(&bench.device).unwrap();
-            bench.fill(&mut cache, 0..30);
-            bench.pass(&mut cache, &Rows::new(30, &TREE), &read, 8, true)
-        });
-        assert!(exact.into_iter().map(|value| from_bf16(to_bf16(value))).eq(stored));
+        let forms = [Form::Registers { heads: 1 }, Form::Registers { heads: 2 }, Form::Units { parts: 1 }, Form::Units { parts: 2 }];
+        for form in forms {
+            if matches!(form, Form::Units { .. }) && Device::open().unwrap().name() != HARDWARE {
+                continue;
+            }
+            let [exact, stored] = [&[][..], &[("ROUNDED", 1)]].map(|macros| {
+                let bench = Bench::new(macros).always(form);
+                let mut cache = Cache::new(&bench.device).unwrap();
+                bench.fill(&mut cache, 0..40);
+                bench.pass(&mut cache, &Rows::new(40, &TREE), &read, 8, true)
+            });
+            assert!(exact.into_iter().map(|value| from_bf16(to_bf16(value))).eq(stored), "{form:?}");
+        }
     }
 
     #[test]
     fn a_long_history_agrees() {
-        let bench = Bench::new(&[]);
+        let bench = Bench::new(&[]).always(Form::Registers { heads: 1 });
         let mut cache = Cache::new(&bench.device).unwrap();
         bench.fill(&mut cache, 0..2047);
         let output = bench.pass(&mut cache, &Rows::chain(2047, 4), &[2047, 2048, 2049, 2050], 3, true);

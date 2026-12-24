@@ -26,30 +26,25 @@ mod timing {
     use lwie_qwen4_metal::metal::{Buffer, Device, Pipeline, View};
     use std::{error::Error, io};
 
-    /// A name, the macros of the kernels and their form.
-    type Arm = (&'static str, &'static [(&'static str, i64)], Form);
-    const fn units(queries: usize, parts: usize) -> Form {
-        Form::Units { queries, parts }
-    }
-    const ARMS: [Arm; 13] = [
-        ("registers 1x32", &[("SIMDS", 32)], Form::Registers),
-        ("registers 1x32 again", &[("SIMDS", 32)], Form::Registers),
-        ("registers 1x32, BF16 rows", &[("SIMDS", 32), ("ROUNDED", 1)], Form::Registers),
-        ("registers 2x32", &[("QUERIES", 2), ("SIMDS", 32)], Form::Registers),
-        ("registers 2x16", &[("QUERIES", 2), ("SIMDS", 16)], Form::Registers),
-        ("units 8x1", &[], units(8, 1)),
-        ("units 8x2", &[], units(8, 2)),
-        ("units 8x4", &[], units(8, 4)),
-        ("units 8x8", &[], units(8, 8)),
-        ("units 16x1", &[], units(16, 1)),
-        ("units 16x2", &[], units(16, 2)),
-        ("units 16x4", &[], units(16, 4)),
-        ("units 16x8", &[], units(16, 8)),
+    /// A name, the form, or none for the one that the module chooses, and whether the
+    /// attended rows are stored in BF16.
+    const ARMS: [(&str, Option<Form>, bool); 9] = [
+        ("registers 1", Some(Form::Registers { heads: 1 }), false),
+        ("registers 1 again", Some(Form::Registers { heads: 1 }), false),
+        ("registers 2", Some(Form::Registers { heads: 2 }), false),
+        ("units 1", Some(Form::Units { parts: 1 }), false),
+        ("units 2", Some(Form::Units { parts: 2 }), false),
+        ("units 4", Some(Form::Units { parts: 4 }), false),
+        ("units 8", Some(Form::Units { parts: 8 }), false),
+        ("the module's", None, false),
+        ("the module's, BF16 rows", None, true),
     ];
     /// Rows times parts that the kernels have room for.
     const PARTED: usize = 64;
-    const HISTORIES: [u32; 3] = [100, 1000, 2000];
-    const COUNTS: [usize; 6] = [1, 2, 3, 4, 8, 16];
+    const HISTORIES: [u32; 11] = [64, 128, 192, 256, 384, 512, 768, 1000, 1280, 1536, 2000];
+    /// The history where the parts of a pass are timed by themselves too.
+    const APART: u32 = 1000;
+    const COUNTS: [usize; 8] = [1, 2, 3, 4, 6, 8, 12, 16];
 
     /// What a command runs in each block.
     #[derive(Debug, Clone, Copy, PartialEq)]
@@ -165,8 +160,14 @@ kernel void after(device const uint *input [[buffer(0)]], device uint *output [[
     pub fn main() -> Result<(), Box<dyn Error>> {
         let rounds: usize = std::env::args().nth(1).map_or(Ok(6), |rounds| rounds.parse())?;
         let bench = Bench::new()?;
-        let all = ARMS.iter().map(|&(_, macros, form)| Ok(Kernels::compile(&bench.device, macros)?.always(form))).collect::<io::Result<Vec<_>>>()?;
-        println!("history,rows,part,arm,median ms,lowest,highest,median difference from the first arm");
+        let all = ARMS.iter().map(|&(_, form, rounded)| {
+            let kernels = Kernels::compile(&bench.device, &[("ROUNDED", i64::from(rounded))])?;
+            Ok(match form {
+                Some(form) => kernels.always(form),
+                None => kernels,
+            })
+        }).collect::<io::Result<Vec<_>>>()?;
+        println!("history,rows,part,arm,median ms,lowest,highest,median difference from the first arm,lowest,highest,chosen");
         for history in HISTORIES {
             let mut cache = Cache::new(&bench.device)?;
             for start in (0..history).step_by(ROWS) {
@@ -179,14 +180,14 @@ kernel void after(device const uint *input [[buffer(0)]], device uint *output [[
                 let parents: Vec<_> = (0..count).map(|row| row.checked_sub(1).filter(|&parent| parent > 0)).collect();
                 let rows = Rows::new(history, &parents);
                 cache.prepare(&bench.device, &rows)?;
-                for part in PARTS {
+                for &part in if history == APART { &PARTS[..] } else { &PARTS[..1] } {
                     // The other parts have one kernel, or two for the order of the queries.
-                    let arms: Vec<_> = ARMS.iter().zip(&all).enumerate().filter(|(index, ((.., form), _))| match (part, form) {
+                    let arms: Vec<_> = ARMS.iter().zip(&all).enumerate().filter(|(index, ((_, form, _), _))| match (part, form) {
                         (Part::Keep | Part::Empty, _) => *index < 2,
-                        (Part::Store, _) => *index < 2 || *form == units(8, 1),
-                        (_, Form::Units { parts, .. }) => parts * count <= PARTED,
+                        (Part::Store, _) => *index < 2 || *form == Some(Form::Units { parts: 1 }),
+                        (_, Some(Form::Units { parts })) => parts * count <= PARTED,
                         _ => true,
-                    }).map(|(_, ((name, ..), kernels))| (*name, kernels)).collect();
+                    }).map(|(_, (arm, kernels))| (*arm, kernels)).collect();
                     let mut found = vec![Vec::new(); arms.len()];
                     for _ in 0..rounds {
                         for arm in (0..arms.len()).chain((0..arms.len()).rev()) {
@@ -194,13 +195,14 @@ kernel void after(device const uint *input [[buffer(0)]], device uint *output [[
                         }
                     }
                     let first = found[0].clone();
-                    for (times, (name, _)) in found.iter_mut().zip(&arms) {
+                    for (times, ((name, form, _), _)) in found.iter_mut().zip(&arms) {
                         let mut differences: Vec<_> = times.iter().zip(&first).map(|(time, first)| time - first).collect();
                         let difference = median(&mut differences);
                         let middle = median(times);
                         println!(
-                            "{history},{count},{part:?},{name},{middle:.4},{:.4},{:.4},{difference:+.4}",
-                            times[0], times[times.len() - 1],
+                            "{history},{count},{part:?},{name},{middle:.4},{:.4},{:.4},{difference:+.4},{:+.4},{:+.4},{}",
+                            times[0], times[times.len() - 1], differences[0], differences[differences.len() - 1],
+                            if *form == Some(Form::new(&rows)) { "chosen" } else { "" },
                         );
                     }
                 }

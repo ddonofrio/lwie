@@ -76,14 +76,6 @@ The expert step has three checks: `expert-step` with the kernels that wait, `exp
 
 To add a check, write a module in [the folder of the checks](examples/stage_check/checks/mod.rs) and list it in `CHECKS`.
 
-## Time the attention
-
-[The timing](examples/attention_time.rs) fills a synthetic history and needs no model. It prints one line for each history, number of rows, part and form of the kernel. The part `Empty` is a command that does nothing, and shows what a command costs by itself.
-
-```sh
-cargo run --release --locked --example attention_time -- 6
-```
-
 ## Time the dense products
 
 [The program](examples/dense_time/run.rs) reads the weights of the real model. Stop Splash and `lwied` first, and leave the machine idle.
@@ -121,7 +113,7 @@ cargo run --release --locked --example recurrent_step -- 100
 
 ## Time the attention
 
-[The timing](examples/attention_time.rs) fills a synthetic history and needs no model. It prints one line for each history, number of rows, part and form of the kernel.
+[The timing](examples/attention_time.rs) fills a synthetic history and needs no model. It prints one line for each history, number of rows, part and form of the kernel, and then the form that the module chooses, with rows in f32 and in BF16. The part `Empty` is a command that does nothing, and shows what a command costs by itself.
 
 ```sh
 cargo run --release --locked --example attention_time -- 6

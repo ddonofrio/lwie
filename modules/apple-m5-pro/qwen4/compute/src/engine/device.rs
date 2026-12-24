@@ -700,12 +700,16 @@ impl Kernels {
         } else {
             (DenseProducts::new(device, &shapes)?, StreamMixes::new(device)?)
         };
-        let exact = Pieces { products, mixes, recurrent: Recurrent::new(device)?, attention: attention::Kernels::new(device)? };
+        let attends = |macros: &[_]| {
+            let kernels = attention::Kernels::compile(device, macros)?;
+            io::Result::Ok(if settings.registers { kernels.always(attention::Form::Registers { heads: 2 }) } else { kernels })
+        };
+        let exact = Pieces { products, mixes, recurrent: Recurrent::new(device)?, attention: attends(&[])? };
         let rounded = settings.rounded.then(|| io::Result::Ok(Pieces {
             products: DenseProducts::over_bf16(device, &shapes)?,
             mixes: StreamMixes::into_bf16(device)?,
             recurrent: Recurrent::into_bf16(device)?,
-            attention: attention::Kernels::compile(device, &[("ROUNDED", 1)])?,
+            attention: attends(&[("ROUNDED", 1)])?,
         })).transpose()?;
         let rows = |bytes: usize| io::Result::Ok(device.buffer(MOST_ROWS * bytes)?.whole());
         Ok(Self {

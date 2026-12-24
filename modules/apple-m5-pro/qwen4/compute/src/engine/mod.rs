@@ -3,6 +3,8 @@
 //! `Engine` holds the kernels, the weights and the experts, and `Session` what one
 //! text has left behind. `../../plain-step.md` explains the chain of a step.
 
+use crate::attention::PARTED_BYTES;
+
 mod pass;
 pub use pass::Tree;
 
@@ -15,7 +17,7 @@ const ROW_BYTES: u64 = 5_300_000;
 /// Bytes of the buffers of an engine and of one session, beside the dense weights,
 /// the expert store, the output head, and the keys and values.
 pub const fn state_bytes(recurrent_blocks: u64) -> u64 {
-    recurrent_blocks * RECURRENT_BYTES + ROW_BYTES
+    recurrent_blocks * RECURRENT_BYTES + ROW_BYTES + PARTED_BYTES
 }
 
 /// What a group of dispatches computes, to time a step by its parts.
