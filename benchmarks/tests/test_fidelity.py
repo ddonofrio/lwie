@@ -3,9 +3,11 @@ import io
 import json
 import math
 from pathlib import Path
+import shutil
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 import numpy as np
 
@@ -147,6 +149,20 @@ class CaptureTest(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, 'GB free'):
             self.run_capture('out', '--reserve', '1e9')
         self.assertFalse((self.root / 'out' / 'a').exists())
+
+    def test_refuses_captures_of_a_long_text_before_running(self):
+        self.index[0]['reply'] = 2047
+        (self.root / 'texts' / 'texts.json').write_text(json.dumps(self.index))
+        with self.assertRaisesRegex(ValueError, 'at most 2058 tokens'):
+            self.run_capture('out', '--captures')
+        self.assertFalse((self.root / 'out').exists())
+
+    def test_disk_check_counts_the_hidden_rows(self):
+        usage = shutil.disk_usage(self.root)._replace(free=10 * 10**6)
+        with mock.patch('shutil.disk_usage', return_value=usage):
+            self.run_capture('plain')
+            with self.assertRaisesRegex(RuntimeError, 'GB free'):
+                self.run_capture('captured', '--captures')
 
     def test_reports_a_failed_tool_and_a_changed_text(self):
         self.tool.write_text(f'#!{sys.executable}\nraise SystemExit("broken")\n')

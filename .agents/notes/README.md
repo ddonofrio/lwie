@@ -88,4 +88,4 @@ Add the note and its index entry with the change. Preserve previous decisions an
 - [Publish the second benchmark study, its control points and the repeat schedule](2026-12-24-benchmark-control-points.md)
 - [Create the Qwen4 module with its reader and binder, which match all 912 tensors of the real file](2026-12-24-qwen4-module-base.md)
 - [Compare LWIE versions inside the same benchmark rounds](2026-12-24-benchmark-same-rounds.md)
-- [Prepare the fidelity reference for Qwen4 and its comparison tool](2026-12-24-qwen4-fidelity-tool.md)
+- [Prepare the fidelity reference for Qwen4, its comparison tool and its capture limits](2026-12-24-qwen4-fidelity-tool.md)

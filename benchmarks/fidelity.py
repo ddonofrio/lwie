@@ -15,6 +15,8 @@ import sys
 import numpy as np
 
 BLOCK = 8  # teacher-logits verifies this many positions per cycle
+CHUNK = 2048  # It captures hidden rows only from a prefill that fits one command, at least this many
+CAPTURE_WIDTH = 5 * 2048  # Five layers of the draft's configuration
 TOP_K, TOP_P = 20, 0.95  # The launch samples at temperature 1.0 with these cuts
 PASS = 0.98
 POSITIONS = 4096
@@ -162,9 +164,16 @@ def capture_text(binary, metallib, model_root, texts, text, out, window_rows, ca
 
 def capture(args):
     texts = json.loads((args.texts / 'texts.json').read_text())
+    lengths = {text['name']: text['prompt'] + text['reply'] for text in texts}
+    if args.captures and (long := [name for name, length in lengths.items() if length - 2 - BLOCK > CHUNK]):
+        raise ValueError(f"{', '.join(long)}: hidden rows need texts of at most {CHUNK + BLOCK + 2} tokens")
     # Every window of a text stays on the disk until they are joined.
     row = args.vocabulary * 4
     need = row * (sum(text['reply'] for text in texts) + max(text['reply'] for text in texts) + 64)
+    if args.captures:
+        # Each window writes the rows of its own prefill, and one file per text stays.
+        windows = max(text['reply'] for text in texts) // args.window_rows + 3
+        need += CAPTURE_WIDTH * 4 * (sum(lengths.values()) + windows * max(lengths.values()))
     args.out.mkdir(parents=True, exist_ok=True)
     free = shutil.disk_usage(args.out).free
     if free < need + args.reserve * 10**9:

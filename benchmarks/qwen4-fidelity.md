@@ -57,7 +57,7 @@ This needs the Mac that holds the model. Use the Python environment of the Splas
      --metallib "$SPLASH/src/build/splash.metallib" --model-root "$MODEL_ROOT"
    ```
 
-   One run of 4,096 positions takes 4.1 GB, and 1.1 GB more while it works. The command refuses to start if the disk would keep less than 3 GB free.
+   One run of 4,096 positions takes 4.1 GB, and 1.1 GB more while it works. The command refuses to start if the disk would keep less than 3 GB free. `--captures` accepts texts of at most 2,058 tokens, because Splash's tool captures only a prefill that fits one command.
 
 Each text is read in windows of 256 positions, so the tool holds about 250 MB of logits in memory. A window starts with a prefill of all the text before it. The runtime options are fixed in the script and equal the launch's: int8 K/V, FP32 states, BF16 activations and original weights. Each text's folder keeps the exact command, the log and the digests in `capture.json`.
 
