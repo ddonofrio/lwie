@@ -18,6 +18,8 @@ type Outcome<T> = Result<T, Box<dyn Error>>;
 
 /// Runs of each choice, and of each dispatch alone. The figures are medians.
 const REPEATS: usize = 101;
+/// Starts whose guesses each choice repeats.
+const COMPARED: usize = 200;
 /// Rows that join the window in a timed run: those of a pass that keeps three guesses.
 const JOINED: usize = 4;
 /// The odds of `record`: the launch's temperature and the best cut of `benchmarks/qwen4-drafts.md`.
@@ -210,7 +212,7 @@ fn time(target: &Target, folder: &Folder, text: &Text) -> Outcome<()> {
         fill(target, &mut draft, text, start - 1)?;
         arms.push((name, draft));
     }
-    println!("arm\tgpu_ms\tleast\twall_ms");
+    println!("arm\tgpu_ms\tleast\twall_ms\tsame_candidates");
     let mut found = vec![Vec::new(); arms.len()];
     // Each round turns the order, so no arm always follows the same one.
     for round in 0..REPEATS {
@@ -221,9 +223,25 @@ fn time(target: &Target, folder: &Folder, text: &Text) -> Outcome<()> {
             found[arm].push((gpu(times), clock.elapsed().as_secs_f64() * 1000.0));
         }
     }
-    for ((name, _), found) in arms.iter().zip(&found) {
+    // The rows of guesses with the candidates of the default, over the last starts.
+    let first_start = start.saturating_sub(COMPARED).max(text.prompt + 1);
+    let mut guessed = Vec::new();
+    for (_, draft) in &mut arms {
+        fill(target, draft, text, first_start - 1)?;
+        let rows = (first_start..=start).map(|start| {
+            let (guesses, _) = guess(target, draft, text, start, usize::from(start > first_start))?;
+            Ok(guesses.ids.map(|mut ids| {
+                ids.sort_unstable();
+                ids
+            }))
+        }).collect::<io::Result<Vec<_>>>()?;
+        guessed.push(rows.concat());
+    }
+    for (((name, _), found), own) in arms.iter().zip(&found).zip(&guessed) {
+        let same = own.iter().zip(&guessed[0]).filter(|(own, default)| own == default).count();
         let (gpu, wall): (Vec<_>, Vec<_>) = found.iter().copied().unzip();
-        println!("{name}\t{:.3}\t{:.3}\t{:.3}", median(&gpu), gpu.iter().copied().fold(f64::MAX, f64::min), median(&wall));
+        println!("{name}\t{:.3}\t{:.3}\t{:.3}\t{same} of {}", median(&gpu),
+            gpu.iter().copied().fold(f64::MAX, f64::min), median(&wall), own.len());
     }
     arms.truncate(1);
     let draft = &mut arms[0].1;

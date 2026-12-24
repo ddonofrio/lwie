@@ -1,5 +1,5 @@
-//! Runs a draft of one layer with random weights on the device. The guesses of
-//! the real draft are compared with `benchmarks/dflash.py` by `examples/draft`.
+//! Runs a draft of one layer with random weights on the device, against the scalar
+//! form in `benchmarks/dflash.py`. `examples/draft` does it with the real draft.
 #![cfg(all(target_os = "macos", target_arch = "aarch64"))]
 
 #[path = "fixtures/draft/mod.rs"]
@@ -14,19 +14,28 @@ use lwie_qwen4_metal::metal::{Device, View, HARDWARE};
 const WIDTH: usize = 2048;
 const VOCABULARY: usize = 248_320;
 const TARGETS: usize = 5;
-/// Rows of the target that the test has.
+/// Rows of the target that a test adds to the window.
 const ROWS: usize = 150;
+/// More rows than the window holds.
+const LONG: usize = 2090;
 /// Room for another order of the sums.
 const LIMIT: f32 = 0.02;
 
+/// Splitmix64 over a counter. `fixtures/draft/generate.py` repeats it.
 struct Random(u64);
 
 impl Random {
+    /// The numbers of the part `part`, such as one tensor.
+    fn new(part: u64) -> Self {
+        Self(part << 40)
+    }
+
     fn next(&mut self) -> u64 {
-        self.0 ^= self.0 << 13;
-        self.0 ^= self.0 >> 7;
-        self.0 ^= self.0 << 17;
-        self.0
+        self.0 += 1;
+        let mut value = self.0.wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        value = (value ^ value >> 30).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        value = (value ^ value >> 27).wrapping_mul(0x94D0_49BB_1331_11EB);
+        value ^ value >> 31
     }
 
     /// Even over -1 to 1.
@@ -50,8 +59,10 @@ fn setup() -> Option<Setup> {
         eprintln!("skipped: the draft needs the matrix units of {HARDWARE}");
         return None;
     }
-    let mut random = Random(1);
+    let mut part = 0;
     let files = fixture::Folder::filled(&fixture::draft(1), |name, shape| {
+        part += 1;
+        let mut random = Random::new(part);
         let (middle, scale) = match (name, shape) {
             (name, _) if name.contains("codebook") => (0.0, 0.7),
             (_, [_]) => (1.0, 0.3),
@@ -60,7 +71,8 @@ fn setup() -> Option<Setup> {
         };
         Some((0..shape.iter().product::<u64>()).map(|_| round_bf16(middle + scale * random.value())).collect())
     });
-    let mut blocks = |bytes: usize, scales: &[usize], scale: u16| {
+    let blocks = |part: u64, bytes: usize, scales: &[usize], scale: u16| {
+        let mut random = Random::new(part);
         let mut block: Vec<u8> = (0..VOCABULARY * WIDTH / 256 * bytes).map(|_| (random.next() >> 32) as u8).collect();
         for block in block.chunks_exact_mut(bytes) {
             for at in scales {
@@ -70,10 +82,11 @@ fn setup() -> Option<Setup> {
         device.buffer_of(&block).unwrap().whole()
     };
     // F16 of about 0.002 and 0.0001.
-    let (embedding, head) = (blocks(176, &[0, 2], 0x1019), blocks(210, &[208], 0x068E));
+    let (embedding, head) = (blocks(101, 176, &[0, 2], 0x1019), blocks(102, 210, &[208], 0x068E));
     // SAFETY: no command uses the head yet.
     arrange(Format::Q6_K, WIDTH, unsafe { head.bytes_mut() }, 4).unwrap();
-    let captures: Vec<f32> = (0..ROWS * TARGETS * WIDTH).map(|_| random.value()).collect();
+    let mut random = Random::new(103);
+    let captures: Vec<f32> = (0..LONG * TARGETS * WIDTH).map(|_| random.value()).collect();
     let captures = device.buffer_of(&captures).unwrap().whole();
     Some(Setup { folder: Folder::open(&files.0).unwrap(), device, embedding, head, captures, _files: files })
 }
@@ -83,9 +96,9 @@ impl Setup {
         Draft::load(&self.device, &self.folder, &self.embedding, &self.head, tuning).unwrap()
     }
 
-    /// The guesses after `ROWS` rows, which join the window `share` at a time.
-    fn guesses(&self, draft: &mut Draft, share: usize, vocabulary: Vocabulary) -> Guesses {
-        let rows: Vec<u32> = (0..ROWS as u32).collect();
+    /// The guesses after `rows` rows, which join the window `share` at a time.
+    fn guesses(&self, draft: &mut Draft, rows: usize, share: usize, vocabulary: Vocabulary) -> Guesses {
+        let rows: Vec<u32> = (0..rows as u32).collect();
         let shares: Vec<_> = rows.chunks(share).collect();
         for (index, share) in shares.iter().enumerate() {
             let known = *share.last().unwrap() as usize + 1;
@@ -144,11 +157,39 @@ fn the_kernels_compile() {
     }
 }
 
+/// Every line has a level, its candidates with the scores of the head, and the
+/// scores after the first candidate of the level before.
+#[test]
+fn a_run_past_the_window_guesses_as_the_scalar_form() {
+    let Some(setup) = setup() else { return };
+    let mut expected = Guesses { ids: Default::default(), scores: Default::default(), table: Vec::new(), odds: Vec::new() };
+    let mut after = Vec::new();
+    for (level, line) in include_str!("fixtures/draft/guesses.tsv").lines().enumerate() {
+        for (place, entry) in line.split('\t').enumerate() {
+            let mut fields = entry.split(':');
+            expected.ids[level][place] = fields.next().unwrap().parse().unwrap();
+            expected.scores[level][place] = fields.next().unwrap().parse().unwrap();
+            after.push(fields.next().unwrap().parse::<f32>().unwrap());
+        }
+    }
+    let found = setup.guesses(&mut setup.load(Tuning::default()), LONG, MOST_ROWS, Vocabulary::Narrow);
+    assert_close(&found, &expected, "scalar form");
+    for level in 0..LEVELS {
+        assert_eq!(found.ids[level][0], expected.ids[level][0]);
+        for (id, score) in expected.ids[level].iter().zip(&after[level * CANDIDATES..]) {
+            if let Some(place) = found.ids[level].iter().position(|own| own == id) {
+                let own = found.table[level * CANDIDATES * CANDIDATES + place];
+                assert!((own - score).abs() < LIMIT, "level {level}, token {id}: {own} and {score}");
+            }
+        }
+    }
+}
+
 #[test]
 fn every_choice_of_kernels_gives_the_same_guesses() {
     let Some(setup) = setup() else { return };
     let plain = Tuning::default();
-    let expected = setup.guesses(&mut setup.load(plain), MOST_ROWS, Vocabulary::Narrow);
+    let expected = setup.guesses(&mut setup.load(plain), ROWS, MOST_ROWS, Vocabulary::Narrow);
     assert!(expected.scores.iter().all(|scores| scores.is_sorted_by(|a, b| a >= b) && scores[0].is_finite()));
     assert!(expected.ids.as_flattened().iter().all(|&id| id < Vocabulary::Narrow.limit() || id >= Vocabulary::SPECIAL));
     for (name, tuning) in [
@@ -158,18 +199,18 @@ fn every_choice_of_kernels_gives_the_same_guesses() {
         ("half precision window", Tuning { cache_bits: 16, ..plain }),
     ] {
         let mut draft = setup.load(tuning);
-        assert_close(&setup.guesses(&mut draft, MOST_ROWS, Vocabulary::Narrow), &expected, name);
+        assert_close(&setup.guesses(&mut draft, ROWS, MOST_ROWS, Vocabulary::Narrow), &expected, name);
     }
 }
 
 #[test]
 fn the_window_does_not_depend_on_how_its_rows_arrive() {
     let Some(setup) = setup() else { return };
-    let expected = setup.guesses(&mut setup.load(Tuning::default()), MOST_ROWS, Vocabulary::Whole);
+    let expected = setup.guesses(&mut setup.load(Tuning::default()), ROWS, MOST_ROWS, Vocabulary::Whole);
     // The second time, the rows of the first are in the window already.
     let mut draft = setup.load(Tuning::default());
     for share in [7, 1] {
-        assert_close(&setup.guesses(&mut draft, share, Vocabulary::Whole), &expected, "small shares");
+        assert_close(&setup.guesses(&mut draft, ROWS, share, Vocabulary::Whole), &expected, "small shares");
     }
 }
 
@@ -188,7 +229,7 @@ fn the_odds_are_those_of_the_scores() {
     let plan = draft.dispatches(&setup.captures, 1, Vocabulary::Narrow);
     assert_eq!((plan.len(), plan.iter().map(Vec::len).sum::<usize>()), (14, 18));
 
-    let found = setup.guesses(&mut draft, 5, Vocabulary::Middle);
+    let found = setup.guesses(&mut draft, ROWS, 5, Vocabulary::Middle);
     for level in 0..LEVELS {
         for place in 0..if level == 0 { 1 } else { CANDIDATES } {
             let token = if level == 0 { 77 } else { found.ids[level - 1][place] };
