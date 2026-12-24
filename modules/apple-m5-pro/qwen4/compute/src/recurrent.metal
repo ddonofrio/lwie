@@ -12,7 +12,7 @@ using namespace metal;
 #pragma METAL fp contract(off)
 
 //   ROWS         the most rows of a pass, 8 or 16
-//   SIMD_GROUPS  of a group, 4, 8 or 16
+//   SIMD_GROUPS  of a group, 4 or 8. More need groups that not every Mac allows
 //   ROUNDED      1 stores the output rows in BF16. Everything else stays in f32
 #ifndef ROUNDED
 #define ROUNDED 0
