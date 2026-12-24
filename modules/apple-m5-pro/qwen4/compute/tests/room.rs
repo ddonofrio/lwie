@@ -38,8 +38,8 @@ fn a_text_that_grows_takes_memory_from_the_experts_and_keeps_within_the_plan() {
         changes += usize::from(next != slots);
         slots = next;
     }
-    // At most one change for each extent.
-    assert!((20..=32).contains(&changes), "{changes}");
+    // At most one change for each extent, and enough of them to reach the last size.
+    assert!(changes <= 32 && changes * 2 * CHUNK >= full - slots, "{changes}");
 }
 
 #[test]
