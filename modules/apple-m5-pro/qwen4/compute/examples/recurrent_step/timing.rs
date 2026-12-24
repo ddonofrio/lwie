@@ -155,7 +155,8 @@ pub fn main() -> Result<(), Box<dyn Error>> {
             for turn in 0..arms.len() {
                 let index = if forward { turn } else { arms.len() - 1 - turn };
                 let step = tapes[index].pass(&shape.parents);
-                let time = bench.time(|command, block| kernels[usize::from(arm.rounded)].encode(
+                let kernel = &kernels[usize::from(arms[index].rounded)];
+                let time = bench.time(|command, block| kernel.encode(
                     command, &step, &bench.memory, block, &bench.weights[block],
                     &bench.projected.whole(), &bench.gates.whole(), &bench.output.whole(),
                 ))?;
