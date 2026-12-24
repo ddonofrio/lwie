@@ -218,5 +218,5 @@ pub fn distinct(groups: impl IntoIterator<Item = Vec<(usize, usize)>>, sessions:
             blocks += 1;
         }
     }
-    (blocks > 0).then(|| found as f64 / blocks as f64)
+    (blocks > 0).then_some(found as f64 / blocks as f64)
 }
