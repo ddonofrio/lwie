@@ -147,13 +147,13 @@ An arm is the cut of the draft's odds and the children of a row, with an `r` beh
 
 ## Check the draft
 
-[The tests](tests/draft.rs) of the reader, the rounding and the sizes run on every machine. [Those of the run](tests/draft_run.rs) need an Apple M5 Pro and pass over any other device, except the one that compiles the kernels. They use random weights, so they compare the kernels with each other and with the host, and the real draft is the check of the formulas:
+[The tests](tests/draft.rs) of the reader, the rounding and the sizes run on every machine. [Those of the run](tests/draft_run.rs) need an Apple M5 Pro and pass over any other device, except the one that compiles the kernels. They use one layer with random weights. One run is compared with [what dflash.py gives](tests/fixtures/draft/generate.py), and the others with each other and with the host. The real draft is the check that decides:
 
 cargo run --release --locked --example draft -- record MODEL-00001-of-00002.gguf DRAFT TEXTS CAPTURES OUTPUT
 python3 ../../../../benchmarks/compare_drafts.py DFLASH OUTPUT
 cargo run --release --locked --example draft -- time MODEL-00001-of-00002.gguf DRAFT TEXTS CAPTURES
 
-`DFLASH` is the record that [dflash.py](../../../../benchmarks/dflash.py) writes from the same texts and captures. [The example](examples/draft/main.rs) also prints the largest difference between the odds of the device and those of the host. `time` gives the median of 101 runs for each choice of the kernels, and of each dispatch alone. It holds ten copies of the draft, about 4.4 GB.
+`DFLASH` is the record that [dflash.py](../../../../benchmarks/dflash.py) writes from the same texts and captures. [The example](examples/draft/main.rs) also prints the largest difference between the odds of the device and those of the host. `time` gives the median of 101 runs for each choice of the kernels, and of each dispatch alone, with the guesses that each choice shares with the default. It holds ten copies of the draft, about 4.4 GB.
 
 ## Run the plain step
 
