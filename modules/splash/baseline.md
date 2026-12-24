@@ -4,7 +4,7 @@
 
 These figures bound every candidate. They combine tensor shapes from the [binder](../apple-m5-pro/qwen3.5/compute/src/qwen35.rs) with timings from the [v0.0.1 report](../../benchmarks/results/omnicoder-m5-pro-v2/report.md). The device was an M5 Pro with a 16-core GPU and 24 GiB. Apple states up to 307 GB/s of memory bandwidth for M5 Pro ([announcement](https://www.apple.com/newsroom/2026/03/apple-debuts-m5-pro-and-m5-max-to-supercharge-the-most-demanding-pro-workflows/)).
 
-**All derived values are estimates.** Confirm each with [the measurements below](#the-first-three-measurements), which use the engine's [profile modes](../apple-m5-pro/qwen3.5/compute/src/native_hybrid.rs), before relying on it.
+**All derived values are estimates,** except in [the results](#results-on-the-m5-pro), which the engine's [profile modes](../apple-m5-pro/qwen3.5/compute/src/native_hybrid.rs) measured.
 
 ## Bytes one token reads
 
@@ -51,7 +51,7 @@ Prompt work is bounded by arithmetic and by operand traffic inside the product, 
 
 ## The first three measurements
 
-These measurements decide [SPLASH-07](weight-layout.md) and [SPLASH-03](kv-cache.md), and record what weight staging still costs prompts after [SPLASH-02](../../.agents/investigations/splash-02.md). They belong to issue [#29](https://github.com/ddonofrio/lwie/issues/29) and wait for the device. Take them on `main` after issues [#23](https://github.com/ddonofrio/lwie/issues/23), [#27](https://github.com/ddonofrio/lwie/issues/27), [#28](https://github.com/ddonofrio/lwie/issues/28) and [#30](https://github.com/ddonofrio/lwie/issues/30), because those change the times. The FP16 and int8 product rates are already in the SPLASH-02 record.
+These measurements decide [SPLASH-07](weight-layout.md) and [SPLASH-03](kv-cache.md), and record what weight staging still costs prompts after [SPLASH-02](../../.agents/investigations/splash-02.md). They belong to issue [#29](https://github.com/ddonofrio/lwie/issues/29). The [results](#results-on-the-m5-pro) follow the protocol. The FP16 and int8 product rates are already in the SPLASH-02 record.
 
 ### Instruments
 
@@ -124,7 +124,66 @@ Each benchmark process serves its request twice, before and after reset. It sets
 Accept the run when these hold. Otherwise report the figure without a verdict.
 
 - Every line of the `.out` files has `cache_hits` 0, and `observed.settings.prefix_snapshots` 0.
-- `spread` of each family is at most 1%, one fifth of the 5% that separates the outcomes. The tool answers `repeat` for a noisier width. Raise `LWIE_SPEC_ROUNDS` and run it again.
+- `spread` of each family is at most 1%, one fifth of the 5% that separates the outcomes. The tool answers `repeat` for a noisier width. More rounds can only widen a range from minimum to maximum, so run more processes and compare their medians.
 - The step profile ranks the families as the family rates do, once `boundary_part` is considered.
 - The output IDs in `decode-10k.out` begin with the reference IDs of the prompt.
-- The wall time of each split prompt is within 5% of the unprofiled `prefill_end_ns - prefill_start_ns`.
+- The wall time of each split visit is within 5% of the unprofiled `prefill_end_ns - prefill_start_ns`.
+
+### Results on the M5 Pro
+
+Taken on 2026-12-24 at commit `9ebc85d`, whose engine is that of 0.5.0-alpha, with OmniCoder-9B Q8_0, the prediction head off and prefix reuse off. The logs are in `.build/stage-profile-evidence` in the maintainer's checkout.
+
+**Acceptance.** Two criteria failed, and the readings below respect that.
+
+| Criterion | Result |
+| --- | --- |
+| Every prompt processed whole | Held in every line |
+| Family spread of at most 1% | **Failed** at every width in all four runs, two processes of 9 rounds and two of 27. The tool answers `repeat`, so the rules give no verdict on SPLASH-07. |
+| Step profile ranks the families alike | Held in part. Both feed-forward shapes are the fastest in both instruments and swap places. |
+| Output IDs unchanged by the profile | Held for 257 of 257, in both visits |
+| Split prompt within 5% of the unprofiled time | Held for the second visits (-0.5%, +0.2% and +2.7%). **Failed** for the first ones (+242%, +192% and +8%), which are left out. The cause was not investigated. |
+
+**Families.** Read rates in GB/s, the lowest and highest median of the four runs. `Bound` is the part of a pass that the recurrent and attention families would save at the rate of the faster feed-forward layout.
+
+| Positions per pass | Gate and up | Down | Recurrent | Attention | Bound |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 1, plain step | 295.5 to 296.8 | 290.7 to 291.5 | 278.3 to 280.1 | 277.5 to 279.0 | 1.4% to 1.6% |
+| 2 | 294.9 to 296.0 | 277.5 to 279.4 | 266.1 to 267.5 | 275.0 to 276.4 | 2.5% |
+| 4 | 290.2 to 292.5 | 255.2 to 256.5 | 259.6 to 260.5 | 268.1 to 268.9 | 2.6% to 2.9% |
+| 8 | 191.8 to 192.4 | 185.4 to 186.7 | 181.4 to 181.7 | 186.2 to 186.3 | 1.3% to 1.4% |
+| 16 | 94.3 to 94.4 | 100.2 | 99.0 | 101.8 to 101.9 | 0.2% |
+
+The spread criterion failed on isolated samples: the medians of the four runs differ by less than 1% in every cell. This observation was made after the run, so it guides the next experiment and closes nothing.
+
+**Plain steps.** Medians of 256 whole and 256 split steps at 10K, and 128 of each at 50K and 100K. A command boundary costs 1.3 to 1.6 µs.
+
+| Context | Step | Attention stage | Share | Cache read rate |
+| ---: | ---: | ---: | ---: | ---: |
+| 10K | 31.08 ms | 1.38 ms | 4.4% | 238 GB/s |
+| 50K | 36.38 ms | 6.59 ms | 18.1% | 249 GB/s |
+| 100K | 42.93 ms | 13.14 ms | 30.6% | 249 GB/s |
+
+The rest of the step stays between 29.7 and 29.8 ms, so the cache explains the whole slowdown. The share reaches 10% near 25,000 tokens, by interpolation.
+
+| Product, all layers | Time at 10K | Rate |
+| --- | ---: | ---: |
+| Gate and up, 24,576 × 4,096 | 11.87 ms | 288 GB/s |
+| Down, 4,096 × 12,288 | 5.89 ms | 291 GB/s |
+| 8,192 × 4,096 | 3.97 ms | 287 GB/s |
+| 4,096 × 4,096 | 3.67 ms | 272 GB/s |
+| Keys and values, 1,024 × 4,096 | 0.30 ms | 236 GB/s |
+| Recurrent alpha and beta, 64 × 4,096 | 0.15 ms | 45 GB/s |
+
+**Prompts.** Second visits, as parts of the summed stage times. Neighbouring stages overlap, so that sum exceeds the wall time by up to 16%.
+
+| Prompt | Unprofiled time | Weight staging | Input staging | Products | Attention | Other |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 300 | 509 ms | 16.2% | 2.0% | 73.6% | 0.7% | 7.5% |
+| 1K | 905 ms | 8.4% | 3.3% | 70.2% | 1.3% | 16.8% |
+| 10K | 7,061 ms | 5.1% | 2.0% | 76.5% | 5.8% | 10.6% |
+
+**What follows.**
+
+- **[SPLASH-03](../../.agents/investigations/splash-03.md) opens for long contexts.** At 50K and 100K the share passes 10%. The next step is the synthetic int8 score kernel. At half the bytes and the same rate the ceiling is 9% of a plain step at 50K and 15% at 100K. **Estimate.** The path that drafts still needs its own figure.
+- **[SPLASH-07](../../.agents/investigations/splash-07.md) stays open, with a small bound.** Its [entry](../../.agents/investigations/splash-07.md) explains why kernel shapes come before a new layout.
+- **[SPLASH-02](../../.agents/investigations/splash-02.md) leaves staging above 2% at the three lengths,** and most in prompts of one block.

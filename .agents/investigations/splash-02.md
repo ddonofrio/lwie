@@ -60,6 +60,7 @@ FP16 prefill expands each Q8_0 tensor into a device buffer per block, about 28 G
   The footprint alone leaves out the 9.8 GB of weights that llama.cpp maps from its file. The peaks are from two runs at the shorter prompt and one at the longer. A later check found that llama.cpp holds 149 MB less of its file after a run of another program than after one of its own. The runs at 9,313 tokens were in the first state and the one at 97,452 in the second. In the first state llama.cpp peaks at 14.05 GB there, so 0.15 GB more separates LWIE from it.
 - 2026-12-23 · **The count follows the memory allowance** of 1 GB above llama.cpp. Eight blocks would pass it near 17,000 tokens, and at 10,000 once the prefix copies of issue 30 add 0.16 GB. **Estimate.** The engine shares between four blocks, and between eight from 90,000 tokens on.
 - 2026-12-23 · The device checks of the prompt path pass, except five that fail equally on main: `fused_up_reuses_full_block_input_without_changing_prefill`, `fused_ffn_rms_writes_exact_half_input_for_full_blocks`, `compact_prefill_reuses_workspace_without_changing_live_state`, `dedicated_four_row_prefill_preserves_pair_readiness_carry_and_tails`, and `blocked_prefill_feeds_the_head_without_changing_the_trunk` at an added length of 2,900.
+- 2026-12-24 · Staging that remains with shared expansions, measured for issue #29 at 9ebc85d with the head and prefix copies off: 16.2% of the summed stage times at 300 tokens, 8.4% at 1,000 and 5.1% at 10,000 ([results](../../modules/splash/baseline.md#results-on-the-m5-pro)). The three lengths leave room for a further variant, and prompts of one block leave the most.
 
 ## Variant 02c, expansion that overlaps the preceding product
 
@@ -82,7 +83,7 @@ FP16 prefill expands each Q8_0 tensor into a device buffer per block, about 28 G
 ## Why the other variants stop here
 
 - **02b** rounds activations, and that changes tokens whatever the kernel. A product of FP16 activations and the int8 codes would avoid the rounding and the expansion. It is untried.
-- **02a, 02d and that product** can now remove only what sharing leaves. With eight blocks per expansion, a prompt of 100,000 tokens expands each tensor 7 times instead of 50. At about 75 ms per round that is near 0.5 s of 97 s. **Estimate.** Prompts under about 500 tokens run as one block and still pay one full round, close to 15% of a 300-token prompt. That is where a further variant could gain.
+- **02a, 02d and that product** can now remove only what sharing leaves. With eight blocks per expansion, a prompt of 100,000 tokens expands each tensor 7 times instead of 50. At about 75 ms per round that is near 0.5 s of 97 s. **Estimate.** Prompts under about 500 tokens run as one block and still pay one full round, 16% of a 300-token prompt. That is where a further variant could gain.
 - **More than eight blocks** save under 0.3 s at 100,000 tokens and cost 64 MB each. **Estimate.**
 
 ## Next step

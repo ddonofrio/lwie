@@ -8,20 +8,25 @@ Raised by the Splash study [SPLASH-01](splash-01.md) for issue [#21](https://git
 
 ## Explanation
 
-70% of trunk weights already use planes or tiles ([DECODE-01](decode-01.md), [VOCAB-01](vocab-01.md)). Plain decode reads about 257 GB/s of a stated 307 GB/s by estimate, and a layout leaves the byte count unchanged, so the remaining 30% can return about 6% of a token at most. The full experiment record is in the [study note](../../modules/splash/weight-layout.md).
+70% of trunk weights already use planes or tiles ([DECODE-01](decode-01.md), [VOCAB-01](vocab-01.md)). A layout leaves the byte count unchanged. The remaining 30% reads at 278 to 280 GB/s in a plain step against 296 for the fastest layout, which bounds the gain at 1.4% to 1.6% of the projections. The full experiment record is in the [study note](../../modules/splash/weight-layout.md).
 
 ## Evidence
 
 - Record and plan: [Splash study, weight-layout.md](../../modules/splash/weight-layout.md)
 - Issue [#29](https://github.com/ddonofrio/lwie/issues/29)
-- **Missing.** Every device measurement. All figures are estimates from code reading and the v0.0.1 report.
+- [Family rates and stage times on the M5 Pro](../../modules/splash/baseline.md#results-on-the-m5-pro). Raw logs: `.build/stage-profile-evidence` in the maintainer's checkout.
+- **Missing.** Rates of the same tensors with another kernel shape or layout.
 
 ## History
 
 - 2026-12-23 · Opened from the Splash study with the record written before implementation.
 - 2026-12-23 · Protocol prepared for issue #29. The decision moves from the step profile to the rate of each whole family, because command boundaries can bias stages of about 70 µs by more than the 5% margin. No device run yet.
 - 2026-12-23 · The maintainer asked that a technique is discarded only where it cannot gain, and only after looking for a better approach. The rule now covers every pass width and drops the 230 GB/s threshold.
+- 2026-12-24 · Measured at 9ebc85d, in two processes of 9 rounds and two of 27. The spread of 1% was exceeded at every width, so the rules give no verdict. The medians of the four runs agree within 1%. The recurrent family falls below 95% of the faster feed-forward layout in passes of 1, 2, 4 and 8 positions and the attention family in passes of 1, 2 and 4. At 16 neither does. The bound is 1.4% to 1.6% of the projections of a plain step, 2.5% to 2.9% in passes of 2 and 4, and 1.4% or less in wider ones. Issue #29 ends here.
+- 2026-12-24 · Two observations weaken the layout as the cause. Both were made after the run.
+  - In a plain step the smallest products pull the families down. The recurrent alpha and beta products read at 45 GB/s, and keys and values at 236. Without them both families reach 96% to 97% and the bound falls to 0.8% to 1.0%. **Estimate,** because it subtracts step profile times from family times.
+  - In a pass of 4 the feed-forward down tensor, already in tiles, reads 255 to 257 GB/s. The recurrent family in GGUF order reads 260. A layout made for the GPU does not prevent the loss there, so the kernel shape is a competing explanation. With the down tensor included, the bound at 4 positions is 5.2% to 5.6%.
 
 ## Next step
 
-Postponed. Run the [prepared protocol](../../modules/splash/baseline.md#commands) on `main` after issues #23, #27, #28 and #30. Its [rules](../../modules/splash/baseline.md#decision-rules-fixed-before-the-run) close the question only if both families read within 5% of the faster feed-forward layout at every pass width. Otherwise the experiment opens for the families and widths that fall behind.
+Sweep the kernel shapes of the row block and down layouts at 2 and 4 positions with `LWIE_SPEC_SWEEP` in the [existing check](../../modules/apple-m5-pro/qwen3.5/compute/src/spec_q8_check.rs). It needs no new layout and covers the larger bound. Repack the interleaved tensors into planes only if they still fall behind. A 4-bit format with a Qwen4 module also reopens the layout.
