@@ -96,3 +96,4 @@ Add the note and its index entry with the change. Preserve previous decisions an
 - [Prepare the comparison of Qwen4's draft models](2026-12-24-qwen4-drafts.md)
 - [Add the scalar reference of the Qwen4 trunk, checked against llama.cpp on a tiny model](2026-12-24-qwen4-reference.md)
 - [Add the prediction block and the routing guess to the Qwen4 reference](2026-12-24-qwen4-prediction-block.md)
+- [Prepare the measurement of Qwen4's expert pass: layouts, kernels and their check](2026-12-24-qwen4-expert-pass.md)

@@ -11,6 +11,10 @@ cargo test --locked
 
 [The reference tests](tests/reference.rs) compare each stage with what llama.cpp gives on a tiny model. The limits leave room for another order of sums and another exponential. [The generator](tests/fixtures/reference/generate.cpp) states how to write the fixtures again. Change its model and [the one of the test](tests/fixtures/reference.rs) together.
 
+## Check the expert pass
+
+[The layout tests](tests/expert.rs) run anywhere. [The device program](tests/expert_pass_metal.swift) needs an M5 and the files that [the fixture](examples/expert_fixture.rs) writes. Its `check` mode compares every kernel with the scalar decoders, and `time` measures them. [The protocol](../expert-pass.md#commands) has the commands.
+
 ## Check the real file
 
 Pass the first file of the model. The example reads the two headers only.

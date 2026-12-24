@@ -1,0 +1,480 @@
+// Checks and times the expert pass of src/expert_pass.metal.
+//
+//   expert_pass probe  SOURCE FOLDER
+//   expert_pass check  SOURCE FOLDER
+//   expert_pass time   SOURCE FOLDER [--rounds N] [--slots N] [--only NAME,...] [--cases NAME,...]
+//
+// FOLDER comes from examples/expert_fixture.rs. Times are GPU milliseconds of
+// one command that runs 40 blocks, each with experts of its own.
+import Foundation
+import Metal
+
+struct Failure: LocalizedError {
+    let details: String
+    var errorDescription: String? { details }
+}
+
+struct Tile {
+    var slot: UInt32
+    var firstRoute: UInt32
+    var rows: UInt32
+    var shared: UInt32
+}
+
+let blocks = 40, routed = 16, inputRows = 8, width = 2048, inner = 512
+let expertBytes = 1_703_936
+let layouts = ["file", "planes", "columns"]
+
+struct Variant {
+    let name: String
+    let layout: Int
+    let macros: [String: Int]
+    var bf16: Bool { macros["HIDDEN_BF16"] != 0 }
+    var simds: Int { macros["SIMDS"] ?? 4 }
+    /// The largest error, over the root mean square of the scalar result.
+    var limit: Double {
+        guard bf16 else { return 1e-5 }
+        return (macros["MATRIX_FROM"] ?? 9) <= 8 && macros["SCALE_FIRST"] != 0 ? 5e-3 : 1e-3
+    }
+}
+
+func variants() -> [Variant] {
+    var result: [Variant] = []
+    for (layout, name) in layouts.enumerated() {
+        result += [
+            Variant(name: name + "-rows", layout: layout, macros: ["METHOD": 0]),
+            Variant(name: name + "-walk", layout: layout, macros: ["METHOD": 1]),
+            Variant(name: name + "-matrix", layout: layout, macros: ["MATRIX_FROM": 1, "SCALE_FIRST": 1]),
+            Variant(name: name + "-matrix-late", layout: layout, macros: ["MATRIX_FROM": 1, "SCALE_FIRST": 0]),
+            Variant(name: name + "-mixed", layout: layout, macros: ["METHOD": 0, "MATRIX_FROM": 3, "SCALE_FIRST": 1]),
+        ]
+    }
+    // One choice changed at a time, on the file's order.
+    result += [
+        Variant(name: "file-rows-f32", layout: 0, macros: ["METHOD": 0, "HIDDEN_BF16": 0]),
+        Variant(name: "file-rows-hold1", layout: 0, macros: ["METHOD": 0, "HOLD": 1]),
+        Variant(name: "file-rows-hold4", layout: 0, macros: ["METHOD": 0, "HOLD": 4]),
+        Variant(name: "file-rows-local", layout: 0, macros: ["METHOD": 0, "LOCAL_TABLE": 1]),
+        Variant(name: "file-rows-simd1", layout: 0, macros: ["METHOD": 0, "SIMDS": 1]),
+        Variant(name: "file-rows-simd8", layout: 0, macros: ["METHOD": 0, "SIMDS": 8]),
+        Variant(name: "file-matrix-local", layout: 0, macros: ["MATRIX_FROM": 1, "LOCAL_TABLE": 1]),
+        Variant(name: "file-matrix-simd1", layout: 0, macros: ["MATRIX_FROM": 1, "SIMDS": 1]),
+        Variant(name: "file-mixed-2", layout: 0, macros: ["METHOD": 0, "MATRIX_FROM": 2]),
+        Variant(name: "file-mixed-5", layout: 0, macros: ["METHOD": 0, "MATRIX_FROM": 5]),
+        Variant(name: "file-rows-shared", layout: 0, macros: ["METHOD": 0, "SHARED": 1]),
+        Variant(name: "file-walk-shared", layout: 0, macros: ["METHOD": 1, "SHARED": 1]),
+        Variant(name: "file-mixed-shared", layout: 0, macros: ["METHOD": 0, "MATRIX_FROM": 3, "SHARED": 1]),
+    ]
+    return result
+}
+
+struct Kernels {
+    let gateUp: MTLComputePipelineState
+    let down: MTLComputePipelineState
+}
+
+let device: MTLDevice = {
+    guard let device = MTLCreateSystemDefaultDevice() else { fatalError("No Metal device") }
+    return device
+}()
+
+func library(_ source: String, _ macros: [String: Int]) throws -> MTLLibrary {
+    let options = MTLCompileOptions()
+    options.preprocessorMacros = macros.mapValues { NSNumber(value: $0) }
+    return try device.makeLibrary(source: source, options: options)
+}
+
+func pipeline(_ library: MTLLibrary, _ name: String) throws -> MTLComputePipelineState {
+    guard let function = library.makeFunction(name: name) else { throw Failure(details: "Missing " + name) }
+    let state = try device.makeComputePipelineState(function: function)
+    guard state.threadExecutionWidth == 32 else { throw Failure(details: name + " does not run 32 lanes") }
+    return state
+}
+
+func kernels(_ source: String, _ variant: Variant) throws -> Kernels {
+    var macros = variant.macros
+    macros["LAYOUT"] = variant.layout
+    let library = try library(source, macros)
+    let result = Kernels(gateUp: try pipeline(library, "lwie_expert_gate_up"), down: try pipeline(library, "lwie_expert_down"))
+    guard min(result.gateUp.maxTotalThreadsPerThreadgroup, result.down.maxTotalThreadsPerThreadgroup) >= variant.simds * 32 else {
+        throw Failure(details: "Pipelines allow only \(result.gateUp.maxTotalThreadsPerThreadgroup) and \(result.down.maxTotalThreadsPerThreadgroup) threads")
+    }
+    return result
+}
+
+func buffer(_ length: Int) throws -> MTLBuffer {
+    guard let result = device.makeBuffer(length: length, options: .storageModeShared) else {
+        throw Failure(details: "Could not allocate \(length) bytes")
+    }
+    return result
+}
+
+func buffer<T>(_ values: [T]) throws -> MTLBuffer {
+    let result = try buffer(values.count * MemoryLayout<T>.stride)
+    values.withUnsafeBytes { result.contents().copyMemory(from: $0.baseAddress!, byteCount: $0.count) }
+    return result
+}
+
+func read(_ folder: URL, _ name: String) throws -> Data {
+    try Data(contentsOf: folder.appendingPathComponent(name))
+}
+
+func upload(_ data: Data) throws -> MTLBuffer {
+    let result = try buffer(data.count)
+    data.withUnsafeBytes { result.contents().copyMemory(from: $0.baseAddress!, byteCount: $0.count) }
+    return result
+}
+
+/// A store of `slots` experts. Slot s holds expert s % 16 of the fixture.
+func store(_ experts: Data, _ slots: Int) throws -> MTLBuffer {
+    let result = try buffer(slots * expertBytes)
+    experts.withUnsafeBytes { bytes in
+        for slot in 0..<slots {
+            result.contents().advanced(by: slot * expertBytes)
+                .copyMemory(from: bytes.baseAddress!.advanced(by: slot % routed * expertBytes), byteCount: expertBytes)
+        }
+    }
+    return result
+}
+
+struct Random: RandomNumberGenerator {
+    var state: UInt64
+    mutating func next() -> UInt64 {
+        state ^= state << 13
+        state ^= state >> 7
+        state ^= state << 17
+        return state
+    }
+}
+
+/// The rows of each expert of one block: every row routes to 8 experts.
+struct Case {
+    let name: String
+    let rows: Int
+    /// Distinct experts of a block, or nil when all rows share the same 8.
+    let distinct: Int?
+    var shared = false
+}
+
+let cases = [
+    Case(name: "same-1", rows: 1, distinct: nil), Case(name: "same-2", rows: 2, distinct: nil),
+    Case(name: "same-4", rows: 4, distinct: nil), Case(name: "same-8", rows: 8, distinct: nil),
+    // The distinct experts that Splash's steps touched (splash-profile.md).
+    Case(name: "step-2", rows: 2, distinct: 13), Case(name: "step-4", rows: 4, distinct: 19),
+    Case(name: "step-8", rows: 8, distinct: 28),
+    Case(name: "step-1-shared", rows: 1, distinct: nil, shared: true),
+    Case(name: "step-8-shared", rows: 8, distinct: 28, shared: true),
+]
+
+func block(_ item: Case, _ random: inout Random) -> [[UInt32]] {
+    let rows = (0..<UInt32(item.rows)).map { $0 }
+    guard let distinct = item.distinct else { return Array(repeating: rows, count: 8) }
+    let weights = (0..<64).map { pow(Double($0 + 2), -1.5) }
+    let total = weights.reduce(0, +)
+    while true {
+        var experts = Array(repeating: [UInt32](), count: weights.count)
+        for row in rows {
+            var chosen = 0
+            while chosen < 8 {
+                var point = Double.random(in: 0..<total, using: &random)
+                let expert = weights.firstIndex { point -= $0; return point < 0 } ?? 0
+                if experts[expert].last != row {
+                    experts[expert].append(row)
+                    chosen += 1
+                }
+            }
+        }
+        let used = experts.filter { !$0.isEmpty }
+        if used.count == distinct { return used.shuffled(using: &random) }
+    }
+}
+
+/// The tiles of 40 blocks. No expert repeats within a command.
+struct Step {
+    let tiles: MTLBuffer
+    let routes: MTLBuffer
+    let expected: [(expert: Int, row: Int)]
+    let first: [Int]  // the first tile of each block, then the count
+    var routeCount: Int { expected.count }
+}
+
+func step(_ item: Case, _ slots: Int, _ seed: UInt64) throws -> Step {
+    var random = Random(state: seed &* 0x9e37_79b9_7f4a_7c15 | 1)
+    var order = Array(0..<slots).shuffled(using: &random)
+    var tiles: [Tile] = [], routes: [UInt32] = [], expected: [(Int, Int)] = [], first = [0]
+    func add(_ slot: Int, _ rows: [UInt32], _ shared: Bool) {
+        tiles.append(Tile(slot: UInt32(slot), firstRoute: UInt32(routes.count), rows: UInt32(rows.count), shared: shared ? 1 : 0))
+        routes += rows
+        expected += rows.map { (shared ? routed : slot % routed, Int($0)) }
+    }
+    for _ in 0..<blocks {
+        for rows in block(item, &random) {
+            guard let slot = order.popLast() else { throw Failure(details: "The store has too few slots") }
+            add(slot, rows, false)
+        }
+        if item.shared { add(0, (0..<UInt32(item.rows)).map { $0 }, true) }
+        first.append(tiles.count)
+    }
+    return Step(tiles: try buffer(tiles), routes: try buffer(routes), expected: expected, first: first)
+}
+
+struct Inputs {
+    let stores: [MTLBuffer?]
+    let shared: MTLBuffer
+    let input: MTLBuffer
+    let pairs: MTLBuffer
+    let hidden: MTLBuffer
+    let output: MTLBuffer
+}
+
+/// How the dispatches of a command are grouped.
+enum Grouping {
+    case all       // one dispatch for the products of a block's experts
+    case each      // one dispatch for each expert, side by side
+    case free      // as `all`, without waiting between blocks: what the waits cost
+}
+
+let queue: MTLCommandQueue = device.makeCommandQueue()!
+
+func run(_ encode: (MTLComputeCommandEncoder) -> Void) throws -> Double {
+    guard let command = queue.makeCommandBuffer(),
+          let encoder = command.makeComputeCommandEncoder(dispatchType: .concurrent) else {
+        throw Failure(details: "Command creation failed")
+    }
+    encode(encoder)
+    encoder.endEncoding()
+    command.commit()
+    command.waitUntilCompleted()
+    guard command.status == .completed else { throw command.error ?? Failure(details: "GPU command failed") }
+    return (command.gpuEndTime - command.gpuStartTime) * 1000
+}
+
+func pass(_ kernels: Kernels, _ variant: Variant, _ step: Step, _ inputs: Inputs, _ grouping: Grouping) throws -> Double {
+    let store = inputs.stores[variant.layout]!
+    let threads = MTLSize(width: variant.simds * 32, height: 1, depth: 1)
+    return try run { encoder in
+        func dispatch(_ gateUp: Bool, _ block: Int) {
+            encoder.setComputePipelineState(gateUp ? kernels.gateUp : kernels.down)
+            encoder.setBuffer(store, offset: 0, index: 0)
+            encoder.setBuffer(inputs.shared, offset: 0, index: 1)
+            if gateUp {
+                encoder.setBuffer(step.routes, offset: 0, index: 3)
+                encoder.setBuffer(inputs.input, offset: 0, index: 4)
+                encoder.setBuffer(inputs.hidden, offset: 0, index: 5)
+                encoder.setBuffer(inputs.pairs, offset: 0, index: 6)
+            } else {
+                encoder.setBuffer(inputs.hidden, offset: 0, index: 3)
+                encoder.setBuffer(inputs.output, offset: 0, index: 4)
+            }
+            let each = (gateUp ? inner : width) / 32 / variant.simds
+            let tiles = step.first[block]..<step.first[block + 1]
+            let parts = grouping == .each ? tiles.map { $0..<$0 + 1 } : [tiles]
+            for part in parts {
+                encoder.setBuffer(step.tiles, offset: part.lowerBound * MemoryLayout<Tile>.stride, index: 2)
+                encoder.dispatchThreadgroups(MTLSize(width: part.count * each, height: 1, depth: 1), threadsPerThreadgroup: threads)
+            }
+        }
+        if grouping == .free {
+            for block in 0..<blocks { dispatch(true, block) }
+            encoder.memoryBarrier(scope: .buffers)
+            for block in 0..<blocks { dispatch(false, block) }
+        } else {
+            for block in 0..<blocks {
+                dispatch(true, block)
+                encoder.memoryBarrier(scope: .buffers)
+                dispatch(false, block)
+                encoder.memoryBarrier(scope: .buffers)
+            }
+        }
+    }
+}
+
+func readPass(_ kernel: MTLComputePipelineState, _ step: Step, _ inputs: Inputs) throws -> Double {
+    try run { encoder in
+        encoder.setComputePipelineState(kernel)
+        encoder.setBuffer(inputs.stores.compactMap { $0 }[0], offset: 0, index: 0)
+        encoder.setBuffer(inputs.output, offset: 0, index: 2)
+        for block in 0..<blocks {
+            let tiles = step.first[block]..<step.first[block + 1]
+            encoder.setBuffer(step.tiles, offset: tiles.lowerBound * MemoryLayout<Tile>.stride, index: 1)
+            encoder.dispatchThreadgroups(MTLSize(width: tiles.count * 16, height: 1, depth: 1),
+                                         threadsPerThreadgroup: MTLSize(width: 128, height: 1, depth: 1))
+            encoder.memoryBarrier(scope: .buffers)
+        }
+    }
+}
+
+/// The largest error of a route, over the root mean square of its scalar result.
+func error(_ step: Step, _ inputs: Inputs, _ expected: Data) -> Double {
+    let output = inputs.output.contents().bindMemory(to: Float.self, capacity: step.routeCount * width)
+    return expected.withUnsafeBytes { bytes in
+        let wanted = bytes.bindMemory(to: Float.self)
+        var worst = 0.0
+        for (route, source) in step.expected.enumerated() {
+            let base = (source.expert * inputRows + source.row) * width
+            var difference = 0.0, size = 0.0
+            for column in 0..<width {
+                let want = Double(wanted[base + column])
+                let delta = Double(output[route * width + column]) - want
+                difference += delta * delta
+                size += want * want
+            }
+            let relative = (difference / size).squareRoot()
+            if !(relative <= worst) { worst = relative.isNaN ? .infinity : relative }
+        }
+        return worst
+    }
+}
+
+func median(_ values: [Double]) -> Double {
+    let sorted = values.sorted()
+    return sorted.count % 2 == 1 ? sorted[sorted.count / 2] : (sorted[sorted.count / 2 - 1] + sorted[sorted.count / 2]) / 2
+}
+
+func text(_ value: Double) -> String { String(format: "%.3f", value) }
+
+// ---- modes ----
+
+/// Which operand types the matrix product accepts. A 4-bit operand would let
+/// it read Q4_K codes without a decoder.
+func probe(_ source: String) {
+    print("\(device.name), \(ProcessInfo.processInfo.operatingSystemVersionString)")
+    for left in ["half", "bfloat"] {
+        for right in ["half", "int8_t", "uint8_t", "int4b_format", "uint4b_format"] {
+            let test = """
+            #include <metal_stdlib>
+            #include <MetalPerformancePrimitives/MetalPerformancePrimitives.h>
+            using namespace metal; using namespace mpp::tensor_ops;
+            kernel void probe(device float *out [[buffer(0)]], uint lane [[thread_index_in_simdgroup]]) {
+                matmul2d<matmul2d_descriptor(16, 32, 16, false, true, false), execution_simdgroup> op;
+                auto l = op.get_left_input_cooperative_tensor<\(left), \(right), float>();
+                auto r = op.get_right_input_cooperative_tensor<\(left), \(right), float>();
+                auto d = op.get_destination_cooperative_tensor<decltype(l), decltype(r), float>();
+                op.run(l, r, d);
+                out[lane] = d[0];
+            }
+            """
+            do {
+                let function = try library(test, [:]).makeFunction(name: "probe")!
+                _ = try device.makeComputePipelineState(function: function)
+                print("matrix \(left) x \(right): accepted")
+            } catch {
+                let line = error.localizedDescription.split(separator: "\n").first { $0.contains("error") } ?? "refused"
+                print("matrix \(left) x \(right): \(line)")
+            }
+        }
+    }
+}
+
+func check(_ source: String, _ inputs: Inputs, _ exact: Data, _ rounded: Data, _ slots: Int, _ all: [Variant]) throws {
+    var failures = 0
+    for variant in all {
+        do {
+            let kernels = try kernels(source, variant)
+            var worst = 0.0, exactError = 0.0
+            for item in cases where !item.shared || variant.macros["SHARED"] == 1 {
+                let step = try step(item, slots, 7)
+                for grouping in [Grouping.all, .each, .free] {
+                    memset(inputs.output.contents(), 0xFF, inputs.output.length)
+                    _ = try pass(kernels, variant, step, inputs, grouping)
+                    worst = max(worst, error(step, inputs, variant.bf16 ? rounded : exact))
+                    exactError = max(exactError, error(step, inputs, exact))
+                }
+            }
+            let passed = worst <= variant.limit
+            failures += passed ? 0 : 1
+            print("\(passed ? "pass" : "FAIL") \(variant.name): error \(String(format: "%.2e", worst)) of limit \(variant.limit), against unrounded hidden rows \(String(format: "%.2e", exactError))")
+        } catch {
+            failures += 1
+            print("FAIL \(variant.name): \(error.localizedDescription)")
+        }
+    }
+    guard failures == 0 else { throw Failure(details: "\(failures) of \(all.count) kernels failed") }
+    print("All \(all.count) kernels match the scalar decoders")
+}
+
+struct Arm {
+    let name: String
+    let visit: (Step) throws -> Double
+}
+
+func time(_ source: String, _ inputs: Inputs, _ slots: Int, _ rounds: Int, _ all: [Variant], _ wanted: [String]?) throws {
+    let reader = try pipeline(library(source, [:]), "lwie_expert_read")
+    let compiled = try all.map { ($0, try kernels(source, $0)) }
+    print("\(device.name), \(slots) slots a store, \(rounds) rounds, \(blocks) blocks a command, GPU ms")
+    for item in cases where wanted?.contains(item.name) ?? true {
+        var arms: [Arm] = [Arm(name: "read only") { try readPass(reader, $0, inputs) }]
+        for (variant, kernels) in compiled where item.shared == (variant.macros["SHARED"] == 1) {
+            arms.append(Arm(name: variant.name) { try pass(kernels, variant, $0, inputs, .all) })
+            if ["file-rows", "file-matrix", "file-mixed"].contains(variant.name) || item.shared {
+                arms.append(Arm(name: variant.name + " each") { try pass(kernels, variant, $0, inputs, .each) })
+                arms.append(Arm(name: variant.name + " free") { try pass(kernels, variant, $0, inputs, .free) })
+            }
+        }
+        // The control runs twice in a round, so its own difference is the noise.
+        guard arms.count > 1 else { continue }
+        arms.append(Arm(name: arms[1].name + " again", visit: arms[1].visit))
+        var samples = Array(repeating: [Double](), count: arms.count)
+        for round in 0..<rounds {
+            // Every arm of a round reads the same experts, and each round others.
+            let step = try step(item, slots, UInt64(round + 1))
+            let order = round % 2 == 0 ? Array(arms.indices) : arms.indices.reversed()
+            for index in order {
+                _ = try arms[index].visit(step)
+                samples[index].append(median(try (0..<3).map { _ in try arms[index].visit(step) }))
+            }
+        }
+        let experts = (item.distinct ?? 8) * blocks
+        print("\n\(item.name): \(item.rows) rows, \(experts / blocks) routed experts a block\(item.shared ? " and the shared one" : ""), \(text(Double(experts * expertBytes) / 1e9)) GB routed")
+        print("| Kernel | Median | Least | Most | Against \(arms[1].name), median | Least | Most |")
+        print("| --- | ---: | ---: | ---: | ---: | ---: | ---: |")
+        for (index, arm) in arms.enumerated() {
+            let paired = zip(samples[index], samples[1]).map { $0 - $1 }
+            print("| \(arm.name) | \(text(median(samples[index]))) | \(text(samples[index].min()!)) | \(text(samples[index].max()!)) | \(text(median(paired))) | \(text(paired.min()!)) | \(text(paired.max()!)) |")
+        }
+        fflush(stdout)
+    }
+}
+
+func main() throws {
+    var arguments = Array(CommandLine.arguments.dropFirst())
+    func option(_ name: String) -> String? {
+        guard let at = arguments.firstIndex(of: name), at + 1 < arguments.count else { return nil }
+        let value = arguments[at + 1]
+        arguments.removeSubrange(at...at + 1)
+        return value
+    }
+    let rounds = Int(option("--rounds") ?? "12") ?? 12
+    let slots = Int(option("--slots") ?? "1536") ?? 1536
+    let only = option("--only")?.split(separator: ",").map(String.init)
+    let wantedCases = option("--cases")?.split(separator: ",").map(String.init)
+    guard arguments.count == 3 else {
+        throw Failure(details: "Usage: expert_pass probe|check|time SOURCE FOLDER [--rounds N] [--slots N] [--only NAME,...] [--cases NAME,...]")
+    }
+    let source = try String(contentsOf: URL(fileURLWithPath: arguments[1]), encoding: .utf8)
+    if arguments[0] == "probe" { return probe(source) }
+    let folder = URL(fileURLWithPath: arguments[2])
+    let all = variants().filter { only?.contains($0.name) ?? true }
+    guard !all.isEmpty else { throw Failure(details: "No kernel has that name") }
+    let values: [Float16] = [-127, -104, -83, -65, -49, -35, -22, -10, 1, 13, 25, 38, 53, 69, 89, 113]
+    let inputs = Inputs(
+        stores: try layouts.enumerated().map { index, name in
+            all.contains { $0.layout == index } ? try store(read(folder, "experts." + name), slots) : nil
+        },
+        shared: try upload(read(folder, "shared.file")),
+        input: try upload(read(folder, "input.bf16")),
+        pairs: try buffer((0..<256).flatMap { [values[$0 & 15], values[$0 >> 4]] }),
+        // The largest step has 72 routes a block. Hidden rows can be FP32.
+        hidden: try buffer(blocks * 72 * inner * 4),
+        output: try buffer(blocks * 72 * width * 4))
+    switch arguments[0] {
+    case "check": try check(source, inputs, read(folder, "output.f32"), read(folder, "output-bf16.f32"), slots, all)
+    case "time": try time(source, inputs, slots, rounds, all, wantedCases)
+    default: throw Failure(details: "Unknown mode " + arguments[0])
+    }
+}
+
+do { try main() } catch {
+    FileHandle.standardError.write(Data("Expert pass: \(error.localizedDescription)\n".utf8))
+    exit(1)
+}

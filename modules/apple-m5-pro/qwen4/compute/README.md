@@ -6,6 +6,7 @@ See [development](DEVELOPMENT.md) for the checks. This private Rust package hold
 - [The binder](src/qwen4.rs) matches the metadata and each tensor with the supported file. It returns the trunk and the prediction block as separate groups.
 - [The decoders](src/decode.rs) turn stored blocks into f32. They are the scalar reference for device kernels.
 - [The reference](REFERENCE.md) runs the trunk and the prediction block in f32 on the CPU and records their logits, routing and hidden rows. It is for comparisons, not for serving.
+- [The expert layouts](src/expert.rs) and [the expert pass](src/expert_pass.metal) are the candidates of [a measurement](../expert-pass.md). No engine uses them yet.
 
 ## Two files
 
