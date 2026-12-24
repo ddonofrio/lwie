@@ -77,4 +77,6 @@ python benchmarks/drafts.py score TEXTS TARGET block=BLOCK dflash2=DFLASH2 --dra
 | `comparison` | The gain of the second draft over the first with its interval, and the most that switching between both could gain |
 | `outside_target` | The share of tokens that the target would not have emitted under the rule. Read the result only if it is close to zero |
 
+[combined_drafts.py](combined_drafts.py) scores a first guess that comes from another draft than the later ones, with `TEXTS TARGET BLOCK DFLASH2`. It joins the two in six ways and compares each with DFlash2 alone on the same tree. Where the second draft adds a second first guess, `checked` counts its row only where the two differ.
+
 The intervals resample blocks of 128 tokens. They cover the texts measured, not other kinds of text. `most_gain_of_switching` chooses with knowledge of the text to come. If it is small, no rule for switching is worth building. If it is large, a real rule still has to be found.

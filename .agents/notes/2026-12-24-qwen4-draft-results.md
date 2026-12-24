@@ -8,6 +8,7 @@ The [comparison of drafts](2026-12-24-qwen4-drafts.md) had tools and no figures.
 - **A check against Splash's draft.** [check_dflash.py](../../benchmarks/check_dflash.py) compares the FP32 guesses with the candidates that Splash's own tool writes for chosen starts.
 - **Wrong guesses for issue #49.** [wrong_guesses.py](../../benchmarks/wrong_guesses.py) writes texts that continue with refused guesses. They stay within the first 512 reply tokens, because the scalar reference runs each one from its beginning.
 - **An estimate of speed that favors the block.** Its bytes are read at the chip's full bandwidth and DFlash2 has Splash's measured time. The block still loses, and would only tie if its guesses were free. Measured times can only make it worse.
+- **The block beside DFlash2 stays open.** The block's first guess helps, and limited to DFlash2's 16 candidates it needs almost no head. [combined_drafts.py](../../benchmarks/combined_drafts.py) scores six ways to join them. The estimated gain is too small to decide without a timing.
 
 ## Validation and open work
 

@@ -2,7 +2,7 @@
 
 [Back to the module](README.md) · Investigation [QWEN4-16](../../../.agents/investigations/qwen4-16.md) · [How the guesses are counted](../../../benchmarks/qwen4-drafts.md)
 
-Qwen4-35B-A3B carries its own prediction block, `blk.40`. The maintainer's Splash launch uses another draft, RadixArk's DFlash2. [Issue #50](https://github.com/ddonofrio/lwie/issues/50) asks which one gives more tokens per pass and at what cost. A third one is incoai's fine-tune of that DFlash2. **incoai's draft gives the most tokens per pass.** The block guesses the first token better and the later ones much worse. The [guesses kept](#guesses-kept) are measured. The [effect on speed](#what-it-means-in-time) is an estimate.
+Qwen4-35B-A3B carries its own prediction block, `blk.40`. The maintainer's Splash launch uses another draft, RadixArk's DFlash2. [Issue #50](https://github.com/ddonofrio/lwie/issues/50) asks which one gives more tokens per pass and at what cost. A third one is incoai's fine-tune of that DFlash2. **incoai's draft gives the most tokens per pass.** The block guesses the first token better and the later ones much worse. The [guesses kept](#guesses-kept) are measured. The [effect on speed](#what-it-means-in-time) is an estimate. [The block beside DFlash2](#the-block-beside-dflash2) stays open.
 
 The costs of a guess are computed from tensor sizes and from reading code, not timed. MB is 10⁶ bytes. Splash is read at `4250b8664936b2cfb21d556bea517c9dfe1961a8`.
 
@@ -70,7 +70,7 @@ Both files have the same configuration, byte for byte, so they cost the same.
 
 ## Guesses kept
 
-Measured on 2026-12-24 on the reference Mac, by the [protocol](../../../benchmarks/qwen4-drafts.md), with UD-IQ4_XS. Four replies of 1,024 tokens were sampled as the launch does and four were generated at temperature 0, half code and half prose. Each group has 4,060 starts. Every token is reasoning, so nothing is known about answers. The target's odds come from Splash's capture. The block's guesses come from the [scalar reference](compute/REFERENCE.md) with int8 keys and values. Each draft uses the best of three cuts of its odds, 0.9, 0.95 and 1, chosen on these same texts. RadixArk's trees with 4 children were scored at 0.9 only.
+Measured on 2026-12-24 on the reference Mac, by the [protocol](../../../benchmarks/qwen4-drafts.md), with UD-IQ4_XS. Four replies of 1,024 tokens were sampled as the launch does and four were generated at temperature 0, half code and half prose. Each group has 4,060 starts. Every token is reasoning, so nothing is known about answers. The target's odds come from Splash's capture. The block's guesses come from the [scalar reference](compute/REFERENCE.md) with int8 keys and values. Each draft uses the best of three cuts of its odds, 0.9, 0.95 and 1, chosen on these same texts. The best trees are chosen on them too, so all the figures are a little high. RadixArk's trees with 4 children were scored at 0.9 only.
 
 Tokens per pass:
 
@@ -119,10 +119,31 @@ LWIE has no Qwen4 engine to time yet, so this is an estimate with Splash's times
 
 **Even a block that cost nothing would only equal incoai's draft.** A faster target pass makes the time of the draft weigh more, which is worse for the block.
 
-Two ways to use the block beside DFlash2 were looked at:
+## The block beside DFlash2
 
-- **The block for the first guess and DFlash2 for the others.** DFlash2's later guesses only need the token before them, so the combination is possible. The better first guess would give about 4% more tokens per pass. One guess of the block and its read of the emitted tokens take at least 1.0 ms of a cycle of 22 ms, 4.6%, so it does not pay.
-- **Changing between them** at each start. With full knowledge of the text to come it could give 9% more tokens per pass than incoai's draft alone, for chains of seven. A real rule would get less, and both drafts would be in memory, 594 MB more. It stays as an idea for later, not for the first engine.
+DFlash2 scores its later guesses after whatever token comes before them, so the block can take part in the first guess only. [combined_drafts.py](../../../benchmarks/combined_drafts.py) scored that with incoai's draft on the same records. **It keeps more guesses, and whether it pays is open.**
+
+DFlash2 names 16 candidates for the first guess. When the block only chooses among them, it needs 16 rows of the head instead of 96,064. Its guess then reads 57.5 MB instead of 219 MB. The block must also read each emitted token, 57.5 MB each.
+
+| First guess, sampled text | First guess kept | Tokens per pass | Checked rows | Speed against incoai's draft alone, estimate |
+| --- | --- | --- | --- | --- |
+| DFlash2 alone | 71.2% | 2.49 | 5 | |
+| The block over 96,064 rows | 75.0% | 2.66 | 6 | -1.5% |
+| The block among the 16 candidates | 75.0% | 2.66 | 6 | +0.7% |
+| The average of both odds over the 16 candidates | 74.9% | 2.67 | 6 | +1.0% |
+| DFlash2 first, then the block's choice among the 16 where it differs | 81.2% by either | 2.62 | 5.4 | +1.3% |
+| The block's choice among the 16 first, then DFlash2's where it differs | 82.3% by either | 2.63 | 5.4 | +1.9% |
+
+Each line has its best shape for these times and the better of the cuts tried. The block's record holds its 20 best tokens, so a candidate outside them counts as never chosen. A second guess at the root costs a row only in the 39% to 40% of the passes where the two drafts differ. At temperature 0 the last line gives +1.6%, and the line of DFlash2 first gives fewer tokens per pass than two guesses of DFlash2.
+
+- **The estimate favors the block**, because it reads the block's bytes at the chip's full rate and leaves out the start of its passes. The gains of up to 2% are smaller than that error.
+- **Reading the emitted tokens is the larger part of the cost.** If the target's own pass could compute the block's rows as one more block, the last line would reach about +3%. That is a question of design.
+- **A faster target pass** makes these costs weigh more, as for the block alone.
+- **Memory.** Both drafts take 594 MB more than DFlash2 alone.
+
+The time of one block in an engine of LWIE settles it. The first engine does not need it.
+
+**Changing between the block and DFlash2** at each start is another idea for later. With full knowledge of the text to come it could give 9% more tokens per pass than incoai's draft alone, for chains of seven. A real rule would get less, with the same extra memory.
 
 ## The choice
 

@@ -32,7 +32,8 @@
 - 2026-12-24 · Opened from issue #50. The accounting, the DFlash2 reference and the cost table were written without the Mac.
 - 2026-12-24 · Both DFlash2 drafts measured on the Mac. incoai's keeps more guesses than RadixArk's when sampling, 1.5% to 2.1% more tokens per pass, and costs the same. At temperature 0 there is no clear difference.
 - 2026-12-24 · The block measured on the same replies. The first half of the prediction holds: it keeps more first guesses, 75% against 71%. Its later guesses fail much more often, so it gives 16% fewer tokens per pass as a chain of seven and 12% fewer with trees. With Splash's times it would only equal incoai's draft if its guesses were free, so the falsifier is met.
+- 2026-12-24 · The block beside DFlash2 scored, after the review of pull request 75. It keeps up to 82% of the first guesses with two tries. The gain in speed is between -1.5% and +1.9% by an estimate that favors the block, so it stays open.
 
 ## Next step
 
-The maintainer chooses the draft. The figures favor incoai's DFlash2.
+The maintainer chooses the draft. The figures favor incoai's DFlash2. Once LWIE can time one block, time the block's first guess beside DFlash2 and decide whether to build it.
