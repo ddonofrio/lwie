@@ -15,6 +15,7 @@ use std::ffi::{c_char, c_void, CStr};
 use std::marker::PhantomData;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
 use std::{io, mem, ptr, slice};
 
 /// The only device that this module supports.
@@ -620,6 +621,12 @@ pub struct Times {
     pub end: f64,
     pub dispatches: usize,
     pub barriers: usize,
+}
+
+impl Times {
+    pub fn length(&self) -> Duration {
+        Duration::from_secs_f64((self.end - self.start).max(0.0))
+    }
 }
 
 /// A committed command. It runs to its end even if nobody waits for it.

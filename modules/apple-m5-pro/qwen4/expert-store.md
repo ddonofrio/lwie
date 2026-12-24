@@ -2,7 +2,7 @@
 
 [Back to the module](README.md) · Journal entry [QWEN4-35](../../../.agents/investigations/qwen4-35.md) · [Issue #83](https://github.com/ddonofrio/lwie/issues/83)
 
-The model has 10,240 routed experts of 1,703,936 bytes, and the [memory plan](compute/README.md#memory-plan) holds 8,292 to 8,866 of them. The store keeps them in device memory, tells kernels where each one is, and brings a missing one from the SSD. Nothing here has been timed yet.
+The model has 10,240 routed experts of 1,703,936 bytes, and the [memory plan](compute/README.md#memory-plan) sets how many of them fit. The store keeps them in device memory, tells kernels where each one is, and brings a missing one from the SSD. Nothing here has been timed yet.
 
 ## Parts
 
@@ -59,11 +59,14 @@ With `Recent`, a store that shrank and grew reads what a store of its final size
 
 ## The expert step
 
-[`ExpertStep`](compute/src/expert_step/device.rs) takes the mixed rows of a block and adds the outputs of its experts into the streams. Journal entry [QWEN4-36](../../../.agents/investigations/qwen4-36.md). It has not run on a Mac yet. The device runs three dispatches, encoded before the routes are known:
+[`ExpertStep`](compute/src/expert_step/device.rs) takes the mixed rows of a block and adds the outputs of its experts into the streams. Journal entry [QWEN4-36](../../../.agents/investigations/qwen4-36.md). It has not run on a Mac yet. The device runs up to four dispatches, encoded before the routes are known:
 
 1. `route` multiplies the router, chooses the best 8 experts of each row, the lower number first among equals, and looks their slots up in the table. It writes the size of the next two dispatches and a record for the host.
 2. `step_in` multiplies gate and up of every expert, the shared one too.
 3. `step_out` multiplies down and adds the rows, best expert first and the shared one last.
+4. `step_resident` does the work of 2 and 3 in one dispatch, without the wait between them. The route decides: a block that misses no expert takes this one, and the other two then have no threadgroups.
+
+`Options::chaining` sets which blocks take the single dispatch. `Resident` is the default, because the [chained pass](expert-pass.md) was faster only in a timing with every expert in memory. `Always` also runs the missing experts that way, in a dispatch beside that of the resident ones. `Never` keeps the two passes.
 
 A missing expert is handled in one of two ways:
 
