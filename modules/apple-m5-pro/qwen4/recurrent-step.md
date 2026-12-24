@@ -26,7 +26,7 @@ A kept row has to leave the same state whether it was checked alone, in a chain 
 
 The tape has 32 places. A row takes a free one, and a place is free when its row neither waits nor is among the last three tokens, which the taps read. One plan serves all the blocks. A sequence starts without clearing any memory: the first passes take an empty state, and taps before the first token read nothing.
 
-The state and the tape of the 30 blocks take 118,210,560 bytes. The memory plan has 169,672,704 for this part, which is what Splash holds.
+The state and the tape of the 30 blocks take 118,210,560 bytes. [The memory plan](compute/README.md#memory-plan) counts them with the other buffers of a session.
 
 ## Open measurements
 

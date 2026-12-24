@@ -1,6 +1,6 @@
 //! The kernels of the step on the device, and the host's part of a wait.
 
-use super::shared::{Arrival, Product, Record, Step, Tiles, MOST_USED, PLACES};
+use super::shared::{Arrival, Guess, Guesses, Product, Record, Step, Tiles, MOST_USED, PLACES};
 use super::{probe, Mechanism, SOURCE};
 use crate::decode::IQ4_VALUES;
 use crate::dense::Weights;
@@ -26,6 +26,7 @@ const CLASSES: [usize; 5] = [1, 2, 4, 8, 16];
 const POLLS: u32 = 1 << 20;
 /// Bytes from the record of one block to the next, on lines of their own.
 const RECORD_STRIDE: usize = 1024;
+const GUESS_STRIDE: usize = 1280;
 /// The matrix units read 16 rows, also from the last row on.
 const SPARE_ROWS: usize = 15;
 const INNER: usize = EXPERT_WIDTH as usize;
@@ -44,6 +45,8 @@ pub struct Options {
     pub joined: bool,
     /// Blocks that keep their routes apart. More than one serves measurements only.
     pub scratches: usize,
+    /// What the route guesses for reading ahead. Nothing reads ahead yet.
+    pub guesses: Guesses,
     /// Converts missing experts on the threads that read them, in place of the
     /// kernel. With `Spin` only.
     pub convert: Option<Convert>,
@@ -54,7 +57,7 @@ pub struct Options {
 
 impl Default for Options {
     fn default() -> Self {
-        Self { mechanism: None, joined: true, scratches: 1, convert: None, one_buffer: None }
+        Self { mechanism: None, joined: true, scratches: 1, guesses: Guesses::Off, convert: None, one_buffer: None }
     }
 }
 
@@ -67,6 +70,8 @@ pub struct Matrices {
     pub shared_gate: View,
     pub shared_up: View,
     pub shared_down: View,
+    /// The router of the next block, for `Guesses::Both`.
+    pub next_router: Option<View>,
 }
 
 impl Matrices {
@@ -78,7 +83,13 @@ impl Matrices {
             shared_gate: view(experts.shared_gate)?,
             shared_up: view(experts.shared_up)?,
             shared_down: view(experts.shared_down)?,
+            next_router: None,
         })
+    }
+
+    /// Adds the router of the next block, to guess its experts.
+    pub fn with_next(self, weights: &Weights, next: &Experts<'_>) -> io::Result<Self> {
+        Ok(Self { next_router: Some(weights.view(next.router)?.clone()), ..self })
     }
 }
 
@@ -166,7 +177,8 @@ impl Scratch {
         Ok(Self {
             step: device.buffer(size_of::<Step>())?,
             rounded: device.buffer(MOST_ROWS * ROW * 2)?,
-            scores: device.buffer(MOST_ROWS * (EXPERTS + 1) * 4)?,
+            // Those of the next block come after those of this one.
+            scores: device.buffer(MOST_ROWS * (2 * EXPERTS + 1) * 4)?,
             hidden: device.buffer((places + SPARE_ROWS) * INNER * 2)?,
             outputs: device.buffer(places * ROW * 4)?,
         })
@@ -185,8 +197,8 @@ struct At<'a> {
 
 impl At<'_> {
     /// `Pass` of the source.
-    fn constants(&self, tiles: Tiles) -> [u32; 5] {
-        [self.ticket, self.rows as u32, (self.block * EXPERTS) as u32, POLLS, tiles as u32]
+    fn constants(&self, tiles: Tiles) -> [u32; 6] {
+        [self.ticket, self.rows as u32, (self.block * EXPERTS) as u32, POLLS, tiles as u32, self.matrices.next_router.is_some().into()]
     }
 }
 
@@ -203,6 +215,8 @@ pub struct ExpertStep {
     pairs: Buffer,
     records: Buffer,
     arrivals: Buffer,
+    guessed: Buffer,
+    guesses: Guesses,
     /// For each missing expert, the ticket once its room is free again.
     freed: Buffer,
     /// Rises with the tickets of the routes that wait for a host step.
@@ -223,6 +237,7 @@ fn compile(device: &Device, system: bool, options: &Options, rows: usize) -> io:
         ("ROWS", rows as i64),
         ("SYSTEM", system.into()),
         ("JOINED", options.joined.into()),
+        ("GUESSES", options.guesses as i64),
         ("ONE_BUFFER", options.one_buffer.is_some().into()),
         // `tiles-walk-split4` of ../../expert-pass.md, and its form for one row.
         ("LAYOUT", 4),
@@ -316,6 +331,8 @@ impl ExpertStep {
             pairs: device.buffer_of(&pairs())?,
             records: device.buffer(BLOCKS * RECORD_STRIDE)?,
             arrivals: device.buffer(MOST_USED * Arrival::WORDS * 4)?,
+            guessed: device.buffer(BLOCKS * GUESS_STRIDE)?,
+            guesses: options.guesses,
             freed: device.buffer(MOST_USED * 4)?,
             routed: device.event()?,
             ticket: 0,
@@ -360,15 +377,24 @@ impl ExpertStep {
         self.records.view(block * RECORD_STRIDE, Record::WORDS * 4).expect("every block has a record")
     }
 
+    fn guessed(&self, block: usize) -> View {
+        self.guessed.view(block * GUESS_STRIDE, GUESS_STRIDE).expect("every block has its guesses")
+    }
+
     fn encode_route(&self, command: &mut Command, store: &Slots, at: At<'_>) {
         let scratch = self.scratch(at.block);
         let class = CLASSES.iter().position(|&class| class == row_class(at.rows)).expect("every class has a kernel");
         let table = store.table().part(at.block * EXPERTS * 4, EXPERTS * 4).expect("the table has every block");
         let constants = at.constants(Tiles::All);
-        let views = [
-            &at.matrices.router, &at.matrices.shared_router, at.operands.input, &table, &scratch.rounded.whole(),
-            &scratch.scores.whole(), &scratch.step.whole(), &self.record(at.block),
+        let (rounded, scores, step) = (scratch.rounded.whole(), scratch.scores.whole(), scratch.step.whole());
+        let (record, guessed) = (self.record(at.block), self.guessed(at.block));
+        let mut views = vec![
+            &at.matrices.router, &at.matrices.shared_router, at.operands.input, &table, &rounded, &scores, &step, &record,
         ];
+        if self.guesses != Guesses::Off {
+            // The last block has no next one, and the kernel then reads none.
+            views.extend([&guessed, at.matrices.next_router.as_ref().unwrap_or(&at.matrices.router)]);
+        }
         command.dispatch(&self.kernels.route[class], &views, &constants, ROUTE_GROUPS);
         if let Some((choose, _)) = &self.kernels.apart {
             command.barrier();
@@ -659,6 +685,20 @@ impl ExpertStep {
         let step = self.scratch(block).step.whole();
         // SAFETY: the caller's promise.
         unsafe { (step.read(Step::CHOSEN / 4, rows * USED), step.read(Step::WEIGHTS / 4, rows * PLACES)) }
+    }
+
+    /// What the last route of a block guessed for each row. `next` says whether
+    /// its matrices had the router of the next block. Empty if the options ask
+    /// for no guesses.
+    ///
+    /// # Safety
+    /// The route has ended: the host has seen its record, or the chain has finished.
+    pub unsafe fn guesses(&self, block: usize, rows: usize, next: bool) -> Vec<Guess> {
+        if self.guesses == Guesses::Off {
+            return Vec::new();
+        }
+        let view = self.guessed(block);
+        view.words().chunks(Guess::WORDS).take(rows).map(|words| Guess::read(words, next && self.guesses == Guesses::Both)).collect()
     }
 }
 

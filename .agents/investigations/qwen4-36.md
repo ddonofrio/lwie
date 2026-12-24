@@ -43,6 +43,7 @@ The issue also names a pass that reads a new expert in the order of the file and
 ## History
 
 - 2026-12-24 · Opened with the kernels, their tests and the protocol. The kernel source ran as C++ on a CPU, with coroutines for the lanes, for one block at 1 to 16 rows. Choices, record, table and slots were exact, the weights within 2.0e-6 and the streams within 1.8e-3. That run has neither the matrix units nor a second processor that writes, so it says nothing about `Spin`.
+- 2026-12-24 · The route can also write guesses for reading ahead ([issue #107](https://github.com/ddonofrio/lwie/issues/107)). A macro leaves them out of the kernels of every arm here. In the emulation they matched the scalar scores at 1 to 16 rows.
 
 ## Next step
 

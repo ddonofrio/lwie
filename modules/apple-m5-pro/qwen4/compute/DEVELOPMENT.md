@@ -27,6 +27,8 @@ cargo test --locked
 
 [The n-gram tests](tests/ngram.rs) fill the n-gram tensors of the sparse model with pseudo-random values. The store is compared with the bytes of the file on every machine, and the kernels with the scalar reference on Apple silicon.
 
+[The output tests](tests/output.rs) compare the selection with a full sort, on Apple silicon also the kernels, and the sampler with [the odds](tests/fixtures/output/generate.py) of the fidelity tool and with every small case of top_p.
+
 ## Check the real file
 
 Pass the first file of the model. The example reads the two headers only.
@@ -64,9 +66,11 @@ The dense products have four checks. `dense` runs the choices of the module, `de
 
 The mixes have four in the same way: `mixes`, `mixes-registers`, `mixes-matrix`, and `mixes-unnormed`, whose kernels expect normed streams and which has to fail. Each covers both mixes of every block, the output mix, the stream weights, and a product that adds into the streams with those weights.
 
+`output` runs the head and its selection over every row, in passes of the same sizes. The selection has to equal a full sort of the kernel's own scores. The program prints each place where it differs from the scalar scores, with both scores, because tokens closer than the error of the product can swap. It also prints the overlap of the odds. `output-unprepared` has to fail.
+
 `attention` runs a text through passes of 1 to 16 rows, some of them trees with wrong guesses. It takes at most 2,051 tokens in a sequence.
 
-The expert step has two checks, `expert-step` with the kernels that wait and `expert-host-step`. Both use a store of few slots, so that most passes miss experts. They list every row whose experts differ, with both scores, and fail if those do not tie.
+The expert step has three checks: `expert-step` with the kernels that wait, `expert-guesses` with the guesses for reading ahead as well, and `expert-host-step`. All use a store of few slots, so that most passes miss experts. They list every row whose experts differ, with both scores, and fail if those do not tie.
 
 To add a check, write a module in [the folder of the checks](examples/stage_check/checks/mod.rs) and list it in `CHECKS`.
 
@@ -80,6 +84,17 @@ cargo run --release --locked --example dense_time -- MODEL-00001-of-00002.gguf t
 ```
 
 `screen` runs every valid choice for each shape of matrix in two rounds, and holds the weights twice, 5 GB. `time` runs the choices of the module in 12 rounds, for each shape, for the projections that Splash's profile counts and for the whole pass. In `free` the products of a command run at once. In `chain` each waits for the one before. `best` and `again` are the same kernels, so their difference is the noise, and `read` only reads the bytes. The columns are the median, least and most milliseconds, the same for the difference with `best` round by round, and the rate.
+
+## Time the chain of a block
+
+[The program](examples/block_chain/run.rs) needs the same idle machine as the dense products.
+
+```sh
+cargo run --release --locked --example block_chain -- MODEL-00001-of-00002.gguf mixes > mixes.tsv
+cargo run --release --locked --example block_chain -- MODEL-00001-of-00002.gguf chain > chain.tsv
+```
+
+`mixes` runs the choices for each half of a mix over the 80 mixes of the blocks. `chain` runs the dense part of the 40 blocks as [the journal entry](../../../../.agents/investigations/qwen4-32.md) cuts it. It first prints how far the last row of each cut is from that of `fused`. A large difference means that a cut computes something else. The last lines give the time of a wait.
 
 ## Time the recurrent step
 
@@ -97,16 +112,15 @@ cargo run --release --locked --example recurrent_step -- 100
 cargo run --release --locked --example attention_time -- 6
 ```
 
-## Time the chain of a block
+## Time the head
 
-[The program](examples/block_chain/run.rs) needs the same idle machine as the dense products.
+[The program](examples/head_time/run.rs) times the head on the real matrix. Stop Splash and `lwied` first, and leave the machine idle.
 
 ```sh
-cargo run --release --locked --example block_chain -- MODEL-00001-of-00002.gguf mixes > mixes.tsv
-cargo run --release --locked --example block_chain -- MODEL-00001-of-00002.gguf chain > chain.tsv
+cargo run --release --locked --example head_time -- MODEL-00001-of-00002.gguf > head.tsv
 ```
 
-`mixes` runs the choices for each half of a mix over the 80 mixes of the blocks. `chain` runs the dense part of the 40 blocks as [the journal entry](../../../../.agents/investigations/qwen4-32.md) cuts it. It first prints how far the last row of each cut is from that of `fused`. A large difference means that a cut computes something else. The last lines give the time of a wait.
+`Head` is the product with its selection and `Again` repeats it, so their difference is the noise. `Scores` is the product alone, `Select(keep, simds)` the selection alone, with the tokens it keeps and the SIMD groups of its first kernel, and `Read` only reads the bytes. The columns are the median, least and most milliseconds and the same for the difference with `Head`, round by round. The last lines give the time of the sampler and of the slow path on the CPU.
 
 ## Time the expert step
 
@@ -117,6 +131,34 @@ cargo run --release --locked --example expert_step_time -- MODEL-00001-of-00002.
 ```
 
 It prints two tables, with every expert in memory and with the misses of two sizes of store. [QWEN4-36](../../../../.agents/investigations/qwen4-36.md) explains the arms. The first part holds two stores of 3,200 slots, 11 GB. The second fills up to 9,026, 15.4 GB.
+
+## Run the plain step
+
+[The engine tests](tests/engine.rs) write [a small model](tests/fixtures/small.rs) with four blocks of the real shapes and made weights. On Apple silicon they compare each captured row, the row of the head and the scores with the scalar reference, and every form of a step with the first one, bit by bit.
+
+[The program](examples/plain_step/main.rs) runs the real model by plain steps. Run the stage checks of every kernel before it, because a wrong result here does not name its kernel. Stop Splash and `lwied` first.
+
+```sh
+cargo run --release --locked --example plain_step -- MODEL-00001-of-00002.gguf score sequences.txt NEW-FOLDER --prompts 49,38,42,43 --against REFERENCE-FOLDER
+cargo run --release --locked --example plain_step -- MODEL-00001-of-00002.gguf generate prompts.txt 200 --seed 1
+cargo run --release --locked --example plain_step -- MODEL-00001-of-00002.gguf time sequences.txt > step.tsv
+```
+
+`score` writes a folder for [the fidelity protocol](../../../../benchmarks/qwen4-fidelity.md). The prompts are those of `texts.json`. With `--against` it compares the captured rows and the row of the head with the folder that [the reference](REFERENCE.md#records) wrote for the same sequences with `--key-values int8`. It prints the median and the largest error of each text, the token of the largest, and the first token above 5%. An error that jumps from one block to the next marks a wrong kernel. Without `--seed`, `generate` takes the best token each time.
+
+`time` reads a text up to `--from` and times the `--steps` tokens after it. In the case `text` the text goes on. In `repeated` its last four tokens come again and again, so their experts are in memory. Each line has the medians of a visit in milliseconds.
+
+| Column | Content |
+| --- | --- |
+| `total` | From the call to the result |
+| `device` | From the start of the first command to the end of the last |
+| `empty` | The part of `device` without a command |
+| `encode` | Until the last command was committed |
+| `fetch` | The read of the n-gram rows |
+| `reads`, `waits` | Mean experts read in a step, and mean blocks that waited for one |
+| `total mean` | The mean of `total` |
+
+`one` and `again` are the same form, so their difference is the noise. A line that begins with `#` gives the dispatches of a step, or the time of a part when each runs in a command of its own. The parts add up to more than a step.
 
 ## Measure the memory plan
 
