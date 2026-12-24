@@ -20,13 +20,9 @@ fn timed(store: &mut RowStore, windows: &[Window], output: &mut [u8]) -> io::Res
 /// Times fetches of tokens that no arm has read before, and then the same ones
 /// again. The arms take turns, in an order that turns around each round.
 pub fn reads(directory: &Directory, ngram: &Ngram<'_>) -> Result<(), Box<dyn Error>> {
-    let mut arms = Vec::new();
-    for readers in [8, 16, 32] {
-        for block in [1, 4096, 16_384] {
-            arms.push(Reads { readers, block, file_cache: false });
-        }
-        arms.push(Reads { readers, block: 1, file_cache: true });
-    }
+    let mut arms: Vec<_> = [8, 16, 32, 48, 64].map(|readers| Reads { readers, block: 4096, file_cache: false }).into();
+    arms.extend([1, 16_384].map(|block| Reads { readers: 32, block, file_cache: false }));
+    arms.push(Reads { readers: 32, block: 1, file_cache: true });
     // Random tokens from the clock, so that a second run reads other rows.
     let mut state = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_nanos() as u64 | 1;
     let mut token = || {
@@ -104,7 +100,13 @@ fn windows(tokens: &[u32]) -> Vec<Window> {
 /// Reads each text, and where a sequence of `refused` leaves it,
 /// fetches the rest of that sequence as one pass.
 pub fn refused(directory: &Directory, ngram: &Ngram<'_>, refused: &Path, folders: &[&Path]) -> Result<(), Box<dyn Error>> {
-    let texts = folders.iter().map(|folder| Ok(sequences(folder)?.swap_remove(0))).collect::<Result<Vec<_>, Box<dyn Error>>>()?;
+    let (mut texts, mut names) = (Vec::new(), Vec::new());
+    for folder in folders {
+        for (line, text) in sequences(folder)?.into_iter().enumerate() {
+            texts.push(text);
+            names.push(format!("{}, line {}", folder.display(), line + 1));
+        }
+    }
     let shared = |a: &[u32], b: &[u32]| a.iter().zip(b).take_while(|(a, b)| a == b).count();
     // For each text, where the sequences leave it and their windows from there on.
     let mut branches = vec![Vec::new(); texts.len()];
@@ -118,7 +120,7 @@ pub fn refused(directory: &Directory, ngram: &Ngram<'_>, refused: &Path, folders
     println!("Rows of refused guesses found in the cache, in percent, and microseconds of their fetch.\n");
     println!("{:>9} {:>7} {:>7}   {:<29}  text", "sequences", "tokens", "found", "fetch");
     let mut output = vec![0; 2048 * TOKEN_BYTES];
-    for ((text, branches), folder) in texts.iter().zip(&mut branches).zip(folders) {
+    for ((text, branches), name) in texts.iter().zip(&mut branches).zip(names) {
         if branches.is_empty() {
             continue;
         }
@@ -136,7 +138,7 @@ pub fn refused(directory: &Directory, ngram: &Ngram<'_>, refused: &Path, folders
             times.push(time);
         }
         let found = 100.0 * (1.0 - read as f64 / (2 * tokens) as f64);
-        println!("{:>9} {tokens:>7} {found:>7.1}   {}  {}", branches.len(), summary(times), folder.display());
+        println!("{:>9} {tokens:>7} {found:>7.1}   {}  {name}", branches.len(), summary(times));
     }
     Ok(())
 }
@@ -155,7 +157,7 @@ pub fn texts(directory: &Directory, ngram: &Ngram<'_>, texts: &[(&Path, usize)])
     println!("median, 95th percentile and largest.\n");
     println!("{:>11} {:>5} {:>7} {:>7}   {:<29}  text", "cache", "pass", "prompt", "reply", "fetch");
     let mut output = vec![0; 2048 * TOKEN_BYTES];
-    for cache in [2 << 20, 8 << 20, 32 << 20, 208_683_008] {
+    for cache in [2 << 20, 8 << 20, 16 << 20, 24 << 20, 32 << 20, 208_683_008] {
         for pass in [1, 4, 8] {
             let mut store = RowStore::open(directory, ngram, cache, Reads::default())?;
             for (name, tokens, prompt) in &texts {

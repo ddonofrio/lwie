@@ -56,7 +56,7 @@ mod device {
     use super::{PARENTS, TOKENS};
     use lwie_qwen4_metal::check::{difference, Report};
     use lwie_qwen4_metal::engine::{Engine, Form, Session, Settings};
-    use lwie_qwen4_metal::expert_step::{Mechanism, Options};
+    use lwie_qwen4_metal::expert_step::{Chaining, Mechanism, Options};
     use lwie_qwen4_metal::recurrent::ROWS;
     use lwie_qwen4_metal::metal::Device;
     use lwie_qwen4_metal::output::best_of;
@@ -72,6 +72,9 @@ mod device {
         engine: Engine,
         /// How far a row may be from its plain step.
         limit: f64,
+        /// The comparisons that failed. The test goes on after one, because the arm
+        /// of equal bits tells a wrong kernel from one that only rounds.
+        failed: Vec<String>,
     }
 
     /// What the model says after one token.
@@ -92,6 +95,12 @@ mod device {
     }
 
     impl Bench {
+        fn judge(&mut self, report: &Report) {
+            if !report.passed() {
+                self.failed.push(format!("limit {:e}, {:?}\n{report}", self.limit, self.engine.form));
+            }
+        }
+
         /// The model's answer in a row of the last pass, which captured it at `place`.
         fn row(&self, session: &Session, row: usize, place: usize) -> Row {
             let width = CAPTURES.len() * WIDTH;
@@ -176,7 +185,7 @@ mod device {
         let text: Vec<u32> = TEXT.into_iter().chain(path(8).into_iter().map(|row| TOKENS[row])).chain(TEXT).collect();
         let small = Small::new(&text);
         let device = Device::open().unwrap();
-        let mut bench = Bench { engine: engine(&device, &small, Settings::default()), limit: LIMIT, device };
+        let mut bench = Bench { engine: engine(&device, &small, Settings::default()), limit: LIMIT, failed: Vec::new(), device };
 
         chains(&mut bench, &text);
         for form in [Form::default(), Form { early: true, ..Form::default() },
@@ -185,7 +194,9 @@ mod device {
             bench.engine.form = form;
             trees(&mut bench);
         }
-        bench.engine.form = Form::default();
+        // A block that misses an expert runs other kernels than one that chains, so
+        // only passes that never chain have equal bits whatever the store holds.
+        bench.engine = engine(&bench.device, &small, unchained(Options::default()));
         a_pass_of_one_row_is_a_plain_step(&mut bench);
         a_pass_that_keeps_nothing_leaves_no_trace(&mut bench);
         wrong_calls_are_refused(&mut bench);
@@ -196,6 +207,11 @@ mod device {
         bench.limit = 0.0;
         chains(&mut bench, &text);
         trees(&mut bench);
+        assert!(bench.failed.is_empty(), "{}", bench.failed.join("\n"));
+    }
+
+    fn unchained(experts: Options) -> Settings {
+        Settings { experts: Options { chaining: Chaining::Never, ..experts }, ..Settings::default() }
     }
 
     fn chains(bench: &mut Bench, text: &[u32]) {
@@ -235,7 +251,7 @@ mod device {
             );
             compare_left(&mut report, bench.limit, &format!("chain of {rows}"), &expected_left, &bench.left(&mut session));
         }
-        assert!(report.passed(), "{report}");
+        bench.judge(&report);
     }
 
     fn trees(bench: &mut Bench) {
@@ -261,7 +277,7 @@ mod device {
             }
             compare_left(&mut report, bench.limit, &format!("{name}, after row {row}"), &bench.left(&mut plain), &bench.left(&mut session));
         }
-        assert!(report.passed(), "{report}");
+        bench.judge(&report);
 
         // Another path does not pass for this one.
         let (_, expected) = bench.after(&[&TEXT[..], &[TOKENS[0], TOKENS[1]]].concat());
@@ -307,8 +323,7 @@ mod device {
         for block in 0..BLOCKS {
             for patience in [0, ROWS] {
                 // The store of a new engine is empty, so its passes miss experts.
-                let settings = Settings { experts: Options { loses_at: Some(block), ..Options::default() }, ..Settings::default() };
-                let mut losing = engine(&bench.device, small, settings);
+                let mut losing = engine(&bench.device, small, unchained(Options { loses_at: Some(block), ..Options::default() }));
                 bench.engine.form.patience = patience;
                 losing.form.patience = patience;
                 let name = format!("block {block}, patience {patience}");

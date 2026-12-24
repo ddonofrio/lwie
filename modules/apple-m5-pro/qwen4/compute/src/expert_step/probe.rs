@@ -65,12 +65,14 @@ pub fn host_writes_reach_a_running_kernel(device: &Device, library: &Library, po
     if stalled.words()[0].load(Ordering::Acquire) != 0 {
         return fail("a running kernel does not see what the host writes");
     }
-    for round in 0..ROUNDS {
+    let mut wrong = [0; ROUNDS];
+    for (round, wrong) in wrong.iter_mut().enumerate() {
         // SAFETY: the command has ended.
         let words = unsafe { found.whole().read::<u32>(round * VECTORS * 4, VECTORS * 4) };
-        if words.as_chunks::<4>().0.iter().enumerate().any(|(vector, words)| *words != pattern(round, vector)) {
-            return fail("a running kernel reads old bytes after the host has changed them");
-        }
+        *wrong = words.as_chunks::<4>().0.iter().enumerate().filter(|(vector, words)| **words != pattern(round, *vector)).count();
+    }
+    if wrong != [0; ROUNDS] {
+        return fail(&format!("a running kernel reads old bytes after the host has changed them, {wrong:?} of {VECTORS} vectors a round"));
     }
     Ok(())
 }

@@ -18,7 +18,7 @@ pub mod replay;
 mod tree;
 
 pub use chances::{Chances, Label};
-pub use copies::{Agreement, Copied, Copies};
+pub use copies::{Agreement, Copied, Copier, Copies};
 pub use cycle::{Engine, Generation, Guesses, Reply};
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 pub use device::{read_prompt, DFlash, Guesser, Joined, Nothing, Spent};
@@ -114,7 +114,7 @@ pub struct Counts {
 pub struct Speculation<D> {
     shape: Shape,
     chances: Chances,
-    lookup: Lookup,
+    copier: Copier,
     copied: Copied,
     copies: Copies,
     pace: Pace,
@@ -125,8 +125,11 @@ pub struct Speculation<D> {
 impl<D: Draws> Speculation<D> {
     /// With `repeatable` no choice reads a clock, so a seed gives the same rows.
     pub fn new(shape: Shape, costs: Costs, repeatable: bool, draws: D) -> Self {
+        let chances = Chances::new(if shape.by_place { shape.temperature } else { 0.0 });
+        // Splash's chances fit the texts that turn copies on, also when sampling.
+        let copies = Copies::new(if shape.trust > 0.0 { 0.0 } else { shape.temperature });
         Self {
-            shape, chances: Chances::new(shape.temperature), lookup: Lookup::default(), copied: Copied::default(), copies: Copies::new(shape.temperature),
+            shape, chances, copier: Copier::default(), copied: Copied::default(), copies,
             pace: Pace::new(costs, repeatable), draws, counts: Counts::default(),
         }
     }
@@ -150,10 +153,7 @@ impl<D: Draws> Speculation<D> {
     /// reply so far.
     pub fn read(&mut self, text: &[u32]) {
         let Some(shortest) = self.shape.lookup else { return };
-        let found = self.lookup.read(text).filter(|found| found.length >= shortest);
-        self.copied = found.map_or_else(Copied::default, |found| {
-            Copied { length: found.length, tokens: found.copy(text, ROWS - 1) }
-        });
+        self.copied = self.copier.read(text, (shortest, self.shape.trust), &mut self.copies);
     }
 
     /// The rows of the next pass, used or not. It reads finished cycles and the text.

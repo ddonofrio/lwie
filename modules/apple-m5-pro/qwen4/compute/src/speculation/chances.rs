@@ -53,6 +53,7 @@ fn logit(odds: f64) -> f64 {
 }
 
 impl Chances {
+    /// 0 gives every guess the chance that fits a target without draws.
     pub fn new(temperature: f64) -> Self {
         let sampled = temperature > 0.0;
         let mut spread = [[0.0; SIZE]; SIZE];
@@ -60,6 +61,11 @@ impl Chances {
             row[term] = if term < 2 { SLOPE } else { CONSTANT };
         }
         Self { sampled, terms: if sampled { SAMPLED } else { GREEDY }, spread }
+    }
+
+    /// Whether a guess has the chance of its own test, given its place.
+    pub fn sampled(&self) -> bool {
+        self.sampled
     }
 
     /// The terms of a guess, with their factors.
@@ -89,6 +95,7 @@ impl Chances {
     pub fn learn(&mut self, tree: &Tree, kept: &Kept) {
         for (&row, &token) in kept.rows.iter().zip(&kept.tokens) {
             let node = &tree.nodes[row];
+            // A copied guess that stays leaves no test to the drawn ones.
             if self.sampled && node.children.first().is_some_and(|child| child.copied.is_some() && child.token == token) {
                 continue;
             }

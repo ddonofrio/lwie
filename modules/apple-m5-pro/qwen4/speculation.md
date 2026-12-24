@@ -40,9 +40,10 @@ Where the last tokens of a request occurred earlier in it, the tokens that follo
 - **The copied token is the first child of its row**, and the target tests it first. This is the test above with a proposal of odds 1: the target keeps the token with its own odds of it, and after a refusal both sides lose it. The row draws its other children from the draft's odds without that token, so no guess is tested twice.
 - **The text stays exact.** The copied token comes from the text and not from a draw, so it is fixed before anything is drawn after its row. A row may depend on it. The tests go over every draw, with copied tokens that are candidates of the draft and others that are not.
 - **It costs no time to test one.** With one drawn child, the chance that the row keeps some guess is never lower with the copied token than without it. With two or three it was lower in under 1% of 70,000 random pairs of odds, by at most 0.033, and higher by 0.10 to 0.13 on average. Only a row costs time, and a copied guess gets one by its own chance.
+- **Copies wait until the text repeats.** Every copy is tried against the text as it grows, whether it was a guess or not. Copies are guesses while the last trials were right for 4 tokens in a row on average (`Shape::trust`), or after a match of 32 tokens. A trial costs a comparison and no row. So a reply that does not repeat makes the same passes as without copies.
 - **Up to 15 tokens are copied**, past the draft's seven levels. After a copied token that is no candidate the draft has no odds, so that row has its copied child only.
 
-[The chance of a copied token](compute/src/speculation/copies.rs) starts from Splash's table, by the length of the match, the place of the token and what the draft thinks of it. The table is a fit on two other models at temperature 0. A sampled request starts from [shares counted in sampled replies of this model](guessing.md#copied-guesses), and the draft's opinion shifts them as in the table. Every tested token corrects both. The learned constants of the draft's guesses do not see copied ones.
+[The chance of a copied token](compute/src/speculation/copies.rs) starts from Splash's table, by the length of the match, the place of the token and what the draft thinks of it. The table is a fit on two other models at temperature 0, and every tested token corrects it. Sampled replies that repeat little keep fewer copies than it says, so a second table has their shares. It serves only when copies are guesses from the start, because the switch leaves the replies that repeat. The learned constants of the draft's guesses do not see copied ones.
 
 These points differ from Splash. None is measured.
 
@@ -51,11 +52,14 @@ These points differ from Splash. None is measured.
 | The copied token among the draws | The draft can draw it too, and it then joins that row | The draft draws from the others |
 | A match that reaches the end of the text | Copies up to the last token ([`LookupProposals.hpp`](https://github.com/incoai/splash/blob/4250b8664936b2cfb21d556bea517c9dfe1961a8/runtime/model/LookupProposals.hpp#L62-L65)) | Goes on over the copied tokens, as a repeated pattern does |
 | Size of the pass | See the table below | The copied guesses alone can ask for a larger pass, because they are known before the draft |
+| When copies are guesses | After every match of 3 tokens or more | Once the text repeats |
 | Learning | Kept over the session, apart for greedy and sampled lanes | The caller can carry `Generation::copies` to the next reply of the same kind. A repeatable reply always starts afresh |
 
 ## Which guesses get a row
 
-A row adds one token if every guess up to it stays. Its chance is the product of the chances along its path. The chance of a guess is a logistic function of the draft's odds, with one constant for each level, and is at most what the guesses before it left. When sampling, it also has a slope and a constant for the place among the children, because a later child is only tested after a refusal. [Recorded replies](guessing.md#a-change-that-gains-the-chances-of-a-drawn-guess) gave its start values. At temperature 0 the start values are Splash's for two other models ([`VerifyBudget.hpp`](https://github.com/incoai/splash/blob/4250b8664936b2cfb21d556bea517c9dfe1961a8/runtime/model/VerifyBudget.hpp#L46-L53)). They are corrected after every cycle.
+A row adds one token if every guess up to it stays. Its chance is the product of the chances along its path. The chance of a guess is a logistic function of the draft's odds, with one constant for each level, and is at most what the guesses before it left. At temperature 0 the start values are Splash's for two other models ([`VerifyBudget.hpp`](https://github.com/incoai/splash/blob/4250b8664936b2cfb21d556bea517c9dfe1961a8/runtime/model/VerifyBudget.hpp#L46-L53)). They are corrected after every cycle.
+
+When sampling, a guess is drawn first and then kept with min(1, p / q). So the first child of a row stays more often than its odds say, and a later one is tested only after every child before it was refused. The chance is therefore that of the guess's own test, from its odds among the candidates left to draw, with one slope for the first child, another for the later ones, and a constant for each place. The start values are fitted on four recorded sampled replies of this model. By the model of issue #121, this takes about 5% less time per token on those texts. That is not measured on the Mac. `Shape::by_place` turns it off.
 
 A row is checked when its chance is at least the time of a row multiplied by the recent tokens per millisecond. The time of a row is the slope of a line fitted to the recent cycles. The rule is Splash's for experts that stream from the SSD ([`models.md`](https://github.com/incoai/splash/blob/4250b8664936b2cfb21d556bea517c9dfe1961a8/docs/models.md?plain=1#L1297-L1312)).
 
@@ -67,6 +71,7 @@ These points differ from Splash. None is measured.
 | A stop token, when sampling | Can get a row | Gets none, because no token is wanted after it |
 | Size of the pass | The class that holds the chances of the last tree above the floor | The size whose rows gave the most over the recent cycles, less what that size costs by itself |
 | Cycles that only keep the line honest | Every 32nd | Every 32nd, and only if the recent cycles had almost equal rows |
+| The chance of a drawn guess, when sampling | From the draft's odds before any draw | From its place among the children and the odds left to draw |
 | Learning the chances | A fit every 64 cycles | A small step after every guess |
 
 The time of a cycle leaves out the time in which the caller has the tokens, so a slow reader does not make rows look expensive.
@@ -75,7 +80,7 @@ The time of a cycle leaves out the time in which the caller has the tokens, so a
 
 ## Repeat a reply
 
-The time of a cycle changes between runs, and it decides rows, which decide what is drawn. A request whose client chose a seed sets `repeatable`. The loop takes the two apart: a request without a seed draws a fresh one, which only starts the random numbers. The floor of a repeatable request stays at the start values and no choice reads the clock. This costs speed when those values are not right, so other requests do not use it. How much it costs is not measured yet.
+The time of a cycle changes between runs, and it decides rows, which decide what is drawn. A request whose client chose a seed sets `repeatable`. The loop takes the two apart: a request without a seed draws a fresh one, which only starts the random numbers. The floor of a repeatable request stays at the start values and no choice reads the clock. The chances of the guesses start from their start values in every request and learn from its own cycles, so nothing comes from earlier requests, and a pass that the engine gives up runs the same tree again. This costs speed when those values are not right, so other requests do not use it. How much it costs is not measured yet.
 
 ## Cost on the host
 

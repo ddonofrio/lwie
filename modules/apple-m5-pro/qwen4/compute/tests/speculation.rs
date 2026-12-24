@@ -1,7 +1,7 @@
 //! Checks the speculation loop against the odds of small targets, over every draw.
 
 use lwie_qwen4_metal::speculation::{
-    accept, Agreement, Chances, Copied, Copies, Costs, Draws, Engine, Generation, Guesses, Kept, Label, Lattice, Lookup, Match, Pace,
+    accept, Agreement, Chances, Copied, Copier, Copies, Costs, Draws, Engine, Generation, Guesses, Kept, Label, Lattice, Lookup, Match, Pace,
     Reply, Seeded, Shape, Share, Speculation, Start, Tree, CANDIDATES, LEVELS, LONGEST, SHORTEST,
 };
 use std::collections::HashMap;
@@ -115,7 +115,7 @@ fn grow(token: u32, guesses: &Lattice, shape: &Shape, left: usize, stops: &[u32]
 fn grow_beside(
     copied: &Copied, token: u32, guesses: &Lattice, shape: &Shape, left: usize, stops: &[u32], draws: &mut impl Draws,
 ) -> Tree {
-    Tree::grow(&Start { token, copied, left, stops }, guesses, shape, (&Chances::new(shape.temperature), &Copies::new(shape.temperature)), draws)
+    Tree::grow(&Start { token, copied, left, stops }, guesses, shape, (&Chances::new(if shape.by_place { shape.temperature } else { 0.0 }), &Copies::new(shape.temperature)), draws)
 }
 
 fn small() -> Shape {
@@ -163,13 +163,15 @@ fn text_follows_the_target_under_the_loops_choice_of_rows() {
     for seed in 1..=4 {
         let models = Models::new(seed);
         for (most, floor, children, cut) in [(4, 0.0, 2, 1.0), (4, 0.3, 2, 1.0), (2, 0.0, 2, 0.7), (3, 0.2, 1, 1.0), (1, 0.0, 2, 1.0)] {
-            let shape = Shape { children, cut, ..small() };
-            let found = decode(&models, shape, 3, |tree| tree.cut(most, floor), |_, kept| {
-                without_row += usize::from(kept.guesses == kept.rows.len());
-                kept_rows[kept.rows.len()] += 1;
-            });
-            let error = largest_difference(&found, &models.texts(3));
-            assert!(error < 1e-12, "seed {seed}, up to {most} rows from {floor}: {error}");
+            for by_place in [true, false] {
+                let shape = Shape { children, cut, by_place, ..small() };
+                let found = decode(&models, shape, 3, |tree| tree.cut(most, floor), |_, kept| {
+                    without_row += usize::from(kept.guesses == kept.rows.len());
+                    kept_rows[kept.rows.len()] += 1;
+                });
+                let error = largest_difference(&found, &models.texts(3));
+                assert!(error < 1e-12, "seed {seed}, up to {most} rows from {floor}, by place {by_place}: {error}");
+            }
         }
     }
     assert!(without_row > 0 && kept_rows[1..].iter().all(|&count| count > 0));
@@ -302,6 +304,47 @@ fn chances_learn_how_the_target_chooses() {
     }
     assert!(error(&chances) < 0.03, "{}", error(&chances));
     assert_eq!(chances.of(0, 0, 0.9, 0.2), 0.2);
+}
+
+/// A drawn guess is kept with min(1, p / q), so the first one is kept more often than
+/// its odds say and the ones after a refusal less often.
+#[test]
+fn chances_of_drawn_guesses_follow_their_place() {
+    let mut random = Seeded::new(5);
+    let mut chances = Chances::new(1.0);
+    // Four tokens. The target and the draft agree on half of their odds.
+    let mut found = [[0.0; 3]; 3];
+    for _ in 0..40_000 {
+        let mut row = || std::array::from_fn::<f64, 4, _>(|_| (4.0 * random.pick(&[1.0; 64]) as f64 / 64.0).exp());
+        let (common, own, other) = (row(), row(), row());
+        let mix = |side: [f64; 4]| {
+            let shares: [f64; 4] = std::array::from_fn(|token| common[token] / common.iter().sum::<f64>() + side[token] / side.iter().sum::<f64>());
+            shares.map(|share| share / 2.0)
+        };
+        let (mut target, mut draft, mut cap) = (mix(own), mix(other), 1.0);
+        for (order, found) in found.iter_mut().enumerate() {
+            let guess = random.pick(&draft);
+            let odds = draft[guess] / draft.iter().sum::<f64>();
+            let chance = chances.of(0, order, odds, cap);
+            let keep = (target[guess] / odds).min(1.0);
+            let chosen = random.pick(&[keep, 1.0 - keep]) == 0;
+            *found = [found[0] + 1.0, found[1] + f64::from(u8::from(chosen)), found[2] + chance / cap];
+            chances.observe(Label { level: 0, order, odds, cap, chosen });
+            let total: f64 = draft.iter().sum();
+            let rest: [f64; 4] = std::array::from_fn(|token| (target[token] - draft[token] / total).max(0.0));
+            if chosen || rest.iter().sum::<f64>() <= 0.0 {
+                break;
+            }
+            target = rest.map(|share| share / rest.iter().sum::<f64>());
+            draft[guess] = 0.0;
+            cap -= chance;
+        }
+    }
+    for [seen, kept, expected] in found {
+        assert!((kept - expected).abs() / seen < 0.02, "kept {} expected {}", kept / seen, expected / seen);
+    }
+    // An unlikely token is a likely one to stay once it is drawn, if it is the first.
+    assert!(chances.of(0, 0, 0.1, 1.0) > chances.of(0, 2, 0.1, 1.0));
 }
 
 /// A drawn guess is kept with min(1, p / q), so the first one is kept more often than
@@ -500,11 +543,17 @@ fn reply(tokens: usize, stops: &[u32]) -> Reply {
 
 #[test]
 fn joined_cycles_follow_the_target() {
-    let models = Models::new(2);
+    for by_place in [true, false] {
+        joined_cycles_follow(&Models::new(2), by_place);
+    }
+}
+
+fn joined_cycles_follow(models: &Models, by_place: bool) {
+    let asked = || Reply { shape: Shape { by_place, ..small() }, ..reply(3, &[]) };
     let mut found = HashMap::new();
     let mut runs = 0;
     for (text, odds) in every(|draws| {
-        let mut own = Generation::start(Stage::new(&models), vec![0], reply(3, &[]), draws).unwrap();
+        let mut own = Generation::start(Stage::new(models), vec![0], asked(), draws).unwrap();
         let mut given = vec![0];
         while let Some(tokens) = own.next_tokens().unwrap() {
             given.extend(tokens);
@@ -646,28 +695,32 @@ fn text_follows_the_target_with_copied_guesses() {
 #[test]
 fn a_reply_that_copies_from_its_own_text_follows_the_target() {
     let models = Models::new(6);
-    let prompt = [1, 0, 2, 1, 0, 2, 1, 0];
-    let mut matches = 0;
-    let mut found = HashMap::new();
-    for (text, odds) in every(|draws| {
-        let shape = Shape { children: 1, lookup: Some(3), ..small() };
-        let mut own = Speculation::new(shape, Costs { row: 3.0, ..COSTS }, false, draws);
-        let mut text = prompt.to_vec();
-        while text.len() < prompt.len() + 4 {
-            let (at, last) = (text.len() - prompt.len(), *text.last().unwrap());
-            own.read(&text);
-            let tree = own.grow(last, &models.lattice(at, last), prompt.len() + 4 - text.len(), &[]);
-            let kept = own.accept(&tree, |row| Ok(models.odds(&tree, at, row))).unwrap();
-            own.finish(&tree, &kept, 0, 10.0 + 5.0 * tree.rows as f64);
-            text.extend(&kept.tokens);
+    let prompt = [0, 0, 0, 1, 0, 0, 2, 0, 1, 1, 0, 1, 2, 0, 2, 1, 0, 2, 2, 1, 1, 1, 2, 1, 2, 2, 2, 0, 0, 1, 0];
+    // With 0.2, one right token turns the copies on and a wrong one turns them off.
+    for trust in [0.0, 0.2] {
+        let (mut cycles, mut matches) = (0, 0);
+        let mut found = HashMap::new();
+        for (text, odds) in every(|draws| {
+            let shape = Shape { children: 1, lookup: Some(3), trust, ..small() };
+            let mut own = Speculation::new(shape, Costs { row: 3.0, ..COSTS }, false, draws);
+            let mut text = prompt.to_vec();
+            while text.len() < prompt.len() + 4 {
+                let (at, last) = (text.len() - prompt.len(), *text.last().unwrap());
+                own.read(&text);
+                let tree = own.grow(last, &models.lattice(at, last), prompt.len() + 4 - text.len(), &[]);
+                let kept = own.accept(&tree, |row| Ok(models.odds(&tree, at, row))).unwrap();
+                own.finish(&tree, &kept, 0, 10.0 + 5.0 * tree.rows as f64);
+                text.extend(&kept.tokens);
+            }
+            cycles += own.counts().cycles;
+            matches += own.counts().matches;
+            text.split_off(prompt.len())
+        }) {
+            *found.entry(text).or_insert(0.0) += odds;
         }
-        matches += own.counts().matches;
-        text.split_off(prompt.len())
-    }) {
-        *found.entry(text).or_insert(0.0) += odds;
+        assert!(matches > 0 && (trust == 0.0 || matches < cycles), "{matches} of {cycles}");
+        assert!(largest_difference(&found, &models.texts(4)) < 1e-12);
     }
-    assert!(matches > 0);
-    assert!(largest_difference(&found, &models.texts(4)) < 1e-12);
 }
 
 #[test]
@@ -731,11 +784,43 @@ fn a_sampled_reply_expects_less_of_its_copies() {
     }
 }
 
+/// The text decides when copies are guesses, not whether they were guesses before.
+#[test]
+fn copies_wait_until_the_text_repeats() {
+    let mut random = Seeded::new(9);
+    let mut page: Vec<u32> = (0..400).map(|_| random.pick(&[1.0; 1000]) as u32).collect();
+    // Runs of four that go on in another way are no reason to copy.
+    for place in 0..20 {
+        page.extend_from_within(place * 8..place * 8 + 4);
+        page.extend((0..4).map(|next| 2000 + 4 * place as u32 + next));
+    }
+    let start = page.len();
+    page.extend_from_within(..200);
+    let mut copies = Copies::new(0.0);
+    let mut copier = Copier::default();
+    let mut always = Copier::default();
+    let (mut early, mut first) = (0, None);
+    for known in 1..page.len() {
+        let copied = copier.read(&page[..known], (3, 4.0), &mut copies);
+        early += usize::from(!always.read(&page[..known], (3, 0.0), &mut Copies::new(0.0)).tokens.is_empty() && known < start);
+        if !copied.tokens.is_empty() {
+            first.get_or_insert(known - start);
+        }
+    }
+    assert!(early >= 20, "{early}");
+    // The first copy is that of the last run and goes wrong after a token. The next one,
+    // from the fifth token on, is right 15 times.
+    assert_eq!(first, Some(20));
+    // The next reply of the same kind goes on from there.
+    assert!(!Copier::default().read(&[5, 6, 7, 8, 5, 6, 7], (3, 4.0), &mut copies).tokens.is_empty());
+    assert!(Copier::default().read(&[5, 6, 7, 8, 5, 6, 7], (3, 4.0), &mut Copies::new(0.0)).tokens.is_empty());
+}
+
 #[test]
 fn a_reply_goes_on_from_the_copies_of_another() {
     let models = Models::new(2);
     let start = |repeatable| {
-        let asked = Reply { shape: Shape { lookup: Some(3), ..small() }, repeatable, ..reply(100, &[]) };
+        let asked = Reply { shape: Shape { lookup: Some(3), trust: 0.0, ..small() }, repeatable, ..reply(100, &[]) };
         Generation::start(Stage::new(&models), vec![0], asked, Seeded::new(4)).unwrap()
     };
     let mut first = start(false);
@@ -751,7 +836,7 @@ fn a_reply_goes_on_from_the_copies_of_another() {
 fn a_reply_reads_its_prompt_for_copies() {
     let models = Models::new(2);
     let run = |lookup| {
-        let asked = Reply { shape: Shape { lookup, ..small() }, ..reply(400, &[]) };
+        let asked = Reply { shape: Shape { lookup, trust: 0.0, ..small() }, ..reply(400, &[]) };
         let mut own = Generation::start(Stage::new(&models), vec![0], asked, Seeded::new(4)).unwrap();
         while own.next_tokens().unwrap().is_some() {}
         own.end().unwrap().2

@@ -9,6 +9,7 @@ use crate::memory::{EXPERT_BYTES, FEWEST_SLOTS};
 use crate::metal::{Buffer, Command, Device, Pipeline, Running, View};
 use crate::routing::store::{Load, Use};
 use crate::routing::KEYS;
+use std::cell::Cell;
 use std::io;
 use std::time::{Duration, Instant};
 
@@ -83,6 +84,8 @@ pub struct Served {
 pub struct Filled {
     pub experts: usize,
     pub total: Duration,
+    /// On the device, beside the reads of the next experts.
+    pub convert: Duration,
 }
 
 /// The routed experts in device memory, in the `tiles` layout.
@@ -96,6 +99,8 @@ pub struct Slots {
     table: Buffer,
     staging: Buffer,
     convert: Convert,
+    /// Experts that `encode_staged` got and `publish` has not named yet.
+    unpublished: Cell<usize>,
     files: ExpertFiles,
     device: Device,
 }
@@ -118,6 +123,7 @@ impl Slots {
             table: device.buffer_of(&vec![ABSENT; KEYS])?,
             staging: device.buffer(STAGED * STAGE_BYTES)?,
             convert: Convert::new(device)?,
+            unpublished: Cell::new(0),
             chunks, files, device: device.clone(),
         })
     }
@@ -166,13 +172,14 @@ impl Slots {
         let [first, second] = rooms;
         let rooms = [first?, second?];
         // While the device converts one room, the threads fill the other.
+        let mut convert = Duration::ZERO;
         let mut converting: [Option<(Running, &[Placed])>; 2] = [None, None];
         for (turn, part) in placed.chunks(FILL_STAGED).enumerate() {
             let at = turn % 2;
             if let Some((running, earlier)) = converting[at].take() {
-                running.wait()?;
+                convert += running.wait()?.length();
                 // SAFETY: no command reads the table before the first fill ends.
-                unsafe { self.publish(earlier) };
+                unsafe { self.name(earlier) };
             }
             // SAFETY: the command that read this room has ended.
             unsafe { self.read(part, &rooms[at], Box::new(|_| ()))? };
@@ -181,11 +188,11 @@ impl Slots {
             converting[at] = Some((command.commit(), part));
         }
         for (running, part) in converting.into_iter().flatten() {
-            running.wait()?;
+            convert += running.wait()?.length();
             // SAFETY: as above.
-            unsafe { self.publish(part) };
+            unsafe { self.name(part) };
         }
-        Ok(Filled { experts: placed.len(), total: start.elapsed() })
+        Ok(Filled { experts: placed.len(), total: start.elapsed(), convert })
     }
 
     /// Brings every expert that a block uses into the store, and returns when
@@ -207,11 +214,10 @@ impl Slots {
             served.read += each.iter().copied().max().unwrap_or_default();
             served.each.extend(each);
             let mut command = self.device.command()?;
-            self.encode_staged(&mut command, part)?;
-            let times = command.commit().wait()?;
-            served.convert += Duration::from_secs_f64((times.end - times.start).max(0.0));
+            self.encode(&mut command, part, &self.staging)?;
+            served.convert += command.commit().wait()?.length();
             // SAFETY: the caller's promise.
-            unsafe { self.publish(part) };
+            unsafe { self.name(part) };
         }
         served.total = start.elapsed();
         Ok(served)
@@ -266,7 +272,9 @@ impl Slots {
     /// Converts what `read_staged` read into the slots. The three dispatches of
     /// each expert can run beside the others.
     pub fn encode_staged(&self, command: &mut Command, experts: &[Placed]) -> io::Result<()> {
-        self.encode(command, experts, &self.staging)
+        self.encode(command, experts, &self.staging)?;
+        self.unpublished.set(self.unpublished.get() + experts.len());
+        Ok(())
     }
 
     /// Names experts in the table.
@@ -275,6 +283,17 @@ impl Slots {
     /// Their conversion has ended, or every command that finds them in the table
     /// runs after it. No other command reads the table.
     pub unsafe fn publish(&mut self, experts: &[Placed]) {
+        self.unpublished.set(self.unpublished.get().checked_sub(experts.len()).expect("`encode_staged` got these experts"));
+        // SAFETY: the caller's promise.
+        unsafe { self.name(experts) };
+    }
+
+    /// As `publish`, for experts that a kernel of the caller converts instead of
+    /// `encode_staged`.
+    ///
+    /// # Safety
+    /// As for `publish`.
+    pub unsafe fn name(&mut self, experts: &[Placed]) {
         self.residency.publish(experts);
         for one in experts {
             // SAFETY: the caller's promise.
@@ -300,8 +319,11 @@ impl Slots {
     /// `expert` gave holds that chunk.
     ///
     /// # Safety
-    /// No committed command uses the store until this returns.
+    /// Every command that names the store has ended, and none is being encoded.
+    /// No view that `expert` gave is used again.
+    /// Nothing that `begin` returned is used again either, because slots move.
     pub unsafe fn release_chunk(&mut self) -> io::Result<usize> {
+        self.settled()?;
         let count = self.chunks.last().expect("a store has a chunk").length() / SLOT;
         let left = self.slots() - count;
         if left < FEWEST_SLOTS as usize {
@@ -328,10 +350,12 @@ impl Slots {
     /// added. The new slots are empty, and the next experts that miss take them.
     /// A last chunk with fewer than 32 slots moves to a larger buffer, so both
     /// exist for a moment, 53 MB at most. The other chunks stay where they are.
-    /// An error leaves the store as it was.
+    /// An error leaves the store as it was. Experts that `begin` admitted keep
+    /// their slots, so their conversion can be encoded afterwards.
     ///
     /// # Safety
-    /// No committed command uses the store until this returns.
+    /// Every command that names the store has ended, and none is being encoded.
+    /// No view that `expert` gave is used again.
     pub unsafe fn grow(&mut self, slots: usize) -> io::Result<usize> {
         let old = self.slots();
         if !(old..=KEYS).contains(&slots) {
@@ -340,6 +364,7 @@ impl Slots {
         if slots == old {
             return Ok(0);
         }
+        self.settled()?;
         // A slot's number gives its chunk, so the last chunk fills up first.
         let whole = old / CHUNK;
         let mut added = Vec::new();
@@ -360,6 +385,15 @@ impl Slots {
         }
         self.residency.grow(slots - old);
         Ok((slots - old) * SLOT)
+    }
+
+    /// Fails while a conversion can still be on its way to a chunk that the
+    /// change of size replaces.
+    fn settled(&self) -> io::Result<()> {
+        match self.unpublished.get() {
+            0 => Ok(()),
+            count => Err(invalid(format!("The expert store cannot change its size before {count} converted experts are published"))),
+        }
     }
 
     /// # Safety

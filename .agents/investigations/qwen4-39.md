@@ -15,18 +15,18 @@
 | Prediction | Both counts of the fidelity tool pass. With the experts in memory the device takes 10 to 12.5 ms. The two forms of the start differ by less than 0.3 ms |
 | Limit of the gain | 8.5 ms, the read of the weights |
 | Control | Splash's recorded predictions and times. The scalar reference with int8 keys and values. The first arm repeated |
-| Inputs | The four texts of [the frozen reference](../../benchmarks/results/qwen4-splash-baseline/reference.md), 1,062 to 1,073 tokens. Times on the first of them, a code text, from token 850 on |
-| Invariants | Equal bits in every form of a step. Process memory below 20.03 GB and level swap |
+| Inputs | The four texts of [the frozen reference](../../benchmarks/results/qwen4-splash-baseline/reference.md), 1,062 to 1,073 tokens. Times on the first of them, a code text, and the third, a prose text, from token 850 on |
+| Invariants | Equal bits in every form of a step, as far as the forms run the same kernels. A missing expert goes through other kernels than one in memory, so with host steps the bits can differ there Process memory below 20.03 GB and level swap |
 | Falsifier | Neither count reaches its mark, or the step with every expert in memory takes 13.73 ms or more |
-| Measurement | 200 steps a visit, two visits an arm in mirrored order, from the same state of the store. The median of the time from the call to the result |
-| Decision | The fidelity gate decides whether the engine is right. The fastest form becomes the default if its gain is over five times the difference between the two equal arms. A step slower than Splash's keeps the work and moves the question to where the time goes |
+| Measurement | 200 steps a reading. The arms take turns from step to step, and in a round every arm runs every token. Three rounds for each case, so the equal arms give six medians. Medians of the time from the call to the result, of the device's part of it and of the n-gram fetch, with the experts read and the waits for them |
+| Decision | The fidelity gate decides whether the engine is right. The fastest form becomes the default if its median lies outside the range of the equal arms in every round. That is less strict than the issue's five times the noise, which could throw away a gain of a tenth of a millisecond. A step slower than Splash's keeps the work and moves the question to where the time goes |
 
 The arms:
 
 | Arm | Question |
 | --- | --- |
-| Early start | Does the device start sooner if block 0 goes ahead of the encoding and of the n-gram rows? |
-| State written in every step | What does it save to keep rows on the tape? [QWEN4-48](qwen4-48.md) asks the same for the kernel alone |
+| Early start | Does the device start sooner if block 0 goes ahead of the encoding and of the n-gram rows? Their fetch alone takes a median of 0.08 ms for one token ([QWEN4-37](qwen4-37.md)) and runs beside the encoding, so the encoding may be what the device waits for |
+| State written in every step, and after 16 rows | How many rows should wait on the tape? The default is 4, on the advice of the kernel's owner until its measurement ends. [QWEN4-48](qwen4-48.md) asks the same for the kernel alone |
 | Host step | What does the wait inside the pass save against Splash's way? [QWEN4-36](qwen4-36.md) asks it for the experts alone |
 | Parts apart | Where does the time go? |
 | Without barriers | How long do cores stand idle at the end of the heavy dispatches? The outputs are wrong, so it is a diagnostic for [issue #116](https://github.com/ddonofrio/lwie/issues/116) and no candidate. Isolated waits cost 6 to 16 µs after an expert dispatch at 1 to 8 rows and about 1 µs after a small one |

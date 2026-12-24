@@ -10,7 +10,9 @@
 //!     --seed N         That of the first visit, a fresh one by default. Each visit adds
 //!                      one. It does not make a run repeatable: that takes an `r` arm.
 //!     --arms LIST      CUTxCHILDREN, then `+N` to copy guesses after a match of N tokens or
-//!                      more, then `r` for `repeatable`. `1x4` by default, and `1x4+3r` has all.
+//!                      more, then any of these marks. `a` copies from the start, before
+//!                      the text shows that it repeats, `r` is `repeatable`, and `z` judges
+//!                      sampled guesses as at temperature 0. `1x4` by default.
 //!     --visits N       Visits of each arm to a prompt, in the order ABBA. 1 by default.
 //!     --slots N        Expert slots in place of the plan's.
 //!     --image-reserve B  Bytes left for the image model, in place of the plan's.
