@@ -57,7 +57,7 @@ FP16 prefill expands each Q8_0 tensor into a device buffer per block, about 28 G
   | 9,313 | 13.87 GB | +0.31 GB | +0.66 GB | +0.84 GB | +0.88 GB |
   | 97,452 | 14.20 GB | +0.00 GB | +0.35 GB | +0.54 GB | +0.81 GB |
 
-  The footprint alone leaves out the 9.8 GB of weights that llama.cpp maps from its file. The peaks are from two runs at the shorter prompt and one at the longer.
+  The footprint alone leaves out the 9.8 GB of weights that llama.cpp maps from its file. The peaks are from two runs at the shorter prompt and one at the longer. A later check found that llama.cpp holds 149 MB less of its file after a run of another program than after one of its own. The runs at 9,313 tokens were in the first state and the one at 97,452 in the second. In the first state llama.cpp peaks at 14.05 GB there, so 0.15 GB more separates LWIE from it.
 - 2026-12-23 · **The count follows the memory allowance** of 1 GB above llama.cpp. Eight blocks would pass it near 17,000 tokens, and at 10,000 once the prefix copies of issue 30 add 0.16 GB. **Estimate.** The engine shares between four blocks, and between eight from 90,000 tokens on.
 - 2026-12-23 · The device checks of the prompt path pass, except five that fail equally on main: `fused_up_reuses_full_block_input_without_changing_prefill`, `fused_ffn_rms_writes_exact_half_input_for_full_blocks`, `compact_prefill_reuses_workspace_without_changing_live_state`, `dedicated_four_row_prefill_preserves_pair_readiness_carry_and_tails`, and `blocked_prefill_feeds_the_head_without_changing_the_trunk` at an added length of 2,900.
 

@@ -65,13 +65,14 @@ pub(crate) fn auto_width(prompt:usize,half:bool)->usize {
 #[cfg(feature = "prefill-fp16")]
 ///
 /// `tight` is a session that also holds a prediction head and three prefix
-/// copies. Four blocks then pass that limit by a few megabytes in short
-/// prompts, and three need 67 MB less. From 8,225 positions on, both counts
-/// expand each tensor twice.
+/// copies, 158 MB more. Fewer blocks then keep it under that limit: three
+/// instead of four until the cache of llama.cpp has grown, six instead of
+/// eight for long prompts. Up to 7,168 tokens the fourth block is at most half
+/// full, so four fit.
 pub(crate) fn auto_shared_blocks(prompt: usize, tight: bool) -> usize {
     match prompt {
-        90_000.. => 8,
-        ..=12_288 if tight => 3,
+        90_000.. => if tight { 6 } else { 8 },
+        7_169..=32_000 if tight => 3,
         _ => 4,
     }
 }
@@ -1155,16 +1156,13 @@ mod alias_tests {
         assert!(resumed.shared_layout(8192, 10_000, 8, false).is_none());
         assert!(resumed.shared_layout(4096, 10_000, 8, false).unwrap().bytes < resumed.shared_layout(0, 10_000, 8, false).unwrap().bytes);
         assert!(layout(2049, 2).is_none());
-        let counts = |tight| [257, 10_000, 12_288, 12_289, 89_999, 90_000, 262_144].map(|n| auto_shared_blocks(n, tight));
-        assert_eq!(counts(false), [4, 4, 4, 4, 4, 8, 8]);
-        assert_eq!(counts(true), [3, 3, 3, 4, 4, 8, 8]);
+        let counts = |tight| [257, 7168, 7169, 32_000, 32_001, 89_999, 90_000, 262_144].map(|n| auto_shared_blocks(n, tight));
+        assert_eq!(counts(false), [4, 4, 4, 4, 4, 4, 8, 8]);
+        assert_eq!(counts(true), [4, 4, 3, 3, 4, 4, 6, 6]);
         let bytes = |prompt, tight| layout(prompt, auto_shared_blocks(prompt, tight)).unwrap().bytes;
-        for prompt in [8225, 9313, 10_240, 12_288] {
-            assert_eq!(bytes(prompt, false) - bytes(prompt, true), 64 << 20);
-            let plan = Plan::new(9, true).with_wide_hybrid(HALF_FULL_WIDTH);
-            let blocks = plan.blocks(plan.full_for(prompt), 0, prompt);
-            assert_eq!(groups(&blocks, 3).len(), groups(&blocks, 4).len());
-        }
+        assert_eq!(bytes(9313, false) - bytes(9313, true), 64 << 20);
+        assert_eq!(bytes(97_452, false) - bytes(97_452, true), 128 << 20);
+        assert!((6146..=7168).all(|n| bytes(n, true) <= bytes(9313, true) + (32 << 20)));
         assert!([2049, 3000, 10_000, 17_000, 89_999].iter()
             .all(|&n| layout(n, auto_shared_blocks(n, false)).map_or(0, |l| l.bytes) <= 512 << 20));
         assert_eq!(layout(4097, 2).unwrap().turn, Turn::Tensor);
