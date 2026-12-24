@@ -180,6 +180,12 @@ void lwie_qwen4_dispatch(const void *raw_encoder, const void *pipeline, const Bi
     [encoder dispatchThreadgroups:MTLSizeMake(groups, 1, 1) threadsPerThreadgroup:MTLSizeMake(threads, 1, 1)];
 }
 
+// Makes the dispatches that follow find the buffer through its address.
+void lwie_qwen4_use(const void *encoder, const void *buffer) {
+    [(__bridge id<MTLComputeCommandEncoder>)encoder useResource:(__bridge id<MTLBuffer>)buffer
+                                                          usage:MTLResourceUsageRead | MTLResourceUsageWrite];
+}
+
 void lwie_qwen4_barrier(const void *encoder) {
     [(__bridge id<MTLComputeCommandEncoder>)encoder memoryBarrierWithScope:MTLBarrierScopeBuffers];
 }

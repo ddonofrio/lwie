@@ -12,7 +12,7 @@ The account of the store, its reads and its device memory are apart, so the firs
 
 - **Switching.** It used to search most of its order at each eviction. It now keeps, for each of its two sides, the experts of the store that the side does not hold. On four synthetic replays it reads the same experts as before in every part, and an optimized build takes 6 to 33 µs a load on a cloud machine, where it took 21 to 290.
 - **Errors.** A task of the reader threads that panics becomes an error of its read. The review found that the caller would have waited for ever.
-- **Residency.** A buffer gives its address only when its queue keeps buffers resident, because nothing else makes them so for a kernel that reads an address.
+- **Residency.** Only a residency set keeps memory resident for a kernel that reads an address. The virtual GPU of GitHub's Mac gives no set, so there each dispatch names the buffers whose address was taken. With a set a dispatch does nothing more.
 
 - **Growth.** The design asked for a store that also takes memory again, because prompt processing ([issue #91](https://github.com/ddonofrio/lwie/issues/91)) borrows slots and long contexts ([issue #92](https://github.com/ddonofrio/lwie/issues/92)) return them. `grow` takes the final number of slots, not a number of chunks, so the store can return to a plan whose last chunk is partial. It fills no slot, because the caller knows better which experts come next. The review found that a conversion encoded before the store changes its size would end in memory that the store no longer has. Both calls now fail until such experts are published.
 
