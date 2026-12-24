@@ -335,9 +335,8 @@ mod device {
         /// With the macros that the source lists. Without `SIMDS`, the attention takes
         /// the largest group that the GPU can run: 32 SIMD groups on an M5 Pro, fewer
         /// where a thread has fewer registers. A given `SIMDS` is the only one tried.
-        /// `Choice` builds its attention from
-        /// the same source in the same math. A row has equal bits in both only while
-        /// that holds, so change the math of the attention in both places.
+        /// `Choice` builds its attention from the same source in the same math. A row
+        /// has equal bits in both only while that holds, so change the math of the attention in both places.
         pub fn compile(device: &Device, macros: &[(&str, i64)]) -> io::Result<Self> {
             let value = |name| macros.iter().find(|(known, _)| *known == name).map(|(_, value)| *value);
             let exact = device.safe_library(SOURCE, macros)?;
@@ -350,9 +349,9 @@ mod device {
             })
         }
 
-        /// Threads in a group of `attend`.
-        pub fn threads(&self) -> usize {
-            self.attend.threads()
+        /// SIMD groups in one group of the attention.
+        pub fn simds(&self) -> i64 {
+            self.attend.threads() as i64 / 32
         }
 
         /// Stores the keys and values of the rows, and writes `Step::queries`.

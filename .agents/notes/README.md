@@ -102,7 +102,7 @@ Add the note and its index entry with the change. Preserve previous decisions an
 - [Bound the rows of the Qwen4 head offline, with tests against full scoring, and record how Splash selects tokens](2026-12-24-qwen4-head-bounds.md)
 - [Freeze the fidelity reference for Qwen4 and make its pass mark relative to Splash](2026-12-24-qwen4-fidelity-reference.md)
 - [Measure where a Splash decode cycle spends its time](2026-12-24-splash-decode-profile.md)
+- [Check each pull request once and cancel its older runs](2026-12-24-ci-single-run.md)
 - [Build the engine base of Qwen4 and its stage check](2026-12-24-qwen4-engine-base.md)
 - [Add the attention of Qwen4 over int8 keys and values](2026-12-24-qwen4-attention.md)
 - [Choose 512 blocks of tokens in long Qwen4 contexts](2026-12-24-qwen4-block-choice.md)
-- [Check each pull request once and cancel its older runs](2026-12-24-ci-single-run.md)

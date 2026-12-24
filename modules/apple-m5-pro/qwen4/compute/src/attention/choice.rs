@@ -114,9 +114,9 @@ impl Choice {
         })
     }
 
-    /// Threads in a group of `select` and in one of `attend`.
-    pub fn threads(&self) -> [usize; 2] {
-        [self.select.threads(), self.attend.threads()]
+    /// SIMD groups in one group of `select` and in one of `attend`.
+    pub fn simds(&self) -> [i64; 2] {
+        [&self.select, &self.attend].map(|kernel| kernel.threads() as i64 / 32)
     }
 
     /// Makes room for the scores of the rows. It grows by whole extents.
