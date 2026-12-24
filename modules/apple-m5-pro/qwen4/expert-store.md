@@ -47,9 +47,13 @@ A read that fails leaves its expert absent, and the next load that uses it reads
 
 The default is `Recent`: the expert used longest ago leaves. A policy is a [`Replacement`](compute/src/expert_store/replacement.rs) and knows keys only. The [offline replay](routing.md) uses the same trait, so `routing::store::replacement` gives any of its policies to the store. `Fixed` runs in a replay only, because it gives no slot to an absent expert. `Switching` read the fewest experts of the policies that an engine can run, and waits for the [clean test](routing.md#policies) that its design needs.
 
-## Giving memory back
+## Giving memory back and taking it again
 
-`release_chunk` frees the last chunk. The experts that replacement would take first leave, the others of that chunk move to their slots, and the memory returns to the system. No command may use the store meanwhile. A view that `expert()` gave keeps its chunk alive. The store keeps at least 256 slots. It does not grow again yet.
+`release_chunk` frees the last chunk. The experts that replacement would take first leave, the others of that chunk move to their slots, and the memory returns to the system. No command may use the store meanwhile. A view that `expert()` gave keeps its chunk alive. The store keeps at least 256 slots.
+
+`grow(slots)` takes memory until the store has that many slots, 10,240 at most, and returns the bytes added. No command may use the store meanwhile. The new slots are empty: nothing reads experts into them, the next ones that miss take them, and no expert leaves while a slot is free. A slot's number gives its chunk, so a last chunk with fewer than 32 slots is copied to a larger buffer before another follows it. Both exist for a moment, 53 MB at most, and a view of that chunk that `expert()` gave earlier keeps the old memory. The copy happens only when the store has a partial last chunk, so shrinking first by that chunk and growing back copies nothing. The buffers of `table()` and `chunks()` stay the same.
+
+With `Recent`, a store that shrank and grew reads what a store of its final size reads, from the load that fills its last slot on.
 
 ## Counters
 

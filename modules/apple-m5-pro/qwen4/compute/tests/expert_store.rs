@@ -60,6 +60,14 @@ impl Store {
         change
     }
 
+    fn grow(&mut self, count: usize) {
+        let before = self.held();
+        self.residency.grow(count);
+        self.contents.resize(self.residency.slots(), None);
+        self.check();
+        assert_eq!(self.held(), before);
+    }
+
     /// Every expert that the account names is in its slot, so no two share one.
     fn check(&self) {
         for key in 0..KEYS as u32 {
@@ -170,7 +178,42 @@ fn a_smaller_store_goes_on_as_if_it_had_always_been_small() {
 }
 
 #[test]
-fn every_policy_gives_slots_back() {
+fn a_store_that_shrank_and_grew_reads_what_one_of_its_size_reads() {
+    let sessions = routes::synthetic();
+    let replay = Replay::new(&sessions, 1, 2, 100);
+    let mut store = Store::new(3000, Box::new(Recent::new(3000)));
+    let mut constant = Store::new(3000, Box::new(Recent::new(3000)));
+    let (shrink, grow) = (replay.loads.len() / 4, replay.loads.len() / 2);
+    let mut same = 0;
+    for (index, load) in replay.loads.iter().enumerate() {
+        if index == shrink {
+            store.release(600);
+        }
+        if index == grow {
+            // In two steps, and neither count is that of a chunk.
+            store.grow(50);
+            store.grow(550);
+        }
+        let uses = &replay.uses[load.uses.clone()];
+        let full = index >= grow && store.held().len() == 3000;
+        let (change, expected) = (store.load(load, uses), constant.load(load, uses));
+        if index >= grow && !full {
+            assert!(change.evicted.len() <= change.reads.len());
+            assert!(change.evicted.is_empty() || store.held().len() == 3000, "an expert left beside a free slot");
+        }
+        if full {
+            // With every slot in use, both hold the 3,000 experts used last.
+            let keys = |change: &Admission| change.reads.iter().map(|one| one.key).collect::<Vec<_>>();
+            assert_eq!(keys(&change), keys(&expected));
+            same += change.reads.len();
+        }
+    }
+    assert!(same > 0, "the store filled up and missed again");
+    assert_eq!(store.held(), constant.held());
+}
+
+#[test]
+fn every_policy_gives_slots_back_and_takes_them_again() {
     let sessions = routes::synthetic();
     let replay = Replay::new(&sessions, 1, 8, 100);
     for policy in POLICIES {
@@ -184,6 +227,12 @@ fn every_policy_gives_slots_back() {
             store.load(load, &replay.uses[load.uses.clone()]);
         }
         assert!(store.residency.slots() <= 2400);
+        store.grow(3000 - store.residency.slots());
+        for load in &replay.loads {
+            store.load(load, &replay.uses[load.uses.clone()]);
+        }
+        store.check();
+        assert_eq!(store.held().len(), 3000, "{policy:?}");
     }
 }
 
