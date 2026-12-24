@@ -189,10 +189,11 @@ fn a_prompt_leaves_what_plain_steps_leave() {
     let mut own = engine(&device, &small, Settings::default());
     let gate = small.trunk().layers[2].experts.gate;
     OpenOptions::new().write(true).open(&small.directory.parts[gate.part].path).unwrap().set_len(gate.offset).unwrap();
-    for options in [OPTIONS, Options { ahead_from: 1000, ..OPTIONS }] {
+    for options in [Options { prime: 12, ..OPTIONS }, Options { prime: 12, ahead_from: 1000, ..OPTIONS }] {
         let mut session = own.session().unwrap();
         println!("{}", own.prompt(&mut session, &text[..PROMPT], &options).unwrap_err());
         assert!(own.step(&mut session, text[0]).is_err());
+        assert_eq!(own.slots(), SLOTS);
     }
 }
 
@@ -229,6 +230,40 @@ fn no_bit_depends_on_the_store_or_on_the_time_of_a_read() {
                 println!("{name}, ahead from {ahead_from} rows, after {steps} steps: {changed} of {} values changed", found.len());
                 assert_eq!(changed, 0);
             }
+        }
+    }
+}
+
+/// The experts of the last rows come from the rooms of the pass. The steps after the
+/// prompt find them in the store, and give the same bits as if they had read them.
+#[test]
+fn the_experts_of_the_last_rows_stay_without_another_read() {
+    let device = Device::open().unwrap();
+    if device.name() != HARDWARE {
+        println!("{} has no matrix units, so no prompt pass", device.name());
+        return;
+    }
+    let text = text();
+    let small = Small::new(&text);
+    // The second prompt finds a full store, so experts have to leave.
+    let run = |options: Options| {
+        let mut own = engine(&device, &small, Settings::default());
+        [&text[..PROMPT], &text[7..PROMPT - 20]].map(|prompt| {
+            let mut session = own.session().unwrap();
+            let read = own.prompt(&mut session, prompt, &options).unwrap();
+            let before = own.counters().read;
+            let left = go_on(&mut own, &mut session, &prompt[prompt.len() - 6..]);
+            (left, read, own.counters().read - before)
+        })
+    };
+    for ahead_from in [100, 1000] {
+        let options = Options { ahead_from, ..OPTIONS };
+        let (without, with) = (run(options), run(Options { prime: 12, ..options }));
+        for ((left, _, reads), (own, read, own_reads)) in without.iter().zip(&with) {
+            println!("ahead from {ahead_from} rows: {} experts stay, {} of them read apart, then {own_reads} reads against {reads}",
+                read.primed, read.primed_apart);
+            assert!(read.primed > 2 * read.primed_apart && own_reads < reads);
+            assert!(own.hidden == left.hidden && own.captures == left.captures && own.state == left.state);
         }
     }
 }
