@@ -19,3 +19,9 @@ No Metal compiler exists on the cloud machine. The kernel source was compiled as
 ## Limits
 
 These are isolated kernels. The passes are not shown to beat Splash's: its own benchmark gives them 2.35 ms at one row where these take 2.46 to 2.54. Only one program that runs both over the same routes can decide it, and [the report](../../modules/apple-m5-pro/qwen4/expert-pass.md#against-splash) says how.
+
+## After the review
+
+- The opening that Splash's profile found is mostly not in its kernel. The profile measured it with every expert resident, so the SSD reads and most of the repack come on top. [The report](../../modules/apple-m5-pro/qwen4/expert-pass.md#where-the-opening-is) separates them.
+- An estimate of 2.4 ms for a step of one row counted one gain twice. 2.46 ms is the best time measured with the shared expert.
+- CI's newer Clippy refuses `chunks_exact` with a constant size. Run the current stable Clippy before a push.
