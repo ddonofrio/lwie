@@ -247,7 +247,14 @@ impl At<'_> {
 /// Experts that a waiting kernel converts. They count as stored once it has.
 struct Pending {
     ticket: u32,
-    reads: Vec<Placed>,
+    /// Each with its place among the experts that the load misses.
+    reads: Vec<(usize, Placed)>,
+}
+
+impl Pending {
+    fn experts(&self) -> Vec<Placed> {
+        self.reads.iter().map(|(_, one)| *one).collect()
+    }
 }
 
 pub struct ExpertStep {
@@ -675,7 +682,7 @@ impl ExpertStep {
         // SAFETY: as above, and no command runs.
         unsafe {
             if let Some(lost) = self.settle(store, pending) {
-                store.withdraw(&lost.reads);
+                store.withdraw(&lost.experts());
                 stalled = true;
             }
         }
@@ -695,12 +702,11 @@ impl ExpertStep {
         let Pending { ticket, reads } = pending?;
         let view = self.freed.whole();
         let freed = view.words();
-        let (done, lost): (Vec<_>, Vec<_>) = reads.into_iter().enumerate()
+        let (done, lost): (Vec<_>, Vec<_>) = reads.into_iter()
             .partition(|(index, _)| freed[*index].load(Ordering::Acquire) == ticket);
-        let placed = |all: Vec<(usize, Placed)>| all.into_iter().map(|(_, one)| one).collect::<Vec<_>>();
         // SAFETY: the caller's promise. The table already has what this writes.
-        unsafe { store.name(&placed(done)) };
-        (!lost.is_empty()).then(|| Pending { ticket, reads: placed(lost) })
+        unsafe { store.name(&Pending { ticket, reads: done }.experts()) };
+        (!lost.is_empty()).then_some(Pending { ticket, reads: lost })
     }
 
     /// Gives the store the load of a block, and reads what it misses while the
@@ -728,7 +734,7 @@ impl ExpertStep {
         }
         // The kernel takes one expert out of the table for each that it stores.
         assert!(change.evicted.len() <= change.reads.len(), "a load evicts no more experts than it reads");
-        *pending = Some(Pending { ticket, reads: change.reads.clone() });
+        *pending = Some(Pending { ticket, reads: change.reads.iter().copied().enumerate().collect() });
         for (turn, part) in change.reads.chunks(STAGED).enumerate() {
             let first = turn * STAGED;
             if turn > 0 {
