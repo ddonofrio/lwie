@@ -9,14 +9,22 @@ use std::collections::BTreeMap;
 use std::io;
 use std::ops::Range;
 
-fn length(times: &[Times]) -> f64 {
-    (times[times.len() - 1].end - times[0].start) * 1e3
+/// The milliseconds in which at least one of the commands ran.
+fn busy(times: &[Times]) -> f64 {
+    let mut spans: Vec<_> = times.iter().map(|times| (times.start, times.end)).collect();
+    spans.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let (mut sum, mut until) = (0.0, f64::NEG_INFINITY);
+    for (start, end) in spans {
+        sum += (end - start.max(until)).max(0.0);
+        until = until.max(end);
+    }
+    sum * 1e3
 }
 
 fn alone(device: &Device, encode: impl FnOnce(&mut Command) -> io::Result<()>) -> io::Result<f64> {
     let mut command = device.command()?;
     encode(&mut command)?;
-    Ok(length(&[command.commit().wait()?]))
+    Ok(busy(&[command.commit().wait()?]))
 }
 
 /// Runs a pass that keeps no row.
@@ -35,7 +43,7 @@ fn parts(stepped: &Stepped<Vec<Vec<Candidate>>>) -> Option<BTreeMap<String, f64>
     (stepped.parts.len() == stepped.times.len()).then(|| {
         let mut sums = BTreeMap::new();
         for (part, times) in stepped.parts.iter().zip(&stepped.times) {
-            *sums.entry(format!("{part:?}")).or_default() += length(&[*times]);
+            *sums.entry(format!("{part:?}")).or_default() += busy(&[*times]);
         }
         sums
     })
@@ -44,7 +52,8 @@ fn parts(stepped: &Stepped<Vec<Vec<Candidate>>>) -> Option<BTreeMap<String, f64>
 /// Goes through the text of the cycles again and gives a line for each of those in
 /// `measured`. Its pass runs once to bring its experts into memory, and then twice
 /// as it is and once with each part in a command of its own. With `sizes`, so do
-/// its first 1, 2, 4 and 8 rows, which are a tree too.
+/// its first 1, 2, 4 and 8 rows, which are a tree too. A cycle whose pass ran twice has
+/// no line, because the second run took another mechanism.
 pub fn replay(
     device: &Device, engine: &mut Engine, mut guesser: impl Guesser, prompt: &[u32], cycles: &[Cycle], measured: Range<usize>, sizes: bool,
 ) -> io::Result<Vec<Value>> {
@@ -63,7 +72,7 @@ pub fn replay(
         let draft = alone(device, |command| guesser.encode(command, &text, session.captures(), kept))?;
 
         let all = cycle.tokens.len();
-        if measured.contains(&index) {
+        if measured.contains(&index) && !cycle.lost {
             pass(engine, &mut session, cycle, all, false)?;
             let mut runs = Vec::new();
             for rows in SIZES.into_iter().filter(|&rows| sizes && rows < all).chain([all]) {
@@ -74,7 +83,7 @@ pub fn replay(
                 let mut best: Option<Vec<Vec<Candidate>>> = None;
                 for (name, apart) in order {
                     let stepped = pass(engine, &mut session, cycle, rows, apart)?;
-                    run[name] = json!({ "device": length(&stepped.times), "missing": stepped.reads, "encode": stepped.encode.as_secs_f64() * 1e3 });
+                    run[name] = json!({ "device": busy(&stepped.times), "missing": stepped.reads, "encode": stepped.encode.as_secs_f64() * 1e3 });
                     if apart {
                         run["parts"] = json!(parts(&stepped));
                     }

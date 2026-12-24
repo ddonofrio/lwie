@@ -249,6 +249,7 @@ impl<G: Guesser> Engine for Joined<'_, G> {
             if let Some(cycle) = record.running() {
                 (cycle.tokens, cycle.parents) = self.rows.clone();
                 (cycle.missing, cycle.waits) = (stepped.reads, stepped.waits);
+                cycle.lost = stepped.repeated;
                 cycle.pass = stepped.times.iter().map(|times| (times.start, times.end)).collect();
                 cycle.served.clone_from(&clock.served);
                 cycle.fetch = stepped.fetch.as_secs_f64();

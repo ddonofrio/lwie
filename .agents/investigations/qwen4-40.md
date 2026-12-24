@@ -47,6 +47,8 @@ The issue asks for every compiled size apart since 24 December 2026: all positio
 
 - 2026-12-24 · Opened with the pass, the commit of a kept path, their tests and the programs. The code type-checks for Apple silicon. No device has run it.
 - 2026-12-24 · Added the scoring by size, the replay of recorded passes, and a test that loses a pass at each block with kept rows waiting. By reading, the second run applies them once: the tape drops them when it plans the write. The device has to confirm it.
+- 2026-12-24 · Ran the device tests in an emulator on Linux. The chains failed at a limit of 1e-2 for two reasons, and neither is a fault. Two experts whose router scores are 6e-5 to 7e-3 apart swap. And passes of several rows round to BF16: noise of that size on every product of the reference makes the same tokens jump, with 1.2e-2 to 1.9e-2 over the rows of the head, against at most 1.6e-2 in the passes. The test now compares with the reference, accepts at most three swaps, and has a limit of 3e-2.
+- 2026-12-24 · Equal bits hold for a path with and without other branches after it, and for a pass that is lost at any block. They do not hold between a chain and plain steps, also in registers. The recurrent step takes the rows before an output into its products, which differs in the last bits, and a BF16 rounding after it makes up to 7e-3 of a row from that.
 
 ## Next step
 

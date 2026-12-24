@@ -16,7 +16,7 @@
 | Limit of the gain | 8.5 ms, the read of the weights |
 | Control | Splash's recorded predictions and times. The scalar reference with int8 keys and values. The first arm repeated |
 | Inputs | The four texts of [the frozen reference](../../benchmarks/results/qwen4-splash-baseline/reference.md), 1,062 to 1,073 tokens. Times on the first of them, a code text, and the third, a prose text, from token 850 on |
-| Invariants | Equal bits in every form of a step, as far as the forms run the same kernels. A missing expert goes through other kernels than one in memory, so with host steps the bits can differ there Process memory below 20.03 GB and level swap |
+| Invariants | Equal bits in every form of a step but `patience`, and with every expert missing or in memory. Process memory below 20.03 GB and level swap |
 | Falsifier | Neither count reaches its mark, or the step with every expert in memory takes 13.73 ms or more |
 | Measurement | 200 steps a reading. The arms take turns from step to step, and in a round every arm runs every token. Three rounds for each case, so the equal arms give six medians. Medians of the time from the call to the result, of the device's part of it and of the n-gram fetch, with the experts read and the waits for them |
 | Decision | The fidelity gate decides whether the engine is right. The fastest form becomes the default if its median lies outside the range of the equal arms in every round. That is less strict than the issue's five times the noise, which could throw away a gain of a tenth of a millisecond. A step slower than Splash's keeps the work and moves the question to where the time goes |
@@ -39,11 +39,13 @@ Splash's times come from its own profile, with its own store and text. So this c
 - Code: [the engine](../../modules/apple-m5-pro/qwen4/compute/src/engine/device.rs) and [the program that scores, generates and times](../../modules/apple-m5-pro/qwen4/compute/examples/plain_step/main.rs)
 - Tests: [the step on a small made model](../../modules/apple-m5-pro/qwen4/compute/tests/engine.rs)
 - Guide: [the plain step](../../modules/apple-m5-pro/qwen4/plain-step.md)
+- Emulation on Linux, not a device: the small model agrees with the reference with and without missing experts, in every form that needs no waiting kernel
 - **Missing.** Every run on a device.
 
 ## History
 
 - 2026-12-24 · Opened with the engine, its test and the program. The code type-checks for Apple silicon. No device has run it.
+- 2026-12-24 · The test ran in the Linux emulation and first failed. Two of 14 tokens had one expert swapped at router scores 0.0017 and 0.0006 apart. The test now allows such a near-tie and still fails for a text with another token. It also showed that a chained pass gave other bits than the two passes of a block with misses. Issue #84 has since made both round alike, and the test asks for equal bits again.
 
 ## Next step
 

@@ -31,7 +31,8 @@
 ## History
 
 - 2026-12-24 · Opened with the record, the program and the reader.
-- 2026-12-24 · In the emulation of Metal on Linux, on the small made model, the record is whole, and the passes run again give one set of scores whole, repeated and part by part, for each number of rows. The kernels that wait for the host cannot run there. The loop's own test fails there without this change too: passes of several rows do not have the bits of plain steps after a reply. Its cause is open, and so that test was run without that comparison.
+- 2026-12-24 · In the emulation of Metal on Linux, on the small made model, the record is whole, and the passes run again give one set of scores whole, repeated and part by part, for each number of rows. The kernels that wait for the host cannot run there. The loop's own test fails there without this change too: passes of several rows do not have the bits of plain steps after a reply. The cause is the order in which the recurrent step sums the rows of a tree, and since `6a43797` that test allows for it. This run was without that comparison.
+- 2026-12-24 · Peer review of the code. Lost cycles count apart, the replay counts only the time with a command, and the passes that missed nothing are the control of the wait.
 
 ## Next step
 

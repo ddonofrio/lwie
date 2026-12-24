@@ -57,6 +57,9 @@ pub struct Cycle {
     /// Experts read, and the blocks that waited for them.
     pub missing: usize,
     pub waits: usize,
+    /// The pass ran a second time. `pass` and `served` hold that one, and the time of
+    /// the first is only in the host's `Doing::Lost`.
+    pub lost: bool,
     pub draft: Vec<Span>,
     pub pass: Vec<Span>,
     /// The host's work for each of those blocks.

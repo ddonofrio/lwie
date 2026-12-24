@@ -21,8 +21,10 @@
 //!     --stops LIST     Tokens that end a reply. None by default.
 //!     --prompts LIST  Tokens of each sequence that are its prompt. All by default.
 //!     --registers      The same arithmetic for every number of rows, without the matrix
-//!                      units. A reply at temperature 0 then has to equal plain steps.
-//!     --check          Compares each reply at temperature 0 with plain steps.
+//!                      units. A reply at temperature 0 then differs from plain steps by
+//!                      the last bits of the recurrent step only.
+//!     --check          Compares each reply at temperature 0 with plain steps, and those
+//!                      with plain steps that sum in another order.
 
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 mod profile;

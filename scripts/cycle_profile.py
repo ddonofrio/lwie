@@ -99,16 +99,34 @@ def read(texts):
     return replies
 
 
-def device(cycle):
-    return max(b for _, b in cycle['pass']) - min(a for a, _ in cycle['pass'])
+def waits(replies):
+    """For each cycle that ran again: its rows, its missing experts, how much longer the
+    device had commands in the reply than with every expert in memory, and how long the
+    host served experts.
+
+    The replay also finds the weights, the caches and the slots just used, and no SSD
+    read beside it. The cycles that missed nothing show what that alone saves."""
+    found = []
+    for reply in replies:
+        for line in reply['replays']:
+            cycle, run = reply['cycles'][line['cycle']], line['runs'][-1]
+            if cycle['lost'] or run['fused']['missing'] or run['again']['missing']:
+                continue
+            ran = sum(b - a for a, b in union(cycle['pass']))
+            longer = ran - (run['fused']['device'] + run['again']['device']) / 2
+            found.append((cycle, longer, sum(b - a for a, b in cycle['served'])))
+    return found
 
 
 def launch(replies, skip=WARM_CYCLES):
     """The figures of a cycle as the reply ran it: means, but for the named medians."""
-    cycles = [cycle for reply in replies for cycle in reply['cycles'][skip:]]
+    counted = [cycle for reply in replies for cycle in reply['cycles'][skip:]]
+    # A pass that ran twice would show the device's work in the first as time without a command.
+    cycles = [cycle for cycle in counted if not cycle['lost']]
     if not cycles:
         raise ValueError(f'No reply has more than {skip} cycles')
-    idle, inside = [], []
+    lost = [cycle['time'] for cycle in counted if cycle['lost']]
+    idle = []
     reasons, work = {}, {}
     for cycle in cycles:
         time, own = split(cycle)
@@ -116,19 +134,11 @@ def launch(replies, skip=WARM_CYCLES):
         for found, sums in ((own, reasons), (host(cycle), work)):
             for name, value in found.items():
                 sums[name] = sums.get(name, 0.0) + value / len(cycles)
-    waited = []
-    for reply in replies:
-        for line in reply['replays']:
-            cycle, run = reply['cycles'][line['cycle']], line['runs'][-1]
-            if run['fused']['missing'] or run['again']['missing']:
-                continue
-            # The same pass with every expert in memory, less the gaps between its commands.
-            rest = sum(b - a for a, b in gaps(union(cycle['pass']), min(a for a, _ in cycle['pass']), max(b for _, b in cycle['pass'])))
-            wait = device(cycle) - rest - (run['fused']['device'] + run['again']['device']) / 2
-            inside.append(wait)
-            waited.append((split(cycle)[0] + wait, cycle['time']))
+    again = waits(replies)
+    inside = [longer for _, longer, _ in again]
+    waited = [(split(cycle)[0] + longer, cycle['time']) for cycle, longer, _ in again]
     return {
-        'cycles': len(cycles), 'cycle': median(c['time'] for c in cycles), 'cycle_mean': mean(c['time'] for c in cycles),
+        'cycles': len(cycles), 'lost': len(lost), 'lost_mean': mean(lost) if lost else None, 'cycle': median(c['time'] for c in cycles), 'cycle_mean': mean(c['time'] for c in cycles),
         'rows': mean(c['rows'] for c in cycles), 'tokens': mean(c['kept'] for c in cycles),
         'missing': mean(c['missing'] for c in cycles), 'idle': mean(idle), 'reasons': reasons, 'host': work,
         'replayed': len(inside), 'inside': mean(inside) if inside else None,
@@ -136,6 +146,22 @@ def launch(replies, skip=WARM_CYCLES):
         'without_work_mean': mean(w for w, _ in waited) if waited else None,
         'share': sum(w for w, _ in waited) / sum(t for _, t in waited) if waited else None,
     }
+
+
+def by_rows(replies):
+    """The means of `waits` by the rows of the pass, without and with missing experts."""
+    groups = {}
+    for cycle, longer, served in waits(replies):
+        size = next((size for size in SIZES if cycle['rows'] <= size), SIZES[-1])
+        groups.setdefault(size, ([], []))[cycle['missing'] > 0].append((longer, served))
+    out = {}
+    for size, (none, some) in sorted(groups.items()):
+        out[size] = {
+            'resident': len(none), 'control': mean(longer for longer, _ in none) if none else None,
+            'missing': len(some), 'wait': mean(longer for longer, _ in some) if some else None,
+            'served': mean(served for _, served in some) if some else None,
+        }
+    return out
 
 
 def stages(replies):
@@ -158,6 +184,7 @@ def stages(replies):
             raise ValueError(f'No stage has the parts {sorted(unknown)}')
         out[rows] = {
             'passes': len(own['pass']), 'pass': median(own['pass']), 'noise': median(own['noise']),
+            'alone': median(sum(time for name, time in parts.items() if name not in ('Draft', 'Commit')) for parts in own['parts']),
             'parts': {name: median(parts.get(name, 0.0) for parts in own['parts']) for name in names},
         }
     return out
@@ -176,13 +203,19 @@ def report(replies, skip=WARM_CYCLES):
     out = []
     launches = {f'{prompt}, {arm}': launch(own, skip) for (prompt, arm), own in sorted(replies.items())}
     out.append('### Cycles\n\n' + table(
-        ('Prompt and arm', 'Cycles', 'Cycle', 'Verify rows', 'Tokens per cycle', 'Missing experts', 'Without work, median', 'Without work, mean', 'Share of the cycle'),
-        [(name, r['cycles'], ms(r['cycle']), f"{r['rows']:.1f}", ms(r['tokens']), f"{r['missing']:.1f}", ms(r['without_work']),
+        ('Prompt and arm', 'Cycles', 'Lost cycles', 'Mean of a lost one', 'Cycle', 'Verify rows', 'Tokens per cycle', 'Missing experts', 'Without work, median', 'Without work, mean', 'Share of the cycle'),
+        [(name, r['cycles'], r['lost'], ms(r['lost_mean']), ms(r['cycle']), f"{r['rows']:.1f}", ms(r['tokens']), f"{r['missing']:.1f}", ms(r['without_work']),
           ms(r['without_work_mean']), '' if r['share'] is None else f"{r['share']:.1%}") for name, r in launches.items()]))
     names = sorted({name for r in launches.values() for name in r['reasons']}, key=lambda n: -max(r['reasons'].get(n, 0) for r in launches.values()))
     out.append('### Why the device has no work, mean ms of a cycle\n\n' + table(
         ('Prompt and arm', 'Inside a pass, for experts', 'Without a command', *names),
         [(name, ms(r['inside']), ms(r['idle']), *(ms(r['reasons'].get(n, 0.0)) for n in names)) for name, r in launches.items()]))
+    lines = []
+    for (prompt, arm), own in sorted(replies.items()):
+        for size, r in by_rows(own).items():
+            lines.append((f'{prompt}, {arm}', size, r['resident'], ms(r['control']), r['missing'], ms(r['wait']), ms(r['served'])))
+    out.append('### The wait inside a pass and its control, mean ms\n\n' + table(
+        ('Prompt and arm', 'Rows, up to', 'Passes without a miss', 'Longer than their replay', 'Passes with one', 'Longer than their replay', 'The host served for'), lines))
     names = sorted({name for r in launches.values() for name in r['host']}, key=lambda n: -max(r['host'].get(n, 0) for r in launches.values()))
     out.append("### The host's work, mean ms of a cycle\n\n" + table(
         ('Prompt and arm', *names), [(name, *(f"{r['host'].get(n, 0.0):.3f}" for n in names)) for name, r in launches.items()]))
@@ -197,6 +230,7 @@ def report(replies, skip=WARM_CYCLES):
         if stage == DETAILED:
             lines.extend((f'· {part}', *(ms(found[rows]['parts'].get(part, 0.0)) for rows in sizes), '', '') for part in parts)
     lines.append(('**Pass as it runs, experts in memory**', *(ms(found[rows]['pass']) for rows in sizes), '', ''))
+    lines.append(('Its parts alone, together', *(ms(found[rows]['alone']) for rows in sizes), '', ''))
     lines.append(('Difference of two equal runs', *(f"{found[rows]['noise']:+.3f}" for rows in sizes), '', ''))
     lines.append(('Passes', *(found[rows]['passes'] for rows in sizes), '', ''))
     if sizes:

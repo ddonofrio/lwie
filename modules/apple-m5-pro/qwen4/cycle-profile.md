@@ -16,9 +16,13 @@ A profile has two parts, so that the clocks and the cuts of the second cannot ch
 | Cycle, rows, tokens, missing experts | The reply. A cycle runs from the commit of one draft to the next |
 | Time without a command | The gaps between the commands of the reply |
 | Its reason | What the host did in each gap: `experts` while it served one, a part of its work, or `command start` and `command end`, the way of a command to the device and of the news of its end back |
-| Wait inside a pass | The pass of the reply less the same pass with its experts in memory. A kernel waits there, so no command shows it. It also holds the conversion of the experts just read |
+| Wait inside a pass | The pass of the reply less the same pass with its experts in memory. Both count only the time with a command. A kernel waits there, so no command shows it. It also holds the conversion of the experts just read |
 | Stages | Each part of a pass alone, the commit and the draft |
 | The host's work | The parts of the first run. The fetch and the experts run beside the device |
+
+**The wait has a control.** A replay runs right after the same pass, so it also finds the weights, the caches and the slots just used, and nothing reads the SSD beside it. A pass that missed no expert shows what that alone saves: its difference should be zero. The reader prints it by rows beside the passes that did miss, and the time in which the host served experts. The wait less its control cannot be much more than that time and the conversion.
+
+**Lost cycles count apart.** A pass whose expert came too late runs a second time, and the loop keeps the commands of that run only. Such a cycle is in none of the figures but its own two, and the replay leaves it out.
 
 Splash's figure *without work* is the time without a command plus the wait inside a pass.
 
@@ -37,9 +41,9 @@ The engines cut their work at different places, so [the reader](../../../scripts
 | Head, selection and commit | `Head`, the commit | Head, selection and commit |
 
 - **The shared expert** is in the experts of LWIE and in the mixer projections of Splash.
-- **Alone means something else.** Splash's figures have a command for each dispatch, about 4 µs more for each outside the experts. LWIE's have one for each part, which can hold several dispatches. Neither sum is a cycle. They rank the parts.
+- **Alone means something else.** Splash's figures have a command for each dispatch, about 4 µs more for each outside the experts. LWIE's have one for each part, which can hold several dispatches. Neither sum is a cycle. They rank the parts. The table also has the sum of LWIE's parts under the pass as it runs, which shows what the cuts add.
 - **The recurrent state** is written only in some passes, and a pass that runs again does not write it. That write is in the cycle and not in the stage.
-- **Repack.** Splash's figure was taken while experts were read. LWIE's parts run with every expert in memory, and the cost of the misses is in the wait inside a pass.
+- **Repack.** In [Splash's captured cycle](splash-profile.md#headroom) every routed expert was resident, and its repack ran with the jobs that the last host step had left. Splash's sum of the experts holds that repack, 2.94 ms with 8 rows and 3.46 with one, each dispatch alone. LWIE's parts convert nothing, so compare them with Splash's sum less the repack too. LWIE's own conversion is in the wait inside a pass.
 
 ## Commands
 

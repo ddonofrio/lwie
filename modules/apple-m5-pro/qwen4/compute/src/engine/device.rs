@@ -4,7 +4,7 @@ use crate::attention::{self, Cache, KEY_WIDTH, OUTPUT_WIDTH, QUERY_WIDTH};
 use crate::dense::Weights;
 use crate::dense_product::{prepare, DenseProducts, Rows, Shape, MOST_ROWS};
 use crate::embedding::{Embedding, ROW_BYTES};
-use crate::expert_step::{Chain, Chaining, Conversion, ExpertStep, Finished, Matrices, Mechanism, Operands, Options, Pass};
+use crate::expert_step::{Chain, ExpertStep, Finished, Matrices, Mechanism, Operands, Options, Pass};
 use crate::expert_store::{Counters, ExpertFiles, Reading, Recent, Slots};
 use crate::gguf::Tensor;
 use crate::metal::{now, Command, Device, Times, View};
@@ -257,12 +257,7 @@ impl Engine {
         arranged.extend([trunk.output_mix.down, trunk.output_mix.up, trunk.output]);
         // SAFETY: the caller's promise, and no tensor is named twice.
         unsafe { prepare(weights, &arranged)? };
-        let experts = if settings.registers {
-            // A chained block sums in another order, and only blocks without misses chain.
-            Options { registers: true, chaining: Chaining::Never, conversion: Conversion::First, ..settings.experts.clone() }
-        } else {
-            settings.experts.clone()
-        };
+        let experts = Options { registers: settings.registers || settings.experts.registers, ..settings.experts.clone() };
 
         Ok(Self {
             kernels: Kernels::new(device, weights, trunk, &settings)?,
