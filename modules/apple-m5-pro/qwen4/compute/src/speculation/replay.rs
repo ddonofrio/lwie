@@ -6,7 +6,7 @@
 //! are distributed as those of a request that happened to give this text.
 
 use super::{
-    accept, Chances, Copied, Copies, Costs, Draws, Lattice, Lookup, Node, Pace, Seeded, Shape, Share, Start, Tree, CANDIDATES, LEVELS, ROWS,
+    accept, Chances, Copied, Copier, Copies, Costs, Draws, Lattice, Node, Pace, Seeded, Shape, Share, Start, Tree, CANDIDATES, LEVELS, ROWS,
 };
 use std::collections::VecDeque;
 use std::io;
@@ -251,15 +251,14 @@ pub fn replay(text: &Text, mut draft: impl FnMut(usize, &Tally) -> Run, table: &
     // Leftover guesses are kept less often than those of a new run.
     let mut chances = [Chances::new(arm.shape.temperature), Chances::new(arm.shape.temperature)];
     let mut tally = Tally::default();
-    let mut lookup = Lookup::default();
+    let mut copier = Copier::default();
     let (mut start, last) = (*text.starts.start(), *text.starts.end());
     let mut old: Option<Run> = None;
     let mut recent = arm.saving.poor.unwrap_or(0.0) + 1.0;
     while start <= last {
         let token = text.tokens[start - 1];
         let known = &text.tokens[..start];
-        let copied = arm.shape.lookup.and_then(|shortest| lookup.read(known).filter(|found| found.length >= shortest))
-            .map_or_else(Copied::default, |found| Copied { length: found.length, tokens: found.copy(known, ROWS - 1) });
+        let copied = arm.shape.lookup.map_or_else(Copied::default, |shortest| copier.read(known, (shortest, arm.shape.trust), copies));
         let plain = arm.saving.poor.is_some_and(|floor| recent < floor);
         let run = match old.take() {
             Some(run) if !plain => (run, 1),

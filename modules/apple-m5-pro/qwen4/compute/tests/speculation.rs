@@ -347,48 +347,6 @@ fn chances_of_drawn_guesses_follow_their_place() {
     assert!(chances.of(0, 0, 0.1, 1.0) > chances.of(0, 2, 0.1, 1.0));
 }
 
-/// A drawn guess is kept with min(1, p / q), so the first one is kept more often than
-/// its odds say and the ones after a refusal less often.
-#[test]
-fn chances_of_drawn_guesses_follow_their_place() {
-    let mut random = Seeded::new(5);
-    let mut chances = Chances::new(1.0);
-    // Four tokens. The target and the draft agree on half of their odds.
-    let mut found = [[0.0; 3]; 3];
-    for _ in 0..40_000 {
-        let mut row = || std::array::from_fn::<f64, 4, _>(|_| (4.0 * random.pick(&[1.0; 64]) as f64 / 64.0).exp());
-        let (common, own, other) = (row(), row(), row());
-        let mix = |side: [f64; 4]| {
-            let shares: [f64; 4] = std::array::from_fn(|token| common[token] / common.iter().sum::<f64>() + side[token] / side.iter().sum::<f64>());
-            shares.map(|share| share / 2.0)
-        };
-        let (mut target, mut draft, mut cap) = (mix(own), mix(other), 1.0);
-        for (order, found) in found.iter_mut().enumerate() {
-            let guess = random.pick(&draft);
-            let odds = draft[guess] / draft.iter().sum::<f64>();
-            let chance = chances.of(0, order, odds, cap);
-            let keep = (target[guess] / odds).min(1.0);
-            let chosen = random.pick(&[keep, 1.0 - keep]) == 0;
-            *found = [found[0] + 1.0, found[1] + f64::from(u8::from(chosen)), found[2] + chance / cap];
-            chances.observe(Label { level: 0, order, odds, cap, chosen });
-            let total: f64 = draft.iter().sum();
-            let rest: [f64; 4] = std::array::from_fn(|token| (target[token] - draft[token] / total).max(0.0));
-            if chosen || rest.iter().sum::<f64>() <= 0.0 {
-                break;
-            }
-            target = rest.map(|share| share / rest.iter().sum::<f64>());
-            draft[guess] = 0.0;
-            cap -= chance;
-        }
-    }
-    for [seen, kept, expected] in found {
-        assert!((kept - expected).abs() / seen < 0.02, "kept {} expected {}", kept / seen, expected / seen);
-    }
-    // An unlikely token is a likely one to stay once it is drawn, if it is the first.
-    assert!(chances.of(0, 0, 0.1, 1.0) > chances.of(0, 2, 0.1, 1.0));
-}
-
-
 fn cycle(rows: usize) -> Tree {
     let (ids, scores) = favoring(|_| 0);
     let mut tree = grow(7, &Lattice { ids: &ids, scores: &scores }, &Shape::new(0.0), 100, &[], &mut Seeded::new(1));

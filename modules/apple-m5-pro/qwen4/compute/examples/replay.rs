@@ -139,6 +139,7 @@ fn plan(arm: &Value, temperature: f64, table: &Table, whole: bool) -> Result<Pla
             shape: Shape {
                 temperature, cut: number("cut").unwrap_or(1.0), children: count("children", 4), levels: count("levels", LEVELS),
                 rows: count("most", ROWS), lookup: arm["lookup"].as_u64().map(|value| value as usize),
+                trust: number("trust").unwrap_or(Shape::new(temperature).trust), by_place: true,
             },
             rows, whole,
             costs: Costs {
@@ -268,7 +269,7 @@ fn line(arm: &Value, plan: &Plan, texts: &[Recorded], table: &Table, repeats: u6
     for seed in 0..repeats {
         // Seeds far apart: the generator adds a constant for each number.
         let seed = seed.wrapping_mul(0x5851_f42d_4c95_7f2d);
-        let mut copies = Copies::new(plan.arm.shape.temperature);
+        let mut copies = Copies::new(if plan.arm.shape.trust > 0.0 { 0.0 } else { plan.arm.shape.temperature });
         for earlier in before.iter().filter(|_| plan.carry) {
             run(earlier, plan, table, &mut copies, seed)?;
         }
