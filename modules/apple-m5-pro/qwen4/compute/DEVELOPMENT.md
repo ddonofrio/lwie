@@ -82,10 +82,12 @@ To add a check, write a module in [the folder of the checks](examples/stage_chec
 
 ```sh
 cargo run --release --locked --example dense_time -- MODEL-00001-of-00002.gguf screen > screen.tsv
+cargo run --release --locked --example dense_time -- MODEL-00001-of-00002.gguf chain > chain.tsv
 cargo run --release --locked --example dense_time -- MODEL-00001-of-00002.gguf time > time.tsv
+cargo run --release --locked --example dense_time -- MODEL-00001-of-00002.gguf head > head.tsv
 ```
 
-`screen` runs every valid choice for each shape of matrix in two rounds, and holds the weights twice, 5 GB. `time` runs the choices of the module in 12 rounds, for each shape, for the projections that Splash's profile counts and for the whole pass. In `free` the products of a command run at once. In `chain` each waits for the one before. `best` and `again` are the same kernels, so their difference is the noise, and `read` only reads the bytes. The columns are the median, least and most milliseconds, the same for the difference with `best` round by round, and the rate.
+`screen` runs every valid choice for each shape of matrix in two rounds, and holds the weights twice, 5 GB. `chain` does the same in four rounds for the choices over rows of f32, each product waiting for the one before, and the choices of the module come from it. `head` compares the head alone, twice, in parts and after other products. `time` runs the choices of the module in 12 rounds, for each shape, for the projections that Splash's profile counts and for the whole pass. In `free` the products of a command run at once. In `chain` each waits for the one before. `best` and `again` are the same kernels, so their difference is the noise, and `read` only reads the bytes. A number after the mode sets the rounds, and in `screen` and `chain` the start of a name after it, such as `Q5_K`, times only those matrices. The columns are the median, least and most milliseconds, the same for the difference with `best` round by round, and the rate.
 
 ## Time the chain of a block
 
@@ -147,7 +149,7 @@ After the last length a new text starts, so the store grows back and its passes 
 cargo run --release --locked --example head_time -- MODEL-00001-of-00002.gguf > head.tsv
 ```
 
-`Head` is the product with its selection and `Again` repeats it, so their difference is the noise. `Scores` is the product alone, and `Registers` and `Matrix` are the product in one unit. `Blocks` and `Tokens` are the two kernels of the selection apart, `Select(keep, simds)` both together, with the tokens it keeps and the SIMD groups of its first kernel, and `Read` only reads the bytes. The columns are the median, least and most milliseconds and the same for the difference with `Head`, round by round. The last lines give the time of the sampler and of the slow path on the CPU.
+`Head` is the product with its selection and `Again` repeats it, so their difference is the noise. `Scores` is the product alone, and `Registers` and `Matrix` are the product in one unit. `Blocks` and `Tokens` are the two kernels of the selection apart, `Select(keep, simds)` both together, with the tokens it keeps and the SIMD groups of its first kernel, and `Read` only reads the bytes. Every command first reads 64 MB, because a head with a command of its own takes longer than one after other work. `Nothing` is that read alone, and each time is what the arm adds to it in the same round. The columns are the median, least and most milliseconds and the same for the difference with `Head`, round by round. The last lines give the time of the sampler and of the slow path on the CPU.
 
 ## Time the expert step
 
@@ -161,7 +163,7 @@ It prints two tables, with every expert in memory and with the misses of two siz
 
 ## Run the plain step
 
-[The engine tests](tests/engine.rs) write [a small model](tests/fixtures/small.rs) with four blocks of the real shapes and made weights. On Apple silicon they compare each captured row, the row of the head and the scores with the scalar reference, and every form of a step with the first one, bit by bit.
+[The engine tests](tests/engine.rs) write [a small model](tests/fixtures/small.rs) with four blocks of the real shapes and made weights. On Apple silicon they compare each captured row, the row of the head and the scores with the scalar reference, and every form of a step with the first one, bit by bit. A step whose pass was lost and ran again has to give the same bits too.
 
 [The program](examples/plain_step/main.rs) runs the real model by plain steps. Run the stage checks of every kernel before it, because a wrong result here does not name its kernel. Stop Splash and `lwied` first.
 
@@ -184,7 +186,7 @@ With `--passes` and `--choices`, `score` replays the passes that a generation re
 
 `parents` names for each row the one that it follows, with -1 for the first, and `kept` is the path that stays. The replies to prompt 0 serve text 0, in order. After the last pass comes the first again, and the replay starts at the last token of the prompt. The program prints how many positions passes of each size scored.
 
-`time` reads a text up to `--from` and times the `--steps` tokens after it. In the case `text` the text goes on. In `repeated` its last four tokens come again and again, so their experts are in memory. Each line has the medians of a visit in milliseconds.
+`time` reads a text up to `--from` and times the `--steps` tokens after it. In the case `text` the text of `--line` goes on, a code text, and `other` does the same with that of `--other`, a prose text. In `repeated` the last four tokens come again and again, so their experts are in memory. The arms take turns from step to step, and a round reads the text once for each arm, so every arm runs every token. The arms whose names hold `state` take turns from reading to reading, because a session keeps that setting. Each line has the medians of a round in milliseconds.
 
 | Column | Content |
 | --- | --- |
@@ -195,8 +197,9 @@ With `--passes` and `--choices`, `score` replays the passes that a generation re
 | `fetch` | The read of the n-gram rows |
 | `reads`, `waits` | Mean experts read in a step, and mean blocks that waited for one |
 | `total mean` | The mean of `total` |
+| `less total`, `less device` | How much shorter than the first arm of its group, as the median over the tokens of the difference for the same token |
 
-`one` and `again` are the same form, so their difference is the noise. A line that begins with `#` gives the dispatches of a step, or the time of a part when each runs in a command of its own. The parts add up to more than a step.
+`one` and `again` are the same form, so their difference is the noise. Judge `early` by `total`, because it moves the wait for the n-gram rows, which `device` does not hold. A line that begins with `#` gives the dispatches of a step, or the time of a part when each runs in a command of its own. The parts add up to more than a step.
 
 `waits` shows what the barriers cost. After each step of the case `repeated` that missed no expert it runs the dispatches of that step again, with the experts that the step chose. `whole` has every barrier, and `whole-free` has none, so its outputs are wrong and only its time counts. The difference is the time in which cores wait for the end of a dispatch. `without-passes` leaves out the products of the experts, and `passes` runs only them. So `whole` less `without-passes` is what they take inside a step, to set beside `passes`. Compare `whole` with the step itself in the first line: they should agree.
 

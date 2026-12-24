@@ -342,6 +342,11 @@ pub fn main() -> Result<(), Box<dyn Error>> {
         }
     }
     let name = |shape: Shape| format!("{:?}-{}-{}", shape.format, shape.inputs, shape.outputs);
+    // What Splash's profile counts as mixer projections: the matrices of the blocks
+    // without the router and the index.
+    let projections: Vec<_> = bench.all.iter().enumerate()
+        .filter(|(_, matrix)| !matches!(matrix.shape.format, Format::F32 | Format::BF16) && matrix.tensor.name.starts_with("blk."))
+        .map(|(at, _)| at).collect();
     println!("matrices\trows\torder\tarm\tms\tleast\tmost\tagainst_first\tleast\tmost\tgb_per_s");
     if matches!(mode, "screen" | "chain") {
         // In a chain only the choices over rows of f32, which the module can take.
@@ -392,6 +397,25 @@ pub fn main() -> Result<(), Box<dyn Error>> {
             let times = bench.rounds(&set, &arms, rows, false, rounds.unwrap_or(32))?;
             print(&name(head), bench.bytes(&set), rows, false, &arms, times);
         }
+        // What the head adds to a command that has other products.
+        let queries = &families.iter().find(|(shape, _)| shape.inputs == 2048 && shape.outputs == 8192).ok_or("The model has no queries")?.1;
+        let sets = [
+            ("head", vec![set[0]]), ("head-twice", vec![set[0]; 2]),
+            ("queries-1", queries[..1].to_vec()), ("queries", queries.clone()),
+            ("queries-head", [queries.as_slice(), &set].concat()),
+            ("projections", projections.clone()), ("projections-head", [projections.as_slice(), &set].concat()),
+        ];
+        let arms = [Arm::Best, Arm::Again, Arm::Read];
+        for rows in [1, 2] {
+            let wanted: Vec<_> = families.iter().map(|(shape, _)| (*shape, Choice::new(*shape, rows), rows)).collect();
+            bench.compile(&wanted)?;
+            for (name, set) in &sets {
+                for chain in [false, true] {
+                    let times = bench.rounds(set, &arms, rows, chain, rounds.unwrap_or(12))?;
+                    print(name, bench.bytes(set), rows, chain, &arms, times);
+                }
+            }
+        }
     } else {
         let wanted: Vec<_> = families.iter()
             .flat_map(|(shape, _)| PASSES.map(|rows| (*shape, Choice::new(*shape, rows), rows)))
@@ -399,11 +423,6 @@ pub fn main() -> Result<(), Box<dyn Error>> {
         let start = Instant::now();
         bench.compile(&wanted)?;
         println!("# {} kernels compiled in {:.1} s", bench.kernels.len(), start.elapsed().as_secs_f64());
-        // What Splash's profile counts as mixer projections: the matrices of the
-        // blocks without the router and the index.
-        let projections: Vec<_> = bench.all.iter().enumerate()
-            .filter(|(_, matrix)| !matches!(matrix.shape.format, Format::F32 | Format::BF16) && matrix.tensor.name.starts_with("blk."))
-            .map(|(at, _)| at).collect();
         let sets: Vec<_> = families.iter().map(|(shape, set)| (name(*shape), set.clone()))
             .chain([("projections".into(), projections), ("pass".into(), (0..bench.all.len()).collect())])
             .collect();

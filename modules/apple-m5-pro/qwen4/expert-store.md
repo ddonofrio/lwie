@@ -49,9 +49,11 @@ The default is `Recent`: the expert used longest ago leaves. A policy is a [`Rep
 
 ## Giving memory back and taking it again
 
-`release_chunk` frees the last chunk. The experts that replacement would take first leave, the others of that chunk move to their slots, and the memory returns to the system. No command may use the store meanwhile. A view that `expert()` gave keeps its chunk alive. The store keeps at least 256 slots.
+`release_chunk` frees the last chunk. The experts that replacement would take first leave, the others of that chunk move to their slots, and the memory returns to the system. A view that `expert()` gave keeps its chunk alive. The store keeps at least 256 slots.
 
-`grow(slots)` takes memory until the store has that many slots, 10,240 at most, and returns the bytes added. No command may use the store meanwhile. The new slots are empty: nothing reads experts into them, the next ones that miss take them, and no expert leaves while a slot is free. A slot's number gives its chunk, so a last chunk with fewer than 32 slots is copied to a larger buffer before another follows it. Both exist for a moment, 53 MB at most, and a view of that chunk that `expert()` gave earlier keeps the old memory. The copy happens only when the store has a partial last chunk, so shrinking first by that chunk and growing back copies nothing. The buffers of `table()` and `chunks()` stay the same.
+`grow(slots)` takes memory until the store has that many slots, 10,240 at most, and returns the bytes added. The new slots are empty: nothing reads experts into them, the next ones that miss take them, and no expert leaves while a slot is free. A slot's number gives its chunk, so a last chunk with fewer than 32 slots is copied to a larger buffer before another follows it. Both exist for a moment, 53 MB at most, which the caller counts against the memory ceiling. A view of that chunk that `expert()` gave earlier keeps the old memory. The copy happens only when the store has a partial last chunk, so shrinking first by that chunk and growing back copies nothing. The buffers of `table()` and `chunks()` stay the same.
+
+**When the size can change.** Every command that names the store has ended, none is being encoded, and no earlier view from `expert()` is used again. Otherwise a conversion could end in a chunk that the store no longer has. Both calls fail between `encode_staged` and `publish`. `grow` may come between `begin` and `encode_staged`, because slot numbers stay. `release_chunk` may not, because it moves experts.
 
 With `Recent`, a store that shrank and grew reads what a store of its final size reads, from the load that fills its last slot on.
 

@@ -6,10 +6,10 @@
 //! `replay` runs on any machine. It gives the account of the store the loads of
 //! the offline replay and fails when it reads another number of experts.
 //! Options, as in the `routing` example: `--prompts 125,90`, `--earlier 0`,
-//! `--slots 6614,9026`, `--rows 1,4`, `--chunk 2048`.
+//! `--slots 6614,8866`, `--rows 1,4`, `--chunk 2048`.
 //!
 //! `time` needs the Mac mini. It fills the store and times loads of one block
-//! that miss 1, 2, 4 and 8 experts. Options: `--slots 9026`, `--rounds 24`, and
+//! that miss 1, 2, 4 and 8 experts. Options: `--slots 8866`, `--rounds 24`, and
 //! the arms, `--threads 4,8,16` with `--pieces 128,256,512,1024` in KiB.
 
 use lwie_qwen4_metal::expert_store::{Recent, Residency};
@@ -66,7 +66,7 @@ fn replay(arguments: impl Iterator<Item = String>) -> Result<(), Box<dyn Error>>
     let mut equal = true;
     for rows in arguments.get("--rows", &[1, 4]) {
         let replay = Replay::new(&sessions, earlier, rows, arguments.get("--chunk", &[2048])[0]);
-        for slots in arguments.get("--slots", &[6614, 9026]) {
+        for slots in arguments.get("--slots", &[6614, 8866]) {
             let expected = run(&replay, &sessions, &Policy::Recent, slots);
             let mut store = Residency::new(slots, Box::new(Recent::new(slots)));
             let (mut counted, mut other) = (0, 0);
