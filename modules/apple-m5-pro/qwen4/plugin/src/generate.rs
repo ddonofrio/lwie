@@ -68,7 +68,9 @@ mod device {
     use compute::memory::Plan;
     use compute::model::Model;
     use compute::output::sampler;
-    use compute::speculation::{read_prompt, DFlash, Draws, Guesser, Joined, Nothing, Seeded};
+    use compute::speculation::{
+        read_prompt, DFlash, Draws, Guesser, Joined, Nothing, Pass, Recorded, Seeded,
+    };
     use lwie_module_api::Result;
     use serde_json::{json, Value};
     use std::{io, time::Instant};
@@ -167,9 +169,15 @@ mod device {
         let mut draws = Seeded::new(sampling.seed);
         let first = odds[draws.pick(&weights)].id;
         let joined = Joined::new(&device, engine, &mut session, guesser, settings)?;
-        let (_, _, counts) = reply(joined, prompt, first, sampling, budget, draws, deliver)?;
+        let joined = Recorded::new(joined, sampling.passes);
+        let (joined, _, counts) = reply(joined, prompt, first, sampling, budget, draws, deliver)?;
         let ms = |time: std::time::Duration| time.as_secs_f64() * 1e3;
-        Ok(json!({"speculation":report(&counts),"session_ms":ms(made),"prompt_ms":ms(read)}))
+        let mut result =
+            json!({"speculation":report(&counts),"session_ms":ms(made),"prompt_ms":ms(read)});
+        if let Some(passes) = &joined.passes {
+            result["passes"] = passes.iter().map(Pass::json).collect();
+        }
+        Ok(result)
     }
 }
 

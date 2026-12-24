@@ -156,11 +156,21 @@ fn a_chat_reaches_the_engine_with_the_launch_settings() {
         min_p: 0.0,
         seed: sampling.seed,
         repeatable: false,
+        passes: false,
     };
     assert_eq!(*sampling, launch);
     let budget = &bench.engine.seen[0].2;
     // Without a limit of its own a reply may use all the context, as in the launch.
     assert_eq!(*budget, 4096 - 24 + 1);
+}
+
+#[test]
+fn a_request_for_details_asks_the_engine_for_its_passes() {
+    let mut bench = Bench::new("a<|im_end|>");
+    let mut request = chat(json!({}));
+    request["details"] = json!(true);
+    bench.run(&request);
+    assert!(bench.engine.seen[0].1.passes);
 }
 
 #[test]

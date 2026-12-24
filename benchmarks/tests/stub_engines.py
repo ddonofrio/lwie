@@ -1,0 +1,174 @@
+"""Stand-ins for Splash and lwied, which answer like them on any machine.
+
+  python -m tests.stub_engines OUT --splash-visits FILE [FILE ...] [--rate 95]
+
+makes the visits of a whole plan to a stub of lwied and writes the report against
+recorded visits of Splash. It shows that the report comes out whole and that it says
+"fails" when LWIE is slower. No figure of it is a result.
+"""
+import argparse
+import json
+import os
+import random
+import signal
+import socket
+import sys
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from unittest import mock
+
+HERE = Path(__file__).resolve()
+RESULTS = HERE.parents[1] / "results"
+PASS = {"parents": [-1, 0, 0], "kept": [0, 2], "missing": 0}  # Two tokens a cycle
+
+
+# The servers
+
+
+def port():
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        return probe.getsockname()[1]
+
+
+class Handler(BaseHTTPRequestHandler):
+    splash = False
+    batches = 0
+    ready = threading.Event()
+
+    def log_message(self, *_):
+        pass
+
+    def answer(self, value):
+        data = json.dumps(value).encode()
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def do_GET(self):
+        if self.path == "/v1/models":
+            self.answer({"data": [{"id": "stub"}] if self.ready.is_set() else []})
+        else:
+            pressure = {"memory_actual": {"current_bytes": 1}, "kv": {"allocated_bytes": 1}, "memory_governor": {"charged_bytes": 1}, "memory_pressure": 0, "thermal_state": 0}
+            self.answer({"instance": {"pid": os.getpid()}, "scheduler": {"decode_batches": Handler.batches}, **pressure})
+
+    def do_POST(self):
+        body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        count, rate = body["max_tokens"], float(os.environ["STUB_RATE"]) * random.uniform(0.97, 1.03)
+        self.send_response(200)
+        self.end_headers()
+
+        def send(event):
+            self.wfile.write(b"data: " + json.dumps(event).encode() + b"\n\n")
+            self.wfile.flush()
+
+        start, field = time.perf_counter(), "reasoning_content" if self.splash else "content"
+        for index in range(count):
+            time.sleep(max(0, start + (index + 1) / rate - time.perf_counter()))
+            send({"choices": [{"delta": {field: f"{random.getrandbits(30)} "}, "finish_reason": None}]})
+        cycles = count // 2
+        Handler.batches += cycles
+        last = {"choices": [{"delta": {}, "finish_reason": "length"}]}
+        if self.splash:
+            last |= {"timings": {"cache_n": 0}, "metrics": {"cache": {"deduplicated_tokens": 0}}}
+        elif body.get("lwie_details"):
+            seed = 5 if os.environ.get("STUB_SEED") == "fixed" else random.getrandbits(53)
+            last["lwie_result"] = {"seed": seed, "speculation": {"cycles": cycles}, "passes": [PASS] * cycles}
+        send(last)
+        send({"choices": [], "usage": {"completion_tokens": count, "prompt_tokens_details": {"cached_tokens": 0}}})
+        self.wfile.write(b"data: [DONE]\n\n")
+
+
+def control(path):
+    """The control socket of lwied: `load` makes the model answer."""
+    with socket.socket(socket.AF_UNIX) as server:
+        server.bind(str(path))
+        server.listen()
+        while True:
+            link, _ = server.accept()
+            with link, link.makefile("rwb") as file:
+                op = json.loads(file.readline())["op"]
+                if op == "load":
+                    Handler.ready.set()
+                result = {"model": {"device": {"experts": {"slots": 8265}}}} if op == "status" else {"profile": "stub"}
+                file.write(json.dumps({"result": result}).encode() + b"\n")
+
+
+def serve():
+    signal.signal(signal.SIGTERM, lambda *_: os._exit(0))
+    if home := os.environ.get("LWIE_HOME"):
+        address = json.loads((Path(home) / "config.json").read_text())["listen"].split(":")
+        threading.Thread(target=control, args=[Path(home) / "control.sock"], daemon=True).start()
+    else:
+        address = ("127.0.0.1", os.environ["STUB_PORT"])
+        Handler.splash = True
+        Handler.ready.set()
+        print(f"The store: 9 of 9 chunks hold {os.environ.get('STUB_SLOTS', '6614')} slots.", flush=True)
+    ThreadingHTTPServer((address[0], int(address[1])), Handler).serve_forever()
+
+
+# A run with them
+
+
+def script(path, text):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text)
+    path.chmod(0o755)
+    return path
+
+
+def shell(command):
+    return "" if command.startswith("pgrep") else "total = 2048.00M  used = 280.69M  free = 1767.31M"
+
+
+def run(out, plan, prompts, rates, **environment):
+    """`versus.py run` with a stub for each engine, on any system. Returns its exit code."""
+    from tools import splash, versus
+
+    files = out.parent / "stubs"
+    call = f"#!/bin/sh\nexec {sys.executable} {HERE} serve\n"
+    script(files / "splash" / "serve.sh", call.replace("exec", f"STUB_RATE={rates['splash']} exec"))
+    daemon = script(files / "lwied", call.replace("exec", f"STUB_RATE={rates['lwie']} exec"))
+    for name, value in (("plan.json", plan), ("prompts.json", prompts)):
+        (files / name).write_text(json.dumps(value))
+    own = port()
+    arguments = ["run", out, "--plan", files / "plan.json", "--prompts", files / "prompts.json", "--splash", files / "splash", "--lwied", daemon, "--module", daemon,
+                 "--profiles", files, "--model", files / "model.gguf", "--port", port(), "--pause", 0]
+    with (
+        mock.patch.object(versus.Splash, "base", f"http://127.0.0.1:{own}"),
+        mock.patch.object(splash, "usage", return_value={"phys_footprint": 18_000_000_000}),
+        mock.patch.object(splash, "tree", side_effect=lambda pid: [pid]),
+        mock.patch.object(splash, "display_asleep", return_value=False),
+        mock.patch.object(splash, "shell", side_effect=shell),
+        mock.patch.dict(os.environ, {"STUB_PORT": str(own), **environment}),
+    ):
+        return versus.main([str(argument) for argument in arguments])
+
+
+def main():
+    if sys.argv[1:] == ["serve"]:
+        return serve()
+    from tools import versus
+
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("out", type=Path)
+    parser.add_argument("--splash-visits", nargs="+", required=True)
+    parser.add_argument("--rate", type=float, default=95)
+    parser.add_argument("--tokens", type=int, default=32)
+    args = parser.parse_args()
+    plan = json.loads((RESULTS / "qwen4-m5-pro/plan.json").read_text()) | {"tokens": args.tokens, "free_disk_gib": 0}
+    for stage in plan["stages"].values():
+        stage["processes"] = [engine for engine in stage["processes"] if engine == "lwie"]
+    prompts = dict.fromkeys(cell.split(":")[1] for stage in plan["stages"].values() for cell in stage["cells"])
+    code = run(args.out / "run", plan, {name: name for name in prompts}, {"splash": 0, "lwie": args.rate})
+    if code:
+        return code
+    return versus.main(["report", str(args.out / "run"), "--plan", str(args.out / "run/plan.json"), "--bets", str(RESULTS / "qwen4-m5-pro/bets.json"),
+                        "--to", str(args.out / "report"), "--splash-visits", *args.splash_visits, "--title", "Dry run of the comparison"])
+
+
+if __name__ == "__main__":
+    sys.exit(main())

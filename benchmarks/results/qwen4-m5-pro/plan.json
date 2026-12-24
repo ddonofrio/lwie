@@ -1,0 +1,20 @@
+{
+  "tokens": 1024,
+  "free_disk_gib": 16,
+  "splash_slots": 6614,
+  "memory_ceiling_bytes": 20030000000,
+  "stages": {
+    "main": {
+      "processes": ["splash", "lwie", "lwie", "splash", "lwie", "splash", "splash", "lwie"],
+      "cells": ["L:code", "G:code", "L:prose", "G:prose", "L:code-new", "G:code-new", "L:prose-new", "G:prose-new"],
+      "rounds": 16,
+      "rotate": true
+    },
+    "depth": {
+      "processes": ["splash", "lwie", "lwie", "splash", "splash", "lwie"],
+      "cells": ["G:code", "D:code-32k", "D:code-100k"],
+      "rounds": 1,
+      "rotate": false
+    }
+  }
+}

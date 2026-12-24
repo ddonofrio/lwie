@@ -1,0 +1,489 @@
+"""The report of a comparison of LWIE and Splash: tables, acceptance and visits.
+
+Every figure has its number of visits, its median and its range. A difference between
+the engines counts only if its 95% interval leaves zero out. The interval follows the
+processes, which are the independent units, as the Splash baseline of issue #42 does.
+"""
+import json
+import re
+import statistics
+from pathlib import Path
+
+import numpy as np
+
+# Student's t, two sides, 95%, for 1 to 10 degrees of freedom.
+T = (12.706, 4.303, 3.182, 2.776, 2.571, 2.447, 2.365, 2.306, 2.262, 2.228)
+SHORT = ("code", "code-new", "prose", "prose-new")
+DRAWS = 10_000
+UNITS = {"K": 1 << 10, "M": 1 << 20, "G": 1 << 30}
+NAMES = {"lwie": "LWIE", "splash": "Splash"}
+BETTER = {1: ("LWIE higher", "LWIE lower"), -1: ("LWIE slower", "LWIE faster")}
+METRICS = {  # The field, its heading, its digits, and whether more (1) or less (-1) is better
+    "tok_s": ("Tokens/s", 1, 1),
+    "tokens_per_cycle": ("Tokens per cycle", 2, 1),
+    "ms_per_cycle": ("ms per cycle", 2, -1),
+    "ttft_s": ("First token, s", 3, -1),
+    "request_s": ("Request, s", 2, -1),
+}
+MARK = {True: "passes", False: "fails", None: "not decided"}
+
+
+# One visit
+
+
+def swap_bytes(text):
+    """The used part of `vm.swapusage`."""
+    found = re.search(r"used = ([\d.]+)([KMG])", text or "")
+    return round(float(found[1]) * UNITS[found[2]]) if found else None
+
+
+def cycles(visit, engine):
+    """All cycles of a visit, also those that checked no guess."""
+    if engine == "lwie":
+        return visit.get("result", {}).get("speculation", {}).get("cycles")
+    counts = [((visit[side].get("status") or {}).get("scheduler") or {}).get("decode_batches") for side in ("before", "after")]
+    return None if None in counts else counts[1] - counts[0]
+
+
+def reasons(visit):
+    """Whether the reply has reasoning. lwied streams it before </think>, and Splash in a field of its own."""
+    return bool((visit["text"].partition("</think>")[0] if visit["engine"] == "lwie" else visit["reasoning"]).strip())
+
+
+def facts(visit):
+    """The figures of a visit."""
+    engine, count = visit["engine"], visit["usage"].get("completion_tokens")
+    passes = cycles(visit, engine)
+    rate = visit.get("tok_s")
+    swaps = [swap_bytes(row.get("swap")) for row in visit["slow"]] + [swap_bytes(visit[side].get("swapusage")) for side in ("before", "after")]
+    return {
+        **{name: visit.get(name) for name in ("engine", "stage", "process", "round", "series", "prompt", "tok_s", "ttft_s", "request_s", "peak_footprint_bytes", "peak_metal_bytes", "finish")},
+        "tokens": count,
+        "seed": visit.get("result", {}).get("seed"),
+        "cycles": passes,
+        "tokens_per_cycle": (count - 1) / passes if passes and count else None,
+        "ms_per_cycle": 1e3 * (count - 1) / rate / passes if passes and rate else None,
+        "peak_swap_bytes": max((swap for swap in swaps if swap is not None), default=None),
+        "reasoning": reasons(visit),
+        "short": bool(count) and count < visit["limit"],
+        # A reply that ends early counts. One with an error or with tokens from a cache does not.
+        "left_out": "; ".join(problem for problem in visit["problems"] if "output tokens" not in problem),
+    }
+
+
+# Statistics
+
+
+def by_process(rows, metric):
+    found = {}
+    for row in rows:
+        if row[metric] is not None:
+            found.setdefault(row["process"], []).append(row[metric])
+    return list(found.values())
+
+
+def medians(groups, random):
+    """Medians of samples drawn from the processes, then from the visits of each."""
+    sizes = np.array([len(group) for group in groups])
+    values = np.zeros((len(groups), sizes.max()))
+    for index, group in enumerate(groups):
+        values[index, : len(group)] = group
+    chosen = random.integers(len(groups), size=(DRAWS, len(groups)))
+    # A process with fewer visits gives as many draws as the others, so each process weighs the same.
+    places = random.random((*chosen.shape, sizes.max())) * sizes[chosen][..., None]
+    return np.median(values[chosen[..., None], places.astype(int)].reshape(DRAWS, -1), axis=1)
+
+
+def spread(groups):
+    """The mean of the process medians, its squared standard error and Student's t."""
+    centers = [statistics.median(group) for group in groups]
+    return statistics.mean(centers), statistics.variance(centers) / len(centers), T[min(len(centers) - 1, len(T)) - 1]
+
+
+def interval(groups):
+    """95% interval of a median: the wider of the bootstrap and Student's t, as in issue #42."""
+    if len(groups) < 2:
+        return None
+    low, high = np.percentile(medians(groups, np.random.default_rng(42)), [2.5, 97.5])
+    center, error, t = spread(groups)
+    reach = t * error**0.5
+    return (float(low), float(high)) if high - low > 2 * reach else (center - reach, center + reach)
+
+
+def difference(ours, theirs):
+    """LWIE less Splash: the medians' difference and a 95% interval that holds those of both methods.
+
+    Student's t has the degrees of freedom of the engine with fewer processes, which is the careful choice.
+    """
+    if min(len(ours), len(theirs)) < 2:
+        return None
+    middle = [statistics.median(value for group in groups for value in group) for groups in (ours, theirs)]
+    random = np.random.default_rng(95)
+    low, high = np.percentile(medians(ours, random) - medians(theirs, random), [2.5, 97.5])
+    (one, own, t), (other, their, u) = spread(ours), spread(theirs)
+    reach = max(t, u) * (own + their) ** 0.5
+    return {"value": middle[0] - middle[1], "share": (middle[0] - middle[1]) / middle[1], "low": min(float(low), one - other - reach), "high": max(float(high), one - other + reach)}
+
+
+def verdict(change, better):
+    if change is None:
+        return "not decided"
+    if change["low"] > 0:
+        return BETTER[better][0]
+    return BETTER[better][1] if change["high"] < 0 else "no difference shown"
+
+
+def compare(rows, metric):
+    """One figure of one cell in both engines."""
+    sides = {}
+    for engine in NAMES:
+        groups = by_process([row for row in rows if row["engine"] == engine], metric)
+        values = [value for group in groups for value in group]
+        sides[engine] = {
+            "visits": len(values),
+            "processes": len(groups),
+            "median": statistics.median(values) if values else None,
+            "low": min(values, default=None),
+            "high": max(values, default=None),
+            "interval": interval(groups),
+            "process_medians": [statistics.median(group) for group in groups],
+        } | {"groups": groups}
+    change = difference(sides["lwie"].pop("groups"), sides["splash"].pop("groups"))
+    return {**sides, "difference": change, "verdict": verdict(change, METRICS[metric][2])}
+
+
+# Acceptance
+
+
+def speed(cells, wanted):
+    """LWIE's median above Splash's on each short prompt of series L, by more than the noise."""
+    notes, marks = [], []
+    for prompt in SHORT:
+        cell = cells.get(("L", prompt), {}).get("tok_s")
+        fewest = min((cell[engine]["visits"] for engine in NAMES), default=0) if cell else 0
+        if not cell or cell["difference"] is None or fewest < wanted:
+            marks.append(None)
+            notes.append(f"`{prompt}`: {fewest} of {wanted} visits in one engine" if cell else f"`{prompt}`: not measured")
+            continue
+        marks.append(cell["verdict"] == "LWIE higher")
+        notes.append(f"`{prompt}`: {cell['verdict']}, {signed(cell['difference'], 1)} tokens/s")
+    return joined(marks), notes
+
+
+def memory(rows, processes, ceiling):
+    """The peak footprint of every visit under the ceiling at every length, and no swap beyond that before the start."""
+    marks, notes = [], []
+    for name, prompts in LENGTHS.items():
+        peaks = [row["peak_footprint_bytes"] for row in rows if row["engine"] == "lwie" and row["prompt"] in prompts and row["peak_footprint_bytes"]]
+        marks.append(max(peaks) < ceiling if peaks else None)
+        notes.append(f"{name}: highest of {len(peaks)} visits {max(peaks) / 1e9:.2f} GB" if peaks else f"{name}: not measured")
+    grown = [row["swap_growth_bytes"] for row in processes if row["engine"] == "lwie"]
+    known = grown and None not in grown
+    marks.append(max(grown) <= 0 if known else None)
+    notes.append(f"swap: at most {max(grown) / (1 << 20):+.1f} MiB over the state before a start, in {len(grown)} processes" if known else "swap: not measured")
+    return joined(marks), notes
+
+
+def faithful(record):
+    """The recorded passes of the loop and the prompt pass reach the mark of issue #43."""
+    routes, notes, marks = (record or {}).get("routes", []), [], []
+    for kind, name in (("mix", "passes of the L visits"), ("prompt", "prompt pass")):
+        own = [route for route in routes if route["kind"] == kind]
+        if not own:
+            marks.append(None)
+            notes.append(f"{name}: not measured")
+        for route in own:
+            report = route.get("report")
+            marks.append(bool(report and report["passes"]))
+            notes.append(f"{route['name']}: {report['overall']['same_top']:.2%} same first choice, {report['overall']['overlap']:.2%} overlap" if report else f"{route['name']}: {route['error']}")
+    return joined(marks), notes
+
+
+def joined(marks):
+    """Fails if a part fails, and passes only if all of them do."""
+    return False if False in marks else None if None in marks or not marks else True
+
+
+LENGTHS = {"Short": SHORT, "32,000 tokens": ("code-32k",), "100,000 tokens": ("code-100k",)}
+
+
+# Records
+
+
+def lines(path):
+    with Path(path).open(encoding="utf-8") as file:
+        for line in file:
+            yield json.loads(line)
+
+
+def read(out, adopted=()):
+    """The figures of every visit, and the processes. `adopted` holds records of Splash from another session."""
+    rows, processes = [], {}
+    for path in adopted:
+        for visit in lines(path):
+            rows.append(facts({**visit, "engine": "splash", "stage": Path(path).stem}))
+    for row in rows:
+        processes.setdefault(row["process"], {"process": row["process"], "engine": "splash", "stage": row["stage"], "swap_growth_bytes": None, "adopted": True})
+    notes = {}
+    if (out / "processes.jsonl").exists():
+        for note in lines(out / "processes.jsonl"):
+            notes.setdefault(note["process"], {})[note["event"]] = note
+    if (out / "visits.jsonl").exists():
+        rows += [facts(visit) for visit in lines(out / "visits.jsonl") if not (adopted and visit["engine"] == "splash")]
+    for name, events in notes.items():
+        start, end = events["start"], events.get("end")
+        if adopted and start["engine"] == "splash":
+            continue
+        base = start["before"]["swap_bytes"]
+        seen = [row["peak_swap_bytes"] for row in rows if row["process"] == name and row["peak_swap_bytes"] is not None]
+        seen += [end["swap_after_bytes"]] if end and end["swap_after_bytes"] is not None else []
+        processes[name] = {
+            "process": name, "engine": start["engine"], "stage": start["stage"], "finished": bool(end),
+            "failure": events.get("failed", {}).get("reason"), "identity": start["identity"], "checked": (end or {}).get("checked"),
+            "free_disk_bytes": start["before"]["free_disk_bytes"], "load_s": (end or {}).get("load_s"), "slots": slots(end),
+            "swap_growth_bytes": max(seen) - base if seen and base is not None else None,
+        }
+    for row in rows:
+        own = processes[row["process"]]
+        if not (own.get("adopted") or own["finished"]):
+            row["left_out"] = "; ".join(filter(None, [row["left_out"], "unfinished process"]))
+    return rows, list(processes.values())
+
+
+def slots(end):
+    """The expert slots of either engine."""
+    if not end:
+        return None
+    if "slots" in end["started"]:
+        return end["started"]["slots"]
+    model = end["started"]["status"].get("model") or {}
+    return ((model.get("device") or {}).get("experts") or {}).get("slots")
+
+
+def reduce(rows, processes, plan, fidelity, bets):
+    """All that the report says, as data."""
+    counted = [row for row in rows if isinstance(row["round"], int) and not row["left_out"]]
+    cells = {}
+    for row in counted:
+        cells.setdefault((row["series"], row["prompt"], length_of(row)), []).append(row)
+    # The short visits of the depth stage are fewer and in fresh processes, so they stay apart.
+    compared = {key: {metric: compare(own, metric) for metric in METRICS} for key, own in cells.items()}
+    main = {key[:2]: cell for key, cell in compared.items() if key[2] != "depth"}
+    depth = {key[:2]: cell for key, cell in compared.items() if key[2] == "depth"}
+    wanted = plan["stages"]["main"]["rounds"] * plan["stages"]["main"]["processes"].count("lwie")
+    goals = {"Speed": speed(main, wanted), "Fidelity": faithful(fidelity), "Memory": memory(counted, processes, plan["memory_ceiling_bytes"])}
+    return {"rows": rows, "counted": counted, "processes": processes, "main": main, "depth": depth, "goals": goals,
+            "result": joined([mark for mark, _ in goals.values()]), "fidelity": fidelity, "bets": bets, "plan": plan, "wanted": wanted}
+
+
+def length_of(row):
+    return "depth" if (row["stage"] or "").startswith("depth") else "main"
+
+
+# Text
+
+
+def number(value, digits):
+    return "–" if value is None else f"{value:,.{digits}f}"
+
+
+def signed(change, digits):
+    return f"{change['value']:+.{digits}f} ({change['low']:+.{digits}f} to {change['high']:+.{digits}f})"
+
+
+def ranged(side, digits):
+    if side["median"] is None:
+        return "not measured"
+    return f"{number(side['median'], digits)} ({number(side['low'], digits)}–{number(side['high'], digits)}), {side['visits']}"
+
+
+def table(head, body, right=()):
+    rule = ["---:" if place in right else "---" for place in range(len(head))]
+    return ["| " + " | ".join(map(str, row)) + " |" for row in (head, rule, *body)]
+
+
+def ordered(cells):
+    order = [(series, prompt) for series in "LG" for prompt in SHORT] + [("D", "code-32k"), ("D", "code-100k")]
+    return [(key, cells[key]) for key in order if key in cells]
+
+
+def comparison(cells, metric):
+    _, digits, _ = METRICS[metric]
+    body = []
+    for (series, prompt), cell in cells:
+        one = cell[metric]
+        change = one["difference"]
+        body.append([f"{series} `{prompt}`", ranged(one["lwie"], digits), ranged(one["splash"], digits),
+                     f"{signed(change, digits)}, {change['share']:+.1%}" if change else "–", one["verdict"]])
+    return table(["Series and prompt", "LWIE", "Splash", "LWIE less Splash", "What it shows"], body)
+
+
+def noise(cells):
+    body = []
+    for (series, prompt), cell in cells:
+        for engine, name in NAMES.items():
+            side = cell["tok_s"][engine]
+            if side["visits"]:
+                reach = side["interval"]
+                body.append([f"{series} `{prompt}`", name, ", ".join(number(value, 1) for value in side["process_medians"]), f"{reach[0]:.1f}–{reach[1]:.1f}" if reach else "–"])
+    return table(["Series and prompt", "Engine", "Medians of the processes, in order", "95% interval"], body)
+
+
+def gigabytes(values):
+    values = [value / 1e9 for value in values if value]
+    return f"{statistics.median(values):.2f} ({min(values):.2f}–{max(values):.2f}), {len(values)}" if values else "not measured"
+
+
+def memory_table(found):
+    body = []
+    for name, prompts in LENGTHS.items():
+        for engine, title in NAMES.items():
+            own = [row for row in found["counted"] if row["engine"] == engine and row["prompt"] in prompts]
+            body.append([name, title, gigabytes([row["peak_footprint_bytes"] for row in own])])
+    return table(["Request", "Engine", "Peak footprint, GB"], body)
+
+
+def bets_table(bets):
+    body = []
+    for bet in bets:
+        measured = bet.get("measured")
+        shown = f"{measured['result']} Runs: {measured['runs']}. Spread: {measured['spread']}. {measured['evidence']}" if measured else "not measured"
+        body.append([f"{bet['bet']}. {bet['what']}", bet["estimate"], bet["ticket"], shown, {True: "yes", False: "no", None: "not decided"}[bet.get("default")]])
+    return table(["Bet", "Estimate in #54", "Ticket", "Measured", "On by default"], body)
+
+
+def fidelity_part(record):
+    if not record:
+        return ["Not measured."]
+    body = []
+    for route in record["routes"]:
+        report = route.get("report")
+        if not report:
+            body.append([route["name"], "–", "–", "–", route["error"]])
+            continue
+        kinds = report["kinds"]
+        both = lambda count: f"{report['overall'][count]:.2%} ({', '.join(f'{kind} {kinds[kind][count]:.2%}' for kind in kinds)})"  # noqa: E731
+        body.append([route["name"], report["overall"]["positions"], both("same_top"), both("overlap"), MARK[report["passes"]]])
+    text = table(["Route", "Positions", "Same first choice", "Shared odds", "Against the mark"], body)
+    text += ["", f"The mark is {0.98 * record['own']['same_top']:.2%} of first choices or {0.98 * record['own']['overlap']:.2%} of shared odds, 98% of Splash's agreement with itself. Plain steps are shown for comparison and decide nothing."]
+    used = [(route["name"], route["sizes"]) for route in record["routes"] if route["sizes"]]
+    if used:
+        widths = sorted({size for _, own in used for size in own}, key=int)
+        text += ["", "Share of the positions that passes of each number of rows scored:", ""]
+        text += table(["Route", *widths], [[name, *(f"{own.get(size, 0) / sum(own.values()):.1%}" for size in widths)] for name, own in used])
+    return text
+
+
+def conditions(found):
+    body = []
+    for row in found["processes"]:
+        if row.get("adopted"):
+            continue
+        grown, checked = row["swap_growth_bytes"], row["checked"]
+        body.append([row["process"], NAMES[row["engine"]], f"{row['free_disk_bytes'] / (1 << 30):.1f}", row["slots"] or "–", number(row["load_s"], 1),
+                     "–" if grown is None else f"{grown / (1 << 20):+.1f}", "passed" if checked == [] else "–", "complete" if row["finished"] else f"left out: {row['failure'] or 'interrupted'}"])
+    return table(["Process", "Engine", "Free disk, GiB", "Expert slots", "Load, s", "Swap over the state before, MiB", "Independent replies", "State"], body)
+
+
+def irregular(found):
+    """Replies that differ from the plan, counted by cell."""
+    text = []
+    out = [row for row in found["rows"] if row["left_out"]]
+    causes = {}
+    for row in out:
+        causes[(NAMES[row["engine"]], row["left_out"])] = causes.get((NAMES[row["engine"]], row["left_out"]), 0) + 1
+    text += [f"- {count} visits of {engine} left out: {cause}." for (engine, cause), count in sorted(causes.items())] or ["- No visit is left out."]
+    for engine, name in NAMES.items():
+        own = [row for row in found["counted"] if row["engine"] == engine]
+        for field, words in (("short", "ended before the limit"), ("reasoning", "have no reasoning")):
+            where = {}
+            for row in own:
+                if row[field] == (field == "short"):
+                    where[f"{row['series']} `{row['prompt']}`"] = where.get(f"{row['series']} `{row['prompt']}`", 0) + 1
+            text.append(f"- {name}: {sum(where.values())} of {len(own)} replies {words}" + (f" ({', '.join(f'{cell} {count}' for cell, count in sorted(where.items()))})." if where else ".") + (" They count like the others." if where else ""))
+    return text
+
+
+def deep(cells):
+    """Plain words for the long prompts, which may lose without failing the version."""
+    text = []
+    for (series, prompt), cell in cells:
+        if series != "D":
+            continue
+        for metric, words in (("ttft_s", "first token"), ("tok_s", "generation rate")):
+            one = cell[metric]
+            pair = [one[engine]["median"] for engine in NAMES]
+            if None in pair:
+                text.append(f"- `{prompt}`, {words}: not measured in both engines.")
+                continue
+            worse = pair[0] < pair[1] if metric == "tok_s" else pair[0] > pair[1]
+            digits = METRICS[metric][1]
+            proof = {"no difference shown": "The noise is larger than the difference", "not decided": "Too few processes for an interval"}.get(one["verdict"], "The interval leaves zero out")
+            text.append(f"- `{prompt}`, {words}: **LWIE is {'slower' if worse else 'not slower'}**, {number(pair[0], digits)} against {number(pair[1], digits)}. {proof}.")
+    return text or ["Not measured."]
+
+
+def write(found, title, warning=None):
+    main, depth = ordered(found["main"]), ordered(found["depth"])
+    text = [f"# {title}", ""]
+    if warning:
+        text += [f"**{warning}**", ""]
+    text += [f"**The version {MARK[found['result']]}{'' if found['result'] is None else ' the acceptance'}.**", ""]
+    text += table(["Goal", "Result", "What decided it"], [[goal, f"**{MARK[mark]}**", "<br>".join(notes)] for goal, (mark, notes) in found["goals"].items()])
+    text += ["", "## How to read the figures", "",
+             "A cell gives the median over the visits, their range in parentheses and their number. A difference is the median of LWIE less that of Splash, with a 95% interval in parentheses.",
+             "The interval holds that of a bootstrap over processes and then visits, and that of Student's t over the medians of the processes. \"What it shows\" names an engine only if the interval leaves zero out. "
+             "Everything else is \"no difference shown\", whatever the medians say.",
+             "", "## Generation rate", ""]
+    text += comparison(main, "tok_s") if main else ["Not measured."]
+    text += ["", "The rate divides N − 1 tokens by the time from the first to the last emission, at the client, for both engines.", "", "### Noise", ""]
+    text += noise(main) if main else ["Not measured."]
+    text += ["", "## Cycles", ""]
+    for metric in ("tokens_per_cycle", "ms_per_cycle"):
+        text += [f"**{METRICS[metric][0]}**", "", *(comparison(main, metric) if main else ["Not measured."]), ""]
+    text += ["A cycle is every pass of the target, also one that checks no guess: the change of `scheduler.decode_batches` in Splash and `speculation.cycles` in LWIE.", "", "## Latency", ""]
+    for metric in ("ttft_s", "request_s"):
+        text += [f"**{METRICS[metric][0]}**", "", *(comparison(main, metric) if main else ["Not measured."]), ""]
+    text += ["## Long prompts", "", *deep(depth), ""]
+    if depth:
+        for metric in ("tok_s", "ttft_s", "tokens_per_cycle", "ms_per_cycle"):
+            text += [f"**{METRICS[metric][0]}**", "", *comparison(depth, metric), ""]
+    text += ["A long prompt slower than Splash's does not fail the version. The `code` row is the short prompt in the same processes.", "", "## Memory", "", *memory_table(found), "",
+             f"The ceiling is {found['plan']['memory_ceiling_bytes'] / 1e9:.2f} GB and holds for the highest visit.", "", "## Fidelity", "", *fidelity_part(found["fidelity"]), "",
+             "## The bets of the design", "", *bets_table(found["bets"]), "", "## Conditions", ""]
+    text += conditions(found) if any(not row.get("adopted") for row in found["processes"]) else ["Not recorded."]
+    text += ["", "No request carried a seed. LWIE reports the one it drew, which [visits.tsv](visits.tsv) lists. Splash draws one for each request and does not report it, so its check compares the texts alone.",
+             "", "## Irregular replies", "", *irregular(found), "", "Every visit, counted or not, has a line in [visits.tsv](visits.tsv).", ""]
+    return "\n".join(text)
+
+
+COLUMNS = ("engine", "stage", "process", "round", "series", "prompt", "seed", "tokens", "tok_s", "ttft_s", "request_s", "cycles", "peak_footprint_bytes", "peak_swap_bytes", "finish", "left_out")
+
+
+def tabulated(rows):
+    shown = lambda value: "" if value is None else f"{value:.4f}" if isinstance(value, float) else str(value)  # noqa: E731
+    return "\n".join(["\t".join(COLUMNS), *("\t".join(shown(row[name]) for name in COLUMNS) for row in rows)]) + "\n"
+
+
+def options(parser):
+    parser.add_argument("out", type=Path, help="folder of a run")
+    parser.add_argument("--plan", type=Path, required=True)
+    parser.add_argument("--bets", type=Path, required=True)
+    parser.add_argument("--to", type=Path, required=True, help="folder that receives README.md and visits.tsv")
+    parser.add_argument("--splash-visits", type=Path, nargs="+", default=[], help="records of Splash from another session, for a dry run")
+    parser.add_argument("--title", default="LWIE and Splash on Qwen4-35B-A3B, Apple M5 Pro")
+    parser.set_defaults(action=report)
+
+
+def report(args):
+    rows, processes = read(args.out, args.splash_visits)
+    record = args.out / "fidelity.json"
+    found = reduce(rows, processes, json.loads(args.plan.read_text()), json.loads(record.read_text()) if record.exists() else None, json.loads(args.bets.read_text()))
+    warning = "Dry run. Splash's visits come from another session, so no figure here is a result." if args.splash_visits else None
+    args.to.mkdir(parents=True, exist_ok=True)
+    (args.to / "README.md").write_text(write(found, args.title, warning), encoding="utf-8")
+    (args.to / "visits.tsv").write_text(tabulated(rows), encoding="utf-8")
+    for goal, (mark, notes) in found["goals"].items():
+        print(f"{goal}: {MARK[mark]}. {'; '.join(notes)}")
+    print(f"The version: {MARK[found['result']]}")
+    return {True: 0, False: 1, None: 2}[found["result"]]

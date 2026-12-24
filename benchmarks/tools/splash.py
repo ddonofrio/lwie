@@ -45,7 +45,7 @@ def call(path, body=None, timeout=60):
 
 
 def read_stream(lines, clock):
-    seen = {"emissions": [], "text": "", "reasoning": "", "usage": {}, "timings": {}, "metrics": {}, "finish": None, "error": None}
+    seen = {"emissions": [], "text": "", "reasoning": "", "usage": {}, "timings": {}, "metrics": {}, "result": {}, "finish": None, "error": None}
     for line in lines:
         if not line.startswith(b"data: ") or line.strip() == b"data: [DONE]":
             continue
@@ -56,6 +56,7 @@ def read_stream(lines, clock):
             continue
         for field in ("usage", "timings", "metrics"):
             seen[field] = event.get(field) or seen[field]
+        seen["result"] = event.get("lwie_result") or seen["result"]
         for choice in event.get("choices", []):
             part = choice.get("delta") or {}
             thought = part.get("reasoning_content") or part.get("reasoning") or ""
@@ -211,6 +212,8 @@ def visit(model, pids, series, name, prompt, limit, sampling=True, splash=True):
     }
     if series != "L":
         body["temperature"] = 0
+    if not splash:
+        body["lwie_details"] = True  # Its result then has the seed, the cycles and the passes
     sent = json.dumps(body)
     record = {"series": series, "prompt": name, "limit": limit, "cache_salt": body["cache_salt"], "request_body": sent, "sampler": sampling, "before": host(pids, splash)}
     request = urllib.request.Request(BASE + "/v1/chat/completions", sent.encode(), {"Content-Type": "application/json"})
@@ -267,33 +270,45 @@ def write_prompts(args):
     Path(args.out).write_text(json.dumps(prompts, ensure_ascii=False, indent=1), encoding="utf-8")
 
 
+def order(cells, rounds, first=0, rotate=True, warm_up=True):
+    """The visits of a process as (round, series, prompt)."""
+    plan = [("warm-up", *cells[0])] if warm_up else []
+    for number in range(first, first + rounds):
+        plan += [(number, *cell) for cell in (rotated(cells, number) if rotate else cells)]
+    return plan
+
+
+def measure(out, plan, prompts, process, pids, tokens, sampler="on", pause=1, splash=True, **own):
+    """Make the visits of a plan and append each to the open file `out`. Returns them."""
+    model, records = call("/v1/models")["data"][0]["id"], []
+    for number, series, name in plan:
+        record = visit(model, pids, series, name, prompts[name], tokens, sampled(sampler, number), splash)
+        record.update(own, process=process, round=number)
+        out.write(json.dumps(record, ensure_ascii=False) + "\n")
+        out.flush()
+        records.append(record)
+        timings = record["timings"]
+        print(
+            process, number, series, name,
+            f"{record.get('tok_s') or 0:.2f} tok/s, server {timings.get('predicted_per_second', 0):.2f},",
+            f"first {record.get('ttft_s', 0):.3f} s, draft {timings.get('draft_n_accepted')}/{timings.get('draft_n')},",
+            f"sampler {'on' if record['sampler'] else 'off'}, footprint {(record['peak_footprint_bytes'] or 0) / 1e9:.2f} GB, metal {(record['peak_metal_bytes'] or 0) / 1e9:.2f} GB,",
+            record["finish"], *record["problems"], flush=True,
+        )
+        time.sleep(pause)
+    return records
+
+
 def run(args):
     global BASE
     BASE = args.base
     splash = args.pid is None
     prompts = json.loads(Path(args.prompts).read_text(encoding="utf-8"))
-    model = call("/v1/models")["data"][0]["id"]
     pids = tree(call("/status")["instance"]["pid"] if splash else args.pid)
     cells = [tuple(cell.split(":")) for cell in args.cells.split(",")]
-    plan = [("warm-up", *cells[0])] if args.warm_up else []
-    for number in range(args.rounds):
-        order = rotated(cells, number + args.first_round) if args.rotate else cells
-        plan += [(number + args.first_round, *cell) for cell in order]
+    plan = order(cells, args.rounds, args.first_round, args.rotate, args.warm_up)
     with Path(args.out).open("a", encoding="utf-8") as out:
-        for number, series, name in plan:
-            record = visit(model, pids, series, name, prompts[name], args.tokens, sampled(args.sampler, number), splash)
-            record.update(process=args.process, round=number)
-            out.write(json.dumps(record, ensure_ascii=False) + "\n")
-            out.flush()
-            timings = record["timings"]
-            print(
-                args.process, number, series, name,
-                f"{record.get('tok_s') or 0:.2f} tok/s, server {timings.get('predicted_per_second', 0):.2f},",
-                f"first {record.get('ttft_s', 0):.3f} s, draft {timings.get('draft_n_accepted')}/{timings.get('draft_n')},",
-                f"sampler {'on' if record['sampler'] else 'off'}, footprint {(record['peak_footprint_bytes'] or 0) / 1e9:.2f} GB, metal {(record['peak_metal_bytes'] or 0) / 1e9:.2f} GB,",
-                record["finish"], *record["problems"], flush=True,
-            )
-            time.sleep(args.pause)
+        measure(out, plan, prompts, args.process, pids, args.tokens, args.sampler, args.pause, splash)
 
 
 def summary(args):
