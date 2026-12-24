@@ -151,17 +151,22 @@ mod device {
     use std::collections::{HashMap, HashSet};
     use std::io;
 
-    /// Rewrites matrices in the order that the products read.
+    /// Rewrites matrices in the order that the products read, and marks them. A
+    /// matrix that has the mark stays as it is.
     ///
     /// # Safety
-    /// No command and no other thread uses the matrices during the call, and each
-    /// has the order of the file.
+    /// No command and no other thread uses the matrices during the call.
     pub unsafe fn prepare(weights: &Weights, matrices: &[&Tensor]) -> io::Result<()> {
         let threads = std::thread::available_parallelism().map_or(1, usize::from);
         for tensor in matrices {
+            let view = weights.view(tensor)?;
+            if view.arranged() == Some(true) {
+                continue;
+            }
             // SAFETY: the caller leaves the matrix to this call.
-            let bytes = unsafe { weights.view(tensor)?.bytes_mut() };
+            let bytes = unsafe { view.bytes_mut() };
             arrange::arrange(tensor.format, Shape::of(tensor).inputs, bytes, threads)?;
+            view.mark_arranged();
         }
         Ok(())
     }
@@ -204,13 +209,18 @@ mod device {
 
         /// `output` takes `rows` rows of the outputs of `matrix`. A kernel that adds
         /// takes the streams there, and in `weights` the four of each row. The rest
-        /// is as in `DenseProducts::encode`.
+        /// is as in `DenseProducts::encode`. Panics on a matrix marked with an order
+        /// that the kernel does not read.
         #[allow(clippy::too_many_arguments)] // The operands of one product.
         pub fn encode(
             &self, command: &mut Command, shape: Shape, matrix: &View,
             input: Rows<'_>, output: Rows<'_>, weights: Option<&View>, rows: usize,
         ) {
             assert!(rows > 0 && rows <= self.rows && self.choice.valid(shape) && matrix.length() == shape.bytes());
+            assert!(
+                matrix.arranged().is_none_or(|arranged| arranged == self.choice.tiles),
+                "A kernel got a matrix of {shape:?} in an order that it does not read: is `prepare` missing?"
+            );
             let read = if self.choice.direct { MOST_ROWS } else { rows };
             input.check(read, shape.inputs, if self.choice.rounded { 2 } else { 4 });
             assert_eq!(self.add, weights.is_some(), "Only a kernel that adds takes stream weights");
