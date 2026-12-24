@@ -25,7 +25,7 @@ FIGURES = {
     5: ("Parallel prefill", "Input throughput uses the shared batch interval. LWIE records each lane's prefill and releases first outputs at a shared barrier."),
     6: ("End-to-end throughput", "Completed requests per hour uses the loaded batch duration from arrival to delivery. The reset visit includes native reset."),
     7: ("Scalability", "One, two, four and eight independent 10K requests share the 12,288-position capacity per lane."),
-    8: ("Memory efficiency", "The denominator is peak process RSS sampled during that visit's generation interval. Metal allocation is a separate quantity, compared in the [last section](#compared-with-v001)."),
+    8: ("Memory efficiency", "The denominator is peak process RSS sampled during that visit's generation interval. The published llama.cpp medians come from processes that followed another program, the state with its [lower peak](method.md#reading-the-values). Metal allocation is a separate quantity, compared in the [last section](#compared-with-v001)."),
     10: ("MTP acceptance", "The plotted estimate pools accepted proposals over actual verification calls for the 10K code and prose workloads."),
     11: ("Revision history", "The 100K request with MTP off in v0.0.1 and in the current version."),
 }
@@ -253,7 +253,7 @@ def report(root):
     lines += ["## Compared with v0.0.1", "",
               f"LWIE {now} against LWIE {was}. Request time falls when the change is negative. The rates rise when it is positive. v0.0.1 supplies its published values, and the [control points](#control-points) check them on today's machine.", "",
               "### Ordinary load", "",
-              f"What an application gets without choosing options. v0.0.1 loaded the model alone. {now} finds the prediction head beside it, drafts at a depth it chooses and holds the head in memory.", ""]
+              f"What an application gets without choosing options. v0.0.1 loaded the model alone. {now} finds the prediction head beside it, drafts at a depth it chooses and holds the head in memory. Prefix copies are off here, which changes the [shared prompt blocks](method.md#arms) of a default load.", ""]
     lines += changes(index, SERVED, PAST)
     lines += folded(root, [s for s in specs if s["output"].startswith("compare-default")], "Ordinary load")
     for suffix, name in (("", "off"), ("-mtp", "on")):

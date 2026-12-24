@@ -23,6 +23,7 @@ The prediction is a shorter request at every length for the ordinary load agains
 
 - 2026-12-23 · Opened with the schedule, limits and report generator frozen before any measurement.
 - 2026-12-23 · The parallel driver was ported and type-checked for the Mac target. The pilot gained one prompt of 110,000 tokens, because the automatic choice of eight shared blocks had no device check. No measurement yet.
+- 2026-12-24 · Shared block counts of each arm and the state of the published llama.cpp memory added to the method, from the engine at `b3a28d4` and the v0.0.1 ledgers.
 
 ## Next step
 
