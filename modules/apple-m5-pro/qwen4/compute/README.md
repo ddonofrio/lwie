@@ -23,6 +23,7 @@ See [development](DEVELOPMENT.md) for the checks. This private Rust package hold
 
 - [The device layer](src/metal/mod.rs) owns the device, its buffers, the compiled kernels and the commands. [The bridge](src/metal/bridge.m) holds its Metal calls.
 - [The model](src/model.rs) loads the dense weights and keeps them with their plan.
+- [The engine](src/engine/device.rs) runs one token through every block and gives the best ones to follow. [The note](../plain-step.md) explains its chain.
 - [The embedding](src/embedding.rs) is the first kernel: it copies the row of each token into the four streams.
 - [The dense products](src/dense_product.rs) multiply every other dense matrix by the rows of a pass, in [an order](src/dense_product/arrange.rs) of the same size as the file's. [The note](../dense-products.md) explains their use.
 - [The stream mixes](src/stream_mix.rs) turn the four streams of a row into the one that a mixer, the experts or the head reads, in [two dispatches](../dense-products.md#the-mixes).
@@ -39,13 +40,13 @@ The plan is a pure function of the ceiling, the reserve for an image model, the 
 | --- | ---: | --- |
 | Dense weights, in the formats of the file | 2,463,085,056 | The shapes that the binder checks, plus less than 1 MB of alignment |
 | Draft | 406,208,512 | What Splash plans for its own |
-| Recurrent state, histories and the rows of a cycle | 169,672,704 | What Splash plans for one request |
+| Recurrent state, histories, captured rows and the rows between dispatches | 123,510,560 | [The engine](src/engine/mod.rs), compared with its buffers by a test |
 | N-gram row cache | 208,683,008 | Splash's size |
 | Scores and selection keys of the output head, for 16 rows | 16,389,120 | The buffers of the head in [issue #86](https://github.com/ddonofrio/lwie/issues/86) |
 | Pipelines, command memory, the host process, and experts and rows on their way from the SSD | 500,000,000 | Placeholder until [QWEN4-30](../../../../.agents/investigations/qwen4-30.md) measures it |
 | Room of the image model, left empty | 901,939,200 | [The decision](https://github.com/ddonofrio/lwie/issues/78) |
 
-Under the ceiling of 20,030,000,000 bytes this leaves 9,016 expert slots at an empty context and 8,167 at 131,072 tokens. The store never has fewer than 256 slots, the experts of one block, because a prompt goes through all of them.
+Under the ceiling of 20,030,000,000 bytes this leaves 9,043 expert slots at an empty context and 8,194 at 131,072 tokens. The store never has fewer than 256 slots, the experts of one block, because a prompt goes through all of them.
 
 ## Two files
 

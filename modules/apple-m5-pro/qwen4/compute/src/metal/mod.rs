@@ -232,7 +232,8 @@ impl Device {
             return Err(io::Error::other("Metal gave no command"));
         }
         Ok(Command {
-            encoder: Encoder(Object(encoder)), command: Object(command), device: self.0.clone(), thread: PhantomData,
+            encoder: Encoder(Object(encoder)), command: Object(command), device: self.0.clone(),
+            dispatches: 0, barriers: 0, thread: PhantomData,
         })
     }
 }
@@ -447,6 +448,8 @@ pub struct Command {
     encoder: Encoder,
     command: Object,
     device: Arc<Opened>,
+    dispatches: usize,
+    barriers: usize,
     /// An encoder belongs to one thread at a time.
     thread: PhantomData<Raw>,
 }
@@ -475,6 +478,7 @@ impl Command {
         for (binding, view) in bindings.iter_mut().zip(views) {
             *binding = Binding { buffer: view.buffer.0.object.0, offset: view.offset };
         }
+        self.dispatches += 1;
         // SAFETY: every object is live and each offset is inside its buffer. The
         // command keeps its own references, and Metal copies the constants.
         unsafe {
@@ -487,6 +491,7 @@ impl Command {
 
     /// Everything after this waits for everything before it.
     pub fn barrier(&mut self) {
+        self.barriers += 1;
         // SAFETY: the encoder is live.
         unsafe { lwie_qwen4_barrier(self.encoder.0.0) }
     }
@@ -501,7 +506,7 @@ impl Command {
     }
 
     fn end(self, signal: Option<(&Event, u64)>) -> Running {
-        let Self { encoder, command, device, .. } = self;
+        let Self { encoder, command, device, dispatches, barriers, .. } = self;
         drop(encoder);
         if let Some((event, value)) = signal {
             // SAFETY: both objects are live, and the encoder has ended.
@@ -509,7 +514,7 @@ impl Command {
         }
         // SAFETY: the encoder has ended, and this is the only commit.
         unsafe { lwie_qwen4_commit(command.0) };
-        Running { command, _device: device }
+        Running { command, dispatches, barriers, _device: device }
     }
 }
 
@@ -524,17 +529,21 @@ impl Event {
     }
 }
 
-/// When a command ran on the device, in seconds of the host's clock.
+/// When a command ran on the device, in seconds of the host's clock, and what it held.
 #[derive(Debug, Clone, Copy)]
 pub struct Times {
     pub start: f64,
     pub end: f64,
+    pub dispatches: usize,
+    pub barriers: usize,
 }
 
 /// A committed command. It runs to its end even if nobody waits for it.
 #[derive(Debug)]
 pub struct Running {
     command: Object,
+    dispatches: usize,
+    barriers: usize,
     _device: Arc<Opened>,
 }
 
@@ -546,7 +555,7 @@ impl Running {
     }
 
     pub fn wait(self) -> io::Result<Times> {
-        let mut times = Times { start: 0.0, end: 0.0 };
+        let mut times = Times { start: 0.0, end: 0.0, dispatches: self.dispatches, barriers: self.barriers };
         let mut error = Message::new();
         // SAFETY: the command is committed, and the places outlive the call.
         let completed = unsafe {

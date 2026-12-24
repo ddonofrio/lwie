@@ -132,6 +132,34 @@ cargo run --release --locked --example expert_step_time -- MODEL-00001-of-00002.
 
 It prints two tables, with every expert in memory and with the misses of two sizes of store. [QWEN4-36](../../../../.agents/investigations/qwen4-36.md) explains the arms. The first part holds two stores of 3,200 slots, 11 GB. The second fills up to 9,026, 15.4 GB.
 
+## Run the plain step
+
+[The engine tests](tests/engine.rs) write [a small model](tests/fixtures/small.rs) with four blocks of the real shapes and made weights. On Apple silicon they compare each captured row, the row of the head and the scores with the scalar reference, and every form of a step with the first one, bit by bit.
+
+[The program](examples/plain_step/main.rs) runs the real model by plain steps. Run the stage checks of every kernel before it, because a wrong result here does not name its kernel. Stop Splash and `lwied` first.
+
+```sh
+cargo run --release --locked --example plain_step -- MODEL-00001-of-00002.gguf score sequences.txt NEW-FOLDER --prompts 49,38,42,43 --against REFERENCE-FOLDER
+cargo run --release --locked --example plain_step -- MODEL-00001-of-00002.gguf generate prompts.txt 200 --seed 1
+cargo run --release --locked --example plain_step -- MODEL-00001-of-00002.gguf time sequences.txt > step.tsv
+```
+
+`score` writes a folder for [the fidelity protocol](../../../../benchmarks/qwen4-fidelity.md). The prompts are those of `texts.json`. With `--against` it compares the captured rows and the row of the head with the folder that [the reference](REFERENCE.md#records) wrote for the same sequences with `--key-values int8`. It prints the median and the largest error of each text, the token of the largest, and the first token above 5%. An error that jumps from one block to the next marks a wrong kernel. Without `--seed`, `generate` takes the best token each time.
+
+`time` reads a text up to `--from` and times the `--steps` tokens after it. In the case `text` the text goes on. In `repeated` its last four tokens come again and again, so their experts are in memory. Each line has the medians of a visit in milliseconds.
+
+| Column | Content |
+| --- | --- |
+| `total` | From the call to the result |
+| `device` | From the start of the first command to the end of the last |
+| `empty` | The part of `device` without a command |
+| `encode` | Until the last command was committed |
+| `fetch` | The read of the n-gram rows |
+| `reads`, `waits` | Mean experts read in a step, and mean blocks that waited for one |
+| `total mean` | The mean of `total` |
+
+`one` and `again` are the same form, so their difference is the noise. A line that begins with `#` gives the dispatches of a step, or the time of a part when each runs in a command of its own. The parts add up to more than a step.
+
 ## Measure the memory plan
 
 [The hold](examples/hold_memory/main.rs) loads the model, allocates every part of the plan, fills the expert store from the file and reads it on the device once a second. It prints the footprint, the memory pressure and the swap, and stops when swap grows or the footprint passes the plan.

@@ -1,5 +1,6 @@
 use super::run::number;
 use lwie_qwen4_metal::engine::{Engine, Form, Part, Stepped};
+use lwie_qwen4_metal::metal::Times;
 use std::collections::BTreeMap;
 use std::error::Error;
 use std::io;
@@ -88,7 +89,9 @@ pub fn run(engine: &mut Engine, texts: &[Vec<u32>], arguments: &[String]) -> Res
     println!("case\tvisit\tarm\ttotal\tdevice\tempty\tencode\tfetch\treads\twaits\ttotal mean");
     for (case, text) in [("repeated", &repeated), ("text", &code)] {
         // Brings the store to the state that every visit starts from.
-        visit(engine, best, text, steps)?;
+        let last = visit(engine, best, text, steps)?.pop().expect("a visit has a step");
+        let count = |part: fn(&Times) -> usize| last.times.iter().map(part).sum::<usize>();
+        println!("# {case}\t{} commands, {} dispatches, {} barriers", last.times.len(), count(|one| one.dispatches), count(|one| one.barriers));
         for round in 0..visits {
             let mut order: Vec<_> = arms.iter().collect();
             if round % 2 == 1 {

@@ -1,6 +1,6 @@
 //! Runs the engine by plain steps, one token after another.
 //!
-//!     cargo run --release --example plain_step -- MODEL score SEQUENCES FOLDER --prompts 125,90,120,103 [--against FOLDER]
+//!     cargo run --release --example plain_step -- MODEL score SEQUENCES FOLDER --prompts 49,38,42,43 [--against FOLDER]
 //!     cargo run --release --example plain_step -- MODEL generate SEQUENCES COUNT [--seed N]
 //!     cargo run --release --example plain_step -- MODEL time SEQUENCES [--line 0] [--from 850] [--steps 200] [--visits 2]
 //!
