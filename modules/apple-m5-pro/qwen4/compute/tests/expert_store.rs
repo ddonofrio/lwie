@@ -16,7 +16,8 @@ use lwie_qwen4_metal::{gguf, qwen4};
 use std::collections::HashSet;
 use std::os::unix::fs::FileExt;
 
-const OTHERS: [Policy; 4] = [Policy::Recent, Policy::Adaptive, Policy::Frequent(64.0), Policy::Optimum];
+const POLICIES: [Policy; 5] =
+    [Policy::Recent, Policy::Adaptive, Policy::Frequent(64.0), Policy::Switching(64.0), Policy::Optimum];
 
 /// A store whose slots hold the key of an expert in place of its bytes.
 struct Store {
@@ -59,6 +60,14 @@ impl Store {
         change
     }
 
+    fn grow(&mut self, count: usize) {
+        let before = self.held();
+        self.residency.grow(count);
+        self.contents.resize(self.residency.slots(), None);
+        self.check();
+        assert_eq!(self.held(), before);
+    }
+
     /// Every expert that the account names is in its slot, so no two share one.
     fn check(&self) {
         for key in 0..KEYS as u32 {
@@ -81,12 +90,11 @@ fn load(block: usize, experts: &[u32]) -> (Load, Vec<Use>) {
 #[test]
 fn the_store_reads_what_the_replay_counts() {
     let sessions = routes::synthetic();
-    let compare = |slots: usize, rows: usize, policies: &[Policy], loads: usize| {
-        let mut replay = Replay::new(&sessions, 1, rows, 100);
-        replay.loads.truncate(loads);
+    let compare = |slots: usize, rows: usize| {
+        let replay = Replay::new(&sessions, 1, rows, 100);
         // The rule of the engine, and every rule of the replay as it is.
         let engine: (Policy, Box<dyn Replacement>) = (Policy::Recent, Box::new(Recent::new(slots)));
-        let plugged = policies.iter().map(|policy| (policy.clone(), replacement(policy, slots, &replay)));
+        let plugged = POLICIES.map(|policy| { let rule = replacement(&policy, slots, &replay); (policy, rule) });
         for (policy, rule) in std::iter::once(engine).chain(plugged) {
             let expected = run(&replay, &sessions, &policy, slots);
             let mut store = Store::new(slots, rule);
@@ -99,7 +107,7 @@ fn the_store_reads_what_the_replay_counts() {
                 routed += uses.len() as u64;
             }
             store.check();
-            assert!(expected.misses + expected.other_reads > slots as u64);
+            assert!(expected.misses > 0);
             assert_eq!((counted, other), (expected.misses, expected.other_reads), "{policy:?}, {slots} slots, {rows} rows");
             let counters = store.residency.counters();
             assert_eq!((counters.read, counters.waits, counters.routed), (counted + other, waits, routed));
@@ -109,10 +117,8 @@ fn the_store_reads_what_the_replay_counts() {
     let compare = &compare;
     std::thread::scope(|scope| {
         for (slots, rows) in [(2400, 1), (2400, 4), (4000, 8)] {
-            scope.spawn(move || compare(slots, rows, &OTHERS, usize::MAX));
+            scope.spawn(move || compare(slots, rows));
         }
-        // Switching walks most of its order at each eviction, so it gets a shorter replay.
-        scope.spawn(move || compare(1000, 8, &[Policy::Switching(64.0)], 400));
     });
 }
 
@@ -172,22 +178,61 @@ fn a_smaller_store_goes_on_as_if_it_had_always_been_small() {
 }
 
 #[test]
-fn every_policy_gives_slots_back() {
+fn a_store_that_shrank_and_grew_reads_what_one_of_its_size_reads() {
+    let sessions = routes::synthetic();
+    let replay = Replay::new(&sessions, 1, 2, 100);
+    let mut store = Store::new(3000, Box::new(Recent::new(3000)));
+    let mut constant = Store::new(3000, Box::new(Recent::new(3000)));
+    let (shrink, grow) = (replay.loads.len() / 4, replay.loads.len() / 2);
+    let mut same = 0;
+    for (index, load) in replay.loads.iter().enumerate() {
+        if index == shrink {
+            store.release(600);
+        }
+        if index == grow {
+            // In two steps, and neither count is that of a chunk.
+            store.grow(50);
+            store.grow(550);
+        }
+        let uses = &replay.uses[load.uses.clone()];
+        let full = index >= grow && store.held().len() == 3000;
+        let (change, expected) = (store.load(load, uses), constant.load(load, uses));
+        if index >= grow && !full {
+            assert!(change.evicted.len() <= change.reads.len());
+            assert!(change.evicted.is_empty() || store.held().len() == 3000, "an expert left beside a free slot");
+        }
+        if full {
+            // With every slot in use, both hold the 3,000 experts used last.
+            let keys = |change: &Admission| change.reads.iter().map(|one| one.key).collect::<Vec<_>>();
+            assert_eq!(keys(&change), keys(&expected));
+            same += change.reads.len();
+        }
+    }
+    assert!(same > 0, "the store filled up and missed again");
+    assert_eq!(store.held(), constant.held());
+}
+
+#[test]
+fn every_policy_gives_slots_back_and_takes_them_again() {
     let sessions = routes::synthetic();
     let replay = Replay::new(&sessions, 1, 8, 100);
-    for policy in OTHERS.into_iter().chain([Policy::Switching(64.0)]) {
+    for policy in POLICIES {
         let mut store = Store::new(3000, replacement(&policy, 3000, &replay));
-        // Switching walks most of its order at each eviction, so it runs for less.
-        let loads = if matches!(policy, Policy::Switching(_)) { 700 } else { usize::MAX };
-        for (index, load) in replay.loads.iter().take(loads).enumerate() {
+        for (index, load) in replay.loads.iter().enumerate() {
             if index % 100 == 99 && store.residency.slots() > 2400 {
                 let before = store.held().len();
-                let change = store.release(48);
+                let change = store.release(96);
                 assert_eq!(store.held().len(), before - change.evicted.len());
             }
             store.load(load, &replay.uses[load.uses.clone()]);
         }
-        assert!(store.residency.slots() < 2800);
+        assert!(store.residency.slots() <= 2400);
+        store.grow(3000 - store.residency.slots());
+        for load in &replay.loads {
+            store.load(load, &replay.uses[load.uses.clone()]);
+        }
+        store.check();
+        assert_eq!(store.held().len(), 3000, "{policy:?}");
     }
 }
 

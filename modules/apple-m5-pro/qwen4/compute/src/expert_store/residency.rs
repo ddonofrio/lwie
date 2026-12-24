@@ -177,6 +177,18 @@ impl Residency {
         change
     }
 
+    /// Has `count` more slots from now on, all of them free. The experts that
+    /// miss next take them, and nothing leaves while one is free.
+    pub fn grow(&mut self, count: usize) {
+        let first = self.slots as u32;
+        self.slots += count;
+        assert!(self.slots <= KEYS, "there are {KEYS} experts");
+        let mut evicted = Vec::new();
+        self.policy.resize(self.slots, &mut evicted);
+        assert!(evicted.is_empty(), "no expert leaves a store that grows");
+        self.free.extend((first..self.slots as u32).rev());
+    }
+
     fn leave(&mut self, keys: &[u32]) {
         for &key in keys {
             self.free.push(std::mem::replace(&mut self.slot_of[key as usize], ABSENT));

@@ -35,6 +35,8 @@ A slot holds one expert in the [`tiles` layout](expert-pass.md#layouts). 32 slot
 
 `begin`, `read_staged`, `encode_staged` and `publish` are the same steps apart, for a pass that converts in its own command. Every load goes through the store in the order of the pass, also one that misses nothing, because replacement counts its uses. Such a load changes no slot and no table entry, so the host can account for it later than the device runs it. It has to do so before the next load that misses.
 
+When a load misses an expert, no running command may use the store: neither the table nor an expert that the load does not name. This is simple and it rules something out. The missing experts of a block cannot be converted while the block before still runs, unless a later change proves which slots that block uses.
+
 A read that fails leaves its expert absent, and the next load that uses it reads it again.
 
 **Reads.** An expert is one span in each of three tensors of the first file. Each span is widened to whole pages, because an uncached read goes straight to memory only then. The defaults, 8 threads beside the caller and pieces of 512 KiB, wait for a measurement.
@@ -43,11 +45,15 @@ A read that fails leaves its expert absent, and the next load that uses it reads
 
 ## Replacement
 
-The default is `Recent`: the expert used longest ago leaves. A policy is a [`Replacement`](compute/src/expert_store/replacement.rs) and knows keys only. The [offline replay](routing.md) uses the same trait, so `routing::store::replacement` gives any of its policies to the store. `Fixed` runs in a replay only, because it gives no slot to an absent expert. `Switching` searches most of its order at each eviction and needs a faster search before an engine uses it.
+The default is `Recent`: the expert used longest ago leaves. A policy is a [`Replacement`](compute/src/expert_store/replacement.rs) and knows keys only. The [offline replay](routing.md) uses the same trait, so `routing::store::replacement` gives any of its policies to the store. `Fixed` runs in a replay only, because it gives no slot to an absent expert. `Switching` read the fewest experts of the policies that an engine can run, and waits for the [clean test](routing.md#policies) that its design needs.
 
-## Giving memory back
+## Giving memory back and taking it again
 
-`release_chunk` frees the last chunk. The experts that replacement would take first leave, the others of that chunk move to their slots, and the memory returns to the system. No command may use the store meanwhile. The store keeps at least 256 slots. It does not grow again yet.
+`release_chunk` frees the last chunk. The experts that replacement would take first leave, the others of that chunk move to their slots, and the memory returns to the system. No command may use the store meanwhile. A view that `expert()` gave keeps its chunk alive. The store keeps at least 256 slots.
+
+`grow(slots)` takes memory until the store has that many slots, 10,240 at most, and returns the bytes added. No command may use the store meanwhile. The new slots are empty: nothing reads experts into them, the next ones that miss take them, and no expert leaves while a slot is free. A slot's number gives its chunk, so a last chunk with fewer than 32 slots is copied to a larger buffer before another follows it. Both exist for a moment, 53 MB at most, and a view of that chunk that `expert()` gave earlier keeps the old memory. The copy happens only when the store has a partial last chunk, so shrinking first by that chunk and growing back copies nothing. The buffers of `table()` and `chunks()` stay the same.
+
+With `Recent`, a store that shrank and grew reads what a store of its final size reads, from the load that fills its last slot on.
 
 ## Counters
 

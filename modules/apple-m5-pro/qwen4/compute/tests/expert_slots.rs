@@ -44,7 +44,9 @@ fn the_device_finds_every_expert_in_tiles() {
     let mut keys = vec![0, 39 * 256 + 1];
     keys.extend((0..=STAGED as u32 + 1).map(|index| 39 * 256 + 255 - index * 7));
     let mut stored = HashMap::new();
-    for &key in &keys {
+    // These come after the store grew.
+    let more = [241, 248, 255].map(|expert| 38 * 256 + expert);
+    for &key in keys.iter().chain(&more) {
         let bytes = expert(key);
         let layer = &bound.trunk.layers[key as usize / 256].experts;
         let mut start = 0;
@@ -102,5 +104,25 @@ fn the_device_finds_every_expert_in_tiles() {
         assert!(store.release_chunk().is_err());
         assert_eq!(store.chunks().read::<u64>(8, 2), [0, 0]);
     }
+    check(&store, &used);
+
+    // The store is full, so the next experts take the new slots.
+    let more_uses: Vec<_> = more.iter().map(|&key| Use { key, rows: 1 }).collect();
+    let load = Load { uses: 0..more.len(), block: 38, ..load };
+    // SAFETY: as above.
+    unsafe {
+        assert!(store.grow(255).is_err());
+        assert_eq!(store.grow(256).unwrap(), 0);
+        assert_eq!(store.grow(261).unwrap(), 5 * SLOT);
+        let replaced = store.counters().replaced;
+        assert_eq!(store.serve(&load, &more_uses).unwrap().each.len(), 3);
+        check(&store, &more);
+        // The chunk of five slots becomes a whole one, and another follows it.
+        assert_eq!(store.grow(300).unwrap(), 39 * SLOT);
+        assert_eq!((store.slots(), store.counters().replaced), (300, replaced));
+        let addresses = store.chunks().read::<u64>(8, 3);
+        assert!(addresses[0] != 0 && addresses[1] != 0 && addresses[2] == 0);
+    }
+    check(&store, &more);
     check(&store, &used);
 }

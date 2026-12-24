@@ -322,9 +322,15 @@ impl View {
 
     /// Where kernels see the first byte. A kernel can read an address from a
     /// buffer in place of a bound view. The memory is resident while a view
-    /// lives. Metal does not see such a use: between commands that share the
-    /// bytes, the caller waits or binds something else that the first one writes.
+    /// lives, because the queue has a residency set, and without one this fails.
+    /// Metal does not see such a use: between commands that share the bytes, the
+    /// caller waits or binds something else that the first one writes.
     pub fn address(&self) -> io::Result<u64> {
+        let mut resident = false;
+        self.buffer.0.device.with_residency(|_| resident = true);
+        if !resident {
+            return Err(io::Error::new(io::ErrorKind::Unsupported, "The system keeps no buffer resident for a queue"));
+        }
         // SAFETY: the buffer is live.
         match unsafe { lwie_qwen4_address(self.buffer.0.object.0) } {
             0 => Err(io::Error::new(io::ErrorKind::Unsupported, "The system gives no address for a buffer")),
