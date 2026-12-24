@@ -4,6 +4,9 @@
 //! system's file cache in one piece only when it starts and ends on pages, in
 //! the file and in memory. So each span is widened to whole pages, and its
 //! bytes start inside the first one.
+//!
+//! A read is needed or it is a guess. While a needed one is open, no thread
+//! starts another piece of a guess.
 
 use crate::files::ModelFiles;
 use crate::gguf::{Directory, Tensor};
@@ -33,6 +36,12 @@ pub type Place = [usize; 3];
 
 /// Takes the index of an expert that has arrived.
 pub type Arrived = Box<dyn Fn(usize) + Send + Sync>;
+
+/// The most threads that read guesses at once, as in Splash (`ExpertStore.cpp:46`).
+const GUESSING: usize = 4;
+
+/// Takes the result of a guess, on the thread that ends it.
+pub type Ended = Box<dyn FnOnce(io::Result<()>) + Send>;
 
 /// How a request is divided. The defaults have not been measured yet.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -108,8 +117,74 @@ impl ExpertFiles {
     /// # Safety
     /// As for `read`, but others may use the room of an expert that has arrived.
     pub unsafe fn read_each(&self, keys: &[u32], room: *mut u8, arrived: Arrived) -> io::Result<Vec<Duration>> {
-        assert_eq!(room as usize % PAGE, 0, "a room starts on a page");
         let start = Instant::now();
+        // SAFETY: the caller has the rooms.
+        let pieces = unsafe { self.pieces(keys, room) };
+        let mut left = vec![0; keys.len()];
+        pieces.iter().for_each(|piece| left[piece.expert] += 1);
+        let ends = Arc::new(left.into_iter().map(|left| (AtomicUsize::new(left), Mutex::new(Duration::ZERO))).collect::<Vec<_>>());
+        let (source, marks) = (self.source.clone(), ends.clone());
+        let count = pieces.len();
+        self.readers.run(count, Box::new(move |index| {
+            let piece = &pieces[index];
+            // SAFETY: the pieces do not overlap, and `run` returns after the last one.
+            unsafe { source.read(piece)? };
+            let (left, time) = &marks[piece.expert];
+            if left.fetch_sub(1, Ordering::AcqRel) == 1 {
+                *lock(time) = start.elapsed();
+                arrived(piece.expert);
+            }
+            Ok(())
+        }))?;
+        Ok(ends.iter().map(|(_, time)| *lock(time)).collect())
+    }
+
+    /// Starts to read an expert that nobody has asked for into a room of
+    /// `STAGE_BYTES`, and returns at once. `ended` gets the result. `owner` keeps
+    /// the memory until the last piece has ended. Without threads of its own the
+    /// store reads no guess and returns none.
+    ///
+    /// # Safety
+    /// `room` starts on a page of the memory of `owner` and has the bytes. Nothing
+    /// else uses it before `ended`.
+    pub unsafe fn guess(&self, key: u32, room: *mut u8, owner: Box<dyn Send + Sync>, ended: Ended) -> Option<Guessed> {
+        if self.readers.threads.is_empty() {
+            return None;
+        }
+        // SAFETY: the caller's promise.
+        let pieces = unsafe { self.pieces(&[key], room) };
+        let source = self.source.clone();
+        let batch = Arc::new(Batch::new(pieces.len(), Box::new(move |index| {
+            let _alive = &owner;
+            // SAFETY: the pieces do not overlap, and `owner` has the memory.
+            unsafe { source.read(&pieces[index]) }
+        }), Some(ended)));
+        self.readers.shared.guess(batch.clone());
+        Some(Guessed(batch))
+    }
+
+    /// Makes the rest of a guess a needed read.
+    pub fn need(&self, guess: &Guessed) {
+        self.readers.shared.need(&guess.0);
+    }
+
+    /// Reads no other piece of a guess, unless it became a needed read. It ends
+    /// with an error if a piece is left out.
+    pub fn stop(&self, guess: &Guessed) {
+        self.readers.shared.stop(&guess.0);
+    }
+
+    /// For needed reads that do not go through these threads.
+    pub fn gate(&self) -> Gate {
+        Gate(self.readers.shared.clone())
+    }
+
+    /// The reads that bring each expert into its own room.
+    ///
+    /// # Safety
+    /// `room` has the bytes of all the rooms.
+    unsafe fn pieces(&self, keys: &[u32], room: *mut u8) -> Vec<Piece> {
+        assert_eq!(room as usize % PAGE, 0, "a room starts on a page");
         let mut pieces = Vec::new();
         for (index, &key) in keys.iter().enumerate() {
             for (matrix, first) in STARTS.into_iter().enumerate() {
@@ -131,24 +206,7 @@ impl ExpertFiles {
                 }
             }
         }
-        let mut left = vec![0; keys.len()];
-        pieces.iter().for_each(|piece| left[piece.expert] += 1);
-        let ends = Arc::new(left.into_iter().map(|left| (AtomicUsize::new(left), Mutex::new(Duration::ZERO))).collect::<Vec<_>>());
-        let (source, marks) = (self.source.clone(), ends.clone());
-        let count = pieces.len();
-        self.readers.run(count, Box::new(move |index| {
-            let piece = &pieces[index];
-            // SAFETY: the pieces do not overlap, and `run` returns after the last one.
-            let output = unsafe { std::slice::from_raw_parts_mut(piece.to.0, piece.length) };
-            source.files.read_pages(piece.part, piece.offset, output, piece.needed)?;
-            let (left, time) = &marks[piece.expert];
-            if left.fetch_sub(1, Ordering::AcqRel) == 1 {
-                *lock(time) = start.elapsed();
-                arrived(piece.expert);
-            }
-            Ok(())
-        }))?;
-        Ok(ends.iter().map(|(_, time)| *lock(time)).collect())
+        pieces
     }
 }
 
@@ -157,6 +215,38 @@ impl Source {
     fn offset(&self, key: u32, matrix: usize) -> u64 {
         let (block, expert) = (key as usize / EXPERTS as usize, u64::from(key) % EXPERTS);
         self.tensors[block][matrix].offset + expert * SIZES[matrix] as u64
+    }
+
+    /// # Safety
+    /// The memory of the piece is there, and nothing else uses it.
+    unsafe fn read(&self, piece: &Piece) -> io::Result<()> {
+        // SAFETY: the caller's promise.
+        let output = unsafe { std::slice::from_raw_parts_mut(piece.to.0, piece.length) };
+        self.files.read_pages(piece.part, piece.offset, output, piece.needed)
+    }
+}
+
+/// A guess that is being read, or has been.
+#[derive(Clone)]
+pub struct Guessed(Arc<Batch>);
+
+/// Keeps the threads from new pieces of guesses.
+#[derive(Clone)]
+pub struct Gate(Arc<Shared>);
+
+/// Until this drops, no thread starts a piece of a guess.
+pub struct Closed(Arc<Shared>);
+
+impl Gate {
+    pub fn close(&self) -> Closed {
+        lock(&self.0.queue).open += 1;
+        Closed(self.0.clone())
+    }
+}
+
+impl Drop for Closed {
+    fn drop(&mut self) {
+        self.0.end_needed();
     }
 }
 
@@ -186,11 +276,23 @@ struct Batch {
     /// The tasks that have ended, and the first error.
     ended: Mutex<(usize, Option<io::Error>)>,
     all_ended: Condvar,
+    /// Of a guess, until it has ended.
+    result: Mutex<Option<Ended>>,
 }
 
 impl Batch {
-    /// Runs tasks until none is left to take.
-    fn work(&self) {
+    fn new(count: usize, task: Task, result: Option<Ended>) -> Self {
+        Self {
+            count, next: AtomicUsize::new(0), task, ended: Mutex::new((0, None)), all_ended: Condvar::new(), result: Mutex::new(result),
+        }
+    }
+
+    fn has_more(&self) -> bool {
+        self.next.load(Ordering::Relaxed) < self.count
+    }
+
+    /// Runs tasks until none is left to take. Whether this ended the last one.
+    fn work(&self) -> bool {
         let mut done = 0;
         let mut error = None;
         loop {
@@ -198,31 +300,58 @@ impl Batch {
             if index >= self.count {
                 break;
             }
-            // A task that panics has ended too, or `run` would wait for it for ever.
-            let result = catch_unwind(AssertUnwindSafe(|| (self.task)(index)))
-                .unwrap_or_else(|_| Err(io::Error::other("A task of the expert readers panicked")));
-            if let Err(failure) = result {
+            if let Err(failure) = self.run(index) {
                 error.get_or_insert(failure);
             }
             done += 1;
         }
-        if done > 0 {
-            let mut ended = lock(&self.ended);
-            ended.0 += done;
-            if ended.1.is_none() {
-                ended.1 = error;
-            }
-            if ended.0 == self.count {
-                self.all_ended.notify_all();
-            }
+        self.end(done, error)
+    }
+
+    fn run(&self, index: usize) -> io::Result<()> {
+        // A task that panics has ended too, or `run` would wait for it for ever.
+        catch_unwind(AssertUnwindSafe(|| (self.task)(index)))
+            .unwrap_or_else(|_| Err(io::Error::other("A task of the expert readers panicked")))
+    }
+
+    /// Counts tasks that have ended. Whether the last one is among them.
+    fn end(&self, done: usize, error: Option<io::Error>) -> bool {
+        if done == 0 {
+            return false;
         }
+        let mut ended = lock(&self.ended);
+        ended.0 += done;
+        if ended.1.is_none() {
+            ended.1 = error;
+        }
+        let last = ended.0 == self.count;
+        if last {
+            self.all_ended.notify_all();
+        }
+        last
     }
 }
 
 #[derive(Default)]
 struct Queue {
+    /// Needed reads with tasks left.
     batches: VecDeque<Arc<Batch>>,
+    /// Guesses that have not ended.
+    guesses: VecDeque<Arc<Batch>>,
+    /// Guesses that became needed and have not ended.
+    needed: Vec<Arc<Batch>>,
+    /// Needed reads that have not ended, and closed gates.
+    open: usize,
+    /// Threads that read a piece of a guess.
+    guessing: usize,
     stopping: bool,
+}
+
+/// What a thread does next.
+enum Job {
+    Needed(Arc<Batch>),
+    /// One task of a guess, already taken.
+    Guess(Arc<Batch>, usize),
 }
 
 #[derive(Default)]
@@ -242,7 +371,7 @@ impl Readers {
         let mut readers = Self { shared: Arc::default(), threads: Vec::new() };
         for _ in 0..threads {
             let shared = readers.shared.clone();
-            let work = move || while let Some(batch) = shared.next() { batch.work() };
+            let work = move || while let Some(job) = shared.next() { shared.work(&job) };
             readers.threads.push(std::thread::Builder::new().name("lwie-expert-reader".into()).spawn(work)?);
         }
         Ok(readers)
@@ -254,13 +383,15 @@ impl Readers {
         if count == 0 {
             return Ok(());
         }
-        let batch = Arc::new(Batch {
-            count, next: AtomicUsize::new(0), task, ended: Mutex::new((0, None)), all_ended: Condvar::new(),
-        });
+        let batch = Arc::new(Batch::new(count, task, None));
         let helpers = self.threads.len().min(count - 1);
-        if helpers > 0 {
-            lock(&self.shared.queue).batches.push_back(batch.clone());
-            (0..helpers).for_each(|_| self.shared.wake.notify_one());
+        {
+            let mut queue = lock(&self.shared.queue);
+            queue.open += 1;
+            if helpers > 0 {
+                queue.batches.push_back(batch.clone());
+                (0..helpers).for_each(|_| self.shared.wake.notify_one());
+            }
         }
         batch.work();
         let mut ended = lock(&batch.ended);
@@ -269,30 +400,112 @@ impl Readers {
         }
         // Nothing of the task stays behind.
         lock(&self.shared.queue).batches.retain(|other| !Arc::ptr_eq(other, &batch));
+        self.shared.end_needed();
         ended.1.take().map_or(Ok(()), Err)
     }
 }
 
 impl Shared {
-    /// The oldest batch with tasks left, or none when the readers stop.
-    fn next(&self) -> Option<Arc<Batch>> {
+    /// The oldest needed read with tasks left. Without an open one, a task of the
+    /// oldest guess. None when the readers stop.
+    fn next(&self) -> Option<Job> {
         let mut queue = lock(&self.queue);
         loop {
-            queue.batches.retain(|batch| batch.next.load(Ordering::Relaxed) < batch.count);
+            queue.batches.retain(|batch| batch.has_more());
             if let Some(batch) = queue.batches.front() {
-                return Some(batch.clone());
+                return Some(Job::Needed(batch.clone()));
             }
             if queue.stopping {
                 return None;
             }
+            if queue.open == 0 && queue.guessing < GUESSING {
+                // Only the holder of the queue takes tasks of a guess.
+                if let Some(batch) = queue.guesses.iter().find(|batch| batch.has_more()).cloned() {
+                    queue.guessing += 1;
+                    let index = batch.next.fetch_add(1, Ordering::Relaxed);
+                    return Some(Job::Guess(batch, index));
+                }
+            }
             queue = self.wake.wait(queue).unwrap_or_else(|poisoned| poisoned.into_inner());
+        }
+    }
+
+    fn work(&self, job: &Job) {
+        let (batch, last) = match job {
+            Job::Needed(batch) => (batch, batch.work()),
+            Job::Guess(batch, index) => {
+                let result = batch.run(*index);
+                lock(&self.queue).guessing -= 1;
+                (batch, batch.end(1, result.err()))
+            }
+        };
+        if last {
+            self.end_guess(batch);
+        }
+    }
+
+    fn guess(&self, batch: Arc<Batch>) {
+        lock(&self.queue).guesses.push_back(batch);
+        (0..GUESSING).for_each(|_| self.wake.notify_one());
+    }
+
+    fn need(&self, batch: &Arc<Batch>) {
+        let mut queue = lock(&self.queue);
+        let Some(at) = queue.guesses.iter().position(|other| Arc::ptr_eq(other, batch)) else { return };
+        let batch = queue.guesses.remove(at).expect("it was found");
+        queue.needed.push(batch.clone());
+        queue.batches.push_back(batch);
+        queue.open += 1;
+        self.wake.notify_all();
+    }
+
+    fn stop(&self, batch: &Arc<Batch>) {
+        let left = {
+            let mut queue = lock(&self.queue);
+            let Some(at) = queue.guesses.iter().position(|other| Arc::ptr_eq(other, batch)) else { return };
+            queue.guesses.remove(at);
+            batch.count - batch.next.swap(batch.count, Ordering::Relaxed).min(batch.count)
+        };
+        if batch.end(left, Some(io::Error::other("The guess was given up"))) {
+            self.end_guess(batch);
+        }
+    }
+
+    /// Gives the result of a batch whose last task has ended, if it is a guess.
+    fn end_guess(&self, batch: &Arc<Batch>) {
+        let Some(result) = lock(&batch.result).take() else { return };
+        let own = |other: &Arc<Batch>| Arc::ptr_eq(other, batch);
+        let needed = {
+            let mut queue = lock(&self.queue);
+            queue.guesses.retain(|other| !own(other));
+            let at = queue.needed.iter().position(own);
+            at.map(|at| queue.needed.swap_remove(at)).is_some()
+        };
+        result(lock(&batch.ended).1.take().map_or(Ok(()), Err));
+        if needed {
+            self.end_needed();
+        }
+    }
+
+    /// A needed read has ended or a gate has opened.
+    fn end_needed(&self) {
+        let mut queue = lock(&self.queue);
+        queue.open -= 1;
+        if queue.open == 0 && !queue.guesses.is_empty() {
+            self.wake.notify_all();
         }
     }
 }
 
 impl Drop for Readers {
     fn drop(&mut self) {
-        lock(&self.shared.queue).stopping = true;
+        let guesses = {
+            let mut queue = lock(&self.shared.queue);
+            queue.stopping = true;
+            queue.guesses.clone()
+        };
+        // Whoever waits for one of them gets an answer.
+        guesses.iter().for_each(|batch| self.shared.stop(batch));
         self.shared.wake.notify_all();
         for thread in self.threads.drain(..) {
             // A task never unwinds into its thread.
