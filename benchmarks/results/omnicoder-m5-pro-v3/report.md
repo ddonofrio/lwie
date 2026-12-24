@@ -14,8 +14,8 @@ These results use the first visit of each loaded coding request with MTP enabled
 - **110K × 1.** The request took 243.484 s in llama.cpp and 147.773 s in LWIE 0.5.0-alpha. Generation ran at 41.30 and 54.10 tokens/s.
 - **Two concurrent 50K prompts.** Aggregate generation ran at 75.00 tokens/s in llama.cpp and 70.20 tokens/s in LWIE 0.5.0-alpha.
 - **Eight concurrent 10K prompts.** Aggregate generation ran at 197.51 tokens/s in llama.cpp and 87.06 tokens/s in LWIE 0.5.0-alpha.
-- **10K × 1, ordinary load against v0.0.1.** Request time changed by -61.2% and generation speed by +288.5%. [Every length](#compared-with-v001)
-- **110K × 1, ordinary load against v0.0.1.** Request time changed by -25.7% and generation speed by +209.8%. [Every length](#compared-with-v001)
+- **10K × 1, ordinary load against v0.0.1 in the same rounds.** Request time changed by -60.9% and generation speed by +282.9%. [Same rounds](#same-rounds)
+- **100K × 1, ordinary load against v0.0.1 in the same rounds.** Request time changed by -22.5% and generation speed by +208.1%. [Same rounds](#same-rounds)
 - **100K × 1, fixed-depth MTP against v0.0.1.** Generation is slower: 56.58 tokens/s against 72.32 for v0.0.1 in the same rounds. The likely cause is that the current version leaves out the matrix attention reader when a prediction head is loaded, which keeps outputs equal to plain steps. No run isolates it. [Journal](../../../.agents/investigations/stock-02.md)
 
 ## Scope
@@ -466,7 +466,24 @@ At 100,000 input tokens and one request, LWIE 0.0.1 gives 923.69 tokens/s and LW
 
 ## Compared with v0.0.1
 
-LWIE 0.5.0-alpha against LWIE 0.0.1. Request time falls when the change is negative. The rates rise when it is positive. v0.0.1 supplies its published values, and the [control points](#control-points) check them on today's machine.
+LWIE 0.5.0-alpha against LWIE 0.0.1. Request time falls when the change is negative. The rates rise when it is positive. v0.0.1 supplies its published values, except in the first table. The [control points](#control-points) check them on today's machine.
+
+### Same rounds
+
+Both versions ran in these rounds at the control points, so the machine conditions are equal. First use. Prefer these changes to the ones against published values, which also contain the change of the machine.
+
+| Input × lanes | Comparison | 0.0.1 request (s) | 0.5.0-alpha request (s) | Request time | Prefill | Generation |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| 10K × 1 | Ordinary load | 39.89 | 15.59 | -60.9% | +6.3% | +282.9% |
+| 10K × 1 | Same settings, MTP off | 39.89 | 39.54 | -0.9% | +4.1% | +0.1% |
+| 10K × 1 | Same settings, MTP on | 18.91 | 19.19 | +1.5% | +3.2% | -4.3% |
+| 100K × 1 | Ordinary load | 146.03 | 113.14 | -22.5% | +3.0% | +208.1% |
+| 100K × 1 | Same settings, MTP off | 146.03 | 142.18 | -2.6% | +3.9% | +0.0% |
+| 100K × 1 | Same settings, MTP on | 128.22 | 128.92 | +0.5% | +2.9% | -21.8% |
+| 50K × 2 | Same settings, MTP off | 129.07 | 125.71 | -2.6% | +4.1% | +0.1% |
+| 50K × 2 | Same settings, MTP on | 112.63 | 110.58 | -1.8% | +6.3% | -10.8% |
+| 10K × 8 | Same settings, MTP off | 122.12 | 119.94 | -1.8% | +3.3% | +0.5% |
+| 10K × 8 | Same settings, MTP on | 151.96 | 150.74 | -0.8% | +4.3% | -1.3% |
 
 ### Ordinary load
 

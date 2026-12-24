@@ -15,7 +15,7 @@ from unittest.mock import patch
 
 import run
 from analyze import Index, summarize_all
-from publish import replace_section, shift
+from publish import replace_section, same_change, shift
 from rehearse import FASTER, SOURCES, build
 from study import (CANDIDATE, CONTROLS, PAST, REPEATED, ROUNDS, SERVED, SPARES, STOCK, STUDIES, Study, groups,
                    process_count, repeated, round_events)
@@ -177,6 +177,9 @@ class Values(unittest.TestCase):
     def test_known_speedup_is_recovered(self):
         change = Index(self.summary).change("individual", SHORT, CANDIDATE, PAST, "total_ns")
         self.assertAlmostEqual(change, FASTER - 1, delta=0.01)
+
+    def test_same_rounds_recover_the_known_speedup(self):
+        self.assertAlmostEqual(same_change(self.summary, SHORT, "total_ns"), FASTER - 1, delta=0.01)
 
     def test_published_values_stay_unchanged(self):
         source = read(HOME / "results/omnicoder-m5-pro-v2/data/results/summary.json")["results"]

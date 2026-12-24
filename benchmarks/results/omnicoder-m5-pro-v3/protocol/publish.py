@@ -6,8 +6,8 @@ import shutil
 import tempfile
 from pathlib import Path
 
-from study import CANDIDATE, CONTROL_LIMITS, ID, PAST, ROUNDS, SERVED, STOCK, STUDIES, VISITS, Study
-from analyze import CHECKED, Index, generate, label, panels
+from study import CANDIDATE, CONTROL_LIMITS, CONTROLS, ID, PAST, ROUNDS, SERVED, STOCK, STUDIES, VISITS, Study
+from analyze import CHECKED, Index, generate, label, middle, panels
 from archive import pack, review, unpack
 from release import checksums, compress_records, inventory, restore_records
 from tools.metrics import require
@@ -174,10 +174,32 @@ def shift(summary, place):
                    "prefill and request time may come from this change. Generation speed passed every check.")
 
 
-def same_rounds(summary, case, metric):
-    """Fixed-depth MTP of both versions at a control point, measured in the same rounds."""
-    return [next(r["stats"][metric]["median"] for r in summary["results"] if r["source"] == "measured"
-                 and (r["case_id"], r["arm"], r["visit"]) == (case, arm + "-mtp", "first")) for arm in (PAST, CANDIDATE)]
+def same_rounds(summary, study, case, metric, arms):
+    """Values of both arms at a control point, measured in the same rounds on the first visit."""
+    owner = {SERVED: "served"}
+    found = {(r["owner"], r["case_id"], r["arm"], r["visit"]): r for r in summary["results"] if r["source"] == "measured"}
+    return [middle(found[owner.get(arm, study), case, arm, "first"], metric) for arm in arms]
+
+
+def same_change(summary, case, metric):
+    """Change of the ordinary load of each version at a single-request control point."""
+    old, new = same_rounds(summary, "individual", case, metric, (PAST, SERVED))
+    return new / old - 1
+
+
+def same_round_table(summary):
+    was, now = (summary["versions"][k] for k in (PAST, CANDIDATE))
+    rows = []
+    for study, names in CONTROLS.items():
+        for case in names:
+            pairs = [("Same settings, MTP off", PAST, CANDIDATE), ("Same settings, MTP on", PAST + "-mtp", CANDIDATE + "-mtp")]
+            if study == "individual":
+                pairs.insert(0, ("Ordinary load", PAST, SERVED))
+            for name, *arms in pairs:
+                values = {m: same_rounds(summary, study, case, m, arms) for m in ("total_ns", "prefill_tps", "generation_tps")}
+                rows.append([size(case), name, *(number(v / 1e9) for v in values["total_ns"]),
+                             *(percent(b / a - 1) for a, b in values.values())])
+    return table(["Input × lanes", "Comparison", f"{was} request (s)", f"{now} request (s)", "Request time", "Prefill", "Generation"], rows, 2)
 
 
 def takeaways(summary, index):
@@ -198,11 +220,11 @@ def takeaways(summary, index):
                                ("scale", "code-10000-1024-x8", "Eight concurrent 10K prompts")):
         a, b = pair(study, case, "generation_tps")
         lines.append(f"- **{title}.** Aggregate generation ran at {a} tokens/s in llama.cpp and {b} tokens/s in {now}.")
-    for case in (SWEEP[0], SWEEP[-1]):
-        x, y = (index.change("individual", case, SERVED, PAST, m) for m in ("total_ns", "generation_tps"))
-        lines.append(f"- **{size(case)}, ordinary load against v0.0.1.** Request time changed by {percent(x)} and "
-                     f"generation speed by {percent(y)}. [Every length](#compared-with-v001)")
-    a, b = same_rounds(summary, SWEEP[9], "generation_tps")
+    for case in CONTROLS["individual"]:
+        x, y = (same_change(summary, case, m) for m in ("total_ns", "generation_tps"))
+        lines.append(f"- **{size(case)}, ordinary load against v0.0.1 in the same rounds.** Request time changed by {percent(x)} and "
+                     f"generation speed by {percent(y)}. [Same rounds](#same-rounds)")
+    a, b = same_rounds(summary, "individual", SWEEP[9], "generation_tps", (PAST + "-mtp", CANDIDATE + "-mtp"))
     if b < a:
         lines.append(f"- **{size(SWEEP[9])}, fixed-depth MTP against v0.0.1.** Generation is slower: {number(b)} tokens/s against "
                      f"{number(a)} for v0.0.1 in the same rounds. The likely cause is that the current version leaves out the matrix "
@@ -280,7 +302,11 @@ def report(root):
             lines += table(["Input", "Visit", "Rounds", "Verifications", "Proposed", "Accepted", "Rejected", "Corrections", "Bonuses", "Accepted / proposed"], rows, 2)
 
     lines += ["## Compared with v0.0.1", "",
-              f"LWIE {now} against LWIE {was}. Request time falls when the change is negative. The rates rise when it is positive. v0.0.1 supplies its published values, and the [control points](#control-points) check them on today's machine.", "",
+              f"LWIE {now} against LWIE {was}. Request time falls when the change is negative. The rates rise when it is positive. v0.0.1 supplies its published values, except in the first table. The [control points](#control-points) check them on today's machine.", "",
+              "### Same rounds", "",
+              "Both versions ran in these rounds at the control points, so the machine conditions are equal. First use. Prefer these changes to the ones against published values, which also contain the change of the machine.", ""]
+    lines += same_round_table(summary)
+    lines += [
               "### Ordinary load", "",
               f"What an application gets without choosing options. v0.0.1 loaded the model alone. {now} finds the prediction head beside it, drafts at a depth it chooses and holds the head in memory. Prefix copies are off here, which changes the [shared prompt blocks](method.md#arms) of a default load.", ""]
     lines += changes(index, SERVED, PAST)
@@ -349,10 +375,11 @@ def front(root, where="benchmarks/results/omnicoder-m5-pro-v3"):
         base = f"{where}/data/results/figures/first/{output}"
         return [f"![{alt}]({base}.png)", "", f"{tag} · [CSV]({base}.csv) · [Report]({rep}#{section}) · [Full size]({base}.png)", ""]
 
+    served = f"A default LWIE load, which chooses its draft depth, took {seconds(SERVED)} s. "
     eight = [index.value("scale", "code-10000-1024-x8", a + "-mtp", "generation_tps") for a in (STOCK, CANDIDATE)]
     lines = ["## Performance", "",
              f"[Try a local model](#try-a-local-model) · [Full {now} report]({rep}) · [Data and reproduction](#benchmark-data-and-reproduction)", "",
-             f"**OmniCoder-9B Q8_0 on Apple M5 Pro, 24 GiB.** With multi-token prediction (MTP) enabled in both engines, a 10K coding request took **{seconds(CANDIDATE + '-mtp')} s in LWIE** and **{seconds(STOCK + '-mtp')} s in llama.cpp** from prompt processing through response completion. With MTP and [eight concurrent 10K requests]({rep}#scalability), LWIE generated {number(eight[1])} tokens/s in total and llama.cpp {number(eight[0])}.", "",
+             f"**OmniCoder-9B Q8_0 on Apple M5 Pro, 24 GiB.** With multi-token prediction (MTP) enabled in both engines, a 10K coding request took **{seconds(CANDIDATE + '-mtp')} s in LWIE** and **{seconds(STOCK + '-mtp')} s in llama.cpp** from prompt processing through response completion. {served}With MTP and [eight concurrent 10K requests]({rep}#scalability), LWIE generated {number(eight[1])} tokens/s in total and llama.cpp {number(eight[0])}.", "",
              f"The charts compare [LWIE {now} at {rev[CANDIDATE][:8]}](https://github.com/ddonofrio/lwie/commit/{rev[CANDIDATE]}) and [stock llama.cpp at {rev[STOCK][:8]}](https://github.com/ggml-org/llama.cpp/commit/{rev[STOCK]}) on the first request after loading. Each run used one sequence with 131,072 positions, a 10K–110K coding prompt and 1,024 greedy output tokens. Here, 1K means 1,000 formatted input tokens. LWIE points show the midpoint of {ROUNDS} rounds. The llama.cpp values were measured on {summary['published_dates'][0]}, with eight rounds at 10K and 20K and one at each longer prompt. " + (f"[Control runs]({rep}#control-points) confirmed that the machine still reproduces that day's results."
                 if summary["machine_unchanged"] else f"[Control runs]({rep}#control-points) found a difference. " + shift(summary, "readme")), ""]
     notes = {
@@ -375,9 +402,10 @@ def front(root, where="benchmarks/results/omnicoder-m5-pro-v3"):
             alt = f"{title} with MTP {name}. At 110K, " + " and ".join(
                 f"{r['label'].split(' · ')[0]} reached {quantity(r)}" for r in chosen) + "."
             lines += figure(output, alt, f"MTP {name}", section)
-    a, b = (index.change("individual", c, SERVED, PAST, "total_ns") for c in (SWEEP[0], SWEEP[-1]))
+    a, b = (same_change(summary, c, "total_ns") for c in CONTROLS["individual"])
     lines += [f"### Progress since v{was}", "",
-              f"Both versions run as an application loads them, without options. The full request time changed by {percent(a)} at 10K and {percent(b)} at 110K. [Every length and setting]({rep}#compared-with-v001)", ""]
+              f"Both versions run as an application loads them, without options. v{was} did not draft tokens by default, and {now} does when it finds a prediction head. In the same rounds, the full request time changed by {percent(a)} at 10K and {percent(b)} at 100K. [Same rounds]({rep}#same-rounds) · [Every length and setting]({rep}#compared-with-v001)", "",
+              f"The charts take v{was} from its published study. The machine changed since then, so part of the gain in requests per hour may come from that.", ""]
     for key, tag in (("generation", "Generation"), ("request", "Completed requests per hour")):
         output = f"compare-default-{key}"
         _, chosen, _ = largest(points(root, "first", output))
