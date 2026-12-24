@@ -32,6 +32,8 @@ pub enum Kind {
     Matrix,
     /// The choices of the module, with the scales computed once.
     Once,
+    /// The choices of the module, with the scales and the add in a dispatch before.
+    Given,
     /// Kernels that expect normed streams. This check has to fail.
     Unnormed,
 }
@@ -75,11 +77,12 @@ pub fn check(setup: &Setup<'_>, kind: Kind) -> io::Result<Box<dyn Check>> {
         // The choices from four rows on are in the matrix units.
         Kind::Matrix => StreamMixes::with(device, |half, norm, rows| half.choice(norm, rows.max(4)), Norm::of)?,
         Kind::Once => StreamMixes::with(device, |half, norm, rows| half.choice(norm, rows), |_| Norm::Once)?,
+        Kind::Given => StreamMixes::with(device, |half, norm, rows| half.choice(norm, rows), |_| Norm::Given)?,
         Kind::Unnormed => StreamMixes::with(device, |half, _, _| half.in_registers(), |_| Norm::Before)?,
     };
     let adding: Vec<_> = trunk.layers.iter()
         .flat_map(|layer| [mixer_output(&layer.mixer), layer.experts.shared_down])
-        .map(|tensor| (Shape::of(tensor), true))
+        .map(|tensor| (Shape::of(tensor), kind != Kind::Given))
         .collect();
     let products = DenseProducts::new(device, &adding)?;
     Ok(Box::new(Mixes { kind, kernels, products, scratch: Scratch::new(device)?, worst: BTreeMap::new(), places: BTreeMap::new() }))
@@ -171,6 +174,7 @@ impl Mixes {
             Kind::Matrix => true,
             Kind::Best => uses_units(Norm::of(rows), rows),
             Kind::Once => uses_units(Norm::Once, rows),
+            Kind::Given => uses_units(Norm::Given, rows),
         }
     }
 
@@ -195,13 +199,25 @@ impl Mixes {
             let stored = device.buffer_of(streams)?.whole();
             let output = device.buffer(rows * width * size_of::<f32>())?.whole();
             let mut command = device.command()?;
+            if self.kind == Kind::Given {
+                self.kernels.encode_scales(&mut command, &stored, None, &self.scratch, rows);
+                command.barrier();
+            }
             self.kernels.encode_down(&mut command, &weights, &stored, &self.scratch, rows);
             command.barrier();
             self.kernels.encode_up(&mut command, &weights, &stored, &self.scratch, &output, rows);
             if let Some((tensor, shape, input, ..)) = &product {
                 command.barrier();
                 let input = Rows { view: input, stride: shape.inputs };
-                self.products.encode_add(&mut command, *shape, setup.weights.view(tensor)?, input, &stored, &self.scratch.weights, rows);
+                let matrix = setup.weights.view(tensor)?;
+                if self.kind == Kind::Given {
+                    let branch = device.buffer(rows * width * size_of::<f32>())?.whole();
+                    self.products.encode(&mut command, *shape, matrix, input, Rows { view: &branch, stride: width }, rows);
+                    command.barrier();
+                    self.kernels.encode_scales(&mut command, &stored, Some(&branch), &self.scratch, rows);
+                } else {
+                    self.products.encode_add(&mut command, *shape, matrix, input, &stored, &self.scratch.weights, rows);
+                }
             }
             command.commit().wait()?;
             // SAFETY: the only command that uses these buffers has ended.
