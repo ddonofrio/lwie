@@ -11,6 +11,8 @@ using namespace metal;
 //   ZEROS    1 writes zeros instead of the attended rows, for the test of the stage check
 //   QUERIES  query heads that one group of `lwie_attention` computes, 1 or 2
 //   SIMDS    SIMD groups in such a group, 8, 16 or 32
+//   PRECISE  1 takes the exact exponential in `lwie_attention`, and attention.rs
+//            compiles that kernel in safe math
 //   TILE     queries that one group of `lwie_attention_units` computes, 8 or 16.
 //            The kernels then are those of the matrix units: `lwie_attention_store`
 //            writes its queries in BF16, one side after the other
@@ -22,6 +24,9 @@ using namespace metal;
 #endif
 #ifndef SIMDS
 #define SIMDS 32
+#endif
+#ifndef PRECISE
+#define PRECISE 0
 #endif
 #ifndef TILE
 #define TILE 0
@@ -415,6 +420,10 @@ kernel void lwie_attention_join(device const float *partial [[buffer(0)]],
 }
 #endif
 
+float exponential(float value) {
+    return PRECISE ? precise::exp(value) : exp(value);
+}
+
 // Attends from each query head to every token that its row sees, and applies the
 // gate of the head. Each step divides its work by the position of a token, never
 // by the shape of the pass, so a row of a tree has the bits of a plain step.
@@ -501,7 +510,7 @@ kernel void lwie_attention(device const uchar *extent [[buffer(0)]],
         }
         const uint slot = token < committed ? token : token < tokens ? committed + place.at(token - committed) : 0;
         for (uint q = 0; q < QUERIES; ++q) {
-            const float weight = token < tokens ? exp(scores[q][turn] - highest[q]) : 0;
+            const float weight = token < tokens ? exponential(scores[q][turn] - highest[q]) : 0;
             sums[q] += weight;
             ((threadgroup float *)weights[q])[token] = weight * value_scales[slot];
         }
@@ -550,7 +559,7 @@ kernel void lwie_attention(device const uchar *extent [[buffer(0)]],
         if (part == 0) {
             const uint index = row * HEADS + head + q;
             const float gate = queries_in[(2 * index + 1) * HEAD + dimension];
-            output[index * HEAD + dimension] = ZEROS ? 0.0f : value / all / (1.0f + exp(-gate));
+            output[index * HEAD + dimension] = ZEROS ? 0.0f : value / all / (1.0f + exponential(-gate));
         }
     }
 }
