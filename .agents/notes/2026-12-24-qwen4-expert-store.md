@@ -18,4 +18,4 @@ The account of the store, its reads and its device memory are apart, so the firs
 
 ## Validation and open work
 
-The tests of the account and of the reads pass on Linux. The device test passed on the CI's Mac in its first run, at `368dd12`: a kernel finds every expert through the table, with the bytes of the scalar arrangement. That run is older than `grow`, whose device part has not run yet. [QWEN4-35](../investigations/qwen4-35.md) holds the measurements on the Mac mini.
+The tests of the account and of the reads pass on Linux. The device test, with the growth of the store, passes on the CI's Mac at `ebc1140`: a kernel finds every expert through the table, with the bytes of the scalar arrangement. [QWEN4-35](../investigations/qwen4-35.md) holds the measurements on the Mac mini.
