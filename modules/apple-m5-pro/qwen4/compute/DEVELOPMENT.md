@@ -196,6 +196,24 @@ cargo run --release --locked --example verify_pass -- MODEL-00001-of-00002.gguf 
 
 The times are medians in milliseconds with the columns of the plain step. The commit runs between two passes and no figure includes it. `experts` is the mean of the different experts of a block, `missing` those read from the SSD in a pass, and `n-gram reads` the reads of its fetch.
 
+## Time the ends of the dispatches
+
+[The note](../tails.md) explains the forms. Stop Splash and `lwied` first.
+
+```sh
+cargo run --release --locked --example plain_step -- MODEL-00001-of-00002.gguf waits sequences.txt > waits.tsv
+cargo run --release --locked --example block_chain -- MODEL-00001-of-00002.gguf early > early.tsv
+cargo run --release --locked --example verify_pass -- MODEL-00001-of-00002.gguf tails sequences.txt > tails.tsv
+```
+
+`waits` leaves out one kind of barrier at a time in [the replay of a step](#run-the-plain-step), and names each arm after it. Its outputs are wrong, so only the time counts. The arms need not add up to `whole-free`, because a dispatch can pass its delay on to the next wait.
+
+`early` runs the dense chain of `chain` with the early mix in six cuts. An arm that ends in `beside` starts the mix without a barrier, and one that ends in `after` keeps it. So `after` less `fused` is the price of the cut, and `after` less `beside` what the overlap wins. The last line counts the passes that gave up a wait, whose times say nothing.
+
+`tails` times trees of 1, 2, 4 and 8 rows with the forms of the engine, alone and together, in four rounds of mirrored order. Its columns and its last lines are those of [the verify pass](#time-the-verify-pass). `repeated` has to be zero.
+
+`plain_step tails` compares the same forms from step to step at one row, on the same tokens, so it sees smaller differences. It also writes the recurrent state in every step, with and without `settle_beside`.
+
 ## Measure the memory plan
 
 [The hold](examples/hold_memory/main.rs) loads the model, allocates every part of the plan, fills the expert store from the file and reads it on the device once a second. It prints the footprint, the memory pressure and the swap, and stops when swap grows or the footprint passes the plan.

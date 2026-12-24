@@ -7,8 +7,6 @@ use crate::dense_product::{Choice, Shape, MOST_ROWS};
 use crate::qwen4::{STREAMS, WIDTH};
 use crate::signals::COUNTED;
 
-const KERNEL: &str = include_str!("early_mix.metal");
-
 /// How the kernel cuts a mix.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Cut {
@@ -43,7 +41,7 @@ pub use device::EarlyMix;
 
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 mod device {
-    use super::{Cut, KERNEL};
+    use super::Cut;
     use crate::decode::Format;
     use crate::dense_product::{row_class, Shape, MOST_ROWS};
     use crate::metal::{Command, Device, Pipeline, View, HARDWARE};
@@ -52,6 +50,7 @@ mod device {
     use crate::stream_mix::{source, MixWeights, Scratch};
     use std::io;
 
+    const KERNEL: &str = include_str!("early_mix.metal");
     const FLOAT: usize = size_of::<f32>();
     const CLASSES: [usize; 5] = [1, 2, 4, 8, 16];
 

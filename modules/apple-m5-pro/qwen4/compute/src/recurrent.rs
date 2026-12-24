@@ -49,7 +49,7 @@ impl Step {
     /// and stores the kept rows, and one that reads the state it leaves. The first
     /// reads nothing of this pass.
     pub fn split(&self) -> Option<(Self, Self)> {
-        (self.store == 1).then(|| (
+        (self.store == 1).then_some((
             Self { rows: 0, ..*self },
             Self { waiting: 0, store: 0, empty: 0, ..*self },
         ))

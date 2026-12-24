@@ -13,6 +13,7 @@ This module is in development and the SDK cannot generate text with it yet. It l
 - [The expert store](expert-store.md) · How the engine holds the experts in memory and reads a missing one
 - [The dense products](dense-products.md) · The matrices of a pass, the kernels that multiply them and the mixes of the streams
 - [The n-gram embedding](ngram.md) · Its rows on the SSD, their cache and the kernels
+- [The ends of heavy dispatches](tails.md) · Every wait of a block, and the forms that start work inside it. Not timed yet
 - [The output head](head.md) · How Splash selects the best tokens, the head and the sampler of the engine, and the bounds under study
 - [Splash decode profile](splash-profile.md) · Where the reference engine spends a cycle on this Mac, and what is left to gain
 - [Native module](plugin/README.md) · Entry point for the SDK

@@ -17,7 +17,7 @@ The [n-gram rows](ngram.md) come from the SSD while the host encodes. Their kern
 
 ## Commands
 
-A step is one command. `Form` holds the other ways to run it, so that one engine can time them side by side. None changes a result.
+A step is one command. `Form` holds the other ways to run it, so that one engine can time them side by side. None changes a result, except where the table says so.
 
 | Field | What it does |
 | --- | --- |
@@ -25,6 +25,7 @@ A step is one command. `Form` holds the other ways to run it, so that one engine
 | `blocks` | With `early`, how many blocks each later command holds. They go out while the host encodes the others, once the n-gram rows have come |
 | `patience` | How many kept rows wait on the tape before the recurrent state is written |
 | `host_step` | The host serves the experts of every block between two commands, as Splash does |
+| `early_mix`, `early_state`, `settle_beside` | Start work inside [the end of the dispatch before it](tails.md). `early_mix` changes the rounding |
 | `apart` | Gives each part a command of its own, to time it. The sum is longer than a step |
 
 A kernel that waits too long for an expert gives up, and what the pass computed is lost. The recurrent state and the keys and values are still as before it, so the engine runs the same token again with the host between the blocks. `Stepped::repeated` tells it.

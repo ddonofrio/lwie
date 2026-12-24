@@ -257,7 +257,7 @@ impl<'a> Pass<'a> {
             }
             chain.early[cut].encode(self.command, mix, streams, scratch, &chain.signals, rows);
             self.link_after_product();
-            chain.mixes.encode_up(self.command, mix, streams, scratch, mixed, rows);
+            chain.mixes.encode_up(self.command, mix, streams, scratch, Rows { view: mixed, stride: mix.up_shape.outputs / STREAMS as usize }, rows);
             self.dispatches += 1;
             return;
         }
