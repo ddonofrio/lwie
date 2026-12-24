@@ -97,6 +97,7 @@ Entries dated before 23 December 2026 were backfilled from the repository at `ea
 | [PREFILL-04](prefill-04.md) | Which prompt attention kernel should each block use? | Unrecorded | Block, head-major, register and device-query variants |
 | [PREFILL-05](prefill-05.md) | Do a first-layer dictionary and multi-row delta kernels remove repeated recurrent work? | Unrecorded | Recurrent layers during prefill |
 | [PREFILL-06](prefill-06.md) | Which routes shorten short prompts, for generation with equal outputs and for embeddings within tolerance? | Confirmed | Prompts below about 1,000 positions |
+| [PREFILL-07](prefill-07.md) | Why do five device checks of the prompt path fail? | Open | Device checks on Apple M5 Pro |
 
 ### Qwen4 on Apple M5 Pro
 

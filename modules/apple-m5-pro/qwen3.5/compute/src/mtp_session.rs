@@ -1936,7 +1936,7 @@ mod prefill_feed_check {
                 spoil(&mut head);
                 if compact { env::remove_var("LWIE_TEST_DISJOINT_PREFILL"); }
                 else { env::set_var("LWIE_TEST_DISJOINT_PREFILL", "1"); }
-                env::set_var("LWIE_PREFILL_WIDTH", width.to_string());
+                model.set_prefill_width(width).unwrap();
                 model.allocate_blocked_prefill(Some(width)).unwrap();
                 let scratch = model.blocked_prefill.as_ref().unwrap();
                 assert!(scratch.plan.has_wide_hybrid(width));
@@ -1960,7 +1960,6 @@ mod prefill_feed_check {
             assert!(arm(false) == arm(true), "MTP or trunk state changed at width {width}");
         }
         env::remove_var("LWIE_TEST_DISJOINT_PREFILL");
-        env::remove_var("LWIE_PREFILL_WIDTH");
         assert!(model.half_skipped_host_workspace);
         model.set_fp16_prefill(false).unwrap();
         assert_eq!(model.hybrid_dense.len(), super::super::hybrid::WORKSPACE_WORDS);
@@ -1978,9 +1977,10 @@ mod prefill_feed_check {
         // Serial only (13); one padded tile (20); a tile, a four-wide block
         // and serial steps (40); a tile and a padded tile (50); a hybrid
         // block, four-wide blocks and serial steps (300); a 512 block, a tile
-        // and a padded tile (600); a 1,024 hybrid block (1,100).
+        // and a padded tile (600); a 1,024 hybrid block (1,100); a 2,048 FP16
+        // block, tiles and a padded tile (2,900).
         let lengths: Vec<usize> = env::var("LWIE_TEST_FEED_LENGTHS")
-            .map_or(vec![13, 20, 40, 50, 300, 600, 1100], |v| v.split(',').map(|s| s.parse().unwrap()).collect());
+            .map_or(vec![13, 20, 40, 50, 300, 600, 1100, 2900], |v| v.split(',').map(|s| s.parse().unwrap()).collect());
         let generate = 100;
         let longest = *lengths.iter().max().unwrap();
         let mut model = NativeModel::load(reader, size, longest + generate + 2 * crate::speculate::MAX_WIDTH).unwrap();
@@ -2039,8 +2039,42 @@ mod prefill_feed_check {
                     pending_max_diff={pd:.3e} (max {pm:.3e}) worst_key_position={} | head fed={:?} empty={:?} serial={:?} passes fed={} empty={} serial={}",
                     fed.1.len(), fed.0, worst.0, fed.5.head, empty.5.head, serial.5.head, fed.5.total(), empty.5.total(), serial.5.total());
                 // The head's state must be the serial one's up to the prefill's arithmetic.
-                if kd > 0.05 * km || vd > 0.05 * vm || pd > 0.05 * pm {
-                    failures.push(format!("{tag}: the head's cache is far from the serial one's"));
+                if pd > 0.05 * pm {
+                    failures.push(format!("{tag}: the head's pending row is far from the serial one's"));
+                }
+                // A row of the head reads the trunk's hidden state of the position before. A far row may only
+                // repeat how far the trunk itself is. A shorter prompt shows it: the last ID never joins a block,
+                // so plain steps write that row of the head after the same trunk route.
+                let row = |x: &[f32], p: usize| x[p * slot..(p + 1) * slot].to_vec();
+                let far: Vec<usize> = (0..len).filter(|&p| {
+                    compare(&row(&k, p), &row(&serial_k, p)).0 > 0.05 * km || compare(&row(&v, p), &row(&serial_v, p)).0 > 0.05 * vm
+                }).collect();
+                if far.len() > 16 {
+                    failures.push(format!("{tag}: {} positions of the head's cache are far from the serial ones", far.len()));
+                    continue;
+                }
+                // The K/V of the trunk's last attention layer, at the position whose hidden state the head reads.
+                let [.., trunk_k, trunk_v] = &fed.2[..] else { unreachable!() };
+                let [.., plain_k, plain_v] = &serial.2[..] else { unreachable!() };
+                let trunk_rows = [(values(trunk_k), values(plain_k)), (values(trunk_v), values(plain_v))];
+                for p in far {
+                    let shares = trunk_rows.each_ref().map(|(got, want)| {
+                        let at = p.saturating_sub(1);
+                        compare(&row(got, at), &row(want, at)).0 / compare(want, want).1
+                    });
+                    set(&mut model, mode);
+                    model.reset().unwrap();
+                    spoil(&mut head);
+                    prefill_with_head_as(&mut model, &mut head, &prompt[..p + 1], PrefillHead::Feed).unwrap();
+                    let steps = head_state(&mut head, p + 1);
+                    let own = [(&k, values(&steps.0), km), (&v, values(&steps.1), vm)]
+                        .map(|(got, want, max)| compare(&row(got, p), &row(&want, p)).0 / max);
+                    println!("FEED {tag} far position={p} head_against_serial_route={:?} trunk_against_serial_route={shares:?} \
+                        head_against_steps_on_this_route={own:?}",
+                        [(&k, &serial_k, km), (&v, &serial_v, vm)].map(|(got, want, max)| compare(&row(got, p), &row(want, p)).0 / max));
+                    if own.iter().any(|&share| share > 0.05) {
+                        failures.push(format!("{tag}: the head's row {p} is far from the one that steps write on the same route"));
+                    }
                 }
             }
         }

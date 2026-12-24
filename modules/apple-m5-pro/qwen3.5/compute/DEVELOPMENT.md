@@ -89,6 +89,26 @@ done
 
 Require exact token and score parity, cache invalidation across prefill, both setup orders and per-session controls. For performance qualification compare both defaults with each technique alone and with full recomputation. Hold both independent prompts, capacity, seed, sampler and output budget fixed. Report counter deltas for each first and reset visit. Keep this two-lane sampling experiment separate from single-request greedy measurements.
 
+## Check prompt block widths
+
+Set `LWIE_TEST_GGUF` to OmniCoder-9B Q8_0, `LWIE_MTP_GGUF` to its [prediction head](../plugin/README.md#multi-token-prediction) and `LWIE_TEST_PROMPT_IDS` to a file with an array of at least 6,162 token IDs. Run each check alone on an idle Apple M5 Pro.
+
+```sh
+for check in \
+  fused_up_reuses_full_block_input_without_changing_prefill \
+  fused_ffn_rms_writes_exact_half_input_for_full_blocks \
+  compact_prefill_reuses_workspace_without_changing_live_state \
+  dedicated_four_row_prefill_preserves_pair_readiness_carry_and_tails \
+  compact_prefill_matches_disjoint_prefill_when_feeding_the_head \
+  wide_blocks_leave_the_fp16_route_bit_identical \
+  blocked_prefill_feeds_the_head_without_changing_the_trunk
+do
+  cargo test --locked --release --lib "$check" -- --ignored --test-threads=1 --nocapture || exit 1
+done
+```
+
+A check sets the width of a block with `set_prefill_width`. The last one compares the prediction head's cache after a blocked prompt with the one of plain steps. Where a row is more than 5% of the largest value away, it processes a prompt that ends there, so that plain steps write the same row after the same prompt route, and requires that those two agree.
+
 ## Measure shared weight expansions
 
 The FP16 prefill expands each tensor once for up to four neighbouring prompt blocks, or eight in prompts of 90,000 tokens or more. With the prediction head and three prefix copies loaded, prompts of 7,169 to 32,000 tokens share between three and those from 90,000 on between six, which keeps the memory limit. `set_shared_prompt_blocks(1)` expands the weights for every block. [SPLASH-02](../../../../.agents/investigations/splash-02.md) holds the measurements. Run these steps one at a time on an idle Apple M5 Pro. Set `LWIE_TEST_GGUF` to OmniCoder-9B Q8_0, and `IDS_10K` and `IDS_100K` to the ID arrays of the 10K and 100K code prompts.
