@@ -35,7 +35,7 @@ mod device {
     use lwie_qwen4_metal::decode::Format;
     use lwie_qwen4_metal::dense_product::{arrange::arrange, Shape};
     use lwie_qwen4_metal::metal::{Device, HARDWARE};
-    use lwie_qwen4_metal::stream_mix::{MixWeights, Scratch, StreamMixes};
+    use lwie_qwen4_metal::stream_mix::{MixWeights, Norm, Scratch, StreamMixes};
 
     /// Values between -1 and 1.
     fn values(seed: u64, count: usize) -> Vec<f32> {
@@ -141,9 +141,11 @@ mod device {
     #[test]
     fn mixes_in_registers_equal_the_scalar_ones_and_kernels_without_the_norm_do_not() {
         let device = Device::open().unwrap();
-        let report = run(&StreamMixes::with(&device, |half, _| half.in_registers()).unwrap(), &device, &[1, 2, 3, 16], false);
-        assert!(report.passed(), "{report}");
-        let report = run(&StreamMixes::normed(&device, |half, _| half.in_registers()).unwrap(), &device, &[1], false);
+        for norm in [Norm::Each, Norm::Once] {
+            let report = run(&StreamMixes::with(&device, |half, _| half.in_registers(), |_| norm).unwrap(), &device, &[1, 2, 3, 16], false);
+            assert!(report.passed(), "{norm:?}\n{report}");
+        }
+        let report = run(&StreamMixes::with(&device, |half, _| half.in_registers(), |_| Norm::Before).unwrap(), &device, &[1], false);
         assert!(!report.passed(), "{report}");
     }
 
@@ -153,7 +155,9 @@ mod device {
         if device.name() != HARDWARE {
             return;
         }
-        let report = run(&StreamMixes::with(&device, |half, _| half.choice(16)).unwrap(), &device, &[1, 3, 8, 11, 16], true);
-        assert!(report.passed(), "{report}");
+        for norm in [Norm::Each, Norm::Once] {
+            let report = run(&StreamMixes::with(&device, |half, _| half.choice(16), |_| norm).unwrap(), &device, &[1, 3, 8, 11, 16], true);
+            assert!(report.passed(), "{norm:?}\n{report}");
+        }
     }
 }

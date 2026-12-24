@@ -4,7 +4,7 @@ use lwie_qwen4_metal::dense_product::{matrices, prepare, DenseProducts, Rows, Sh
 use lwie_qwen4_metal::gguf::Tensor;
 use lwie_qwen4_metal::qwen4::{Mix, Mixer, STREAMS, STREAM_WIDTH, WIDTH};
 use lwie_qwen4_metal::reference::{Mixed, Stage};
-use lwie_qwen4_metal::stream_mix::{Half, MixWeights, Scratch, StreamMixes};
+use lwie_qwen4_metal::stream_mix::{Half, MixWeights, Norm, Scratch, StreamMixes};
 use std::collections::BTreeMap;
 use std::io;
 
@@ -23,6 +23,8 @@ pub enum Kind {
     Registers,
     /// Every product in the matrix units.
     Matrix,
+    /// The choices of the module, with the scales computed once.
+    Once,
     /// Kernels that expect normed streams. This check has to fail.
     Unnormed,
 }
@@ -48,10 +50,11 @@ pub fn check(setup: &Setup<'_>, kind: Kind) -> io::Result<Box<dyn Check>> {
     unsafe { prepare(setup.weights, &matrices(trunk))? };
     let kernels = match kind {
         Kind::Best => StreamMixes::new(device)?,
-        Kind::Registers => StreamMixes::with(device, |half, _| half.in_registers())?,
+        Kind::Registers => StreamMixes::with(device, |half, _| half.in_registers(), Norm::of)?,
         // The choice for 16 rows is in the matrix units.
-        Kind::Matrix => StreamMixes::with(device, |half, _| half.choice(MOST_ROWS))?,
-        Kind::Unnormed => StreamMixes::normed(device, |half, _| half.in_registers())?,
+        Kind::Matrix => StreamMixes::with(device, |half, _| half.choice(MOST_ROWS), Norm::of)?,
+        Kind::Once => StreamMixes::with(device, |half, rows| half.choice(rows), |_| Norm::Once)?,
+        Kind::Unnormed => StreamMixes::with(device, |half, _| half.in_registers(), |_| Norm::Before)?,
     };
     let adding: Vec<_> = trunk.layers.iter()
         .flat_map(|layer| [mixer_output(&layer.mixer), layer.experts.shared_down])
@@ -79,7 +82,7 @@ impl Mixes {
         match self.kind {
             Kind::Registers | Kind::Unnormed => false,
             Kind::Matrix => true,
-            Kind::Best => [Half::Down, Half::Up].iter().any(|half| half.choice(rows.next_power_of_two()).matrix),
+            Kind::Best | Kind::Once => [Half::Down, Half::Up].iter().any(|half| half.choice(rows.next_power_of_two()).matrix),
         }
     }
 

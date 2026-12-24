@@ -7,7 +7,7 @@ use lwie_qwen4_metal::files::ModelFiles;
 use lwie_qwen4_metal::gguf;
 use lwie_qwen4_metal::metal::{footprint, Buffer, Command, Device, Pipeline, HARDWARE};
 use lwie_qwen4_metal::qwen4::{self, STREAM_WIDTH};
-use lwie_qwen4_metal::stream_mix::{Half, Kernel, MixWeights, Scratch};
+use lwie_qwen4_metal::stream_mix::{Half, Kernel, MixWeights, Norm, Scratch};
 use std::error::Error;
 use std::io;
 use std::path::Path;
@@ -119,7 +119,7 @@ fn mixes(clock: &mut Clock, mixes: &[MixWeights], streams: &[f32], rounds: usize
             let arms: Vec<_> = [best, best].into_iter().chain(choices(half).into_iter().filter(|choice| *choice != best)).collect();
             let shape = |mix: &MixWeights| -> Shape { if half == Half::Down { mix.down_shape } else { mix.up_shape } };
             let kernels = arms.iter()
-                .map(|&choice| Kernel::new(&clock.device, half, shape(&mixes[0]), choice, rows, false))
+                .map(|&choice| Kernel::new(&clock.device, half, shape(&mixes[0]), choice, rows, Norm::Each))
                 .collect::<io::Result<Vec<_>>>()?;
             for chain in [true, false] {
                 let times = clock.rounds(arms.len(), rounds, |arm, command| {
@@ -144,34 +144,43 @@ fn mixes(clock: &mut Clock, mixes: &[MixWeights], streams: &[f32], rounds: usize
 }
 
 /// The arms of `chain`, with whether a dispatch waits for the one before.
-const ARMS: [(&str, Cut, bool); 6] = [
+const ARMS: [(&str, Cut, bool); 7] = [
     ("fused", Cut::Fused, true),
     // Repeats the first arm, for the noise.
     ("again", Cut::Fused, true),
+    ("once", Cut::Once, true),
     ("splash", Cut::Splash, true),
     ("split", Cut::Split, true),
     ("free", Cut::Fused, false),
     ("split-free", Cut::Split, false),
 ];
 
+/// Places in `ARMS`.
+const FUSED: usize = 0;
+const SPLIT: usize = 4;
+const FREE: usize = 5;
+const SPLIT_FREE: usize = 6;
+/// Rows of a pass that `chain` times.
+const ROWS: [usize; 4] = [1, 4, 8, 16];
+
 fn chain(clock: &mut Clock, chain: &Chain, rounds: usize) -> Result<(), Box<dyn Error>> {
     // The cuts compute the same row, up to rounding that 40 blocks pass on.
-    for rows in [1, 4, 8] {
+    for rows in ROWS {
         let mut found = Vec::new();
-        for cut in [Cut::Fused, Cut::Splash, Cut::Split] {
+        for cut in [Cut::Fused, Cut::Once, Cut::Splash, Cut::Split] {
             // SAFETY: every earlier command has ended.
             unsafe { chain.reset() };
             clock.command(|command| { chain.encode(command, cut, true, rows); })?;
             // SAFETY: as above.
             found.push(unsafe { chain.mixed(rows) });
         }
-        for (cut, own) in ["splash", "split"].iter().zip(&found[1..]) {
+        for (cut, own) in ["once", "splash", "split"].iter().zip(&found[1..]) {
             let error = difference(&found[0], own);
             println!("# {rows} rows, {cut} against fused: rms {:.1e}, largest {:.1e}", error.mean, error.largest);
         }
     }
     println!("rows\tarm\tdispatches\tlinks\tms\tleast\tmost\tagainst_fused\tleast\tmost");
-    for rows in [1, 4, 8] {
+    for rows in ROWS {
         let mut counts = [Count { dispatches: 0, links: 0 }; ARMS.len()];
         let times = clock.rounds(ARMS.len(), rounds, |arm, command| {
             let (_, cut, waits) = ARMS[arm];
@@ -184,12 +193,12 @@ fn chain(clock: &mut Clock, chain: &Chain, rounds: usize) -> Result<(), Box<dyn 
             println!("{rows}\t{}\t{}\t{}\t{}", arm.0, count.dispatches, count.links, summary(own, &times[0]));
         }
         // The waits of a chain over its links, round by round.
-        for (label, waits, free) in [("fused", 0, 4), ("split", 3, 5)] {
+        for (label, waits, free) in [("fused", FUSED, FREE), ("split", SPLIT, SPLIT_FREE)] {
             let mut cost: Vec<_> = times[waits].iter().zip(&times[free]).map(|(waits, free)| waits - free).collect();
             println!("# {rows} rows, {label}: {:.2} us for each link", median(&mut cost) * 1e3 / counts[waits].links as f64);
         }
-        let mut cost: Vec<_> = times[3].iter().zip(&times[0]).map(|(split, fused)| split - fused).collect();
-        println!("# {rows} rows, split less fused: {:.2} us for each further link", median(&mut cost) * 1e3 / (counts[3].links - counts[0].links) as f64);
+        let mut cost: Vec<_> = times[SPLIT].iter().zip(&times[FUSED]).map(|(split, fused)| split - fused).collect();
+        println!("# {rows} rows, split less fused: {:.2} us for each further link", median(&mut cost) * 1e3 / (counts[SPLIT].links - counts[FUSED].links) as f64);
     }
     Ok(())
 }
