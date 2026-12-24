@@ -14,4 +14,6 @@ The account of the store, its reads and its device memory are apart, so the firs
 
 ## Validation and open work
 
+The store gives memory back and does not grow again. [Issue #92](https://github.com/ddonofrio/lwie/issues/92) has to add that for a short conversation after a long one.
+
 The tests of the account and of the reads pass on Linux. The device part type-checks there, and its test needs a Mac. [QWEN4-35](../investigations/qwen4-35.md) holds the measurements on the Mac mini.
