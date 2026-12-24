@@ -49,6 +49,10 @@ mod device {
     use lwie_qwen4_metal::metal::{Device, HARDWARE};
     use lwie_qwen4_metal::stream_mix::{Half, MixWeights, Norm, Scratch, StreamMixes};
 
+    /// What a gate may move when its product rounds. Rounding alone, computed in f64,
+    /// moves a value of these rows by up to a third of what this allows.
+    const GATE: f64 = 1.0 / 16.0;
+
     /// Values between -1 and 1.
     fn values(seed: u64, count: usize) -> Vec<f32> {
         let mut state = seed;
@@ -83,8 +87,8 @@ mod device {
         weights.chunks_exact(row.len()).map(|weights| weights.iter().zip(row).map(|(a, b)| f64::from(*a) * b).sum()).collect()
     }
 
-    /// The mixed row and the stream weights of one row of streams.
-    fn expected(streams: &[f32], norm: &[f32], down: &[f32], up: &[f32]) -> (Vec<f32>, Vec<f32>) {
+    /// The mixed row, its bounds in the matrix units and the stream weights of one row of streams.
+    fn expected(streams: &[f32], norm: &[f32], down: &[f32], up: &[f32]) -> [Vec<f32>; 3] {
         let normed: Vec<f64> = streams.as_chunks::<2048>().0.iter().zip(norm.as_chunks::<2048>().0).flat_map(|(stream, norm)| {
             let mean = stream.iter().map(|x| f64::from(*x).powi(2)).sum::<f64>() / 2048.0;
             let scale = (mean + 1e-6).sqrt().recip();
@@ -97,7 +101,9 @@ mod device {
         let mixed = (0..2048)
             .map(|column| ((0..4).map(|s| normed[s * 2048 + column] * sigmoid(gates[s * 2048 + column])).sum::<f64>() / 4.0) as f32)
             .collect();
-        (mixed, weights)
+        // A gate is a sigmoid, so it may move by GATE however far the terms of its sum cancel.
+        let bounds = (0..2048).map(|column| (0..4).map(|s| normed[s * 2048 + column].abs() * GATE).sum::<f64>() as f32 / 4.0).collect();
+        [mixed, bounds, weights]
     }
 
     /// The choice of the module for four rows or more, which uses the matrix units.
@@ -115,10 +121,11 @@ mod device {
             // Every stream has its own size.
             let streams: Vec<f32> = values(5, 16 * 8192).iter().enumerate()
                 .map(|(index, x)| x * [1.0, 7.0, 0.1, 40.0][index / 2048 % 4]).collect();
-            let (mut mixed, mut weights) = (Vec::new(), Vec::new());
+            let (mut mixed, mut bounds, mut weights) = (Vec::new(), Vec::new(), Vec::new());
             for row in streams.as_chunks::<8192>().0.iter().take(passes.iter().copied().max().unwrap()) {
-                let (own, inject) = expected(row, &norm, &down_weights, &up_weights);
+                let [own, most, inject] = expected(row, &norm, &down_weights, &up_weights);
                 mixed.extend(own);
+                bounds.extend(most);
                 weights.extend(inject);
             }
             let held = |bytes: &[u8]| device.buffer_of(bytes).unwrap().whole();
@@ -138,17 +145,17 @@ mod device {
                 assert!(found[rows * 2048..].iter().all(|value| *value == 0.0), "{rows} rows write more");
                 let written = if down_shape.outputs == 260 { rows * 4 } else { 0 };
                 assert!(inject[written..].iter().all(|value| *value == 0.0), "{rows} rows write more weights");
-                let mut compare = |name: &str, expected: &[f32], found: &[f32]| {
-                    let name = format!("{name} {} x{rows}", down_shape.outputs);
-                    if rounded {
-                        report.compare_rounded(name, 5e-3, expected, found);
-                    } else {
-                        report.compare(name, 1e-5, expected, found);
-                    }
-                };
-                compare("mixed", &mixed[..rows * 2048], &found[..rows * 2048]);
-                if written > 0 {
-                    compare("weights", &weights[..written], &inject[..written]);
+                let (name, mixed, found) = (format!("mixed {} x{rows}", down_shape.outputs), &mixed[..rows * 2048], &found[..rows * 2048]);
+                let (weights, inject) = (&weights[..written], &inject[..written]);
+                if rounded {
+                    report.compare_bounded(name, 5e-3, mixed, found, &bounds[..rows * 2048]);
+                } else {
+                    report.compare(name, 1e-5, mixed, found);
+                }
+                if written > 0 && rounded {
+                    report.compare_rounded(format!("weights x{rows}"), 5e-3, weights, inject);
+                } else if written > 0 {
+                    report.compare(format!("weights x{rows}"), 1e-5, weights, inject);
                 }
             }
         }

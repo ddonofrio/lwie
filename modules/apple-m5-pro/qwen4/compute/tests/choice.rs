@@ -3,7 +3,7 @@
 
 use lwie_qwen4_metal::attention::choice::{chooses, Choice, Seen};
 use lwie_qwen4_metal::attention::{
-    Cache, Kernels, Products, Rows, Step, INDEX_QUERY_WIDTH, INDEX_WIDTH, KEY_WIDTH, OUTPUT_WIDTH, QUERY_WIDTH, ROWS,
+    Cache, Form, Kernels, Products, Rows, Step, INDEX_QUERY_WIDTH, INDEX_WIDTH, KEY_WIDTH, OUTPUT_WIDTH, QUERY_WIDTH, ROWS,
 };
 use lwie_qwen4_metal::metal::{Buffer, Device, HARDWARE};
 
@@ -184,7 +184,7 @@ impl Bench {
         let device = Device::open().unwrap();
         let weights: Vec<_> = Noise(3).take(256).iter().map(|value| 1.0 + value / 4.0).collect();
         Self {
-            kernels: Kernels::compile(&device, macros).unwrap(),
+            kernels: Kernels::compile(&device, macros).unwrap().always(Form::Registers { heads: 1 }),
             choice: Choice::compile(&device, macros).unwrap(),
             norm: device.buffer_of(&weights).unwrap(),
             device,
