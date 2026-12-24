@@ -1,4 +1,8 @@
 #include <metal_stdlib>
+#if TILE
+#include <metal_tensor>
+#include <MetalPerformancePrimitives/MetalPerformancePrimitives.h>
+#endif
 using namespace metal;
 
 // Attention over int8 keys and values: ../../attention.md holds the layout and
@@ -7,6 +11,11 @@ using namespace metal;
 //   ZEROS    1 writes zeros instead of the attended rows, for the test of the stage check
 //   QUERIES  query heads that one group of `lwie_attention` computes, 1 or 2
 //   SIMDS    SIMD groups in such a group, 8, 16 or 32
+//   PRECISE  1 takes the exact exponential in `lwie_attention`, and attention.rs
+//            compiles that kernel in safe math
+//   TILE     queries that one group of `lwie_attention_units` computes, 8 or 16.
+//            The kernels then are those of the matrix units: `lwie_attention_store`
+//            writes its queries in BF16, one side after the other
 #ifndef ZEROS
 #define ZEROS 0
 #endif
@@ -15,6 +24,12 @@ using namespace metal;
 #endif
 #ifndef SIMDS
 #define SIMDS 32
+#endif
+#ifndef PRECISE
+#define PRECISE 0
+#endif
+#ifndef TILE
+#define TILE 0
 #endif
 
 // Stored codes have to equal those of the scalar reference. So attention.rs
@@ -27,6 +42,8 @@ constant constexpr uint HEADS = 16, KV_HEADS = 2, HEAD = 256, INDEX_HEAD = 128, 
 constant constexpr uint SHARED = HEADS / KV_HEADS;
 constant constexpr uint EXTENT = 4096, PAGE = 32, BLOCKS = EXTENT / POOL;
 constant constexpr uint RING = 64, ROWS = 16;
+// Rows times parts of the history that the sums of the parts have room for.
+constant constexpr uint PARTED = 64;
 // Every token is attended up to 512 complete blocks and three more tokens.
 constant constexpr uint ATTENDED = 2051, PAGES = (ATTENDED + PAGE - 1) / PAGE;
 
@@ -107,6 +124,11 @@ ushort bf16(float value) {
     return ushort((bits + 0x7fff + ((bits >> 16) & 1)) >> 16);
 }
 
+// Where a head's query lies in BF16: by side, row and head.
+uint query_at(uint rows, uint row, uint head) {
+    return ((head / SHARED * rows + row) * SHARED + head % SHARED) * HEAD;
+}
+
 // Norms, rotates and stores the rows of a pass in one attention block. A group
 // is one SIMD group with one head of a row: 16 queries, two keys, two values, and
 // the index key of the block of four tokens that the row completes. A row's keys
@@ -168,7 +190,13 @@ kernel void lwie_attention_store(device const float *queries_in [[buffer(0)]],
         }
         norm_and_rotate<N>(own, query_norm, rotation, lane);
         for (uint j = 0; j < N; ++j) {
+#if TILE
+            // The queries that read the same keys lie together.
+            const uint rows = constants[2 + 3 * ROWS];
+            ((device ushort *)queries)[query_at(rows, row, task) + lane + LANES * j] = bf16(own[j]);
+#else
             queries[(row * HEADS + task) * HEAD + lane + LANES * j] = own[j];
+#endif
         }
         return;
     }
@@ -194,6 +222,206 @@ kernel void lwie_attention_store(device const float *queries_in [[buffer(0)]],
         device float *scales = (device float *)(region + side_at(is_key ? KEY_SCALES : VALUE_SCALES, side, 4));
         scales[token] = precise::divide(largest, 127.0f);
     }
+}
+
+#if TILE
+using namespace mpp::tensor_ops;
+
+constant constexpr uint GROUP = 8, SEEN = GROUP * PAGE, SHARE = GROUP * LANES / TILE;
+typedef tensor<device bfloat, extents<int, HEAD, TILE>, tensor_inline> Queries;
+typedef tensor<device int8_t, extents<int, HEAD, PAGE>, tensor_inline> PageKeys;
+typedef tensor<threadgroup bfloat, extents<int, PAGE, TILE>, tensor_inline> Weights;
+typedef tensor<device int8_t, extents<int, PAGE, LANES>, tensor_inline> PageValues;
+constant constexpr auto SCORE =
+    matmul2d_descriptor(TILE, PAGE, HEAD, false, true, false, matmul2d_descriptor::mode::multiply);
+constant constexpr auto ADD =
+    matmul2d_descriptor(TILE, LANES, PAGE, false, true, false, matmul2d_descriptor::mode::multiply_accumulate);
+
+// The rows after the committed tokens that a row sees: one bit for each.
+uint seen_by(Row place) {
+    uint seen = 0;
+    for (uint depth = 0; depth <= place.depth; ++depth) {
+        seen |= 1u << place.at(depth);
+    }
+    return seen;
+}
+
+// The same attention in the matrix units, with queries and weights in BF16. A
+// group multiplies the eight query heads that share a key head, for `TILE / 8`
+// rows, by a part of the history, eight pages of 32 tokens at a time. The weights
+// stand against the highest score so far, and the sums follow when it grows. Rows
+// lie in the order of the pass, so each lane leaves out the tokens beside its path.
+//
+//   constants: block, committed tokens, the table of 16 rows, rows, parts
+kernel void lwie_attention_units(device uchar *extent [[buffer(0)]],
+                                 device bfloat *queries [[buffer(1)]],
+                                 device const float *queries_in [[buffer(2)]],
+                                 device float *output [[buffer(3)]],
+                                 device float *partial [[buffer(4)]],
+                                 constant uint *constants [[buffer(5)]],
+                                 uint group [[threadgroup_position_in_grid]],
+                                 uint thread_index [[thread_index_in_threadgroup]],
+                                 uint simd [[simdgroup_index_in_threadgroup]],
+                                 uint lane [[thread_index_in_simdgroup]]) {
+    threadgroup float4 scores[TILE * SEEN / 4];
+    threadgroup bfloat4 weights[TILE * SEEN / 4];
+    threadgroup float factors[TILE];
+
+    const uint committed = constants[1], rows = constants[2 + 3 * ROWS], parts = constants[3 + 3 * ROWS];
+    const uint side = group % KV_HEADS, part = group / KV_HEADS % parts, first_row = group / KV_HEADS / parts * (TILE / SHARED);
+    const uint end = committed + rows, pages = (end + PAGE - 1) / PAGE, share = (pages + parts - 1) / parts;
+    const uint first_page = part * share, last_page = min(pages, first_page + share);
+    device uchar *region = extent + constants[0] * REGION;
+    device int8_t *keys = (device int8_t *)(region + side_at(KEYS, side, HEAD));
+    device int8_t *values = (device int8_t *)(region + side_at(VALUES, side, HEAD));
+    device const float4 *key_scales = (device const float4 *)(region + side_at(KEY_SCALES, side, 4));
+    device const float4 *value_scales = (device const float4 *)(region + side_at(VALUE_SCALES, side, 4));
+
+    // `SHARE` lanes have a query, and `TILE` tokens of each turn.
+    const uint query = thread_index / SHARE, own = thread_index % SHARE, own_row = first_row + query / SHARED;
+    const uint seen = own_row < rows ? seen_by(row_of(constants + 2, own_row)) : 0;
+    const uint whole = own_row < rows ? committed : 0;
+    float highest = -MAXFLOAT, total = 0;
+
+    matmul2d<SCORE, execution_simdgroup> score;
+    matmul2d<ADD, execution_simdgroup> add;
+    auto sums = add.template get_destination_cooperative_tensor<Weights, PageValues, float>();
+#pragma unroll
+    for (ushort e = 0; e < sums.get_capacity(); ++e) {
+        sums[e] = 0.0f;
+    }
+    Queries left(queries + query_at(rows, first_row, side * SHARED), extents<int, HEAD, TILE>(), array<int, 2>{1, int(HEAD)});
+
+    for (uint start = first_page; start < last_page; start += GROUP) {
+        // Each SIMD group scores a page.
+        if (start + simd < last_page) {
+            PageKeys right(keys + key_at((start + simd) * PAGE, 0), extents<int, HEAD, PAGE>(), array<int, 2>{1, int(HEAD)});
+            auto found = score.template get_destination_cooperative_tensor<Queries, PageKeys, float>();
+            score.run(left, right, found);
+#pragma unroll
+            for (ushort e = 0; e < found.get_capacity(); ++e) {
+                if (found.is_valid_element(e)) {
+                    const auto at = found.get_multidimensional_index(e);
+                    ((threadgroup float *)scores)[at[1] * SEEN + simd * PAGE + at[0]] = found[e];
+                }
+            }
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+
+        float4 held[TILE / 4];
+        bool4 used[TILE / 4];
+        float peak = -MAXFLOAT;
+        const uint first = start * PAGE + own * TILE, limit = min(end, last_page * PAGE);
+#pragma unroll
+        for (uint i = 0; i < TILE / 4; ++i) {
+#pragma unroll
+            for (uint j = 0; j < 4; ++j) {
+                const uint slot = first + 4 * i + j;
+                used[i][j] = slot < limit && (slot < whole || (slot >= committed && (seen >> (slot - committed) & 1) != 0));
+            }
+            held[i] = scores[(query * SEEN + own * TILE) / 4 + i] * key_scales[min(first / 4 + i, EXTENT / 4 - 1)] * 0.0625f;
+            held[i] = select(float4(-MAXFLOAT), held[i], used[i]);
+            peak = max(peak, max(max(held[i].x, held[i].y), max(held[i].z, held[i].w)));
+        }
+#pragma unroll
+        for (uint step = 1; step < SHARE; step *= 2) {
+            peak = max(peak, simd_shuffle_xor(peak, ushort(step)));
+        }
+        const float before = highest;
+        highest = max(highest, peak);
+        const float factor = highest == before ? 1.0f : exp(before - highest);
+        float sum = 0;
+#pragma unroll
+        for (uint i = 0; i < TILE / 4; ++i) {
+            const float4 weight = select(float4(0.0f), exp(held[i] - highest), used[i]);
+            sum += (weight.x + weight.y) + (weight.z + weight.w);
+            const float4 scaled = weight * value_scales[min(first / 4 + i, EXTENT / 4 - 1)];
+            weights[(query * SEEN + own * TILE) / 4 + i] = bfloat4(select(float4(0.0f), scaled, used[i]));
+        }
+#pragma unroll
+        for (uint step = 1; step < SHARE; step *= 2) {
+            sum += simd_shuffle_xor(sum, ushort(step));
+        }
+        total = total * factor + sum;
+        if (own == 0) {
+            factors[query] = factor;
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+
+        // Each SIMD group adds 32 dimensions.
+#pragma unroll
+        for (ushort e = 0; e < sums.get_capacity(); ++e) {
+            if (sums.is_valid_element(e)) {
+                sums[e] = float(sums[e]) * factors[sums.get_multidimensional_index(e)[1]];
+            }
+        }
+        for (uint page = start; page < min(start + GROUP, last_page); ++page) {
+            Weights chosen((threadgroup bfloat *)weights + (page - start) * PAGE, extents<int, PAGE, TILE>(), array<int, 2>{1, int(SEEN)});
+            PageValues right(values + value_at(page * PAGE, simd * LANES), extents<int, PAGE, LANES>(), array<int, 2>{1, int(PAGE)});
+            add.run(chosen, right, sums);
+        }
+    }
+
+    // One part gives the output. Several leave their sums, and
+    // `lwie_attention_join` adds them.
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    if (own == 0) {
+        factors[query] = parts == 1 ? 1.0f / total : 1.0f;
+        if (parts > 1 && own_row < rows) {
+            device float2 *weighed = (device float2 *)(partial + PARTED * HEADS * HEAD);
+            weighed[(own_row * HEADS + side * SHARED + query % SHARED) * parts + part] = float2(highest, total);
+        }
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+#pragma unroll
+    for (ushort e = 0; e < sums.get_capacity(); ++e) {
+        if (!sums.is_valid_element(e)) {
+            continue;
+        }
+        const auto at = sums.get_multidimensional_index(e);
+        const uint row = first_row + at[1] / SHARED, dimension = simd * LANES + at[0];
+        if (row >= rows) {
+            continue;
+        }
+        const uint index = row * HEADS + side * SHARED + at[1] % SHARED;
+        if (parts == 1) {
+            const float gate = queries_in[(2 * index + 1) * HEAD + dimension];
+            output[index * HEAD + dimension] = ZEROS ? 0.0f : float(sums[e]) * factors[at[1]] / (1.0f + exp(-gate));
+        } else {
+            partial[(index * parts + part) * HEAD + dimension] = sums[e];
+        }
+    }
+}
+
+// Joins the parts of the history. A group is one SIMD group with one head of a row.
+kernel void lwie_attention_join(device const float *partial [[buffer(0)]],
+                                device const float *queries_in [[buffer(1)]],
+                                device float *output [[buffer(2)]],
+                                constant uint &parts [[buffer(3)]],
+                                uint index [[threadgroup_position_in_grid]],
+                                uint lane [[thread_index_in_threadgroup]]) {
+    device const float2 *weighed = (device const float2 *)(partial + PARTED * HEADS * HEAD) + index * parts;
+    float highest = -MAXFLOAT, total = 0;
+    for (uint part = 0; part < parts; ++part) {
+        highest = max(highest, weighed[part].x);
+    }
+    float factors[PARTED / 8];
+    for (uint part = 0; part < parts; ++part) {
+        factors[part] = exp(weighed[part].x - highest);
+        total += factors[part] * weighed[part].y;
+    }
+    for (uint i = lane; i < HEAD; i += LANES) {
+        float sum = 0;
+        for (uint part = 0; part < parts; ++part) {
+            sum += factors[part] * partial[(index * parts + part) * HEAD + i];
+        }
+        output[index * HEAD + i] = ZEROS ? 0.0f : sum / total / (1.0f + exp(-queries_in[(2 * index + 1) * HEAD + i]));
+    }
+}
+#endif
+
+float exponential(float value) {
+    return PRECISE ? precise::exp(value) : exp(value);
 }
 
 // Attends from each query head to every token that its row sees, and applies the
@@ -282,7 +510,7 @@ kernel void lwie_attention(device const uchar *extent [[buffer(0)]],
         }
         const uint slot = token < committed ? token : token < tokens ? committed + place.at(token - committed) : 0;
         for (uint q = 0; q < QUERIES; ++q) {
-            const float weight = token < tokens ? exp(scores[q][turn] - highest[q]) : 0;
+            const float weight = token < tokens ? exponential(scores[q][turn] - highest[q]) : 0;
             sums[q] += weight;
             ((threadgroup float *)weights[q])[token] = weight * value_scales[slot];
         }
@@ -331,7 +559,7 @@ kernel void lwie_attention(device const uchar *extent [[buffer(0)]],
         if (part == 0) {
             const uint index = row * HEADS + head + q;
             const float gate = queries_in[(2 * index + 1) * HEAD + dimension];
-            output[index * HEAD + dimension] = ZEROS ? 0.0f : value / all / (1.0f + exp(-gate));
+            output[index * HEAD + dimension] = ZEROS ? 0.0f : value / all / (1.0f + exponential(-gate));
         }
     }
 }

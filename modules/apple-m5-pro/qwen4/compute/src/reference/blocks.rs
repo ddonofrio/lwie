@@ -62,6 +62,8 @@ impl Place {
 #[derive(Debug)]
 pub struct AttentionOutput {
     pub output: Vec<f32>,
+    /// The gated rows of all heads, which the output matrix multiplies.
+    pub gated: Vec<f32>,
     /// The positions that each token attends to, in order.
     pub selected: Vec<Vec<usize>>,
 }
@@ -459,7 +461,7 @@ impl Reference<'_> {
             }
             Ok(())
         })?;
-        Ok(AttentionOutput { output: self.multiply(tensors.output, &joined)?, selected })
+        Ok(AttentionOutput { output: self.multiply(tensors.output, &joined)?, gated: joined, selected })
     }
 
     /// The positions that each row attends to: those of its best complete blocks,

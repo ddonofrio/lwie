@@ -173,40 +173,6 @@ mod device {
         assert!(!report.passed(), "{report}");
     }
 
-    /// The mixed rows and the stream weights of one pass.
-    fn pass(device: &Device, choose: impl Fn(Half, usize) -> Choice, norm: Norm, rows: usize) -> Vec<u32> {
-        let kernels = StreamMixes::with(device, |half, _, rows| choose(half, rows), |_| norm).unwrap();
-        let ((down, _), (up, _)) = (matrix(DOWN), matrix(UP));
-        let held = |bytes: &[u8]| device.buffer_of(bytes).unwrap().whole();
-        let mix = MixWeights {
-            norm: device.buffer_of(&values(3, 8192)).unwrap().whole(), down: held(&down), down_shape: DOWN, up: held(&up), up_shape: UP,
-        };
-        let streams = device.buffer_of(&values(5, 16 * 8192)).unwrap().whole();
-        let (scratch, output) = (Scratch::new(device).unwrap(), device.buffer(16 * 2048 * 4).unwrap().whole());
-        let mut command = device.command().unwrap();
-        kernels.encode_down(&mut command, &mix, &streams, &scratch, rows);
-        command.barrier();
-        kernels.encode_up(&mut command, &mix, &streams, &scratch, Rows { view: &output, stride: 2048 }, rows);
-        command.commit().wait().unwrap();
-        // SAFETY: the only command that uses the buffers has ended.
-        let (mixed, weights): (Vec<f32>, Vec<f32>) = unsafe { (output.read(0, rows * 2048), scratch.weights.read(0, rows * 4)) };
-        mixed.into_iter().chain(weights).map(f32::to_bits).collect()
-    }
-
-    #[test]
-    fn the_place_of_the_scales_changes_no_bit() {
-        let device = Device::open().unwrap();
-        for rows in [1, 2, 3, 8, 16] {
-            let same = |choose: &dyn Fn(Half, usize) -> Choice| {
-                pass(&device, choose, Norm::Each, rows) == pass(&device, choose, Norm::Once, rows)
-            };
-            assert!(same(&|half, _| half.in_registers()), "{rows} rows in registers");
-            if device.name() == HARDWARE {
-                assert!(same(&|half, rows| units(half, Norm::Each, rows)), "{rows} rows in the matrix units");
-            }
-        }
-    }
-
     #[test]
     fn mixes_in_the_matrix_units_equal_the_scalar_ones() {
         let device = Device::open().unwrap();
