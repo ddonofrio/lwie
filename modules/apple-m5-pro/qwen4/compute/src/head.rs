@@ -97,7 +97,7 @@ impl Head {
         if packed.is_empty() || !packed.len().is_multiple_of(width / BLOCK * BLOCK_BYTES) {
             return Err(invalid("The head is not a whole number of rows"));
         }
-        for block in packed.chunks_exact(BLOCK_BYTES) {
+        for block in packed.as_chunks::<BLOCK_BYTES>().0 {
             scale(block, BLOCK_BYTES - 2)?;
         }
         Ok(Self { packed, width })
@@ -119,7 +119,7 @@ impl Head {
         let packed = &self.packed[row * self.row_bytes()..][..self.row_bytes()];
         let mut codes = Vec::with_capacity(self.width);
         let mut scales = Vec::with_capacity(self.width / GROUP);
-        for block in packed.chunks_exact(BLOCK_BYTES) {
+        for block in packed.as_chunks::<BLOCK_BYTES>().0 {
             let scale = scale(block, BLOCK_BYTES - 2).expect("`new` checked every scale");
             codes.extend(q6_k_codes(block));
             // Exact: 11 and 8 significant bits.
@@ -385,13 +385,13 @@ impl<'a> Prepared<'a> {
         let (products, rest) = self.directions.split(count, &hidden);
         Input {
             norm: norm(&hidden),
-            sums: hidden.chunks_exact(GROUP).map(|values| {
+            sums: hidden.as_chunks::<GROUP>().0.iter().map(|values| {
                 let positive = values.iter().filter(|value| **value > 0.0).sum::<f64>();
                 [positive, positive - values.iter().sum::<f64>()]
             }).collect(),
-            groups: hidden.chunks_exact(GROUP).map(norm).collect(),
+            groups: hidden.as_chunks::<GROUP>().0.iter().map(|values| norm(values)).collect(),
             products,
-            blocks: rest.chunks_exact(BLOCK).map(norm).collect(),
+            blocks: rest.as_chunks::<BLOCK>().0.iter().map(|values| norm(values)).collect(),
         }
     }
 

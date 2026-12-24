@@ -95,11 +95,11 @@ fn every_scheme_keeps_the_best_rows_of_full_scoring() {
     let schemes: Vec<_> = SCHEMES.iter().map(|&scheme| Prepared::new(&head, scheme, &directions).unwrap()).collect();
     let scores = Scores::new(&head, &schemes, &hidden).unwrap();
     let mut tied = 0;
-    for (position, hidden) in hidden.chunks_exact(WIDTH).enumerate() {
+    for (position, hidden) in hidden.as_chunks::<WIDTH>().0.iter().enumerate() {
         let exact = &scores.exact[position];
-        let full: Vec<_> = weights.chunks_exact(WIDTH).map(|weights| full_score(weights, hidden)).collect();
+        let full: Vec<_> = weights.as_chunks::<WIDTH>().0.iter().map(|weights| full_score(weights, hidden)).collect();
         let length = full_score(hidden, hidden).sqrt();
-        for (row, weights) in weights.chunks_exact(WIDTH).enumerate() {
+        for (row, weights) in weights.as_chunks::<WIDTH>().0.iter().enumerate() {
             let slack = 1e-5 * length * full_score(weights, weights).sqrt();
             assert!((f64::from(exact[row]) - full[row]).abs() <= slack, "row {row}");
         }
