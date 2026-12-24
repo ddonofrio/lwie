@@ -124,7 +124,7 @@ Each benchmark process serves its request twice, before and after reset. It sets
 Accept the run when these hold. Otherwise report the figure without a verdict.
 
 - Every line of the `.out` files has `cache_hits` 0, and `observed.settings.prefix_snapshots` 0.
-- `spread` of each family is at most 1%, one fifth of the 5% that separates the outcomes. The tool answers `repeat` for a noisier width. More rounds can only widen a range from minimum to maximum, so run more processes and compare their medians.
+- `spread` of each family is at most 1%, one fifth of the 5% that separates the outcomes. The tool answers `repeat` for a noisier width. More rounds can only widen a range from minimum to maximum, so run more processes and compare their medians. This last advice was corrected after the run. It used to ask for more rounds.
 - The step profile ranks the families as the family rates do, once `boundary_part` is considered.
 - The output IDs in `decode-10k.out` begin with the reference IDs of the prompt.
 - The wall time of each split visit is within 5% of the unprofiled `prefill_end_ns - prefill_start_ns`.
@@ -143,7 +143,7 @@ Taken on 2026-12-24 at commit `9ebc85d`, whose engine is that of 0.5.0-alpha, wi
 | Output IDs unchanged by the profile | Held for 257 of 257, in both visits |
 | Split prompt within 5% of the unprofiled time | Held for the second visits (-0.5%, +0.2% and +2.7%). **Failed** for the first ones (+242%, +192% and +8%), which are left out. The cause was not investigated. |
 
-**Families.** Read rates in GB/s, the lowest and highest median of the four runs. `Bound` is the part of a pass that the recurrent and attention families would save at the rate of the faster feed-forward layout.
+**Families.** Read rates in GB/s, the lowest and highest median of the four runs. `Bound` is the part of the time of all projections, the full output head included, that the recurrent and attention families would save at the rate of the faster feed-forward layout. In the plain step it is 0.42 to 0.48 ms, 1.3% to 1.5% of a whole step at 10K.
 
 | Positions per pass | Gate and up | Down | Recurrent | Attention | Bound |
 | ---: | ---: | ---: | ---: | ---: | ---: |

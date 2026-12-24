@@ -8,6 +8,6 @@ The maintainer's rule for measurements also applies: a technique is discarded on
 
 The protocol follows the shared weight expansions of [SPLASH-02](../investigations/splash-02.md). One expansion now serves several prompt blocks, so prompt shares are read over the whole prompt, and the 300-token prompt, which has one block, joins the run. The plain step and its products are unchanged. Repeated prompts run with prefix reuse off.
 
-The device run took place on 2026-12-24 at 9ebc85d. The [results](../../modules/splash/baseline.md#results-on-the-m5-pro) open SPLASH-03 for contexts above about 25,000 tokens and leave SPLASH-07 open with a small bound. The 1% spread criterion failed. It compares the range of the samples, which more rounds can only widen, so the protocol now asks for more processes instead.
+The device run took place on 2026-12-24 at 9ebc85d. The [results](../../modules/splash/baseline.md#results-on-the-m5-pro) open SPLASH-03 for contexts above about 25,000 tokens and leave SPLASH-07 open with a small bound. The 1% spread criterion failed. It compares the range of the samples, which more rounds can only widen, so the protocol now asks for more processes instead, a correction made after the run.
 
 Validation: `python3 -B -m unittest discover -s scripts` on Linux with synthetic logs, and the commands of the protocol on the M5 Pro. The engine is unchanged.

@@ -61,6 +61,7 @@ FP16 prefill expands each Q8_0 tensor into a device buffer per block, about 28 G
 - 2026-12-23 · **The count follows the memory allowance** of 1 GB above llama.cpp. Eight blocks would pass it near 17,000 tokens, and at 10,000 once the prefix copies of issue 30 add 0.16 GB. **Estimate.** The engine shares between four blocks, and between eight from 90,000 tokens on.
 - 2026-12-23 · The device checks of the prompt path pass, except five that fail equally on main: `fused_up_reuses_full_block_input_without_changing_prefill`, `fused_ffn_rms_writes_exact_half_input_for_full_blocks`, `compact_prefill_reuses_workspace_without_changing_live_state`, `dedicated_four_row_prefill_preserves_pair_readiness_carry_and_tails`, and `blocked_prefill_feeds_the_head_without_changing_the_trunk` at an added length of 2,900.
 - 2026-12-24 · Staging that remains with shared expansions, measured for issue #29 at 9ebc85d with the head and prefix copies off: 16.2% of the summed stage times at 300 tokens, 8.4% at 1,000 and 5.1% at 10,000 ([results](../../modules/splash/baseline.md#results-on-the-m5-pro)). The three lengths leave room for a further variant, and prompts of one block leave the most.
+- **Missing.** Why the first split visit of a prompt takes longer than the unprofiled one: 242% at 300 tokens, 192% at 1,000 and 8% at 10,000. The figures above come from second visits.
 
 ## Variant 02c, expansion that overlaps the preceding product
 

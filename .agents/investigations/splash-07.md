@@ -29,4 +29,4 @@ Raised by the Splash study [SPLASH-01](splash-01.md) for issue [#21](https://git
 
 ## Next step
 
-Sweep the kernel shapes of the row block and down layouts at 2 and 4 positions with `LWIE_SPEC_SWEEP` in the [existing check](../../modules/apple-m5-pro/qwen3.5/compute/src/spec_q8_check.rs). It needs no new layout and covers the larger bound. Repack the interleaved tensors into planes only if they still fall behind. A 4-bit format with a Qwen4 module also reopens the layout.
+Sweep the kernel shapes of the row block and down layouts at 2 and 4 positions with `LWIE_SPEC_SWEEP` in the [existing check](../../modules/apple-m5-pro/qwen3.5/compute/src/spec_q8_check.rs). It needs no new layout and covers the larger bound. Before that run, fix a threshold on the medians across processes, because a range from minimum to maximum fails on one stray sample. Repack the interleaved tensors into planes only if they still fall behind. A 4-bit format with a Qwen4 module also reopens the layout.
