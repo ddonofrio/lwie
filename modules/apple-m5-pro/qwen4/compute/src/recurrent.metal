@@ -13,13 +13,8 @@ using namespace metal;
 
 //   ROWS         the most rows of a pass, 8 or 16
 //   SIMD_GROUPS  of a group, 4, 8 or 16
-//   APPLY        1 applies the kept rows in registers in the passes that do not
-//                store the state too. Only the measurement uses it
-//   LIBRARY      1 takes the exponentials of the Metal library. Only the
+//   LIBRARY      1 takes the reciprocal roots of the Metal library. Only the
 //                measurement uses it
-#ifndef APPLY
-#define APPLY 0
-#endif
 #ifndef LIBRARY
 #define LIBRARY 0
 #endif
@@ -67,9 +62,6 @@ inline float change(float state_key, float value, float decay, float beta) {
     return fma(-decay, state_key, value) * beta;
 }
 
-#if LIBRARY
-template <class T> inline T exponential(T x) { return precise::exp(x); }
-#else
 // The library may miss by four units in the last place, and a decay is applied to
 // the state once for every token. This one misses by about one. From -87 to 88.
 template <class T, class Integer> inline T exponential_of(T x) {
@@ -86,7 +78,16 @@ template <class T, class Integer> inline T exponential_of(T x) {
 }
 inline float exponential(float x) { return exponential_of<float, int>(x); }
 inline float4 exponential(float4 x) { return exponential_of<float4, int4>(x); }
+
+// The length of a key enters every later state, so its error adds up over tokens
+// that resemble each other.
+inline float reciprocal_root(float x) {
+#if LIBRARY
+    return precise::rsqrt(x);
+#else
+    return 1.0f / precise::sqrt(x);
 #endif
+}
 
 inline float4 sigmoid(float4 x) { return 1.0f / (1.0f + exponential(-x)); }
 
@@ -160,8 +161,8 @@ kernel void lwie_recurrent_step(device float *states [[buffer(0)]],
         const uint value_at = 2 * KEYS + head * HEAD + channel;
         float4 query = taps.at(query_at, convolution), key = taps.at(key_at, convolution);
         const float4 value = taps.at(value_at, convolution);
-        query *= precise::rsqrt(simd_sum(dot(query, query)) + EPSILON);
-        key *= precise::rsqrt(simd_sum(dot(key, key)) + EPSILON);
+        query *= reciprocal_root(simd_sum(dot(query, query)) + EPSILON);
+        key *= reciprocal_root(simd_sum(dot(key, key)) + EPSILON);
 
         queries[row * HEAD / 4 + lane] = query;
         keys[row * HEAD / 4 + lane] = key;
@@ -189,7 +190,7 @@ kernel void lwie_recurrent_step(device float *states [[buffer(0)]],
     // `S (decay (z - c k)) + c v`. So a query goes back over the rows before it, and
     // the state before the pass gives the output. A pass that does not store the
     // state goes back over the kept rows that wait too.
-    const uint carried = APPLY || step.store ? 0 : step.waiting;
+    const uint carried = step.store ? 0 : step.waiting;
     float4 turned[TURNS];
     for (uint turn = 0; turn < TURNS; ++turn) {
         const uint row = simd + turn * SIMD_GROUPS;
@@ -272,7 +273,7 @@ kernel void lwie_recurrent_step(device float *states [[buffer(0)]],
         const uint at = 4 * lane;
         threadgroup const float *line = lines + row * HEAD + at;
         const float4 x = float4(line[0], line[1], line[2], line[3]) * ROOT;
-        const float scale = precise::rsqrt(simd_sum(dot(x, x)) / float(HEAD) + EPSILON);
+        const float scale = reciprocal_root(simd_sum(dot(x, x)) / float(HEAD) + EPSILON);
         const float4 gate = sigmoid(load(projected + row * PROJECTED + RAW + head * HEAD + at));
         keep(output + row * VALUES + head * HEAD + at, x * scale * load(norm + at) * gate);
     }

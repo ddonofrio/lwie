@@ -41,7 +41,22 @@ At one row a pass that does not store takes as little as 0.30 ms against 0.53, s
 
 - 2026-12-24 · Opened with the implementation, before any measurement.
 - 2026-12-24 · Measured with the walk. Waiting pays at 1 to 4 rows, with a different number at each. Waiting for 16 rows, the default until then, loses.
+- 2026-12-24 · Measured with queries that go back over the waiting rows, at `f23a097`. Mean less that of the same kernel when it stores in every pass, two runs. The numbers count the rows that could wait after a pass:
+
+| Rows, kept rows | Registers, 4 | Registers, 8 | 4 | 6 | 8 | 12 | 16 |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| 1, 1 | -0.057, -0.062 | -0.024, -0.026 | -0.056, -0.065 | -0.052, -0.054 | -0.040, -0.046 | -0.015, -0.019 | +0.018, +0.012 |
+| 2, 2 | -0.041, -0.037 | -0.018, -0.018 | -0.040, -0.045 | -0.044, -0.048 | -0.035, -0.036 | -0.006, -0.005 | +0.031, +0.031 |
+| 4, 2 | +0.003, -0.007 | -0.033, -0.035 | +0.011, -0.008 | -0.043, -0.043 | -0.044, -0.054 | -0.012, -0.024 | +0.010, +0.010 |
+| 8, 3 | -0.003, -0.001 | -0.010, -0.006 | -0.003, +0.004 | -0.003, -0.002 | +0.001, +0.001 | -0.044, -0.043 | -0.033, -0.024 |
+| 8 in a tree, 3 | -0.006, +0.007 | -0.037, -0.027 | -0.007, +0.009 | 0.000, +0.002 | -0.035, -0.035 | -0.021, -0.016 | +0.032, +0.046 |
+| 16, 4 | -0.009, -0.013 | -0.009, -0.012 | -0.004, -0.003 | -0.001, -0.006 | +0.002, -0.004 | -0.005, -0.004 | +0.003, -0.005 |
+| 16 in a tree, 4 | -0.007, -0.010 | -0.009, -0.009 | -0.006, -0.004 | -0.004, +0.002 | +0.002, -0.003 | -0.026, -0.025 | +0.023, +0.019 |
+
+Going back over the waiting rows ties with the registers at one row and wins at 2, 4 and 8.
+
+The best number rises with the longest path of the pass: 4 at one row, 6 at two, 8 at four, 12 at eight. In each of those the pass stores when more than about four rows wait for it. That is the same rule at every size, so the plan now counts the rows that wait before a pass instead of those that could wait after it.
 
 ## Next step
 
-Make a waiting row cheaper. The outputs now come from the state before the pass, by queries that go back over the rows before them. In a pass that does not store, a query can go back over the waiting rows too, and the state needs no update in registers. Hypothesis: a waiting row then costs each row of the pass one product of 128 values and one more term in each sum, instead of an update of the whole state, so that waiting pays at more sizes and for more rows. Arms: `store` (control), `apply-4` and `apply-8` (as measured above, with the new outputs), `wait-4`, `-6`, `-8`, `-12` and `-16`. The lowest mean at each number of rows goes in. A number that wins by less than the spread between two runs does not count.
+Time that rule with 2, 3, 4, 5, 6 and 8 rows against storing in every pass. The number with the lowest mean goes in, one for all sizes unless they differ by more than the two runs do.

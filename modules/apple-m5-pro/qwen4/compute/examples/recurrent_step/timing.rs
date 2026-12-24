@@ -21,7 +21,7 @@ struct Arm {
     name: &'static str,
     simd_groups: usize,
     macros: &'static [(&'static str, i64)],
-    /// Kept rows that wait before a pass stores the state.
+    /// Kept rows that wait through a pass at most.
     patience: usize,
 }
 
@@ -33,14 +33,12 @@ const fn arm(name: &'static str, patience: usize) -> Arm {
 const ARMS: &[Arm] = &[
     arm("store", 0),
     Arm { name: "library", simd_groups: 8, macros: &[("LIBRARY", 1)], patience: 0 },
-    Arm { name: "apply-4", simd_groups: 8, macros: &[("APPLY", 1)], patience: 4 },
-    Arm { name: "apply-8", simd_groups: 8, macros: &[("APPLY", 1)], patience: 8 },
+    arm("wait-2", 2),
+    arm("wait-3", 3),
     arm("wait-4", 4),
+    arm("wait-5", 5),
     arm("wait-6", 6),
     arm("wait-8", 8),
-    arm("wait-12", 12),
-    arm("wait-16", 16),
-    Arm { name: "wait-8 of 16", simd_groups: 16, macros: &[], patience: 8 },
 ];
 
 struct Shape {
