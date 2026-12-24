@@ -210,7 +210,11 @@ fn a_conversation_goes_on_from_its_text() {
     assert_eq!(reused, 315);
     let mut control = bench.engine.session().unwrap();
     bench.engine.prompt(&mut control, &replied[..309], &OPTIONS).unwrap();
-    for &token in &replied[309..315] {
+    // `turn` looks at the state after the prompt, and the rounding of an output depends on
+    // the kept rows that still wait for the state.
+    bench.engine.step(&mut control, replied[309]).unwrap();
+    bench.engine.settle(&mut control).unwrap();
+    for &token in &replied[310..315] {
         bench.engine.step(&mut control, token).unwrap();
     }
     bench.engine.prompt(&mut control, &next[315..next.len() - 1], &OPTIONS).unwrap();
