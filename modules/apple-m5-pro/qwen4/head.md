@@ -109,7 +109,18 @@ GPU milliseconds that each part adds to a command which first reads 64 MB, on th
 
 Splash's head product takes 1.41 ms at one row, by [its profile](splash-profile.md) and not in a run beside this one. The best 64 take 0.075 ms at one row and 0.125 at 16. The sampler takes 2.6 µs for 16 rows on the CPU.
 
-At 8 and 16 rows the product is about 0.37 ms slower here than [alone in its command](dense-products.md#times), while at one and two rows it is 0.2 ms faster. The cause is open.
+At 8 and 16 rows the product is about 0.37 ms slower here than [alone in its command](dense-products.md#times), while at one and two rows it is 0.2 ms faster. The cause is open, but the choice of the kernel changes it. The table has groups of 4 SIMD groups with 2 spread parts at those sizes. A screen of 16 choices of the matrix units at 4d729b2, two runs of 24 rounds, gave:
+
+| Rows | Choice | After a read | Alone |
+| ---: | --- | ---: | ---: |
+| 8 | 4 SIMD groups, 2 parts, spread (in the table) | 2.275 · 2.276 | 1.894 · 1.900 |
+| 8 | 4 SIMD groups, 4 parts | 1.782 · 1.767 | 1.937 · 1.934 |
+| 8 | 8 SIMD groups, 8 parts, spread | 1.798 · 1.793 | 1.958 · 1.963 |
+| 16 | 4 SIMD groups, 2 parts, spread (in the table) | 2.371 · 2.361 | 2.017 · 2.019 |
+| 16 | 4 SIMD groups, 4 parts | 1.914 · 1.917 | 2.076 · 2.066 |
+| 16 | 8 SIMD groups, 8 parts, spread | 2.022 · 2.021 | 2.166 · 2.166 |
+
+So 4 SIMD groups with 4 parts save about 0.5 ms at 8 rows and 0.45 at 16 after a read. They were faster in every round, although by only 0.04 to 0.08 ms in some. At 4 rows the present choice stays the fastest. A plain read is not a pass, so the change waits for the same comparison after the projections.
 
 ### The error of the scores
 
