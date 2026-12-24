@@ -52,6 +52,35 @@ fn memory_goes_back_when_its_last_view_drops() {
     assert!(device.allocated() < before + (64 << 20));
 }
 
+/// Also on a device without a residency set, as the virtual one of the CI.
+#[test]
+fn a_kernel_finds_buffers_by_their_addresses() {
+    const COPY: &str = "
+        #include <metal_stdlib>
+        struct Place { device const uint *values; };
+        kernel void copy(device const Place *places [[buffer(0)]], device uint *output [[buffer(1)]],
+                         uint i [[thread_position_in_grid]]) {
+            output[i] = places[i % 2].values[i];
+        }";
+    let device = Device::open().unwrap();
+    let copy = device.library(COPY, &[]).unwrap().pipeline("copy", 32).unwrap();
+    let output = device.buffer(4 * 32).unwrap().whole();
+    let first = device.buffer_of(&(0..64).collect::<Vec<u32>>()).unwrap();
+    // The second buffer changes from one command to the next, and the old one goes away.
+    for start in [100, 200] {
+        let second = device.buffer_of(&(start..start + 32).collect::<Vec<u32>>()).unwrap();
+        // The view starts inside its buffer.
+        let views = [first.view(16, 128).unwrap(), second.whole()];
+        let places = device.buffer_of(&views.each_ref().map(|view| view.address().unwrap())).unwrap();
+        let mut command = device.command().unwrap();
+        command.dispatch::<u32>(&copy, &[&places.whole(), &output], &[], 1);
+        command.commit().wait().unwrap();
+        // SAFETY: the command has ended.
+        let found: Vec<u32> = unsafe { output.read(0, 32) };
+        assert_eq!(found, (0..32).map(|i| if i % 2 == 0 { i + 4 } else { start + i }).collect::<Vec<_>>());
+    }
+}
+
 #[test]
 fn views_stay_inside_their_buffer() {
     let device = Device::open().unwrap();
