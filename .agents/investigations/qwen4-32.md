@@ -159,4 +159,4 @@ The dense part of the 40 blocks, against `fused` in the same round. The repeat o
 
 ## Next step
 
-Check the norm of the module on the Mac mini. Then the pass of the engine lets its last products write a plain row where `StreamMixes::adds` says so. There the choice at two and four rows has to be timed again, because the expert step pays for its adds too ([issue #130](https://github.com/ddonofrio/lwie/issues/130)).
+Check the norm of the module on the Mac mini. Then the pass of the engine lets its last products write a plain row where `StreamMixes::adds` says so. The thread of [issue #130](https://github.com/ddonofrio/lwie/issues/130) timed the mix that follows the expert step in each block. Once that step adds each row by itself, no norm is clearly ahead of `Once` up to 8 rows there, not even at one. So the gain has to show in the whole pass, half of whose mixes follow a mixer instead.
