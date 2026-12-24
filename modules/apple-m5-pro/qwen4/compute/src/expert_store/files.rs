@@ -11,6 +11,7 @@ use crate::memory::EXPERT_BYTES;
 use crate::qwen4::{Trunk, EXPERTS};
 use std::collections::VecDeque;
 use std::io;
+use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread::JoinHandle;
@@ -183,7 +184,10 @@ impl Batch {
             if index >= self.count {
                 break;
             }
-            if let Err(failure) = (self.task)(index) {
+            // A task that panics has ended too, or `run` would wait for it for ever.
+            let result = catch_unwind(AssertUnwindSafe(|| (self.task)(index)))
+                .unwrap_or_else(|_| Err(io::Error::other("A task of the expert readers panicked")));
+            if let Err(failure) = result {
                 error.get_or_insert(failure);
             }
             done += 1;
@@ -249,6 +253,8 @@ impl Readers {
         while ended.0 < count {
             ended = batch.all_ended.wait(ended).unwrap_or_else(|poisoned| poisoned.into_inner());
         }
+        // Nothing of the task stays behind.
+        lock(&self.shared.queue).batches.retain(|other| !Arc::ptr_eq(other, &batch));
         ended.1.take().map_or(Ok(()), Err)
     }
 }
@@ -275,7 +281,7 @@ impl Drop for Readers {
         lock(&self.shared.queue).stopping = true;
         self.shared.wake.notify_all();
         for thread in self.threads.drain(..) {
-            // A task that panicked has already been reported.
+            // A task never unwinds into its thread.
             let _ = thread.join();
         }
     }
@@ -283,4 +289,25 @@ impl Drop for Readers {
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_task_that_panics_is_an_error_and_the_readers_go_on() {
+        let readers = Readers::new(3).unwrap();
+        let ran = Arc::new(AtomicUsize::new(0));
+        let count = ran.clone();
+        let error = readers.run(64, Box::new(move |index| {
+            count.fetch_add(1, Ordering::Relaxed);
+            assert!(index % 7 != 3, "this message belongs to the test");
+            Ok(())
+        })).unwrap_err();
+        assert!(error.to_string().contains("panicked"));
+        assert_eq!(ran.load(Ordering::Relaxed), 64);
+        assert_eq!(Arc::strong_count(&ran), 1, "no batch stays in the queue");
+        readers.run(64, Box::new(|_| Ok(()))).unwrap();
+    }
 }
