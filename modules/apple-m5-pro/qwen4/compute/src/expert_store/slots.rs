@@ -89,7 +89,8 @@ pub struct Filled {
 pub struct Slots {
     residency: Residency,
     chunks: Vec<Buffer>,
-    /// The device address of each chunk, zero for one that was given back.
+    /// The device address of each chunk that the largest store has, zero for one
+    /// that is not there.
     addresses: Buffer,
     /// For each key, its slot or `ABSENT`.
     table: Buffer,
@@ -107,7 +108,10 @@ impl Slots {
         }
         let chunks = (0..slots).step_by(CHUNK).map(|first| device.buffer(CHUNK.min(slots - first) * SLOT))
             .collect::<io::Result<Vec<_>>>()?;
-        let addresses = chunks.iter().map(|chunk| chunk.whole().address()).collect::<io::Result<Vec<_>>>()?;
+        let mut addresses = [0_u64; KEYS / CHUNK];
+        for (address, chunk) in addresses.iter_mut().zip(&chunks) {
+            *address = chunk.whole().address()?;
+        }
         Ok(Self {
             residency: Residency::new(slots, policy),
             addresses: device.buffer_of(&addresses)?,
@@ -124,7 +128,8 @@ impl Slots {
         self.table.whole()
     }
 
-    /// The device address of each chunk as u64. [`SLOTS_SOURCE`] reads it.
+    /// The device address of each chunk as u64. [`SLOTS_SOURCE`] reads it. The
+    /// buffer stays the same when the store changes its size.
     pub fn chunks(&self) -> View {
         self.addresses.whole()
     }
@@ -291,7 +296,8 @@ impl Slots {
 
     /// Gives the last chunk back to the system, and returns its bytes. The
     /// experts that replacement would take first leave, and the others of that
-    /// chunk move to their slots.
+    /// chunk move to their slots. The memory goes back once no view that
+    /// `expert` gave holds that chunk.
     ///
     /// # Safety
     /// No committed command uses the store until this returns.
@@ -316,6 +322,44 @@ impl Slots {
         // SAFETY: as above.
         unsafe { self.addresses.whole().write(self.chunks.len(), &[0_u64]) };
         Ok(last.length())
+    }
+
+    /// Takes memory until the store has `slots` slots, and returns the bytes
+    /// added. The new slots are empty, and the next experts that miss take them.
+    /// A last chunk with fewer than 32 slots moves to a larger buffer, so both
+    /// exist for a moment, 53 MB at most. The other chunks stay where they are.
+    /// An error leaves the store as it was.
+    ///
+    /// # Safety
+    /// No committed command uses the store until this returns.
+    pub unsafe fn grow(&mut self, slots: usize) -> io::Result<usize> {
+        let old = self.slots();
+        if !(old..=KEYS).contains(&slots) {
+            return Err(invalid(format!("An expert store of {old} slots cannot grow to {slots}")));
+        }
+        if slots == old {
+            return Ok(0);
+        }
+        // A slot's number gives its chunk, so the last chunk fills up first.
+        let whole = old / CHUNK;
+        let mut added = Vec::new();
+        for first in (whole * CHUNK..slots).step_by(CHUNK) {
+            let chunk = self.device.buffer(CHUNK.min(slots - first) * SLOT)?;
+            added.push((chunk.whole().address()?, chunk));
+        }
+        if let Some(last) = self.chunks.get(whole) {
+            let (from, to) = (last.whole(), added[0].1.view(0, last.length())?);
+            // SAFETY: the buffers differ, and nothing else uses the store.
+            unsafe { to.bytes_mut().copy_from_slice(from.bytes_mut()) };
+        }
+        self.chunks.truncate(whole);
+        for (address, chunk) in added {
+            // SAFETY: as above.
+            unsafe { self.addresses.whole().write(self.chunks.len(), &[address]) };
+            self.chunks.push(chunk);
+        }
+        self.residency.grow(slots - old);
+        Ok((slots - old) * SLOT)
     }
 
     /// # Safety

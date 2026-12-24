@@ -106,3 +106,4 @@ Add the note and its index entry with the change. Preserve previous decisions an
 - [Build the Qwen4 expert store](2026-12-24-qwen4-expert-store.md)
 - [Multiply the dense matrices of Qwen4](2026-12-24-qwen4-dense-products.md)
 - [Build the Qwen4 expert step](2026-12-24-qwen4-expert-step.md)
+- [Build the Qwen4 expert store, with the replacement policies of the offline replay and a fast search for the switching one](2026-12-24-qwen4-expert-store.md)
