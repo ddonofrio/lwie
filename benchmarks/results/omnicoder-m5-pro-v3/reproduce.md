@@ -50,7 +50,7 @@ The [build](protocol/build.sh) makes both versions with the same compiler and re
 "$BENCHPY" -B "$PROTO/publish.py" readme "$SERIES" README.md
 ```
 
-The last command replaces the Performance section of the repository README. It stops when a control point failed.
+The last command replaces the Performance section of the repository README. When the machine processed prompts faster at the control points, the section states the shift beside its values. The command stops at any other failed control point.
 
 ## Rebuild the figures offline
 
