@@ -1,6 +1,6 @@
 # QWEN4-12 · Where a Splash decode cycle spends its time
 
-**Status.** Confirmed · **Stage.** Measured · **Scope.** Qwen4-35B-A3B UD-IQ4_XS, Splash 1.9.1 as launched on Apple M5 Pro, decode · **Opened.** 2026-12-24
+**Status.** Confirmed · **Stage.** Measured · **Scope.** Qwen4-35B-A3B UD-IQ4_XS, Splash 1.9.1 as launched on Apple M5 Pro, decode of code prompts. Prose and the waiting of 8 rows on a short prompt stay open · **Opened.** 2026-12-24
 
 ## Reason
 
@@ -29,7 +29,7 @@ The question is the split of a cycle between kernels, dispatch boundaries, verif
 ## History
 
 - 2026-12-24 · Opened from issue #44. Splash's tools read, protocol and reader prepared off the device. The source shows 41 host steps per cycle, one more than the issue states, and that Splash's own step counters overlap GPU work.
-- 2026-12-24 · Confirmed for code, with a smaller effect than the counters suggest. The GPU is without work for a median of 2.27 and 4.34 ms per cycle on the two code prompts, above the 1.2 ms of noise. On the prose prompts it is 1.08 and 1.59 ms, and the first is within noise. Between 55% and 80% of the launch's host-step time overlaps GPU work. The expert passes are the largest cost.
+- 2026-12-24 · Confirmed for code prompts only, with a smaller effect than the counters suggest. The GPU is without work for a median of 2.27 and 4.34 ms per cycle on the two code prompts, above the 1.2 ms of noise. Prose stays open: 1.08 and 1.59 ms, one on each side of the limit. The waiting of 8 rows on a short prompt stays open too, because the two instruments differ by more than the 1 ms fixed before the run. Between 55% and 80% of the launch's host-step time overlaps GPU work. The expert passes are the largest cost.
 
 ## Next step
 

@@ -26,7 +26,7 @@ Times are GPU milliseconds per cycle. A cycle's time is the median after the fir
 | `noise-on-2` | on | 25.87 |
 | `noise-off-2` | off | 25.93 |
 
-The two untraced runs differ by 0.24 ms, so a difference counts from 1.2 ms. The traced runs fall between them, so the trace's timings are used.
+The two untraced runs differ by 0.24 ms, so a difference counts from 1.2 ms. The traced runs fall between them, so the trace's timings are used, and the range of all four runs is the same 0.24 ms.
 
 ### The launch's cycle
 
@@ -84,7 +84,11 @@ The bytes come from the shapes and formats of [issue #46](https://github.com/ddo
 | Mixer projections, plain (`gguf_column_a`, `_fused`, `_l`, `_u`) | 1.54 GB | 5.0 | 5.5 | 0.5 |
 | Head, plain (`gguf_column_a_f32`) | 0.42 GB | 1.36 | 1.41 | 0.05 |
 
-The gains are upper limits. No kernel reaches the stated bandwidth, and an expert's rows also cost arithmetic.
+The gains are limits for a kernel that reads the same bytes. No kernel reaches the stated bandwidth, and an expert's rows also cost arithmetic. LWIE can also read fewer bytes, with fewer distinct experts per cycle or another layout, and this table does not bound that.
+
+**The figure for the experts is the cautious one.** In the captured cycle every routed expert is already resident. Its repack runs with the job count that the last host step left, and takes at most 0.5 ms of the 11.9. With each dispatch alone the passes take 15.38 ms, or about 14.7 ms less 4 µs for each of the 160 dispatches. Against that figure the opening is 8.3 ms. Why the passes cost more alone is not established.
+
+The 1.98 GB come from `kernels-rows8`, with 29.0 distinct experts per block. The 1.90 GB below come from `rows-8-1` and `rows-8-2`, with 27.9.
 
 ### Cost by rows
 
@@ -134,7 +138,7 @@ Runs `store-*` and `counting`, 8 rows [`trace`, `profile`]. The three phases of 
 | 11.72 GB, `counting` | 6,237 | 5.2 | 22.72 | 0.07 | 0.45 | 9.93 | 96% |
 
 - A missing expert costs about 0.2 ms of waiting. Most of it is the host's work, which includes the read. The pickup of a step waits 0.03 ms per cycle in total.
-- Between the launch's store and one 1 GB larger, the cycle changes by 0.86 ms. That is below the 1.2 ms fixed before the run, so it **does not count as a gain** here. Misses fall by a quarter.
+- **A store 1 GB larger is unresolved, not discarded.** The cycle falls by 0.86 ms, 3.3%. One pair of runs cannot resolve less than 1.2 ms. The other evidence points to a real effect: the cycle falls at every step of the four stores, and 5.6 fewer misses at 0.2 ms each predict about 1.1 ms. Repeat the two stores in the order ABBA, as item 0 did, to resolve it.
 
 ### Depth
 
@@ -148,7 +152,7 @@ Runs `deep-*` at about 100,000 tokens. The prompts differ, so part of the change
 
 ### Trace against census
 
-The rule asks both instruments for the same waiting within 1 ms. The census subtracts its captured cycle from a fused time that covers every cycle, warm-up included. The reader now also subtracts it from the median after 64 cycles. That second figure was added after the run, so both are shown.
+The rule asks both instruments for the same waiting within 1 ms. The census subtracts its captured cycle from a fused time that covers every cycle, warm-up included. Its difference also holds the repack of the experts each block really read. The reader now also subtracts it from the median after 64 cycles. That second figure was added after the run, so both are shown.
 
 | Run | Trace, median | Trace, mean | Census as printed | Census after 64 cycles |
 | --- | ---: | ---: | ---: | ---: |
@@ -169,8 +173,8 @@ The medians agree in the two runs that hold both instruments. The mean of `deep-
 
 ### What this means for LWIE
 
-- [#52](https://github.com/ddonofrio/lwie/issues/52) has the largest target: up to 5.5 ms of a cycle in the expert passes at 8 rows.
-- [#53](https://github.com/ddonofrio/lwie/issues/53): each avoided miss is worth about 0.2 ms. The launch's code prompts miss 14 to 26 experts per cycle.
+- [#52](https://github.com/ddonofrio/lwie/issues/52) has the largest target: 5.5 to 8.3 ms of a cycle in the expert passes at 8 rows, for the same bytes read.
+- [#53](https://github.com/ddonofrio/lwie/issues/53): each avoided miss is worth about 0.2 ms. The launch's code prompts miss 14 to 26 experts per cycle. Do not read the larger store as a discard.
 - [#54](https://github.com/ddonofrio/lwie/issues/54): cutting the command at every block leaves almost no waiting when few experts miss and the passes over resident experts run beside each step.
 - [#50](https://github.com/ddonofrio/lwie/issues/50): the draft takes 1.8 ms with each dispatch alone. A verify row costs about 0.86 ms.
 
