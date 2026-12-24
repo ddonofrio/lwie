@@ -46,3 +46,4 @@ The waiting groups hold their cores. That costs nothing while no other work is r
 
 - The products that count their columns have no form for [rows in BF16](dense-products.md#rows-in-bf16). Nor do they round alike at every size of a pass, as `Settings::registers` asks. The engine refuses both combinations.
 - With `Chaining::Resident`, the blocks that miss no expert run the chained kernel after the barrier that the missing ones need, because the next mix starts beside the last dispatch.
+- Only the attention in registers counts its columns. Longer texts and larger passes attend in the matrix units, and `early_output` then leaves those blocks their wait. The recurrent blocks, three of four, keep the overlap.
