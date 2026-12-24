@@ -16,6 +16,7 @@ See [development](DEVELOPMENT.md) for the checks. This private Rust package hold
 - [The expert store](src/expert_store/mod.rs) keeps the account of the resident experts and reads the missing ones. Its device part needs Apple silicon. [Its guide](../expert-store.md) explains both.
 - [The n-gram rows](src/ngram/store.rs) come from the second file through a cache, and [their history](src/ngram/history.rs) places the rows that the convolution reads. The [n-gram note](../ngram.md) explains both.
 - [The head bounds](src/head.rs) are an offline study of [the output head](../head.md): which rows can be among the 20 best tokens.
+- [The sampler](src/output/sampler.rs) draws a token from the best scores of a row, and [the scalar selection](src/output.rs) finds them in the scores of the whole vocabulary.
 
 ## On Apple silicon
 
@@ -27,6 +28,7 @@ See [development](DEVELOPMENT.md) for the checks. This private Rust package hold
 - [The recurrent step](src/recurrent.rs) plans the rows of a pass on every machine and runs them on the device. [Its note](../recurrent-step.md) explains it.
 - [The attention](src/attention.rs) stores int8 keys and values and attends to them, for the rows of a tree. [Its note](../attention.md) holds the layout.
 - [The n-gram stage](src/ngram/kernels.rs) adds the gated n-gram rows and their convolution into the streams before block 1.
+- [The head](src/output.rs) scores the vocabulary for the final rows and [selects](src/output/select.metal) the best tokens of each. [The note](../head.md#the-head-of-the-engine) explains it.
 
 ## Memory plan
 

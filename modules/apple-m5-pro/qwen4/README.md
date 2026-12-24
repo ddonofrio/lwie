@@ -13,6 +13,8 @@ This module is in development and generates no text yet. It loads the dense weig
 - [The output head](head.md) · How Splash selects the best tokens, and the bounds under study
 - [The dense products](dense-products.md) · The matrices of a pass, the kernels that multiply them and the mixes of the streams
 - [The n-gram embedding](ngram.md) · Its rows on the SSD, their cache and the kernels
+- [The output head](head.md) · How Splash selects the best tokens, the head and the sampler of the engine, and the bounds under study
+- [The dense products](dense-products.md) · The matrices of a pass and the kernels that multiply them
 - [Native module](plugin/README.md) · Entry point for the SDK
 - [The prompt Splash feeds the model](prompt.md) · Template, reasoning, stop tokens and tokenizer, with [reference prompts](fixtures/prompts.json)
 - [The fastest way to run a routed expert](expert-pass.md) · Layouts, kernels, their times and what they cost to prepare

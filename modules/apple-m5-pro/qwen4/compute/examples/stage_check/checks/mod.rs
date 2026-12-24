@@ -5,6 +5,7 @@ mod stream_mix;
 mod recurrent;
 mod experts;
 mod ngram;
+mod output;
 
 use lwie_qwen4_metal::check::Report;
 use lwie_qwen4_metal::dense::{Layout, Weights};
@@ -55,6 +56,9 @@ const CHECKS: &[(&str, Build)] = &[
     ("recurrent-late", |setup| recurrent::check(setup, true)),
     ("expert-store", experts::check),
     ("ngram", ngram::check),
+    ("output", |setup| output::check(setup, true)),
+    // The head in the order of the file. This check has to fail.
+    ("output-unprepared", |setup| output::check(setup, false)),
 ];
 
 /// "What is the capital of France?" in the chat format of ../../../fixtures/prompts.json.
