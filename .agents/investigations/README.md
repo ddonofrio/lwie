@@ -117,4 +117,5 @@ Entries dated before 23 December 2026 were backfilled from the repository at `ea
 | [QWEN4-23](qwen4-23.md) | Do smaller SIMD groups and the longest experts first shorten the waits of a block? | Confirmed | Routed and shared experts of Qwen4-35B-A3B, isolated kernels |
 | [QWEN4-24](qwen4-24.md) | Does one dispatch for both products of an expert remove a wait? | Rejected | Routed and shared experts of Qwen4-35B-A3B, isolated kernels |
 | [QWEN4-30](qwen4-30.md) | Is the memory plan of the first Qwen4 version livable? | Open | Qwen4-35B-A3B UD-IQ4_XS, resident memory without inference |
+| [QWEN4-31](qwen4-31.md) | Do LWIE's dense products reach Splash's bandwidth from 1 to 16 rows? | Open | Qwen4-35B-A3B UD-IQ4_XS, isolated kernels |
 | [QWEN4-35](qwen4-35.md) | How long does a missing expert take from the SSD to its slot? | Open | Routed experts of Qwen4-35B-A3B, the store alone |
