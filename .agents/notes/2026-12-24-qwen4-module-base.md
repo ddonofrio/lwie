@@ -25,3 +25,7 @@ The tests write synthetic headers and pass on Linux. The pull request records th
 The real file is on the Mac mini, which was running the final benchmark. The issue asks for a dump of its directory before the binder, and this change was written without it. [One command](../../modules/apple-m5-pro/qwen4/compute/DEVELOPMENT.md#check-the-real-file) prints the dump and binds the file. Record its digest here when it runs.
 
 The decoders report a non-finite block scale without the tensor's name. The code that reads weights in [issue #48](https://github.com/ddonofrio/lwie/issues/48) adds it.
+
+## Toolchain
+
+CI uses a newer stable Clippy than the first local run, and it asked for `as_chunks` where the decoders and their test split slices by a constant size. The values stay equal to the reference, bit for bit.

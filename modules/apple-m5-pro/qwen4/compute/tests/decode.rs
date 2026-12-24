@@ -38,7 +38,7 @@ const FIXTURES: [Fixture; 9] = [
 
 impl Fixture {
     fn expected(&self) -> Vec<u32> {
-        self.values.chunks_exact(4).map(|b| u32::from_le_bytes(b.try_into().unwrap())).collect()
+        self.values.as_chunks::<4>().0.iter().map(|b| u32::from_le_bytes(*b)).collect()
     }
 }
 

@@ -135,7 +135,7 @@ impl Format {
             Self::IQ4_XS => {
                 let scale = scale(block, 0)?;
                 let high = word(block, 2);
-                for (j, out) in output.chunks_exact_mut(32).enumerate() {
+                for (j, out) in output.as_chunks_mut::<32>().0.iter_mut().enumerate() {
                     let low = block[4 + j / 2] >> (4 * (j % 2)) & 15;
                     let multiplier = i16::from(low) + ((high >> (2 * j) & 3) << 4) as i16 - 32;
                     decode_iq4(scale * f32::from(multiplier), &block[8 + 16 * j..][..16], out);
@@ -204,7 +204,7 @@ fn decode_iq4(scale: f32, codes: &[u8], output: &mut [f32]) {
 fn decode_min(block: &[u8], fifth: Option<&[u8]>, codes: &[u8], output: &mut [f32]) -> io::Result<()> {
     let (scale, minimum) = (scale(block, 0)?, scale(block, 2)?);
     let packed = &block[4..16];
-    for (j, out) in output.chunks_exact_mut(32).enumerate() {
+    for (j, out) in output.as_chunks_mut::<32>().0.iter_mut().enumerate() {
         // The first four pairs lie in the low six bits of bytes 0 to 7. The last
         // four keep their low bits in bytes 8 to 11 and their high bits above the
         // first four.
