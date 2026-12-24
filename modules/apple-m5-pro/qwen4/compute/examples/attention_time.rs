@@ -35,7 +35,7 @@ mod timing {
     const ARMS: [Arm; 10] = [
         ("registers 1", &[], Form::Registers { heads: 1 }),
         ("registers 1 again", &[], Form::Registers { heads: 1 }),
-        ("registers 2", &[("QUERIES", 2)], Form::Registers { heads: 2 }),
+        ("registers 2", &[], Form::Registers { heads: 2 }),
         ("units 1", &[], Form::Units { parts: 1 }),
         ("units 2", &[], Form::Units { parts: 2 }),
         ("units 4", &[], Form::Units { parts: 4 }),

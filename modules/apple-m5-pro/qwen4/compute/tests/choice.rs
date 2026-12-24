@@ -273,23 +273,24 @@ fn the_matrix_units_attend_to_the_chosen_blocks() {
     }
 }
 
-/// Other machines may get smaller groups. The two attentions need the same ones,
-/// or a row has other bits in each.
+/// Other machines may get smaller groups.
 #[test]
 fn the_supported_machine_gets_the_largest_groups() {
     let bench = Bench::new(&[]);
-    let (whole, [select, chosen]) = (bench.kernels.simds(), bench.choice.simds());
-    println!("{}: {whole} SIMD groups attend to every token, {select} choose blocks, {chosen} attend to them", bench.device.name());
-    assert_eq!(whole, chosen);
+    let (attend, select) = (bench.kernels.simds(), bench.choice.simds());
+    println!("{}: {attend} SIMD groups attend, {select} choose blocks", bench.device.name());
     if bench.device.name() == HARDWARE {
-        assert_eq!([whole, select], [32; 2]);
+        assert_eq!([attend, select], [32; 2]);
     }
 }
 
 #[test]
 fn a_choice_of_every_token_has_the_bits_of_the_whole_history() {
-    for macros in [&[][..], &[("QUERIES", 2)], &[("SIMDS", 16), ("COUNTERS", 16)], &[("RUN", 4), ("COUNTERS", 8)]] {
+    for (macros, heads) in [
+        (&[][..], 1), (&[], 2), (&[("SIMDS", 16), ("COUNTERS", 16)], 1), (&[("RUN", 4), ("COUNTERS", 8)], 1),
+    ] {
         let mut bench = Bench::new(macros);
+        bench.kernels = bench.kernels.always(Form::Registers { heads });
         let [mut whole, mut chosen] = [(); 2].map(|()| Cache::new(&bench.device).unwrap());
         for start in [0, 16, 32] {
             let rows = Rows::chain(start, 16);
