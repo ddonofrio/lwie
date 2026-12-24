@@ -269,8 +269,16 @@ def summarize(scores):
             'reference_top_is_next': sum(item['reference_top_is_next'] for item in scores) / count}
 
 
-def compare(reference, candidate, positions=POSITIONS):
-    """Both counts of issue #43. Either one at 98% passes, over enough positions."""
+def marks(own=None):
+    """The least value of each count: 98% of Splash's agreement with itself, or 98% without a report of it."""
+    own = own['overall'] if own else {'same_top': 1.0, 'overlap': 1.0}
+    if not all(0 < own[count] <= 1 for count in ('same_top', 'overlap')):
+        raise ValueError('The report of the own agreement holds no share between 0 and 1')
+    return {count: PASS * own[count] for count in ('same_top', 'overlap')}
+
+
+def compare(reference, candidate, positions=POSITIONS, own=None):
+    """Both counts of issue #43. Either one at its mark passes, over enough positions."""
     texts = json.loads((reference / 'texts.json').read_text())
     # A candidate has one folder per text, or one dump that holds every sequence.
     folders = {text['name']: candidate / text['name'] for text in texts}
@@ -280,6 +288,7 @@ def compare(reference, candidate, positions=POSITIONS):
                for kind in KINDS}
     every = [item for scores in by_text.values() for item in scores]
     overall = summarize(every)
+    least = marks(own)
     enough = all(2 * len(scores) >= positions for scores in by_kind.values())
     return {'overall': overall,
             'kinds': {kind: summarize(scores) for kind, scores in by_kind.items() if scores},
@@ -287,7 +296,8 @@ def compare(reference, candidate, positions=POSITIONS):
                              'first_different_top': next((i['prefix'] for i in scores if not i['same_top']), None)}
                       for name, scores in by_text.items()},
             'enough_positions': enough,
-            'passes': enough and max(overall['same_top'], overall['overlap']) >= PASS}
+            'marks': least,
+            'passes': enough and any(overall[count] >= mark for count, mark in least.items())}
 
 
 def finite(value):
@@ -311,13 +321,15 @@ def main(argv=None):
     run.add_argument('--binary', type=Path, required=True)
     run.add_argument('--metallib', type=Path, required=True)
     run.add_argument('--model-root', type=Path, required=True)
-    run.add_argument('--window-rows', type=int, default=256)
+    run.add_argument('--window-rows', type=int, default=1024,
+                     help='positions decoded after each prefill; 1024 decodes a whole reply, as the server does')
     run.add_argument('--captures', action='store_true', help='also keep the hidden rows the draft reads')
     run.add_argument('--vocabulary', type=int, default=248320, help='used to size the disk check')
     run.add_argument('--reserve', type=float, default=3, help='GB of disk to leave free')
     check = commands.add_parser('compare', help='count the agreement of a dump with the reference')
     check.add_argument('reference', type=Path)
     check.add_argument('candidate', type=Path)
+    check.add_argument('--own', type=Path, help="report of Splash against itself, which makes the 98%% relative to it")
     check.add_argument('--positions', type=int, default=POSITIONS, help='least positions, half of each kind')
     args = parser.parse_args(argv)
     if args.command == 'texts':
@@ -326,7 +338,8 @@ def main(argv=None):
     elif args.command == 'capture':
         capture(args)
     else:
-        report = compare(args.reference, args.candidate, args.positions)
+        own = json.loads(args.own.read_text()) if args.own else None
+        report = compare(args.reference, args.candidate, args.positions, own)
         print(json.dumps(finite(report), indent=2, allow_nan=False))
         return 0 if report['passes'] else 1
     return 0

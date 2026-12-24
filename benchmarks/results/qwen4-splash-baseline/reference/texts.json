@@ -1,0 +1,34 @@
+[
+  {
+    "name": "g-code",
+    "kind": "code",
+    "prompt": 49,
+    "reply": 1024,
+    "emitted": 1024,
+    "sha256": "82d1579f5b6ea3d36068ebda598a4d0f4ae61a139af7b83f2d9fcde7db134d19"
+  },
+  {
+    "name": "g-code-new",
+    "kind": "code",
+    "prompt": 38,
+    "reply": 1024,
+    "emitted": 1024,
+    "sha256": "5df03d040b8e662f1e9cb3a0edf72911e3c37464d11a67c62fb96002088949e3"
+  },
+  {
+    "name": "g-prose",
+    "kind": "prose",
+    "prompt": 42,
+    "reply": 1024,
+    "emitted": 1024,
+    "sha256": "47c1fd162428c51f6a3085a53cbb9fd5746f59c7ee6bac8cd7999d85a0376a51"
+  },
+  {
+    "name": "g-prose-new",
+    "kind": "prose",
+    "prompt": 43,
+    "reply": 1024,
+    "emitted": 1024,
+    "sha256": "d2477b79d70e8698a84db14ef715d997160a5baf5661017e30670f7bae931648"
+  }
+]
