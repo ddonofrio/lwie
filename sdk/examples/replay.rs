@@ -2,7 +2,8 @@
 //! `replay MODEL.gguf REQUESTS.json LOAD.json` takes an array of SDK request
 //! objects and the load settings. `cancel_after` in a request cancels it after
 //! that many tokens. It serves the array twice and prints one JSON
-//! line per request.
+//! line per request. Every prompt runs in full unless the load settings name
+//! `prefix_snapshots`.
 use lwie::{Engine, Result};
 use serde_json::{json, Value};
 use std::{env, fs, time::Instant};
@@ -20,7 +21,11 @@ fn main() -> Result<()> {
     let requests = requests.as_array().ok_or("Supply an array of requests")?;
     let mut engine = Engine::discover()?;
     let start = Instant::now();
-    let info = engine.load(&args[0], &read(&args[2])?)?;
+    let mut load = read(&args[2])?;
+    if load.get("prefix_snapshots").is_none() {
+        load["prefix_snapshots"] = json!(0);
+    }
+    let info = engine.load(&args[0], &load)?;
     println!(
         "{}",
         json!({"load_ms":start.elapsed().as_millis() as u64,"ready":info["device"],"settings":info["settings"]})

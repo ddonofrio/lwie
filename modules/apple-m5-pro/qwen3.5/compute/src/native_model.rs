@@ -36,6 +36,11 @@ pub mod mtp;
 #[path = "sequences.rs"]
 pub mod sequences;
 
+// Prompt prefixes kept between requests: the session's half of `crate::prefix`.
+#[cfg(all(feature = "prefill-fp16", feature = "speculative"))]
+#[path = "native_prefix.rs"]
+pub mod prefix;
+
 // Sampling: the session's half of `crate::sample`.
 #[cfg(feature = "sampling")]
 #[path = "native_sampling.rs"]
@@ -132,6 +137,8 @@ pub struct NativeModel {
     blocked_prefill: Option<BlockedPrefill>,
     #[cfg(feature = "speculative")]
     speculation: Option<Speculation>,
+    #[cfg(all(feature = "prefill-fp16", feature = "speculative"))]
+    prefix: prefix::State,
     /// Handle of the short prompts' scratch, one of `buffers`.
     #[cfg(feature = "speculative")]
     prompt_slot: usize,
@@ -279,6 +286,8 @@ impl NativeModel {
             blocked_prefill: None,
             #[cfg(feature = "speculative")]
             speculation: None,
+            #[cfg(all(feature = "prefill-fp16", feature = "speculative"))]
+            prefix: Default::default(),
             #[cfg(feature = "speculative")]
             prompt_slot,
             #[cfg(feature = "speculative")]
@@ -736,6 +745,8 @@ impl NativeModel {
     /// can borrow the model. Inactive KV slots need not be cleared.
     pub fn reset(&mut self) -> io::Result<()> {
         self.poisoned = true;
+        #[cfg(all(feature = "prefill-fp16", feature = "speculative"))]
+        self.prefix.clear();
         for range in self.bindings.reset_ranges() {
             buffer_bytes(&mut self.buffers, range.start, range.byte_len)?.fill(0);
         }
@@ -757,7 +768,16 @@ impl NativeModel {
     /// order, and the head's pending row ends holding the last position's
     /// final normalized hidden state. The trunk's work is the same.
     fn consume(&mut self, tokens: &[u32], head: Option<&FedHead>, plain_prefill: bool) -> io::Result<u32> {
-        let end = self.advance(tokens, head, plain_prefill, true)?;
+        self.consume_from(tokens, 0, head, plain_prefill)
+    }
+
+    /// [`Self::consume`] when the session already holds the first `skip` of
+    /// `tokens`, whole blocks of the hybrid prompt path. The rest runs as it
+    /// would after them in one prompt.
+    fn consume_from(&mut self, tokens: &[u32], skip: usize, head: Option<&FedHead>, plain_prefill: bool)
+        -> io::Result<u32>
+    {
+        let end = self.advance(tokens, skip, head, plain_prefill, true)?;
         self.read_selected_token(end)
     }
 
@@ -768,7 +788,7 @@ impl NativeModel {
     /// route, whose rounding differs within the tolerance of embeddings: exact
     /// passes to 32 IDs, then FP16 operands and one block for the last rows.
     pub fn hidden(&mut self, tokens: &[u32]) -> io::Result<Vec<f32>> {
-        let end = self.advance(tokens, None, true, false)?;
+        let end = self.advance(tokens, 0, None, true, false)?;
         let values = self.read_normalized()?;
         self.position = end;
         self.poisoned = false;
@@ -790,13 +810,14 @@ impl NativeModel {
             && self.dispatch.attention().plain_rows(self.position, count)
     }
 
-    /// Run all provided IDs on the device, with the vocabulary selection
-    /// after the last one if `select` is set, and return the end position.
+    /// Run the IDs after the first `skip` on the device, with the vocabulary
+    /// selection after the last one if `select` is set, and return the end
+    /// position.
     /// The session stays poisoned until the caller reads the result.
-    fn advance(&mut self, tokens: &[u32], head: Option<&FedHead>, _plain_prefill: bool, select: bool)
+    fn advance(&mut self, tokens: &[u32], skip: usize, head: Option<&FedHead>, _plain_prefill: bool, select: bool)
         -> io::Result<usize>
     {
-        let end = self.position.checked_add(tokens.len());
+        let end = self.position.checked_sub(skip).and_then(|origin| origin.checked_add(tokens.len()));
         let Some(end) = end.filter(|&end| end <= self.bindings.workspace.capacity()) else {
             return Err(io::Error::new(io::ErrorKind::InvalidInput, "Decode context capacity exceeded"));
         };
@@ -810,7 +831,7 @@ impl NativeModel {
             return Err(io::Error::new(io::ErrorKind::InvalidInput, "Token outside the supported vocabulary"));
         }
         #[cfg(feature = "sampling")]
-        self.stage(tokens);
+        self.stage(tokens.get(skip..).unwrap_or_default());
 
         #[cfg(feature = "speculative")]
         // Passes equal plain steps. Longer generation prompts keep their
@@ -848,13 +869,14 @@ impl NativeModel {
             if hybrid::profile_mode().is_some() {
                 eprintln!("prefill_host dense_ms={:.3}",(hybrid::host_seconds()-started)*1e3);
             }
-            let result=hybrid::execute(self,tokens,end,&mut dense,head,_plain_prefill,select);
+            let result=hybrid::execute(self,tokens,end,&mut dense,head,_plain_prefill,skip,select);
             self.hybrid_dense=dense;
             #[cfg(feature = "prefill-fp16")]
             { self.half_skipped_host_workspace |= self.half_prefill; }
             result?;
             return Ok(end);
         }
+        if skip != 0 { return Err(io::Error::other("Only the hybrid prompt path resumes")); }
         // A plain step without a head can be profiled (LWIE_STEP_PROFILE).
         #[cfg(feature="prefill-hybrid")]
         if select && tokens.len()==1 && head.is_none() {

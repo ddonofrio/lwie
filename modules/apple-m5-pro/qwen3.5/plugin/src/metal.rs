@@ -51,7 +51,6 @@ pub struct State {
     model: NativeModel,
     bpe: ByteBpe,
     specials: Specials,
-    used: bool,
     head: Option<MtpHead>,
     /// The head's file, or why requests run plain steps.
     speculation: Value,
@@ -143,7 +142,6 @@ impl State {
             model,
             bpe,
             specials,
-            used: false,
             head,
             speculation,
         })
@@ -151,19 +149,23 @@ impl State {
 
     pub fn status(&self) -> Value {
         json!({"context":self.model.capacity(),"position":self.model.position(),
-            "metal_bytes":self.model.metal_allocated_bytes(),"speculation":self.speculation})
+            "metal_bytes":self.model.metal_allocated_bytes(),"speculation":self.speculation,
+            "prefix_snapshot_bytes":self.model.prefix_snapshot_bytes()})
     }
 
-    fn tokenize(&self, req: &Value) -> io::Result<Vec<u32>> {
+    /// The prompt's IDs and the lengths that later prompts are likely to share.
+    fn tokenize(&self, req: &Value) -> io::Result<(Vec<u32>, Vec<usize>)> {
         if let Some(text) = req["prompt"].as_str() {
-            return compute::text::encode(&self.bpe, text);
+            return Ok((compute::text::encode(&self.bpe, text)?, Vec::new()));
         }
-        let parts = crate::template::render(req).map_err(|e| bad(&e))?;
+        let prompt = crate::template::render(req).map_err(|e| bad(&e))?;
         let mut tokens = Vec::new();
-        for part in parts {
+        let mut ends = vec![0];
+        for part in &prompt.parts {
             tokens.extend(self.specials.encode(&self.bpe, &part.text, !part.input)?);
+            ends.push(tokens.len());
         }
-        Ok(tokens)
+        Ok((tokens, prompt.stable.iter().map(|&n| ends[n]).collect()))
     }
 
     /// Set the session controls of a request, except the attention reader,
@@ -213,10 +215,7 @@ impl State {
         self.model.set_sampling(None)?;
         self.apply(s)?;
         for (index, tokens) in prompts.iter().enumerate() {
-            if self.used {
-                self.model.reset()?;
-            }
-            self.used = true;
+            self.model.start_afresh()?;
             self.model.set_attention_path(s.attention.parse()?)?;
             let values = self.model.hidden(tokens)?;
             if !emit.vector(index as u32, &values) {
@@ -258,13 +257,12 @@ impl State {
         if req["validate"] == true {
             return Ok(self.status());
         }
-        let owned;
-        let input = if ids.is_empty() {
-            owned = self.tokenize(req)?;
-            &owned[..]
+        let (owned, stable) = if ids.is_empty() {
+            self.tokenize(req)?
         } else {
-            ids
+            Default::default()
         };
+        let input = if ids.is_empty() { &owned[..] } else { ids };
         if max == 0 {
             return Err(bad("Set max_tokens to a positive integer"));
         }
@@ -273,19 +271,28 @@ impl State {
             .set_sampling((params.temperature > 0.).then_some(params))?;
         self.apply(s)?;
         let measured = req.get("native_timing").and_then(Value::as_bool) == Some(true);
-        let reset_start = native_phase_clock(measured && self.used);
-        if self.used {
+        let reset_start = native_phase_clock(measured && self.model.position() != 0);
+        // The benchmark build measures a fixed depth on greedy timed requests.
+        let fixed_depth = cfg!(feature = "bench-mtp")
+            && self.head.is_some()
+            && measured
+            && params.temperature == 0.0
+            && input.len() < self.model.capacity();
+        // A session with a head accepts another reader only at its first
+        // position, and the fixed depth feeds the head the whole prompt.
+        let whole = fixed_depth || (self.head.is_some() && s.attention != "chunked");
+        self.model.set_prefix_snapshots(s.prefix_snapshots)?;
+        let reused = if whole {
+            // Drops the copies and keeps their memory for the next request.
             self.model.reset()?;
-        }
-        self.used = true;
-        // A session with a head accepts another reader at its first position.
+            0
+        } else {
+            self.model.begin(input, &stable)?
+        };
         self.model.set_attention_path(s.attention.parse()?)?;
         let prefill_start = native_phase_clock(measured);
-        // The benchmark build measures a fixed depth on greedy timed requests.
         #[cfg(feature = "bench-mtp")]
-        if let Some(head) = self.head.as_mut().filter(|_| {
-            measured && params.temperature == 0.0 && input.len() < self.model.capacity()
-        }) {
+        if let Some(head) = self.head.as_mut().filter(|_| fixed_depth) {
             use compute::native_model::mtp::{fixed, prefill_with_head_as, PrefillHead};
             let first = prefill_with_head_as(&mut self.model, head, input, PrefillHead::Auto)?;
             let finish = native_phase_clock(true).unwrap();
@@ -340,7 +347,7 @@ impl State {
         };
         let model = &mut self.model;
         let mut passes = None;
-        let mut id = model.greedy(input)?;
+        let mut id = model.prompt(input)?;
         let prefill_end = native_phase_clock(measured);
         if let Some(head) = head {
             // The head prepares once the first token is on its way.
@@ -363,6 +370,7 @@ impl State {
         }
         let mut result = delivery.finish();
         result["prompt_tokens"] = json!(input.len());
+        result["cached_tokens"] = json!(reused);
         result["device"] = self.status();
         if let Some(stats) = passes {
             result["speculation"] = report(&stats);
