@@ -28,8 +28,8 @@ If the read of the scores is a visible part of the time, the next arm writes the
 - Code: [the selection](../../modules/apple-m5-pro/qwen4/compute/src/output/select.metal), [its Rust side](../../modules/apple-m5-pro/qwen4/compute/src/output.rs) and [the sampler](../../modules/apple-m5-pro/qwen4/compute/src/output/sampler.rs)
 - Tests: [the selection and the sampler](../../modules/apple-m5-pro/qwen4/compute/tests/output.rs), and [the check on rows of the real model](../../modules/apple-m5-pro/qwen4/compute/examples/stage_check/checks/output.rs)
 - [The timing program](../../modules/apple-m5-pro/qwen4/compute/examples/head_time/run.rs)
-- Raw output on the Mac mini, in `~/lwie-head-results`: `output`, `output-registers`, `output-unprepared`, `head`, `head-2`, `screen` and `screen-2`
-- **Missing.** The winning kernels after real products in place of a read. Rows of more than one prompt.
+- Raw output on the Mac mini, in `~/lwie-head-results`: `output`, `output-registers`, `output-unprepared`, `head`, `head-2`, `screen` and `screen-2`, and with the last kernel `output-final`, `output-registers-final`, `output-unprepared-final`, `head-final` and `head-final-2`
+- **Missing.** Rows of more than one prompt.
 
 ## Result
 
@@ -38,11 +38,13 @@ At d3a0574, on macOS 27.2.1 with swap level, the checks pass and [the times](../
 - **The predictions hold.** The selection adds 0.037 ms at one row and 0.088 at 16, at most 3.7% of the product. The sampler takes 2.6 µs for 16 rows.
 - **The matrix units stay from three rows.** They save 0.18, 1.4 and 6.1 ms at 4, 8 and 16 rows, and the noise is at most 0.006. They keep an overlap of 0.9992 with the scalar odds, against 1.0000 in registers.
 - **The division of the first kernel does not matter.** 2, 4 and 8 SIMD groups are level, so it keeps 4.
-- **The slow path takes 15.2 ms a row.**
+- **The slow path takes 15 ms a row.**
 - **Not predicted.** At 8 and 16 rows the product takes 2.27 and 2.38 ms after other work, against 1.90 and 2.01 alone in its command ([QWEN4-31](qwen4-31.md)). At one and two rows it is the other way round. Its kernels were chosen alone.
-- **Another kernel removes that loss.** After a read, 4 SIMD groups with 4 parts take 1.77 to 1.78 ms at 8 rows and 1.91 to 1.92 at 16, against 2.28 and 2.36 to 2.37 for the present choice. Both runs and all rounds agree in the sign, and the repeated arm differs by at most 0.008 ms. In some rounds the gain is only 0.04 to 0.08 ms, so the kernel has two states whose cause is unknown.
+- **Another kernel removes that loss.** After a read, 4 SIMD groups with 4 parts take 1.77 to 1.78 ms at 8 rows and 1.91 to 1.92 at 16, against 2.28 and 2.36 to 2.37 for the choice of the first run. Both runs and all rounds agree in the sign, and the repeated arm differs by at most 0.008 ms. In some rounds the gain is only 0.04 to 0.08 ms, so the kernel has two states whose cause is unknown. 8 SIMD groups with 8 spread parts take 1.79 to 1.80 and 2.02 ms, and are the only choice that is also fast [behind the real projections](../../modules/apple-m5-pro/qwen4/dense-products.md#the-head), so the head takes them at 8 and 16 rows.
 
 The arm that writes the best score of each block from the product could save at most the first kernel, 0.012 ms at one row and 0.063 at 16.
+
+At e5f3fa1, with that kernel, the checks give the same errors, the same 33 changed places and the same overlap. The scores and the best 20 take 1.43, 1.43, 1.72, 1.85 and 2.10 ms at 1, 2, 4, 8 and 16 rows.
 
 ## History
 
@@ -50,7 +52,8 @@ The arm that writes the best score of each block from the product could save at 
 - 2026-12-24 · The review of PR 111 asked for the product in registers as an arm at every size of a pass, and for the two kernels of the selection apart. Both were added before the first run.
 - 2026-12-24 · First run on the Mac mini, two timings and three checks.
 - 2026-12-24 · Two screens of the matrix choices at 4, 8 and 16 rows, at 4d729b2.
+- 2026-12-24 · Three checks and two timings with the new kernel, at e5f3fa1. The head becomes the engine's.
 
 ## Next step
 
-Time the present choice, 4 SIMD groups with 4 parts and 8 with 8 spread parts behind the projections at 8 and 16 rows. The winner enters the table of the dense products, and the check on the real model repeats with it. The fidelity runs of the engine then report the head once apart, with the same hidden rows through registers and through the matrix units, to split its error from the one that reaches it.
+The fidelity runs of the engine report the head once apart, with the same hidden rows through registers and through the matrix units, to split its error from the one that reaches it.
