@@ -54,7 +54,7 @@ To add a check, write a module in [the folder of the checks](examples/stage_chec
 
 ## Check the draft
 
-[The tests](tests/draft.rs) of the reader, the rounding and the sizes run on every machine. [Those of the run](tests/draft_run.rs) need an Apple M5 Pro and pass over any other device. They use random weights, so they compare the kernels with each other and with the host, and the real draft is the check of the formulas:
+[The tests](tests/draft.rs) of the reader, the rounding and the sizes run on every machine. [Those of the run](tests/draft_run.rs) need an Apple M5 Pro and pass over any other device, except the one that compiles the kernels. They use random weights, so they compare the kernels with each other and with the host, and the real draft is the check of the formulas:
 
 ```sh
 cargo run --release --locked --example draft -- record MODEL-00001-of-00002.gguf DRAFT TEXTS CAPTURES OUTPUT

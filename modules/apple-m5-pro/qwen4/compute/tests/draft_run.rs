@@ -6,7 +6,7 @@
 mod fixture;
 
 use lwie_qwen4_metal::draft::pack::round_bf16;
-use lwie_qwen4_metal::draft::{Draft, Folder, Guesses, Request, Sizes, Tuning, Vocabulary, CANDIDATES, LEVELS, MOST_ROWS};
+use lwie_qwen4_metal::draft::{Draft, Folder, Guesses, Request, Sizes, Tuning, Vocabulary, CANDIDATES, LEVELS, MOST_ROWS, SOURCE};
 use lwie_qwen4_metal::metal::{Device, View, HARDWARE};
 
 const WIDTH: usize = 2048;
@@ -116,6 +116,27 @@ fn assert_close(found: &Guesses, expected: &Guesses, name: &str) {
             place.is_some()
         });
         assert!(common.count() >= CANDIDATES - 2, "{name}, level {level}");
+    }
+}
+
+/// Any Mac can compile the source, also one that cannot run it. The header of
+/// the matrix units comes with macOS 26.
+#[test]
+fn the_kernels_compile() {
+    let device = Device::open().unwrap();
+    for macros in [
+        vec![],
+        vec![("CACHE_BITS", 16), ("PIECES", 1), ("HEAD_PIECES", 1), ("STEP_COLUMNS", 32), ("REMAINDER", 0), ("CAUSAL", 0)],
+        vec![("PIECES", 4), ("HEAD_PIECES", 8), ("LAYERS", 1)],
+    ] {
+        match device.library(SOURCE, &macros) {
+            Ok(_) => (),
+            Err(error) if error.to_string().contains("file not found") => {
+                eprintln!("skipped: {error}");
+                return;
+            }
+            Err(error) => panic!("{macros:?}: {error}"),
+        }
     }
 }
 
