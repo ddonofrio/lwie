@@ -574,6 +574,11 @@ impl ExpertStep {
                 let mut command = self.device.command()?;
                 store.encode_staged(&mut command, part)?;
                 command.commit().wait()?;
+                // SAFETY: their conversion has ended, and every reader comes after it.
+                unsafe { store.publish(part) };
+            } else {
+                // SAFETY: the next command converts them, and every reader comes after it.
+                unsafe { store.name(part) };
             }
             for (index, one) in part.iter().enumerate() {
                 let staged = (first == last).then(|| (index * STAGE_BYTES, store.place(one.key)));
@@ -581,8 +586,6 @@ impl ExpertStep {
                 arrival.write(self.arrival(first + index).words(), ticket);
             }
         }
-        // SAFETY: the next command converts them, and every reader comes after it.
-        unsafe { store.publish(&change.reads) };
         Ok(true)
     }
 
@@ -650,7 +653,7 @@ impl ExpertStep {
             .partition(|(index, _)| freed[*index].load(Ordering::Acquire) == ticket);
         let placed = |all: Vec<(usize, Placed)>| all.into_iter().map(|(_, one)| one).collect::<Vec<_>>();
         // SAFETY: the caller's promise. The table already has what this writes.
-        unsafe { store.publish(&placed(done)) };
+        unsafe { store.name(&placed(done)) };
         (!lost.is_empty()).then(|| Pending { ticket, reads: placed(lost) })
     }
 
