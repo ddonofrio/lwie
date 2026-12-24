@@ -11,7 +11,7 @@
 - **A request without a seed draws a random one**, as Splash does, and reports it. [Issue #93](https://github.com/ddonofrio/lwie/issues/93) decides this, because visits that share a seed are not independent samples. The SDK accepts a profile without a seed. The profiles that set one keep it.
 - **Only a seed that the application sends makes a reply repeat.** The loop of issue #90 needs a fixed choice of rows for that, and expects the free choice to be faster. The SDK says in each request whether someone chose the seed.
 - **The context is 2,051 tokens for now**, the most that the attention reads before issue #92. The module reports that figure, so a client gets the usual context error in place of a failure in the middle of a reply.
-- **The store takes the slots of that context** and gives none back while one grows. When issue #92 raises the limit, the store has to give slots back, or it starts with those of the full context, about 820 fewer.
+- **The store takes the slots of that context** and gives none back while one grows. When issue #92 raises the limit, the store has to give slots back, or it starts with those of the full context, 677 fewer.
 - **A top_k above 20 reads all the scores.** The engine selects 20 tokens because the launch asks for 20. The odds of a larger request stay exact and its rows take longer.
 - **Calls are found by their control token**, so a message that only spells `<tool_call>` is no call.
 

@@ -129,7 +129,7 @@ fn follows_plain_steps(engine: &mut Engine, text: &[u32]) {
 fn replies_follow_the_plain_steps() {
     let small = Small::new(&PROMPT);
     let device = Device::open().unwrap();
-    let mut engine = small::engine(&device, &small);
+    let mut engine = small::engine(&device, &small, Default::default());
     let expected = plain(&mut engine, COUNT);
 
     // Without guesses every pass has one row, as a plain step.

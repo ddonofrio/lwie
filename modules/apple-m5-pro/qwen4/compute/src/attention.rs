@@ -151,7 +151,7 @@ mod device {
         /// after the committed tokens, and the rotations of their positions.
         ///
         /// Commands of the last two passes may still run. An older one has to have
-        /// ended.
+        /// ended, and all of them before the committed tokens go back.
         pub fn prepare(&mut self, device: &Device, rows: &Rows) -> io::Result<()> {
             let places = u64::from(rows.committed()) + rows.count() as u64;
             while (self.extents.len() as u64) * EXTENT_TOKENS < places {
@@ -168,8 +168,9 @@ mod device {
                     let angle = f64::from(position) * ROPE_BASE.powf(-2.0 * pair as f64 / (2 * PAIRS) as f64);
                     (values[pair], values[PAIRS + pair]) = (angle.cos() as f32, angle.sin() as f32);
                 }
-                // SAFETY: the place held a position at least `RING` tokens away. The
-                // commands that can still run read at most three passes back, 51 tokens.
+                // SAFETY: the new position is at most 15 past the committed tokens, so
+                // the place held one at least 49 before them. The commands that can
+                // still run are two passes back at most, and read from 35 before them.
                 unsafe { self.rotations.whole().write(place * 2 * PAIRS, &values) };
                 self.held[place] = Some(position);
             }
@@ -278,15 +279,26 @@ mod device {
             Self::compile(device, &[])
         }
 
-        /// With the macros that the source lists.
+        /// With the macros that the source lists. Without `SIMDS`, the attention takes
+        /// the largest group that the GPU can run: 32 SIMD groups on an M5 Pro, fewer
+        /// where a thread has fewer registers. A given `SIMDS` is the only one tried.
         pub fn compile(device: &Device, macros: &[(&str, i64)]) -> io::Result<Self> {
-            let value = |name, default| macros.iter().find(|(known, _)| *known == name).map_or(default, |(_, value)| *value);
-            let library = device.library(SOURCE, macros)?;
+            let value = |name| macros.iter().find(|(known, _)| *known == name).map(|(_, value)| *value);
+            let attend = |simds: i64| {
+                let mut macros: Vec<_> = macros.iter().copied().filter(|(name, _)| *name != "SIMDS").collect();
+                macros.push(("SIMDS", simds));
+                // Only the outputs of `attend` may add in another order.
+                device.library(SOURCE, &macros)?.pipeline("lwie_attention", 32 * simds as usize)
+            };
+            let exact = device.safe_library(SOURCE, macros)?;
             Ok(Self {
-                store: library.pipeline("lwie_attention_store", 32)?,
-                attend: library.pipeline("lwie_attention", 32 * value("SIMDS", 32) as usize)?,
-                keep: library.pipeline("lwie_attention_keep", 32)?,
-                queries: value("QUERIES", 1) as usize,
+                store: exact.pipeline("lwie_attention_store", 32)?,
+                attend: match value("SIMDS") {
+                    Some(simds) => attend(simds)?,
+                    None => attend(32).or_else(|_| attend(16)).or_else(|_| attend(8))?,
+                },
+                keep: exact.pipeline("lwie_attention_keep", 32)?,
+                queries: value("QUERIES").unwrap_or(1) as usize,
             })
         }
 

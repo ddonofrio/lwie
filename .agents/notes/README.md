@@ -103,6 +103,7 @@ Add the note and its index entry with the change. Preserve previous decisions an
 - [Freeze the fidelity reference for Qwen4 and make its pass mark relative to Splash](2026-12-24-qwen4-fidelity-reference.md)
 - [Choose and test the guesses of the Qwen4 draft, and join them to the engine](2026-12-24-qwen4-speculation.md)
 - [Measure where a Splash decode cycle spends its time](2026-12-24-splash-decode-profile.md)
+- [Check each pull request once and cancel its older runs](2026-12-24-ci-single-run.md)
 - [Build the engine base of Qwen4](2026-12-24-qwen4-engine-base.md)
 - [Turn the final rows of Qwen4 into tokens](2026-12-24-qwen4-head.md)
 - [Mix the streams of Qwen4 in two dispatches](2026-12-24-qwen4-stream-mixes.md)
@@ -117,4 +118,3 @@ Add the note and its index entry with the change. Preserve previous decisions an
 - [Check a tree of guesses in one pass of Qwen4](2026-12-24-qwen4-verify-pass.md)
 - [Run one token of Qwen4 through the whole model](2026-12-24-qwen4-plain-step.md)
 - [Serve Qwen4 through the SDK and HTTP: tokenizer, prompt, delivery, profile and the connection to the engine](2026-12-24-qwen4-serving.md)
-- [Check each pull request once and cancel its older runs](2026-12-24-ci-single-run.md)

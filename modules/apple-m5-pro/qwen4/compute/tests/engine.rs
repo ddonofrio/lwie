@@ -33,7 +33,7 @@ mod device {
     use lwie_qwen4_metal::check::Report;
     use small::{engine, SLOTS};
     use lwie_qwen4_metal::dense::Layout;
-    use lwie_qwen4_metal::engine::{state_bytes, Engine, Form, Part, Session};
+    use lwie_qwen4_metal::engine::{state_bytes, Engine, Form, Part, Session, Settings};
     use lwie_qwen4_metal::expert_step::Mechanism;
     use lwie_qwen4_metal::expert_store::{STAGED, STAGE_BYTES};
     use lwie_qwen4_metal::metal::Device;
@@ -95,7 +95,7 @@ mod device {
         let run = reference.run(&TEXT, KeyValues::Int8, &CAPTURES).unwrap();
         let scores = reference.logits(&run.hidden).unwrap();
         let device = Device::open().unwrap();
-        let mut engine = engine(&device, &small);
+        let mut engine = engine(&device, &small, Settings::default());
         the_plan_has_room_for_the_buffers(&device, &small, &mut engine);
         println!("{:?}, {:?}", engine.experts().mechanism(), engine.experts().reason());
 
