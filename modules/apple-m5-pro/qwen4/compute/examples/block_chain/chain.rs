@@ -5,7 +5,7 @@ use lwie_qwen4_metal::dense_product::{DenseProducts, Rows, Shape, MOST_ROWS};
 use lwie_qwen4_metal::gguf::Tensor;
 use lwie_qwen4_metal::metal::{Command, Device, Pipeline, View};
 use lwie_qwen4_metal::qwen4::{Mix, Mixer, Trunk, STREAMS, STREAM_WIDTH, WIDTH};
-use lwie_qwen4_metal::stream_mix::{MixWeights, Scratch, StreamMixes};
+use lwie_qwen4_metal::stream_mix::{MixWeights, Norm, Scratch, StreamMixes};
 use std::io;
 
 const PARTS: &str = include_str!("parts.metal");
@@ -22,6 +22,8 @@ const MIXER_OUT: usize = 4096;
 pub enum Cut {
     /// The chain of issue #54: two dispatches for a mix, and no other for adds.
     Fused,
+    /// The same, with the scales of the streams computed once in a mix.
+    Once,
     /// A mix as Splash cuts it: the norm, which adds the output of the block
     /// before, then the two products with the arithmetic around them.
     Splash,
@@ -76,6 +78,7 @@ pub struct Chain {
     output_mix: MixWeights,
     products: DenseProducts,
     mixes: StreamMixes,
+    once: StreamMixes,
     normed: StreamMixes,
     parts: Parts,
     memory: Memory,
@@ -143,9 +146,10 @@ impl Chain {
             blocks,
             output_mix: MixWeights::new(weights, &trunk.output_mix)?,
             products: DenseProducts::new(device, &shapes)?,
-            mixes: StreamMixes::new(device)?,
             // The machine is the one that the choices are for.
-            normed: StreamMixes::normed(device, |half, rows| half.choice(rows))?,
+            mixes: StreamMixes::with(device, |half, rows| half.choice(rows), |_| Norm::Each)?,
+            once: StreamMixes::with(device, |half, rows| half.choice(rows), |_| Norm::Once)?,
+            normed: StreamMixes::with(device, |half, rows| half.choice(rows), |_| Norm::Before)?,
             parts: Parts {
                 norm: plain.pipeline("part_norm", THREADS)?,
                 add_norm: adds.pipeline("part_norm", THREADS)?,
@@ -219,10 +223,11 @@ impl<'a> Pass<'a> {
         let (chain, rows) = (self.chain, self.rows);
         let Memory { streams, normed, low_product, gates, mixed, branch, scratch, .. } = &chain.memory;
         self.link();
-        if self.cut == Cut::Fused {
-            chain.mixes.encode_down(self.command, mix, streams, scratch, rows);
+        if let Cut::Fused | Cut::Once = self.cut {
+            let mixes = if self.cut == Cut::Once { &chain.once } else { &chain.mixes };
+            mixes.encode_down(self.command, mix, streams, scratch, rows);
             self.link_after_product();
-            chain.mixes.encode_up(self.command, mix, streams, scratch, mixed, rows);
+            mixes.encode_up(self.command, mix, streams, scratch, mixed, rows);
             self.dispatches += 1;
             return;
         }
@@ -259,7 +264,7 @@ impl<'a> Pass<'a> {
         let chain = self.chain;
         let Memory { streams, branch, scratch, .. } = &chain.memory;
         self.link();
-        if self.cut == Cut::Fused {
+        if let Cut::Fused | Cut::Once = self.cut {
             let input = Rows { view: input, stride: matrix.shape.inputs };
             chain.products.encode_add(self.command, matrix.shape, &matrix.view, input, streams, &scratch.weights, self.rows);
             self.dispatches += 1;
