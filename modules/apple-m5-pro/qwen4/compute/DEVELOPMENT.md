@@ -52,7 +52,7 @@ It prints the root mean square and the largest error of each output, both over t
 
 The dense products have four checks. `dense` runs the choices of the module, `dense-registers` and `dense-matrix` one unit for all of them, and `dense-unprepared`, which reads matrices in the order of the file, has to fail. Each compares passes of 1, 2, 3, 4, 8, 11 and 16 rows and prints the worst block of each matrix.
 
-`output` runs the head and its selection over every row, in passes of the same sizes. The selection has to equal a full sort of the kernel's own scores. The program prints each place where it differs from the scalar scores, with both scores, because tokens closer than the error of the product can swap. It also prints the overlap of the odds. `output-unprepared` has to fail.
+`output` runs the head and its selection over every row, in passes of the same sizes. The selection has to equal a full sort of the kernel's own scores. The program prints each place where it differs from the scalar scores, with both scores, because tokens closer than the error of the product can swap. It also prints the overlap of the odds. `output-registers` does the same with the product in registers for every size, which shows what the matrix units cost in fidelity. `output-unprepared` has to fail.
 
 To add a check, write a module in [the folder of the checks](examples/stage_check/checks/mod.rs) and list it in `CHECKS`.
 
@@ -75,7 +75,7 @@ cargo run --release --locked --example dense_time -- MODEL-00001-of-00002.gguf t
 cargo run --release --locked --example head_time -- MODEL-00001-of-00002.gguf > head.tsv
 ```
 
-`Head` is the product with its selection and `Again` repeats it, so their difference is the noise. `Scores` is the product alone, `Select(keep, simds)` the selection alone, with the tokens it keeps and the SIMD groups of its first kernel, and `Read` only reads the bytes. The columns are the median, least and most milliseconds and the same for the difference with `Head`, round by round. The last lines give the time of the sampler and of the slow path on the CPU.
+`Head` is the product with its selection and `Again` repeats it, so their difference is the noise. `Scores` is the product alone, and `Registers` and `Matrix` are the product in one unit. `Blocks` and `Tokens` are the two kernels of the selection apart, `Select(keep, simds)` both together, with the tokens it keeps and the SIMD groups of its first kernel, and `Read` only reads the bytes. The columns are the median, least and most milliseconds and the same for the difference with `Head`, round by round. The last lines give the time of the sampler and of the slow path on the CPU.
 
 ## Measure the memory plan
 

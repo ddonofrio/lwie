@@ -38,9 +38,10 @@ const CHECKS: &[(&str, Build)] = &[
     ("dense-matrix", |setup| dense_product::check(setup, dense_product::Kind::Matrix)),
     // Matrices in the order of the file. This check has to fail.
     ("dense-unprepared", |setup| dense_product::check(setup, dense_product::Kind::Unprepared)),
-    ("output", |setup| output::check(setup, true)),
+    ("output", |setup| output::check(setup, output::Kind::Best)),
+    ("output-registers", |setup| output::check(setup, output::Kind::Registers)),
     // The head in the order of the file. This check has to fail.
-    ("output-unprepared", |setup| output::check(setup, false)),
+    ("output-unprepared", |setup| output::check(setup, output::Kind::Unprepared)),
 ];
 
 /// "What is the capital of France?" in the chat format of ../../../fixtures/prompts.json.
