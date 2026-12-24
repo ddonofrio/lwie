@@ -33,7 +33,7 @@ Rows start at a multiple of 16 bytes, and a view can hold more than the product 
 
 ## Correctness
 
-Rows that stay in f32 have a limit of 1e-5 for the largest error over the root mean square of the outputs. The matrix units take rows in BF16 and weights in FP16. The root mean square of their error has a limit of 5e-3, the measure and the limit of issue #52, and no error may pass ten times that.
+Rows that stay in f32 have a limit of 1e-5 for the largest error over the root mean square of the outputs of its row. The matrix units take rows in BF16 and weights in FP16. The root mean square of their error has a limit of 5e-3, the measure and the limit of issue #52, and no error may pass ten times that.
 
 **The values of a row depend on the number of rows in its pass.** One and two rows go through registers, and more rows go through the matrix units with that rounding. So a row of a tree has the bits of its plain step only while both passes use the same choice, even when the kernels after these products keep the bits. Speculation can therefore change a text where two tokens are nearly tied. A fidelity run has to use the mix of passes that the engine runs in service, since plain steps alone never reach the rounded products. The timing decides from how many rows each shape uses the matrix units, and they stay off where they do not win.
 

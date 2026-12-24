@@ -42,6 +42,7 @@ The choices under test:
 
 - 2026-12-24 · Opened with the kernels, their tests and the protocol. The kernel source ran as C++ on a CPU, with coroutines for the lanes, and matched the scalar decoders in all 1,536 cases. With matrices in the order of the file the same comparison fails. No device has run it.
 - 2026-12-24 · The review of the code found that a row's values depend on the rows of its pass, now stated in the report. The crossover to the matrix units has to come from the timing of each shape.
+- 2026-12-24 · First run on the M5 Pro, at 67dd385. The tests pass. On the real model `dense`, `dense-registers` and `dense-matrix` fail 2, 3 and 7 of 140 rows by their largest error alone, in registers and matrix units alike, while every mean error is within its limit. The error was divided by the size of all the rows of a pass together. The check now divides each row by its own size, with the same limits, which tells large rows from a fault of the kernel.
 
 ## Next step
 

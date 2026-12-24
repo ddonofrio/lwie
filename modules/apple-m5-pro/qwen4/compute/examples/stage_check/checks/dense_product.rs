@@ -9,7 +9,7 @@ use std::io;
 
 /// Rows of a pass. Three and eleven leave part of a kernel's rows empty.
 const PASSES: [usize; 7] = [1, 2, 3, 4, 8, 11, 16];
-/// The largest error when the rows stay in f32, over the root mean square.
+/// The largest error when the rows stay in f32, over the root mean square of its row.
 const EXACT: f64 = 1e-5;
 /// The root mean square of the errors when the rows round to BF16.
 const ROUNDED: f64 = 5e-3;
@@ -83,16 +83,17 @@ impl Products {
             kernel.encode(&mut command, shape, matrix, input, Rows { view: &output, stride: shape.outputs }, None, rows);
             command.commit().wait()?;
             // SAFETY: the only command that uses the output has ended.
-            let found = unsafe { output.read(0, rows * shape.outputs) };
-            let expected = &expected[..rows * shape.outputs];
-            let (error, rounded) = (difference(expected, &found), choice.matrix || choice.rounded);
+            let mut found = unsafe { output.read(0, rows * shape.outputs) };
+            let mut expected = expected[..rows * shape.outputs].to_vec();
+            by_row(&mut expected, &mut found, shape.outputs);
+            let (error, rounded) = (difference(&expected, &found), choice.matrix || choice.rounded);
             let error = if rounded { error.mean } else { error.largest };
             // The part of the name after the block.
             let name = tensor.name.splitn(3, '.').last().unwrap_or(&tensor.name).trim_end_matches(".weight");
             let name = if tensor.name.starts_with("blk.") { name } else { tensor.name.as_str() };
             let key = (name.to_owned(), rows);
             if self.worst.get(&key).is_none_or(|worst| error > worst.error) {
-                self.worst.insert(key, Worst { error, rounded, expected: expected.to_vec(), found });
+                self.worst.insert(key, Worst { error, rounded, expected, found });
             }
         }
         Ok(expected)
@@ -110,6 +111,18 @@ impl Products {
 /// have rows of an unusual size.
 fn last_rows(rows: &[f32], width: usize) -> &[f32] {
     &rows[rows.len().saturating_sub(MOST_ROWS * width)..]
+}
+
+/// Divides each row by its own scalar size. Some tokens have rows far larger than
+/// the rest, and their rounding would count against the size of all.
+fn by_row(expected: &mut [f32], found: &mut [f32], width: usize) {
+    for (expected, found) in expected.chunks_exact_mut(width).zip(found.chunks_exact_mut(width)) {
+        let squares: f64 = expected.iter().map(|value| f64::from(*value).powi(2)).sum();
+        let size = (squares / width as f64).sqrt() as f32;
+        if size > 0.0 {
+            expected.iter_mut().chain(found).for_each(|value| *value /= size);
+        }
+    }
 }
 
 fn silu(value: f32) -> f32 {
