@@ -128,6 +128,8 @@ So a block has one more wait than in a short context. The scores need no step be
 
 **The attention counts places in the list, not positions.** So a row whose list holds every block gives the bits of the short form in registers, and a row of a tree gives those of its plain step.
 
+**A second form in the matrix units.** Each row has a list of its own, so a group of `lwie_attention_chosen` takes the eight query heads of one row that share a key head, and a part of the list. It copies the keys of 16 blocks into threadgroup memory, scores them, copies their values to the same place and adds them. Queries and weights are in BF16, as in the short form. Nothing depends on the other rows, so a row of a tree has the bits of its plain step when both take as many parts. It is not timed yet, so `Form::new` still takes registers. Two rows that share most of their blocks could read them once, as Splash's do. How many they share is not measured.
+
 **Extents by address.** A full context has 32 extents, more than a kernel can bind. The kernels of this way read their addresses from a list. Metal does not see such reads. The store and the scores bind the raw index keys that `lwie_attention_keep` writes, so their command waits for the one before. What stores a prompt's keys has to write them too. A command does not keep those extents alive either, so the cache has to outlive it.
 
 **Room.** The scores take 64 bytes for each block of four tokens, 2.1 MB at 131,072 tokens, and the lists 67 KB. All ten blocks share them. A prompt takes up to 64 rows at a time and four times the room for scores. The memory plan has no line for them yet.
