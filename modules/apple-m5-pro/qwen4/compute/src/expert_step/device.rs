@@ -5,7 +5,7 @@ use super::{probe, Mechanism, SOURCE};
 use crate::decode::IQ4_VALUES;
 use crate::dense::Weights;
 use crate::dense_product::{row_class, MOST_ROWS};
-use crate::expert_store::{Placed, Slots, SLOTS_SOURCE, STAGED, STAGE_BYTES};
+use crate::expert_store::{Awake, Placed, Slots, SLOTS_SOURCE, STAGED, STAGE_BYTES};
 use crate::metal::{now, Buffer, Command, Device, Event, Library, Pipeline, Running, Times, View, HARDWARE};
 use crate::qwen4::{Experts, EXPERT_WIDTH, STREAMS, WIDTH};
 use crate::routing::store::Load;
@@ -161,6 +161,8 @@ pub struct Chain {
     waits: usize,
     /// When the host served each block that missed an expert, once asked for.
     served: Option<Vec<(f64, f64)>>,
+    /// From the first block on, until the chain has finished or is lost.
+    awake: Option<Awake>,
 }
 
 impl Chain {
@@ -451,7 +453,7 @@ impl ExpertStep {
                 unsafe { scratch.step.whole().bytes_mut().fill(0) };
             }
         }
-        Ok(Chain { command: self.device.command()?, running: Vec::new(), pass, mechanism, steps: Vec::new(), reads: 0, waits: 0, served: None })
+        Ok(Chain { command: self.device.command()?, running: Vec::new(), pass, mechanism, steps: Vec::new(), reads: 0, waits: 0, served: None, awake: None })
     }
 
     fn scratch(&self, block: usize) -> &Scratch {
@@ -566,6 +568,7 @@ impl ExpertStep {
             own.into_iter().chain(&matrices.next_router).all(|matrix| matrix.arranged() != Some(true)),
             "The expert step reads the matrices of block {block} in the order of the file",
         );
+        chain.awake.get_or_insert_with(|| store.stay_awake());
         self.ticket += 1;
         let ticket = self.ticket;
         chain.steps.push((block, ticket));
@@ -684,7 +687,7 @@ impl ExpertStep {
     /// # Safety
     /// As for `encode`.
     pub unsafe fn finish(&mut self, chain: Chain, store: &mut Slots) -> io::Result<Finished> {
-        let Chain { command, mut running, pass, mechanism, steps, mut reads, mut waits, mut served } = chain;
+        let Chain { command, mut running, pass, mechanism, steps, mut reads, mut waits, mut served, awake: _awake } = chain;
         running.push(command.commit());
         let mut pending = None;
         let mut stalled = false;

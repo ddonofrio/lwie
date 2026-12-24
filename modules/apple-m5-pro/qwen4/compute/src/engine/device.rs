@@ -5,7 +5,7 @@ use crate::dense::Weights;
 use crate::dense_product::{prepare, DenseProducts, Rows, Shape, MOST_ROWS};
 use crate::embedding::{Embedding, ROW_BYTES};
 use crate::expert_step::{Chain, ExpertStep, Finished, Matrices, Mechanism, Operands, Options, Pass};
-use crate::expert_store::{Counters, ExpertFiles, Reading, Recent, Slots};
+use crate::expert_store::{Counters, ExpertFiles, Reading, Recent, SavedUses, Slots};
 use crate::gguf::Tensor;
 use crate::metal::{now, Command, Device, Times, View};
 use crate::ngram::kernels::{Kernels as NgramKernels, State as NgramState, Tensors as NgramTensors};
@@ -17,6 +17,7 @@ use crate::recurrent::{self, Memory, Recurrent, Step, Tape};
 use crate::reference::DRAFT_BLOCKS;
 use crate::stream_mix::{MixWeights, Scratch, StreamMixes};
 use std::io;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
@@ -37,11 +38,15 @@ pub struct Settings {
     /// The same for the product of the head alone, to tell its share of a difference.
     pub head_registers: bool,
     pub experts: Options,
+    /// The file with the uses of earlier replies, which [`Engine::load`] fills the
+    /// store by and [`Engine::end_reply`] keeps. Without it, or if the file cannot
+    /// be read, the store starts with as many experts of each block.
+    pub uses: Option<PathBuf>,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { keep: 20, captures: DRAFT_BLOCKS.to_vec(), registers: false, head_registers: false, experts: Options::default() }
+        Self { keep: 20, captures: DRAFT_BLOCKS.to_vec(), registers: false, head_registers: false, experts: Options::default(), uses: None }
     }
 }
 
@@ -173,6 +178,8 @@ pub struct Engine {
     experts: ExpertStep,
     store: Slots,
     rows: RowStore,
+    /// The uses of earlier replies, if the settings name a file for them.
+    saved: Option<SavedUses>,
     device: Device,
 }
 
@@ -264,6 +271,7 @@ impl Engine {
             experts: ExpertStep::new(device, &experts)?,
             form: Form::default(),
             settings, store, rows,
+            saved: None,
             device: device.clone(),
         })
     }
@@ -276,10 +284,13 @@ impl Engine {
         let slots = plan.slots(tokens) as usize;
         let files = ExpertFiles::open(&directory, &trunk, Reading::default())?;
         let mut store = Slots::new(&device, files, slots, Box::new(Recent::new(slots)))?;
-        store.fill()?;
+        // The file saves reads and is no part of a result, so a damaged one is as none.
+        let saved = settings.uses.as_ref().map(|path| SavedUses::read(path).unwrap_or_default());
+        store.fill(&saved.as_ref().map(SavedUses::best).unwrap_or_default())?;
         let rows = RowStore::open(&directory, &trunk.ngram, plan.parts.ngram_cache, Reads::default())?;
         // SAFETY: the model was loaded for this engine and has run nothing.
-        unsafe { Self::new(&device, &dense, &trunk, store, rows, settings) }
+        let engine = unsafe { Self::new(&device, &dense, &trunk, store, rows, settings)? };
+        Ok(Self { saved, ..engine })
     }
 
     /// A session without tokens.
@@ -379,7 +390,7 @@ impl Engine {
     ) -> io::Result<(Stepped<Vec<Vec<Candidate>>>, bool)> {
         let start = Instant::now();
         let began = self.form.clocked.then(now);
-        let Self { form, settings, kernels, experts, store, rows, device } = self;
+        let Self { form, settings, kernels, experts, store, rows, device, .. } = self;
         let count = tree.rows();
         session.cache.prepare(device, &tree.attended)?;
         // SAFETY: every earlier pass has waited for its commands, and the one of
@@ -512,6 +523,16 @@ impl Engine {
     pub fn hidden_after(&self, row: usize) -> Vec<f32> {
         // SAFETY: as above.
         unsafe { self.kernels.work.mixed.read(row * ROW, ROW) }
+    }
+
+    /// Adds what the steps since the last call used to the file of the settings,
+    /// for the next process. Without such a file it only forgets it. The text of a
+    /// reply is not in the file, but which experts it used is.
+    pub fn end_reply(&mut self) -> io::Result<()> {
+        let reply = self.store.take_uses();
+        let (Some(path), Some(saved)) = (&self.settings.uses, &mut self.saved) else { return Ok(()) };
+        saved.add(&reply);
+        saved.write(path)
     }
 
     /// For the commands of `keep`.

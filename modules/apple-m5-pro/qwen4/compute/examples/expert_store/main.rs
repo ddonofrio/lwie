@@ -1,23 +1,33 @@
 //! Checks the expert store on recorded routes, and times it on the real model.
 //!
 //!     cargo run --release --example expert_store -- replay <record folder>... [options]
+//!     cargo run --release --example expert_store -- uses <new file> <record folder>... [options]
 //!     cargo run --release --example expert_store -- time <first model file> [options]
 //!     cargo run --release --example expert_store -- reads <first model file> [options]
+//!     cargo run --release --example expert_store -- spans <first model file> [options]
 //!
 //! `replay` runs on any machine. It gives the account of the store the loads of
 //! the offline replay and fails when it reads another number of experts.
 //! Options, as in the `routing` example: `--prompts 125,90`, `--earlier 0`,
 //! `--slots 6614,8866`, `--rows 1,4`, `--chunk 2048`.
 //!
+//! `uses` writes the file of uses that a store is filled by, as if an engine had
+//! written each recorded reply. Option: `--prompts 125,90`, tokens that are left out.
+//!
 //! `time` needs the Mac mini. It fills the store and times loads of one block
 //! that miss 1, 2, 4 and 8 experts. Options: `--slots 8866`, `--rounds 24`,
 //! `--seed 83`.
 //!
 //! `reads` compares ways to divide a request, without a store: every arm reads
-//! the same experts. Options: `--rounds 1000`, `--seed 83`, and the arms,
-//! `--threads 4,8,16` with `--pieces 304,512,1024` in KiB.
+//! the same experts. Options: `--rounds 1000`, `--seed 83`, `--pause 3000`, the
+//! microseconds without a read before each request, and the arms: every
+//! combination of `--threads 4,8,16`, `--pieces 304,512,1024` in KiB, `--awake 0,2`
+//! and `--urgent 0,1`. The first one is the control and runs twice.
+//!
+//! `spans` times one read at a time of several sizes. Options: `--sizes 16,1024` in
+//! KiB, `--rounds`, `--seed` and `--pause 0,3000`.
 
-use lwie_qwen4_metal::expert_store::{Recent, Residency};
+use lwie_qwen4_metal::expert_store::{Recent, ReplyUses, Residency, SavedUses};
 use lwie_qwen4_metal::routing::read;
 use lwie_qwen4_metal::routing::store::{run, Policy, Replay};
 use std::error::Error;
@@ -25,6 +35,7 @@ use std::error::Error;
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 mod time;
 mod reads;
+mod spans;
 
 /// splitmix64.
 struct Draws(u64);
@@ -101,15 +112,45 @@ fn replay(arguments: impl Iterator<Item = String>) -> Result<(), Box<dyn Error>>
     if equal { Ok(()) } else { Err("The store and the replay read different numbers of experts".into()) }
 }
 
+fn uses(arguments: impl Iterator<Item = String>) -> Result<(), Box<dyn Error>> {
+    let arguments = Arguments::parse(arguments, &["--prompts"])?;
+    let (file, folders) = arguments.paths.split_first().expect("there is a path");
+    let mut sessions = Vec::new();
+    for path in folders {
+        sessions.extend(read(path.as_ref())?);
+    }
+    if sessions.is_empty() {
+        return Err("Pass the new file and a folder of recorded routes".into());
+    }
+    for (session, prompt) in sessions.iter_mut().zip(arguments.get("--prompts", &[])) {
+        session.prompt = prompt;
+    }
+    let replay = Replay::new(&sessions, 0, 1, 2048);
+    let mut saved = SavedUses::default();
+    for (index, session) in sessions.iter().enumerate() {
+        let mut reply = ReplyUses::default();
+        for load in replay.loads.iter().filter(|load| load.counted && load.session == index) {
+            reply.add(load, &replay.uses[load.uses.clone()]);
+        }
+        println!("{}: {} tokens", session.name, reply.tokens());
+        saved.add(&reply);
+    }
+    saved.write(file.as_ref())?;
+    println!("{} experts in {file}", saved.best().len());
+    Ok(())
+}
+
 fn main() -> Result<(), Box<dyn Error>> {
     let mut arguments = std::env::args().skip(1);
     match arguments.next().as_deref() {
         Some("replay") => replay(arguments),
+        Some("uses") => uses(arguments),
         Some("reads") => reads::main(arguments),
+        Some("spans") => spans::main(arguments),
         #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
         Some("time") => time::main(arguments),
         #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
         Some("time") => Err("This measurement needs a Mac with Apple silicon".into()),
-        _ => Err("Pass replay, time or reads".into()),
+        _ => Err("Pass replay, uses, time, reads or spans".into()),
     }
 }

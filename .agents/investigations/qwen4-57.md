@@ -1,0 +1,60 @@
+# QWEN4-57 · What makes a missing Qwen4 expert cost 0.36 to 0.47 ms in a pass, and how much of it can go?
+
+**Status.** Open · **Stage.** Prototype · **Scope.** Routed experts of Qwen4-35B-A3B UD-IQ4_XS on Apple M5 Pro with 24 GiB, the expert step with the store · **Opened.** 2026-12-24
+
+## Reason
+
+[Issue #131](https://github.com/ddonofrio/lwie/issues/131). A pass of 4 rows at the start of a recorded sequence missed 5.8 experts and took about 2.1 ms more than with every expert in memory ([issue #84](https://github.com/ddonofrio/lwie/issues/84)).
+
+## Explanation
+
+| Field | Record |
+| --- | --- |
+| Observation | On an idle Mac the store reads 1, 2, 4 and 8 experts in 0.40, 0.67, 1.17 and 2.12 ms ([QWEN4-35](qwen4-35.md)). A line through them has about 0.15 ms that do not depend on the number and 0.25 ms for each expert, which is 6.9 GB/s, the rate of the first fill. In a pass an expert costs about as much as that read alone, although the resident experts of the block run meanwhile |
+| Mechanism | The fixed part holds the wake of two sleeping threads and the latency of the SSD. In a pass the threads have slept for some milliseconds, so their cores and the SSD may be slower to start than back to back. Threads that watch instead of sleeping, and a higher class of service, take the wake away. Competing explanation: the fixed part is the SSD alone, and then only fewer missing experts help |
+| Prediction | A read after a pause of 3 ms takes at least 0.03 ms longer than back to back. Two threads that watch take at least 0.03 ms from a read of one expert after a pause, and at least 0.1 ms from a pass of 4 rows with 5.8 missing experts. A higher class of service adds nothing to that |
+| Limit of the gain | About 0.15 ms for each block that waits. The 0.25 ms of the bytes stay with any division of the read |
+| Control | The threads as they are, which sleep between reads, in the same process and on the same experts |
+| Inputs | The first file of the model and the recorded routes of [issue #49](https://github.com/ddonofrio/lwie/issues/49) and [issue #43](https://github.com/ddonofrio/lwie/issues/43) |
+| Invariants | Replacement, slots and results do not change. |
+| Falsifier | No arm shortens the passes with misses by more than the 95% interval of the paired difference |
+| Measurement | Below |
+| Decision | An arm becomes the default if it shortens the pass with misses at 1 and at 4 rows and lengthens no pass without misses. What a watching thread costs in power is not measured |
+
+## Plan of the runs, fixed before the first
+
+1. **One read at a time.** `expert_store spans`: 16, 64, 256, 544 and 1,024 KiB, back to back and after pauses of 0.3 and 3 ms, 1,000 rounds. It shows the latency of the SSD and its rate without any other thread.
+2. **A request.** `expert_store reads --pause 3000 --awake 0,2 --urgent 0,1`, 1, 2, 4 and 8 experts, 500 rounds with two seeds, and once more with `--pause 0`. The figure is the time to the last byte, when a kernel that waits goes on.
+3. **The pass.** `expert_step_time --rounds 0 --miss-arms 0 --awake 0,2 --urgent 0,1 --slots 8866 --miss-rows 1,4`, on the same tokens as in QWEN4-36. Every arm misses the same experts, so the passes are paired. The table gives the time of a read inside a pass.
+4. **The passes without misses**, with the winner, against the control.
+5. **A fresh process.** `speculate` on each of the four prompts of [issue #42](https://github.com/ddonofrio/lwie/issues/42), 256 tokens, one process for each reply, without `--uses` and with a file of uses from the four long sessions of issue #49, in the order ABBA. The figures are the reads and the rate of the reply, and the time to load. A third arm starts with no file and writes one after the reply (`--uses NEW --learn`), against the arm without `--uses`: it shows whether keeping the file costs speed. The uses are counted in every arm, also without a file. `speculate` prints the time of the write. The prediction is that the file saves at least 300 reads and 0.1 s in each reply. It is falsified if the rate of any prompt falls. The sessions answer other prompts, of 90 to 125 tokens. The texts of issue #43 stay out, because they are replies to the four measured prompts. A figure of this arm always names the texts that the file has seen.
+
+## What a reply reads at its start
+
+The thread of [issue #49](https://github.com/ddonofrio/lwie/issues/49) counts this on the recorded routes, for the part of issue #131 on the content of the store. The [plan, every arm and the tables](https://github.com/ddonofrio/lwie/issues/131#issuecomment-8045465959) are in the issue. Mean experts read in the first 256 tokens of eight replies, one-row passes, least recently used, 8,866 slots, each reply scored without its own uses:
+
+| Store before the prompt | Without the prompt's experts | With those of its last 64 tokens |
+| --- | ---: | ---: |
+| A fresh process, first fill alike for every block | 1,092 | 650 |
+| A fresh process, filled by the uses of the other replies | 185 | 142 |
+| The same, with uses of the other kind of text only | 565 | 327 |
+| As a reply of another kind left it | 610 | 390 |
+| As a reply of the same kind left it | 238 | 177 |
+
+The fill by uses reads fewer in all eight replies, so it is built: `SavedUses` ranks an expert by the sum over the replies of 1 − exp(−uses per token × 256). Two rules of the file were not counted: a reply of fewer than 256 tokens weighs by its length, and past a weight of 64 the earlier replies count half. A refill between requests helps after another kind of text and loses in four of eight replies after the same kind, so it waits.
+
+## Evidence
+
+- Code: [the reads](../../modules/apple-m5-pro/qwen4/compute/src/expert_store/files.rs), [the store's program](../../modules/apple-m5-pro/qwen4/compute/examples/expert_store/main.rs) and [the timing of the step](../../modules/apple-m5-pro/qwen4/compute/examples/expert_step_time/main.rs)
+- Tests: in the file of the reads, every task with threads that sleep and with threads that watch
+- **Missing.** Every run of the plan.
+
+**Before the plan.** The thread of issue #84 read the store's own counters in its passes with 8,866 slots and pieces of 512 KiB, on commits `fff53e1` and `14b8d30`. A read took 0.498 and 0.506 ms in the two visits at 1 row, with 1.28 reads and 1.22 waits in a pass, and 0.533 and 0.525 ms at 4 rows, with 5.12 and 4.50. On an idle Mac the same setting reads one expert in 0.425 ms and two in 0.702. So a read inside a pass takes about 0.07 ms longer than back to back. The pause before it and the work of the device beside it can both be the cause, and the plan tells them apart: `reads --pause` has the pause without the device.
+
+## History
+
+- 2026-12-24 · Opened with the arms, before any run.
+
+## Next step
+
+Run the plan on the Mac mini.
