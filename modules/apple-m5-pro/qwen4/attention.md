@@ -47,7 +47,7 @@ A group of 1,024 threads computes one query head from the scores to the gated ro
 2. The weights go to threadgroup memory, already multiplied by the scale of their value.
 3. Each lane sums eight tokens of every page for one dimension.
 
-Splash computes eight query heads together over a part of the history, and a second dispatch joins the parts (`runtime/metal/kernels/common/paged_attention_tile.h` 22-26 at [`4250b866`](https://github.com/incoai/splash/tree/4250b8664936b2cfb21d556bea517c9dfe1961a8)). It reads the history fewer times and needs one more dispatch and one more wait in each block. The source can also put two heads in a group and use smaller groups. The [timing](compute/DEVELOPMENT.md#time-the-attention) compares the forms.
+Splash computes eight query heads together over a part of the history, and a second dispatch joins the parts (`runtime/metal/kernels/common/paged_attention_tile.h` 24-28 at [`4250b866`](https://github.com/incoai/splash/tree/4250b8664936b2cfb21d556bea517c9dfe1961a8)). It reads the history fewer times and needs one more dispatch and one more wait in each block. The source can also put two heads in a group and use smaller groups. The [timing](compute/DEVELOPMENT.md#time-the-attention) compares the forms.
 
 ## Precision
 

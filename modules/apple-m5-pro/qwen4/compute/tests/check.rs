@@ -50,3 +50,17 @@ fn one_output_over_its_limit_fails_the_report() {
     assert_eq!(failed.len(), 1);
     assert!(failed[0].starts_with("bad"));
 }
+
+#[test]
+fn equal_bits_tell_the_zeros_apart() {
+    let passes = |expected: &[f32], found: &[f32]| {
+        let mut report = Report::default();
+        report.equal_bits("output", expected, found);
+        report.passed()
+    };
+    assert!(passes(&[1.0, -0.0], &[1.0, -0.0]));
+    assert!(!passes(&[1.0, 0.0], &[1.0, -0.0]));
+    assert!(!passes(&[1.0], &[1.0 + f32::EPSILON]));
+    assert!(!passes(&[1.0], &[]));
+    assert!(!passes(&[], &[]));
+}

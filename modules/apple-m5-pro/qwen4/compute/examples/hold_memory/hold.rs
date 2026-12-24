@@ -78,13 +78,13 @@ pub fn main() -> Result<(), Box<dyn Error>> {
 
     let read = model.device.library(READ, &[])?.pipeline("read_all", READ_THREADS)?;
     let limit = plan.limits.ceiling - plan.limits.image_reserve;
-    println!("second\tfootprint\tdevice\tpressure\tswap\tread_ms");
+    println!("second\tfootprint\tdevice\tpressure\tswap\tread_ms\twall_ms");
     let start = Instant::now();
     for second in 0..=seconds {
         std::thread::sleep(Duration::from_secs(second).saturating_sub(start.elapsed()));
-        let times = read_store(&model, &read, &store)?;
+        let (busy, wall) = read_store(&model, &read, &store)?;
         let (footprint, now) = (footprint()?, swap_used()?);
-        println!("{second}\t{footprint}\t{}\t{}\t{now}\t{times:.1}", model.device.allocated(), pressure()?);
+        println!("{second}\t{footprint}\t{}\t{}\t{now}\t{busy:.1}\t{wall:.1}", model.device.allocated(), pressure()?);
         if now > swap {
             return Err(format!("Swap grew from {swap} to {now} bytes").into());
         }
@@ -159,15 +159,17 @@ fn store(model: &Model, slots: usize) -> Result<Vec<Buffer>, Box<dyn Error>> {
     Ok(chunks)
 }
 
-/// Reads the whole store on the device, and gives the milliseconds that it took.
-fn read_store(model: &Model, read: &Pipeline, store: &[Buffer]) -> io::Result<f64> {
+/// Reads the whole store on the device. Gives the milliseconds on the device and
+/// from the commit to the end, which include any wait for memory to be resident.
+fn read_store(model: &Model, read: &Pipeline, store: &[Buffer]) -> io::Result<(f64, f64)> {
     let sums = model.device.buffer(READ_THREADS * size_of::<u32>())?;
     let mut command = model.device.command()?;
     for chunk in store {
         command.dispatch::<u32>(read, &[&chunk.whole(), &sums.whole()], &[], chunk.length() / READ_BYTES);
     }
+    let start = Instant::now();
     let times = command.commit().wait()?;
-    Ok((times.end - times.start) * 1000.0)
+    Ok(((times.end - times.start) * 1000.0, start.elapsed().as_secs_f64() * 1000.0))
 }
 
 unsafe extern "C" {
