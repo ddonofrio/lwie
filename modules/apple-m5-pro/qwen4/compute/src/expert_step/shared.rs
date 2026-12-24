@@ -118,6 +118,43 @@ impl Arrival {
     }
 }
 
+/// What the route of a block guesses for reading ahead.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Guesses {
+    Off,
+    /// From the scores that the route has anyway.
+    SameBlock,
+    /// Also from the router of the next block, which the route then reads.
+    Both,
+}
+
+/// The guesses of one row.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Guess {
+    /// The best expert of this block that is neither in the store nor used by
+    /// the pass, and its score. `None` if there is none.
+    pub same: Option<(u32, f32)>,
+    /// The score of the last expert that the row uses.
+    pub last: f32,
+    /// The experts that the next block's router chooses for the row, best first,
+    /// with their scores. Some can be in the store.
+    pub next: Option<[(u32, f32); USED]>,
+}
+
+impl Guess {
+    pub const WORDS: usize = 3 + 2 * USED;
+
+    pub fn read(words: &[AtomicU32], next: bool) -> Self {
+        let word = |index: usize| words[index].load(Ordering::Relaxed);
+        let score = |index| f32::from_bits(word(index));
+        Self {
+            same: (word(0) != ABSENT).then(|| (word(0), score(1))),
+            last: score(2),
+            next: next.then(|| std::array::from_fn(|place| (word(3 + place), score(3 + USED + place)))),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -142,6 +179,18 @@ mod tests {
         set(MOST_USED + 3, 7);
         let expected = Record { uses: vec![Use { key: 10_239, rows: 16 }], missing: 1, stalled: false };
         assert_eq!(Record::read(&words, 7), Some(expected));
+    }
+
+    #[test]
+    fn a_guess_has_the_places_of_the_source() {
+        let words: Vec<_> = (0..Guess::WORDS as u32).map(AtomicU32::new).collect();
+        let guess = Guess::read(&words, true);
+        assert_eq!(guess.same, Some((0, f32::from_bits(1))));
+        assert_eq!(guess.last, f32::from_bits(2));
+        assert_eq!(guess.next.unwrap()[7], (10, f32::from_bits(18)));
+        words[0].store(ABSENT, Ordering::Relaxed);
+        let guess = Guess::read(&words, false);
+        assert_eq!((guess.same, guess.next), (None, None));
     }
 
     #[test]
