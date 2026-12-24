@@ -109,6 +109,7 @@ Add the note and its index entry with the change. Preserve previous decisions an
 - [Build the recurrent step of Qwen4 for the rows of a tree, with bit comparisons across its kernels](2026-12-24-qwen4-recurrent-step.md)
 - [Multiply the dense matrices of Qwen4 for 1 to 16 rows](2026-12-24-qwen4-dense-products.md)
 - [Build the n-gram stage of Qwen4](2026-12-24-qwen4-ngram.md)
+- [Run a mix of Qwen4 in one dispatch](2026-12-24-qwen4-mix-in-one-dispatch.md)
 - [Mix the streams of Qwen4 in two dispatches](2026-12-24-qwen4-stream-mixes.md)
 - [Turn the final rows of Qwen4 into tokens](2026-12-24-qwen4-head.md)
 - [Add the attention of Qwen4 over int8 keys and values](2026-12-24-qwen4-attention.md)
