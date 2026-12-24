@@ -28,7 +28,7 @@
 - Code: [the choice](../../modules/apple-m5-pro/qwen4/compute/src/attention/choice.metal), [its Rust side](../../modules/apple-m5-pro/qwen4/compute/src/attention/choice.rs) and [the attention](../../modules/apple-m5-pro/qwen4/compute/src/attention.metal)
 - Tests: [on synthetic keys](../../modules/apple-m5-pro/qwen4/compute/tests/choice.rs), [on the real model](../../modules/apple-m5-pro/qwen4/compute/examples/stage_check/checks/attention.rs) and [the BF16 mode of the reference](../../modules/apple-m5-pro/qwen4/compute/tests/reference.rs)
 - [The note](../../modules/apple-m5-pro/qwen4/attention.md#past-2051-tokens) with the design
-- **Missing.** Every run on a Mac: the tests, the check on the real model, the count of choices that BF16 changes there, and every time.
+- **Missing.** On the Mac mini: the test of a full context, the check on the real model, the count of choices that BF16 changes there, and the times at 100,000 tokens and more.
 
 ## History
 
@@ -40,9 +40,12 @@
 - 2026-12-24 · Took in the matrix units of QWEN4-34 for the short form. The long form stays in registers. In the matrix units two rows share one read of the history, and here each row has its own blocks, so whether they pay is open.
 - 2026-12-24 · The long form got a second kernel in the matrix units, one row and one key head for each group. In the emulator it stays within 5e-3 of the registers. Registers stay the default until both are timed.
 - 2026-12-24 · First run on Metal, on the CI's virtual GPU. The kernels compile, and the choice equals the scalar one at 2,064 to 33,001 tokens. Two tests of equal bits failed: the attention to every token got 512 threads there and the one to chosen blocks 1,024, and the size changes the order of the sums. Both now come from one fallback.
+- 2026-12-25 · First runs on the M5 Pro. Its compiler refused the long form in the matrix units, because a product of 8 queries by 8 tokens has neither 16 rows nor 16 columns. The CI's GPU has no matrix units and could not show it. The kernel now scores 16 tokens by half of the dimensions at a time. With that, the tests of the attention and of the choice pass there.
+- 2026-12-25 · Timed on the M5 Pro at 4,000 and 32,000 tokens. The [fastest forms](../../modules/apple-m5-pro/qwen4/attention.md#past-2051-tokens) are the same at both lengths, and `Form::new` takes them. Values stored in runs of four lost at 1 to 4 rows and did not pay at more, against the prediction, so that order is out of the code. Most of the time at 32,000 tokens is the choice, 3.35 ms of 4.55 at 8 rows with the store. The limit of 1.3 ms at 100,000 tokens is not timed yet, but at 32,000 the added time is already above it.
+- 2026-12-25 · The short form lost 2% of the attention alone at 1 and 2 rows, because each read computed its address. It takes main's address lines again.
 
 - 2026-12-24 · The engine takes the choice into its passes and moves memory between the experts and the texts. The size of the store at each length is tested on the CPU. The passes themselves have only been type-checked, and [the program for the whole engine](../../modules/apple-m5-pro/qwen4/compute/examples/long_context/time.rs) has not run.
 
 ## Next step
 
-Run the tests of a full context, the stage check on sequences of 3,000 to 8,000 tokens, and the timing on the Mac mini.
+Make the choice cheaper with the same blocks chosen, in a ticket of its own. Run the test of a full context, the stage check on sequences of 3,000 to 8,000 tokens and the timing at 100,000 tokens and more on the Mac mini.

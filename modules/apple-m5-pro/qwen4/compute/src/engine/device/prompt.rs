@@ -1775,7 +1775,7 @@ mod tests {
         // SAFETY: every command has ended.
         let (found, [expected_cache, found_cache]) = unsafe {
             let found = scratch.attended.read::<u16>(0, ROWS * OUTPUT_WIDTH);
-            (found, [&plain, &cache].map(|cache| cache.read(BLOCK, FIRST + ROWS, 32).unwrap()))
+            (found, [&plain, &cache].map(|cache| cache.read(BLOCK, FIRST + ROWS).unwrap()))
         };
         assert!(expected_cache.keys == found_cache.keys && expected_cache.values == found_cache.values);
         assert!(expected_cache.block_keys == found_cache.block_keys);

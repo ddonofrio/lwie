@@ -32,7 +32,7 @@ mod timing {
 
     /// A name, the macros of the kernels and their form.
     type Arm = (&'static str, &'static [(&'static str, i64)], Form);
-    const ARMS: [Arm; 10] = [
+    const ARMS: [Arm; 8] = [
         ("registers 1", &[], Form::Registers { heads: 1 }),
         ("registers 1 again", &[], Form::Registers { heads: 1 }),
         ("registers 2", &[], Form::Registers { heads: 2 }),
@@ -40,8 +40,6 @@ mod timing {
         ("units 2", &[], Form::Units { parts: 2 }),
         ("units 4", &[], Form::Units { parts: 4 }),
         ("units 8", &[], Form::Units { parts: 8 }),
-        ("values stored in fours", &[("RUN", 4)], Form::Registers { heads: 1 }),
-        ("values read in fours", &[("FOURS", 1)], Form::Registers { heads: 1 }),
         ("half a run of blocks", &[("SCORERS", 4)], Form::Registers { heads: 1 }),
     ];
     /// Rows times parts that the kernels have room for.
@@ -78,12 +76,11 @@ mod timing {
         match (part, form) {
             (Part::Select | Part::Keep | Part::Empty, _) => false,
             (Part::Score, _) => has("SCORERS"),
-            // The order of the values, or that of the queries.
-            (Part::Store, _) => has("RUN") || *form == Form::Units { parts: 1 },
+            // The order of the queries.
+            (Part::Store, _) => *form == Form::Units { parts: 1 },
             (Part::Attend, _) if has("SCORERS") => false,
             (_, Form::Units { parts }) => parts * rows.count() <= PARTED,
-            // A choice always reads in fours.
-            _ => !has(if chooses(rows) { "FOURS" } else { "SCORERS" }),
+            _ => chooses(rows) || !has("SCORERS"),
         }
     }
 
@@ -262,7 +259,7 @@ kernel void after(device const uint *input [[buffer(0)]], device uint *output [[
                         println!(
                             "{history},{count},{part:?},{name},{middle:.4},{:.4},{:.4},{difference:+.4},{:+.4},{:+.4},{}",
                             times[0], times[times.len() - 1], differences[0], differences[differences.len() - 1],
-                            if *form == best && !["RUN", "FOURS", "SCORERS"].iter().any(|&name| has(macros, name)) { "chosen" } else { "" },
+                            if *form == best && !has(macros, "SCORERS") { "chosen" } else { "" },
                         );
                     }
                 }
