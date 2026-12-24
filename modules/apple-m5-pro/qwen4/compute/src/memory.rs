@@ -49,6 +49,8 @@ pub struct Parts {
     /// Recurrent state, histories and the rows of a cycle.
     pub state: u64,
     pub ngram_cache: u64,
+    /// Scores and selection keys of the output head, for passes of up to 16 rows.
+    pub head: u64,
     /// Pipelines, command memory, the host process and memory held for a moment,
     /// such as experts and n-gram rows on their way from the SSD.
     pub process: u64,
@@ -58,15 +60,23 @@ impl Parts {
     /// The design's sizes beside the dense weights of the file. Each ticket that
     /// builds a part replaces its size with the one it measures.
     pub fn planned(dense: u64) -> Self {
-        Self { dense, draft: 406_208_512, state: 169_672_704, ngram_cache: 208_683_008, process: 500_000_000 }
+        Self {
+            dense,
+            draft: 406_208_512,
+            state: 169_672_704,
+            ngram_cache: 208_683_008,
+            head: 16_389_120,
+            process: 500_000_000,
+        }
     }
 
-    pub fn named(&self) -> [(&'static str, u64); 5] {
+    pub fn named(&self) -> [(&'static str, u64); 6] {
         [
             ("dense", self.dense),
             ("draft", self.draft),
             ("state", self.state),
             ("ngram_cache", self.ngram_cache),
+            ("head", self.head),
             ("process", self.process),
         ]
     }
