@@ -25,7 +25,7 @@ The arms:
 
 | Arm | Question |
 | --- | --- |
-| Early start | Does the device start sooner if block 0 goes ahead of the encoding and of the n-gram rows? |
+| Early start | Does the device start sooner if block 0 goes ahead of the encoding and of the n-gram rows? Their fetch alone takes a median of 0.08 ms for one token ([QWEN4-37](qwen4-37.md)) and runs beside the encoding, so the encoding may be what the device waits for |
 | State written in every step | What does it save to keep rows on the tape? [QWEN4-48](qwen4-48.md) asks the same for the kernel alone |
 | Host step | What does the wait inside the pass save against Splash's way? [QWEN4-36](qwen4-36.md) asks it for the experts alone |
 | Parts apart | Where does the time go? |
