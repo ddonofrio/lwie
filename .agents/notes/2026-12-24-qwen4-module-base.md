@@ -28,6 +28,15 @@ The first pushed version gave Q5_K and Q6_K the codes 14 and 15. The fixture rep
 
 The header also settled two questions of the review. The indexer projections of block 40 are BF16, as the table says. The n-gram multipliers are unsigned 64-bit integers and the compress ratios are signed 32-bit integers, none of them negative.
 
+The corrected program then bound the real file: all 912 tensors match, and the first file's data starts at byte 11,006,560, the size that the table left for the header.
+
+| Record | SHA-256 |
+| --- | --- |
+| Directory listing, 912 lines | `390bf99f48f38e920d16b84eb8cdf6c1e1b2b1f98c7359e3f7fcc25641462c3a` |
+| Header fingerprint of the first file, bytes 0 to 11,006,559 | `bf29c0ed4c61b48f292a4892e6a788cdc146279f247cbddab51aadf2714910eb` |
+
+The synthetic model of the tests prints the same listing, byte for byte. The check read headers only, on the Mac mini, at commit d52416b.
+
 The decoders report a non-finite block scale without the tensor's name. The code that reads weights in [issue #48](https://github.com/ddonofrio/lwie/issues/48) adds it.
 
 ## Toolchain

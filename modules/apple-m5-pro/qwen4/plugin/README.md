@@ -10,4 +10,4 @@ Read the [development guide](DEVELOPMENT.md) before changing this library. This 
 
 `validate` refuses too, because the SDK calls it before it releases the resident model. The current model therefore stays loaded.
 
-The [fingerprint](../../../../profiles/README.md) covers the header region of the first file. A profile follows once its template and the fingerprint of the real file are recorded.
+The [fingerprint](../../../../profiles/README.md) covers the header region of the first file. The [development note](../../../../.agents/notes/2026-12-24-qwen4-module-base.md) records the one of the supported file. A profile follows once its template is ready.

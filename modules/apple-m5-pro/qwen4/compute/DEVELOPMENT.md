@@ -7,7 +7,7 @@ cargo clippy --locked --all-targets -- -D warnings
 cargo test --locked
 ```
 
-[The contributor checks](../../../../scripts/README.md) run both on macOS and Linux. [The model tests](tests/qwen4.rs) write the two headers of the supported file and leave the weights as a hole, so each model reports 32 GB and occupies less than one megabyte. Use a temporary folder on a file system with sparse files, such as APFS or ext4. [The fixture](tests/fixtures/qwen4.rs) repeats the tensor table of [issue #46](https://github.com/ddonofrio/lwie/issues/46) on its own, so an error in the binder's table fails the tests.
+[The contributor checks](../../../../scripts/README.md) run both on macOS and Linux. [The model tests](tests/qwen4.rs) write the two headers of the supported file and leave the weights as a hole, so each model reports 32 GB and occupies less than one megabyte. Use a temporary folder on a file system with sparse files, such as APFS or ext4. [The fixture](tests/fixtures/qwen4.rs) repeats the tensor table of [issue #46](https://github.com/ddonofrio/lwie/issues/46) on its own, so an error in the binder's table fails the tests. An error in both passes them, and the real file is the check for that.
 
 ## Check the real file
 
@@ -18,4 +18,4 @@ cargo run --locked --example directory -- MODEL-00001-of-00002.gguf > directory.
 shasum -a 256 directory.txt
 ```
 
-It prints one sorted line per tensor, then binds the model. Expect `912 tensors match the supported file` and exit status zero. A mismatch keeps the listing and reports the first difference.
+It prints one sorted line per tensor, then binds the model. Expect `912 tensors match the supported file`, exit status zero and the digest in the [development note](../../../../.agents/notes/2026-12-24-qwen4-module-base.md). A mismatch keeps the listing and reports the first difference.
