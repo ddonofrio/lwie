@@ -72,8 +72,12 @@ enum Arm {
     Own(Choice),
     /// Reads the head in the order of its product.
     Tiles,
-    /// The head in dispatches of so many outputs.
-    Split(Choice, usize),
+    /// The bytes of the head taken for a matrix of another format or size.
+    Taken(Choice, Format, usize),
+    /// One part of so many of the outputs of the head.
+    Share(Choice, usize),
+    /// Reads one part of so many of the head.
+    ReadShare(usize),
 }
 
 impl Arm {
@@ -83,13 +87,16 @@ impl Arm {
             Self::Best => "best".into(),
             Self::Again => "again".into(),
             Self::Tiles => "read-tiles".into(),
-            Self::Split(choice, outputs) => format!("{}-by-{outputs}", Self::Own(choice).name()),
+            Self::Share(choice, parts) => format!("{}-share-{parts}", Self::Own(choice).name()),
+            Self::ReadShare(parts) => format!("read-share-{parts}"),
+            Self::Taken(choice, format, inputs) => format!("{}-of-{format:?}-{inputs}", Self::Own(choice).name()),
             Self::Own(choice) => {
                 let kind = if choice.matrix { "matrix" } else { "lanes" };
                 let mut name = format!("{kind}-{}-{}", choice.simds, choice.parts);
                 for (on, suffix) in [(choice.spread, "-spread"), (choice.rounded, "-bf16"), (choice.direct, "-direct"), (!choice.tiles, "-file")] {
                     name += if on { suffix } else { "" };
                 }
+                name += ["", "-whole", "-ahead", "-held"][choice.ahead as usize];
                 name
             }
         }
@@ -108,6 +115,7 @@ struct Bench<'a> {
     rounded: View,
     output: Buffer,
     head: View,
+    narrow: View,
     scrubbed: usize,
     all: Vec<Matrix<'a>>,
 }
@@ -160,16 +168,26 @@ impl Bench<'_> {
                     command.dispatch(&self.read_tiles, &[self.arranged.view(tensor)?, &place], &[0], tensor.bytes as usize / HEAD_TILE);
                     continue;
                 }
-                Arm::Split(choice, outputs) => {
-                    let (matrix, kernel) = (self.arranged.view(tensor)?, &self.kernels[&(choice, shape.format, rows)]);
+                Arm::ReadShare(parts) => {
+                    let shape = Shape { outputs: shape.outputs / parts / 32 * 32, ..shape };
+                    let matrix = self.arranged.view(tensor)?.part(0, shape.bytes() / READ_BYTES * READ_BYTES)?;
+                    command.dispatch(&self.read, &[&matrix, &place], &[(matrix.length() / 16) as u32], matrix.length() / READ_BYTES);
+                    continue;
+                }
+                Arm::Share(choice, parts) => {
+                    let shape = Shape { outputs: shape.outputs / parts / 32 * 32, ..shape };
+                    let matrix = self.arranged.view(tensor)?.part(0, shape.bytes())?;
+                    let output = Rows { view: &self.head, stride: shape.outputs };
                     let input = Rows { view: &self.rows, stride: shape.inputs };
-                    for start in (0..shape.outputs).step_by(outputs) {
-                        let part = Shape { outputs: outputs.min(shape.outputs - start), ..shape };
-                        let bytes = Shape { outputs: start, ..shape }.bytes();
-                        let output = self.head.part(start * 4, self.head.length() - start * 4)?;
-                        let output = Rows { view: &output, stride: shape.outputs };
-                        kernel.encode(&mut command, part, &matrix.part(bytes, part.bytes())?, input, output, None, rows);
-                    }
+                    self.kernels[&(choice, shape.format, rows)].encode(&mut command, shape, &matrix, input, output, None, rows);
+                    continue;
+                }
+                Arm::Taken(choice, format, inputs) => {
+                    let shape = taken(shape, format, inputs);
+                    let output = Rows { view: &self.narrow, stride: shape.outputs };
+                    let input = Rows { view: &self.rows, stride: inputs };
+                    let matrix = self.arranged.view(tensor)?.part(0, shape.bytes())?;
+                    self.kernels[&(choice, format, rows)].encode(&mut command, shape, &matrix, input, output, None, rows);
                     continue;
                 }
                 Arm::Best | Arm::Again => Choice::new(shape, rows),
@@ -226,20 +244,31 @@ fn median(times: &mut [f64]) -> f64 {
 /// The choices that a screen compares.
 fn choices(shape: Shape) -> Vec<Choice> {
     let mut all = Vec::new();
-    for (simds, parts) in [(4, 1), (4, 2), (4, 4), (4, 8), (4, 16), (8, 4), (8, 8), (8, 16), (8, 32), (8, 64)] {
+    // A matrix of few outputs needs large groups to occupy every core.
+    let large: &[_] = if shape.outputs <= 2048 { &[(16, 8), (16, 16), (16, 32), (16, 64), (32, 16), (32, 32), (32, 64)] } else { &[] };
+    let groups = [(4, 1), (4, 2), (4, 4), (4, 8), (4, 16), (8, 4), (8, 8), (8, 16), (8, 32), (8, 64)];
+    for &(simds, parts) in groups.iter().chain(large) {
         for spread in [false, true] {
             for (matrix, rounded, direct, tiles) in [
                 (false, false, false, true), (false, false, false, false), (false, true, false, true),
                 (true, false, false, true), (true, true, false, true), (true, true, true, true), (true, false, false, false),
             ] {
-                let choice = Choice { tiles, matrix, simds, parts, spread, rounded, direct };
-                if choice.valid(shape) && !(spread && parts == 1) {
-                    all.push(choice);
+                for ahead in [0, 1, 2, 3] {
+                    let choice = Choice { tiles, matrix, simds, parts, spread, rounded, direct, ahead };
+                    if choice.valid(shape) && !(spread && parts == 1) && (ahead == 0 || !rounded) {
+                        all.push(choice);
+                    }
                 }
             }
         }
     }
     all
+}
+
+/// The largest matrix of whole tiles in the bytes of another.
+fn taken(from: Shape, format: Format, inputs: usize) -> Shape {
+    let row = Shape { format, inputs, outputs: 1 }.bytes();
+    Shape { format, inputs, outputs: from.bytes() / row / 32 * 32 }
 }
 
 fn print(name: &str, bytes: f64, rows: usize, chain: bool, arms: &[Arm], times: Vec<Vec<f64>>) {
@@ -258,10 +287,11 @@ fn print(name: &str, bytes: f64, rows: usize, chain: bool, arms: &[Arm], times: 
 
 pub fn main() -> Result<(), Box<dyn Error>> {
     let arguments: Vec<_> = std::env::args().skip(1).collect();
-    let (path, mode, rounds) = match arguments.as_slice() {
-        [path, mode] => (path, mode.as_str(), None),
-        [path, mode, rounds] => (path, mode.as_str(), Some(rounds.parse::<usize>()?)),
-        _ => return Err("Pass the first file of the model, a mode and optionally the rounds. Modes: screen, chain, time, head".into()),
+    let (path, mode, rounds, only) = match arguments.as_slice() {
+        [path, mode] => (path, mode.as_str(), None, ""),
+        [path, mode, rounds] => (path, mode.as_str(), Some(rounds.parse::<usize>()?), ""),
+        [path, mode, rounds, only] => (path, mode.as_str(), Some(rounds.parse::<usize>()?), only.as_str()),
+        _ => return Err("Pass the first file of the model, a mode and optionally the rounds and the start of the names of the matrices. Modes: screen, chain, time, head".into()),
     };
     if !matches!(mode, "screen" | "chain" | "time" | "head") || rounds == Some(0) {
         return Err("The modes are screen, chain, time and head, with at least one round".into());
@@ -295,6 +325,8 @@ pub fn main() -> Result<(), Box<dyn Error>> {
         rounded: device.buffer_of(&halves)?.whole(),
         output: device.buffer(PLACES * ROW_BYTES)?,
         head: device.buffer(MOST_ROWS * head.outputs * 4)?.whole(),
+        // Two rows of eight times the outputs of the head are as many bytes.
+        narrow: device.buffer(MOST_ROWS * head.outputs * 4)?.whole(),
         kernels: HashMap::new(),
         scrubbed: 0,
         all: tensors.iter().map(|tensor| Matrix { tensor, shape: Shape::of(tensor) }).collect(),
@@ -310,11 +342,16 @@ pub fn main() -> Result<(), Box<dyn Error>> {
         }
     }
     let name = |shape: Shape| format!("{:?}-{}-{}", shape.format, shape.inputs, shape.outputs);
+    // What Splash's profile counts as mixer projections: the matrices of the blocks
+    // without the router and the index.
+    let projections: Vec<_> = bench.all.iter().enumerate()
+        .filter(|(_, matrix)| !matches!(matrix.shape.format, Format::F32 | Format::BF16) && matrix.tensor.name.starts_with("blk."))
+        .map(|(at, _)| at).collect();
     println!("matrices\trows\torder\tarm\tms\tleast\tmost\tagainst_first\tleast\tmost\tgb_per_s");
     if matches!(mode, "screen" | "chain") {
         // In a chain only the choices over rows of f32, which the module can take.
         let chain = mode == "chain";
-        for (shape, set) in &families {
+        for (shape, set) in families.iter().filter(|(shape, _)| name(*shape).starts_with(only)) {
             let mut choices = choices(*shape);
             if chain {
                 choices.retain(|choice| choice.tiles && !choice.rounded);
@@ -322,29 +359,62 @@ pub fn main() -> Result<(), Box<dyn Error>> {
             let start = Instant::now();
             let wanted: Vec<_> = PASSES.iter()
                 .flat_map(|&rows| choices.iter().map(move |&choice| (*shape, choice, rows)).chain([(*shape, Choice::new(*shape, rows), rows)]))
+                .filter(|(_, choice, rows)| choice.fits(*rows))
                 .collect();
             bench.compile(&wanted)?;
             println!("# {} compiled in {:.1} s", name(*shape), start.elapsed().as_secs_f64());
             for rows in PASSES {
-                let arms: Vec<_> = [Arm::Best, Arm::Again, Arm::Read].into_iter().chain(choices.iter().copied().map(Arm::Own)).collect();
+                let arms: Vec<_> = [Arm::Best, Arm::Again, Arm::Read].into_iter().chain(choices.iter().copied().filter(|choice| choice.fits(rows)).map(Arm::Own)).collect();
                 let times = bench.rounds(set, &arms, rows, chain, rounds.unwrap_or(if chain { 4 } else { 2 }))?;
                 print(&name(*shape), bench.bytes(set), rows, chain, &arms, times);
             }
             bench.kernels.clear();
         }
     } else if mode == "head" {
-        // One dispatch over the head is slower than many over other matrices.
-        let lanes = |simds, parts, spread| Choice { simds, parts, spread, ..Choice::new(head, 1).in_registers() };
+        // The head gets less from the same kernel than other matrices.
+        let lanes = |simds, parts, spread| Choice { spread, ..Choice::lanes(simds, parts) };
         let set = [bench.all.len() - 1];
         for rows in [1, 2] {
+            bench.compile(&[(head, Choice::new(head, rows), rows)])?;
             let mut arms = vec![Arm::Best, Arm::Again, Arm::Read, Arm::Tiles];
-            for choice in [lanes(4, 4, false), lanes(4, 16, true), lanes(8, 16, false), lanes(8, 8, true)] {
-                bench.compile(&[(head, choice, rows), (head, Choice::new(head, rows), rows)])?;
+            let own = [(4, 4, false), (8, 8, true), (8, 16, true)]
+                .into_iter()
+                .flat_map(|(simds, parts, spread)| [0, 2].map(|ahead| Choice { ahead, ..lanes(simds, parts, spread) }))
+                .filter(|choice| choice.fits(rows));
+            for choice in own {
+                bench.compile(&[(head, choice, rows)])?;
                 arms.push(Arm::Own(choice));
-                arms.extend([12_288, 62_080].map(|outputs| Arm::Split(choice, outputs)));
+            }
+            // Tells a time that every dispatch pays from one that each byte costs.
+            let best = Choice::new(head, rows);
+            arms.extend([2, 4, 8, 16].iter().flat_map(|&parts| [Arm::Share(best, parts), Arm::ReadShare(parts)]));
+            // Tells what the format costs from what the place of the bytes costs.
+            for (format, inputs) in [(Format::Q8_0, 2048), (Format::Q8_0, 4096), (Format::Q5_K, 2048), (Format::Q6_K, 256), (Format::BF16, 2048)] {
+                let choice = lanes(4, 4, false);
+                bench.compile(&[(taken(head, format, inputs), choice, rows)])?;
+                arms.push(Arm::Taken(choice, format, inputs));
             }
             let times = bench.rounds(&set, &arms, rows, false, rounds.unwrap_or(32))?;
             print(&name(head), bench.bytes(&set), rows, false, &arms, times);
+        }
+        // What the head adds to a command that has other products.
+        let queries = &families.iter().find(|(shape, _)| shape.inputs == 2048 && shape.outputs == 8192).ok_or("The model has no queries")?.1;
+        let sets = [
+            ("head", vec![set[0]]), ("head-twice", vec![set[0]; 2]),
+            ("queries-1", queries[..1].to_vec()), ("queries", queries.clone()),
+            ("queries-head", [queries.as_slice(), &set].concat()),
+            ("projections", projections.clone()), ("projections-head", [projections.as_slice(), &set].concat()),
+        ];
+        let arms = [Arm::Best, Arm::Again, Arm::Read];
+        for rows in [1, 2] {
+            let wanted: Vec<_> = families.iter().map(|(shape, _)| (*shape, Choice::new(*shape, rows), rows)).collect();
+            bench.compile(&wanted)?;
+            for (name, set) in &sets {
+                for chain in [false, true] {
+                    let times = bench.rounds(set, &arms, rows, chain, rounds.unwrap_or(12))?;
+                    print(name, bench.bytes(set), rows, chain, &arms, times);
+                }
+            }
         }
     } else {
         let wanted: Vec<_> = families.iter()
@@ -353,11 +423,6 @@ pub fn main() -> Result<(), Box<dyn Error>> {
         let start = Instant::now();
         bench.compile(&wanted)?;
         println!("# {} kernels compiled in {:.1} s", bench.kernels.len(), start.elapsed().as_secs_f64());
-        // What Splash's profile counts as mixer projections: the matrices of the
-        // blocks without the router and the index.
-        let projections: Vec<_> = bench.all.iter().enumerate()
-            .filter(|(_, matrix)| !matches!(matrix.shape.format, Format::F32 | Format::BF16) && matrix.tensor.name.starts_with("blk."))
-            .map(|(at, _)| at).collect();
         let sets: Vec<_> = families.iter().map(|(shape, set)| (name(*shape), set.clone()))
             .chain([("projections".into(), projections), ("pass".into(), (0..bench.all.len()).collect())])
             .collect();
