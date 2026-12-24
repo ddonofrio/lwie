@@ -38,6 +38,8 @@ A replay gives reads, and their cost in time comes from [#44](https://github.com
 - 2026-12-24 · Confirmed on the real routes. The median block needs 121 of 256 experts for 90% of the uses. The set follows the kind of text. One more GiB takes away 36% of the reads. Least recently used and counts of uses did not win every quarter. A policy that switches between them was added after seeing that, and it reads 11% and 6% fewer experts in the two pairs, with one quarter of eight lost in each.
 - 2026-12-24 · Splash's counters show that 59% to 82% of the experts it reads while generating are wrong guesses of its read-ahead. Between 5% and 12% of its guesses are right, and 7.7% and 4.6% in the two pairs of the replay.
 
+- 2026-12-24 · The switching policy loses in the first 256 tokens of a reply that follows another kind of text. It stays a candidate for the store. The peer review of [#76](https://github.com/ddonofrio/lwie/pull/76) asked to state that the 36% is unconfirmed for passes with rejected rows.
+
 ## Next step
 
 [#53](https://github.com/ddonofrio/lwie/issues/53) weighs the 36% against what the memory gives elsewhere. [#54](https://github.com/ddonofrio/lwie/issues/54) chooses the policy and the read-ahead of the store. Two things need the Mac: whether wrong guesses delay the reads that a block waits for, and what the switching policy gives on new sessions.

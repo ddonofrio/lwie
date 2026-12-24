@@ -97,6 +97,8 @@ Experts read per generated token, in passes of one token, for each number of slo
 - **Recency holds most of the value.** Counts of uses with a half-life of 1,024 tokens read about twice as much as Splash's policy, and a fixed set more than ten times as much.
 - **Splash's policy loses at changes of text.** In the first quarter of `prose-2`, after `code-2`, it reads 4.34 experts per token and least recently used reads 3.16. The likely reason is that its list of repeated experts still holds the text before.
 - **Switching** runs least recently used and a count of uses with a half-life of 256 tokens beside the store, on expert numbers only. The store evicts what the one with fewer misses in the last 32 tokens would not keep. At 6,614 slots it reads more than Splash's policy in one quarter of each pair. The clear loss is the first quarter of `prose-1`, 1.57 against 1.42. The other, in `prose-2`, is 1.06 against 1.05.
+- **Where it loses.** At the start of a reply. A count of uses still ranks the text before, and for the first 1,000 tokens or more it reads more than recency. In `prose-1` the count was in charge when `code-1` ended, and the loss falls in the first 256 tokens. An engine knows when a request starts. Following recency for its first 256 tokens turns that loss of 11% into 0.3%, and the pairs read 11% and 8% fewer experts than under Splash's policy. The largest loss left in a quarter is 1.5%. On the short texts below, the same rule gives away most of the gain, 0.4% instead of 3.8%. Only clearing both miss counts at each request is better than plain switching in all three sets, by 0.2% to 1.0%, but leaves 9% of loss in `prose-1`. This was tried outside the tool, and [issue #49](https://github.com/ddonofrio/lwie/issues/49) has the figures.
+- **It stays a candidate for [issue #54](https://github.com/ddonofrio/lwie/issues/54).** The rule of every quarter decides whether a policy beats Splash's, not what LWIE's store uses.
 - **How far to trust it.** Switching was designed after these results were known, so the second pair confirms its half-life and not the idea. After the four long sessions, the four texts of 1,024 tokens of [issue #43](https://github.com/ddonofrio/lwie/issues/43) read 3.8% fewer experts with it, in 10 of 16 quarters. A new pair of sessions would be the clean test.
 - **Tried without gain.** Counting the experts that the next router almost chose as part of a use raised the reads in both pairs for every weight (0.03 to 1) and half-life (16 to 256 tokens) tried.
 
@@ -153,12 +155,13 @@ Reading up to 8 guesses instead of one avoids 34% and 32%, with 16.7 and 14.0 wr
 | code-2 | 98.33% | 98.18% | 4.77 | 3.99 | 10,963 of 92,782 (11.8%) |
 | prose-2 | 99.36% | 99.10% | 2.04 | 1.94 | 5,485 of 77,236 (7.1%) |
 
-- The replay reads less per token in every session, as expected: it has no rejected rows, and its sessions are shorter.
+- The replay reads 5% to 45% less per token than Splash. It has no rejected rows, its wrong guesses evict nothing, and its sessions are shorter. The near equal resident shares hide this difference.
 - Splash's right guesses avoid 18% to 25% of its misses, against at most 27% to 28% in the replay.
-- **Wrong guesses are 59% to 82% of all the experts that Splash reads while it generates.** Whether they delay the reads that a block waits for is a question for the Mac.
+- **Wrong guesses are 59% to 82% of all the experts that Splash reads while it generates.** That is 7.1 experts or 12.1 MB per token in `code-1`, 6.4 in `prose-1`, 6.8 in `code-2` and 6.0 in `prose-2`. Whether they delay the reads that a block waits for is a question for the Mac.
 
 ### Limits
 
+- **The 36% for one GiB is unconfirmed for Splash's real passes.** It holds for accepted rows in passes of 1 to 8 tokens. Real passes also carry rejected rows, and those were recorded at 80 places only, not along whole sessions, so the replay cannot include them.
 - Two kinds of text, two sessions each. All four are reasoning without the final answer.
 - `prose-2` repeats a pattern from its middle on, which is why only 4,096 of its tokens count.
 - The routes come from [the scalar reference](compute/REFERENCE.md) with int8 keys and values, which agrees with Splash on about 96% of first choices, not on all.
