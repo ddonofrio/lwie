@@ -2,6 +2,7 @@
 // reference to the caller, who releases it with lwie_qwen4_release.
 #import <Metal/Metal.h>
 #include <mach/mach.h>
+#include <mach/vm_page_size.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <string.h>
@@ -90,6 +91,12 @@ uint8_t *lwie_qwen4_contents(const void *raw_buffer) {
     return buffer.contents;
 }
 
+// Where kernels see the buffer, or zero before macOS 13.
+uint64_t lwie_qwen4_address(const void *buffer) {
+    if (@available(macOS 13.0, *)) return ((__bridge id<MTLBuffer>)buffer).gpuAddress;
+    return 0;
+}
+
 static NSString *string(const uint8_t *bytes, size_t length) {
     return [[NSString alloc] initWithBytes:bytes length:length encoding:NSUTF8StringEncoding];
 }
@@ -163,15 +170,29 @@ bool lwie_qwen4_begin(const void *queue, const void **command, const void **enco
     }
 }
 
+// The number of groups comes from `groups`, or without a buffer there is its offset.
 void lwie_qwen4_dispatch(const void *raw_encoder, const void *pipeline, const Binding *bindings, size_t count,
-                         const uint8_t *constants, size_t length, size_t groups, size_t threads) {
+                         const uint8_t *constants, size_t length, Binding groups, size_t threads) {
     id<MTLComputeCommandEncoder> encoder = (__bridge id<MTLComputeCommandEncoder>)raw_encoder;
     [encoder setComputePipelineState:(__bridge id<MTLComputePipelineState>)pipeline];
     for (size_t i = 0; i < count; ++i) {
         [encoder setBuffer:(__bridge id<MTLBuffer>)bindings[i].buffer offset:bindings[i].offset atIndex:i];
     }
     if (length) [encoder setBytes:constants length:length atIndex:count];
-    [encoder dispatchThreadgroups:MTLSizeMake(groups, 1, 1) threadsPerThreadgroup:MTLSizeMake(threads, 1, 1)];
+    MTLSize size = MTLSizeMake(threads, 1, 1);
+    if (groups.buffer) {
+        [encoder dispatchThreadgroupsWithIndirectBuffer:(__bridge id<MTLBuffer>)groups.buffer
+                                   indirectBufferOffset:groups.offset
+                                  threadsPerThreadgroup:size];
+    } else {
+        [encoder dispatchThreadgroups:MTLSizeMake(groups.offset, 1, 1) threadsPerThreadgroup:size];
+    }
+}
+
+// Makes the dispatches that follow find the buffer through its address.
+void lwie_qwen4_use(const void *encoder, const void *buffer) {
+    [(__bridge id<MTLComputeCommandEncoder>)encoder useResource:(__bridge id<MTLBuffer>)buffer
+                                                          usage:MTLResourceUsageRead | MTLResourceUsageWrite];
 }
 
 void lwie_qwen4_barrier(const void *encoder) {
@@ -186,6 +207,26 @@ void lwie_qwen4_commit(const void *command) {
     @autoreleasepool {
         [(__bridge id<MTLCommandBuffer>)command commit];
     }
+}
+
+// Whether the command has ended, with or without an error.
+bool lwie_qwen4_ended(const void *command) {
+    return ((__bridge id<MTLCommandBuffer>)command).status >= MTLCommandBufferStatusCompleted;
+}
+
+const void *lwie_qwen4_event(const void *device) {
+    @autoreleasepool {
+        return (__bridge_retained const void *)[(__bridge id<MTLDevice>)device newSharedEvent];
+    }
+}
+
+uint64_t lwie_qwen4_event_value(const void *event) {
+    return ((__bridge id<MTLSharedEvent>)event).signaledValue;
+}
+
+// After the encoder has ended and before the commit.
+void lwie_qwen4_signal(const void *command, const void *event, uint64_t value) {
+    [(__bridge id<MTLCommandBuffer>)command encodeSignalEvent:(__bridge id<MTLSharedEvent>)event value:value];
 }
 
 bool lwie_qwen4_wait(const void *raw_command, double *start, double *end, char *error, size_t capacity) {
@@ -206,6 +247,26 @@ uint64_t lwie_qwen4_footprint(void) {
     mach_msg_type_number_t count = TASK_VM_INFO_COUNT;
     kern_return_t result = task_info(mach_task_self(), TASK_VM_INFO, (task_info_t)&info, &count);
     return result == KERN_SUCCESS ? info.phys_footprint : 0;
+}
+
+// Compressed bytes of this process, then free, file-backed and compressor bytes
+// and swapped-out bytes since the start of the system.
+bool lwie_qwen4_memory_use(uint64_t *values) {
+    task_vm_info_data_t info;
+    mach_msg_type_number_t count = TASK_VM_INFO_COUNT;
+    if (task_info(mach_task_self(), TASK_VM_INFO, (task_info_t)&info, &count) != KERN_SUCCESS) return false;
+    vm_statistics64_data_t system;
+    count = HOST_VM_INFO64_COUNT;
+    mach_port_t host = mach_host_self();
+    kern_return_t result = host_statistics64(host, HOST_VM_INFO64, (host_info64_t)&system, &count);
+    mach_port_deallocate(mach_task_self(), host);
+    if (result != KERN_SUCCESS) return false;
+    values[0] = info.compressed;
+    values[1] = (uint64_t)system.free_count * vm_kernel_page_size;
+    values[2] = (uint64_t)system.external_page_count * vm_kernel_page_size;
+    values[3] = (uint64_t)system.compressor_page_count * vm_kernel_page_size;
+    values[4] = system.swapouts * vm_kernel_page_size;
+    return true;
 }
 
 void lwie_qwen4_release(const void *object) {

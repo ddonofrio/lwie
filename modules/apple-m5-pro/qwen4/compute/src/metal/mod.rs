@@ -13,8 +13,9 @@
 
 use std::ffi::{c_char, c_void, CStr};
 use std::marker::PhantomData;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
 use std::{io, mem, ptr, slice};
 
 /// The only device that this module supports.
@@ -46,6 +47,7 @@ unsafe extern "C" {
     fn lwie_qwen4_residency_remove(set: Raw, buffer: Raw);
     fn lwie_qwen4_buffer(device: Raw, length: usize) -> Raw;
     fn lwie_qwen4_contents(buffer: Raw) -> *mut u8;
+    fn lwie_qwen4_address(buffer: Raw) -> u64;
     fn lwie_qwen4_library(
         device: Raw, source: *const u8, length: usize,
         names: *const *const u8, lengths: *const usize, values: *const i64, count: usize, safe: bool,
@@ -58,13 +60,19 @@ unsafe extern "C" {
     fn lwie_qwen4_begin(queue: Raw, command: *mut Raw, encoder: *mut Raw) -> bool;
     fn lwie_qwen4_dispatch(
         encoder: Raw, pipeline: Raw, bindings: *const Binding, count: usize,
-        constants: *const u8, length: usize, groups: usize, threads: usize,
+        constants: *const u8, length: usize, groups: Binding, threads: usize,
     );
+    fn lwie_qwen4_use(encoder: Raw, buffer: Raw);
     fn lwie_qwen4_barrier(encoder: Raw);
     fn lwie_qwen4_end(encoder: Raw);
     fn lwie_qwen4_commit(command: Raw);
+    fn lwie_qwen4_ended(command: Raw) -> bool;
+    fn lwie_qwen4_event(device: Raw) -> Raw;
+    fn lwie_qwen4_event_value(event: Raw) -> u64;
+    fn lwie_qwen4_signal(command: Raw, event: Raw, value: u64);
     fn lwie_qwen4_wait(command: Raw, start: *mut f64, end: *mut f64, error: *mut c_char, capacity: usize) -> bool;
     fn lwie_qwen4_footprint() -> u64;
+    fn lwie_qwen4_memory_use(values: *mut u64) -> bool;
     fn lwie_qwen4_release(object: Raw);
 }
 
@@ -75,6 +83,30 @@ pub fn footprint() -> io::Result<u64> {
         0 => Err(io::Error::other("The system does not report the footprint of the process")),
         bytes => Ok(bytes),
     }
+}
+
+/// Where memory is at one moment, in bytes.
+#[derive(Debug, Clone, Copy)]
+pub struct MemoryUse {
+    /// Of this process, compressed in memory or swapped out.
+    pub compressed: u64,
+    pub free: u64,
+    /// Pages of files that the system keeps in memory.
+    pub files: u64,
+    /// What the compressor takes for all the processes.
+    pub compressor: u64,
+    /// Swapped out since the system started.
+    pub swapped_out: u64,
+}
+
+pub fn memory_use() -> io::Result<MemoryUse> {
+    let mut values = [0; 5];
+    // SAFETY: the call writes five values.
+    if !unsafe { lwie_qwen4_memory_use(values.as_mut_ptr()) } {
+        return Err(io::Error::other("The system does not report its memory"));
+    }
+    let [compressed, free, files, compressor, swapped_out] = values;
+    Ok(MemoryUse { compressed, free, files, compressor, swapped_out })
 }
 
 /// One owned reference to an Objective-C object.
@@ -117,11 +149,20 @@ impl Message {
 
 #[derive(Debug)]
 struct Opened {
-    /// The buffers that stay resident, or none before macOS 15.
-    residency: Mutex<Option<Object>>,
+    /// The set of all buffers, which keeps them resident. Without one, before
+    /// macOS 15 or on a virtual device, every dispatch names those of `addressed`.
+    residency: Option<Mutex<Object>>,
+    addressed: Mutex<Vec<Addressed>>,
     queue: Object,
     device: Object,
 }
+
+/// A live buffer whose address was given out. Its allocation takes it off the list.
+#[derive(Debug, PartialEq)]
+struct Addressed(Raw);
+
+// SAFETY: a buffer may be used from any thread.
+unsafe impl Send for Addressed {}
 
 /// The device with its one queue. Clones share both.
 #[derive(Debug, Clone)]
@@ -134,8 +175,8 @@ impl Device {
             let device = Object::new(lwie_qwen4_device(), || "This machine has no Metal device".into())?;
             let queue = Object::new(lwie_qwen4_queue(device.0), || "Metal gave no command queue".into())?;
             let set = lwie_qwen4_residency(device.0, queue.0);
-            let residency = Mutex::new((!set.is_null()).then_some(Object(set)));
-            Ok(Self(Arc::new(Opened { residency, queue, device })))
+            let residency = (!set.is_null()).then(|| Mutex::new(Object(set)));
+            Ok(Self(Arc::new(Opened { residency, addressed: Mutex::default(), queue, device })))
         }
     }
 
@@ -214,6 +255,12 @@ impl Device {
         Ok(Library { object, device: self.0.clone() })
     }
 
+    /// An event whose value is zero.
+    pub fn event(&self) -> io::Result<Event> {
+        // SAFETY: the device is live.
+        Object::new(unsafe { lwie_qwen4_event(self.0.device.0) }, || "Metal gave no event".into()).map(Event)
+    }
+
     pub fn command(&self) -> io::Result<Command> {
         let (mut command, mut encoder) = (ptr::null(), ptr::null());
         // SAFETY: the queue is live. On success both places hold owned objects.
@@ -228,10 +275,13 @@ impl Device {
 
 impl Opened {
     fn with_residency(&self, change: impl FnOnce(Raw)) {
-        let set = self.residency.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        if let Some(set) = &*set {
-            change(set.0);
+        if let Some(set) = &self.residency {
+            change(set.lock().unwrap_or_else(PoisonError::into_inner).0);
         }
+    }
+
+    fn addressed(&self) -> MutexGuard<'_, Vec<Addressed>> {
+        self.addressed.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 
@@ -265,6 +315,9 @@ unsafe impl Sync for Allocation {}
 
 impl Drop for Allocation {
     fn drop(&mut self) {
+        if self.device.residency.is_none() {
+            self.device.addressed().retain(|buffer| buffer.0 != self.object.0);
+        }
         self.device.with_residency(|set| {
             // SAFETY: both objects are live, and the lock is held. A running
             // command holds its own reference to the buffer.
@@ -341,6 +394,29 @@ impl View {
         unsafe { self.buffer.0.contents.add(self.offset) }
     }
 
+    /// Where kernels see the first byte. A kernel can read an address from a
+    /// buffer in place of a bound view. The memory is resident while a view
+    /// lives: the queue has a residency set, and without one the dispatches that
+    /// are encoded after this call name the buffer.
+    /// Metal does not see such a use: between commands that share the bytes, the
+    /// caller waits or binds something else that the first one writes.
+    pub fn address(&self) -> io::Result<u64> {
+        // SAFETY: the buffer is live.
+        match unsafe { lwie_qwen4_address(self.buffer.0.object.0) } {
+            0 => Err(io::Error::new(io::ErrorKind::Unsupported, "The system gives no address for a buffer")),
+            start => {
+                let Allocation { object, device, .. } = &*self.buffer.0;
+                if device.residency.is_none() {
+                    let mut addressed = device.addressed();
+                    if !addressed.contains(&Addressed(object.0)) {
+                        addressed.push(Addressed(object.0));
+                    }
+                }
+                Ok(start + self.offset as u64)
+            }
+        }
+    }
+
     /// # Safety
     /// While the result lives, no command and no other reference uses these bytes.
     #[allow(clippy::mut_from_ref)]
@@ -373,6 +449,16 @@ impl View {
             values.set_len(count);
         }
         values
+    }
+
+    /// The bytes as words that the host and a running command may both change.
+    /// Panics if they are not whole words.
+    pub fn words(&self) -> &[AtomicU32] {
+        let start = self.contents().cast::<AtomicU32>();
+        assert!(start.is_aligned() && self.length.is_multiple_of(4), "The view has no whole words");
+        // SAFETY: the span is aligned and inside the allocation, and the host
+        // changes it through atomics only while the result lives.
+        unsafe { slice::from_raw_parts(start, self.length / 4) }
     }
 
     /// The first byte of `count` values.
@@ -438,11 +524,31 @@ impl Command {
     /// places from 0 on, and `constants` the place after them if there are any.
     /// Panics on more views or constants than Metal takes.
     pub fn dispatch<T: Plain>(&mut self, pipeline: &Pipeline, views: &[&View], constants: &[T], groups: usize) {
+        assert!(groups > 0, "Metal does not take this dispatch");
+        self.encode(pipeline, views, constants, Binding { buffer: ptr::null(), offset: groups });
+    }
+
+    /// As `dispatch`, with the number of groups that the device finds in `groups`
+    /// when the dispatch starts: three u32, of which the last two are one. The
+    /// first may be zero.
+    pub fn dispatch_indirect<T: Plain>(&mut self, pipeline: &Pipeline, views: &[&View], constants: &[T], groups: &View) {
+        assert!(groups.length >= 12 && groups.offset.is_multiple_of(4), "Metal does not take this dispatch");
+        self.encode(pipeline, views, constants, Binding { buffer: groups.buffer.0.object.0, offset: groups.offset });
+    }
+
+    fn encode<T: Plain>(&mut self, pipeline: &Pipeline, views: &[&View], constants: &[T], groups: Binding) {
         let length = mem::size_of_val(constants);
-        assert!(views.len() <= MAX_VIEWS && length <= MAX_CONSTANTS && groups > 0, "Metal does not take this dispatch");
+        assert!(views.len() <= MAX_VIEWS && length <= MAX_CONSTANTS, "Metal does not take this dispatch");
         let mut bindings = [Binding { buffer: ptr::null(), offset: 0 }; MAX_VIEWS];
         for (binding, view) in bindings.iter_mut().zip(views) {
             *binding = Binding { buffer: view.buffer.0.object.0, offset: view.offset };
+        }
+        if self.device.residency.is_none() {
+            for buffer in &*self.device.addressed() {
+                // SAFETY: a buffer leaves the list before it goes away, the lock
+                // is held, and the command keeps its own reference.
+                unsafe { lwie_qwen4_use(self.encoder.0.0, buffer.0) }
+            }
         }
         // SAFETY: every object is live and each offset is inside its buffer. The
         // command keeps its own references, and Metal copies the constants.
@@ -461,11 +567,35 @@ impl Command {
     }
 
     pub fn commit(self) -> Running {
+        self.end(None)
+    }
+
+    /// Commits, and gives the event `value` once the device has run the command.
+    pub fn commit_and_signal(self, event: &Event, value: u64) -> Running {
+        self.end(Some((event, value)))
+    }
+
+    fn end(self, signal: Option<(&Event, u64)>) -> Running {
         let Self { encoder, command, device, .. } = self;
         drop(encoder);
+        if let Some((event, value)) = signal {
+            // SAFETY: both objects are live, and the encoder has ended.
+            unsafe { lwie_qwen4_signal(command.0, event.0.0, value) };
+        }
         // SAFETY: the encoder has ended, and this is the only commit.
         unsafe { lwie_qwen4_commit(command.0) };
         Running { command, _device: device }
+    }
+}
+
+/// A value that commands raise as they end. The host can read it at any time.
+#[derive(Debug)]
+pub struct Event(Object);
+
+impl Event {
+    pub fn value(&self) -> u64 {
+        // SAFETY: the event is live.
+        unsafe { lwie_qwen4_event_value(self.0.0) }
     }
 }
 
@@ -476,6 +606,12 @@ pub struct Times {
     pub end: f64,
 }
 
+impl Times {
+    pub fn length(&self) -> Duration {
+        Duration::from_secs_f64((self.end - self.start).max(0.0))
+    }
+}
+
 /// A committed command. It runs to its end even if nobody waits for it.
 #[derive(Debug)]
 pub struct Running {
@@ -484,6 +620,12 @@ pub struct Running {
 }
 
 impl Running {
+    /// Whether the command has run or failed.
+    pub fn ended(&self) -> bool {
+        // SAFETY: the command is live.
+        unsafe { lwie_qwen4_ended(self.command.0) }
+    }
+
     pub fn wait(self) -> io::Result<Times> {
         let mut times = Times { start: 0.0, end: 0.0 };
         let mut error = Message::new();
