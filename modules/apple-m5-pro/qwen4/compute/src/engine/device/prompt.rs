@@ -14,7 +14,7 @@ use crate::decode::Format;
 use crate::dense_product::{self, Choice, Rows, MOST_ROWS};
 use crate::embedding::ROW_BYTES;
 use crate::expert_step::{pairs, Matrices};
-use crate::expert_store::{self, Slots, CHUNK, SLOTS_SOURCE, STAGE_BYTES};
+use crate::expert_store::{self, Placed, Slots, CHUNK, SLOTS_SOURCE, STAGE_BYTES};
 use crate::memory::EXPERT_BYTES;
 use crate::metal::{Buffer, Command, Device, Library, Pipeline, Running, Times, View};
 use crate::ngram::history::REACH;
@@ -27,6 +27,7 @@ use crate::recurrent::{self, Recurrent};
 use crate::routing::store::{Load, Use};
 use crate::routing::USED;
 use crate::stream_mix::MixWeights;
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::io;
 use std::ops::Range;
@@ -75,8 +76,11 @@ pub struct Prompt {
     /// the device ran one.
     pub span: Duration,
     pub busy: Duration,
-    /// Experts that `Options::prime` brought into the store, and their time.
+    /// Experts that `Options::prime` brought into the store.
     pub primed: usize,
+    /// Those of them that were read from the SSD after the prompt, and the time of
+    /// that. The others were converted from the rooms of the pass.
+    pub primed_apart: usize,
     pub priming: Duration,
     /// Memory taken for the time of the prompt.
     pub memory: usize,
@@ -802,10 +806,11 @@ impl Engine {
             let rotations = &work.host[0][0].rotations;
             own.choice.prepare(device, Seen::Prompt { first: end as u32 - 1, rows: 1, rotations })?;
         }
-        let store = &*store;
+        let files = store.files();
         let groups: Vec<_> = spans.chunks(count).collect();
         let pass = Pass {
-            own, kernels: &reader.kernels, store, device, settings, session,
+            own, kernels: &reader.kernels, store: RefCell::new(store), device, settings, session,
+            claimed: RefCell::default(), converted: RefCell::default(), waited: RefCell::default(),
             options, copies, work: &work, addresses: device.buffer_of(&addresses)?.whole(), extents, end,
             kept: kept.as_ref().map(|view| (view, window)), tail: tail.as_ref().map(|view| (view, prime)),
         };
@@ -821,7 +826,7 @@ impl Engine {
             let (host, rooms, groups) = (&work.host, &work.rooms, &groups);
             let fetch = |windows: &[Window], rows: &mut [u8]| table.fetch(windows, rows).map(|fetched| fetched.read);
             let preparing = scope.spawn(move || prepare_groups(fetch, tokens, start, groups, host, options.width, &free, prepare));
-            let files = store.files();
+            let files = &files;
             let load = |keys: &[u32], room: &Buffer| {
                 // SAFETY: the room has `ROOM` places, starts on a page, and no command reads it now.
                 unsafe { files.read(keys, room.whole().bytes_mut().as_mut_ptr()) }.map(drop)
@@ -831,7 +836,16 @@ impl Engine {
             let outcome = pass.run(groups, Links { freed, preparations, ask, done, arrivals }, see, &mut read);
             (outcome, preparing.join().expect("the preparation does not panic"), loading.join().expect("the reads do not panic"))
         });
+        let Pass { store, converted, .. } = pass;
+        let (store, converted) = (store.into_inner(), converted.into_inner());
         read.memory += own.choice.bytes();
+        if prepared.is_ok() && loaded.is_ok() && outcome.is_ok() {
+            // SAFETY: every command has ended, and no kernel of a prompt reads the table.
+            unsafe { store.publish(&converted) };
+            read.primed = converted.len();
+        } else {
+            store.give_up(converted.len());
+        }
         own.choice.release();
         // An error of a thread is the cause of the one that the pass saw.
         let (prepared, loaded) = (prepared?, loaded?);
@@ -860,30 +874,34 @@ impl Engine {
     fn prime(&mut self, token: usize, tail: &[Vec<u16>], read: &mut Prompt) -> io::Result<()> {
         let start = Instant::now();
         let before = self.store.counters().read;
-        let load = |block, uses: &[Use], rows| Load { uses: 0..uses.len(), session: 0, token, rows, block, counted: false, clock: 0 };
-        let uses = |block: usize, chosen: &[u16]| {
-            let mut counts = [0; EXPERTS as usize];
-            chosen.iter().for_each(|&expert| counts[usize::from(expert)] += 1);
-            let first = block as u32 * EXPERTS as u32;
-            (first..).zip(counts).filter(|&(_, rows)| rows > 0).map(|(key, rows)| Use { key, rows }).collect::<Vec<_>>()
-        };
         for (block, chosen) in tail.iter().enumerate() {
-            let uses = uses(block, chosen);
+            let (load, uses) = tail_load(token, block, chosen);
             // SAFETY: no command is running.
-            unsafe { self.store.serve(&load(block, &uses, chosen.len() / USED), &uses)? };
+            unsafe { self.store.serve(&load, &uses)? };
         }
-        read.primed = (self.store.counters().read - before) as usize;
+        read.primed_apart = (self.store.counters().read - before) as usize;
+        read.primed += read.primed_apart;
         // Again token by token, so that the experts leave in the order of plain steps.
         for row in 0..tail.first().map_or(0, |chosen| chosen.len() / USED) {
             for (block, chosen) in tail.iter().enumerate() {
-                let uses = uses(block, &chosen[row * USED..][..USED]);
+                let (load, uses) = tail_load(token, block, &chosen[row * USED..][..USED]);
                 // SAFETY: as above.
-                unsafe { self.store.serve(&load(block, &uses, 1), &uses)? };
+                unsafe { self.store.serve(&load, &uses)? };
             }
         }
         read.priming = start.elapsed();
         Ok(())
     }
+}
+
+/// What the last rows of a prompt used of one block. `chosen` has the experts of
+/// each row. The counts of the replies leave a prompt out.
+fn tail_load(token: usize, block: usize, chosen: &[u16]) -> (Load, Vec<Use>) {
+    let mut counts = [0; EXPERTS as usize];
+    chosen.iter().for_each(|&expert| counts[usize::from(expert)] += 1);
+    let first = block as u32 * EXPERTS as u32;
+    let uses: Vec<_> = (first..).zip(counts).filter(|&(_, rows)| rows > 0).map(|(key, rows)| Use { key, rows }).collect();
+    (Load { uses: 0..uses.len(), session: 0, token, rows: chosen.len() / USED, block, counted: false, clock: 0 }, uses)
 }
 
 /// The time from the first start to the last end, and the part covered by commands.
@@ -1019,7 +1037,13 @@ fn wait_for<T>(channel: &Receiver<T>, waiting: &mut Duration) -> io::Result<T> {
 struct Pass<'a> {
     own: &'a super::Kernels,
     kernels: &'a Kernels,
-    store: &'a Slots,
+    store: RefCell<&'a mut Slots>,
+    /// The slots of the last rows' absent experts of the present block.
+    claimed: RefCell<Vec<Placed>>,
+    /// The experts that a command brings from a room into their slots.
+    converted: RefCell<Vec<Placed>>,
+    /// The commands that `group` has waited for.
+    waited: RefCell<Vec<Times>>,
     device: &'a Device,
     settings: &'a super::Settings,
     session: &'a Session,
@@ -1044,18 +1068,20 @@ impl Pass<'_> {
         &self, groups: &[&[Span]], links: Links, mut see: Option<(usize, &mut See<'_>)>, read: &mut Prompt,
     ) -> io::Result<Vec<Times>> {
         let mut commands = Vec::new();
-        let encoded = groups.iter().try_for_each(|group| {
+        let encoded = groups.iter().enumerate().try_for_each(|(index, group)| {
             // The device keeps few commands, and those that ended hold memory.
-            self.group(group, &links, &mut see, &mut commands, read)
+            self.group(group, index + 1 == groups.len(), &links, &mut see, &mut commands, read)
         });
         drop(links);
-        let mut times = Vec::new();
+        let mut times = self.waited.take();
         let ended = finish(commands, &mut times);
         encoded.and(ended).map(|()| times)
     }
 
+    #[allow(clippy::too_many_arguments)] // Both ends of the channels, and what the caller collects.
     fn group(
-        &self, group: &[Span], links: &Links, see: &mut Option<(usize, &mut See<'_>)>, commands: &mut Vec<Running>, read: &mut Prompt,
+        &self, group: &[Span], last: bool, links: &Links, see: &mut Option<(usize, &mut See<'_>)>, commands: &mut Vec<Running>,
+        read: &mut Prompt,
     ) -> io::Result<()> {
         let Prepared::Tokens(set) = wait_for(&links.preparations, &mut read.waiting)? else {
             unreachable!("the tokens of a group come first")
@@ -1087,7 +1113,14 @@ impl Pass<'_> {
                 let _ = links.freed.send(commands.split_off(first));
                 break;
             }
+            let claims = last && self.options.hand_over && self.tail.is_some() && block + 1 < blocks;
             if ahead {
+                if claims {
+                    let start = Instant::now();
+                    finish(commands.split_off(first), &mut self.waited.borrow_mut())?;
+                    read.waiting += start.elapsed();
+                    self.claim(block);
+                }
                 self.experts(block, group, None, links, commands, read)?;
             } else {
                 let start = Instant::now();
@@ -1099,7 +1132,7 @@ impl Pass<'_> {
                     self.part(block, group, 0..EXPERTS as usize, None, false, commands)?;
                 }
                 // All of them end, also when one fails.
-                finish(routed, &mut Vec::new())?;
+                finish(routed, &mut self.waited.borrow_mut())?;
                 let mut used = [false; EXPERTS as usize];
                 for (chunk, span) in self.work.chunks.iter().zip(group) {
                     // SAFETY: the commands that write the routes have ended.
@@ -1108,6 +1141,9 @@ impl Pass<'_> {
                 }
                 read.waiting += start.elapsed();
                 self.ask(block, Some(&used), &links.ask);
+                if claims {
+                    self.claim(block);
+                }
                 if together {
                     self.experts_apart(block, group, &used, links, commands, read)?;
                 } else {
@@ -1125,11 +1161,27 @@ impl Pass<'_> {
         Ok(())
     }
 
+    /// Gives slots to the absent experts that the last rows of the prompt use in this
+    /// block, once the commands that choose them have ended. The blocks before it have
+    /// run for every row, so only their experts leave.
+    fn claim(&self, block: usize) {
+        let (tail, held) = self.tail.expect("the caller has looked");
+        // SAFETY: the commands that write the part of this block have ended.
+        let chosen = unsafe { tail.read::<u16>(block * held * USED, held * USED) };
+        let (load, uses) = tail_load(self.end - held, block, &chosen);
+        let first = block as u32 * EXPERTS as u32;
+        // SAFETY: a prompt reads no table. The commands that write the slots start after
+        // those of the blocks before, whose rows they need.
+        let change = unsafe { self.store.borrow_mut().begin_among(&load, &uses, &|key| key < first) };
+        self.claimed.replace(change.reads);
+    }
+
     /// The absent experts of a block, a room after another. `used` leaves out the others.
     fn absent(&self, block: usize, used: Option<&[bool; EXPERTS as usize]>) -> Vec<Vec<u32>> {
         let first = block as u32 * EXPERTS as u32;
+        let store = self.store.borrow();
         let absent: Vec<_> = (0..EXPERTS as u32)
-            .filter(|&expert| used.is_none_or(|used| used[expert as usize]) && self.store.slot_of(first + expert).is_none())
+            .filter(|&expert| used.is_none_or(|used| used[expert as usize]) && store.slot_of(first + expert).is_none())
             .map(|expert| first + expert).collect();
         absent.chunks(ROOM).map(<[u32]>::to_vec).collect()
     }
@@ -1228,15 +1280,16 @@ impl Pass<'_> {
         commands: &mut Vec<Running>,
     ) -> io::Result<()> {
         let first = block as u32 * EXPERTS as u32;
-        let slots = std::array::from_fn(|expert| stored.contains(&expert).then(|| self.store.slot_of(first + expert as u32)).flatten());
+        let store = self.store.borrow();
+        let slots = std::array::from_fn(|expert| stored.contains(&expert).then(|| store.slot_of(first + expert as u32)).flatten());
         let placed: Vec<_> = room.iter().flat_map(|(_, keys)| *keys)
-            .map(|&key| ((key - first) as usize, self.store.place(key))).collect();
+            .map(|&key| ((key - first) as usize, store.place(key))).collect();
         let part = Part::new(stored.start == 0, &slots, &placed);
         let stored = part.stored();
         let staged = self.work.rooms[room.map_or(0, |(room, _)| room)].whole();
         let kernels = self.kernels;
         let hidden = &self.work.scratch.hidden;
-        let store = self.store.chunks();
+        let chunks = store.chunks();
         let pairs = kernels.pairs.whole();
         let mut command = self.device.command()?;
         for (index, (chunk, (rows, outputs))) in self.work.chunks.iter().zip(self.outputs(group, sums)?).enumerate() {
@@ -1249,17 +1302,24 @@ impl Pass<'_> {
             let kinds = [(0, stored), (1, room.is_some())];
             let groups = |kind: usize, product: usize| chunk.work.part((2 * kind + product) * 12, 12);
             for (kind, _) in kinds.into_iter().filter(|(_, runs)| *runs) {
-                let views = [&store, &staged, &chunk.input, &chunk.routes, &chunk.work, hidden, &pairs];
+                let views = [&chunks, &staged, &chunk.input, &chunk.routes, &chunk.work, hidden, &pairs];
                 command.dispatch_indirect(&kernels.passes[kind].inputs, &views, &words, &groups(kind, 0)?);
             }
             command.barrier();
             for (kind, _) in kinds.into_iter().filter(|(_, runs)| *runs) {
-                let views = [&store, &staged, hidden, &chunk.routes, &chunk.work, &outputs];
+                let views = [&chunks, &staged, hidden, &chunk.routes, &chunk.work, &outputs];
                 command.dispatch_indirect(&kernels.passes[kind].outputs, &views, &words, &groups(kind, 1)?);
             }
             if sums {
                 command.barrier();
                 self.sum(&mut command, chunk, &words, &outputs, rows);
+            }
+        }
+        // They can run beside the passes, which only read the room and no slot that these write.
+        for (place, key) in room.iter().flat_map(|(_, keys)| *keys).enumerate() {
+            if let Some(expert) = self.claimed.borrow().iter().find(|one| one.key == *key) {
+                store.encode_from(&mut command, *expert, &staged.part(place * STAGE_BYTES, STAGE_BYTES)?)?;
+                self.converted.borrow_mut().push(*expert);
             }
         }
         commands.push(command.commit());

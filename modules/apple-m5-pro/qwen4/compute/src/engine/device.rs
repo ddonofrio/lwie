@@ -17,7 +17,7 @@ use crate::output::{Candidate, Head, Selection, MOST_KEPT};
 use crate::qwen4::{bind, Mixer, Trunk, NGRAM_BLOCK, WIDTH};
 use crate::recurrent::{self, Memory, Recurrent, Step, Tape};
 use crate::reference::DRAFT_BLOCKS;
-use crate::stream_mix::{MixWeights, Norm, Scratch, StreamMixes};
+use crate::stream_mix::{MixWeights, Scratch, StreamMixes};
 use std::io;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
@@ -62,8 +62,8 @@ pub struct Form {
     /// the first ones while the host encodes the others. Such a command is
     /// committed only once the n-gram rows are there. Zero leaves the rest in one.
     pub blocks: usize,
-    /// Kept rows that may wait before the recurrent state is written, at most
-    /// `recurrent::ROWS`. A session has the value of its start.
+    /// The most kept rows that wait through a step without its writing the
+    /// recurrent state, up to `recurrent::ROWS`. A session has the value of its start.
     pub patience: usize,
     /// Lets the host serve every block, on a device whose kernels could wait.
     pub host_step: bool,
@@ -73,7 +73,7 @@ pub struct Form {
 
 impl Default for Form {
     fn default() -> Self {
-        Self { early: false, blocks: 0, patience: 4, host_step: false, apart: false }
+        Self { early: true, blocks: 0, patience: recurrent::PATIENCE, host_step: false, apart: false }
     }
 }
 
@@ -485,7 +485,7 @@ impl Engine {
         unsafe { spare.ngram.place(&[None]) };
         let step = spare.tape.pass(&[None]);
         let arrived = AtomicBool::new(true);
-        let plan = Plan { form: Form::default(), settings, session: spare, step: &step, attended: &attended, rows: 1, keeps: true, arrived: &arrived };
+        let plan = Plan { form: Form { early: false, ..Form::default() }, settings, session: spare, step: &step, attended: &attended, rows: 1, keeps: true, arrived: &arrived };
         // SAFETY: the chain before has finished.
         let mut chain = unsafe { experts.begin(Pass { rows: 1, session: 0, token: spare.tokens as usize }, experts.mechanism())? };
         if !replay.waits {
@@ -704,10 +704,12 @@ impl Kernels {
             shapes.extend(apart.into_iter().map(|matrix| (matrix.shape, false)));
             shapes.push((added.shape, true));
         }
-        let (products, mixes) = if settings.registers {
-            (DenseProducts::alike(device, &shapes)?, StreamMixes::with(device, |half, _, _| half.in_registers(), |_| Norm::of(1))?)
+        let attention = attention::Kernels::new(device)?;
+        let (products, mixes, attention, ngram) = if settings.registers {
+            let attention = attention.always(attention::Form::Registers { heads: 1 });
+            (DenseProducts::alike(device, &shapes)?, StreamMixes::alike(device)?, attention, NgramKernels::alike(device)?)
         } else {
-            (DenseProducts::new(device, &shapes)?, StreamMixes::new(device)?)
+            (DenseProducts::new(device, &shapes)?, StreamMixes::new(device)?, attention, NgramKernels::new(device)?)
         };
         let rows = |bytes: usize| io::Result::Ok(device.buffer(MOST_ROWS * bytes)?.whole());
         Ok(Self {
@@ -717,9 +719,9 @@ impl Kernels {
             products,
             mixes,
             recurrent: Recurrent::new(device)?,
-            attention: attention::Kernels::new(device)?,
+            attention,
             choice: Choice::new(device)?,
-            ngram: NgramKernels::new(device)?,
+            ngram,
             ngram_tensors: NgramTensors::new(weights, &trunk.ngram)?,
             blocks,
             output_mix: MixWeights::new(weights, &trunk.output_mix)?,

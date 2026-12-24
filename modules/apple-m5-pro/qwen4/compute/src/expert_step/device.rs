@@ -5,7 +5,7 @@ use super::{probe, Mechanism, SOURCE};
 use crate::decode::IQ4_VALUES;
 use crate::dense::Weights;
 use crate::dense_product::{row_class, MOST_ROWS};
-use crate::expert_store::{Place, Placed, Slots, SLOTS_SOURCE, STAGED, STAGE_BYTES};
+use crate::expert_store::{Placed, Slots, SLOTS_SOURCE, STAGED, STAGE_BYTES};
 use crate::metal::{Buffer, Command, Device, Event, Library, Pipeline, Running, Times, View, HARDWARE};
 use crate::qwen4::{Experts, EXPERT_WIDTH, STREAMS, WIDTH};
 use crate::routing::store::Load;
@@ -33,13 +33,9 @@ const SPARE_ROWS: usize = 15;
 const INNER: usize = EXPERT_WIDTH as usize;
 const ROW: usize = WIDTH as usize;
 
-/// Writes an expert into its slot in the order `tiles`: the room that has its
-/// three matrices, where they start in it, and the slot.
-pub type Convert = fn(&[u8], Place, &mut [u8]);
-
-/// Who rearranges a missing expert, and when. A block that misses more experts
-/// than `STAGED` has the device do it first, unless the host does it.
-#[derive(Debug, Clone, Copy)]
+/// When the device rearranges a missing expert. Two passes that miss more experts
+/// than `STAGED` always do it first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Conversion {
     /// The device multiplies with the bytes as the file has them, and rearranges
     /// them beside the products of down.
@@ -48,8 +44,6 @@ pub enum Conversion {
     /// outputs of a row then have the same bits whether its experts were in the
     /// store or not.
     First,
-    /// The threads that read it. With `Spin` only.
-    Host(Convert),
 }
 
 /// Which blocks compute both products of their experts in one dispatch, whose
@@ -70,7 +64,8 @@ pub struct Options {
     /// Whether the choice of the experts and the sum run inside the dispatches
     /// before them.
     pub joined: bool,
-    /// Leaves out the matrix units, so that passes of every size round alike.
+    /// Leaves out the matrix units and takes the same kernels for passes of every
+    /// size, which then have the same bits.
     pub registers: bool,
     /// Blocks that keep their routes apart. More than one serves measurements only.
     pub scratches: usize,
@@ -89,7 +84,7 @@ pub struct Options {
 impl Options {
     /// Whether blocks that miss experts take two passes that round as the chained one.
     fn rounds_alike(&self) -> bool {
-        self.chaining == Chaining::Resident && matches!(self.conversion, Conversion::First)
+        self.chaining == Chaining::Resident && self.conversion == Conversion::First
     }
 }
 
@@ -97,7 +92,7 @@ impl Default for Options {
     fn default() -> Self {
         Self {
             mechanism: None, joined: true, registers: false, scratches: 1, loses_at: None, guesses: Guesses::Off, conversion: Conversion::First,
-            chaining: Chaining::Always, one_buffer: None,
+            chaining: Chaining::Resident, one_buffer: None,
         }
     }
 }
@@ -211,7 +206,7 @@ struct Kernels {
     passes: [Passes; 2],
     chained: Option<Chained>,
     /// The kernels of their own when the step is not joined.
-    apart: Option<(Pipeline, Pipeline)>,
+    apart: Option<(Vec<Pipeline>, Pipeline)>,
 }
 
 struct Scratch {
@@ -289,7 +284,6 @@ pub struct ExpertStep {
     unfinished: bool,
     mechanism: Mechanism,
     reason: Option<String>,
-    convert: Option<Convert>,
     chaining: Chaining,
     one_buffer: Option<View>,
 }
@@ -304,8 +298,7 @@ fn compile(device: &Device, system: bool, options: &Options, rows: usize, chaine
         ("ROWS", rows as i64),
         ("SYSTEM", system.into()),
         ("JOINED", options.joined.into()),
-        ("LATER", matches!(options.conversion, Conversion::Later).into()),
-        ("PLAIN", matches!(options.conversion, Conversion::Host(_)).into()),
+        ("LATER", (options.conversion == Conversion::Later).into()),
         ("FORMS", options.chaining as i64),
         ("GUESSES", options.guesses as i64),
         ("ONE_BUFFER", options.one_buffer.is_some().into()),
@@ -331,7 +324,7 @@ impl Kernels {
         let (libraries, chained) = std::thread::scope(|scope| {
             let chained = (options.chaining != Chaining::Never)
                 .then(|| scope.spawn(move || compile(device, system, options, MOST_ROWS, true)));
-            let libraries = CLASSES.map(|rows| scope.spawn(move || compile(device, system, options, rows, false)))
+            let libraries = CLASSES.map(|rows| scope.spawn(move || compile(device, system, options, if options.registers { MOST_ROWS } else { rows }, false)))
                 .into_iter().map(|one| one.join().expect("compilation does not panic")).collect::<io::Result<Vec<_>>>();
             io::Result::Ok((libraries?, chained.map(|one| one.join().expect("compilation does not panic")).transpose()?))
         })?;
@@ -348,7 +341,8 @@ impl Kernels {
         let apart = if options.joined {
             None
         } else {
-            Some((libraries[0].pipeline("lwie_expert_choose", THREADS)?, libraries[0].pipeline("lwie_expert_sum", THREADS)?))
+            let choose = libraries.iter().map(|library| library.pipeline("lwie_expert_choose", THREADS)).collect::<io::Result<_>>()?;
+            Some((choose, libraries[0].pipeline("lwie_expert_sum", THREADS)?))
         };
         let kernels = Self { route, passes: [passes(&libraries[0])?, passes(&libraries[1])?], chained, apart };
         Ok((kernels, libraries.into_iter().next().expect("there are five")))
@@ -402,12 +396,8 @@ impl ExpertStep {
                 Err(error) => host_step(Some(error.to_string()))?,
             },
         };
-        if matches!(options.conversion, Conversion::Host(_)) && mechanism != Mechanism::Spin {
-            return Err(io::Error::new(io::ErrorKind::Unsupported, "Only a step that waits lets the host convert"));
-        }
         Ok(Self {
             kernels, mechanism, reason,
-            convert: if let Conversion::Host(convert) = options.conversion { Some(convert) } else { None },
             chaining: options.chaining,
             one_buffer: options.one_buffer.clone(),
             scratches: (0..options.scratches.max(1)).map(|_| Scratch::new(device)).collect::<io::Result<_>>()?,
@@ -482,7 +472,7 @@ impl ExpertStep {
         command.dispatch(&self.kernels.route[class], &views, &constants, ROUTE_GROUPS);
         if let Some((choose, _)) = &self.kernels.apart {
             command.barrier();
-            command.dispatch(choose, &views, &constants, 1);
+            command.dispatch(&choose[class], &views, &constants, 1);
         }
     }
 
@@ -783,24 +773,16 @@ impl ExpertStep {
                 }
             }
             let arrivals: Vec<_> = part.iter().enumerate().map(|(index, one)| {
-                let staged = (index * STAGE_BYTES, store.place(one.key));
                 let arrival = Arrival {
                     key: one.key,
                     slot: one.slot,
                     evicted: change.evicted.get(first + index).copied(),
-                    staged: self.convert.is_none().then_some(staged),
+                    staged: Some((index * STAGE_BYTES, store.place(one.key))),
                 };
-                (self.arrival(first + index), arrival, staged, store.slot(one.slot))
+                (self.arrival(first + index), arrival)
             }).collect();
-            let (staging, convert) = (store.staging(), self.convert);
             let arrived = Box::new(move |index: usize| {
-                let (view, arrival, (room, place), slot) = &arrivals[index];
-                if let Some(convert) = convert {
-                    let room = staging.part(*room, STAGE_BYTES).expect("the staging has a room for each");
-                    // SAFETY: the reads of this room have ended, and no kernel uses
-                    // the slot before the arrival.
-                    unsafe { convert(room.bytes_mut(), *place, slot.bytes_mut()) };
-                }
+                let (view, arrival) = &arrivals[index];
                 arrival.write(view.words(), ticket);
             });
             // SAFETY: the rooms are free, and the kernels wait for `arrived`.

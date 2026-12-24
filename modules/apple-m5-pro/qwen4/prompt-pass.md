@@ -58,7 +58,15 @@ After an error the two helper threads still wait for every command that the pass
 - The recurrent state with every row applied. The tape has the last three rows and nothing that waits, so the next step reads its taps from the prompt.
 - The last nine value rows of the n-gram convolution, and the last two tokens.
 - The captured rows of the last 16 tokens for the next step, and those of the last 2,048 for the draft in `Prompt::window`.
-- The store as it was, but for the borrowed slots. With `Options::prime` it also reads the experts that the last tokens used, in the order in which steps would have left them. That is off until it is measured.
+- The store as it was, but for the borrowed slots. With `Options::prime` it also has [the experts of the last tokens](#the-experts-of-the-last-tokens).
+
+### The experts of the last tokens
+
+The first tokens of a reply use many of the experts that the end of the prompt used. `Options::prime` keeps those of the last tokens, and the store then takes them for the ones used last, in the order of plain steps.
+
+Most of them are in a room anyway while the last group runs. Before the experts of each block of that group, the caller waits for the routes and gives slots to the absent experts that the last tokens use. The command that runs a room then also converts those into their slots, so they cost no second read. Only experts of earlier blocks leave, because no command needs them any more, the one used longest ago first. An expert that finds no slot, mostly in the first blocks, is read after the prompt.
+
+This is off until it is measured. `Options::hand_over` off reads all of them after the prompt, as the control.
 
 ## Numbers
 

@@ -136,10 +136,20 @@ pub struct Kernels {
 
 impl Kernels {
     pub fn new(device: &Device) -> io::Result<Self> {
+        Self::with(device, PRODUCT_ROWS)
+    }
+
+    /// With the same product kernel for passes of every size, which then have the same bits.
+    pub fn alike(device: &Device) -> io::Result<Self> {
+        Self::with(device, [PRODUCT_ROWS[PRODUCT_ROWS.len() - 1]; PRODUCT_ROWS.len()])
+    }
+
+    /// `rows` are those that the kernel for each of `PRODUCT_ROWS` is compiled for.
+    fn with(device: &Device, rows: [usize; PRODUCT_ROWS.len()]) -> io::Result<Self> {
         let library = device.library(SOURCE, &[])?;
         Ok(Self {
             decode: library.pipeline("lwie_ngram_decode", 64)?,
-            products: PRODUCT_ROWS.iter().map(|&rows| {
+            products: rows.iter().map(|&rows| {
                 device.library(SOURCE, &[("ROWS", rows as i64)])?.pipeline("lwie_ngram_product", 128)
             }).collect::<io::Result<_>>()?,
             gate: library.pipeline("lwie_ngram_gate", 256)?,

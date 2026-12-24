@@ -16,7 +16,7 @@ use small::{engine, Small, VOCABULARY};
 
 /// Chunks of 64 rows in groups of two.
 const OPTIONS: Options =
-    Options { width: 64, group: 2, sets: 4, rooms: 2, ahead_from: 100, borrow: false, window: 100, prime: 0 };
+    Options { width: 64, group: 2, sets: 4, rooms: 2, ahead_from: 100, borrow: false, window: 100, prime: 0, hand_over: true };
 
 fn text(tokens: u32) -> Vec<u32> {
     // Some n-grams come twice.
