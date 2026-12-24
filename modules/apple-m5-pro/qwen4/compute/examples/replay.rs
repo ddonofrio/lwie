@@ -116,6 +116,8 @@ struct Plan {
     /// Exponents of the draft's and the block's odds in the first guess, and the score
     /// of a candidate that the block does not list.
     product: Option<[f64; 3]>,
+    /// The product is used only where the draft's best first guess has less than these odds.
+    unsure: f64,
     /// Cycles between two trials of the draft that is not in use.
     trial: u64,
     /// Milliseconds more of a run of the draft.
@@ -165,6 +167,7 @@ fn plan(arm: &Value, temperature: f64, table: &Table, whole: bool) -> Result<Pla
         block: number("block"),
         ideal: number("ideal"),
         product: arm["product"].as_array().map(|terms| std::array::from_fn(|term| terms.get(term).and_then(Value::as_f64).unwrap_or(0.0))),
+        unsure: number("unsure").unwrap_or(f64::INFINITY),
         trial: count("trial", 32) as u64,
         more: number("more").unwrap_or(0.0),
         carry: arm["carry"] == true,
@@ -198,6 +201,13 @@ fn first_by_block(run: &mut Run, block: &[(u32, f64)], share: f64) {
     }
 }
 
+/// The odds of the draft's best first guess.
+fn best_odds(run: &Run) -> f64 {
+    let scores = &run.scores[..CANDIDATES];
+    let best = scores.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+    1.0 / scores.iter().map(|score| f64::from(score - best).exp()).sum::<f64>()
+}
+
 /// The first guess from the product of the draft's odds and the block's.
 fn multiply(run: &mut Run, block: &[(u32, f64)], [own, theirs, missing]: [f64; 3]) {
     let best = block.iter().map(|entry| entry.1).fold(f64::NEG_INFINITY, f64::max);
@@ -229,7 +239,7 @@ fn run(recorded: &Recorded, plan: &Plan, table: &Table, copies: &mut Copies, see
         if let Some(share) = plan.block {
             first_by_block(&mut run, &recorded.block[start - first], share);
         }
-        if let Some(terms) = plan.product {
+        if let Some(terms) = plan.product.filter(|_| best_odds(&run) < plan.unsure) {
             multiply(&mut run, &recorded.block[start - first], terms);
         }
         if let Some(share) = plan.ideal {

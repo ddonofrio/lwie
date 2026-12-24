@@ -61,6 +61,7 @@ The folder `replay/` holds the cost tables, such as [the middle one](replay/cost
 | `poor` | No draft while the recent cycles kept fewer guesses than this |
 | `flat` | What the draft's scores are multiplied by at temperature 1. 1 by default here, 0.75 in the loop |
 | `product` | Exponents of the draft's and the block's odds in the first guess, and the score of a candidate that the block does not list |
+| `unsure` | Uses `product` only where the draft's best first guess has less than these odds |
 | `block`, `ideal` | The share of the block's odds, or of the target's own, in the first guess. No draft can know the target's odds, so `ideal` is a bound |
 | `trial` | Cycles between two trials of the draft that is not in use |
 | `more` | Milliseconds more for a run of the draft |
@@ -77,6 +78,17 @@ python benchmarks/guess_odds.py RECORD --sources temperature text block
 ```
 
 It judges one guess and not a tree. What it finds best can lose in the replay ([example](../modules/apple-m5-pro/qwen4/guessing.md#better-odds-for-the-guesses)).
+
+## Score cheaper forms of the model's own block
+
+A form runs fewer experts, keeps fewer of them in memory, or lets its attention see fewer rows. [`forms-block.json`](replay/forms-block.json) lists those of [QWEN4-64](../.agents/investigations/qwen4-64.md), and the head of [the program](../modules/apple-m5-pro/qwen4/compute/examples/second_opinion.rs) explains the fields. It needs the model and no device. It runs the trunk once for each text, about 25 tokens a second on the Mac mini, and then each form in seconds:
+
+```sh
+cargo run --release --example second_opinion -- MODEL TEXTS LATTICES FORMS.json OUT
+python ../../../../benchmarks/second_opinion.py RECORD OUT --write FOLDER
+```
+
+LATTICES is what `draft_lattices.py` wrote. The report has the points that each form adds to the first guess on the text left out, its weights, and how the gain spreads over how sure the draft is. `--write` makes a record for the replay from each form.
 
 ## Checks
 
