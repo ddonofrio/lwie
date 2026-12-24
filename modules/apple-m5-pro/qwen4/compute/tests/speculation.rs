@@ -115,7 +115,7 @@ fn grow(token: u32, guesses: &Lattice, shape: &Shape, left: usize, stops: &[u32]
 fn grow_beside(
     copied: &Copied, token: u32, guesses: &Lattice, shape: &Shape, left: usize, stops: &[u32], draws: &mut impl Draws,
 ) -> Tree {
-    Tree::grow(&Start { token, copied, left, stops }, guesses, shape, (&Chances::new(shape.temperature), &Copies::default()), draws)
+    Tree::grow(&Start { token, copied, left, stops }, guesses, shape, (&Chances::new(shape.temperature), &Copies::new(shape.temperature)), draws)
 }
 
 fn small() -> Shape {
@@ -707,7 +707,7 @@ fn a_known_copy_makes_the_pass_larger() {
 
 #[test]
 fn copies_learn_how_often_the_target_takes_them() {
-    let mut copies = Copies::default();
+    let mut copies = Copies::new(0.0);
     assert!((copies.of(3, 0, Agreement::Absent) - 0.125).abs() < 1e-12);
     assert!((copies.of(64, 9, Agreement::Unknown) - 0.998).abs() < 1e-12);
     assert!((copies.of(7, 3, Agreement::Best) - 0.985).abs() < 1e-12);
@@ -717,6 +717,18 @@ fn copies_learn_how_often_the_target_takes_them() {
     assert!((copies.of(4, 0, Agreement::Best) - 0.6).abs() < 0.02);
     assert!((copies.of(4, 0, Agreement::Unknown) - 0.6).abs() < 0.02);
     assert!((copies.of(8, 0, Agreement::Best) - 0.981).abs() < 1e-12);
+}
+
+#[test]
+fn a_sampled_reply_expects_less_of_its_copies() {
+    let (greedy, sampled) = (Copies::new(0.0), Copies::new(1.0));
+    assert!((sampled.of(3, 0, Agreement::Unknown) - 0.36).abs() < 1e-12);
+    assert!((sampled.of(40, 2, Agreement::Unknown) - 0.97).abs() < 1e-12);
+    for (length, level) in [(3, 0), (5, 2), (9, 7), (20, 14), (64, 0)] {
+        let chances = [Agreement::Best, Agreement::Candidate, Agreement::Absent].map(|agreement| sampled.of(length, level, agreement));
+        assert!(chances[0] > sampled.of(length, level, Agreement::Unknown) && chances[0] > chances[1] && chances[0] < 1.0);
+        assert!(length > 9 || sampled.of(length, level, Agreement::Best) < greedy.of(length, level, Agreement::Best));
+    }
 }
 
 #[test]
@@ -730,9 +742,9 @@ fn a_reply_goes_on_from_the_copies_of_another() {
     while first.next_tokens().unwrap().is_some() {}
     let chance = |copies: &Copies| copies.of(4, 0, Agreement::Unknown);
     let learned = chance(first.copies());
-    assert_ne!(learned, chance(&Copies::default()));
+    assert_ne!(learned, chance(&Copies::new(1.0)));
     assert_eq!(chance(start(false).learned(first.copies().clone()).copies()), learned);
-    assert_eq!(chance(start(true).learned(first.copies().clone()).copies()), chance(&Copies::default()));
+    assert_eq!(chance(start(true).learned(first.copies().clone()).copies()), chance(&Copies::new(1.0)));
 }
 
 #[test]

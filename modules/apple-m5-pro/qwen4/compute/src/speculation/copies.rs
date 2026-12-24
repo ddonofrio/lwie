@@ -55,6 +55,14 @@ const START: [[[f64; AGREEMENTS]; DEPTHS]; LENGTHS] = [
         [1.000, 0.993, 0.992, 0.997], [1.000, 0.990, 0.981, 0.998], [1.000, 0.993, 0.986, 0.999],
     ],
 ];
+/// When sampling, the share of copied tokens that the target drew after a kept parent,
+/// by length and place: four sampled replies of this model, 40,000 tokens, before
+/// any of them falls into a loop. Few tokens stand behind the matches of 16 and more.
+const SAMPLED: [[f64; DEPTHS]; LENGTHS] = [
+    [0.36, 0.48, 0.54, 0.64, 0.74, 0.74], [0.50, 0.57, 0.63, 0.68, 0.83, 0.83], [0.70, 0.72, 0.75, 0.82, 0.89, 0.89],
+    [0.87, 0.89, 0.90, 0.95, 0.95, 0.95], [0.97, 0.97, 0.97, 0.96, 0.96, 0.96], [0.99, 0.98, 0.98, 0.99, 0.99, 0.99],
+];
+
 /// Guesses that the table counts as, and guesses after which one counts half
 /// (Splash, `LookupProposals.hpp:173-184`).
 const WEIGHT: f64 = 4.0;
@@ -73,12 +81,26 @@ struct Count {
 
 /// The chance of a copied token after its parent was kept: the table, corrected by
 /// what the target did with the ones before.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub struct Copies {
+    start: [[[f64; AGREEMENTS]; DEPTHS]; LENGTHS],
     counts: [[[Count; AGREEMENTS]; DEPTHS]; LENGTHS],
 }
 
 impl Copies {
+    /// What the draft says shifts the log odds as in Splash's table.
+    pub fn new(temperature: f64) -> Self {
+        let logit = |share: f64| (share.clamp(0.001, 0.999) / (1.0 - share.clamp(0.001, 0.999))).ln();
+        let mut start = START;
+        if temperature > 0.0 {
+            for (row, shares) in start.as_flattened_mut().iter_mut().zip(SAMPLED.as_flattened()) {
+                let shift = logit(*shares) - logit(row[Agreement::Unknown as usize]);
+                *row = row.map(|share| 1.0 / (1.0 + (-logit(share) - shift).exp()));
+            }
+        }
+        Self { start, counts: Default::default() }
+    }
+
     fn place(length: usize, level: usize) -> (usize, usize) {
         let depth = if level == 0 { 0 } else { 1 + doubling(level, DEPTHS - 1) };
         (doubling(length, LENGTHS + 1).saturating_sub(1), depth)
@@ -88,7 +110,7 @@ impl Copies {
     pub fn of(&self, length: usize, level: usize, agreement: Agreement) -> f64 {
         let (length, depth) = Self::place(length, level);
         let count = &self.counts[length][depth][agreement as usize];
-        (count.taken + WEIGHT * START[length][depth][agreement as usize]) / (count.seen + WEIGHT)
+        (count.taken + WEIGHT * self.start[length][depth][agreement as usize]) / (count.seen + WEIGHT)
     }
 
     /// The chance of each copied token with all before it, while the draft is unknown.

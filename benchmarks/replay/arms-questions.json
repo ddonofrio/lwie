@@ -24,5 +24,6 @@
   {"name": "no draft under 0.25 kept", "draft": "incoai", "rows": "free", "poor": 0.25},
   {"name": "no draft under 0.5 kept", "draft": "incoai", "rows": "free", "poor": 0.5},
   {"name": "no draft under 1 kept", "draft": "incoai", "rows": "free", "poor": 1.0},
+  {"name": "no draft under 1.5 kept", "draft": "incoai", "rows": "free", "poor": 1.5},
   {"name": "leftover from 0.9, no draft under 0.5", "draft": "incoai", "rows": "free", "leftover": 0.9, "poor": 0.5}
 ]

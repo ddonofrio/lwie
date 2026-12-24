@@ -268,7 +268,7 @@ fn line(arm: &Value, plan: &Plan, texts: &[Recorded], table: &Table, repeats: u6
     for seed in 0..repeats {
         // Seeds far apart: the generator adds a constant for each number.
         let seed = seed.wrapping_mul(0x5851_f42d_4c95_7f2d);
-        let mut copies = Copies::default();
+        let mut copies = Copies::new(plan.arm.shape.temperature);
         for earlier in before.iter().filter(|_| plan.carry) {
             run(earlier, plan, table, &mut copies, seed)?;
         }

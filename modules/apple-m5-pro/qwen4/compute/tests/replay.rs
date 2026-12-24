@@ -49,7 +49,7 @@ impl Models {
     /// A text that the loop wrote, with its cycles and rows.
     fn write(&self, shape: Shape, floor: f64, seed: u64) -> (Text, u64, u64) {
         let (mut draws, mut tokens, mut cycles, mut rows) = (Seeded::new(seed), vec![0], 0, 0);
-        let (mut chances, mut copies, mut lookup) = (Chances::new(shape.temperature), Copies::default(), Lookup::default());
+        let (mut chances, mut copies, mut lookup) = (Chances::new(shape.temperature), Copies::new(shape.temperature), Lookup::default());
         while tokens.len() < LENGTH {
             let (known, last) = (tokens.len(), *tokens.last().unwrap());
             let run = self.run(known, last);
@@ -78,7 +78,7 @@ fn table() -> Table {
 }
 
 fn replayed(models: &Models, text: &Text, arm: &Arm, seed: u64) -> Tally {
-    replay(text, |known, _| models.run(known, text.tokens[known - 1]), &table(), arm, &mut Copies::default(), seed).unwrap()
+    replay(text, |known, _| models.run(known, text.tokens[known - 1]), &table(), arm, &mut Copies::new(arm.shape.temperature), seed).unwrap()
 }
 
 /// If the condition were wrong, the replay of a text would take other cycles than
