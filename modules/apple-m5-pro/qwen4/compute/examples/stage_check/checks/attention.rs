@@ -34,15 +34,18 @@ pub enum Kind {
     Late,
 }
 
-const UNITS: [Form; 4] = [
-    Form::Units { queries: 8, parts: 1 }, Form::Units { queries: 16, parts: 1 },
-    Form::Units { queries: 8, parts: 4 }, Form::Units { queries: 16, parts: 4 },
-];
+/// A name, the macros of the kernels and their form.
+type Arm = (&'static str, &'static [(&'static str, i64)], Form);
+const fn units(queries: usize, parts: usize) -> Form {
+    Form::Units { queries, parts }
+}
+/// The second one tells what fast math and its exponential cost in precision.
+const REGISTERS: [Arm; 2] = [("kernel", &[], Form::Registers), ("safe math", &[("PRECISE", 1)], Form::Registers)];
+const UNITS: [Arm; 4] = [("8x1", &[], units(8, 1)), ("16x1", &[], units(16, 1)), ("8x4", &[], units(8, 4)), ("16x4", &[], units(16, 4))];
 
 struct Blocks {
     kind: Kind,
-    /// One for each form.
-    kernels: Vec<Kernels>,
+    kernels: Vec<(&'static str, Kernels)>,
     queries_in: Buffer,
     keys_in: Buffer,
     values_in: Buffer,
@@ -51,12 +54,16 @@ struct Blocks {
 }
 
 pub fn check(setup: &Setup<'_>, kind: Kind) -> io::Result<Box<dyn Check>> {
-    let macros: &[_] = if kind == Kind::Zeros { &[("ZEROS", 1)] } else { &[] };
-    let forms = if kind == Kind::Units { &UNITS[..] } else { &[Form::Registers] };
+    let arms: &[Arm] = match kind {
+        Kind::Registers => &REGISTERS[..],
+        Kind::Units => &UNITS,
+        Kind::Zeros => &[("zeros", &[("ZEROS", 1)], Form::Registers)],
+        Kind::Late => &REGISTERS[..1],
+    };
     let rows = |width: usize| setup.device.buffer(ROWS * width * size_of::<f32>());
     Ok(Box::new(Blocks {
         kind,
-        kernels: forms.iter().map(|&form| Ok(Kernels::compile(setup.device, macros)?.always(form))).collect::<io::Result<_>>()?,
+        kernels: arms.iter().map(|&(name, macros, form)| Ok((name, Kernels::compile(setup.device, macros)?.always(form)))).collect::<io::Result<_>>()?,
         queries_in: rows(QUERY_WIDTH)?,
         keys_in: rows(KEY_WIDTH)?,
         values_in: rows(KEY_WIDTH)?,
@@ -207,13 +214,16 @@ fn exact(setup: &Setup<'_>, tensors: &Attention<'_>, products: &[f32], stored: &
 
 /// Prints how far gated rows are from those in f64, over the root mean square of
 /// these: the root mean square and the largest error, and the value it belongs to.
+/// The slant is the part of the error that follows the values, over their size: a
+/// defect that always errs to one side shows there, and rounding does not.
 fn describe(name: String, exact: &[f64], found: &[f32]) {
     let size = (exact.iter().map(|value| value * value).sum::<f64>() / exact.len() as f64).sqrt();
     let errors: Vec<_> = exact.iter().zip(found).map(|(exact, &found)| (exact - f64::from(found)).abs() / size).collect();
     let mean = (errors.iter().map(|error| error * error).sum::<f64>() / errors.len() as f64).sqrt();
     let (at, largest) = errors.iter().copied().enumerate().max_by(|a, b| a.1.total_cmp(&b.1)).expect("rows have values");
+    let slant = exact.iter().zip(found).map(|(exact, &found)| (f64::from(found) - exact) * exact).sum::<f64>() / (size * size * exact.len() as f64);
     println!(
-        "{name:<32} rms {mean:.1e}  largest {largest:.1e} at token {}, head {}, where the value is {:.1}",
+        "{name:<32} rms {mean:.1e}  slant {slant:+.1e}  largest {largest:.1e} at token {}, head {}, where the value is {:.1}",
         at / OUTPUT_WIDTH, at % OUTPUT_WIDTH / HEAD, exact[at] / size,
     );
 }
@@ -236,15 +246,15 @@ impl Check for Blocks {
             .ok_or_else(|| io::Error::other(format!("Block {block} has no attention in the reference")))?;
         let (right, bounds) = exact(setup, tensors, &q, &stored)?;
         describe(format!("block {block}, reference"), &right, &reference.gated);
-        for (index, kernels) in self.kernels.iter().enumerate() {
+        for (name, kernels) in &self.kernels {
             let mut cache = Cache::new(setup.device)?;
             let gated = self.run(kernels, setup.device, &mut cache, place, [&q, &k, &v, &index_keys], norms)?;
             if self.kind == Kind::Units {
                 let expected: Vec<_> = right.iter().map(|&value| value as f32).collect();
-                report.compare_bounded(format!("block {block}, {:?}", UNITS[index]), ROUNDED, &expected, &gated, &bounds);
+                report.compare_bounded(format!("block {block} units {name}"), ROUNDED, &expected, &gated, &bounds);
             } else {
-                describe(format!("block {block}, kernel"), &right, &gated);
-                report.compare_rounded(format!("block {block} output"), LIMIT, output, &setup.reference.multiply(tensors.output, &gated)?);
+                describe(format!("block {block}, {name}"), &right, &gated);
+                report.compare_rounded(format!("block {block} output, {name}"), LIMIT, output, &setup.reference.multiply(tensors.output, &gated)?);
             }
 
             // SAFETY: every command has ended.

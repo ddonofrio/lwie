@@ -328,7 +328,8 @@ mod device {
                 let mut macros: Vec<_> = macros.iter().copied().filter(|(name, _)| *name != "SIMDS").collect();
                 macros.push(("SIMDS", simds));
                 // Only the outputs of `attend` may add in another order.
-                device.library(SOURCE, &macros)?.pipeline("lwie_attention", 32 * simds as usize).map(|kernel| (kernel, simds))
+                let library = if value("PRECISE") == Some(1) { device.safe_library(SOURCE, &macros) } else { device.library(SOURCE, &macros) };
+                library?.pipeline("lwie_attention", 32 * simds as usize).map(|kernel| (kernel, simds))
             };
             let (attend, simds) = match value("SIMDS") {
                 Some(simds) => attend(simds)?,
