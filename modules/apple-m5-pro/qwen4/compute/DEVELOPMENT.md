@@ -165,7 +165,7 @@ With `--passes` and `--choices`, `score` replays the passes that a generation re
 
 `parents` names for each row the one that it follows, with -1 for the first, and `kept` is the path that stays. The replies to prompt 0 serve text 0, in order. After the last pass comes the first again, and the replay starts at the last token of the prompt. The program prints how many positions passes of each size scored.
 
-`time` reads a text up to `--from` and times the `--steps` tokens after it. In the case `text` the text of `--line` goes on, a code text, and `other` does the same with that of `--other`, a prose text. In `repeated` the last four tokens come again and again, so their experts are in memory. The arms take turns from step to step, and a round reads the text once for each arm, so every arm runs every token. The arms whose names hold `state` take turns from reading to reading, because a session keeps that setting. Each line has the medians of a round in milliseconds.
+`time` reads a text up to `--from` and times the `--steps` tokens after it. In the case `text` the text of `--line` goes on, a code text, and `other` does the same with that of `--other`, a prose text. In `repeated` the last four tokens come again and again, so their experts are in memory. The arms take turns from step to step, and a round reads the text once for each arm, so every arm runs every token. Odd rounds go through the arms in the opposite order, because an arm may be slower after a certain other. The arms whose names hold `state` take turns from reading to reading, because a session keeps that setting. Each line has the medians of a round in milliseconds.
 
 | Column | Content |
 | --- | --- |

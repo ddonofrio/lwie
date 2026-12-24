@@ -77,7 +77,11 @@ impl Turns {
         let count = self.arms.len();
         let mut samples: Vec<Vec<Option<Sample>>> = (0..count).map(|_| (0..steps).map(|_| None).collect()).collect();
         for turn in 0..count {
-            let arm = |index| (round + turn + if self.by_step { index } else { 0 }) % count;
+            // Odd rounds turn the other way, so that no arm always follows the same one.
+            let arm = |index: usize| {
+                let ahead = if self.by_step { index % count } else { 0 };
+                (round + turn + if round % 2 == 0 { ahead } else { count - ahead }) % count
+            };
             for (index, stepped) in read(engine, text, steps, |index| self.arms[arm(index)].1)?.iter().enumerate() {
                 samples[arm(index)][index] = Some(Sample::new(stepped));
             }
@@ -160,7 +164,7 @@ pub fn waits(engine: &mut Engine, texts: &[Vec<u32>], arguments: &[String]) -> R
 }
 
 pub fn run(engine: &mut Engine, texts: &[Vec<u32>], arguments: &[String]) -> Result<(), Box<dyn Error>> {
-    let rounds = number(arguments, "--rounds", 3)?;
+    let rounds = number(arguments, "--rounds", 4)?;
     let Cases { steps, text, repeated } = cases(texts, number(arguments, "--line", 0)?, arguments)?;
     let other = cases(texts, number(arguments, "--other", 2)?, arguments)?.text;
 
