@@ -1,7 +1,7 @@
 //! The two halves of a mix against the formulas in f64.
 
 use lwie_qwen4_metal::decode::Format;
-use lwie_qwen4_metal::dense_product::{row_class, Choice, Shape};
+use lwie_qwen4_metal::dense_product::{row_class, Choice, Shape, Sizes};
 use lwie_qwen4_metal::stream_mix::{Half, Norm};
 
 const DOWN: Shape = Shape { format: Format::Q8_0, inputs: 8192, outputs: 260 };
@@ -16,7 +16,9 @@ fn every_mix_of_the_trunk_has_a_valid_choice() {
         ] {
             for norm in [Norm::Each, Norm::Once, Norm::Given, Norm::Before] {
                 let class = row_class(rows);
-                assert!(half.valid(half.choice(norm, class), norm, shape, class), "{half:?} {norm:?} {shape:?} {rows}");
+                for compiled in [class, Sizes::Between.of(rows)] {
+                    assert!(half.valid(half.choice(norm, class), norm, shape, compiled), "{half:?} {norm:?} {shape:?} {rows}");
+                }
                 assert!(half.valid(half.in_registers(), norm, shape, class) && !half.in_registers().matrix);
             }
         }

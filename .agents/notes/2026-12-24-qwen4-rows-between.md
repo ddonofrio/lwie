@@ -1,0 +1,14 @@
+# Compile the Qwen4 kernels for sizes between the powers of two
+
+[Issue #139](https://github.com/ddonofrio/lwie/issues/139) looks for the cause of the jumps at the third and the ninth row of a pass. [QWEN4-60](../investigations/qwen4-60.md) has the question and will have the times.
+
+## Decisions
+
+- **One setting reaches every piece.** `Settings::sizes` names the compiled numbers of rows of the dense products, the mixes, the n-gram products, the recurrent step and the expert route. The attention has one kernel for all sizes and stays out.
+- **A size between keeps the form of the next power of two.** The comparison then changes the compiled size alone. A choice of its own at 3 rows is a separate step, because it changes the rounding.
+- **The engine compiles again on a loaded model.** `Engine::compile` replaces the kernels, so the timing takes turns between both sets with the same weights and the same store.
+- **The powers of two stay the default** until the Mac shows a gain in the whole pass.
+
+## Validation and open work
+
+The device tests run in the Linux emulator with both sets, and no device has run the new sizes. The emulator proves results, not times.

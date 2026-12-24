@@ -461,6 +461,7 @@ fn emulated_trees_equal_plain_steps() {
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 mod device {
     use super::*;
+    use lwie_qwen4_metal::dense_product::Sizes;
     use lwie_qwen4_metal::metal::Device;
     use lwie_qwen4_metal::recurrent::{Memory, Recurrent, Weights};
 
@@ -545,8 +546,8 @@ mod device {
         let weights = weights(&device, &block);
         let tokens: Vec<_> = (0..24).collect();
         let (expected, expected_state) = plain(&block, &mut Emulation::new(&block), &inputs, &tokens);
-        for simd_groups in [4, 8] {
-            let kernel = Recurrent::compile(&device, simd_groups, &[]).unwrap();
+        for (simd_groups, sizes) in [(4, Sizes::Powers), (8, Sizes::Powers), (8, Sizes::Between)] {
+            let kernel = Recurrent::compile(&device, simd_groups, sizes).unwrap();
             let machine = || {
                 let memory = Memory::new(&device, 1).unwrap();
                 Box::new(Kernel { device: &device, kernel: &kernel, weights: &weights, memory }) as Box<dyn Machine + '_>

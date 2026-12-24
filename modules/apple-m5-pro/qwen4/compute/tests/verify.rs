@@ -59,6 +59,7 @@ mod device {
     use super::small::{engine, Small, BLOCKS, CAPTURES, VOCABULARY};
     use super::{PARENTS, TOKENS};
     use lwie_qwen4_metal::check::difference;
+    use lwie_qwen4_metal::dense_product::Sizes;
     use lwie_qwen4_metal::engine::{Engine, Form, Session, Settings};
     use lwie_qwen4_metal::expert_step::{Mechanism, Options};
     use lwie_qwen4_metal::recurrent::ROWS;
@@ -217,6 +218,10 @@ mod device {
             expected
         };
         chains(&mut bench, &expected(&text), &text);
+        let between = Settings { sizes: Sizes::Between, ..apart(Options::default()) };
+        let default = std::mem::replace(&mut bench.engine, engine(&bench.device, &small, between));
+        chains(&mut bench, &expected(&text), &text);
+        bench.engine = default;
         let texts: Vec<Vec<u32>> = (0..TOKENS.len()).map(|row| {
             TEXT.into_iter().chain(path(row).into_iter().map(|row| TOKENS[row])).chain(TEXT).collect()
         }).collect();

@@ -1,6 +1,6 @@
 use crate::trees::{line, pass, Kind};
 use lwie_qwen4_metal::dense::Layout;
-use lwie_qwen4_metal::dense_product::MOST_ROWS;
+use lwie_qwen4_metal::dense_product::{Sizes, MOST_ROWS};
 use lwie_qwen4_metal::engine::{Engine, Form, Part, Session, Settings, Stepped};
 use lwie_qwen4_metal::memory::{Limits, Parts, Plan};
 use lwie_qwen4_metal::metal::footprint;
@@ -155,16 +155,17 @@ pub fn main() -> Result<(), Box<dyn Error>> {
     drop(session);
     let text = Text { tokens, best, from, passes };
     match mode.as_str() {
-        "rows" => sizes(&mut engine, &text)?,
+        "rows" => every_size(&mut engine, &text)?,
         "forms" => forms(&mut engine, &text)?,
         "parts" => parts(&mut engine, &text)?,
+        "between" => between(&mut engine, &text)?,
         _ => return Err(format!("Unknown mode {mode}").into()),
     }
     println!("# Footprint {} bytes. {:?}", footprint()?, engine.counters());
     Ok(())
 }
 
-fn sizes(engine: &mut Engine, text: &Text) -> io::Result<()> {
+fn every_size(engine: &mut Engine, text: &Text) -> io::Result<()> {
     println!("kind\torder\trows\t{COLUMNS}");
     for kind in [Kind::Tree, Kind::Copies] {
         let mut times = vec![Vec::new(); MOST_ROWS];
@@ -190,9 +191,39 @@ fn sizes(engine: &mut Engine, text: &Text) -> io::Result<()> {
 /// The time of each part of a pass, whose commands run one after another. Their sum is
 /// more than a pass takes, but it shows which part grows from one size to the next.
 fn parts(engine: &mut Engine, text: &Text) -> io::Result<()> {
+    parts_of(engine, text, &[1, 2, 3, 4, 6, 8, 9, 12, 16])
+}
+
+/// The kernels for the powers of two against those with sizes between them, in turns
+/// on one loaded model: the whole pass, and then its parts.
+fn between(engine: &mut Engine, text: &Text) -> io::Result<()> {
+    let turns = [Sizes::Powers, Sizes::Between, Sizes::Between, Sizes::Powers];
+    let compiled = |engine: &mut Engine, sizes| {
+        let begun = Instant::now();
+        engine.compile(sizes)?;
+        println!("# {sizes:?} compiled in {:.3} s, footprint {} bytes", begun.elapsed().as_secs_f64(), footprint()?);
+        io::Result::Ok(())
+    };
+    println!("sizes\tturn\tkind\trows\t{COLUMNS}");
+    for (turn, sizes) in turns.into_iter().chain(turns).enumerate() {
+        compiled(engine, sizes)?;
+        for kind in [Kind::Tree, Kind::Copies] {
+            for rows in [2, 3, 4, 5, 6, 8, 9, 10, 12, 16] {
+                println!("{sizes:?}\t{turn}\t{}\t{rows}\t{}", kind.name(), visit(engine, text, kind, rows, Form::default())?);
+            }
+        }
+    }
+    for sizes in [Sizes::Powers, Sizes::Between] {
+        compiled(engine, sizes)?;
+        parts_of(engine, text, &[3, 5, 6, 9, 12])?;
+    }
+    Ok(())
+}
+
+fn parts_of(engine: &mut Engine, text: &Text, sizes: &[usize]) -> io::Result<()> {
     println!("kind\trows\tround\tpart\tcommands\tms");
     for round in 0..2 {
-        let mut sizes = vec![1, 2, 3, 4, 6, 8, 9, 12, 16];
+        let mut sizes = sizes.to_vec();
         if round == 1 {
             sizes.reverse();
         }

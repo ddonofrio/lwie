@@ -198,10 +198,35 @@ impl Choice {
     }
 }
 
-/// The rows that the kernel for a pass of `rows` is compiled for.
+/// The numbers of rows that have kernels of their own, for every piece of a pass.
+/// Another number runs the kernel for the next one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Sizes {
+    #[default]
+    Powers,
+    /// Sizes between them too, which leave less threadgroup memory unused and, in
+    /// the kernels that compute every row of their size, fewer absent rows.
+    Between,
+}
+
+impl Sizes {
+    pub const fn all(self) -> &'static [usize] {
+        match self {
+            Self::Powers => &[1, 2, 4, 8, 16],
+            Self::Between => &[1, 2, 3, 4, 5, 6, 8, 12, 16],
+        }
+    }
+
+    /// The rows that the kernel for a pass of `rows` is compiled for.
+    pub fn of(self, rows: usize) -> usize {
+        assert!((1..=MOST_ROWS).contains(&rows), "A pass has 1 to {MOST_ROWS} rows, and this one {rows}");
+        *self.all().iter().find(|&&size| size >= rows).expect("the last size is the most rows")
+    }
+}
+
+/// The rows of the choice for a pass of `rows`. The timing covers powers of two.
 pub fn row_class(rows: usize) -> usize {
-    assert!((1..=MOST_ROWS).contains(&rows), "A pass has 1 to {MOST_ROWS} rows, and this one {rows}");
-    rows.next_power_of_two()
+    Sizes::Powers.of(rows)
 }
 
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
@@ -209,7 +234,7 @@ pub use device::{prepare, DenseProducts, Kernel, Rows};
 
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 mod device {
-    use super::{arrange, row_class, Choice, Shape, MOST_ROWS, SOURCE};
+    use super::{arrange, Choice, Shape, Sizes, MOST_ROWS, SOURCE};
     use crate::dense::Weights;
     use crate::gguf::Tensor;
     use crate::metal::{Command, Device, Pipeline, View, HARDWARE};
@@ -321,7 +346,12 @@ mod device {
         /// Compiles for matrices that `prepare` has arranged. `add` marks those
         /// whose outputs go into the streams.
         pub fn new(device: &Device, matrices: &[(Shape, bool)]) -> io::Result<Self> {
-            Self::build(device, matrices, if device.name() == HARDWARE { Kind::Fastest } else { Kind::Registers })
+            Self::with_sizes(device, matrices, Sizes::default())
+        }
+
+        /// The same with kernels for these numbers of rows.
+        pub fn with_sizes(device: &Device, matrices: &[(Shape, bool)], sizes: Sizes) -> io::Result<Self> {
+            Self::build(device, matrices, if device.name() == HARDWARE { Kind::Fastest(sizes) } else { Kind::Registers(sizes) })
         }
 
         /// The same with `Choice::alike`, and one kernel for passes of every size.
@@ -332,9 +362,8 @@ mod device {
         fn build(device: &Device, matrices: &[(Shape, bool)], kind: Kind) -> io::Result<Self> {
             let mut wanted = HashSet::new();
             for &(shape, add) in matrices {
-                for rows in [1, 2, 4, 8, 16].map(|rows| kind.class(rows)) {
+                for rows in (1..=MOST_ROWS).map(|rows| kind.class(rows)) {
                     wanted.insert((kind.choice(shape, rows), shape.format, rows, add));
-                    // Three rows share the kernel class of four, whose choice is the same.
                 }
             }
             let kernels = std::thread::scope(|scope| {
@@ -375,9 +404,9 @@ mod device {
     /// What decides the choice of each kernel.
     #[derive(Debug, Clone, Copy)]
     enum Kind {
-        Fastest,
+        Fastest(Sizes),
         /// For devices that lack the matrix units.
-        Registers,
+        Registers(Sizes),
         Alike,
     }
 
@@ -385,13 +414,16 @@ mod device {
         /// The rows that the kernel of a pass is compiled for. One kernel for every
         /// size: fast math can order the same sums in another way in each of several.
         fn class(self, rows: usize) -> usize {
-            if matches!(self, Self::Alike) { MOST_ROWS } else { row_class(rows) }
+            match self {
+                Self::Fastest(sizes) | Self::Registers(sizes) => sizes.of(rows),
+                Self::Alike => MOST_ROWS,
+            }
         }
 
         fn choice(self, shape: Shape, rows: usize) -> Choice {
             match self {
-                Self::Fastest => Choice::new(shape, rows),
-                Self::Registers => Choice::new(shape, rows).in_registers(),
+                Self::Fastest(_) => Choice::new(shape, rows),
+                Self::Registers(_) => Choice::new(shape, rows).in_registers(),
                 Self::Alike => Choice::alike(shape),
             }
         }

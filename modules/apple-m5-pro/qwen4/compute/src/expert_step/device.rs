@@ -4,7 +4,7 @@ use super::shared::{Arrival, Guess, Guesses, Product, Record, Step, Tiles, MOST_
 use super::{probe, Mechanism, SOURCE};
 use crate::decode::IQ4_VALUES;
 use crate::dense::Weights;
-use crate::dense_product::{row_class, MOST_ROWS};
+use crate::dense_product::{Sizes, MOST_ROWS};
 use crate::expert_store::{Placed, Slots, SLOTS_SOURCE, STAGED, STAGE_BYTES};
 use crate::metal::{Buffer, Command, Device, Event, Library, Pipeline, Running, Times, View, HARDWARE};
 use crate::qwen4::{Experts, EXPERT_WIDTH, STREAMS, WIDTH};
@@ -18,9 +18,6 @@ const THREADS: usize = 128;
 const CHAINED_THREADS: usize = 64;
 const ROUTE_GROUPS: usize = 16;
 const SUM_GROUPS: usize = 16;
-/// The kernels of the router are compiled for these rows, and those of the
-/// passes for one row and for more.
-const CLASSES: [usize; 5] = [1, 2, 4, 8, 16];
 /// How often a threadgroup looks for its expert before the pass gives up. A look
 /// takes about 0.23 µs on this chip (Splash, `runtime/metal/MetalBackend.mm:165`),
 /// so this is about a quarter of a second.
@@ -67,6 +64,9 @@ pub struct Options {
     /// Leaves out the matrix units and takes the same kernels for passes of every
     /// size, which then have the same bits.
     pub registers: bool,
+    /// The numbers of rows that have a router kernel. The passes have one for one
+    /// row and one for more.
+    pub sizes: Sizes,
     /// Blocks that keep their routes apart. More than one serves measurements only.
     pub scratches: usize,
     /// A block whose kernels never look for a missing expert, so that the pass is
@@ -91,7 +91,7 @@ impl Options {
 impl Default for Options {
     fn default() -> Self {
         Self {
-            mechanism: None, joined: true, registers: false, scratches: 1, loses_at: None, guesses: Guesses::Off, conversion: Conversion::First,
+            mechanism: None, joined: true, registers: false, sizes: Sizes::default(), scratches: 1, loses_at: None, guesses: Guesses::Off, conversion: Conversion::First,
             chaining: Chaining::Resident, one_buffer: None,
         }
     }
@@ -285,6 +285,7 @@ pub struct ExpertStep {
     mechanism: Mechanism,
     reason: Option<String>,
     chaining: Chaining,
+    sizes: Sizes,
     one_buffer: Option<View>,
 }
 
@@ -324,8 +325,8 @@ impl Kernels {
         let (libraries, chained) = std::thread::scope(|scope| {
             let chained = (options.chaining != Chaining::Never)
                 .then(|| scope.spawn(move || compile(device, system, options, MOST_ROWS, true)));
-            let libraries = CLASSES.map(|rows| scope.spawn(move || compile(device, system, options, if options.registers { MOST_ROWS } else { rows }, false)))
-                .into_iter().map(|one| one.join().expect("compilation does not panic")).collect::<io::Result<Vec<_>>>();
+            let libraries = options.sizes.all().iter().map(|&rows| scope.spawn(move || compile(device, system, options, if options.registers { MOST_ROWS } else { rows }, false)))
+                .collect::<Vec<_>>().into_iter().map(|one| one.join().expect("compilation does not panic")).collect::<io::Result<Vec<_>>>();
             io::Result::Ok((libraries?, chained.map(|one| one.join().expect("compilation does not panic")).transpose()?))
         })?;
         let chained = chained.map(|library| io::Result::Ok(Chained {
@@ -345,7 +346,7 @@ impl Kernels {
             Some((choose, libraries[0].pipeline("lwie_expert_sum", THREADS)?))
         };
         let kernels = Self { route, passes: [passes(&libraries[0])?, passes(&libraries[1])?], chained, apart };
-        Ok((kernels, libraries.into_iter().next().expect("there are five")))
+        Ok((kernels, libraries.into_iter().next().expect("one row has a kernel")))
     }
 
     /// The kernels that wait, if they do on this machine.
@@ -399,6 +400,7 @@ impl ExpertStep {
         Ok(Self {
             kernels, mechanism, reason,
             chaining: options.chaining,
+            sizes: options.sizes,
             one_buffer: options.one_buffer.clone(),
             scratches: (0..options.scratches.max(1)).map(|_| Scratch::new(device)).collect::<io::Result<_>>()?,
             pairs: device.buffer_of(&pairs())?,
@@ -457,7 +459,7 @@ impl ExpertStep {
 
     fn encode_route(&self, command: &mut Command, store: &Slots, at: At<'_>) {
         let scratch = self.scratch(at.scratch);
-        let class = CLASSES.iter().position(|&class| class == row_class(at.rows)).expect("every class has a kernel");
+        let class = self.sizes.all().iter().position(|&size| size >= at.rows).expect("the last size is the most rows");
         let table = store.table().part(at.block * EXPERTS * 4, EXPERTS * 4).expect("the table has every block");
         let constants = at.constants(Tiles::All);
         let (rounded, scores, step) = (scratch.rounded.whole(), scratch.scores.whole(), scratch.step.whole());

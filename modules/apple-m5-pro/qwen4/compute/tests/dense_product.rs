@@ -4,7 +4,7 @@
 mod fixture;
 
 use lwie_qwen4_metal::decode::Format;
-use lwie_qwen4_metal::dense_product::{arrange::arrange, matrices, row_class, Choice, Shape};
+use lwie_qwen4_metal::dense_product::{arrange::arrange, matrices, row_class, Choice, Shape, Sizes};
 use lwie_qwen4_metal::{gguf, qwen4};
 
 /// Valid blocks of random bits, in the order of the file.
@@ -131,13 +131,20 @@ fn every_matrix_of_a_pass_has_a_valid_choice() {
     for tensor in matrices {
         let shape = Shape::of(tensor);
         assert_eq!(shape.bytes() as u64, tensor.bytes);
-        for rows in 1..=16 {
+        for (rows, compiled) in (1..=16).flat_map(|rows| [Sizes::Powers, Sizes::Between].map(|sizes| (rows, sizes.of(rows)))) {
             let choice = Choice::new(shape, row_class(rows));
-            assert!(choice.valid(shape) && choice.fits(row_class(rows)) && choice.in_registers().valid(shape), "{shape:?} {rows} {choice:?}");
+            assert!(choice.valid(shape) && choice.fits(compiled) && choice.in_registers().valid(shape), "{shape:?} {rows} {choice:?}");
             let alike = Choice::alike(shape);
-            assert!(!alike.matrix && alike.valid(shape) && alike.fits(row_class(rows)), "{shape:?} {rows} {alike:?}");
+            assert!(!alike.matrix && alike.valid(shape) && alike.fits(compiled), "{shape:?} {rows} {alike:?}");
         }
     }
+}
+
+#[test]
+fn a_pass_runs_the_kernel_of_the_next_size() {
+    let sizes = |sizes: Sizes| (1..=16).map(|rows| sizes.of(rows)).collect::<Vec<_>>();
+    assert_eq!(sizes(Sizes::Powers), [1, 2, 4, 4, 8, 8, 8, 8, 16, 16, 16, 16, 16, 16, 16, 16]);
+    assert_eq!(sizes(Sizes::Between), [1, 2, 3, 4, 5, 6, 8, 8, 12, 12, 12, 12, 16, 16, 16, 16]);
 }
 
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]

@@ -108,7 +108,7 @@ mod device {
     use super::{source, Half, Norm};
     use crate::decode::Format;
     use crate::dense::Weights;
-    use crate::dense_product::{row_class, Choice, Rows, Shape, MOST_ROWS};
+    use crate::dense_product::{Choice, Rows, Shape, Sizes, MOST_ROWS};
     use crate::metal::{Command, Device, Pipeline, View, HARDWARE};
     use crate::qwen4::{Mix, MIX_RANK, STREAMS, STREAM_WIDTH, WIDTH};
     use std::collections::HashMap;
@@ -232,32 +232,37 @@ mod device {
     #[derive(Debug)]
     pub struct StreamMixes {
         kernels: HashMap<(Half, Format, usize), Kernel>,
-        /// One kernel for passes of every size.
-        alike: bool,
+        /// None has one kernel for passes of every size.
+        sizes: Option<Sizes>,
         scales: Pipeline,
         adding: Pipeline,
     }
 
     impl StreamMixes {
         pub fn new(device: &Device) -> io::Result<Self> {
+            Self::with_sizes(device, Sizes::default())
+        }
+
+        /// The same with kernels for these numbers of rows.
+        pub fn with_sizes(device: &Device, sizes: Sizes) -> io::Result<Self> {
             let units = device.name() == HARDWARE;
             let choose = |half: Half, norm, rows| if units { half.choice(norm, rows) } else { half.in_registers() };
-            Self::with(device, choose, Norm::of)
+            Self::build(device, choose, Norm::of, Some(sizes))
         }
 
         /// With a choice for each half and class of rows, and a norm for each class.
         pub fn with(device: &Device, choose: impl Fn(Half, Norm, usize) -> Choice, norm: impl Fn(usize) -> Norm) -> io::Result<Self> {
-            Self::build(device, choose, norm, false)
+            Self::build(device, choose, norm, Some(Sizes::default()))
         }
 
         /// In registers with one kernel for passes of every size, which then have the
         /// same bits.
         pub fn alike(device: &Device) -> io::Result<Self> {
-            Self::build(device, |half, _, _| half.in_registers(), |_| Norm::of(1), true)
+            Self::build(device, |half, _, _| half.in_registers(), |_| Norm::of(1), None)
         }
 
-        fn build(device: &Device, choose: impl Fn(Half, Norm, usize) -> Choice, norm: impl Fn(usize) -> Norm, alike: bool) -> io::Result<Self> {
-            let classes: &[usize] = if alike { &[MOST_ROWS] } else { &[1, 2, 4, 8, 16] };
+        fn build(device: &Device, choose: impl Fn(Half, Norm, usize) -> Choice, norm: impl Fn(usize) -> Norm, sizes: Option<Sizes>) -> io::Result<Self> {
+            let classes = sizes.map_or(&[MOST_ROWS][..], Sizes::all);
             let (rank, wide) = (MIX_RANK as usize, STREAM_WIDTH as usize);
             // The output mix has another format in its second half.
             let halves = [(Half::Down, Format::Q8_0, wide, rank), (Half::Up, Format::Q6_K, rank, wide), (Half::Up, Format::Q8_0, rank, wide)];
@@ -278,7 +283,7 @@ mod device {
                 macros.extend([("MIX_SCALE", 1), ("ADDS", adds)]);
                 device.library(&source(), &macros)?.pipeline("lwie_mix_scale", SCALES.simds * 32)
             };
-            Ok(Self { kernels, alike, scales: scales(0)?, adding: scales(1)? })
+            Ok(Self { kernels, sizes, scales: scales(0)?, adding: scales(1)? })
         }
 
         /// The scales of the streams, for the kernels of `Norm::Given`, which wait for
@@ -304,7 +309,7 @@ mod device {
         }
 
         fn kernel(&self, half: Half, shape: Shape, rows: usize) -> &Kernel {
-            let class = if self.alike { MOST_ROWS } else { row_class(rows) };
+            let class = self.sizes.map_or(MOST_ROWS, |sizes| sizes.of(rows));
             self.kernels.get(&(half, shape.format, class)).unwrap_or_else(|| panic!("No mix has {shape:?}"))
         }
     }

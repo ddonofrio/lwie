@@ -11,7 +11,7 @@ using namespace metal;
 // are fused. The host compiles this source with `safe_library`.
 #pragma METAL fp contract(off)
 
-//   ROWS         the most rows of a pass, 8 or 16
+//   ROWS         the most rows of a pass, a multiple of 4 up to 16
 //   SIMD_GROUPS  of a group, 4 or 8. More need groups that not every Mac allows
 
 constant constexpr uint HEAD = 128, HEADS = 32, KEY_HEADS = 16, WAITING = 16, PLACES = 32;

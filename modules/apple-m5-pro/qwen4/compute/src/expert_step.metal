@@ -8,7 +8,7 @@
 // the expert, put it into its slot in the order `tiles`, and go on. A block can
 // have both products in one dispatch instead, see FORMS.
 //
-//   ROWS    the most rows of a pass: 1, 2, 4, 8 or 16
+//   ROWS    the most rows of a pass: 1 to 6, 8, 12 or 16
 //   SYSTEM  1 lets a running kernel see what the host writes, as in the expert
 //           pass. With 0 the host has to write before the command starts
 //   LATER   1 computes a missing expert in the order of the file, from where the
@@ -248,15 +248,19 @@ inline uint best_left(thread const float (&own)[8], thread uint &taken, uint lan
 
 // Rows that a SIMD group chooses for at once, so that they share the waits of a
 // reduction.
-constant constexpr uint TOGETHER = ROWS > ROUTE_SIMDS ? ROWS / ROUTE_SIMDS : 1;
+constant constexpr uint TOGETHER = (ROWS + ROUTE_SIMDS - 1) / ROUTE_SIMDS;
 
 inline void most(thread float (&values)[TOGETHER]) {
 #if ROWS <= 4
     values[0] = simd_max(values[0]);
-#elif ROWS == 8
+#elif ROWS <= 8
     const float2 all = simd_max(float2(values[0], values[1]));
     values[0] = all.x;
     values[1] = all.y;
+#elif ROWS <= 12
+    const float3 all = simd_max(float3(values[0], values[1], values[2]));
+#pragma unroll
+    for (uint i = 0; i < 3; ++i) values[i] = all[i];
 #else
     const float4 all = simd_max(float4(values[0], values[1], values[2], values[3]));
 #pragma unroll
@@ -267,10 +271,14 @@ inline void most(thread float (&values)[TOGETHER]) {
 inline void least(thread uint (&values)[TOGETHER]) {
 #if ROWS <= 4
     values[0] = simd_min(values[0]);
-#elif ROWS == 8
+#elif ROWS <= 8
     const uint2 all = simd_min(uint2(values[0], values[1]));
     values[0] = all.x;
     values[1] = all.y;
+#elif ROWS <= 12
+    const uint3 all = simd_min(uint3(values[0], values[1], values[2]));
+#pragma unroll
+    for (uint i = 0; i < 3; ++i) values[i] = all[i];
 #else
     const uint4 all = simd_min(uint4(values[0], values[1], values[2], values[3]));
 #pragma unroll

@@ -2,7 +2,7 @@ use super::pass::{invalid, Tree};
 use super::Part;
 use crate::attention::{self, Cache, KEY_WIDTH, OUTPUT_WIDTH, QUERY_WIDTH};
 use crate::dense::Weights;
-use crate::dense_product::{prepare, DenseProducts, Rows, Shape, MOST_ROWS};
+use crate::dense_product::{prepare, DenseProducts, Rows, Shape, Sizes, MOST_ROWS};
 use crate::embedding::{Embedding, ROW_BYTES};
 use crate::expert_step::{Chain, ExpertStep, Finished, Matrices, Mechanism, Operands, Options, Pass};
 use crate::expert_store::{Counters, ExpertFiles, Reading, Recent, Slots};
@@ -36,12 +36,15 @@ pub struct Settings {
     pub registers: bool,
     /// The same for the product of the head alone, to tell its share of a difference.
     pub head_registers: bool,
+    /// The numbers of rows that have kernels of their own, in every piece. That of
+    /// `experts` has no effect.
+    pub sizes: Sizes,
     pub experts: Options,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { keep: 20, captures: DRAFT_BLOCKS.to_vec(), registers: false, head_registers: false, experts: Options::default() }
+        Self { keep: 20, captures: DRAFT_BLOCKS.to_vec(), registers: false, head_registers: false, sizes: Sizes::default(), experts: Options::default() }
     }
 }
 
@@ -144,11 +147,43 @@ struct Work {
     best: View,
 }
 
+/// The kernels compiled for numbers of rows, but for the experts.
+struct ByRows {
+    products: DenseProducts,
+    mixes: StreamMixes,
+    ngram: NgramKernels,
+    recurrent: Recurrent,
+}
+
+impl ByRows {
+    fn new(device: &Device, shapes: &[(Shape, bool)], settings: &Settings) -> io::Result<Self> {
+        let sizes = settings.sizes;
+        let recurrent = Recurrent::compile(device, 8, sizes)?;
+        Ok(if settings.registers {
+            Self {
+                products: DenseProducts::alike(device, shapes)?,
+                mixes: StreamMixes::alike(device)?,
+                ngram: NgramKernels::alike(device)?,
+                recurrent,
+            }
+        } else {
+            Self {
+                products: DenseProducts::with_sizes(device, shapes, sizes)?,
+                mixes: StreamMixes::with_sizes(device, sizes)?,
+                ngram: NgramKernels::with_sizes(device, sizes)?,
+                recurrent,
+            }
+        })
+    }
+}
+
 /// What every step encodes, but for the experts.
 struct Kernels {
     vocabulary: usize,
     embedding: Embedding,
     embedding_matrix: View,
+    /// The shapes of the dense products, with whether a product adds.
+    shapes: Vec<(Shape, bool)>,
     products: DenseProducts,
     mixes: StreamMixes,
     recurrent: Recurrent,
@@ -240,15 +275,32 @@ impl Engine {
         arranged.extend([trunk.output_mix.down, trunk.output_mix.up, trunk.output]);
         // SAFETY: the caller's promise, and no tensor is named twice.
         unsafe { prepare(weights, &arranged)? };
-        let experts = Options { registers: settings.registers || settings.experts.registers, ..settings.experts.clone() };
-
         Ok(Self {
             kernels: Kernels::new(device, weights, trunk, &settings)?,
-            experts: ExpertStep::new(device, &experts)?,
+            experts: Self::expert_step(device, &settings)?,
             form: Form::default(),
             settings, store, rows,
             device: device.clone(),
         })
+    }
+
+    fn expert_step(device: &Device, settings: &Settings) -> io::Result<ExpertStep> {
+        ExpertStep::new(device, &Options {
+            registers: settings.registers || settings.experts.registers, sizes: settings.sizes, ..settings.experts.clone()
+        })
+    }
+
+    /// Compiles the kernels again for other numbers of rows, to compare them on one
+    /// loaded model.
+    pub fn compile(&mut self, sizes: Sizes) -> io::Result<()> {
+        self.settings.sizes = sizes;
+        let ByRows { products, mixes, ngram, recurrent } = ByRows::new(&self.device, &self.kernels.shapes, &self.settings)?;
+        self.kernels.products = products;
+        self.kernels.mixes = mixes;
+        self.kernels.ngram = ngram;
+        self.kernels.recurrent = recurrent;
+        self.experts = Self::expert_step(&self.device, &self.settings)?;
+        Ok(())
     }
 
     /// The engine of a loaded model on the supported machine. The store takes the
@@ -641,12 +693,8 @@ impl Kernels {
             shapes.push((added.shape, true));
         }
         let attention = attention::Kernels::new(device)?;
-        let (products, mixes, attention, ngram) = if settings.registers {
-            let attention = attention.always(attention::Form::Registers { heads: 1 });
-            (DenseProducts::alike(device, &shapes)?, StreamMixes::alike(device)?, attention, NgramKernels::alike(device)?)
-        } else {
-            (DenseProducts::new(device, &shapes)?, StreamMixes::new(device)?, attention, NgramKernels::new(device)?)
-        };
+        let attention = if settings.registers { attention.always(attention::Form::Registers { heads: 1 }) } else { attention };
+        let ByRows { products, mixes, ngram, recurrent } = ByRows::new(device, &shapes, settings)?;
         let rows = |bytes: usize| io::Result::Ok(device.buffer(MOST_ROWS * bytes)?.whole());
         Ok(Self {
             vocabulary: head.outputs,
@@ -654,7 +702,7 @@ impl Kernels {
             embedding_matrix: weights.view(trunk.embedding)?.clone(),
             products,
             mixes,
-            recurrent: Recurrent::new(device)?,
+            recurrent,
             attention,
             ngram,
             ngram_tensors: NgramTensors::new(weights, &trunk.ngram)?,
@@ -663,6 +711,7 @@ impl Kernels {
             head: Head::new(device, head, MOST_ROWS)?,
             head_matrix: weights.view(trunk.output)?.clone(),
             head_product: settings.head_registers.then(|| DenseProducts::alike(device, &shapes[..1])).transpose()?,
+            shapes,
             work: Work {
                 tokens: rows(size_of::<u32>())?,
                 streams: rows(ROW_BYTES)?,
