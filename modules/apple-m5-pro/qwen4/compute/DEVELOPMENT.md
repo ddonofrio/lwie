@@ -68,7 +68,9 @@ The mixes have five in the same way: `mixes`, `mixes-registers`, `mixes-matrix`,
 
 `output` runs the head and its selection over every row, in passes of the same sizes. The selection has to equal a full sort of the kernel's own scores. The program prints each place where it differs from the scalar scores, with both scores, because tokens closer than the error of the product can swap. It also prints the overlap of the odds. `output-registers` does the same with the product in registers for every size, which shows what the matrix units cost in fidelity. `output-unprepared` has to fail.
 
-`attention` runs a text through passes of 1 to 16 rows, some of them trees with wrong guesses. It takes at most 2,051 tokens in a sequence.
+`attention` runs a text through passes of 1 to 16 rows, some of them trees with wrong guesses. It takes at most 2,051 tokens in a sequence. It also computes the rows in f64 and prints how far the kernel, the same kernel in safe math and the f32 reference are from them. The slant it prints is the part of an error that follows the values: rounding leaves none, and a defect that always errs to one side does.
+
+`attention-units` does the same with the forms in the matrix units, which round queries and weights to BF16, and gives each value a bound of its own. `attention-zeros` and `attention-late`, where a row stores the values of the token before its own, have to fail.
 
 The expert step has three checks: `expert-step` with the kernels that wait, `expert-guesses` with the guesses for reading ahead as well, and `expert-host-step`. All use a store of few slots, so that most passes miss experts. They list every row whose experts differ, with both scores, and fail if those do not tie.
 
@@ -110,7 +112,7 @@ cargo run --release --locked --example recurrent_step -- 100
 
 ## Time the attention
 
-[The timing](examples/attention_time.rs) fills a synthetic history and needs no model. It prints one line for each history, number of rows, part and form of the kernel.
+[The timing](examples/attention_time.rs) fills a synthetic history and needs no model. It prints one line for each history, number of rows, part and form of the kernel. The part `Empty` is a command that does nothing, and shows what a command costs by itself.
 
 ```sh
 cargo run --release --locked --example attention_time -- 6
