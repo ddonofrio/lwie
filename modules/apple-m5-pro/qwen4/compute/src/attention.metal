@@ -6,12 +6,16 @@ using namespace metal;
 //
 //   ZEROS    1 writes zeros instead of the attended rows, for the test of the stage check
 //   QUERIES  query heads that one group of `lwie_attention` computes, 1 or 2
+//   ROUNDED  1 stores the attended rows in BF16, the only rows that change
 //   SIMDS    SIMD groups in such a group, 8, 16 or 32
 #ifndef ZEROS
 #define ZEROS 0
 #endif
 #ifndef QUERIES
 #define QUERIES 1
+#endif
+#ifndef ROUNDED
+#define ROUNDED 0
 #endif
 #ifndef SIMDS
 #define SIMDS 32
@@ -196,6 +200,12 @@ kernel void lwie_attention_store(device const float *queries_in [[buffer(0)]],
     }
 }
 
+#if ROUNDED
+typedef bfloat Attended;
+#else
+typedef float Attended;
+#endif
+
 // Attends from each query head to every token that its row sees, and applies the
 // gate of the head. Each step divides its work by the position of a token, never
 // by the shape of the pass, so a row of a tree has the bits of a plain step.
@@ -204,7 +214,7 @@ kernel void lwie_attention_store(device const float *queries_in [[buffer(0)]],
 kernel void lwie_attention(device const uchar *extent [[buffer(0)]],
                            device const float *queries [[buffer(1)]],
                            device const float *queries_in [[buffer(2)]],
-                           device float *output [[buffer(3)]],
+                           device Attended *output [[buffer(3)]],
                            constant uint *constants [[buffer(4)]],
                            uint group [[threadgroup_position_in_grid]],
                            uint thread_index [[thread_index_in_threadgroup]],
@@ -331,7 +341,7 @@ kernel void lwie_attention(device const uchar *extent [[buffer(0)]],
         if (part == 0) {
             const uint index = row * HEADS + head + q;
             const float gate = queries_in[(2 * index + 1) * HEAD + dimension];
-            output[index * HEAD + dimension] = ZEROS ? 0.0f : value / all / (1.0f + exp(-gate));
+            output[index * HEAD + dimension] = Attended(ZEROS ? 0.0f : value / all / (1.0f + exp(-gate)));
         }
     }
 }

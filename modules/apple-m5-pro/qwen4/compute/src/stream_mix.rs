@@ -229,8 +229,20 @@ mod device {
 
     impl StreamMixes {
         pub fn new(device: &Device) -> io::Result<Self> {
+            Self::storing(device, false)
+        }
+
+        /// The same with the mixed rows stored in BF16.
+        pub fn into_bf16(device: &Device) -> io::Result<Self> {
+            Self::storing(device, true)
+        }
+
+        fn storing(device: &Device, rounded: bool) -> io::Result<Self> {
             let units = device.name() == HARDWARE;
-            let choose = |half: Half, norm, rows| if units { half.choice(norm, rows) } else { half.in_registers() };
+            let choose = |half: Half, norm, rows| {
+                let choice = if units { half.choice(norm, rows) } else { half.in_registers() };
+                Choice { rounded: rounded && half == Half::Up, ..choice }
+            };
             Self::with(device, choose, Norm::of)
         }
 
@@ -259,8 +271,8 @@ mod device {
             self.kernel(Half::Down, mix.down_shape, rows).encode_down(command, mix, streams, scratch, rows);
         }
 
-        /// The second half, over the same streams. `mixed` takes 2,048 values of
-        /// f32 for each row.
+        /// The second half, over the same streams. `mixed` takes 2,048 values for
+        /// each row, of f32, or of BF16 after `into_bf16`.
         pub fn encode_up(&self, command: &mut Command, mix: &MixWeights, streams: &View, scratch: &Scratch, mixed: Rows<'_>, rows: usize) {
             self.kernel(Half::Up, mix.up_shape, rows).encode_up(command, mix, streams, scratch, mixed, rows);
         }
