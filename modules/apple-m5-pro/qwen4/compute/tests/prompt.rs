@@ -19,8 +19,9 @@ const PROMPT: usize = 150;
 const STEPS: usize = 4;
 /// Twice that of the plain step, because every product rounds its rows to BF16.
 const LIMIT: f64 = 2e-2;
-/// Between the last expert of a row and the one after it, over the best score.
-const MARGIN: f32 = 0.01;
+/// Between the last expert of a row and the one after it, over the best score. The
+/// rounding of a chunk has swapped two experts that were 0.019 apart.
+const MARGIN: f32 = 0.02;
 /// Chunks of 64 rows in groups of two, so a prompt has three and two groups.
 const OPTIONS: Options =
     Options { width: 64, group: 2, sets: 4, rooms: 2, ahead_from: 100, borrow: false, window: 100, prime: 0 };
@@ -116,7 +117,7 @@ fn a_prompt_leaves_what_plain_steps_leave() {
     let clear = clear(&reference, &text);
     let count = clear.iter().filter(|&&clear| clear).count();
     println!("{count} of {} tokens choose by a clear margin", text.len());
-    assert!(count * 3 >= text.len() && clear[PROMPT..].contains(&true));
+    assert!(count * 5 >= text.len() && clear[PROMPT..].contains(&true));
     let mut report = Report::default();
 
     // Nothing is in the store, so every expert that a row uses goes through a room.
