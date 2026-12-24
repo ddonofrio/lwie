@@ -476,6 +476,11 @@ impl ExpertStep {
         let streams = STREAMS as usize;
         assert!(rows * ROW * 4 <= operands.input.length() && rows * streams * 4 <= operands.stream_weights.length());
         assert!(rows * streams * ROW * 4 <= operands.streams.length());
+        let own = [&matrices.router, &matrices.shared_router, &matrices.shared_gate, &matrices.shared_up, &matrices.shared_down];
+        assert!(
+            own.into_iter().chain(&matrices.next_router).all(|matrix| matrix.arranged() != Some(true)),
+            "The expert step reads the matrices of block {block} in the order of the file",
+        );
         self.ticket += 1;
         let ticket = self.ticket;
         chain.steps.push((block, ticket));

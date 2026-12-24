@@ -10,7 +10,7 @@
 
 | Field | Record |
 | --- | --- |
-| Observation | Splash's expert passes take 4.3 ms in a plain cycle and 11.9 ms in one of 8 rows ([pull request #72](https://github.com/ddonofrio/lwie/pull/72)). LWIE's kernels alone take 2.46 and 8.72 ms ([the expert pass](../../modules/apple-m5-pro/qwen4/expert-pass.md)) |
+| Observation | Splash's expert passes take 4.3 ms in a plain cycle and 11.9 ms in one of 8 rows ([pull request #72](https://github.com/ddonofrio/lwie/pull/72)). LWIE's kernels alone take 2.4 and 8.2 to 8.3 ms ([the expert pass](../../modules/apple-m5-pro/qwen4/expert-pass.md)) |
 | Mechanism | A buffer that waits for an event of the host starts 106 to 170 µs late (Splash, `docs/internals.md:2622-2633` at `4250b866`). A kernel that waits on a memory cell sees the host's write within 2 µs (`runtime/metal/kernels/host_step.metal:16-19`). With that, a block that misses nothing needs no host at all. Competing explanation: the waits between dependent dispatches remain and cost most of the opening |
 | Prediction | With every expert in memory, `Spin` stays within 10% of the passes alone and `HostStep` adds at least 40 × 0.1 ms. With misses, `Spin` saves about one handoff for each block that waits |
 | Limit of the gain | The passes alone, over the same routes |
@@ -19,6 +19,7 @@
 | Invariants | The chosen experts equal those of the scalar reference, but for scores that tie. Weights within 1e-5. The root mean square of the outputs' error within 5e-3, the limit of the expert pass |
 | Falsifier | `Spin` is not shorter than `HostStep` at the misses of 9,026 slots, or a device test of its memory scope fails |
 | Measurement | From the start of the first command to the end of the last, and in it the time without a command. Resident: 1, 2, 4 and 8 rows, 12 rounds in mirrored order, the median of three passes for each arm. Missing: 6,614 and 9,026 slots at 1 and 4 rows, 240 tokens of the last sequence, each arm twice in mirrored order from the same store |
+| Also report | The passes inside the step beside the kernels alone, 2.4, 3.9, 5.7 and 8.2 to 8.3 ms at 1, 2, 4 and 8 rows. Splash's 8-row cycle has 1.8 to 3 ms around its passes without an explanation, so a rest of that kind here is a finding |
 | Decision | The mechanism with the shorter step at the plan's misses. A difference counts if its median exceeds five times that of the repeated arm |
 
 The arms beside the two mechanisms:
@@ -45,7 +46,6 @@ Alone on the device, the order of the file with the conversion beside down was t
 
 - 2026-12-24 · Opened with the kernels, their tests and the protocol. The kernel source ran as C++ on a CPU, with coroutines for the lanes, for one block at 1 to 16 rows. Choices, record, table and slots were exact, the weights within 2.0e-6 and the streams within 1.8e-3. That run has neither the matrix units nor a second processor that writes, so it says nothing about `Spin`.
 - 2026-12-24 · The route can also write guesses for reading ahead ([issue #107](https://github.com/ddonofrio/lwie/issues/107)). A macro leaves them out of the kernels of every arm here. In the emulation they matched the scalar scores at 1 to 16 rows.
-
 - 2026-12-24 · Two results of [issue #52](https://github.com/ddonofrio/lwie/issues/52) went in before the first run. The shared expert goes first at every number of rows. A missing expert runs in the order of the file and is converted beside down, which the emulation passes at 1 to 16 rows. A block that misses more than 8 still converts first, because the staging memory has 8 rooms.
 
 ## Next step
