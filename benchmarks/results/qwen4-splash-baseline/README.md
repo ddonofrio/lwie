@@ -78,7 +78,7 @@ Each cell gives the median and, in parentheses, the range over 64 visits. The ra
 | G `prose` | 115.52 (105.23–121.42) | 29.1 (24.7–33.7) | 2.48 (2.35–2.60) | 21.4 (20.9–22.5) | 0.290 (0.238–0.644) |
 | G `prose-new` | 120.82 (112.28–131.59) | 40.3 (31.7–47.0) | 2.70 (2.52–2.92) | 22.2 (21.3–23.9) | 0.332 (0.257–0.665) |
 
-**Bound on the rate.** The rate is exact when every token arrives as its own piece. If the first piece held k tokens, it would read high by (k − 1)/1,023, in Splash's favour: about 0.2% for k = 3. Splash sends one piece per token, also when a cycle delivers several, so this bias is absent from most visits. The number of pieces equals the number of tokens in 428 of the 512 visits. 68 hold one piece fewer and 16 hold two to five fewer. Even if all the missing tokens belonged to the first or last piece, the rate would read high by at most 0.1% in the former and 0.5% in the latter.
+**Bound on the rate.** The rate is exact when every token arrives as its own piece. If the first piece held k tokens, it would read high by (k − 1)/1,023, in Splash's favour: about 0.2% for k = 3. Splash sends one piece per token, also when a cycle delivers several, so this bias is absent from most visits. The number of pieces equals the number of tokens in 428 of the 512 visits. 68 hold one piece fewer and 16 hold two to five fewer. Even if all the missing tokens belonged to the first or last piece, the rate would read high by at most 0.1% in the former and 0.6% in the latter, the highest value being in the reply of 364 tokens.
 
 **Replies without reasoning in `L code-new`.** Four of 64 visits (6%) skipped the reasoning.
 
