@@ -7,6 +7,8 @@ See [development](DEVELOPMENT.md) for the checks. This private Rust package hold
 - [The decoders](src/decode.rs) turn stored blocks into f32. They are the scalar reference for device kernels.
 - [The reference](REFERENCE.md) runs the trunk and the prediction block in f32 on the CPU and records their logits, routing and hidden rows. It is for comparisons, not for serving.
 - [The expert layouts](src/expert.rs) and [the expert pass](src/expert_pass.metal) are the candidates of [a measurement](../expert-pass.md). No engine uses them yet.
+- [The routing tools](src/routing/mod.rs) measure how concentrated the recorded expert routes are and [replay them](src/routing/store.rs) against a store with fewer slots than experts. The [routing note](../routing.md) explains the report.
+- [The head bounds](src/head.rs) are an offline study of [the output head](../head.md): which rows can be among the 20 best tokens.
 
 ## Two files
 

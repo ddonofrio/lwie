@@ -1,6 +1,6 @@
 # QWEN4-19 · Interleave 32 rows of a routed expert
 
-**Status.** Open · **Stage.** Prototype · **Scope.** Routed experts of Qwen4-35B-A3B UD-IQ4_XS on Apple M5 Pro, isolated kernels · **Opened.** 2026-12-24
+**Status.** Confirmed · **Stage.** Device test · **Scope.** Routed experts of Qwen4-35B-A3B UD-IQ4_XS on Apple M5 Pro, isolated kernels · **Opened.** 2026-12-24
 
 ## Reason
 
@@ -24,13 +24,14 @@
 ## Evidence
 
 - [Protocol](../../modules/apple-m5-pro/qwen4/expert-pass.md), [layouts](../../modules/apple-m5-pro/qwen4/compute/src/expert.rs) and their [test](../../modules/apple-m5-pro/qwen4/compute/tests/expert.rs)
-- **Missing.** Every time.
+- [Results](../../modules/apple-m5-pro/qwen4/expert-pass.md#results). With `walk` and four pieces, `columns` takes 8.21 ms against 8.73 at 8 rows and 2.50 against 2.74 when two rows share 8 experts
 
 ## History
 
 - 2026-12-24 · Opened from issue #52, with the record written before the kernel.
 - 2026-12-24 · The kernels match the scalar decoders on the M5 Pro over 16 real experts, for tiles of 1 to 8 rows.
+- 2026-12-24 · Confirmed. Interleaving is faster where a lane owns an output, by 4% to 9%, more than the 5% predicted at some row counts. Where a SIMD group owns one it is slower in mixed steps, as predicted.
 
 ## Next step
 
-Compare with QWEN4-18 in the same run. If it wins, time its conversion of one expert.
+`tiles` uses this order for gate and up. See [QWEN4-22](qwen4-22.md) for down.

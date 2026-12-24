@@ -1,6 +1,6 @@
 # QWEN4-18 · Run a routed expert from the file's own bytes
 
-**Status.** Open · **Stage.** Prototype · **Scope.** Routed experts of Qwen4-35B-A3B UD-IQ4_XS on Apple M5 Pro, isolated kernels · **Opened.** 2026-12-24
+**Status.** Rejected · **Stage.** Device test · **Scope.** Routed experts of Qwen4-35B-A3B UD-IQ4_XS on Apple M5 Pro, isolated kernels · **Opened.** 2026-12-24
 
 ## Reason
 
@@ -24,13 +24,14 @@
 ## Evidence
 
 - [Protocol](../../modules/apple-m5-pro/qwen4/expert-pass.md), [layouts](../../modules/apple-m5-pro/qwen4/compute/src/expert.rs) and their [test](../../modules/apple-m5-pro/qwen4/compute/tests/expert.rs)
-- **Missing.** Every time.
+- [Results](../../modules/apple-m5-pro/qwen4/expert-pass.md#results). The best kernel over the file takes 2.23 ms at one row, 8.50 at 8 rows on 28 experts
 
 ## History
 
 - 2026-12-24 · Opened from issue #52, with the record written before the kernel.
 - 2026-12-24 · The kernels match the scalar decoders on the M5 Pro over 16 real experts, for tiles of 1 to 8 rows.
+- 2026-12-24 · Rejected. The two times are below their predictions of 3.2 and 9.0 ms, but the file's order costs 9% to 11% over `tiles` at 8 rows, not at most 3%. That gain of 0.7 to 0.8 ms exceeds the 0.34 ms of converting 26 experts. At one row the file's order stays 2% ahead of `tiles`.
 
 ## Next step
 
-Run the device check and then the protocol on the Mac mini.
+Reopen if conversions beside SSD reads cost more than 0.7 ms in a step. Then `nibbles`, which converts inside the slot, comes first.

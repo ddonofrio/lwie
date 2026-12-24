@@ -13,7 +13,13 @@ cargo test --locked
 
 ## Check the expert pass
 
-[The layout tests](tests/expert.rs) run anywhere. [The device program](tests/expert_pass_metal.swift) needs an M5 and the files that [the fixture](examples/expert_fixture.rs) writes. Its `check` mode compares every kernel with the scalar decoders, and `time` measures them. [The protocol](../expert-pass.md#commands) has the commands.
+[The layout tests](tests/expert.rs) run anywhere. [The device program](tests/expert_pass_metal.swift) needs an M5 and the files that [the fixture](examples/expert_fixture.rs) writes. Its `check` mode compares every kernel with the scalar decoders, `convert` checks and times the change of layout, and `time` measures the kernels. [The protocol](../expert-pass.md#commands) has the commands.
+
+## Check the offline studies
+
+[The routing tests](tests/routing.rs) use synthetic routes. The misses of adaptive replacement come from [a program that calls Splash's own recycler](tests/fixtures/routing/generate.cpp), and the optimum is compared with a search over every choice in 400 small cases.
+
+[The head tests](tests/head.rs) compare every [bound on the output head](../head.md) with full scoring on synthetic blocks, and give each kind of bound the input that reaches it.
 
 ## Check the real file
 

@@ -1,6 +1,6 @@
 # QWEN4-23 · Split gate and up finer, and order the experts of a block
 
-**Status.** Open · **Stage.** Prototype · **Scope.** Routed and shared experts of Qwen4-35B-A3B UD-IQ4_XS on Apple M5 Pro, isolated kernels · **Opened.** 2026-12-24
+**Status.** Confirmed · **Stage.** Device test · **Scope.** Routed and shared experts of Qwen4-35B-A3B UD-IQ4_XS on Apple M5 Pro, isolated kernels · **Opened.** 2026-12-24
 
 ## Reason
 
@@ -24,11 +24,13 @@
 ## Evidence
 
 - [Kernel](../../modules/apple-m5-pro/qwen4/compute/src/expert_pass.metal), macro `PIECES`, and the grouping `sorted` of its [program](../../modules/apple-m5-pro/qwen4/compute/tests/expert_pass_metal.swift)
+- [Results](../../modules/apple-m5-pro/qwen4/expert-pass.md#results). Against one piece, `file-split2` takes 2.22 ms instead of 2.44 at one row and 8.92 instead of 9.45 at 8, and `file-split4` 8.50
 
 ## History
 
 - 2026-12-24 · Opened after the first run of QWEN4-18 to 22, with the record written before the second run.
+- 2026-12-24 · Confirmed. Two pieces save 9% and 6%, and four save more from 4 rows. The second prediction failed: with four pieces, the longest experts first cost 2% to 8% at 4 and 8 rows. The shared expert first saves 3% at one row.
 
 ## Next step
 
-Check and time it.
+The best number is four pieces. Steps of 3, 5 and 6 rows are not measured.

@@ -1,6 +1,6 @@
 # QWEN4-20 · Separate the codes of a routed expert from its scales
 
-**Status.** Open · **Stage.** Prototype · **Scope.** Routed experts of Qwen4-35B-A3B UD-IQ4_XS on Apple M5 Pro, isolated kernels · **Opened.** 2026-12-24
+**Status.** Rejected · **Stage.** Device test · **Scope.** Routed experts of Qwen4-35B-A3B UD-IQ4_XS on Apple M5 Pro, isolated kernels · **Opened.** 2026-12-24
 
 ## Reason
 
@@ -24,13 +24,14 @@
 ## Evidence
 
 - [Protocol](../../modules/apple-m5-pro/qwen4/expert-pass.md), [layouts](../../modules/apple-m5-pro/qwen4/compute/src/expert.rs) and their [test](../../modules/apple-m5-pro/qwen4/compute/tests/expert.rs)
-- **Missing.** Every time.
+- [Results](../../modules/apple-m5-pro/qwen4/expert-pass.md#results). Without pieces, `planes-mixed` takes 6.18 ms against 6.67 at 4 rows, and `planes-rows` 3.05 against 2.76 at one
 
 ## History
 
 - 2026-12-24 · Opened from issue #52, with the record written before the kernel.
 - 2026-12-24 · The kernels match the scalar decoders on the M5 Pro over 16 real experts, for tiles of 1 to 8 rows.
+- 2026-12-24 · Rejected. The prediction of at most 2% either way failed in both directions. Separate headers help the matrix units and hurt the kernel that decodes in registers.
 
 ## Next step
 
-Compare with QWEN4-18 in the same run.
+`tiles` also keeps headers apart. Run `planes` with four pieces only if a layout without conversion of the codes is wanted again.

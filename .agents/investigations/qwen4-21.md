@@ -1,6 +1,6 @@
 # QWEN4-21 · Run all experts of a block in one dispatch
 
-**Status.** Open · **Stage.** Prototype · **Scope.** Routed experts of Qwen4-35B-A3B UD-IQ4_XS on Apple M5 Pro, isolated kernels · **Opened.** 2026-12-24
+**Status.** Confirmed · **Stage.** Device test · **Scope.** Routed experts of Qwen4-35B-A3B UD-IQ4_XS on Apple M5 Pro, isolated kernels · **Opened.** 2026-12-24
 
 ## Reason
 
@@ -24,13 +24,14 @@
 ## Evidence
 
 - [Protocol](../../modules/apple-m5-pro/qwen4/expert-pass.md), [layouts](../../modules/apple-m5-pro/qwen4/compute/src/expert.rs) and their [test](../../modules/apple-m5-pro/qwen4/compute/tests/expert.rs)
-- **Missing.** Every time.
+- [Results](../../modules/apple-m5-pro/qwen4/expert-pass.md#results). With `tiles-walk-split4`, one dispatch for each expert takes 8.18 ms against 7.71 at 8 rows, 5.53 against 5.28 at 4 and the same at one and two
 
 ## History
 
 - 2026-12-24 · Opened from issue #52, with the record written before the kernel.
 - 2026-12-24 · The kernels match the scalar decoders on the M5 Pro over 16 real experts, for tiles of 1 to 8 rows.
+- 2026-12-24 · Confirmed. The cost is 5% to 6% at 4 and 8 rows. Below that it is within 1%, so the prediction of at least 1% fails there.
 
 ## Next step
 
-Compare both in the same run, with the routed experts alone and with the shared one.
+Use one dispatch for all experts of a block.

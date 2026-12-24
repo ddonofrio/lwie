@@ -1,6 +1,6 @@
 # QWEN4-22 · Let the matrix units read the down matrix as 4-bit codes
 
-**Status.** Open · **Stage.** Prototype · **Scope.** Routed experts of Qwen4-35B-A3B UD-IQ4_XS on Apple M5 Pro, isolated kernels · **Opened.** 2026-12-24
+**Status.** Confirmed · **Stage.** Device test · **Scope.** Routed experts of Qwen4-35B-A3B UD-IQ4_XS on Apple M5 Pro, isolated kernels · **Opened.** 2026-12-24
 
 ## Reason
 
@@ -24,12 +24,13 @@
 ## Evidence
 
 - [Protocol](../../modules/apple-m5-pro/qwen4/expert-pass.md), [layouts](../../modules/apple-m5-pro/qwen4/compute/src/expert.rs) and their [test](../../modules/apple-m5-pro/qwen4/compute/tests/expert.rs)
-- **Missing.** The device check and every time.
+- [Results](../../modules/apple-m5-pro/qwen4/expert-pass.md#results). `nibbles-split4` takes 8.00 ms against 8.50 for `file-split4` at 8 rows, and `tiles-walk-split4` 7.78 against 8.21 for `columns-walk-split4`
 
 ## History
 
 - 2026-12-24 · Opened from issue #52, after the device accepted 4-bit weights from memory, with the record written before the kernel. The gate and up codes of IQ4_XS index a table of uneven values, so they cannot take this path.
+- 2026-12-24 · Confirmed. The gain is 5% to 6% at 8 rows. At one row the matrix units lose about 2%. The first form of the layout kept all headers after all codes. Now each 32 rows keep theirs, so the conversion needs no other buffer.
 
 ## Next step
 
-Check and time it in the same run as QWEN4-18. If it wins at some row counts only, find an order that both methods read.
+A step of one row can compute down with `rows` over the same layout, the kernels `from2`.

@@ -1,6 +1,6 @@
 # QWEN4-24 · Run both products of an expert in one dispatch
 
-**Status.** Open · **Stage.** Prototype · **Scope.** Routed and shared experts of Qwen4-35B-A3B UD-IQ4_XS on Apple M5 Pro, isolated kernels · **Opened.** 2026-12-24
+**Status.** Rejected · **Stage.** Device test · **Scope.** Routed and shared experts of Qwen4-35B-A3B UD-IQ4_XS on Apple M5 Pro, isolated kernels · **Opened.** 2026-12-24
 
 ## Reason
 
@@ -24,11 +24,13 @@
 ## Evidence
 
 - [Kernel](../../modules/apple-m5-pro/qwen4/compute/src/expert_pass.metal) `lwie_expert_pass`
+- [Results](../../modules/apple-m5-pro/qwen4/expert-pass.md#results). `tiles-walk-chained` takes 8.51 ms against 7.69 at 8 rows and 2.59 against 2.29 at one
 
 ## History
 
 - 2026-12-24 · Opened after the runs of QWEN4-23, with the record written before the run.
+- 2026-12-24 · Rejected. One dispatch is 7% to 13% slower on `tiles` and level on `columns`. The kernel copies the hidden rows to threadgroup memory, since the matrix units cannot read coherent memory, and that copy or the size of the joint kernel costs more than the wait.
 
 ## Next step
 
-Check and time it.
+Reopen with a form that needs no copy of the hidden rows, or after a run beside Splash's chained kernel in one program.
