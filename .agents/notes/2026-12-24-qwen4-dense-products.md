@@ -6,6 +6,7 @@
 
 - **One layout for all formats.** 32 outputs lie side by side, with codes, further bits and headers apart, so every load of a lane is aligned and the lanes of a SIMD group read consecutive bytes. The high bits of Q5_K and Q6_K are ordered so that one shift and one mask give those of four inputs.
 - **A lane can share an output.** Matrices of 64 to 512 outputs give few threadgroups if each lane has an output of its own. The kernel therefore divides the inputs of an output among as many threads as the choice says.
+- **A view carries the order of its matrix.** The result of a kernel over the wrong order is plausible numbers, so `Weights` marks its matrices, `prepare` changes the mark and a product refuses the wrong one. A plain buffer has no mark and stays unchecked.
 - **Rows are f32 at the interface.** The matrix units round them to BF16 in registers. Rows stored in BF16 are arms of the measurement.
 - **The adding form is a macro of the same kernel**, so it adds what the plain form stores.
 - **The limit for rounded rows is a mean.** The stage check compared the largest error only. Issue #52 measured its 5e-3 as a root mean square, so the comparison now has that form too, with a bound on the largest error beside it.
