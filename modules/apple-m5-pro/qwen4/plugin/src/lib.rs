@@ -1,9 +1,11 @@
 use compute::{
-    dense,
+    dense, draft,
     gguf::{self, Directory, ARCHITECTURE},
     memory::{self, Limits, Parts, Plan},
     qwen4,
+    tokenizer::Tokenizer,
 };
+use generate::Loaded;
 use lwie_module_api::{Emit, Module, Result};
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -11,12 +13,20 @@ use sha2::{Digest, Sha256};
 use std::fs::File;
 use std::io::{self, Read};
 use std::ops::RangeInclusive;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
-/// The answer of a request that needs an execution path.
-pub const UNAVAILABLE: &str = "Qwen4 execution is not available in this version";
+mod calls;
+pub mod delivery;
+pub mod generate;
+pub mod prompt;
+pub mod serve;
+
+/// The only conversation format of the module (`../../prompt.md`).
+const TEMPLATE: &str = "qwen4";
 
 const CONTEXT: RangeInclusive<u64> = 2..=1_048_576;
+/// The folder that `auto` loads from the directory of the model.
+const DRAFT_FOLDER: &str = "dflash2";
 /// No Mac has more memory than this, and no sum of the plan's sizes overflows.
 const LARGEST: u64 = 1 << 40;
 
@@ -25,7 +35,7 @@ fn options() -> Value {
         "context":{"default":memory::CONTEXT,"minimum":CONTEXT.start(),"maximum":CONTEXT.end(),"scope":"load","help":"Context capacity in tokens (2 to 1048576)"},
         "memory_ceiling":{"default":memory::CEILING,"minimum":1,"maximum":LARGEST,"scope":"load","help":"Bytes that the process stays under. Experts take what the other parts leave"},
         "image_reserve":{"default":memory::IMAGE_RESERVE,"minimum":0,"maximum":LARGEST,"scope":"load","help":"Bytes left empty for an image model"},
-        "draft":{"default":"auto","choices":["auto","off","PATH"],"scope":"load","help":"Draft model: auto, off, or a folder. No draft loads in this version"}
+        "draft":{"default":"auto","choices":["auto","off","PATH"],"scope":"load","help":"Draft model: auto (the folder dflash2 beside the model), off, or a folder"}
     })
 }
 
@@ -83,27 +93,44 @@ impl Settings {
             most_slots: memory::MOST_SLOTS,
         }
     }
+}
 
-    /// The parts of the plan beside dense weights of `dense` bytes.
-    fn parts(&self, dense: u64) -> Parts {
-        let planned = Parts::planned(dense);
-        match self.draft.as_str() {
-            "off" => Parts {
-                draft: 0,
-                ..planned
-            },
-            _ => planned,
+/// The draft of a load: its folder, or why there is none.
+pub type Found = std::result::Result<(PathBuf, draft::Folder), String>;
+
+/// Follows the `draft` setting. Only a missing folder of `auto` gives a load
+/// without a draft. A damaged or a named folder fails it.
+pub fn find_draft(model: &Path, setting: &str) -> io::Result<Found> {
+    let path = match setting {
+        "off" => return Ok(Err("Disabled by draft=off".into())),
+        "auto" => {
+            // Beside the link of the first file, or beside its target.
+            let beside =
+                |file: &Path| Some(file.with_file_name(DRAFT_FOLDER)).filter(|path| path.is_dir());
+            match beside(model).or_else(|| beside(&model.canonicalize().ok()?)) {
+                Some(path) => path,
+                None => return Ok(Err(format!("Place {DRAFT_FOLDER} beside the model"))),
+            }
         }
-    }
+        named => PathBuf::from(named),
+    };
+    let folder = draft::Folder::open(&path)?;
+    Ok(Ok((path, folder)))
 }
 
 /// Reads the model's directory and plans its memory, before any weight is read.
-fn prepare(path: &str, settings: &Settings) -> io::Result<(Directory, Plan)> {
+fn prepare(path: &str, settings: &Settings) -> io::Result<(Directory, Plan, Found)> {
     let directory = gguf::open(Path::new(path))?;
     let model = qwen4::bind(&directory).map_err(io::Error::other)?;
-    let dense = dense::Layout::new(&model.trunk).total();
-    let plan = Plan::new(settings.limits(), settings.parts(dense))?;
-    Ok((directory, plan))
+    let found = find_draft(Path::new(path), &settings.draft)?;
+    let parts = Parts {
+        draft: found.as_ref().map_or(0, |(_, folder)| {
+            draft::Sizes::planned(folder).total() as u64
+        }),
+        ..Parts::planned(dense::Layout::new(&model.trunk).total())
+    };
+    let plan = Plan::new(settings.limits(), parts)?;
+    Ok((directory, plan, found))
 }
 
 /// The bytes of each part, and the expert slots at an empty and at a full context.
@@ -149,8 +176,8 @@ fn inspect(path: &str) -> io::Result<Value> {
 
 /// The resident model. Only Apple silicon can hold one.
 struct Qwen4 {
-    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-    model: compute::model::Model,
+    engine: Loaded,
+    tokenizer: Tokenizer,
 }
 
 impl Module for Qwen4 {
@@ -161,33 +188,44 @@ impl Module for Qwen4 {
     fn probe(path: &str) -> Result<Value> {
         inspect(path).map_err(|e| e.to_string())
     }
-    fn validate(settings: &Value, _template: &str) -> Result<()> {
+    fn validate(settings: &Value, template: &str) -> Result<()> {
+        if template != TEMPLATE {
+            return Err(format!("Select the chat template {TEMPLATE}"));
+        }
         Settings::read(settings).map(drop)
     }
     fn load(path: &str, settings: &Value) -> Result<Self> {
         let settings = Settings::read(settings)?;
-        let (directory, plan) = prepare(path, &settings).map_err(|e| e.to_string())?;
+        let (directory, plan, found) = prepare(path, &settings).map_err(|e| e.to_string())?;
         #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-        return compute::model::Model::load(directory, plan)
-            .map(|model| Self { model })
-            .map_err(|e| e.to_string());
+        {
+            let load = || {
+                let tokenizer = Tokenizer::load(&directory)?;
+                let engine = Loaded::load(directory, plan, found)?;
+                io::Result::Ok(Self { engine, tokenizer })
+            };
+            load().map_err(|e| e.to_string())
+        }
         #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
         {
-            drop((directory, plan));
+            drop((directory, plan, found));
             Err("This module needs Apple M5 Pro".into())
         }
     }
     #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
     fn status(&self) -> Value {
-        json!({"context":self.model.plan.limits.context,"metal_bytes":self.model.device.allocated(),
-            "plan":report(&self.model.plan)})
+        let mut status = self.engine.status();
+        status["tokenizer_bytes"] = json!(self.tokenizer.resident_bytes());
+        status
     }
-    /// The host validates its settings through this call after a load.
-    fn run(&mut self, request: &Value, _ids: &[u32], _emit: &mut Emit<'_>) -> Result<Value> {
-        if request["validate"] == true {
-            return Ok(Value::Null);
-        }
-        Err(UNAVAILABLE.into())
+    fn run(&mut self, request: &Value, ids: &[u32], emit: &mut Emit<'_>) -> Result<Value> {
+        serve::run(
+            &mut self.engine,
+            &self.tokenizer,
+            request,
+            ids,
+            &mut |id, bytes| emit.token(id, bytes),
+        )
     }
 }
 lwie_module_api::export_module!(Qwen4);

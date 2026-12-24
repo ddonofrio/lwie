@@ -1,0 +1,331 @@
+use lwie_qwen4_metal::dense::Layout;
+use lwie_qwen4_metal::draft::{Folder, Sizes};
+use lwie_qwen4_metal::engine::{self, Engine};
+use lwie_qwen4_metal::memory::{Limits, Parts, Plan, EXPERT_BYTES};
+use lwie_qwen4_metal::metal::{footprint, Device};
+use lwie_qwen4_metal::model::Model;
+use lwie_qwen4_metal::output::sampler::Settings;
+use lwie_qwen4_metal::speculation::{
+    read_prompt, Costs, Counts, DFlash, Draws, Engine as Cycle, Generation, Guesser, Guesses, Joined, Nothing, Reply, Seeded,
+    Shape, Share, Spent, SIZES,
+};
+use lwie_qwen4_metal::{gguf, qwen4};
+use serde_json::{json, Value};
+use std::hash::{BuildHasher, Hasher, RandomState};
+use std::{error::Error, fs, io, path::Path, time::Instant};
+
+type Outcome<T> = Result<T, Box<dyn Error>>;
+
+/// Tokens that the store leaves room for.
+const CONTEXT: u64 = 4096;
+/// Splash's figures for this model until the verify pass has its own: about
+/// 0.86 ms a row, and 2.49 tokens in a cycle of 22.4 ms (`benchmarks/`).
+const ROW: f64 = 0.86;
+const RATE: f64 = 0.111;
+
+#[derive(Debug, Clone)]
+struct Arm {
+    name: String,
+    cut: f64,
+    children: usize,
+    repeatable: bool,
+}
+
+impl Arm {
+    fn read(name: &str) -> Outcome<Self> {
+        let plain = name.strip_suffix('r').unwrap_or(name);
+        let (cut, children) = plain.split_once('x').ok_or_else(|| format!("{name} is no arm such as 0.95x4"))?;
+        let arm = Self { name: name.into(), cut: cut.parse()?, children: children.parse()?, repeatable: plain != name };
+        if !(arm.cut > 0.0 && arm.cut <= 1.0) || arm.children == 0 {
+            return Err(format!("{name} needs a cut above 0 and up to 1, and a child").into());
+        }
+        Ok(arm)
+    }
+}
+
+struct Options(Vec<String>);
+
+impl Options {
+    fn text(&self, name: &str) -> Outcome<Option<&str>> {
+        let Some(at) = self.0.iter().position(|own| own == name) else { return Ok(None) };
+        Ok(Some(self.0.get(at + 1).ok_or_else(|| format!("{name} needs a value"))?))
+    }
+
+    fn number<T: std::str::FromStr>(&self, name: &str) -> Outcome<Option<T>>
+    where
+        T::Err: Error + 'static,
+    {
+        Ok(self.text(name)?.map(str::parse).transpose()?)
+    }
+
+    /// Refuses a misspelled option, which would otherwise measure the default.
+    fn validate(&self) -> Outcome<()> {
+        const NAMES: [&str; 12] = [
+            "--temperature", "--seed", "--arms", "--visits", "--slots", "--image-reserve", "--row", "--rate", "--stops", "--prompts",
+            "--check", "--registers",
+        ];
+        let mut place = 0;
+        while let Some(name) = self.0.get(place) {
+            if !NAMES.contains(&name.as_str()) {
+                return Err(format!("Unknown option {name}").into());
+            }
+            place += if ["--check", "--registers"].contains(&name.as_str()) { 1 } else { 2 };
+        }
+        Ok(())
+    }
+}
+
+/// A pass that the loop chose. `plain_step score` can replay it over another text.
+struct Pass {
+    /// For each row the one it follows, or -1 for the first.
+    parents: Vec<i64>,
+    /// The rows whose tokens joined the text.
+    kept: Vec<usize>,
+    missing: u64,
+}
+
+/// An engine of the loop that notes its passes.
+struct Recorded<E> {
+    engine: E,
+    passes: Vec<Pass>,
+}
+
+impl<E: Cycle> Recorded<E> {
+    fn note(&mut self, kept: &[usize]) {
+        if let Some(pass) = self.passes.last_mut() {
+            pass.kept = kept.to_vec();
+        }
+    }
+}
+
+impl<E: Cycle> Cycle for Recorded<E> {
+    fn draft(&mut self, text: &[u32], kept: &[usize]) -> io::Result<()> {
+        self.note(kept);
+        self.engine.draft(text, kept)
+    }
+
+    fn prepare(&mut self, size: usize) -> io::Result<()> {
+        self.engine.prepare(size)
+    }
+
+    fn guesses(&mut self) -> io::Result<Guesses> {
+        self.engine.guesses()
+    }
+
+    fn verify(&mut self, tokens: &[u32], parents: &[Option<usize>]) -> io::Result<()> {
+        let parents_or_first = parents.iter().map(|parent| parent.map_or(-1, |row| row as i64)).collect();
+        self.passes.push(Pass { parents: parents_or_first, kept: Vec::new(), missing: 0 });
+        self.engine.verify(tokens, parents)
+    }
+
+    fn finish(&mut self) -> io::Result<u64> {
+        let missing = self.engine.finish()?;
+        self.passes.last_mut().expect("a pass was started").missing = missing;
+        Ok(missing)
+    }
+
+    fn odds(&mut self, row: usize) -> io::Result<Vec<Share>> {
+        self.engine.odds(row)
+    }
+
+    fn settle(&mut self, kept: &[usize]) -> io::Result<()> {
+        self.note(kept);
+        self.engine.settle(kept)
+    }
+}
+
+/// What every reply of a run shares.
+struct Setting {
+    sampler: Settings,
+    seed: u64,
+    count: usize,
+    costs: Costs,
+    stops: Vec<u32>,
+}
+
+struct Done {
+    text: Vec<u32>,
+    counts: Counts,
+    spent: Spent,
+    passes: Vec<Pass>,
+    prompt: f64,
+    seconds: f64,
+}
+
+pub fn main() -> Outcome<()> {
+    let arguments: Vec<_> = std::env::args().skip(1).collect();
+    let [path, folder, sequences, count, rest @ ..] = arguments.as_slice() else {
+        return Err("Pass the first file of the model, the draft or `none`, a file of sequences and a count of tokens".into());
+    };
+    let options = Options(rest.to_vec());
+    options.validate()?;
+    let mut prompts = fs::read_to_string(sequences)?.lines()
+        .map(|line| line.split_whitespace().map(str::parse).collect())
+        .collect::<Result<Vec<Vec<u32>>, _>>()?;
+    if prompts.is_empty() || prompts.iter().any(Vec::is_empty) {
+        return Err("Every sequence needs a token".into());
+    }
+    if let Some(list) = options.text("--prompts")? {
+        let lengths = list.split(',').map(str::parse).collect::<Result<Vec<usize>, _>>()?;
+        if lengths.len() != prompts.len() || lengths.iter().zip(&prompts).any(|(&length, prompt)| length == 0 || length > prompt.len()) {
+            return Err("--prompts needs a length within each sequence".into());
+        }
+        prompts.iter_mut().zip(lengths).for_each(|(prompt, length)| prompt.truncate(length));
+    }
+    let setting = Setting {
+        sampler: Settings { temperature: options.number("--temperature")?.unwrap_or(1.0), ..Settings::LAUNCH },
+        seed: options.number("--seed")?.unwrap_or_else(fresh_seed),
+        count: count.parse()?,
+        costs: Costs {
+            row: options.number("--row")?.unwrap_or(ROW), rate: options.number("--rate")?.unwrap_or(RATE), sizes: [0.0; SIZES.len()],
+        },
+        stops: options.text("--stops")?.map_or(Ok(Vec::new()), |list| list.split(',').map(str::parse).collect())?,
+    };
+    if setting.count == 0 {
+        return Err("A reply needs a token".into());
+    }
+    let named = |name: &str| options.0.iter().any(|option| option == name);
+    let (check, registers) = (named("--check"), named("--registers"));
+    if check && setting.sampler.temperature != 0.0 {
+        return Err("--check needs --temperature 0".into());
+    }
+    let arms = options.text("--arms")?.unwrap_or("1x4").split(',').map(Arm::read).collect::<Outcome<Vec<_>>>()?;
+    let visits: usize = options.number("--visits")?.unwrap_or(1);
+
+    let start = Instant::now();
+    let folder = if folder == "none" { None } else { Some(Folder::open(Path::new(folder))?) };
+    let directory = gguf::open(Path::new(path))?;
+    let mut parts = Parts::planned(Layout::new(&qwen4::bind(&directory)?.trunk).total());
+    parts.draft = folder.as_ref().map_or(0, |folder| Sizes::planned(folder).total() as u64);
+    let plan = plan(parts, options.number("--image-reserve")?, options.number("--slots")?)?;
+    let mut model = Model::load(directory, plan)?;
+    if let Some(folder) = &folder {
+        model.add_draft(folder)?;
+    }
+    let (device, mut draft) = (model.device.clone(), model.draft.take());
+    let mut engine = Engine::load(model, CONTEXT, engine::Settings { registers, ..Default::default() })?;
+    eprintln!(
+        "Loaded in {:.1} s: {} expert slots, {:?}, {} bytes left for images",
+        start.elapsed().as_secs_f64(), engine.slots(), engine.experts().mechanism(), plan.limits.image_reserve,
+    );
+
+    for (index, prompt) in prompts.iter().enumerate() {
+        for visit in 0..visits {
+            // Every second visit goes back, so a drift of the machine cancels.
+            let order: Vec<_> = if visit % 2 == 0 { arms.iter().collect() } else { arms.iter().rev().collect() };
+            let seed = setting.seed.wrapping_add(visit as u64);
+            for arm in order {
+                let before = engine.counters();
+                let done = match &mut draft {
+                    Some(draft) => reply(&device, &mut engine, DFlash { draft }, prompt, arm, &setting, seed)?,
+                    None => reply(&device, &mut engine, Nothing, prompt, arm, &setting, seed)?,
+                };
+                let experts = format!("{before:?} to {:?}", engine.counters());
+                let differing = if check { Some(differing(&mut engine, &done.text, prompt.len())?) } else { None };
+                let own = json!({ "prompt": index, "visit": visit, "seed": seed, "arm": arm.name, "registers": registers, "experts": experts, "footprint": footprint()? });
+                println!("{}", line(own, &done, prompt.len(), differing));
+                eprintln!(
+                    "prompt {index}, visit {visit}, {}: {:.1} tokens/s, {:.2} tokens and {:.2} ms a cycle", arm.name,
+                    done.counts.tokens as f64 / done.seconds, per(&done.counts, done.counts.tokens as f64),
+                    per(&done.counts, done.seconds * 1e3),
+                );
+            }
+        }
+    }
+    eprintln!("Footprint {} bytes", footprint()?);
+    Ok(())
+}
+
+/// A number that no other run has: the standard library keys each hasher at random.
+fn fresh_seed() -> u64 {
+    RandomState::new().build_hasher().finish()
+}
+
+fn per(counts: &Counts, value: f64) -> f64 {
+    value / counts.cycles.max(1) as f64
+}
+
+/// The plan, with the reserve for images moved until the store has `slots`.
+fn plan(parts: Parts, reserve: Option<u64>, slots: Option<u64>) -> Outcome<Plan> {
+    let mut limits = Limits::default();
+    limits.image_reserve = reserve.unwrap_or(limits.image_reserve);
+    let first = Plan::new(limits, parts)?;
+    let Some(slots) = slots else { return Ok(first) };
+    let mut found = first;
+    // The plan can stop at fewer slots than there is room for, so one move is not always enough.
+    for _ in 0..2 {
+        let own = found.slots(CONTEXT);
+        limits.image_reserve = if slots <= own {
+            limits.image_reserve + (own - slots) * EXPERT_BYTES
+        } else {
+            limits.image_reserve.checked_sub((slots - own) * EXPERT_BYTES).ok_or("The memory ceiling does not hold these slots")?
+        };
+        found = Plan::new(limits, parts)?;
+    }
+    if found.slots(CONTEXT) != slots {
+        return Err(format!("The plan gives {} slots in place of {slots}", found.slots(CONTEXT)).into());
+    }
+    Ok(found)
+}
+
+fn reply(
+    device: &Device, engine: &mut Engine, mut guesser: impl Guesser, prompt: &[u32], arm: &Arm, setting: &Setting, seed: u64,
+) -> Outcome<Done> {
+    let mut draws = Seeded::new(seed);
+    let start = Instant::now();
+    let mut session = engine.session()?;
+    let best = read_prompt(device, engine, &mut session, &mut guesser, prompt)?;
+    let odds = setting.sampler.odds(&best)?;
+    let first = odds[draws.pick(&odds.iter().map(|share| share.odds).collect::<Vec<_>>())].id;
+    let prompted = start.elapsed().as_secs_f64();
+
+    let start = Instant::now();
+    let shape = Shape { cut: arm.cut, children: arm.children, ..Shape::new(setting.sampler.temperature) };
+    let asked = Reply {
+        shape, costs: setting.costs, repeatable: arm.repeatable, tokens: setting.count - 1, stops: setting.stops.clone(),
+    };
+    let joined = Joined::new(device, engine, &mut session, guesser, setting.sampler)?;
+    let joined = Recorded { engine: joined, passes: Vec::with_capacity(setting.count) };
+    let mut generation = Generation::start(joined, [prompt, &[first]].concat(), asked, draws)?;
+    while generation.next_tokens()?.is_some() {}
+    let seconds = start.elapsed().as_secs_f64();
+    let (Recorded { engine: joined, passes }, text, counts) = generation.end()?;
+    Ok(Done { text, counts, spent: joined.spent(), passes, prompt: prompted, seconds })
+}
+
+/// The positions where plain steps take another token than the reply, with the
+/// scores of both.
+fn differing(engine: &mut Engine, text: &[u32], prompt: usize) -> Outcome<Vec<Value>> {
+    let mut session = engine.session()?;
+    let mut found = Vec::new();
+    for (position, pair) in text.windows(2).enumerate() {
+        let best = engine.step(&mut session, pair[0])?.best[0];
+        if position + 1 >= prompt && best.id != pair[1] {
+            found.push(json!({
+                "position": position + 1, "plain": best.id, "plain_score": best.score,
+                "reply": pair[1], "reply_score": engine.scores()[pair[1] as usize],
+            }));
+        }
+    }
+    Ok(found)
+}
+
+fn line(mut own: Value, done: &Done, prompt: usize, differing: Option<Vec<Value>>) -> Value {
+    let Done { counts, spent, .. } = done;
+    let more = json!({
+        "prompt_tokens": prompt, "prompt_seconds": done.prompt,
+        // Without the first token, which the prompt gives.
+        "seconds": done.seconds, "tokens_per_second": counts.tokens as f64 / done.seconds,
+        "cycles": counts.cycles, "tokens": counts.tokens, "rows": counts.rows, "pass_rows": counts.pass_rows,
+        "kept": counts.kept, "missing_experts": counts.missing_experts,
+        "draft_ms": per(counts, spent.draft * 1e3), "pass_ms": per(counts, spent.passes * 1e3),
+        "encode_ms": per(counts, spent.encode * 1e3), "fetch_ms": per(counts, spent.fetch * 1e3),
+        "device_ms": per(counts, spent.device * 1e3), "repeated": spent.repeated,
+        "passes": done.passes.iter()
+            .map(|pass| json!({ "parents": pass.parents, "kept": pass.kept, "missing": pass.missing })).collect::<Vec<_>>(),
+        "reply": done.text[prompt..], "differing": differing,
+    });
+    let own_map = own.as_object_mut().expect("an object");
+    own_map.extend(more.as_object().expect("an object").clone());
+    own
+}

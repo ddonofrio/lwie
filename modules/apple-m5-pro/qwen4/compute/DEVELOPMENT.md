@@ -25,6 +25,8 @@ cargo test --locked
 
 [The head tests](tests/head.rs) compare every [bound on the output head](../head.md) with full scoring on synthetic blocks, and give each kind of bound the input that reaches it.
 
+[The speculation tests](tests/speculation.rs) run the loop over every draw of small targets and drafts and compare the odds of each text. Keep every random choice of the loop behind `Draws`, or the enumeration misses it. [The device test](tests/speculation_device.rs) runs whole replies over the engine on a small made model and compares each token with plain steps.
+
 [The n-gram tests](tests/ngram.rs) fill the n-gram tensors of the sparse model with pseudo-random values. The store is compared with the bytes of the file on every machine, and the kernels with the scalar reference on Apple silicon.
 
 [The output tests](tests/output.rs) compare the selection with a full sort, on Apple silicon also the kernels, and the sampler with [the odds](tests/fixtures/output/generate.py) of the fidelity tool and with every small case of top_p.
@@ -162,6 +164,27 @@ cargo run --release --locked --example expert_step_time -- MODEL-00001-of-00002.
 ```
 
 It prints two tables, with every expert in memory and with the misses of two sizes of store. [QWEN4-36](../../../../.agents/investigations/qwen4-36.md) explains the arms. The first part holds two stores of 3,200 slots, 11 GB. The second fills up to 9,026, 15.4 GB.
+## Generate with the speculation loop
+
+[The program](examples/speculate/main.rs) generates replies and measures them. Its first lines list the options. Stop Splash and `lwied` first, and leave the machine idle.
+
+```sh
+cargo run --release --locked --example speculate -- MODEL-00001-of-00002.gguf DRAFT prompts.txt 1024 --arms 1x4,1x1,0.95x4 --visits 4 > replies.jsonl
+cargo run --release --locked --example speculate -- MODEL-00001-of-00002.gguf DRAFT prompts.txt 1024 --temperature 0 --check --registers > strict.jsonl
+cargo run --release --locked --example speculate -- MODEL-00001-of-00002.gguf DRAFT prompts.txt 1024 --temperature 0 --check > greedy.jsonl
+```
+
+An arm is the cut of the draft's odds and the children of a row, with an `r` behind for a repeatable choice of rows. The visits go forth and back, so a slow drift of the machine cancels. `--prompts 49,38,42,43` cuts the reference sequences of issue #43 to their prompts. `--check` reads each reply again by plain steps and lists in `differing` every position where they take another token, with both scores. With `--registers` a pass computes the same for every number of rows, so any difference there is an error to find. Without it, one or two rows use f32 and more use BF16, and two tokens that are nearly tied can change places. `passes` has every pass of the reply: for each row the one it follows, or -1, the rows that stayed and the experts that were missing. In each line, `pass_ms` is the time of the target's pass in a cycle and `device_ms` the part of it with work on the device.
+
+## Check the draft
+
+[The tests](tests/draft.rs) of the reader, the rounding and the sizes run on every machine. [Those of the run](tests/draft_run.rs) need an Apple M5 Pro and pass over any other device, except the one that compiles the kernels. They use one layer with random weights. One run is compared with [what dflash.py gives](tests/fixtures/draft/generate.py), and the others with each other and with the host. The real draft is the check that decides:
+
+cargo run --release --locked --example draft -- record MODEL-00001-of-00002.gguf DRAFT TEXTS CAPTURES OUTPUT
+python3 ../../../../benchmarks/compare_drafts.py DFLASH OUTPUT
+cargo run --release --locked --example draft -- time MODEL-00001-of-00002.gguf DRAFT TEXTS CAPTURES
+
+`DFLASH` is the record that [dflash.py](../../../../benchmarks/dflash.py) writes from the same texts and captures. [The example](examples/draft/main.rs) also prints the largest difference between the odds of the device and those of the host. `time` gives the median of 101 runs for each choice of the kernels, and of each dispatch alone, with the guesses that each choice shares with the default. It holds ten copies of the draft, about 4.4 GB.
 
 ## Run the plain step
 

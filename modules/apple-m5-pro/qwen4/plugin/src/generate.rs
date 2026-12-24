@@ -1,0 +1,194 @@
+//! Joins a request to the speculation loop of the compute library.
+
+use crate::serve::Sampling;
+use compute::speculation::{Costs, Counts, Draws, Engine, Generation, Reply, Shape, SIZES};
+use compute::tokenizer::{END_OF_TEXT, IM_END};
+use serde_json::{json, Value};
+use std::io;
+
+/// Splash's figures for this model until the runs of issues #88 and #90 give LWIE's: about
+/// 0.86 ms a row, and 2.49 tokens in a cycle of 22.4 ms (`../../speculation.md`).
+const COSTS: Costs = Costs {
+    row: 0.86,
+    rate: 0.111,
+    sizes: [0.0; SIZES.len()],
+};
+
+/// Gives `first` and the tokens after it to `deliver`, up to `budget` of them or until
+/// `deliver` returns false. The prompt's last row gave `first`, and no pass has read it.
+///
+/// The text it returns is the prompt and the reply, whose last token no pass has read. After
+/// a cancellation it can be longer than what was delivered.
+pub fn reply<E: Engine, D: Draws>(
+    engine: E,
+    prompt: &[u32],
+    first: u32,
+    sampling: &Sampling,
+    budget: usize,
+    draws: D,
+    deliver: &mut dyn FnMut(u32) -> bool,
+) -> io::Result<(E, Vec<u32>, Counts)> {
+    let mut more = deliver(first);
+    let asked = Reply {
+        shape: Shape::new(sampling.temperature),
+        costs: COSTS,
+        repeatable: sampling.repeatable,
+        tokens: if more { budget - 1 } else { 0 },
+        stops: vec![END_OF_TEXT, IM_END],
+    };
+    let mut generation = Generation::start(engine, [prompt, &[first]].concat(), asked, draws)?;
+    while more {
+        let Some(tokens) = generation.next_tokens()? else {
+            break;
+        };
+        more = tokens.into_iter().all(&mut *deliver);
+    }
+    generation.end()
+}
+
+/// What a result says about the cycles of its reply, and the costs that the first one used.
+pub fn report(counts: &Counts) -> Value {
+    json!({"cycles":counts.cycles,"tokens":counts.tokens,"rows":counts.rows,"pass_rows":counts.pass_rows,
+        "kept":counts.kept,"missing_experts":counts.missing_experts,"milliseconds":counts.milliseconds,
+        "start_costs":{"row_ms":COSTS.row,"tokens_per_ms":COSTS.rate}})
+}
+
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+pub use device::Loaded;
+
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+mod device {
+    use super::{reply, report};
+    use crate::serve::{Engine, Sampling};
+    use crate::{report as report_plan, Found};
+    use compute::attention::ATTENDED;
+    use compute::draft::Draft;
+    use compute::engine::{self, Settings};
+    use compute::gguf::Directory;
+    use compute::memory::Plan;
+    use compute::model::Model;
+    use compute::output::sampler;
+    use compute::speculation::{read_prompt, DFlash, Draws, Guesser, Joined, Nothing, Seeded};
+    use lwie_module_api::Result;
+    use serde_json::{json, Value};
+    use std::{io, time::Instant};
+
+    /// The engine and the draft of a loaded model.
+    pub struct Loaded {
+        engine: engine::Engine,
+        draft: Option<Draft>,
+        plan: Plan,
+        /// What `status` says about the draft.
+        speculation: Value,
+        capacity: usize,
+    }
+
+    impl Loaded {
+        pub fn load(directory: Directory, plan: Plan, found: Found) -> io::Result<Self> {
+            let mut model = Model::load(directory, plan)?;
+            let speculation = match found {
+                Ok((path, folder)) => {
+                    model.add_draft(&folder)?;
+                    json!({"enabled":true,"head":path,"head_bytes":plan.parts.draft})
+                }
+                Err(reason) => json!({"enabled":false,"reason":reason}),
+            };
+            // The engine reads no longer text before issue #92. The store takes the slots that
+            // a full context leaves, because it gives none back while one grows.
+            let capacity = plan.limits.context.min(ATTENDED.into());
+            let draft = model.draft.take();
+            // The engine stores the head in the order that the draft reads, so it comes first.
+            let engine = engine::Engine::load(model, capacity, Settings::default())?;
+            Ok(Self {
+                engine,
+                draft,
+                plan,
+                speculation,
+                capacity: capacity as usize,
+            })
+        }
+
+        pub fn status(&self) -> Value {
+            let used = self.engine.counters();
+            json!({"context":self.capacity,"metal_bytes":self.engine.device().allocated(),
+                "plan":report_plan(&self.plan),"speculation":self.speculation,
+                "ngram_cache_bytes":self.plan.parts.ngram_cache,
+                "experts":{"slots":self.engine.slots(),"routed":used.routed,"read":used.read,
+                    "read_bytes":used.bytes,"waits":used.waits}})
+        }
+    }
+
+    impl Engine for Loaded {
+        fn capacity(&self) -> usize {
+            self.capacity
+        }
+
+        fn generate(
+            &mut self,
+            prompt: &[u32],
+            sampling: &Sampling,
+            budget: usize,
+            deliver: &mut dyn FnMut(u32) -> bool,
+        ) -> Result<Value> {
+            let engine = &mut self.engine;
+            match &mut self.draft {
+                Some(draft) => {
+                    generate(engine, DFlash { draft }, prompt, sampling, budget, deliver)
+                }
+                None => generate(engine, Nothing, prompt, sampling, budget, deliver),
+            }
+            .map_err(|e| e.to_string())
+        }
+    }
+
+    fn generate(
+        engine: &mut engine::Engine,
+        mut guesser: impl Guesser,
+        prompt: &[u32],
+        sampling: &Sampling,
+        budget: usize,
+        deliver: &mut dyn FnMut(u32) -> bool,
+    ) -> io::Result<Value> {
+        let settings = sampler::Settings {
+            temperature: sampling.temperature,
+            top_k: sampling.top_k,
+            top_p: sampling.top_p,
+            min_p: sampling.min_p,
+        };
+        settings.validate()?;
+        let device = engine.device().clone();
+        let start = Instant::now();
+        let mut session = engine.session()?;
+        let made = start.elapsed();
+        let best = read_prompt(&device, engine, &mut session, &mut guesser, prompt)?;
+        let read = start.elapsed() - made;
+        let odds = settings.odds_among(&best, || engine.scores())?;
+        let weights: Vec<_> = odds.iter().map(|share| share.odds).collect();
+        let mut draws = Seeded::new(sampling.seed);
+        let first = odds[draws.pick(&weights)].id;
+        let joined = Joined::new(&device, engine, &mut session, guesser, settings)?;
+        let (_, _, counts) = reply(joined, prompt, first, sampling, budget, draws, deliver)?;
+        let ms = |time: std::time::Duration| time.as_secs_f64() * 1e3;
+        Ok(json!({"speculation":report(&counts),"session_ms":ms(made),"prompt_ms":ms(read)}))
+    }
+}
+
+/// No other machine loads the model.
+#[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
+pub enum Loaded {}
+
+#[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
+impl crate::serve::Engine for Loaded {
+    fn capacity(&self) -> usize {
+        match *self {}
+    }
+    fn generate(
+        &mut self,
+        _: &[u32],
+        _: &Sampling,
+        _: usize,
+        _: &mut dyn FnMut(u32) -> bool,
+    ) -> lwie_module_api::Result<Value> {
+        match *self {}
+    }
+}

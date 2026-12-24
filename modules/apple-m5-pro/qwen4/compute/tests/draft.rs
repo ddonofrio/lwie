@@ -1,0 +1,180 @@
+//! The reader of the draft, the rounding of its weights and the size of its memory.
+
+#[path = "fixtures/draft/mod.rs"]
+mod fixture;
+
+use fixture::draft;
+use lwie_qwen4_metal::draft::pack::{pack_tile, packed_bytes, round_bf16, widen, Rounded, GROUP, GROUP_BYTES, TILE};
+use lwie_qwen4_metal::draft::{Folder, Sizes, Vocabulary};
+use serde_json::{json, Value};
+use std::fs;
+
+fn open(contents: &fixture::Contents) -> Result<Folder, String> {
+    Folder::open(&fixture::Folder::new(contents).0).map_err(|error| error.to_string())
+}
+
+#[test]
+fn a_draft_of_any_depth_opens() {
+    for layers in [2, 5] {
+        let found = open(&draft(layers)).unwrap();
+        assert_eq!((found.layers, found.mask, found.causal), (layers, 248_070, true));
+        assert_eq!(found.targets, [19, 23, 27, 31, 35]);
+        assert_eq!((found.theta, found.epsilon), (1e7, 1e-6));
+    }
+}
+
+#[test]
+fn other_formulas_and_sizes_are_refused_by_name() {
+    let own = "dflash_config";
+    for (table, key, value) in [
+        (own, "final_logit_softcapping", json!(30.0)),
+        (own, "projector_type", json!("mlp")),
+        (own, "attention_value_scale", json!(2)),
+        (own, "output_multiplier", json!(0.5)),
+        (own, "target_hidden_reduction", json!("stream_mean")),
+        (own, "conv_group_size", json!(32)),
+        (own, "selector_top_k", json!(8)),
+        (own, "mask_token_id", json!(248_320)),
+        (own, "target_layer_ids", json!([])),
+        ("", "attention_bias", json!(true)),
+        ("", "layer_types", json!(["sliding_attention", "full_attention"])),
+        ("", "layer_types", json!([])),
+        ("", "hidden_size", json!(4096)),
+        ("", "sliding_window", json!(1024)),
+        ("", "num_hidden_layers", json!(9)),
+        ("", "is_causal", Value::Null),
+        ("", "rms_norm_eps", json!(-1)),
+    ] {
+        let mut contents = draft(2);
+        let config = &mut contents.config;
+        (if table.is_empty() { config } else { &mut config[table] })[key] = value;
+        let error = open(&contents).unwrap_err();
+        assert!(error.contains(if key == "target_layer_ids" { "target blocks" } else if key == "num_hidden_layers" { "layers" } else { key }), "{error}");
+    }
+    // The neutral values that a configuration may write out.
+    let mut contents = draft(2);
+    contents.config[own]["output_multiplier"] = json!(1);
+    contents.config[own]["target_hidden_reduction"] = json!("next_layer_mix");
+    open(&contents).unwrap();
+}
+
+#[test]
+fn a_wrong_file_is_refused() {
+    let mut missing = draft(2);
+    missing.tensors.remove(0);
+    let mut turned = draft(2);
+    turned.tensors[0].1.reverse();
+    let mut wide = draft(2);
+    wide.tensors[1].2 = "F32";
+    let mut short = draft(2);
+    short.cut = 1;
+    for (contents, needle) in [
+        (missing, "fc.weight is missing"),
+        (turned, "fc.weight is [10240, 2048] and this module runs [2048, 10240]"),
+        (wide, "hidden_norm.weight is \"F32\", expected BF16"),
+        (short, "does not fit its file"),
+    ] {
+        let error = open(&contents).unwrap_err();
+        assert!(error.contains(needle), "{error}");
+    }
+
+    let folder = fixture::Folder::new(&draft(2));
+    fs::copy(folder.0.join("model.safetensors"), folder.0.join("other.safetensors")).unwrap();
+    assert!(Folder::open(&folder.0).unwrap_err().to_string().contains("is in two files"));
+    fs::remove_file(folder.0.join("other.safetensors")).unwrap();
+    fs::write(folder.0.join("mask_embedding.safetensors"), "").unwrap();
+    assert!(Folder::open(&folder.0).unwrap_err().to_string().contains("mask row"));
+    fs::remove_file(folder.0.join("config.json")).unwrap();
+    let error = Folder::open(&folder.0).unwrap_err();
+    assert_eq!(error.kind(), std::io::ErrorKind::NotFound);
+    assert!(error.to_string().contains(folder.0.to_str().unwrap()));
+}
+
+#[test]
+fn a_tensor_is_read_from_its_place() {
+    let names = ["norm.weight", "layers.1.self_attn.k_norm.weight"];
+    let place = |name: &str| names.iter().position(|own| *own == name);
+    let folder = fixture::Folder::filled(&draft(2), |name, shape| {
+        place(name).map(|at| (0..shape[0] as u16).map(|i| i + 7 * at as u16).collect())
+    });
+    let folder = Folder::open(&folder.0).unwrap();
+    for name in names {
+        let bytes = folder.bytes(name).unwrap();
+        let first = 7 * place(name).unwrap() as u16;
+        assert_eq!(bytes[..4], [first.to_le_bytes(), (first + 1).to_le_bytes()].concat());
+    }
+    assert!(folder.fill("norm.weight", &mut [0; 4098]).is_err());
+    assert!(folder.bytes("other").is_err());
+}
+
+fn values(bytes: &[u8]) -> Vec<f32> {
+    bytes.as_chunks::<4>().0.iter().map(|&value| f32::from_le_bytes(value)).collect()
+}
+
+/// What MLX's own quantizer gives, from `benchmarks/tests/fixtures/dflash/generate.py`.
+#[test]
+fn weights_round_as_mlx_does() {
+    let weights = values(include_bytes!("fixtures/draft/weight.f32"));
+    let expected = values(include_bytes!("fixtures/draft/rounded.f32"));
+    for (weights, expected) in weights.as_chunks::<GROUP>().0.iter().zip(expected.as_chunks::<GROUP>().0) {
+        let rounded = Rounded::new(weights);
+        assert_eq!(std::array::from_fn::<_, GROUP, _>(|i| rounded.value(i)), *expected);
+    }
+}
+
+#[test]
+fn a_bf16_is_the_nearest_with_ties_to_even() {
+    for (value, expected) in [(1.0, 0x3F80), (1.0 + 1.0 / 256.0, 0x3F80), (1.0 + 3.0 / 256.0, 0x3F82), (-0.1, 0xBDCD), (0.0, 0)] {
+        assert_eq!(round_bf16(value), expected, "{value}");
+    }
+    assert_eq!(widen(0xBF80), -1.0);
+}
+
+#[test]
+fn a_tile_keeps_every_code_in_its_place() {
+    let inputs = 2 * GROUP;
+    let weight = |output: usize, input: usize| round_bf16(((output * 131 + input * 17) % 101) as f32 / 50.0 - 0.9);
+    let rows: [Vec<u8>; TILE] = std::array::from_fn(|output| {
+        (0..inputs).flat_map(|input| weight(output, input).to_le_bytes()).collect()
+    });
+    let mut packed = vec![0; packed_bytes(TILE, inputs)];
+    pack_tile(&std::array::from_fn(|output| rows[output].as_slice()), inputs, &mut packed);
+    for output in 0..TILE {
+        for group in 0..2 {
+            let rounded = Rounded::new(&std::array::from_fn(|i| widen(weight(output, group * GROUP + i))));
+            let stored = &packed[group * GROUP_BYTES..][..GROUP_BYTES];
+            for (i, code) in rounded.codes.iter().enumerate() {
+                assert_eq!(stored[output * GROUP / 2 + i / 2] >> (i % 2 * 4) & 15, *code);
+            }
+            let scales = &stored[TILE * GROUP / 2 + output * 4..][..4];
+            assert_eq!(scales, [rounded.factor.to_le_bytes(), rounded.offset.to_le_bytes()].concat());
+        }
+    }
+}
+
+#[test]
+fn guesses_stay_in_the_vocabulary_of_the_last_tokens() {
+    let (low, chinese, special, other) = (5, 100_000, 248_045, 200_000);
+    let after = |first: u32, count: usize| [vec![first], vec![low; count]].concat();
+    assert_eq!(Vocabulary::of(&[low, low, low, special]), Vocabulary::Narrow);
+    assert_eq!(Vocabulary::of(&after(chinese, 63)), Vocabulary::Middle);
+    assert_eq!(Vocabulary::of(&after(chinese, 64)), Vocabulary::Narrow);
+    assert_eq!(Vocabulary::of(&after(other, 1)), Vocabulary::Whole);
+    assert_eq!(Vocabulary::of(&[]), Vocabulary::Narrow);
+    let all = [Vocabulary::Narrow, Vocabulary::Middle, Vocabulary::Whole];
+    assert_eq!(all.map(Vocabulary::rows), [96_064, 148_608, 248_320]);
+}
+
+#[test]
+fn the_memory_of_a_draft_is_known_from_its_folder() {
+    let folder = open(&draft(5)).unwrap();
+    let (wide, narrow) = (Sizes::new(&folder, 32), Sizes::new(&folder, 16));
+    assert_eq!(wide.books, 254_279_680);
+    assert_eq!(wide.cache, 2 * narrow.cache);
+    assert_eq!(wide.cache, 20_971_520);
+    // 4.5 bits for each weight of the matrices.
+    let weights = 2048 * 10_240 + 256 * 2048 + 5 * (2048 * (2 * 512 + 2560 + 2048) + 3 * 2048 * 6144);
+    assert_eq!(wide.matrices, weights / 16 * 9);
+    assert_eq!(Sizes::planned(&folder), wide);
+    assert_eq!(wide.total(), 439_367_424);
+}
