@@ -73,6 +73,9 @@ mod device {
         engine: Engine,
         /// How far a row may be from its plain step.
         limit: f64,
+        /// The comparisons that failed. The test goes on after one, because the arm
+        /// of equal bits tells a wrong kernel from one that only rounds.
+        failed: Vec<String>,
     }
 
     /// What the model says after one token.
@@ -93,6 +96,12 @@ mod device {
     }
 
     impl Bench {
+        fn judge(&mut self, report: &Report) {
+            if !report.passed() {
+                self.failed.push(format!("limit {:e}, {:?}\n{report}", self.limit, self.engine.form));
+            }
+        }
+
         /// The model's answer in a row of the last pass, which captured it at `place`.
         fn row(&self, session: &Session, row: usize, place: usize) -> Row {
             let width = CAPTURES.len() * WIDTH;
@@ -177,7 +186,7 @@ mod device {
         let text: Vec<u32> = TEXT.into_iter().chain(path(8).into_iter().map(|row| TOKENS[row])).chain(TEXT).collect();
         let small = Small::new(&text);
         let device = Device::open().unwrap();
-        let mut bench = Bench { engine: engine(&device, &small, Settings::default()), limit: LIMIT, device };
+        let mut bench = Bench { engine: engine(&device, &small, Settings::default()), limit: LIMIT, failed: Vec::new(), device };
 
         chains(&mut bench, &text);
         for form in [Form::default(), Form { early: true, ..Form::default() },
@@ -197,6 +206,7 @@ mod device {
         bench.limit = 0.0;
         chains(&mut bench, &text);
         trees(&mut bench);
+        assert!(bench.failed.is_empty(), "{}", bench.failed.join("\n"));
     }
 
     fn chains(bench: &mut Bench, text: &[u32]) {
@@ -236,7 +246,7 @@ mod device {
             );
             compare_left(&mut report, bench.limit, &format!("chain of {rows}"), &expected_left, &bench.left(&mut session));
         }
-        assert!(report.passed(), "{report}");
+        bench.judge(&report);
     }
 
     fn trees(bench: &mut Bench) {
@@ -262,7 +272,7 @@ mod device {
             }
             compare_left(&mut report, bench.limit, &format!("{name}, after row {row}"), &bench.left(&mut plain), &bench.left(&mut session));
         }
-        assert!(report.passed(), "{report}");
+        bench.judge(&report);
 
         // Another path does not pass for this one.
         let (_, expected) = bench.after(&[&TEXT[..], &[TOKENS[0], TOKENS[1]]].concat());

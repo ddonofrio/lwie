@@ -115,17 +115,37 @@ mod device {
         pub fn encode(
             &self, command: &mut Command, scores: Rows<'_>, admitted: Option<&View>, keep: usize, best: &View, rows: usize,
         ) {
+            self.encode_blocks(command, scores, admitted, rows);
+            command.barrier();
+            self.encode_tokens(command, scores, admitted, keep, best, rows);
+        }
+
+        /// The first kernel of `encode`: the best key of each block. The timing runs
+        /// the two apart.
+        pub fn encode_blocks(&self, command: &mut Command, scores: Rows<'_>, admitted: Option<&View>, rows: usize) {
+            let constants = self.constants(scores, admitted, 1, rows);
+            let groups = rows * self.vocabulary.div_ceil(BLOCK).div_ceil(self.span);
+            // The place of the mask is never empty.
+            command.dispatch(&self.blocks, &[scores.view, admitted.unwrap_or(scores.view), &self.keys], &constants, groups);
+        }
+
+        /// The second kernel, which reads the keys of the first.
+        pub fn encode_tokens(
+            &self, command: &mut Command, scores: Rows<'_>, admitted: Option<&View>, keep: usize, best: &View, rows: usize,
+        ) {
+            assert!(Self::bytes(keep, rows) <= best.length(), "No room for {keep} tokens in {rows} rows");
+            let constants = self.constants(scores, admitted, keep, rows);
+            let mask = admitted.unwrap_or(scores.view);
+            command.dispatch(&self.tokens[usize::from(keep > 32)], &[scores.view, mask, &self.keys, best], &constants, rows);
+        }
+
+        /// Panics when an operand is too small.
+        fn constants(&self, scores: Rows<'_>, admitted: Option<&View>, keep: usize, rows: usize) -> [u32; 6] {
             let blocks = self.vocabulary.div_ceil(BLOCK);
             assert!((1..=MOST_KEPT).contains(&keep) && (1..=self.rows).contains(&rows), "No selection of {keep} tokens in {rows} rows");
             assert!(scores.stride >= self.vocabulary && ((rows - 1) * scores.stride + self.vocabulary) * WORD <= scores.view.length());
-            assert!(admitted.is_none_or(|words| rows * blocks * WORD <= words.length()) && Self::bytes(keep, rows) <= best.length());
-            let constants = [self.vocabulary, blocks, rows, scores.stride, keep, admitted.is_some().into()].map(|value| value as u32);
-            // The place of the mask is never empty.
-            let mask = admitted.unwrap_or(scores.view);
-            command.dispatch(&self.blocks, &[scores.view, mask, &self.keys], &constants, rows * blocks.div_ceil(self.span));
-            command.barrier();
-            let tokens = &self.tokens[usize::from(keep > 32)];
-            command.dispatch(tokens, &[scores.view, mask, &self.keys, best], &constants, rows);
+            assert!(admitted.is_none_or(|words| rows * blocks * WORD <= words.length()));
+            [self.vocabulary, blocks, rows, scores.stride, keep, admitted.is_some().into()].map(|value| value as u32)
         }
 
         /// The tokens of one row, best first. There are fewer than `keep` when the

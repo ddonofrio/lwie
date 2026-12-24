@@ -133,7 +133,9 @@ fn every_matrix_of_a_pass_has_a_valid_choice() {
         assert_eq!(shape.bytes() as u64, tensor.bytes);
         for rows in 1..=16 {
             let choice = Choice::new(shape, row_class(rows));
-            assert!(choice.valid(shape) && choice.in_registers().valid(shape), "{shape:?} {rows} {choice:?}");
+            assert!(choice.valid(shape) && choice.fits(row_class(rows)) && choice.in_registers().valid(shape), "{shape:?} {rows} {choice:?}");
+            let alike = Choice::alike(shape);
+            assert!(!alike.matrix && alike.valid(shape) && alike.fits(row_class(rows)), "{shape:?} {rows} {alike:?}");
         }
     }
 }
@@ -143,7 +145,7 @@ mod device {
     use super::{decode, matrix, FORMATS};
     use lwie_qwen4_metal::check::Report;
     use lwie_qwen4_metal::dense_product::{arrange::arrange, row_class, Choice, DenseProducts, Kernel, Rows, Shape};
-    use lwie_qwen4_metal::metal::{Device, HARDWARE};
+    use lwie_qwen4_metal::metal::{Device, View, HARDWARE};
 
     /// Values between -1 and 1.
     fn values(count: usize) -> Vec<f32> {
@@ -210,10 +212,14 @@ mod device {
         let mut report = Report::default();
         for case in cases() {
             for rows in [1, 2, 3, 16] {
-                let choice = Choice::new(case.shape, row_class(rows)).in_registers();
-                let kernel = Kernel::new(&device, case.shape, choice, row_class(rows), false).unwrap();
-                let (expected, found) = run(&device, &kernel, choice, &case, rows);
-                report.compare(format!("{:?} {} {rows}", case.shape.format, case.shape.inputs), 1e-5, &expected, &found);
+                let best = Choice::new(case.shape, row_class(rows)).in_registers();
+                let every_load = (0..=3).map(|ahead| Choice::lanes(8, 4).ahead(ahead));
+                for choice in every_load.chain([best]).filter(|choice| choice.valid(case.shape) && choice.fits(row_class(rows))) {
+                    let kernel = Kernel::new(&device, case.shape, choice, row_class(rows), false).unwrap();
+                    let (expected, found) = run(&device, &kernel, choice, &case, rows);
+                    let name = format!("{:?} {} {rows} {}", case.shape.format, case.shape.inputs, choice.ahead);
+                    report.compare(name, 1e-5, &expected, &found);
+                }
             }
         }
         assert!(report.passed(), "{report}");
@@ -223,13 +229,14 @@ mod device {
     fn products_in_the_matrix_units_equal_the_scalar_ones() {
         let device = Device::open().unwrap();
         if device.name() != HARDWARE {
+            eprintln!("Skipped: {} lacks the matrix units", device.name());
             return;
         }
         let mut report = Report::default();
         for case in cases() {
             for (rounded, direct) in [(false, false), (true, false), (true, true)] {
                 for rows in [3, 8, 11, 16] {
-                    let choice = Choice { matrix: true, simds: 4, parts: 4, rounded, direct, ..Choice::new(case.shape, 1) };
+                    let choice = Choice { rounded, direct, ..Choice::units(4, 4) };
                     let kernel = Kernel::new(&device, case.shape, choice, row_class(rows), false).unwrap();
                     let (expected, found) = run(&device, &kernel, choice, &case, rows);
                     let name = format!("{:?} {} {rows} {rounded} {direct}", case.shape.format, case.shape.inputs);
@@ -238,6 +245,26 @@ mod device {
             }
         }
         assert!(report.passed(), "{report}");
+    }
+
+    #[test]
+    #[should_panic(expected = "in an order that it does not read")]
+    fn a_kernel_refuses_a_matrix_marked_with_another_order() {
+        let device = Device::open().unwrap();
+        let case = &cases()[2];
+        let kernel = Kernel::new(&device, case.shape, Choice::new(case.shape, 1).in_registers(), 1, false).unwrap();
+        let [input, output] = [case.shape.inputs, case.shape.outputs].map(|values| device.buffer(values * 4).unwrap().whole());
+        let encode = |matrix: &View| kernel.encode(
+            &mut device.command().unwrap(), case.shape, matrix,
+            Rows { view: &input, stride: case.shape.inputs }, Rows { view: &output, stride: case.shape.outputs }, None, 1,
+        );
+        let matrix = device.buffer_of(&case.arranged).unwrap().whole();
+        let marked = matrix.clone().in_file_order();
+        marked.part(0, 16).unwrap().mark_arranged();
+        assert_eq!((matrix.arranged(), marked.arranged()), (None, Some(true)));
+        encode(&matrix);
+        encode(&marked);
+        encode(&matrix.in_file_order());
     }
 
     #[test]

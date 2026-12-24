@@ -17,7 +17,7 @@ use crate::output::{Candidate, Head, Selection};
 use crate::qwen4::{bind, Mixer, Trunk, NGRAM_BLOCK, WIDTH};
 use crate::recurrent::{self, Memory, Recurrent, Step, Tape};
 use crate::reference::DRAFT_BLOCKS;
-use crate::stream_mix::{MixWeights, Scratch, StreamMixes};
+use crate::stream_mix::{MixWeights, Norm, Scratch, StreamMixes};
 use std::io;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
@@ -35,9 +35,9 @@ pub struct Settings {
     pub keep: usize,
     /// Blocks whose output a session keeps for the draft, as the next mixer reads it.
     pub captures: Vec<usize>,
-    /// Leaves the matrix units out of every kernel. The number of rows of a pass
-    /// then no longer chooses the arithmetic, which checks for equal results need.
-    /// It is slower.
+    /// Computes in registers, without the matrix units, and in the same way for
+    /// every size of a pass. The number of rows then no longer chooses the
+    /// arithmetic, which checks for equal results need. It is slower.
     pub registers: bool,
     pub experts: Options,
 }
@@ -700,7 +700,7 @@ impl Kernels {
             shapes.push((added.shape, true));
         }
         let (products, mixes) = if settings.registers {
-            (DenseProducts::in_registers(device, &shapes)?, StreamMixes::with(device, |half, _| half.in_registers())?)
+            (DenseProducts::alike(device, &shapes)?, StreamMixes::with(device, |half, _| half.in_registers(), |_| Norm::of(1))?)
         } else {
             (DenseProducts::new(device, &shapes)?, StreamMixes::new(device)?)
         };

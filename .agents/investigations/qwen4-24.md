@@ -1,6 +1,6 @@
 # QWEN4-24 · Run both products of an expert in one dispatch
 
-**Status.** Rejected · **Stage.** Device test · **Scope.** Routed and shared experts of Qwen4-35B-A3B UD-IQ4_XS on Apple M5 Pro, isolated kernels · **Opened.** 2026-12-24
+**Status.** Open · **Stage.** Prototype · **Scope.** Routed and shared experts of Qwen4-35B-A3B UD-IQ4_XS on Apple M5 Pro, isolated kernels · **Opened.** 2026-12-24
 
 ## Reason
 
@@ -30,7 +30,9 @@
 
 - 2026-12-24 · Opened after the runs of QWEN4-23, with the record written before the run.
 - 2026-12-24 · Rejected. One dispatch is 7% to 13% slower on `tiles` and level on `columns`. The kernel copies the hidden rows to threadgroup memory, since the matrix units cannot read coherent memory, and that copy or the size of the joint kernel costs more than the wait.
+- 2026-12-24 · Splash's chained kernel ran in one program with ours, in [QWEN4-26](qwen4-26.md). It beats our two dispatches from two rows, by 0.6 ms at 8, and our chained kernels stay slower from three rows. So chaining pays, and our form of it does not.
+- 2026-12-24 · Reopened. What changed: the lanes load the hidden rows from coherent memory, so nothing is copied, and the matrix units take every weight of down from registers. Threadgroups have two SIMD groups, as Splash's, or four. Prediction: from 3 rows, one of these forms beats `tiles-walk-split4-from1` by at least 3% and comes within 2% of Splash's chained pass, both with the shared expert first. Falsifier: neither is faster than the two dispatches by more than the noise at 4 and 8 rows. In the emulation the error is 2.2e-3, as before.
 
 ## Next step
 
-Reopen with a form that needs no copy of the hidden rows, or after a run beside Splash's chained kernel in one program.
+Run `compare` with the kernels `chained-loaded` on the M5 Pro.
