@@ -29,7 +29,7 @@ If the read of the scores is a visible part of the time, the next arm writes the
 - Tests: [the selection and the sampler](../../modules/apple-m5-pro/qwen4/compute/tests/output.rs), and [the check on rows of the real model](../../modules/apple-m5-pro/qwen4/compute/examples/stage_check/checks/output.rs)
 - [The timing program](../../modules/apple-m5-pro/qwen4/compute/examples/head_time/run.rs)
 - Raw output on the Mac mini, in `~/lwie-head-results`: `output`, `output-registers`, `output-unprepared`, `head`, `head-2`, `screen` and `screen-2`
-- **Missing.** The winning kernels after real products in place of a read. Rows of more than one prompt.
+- **Missing.** The check on the real model with the new kernel at 8 and 16 rows. Rows of more than one prompt.
 
 ## Result
 
@@ -40,7 +40,7 @@ At d3a0574, on macOS 27.2.1 with swap level, the checks pass and [the times](../
 - **The division of the first kernel does not matter.** 2, 4 and 8 SIMD groups are level, so it keeps 4.
 - **The slow path takes 15.2 ms a row.**
 - **Not predicted.** At 8 and 16 rows the product takes 2.27 and 2.38 ms after other work, against 1.90 and 2.01 alone in its command ([QWEN4-31](qwen4-31.md)). At one and two rows it is the other way round. Its kernels were chosen alone.
-- **Another kernel removes that loss.** After a read, 4 SIMD groups with 4 parts take 1.77 to 1.78 ms at 8 rows and 1.91 to 1.92 at 16, against 2.28 and 2.36 to 2.37 for the present choice. Both runs and all rounds agree in the sign, and the repeated arm differs by at most 0.008 ms. In some rounds the gain is only 0.04 to 0.08 ms, so the kernel has two states whose cause is unknown.
+- **Another kernel removes that loss.** After a read, 4 SIMD groups with 4 parts take 1.77 to 1.78 ms at 8 rows and 1.91 to 1.92 at 16, against 2.28 and 2.36 to 2.37 for the choice of the first run. Both runs and all rounds agree in the sign, and the repeated arm differs by at most 0.008 ms. In some rounds the gain is only 0.04 to 0.08 ms, so the kernel has two states whose cause is unknown. 8 SIMD groups with 8 spread parts take 1.79 to 1.80 and 2.02 ms, and are the only choice that is also fast [behind the real projections](../../modules/apple-m5-pro/qwen4/dense-products.md#the-head), so the head takes them at 8 and 16 rows.
 
 The arm that writes the best score of each block from the product could save at most the first kernel, 0.012 ms at one row and 0.063 at 16.
 
@@ -53,4 +53,4 @@ The arm that writes the best score of each block from the product could save at 
 
 ## Next step
 
-Time the present choice, 4 SIMD groups with 4 parts and 8 with 8 spread parts behind the projections at 8 and 16 rows. The winner enters the table of the dense products, and the check on the real model repeats with it. The fidelity runs of the engine then report the head once apart, with the same hidden rows through registers and through the matrix units, to split its error from the one that reaches it.
+The check on the real model with the new kernel. The fidelity runs of the engine then report the head once apart, with the same hidden rows through registers and through the matrix units, to split its error from the one that reaches it.
