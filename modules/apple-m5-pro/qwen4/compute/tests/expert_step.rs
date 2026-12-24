@@ -7,7 +7,7 @@ mod fixture;
 use lwie_qwen4_metal::check::difference;
 use lwie_qwen4_metal::decode::Format;
 use lwie_qwen4_metal::expert::MATRICES;
-use lwie_qwen4_metal::expert_step::{Chain, ExpertStep, Finished, Matrices, Mechanism, Operands, Options, Pass};
+use lwie_qwen4_metal::expert_step::{Chain, ExpertStep, Finished, Guesses, Matrices, Mechanism, Operands, Options, Pass};
 use lwie_qwen4_metal::expert_store::{ExpertFiles, Reading, Recent, Slots, ABSENT, STAGED};
 use lwie_qwen4_metal::files::ModelFiles;
 use lwie_qwen4_metal::gguf::{self, Directory, Tensor};
@@ -170,13 +170,15 @@ fn the_step_agrees_with_the_reference_and_survives_a_failed_read() {
         reader.read(tensor, 0, &mut bytes).unwrap();
         device.buffer_of(&bytes).unwrap().whole()
     };
-    let matrices = BLOCKS.map(|block| {
+    let mut matrices: Vec<Matrices> = BLOCKS.map(|block| {
         let experts = &model.trunk.layers[block].experts;
         Matrices {
             router: view(experts.router), shared_router: view(experts.shared_router), shared_gate: view(experts.shared_gate),
-            shared_up: view(experts.shared_up), shared_down: view(experts.shared_down),
+            shared_up: view(experts.shared_up), shared_down: view(experts.shared_down), next_router: None,
         }
     }).into();
+    // The second block follows the first one here.
+    matrices[0].next_router = Some(matrices[1].router.clone());
     let bench = Bench { device: &device, matrices };
     let cases = ROWS.map(|rows| {
         let inputs: Vec<Vec<f32>> = BLOCKS.iter().map(|_| (0..rows * WIDTH).map(|_| numbers.value()).collect()).collect();
@@ -198,6 +200,42 @@ fn the_step_agrees_with_the_reference_and_survives_a_failed_read() {
         arms.push(Options { mechanism: Some(Mechanism::Spin), ..Options::default() });
     }
     arms.extend(arms.clone().into_iter().map(|options| Options { joined: false, ..options }));
+
+    for guesses in [Guesses::SameBlock, Guesses::Both] {
+        for options in &arms {
+            let options = Options { guesses, scratches: 40, ..options.clone() };
+            let mut step = ExpertStep::new(&device, &options).unwrap();
+            for case in &cases {
+                let label = format!("{options:?}, {} rows", case.rows);
+                let mut store = store();
+                // SAFETY: no command uses the store.
+                let table = unsafe { store.table().read::<u32>(0, 40 * 256) };
+                let mechanism = step.mechanism();
+                let (_, streams) = bench.run(&mut step, &mut store, case, mechanism).unwrap();
+                bench.check(&step, &BLOCKS, case, &streams, &label);
+                for (index, block) in BLOCKS.into_iter().enumerate() {
+                    // No block takes an expert of the other out of a store that has just been filled.
+                    let absent = |expert: u32| table[block * 256 + expert as usize] == ABSENT;
+                    let used = &case.expected[index].chosen;
+                    let (order, scores) = reference.best_experts(block, &case.inputs[index], 256).unwrap();
+                    let next = (index == 0 && guesses == Guesses::Both)
+                        .then(|| reference.best_experts(BLOCKS[1], &case.inputs[0], 8).unwrap().0);
+                    // SAFETY: every command has ended.
+                    let found = unsafe { step.guesses(block, case.rows, index == 0) };
+                    assert_eq!(found.len(), case.rows, "{label}");
+                    for (row, guess) in found.iter().enumerate() {
+                        let order = &order[row * 256..][..256];
+                        let place = order.iter().position(|&expert| absent(expert) && !used.contains(&expert));
+                        assert_eq!(guess.same.map(|(expert, _)| expert), place.map(|at| order[at]), "{label}, block {block}, row {row}");
+                        let near = |found: f32, at: usize| (found - scores[row * 256 + at]).abs() <= 1e-4;
+                        assert!(near(guess.last, 7) && place.is_none_or(|at| near(guess.same.unwrap().1, at)), "{label}");
+                        let experts = guess.next.map(|next| next.map(|(expert, _)| expert).to_vec());
+                        assert_eq!(experts, next.as_ref().map(|next| next[row * 8..][..8].to_vec()), "{label}, row {row}");
+                    }
+                }
+            }
+        }
+    }
 
     let mut most = 0;
     for options in &arms {

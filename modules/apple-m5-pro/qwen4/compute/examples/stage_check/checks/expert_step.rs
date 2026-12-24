@@ -1,7 +1,7 @@
 use super::{Check, Setup};
 use lwie_qwen4_metal::check::Report;
-use lwie_qwen4_metal::expert_step::{ExpertStep, Matrices, Mechanism, Operands, Options, Pass};
-use lwie_qwen4_metal::expert_store::{ExpertFiles, Reading, Recent, Slots};
+use lwie_qwen4_metal::expert_step::{ExpertStep, Guess, Guesses, Matrices, Mechanism, Operands, Options, Pass};
+use lwie_qwen4_metal::expert_store::{ExpertFiles, Reading, Recent, Slots, ABSENT};
 use lwie_qwen4_metal::qwen4::{EXPERTS, WIDTH};
 use lwie_qwen4_metal::reference::Stage;
 use lwie_qwen4_metal::routing::USED;
@@ -23,18 +23,24 @@ struct Steps {
     matrices: Vec<Matrices>,
     turn: usize,
     differ: usize,
+    guesses: Guesses,
 }
 
-pub fn check(setup: &Setup<'_>, mechanism: Mechanism) -> io::Result<Box<dyn Check>> {
+pub fn check(setup: &Setup<'_>, mechanism: Mechanism, guesses: Guesses) -> io::Result<Box<dyn Check>> {
     let files = ExpertFiles::open(setup.directory, &setup.model.trunk, Reading::default())?;
     let mut store = Slots::new(setup.device, files, SLOTS, Box::new(Recent::new(SLOTS)))?;
     store.fill()?;
+    let layers = &setup.model.trunk.layers;
     Ok(Box::new(Steps {
-        step: ExpertStep::new(setup.device, &Options { mechanism: Some(mechanism), ..Options::default() })?,
+        step: ExpertStep::new(setup.device, &Options { mechanism: Some(mechanism), guesses, ..Options::default() })?,
         store,
-        matrices: setup.model.trunk.layers.iter().map(|layer| Matrices::new(setup.weights, &layer.experts)).collect::<io::Result<_>>()?,
+        matrices: layers.iter().enumerate().map(|(block, layer)| {
+            let own = Matrices::new(setup.weights, &layer.experts)?;
+            layers.get(block + 1).map_or(Ok(own.clone()), |next| own.clone().with_next(setup.weights, &next.experts))
+        }).collect::<io::Result<_>>()?,
         turn: 0,
         differ: 0,
+        guesses,
     }))
 }
 
@@ -52,6 +58,39 @@ impl Steps {
             let tied = (one - other).abs() <= TIE * one.abs();
             if !tied {
                 return Err(io::Error::other(format!("Block {block} chooses other experts, and their scores do not tie")));
+            }
+        }
+        Ok(())
+    }
+
+    /// Compares the guesses for the rows of a pass. `table` is that of before it.
+    fn compare_guesses(&self, setup: &Setup<'_>, block: usize, input: &[f32], table: &[u32], used: &[u32], found: &[Guess]) -> io::Result<()> {
+        let all = EXPERTS as usize;
+        let (order, scores) = setup.reference.best_experts(block, input, all)?;
+        let next = if block + 1 < self.matrices.len() { Some(setup.reference.best_experts(block + 1, input, all)?) } else { None };
+        // Another expert is right if its score in the reference ties.
+        let same = |order: &[u32], scores: &[f32], place: usize, expert: u32| {
+            let other = order.iter().position(|&one| one == expert).map_or(f32::NAN, |at| scores[at]);
+            order[place] == expert || (scores[place] - other).abs() <= TIE * scores[place].abs()
+        };
+        for (row, guess) in found.iter().enumerate() {
+            let span = row * all..(row + 1) * all;
+            let (order, scores) = (&order[span.clone()], &scores[span.clone()]);
+            let place = order.iter().position(|expert| table[block * all + *expert as usize] == ABSENT && !used.contains(expert));
+            let own = match (place, guess.same) {
+                (Some(place), Some((expert, _))) => same(order, scores, place, expert),
+                (None, None) => true,
+                _ => false,
+            };
+            let following = match (&next, &guess.next) {
+                (Some((order, scores)), Some(guess)) => {
+                    guess.iter().enumerate().all(|(place, &(expert, _))| same(&order[span.clone()], &scores[span.clone()], place, expert))
+                }
+                (None, None) => true,
+                _ => false,
+            };
+            if !own || !following {
+                return Err(io::Error::other(format!("Block {block}, row {row}: another guess, {guess:?}")));
             }
         }
         Ok(())
@@ -76,6 +115,8 @@ impl Check for Steps {
             let buffer = |values: &[f32]| setup.device.buffer_of(values).map(|buffer| buffer.whole());
             let (rows_in, stream_weights) = (buffer(part)?, buffer(&[1.0, 0.0, 0.0, 0.0].repeat(rows))?);
             let streams = setup.device.buffer(rows * 4 * width * 4)?.whole();
+            // SAFETY: no command uses the store.
+            let table = unsafe { self.store.table().read::<u32>(0, self.matrices.len() * EXPERTS as usize) };
             // SAFETY: the chain ends here, and nothing else uses the store.
             let finished = unsafe {
                 let mut chain = self.step.begin(Pass { rows, session: 0, token: first }, self.step.mechanism())?;
@@ -88,6 +129,11 @@ impl Check for Steps {
             }
             // SAFETY: every command has ended.
             let ((chosen, weights), found) = unsafe { (self.step.routes(block, rows), streams.read::<f32>(0, rows * 4 * width)) };
+            if self.guesses != Guesses::Off {
+                // SAFETY: every command has ended.
+                let guesses = unsafe { self.step.guesses(block, rows, block + 1 < self.matrices.len()) };
+                self.compare_guesses(setup, block, part, &table, &chosen, &guesses)?;
+            }
             for row in 0..rows {
                 let at = (first + row) * USED;
                 let (own, scalar) = (&chosen[row * USED..][..USED], &experts.chosen[at..][..USED]);

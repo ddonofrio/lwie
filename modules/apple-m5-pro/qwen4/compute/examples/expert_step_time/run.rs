@@ -106,6 +106,7 @@ impl<'a> Bench<'a> {
                 shared_gate: view(own.shared_gate)?,
                 shared_up: view(own.shared_up)?,
                 shared_down: view(own.shared_down)?,
+                next_router: None,
             })
         }).collect::<io::Result<_>>()?;
         Ok(Self {
