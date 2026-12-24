@@ -90,6 +90,12 @@ uint8_t *lwie_qwen4_contents(const void *raw_buffer) {
     return buffer.contents;
 }
 
+// Where kernels see the buffer, or zero before macOS 13.
+uint64_t lwie_qwen4_address(const void *buffer) {
+    if (@available(macOS 13.0, *)) return ((__bridge id<MTLBuffer>)buffer).gpuAddress;
+    return 0;
+}
+
 static NSString *string(const uint8_t *bytes, size_t length) {
     return [[NSString alloc] initWithBytes:bytes length:length encoding:NSUTF8StringEncoding];
 }

@@ -52,7 +52,7 @@ It prints the root mean square and the largest error of each output, both over t
 
 To add a check, write a module in [the folder of the checks](examples/stage_check/checks/mod.rs) and list it in `CHECKS`.
 
-`attention` runs a text through passes of 1 to 16 rows, some of them trees with wrong guesses. It takes at most 2,051 tokens in a sequence.
+`attention` runs a text through passes of 1 to 16 rows, some of them trees with wrong guesses. Past 2,051 tokens it also compares the positions that each row attends to, and prints how many choices change because the index keys are in BF16. Give it sequences of 3,000 to 8,000 tokens for that.
 
 ## Time the attention
 
@@ -61,6 +61,14 @@ To add a check, write a module in [the folder of the checks](examples/stage_chec
 ```sh
 cargo run --release --locked --example attention_time -- 6
 ```
+
+Lengths after the rounds replace the two short histories. Past 2,051 tokens it times the scores and the choice of blocks too.
+
+```sh
+cargo run --release --locked --example attention_time -- 6 2000 4000 32000 100000 131000
+```
+
+[The tests of the choice](tests/choice.rs) leave out a full context, which allocates 1.5 GB. Run it on the Mac mini with `cargo test --release --locked --test choice -- --ignored`.
 
 ## Measure the memory plan
 

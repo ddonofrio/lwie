@@ -26,6 +26,7 @@ Every formula of the trunk was read in two places: llama.cpp at `7b923e60af99239
 | Attention | Normed and rotated queries and keys, `softmax(q·k / 16)` over the chosen tokens, each head `· sigmoid(gate)` | 1300-1357 | `common/attention_gate.h` 9-35 |
 | Routing | The best 8 of 256 scores, the lower index first among equals, weighted by the softmax of those 8 | `src/llama-graph.cpp` 2431-2596 | `shared/moe.metal` 13-22, 121-131 |
 | Experts | `down·(silu(gate·x) · (up·x))` for each, plus the shared one `· sigmoid(router·x)` | 1515-1553, `src/llama-graph.cpp` 2596-2848 | `shared/moe_gguf.metal` 179-181, `shared/moe.metal` 456-471 |
+| Index keys in BF16 | With `Int8Bf16`, the nearest BF16 value of each block key, the even one from the middle | none | `shared/block_indexer.metal` 73-86 |
 | Int8 keys and values | For each token, head and side, `code = round(x · 127 / m)` with `m = max(abs(x))`, read back as `code · (m / 127)` | none | `common/attention_store.h` 57-61, 108-113 |
 
 `ε` is 1e-6. The norms of the file already hold one plus the trained weight.
@@ -78,6 +79,8 @@ Memory grows with the length of the sequence. The largest rows are 12,288 values
 ```sh
 cargo run --release --locked --example reference -- MODEL-00001-of-00002.gguf sequences.txt FOLDER --key-values int8 --draft 7
 ```
+
+`--key-values int8-bf16` keeps the index keys in BF16 too, as the engine does. The choice of blocks past 2,051 tokens can then differ from that of the other two modes.
 
 | File | Contents |
 | --- | --- |

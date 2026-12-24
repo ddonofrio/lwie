@@ -140,6 +140,9 @@ pub enum KeyValues {
     /// Codes from -127 to 127 with one scale for each token, head and side, as
     /// Splash stores them.
     Int8,
+    /// `Int8`, with the index key of each block of tokens rounded to BF16. The
+    /// engine stores them so, and close scores can then choose other blocks.
+    Int8Bf16,
 }
 
 #[derive(Debug)]
