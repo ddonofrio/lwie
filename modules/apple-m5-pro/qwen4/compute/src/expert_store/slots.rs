@@ -256,7 +256,8 @@ impl Slots {
 
     /// Gives the last chunk back to the system, and returns its bytes. The
     /// experts that replacement would take first leave, and the others of that
-    /// chunk move to their slots.
+    /// chunk move to their slots. The memory goes back once no view that
+    /// `expert` gave holds that chunk.
     ///
     /// # Safety
     /// No committed command uses the store until this returns.

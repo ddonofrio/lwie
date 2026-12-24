@@ -184,6 +184,7 @@ pub fn replacement(policy: &Policy, slots: usize, replay: &Replay) -> Box<dyn Re
             sides: [Ordered::new(slots, Rank::Recent), frequent(*half_life)],
             misses: [0.0; 2],
             store: Ordered::new(slots, Rank::Recent),
+            outside: Default::default(),
         }),
         Policy::Fixed(set) => {
             let mut held = vec![false; KEYS];
@@ -313,55 +314,19 @@ impl Ordered {
     }
 }
 
-impl Replacement for Ordered {
-    fn holds(&self, key: u32) -> bool {
-        self.held[key as usize].is_some()
-    }
-
-    fn load(&mut self, index: usize, load: &Load, uses: &[Use], missed: &mut Vec<u32>, evicted: &mut Vec<u32>) {
-        self.follow(index, load, uses, missed, evicted, None);
-    }
-
-    /// With the lowest rank, so any used expert outranks them.
-    fn fill(&mut self, keys: &[u32]) {
-        for &key in keys {
-            self.held[key as usize] = Some(0);
-            self.order.insert((0, key));
-        }
-    }
-
-    fn resize(&mut self, slots: usize, evicted: &mut Vec<u32>) {
-        self.slots = slots;
-        while self.order.len() > slots {
-            let (_, key) = self.order.pop_first().expect("the order is longer than the slots");
-            self.held[key as usize] = None;
-            evicted.push(key);
-        }
-    }
-}
-
 impl Ordered {
-    /// A load that evicts no expert that `kept` holds. `kept` has as many
-    /// slots and the experts of this load.
-    fn follow(
-        &mut self, index: usize, load: &Load, uses: &[Use],
-        missed: &mut Vec<u32>, evicted: &mut Vec<u32>, kept: Option<&Ordered>,
-    ) {
-        // The experts of the load leave the order, so none of them can be evicted.
+    /// Takes the experts of a load out of the order, so none of them can be evicted.
+    fn detach(&mut self, uses: &[Use], missed: &mut Vec<u32>) {
         for one in uses {
             match self.held[one.key as usize] {
                 Some(rank) => assert!(self.order.remove(&(rank, one.key))),
                 None => missed.push(one.key),
             }
         }
-        while self.order.len() + uses.len() > self.slots {
-            // The first to leave that the followed store, if any, does not hold either.
-            let leaving = self.order.iter().find(|(_, key)| kept.is_none_or(|kept| !kept.holds(*key)));
-            let leaving = *leaving.expect("the load fits in the slots");
-            self.order.remove(&leaving);
-            self.held[leaving.1 as usize] = None;
-            evicted.push(leaving.1);
-        }
+    }
+
+    /// Puts them back with their new ranks.
+    fn attach(&mut self, index: usize, load: &Load, uses: &[Use]) {
         for (at, one) in uses.iter().enumerate() {
             let rank = match &mut self.rank {
                 Rank::Recent => index as u64 + 1,
@@ -380,14 +345,74 @@ impl Ordered {
             self.order.insert((rank, one.key));
         }
     }
+
+    /// Evicts the first of the order until at most `count` are left in it.
+    fn shorten(&mut self, count: usize, evicted: &mut Vec<u32>) {
+        while self.order.len() > count {
+            let (_, key) = self.order.pop_first().expect("the order is not empty");
+            self.held[key as usize] = None;
+            evicted.push(key);
+        }
+    }
 }
 
-/// Two policies that hold no experts, and the store that follows the better one.
+impl Replacement for Ordered {
+    fn holds(&self, key: u32) -> bool {
+        self.held[key as usize].is_some()
+    }
+
+    fn load(&mut self, index: usize, load: &Load, uses: &[Use], missed: &mut Vec<u32>, evicted: &mut Vec<u32>) {
+        self.detach(uses, missed);
+        self.shorten(self.slots.checked_sub(uses.len()).expect("the load fits in the slots"), evicted);
+        self.attach(index, load, uses);
+    }
+
+    /// With the lowest rank, so any used expert outranks them.
+    fn fill(&mut self, keys: &[u32]) {
+        for &key in keys {
+            self.held[key as usize] = Some(0);
+            self.order.insert((0, key));
+        }
+    }
+
+    fn resize(&mut self, slots: usize, evicted: &mut Vec<u32>) {
+        self.slots = slots;
+        self.shorten(slots, evicted);
+    }
+}
+
+/// Two policies that hold no experts, and the store that follows the better
+/// one: it evicts, in its own order, what that one does not hold.
 struct Switching {
     sides: [Ordered; 2],
     /// Misses of each side, the old ones faded.
     misses: [f64; 2],
     store: Ordered,
+    /// For each side, the part of the store's order that the side does not hold.
+    outside: [BTreeSet<(u64, u32)>; 2],
+}
+
+impl Switching {
+    /// A side has begun to hold some experts and given up others.
+    fn follow(&mut self, side: usize, taken: &[u32], left: &[u32]) {
+        for &key in taken {
+            if let Some(rank) = self.store.held[key as usize] {
+                self.outside[side].remove(&(rank, key));
+            }
+        }
+        for &key in left {
+            if let Some(rank) = self.store.held[key as usize] {
+                self.outside[side].insert((rank, key));
+            }
+        }
+    }
+
+    fn evict(&mut self, entry: (u64, u32), evicted: &mut Vec<u32>) {
+        self.store.order.remove(&entry);
+        self.outside.iter_mut().for_each(|outside| { outside.remove(&entry); });
+        self.store.held[entry.1 as usize] = None;
+        evicted.push(entry.1);
+    }
 }
 
 impl Replacement for Switching {
@@ -397,13 +422,20 @@ impl Replacement for Switching {
 
     fn load(&mut self, index: usize, load: &Load, uses: &[Use], missed: &mut Vec<u32>, evicted: &mut Vec<u32>) {
         let fade = (-(load.rows as f64) / BLOCKS as f64 / WINDOW).exp2();
-        for (side, misses) in self.sides.iter_mut().zip(&mut self.misses) {
-            let mut missed = Vec::new();
-            side.load(index, load, uses, &mut missed, &mut Vec::new());
-            *misses = *misses * fade + missed.len() as f64;
+        for side in 0..self.sides.len() {
+            let (mut taken, mut left) = (Vec::new(), Vec::new());
+            self.sides[side].load(index, load, uses, &mut taken, &mut left);
+            self.misses[side] = self.misses[side] * fade + taken.len() as f64;
+            self.follow(side, &taken, &left);
         }
-        let better = &self.sides[usize::from(self.misses[1] < self.misses[0])];
-        self.store.follow(index, load, uses, missed, evicted, Some(better));
+        // Both sides hold the experts of the load, so none of them is outside.
+        self.store.detach(uses, missed);
+        let better = usize::from(self.misses[1] < self.misses[0]);
+        while self.store.order.len() + uses.len() > self.store.slots {
+            let entry = *self.outside[better].first().expect("the load fits in the slots");
+            self.evict(entry, evicted);
+        }
+        self.store.attach(index, load, uses);
     }
 
     fn fill(&mut self, keys: &[u32]) {
@@ -412,8 +444,16 @@ impl Replacement for Switching {
     }
 
     fn resize(&mut self, slots: usize, evicted: &mut Vec<u32>) {
-        self.sides.iter_mut().for_each(|side| side.resize(slots, &mut Vec::new()));
-        self.store.resize(slots, evicted);
+        for side in 0..self.sides.len() {
+            let mut left = Vec::new();
+            self.sides[side].resize(slots, &mut left);
+            self.follow(side, &[], &left);
+        }
+        self.store.slots = slots;
+        while self.store.order.len() > slots {
+            let entry = *self.store.order.first().expect("the order is not empty");
+            self.evict(entry, evicted);
+        }
     }
 }
 
