@@ -1165,8 +1165,20 @@ impl crate::prefill::PrefillEncoder for HybridEncoder<'_> {
     }
 }
 
+/// Whether the session alone allows the single-prompt register reader.
+#[cfg(feature = "prefill-fp16")]
+pub(super) fn plain_single(model: &NativeModel) -> bool {
+    let plain = profile_mode().is_none() && model.bindings.workspace.sequences() == 1;
+    #[cfg(feature = "sampling")]
+    let plain = plain && model.sampling().is_none();
+    plain
+}
+
 pub(super) fn execute(model: &mut NativeModel, tokens: &[u32], end: usize, dense: &mut [f32],
-    head: Option<&FedHead>, _plain_prefill: bool, select: bool) -> io::Result<()> {
+    head: Option<&FedHead>, _plain_prefill: bool, skip: usize, select: bool) -> io::Result<()> {
+    // The prompt's first position. A resumed prompt keeps the schedule of
+    // the whole prompt, so every choice below is made from here.
+    let origin=end-tokens.len();
     let mode=profile_mode();
     let started=host_seconds();
     #[cfg(feature="prefill-fp16")]
@@ -1202,13 +1214,19 @@ pub(super) fn execute(model: &mut NativeModel, tokens: &[u32], end: usize, dense
             handles.to_mut().extend(extras.iter().map(|b|b.0));
         }
         half_slots=Some((Slice{buffer:base,byte_offset:0},Slice{buffer:base+1,byte_offset:0}));
-        let count = match model.shared_blocks { 0 => crate::prefill::auto_shared_blocks(tokens.len()), count => count };
+        #[cfg(feature = "speculative")]
+        let tight = model.speculation.is_some() && model.prefix.held() >= crate::prefix::DEFAULT_SNAPSHOTS;
+        #[cfg(not(feature = "speculative"))]
+        let tight = false;
+        let count = match model.shared_blocks { 0 => crate::prefill::auto_shared_blocks(tokens.len(), tight), count => count };
         if count > 1 {
-            let layout = model.blocked_prefill.as_ref().and_then(|p| p.plan.shared_layout(tokens.len(), count, staged.is_some()));
+            let layout = model.blocked_prefill.as_ref().and_then(|p| p.plan.shared_layout(skip, tokens.len(), count, staged.is_some()));
             let size = layout.map_or(0, |layout| layout.bytes);
             let limit = unsafe { lwie_metal_max_buffer(model.device.0) };
-            // Without room, every block expands its own weights.
-            if let Some(layout) = layout.filter(|_| size <= limit && (rec == 0 || bytes + size as u64 <= rec)) {
+            // Without room, every block expands its own weights. The device's
+            // count includes a prediction head and the copies of this prompt.
+            let allocated = model.metal_allocated_bytes().max(bytes);
+            if let Some(layout) = layout.filter(|_| size <= limit && (rec == 0 || allocated + size as u64 <= rec)) {
                 if let Ok(buffer) = object(unsafe { lwie_metal_shared_buffer(model.device.0, size) },
                     "Cannot allocate the workspace of shared prompt blocks")
                 {
@@ -1246,19 +1264,24 @@ pub(super) fn execute(model: &mut NativeModel, tokens: &[u32], end: usize, dense
     if let Some(extra) = super::prefill_recurrent_inputs_check::coexist_handle(handles.len())? {
         handles.to_mut().push(extra);
     }
+    #[cfg_attr(not(all(feature = "prefill-fp16", feature = "speculative")), allow(unused_mut))]
+    let mut replay = crate::prefill::Replay { skip, copies: Vec::new() };
+    // The buffers of the prefix copies close the table.
+    #[cfg(all(feature = "prefill-fp16", feature = "speculative"))]
+    for (position, handle) in model.prefix.taking() {
+        replay.copies.push((position, Slice { buffer: handles.len(), byte_offset: 0 }));
+        handles.to_mut().push(handle);
+    }
     #[cfg(feature = "prefill-fp16")]
     let register_full_end = model.blocked_prefill.as_ref()
             .filter(|p| p.plan.has_wide_hybrid(REGISTER_BLOCK_WIDTH))
             .map_or(0, |_| {
                 // Hybrid prefill reserves one ID. A 2,048-row tail of a
                 // wider plan must keep the original early block reader.
-                model.position + tokens.len().saturating_sub(1) / REGISTER_BLOCK_WIDTH * REGISTER_BLOCK_WIDTH
+                origin + tokens.len().saturating_sub(1) / REGISTER_BLOCK_WIDTH * REGISTER_BLOCK_WIDTH
             });
     #[cfg(feature = "prefill-fp16")]
-    let single_register = _plain_prefill && mode.is_none() && head.is_none()
-        && model.position == 0 && model.bindings.workspace.sequences() == 1;
-    #[cfg(all(feature = "prefill-fp16", feature = "sampling"))]
-    let single_register = single_register && model.sampling().is_none();
+    let single_register = _plain_prefill && head.is_none() && origin == 0 && plain_single(model);
     #[cfg(feature = "prefill-fp16")]
     let single_register_end = single_register_end(register_full_end, model.capacity(), single_register);
     let mut encoder=HybridEncoder {
@@ -1304,10 +1327,10 @@ pub(super) fn execute(model: &mut NativeModel, tokens: &[u32], end: usize, dense
     };
     let plan=&model.blocked_prefill.as_ref().ok_or_else(||io::Error::other("No blocked prefill plan"))?.plan;
     let feed=block_feed(head,base);
-    let consumed=plan.encode_hybrid(&mut encoder,&model.bindings,model.position,tokens,feed.as_ref())?;
+    let consumed=plan.encode_hybrid(&mut encoder,&model.bindings,origin,tokens,feed.as_ref(),&replay)?;
     if consumed>=tokens.len() { return Err(io::Error::other("Empty hybrid prompt")); }
     for (offset,&id) in tokens[consumed..].iter().enumerate() {
-        let position=model.position+consumed+offset;
+        let position=origin+consumed+offset;
         feed_before(&mut encoder,&model.bindings,head,base,position,id)?;
         if select && position+1==end {
             model.dispatch.encode_greedy(&mut encoder,&model.bindings,position,id)?;

@@ -5,6 +5,7 @@ See [development](DEVELOPMENT.md) for the local test matrix. This private Rust p
 - [GGUF](src/gguf.rs) bounds metadata and tensor offsets. [The binder](src/qwen35.rs) checks every tensor against the text architecture.
 - [Model bindings](src/model_bindings.rs) turn a validated directory into upload ranges and a reusable workspace. [The session](src/native_model.rs) holds the device, command queue, weights, caches and recurrent state.
 - [Prefill](src/native_hybrid.rs) processes blocks of prompt tokens. [Decode](src/forward.rs) advances the sequence. [The Metal bridge](src/native_encoder.m) encodes the module's kernels on the device.
+- [Prefix plans](src/prefix.rs) choose which copies of the recurrent state a prompt takes and resumes from. [The session's half](src/native_prefix.rs) takes and restores them.
 - `NativeModel::hidden` runs the same prompt path and returns the final normalized hidden state in place of a token.
 - [Sampling](src/sample.rs) and [chat encoding](src/chat.rs) implement operations used with a resolved profile. The [fixtures](tests/fixtures/qwen35.rs) let contributors exercise the contract with synthetic directories.
 
@@ -12,7 +13,7 @@ The feature set in the [manifest](Cargo.toml) compiles tiled and split feed-forw
 
 The native model owns its wide prompt block selection and chunked reader. Its setters retain the same automatic width and reader selection for the default configuration. The [module controls](../plugin/README.md#model-local-tuning) provide explicit choices to each instance.
 
-Neighbouring blocks of an FP16 prompt share one FP16 expansion of each weight tensor. [The encoder](src/prefill_shared.rs) records the blocks and interleaves them, so outputs and state stay bit-equal. Up to four blocks share it, or eight in prompts of 90,000 tokens or more. `set_shared_prompt_blocks` fixes the count, and one turns sharing off. A [measurement](DEVELOPMENT.md#measure-shared-weight-expansions) compares both.
+Neighbouring blocks of an FP16 prompt share one FP16 expansion of each weight tensor. [The encoder](src/prefill_shared.rs) records the blocks and interleaves them, so outputs and state stay bit-equal. Up to four blocks share it, or eight in prompts of 90,000 tokens or more. With the prediction head and three prefix copies loaded, prompts of 7,169 to 32,000 tokens share between three and those from 90,000 on between six, which keeps the memory limit. `set_shared_prompt_blocks` fixes the count, and one turns sharing off. A [measurement](DEVELOPMENT.md#measure-shared-weight-expansions) compares both.
 
 The [adaptive prediction loop](src/mtp_session.rs) serves generation in the [native module](../plugin/README.md#multi-token-prediction). `stream_mtp` hands each verified token to a callback in order and stops when the callback returns false. `generate_mtp` collects the same tokens for the checks. The optional [four-draft measurement loop](src/fixed_mtp.rs) uses the existing verification and rollback primitives. The [prediction protocol](../../../../benchmarks/omnicoder-mtp.md#measure-four-token-proposals) specifies how it receives weights and accounts for proposals.
 

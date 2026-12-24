@@ -19,6 +19,31 @@ cargo test --locked --release --lib sampling_chat_format_matches_the_reference_e
 
 The remaining ignored tests target specific models, external fixtures and device conditions. Select each explicitly after checking its requirements. Keep the final newlines of text fixtures intact because token positions depend on every byte.
 
+## Check prompt prefixes
+
+The plan and the encoded blocks have unit tests that need no model. On an idle M5 Pro, set `LWIE_TEST_GGUF` to OmniCoder-9B Q8_0 and `LWIE_MTP_GGUF` to the [prediction head](../../../../benchmarks/omnicoder-mtp.md), then compare a resumed prompt with a whole one bit by bit.
+
+```sh
+cargo test --locked --release --lib a_resumed_prompt_leaves -- --ignored --test-threads=1 --nocapture
+```
+
+Measure the first token of a follow-up prompt through the SDK from the repository root. The arguments are the first prompt's length, the follow-up's length, the outputs and the number of mirrored pairs. Run `control` first: both arms then process whole prompts, and their difference is the noise. `sampled` replaces greedy decoding with the recommended sampler and a fixed seed. A load includes the prediction head beside the model, and `plain` leaves it out.
+
+```sh
+cargo run --release -p lwie --example prefix -- MODEL.gguf INPUT.json 10000 10500 64 10 control
+cargo run --release -p lwie --example prefix -- MODEL.gguf INPUT.json 10000 10500 64 10
+cargo run --release -p lwie --example prefix -- MODEL.gguf INPUT.json 10000 10500 64 10 sampled
+```
+
+Each arm prints four prompts. `cold` allocates the memory of the copies, `reset` drops them, `first` shares nothing and finds the memory in place, and `follow_up` extends `first`. The run fails when the arms differ in an ID or a byte. Repeat it with `1800 2600`, which crosses the block width and runs in full by design, and with `100000 100500`.
+
+The second example goes through the chat template. A conversation with separate system, query and prompt ends takes three copies. A tool result, a new query and another conversation with the same system text then resume from one copy each. An embedding drops the prefix, so the same conversation then runs in full and its next turn resumes again. It takes the pair count and the same modes, and `legacy` selects the legacy attention reader, which processes whole prompts when the head is loaded. It fails on a different output or an unexpected `cached_tokens`.
+
+```sh
+cargo run --release -p lwie --example prefix_chat -- MODEL.gguf 5
+cargo run --release -p lwie --example prefix_chat -- MODEL.gguf 1 legacy
+```
+
 ## Check the hidden state for embeddings
 
 Set `LWIE_TEST_GGUF` to OmniCoder-9B Q8_0 and `LWIE_MTP_GGUF` to its [prediction head](../plugin/README.md#multi-token-prediction). Run the three checks on an idle Apple M5 Pro.
@@ -66,7 +91,7 @@ Require exact token and score parity, cache invalidation across prefill, both se
 
 ## Measure shared weight expansions
 
-The FP16 prefill expands each tensor once for up to four neighbouring prompt blocks, or eight in prompts of 90,000 tokens or more. `set_shared_prompt_blocks(1)` expands the weights for every block. [SPLASH-02](../../../../.agents/investigations/splash-02.md) holds the measurements. Run these steps one at a time on an idle Apple M5 Pro. Set `LWIE_TEST_GGUF` to OmniCoder-9B Q8_0, and `IDS_10K` and `IDS_100K` to the ID arrays of the 10K and 100K code prompts.
+The FP16 prefill expands each tensor once for up to four neighbouring prompt blocks, or eight in prompts of 90,000 tokens or more. With the prediction head and three prefix copies loaded, prompts of 7,169 to 32,000 tokens share between three and those from 90,000 on between six, which keeps the memory limit. `set_shared_prompt_blocks(1)` expands the weights for every block. [SPLASH-02](../../../../.agents/investigations/splash-02.md) holds the measurements. Run these steps one at a time on an idle Apple M5 Pro. Set `LWIE_TEST_GGUF` to OmniCoder-9B Q8_0, and `IDS_10K` and `IDS_100K` to the ID arrays of the 10K and 100K code prompts.
 
 ```sh
 check=shared_prompt_blocks_report_outputs_and_prompt_time

@@ -227,6 +227,7 @@ class LocalService(unittest.TestCase):
         self.assertEqual(self.http('chat/completions', data)['choices'][0]['message']['content'], 'Hi é!')
         chunks = self.http('chat/completions', dict(data, stream=True, stream_options={'include_usage': True}))
         self.assertEqual(chunks[-1]['usage']['completion_tokens'], 4)
+        self.assertEqual(chunks[-1]['usage']['prompt_tokens_details'], {'cached_tokens': 0})
         self.assertEqual(chunks[0]['choices'][0]['delta']['role'], 'assistant')
         self.assertEqual(chunks[-2]['choices'][0]['finish_reason'], 'stop')
         self.assertEqual(''.join(c['choices'][0]['delta'].get('content', '') for c in chunks[:-1]), 'Hi é!')
@@ -259,6 +260,7 @@ class LocalService(unittest.TestCase):
         body = dict(model='first', prompt=[3, 5], max_tokens=32000)
         reply = self.http('completions', body)
         self.assertEqual(reply['usage']['completion_tokens'], 3)
+        self.assertEqual(reply['usage']['prompt_tokens_details'], {'cached_tokens': 1})
         self.assertEqual(reply['choices'][0]['finish_reason'], 'length')
         self.assertEqual(self.http('completions', dict(body, max_tokens=2))['usage']['completion_tokens'], 2)
         for stream in (False, True):

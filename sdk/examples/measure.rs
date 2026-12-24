@@ -18,7 +18,7 @@ fn main() -> Result<()> {
     let mut engine = Engine::discover()?;
     let info = engine.load(
         &args[0],
-        &json!({"temperature":0.0,"max_tokens":expected.len()}),
+        &json!({"temperature":0.0,"max_tokens":expected.len(),"prefix_snapshots":0}),
     )?;
     println!(
         "{}",
