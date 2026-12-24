@@ -57,7 +57,7 @@ mod device {
     use super::{source, Half};
     use crate::decode::Format;
     use crate::dense::Weights;
-    use crate::dense_product::{row_class, Choice, Shape, MOST_ROWS};
+    use crate::dense_product::{row_class, Choice, Rows, Shape, MOST_ROWS};
     use crate::metal::{Command, Device, Pipeline, View, HARDWARE};
     use crate::qwen4::{Mix, MIX_RANK, STREAMS, STREAM_WIDTH, WIDTH};
     use std::collections::HashMap;
@@ -147,14 +147,14 @@ mod device {
         }
 
         /// `mixed` takes 2,048 values for each row.
-        pub fn encode_up(&self, command: &mut Command, mix: &MixWeights, streams: &View, scratch: &Scratch, mixed: &View, rows: usize) {
+        pub fn encode_up(&self, command: &mut Command, mix: &MixWeights, streams: &View, scratch: &Scratch, mixed: Rows<'_>, rows: usize) {
             self.check(Half::Up, mix.up_shape, &mix.up, streams, rows);
             let (shape, width) = (mix.up_shape, WIDTH as usize);
-            assert!(rows * width * FLOAT <= mixed.length());
+            mixed.check(rows, width, FLOAT);
             command.dispatch(
                 &self.pipeline,
-                &[&mix.up, &scratch.low, streams, &mix.norm, &scratch.scales, mixed],
-                &[shape.inputs, shape.outputs, rows, shape.inputs, width].map(|value| value as u32),
+                &[&mix.up, &scratch.low, streams, &mix.norm, &scratch.scales, mixed.view],
+                &[shape.inputs, shape.outputs, rows, shape.inputs, mixed.stride].map(|value| value as u32),
                 // A group computes a fourth of its threads in values of the row.
                 width / (self.choice.simds * 32 / STREAMS as usize),
             );
@@ -213,7 +213,7 @@ mod device {
 
         /// The second half, over the same streams. `mixed` takes 2,048 values of
         /// f32 for each row.
-        pub fn encode_up(&self, command: &mut Command, mix: &MixWeights, streams: &View, scratch: &Scratch, mixed: &View, rows: usize) {
+        pub fn encode_up(&self, command: &mut Command, mix: &MixWeights, streams: &View, scratch: &Scratch, mixed: Rows<'_>, rows: usize) {
             self.kernel(Half::Up, mix.up_shape, rows).encode_up(command, mix, streams, scratch, mixed, rows);
         }
 

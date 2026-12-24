@@ -176,7 +176,7 @@ mod device {
 
     impl Rows<'_> {
         /// Panics when `rows` of `width` values are not in the view.
-        fn check(&self, rows: usize, width: usize, bytes: usize) {
+        pub(crate) fn check(&self, rows: usize, width: usize, bytes: usize) {
             assert!(self.stride >= width && self.stride.is_multiple_of(4), "Rows of {width} values have a stride of {}", self.stride);
             assert!(((rows - 1) * self.stride + width) * bytes <= self.view.length(), "{rows} rows are not in their view");
         }
