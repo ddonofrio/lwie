@@ -25,13 +25,13 @@ A process starts when the available memory covers the model, its lanes, the pred
 
 ## Reused values and control points
 
-The published llama.cpp values stay valid because the engine revision, the model, the prompts and the machine are the same. LWIE 0.0.1 runs again inside the new rounds at four points: 10K and 100K with one request, 50K with two, and 10K with eight. Each point runs with MTP off and on, and checks request time, prefill rate and generation rate on both visits.
+The published llama.cpp values are reused because the engine revision, the model, the prompts and the machine are the same. The control points check whether the machine still gives the same times. LWIE 0.0.1 runs again inside the new rounds at four points: 10K and 100K with one request, 50K with two, and 10K with eight. Each point runs with MTP off and on, and checks request time, prefill rate and generation rate on both visits.
 
-A control point passes within 3% of its published value with MTP off and 5% with MTP on. The wider MTP limit is a planning choice for its larger spread. When a point fails, the report says so in its opening, and the README keeps its current values. The next step is then to find the cause or to measure the reused arms again.
+A control point passes within 3% of its published value with MTP off and 5% with MTP on. The wider MTP limit is a planning choice for its larger spread. When a point fails, the report and the README state the size of the shift beside the values. This rule replaced the original one, which kept the README unchanged, after the results were known. The maintainer chose to publish the measured rounds.
 
 ## Repeated values
 
-The control points of the measured rounds failed, so the published values cannot carry the comparisons of prompt and request time. The [schedule](protocol/study.py) holds a second set of experiments for this case. One round runs stock llama.cpp and v0.0.1 at every compared point, with and without MTP, in 80 processes. The current version runs at the same four control points, under the same limits. These points check the conditions of the repeated round against its own measured rounds. Consecutive cases run their arms in opposite orders. This round has not run.
+The control points of the measured rounds failed, so part of the difference in prompt and request time may come from the machine. The [schedule](protocol/study.py) holds a second set of experiments for this case. One round runs stock llama.cpp and v0.0.1 at every compared point, with and without MTP, in 80 processes. The current version runs at the same four control points, under the same limits. These points check the conditions of the repeated round against its own measured rounds. Consecutive cases run their arms in opposite orders. This round has not run.
 
 ## Schedule
 

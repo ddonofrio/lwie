@@ -7,7 +7,7 @@ import tempfile
 from pathlib import Path
 
 from study import CANDIDATE, CONTROL_LIMITS, ID, PAST, ROUNDS, SERVED, STOCK, STUDIES, VISITS, Study
-from analyze import Index, generate, label, panels
+from analyze import CHECKED, Index, generate, label, panels
 from archive import pack, review, unpack
 from release import checksums, compress_records, inventory, restore_records
 from tools.metrics import require
@@ -157,6 +157,29 @@ def folded(root, specs, heading):
     return out
 
 
+def shift(summary, place):
+    """How far the machine moved from the published values, and what that does to the comparisons."""
+    moved = {m: [c["change"] for c in summary["controls"] if c["metric"] == m and not c["passed"]] for m in CHECKED}
+    require(all(c["measured"] for c in summary["controls"]), "Every control point measured")
+    require(not moved["generation_tps"] and moved["prefill_tps"] and min(moved["prefill_tps"]) > 0
+            and max(moved["total_ns"], default=-1) < 0, "A machine that only processes prompts faster")
+    was = summary["versions"][PAST]
+    text = (f"v{was} ran again beside the new version at four control points. It processed prompts up to "
+            f"{max(moved['prefill_tps']):.1%} faster than in its published study, and its requests took up to "
+            f"{-min(moved['total_ns'], default=0):.1%} less time. The cause is unknown. ")
+    if place == "readme":
+        return text + ("llama.cpp was not measured again, so part of LWIE's lead in prefill and request time may come "
+                       "from this change. Generation speed passed every check.")
+    return text + ("The llama.cpp values and the other v0.0.1 values are the published ones, so part of each gain in "
+                   "prefill and request time may come from this change. Generation speed passed every check.")
+
+
+def same_rounds(summary, case, metric):
+    """Fixed-depth MTP of both versions at a control point, measured in the same rounds."""
+    return [next(r["stats"][metric]["median"] for r in summary["results"] if r["source"] == "measured"
+                 and (r["case_id"], r["arm"], r["visit"]) == (case, arm + "-mtp", "first")) for arm in (PAST, CANDIDATE)]
+
+
 def takeaways(summary, index):
     now = label(summary, CANDIDATE)
     lines = ["## What the measurements show", "",
@@ -179,6 +202,12 @@ def takeaways(summary, index):
         x, y = (index.change("individual", case, SERVED, PAST, m) for m in ("total_ns", "generation_tps"))
         lines.append(f"- **{size(case)}, ordinary load against v0.0.1.** Request time changed by {percent(x)} and "
                      f"generation speed by {percent(y)}. [Every length](#compared-with-v001)")
+    a, b = same_rounds(summary, SWEEP[9], "generation_tps")
+    if b < a:
+        lines.append(f"- **{size(SWEEP[9])}, fixed-depth MTP against v0.0.1.** Generation is slower: {number(b)} tokens/s against "
+                     f"{number(a)} for v0.0.1 in the same rounds. The likely cause is that the current version leaves out the matrix "
+                     "attention reader when a prediction head is loaded, which keeps outputs equal to plain steps. No run isolates it. "
+                     "[Journal](../../../.agents/investigations/stock-02.md)")
     return lines + [""]
 
 
@@ -197,7 +226,7 @@ def report(root):
         f"**OmniCoder-9B Q8_0 on Apple M5 Pro.** This report repeats the [v0.0.1 study](../omnicoder-m5-pro-v2/report.md) on LWIE {now} and [compares it with v0.0.1](#compared-with-v001). It covers loaded, greedy requests through the public Rust SDK, with 1,024 output tokens per lane. Generated IDs and decoded bytes are checked against the stock llama.cpp reference. First use and native reset are reported separately.",
         "", "[Method](method.md) · [Reproduction](reproduce.md) · [Evidence](#evidence) · [Issue #57](https://github.com/ddonofrio/lwie/issues/57)", ""]
     if not good:
-        lines += ["**The control points moved.** At least one v0.0.1 control point fell outside its limit, so the published values and the new ones come from different conditions. Read every comparison below as unverified until the cause is known. [Control points](#control-points)", ""]
+        lines += [f"**Read the comparisons with this limit.** {shift(summary, 'report')} [Control points](#control-points)", ""]
     lines += takeaways(summary, index)
     lines += ["## Scope", "",
               f"The test host was a {head['hardware']['device']} with a 15-core Apple M5 Pro CPU, a 16-core GPU, 24 GiB of unified memory and {head['environment']['os']}. LWIE used {head['engines'][CANDIDATE]['compiler']}. Results apply to these frozen inputs, capacities, builds and dispatch settings.", ""]
@@ -272,7 +301,7 @@ def report(root):
     lines += ["### Control points", "",
               f"v0.0.1 ran again inside the same rounds. A point passes within {CONTROL_LIMITS[False]:.0%} of its published value with MTP off and {CONTROL_LIMITS[True]:.0%} with MTP on. "
               + ("Every point passed, so the published llama.cpp and v0.0.1 values stay comparable with the new ones." if good
-                 else "At least one point failed."), ""]
+                 else "The failed points all show a faster machine. The other points passed."), ""]
     names = dict(total_ns="Request time", prefill_tps="Prefill", generation_tps="Generation")
     rows = [[size(c["case_id"]), "on" if c["arm"].endswith("-mtp") else "off", VISIT_NAMES[c["visit"]], names[c["metric"]],
              number(c["published"] / (1e9 if c["metric"] == "total_ns" else 1)),
@@ -308,7 +337,6 @@ def changes(index, new, old):
 def front(root, where="benchmarks/results/omnicoder-m5-pro-v3"):
     """The Performance section of the repository README, from its heading to the next one."""
     summary = read(root / "data/results/summary.json")
-    require(summary["machine_unchanged"], "Published values confirmed by the control points")
     index = Index(summary)
     now, was = (summary["versions"][k] for k in (CANDIDATE, PAST))
     rev = {k: summary["revisions"][k] for k in (STOCK, CANDIDATE)}
@@ -325,7 +353,8 @@ def front(root, where="benchmarks/results/omnicoder-m5-pro-v3"):
     lines = ["## Performance", "",
              f"[Try a local model](#try-a-local-model) · [Full {now} report]({rep}) · [Data and reproduction](#benchmark-data-and-reproduction)", "",
              f"**OmniCoder-9B Q8_0 on Apple M5 Pro, 24 GiB.** With multi-token prediction (MTP) enabled in both engines, a 10K coding request took **{seconds(CANDIDATE + '-mtp')} s in LWIE** and **{seconds(STOCK + '-mtp')} s in llama.cpp** from prompt processing through response completion. With MTP and [eight concurrent 10K requests]({rep}#scalability), LWIE generated {number(eight[1])} tokens/s in total and llama.cpp {number(eight[0])}.", "",
-             f"The charts compare [LWIE {now} at {rev[CANDIDATE][:8]}](https://github.com/ddonofrio/lwie/commit/{rev[CANDIDATE]}) and [stock llama.cpp at {rev[STOCK][:8]}](https://github.com/ggml-org/llama.cpp/commit/{rev[STOCK]}) on the first request after loading. Each run used one sequence with 131,072 positions, a 10K–110K coding prompt and 1,024 greedy output tokens. Here, 1K means 1,000 formatted input tokens. LWIE points show the midpoint of {ROUNDS} rounds. The llama.cpp values were measured on {summary['published_dates'][0]}, with eight rounds at 10K and 20K and one at each longer prompt. [Control runs]({rep}#control-points) confirmed that the machine still reproduces that day's results.", ""]
+             f"The charts compare [LWIE {now} at {rev[CANDIDATE][:8]}](https://github.com/ddonofrio/lwie/commit/{rev[CANDIDATE]}) and [stock llama.cpp at {rev[STOCK][:8]}](https://github.com/ggml-org/llama.cpp/commit/{rev[STOCK]}) on the first request after loading. Each run used one sequence with 131,072 positions, a 10K–110K coding prompt and 1,024 greedy output tokens. Here, 1K means 1,000 formatted input tokens. LWIE points show the midpoint of {ROUNDS} rounds. The llama.cpp values were measured on {summary['published_dates'][0]}, with eight rounds at 10K and 20K and one at each longer prompt. " + (f"[Control runs]({rep}#control-points) confirmed that the machine still reproduces that day's results."
+                if summary["machine_unchanged"] else f"[Control runs]({rep}#control-points) found a difference. " + shift(summary, "readme")), ""]
     notes = {
         "prefill_tps": "Prefill measures how many input tokens the engine processes per second. The timer ends at synchronized logits in llama.cpp and at fused greedy selection in LWIE.",
         "generation_tps": "Generation starts at the first output token. Each response contributes 1,023 intervals between tokens.",

@@ -17,7 +17,7 @@ The prediction is a shorter request at every length for the ordinary load agains
 - [Method](../../benchmarks/results/omnicoder-m5-pro-v3/method.md) and [commands](../../benchmarks/results/omnicoder-m5-pro-v3/reproduce.md)
 - Development note: [preparation](../notes/2026-12-23-second-benchmark-study.md)
 - Parallel driver for later versions: [install.py](../../benchmarks/results/omnicoder-m5-pro-v3/parallel/install.py), written against the prefix reuse branch of pull request #33
-- [Preliminary report](../../benchmarks/results/omnicoder-m5-pro-v3/report.md) and [evidence](../../benchmarks/results/omnicoder-m5-pro-v3/data/evidence/release.json)
+- [Report](../../benchmarks/results/omnicoder-m5-pro-v3/report.md) and [evidence](../../benchmarks/results/omnicoder-m5-pro-v3/data/evidence/release.json)
 - **Missing.** llama.cpp and complete LWIE 0.0.1 values from the machine conditions of the new rounds.
 
 ## History
@@ -28,7 +28,8 @@ The prediction is a shorter request at every length for the ordinary load agains
 - 2026-12-24 · Both rounds completed at `c079d8c`: 110 processes, no exclusion and no failure. The 10K conversation with fixed-depth MTP diverges from stock, as in STOCK-01. Every other output matches.
 - 2026-12-24 · **The control points failed.** 13 of 48 checks of LWIE 0.0.1 lie outside their limit, all of them faster than published, in prefill (up to 10.7%) and in the request time that contains it. Every generation check passes. The cause is unknown. Published prefill and request times therefore favour the new version, and the comparisons that use them stay unverified.
 - 2026-12-24 · Fixed-depth MTP generates more slowly than in 0.0.1 at long context: 56.6 against 72.3 tokens/s at 100K, measured in the same rounds with equal draft counts. The likely cause is the reader change of [SPLASH-04](splash-04.md), which leaves out the matrix attention reader when a head is loaded to keep outputs equal to plain steps. No run isolates it.
+- 2026-12-24 · The maintainer chose to publish these rounds. The report and the README state the shift beside the comparisons. The repeat round is ready and has not run.
 
 ## Next step
 
-Measure llama.cpp and LWIE 0.0.1 again beside control points of the current version, or publish only the comparisons made inside the new rounds. A matrix reader equal to the chunked one bit for bit, the lead that SPLASH-04 names, could return the lost generation speed at long context.
+Measure llama.cpp and LWIE 0.0.1 again beside control points of the current version, when an exact comparison of prompt and request time is needed. A matrix reader equal to the chunked one bit for bit, the lead that SPLASH-04 names, could return the lost generation speed at long context.

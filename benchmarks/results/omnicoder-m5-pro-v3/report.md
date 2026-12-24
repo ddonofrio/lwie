@@ -4,7 +4,7 @@
 
 [Method](method.md) · [Reproduction](reproduce.md) · [Evidence](#evidence) · [Issue #57](https://github.com/ddonofrio/lwie/issues/57)
 
-**The control points moved.** At least one v0.0.1 control point fell outside its limit, so the published values and the new ones come from different conditions. Read every comparison below as unverified until the cause is known. [Control points](#control-points)
+**Read the comparisons with this limit.** v0.0.1 ran again beside the new version at four control points. It processed prompts up to 10.7% faster than in its published study, and its requests took up to 6.5% less time. The cause is unknown. The llama.cpp values and the other v0.0.1 values are the published ones, so part of each gain in prefill and request time may come from this change. Generation speed passed every check. [Control points](#control-points)
 
 ## What the measurements show
 
@@ -16,6 +16,7 @@ These results use the first visit of each loaded coding request with MTP enabled
 - **Eight concurrent 10K prompts.** Aggregate generation ran at 197.51 tokens/s in llama.cpp and 87.06 tokens/s in LWIE 0.5.0-alpha.
 - **10K × 1, ordinary load against v0.0.1.** Request time changed by -61.2% and generation speed by +288.5%. [Every length](#compared-with-v001)
 - **110K × 1, ordinary load against v0.0.1.** Request time changed by -25.7% and generation speed by +209.8%. [Every length](#compared-with-v001)
+- **100K × 1, fixed-depth MTP against v0.0.1.** Generation is slower: 56.58 tokens/s against 72.32 for v0.0.1 in the same rounds. The likely cause is that the current version leaves out the matrix attention reader when a prediction head is loaded, which keeps outputs equal to plain steps. No run isolates it. [Journal](../../../.agents/investigations/stock-02.md)
 
 ## Scope
 
@@ -721,7 +722,7 @@ At 10,000 input tokens and eight requests, LWIE 0.5.0-alpha · MTP gives 87.12 t
 
 ### Control points
 
-v0.0.1 ran again inside the same rounds. A point passes within 3% of its published value with MTP off and 5% with MTP on. At least one point failed.
+v0.0.1 ran again inside the same rounds. A point passes within 3% of its published value with MTP off and 5% with MTP on. The failed points all show a faster machine. The other points passed.
 
 | Input × lanes | MTP | Visit | Metric | Published | Measured | Change | Result |
 | --- | --- | --- | --- | ---: | ---: | ---: | ---: |

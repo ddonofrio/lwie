@@ -15,7 +15,7 @@ from unittest.mock import patch
 
 import run
 from analyze import Index, summarize_all
-from publish import replace_section
+from publish import replace_section, shift
 from rehearse import FASTER, SOURCES, build
 from study import (CANDIDATE, CONTROLS, PAST, REPEATED, ROUNDS, SERVED, SPARES, STOCK, STUDIES, Study, groups,
                    process_count, repeated, round_events)
@@ -219,6 +219,14 @@ class SlowMachine(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             summary, _ = summarize_all(build(Path(tmp), slow_controls=1.1), read(HOME / "schemas/figures-v1.json"))
         self.assertFalse(summary["machine_unchanged"])
+        with self.assertRaisesRegex(ValueError, "only processes prompts faster"):
+            shift(summary, "readme")
+
+    def test_published_report_states_the_measured_shift(self):
+        series = ROOT / "benchmarks/results/omnicoder-m5-pro-v3"
+        summary = read(series / "data/results/summary.json")
+        self.assertIn(shift(summary, "report"), (series / "report.md").read_text(encoding="utf-8"))
+        self.assertIn(shift(summary, "readme"), (ROOT / "README.md").read_text(encoding="utf-8"))
 
 
 class ParallelDriver(unittest.TestCase):
