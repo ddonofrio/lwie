@@ -69,8 +69,7 @@ pub struct Choice {
     /// need room for 16.
     pub direct: bool,
     /// How a lane loads arranged codes: 0 four at a time, 1 a run at once, 2 the
-    /// next run while it multiplies this one, 3 four at a time with the rows in
-    /// threadgroup memory.
+    /// next run while it multiplies this one.
     pub ahead: u8,
 }
 
@@ -98,10 +97,7 @@ impl Choice {
 
     /// Whether the sums of the parts fit the 32 KiB of a threadgroup.
     pub fn fits(&self, rows: usize) -> bool {
-        let sums = if self.parts == 1 { 0 } else { self.simds * 32 * rows * size_of::<f32>() };
-        // Rows of 2,048 inputs, and the sums of a kernel for Q5_K.
-        let held = if self.ahead == 3 { rows * (8 << 10) + rows * 256 } else { 0 };
-        sums + held <= 32 << 10
+        self.parts == 1 || self.simds * 32 * rows * size_of::<f32>() <= 32 << 10
     }
 
     /// Outputs that a threadgroup computes.
@@ -115,7 +111,7 @@ impl Choice {
             && shape.inputs.is_multiple_of(256) && self.parts <= shape.inputs / 64
             && (!self.matrix || self.parts <= self.simds)
             && (!self.direct || self.matrix && self.rounded)
-            && (self.ahead == 0 || self.ahead <= 3 && (self.ahead < 3 || shape.inputs <= 2048) && self.tiles && !self.matrix && !matches!(shape.format, Format::F32 | Format::BF16))
+            && (self.ahead == 0 || self.ahead <= 2 && self.tiles && !self.matrix && !matches!(shape.format, Format::F32 | Format::BF16))
             && arrange::supported(shape.format)
             && (self.tiles || !matches!(shape.format, Format::Q5_K | Format::Q6_K))
             && (shape.format != Format::Q5_K || shape.inputs <= 2048)

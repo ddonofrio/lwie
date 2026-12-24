@@ -72,8 +72,8 @@ enum Arm {
     Own(Choice),
     /// Reads the head in the order of its product.
     Tiles,
-    /// The bytes of the head taken for a matrix of rows of so many inputs.
-    Narrow(Choice, usize),
+    /// The bytes of the head taken for a matrix of another format or size.
+    Taken(Choice, Format, usize),
 }
 
 impl Arm {
@@ -83,14 +83,14 @@ impl Arm {
             Self::Best => "best".into(),
             Self::Again => "again".into(),
             Self::Tiles => "read-tiles".into(),
-            Self::Narrow(choice, inputs) => format!("{}-of-{inputs}", Self::Own(choice).name()),
+            Self::Taken(choice, format, inputs) => format!("{}-of-{format:?}-{inputs}", Self::Own(choice).name()),
             Self::Own(choice) => {
                 let kind = if choice.matrix { "matrix" } else { "lanes" };
                 let mut name = format!("{kind}-{}-{}", choice.simds, choice.parts);
                 for (on, suffix) in [(choice.spread, "-spread"), (choice.rounded, "-bf16"), (choice.direct, "-direct"), (!choice.tiles, "-file")] {
                     name += if on { suffix } else { "" };
                 }
-                name += ["", "-whole", "-ahead", "-held"][choice.ahead as usize];
+                name += ["", "-whole", "-ahead"][choice.ahead as usize];
                 name
             }
         }
@@ -162,12 +162,12 @@ impl Bench<'_> {
                     command.dispatch(&self.read_tiles, &[self.arranged.view(tensor)?, &place], &[0], tensor.bytes as usize / HEAD_TILE);
                     continue;
                 }
-                Arm::Narrow(choice, inputs) => {
-                    let shape = Shape { inputs, outputs: shape.outputs * shape.inputs / inputs, ..shape };
+                Arm::Taken(choice, format, inputs) => {
+                    let shape = taken(shape, format, inputs);
                     let output = Rows { view: &self.narrow, stride: shape.outputs };
                     let input = Rows { view: &self.rows, stride: inputs };
-                    self.kernels[&(choice, shape.format, rows)]
-                        .encode(&mut command, shape, self.arranged.view(tensor)?, input, output, None, rows);
+                    let matrix = self.arranged.view(tensor)?.part(0, shape.bytes())?;
+                    self.kernels[&(choice, format, rows)].encode(&mut command, shape, &matrix, input, output, None, rows);
                     continue;
                 }
                 Arm::Best | Arm::Again => Choice::new(shape, rows),
@@ -233,7 +233,7 @@ fn choices(shape: Shape) -> Vec<Choice> {
                 (false, false, false, true), (false, false, false, false), (false, true, false, true),
                 (true, false, false, true), (true, true, false, true), (true, true, true, true), (true, false, false, false),
             ] {
-                for ahead in [0, 2, 3] {
+                for ahead in [0, 1, 2] {
                     let choice = Choice { tiles, matrix, simds, parts, spread, rounded, direct, ahead };
                     if choice.valid(shape) && !(spread && parts == 1) && (ahead == 0 || !rounded) {
                         all.push(choice);
@@ -243,6 +243,12 @@ fn choices(shape: Shape) -> Vec<Choice> {
         }
     }
     all
+}
+
+/// The largest matrix of whole tiles in the bytes of another.
+fn taken(from: Shape, format: Format, inputs: usize) -> Shape {
+    let row = Shape { format, inputs, outputs: 1 }.bytes();
+    Shape { format, inputs, outputs: from.bytes() / row / 32 * 32 }
 }
 
 fn print(name: &str, bytes: f64, rows: usize, chain: bool, arms: &[Arm], times: Vec<Vec<f64>>) {
@@ -261,10 +267,11 @@ fn print(name: &str, bytes: f64, rows: usize, chain: bool, arms: &[Arm], times: 
 
 pub fn main() -> Result<(), Box<dyn Error>> {
     let arguments: Vec<_> = std::env::args().skip(1).collect();
-    let (path, mode, rounds) = match arguments.as_slice() {
-        [path, mode] => (path, mode.as_str(), None),
-        [path, mode, rounds] => (path, mode.as_str(), Some(rounds.parse::<usize>()?)),
-        _ => return Err("Pass the first file of the model, a mode and optionally the rounds. Modes: screen, chain, time, head".into()),
+    let (path, mode, rounds, only) = match arguments.as_slice() {
+        [path, mode] => (path, mode.as_str(), None, ""),
+        [path, mode, rounds] => (path, mode.as_str(), Some(rounds.parse::<usize>()?), ""),
+        [path, mode, rounds, only] => (path, mode.as_str(), Some(rounds.parse::<usize>()?), only.as_str()),
+        _ => return Err("Pass the first file of the model, a mode and optionally the rounds and the start of the names of the matrices. Modes: screen, chain, time, head".into()),
     };
     if !matches!(mode, "screen" | "chain" | "time" | "head") || rounds == Some(0) {
         return Err("The modes are screen, chain, time and head, with at least one round".into());
@@ -319,7 +326,7 @@ pub fn main() -> Result<(), Box<dyn Error>> {
     if matches!(mode, "screen" | "chain") {
         // In a chain only the choices over rows of f32, which the module can take.
         let chain = mode == "chain";
-        for (shape, set) in &families {
+        for (shape, set) in families.iter().filter(|(shape, _)| name(*shape).starts_with(only)) {
             let mut choices = choices(*shape);
             if chain {
                 choices.retain(|choice| choice.tiles && !choice.rounded);
@@ -345,18 +352,19 @@ pub fn main() -> Result<(), Box<dyn Error>> {
         for rows in [1, 2] {
             bench.compile(&[(head, Choice::new(head, rows), rows)])?;
             let mut arms = vec![Arm::Best, Arm::Again, Arm::Read, Arm::Tiles];
-            let own = [(4, 4, false), (8, 8, true), (8, 16, false), (8, 16, true), (32, 16, true)]
+            let own = [(4, 4, false), (8, 8, true), (8, 16, true)]
                 .into_iter()
-                .flat_map(|(simds, parts, spread)| [0, 2, 3].map(|ahead| Choice { ahead, ..lanes(simds, parts, spread) }))
+                .flat_map(|(simds, parts, spread)| [0, 2].map(|ahead| Choice { ahead, ..lanes(simds, parts, spread) }))
                 .filter(|choice| choice.fits(rows));
             for choice in own {
                 bench.compile(&[(head, choice, rows)])?;
                 arms.push(Arm::Own(choice));
             }
-            for (inputs, parts) in [(256, 2), (256, 4), (512, 4), (1024, 4), (2048, 4)] {
-                let choice = lanes(4, parts, false);
-                bench.compile(&[(head, choice, rows)])?;
-                arms.push(Arm::Narrow(choice, inputs));
+            // Tells what the format costs from what the place of the bytes costs.
+            for (format, inputs) in [(Format::Q8_0, 2048), (Format::Q8_0, 4096), (Format::Q5_K, 2048), (Format::Q6_K, 256), (Format::BF16, 2048)] {
+                let choice = lanes(4, 4, false);
+                bench.compile(&[(taken(head, format, inputs), choice, rows)])?;
+                arms.push(Arm::Taken(choice, format, inputs));
             }
             let times = bench.rounds(&set, &arms, rows, false, rounds.unwrap_or(32))?;
             print(&name(head), bench.bytes(&set), rows, false, &arms, times);
