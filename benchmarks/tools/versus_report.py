@@ -418,8 +418,9 @@ def deep(cells):
                 continue
             worse = pair[0] < pair[1] if metric == "tok_s" else pair[0] > pair[1]
             digits = METRICS[metric][1]
-            proof = {"no difference shown": "The noise is larger than the difference", "not decided": "Too few processes for an interval"}.get(one["verdict"], "The interval leaves zero out")
-            text.append(f"- `{prompt}`, {words}: **LWIE is {'slower' if worse else 'not slower'}**, {number(pair[0], digits)} against {number(pair[1], digits)}. {proof}.")
+            shown = one["verdict"] not in ("no difference shown", "not decided")
+            words_for = f"**LWIE is {'slower' if worse else 'faster'}**" if shown else f"LWIE's median is {'worse' if worse else 'not worse'}, and the visits show no difference"
+            text.append(f"- `{prompt}`, {words}: {words_for}, {number(pair[0], digits)} against {number(pair[1], digits)}.")
     return text or ["Not measured."]
 
 
@@ -428,7 +429,7 @@ def write(found, title, warning=None):
     text = [f"# {title}", ""]
     if warning:
         text += [f"**{warning}**", ""]
-    text += [f"**The version {MARK[found['result']]}{'' if found['result'] is None else ' the acceptance'}.**", ""]
+    text += ["**The acceptance is not decided.**" if found["result"] is None else f"**The version {MARK[found['result']]} the acceptance.**", ""]
     text += table(["Goal", "Result", "What decided it"], [[goal, f"**{MARK[mark]}**", "<br>".join(notes)] for goal, (mark, notes) in found["goals"].items()])
     text += ["", "## How to read the figures", "",
              "A cell gives the median over the visits, their range in parentheses and their number. A difference is the median of LWIE less that of Splash, with a 95% interval in parentheses.",

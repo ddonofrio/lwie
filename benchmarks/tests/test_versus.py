@@ -131,6 +131,8 @@ class Acceptance(unittest.TestCase):
         text = versus_report.write(found, "T")
         self.assertIn("passes the acceptance", text)
         self.assertIn("`code-32k`, generation rate: **LWIE is slower**", text)
+        close = judge(session({"splash": 100, "lwie": 110}) + deep({"splash": 100, "lwie": 99.9}))
+        self.assertIn("generation rate: LWIE's median is worse, and the visits show no difference", versus_report.write(close, "T"))
 
     def test_a_slower_engine_fails(self):
         found = judge(session({"splash": 110, "lwie": 100}))

@@ -15,6 +15,6 @@
 
 [The tests](../../benchmarks/tests/test_versus.py) run both stages against stand-ins that listen on real sockets, and stop a run for a small store and for a repeated seed. The runner also loaded the test module in the real `lwied` on Linux and read a reply. The report calls equal engines different in at most 5 of 100 simulated sessions.
 
-DRYRUN
+**Dry run, no result about LWIE.** On Linux a stand-in for `lwied` answered all 521 visits of the plan, its warm-ups and its checks at 95 tokens/s, with replies of 32 tokens. Splash's side were the 512 main visits and 9 long ones recorded for issue #42, reduced on the Mac to one line each. The report came out whole and says that the version fails, on each of the four prompts. For Splash it gives the medians, ranges, intervals and corrected cycles that the baseline publishes, from the same visits by other code.
 
 Open: every run on the Mac, in [QWEN4-47](../investigations/qwen4-47.md). The bets wait for their tickets.

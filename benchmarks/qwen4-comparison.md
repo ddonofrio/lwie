@@ -13,6 +13,8 @@ This protocol decides whether the first version meets its goal: faster than Spla
 
 That gives 64 visits to each short prompt and series, and three to each long prompt, in each engine. A reply has 1,024 tokens. Every process starts with a warm-up visit, which is kept and not counted. Series L uses the launch defaults, G sets temperature 0, and D is G after a long prompt.
 
+**Time on the Mac, an estimate: about four and a quarter hours.** The baseline's 512 short visits took about 1 hour and 40 minutes with reloads, so `main` takes about 3 hours and 20 minutes at Splash's speed in both engines. `depth` takes about 30 minutes and the six fidelity dumps about 25. A slower LWIE adds its share.
+
 ## Checks before a series
 
 The run stops with a reason if one of these does not hold.
