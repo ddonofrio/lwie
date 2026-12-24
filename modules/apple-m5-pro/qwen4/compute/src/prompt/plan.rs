@@ -18,7 +18,7 @@ pub const ATTENTION_BATCH: usize = 32 << 20;
 /// about the same rows in each. All but the last have a multiple of 64.
 pub fn chunks(rows: usize, width: usize) -> Vec<Range<usize>> {
     let count = rows.div_ceil(width).max(1);
-    let size = rows.div_ceil(count).next_multiple_of(64);
+    let size = rows.div_ceil(count).next_multiple_of(64).max(64);
     (0..rows).step_by(size).map(|first| first..rows.min(first + size)).collect()
 }
 

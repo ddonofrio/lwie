@@ -128,5 +128,5 @@ Entries dated before 23 December 2026 were backfilled from the repository at `ea
 | [QWEN4-38](qwen4-38.md) | Do the head, the best 20 and the sampler fit in the time Splash's head takes? | Open | Qwen4-35B-A3B UD-IQ4_XS, isolated kernels |
 | [QWEN4-39](qwen4-39.md) | Does the plain step give Splash's predictions, and in what time? | Open | Qwen4-35B-A3B UD-IQ4_XS on Apple M5 Pro, one token a pass |
 | [QWEN4-36](qwen4-36.md) | Can the device run the expert step without waiting for the host? | Open | Expert step of Qwen4-35B-A3B, 40 blocks as a chain |
-| [QWEN4-43](qwen4-43.md) | Can LWIE read a prompt as fast as Splash? | Open | Qwen4-35B-A3B UD-IQ4_XS on Apple M5 Pro, one prompt, up to 2,051 attended tokens |
+| [QWEN4-43](qwen4-43.md) | Can LWIE read a prompt as fast as Splash? | Open | Qwen4-35B-A3B UD-IQ4_XS on Apple M5 Pro, one prompt |
 | [QWEN4-44](qwen4-44.md) | What does a pass pay to choose 512 blocks in a long context? | Open | Qwen4-35B-A3B on Apple M5 Pro, 2,052 to 131,072 tokens |

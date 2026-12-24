@@ -8,6 +8,16 @@
 - **The experts of a block run in parts.** The first part has the experts of the store and those already read. Each later one has as many as a room holds, and the host fills the next room while the device computes.
 - **The last block stores its keys and values and stops**, because nothing reads its rows. A pass that has to score its rows runs it whole.
 
-## Validation and open work
+- **A list of blocks is gathered, not masked.** Past 2,051 tokens each row reads 512 blocks of its own. Scores for the whole history with a mask would need no gather, but their cost grows with the context. At twice the attended tokens they already cost twice the products. This arm was not built.
+- **N-gram rows are read in the order of the file.** Rows in one block of 4,096 bytes then cost one read. `Reads::sorted` keeps the other order for the measurement.
+- **Priming reads from the SSD.** The issue hopes for experts that are in a room anyway. A swap inside the pass needs the routes on the host before the room is free again. The plain read shows first whether priming pays at all.
 
-Nothing has run on the device yet.
+## Validation
+
+Nothing has run on the Mac yet. The device code ran on Linux in an emulator that compiles the Metal source as C++ and replaces the bridge. It checks results, missing barriers and missing waits. It says nothing about speed and does not replace the Mac.
+
+On the small made model of four blocks, 150 tokens in chunks of 64 leave rows, scores and captured rows within 1.1% (root mean square) of the scalar reference, and plain steps after the prompt go on within 0.8% of plain steps from the start. The comparison leaves out tokens whose eighth and ninth expert score within 1% of the best, because rounding decides those on every route. The test passes too when commands run late and when the dispatches between two barriers run in reverse.
+
+## Open work
+
+The stage checks, the fidelity gate and every time in [QWEN4-43](../investigations/qwen4-43.md) need the Mac mini.

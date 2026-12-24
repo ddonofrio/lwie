@@ -8,6 +8,7 @@ use crate::gguf::Directory;
 use crate::qwen4::{Ngram, NGRAM_HEADS, NGRAM_SIZE, NGRAM_WIDTH};
 use std::fs::File;
 use std::io;
+use std::ops::Range;
 use std::os::unix::fs::FileExt;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{mpsc, Arc};
@@ -79,13 +80,16 @@ pub struct Reads {
     pub block: usize,
     /// Whether reads go through the system's file cache.
     pub file_cache: bool,
+    /// Whether a fetch takes its rows in the order of the file. Those that start
+    /// in the same block then cost one read.
+    pub sorted: bool,
 }
 
 pub const MOST_BLOCK: usize = 16_384;
 
 impl Default for Reads {
     fn default() -> Self {
-        Self { readers: 16, block: 4096, file_cache: false }
+        Self { readers: 16, block: 4096, file_cache: false, sorted: true }
     }
 }
 
@@ -131,7 +135,7 @@ impl RowStore {
         };
         let file = open().map_err(|error: io::Error| io::Error::new(error.kind(), format!("{}: {error}", path.display())))?;
         let table = Table { file, start: ngram.table.offset, block: reads.block as u64 };
-        Ok(Self { hash, cache: Cache::new(cache_bytes), readers: Readers::new(table, reads.readers)? })
+        Ok(Self { hash, cache: Cache::new(cache_bytes), readers: Readers::new(table, reads)? })
     }
 
     /// The table rows of a token, one for each head.
@@ -240,14 +244,19 @@ impl Blocks {
 }
 
 impl Table {
-    fn read(&self, row: u64, blocks: &mut Blocks) -> io::Result<Row> {
-        let start = self.start + row * ROW_BYTES as u64;
-        let from = start / self.block * self.block;
-        let skip = (start - from) as usize;
-        let length = (skip + ROW_BYTES).next_multiple_of(self.block as usize);
+    fn block_of(&self, row: u64) -> u64 {
+        (self.start + row * ROW_BYTES as u64) / self.block
+    }
+
+    /// Reads rows that start in the same block, in the order of the file.
+    fn read(&self, rows: &[(u64, usize)], blocks: &mut Blocks, found: &mut Vec<(usize, Row)>) -> io::Result<()> {
+        let from = self.block_of(rows[0].0) * self.block;
+        let skip = |row: u64| (self.start + row * ROW_BYTES as u64 - from) as usize;
+        let end = skip(rows[rows.len() - 1].0) + ROW_BYTES;
+        let length = end.next_multiple_of(self.block as usize);
         // The last block of the file can be short.
         let mut held = 0;
-        while held < skip + ROW_BYTES {
+        while held < end {
             match self.file.read_at(&mut blocks.0[held..length], from + held as u64) {
                 Ok(0) => return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "The n-gram table ends early")),
                 Ok(bytes) => held += bytes,
@@ -255,29 +264,48 @@ impl Table {
                 Err(error) => return Err(error),
             }
         }
-        Ok(blocks.0[skip..][..ROW_BYTES].try_into().expect("a row has this length"))
+        found.extend(rows.iter().map(|&(row, place)| {
+            (place, blocks.0[skip(row)..][..ROW_BYTES].try_into().expect("a row has this length"))
+        }));
+        Ok(())
     }
 }
 
 /// What a thread read, with the place of each row in its batch.
 type Found = io::Result<Vec<(usize, Row)>>;
 
-/// The rows of one fetch, which the threads take one by one.
+/// The rows of one fetch with their places in it. The threads take a run after another.
 #[derive(Debug)]
 struct Batch {
-    rows: Vec<u64>,
+    rows: Vec<(u64, usize)>,
+    /// Rows that one read brings.
+    runs: Vec<Range<usize>>,
     next: AtomicUsize,
 }
 
 impl Batch {
-    /// Reads until no row is left. An error leaves none for the other threads.
+    fn new(rows: Vec<u64>, table: &Table, sorted: bool) -> Self {
+        let mut rows: Vec<_> = rows.into_iter().zip(0..).collect();
+        let mut runs: Vec<Range<usize>> = Vec::new();
+        if sorted {
+            rows.sort_unstable();
+        }
+        for (index, &(row, _)) in rows.iter().enumerate() {
+            match runs.last_mut() {
+                Some(run) if sorted && table.block_of(rows[run.start].0) == table.block_of(row) => run.end = index + 1,
+                _ => runs.push(index..index + 1),
+            }
+        }
+        Self { rows, runs, next: AtomicUsize::new(0) }
+    }
+
+    /// Reads until no run is left. An error leaves none for the other threads.
     fn work(&self, table: &Table, blocks: &mut Blocks) -> Found {
         let mut found = Vec::new();
         loop {
-            let place = self.next.fetch_add(1, Ordering::Relaxed);
-            let Some(&row) = self.rows.get(place) else { return Ok(found) };
-            let row = table.read(row, blocks).inspect_err(|_| self.next.store(self.rows.len(), Ordering::Relaxed))?;
-            found.push((place, row));
+            let Some(run) = self.runs.get(self.next.fetch_add(1, Ordering::Relaxed)) else { return Ok(found) };
+            table.read(&self.rows[run.clone()], blocks, &mut found)
+                .inspect_err(|_| self.next.store(self.runs.len(), Ordering::Relaxed))?;
         }
     }
 }
@@ -286,6 +314,7 @@ impl Batch {
 #[derive(Debug)]
 struct Readers {
     table: Arc<Table>,
+    sorted: bool,
     blocks: Box<Blocks>,
     helpers: Vec<(mpsc::Sender<Work>, JoinHandle<()>)>,
 }
@@ -294,9 +323,9 @@ struct Readers {
 type Work = (Arc<Batch>, mpsc::Sender<Found>);
 
 impl Readers {
-    fn new(table: Table, count: usize) -> io::Result<Self> {
+    fn new(table: Table, reads: Reads) -> io::Result<Self> {
         let table = Arc::new(table);
-        let helpers = (1..count).map(|index| {
+        let helpers = (1..reads.readers).map(|index| {
             let (sender, batches) = mpsc::channel::<Work>();
             let table = table.clone();
             let run = move || {
@@ -308,7 +337,7 @@ impl Readers {
             };
             Ok((sender, thread::Builder::new().name(format!("ngram-{index}")).spawn(run)?))
         }).collect::<io::Result<_>>()?;
-        Ok(Self { table, blocks: Blocks::new(), helpers })
+        Ok(Self { table, sorted: reads.sorted, blocks: Blocks::new(), helpers })
     }
 
     /// Reads every row and shows each one with its place in `rows`.
@@ -318,16 +347,16 @@ impl Readers {
             return Ok(());
         }
         let (sender, found) = mpsc::channel();
-        let batch = Arc::new(Batch { rows, next: AtomicUsize::new(0) });
+        let batch = Arc::new(Batch::new(rows, &self.table, self.sorted));
         // The calling thread reads too.
-        for (helper, _) in self.helpers.iter().take(count - 1) {
+        for (helper, _) in self.helpers.iter().take(batch.runs.len() - 1) {
             // The others read the rows of a thread that is gone.
             let _ = helper.send((batch.clone(), sender.clone()));
         }
         let _ = sender.send(batch.work(&self.table, &mut self.blocks));
         // The channel closes with the last thread that still reads.
         drop(sender);
-        // A thread that wakes late finds no row left. The fetch does not wait for it.
+        // A thread that wakes late finds no run left. The fetch does not wait for it.
         let mut left = count;
         while left > 0 {
             let read = found.recv().map_err(|_| io::Error::other("A reader of the n-gram table ended early"))??;

@@ -23,9 +23,13 @@ pub fn reads(directory: &Directory, ngram: &Ngram<'_>) -> Result<(), Box<dyn Err
     let mut arms = Vec::new();
     for readers in [8, 16, 32] {
         for block in [1, 4096, 16_384] {
-            arms.push(Reads { readers, block, file_cache: false });
+            arms.push(Reads { readers, block, file_cache: false, sorted: true });
         }
-        arms.push(Reads { readers, block: 1, file_cache: true });
+        arms.push(Reads { readers, block: 1, file_cache: true, sorted: true });
+    }
+    // In the order of the tokens, and with more readers for the many rows of a prompt.
+    for (readers, sorted) in [(16, false), (32, false), (64, false), (64, true)] {
+        arms.push(Reads { readers, block: 4096, file_cache: false, sorted });
     }
     // Random tokens from the clock, so that a second run reads other rows.
     let mut state = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_nanos() as u64 | 1;
@@ -39,9 +43,9 @@ pub fn reads(directory: &Directory, ngram: &Ngram<'_>) -> Result<(), Box<dyn Err
     println!("Microseconds of a fetch: median, 95th percentile and largest of {ROUNDS}.");
     println!("Cold reads all 16 rows of each token. Again asks a new store for the same rows.");
     println!("Warm finds them in the store's cache.\n");
-    println!("{:>7} {:>7} {:>6} {:>7}   {:<29}   {:<29}   {:<29}", "readers", "block", "cache", "tokens", "cold", "again", "warm");
-    let mut output = vec![0; 2048 * TOKEN_BYTES];
-    for (tokens, rounds) in [(1, ROUNDS), (4, ROUNDS), (8, ROUNDS), (16, ROUNDS), (2048, 5)] {
+    println!("{:>7} {:>7} {:>6} {:>6} {:>7}   {:<29}   {:<29}   {:<29}", "readers", "block", "cache", "sorted", "tokens", "cold", "again", "warm");
+    let mut output = vec![0; 8192 * TOKEN_BYTES];
+    for (tokens, rounds) in [(1, ROUNDS), (4, ROUNDS), (8, ROUNDS), (16, ROUNDS), (2048, 5), (8192, 5)] {
         let open = || arms.iter().map(|&arm| RowStore::open(directory, ngram, 64 << 20, arm)).collect::<io::Result<Vec<_>>>();
         let (mut stores, mut others) = (open()?, open()?);
         let mut times = vec![[const { Vec::new() }; 3]; arms.len()];
@@ -58,7 +62,8 @@ pub fn reads(directory: &Directory, ngram: &Ngram<'_>) -> Result<(), Box<dyn Err
         }
         for (arm, [cold, again, warm]) in arms.iter().zip(times) {
             let cache = if arm.file_cache { "yes" } else { "no" };
-            println!("{:>7} {:>7} {cache:>6} {tokens:>7}   {}   {}   {}", arm.readers, arm.block, summary(cold), summary(again), summary(warm));
+            let sorted = if arm.sorted { "yes" } else { "no" };
+            println!("{:>7} {:>7} {cache:>6} {sorted:>6} {tokens:>7}   {}   {}   {}", arm.readers, arm.block, summary(cold), summary(again), summary(warm));
         }
     }
     Ok(())

@@ -3,7 +3,7 @@
 //! A prompt is cut into chunks, and up to four chunks form a group. Each block
 //! runs over all the chunks of a group before the next block starts. So a matrix
 //! is decoded once for many rows, and an expert that is not in the store is read
-//! once for the group. `../../prompt.md` explains the pass.
+//! once for the group. `../../../prompt-pass.md` explains the pass.
 //!
 //! The experts of a block that are absent run from the memory that the SSD filled,
 //! in the order of the file. They take no slot, so a prompt leaves the store as it is.
@@ -37,11 +37,14 @@ pub struct Options {
     pub borrow: bool,
     /// Tokens at the end of the prompt whose captured rows `Prompt::window` has.
     pub window: usize,
+    /// Tokens at the end of the prompt whose experts then enter the store, read
+    /// from the SSD. They replace those used longest ago. 0 leaves the store alone.
+    pub prime: usize,
 }
 
 impl Default for Options {
     fn default() -> Self {
-        Self { width: 2048, group: 4, sets: 4, rooms: 3, ahead_from: 512, borrow: true, window: 2048 }
+        Self { width: 2048, group: 4, sets: 4, rooms: 3, ahead_from: 512, borrow: true, window: 2048, prime: 0 }
     }
 }
 

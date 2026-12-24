@@ -168,6 +168,23 @@ cargo run --release --locked --example attention_time -- 6 1000 2000 4000 8000 3
 
 [The tests of the choice](tests/choice.rs) leave out a full context, which allocates 1.5 GB. Run it on the Mac mini with `cargo test --release --locked --test choice -- --ignored`.
 
+## Run the prompt pass
+
+[The tests](tests/prompt.rs) need the matrix units of the M5 and pass without a check on another chip. The example of the plain step runs the real model. Its file of sequences needs a text as long as the longest prompt.
+
+```sh
+cargo run --release --locked --example plain_step -- MODEL-00001-of-00002.gguf score sequences.txt NEW-FOLDER --chunks --prompts 49,38,42,43 --against REFERENCE-FOLDER
+cargo run --release --locked --example plain_step -- MODEL-00001-of-00002.gguf prompt long.txt --tokens 1000,8000,32000,100000 --context 100352 > prompt.tsv
+cargo run --release --locked --example plain_step -- MODEL-00001-of-00002.gguf prompt long.txt --tokens 8000 --arms best,again,width-1024,width-4096 --context 8192 > arms.tsv
+cargo run --release --locked --example plain_step -- MODEL-00001-of-00002.gguf prime sequences.txt > prime.tsv
+```
+
+`score --chunks` writes the same folder as `score`, so [the fidelity protocol](../../../../benchmarks/qwen4-fidelity.md) can compare the two routes. `prompt` prints a line for each prompt and arm. `span` goes from the first command to the end of the last, `busy` is the part of it with a command, and `waiting` is the time in which the host had nothing to encode until experts, routes or n-gram rows came. `GB read` counts experts and n-gram blocks. A route of `pass` means that the prompt pass itself scored the last token, because a step reads at most 2,051 tokens so far.
+
+`prime` compares how many of the last tokens leave their experts in the store. Every arm goes on over the text itself, so all of them run the same tokens.
+
+`ngram_times reads` times the fetch of 2,048 and of 8,192 tokens with the rows in the order of the file and in that of the text, and `reads-busy` does it beside reads of experts.
+
 ## Measure the memory plan
 
 [The hold](examples/hold_memory/main.rs) loads the model, allocates every part of the plan, fills the expert store from the file and reads it on the device once a second. It prints the footprint, the memory pressure and the swap, and stops when swap grows or the footprint passes the plan.

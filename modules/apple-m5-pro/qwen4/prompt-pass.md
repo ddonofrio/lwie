@@ -1,0 +1,55 @@
+# The prompt pass
+
+The prompt pass reads many tokens of a prompt at once and leaves a session as if each token had been [a plain step](plain-step.md). [The options and the plan](compute/src/prompt/mod.rs) are portable, [the pass](compute/src/engine/device/prompt.rs) runs on the device, and [its tests](compute/tests/prompt.rs) compare it with the scalar reference and with plain steps on a small made model. No prompt has run on the real model yet, and [QWEN4-43](../../../.agents/investigations/qwen4-43.md) holds the open measurements.
+
+## Chunks and groups
+
+A prompt is cut into chunks of up to 2,048 rows, and up to four chunks form a group. Each block runs over all the chunks of a group before the next block starts. So the SSD brings an absent expert once for the group, and a matrix is decoded once for up to 64 rows.
+
+The caller reads all but the last token this way. The last one goes through a step, which gives the first token of the reply.
+
+## A block
+
+One command for each chunk runs everything before the routed experts:
+
+1. The output of the block before enters the streams, and the mix gives the rows of the mixer. Block 1 adds the n-gram rows first.
+2. The products of the mixer, for all rows.
+3. The recurrent state advances over the rows of the chunk in order, one group of threads for each part of the state. An attention block stores its keys and values, and then each row reads what it sees.
+4. The second mix, the router with the choice of eight experts, and the shared expert.
+5. The routes are sorted by expert.
+
+The experts then run in parts, each over all the chunks of the group. The first part has the experts of the store. Each later one has the experts of a room, which holds 32 that came from the SSD. They run in the order of the file, so they take no slot and need no conversion. A kernel sums the eight outputs of a row once every part has written them.
+
+The last block only stores its keys and values, because nothing reads its rows. A pass that has to give scores runs it whole for the groups that need them.
+
+## Attention
+
+A row attends to the whole history up to 2,051 tokens. Past that, [the choice of blocks](attention.md) gives each row a list of 512 blocks of four tokens, for up to 64 rows at a time. The matrix units take the stored int8 codes as they are when the history is whole. For a list, each SIMD group first gathers the codes of 32 entries in its threadgroup memory, 32 dimensions at a time.
+
+## The three threads
+
+| Thread | Work |
+| --- | --- |
+| Preparation | Tokens, rotations and n-gram rows of the next group, in one of two sets |
+| Reads | The absent experts of the next blocks, in one of three rooms |
+| Caller | Encodes the commands, and waits only for the other two |
+
+A room or a set is filled again once the commands that read it have ended. A group with fewer than `Options::ahead_from` rows waits for its routes and reads only the experts that it uses. A larger one uses nearly all of them, so the reads run ahead of the routes.
+
+A fetch takes its [n-gram rows](ngram.md) in the order of the file, and rows in the same 4,096 bytes cost one read. The cache of the plan holds about 355,000 groups of rows and a token uses two, so after a prompt it has the rows of its last 177,000 tokens or more. Filling it from the last tokens only would change nothing below that length.
+
+## Memory
+
+The working memory of a pass with four chunks of 2,048 rows takes the place of expert slots. `Options::borrow` makes the store shrink for the time of the prompt and grow back after it. The slots come back empty, and the experts that miss next take them. `Prompt::memory` reports the bytes.
+
+## What a prompt leaves
+
+- Keys and values, the index keys, and the raw index keys of the open block of four tokens.
+- The recurrent state with every row applied. The tape has the last three rows and nothing that waits, so the next step reads its taps from the prompt.
+- The last nine value rows of the n-gram convolution, and the last two tokens.
+- The captured rows of the last 16 tokens for the next step, and those of the last 2,048 for the draft in `Prompt::window`.
+- The store as it was, but for the borrowed slots. With `Options::prime` it also reads the experts that the last tokens used, in the order in which steps would have left them. That is off until it is measured.
+
+## Numbers
+
+Each product rounds its operand rows to BF16 and sums in f32. On the small model a row differs from the reference by about 1.5 times as much as a plain step does, measured in the emulator that [the note](../../../.agents/notes/2026-12-24-qwen4-prompt-pass.md) describes. The fidelity gate on the real model decides whether that is enough.

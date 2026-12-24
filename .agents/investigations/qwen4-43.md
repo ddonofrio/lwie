@@ -1,6 +1,6 @@
 # QWEN4-43 · Can LWIE read a Qwen4 prompt as fast as Splash?
 
-**Status.** Open · **Stage.** Prototype · **Scope.** Qwen4-35B-A3B UD-IQ4_XS on Apple M5 Pro with 24 GiB, one prompt at a time, up to 2,051 attended tokens · **Opened.** 2026-12-24
+**Status.** Open · **Stage.** Prototype · **Scope.** Qwen4-35B-A3B UD-IQ4_XS on Apple M5 Pro with 24 GiB, one prompt at a time · **Opened.** 2026-12-24
 
 ## Reason
 
@@ -18,14 +18,14 @@
 | Inputs | The prompts of [issue #42](https://github.com/ddonofrio/lwie/issues/42) with about 1,000, 8,000, 32,000 and 100,000 tokens, and the texts of [issue #43](https://github.com/ddonofrio/lwie/issues/43) |
 | Invariants | Keys, values, the recurrent state and the final rows equal those of plain steps within the limits of the kernels. The footprint stays under 20.03 GB and swap does not grow |
 | Falsifier | The first token at 32,000 tokens takes longer than 12.56 s by more than the spread of the repetitions |
-| Measurement | Host time to the first token, tokens a second, bytes read, peak footprint, and the time in which the device had no command. Arms: chunks of 1,024, 2,048 and 4,096 rows, groups of 1, 2 and 4 chunks, product tiles of 32, 64 and 128 rows, BF16 and FP16 operands, n-gram reads sorted and not, priming on and off |
+| Measurement | Host time to the first token, tokens a second, bytes read, peak footprint, and the time in which the device had no command. Arms: chunks of 1,024, 2,048 and 4,096 rows, groups of 1, 2 and 4 chunks, product tiles of 32, 64 and 128 rows, rooms of the reads, reads ahead of the routes and after them, n-gram reads sorted and not, priming on and off |
 | Decision | The fastest arm that passes the fidelity mark becomes the default. An arm that wins only for some lengths is used only for those |
 
-Past 2,051 tokens a row has to choose among the blocks of its history, which is [issue #92](https://github.com/ddonofrio/lwie/issues/92). Until then a longer prompt attends to every token, and its times are not comparable with Splash's.
+Past 2,051 tokens a row chooses among the blocks of its history as in [issue #92](https://github.com/ddonofrio/lwie/issues/92), so its times are comparable with Splash's. Operands in FP16 are left for the case that BF16 fails the fidelity gate.
 
 ## Evidence
 
-- Code: [the prompt pass](../../modules/apple-m5-pro/qwen4/compute/src/prompt/mod.rs)
+- Code: [the prompt pass](../../modules/apple-m5-pro/qwen4/compute/src/prompt/mod.rs) and [how it works](../../modules/apple-m5-pro/qwen4/prompt-pass.md)
 - **Missing.** Every measurement on the Mac mini.
 
 ## History

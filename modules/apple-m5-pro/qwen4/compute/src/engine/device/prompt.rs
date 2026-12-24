@@ -3,12 +3,12 @@
 //! Three threads work at once. One prepares what a group needs from the host: its
 //! tokens, its rotations and its n-gram rows. One reads the absent experts of the
 //! next blocks into rooms. The caller's encodes, and waits only for those two.
-//! `../../../../prompt.md` lists the commands of a block.
+//! `../../../../prompt-pass.md` lists the commands of a block.
 
 use super::{invalid, Engine, Matrix, Mix, Session, FLOAT, ROW};
 use crate::attention::choice::{Choice as BlockChoice, Seen, PROMPT_ROWS};
 use crate::attention::{
-    self, ATTENDED, BLOCKS as ATTENTION_BLOCKS, INDEX_QUERY_WIDTH, INDEX_WIDTH, KEY_WIDTH, OUTPUT_WIDTH, QUERY_WIDTH,
+    self, Cache, ATTENDED, BLOCKS as ATTENTION_BLOCKS, INDEX_QUERY_WIDTH, INDEX_WIDTH, KEY_WIDTH, OUTPUT_WIDTH, QUERY_WIDTH,
 };
 use crate::decode::Format;
 use crate::dense_product::{self, Choice, Rows, MOST_ROWS};
@@ -22,6 +22,7 @@ use crate::ngram::store::{RowStore, Window, TOKEN_BYTES};
 use crate::prompt::{self, chunks, places, Options, Part, ATTENTION_BATCH, ROOM, TILE_SETS};
 use crate::qwen4::{EXPERTS, EXPERT_WIDTH, HEADS, KV_HEADS, MIX_RANK, NGRAM_BLOCK, STREAMS};
 use crate::recurrent::{self, Recurrent};
+use crate::routing::store::{Load, Use};
 use crate::routing::USED;
 use crate::stream_mix::MixWeights;
 use std::collections::HashMap;
@@ -69,6 +70,9 @@ pub struct Prompt {
     /// the device ran one.
     pub span: Duration,
     pub busy: Duration,
+    /// Experts that `Options::prime` brought into the store, and their time.
+    pub primed: usize,
+    pub priming: Duration,
     /// Memory taken for the time of the prompt.
     pub memory: usize,
     /// The captured rows of the last `Options::window` tokens, in f32. The rows
@@ -153,6 +157,18 @@ struct Attend {
     add: Pipeline,
 }
 
+struct Attention {
+    store: Pipeline,
+    open: Pipeline,
+    round: Pipeline,
+    /// Over the whole history, and over chosen blocks of tokens.
+    attend: [Attend; 2],
+    /// Chooses among the blocks of tokens past `ATTENDED` tokens.
+    choice: BlockChoice,
+    /// Positions whose rotations a chunk has.
+    ring: usize,
+}
+
 struct Kernels {
     products: Products,
     norm: Pipeline,
@@ -164,16 +180,14 @@ struct Kernels {
     round: Pipeline,
     capture: Pipeline,
     ngram_keep: Pipeline,
+    tail: Pipeline,
     recurrent: [Pipeline; 4],
     sort: Pipeline,
     tiles: Pipeline,
     sum: Pipeline,
     /// Of the store, and of a room.
     passes: [Passes; 2],
-    store: Pipeline,
-    /// Over the whole history, and over chosen blocks of tokens.
-    attend: [Attend; 2],
-    open: Pipeline,
+    attention: Attention,
     pairs: Buffer,
 }
 
@@ -181,13 +195,113 @@ struct Kernels {
 pub(super) struct Reader {
     width: usize,
     kernels: Kernels,
-    /// Chooses among the blocks of tokens past `ATTENDED` tokens.
-    choice: BlockChoice,
 }
 
 /// Positions whose rotations a chunk of up to `width` rows needs.
 const fn ring(width: usize) -> usize {
     (width + 4).next_power_of_two()
+}
+
+/// The rows of a chunk in one attention block.
+#[derive(Clone, Copy)]
+struct AttentionRows<'a> {
+    cache: &'a Cache,
+    /// The memory of the cache, and where each part of it lies.
+    extents: &'a [View],
+    addresses: &'a View,
+    /// By position modulo `Attention::ring`.
+    rotations: &'a View,
+    /// Has the products of the rows.
+    scratch: &'a Scratch,
+    block: usize,
+    position: usize,
+    rows: usize,
+    norms: &'a [View; 3],
+    index_query_norm: &'a View,
+}
+
+impl Attention {
+    fn new(device: &Device, width: usize) -> io::Result<Self> {
+        let attend = |chosen| {
+            let library = device.library(prompt::ATTENTION_SOURCE, &[("CHOSEN", chosen)])?;
+            io::Result::Ok(Attend {
+                score: library.pipeline("lwie_prompt_score", 256)?,
+                weigh: library.pipeline("lwie_prompt_weigh", 256)?,
+                add: library.pipeline("lwie_prompt_attend", 256)?,
+            })
+        };
+        let ring = ring(width);
+        Ok(Self {
+            store: device.library(attention::SOURCE, &[("CHAIN", 1), ("RING", ring as i64)])?.pipeline("lwie_attention_store", 32)?,
+            open: device.library(prompt::ATTENTION_SOURCE, &[])?.pipeline("lwie_prompt_open", 64)?,
+            round: device.library(prompt::ROWS_SOURCE, &[])?.pipeline("lwie_prompt_round", 256)?,
+            attend: [attend(0)?, attend(1)?],
+            choice: BlockChoice::new(device)?,
+            ring,
+        })
+    }
+
+    /// Stores the keys and values of the rows. With `attends` each row then reads
+    /// what it sees.
+    fn encode(&self, command: &mut Command, chunk: &AttentionRows<'_>, attends: bool) -> io::Result<()> {
+        let AttentionRows { cache, extents, addresses, rotations, scratch, block, position, rows, norms, index_query_norm } = *chunk;
+        assert!(block < ATTENTION_BLOCKS);
+        let Scratch { queries, keys, values, index_keys, index_queries, rotated, rounded, scores, entry_weights, attended, .. } = scratch;
+        let extent = position / crate::memory::EXTENT_TOKENS as usize;
+        let next = (extent + 1).min(extents.len() - 1);
+        let open = cache.open(block)?;
+        command.dispatch(&self.store, &[
+            queries, keys, values, &norms[0], &norms[1], &norms[2], rotations, index_keys, &open,
+            rotated, index_keys, &extents[extent], &extents[next],
+        ], &[block as u32, position as u32], rows * (HEADS + 2 * KV_HEADS + 1) as usize);
+        command.barrier();
+        command.dispatch(&self.open, &[index_keys, &open], &[position as u32, rows as u32], 8);
+        if !attends {
+            return Ok(());
+        }
+        round(&self.round, command, rotated, rounded, rows * OUTPUT_WIDTH);
+        command.barrier();
+
+        let mut first = 0;
+        while first < rows {
+            let start = position + first;
+            let count = attention_batch(start, rows - first, self.ring);
+            let from = |view: &View, bytes: usize| view.part(first * bytes, count * bytes);
+            let chosen = start >= ATTENDED as usize;
+            if chosen {
+                let rotations = rotations.part(start % self.ring * ROTATION * FLOAT, count * ROTATION * FLOAT)?;
+                let seen = Seen::Prompt { first: start as u32, rows: count, rotations: &rotations };
+                let index_queries = from(index_queries, INDEX_QUERY_WIDTH * FLOAT)?;
+                self.choice.score(command, cache, block, seen, &index_queries, [index_query_norm, &norms[2]])?;
+                command.barrier();
+                self.choice.select(command, seen);
+                command.barrier();
+            }
+            let pages = entries(start + count) / PAGE;
+            let constants = [block, start, count, pages].map(|value| value as u32);
+            let own = from(rounded, OUTPUT_WIDTH * ROUNDED)?;
+            let gated = from(queries, QUERY_WIDTH * FLOAT)?;
+            let output = from(attended, OUTPUT_WIDTH * ROUNDED)?;
+            let Attend { score, weigh, add } = &self.attend[usize::from(chosen)];
+            // The lists come after the other views.
+            let listed = |views: usize| views + usize::from(chosen);
+            let lists = self.choice.lists();
+            command.dispatch(score, &[addresses, &own, scores, lists][..listed(3)], &constants, (count * 2 * pages).div_ceil(8));
+            command.barrier();
+            command.dispatch(weigh, &[addresses, scores, entry_weights, lists][..listed(3)], &constants, count * HEADS as usize);
+            command.barrier();
+            command.dispatch(add, &[addresses, entry_weights, &gated, &output, lists][..listed(4)], &constants, count * 2);
+            command.barrier();
+            first += count;
+        }
+        Ok(())
+    }
+
+}
+
+/// Rounds `values` values to BF16.
+fn round(kernel: &Pipeline, command: &mut Command, from: &View, to: &View, values: usize) {
+    command.dispatch::<u32>(kernel, &[from, to], &[], values.div_ceil(4 * 256));
 }
 
 impl Reader {
@@ -228,15 +342,6 @@ impl Reader {
             inputs: library.pipeline("lwie_prompt_experts_in", 256)?,
             outputs: library.pipeline("lwie_prompt_experts_out", 256)?,
         });
-        let attend = |chosen| {
-            let library = device.library(prompt::ATTENTION_SOURCE, &[("CHOSEN", chosen)])?;
-            io::Result::Ok((library.pipeline("lwie_prompt_open", 64)?, Attend {
-                score: library.pipeline("lwie_prompt_score", 256)?,
-                weigh: library.pipeline("lwie_prompt_weigh", 256)?,
-                add: library.pipeline("lwie_prompt_attend", 256)?,
-            }))
-        };
-        let ((open, all), (_, chosen)) = (attend(0)?, attend(1)?);
         let kernels = Kernels {
             products: Products::new(device, options.sets, keys)?,
             norm: rows.pipeline("lwie_prompt_norm", 256)?,
@@ -248,6 +353,7 @@ impl Reader {
             round: rows.pipeline("lwie_prompt_round", 256)?,
             capture: rows.pipeline("lwie_prompt_capture", 128)?,
             ngram_keep: rows.pipeline("lwie_prompt_ngram_keep", 32)?,
+            tail: rows.pipeline("lwie_prompt_tail", 32)?,
             recurrent: [
                 recurrent.pipeline("lwie_prompt_recurrent_inputs", 32)?,
                 recurrent.pipeline("lwie_prompt_recurrent_scan", 512)?,
@@ -258,13 +364,10 @@ impl Reader {
             tiles: stored.pipeline("lwie_prompt_tiles", 256)?,
             sum: stored.pipeline("lwie_prompt_experts_sum", 128)?,
             passes: [passes(&stored)?, passes(&staged)?],
-            store: device.library(attention::SOURCE, &[("CHAIN", 1), ("RING", ring(options.width) as i64)])?
-                .pipeline("lwie_attention_store", 32)?,
-            attend: [all, chosen],
-            open,
+            attention: Attention::new(device, options.width)?,
             pairs: device.buffer_of(&pairs())?,
         };
-        Ok(Self { width: options.width, kernels, choice: BlockChoice::new(device)? })
+        Ok(Self { width: options.width, kernels })
     }
 }
 
@@ -588,8 +691,9 @@ impl Engine {
         let read = self.read_groups(session, tokens, options, &spans, rows, count, see);
         // SAFETY: `read_groups` waits for its commands, also after an error.
         let grown = unsafe { self.store.grow(slots) };
-        let mut read = read?;
+        let (mut read, tail) = read?;
         grown?;
+        self.prime(session.tokens as usize, &tail, &mut read)?;
         for &token in tokens {
             session.window = session.window.then(token);
         }
@@ -603,7 +707,7 @@ impl Engine {
     fn read_groups(
         &mut self, session: &mut Session, tokens: &[u32], options: &Options, spans: &[Span], rows: usize, count: usize,
         see: Option<(usize, &mut See<'_>)>,
-    ) -> io::Result<Prompt> {
+    ) -> io::Result<(Prompt, Vec<Vec<u16>>)> {
         let end = session.tokens as usize + tokens.len();
         let work = Work::new(&self.device, options, rows, count)?;
         // SAFETY: no command of this session is running, and the work is new.
@@ -620,20 +724,28 @@ impl Engine {
             0 => None,
             _ => Some(self.device.buffer(window * captures * ROW * FLOAT)?.whole()),
         };
+        // The experts of the last tokens, block after block. The last block has none
+        // for rows without scores.
+        let prime = options.prime.min(tokens.len());
+        let blocks = self.kernels.blocks.len() - 1;
+        let tail = match prime {
+            0 => None,
+            _ => Some(self.device.buffer(blocks * prime * USED * size_of::<u16>())?.whole()),
+        };
         let start = session.window;
         let Self { rows: table, kernels: own, reader, store, device, settings, .. } = self;
         let reader = reader.as_mut().expect("prepare_prompt makes it");
         if end > ATTENDED as usize {
             // Any rows that end where the prompt does take the most room.
             let rotations = &work.host[0][0].rotations;
-            reader.choice.prepare(device, Seen::Prompt { first: end as u32 - 1, rows: 1, rotations })?;
+            reader.kernels.attention.choice.prepare(device, Seen::Prompt { first: end as u32 - 1, rows: 1, rotations })?;
         }
         let store = &*store;
         let groups: Vec<_> = spans.chunks(count).collect();
         let pass = Pass {
-            own, kernels: &reader.kernels, choice: &reader.choice, store, device, settings, session,
+            own, kernels: &reader.kernels, store, device, settings, session,
             options, work: &work, addresses: device.buffer_of(&addresses)?.whole(), extents, end,
-            kept: kept.as_ref().map(|view| (view, window)),
+            kept: kept.as_ref().map(|view| (view, window)), tail: tail.as_ref().map(|view| (view, prime)),
         };
 
         let mut read = Prompt { memory: work.memory, ..Prompt::default() };
@@ -651,8 +763,18 @@ impl Engine {
             let outcome = pass.run(groups, Links { freed, preparations, ask, done, arrivals }, see, &mut read);
             (outcome, preparing.join().expect("the preparation does not panic"), loading.join().expect("the reads do not panic"))
         });
-        read.memory += reader.choice.bytes();
-        reader.choice.release();
+        if end > 2051 { // DEBUG
+            use std::io::Write;
+            let first = (end - 20) as u32; let last = spans.last().unwrap(); let e = last.position + last.rows.len();
+            let ring = ring(options.width); let mut at = last.position; let mut c = 0;
+            while at < e { c = attention_batch(at, e - at, ring); at += c; }
+            let _ = first; let first = e - c;
+            let mut f = std::fs::File::create("/tmp/lists.txt")?;
+            for row in 0..c { let l = unsafe { reader.kernels.attention.choice.list(Seen::Prompt { first: first as u32, rows: c, rotations: &work.host[0][0].rotations }, row) };
+                writeln!(f, "{} {}", first + row, l.iter().map(|v| v.to_string()).collect::<Vec<_>>().join(" "))?; }
+        } // DEBUG
+        read.memory += reader.kernels.attention.choice.bytes();
+        reader.kernels.attention.choice.release();
         // An error of a thread is the cause of the one that the pass saw.
         let (prepared, loaded) = (prepared?, loaded?);
         let mut times = outcome?;
@@ -671,7 +793,38 @@ impl Engine {
             let rows = [work.ngram_values.read(0, REACH * ROW), work.ngram_factors.read(0, REACH * FACTORS)];
             session.ngram.restart(&rows);
         }
-        Ok(read)
+        // SAFETY: as above.
+        let tail = tail.map(|view| unsafe { view.read::<u16>(0, blocks * prime * USED) });
+        Ok((read, tail.map_or(Vec::new(), |all| all.chunks(prime * USED).map(<[u16]>::to_vec).collect())))
+    }
+
+    /// Brings the experts of the last tokens into the store. `tail` has those of each block.
+    fn prime(&mut self, token: usize, tail: &[Vec<u16>], read: &mut Prompt) -> io::Result<()> {
+        let start = Instant::now();
+        let before = self.store.counters().read;
+        let load = |block, uses: &[Use], rows| Load { uses: 0..uses.len(), session: 0, token, rows, block, counted: false, clock: 0 };
+        let uses = |block: usize, chosen: &[u16]| {
+            let mut counts = [0; EXPERTS as usize];
+            chosen.iter().for_each(|&expert| counts[usize::from(expert)] += 1);
+            let first = block as u32 * EXPERTS as u32;
+            (first..).zip(counts).filter(|&(_, rows)| rows > 0).map(|(key, rows)| Use { key, rows }).collect::<Vec<_>>()
+        };
+        for (block, chosen) in tail.iter().enumerate() {
+            let uses = uses(block, chosen);
+            // SAFETY: no command is running.
+            unsafe { self.store.serve(&load(block, &uses, chosen.len() / USED), &uses)? };
+        }
+        read.primed = (self.store.counters().read - before) as usize;
+        // Again token by token, so that the experts leave in the order of plain steps.
+        for row in 0..tail.first().map_or(0, |chosen| chosen.len() / USED) {
+            for (block, chosen) in tail.iter().enumerate() {
+                let uses = uses(block, &chosen[row * USED..][..USED]);
+                // SAFETY: as above.
+                unsafe { self.store.serve(&load(block, &uses, 1), &uses)? };
+            }
+        }
+        read.priming = start.elapsed();
+        Ok(())
     }
 }
 
@@ -787,7 +940,6 @@ fn wait_for<T>(channel: &Receiver<T>, waiting: &mut Duration) -> io::Result<T> {
 struct Pass<'a> {
     own: &'a super::Kernels,
     kernels: &'a Kernels,
-    choice: &'a BlockChoice,
     store: &'a Slots,
     device: &'a Device,
     settings: &'a super::Settings,
@@ -801,6 +953,8 @@ struct Pass<'a> {
     end: usize,
     /// Memory for the captured rows of the last tokens, and how many it holds.
     kept: Option<(&'a View, usize)>,
+    /// Memory for the experts of the last tokens, and how many tokens it holds.
+    tail: Option<(&'a View, usize)>,
 }
 
 impl Pass<'_> {
@@ -828,7 +982,8 @@ impl Pass<'_> {
         let host = &self.work.host[set];
         let blocks = self.own.blocks.len();
         // The rows after the last mixer serve only the scores.
-        let routed_blocks = if see.is_some() { blocks } else { blocks - 1 };
+        let scored = see.as_ref().is_some_and(|(from, _)| group.last().is_some_and(|span| *from < span.rows.end));
+        let routed_blocks = if scored { blocks } else { blocks - 1 };
         let ahead = group.iter().map(|span| span.rows.len()).sum::<usize>() >= self.options.ahead_from;
         if ahead {
             for block in 0..routed_blocks {
@@ -873,7 +1028,7 @@ impl Pass<'_> {
                 self.experts(block, group, Some(&used), links, commands, read)?;
             }
         }
-        if let Some((from, see)) = see {
+        if let (true, Some((from, see))) = (scored, see) {
             let first = commands.len();
             for (span, chunk) in group.iter().zip(&self.work.chunks) {
                 self.scores(span, chunk, *from, *see)?;
@@ -1013,7 +1168,11 @@ impl Pass<'_> {
                     self.product(command, (&index_queries.0).into(), &scratch.mixed, &scratch.index_queries, rows);
                 }
                 command.barrier();
-                self.attention(command, *index, norms, &index_queries.1, span, host, routes)?;
+                let chunk = AttentionRows {
+                    cache: &self.session.cache, extents: &self.extents, addresses: &self.addresses, rotations: &host.rotations,
+                    scratch, block: *index, position: span.position, rows, norms, index_query_norm: &index_queries.1,
+                };
+                self.kernels.attention.encode(command, &chunk, routes)?;
                 if !routes {
                     return Ok(());
                 }
@@ -1026,7 +1185,7 @@ impl Pass<'_> {
         command.barrier();
         self.mix(command, &own.expert_mix, chunk, Some((&scratch.added, &scratch.weights)), &chunk.weights, &chunk.input, rows)?;
         self.route(command, &own.experts, chunk, rows);
-        Ok(())
+        self.keep_tail(command, block, chunk, span)
     }
 
     fn product(&self, command: &mut Command, matrix: Operand<'_>, input: &View, output: &View, rows: usize) {
@@ -1088,7 +1247,7 @@ impl Pass<'_> {
         );
         stage.decode(command, &state, rows);
         command.barrier();
-        self.round(command, &scratch.embedded, &scratch.ngram_input, rows * ROW);
+        round(&self.kernels.round, command, &scratch.embedded, &scratch.ngram_input, rows * ROW);
         command.barrier();
         let own = REACH * ROW * FLOAT;
         let values = ngram_values.part(own, ngram_values.length() - own)?;
@@ -1106,11 +1265,6 @@ impl Pass<'_> {
         let threads = ROW / 4 + FACTORS / 4;
         command.dispatch(&self.kernels.ngram_keep, &[ngram_values, ngram_factors], &[rows as u32], threads.div_ceil(32));
         Ok(())
-    }
-
-    /// Rounds `values` values to BF16.
-    fn round(&self, command: &mut Command, from: &View, to: &View, values: usize) {
-        command.dispatch::<u32>(&self.kernels.round, &[from, to], &[], values.div_ceil(4 * 256));
     }
 
     fn recurrent(&self, command: &mut Command, index: usize, weights: &recurrent::Weights, span: &Span) {
@@ -1135,68 +1289,6 @@ impl Pass<'_> {
         command.barrier();
     }
 
-    /// Stores the keys and values of the chunk. With `attends` each row then reads
-    /// what it sees.
-    #[allow(clippy::too_many_arguments)] // The operands of one attention.
-    fn attention(
-        &self, command: &mut Command, block: usize, norms: &[View; 3], index_query_norm: &View, span: &Span, host: &HostRows, attends: bool,
-    ) -> io::Result<()> {
-        assert!(block < ATTENTION_BLOCKS);
-        let (kernels, scratch) = (self.kernels, &self.work.scratch);
-        let Scratch { queries, keys, values, index_keys, index_queries, rotated, rounded, scores, entry_weights, attended, .. } = scratch;
-        let (rows, position) = (span.rows.len(), span.position);
-        let extent = position / crate::memory::EXTENT_TOKENS as usize;
-        let next = (extent + 1).min(self.extents.len() - 1);
-        let cache = &self.session.cache;
-        let open = cache.open(block)?;
-        command.dispatch(&kernels.store, &[
-            queries, keys, values, &norms[0], &norms[1], &norms[2], &host.rotations, index_keys, &open,
-            rotated, index_keys, &self.extents[extent], &self.extents[next],
-        ], &[block as u32, position as u32], rows * (HEADS + 2 * KV_HEADS + 1) as usize);
-        command.barrier();
-        command.dispatch(&kernels.open, &[index_keys, &open], &[position as u32, rows as u32], 8);
-        if !attends {
-            return Ok(());
-        }
-        self.round(command, rotated, rounded, rows * OUTPUT_WIDTH);
-        command.barrier();
-
-        let ring = ring(self.options.width);
-        let mut first = 0;
-        while first < rows {
-            let start = position + first;
-            let count = attention_batch(start, rows - first, ring);
-            let from = |view: &View, bytes: usize| view.part(first * bytes, count * bytes);
-            let chosen = start >= ATTENDED as usize;
-            if chosen {
-                let rotations = host.rotations.part(start % ring * ROTATION * FLOAT, count * ROTATION * FLOAT)?;
-                let seen = Seen::Prompt { first: start as u32, rows: count, rotations: &rotations };
-                let index_queries = from(index_queries, INDEX_QUERY_WIDTH * FLOAT)?;
-                self.choice.score(command, cache, block, seen, &index_queries, [index_query_norm, &norms[2]])?;
-                command.barrier();
-                self.choice.select(command, seen);
-                command.barrier();
-            }
-            let pages = entries(start + count) / PAGE;
-            let constants = [block, start, count, pages].map(|value| value as u32);
-            let own = from(rounded, OUTPUT_WIDTH * ROUNDED)?;
-            let gated = from(queries, QUERY_WIDTH * FLOAT)?;
-            let output = from(attended, OUTPUT_WIDTH * ROUNDED)?;
-            let Attend { score, weigh, add } = &kernels.attend[usize::from(chosen)];
-            // The lists come after the other views.
-            let listed = |views: usize| views + usize::from(chosen);
-            let lists = self.choice.lists();
-            command.dispatch(score, &[&self.addresses, &own, scores, lists][..listed(3)], &constants, (count * 2 * pages).div_ceil(8));
-            command.barrier();
-            command.dispatch(weigh, &[&self.addresses, scores, entry_weights, lists][..listed(3)], &constants, count * HEADS as usize);
-            command.barrier();
-            command.dispatch(add, &[&self.addresses, entry_weights, &gated, &output, lists][..listed(4)], &constants, count * 2);
-            command.barrier();
-            first += count;
-        }
-        Ok(())
-    }
-
     /// Chooses the experts of each row, sorts them, and runs the shared expert.
     fn route(&self, command: &mut Command, experts: &Matrices, chunk: &Chunk, rows: usize) {
         let (kernels, scratch) = (self.kernels, &self.work.scratch);
@@ -1213,6 +1305,20 @@ impl Pass<'_> {
         command.barrier();
         command.dispatch(&kernels.sort, &[&chunk.chosen, &chunk.firsts, &chunk.routes], &count, 1);
         self.product(command, shared(&experts.shared_down, INNER, ROW), shared_hidden, &chunk.output, rows);
+    }
+
+    /// Keeps the experts of the rows that `Options::prime` counts.
+    fn keep_tail(&self, command: &mut Command, block: usize, chunk: &Chunk, span: &Span) -> io::Result<()> {
+        let Some((tail, held)) = self.tail else { return Ok(()) };
+        let (rows, from) = (span.rows.len(), self.end - held);
+        let skipped = from.saturating_sub(span.position);
+        if skipped < rows && block + 1 < self.own.blocks.len() {
+            let place = (block * held + span.position + skipped - from) * USED;
+            let count = (rows - skipped) * USED;
+            let constants = [skipped * USED, count, place, 0].map(|value| value as u32);
+            command.dispatch(&self.kernels.tail, &[&chunk.chosen, tail], &constants, count.div_ceil(32));
+        }
+        Ok(())
     }
 
     /// Shows the scores of the rows of a chunk from row `from` of the prompt on.
@@ -1242,5 +1348,137 @@ impl Pass<'_> {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::attention::{Kernels as StepKernels, Products as StepProducts, Rows as StepRows, Step};
+    use crate::check::Report;
+    use crate::metal::HARDWARE;
+
+    const BLOCK: usize = 7;
+    const WIDTHS: [usize; 5] = [QUERY_WIDTH, KEY_WIDTH, KEY_WIDTH, INDEX_WIDTH, INDEX_QUERY_WIDTH];
+
+    /// Values around zero, the same ones for the same token.
+    fn noise(token: usize, count: usize) -> Vec<f32> {
+        let mut state = (token as u64 + 1).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+        (0..count).map(|_| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state >> 40) as f32 / (1 << 23) as f32 - 1.0
+        }).collect()
+    }
+
+    /// The products of some tokens, each kind apart. A token's come from one row of
+    /// noise, so that its key and its query have to do with each other.
+    fn products(tokens: Range<usize>) -> [Vec<f32>; 5] {
+        let mut all: [Vec<f32>; 5] = Default::default();
+        for token in tokens {
+            let own = noise(token, QUERY_WIDTH);
+            all.iter_mut().zip(WIDTHS).for_each(|(all, width)| all.extend(&own[..width]));
+        }
+        all
+    }
+
+    /// Reads tokens in passes of 16 rows, and gives the outputs of attention.
+    fn steps(device: &Device, cache: &mut Cache, norm: &View, tokens: Range<usize>) -> Vec<f32> {
+        let kernels = StepKernels::new(device).unwrap();
+        let mut choice = BlockChoice::new(device).unwrap();
+        let mut found = Vec::new();
+        for first in tokens.clone().step_by(16) {
+            let rows = StepRows::chain(first as u32, (tokens.end - first).min(16));
+            cache.prepare(device, &rows).unwrap();
+            let all = products(first..first + rows.count());
+            // SAFETY: every earlier command has ended.
+            unsafe { cache.index_rows(BLOCK).unwrap().write(0, &all[3]) };
+            let [queries_in, keys, values, _, index_queries] = all.each_ref().map(|part| device.buffer_of(part).unwrap().whole());
+            let [queries, output] = [(); 2].map(|()| device.buffer(16 * OUTPUT_WIDTH * FLOAT).unwrap().whole());
+            let step = Step {
+                cache, block: BLOCK, rows: &rows, queries: &queries,
+                products: StepProducts { queries: &queries_in, keys: &keys, values: &values },
+            };
+            let mut command = device.command().unwrap();
+            kernels.store(&mut command, &step, [norm; 3]).unwrap();
+            command.barrier();
+            if rows.longest() > ATTENDED {
+                let seen = Seen::Pass(&rows);
+                choice.prepare(device, seen).unwrap();
+                choice.score(&mut command, cache, BLOCK, seen, &index_queries, [norm; 2]).unwrap();
+                command.barrier();
+                choice.select(&mut command, seen);
+                command.barrier();
+                choice.attend(&mut command, &step, &output);
+            } else {
+                kernels.attend(&mut command, &step, &output);
+            }
+            command.barrier();
+            kernels.keep(&mut command, cache, &rows, rows.count() - 1);
+            command.commit().wait().unwrap();
+            // SAFETY: the command has ended.
+            found.extend(unsafe { output.read::<f32>(0, rows.count() * OUTPUT_WIDTH) });
+        }
+        found
+    }
+
+    /// The rows of a chunk stand before and after the point where they choose, and
+    /// their rotations go around the ring.
+    #[test]
+    fn the_rows_of_a_chunk_attend_as_those_of_steps_do() {
+        const FIRST: usize = 2030;
+        const ROWS: usize = 64;
+        let device = Device::open().unwrap();
+        if device.name() != HARDWARE {
+            println!("{} has no matrix units, so no prompt pass", device.name());
+            return;
+        }
+        let options = Options { width: ROWS, rooms: 2, ..Options::default() };
+        let norm = device.buffer_of(&noise(3, 256).iter().map(|value| 1.0 + value / 4.0).collect::<Vec<_>>()).unwrap().whole();
+        let mut plain = Cache::new(&device).unwrap();
+        let expected = steps(&device, &mut plain, &norm, 0..FIRST + ROWS).split_off(FIRST * OUTPUT_WIDTH);
+
+        let mut cache = Cache::new(&device).unwrap();
+        steps(&device, &mut cache, &norm, 0..FIRST);
+        let extents = cache.reserve(&device, (FIRST + ROWS) as u64).unwrap();
+        let addresses: Vec<_> = extents.iter().map(|extent| extent.address().unwrap()).collect();
+        let addresses = device.buffer_of(&addresses).unwrap().whole();
+        let work = Work::new(&device, &options, ROWS, 1).unwrap();
+        let (scratch, rotations) = (&work.scratch, &work.host[0][0].rotations);
+        let mut kernels = Attention::new(&device, ROWS).unwrap();
+        kernels.choice.prepare(&device, Seen::Prompt { first: (FIRST + ROWS - 1) as u32, rows: 1, rotations }).unwrap();
+        // SAFETY: no command uses the work yet.
+        unsafe {
+            for position in FIRST - 3..FIRST + ROWS {
+                rotations.write(position % kernels.ring * ROTATION, &attention::rotation(position as u32));
+            }
+            let views = [&scratch.queries, &scratch.keys, &scratch.values, &scratch.index_keys, &scratch.index_queries];
+            views.into_iter().zip(products(FIRST..FIRST + ROWS)).for_each(|(view, values)| view.write(0, &values));
+        }
+        let mut command = device.command().unwrap();
+        let norms = [(); 3].map(|()| norm.clone());
+        let chunk = AttentionRows {
+            cache: &cache, extents: &extents, addresses: &addresses, rotations, scratch, block: BLOCK, position: FIRST, rows: ROWS,
+            norms: &norms, index_query_norm: &norm,
+        };
+        kernels.encode(&mut command, &chunk, true).unwrap();
+        command.commit().wait().unwrap();
+        // SAFETY: every command has ended.
+        let (found, [expected_cache, found_cache]) = unsafe {
+            let found = scratch.attended.read::<u16>(0, ROWS * OUTPUT_WIDTH);
+            (found, [&plain, &cache].map(|cache| cache.read(BLOCK, FIRST + ROWS, 32).unwrap()))
+        };
+        assert!(expected_cache.keys == found_cache.keys && expected_cache.values == found_cache.values);
+        assert!(expected_cache.block_keys == found_cache.block_keys);
+        let found: Vec<_> = found.into_iter().map(|bits| f32::from_bits(u32::from(bits) << 16)).collect();
+        let mut report = Report::default();
+        let all = ATTENDED as usize - FIRST;
+        for (name, rows) in [("every token", 0..all), ("chosen blocks", all..ROWS)] {
+            let part = rows.start * OUTPUT_WIDTH..rows.end * OUTPUT_WIDTH;
+            report.compare_rounded(name, 1e-2, &expected[part.clone()], &found[part]);
+        }
+        println!("{report}");
+        assert!(report.passed(), "{report}");
     }
 }

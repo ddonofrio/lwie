@@ -1,6 +1,7 @@
 use super::run::option;
 use lwie_qwen4_metal::check::difference;
 use lwie_qwen4_metal::engine::{Engine, Session};
+use lwie_qwen4_metal::prompt::Options;
 use lwie_qwen4_metal::reference::DRAFT_BLOCKS;
 use std::error::Error;
 use std::fs::{self, File};
@@ -32,11 +33,41 @@ pub fn run(engine: &mut Engine, texts: &[Vec<u32>], arguments: &[String]) -> Res
     let file = |name: &str| File::create_new(folder.join(name)).map(BufWriter::new);
     let (mut sequences, mut records, mut logits) = (file("sequences.txt")?, file("records.txt")?, file("logits.f32")?);
     let mut rows = names().iter().map(|name| file(name)).collect::<io::Result<Vec<_>>>()?;
+    let chunks = arguments.iter().any(|argument| argument == "--chunks");
+    let options = Options { window: texts.iter().map(Vec::len).max().unwrap_or(1), ..Options::default() };
     let mut repeated = 0;
     for (index, (text, &prompt)) in texts.iter().zip(&prompts).enumerate() {
         writeln!(sequences, "{}", text.iter().map(u32::to_string).collect::<Vec<_>>().join(" "))?;
         let start = Instant::now();
         let mut session = engine.session()?;
+        if chunks {
+            let mut failed: io::Result<()> = Ok(());
+            let hidden = rows.len() - 1;
+            let mut see = |row: usize, values: &[f32], scores: &[f32]| {
+                let mut keep = || {
+                    write(&mut rows[hidden], values)?;
+                    if (prompt..text.len()).contains(&(row + 1)) {
+                        writeln!(records, "{index} {}", row + 1)?;
+                        write(&mut logits, scores)?;
+                    }
+                    Ok(())
+                };
+                if failed.is_ok() {
+                    failed = keep();
+                }
+            };
+            let read = engine.score_prompt(&mut session, text, &options, 0, &mut see)?;
+            failed?;
+            let window = read.window.ok_or("The engine captures no rows")?;
+            for (capture, file) in rows[..hidden].iter_mut().enumerate() {
+                for position in 0..text.len() {
+                    // SAFETY: the prompt has ended.
+                    write(file, &unsafe { window.read::<f32>((position * hidden + capture) * WIDTH, WIDTH) })?;
+                }
+            }
+            eprintln!("Text {index}: {} tokens in {:.1} s", text.len(), start.elapsed().as_secs_f64());
+            continue;
+        }
         for (position, &token) in text.iter().enumerate() {
             let stepped = engine.step(&mut session, token)?;
             repeated += usize::from(stepped.repeated);

@@ -216,6 +216,14 @@ kernel void lwie_prompt_capture(device const float4 *exact [[buffer(0)]],
     for (uint i = thread_index; i < WIDTH / 4; i += THREADS) kept[place * (WIDTH / 4) + i] = exact[row * (WIDTH / 4) + i];
 }
 
+// Keeps the experts of the last tokens for the store. A thread copies one number.
+kernel void lwie_prompt_tail(device const ushort *chosen [[buffer(0)]],
+                             device ushort *tail [[buffer(1)]],
+                             constant uint3 &pass [[buffer(2)]],  // numbers to skip, numbers to copy, the first place
+                             uint index [[thread_position_in_grid]]) {
+    if (index < pass.y) tail[pass.z + index] = chosen[pass.x + index];
+}
+
 // Moves the last nine value rows of the n-gram stage and their factors before the
 // first, where the next chunk looks for them. Each thread moves a channel of all,
 // and the threads past the channels move the factors.

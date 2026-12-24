@@ -130,12 +130,13 @@ kernel void lwie_prompt_score(device const Extent *extents_in [[buffer(0)]],
 #pragma unroll
     for (ushort e = 0; e < HELD; ++e) {
         const ushort2 at = held_place(part, e);
-        if (at.y >= SHARED) continue;
 #if CHOSEN
+        // Every lane takes part in the shuffle, also one without a sum here.
         const float own_scale = simd_shuffle(scale, at.x);
 #else
         const float own_scale = scales[at.x];
 #endif
+        if (at.y >= SHARED) continue;
         // The square root of a head is 16.
         scores[((row * HEADS + side * SHARED + at.y) * pass.pages + page) * PAGE + at.x] = totals[e] * own_scale * 0.0625f;
     }

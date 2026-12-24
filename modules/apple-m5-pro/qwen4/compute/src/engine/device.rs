@@ -388,6 +388,15 @@ impl Session {
         self.tokens
     }
 
+    /// What an attention block, counted among its kind, stores for the tokens read.
+    ///
+    /// # Safety
+    /// No command of the session runs during the call.
+    pub unsafe fn stored(&self, block: usize) -> io::Result<attention::Read> {
+        // SAFETY: the caller's promise.
+        unsafe { self.cache.read(block, self.tokens as usize, 32) }
+    }
+
     /// The rows kept for the draft, `place` after `place`.
     pub fn captures(&self) -> &View {
         &self.captures
