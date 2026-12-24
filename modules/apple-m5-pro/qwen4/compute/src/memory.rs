@@ -6,7 +6,9 @@
 use crate::qwen4::{EXPERTS, LAYERS};
 use std::{fmt, io};
 
-/// Process footprint that the engine stays under.
+/// Process footprint that the engine stays under: the peak of Splash's processes
+/// on a request of 100,000 tokens, 19.03 GB in `benchmarks/results/qwen4-splash-baseline`,
+/// plus the 1 GB that the project allows. A new baseline changes it here.
 pub const CEILING: u64 = 20_030_000_000;
 /// Left empty for the image model, as much as Splash holds for it.
 pub const IMAGE_RESERVE: u64 = 901_939_200;
@@ -47,7 +49,8 @@ pub struct Parts {
     /// Recurrent state, histories and the rows of a cycle.
     pub state: u64,
     pub ngram_cache: u64,
-    /// Pipelines, command memory and the host process.
+    /// Pipelines, command memory, the host process and memory held for a moment,
+    /// such as experts and n-gram rows on their way from the SSD.
     pub process: u64,
 }
 

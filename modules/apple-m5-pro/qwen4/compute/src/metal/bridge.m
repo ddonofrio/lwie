@@ -35,6 +35,10 @@ uint64_t lwie_qwen4_allocated(const void *device) {
     return ((__bridge id<MTLDevice>)device).currentAllocatedSize;
 }
 
+size_t lwie_qwen4_largest_buffer(const void *device) {
+    return ((__bridge id<MTLDevice>)device).maxBufferLength;
+}
+
 // The set of a queue's resident buffers, or null before macOS 15.
 const void *lwie_qwen4_residency(const void *device, const void *raw_queue) {
     if (@available(macOS 15.0, *)) {
@@ -45,7 +49,6 @@ const void *lwie_qwen4_residency(const void *device, const void *raw_queue) {
                                                                         error:NULL];
             if (!set) return NULL;
             [queue addResidencySet:set];
-            [set requestResidency];
             return (__bridge_retained const void *)set;
         }
     }
@@ -58,6 +61,8 @@ void lwie_qwen4_residency_add(const void *raw_set, const void *buffer) {
             id<MTLResidencySet> set = (__bridge id<MTLResidencySet>)raw_set;
             [set addAllocation:(__bridge id<MTLBuffer>)buffer];
             [set commit];
+            // Without this the first command that commits would pay for it.
+            [set requestResidency];
         }
     }
 }
@@ -91,7 +96,7 @@ static NSString *string(const uint8_t *bytes, size_t length) {
 
 const void *lwie_qwen4_library(const void *device, const uint8_t *source, size_t length,
                                const uint8_t *const *names, const size_t *lengths, const int64_t *values,
-                               size_t count, char *error, size_t capacity) {
+                               size_t count, bool safe, char *error, size_t capacity) {
     @autoreleasepool {
         NSMutableDictionary<NSString *, NSObject *> *macros = [NSMutableDictionary new];
         for (size_t i = 0; i < count; ++i) {
@@ -99,6 +104,12 @@ const void *lwie_qwen4_library(const void *device, const uint8_t *source, size_t
         }
         MTLCompileOptions *options = [MTLCompileOptions new];
         options.preprocessorMacros = macros;
+        if (@available(macOS 15.0, *)) {
+            options.mathMode = safe ? MTLMathModeSafe : MTLMathModeFast;
+        } else if (safe) {
+            write_text(error, capacity, @"safe math needs macOS 15");
+            return NULL;
+        }
         // The default follows the SDK of the host program. Ask for the newest.
 #if __MAC_OS_X_VERSION_MAX_ALLOWED >= 260000
         if (@available(macOS 26.0, *)) options.languageVersion = MTLLanguageVersion4_0;
