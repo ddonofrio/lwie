@@ -1,0 +1,50 @@
+diff --git a/modules/apple-m5-pro/qwen4/compute/src/reference/blocks.rs b/modules/apple-m5-pro/qwen4/compute/src/reference/blocks.rs
+index e1033da..3f4133b 100644
+--- a/modules/apple-m5-pro/qwen4/compute/src/reference/blocks.rs
++++ b/modules/apple-m5-pro/qwen4/compute/src/reference/blocks.rs
+@@ -66,6 +66,20 @@ pub struct AttentionOutput {
+     pub selected: Vec<Vec<usize>>,
+ }
+ 
++/// Experiment only: `LWIE_VARIANT` names the changes to apply.
++fn variant(name: &str) -> bool {
++    std::env::var("LWIE_VARIANT").is_ok_and(|names| names.split(',').any(|given| given == name))
++}
++
++fn to_bf16(values: &mut [f32]) {
++    if variant("bf16") {
++        for value in values {
++            let bits = value.to_bits();
++            *value = f32::from_bits((bits + 0x7fff + (bits >> 16 & 1)) & 0xffff_0000);
++        }
++    }
++}
++
+ fn sigmoid(x: f32) -> f32 {
+     1.0 / (1.0 + (-x).exp())
+ }
+@@ -199,6 +213,7 @@ impl Reference<'_> {
+             output.iter_mut().for_each(|value| *value *= share);
+             Ok(())
+         })?;
++        to_bf16(&mut output);
+         Ok(Mixed { output, stream_weights })
+     }
+ 
+@@ -211,6 +226,7 @@ impl Reference<'_> {
+                 *value += added * weight;
+             }
+         }
++        to_bf16(streams);
+     }
+ 
+     /// Norms each stream of each token apart, with weights for all of them.
+@@ -303,7 +319,7 @@ impl Reference<'_> {
+         mixed.iter_mut().for_each(|value| *value = silu(*value));
+         for row in mixed.chunks_exact_mut(channels) {
+             for head in row[..2 * keys_width].chunks_exact_mut(size) {
+-                let scale = 1.0 / (dot(head, head) + config.epsilon).sqrt();
++                let scale = 1.0 / (dot(head, head) + config.epsilon * if variant("epsilon") { 128.0 } else { 1.0 }).sqrt();
+                 head.iter_mut().for_each(|value| *value *= scale);
+             }
+         }
