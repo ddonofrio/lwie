@@ -11,6 +11,7 @@ use lwie_qwen4_metal::expert_step::{Chain, Chaining, Conversion, ExpertStep, Fin
 use lwie_qwen4_metal::expert_store::{ExpertFiles, Reading, Recent, Slots, ABSENT, STAGED};
 use lwie_qwen4_metal::files::ModelFiles;
 use lwie_qwen4_metal::gguf::{self, Directory, Tensor};
+use lwie_qwen4_metal::memory::EXPERT_BYTES;
 use lwie_qwen4_metal::metal::{Device, View, HARDWARE};
 use lwie_qwen4_metal::qwen4;
 use lwie_qwen4_metal::reference::{Config, ExpertsOutput, Reference};
@@ -153,6 +154,49 @@ impl Bench<'_> {
     }
 }
 
+/// Experts that were guessed, read already or not, serve a block as those that it reads itself.
+fn read_ahead(bench: &Bench<'_>, options: &Options, cases: &[Case], store: &dyn Fn() -> Slots) {
+    const ROOMS: usize = 24;
+    let mut step = ExpertStep::new(bench.device, &Options { scratches: 40, guesses: Guesses::Both, ..options.clone() }).unwrap();
+    for case in cases {
+        for ready in [true, false] {
+            let label = format!("read ahead, ready {ready}, {options:?}, {} rows", case.rows);
+            let mut plain = store();
+            step.read_ahead(None).unwrap();
+            let (expected, _) = bench.run(&mut step, &mut plain, case, Mechanism::Spin).unwrap();
+            let mut store = store();
+            // SAFETY: no command uses the store.
+            unsafe { store.reserve(ROOMS).unwrap() };
+            // The last block first, because the first asks at once.
+            let mut missing: Vec<u32> = BLOCKS.iter().zip(&case.expected).rev()
+                .flat_map(|(&block, output)| output.chosen.iter().map(move |expert| (block * 256) as u32 + expert))
+                .filter(|&key| store.expert(key).is_none()).collect();
+            missing.sort_unstable();
+            missing.dedup();
+            // Every other one, so that a block has both kinds.
+            let guessed: Vec<_> = missing.iter().rev().step_by(2).take(ROOMS).copied().collect();
+            guessed.iter().for_each(|&key| store.guess(key));
+            while ready && store.ahead().bytes < guessed.len() as u64 * EXPERT_BYTES {
+                std::thread::yield_now();
+            }
+            // The rule of the step adds guesses of its own where a room is free.
+            step.read_ahead(Some("same-block:most=2".parse().unwrap())).unwrap();
+            let (finished, streams) = bench.run(&mut step, &mut store, case, Mechanism::Spin).unwrap();
+            assert!(!finished.stalled, "{label}");
+            bench.check(&step, &BLOCKS, case, &streams, &label);
+            let ahead = store.ahead();
+            assert_eq!((finished.reads, finished.waits), (expected.reads, expected.waits), "{label}");
+            assert!(guessed.len() > 1 && ahead.used == guessed.len() as u64, "{label}: {ahead:?}");
+            assert!(!ready || ahead.late == 0, "{label}: {ahead:?}");
+            // The store and its table know nothing of guesses.
+            // SAFETY: every command has ended.
+            let tables = [&plain, &store].map(|store| unsafe { store.table().read::<u32>(0, 40 * 256) });
+            assert!(tables[0] == tables[1], "{label}");
+        }
+    }
+    step.read_ahead(None).unwrap();
+}
+
 #[test]
 fn the_step_agrees_with_the_reference_and_survives_a_failed_read() {
     let files = fixture::Files::new(&fixture::model());
@@ -287,6 +331,12 @@ fn the_step_agrees_with_the_reference_and_survives_a_failed_read() {
                     bench.check(&step, &BLOCKS, case, &streams, &format!("{label}, again with {mechanism:?}"));
                 }
             }
+        }
+    }
+
+    if default.mechanism() == Mechanism::Spin {
+        for options in arms.iter().filter(|options| options.mechanism != Some(Mechanism::HostStep)) {
+            read_ahead(&bench, options, &cases, &store);
         }
     }
 

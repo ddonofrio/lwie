@@ -521,6 +521,125 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::mpsc::{channel, Receiver, Sender};
+
+    /// A guess whose pieces tell that they began and then wait for a word each.
+    struct Slow {
+        batch: Arc<Batch>,
+        began: Receiver<usize>,
+        go_on: Sender<()>,
+        result: Receiver<io::Result<()>>,
+    }
+
+    impl Slow {
+        fn start(readers: &Readers, pieces: usize) -> Self {
+            let ((tell, began), (go_on, wait), (end, result)) = (channel(), channel::<()>(), channel());
+            let wait = Mutex::new(wait);
+            let batch = Arc::new(Batch::new(pieces, Box::new(move |index| {
+                tell.send(index).unwrap();
+                lock(&wait).recv().map_err(io::Error::other)
+            }), Some(Box::new(move |result| end.send(result).unwrap()))));
+            readers.shared.guess(batch.clone());
+            Self { batch, began, go_on, result }
+        }
+
+        fn begins(&self, pieces: usize) {
+            (0..pieces).for_each(|_| assert!(self.began.recv().unwrap() < self.batch.count));
+        }
+
+        fn let_end(&self, pieces: usize) {
+            (0..pieces).for_each(|_| self.go_on.send(()).unwrap());
+        }
+
+        fn begins_nothing(&self) -> bool {
+            self.began.recv_timeout(Duration::from_millis(50)).is_err()
+        }
+    }
+
+    #[test]
+    fn a_needed_read_waits_for_no_guess_and_holds_back_their_next_pieces() {
+        // No thread is left for the needed read but the one that asks.
+        for threads in [1, GUESSING, 8] {
+            let readers = Readers::new(threads).unwrap();
+            let guess = Slow::start(&readers, 12);
+            let running = threads.min(GUESSING);
+            guess.begins(running);
+            assert!(guess.begins_nothing(), "at most {GUESSING} threads read guesses");
+            let ran = Arc::new(AtomicUsize::new(0));
+            let (count, (tell, held)) = (ran.clone(), channel());
+            let (go_on, wait) = channel::<()>();
+            let wait = Mutex::new(wait);
+            std::thread::scope(|scope| {
+                scope.spawn(|| readers.run(9, Box::new(move |index| {
+                    if index == 8 {
+                        tell.send(()).unwrap();
+                        lock(&wait).recv().unwrap();
+                    }
+                    count.fetch_add(1, Ordering::Relaxed);
+                    Ok(())
+                })).unwrap());
+                // The last piece of the needed read has begun, and every guess still waits.
+                held.recv().unwrap();
+                guess.let_end(running);
+                assert!(guess.begins_nothing(), "a needed read is open");
+                go_on.send(()).unwrap();
+            });
+            assert_eq!(ran.load(Ordering::Relaxed), 9);
+            guess.let_end(12 - running);
+            guess.result.recv().unwrap().unwrap();
+            assert_eq!(guess.began.try_iter().count(), 12 - running);
+        }
+    }
+
+    #[test]
+    fn a_guess_that_becomes_needed_goes_first_and_uses_every_thread() {
+        let readers = Readers::new(8).unwrap();
+        let (first, second) = (Slow::start(&readers, 8), Slow::start(&readers, 9));
+        first.begins(GUESSING);
+        readers.shared.need(&second.batch);
+        second.begins(8 - GUESSING);
+        first.let_end(GUESSING);
+        second.begins(GUESSING);
+        assert!(first.begins_nothing());
+        second.let_end(9);
+        second.result.recv().unwrap().unwrap();
+        // The other guess goes on once no needed read is open.
+        first.let_end(4);
+        first.result.recv().unwrap().unwrap();
+        readers.shared.need(&first.batch);
+        assert_eq!(lock(&readers.shared.queue).open, 0);
+    }
+
+    #[test]
+    fn a_closed_gate_holds_guesses_back() {
+        let readers = Readers::new(2).unwrap();
+        let gate = Gate(readers.shared.clone());
+        let (closed, again) = (gate.close(), gate.close());
+        let guess = Slow::start(&readers, 2);
+        drop(closed);
+        assert!(guess.begins_nothing());
+        drop(again);
+        guess.let_end(2);
+        guess.result.recv().unwrap().unwrap();
+    }
+
+    #[test]
+    fn a_guess_that_stops_ends_with_its_running_pieces() {
+        let readers = Readers::new(2).unwrap();
+        let guess = Slow::start(&readers, 6);
+        guess.begins(2);
+        readers.shared.stop(&guess.batch);
+        assert!(guess.result.try_recv().is_err(), "two pieces still write");
+        guess.let_end(2);
+        assert!(guess.result.recv().unwrap().is_err());
+        assert!(guess.begins_nothing());
+        // Nor does one stay behind that nobody has begun.
+        let closed = Gate(readers.shared.clone()).close();
+        let guess = Slow::start(&readers, 3);
+        drop(readers);
+        assert!(guess.result.recv().unwrap().is_err());
+        drop(closed);
+    }
 
     #[test]
     fn a_task_that_panics_is_an_error_and_the_readers_go_on() {
