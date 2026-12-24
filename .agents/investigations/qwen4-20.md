@@ -30,7 +30,7 @@
 
 - 2026-12-24 · Opened from issue #52, with the record written before the kernel.
 - 2026-12-24 · The kernels match the scalar decoders on the M5 Pro over 16 real experts, for tiles of 1 to 8 rows.
-- 2026-12-24 · Rejected. The prediction of at most 2% either way failed in both directions. Separate headers help the matrix units and hurt the kernel that decodes in registers.
+- 2026-12-24 · Rejected. The prediction of at most 2% either way failed in both directions. Separate headers help the matrix units and hurt the kernel that decodes in registers. What is rejected is that the order makes no difference. The idea itself is in the chosen layout, since `tiles` keeps headers apart from codes.
 
 ## Next step
 

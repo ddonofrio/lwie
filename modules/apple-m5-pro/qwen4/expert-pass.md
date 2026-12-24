@@ -2,7 +2,7 @@
 
 [Back to the module](README.md) · Journal entries [QWEN4-18](../../../.agents/investigations/qwen4-18.md), [19](../../../.agents/investigations/qwen4-19.md), [20](../../../.agents/investigations/qwen4-20.md), [21](../../../.agents/investigations/qwen4-21.md), [22](../../../.agents/investigations/qwen4-22.md), [23](../../../.agents/investigations/qwen4-23.md) and [24](../../../.agents/investigations/qwen4-24.md) · [Issue #52](https://github.com/ddonofrio/lwie/issues/52)
 
-Store each expert in the `tiles` layout and run it with `tiles-walk-split4`. It is the fastest pass measured at 4 and 8 rows and level with the fastest at 2, it matches the scalar decoders within the limits below, and it takes the bytes of the file. Every result here is about isolated kernels, not about an engine.
+Store each expert in the `tiles` layout and pick the kernel by the rows of the step: `tiles-walk-split4` from two rows, and its form `from2` with the shared expert first in a step of one row. `tiles-walk-split4` is the fastest pass measured at 4 and 8 rows and level with the fastest at 2. The kernels match the scalar decoders within the limits below, and the layout takes the bytes of the file. Every result here is about isolated kernels, not about an engine.
 
 GPU time of 40 blocks, without the shared expert, on 2026-12-24:
 
@@ -15,7 +15,7 @@ GPU time of 40 blocks, without the shared expert, on 2026-12-24:
 
 Splash's normal cycles check 3.5 to 4.6 rows on average, so the row of 4 matters most. Steps of 3, 5 and 6 rows are not measured.
 
-**This does not show that LWIE's pass beats Splash's.** Splash's own benchmark gives its passes a little less time for each byte, [as compared below](#against-splash).
+**This does not show that LWIE's pass beats Splash's.** Splash's own benchmark gives its passes a little less time for each byte, [as compared below](#against-splash). So the opening that its profile found is mostly not in the kernel but [around it](#where-the-opening-is), and the next measurement is this pass beside SSD reads and conversions.
 
 ## The work
 
@@ -61,7 +61,7 @@ With `nibbles` and `tiles`, every method reads down in another way: the matrix u
 | `from2`, `from3` | Tiles below that many rows compute down with `rows` and not with the matrix units |
 | `chained` | Both products in one dispatch. Down waits for the hidden rows of its own expert only |
 | `direct` | The matrix units read the int8 codes of the shared expert from the file's blocks |
-| `shared` | With the shared expert |
+| `shared` | With the shared expert. With pieces, `nibbles` and `tiles` then compute down as `from3` does |
 
 ## Correctness
 
@@ -127,6 +127,8 @@ Milliseconds of GPU time for 40 blocks, medians of 12 rounds. The first four col
 
 Two more processes gave `tiles-walk-split4` 5.28 and 5.25 ms at 4 rows and 7.71 and 7.69 at 8, with the same order of the best kernels.
 
+With the shared expert, `nibbles` and `tiles` were built as `from3`. Without it, `from3` takes 8.01 ms at 8 rows where the plain form takes 7.78, so their last column is not their best form.
+
 **Conversion on a miss.** A GPU command that rewrites 14, 20 or 26 experts takes 0.06, 0.09 and 0.11 ms for `nibbles` and 0.18, 0.26 and 0.34 ms for `tiles`. Its bytes match the scalar arrangement. Against the file's order at 8 rows, `tiles` gains 0.73 ms and pays at most 0.34. Against `nibbles` it gains 0.22 to 0.26 ms and pays 0.12 to 0.23 more, so the two are close when a step misses often. `nibbles` also converts inside the slot, so the SSD read needs no other buffer. These conversions ran alone, not beside SSD reads.
 
 **How many experts fit.** The same number, since no layout changes the size. Codes widened to int8 for gate and up would take 2.8 MB an expert. Reading 28 of those alone would take about 11 ms, more than the whole pass takes now, so that layout was not built. A store of 6,000 slots, 10.2 GB, costs no measurable time over one of 1,536: 7.73 against 7.69 ms at 8 rows.
@@ -160,13 +162,21 @@ The waits between dependent dispatches still take about 0.8 ms of the 7.7 at 8 r
 | 1 row, 8 routed experts, 40 blocks | 2.35 ms | 2.54 ms, or 2.46 with the shared expert first |
 | 8 rows, bytes of weights for each second | 258 GB/s | 234 GB/s |
 
-Splash's figures come from its `gguf-moe-benchmark` at `4250b866`, multiplied from one layer to 40. Its step of 8 rows has 24 experts in a block and ours 29, so only the rate compares. These are not the same measurement. It runs 16 layers over 256 experts, repeats one command 20 times, draws other routes and has one dependent dispatch in a layer where ours has two. A store of 320 slots instead of 1,536 took 2% to 3% off our time, which does not close the gap.
+Splash's figures come from its `gguf-moe-benchmark` at `4250b866`, multiplied from one layer to 40. Its step of 8 rows has 23 routed experts in a block and ours 28, so only the rate compares. The rate counts the routed experts and the 3,342,336 bytes of the shared one. These are not the same measurement. It runs 16 layers over 256 experts, repeats one command 20 times, draws other routes and has one dependent dispatch in a layer where ours has two. A store of 320 slots instead of 1,536 took 2% to 3% off our time, which does not close the gap.
 
-Inside its real cycle, [Splash's profile](https://github.com/ddonofrio/lwie/pull/72) measured 11.9 ms at 8 rows and 4.3 ms at one for the same passes. An LWIE engine will also lose time there, so those figures are not a win either.
+**What would settle it.** Splash's expert kernel and `tiles-walk-split4` in one program, over the same routes and the same experts, in mirrored orders at 1 to 6 and 8 rows.
 
-**What would settle it.** Splash's expert kernel and `tiles-walk-split4` in one program, over the same routes and the same experts, in mirrored orders at 1 to 6 and 8 rows. That run takes about 25 minutes of the Mac.
+**One kernel for each number of rows.** The layout is fixed once an expert is stored, but the kernel is not. In [the corrected baseline](https://github.com/ddonofrio/lwie/pull/74), 16% to 19% of Splash's sampled cycles verify a single row, so that step deserves its own kernel. Without the shared expert, `from2` takes 2.23 ms there instead of 2.29. With it, the 2.54 and 2.46 ms above already compute down that way, so 2.46 is the best one-row time measured with this layout and no further gain is implied.
 
-**One kernel for each number of rows.** The layout is fixed once an expert is stored, but the kernel is not. A step of one row can use `tiles-walk-split4-from2`, which takes 2.23 ms instead of 2.29, and put the shared expert first, which takes 2.46 instead of 2.54. Together they should come to about 2.4 ms. That sum is an estimate, and steps of more rows would keep the kernel that wins there.
+## Where the opening is
+
+[Splash's profile](https://github.com/ddonofrio/lwie/pull/72) puts 11.9 ms of an 8-row cycle in the expert passes, where reading their bytes takes 6.4. Its kernel alone reaches about 258 GB/s, near 8 ms for those bytes. So about 4 of the 5.5 ms come from what surrounds the kernel.
+
+- **Not from the SSD.** The 11.9 ms are of a captured cycle with every expert resident and no host steps. The waits for reads come on top: 2.3 to 4.3 ms in the median cycle of the code prompts.
+- **At most 0.5 ms from the repack**, by the same profile. In normal cycles the repack of experts just read is a separate cost, 2.9 ms with each dispatch alone. The 0.34 ms of `tiles` above are of one command over bytes at rest, so the two do not compare yet.
+- **Probably from waits between dependent dispatches.** Splash chains both products only for a resident store. With experts that stream from the SSD it runs four expert dispatches in a block. The figure also holds every wait that the profile could not give to another kernel. This cause is an inference and was not measured.
+
+For LWIE this means that few dependent dispatches in a block, cheap conversions and reads that delay nothing matter more than a faster kernel. The next measurement is the pass with misses: conversions in the same command, with and without SSD reads beside it.
 
 ## Commands
 

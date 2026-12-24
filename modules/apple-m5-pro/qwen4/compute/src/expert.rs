@@ -119,7 +119,7 @@ fn arrange_matrix(layout: Layout, matrix: Matrix, source: &[u8], output: &mut [u
             _ => index,
         };
         headers[header_index * header..][..header].copy_from_slice(stored_header);
-        for (run, bytes) in stored_codes.chunks_exact(RUN).enumerate() {
+        for (run, bytes) in stored_codes.as_chunks::<RUN>().0.iter().enumerate() {
             let run_index = match layout {
                 Layout::Columns => ((row / LANES * blocks + block) * 4 + run) * LANES + row % LANES,
                 _ => index * 4 + run,
