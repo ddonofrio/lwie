@@ -9,3 +9,5 @@ The version went from 0.6.2-alpha to 0.6.4-alpha, because [pull request 56](http
 ## Validation and open work
 
 The documentation checks passed. The change touches documentation and version metadata only, so inference stays the same. No work is open.
+
+The review corrected the alpha row. The features in development are the part that is not ready to use, not the whole version.

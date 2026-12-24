@@ -62,7 +62,7 @@ The suffix of the version states what a user can expect from it. Only the mainta
 
 | Suffix | Stage | Meaning |
 | --- | --- | --- |
-| `-alpha` | Alpha | It already gives results. Some features are still in development, and it is not ready for use. |
+| `-alpha` | Alpha | It already gives results. Some features are still in development and not ready to use. |
 | `-beta` | Beta | Every feature is usable. It has not been tested enough. |
 | `-rc` | Release candidate | It is a candidate for the stable release. |
 | None | Stable | It is the stable release. |
