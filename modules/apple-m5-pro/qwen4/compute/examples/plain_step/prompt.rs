@@ -149,7 +149,8 @@ pub fn prime(engine: &mut Engine, texts: &[Vec<u32>], arguments: &[String]) -> R
 
 /// Reads the start of a text again and again and compares the captured rows, whose
 /// bits have to stay. Rows that change show a read of memory that a command still
-/// writes. The first pass is compared with plain steps too.
+/// writes, or a sum that depends on what the store holds. The first pass is
+/// compared with plain steps too.
 pub fn repeat(engine: &mut Engine, texts: &[Vec<u32>], arguments: &[String]) -> Result<(), Box<dyn Error>> {
     let (tokens, visits) = (number(arguments, "--tokens", 8192)?, number(arguments, "--visits", 20)?);
     let text = texts.iter().max_by_key(|text| text.len()).and_then(|text| text.get(..tokens)).ok_or("Pass a longer text")?;
@@ -163,10 +164,7 @@ pub fn repeat(engine: &mut Engine, texts: &[Vec<u32>], arguments: &[String]) -> 
     let stepped: Vec<f32> = unsafe { session.captures().read(place * width, width) };
     let ahead = Options { ahead_from: 0, ..Options::default() };
     let held = ahead.window.min(tokens);
-    let mut firsts: Vec<Vec<f32>> = Vec::new();
-    // The slots that the first pass borrows come back empty. From then on the same
-    // experts are absent each time.
-    engine.prompt(&mut engine.session()?, text, &ahead)?;
+    let mut first: Option<Vec<f32>> = None;
     println!("arm\tvisit\tms\trows that changed");
     for visit in 0..visits {
         for (arm, options) in [ahead, Options { ahead_from: usize::MAX, ..ahead }].into_iter().enumerate() {
@@ -175,12 +173,12 @@ pub fn repeat(engine: &mut Engine, texts: &[Vec<u32>], arguments: &[String]) -> 
             let window = read.window.ok_or("The engine captures no rows")?;
             // SAFETY: the prompt has ended.
             let rows: Vec<f32> = unsafe { window.read(0, held * width) };
-            if visit == 0 {
+            let first = first.get_or_insert_with(|| {
                 println!("# last row against plain steps: {:.2e}", difference(&stepped, &rows[(tokens - 1) % held * width..][..width]).mean);
-                firsts.push(rows.clone());
-            }
+                rows.clone()
+            });
             let bits = |row: &[f32]| row.iter().map(|value| value.to_bits()).collect::<Vec<_>>();
-            let changed = rows.chunks(width).zip(firsts[arm].chunks(width)).filter(|(row, first)| bits(row) != bits(first)).count();
+            let changed = rows.chunks(width).zip(first.chunks(width)).filter(|(row, first)| bits(row) != bits(first)).count();
             println!("{}\t{visit}\t{:.1}\t{changed}", ["ahead", "by-routes"][arm], read.total.as_secs_f64() * 1e3);
         }
     }

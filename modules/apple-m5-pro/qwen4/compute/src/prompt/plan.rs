@@ -22,9 +22,8 @@ pub fn chunks(rows: usize, width: usize) -> Vec<Range<usize>> {
     (0..rows).step_by(size).map(|first| first..rows.min(first + size)).collect()
 }
 
-/// Where the experts of one part of a block are. The parts of a block run one
-/// after another: first the experts of the store and of one room, then those of
-/// a room each.
+/// Where the experts of one part of a block are. A part has the experts of a room,
+/// and those of the store with numbers near them.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Part {
     first: bool,
@@ -33,12 +32,12 @@ pub struct Part {
 }
 
 impl Part {
-    /// `slots` has the slot of each expert that runs from the store, if this part
-    /// runs those. `room` names the experts of the room by their number in the
+    /// `first` says that no earlier part added its experts. `slots` has the slot of
+    /// each expert that this part runs from the store. `room` names the experts of the room by their number in the
     /// block, with the places of their matrices.
-    pub fn new(first: bool, slots: Option<&[Option<u32>; EXPERTS]>, room: &[(usize, [usize; 3])]) -> Self {
+    pub fn new(first: bool, slots: &[Option<u32>; EXPERTS], room: &[(usize, [usize; 3])]) -> Self {
         assert!(room.len() <= ROOM, "A room has {ROOM} experts");
-        let mut sources = slots.map_or([NOT_NOW; EXPERTS], |slots| slots.map(|slot| slot.unwrap_or(NOT_NOW)));
+        let mut sources = slots.map(|slot| slot.unwrap_or(NOT_NOW));
         let mut places = [[0; 3]; ROOM];
         for (index, &(expert, place)) in room.iter().enumerate() {
             assert_eq!(sources[expert], NOT_NOW, "Expert {expert} is in the store too");
@@ -46,6 +45,11 @@ impl Part {
             places[index] = place.map(|start| start as u32);
         }
         Self { first, sources, places }
+    }
+
+    /// Whether an expert runs from the store.
+    pub fn stored(&self) -> bool {
+        self.sources.iter().any(|&source| source & IN_ROOM == 0)
     }
 
     /// `Part` of experts.metal, for a chunk of `rows` rows.
@@ -87,14 +91,16 @@ mod tests {
     fn a_part_names_each_expert_once() {
         let mut slots = [None; EXPERTS];
         (slots[0], slots[255]) = (Some(7), Some(9_000));
-        let part = Part::new(true, Some(&slots), &[(3, [10, 20, 30]), (4, [1, 2, 3])]);
+        let part = Part::new(true, &slots, &[(3, [10, 20, 30]), (4, [1, 2, 3])]);
         let words = part.words(100);
         assert_eq!(words.len(), 3 + 256 + 96);
         assert_eq!(words[..3], [100, 1, 12 + 256]);
         assert_eq!((words[3], words[3 + 255], words[4]), (7, 9_000, NOT_NOW));
         assert_eq!((words[6], words[7]), (IN_ROOM, IN_ROOM | 1));
         assert_eq!(words[259..265], [10, 20, 30, 1, 2, 3]);
-        // The routes of the store run once.
-        assert!(Part::new(false, None, &[]).words(1)[3..259].iter().all(|&source| source == NOT_NOW));
+        assert!(part.stored());
+        let room = Part::new(false, &[None; EXPERTS], &[(3, [0; 3])]);
+        assert!(!room.stored() && room.words(1)[1] == 0);
+        assert_eq!(room.words(1)[3..259].iter().filter(|&&source| source != NOT_NOW).count(), 1);
     }
 }

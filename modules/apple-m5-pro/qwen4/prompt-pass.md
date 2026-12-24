@@ -18,7 +18,9 @@ One command for each chunk runs everything before the routed experts:
 4. The second mix, the router with the choice of eight experts, and the shared expert.
 5. The routes are sorted by expert.
 
-The experts then run in parts, each over all the chunks of the group. The first part has the experts of the store. Each later one has the experts of a room, which holds 32 that came from the SSD. They run in the order of the file, so they take no slot and need no conversion. A kernel sums the eight outputs of a row once every part has written them.
+The experts then run in parts, each over all the chunks of the group, in the order of their numbers. The absent experts arrive in that order in rooms of 32. A part has the experts of one room and those of the store up to the last number in it, and one more part has the rest. The experts of a room run in the order of the file, so they take no slot and need no conversion.
+
+A kernel adds the eight outputs of a row in the order of the numbers too. So the bits of a prompt do not depend on what the store holds or on when a read ends, and a request with a seed gives the same reply again. A small group whose rows fit the memory of one chunk runs the experts of the store first, while the host reads the others, and adds all outputs at the end in the same order.
 
 The last block only stores its keys and values, because nothing reads its rows. A pass that has to give scores runs it whole for the groups that need them.
 

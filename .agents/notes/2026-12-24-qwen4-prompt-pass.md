@@ -5,7 +5,7 @@
 ## Choices
 
 - **Absent experts run from the memory they were read into.** The issue puts them into slots borrowed from the store. A slot needs the order `tiles`, so each expert would be written once more before it is used once. The kernels of the prompt decode a matrix once for up to 64 rows, so they can read the order of the file at no visible cost. The memory still comes out of the store.
-- **The experts of a block run in parts.** The first part has the experts of the store and those already read. Each later one has as many as a room holds, and the host fills the next room while the device computes.
+- **The experts of a block run in parts, in the order of their numbers.** Each part ends with the last expert of a room, and the host fills the next room while the device computes. A first form ran the whole store first. Its sums then followed the state of the store, and 73% of the captured values of the small model changed their last bits between an empty and a used store. The thread of [issue #94](https://github.com/ddonofrio/lwie/issues/94) found it by reading. `no_bit_depends_on_the_store_or_on_the_time_of_a_read` guards the order. One sum at the end for every group would need the outputs of four chunks at once, 400 MB more.
 - **The last block stores its keys and values and stops**, because nothing reads its rows. A pass that has to score its rows runs it whole.
 
 - **A list of blocks is gathered, not masked.** Past 2,051 tokens each row reads 512 blocks of its own. Scores for the whole history with a mask would need no gather, but their cost grows with the context. At twice the attended tokens they already cost twice the products. This arm was not built.
