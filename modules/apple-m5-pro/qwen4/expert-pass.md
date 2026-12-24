@@ -75,7 +75,7 @@ With `nibbles` and `tiles`, every method reads down in another way: the matrix u
 
 Before the device, the kernel source ran in an emulation of the 32 lanes on the CPU, over random blocks. The largest errors were 3.6e-7, 1.3e-4 and 2.2e-3 in the order of the table. The emulation takes the operand places of the matrix units from Splash's documentation, which the device then confirmed.
 
-**On the device**, on 2026-12-24 with macOS 27.2.1, every kernel in the tables below passed over real experts, in five checks as the kernels grew. The largest errors were 7.6e-7, 1.0e-4 and 3.3e-3. Against hidden rows that are not rounded, BF16 costs 2.2e-3 with exact codes and 2.3e-3 with scaled weights, so the rounding of the hidden rows dominates and the one of the weights adds little. Two forms failed there and are not in the program. `matmul2d` refuses products of fewer than 8 rows, and a product of 8 rows by 16 columns with int8 codes from memory compiled but gave wrong sums. The cause of the second is not known.
+**On the device**, on 2026-12-24 with macOS 27.2.1, every kernel in the tables below passed over real experts, in five checks as the kernels grew. The largest errors were 7.6e-7, 1.0e-4 and 3.3e-3. Against hidden rows that are not rounded, BF16 costs 2.2e-3 with exact codes and 2.3e-3 with scaled weights, so the rounding of the hidden rows dominates and the one of the weights adds little. Two forms failed there. `matmul2d` refuses products of fewer than 8 rows, and a product of 8 rows by 16 columns with int8 codes from memory compiled but gave wrong sums. The second was most likely our own error, found later by reading: the call swapped the number of outputs and of inputs, which differ only with 16 columns. The corrected product is `tiles-walk-split2-direct` and has not run on the device.
 
 The matrix units take FP16, int8 and uint8 weights from registers. They take 4-bit weights only from memory, where 17 cases of small integers gave exact sums.
 
@@ -177,6 +177,18 @@ Splash's figures come from its `gguf-moe-benchmark` at `4250b866`, multiplied fr
 - **Probably from waits between dependent dispatches.** Splash chains both products only for a resident store. With experts that stream from the SSD it runs four expert dispatches in a block. The figure also holds every wait that the profile could not give to another kernel. This cause is an inference and was not measured.
 
 For LWIE this means that few dependent dispatches in a block, cheap conversions and reads that delay nothing matter more than a faster kernel. The next measurement is the pass with misses: conversions in the same command, with and without SSD reads beside it.
+
+## Next measurements
+
+Not run yet. Both modes first check every output against the scalar decoders.
+
+- **`beside`** · [QWEN4-25](../../../.agents/investigations/qwen4-25.md). A step with 14 or 26 missing experts, with no reads, reads of up to 2 GB/s and reads as fast as the SSD gives them. A missing expert is converted before its block, converted beside the resident experts, or run in the file's order and converted afterwards.
+- **`compare`** · [QWEN4-26](../../../.agents/investigations/qwen4-26.md) and [QWEN4-27](../../../.agents/investigations/qwen4-27.md). Splash's kernels, from the library of its own build, against `tiles` at 1 to 6 and 8 rows, in mirrored orders over the same experts. Extra dispatches that do almost nothing show what each wait costs.
+
+```sh
+"$OUT/expert_pass" beside src/expert_pass.metal "$OUT/fixture" "$MODEL" | tee "$OUT/beside.txt"
+"$OUT/expert_pass" compare src/expert_pass.metal "$OUT/fixture" SPLASH/build/splash.metallib | tee "$OUT/compare.txt"
+```
 
 ## Commands
 
