@@ -82,5 +82,6 @@ On the M5 Pro, in this order:
 1. The device tests and the check `dense-bf16`.
 2. The paired mode, twice.
 3. The mode `decode`, first over the recurrent in-projection.
-4. The writers: `block_chain` in the mode `mixes`, `recurrent_step` and `attention_time`.
-5. `verify_pass` in the mode `bf16`, twice, and `plain_step score --rows 8` with and without `--bf16 8`, whose scores have to be equal.
+4. The mode `between`, for [issue #139](https://github.com/ddonofrio/lwie/issues/139): which kernels a pass of three rows should take.
+5. The writers: `block_chain` in the mode `mixes`, `recurrent_step` and `attention_time`.
+6. `verify_pass` in the mode `bf16`, twice, and `plain_step score --rows 8` with and without `--bf16 8`, whose scores have to be equal.
