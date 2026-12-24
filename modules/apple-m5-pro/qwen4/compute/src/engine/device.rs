@@ -55,8 +55,8 @@ pub struct Form {
     /// the first ones while the host encodes the others. Such a command is
     /// committed only once the n-gram rows are there. Zero leaves the rest in one.
     pub blocks: usize,
-    /// Kept rows that may wait before the recurrent state is written, at most
-    /// `recurrent::ROWS`. A session has the value of its start.
+    /// The most kept rows that wait through a step without its writing the
+    /// recurrent state, up to `recurrent::ROWS`. A session has the value of its start.
     pub patience: usize,
     /// Lets the host serve every block, on a device whose kernels could wait.
     pub host_step: bool,
@@ -68,7 +68,7 @@ pub struct Form {
 
 impl Default for Form {
     fn default() -> Self {
-        Self { early: false, blocks: 0, patience: 4, host_step: false, apart: false, clocked: false }
+        Self { early: false, blocks: 0, patience: recurrent::PATIENCE, host_step: false, apart: false, clocked: false }
     }
 }
 
@@ -666,6 +666,8 @@ impl Kernels {
             shapes.extend(apart.into_iter().map(|matrix| (matrix.shape, false)));
             shapes.push((added.shape, true));
         }
+        let attention = attention::Kernels::new(device)?;
+        let attention = if settings.registers { attention.always(attention::Form::Registers { heads: 1 }) } else { attention };
         let (products, mixes) = if settings.registers {
             (DenseProducts::alike(device, &shapes)?, StreamMixes::with(device, |half, _, _| half.in_registers(), |_| Norm::of(1))?)
         } else {
@@ -679,7 +681,7 @@ impl Kernels {
             products,
             mixes,
             recurrent: Recurrent::new(device)?,
-            attention: attention::Kernels::new(device)?,
+            attention,
             ngram: NgramKernels::new(device)?,
             ngram_tensors: NgramTensors::new(weights, &trunk.ngram)?,
             blocks,

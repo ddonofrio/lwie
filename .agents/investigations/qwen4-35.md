@@ -1,6 +1,6 @@
 # QWEN4-35 · How long does a missing Qwen4 expert take from the SSD to its slot?
 
-**Status.** Open · **Stage.** Prototype · **Scope.** Routed experts of Qwen4-35B-A3B UD-IQ4_XS on Apple M5 Pro with 24 GiB, the store alone · **Opened.** 2026-12-24
+**Status.** Confirmed · **Stage.** Prototype · **Scope.** Routed experts of Qwen4-35B-A3B UD-IQ4_XS on Apple M5 Pro with 24 GiB, the store alone · **Opened.** 2026-12-24
 
 ## Reason
 
@@ -31,7 +31,8 @@ The device is idle before each request, so its clock may be lower than in a pass
 - Tests: [the account and the reads](../../modules/apple-m5-pro/qwen4/compute/tests/expert_store.rs) and [the device part](../../modules/apple-m5-pro/qwen4/compute/tests/expert_slots.rs)
 - Guide: [the expert store](../../modules/apple-m5-pro/qwen4/expert-store.md)
 - Commit measured: `da2af73`, on the Mac mini with macOS 27.2.1 and 47 GiB of free disk. Swap in use stayed at 1,206 MB. The raw output is on the maintainer's Mac in `~/lwie-expert-store-results`
-- **Missing.** The run of the second protocol.
+- Commit of the second protocol: `2a0399c`, with 44 GiB of free disk and swap in use at 765 MB before and after
+- **Missing.** The same comparison inside a pass, and beside reads of n-gram rows.
 
 The stage check finds no wrong byte in any of the 40 blocks of the real model. The device tests pass, also under the validation layer of Metal, which reports nothing.
 
@@ -48,6 +49,21 @@ The stage check finds no wrong byte in any of the 40 blocks of the real model. T
 
 What a load takes beside the read and the conversion jumps from 0.16 to about 0.55 ms in most loads of 8. The same happens in some of 4. The device may go to sleep during a read of about 2 ms. That is not checked, and a device that waits inside a pass would not show it.
 
+**Division of a read, second protocol.** Paired difference with the control in ms, the least and the most of the four processes. The control reads 1, 2, 4 and 8 experts in 0.425, 0.702, 1.244 and 2.258 ms. Its own repeat stays within 0.004 ms.
+
+| Threads | Piece, KiB | 1 expert | 2 | 4 | 8 |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 4 | 304 | -0.001 to +0.002 | -0.001 to +0.004 | +0.005 to +0.015 | +0.046 to +0.053 |
+| 4 | 512 | +0.000 to +0.004 | +0.010 to +0.013 | +0.024 to +0.031 | +0.080 to +0.082 |
+| 4 | 1,024 | -0.027 to -0.024 | -0.030 to -0.025 | -0.065 to -0.058 | -0.122 to -0.118 |
+| 8 | 304 | -0.007 to -0.004 | -0.010 to -0.006 | -0.019 to -0.015 | -0.030 to -0.025 |
+| **8** | **1,024** | -0.027 to -0.023 | -0.035 to -0.032 | -0.082 to -0.078 | -0.140 to -0.136 |
+| 16 | 304 | -0.007 to -0.002 | -0.007 to -0.005 | -0.026 to -0.024 | -0.043 to -0.039 |
+| 16 | 512 | -0.002 to +0.001 | -0.001 to +0.003 | -0.015 to -0.010 | -0.024 to -0.020 |
+| 16 | 1,024 | -0.027 to -0.024 | -0.035 to -0.031 | -0.078 to -0.075 | -0.142 to -0.137 |
+
+Whole spans win at every count, by 5% to 6%, and the prediction of 0.02 to 0.05 ms at one expert holds. With whole spans, 8 and 16 threads cannot be told apart, and 4 are slower from two experts on. So the default is 8 threads and 1,024 KiB. Between 7% and 26% of the rounds were left out because an expert came from memory. The other tables of this entry were measured with pieces of 512 KiB.
+
 **Reads of recorded routes.** The store reads exactly what the offline replay counts. Each pair of replies runs after the other pair, which is not counted. The rows are all accepted, so real passes read more.
 
 | Counted replies | Slots | Experts read per token, passes of 1 row | Of 4 rows |
@@ -61,7 +77,8 @@ What a load takes beside the read and the conversion jumps from 0.16 to about 0.
 
 - 2026-12-24 · Opened with the store and its tests. No measurement yet.
 - 2026-12-24 · Measured on the Mac mini. The bytes, the account and the prediction of the first fill hold, and the conversion at 8 stays under 0.15 ms. The comparison of the arms is void: they read other experts, some of them from memory. A second protocol replaces it.
+- 2026-12-24 · Confirmed. The second protocol chose 8 threads and pieces of a whole span, which is now the default.
 
 ## Next step
 
-Run the second protocol on the Mac mini, four times about one minute: `expert_store reads MODEL --rounds 1000 --seed 1` to `4`.
+Time a missing expert inside a real pass, in [issue #84](https://github.com/ddonofrio/lwie/issues/84).

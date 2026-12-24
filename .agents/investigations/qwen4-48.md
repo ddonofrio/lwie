@@ -1,6 +1,6 @@
 # QWEN4-48 · Store the recurrent state in some passes only
 
-**Status.** Open · **Stage.** Prototype · **Scope.** Recurrent blocks of Qwen4-35B-A3B on Apple M5 Pro, isolated kernel, 1 to 16 rows · **Opened.** 2026-12-24
+**Status.** Confirmed · **Stage.** Prototype · **Scope.** Recurrent blocks of Qwen4-35B-A3B on Apple M5 Pro, isolated kernel, 1 to 16 rows · **Opened.** 2026-12-24
 
 ## Reason
 
@@ -41,7 +41,35 @@ At one row a pass that does not store takes as little as 0.30 ms against 0.53, s
 
 - 2026-12-24 · Opened with the implementation, before any measurement.
 - 2026-12-24 · Measured with the walk. Waiting pays at 1 to 4 rows, with a different number at each. Waiting for 16 rows, the default until then, loses.
+- 2026-12-24 · Measured with queries that go back over the waiting rows, at `f23a097`. Mean less that of the same kernel when it stores in every pass, two runs. The numbers count the rows that could wait after a pass:
+
+| Rows, kept rows | Registers, 4 | Registers, 8 | 4 | 6 | 8 | 12 | 16 |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| 1, 1 | -0.057, -0.062 | -0.024, -0.026 | -0.056, -0.065 | -0.052, -0.054 | -0.040, -0.046 | -0.015, -0.019 | +0.018, +0.012 |
+| 2, 2 | -0.041, -0.037 | -0.018, -0.018 | -0.040, -0.045 | -0.044, -0.048 | -0.035, -0.036 | -0.006, -0.005 | +0.031, +0.031 |
+| 4, 2 | +0.003, -0.007 | -0.033, -0.035 | +0.011, -0.008 | -0.043, -0.043 | -0.044, -0.054 | -0.012, -0.024 | +0.010, +0.010 |
+| 8, 3 | -0.003, -0.001 | -0.010, -0.006 | -0.003, +0.004 | -0.003, -0.002 | +0.001, +0.001 | -0.044, -0.043 | -0.033, -0.024 |
+| 8 in a tree, 3 | -0.006, +0.007 | -0.037, -0.027 | -0.007, +0.009 | 0.000, +0.002 | -0.035, -0.035 | -0.021, -0.016 | +0.032, +0.046 |
+| 16, 4 | -0.009, -0.013 | -0.009, -0.012 | -0.004, -0.003 | -0.001, -0.006 | +0.002, -0.004 | -0.005, -0.004 | +0.003, -0.005 |
+| 16 in a tree, 4 | -0.007, -0.010 | -0.009, -0.009 | -0.006, -0.004 | -0.004, +0.002 | +0.002, -0.003 | -0.026, -0.025 | +0.023, +0.019 |
+
+Going back over the waiting rows ties with the registers at one row and wins at 2, 4 and 8.
+
+The best number rises with the longest path of the pass: 4 at one row, 6 at two, 8 at four, 12 at eight. In each of those the pass stores when more than about four rows wait for it. That is the same rule at every size, so the plan now counts the rows that wait before a pass instead of those that could wait after it.
+- 2026-12-24 · The rule that counts the rows that wait before a pass, at `8f15fa0`. Mean less that of storing in every pass, two runs:
+
+| Rows, kept rows | 2 | 3 | 4 | 5 | 6 | 8 |
+| --- | --- | --- | --- | --- | --- | --- |
+| 1, 1 | -0.063, -0.067 | -0.062, -0.062 | -0.066, -0.069 | -0.055, -0.060 | -0.048, -0.059 | -0.038, -0.043 |
+| 2, 2 | -0.042, -0.042 | -0.042, -0.044 | -0.048, -0.047 | -0.050, -0.047 | -0.032, -0.036 | -0.027, -0.022 |
+| 4, 2 | -0.045, -0.042 | -0.046, -0.040 | -0.051, -0.047 | -0.048, -0.047 | -0.039, -0.033 | -0.024, -0.024 |
+| 8, 3 | -0.001, +0.005 | -0.045, -0.039 | -0.043, -0.042 | -0.046, -0.037 | -0.030, -0.021 | -0.031, -0.031 |
+| 8 in a tree, 3 | -0.001, -0.008 | -0.034, -0.035 | -0.038, -0.041 | -0.039, -0.038 | -0.016, -0.024 | -0.021, -0.021 |
+| 16, 4 | -0.013, +0.007 | +0.003, 0.000 | -0.015, +0.011 | -0.007, 0.000 | -0.005, +0.004 | -0.009, +0.007 |
+| 16 in a tree, 4 | +0.003, -0.001 | +0.005, +0.001 | -0.013, -0.026 | -0.019, -0.024 | -0.018, -0.026 | +0.025, +0.013 |
+
+Four has the lowest mean, or is within 0.007 ms of it, in every shape but the chain of 16, where the arms do not differ by more than the two runs. It is the default. Five is as good within the noise.
 
 ## Next step
 
-Make a waiting row cheaper. The outputs now come from the state before the pass, by queries that go back over the rows before them. In a pass that does not store, a query can go back over the waiting rows too, and the state needs no update in registers. Hypothesis: a waiting row then costs each row of the pass one product of 128 values and one more term in each sum, instead of an update of the whole state, so that waiting pays at more sizes and for more rows. Arms: `store` (control), `apply-4` and `apply-8` (as measured above, with the new outputs), `wait-4`, `-6`, `-8`, `-12` and `-16`. The lowest mean at each number of rows goes in. A number that wins by less than the spread between two runs does not count.
+None here. The real mix of rows and kept rows comes with the speculation loop, which can time the default against storing in every pass.

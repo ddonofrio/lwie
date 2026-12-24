@@ -36,6 +36,7 @@
 - 2026-12-24 · Joined the cycle to the verify pass and the draft. It is type-checked for Apple silicon and has not run. Reading the two showed that the draft read the output head in the order of the file, after the engine had arranged it for the dense products. The draft now reads the arranged order.
 - 2026-12-24 · Issue #121 replayed recorded texts and found that the loop judged sampled guesses as if the temperature were 0: first children stayed more often than expected and later ones less often. The chance of a sampled guess now goes by its place. The model gives 5.3% less time per token (4.6% to 6.3% on each of four texts). The Mac decides: `1x4z` keeps the old form.
 - 2026-12-24 · The device test ran in the Linux emulator and showed that passes of several rows do not have the bits of plain steps even with `--registers`. Without the products of the recurrent state, every captured row of passes of 1 to 9 rows had equal bits, so the order of the sums in that step is the only cause. After the first block the error is about 2e-7 of the largest value, and it grew to 1e-3 to 8e-3 at some tokens, where it can swap two experts. The strict check now allows for that, with a control. The test passes in the emulator.
+- 2026-12-24 · Took the [profile of the cycle](../../modules/apple-m5-pro/qwen4/cycle-profile.md) of issue #128 into the loop. An arm without `p` runs without it. The device test passes in the emulator with it, with the final expert step and with the attention of several rows in the matrix units.
 
 ## Plan of the runs, fixed before the first
 
