@@ -551,12 +551,12 @@ mod device {
         ] {
             let machine = || {
                 let memory = Memory::new(&device, 1).unwrap();
-                Box::new(Kernel { device: &device, kernel: &kernel, weights: &weights, memory, signals, split }) as Box<dyn Machine + '_>
+                Box::new(Kernel { device: &device, kernel: &kernel, weights: &weights, memory, signals, split, rounded: false }) as Box<dyn Machine + '_>
             };
             // The bits of the kernel that the others are compared with.
             let usual = Recurrent::new(&device).unwrap();
             let memory = Memory::new(&device, 1).unwrap();
-            let mut usual = Kernel { device: &device, kernel: &usual, weights: &weights, memory, signals: None, split: false };
+            let mut usual = Kernel { device: &device, kernel: &usual, weights: &weights, memory, signals: None, split: false, rounded: false };
             let found = plain(&block, &mut *machine(), &inputs, &tokens);
             let wanted = plain(&block, &mut usual, &inputs, &tokens);
             assert!(bits(&found.0.concat()) == bits(&wanted.0.concat()) && bits(&found.1) == bits(&wanted.1));
@@ -582,7 +582,7 @@ mod device {
         let (weights, tokens) = (weights(&device, &block), (0..24).collect::<Vec<_>>());
         let run = |kernel: Recurrent, rounded| {
             let memory = Memory::new(&device, 1).unwrap();
-            plain(&block, &mut Kernel { device: &device, kernel: &kernel, weights: &weights, memory, rounded }, &inputs, &tokens)
+            plain(&block, &mut Kernel { device: &device, kernel: &kernel, weights: &weights, memory, signals: None, split: false, rounded }, &inputs, &tokens)
         };
         let (exact, state) = run(Recurrent::new(&device).unwrap(), false);
         let (stored, stored_state) = run(Recurrent::into_bf16(&device).unwrap(), true);

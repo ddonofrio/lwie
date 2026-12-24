@@ -14,6 +14,8 @@ use std::{error::Error, fs, io, path::Path};
 const CONTEXT: u64 = 4096;
 /// Passes at the start of a visit that no figure counts.
 const FIRST: usize = 8;
+/// Rounds of a comparison between forms.
+const ROUNDS: usize = 4;
 
 type Verified = Stepped<Vec<Vec<Candidate>>>;
 
@@ -27,9 +29,9 @@ pub struct Text {
 
 /// The figures of a visit: medians in milliseconds, and means of the counts.
 pub struct Visit {
-    pub total: f64,
+    total: f64,
     mean: f64,
-    pub device: f64,
+    device: f64,
     empty: f64,
     encode: f64,
     fetch: f64,
@@ -57,7 +59,7 @@ fn number(arguments: &[String], name: &str, default: usize) -> Result<usize, Box
     Ok(arguments.get(at + 1).ok_or_else(|| format!("{name} needs a value"))?.parse()?)
 }
 
-pub fn median(mut values: Vec<f64>) -> f64 {
+fn median(mut values: Vec<f64>) -> f64 {
     values.sort_unstable_by(f64::total_cmp);
     let middle = values.len() / 2;
     if values.len() % 2 == 1 { values[middle] } else { (values[middle - 1] + values[middle]) / 2.0 }
@@ -82,7 +84,7 @@ fn read(engine: &mut Engine, session: &mut Session, tokens: &[u32]) -> io::Resul
     Ok(best)
 }
 
-pub fn visit(engine: &mut Engine, text: &Text, kind: Kind, rows: usize, form: Form) -> io::Result<Visit> {
+fn visit(engine: &mut Engine, text: &Text, kind: Kind, rows: usize, form: Form) -> io::Result<Visit> {
     // The tape takes its patience when the session starts.
     engine.form = form;
     let mut session = engine.session()?;
@@ -120,10 +122,38 @@ pub fn visit(engine: &mut Engine, text: &Text, kind: Kind, rows: usize, form: Fo
     })
 }
 
+/// Times trees of `rows` rows in several forms. The arms take turns in mirrored
+/// order. The last lines have the medians of the differences from the first arm,
+/// round by round.
+pub fn compare(engine: &mut Engine, text: &Text, rows: usize, arms: &[(&str, Form)]) -> io::Result<()> {
+    let mut times = vec![Vec::new(); arms.len()];
+    for round in 0..ROUNDS {
+        let forward = 0..arms.len();
+        let order: Vec<_> = if round % 2 == 0 { forward.collect() } else { forward.rev().collect() };
+        for arm in order {
+            let (name, form) = arms[arm];
+            let found = visit(engine, text, Kind::Tree, rows, form)?;
+            println!("{rows}\t{round}\t{name}\t{found}");
+            times[arm].push((found.device, found.total));
+        }
+    }
+    for (arm, (name, _)) in arms.iter().enumerate().skip(1) {
+        let less = |part: fn(&(f64, f64)) -> f64| {
+            let differences = times[0].iter().zip(&times[arm]).map(|(first, own)| part(first) - part(own)).collect::<Vec<_>>();
+            let agree = differences.iter().all(|one| *one > 0.0) || differences.iter().all(|one| *one < 0.0);
+            (median(differences), if agree { "every round agrees" } else { "rounds differ" })
+        };
+        let ((device, device_sign), (total, total_sign)) = (less(|one| one.0), less(|one| one.1));
+        println!("# {rows} rows, {name}\tdevice {device:+.3} ms less, {device_sign}\ttotal {total:+.3} ms less, {total_sign}");
+    }
+    engine.form = Form::default();
+    Ok(())
+}
+
 pub fn main() -> Result<(), Box<dyn Error>> {
     let arguments: Vec<_> = std::env::args().skip(1).collect();
     let [path, mode, sequences, rest @ ..] = arguments.as_slice() else {
-        return Err("Pass the first file of the model, `rows`, `forms` or `bf16`, and a file of sequences".into());
+        return Err("Pass the first file of the model, `rows`, `forms`, `bf16` or `tails`, and a file of sequences".into());
     };
     let index = number(rest, "--line", 0)?;
     let tokens = fs::read_to_string(sequences)?.lines().nth(index).ok_or_else(|| format!("There is no line {index}"))?
@@ -137,7 +167,8 @@ pub fn main() -> Result<(), Box<dyn Error>> {
     let directory = gguf::open(Path::new(path))?;
     let dense = Layout::new(&qwen4::bind(&directory)?.trunk).total();
     let plan = Plan::new(Limits::default(), Parts::planned(dense))?;
-    let mut engine = Engine::load(Model::load(directory, plan)?, CONTEXT, Settings { rounded: mode == "bf16", ..Settings::default() })?;
+    let settings = Settings { rounded: mode == "bf16", overlap: mode == "tails", ..Settings::default() };
+    let mut engine = Engine::load(Model::load(directory, plan)?, CONTEXT, settings)?;
     println!("# {} expert slots, {:?} {:?}", engine.slots(), engine.experts().mechanism(), engine.experts().reason());
     let mut session = engine.session()?;
     let best = read(&mut engine, &mut session, &tokens)?;
@@ -147,6 +178,7 @@ pub fn main() -> Result<(), Box<dyn Error>> {
         "rows" => sizes(&mut engine, &text)?,
         "forms" => forms(&mut engine, &text)?,
         "bf16" => super::bf16::run(&mut engine, &text)?,
+        "tails" => super::tails::run(&mut engine, &text)?,
         _ => return Err(format!("Unknown mode {mode}").into()),
     }
     println!("# Footprint {} bytes. {:?}", footprint()?, engine.counters());

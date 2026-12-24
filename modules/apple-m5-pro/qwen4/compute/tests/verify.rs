@@ -335,7 +335,7 @@ mod device {
                     }).collect();
                     errors.sort_unstable_by(f64::total_cmp);
                     println!("{rows} rows, patience {patience}, early mixes: median {:.1e}, largest {:.1e}", errors[errors.len() / 2], errors[errors.len() - 1]);
-                    assert!(errors[errors.len() / 2] <= LIMIT, "{rows} rows, {form:?}: {errors:.1e?}");
+                    assert!(errors[errors.len() / 2] <= LIMIT, "{rows} rows, {form:?}: {errors:?}");
                 }
             }
         }
