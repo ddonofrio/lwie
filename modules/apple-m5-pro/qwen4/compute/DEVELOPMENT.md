@@ -50,6 +50,16 @@ It prints the root mean square and the largest error of each output, both over t
 
 To add a check, write a module in [the folder of the checks](examples/stage_check/checks/mod.rs) and list it in `CHECKS`.
 
+`attention` runs a text through passes of 1 to 16 rows, some of them trees with wrong guesses. It takes at most 2,051 tokens in a sequence.
+
+## Time the attention
+
+[The timing](examples/attention_time.rs) fills a synthetic history and needs no model. It prints one line for each history, number of rows, part and form of the kernel.
+
+```sh
+cargo run --release --locked --example attention_time -- 6
+```
+
 ## Measure the memory plan
 
 [The hold](examples/hold_memory/main.rs) loads the model, allocates every part of the plan, fills the expert store from the file and reads it on the device once a second. It prints the footprint, the memory pressure and the swap, and stops when swap grows or the footprint passes the plan.

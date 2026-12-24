@@ -26,13 +26,13 @@ pub struct ExpertsOutput {
 /// The keys and values of the rows that an attention block has run. A sequence's
 /// own rows come first, at the index of their position, and drafted rows follow.
 #[derive(Debug, Default)]
-pub(super) struct Stored {
-    keys: Vec<f32>,
-    values: Vec<f32>,
+pub struct Stored {
+    pub keys: Vec<f32>,
+    pub values: Vec<f32>,
     /// The raw keys of the sparse selection, before the mean over a block.
     indexer_keys: Vec<f32>,
     /// The selection key of each complete block of the sequence's own rows.
-    block_keys: Vec<f32>,
+    pub block_keys: Vec<f32>,
 }
 
 /// Where a row stands. It sees the sequence's own rows before its drafted ones.
@@ -275,12 +275,22 @@ impl Reference<'_> {
     pub fn mixer(&self, block: usize, input: &[f32], key_values: KeyValues) -> io::Result<Vec<f32>> {
         match &self.trunk.layers[block].mixer {
             Mixer::Recurrent(tensors) => self.recurrent(tensors, input),
-            Mixer::Attention(tensors) => Ok(self.attend_text(tensors, input, key_values)?.output),
+            Mixer::Attention(tensors) => Ok(self.attend_text(tensors, input, key_values)?.0.output),
         }
     }
 
     /// The attention of a block with what it selected, or none in a recurrent block.
     pub fn attention(&self, block: usize, input: &[f32], key_values: KeyValues) -> io::Result<Option<AttentionOutput>> {
+        Ok(self.attention_with_stored(block, input, key_values)?.map(|(output, _)| output))
+    }
+
+    /// As `attention`, with the keys and values that it stored.
+    pub fn attention_with_stored(
+        &self,
+        block: usize,
+        input: &[f32],
+        key_values: KeyValues,
+    ) -> io::Result<Option<(AttentionOutput, Stored)>> {
         match &self.trunk.layers[block].mixer {
             Mixer::Recurrent(_) => Ok(None),
             Mixer::Attention(tensors) => self.attend_text(tensors, input, key_values).map(Some),
@@ -348,11 +358,18 @@ impl Reference<'_> {
     }
 
     /// The attention over a sequence from its start.
-    fn attend_text(&self, tensors: &Attention, input: &[f32], key_values: KeyValues) -> io::Result<AttentionOutput> {
+    fn attend_text(
+        &self,
+        tensors: &Attention,
+        input: &[f32],
+        key_values: KeyValues,
+    ) -> io::Result<(AttentionOutput, Stored)> {
         let places: Vec<_> = (0..input.len() / self.config.width)
             .map(|position| Place { position, drafted: Vec::new() })
             .collect();
-        self.attend(tensors, &mut Stored::default(), input, &places, key_values)
+        let mut stored = Stored::default();
+        let output = self.attend(tensors, &mut stored, input, &places, key_values)?;
+        Ok((output, stored))
     }
 
     /// Stores the keys and values of the input rows, then attends from each row to

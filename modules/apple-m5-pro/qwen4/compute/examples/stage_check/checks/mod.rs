@@ -1,3 +1,4 @@
+mod attention;
 mod embedding;
 
 use lwie_qwen4_metal::check::Report;
@@ -27,9 +28,11 @@ pub trait Check {
 
 type Build = fn(&Setup<'_>) -> io::Result<Box<dyn Check>>;
 
+/// A check whose name ends in `-zeros` runs a kernel that writes zeros, and has to fail.
 const CHECKS: &[(&str, Build)] = &[
+    ("attention", |setup| attention::check(setup, false)),
+    ("attention-zeros", |setup| attention::check(setup, true)),
     ("embedding", |setup| embedding::check(setup, false)),
-    // A kernel that writes zeros. This check has to fail.
     ("embedding-zeros", |setup| embedding::check(setup, true)),
 ];
 

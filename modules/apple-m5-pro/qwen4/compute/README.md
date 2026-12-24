@@ -19,6 +19,7 @@ See [development](DEVELOPMENT.md) for the checks. This private Rust package hold
 - [The device layer](src/metal/mod.rs) owns the device, its buffers, the compiled kernels and the commands. [The bridge](src/metal/bridge.m) holds its Metal calls.
 - [The model](src/model.rs) loads the dense weights and keeps them with their plan.
 - [The embedding](src/embedding.rs) is the first kernel: it copies the row of each token into the four streams.
+- [The attention](src/attention.rs) stores int8 keys and values and attends to them, for the rows of a tree. [Its note](../attention.md) holds the layout.
 
 ## Memory plan
 
