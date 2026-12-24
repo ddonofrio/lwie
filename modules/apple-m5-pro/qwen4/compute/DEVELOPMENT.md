@@ -194,7 +194,7 @@ With `--passes` and `--choices`, `score` replays the passes that a generation re
 | `start` | From the later of that and the end of the command before, until the device began |
 | `runs` | On the device |
 
-The arms ending in `8-rows` go on with passes of eight tokens. At the end come the first steps after a pause of 1 second and of `--pause` seconds, 20 by default. Memory that nothing keeps resident would show there.
+The arms ending in `8-rows` go on with passes of eight tokens. At the end come the first steps after a pause of 1 second and of `--pause` seconds, 60 by default. Memory that nothing keeps resident would show there.
 
 `--slots` holds fewer experts, for any of these programs.
 

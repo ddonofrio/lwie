@@ -102,7 +102,7 @@ fn chain(engine: &mut Engine, session: &mut Session, tokens: &[u32]) -> io::Resu
 /// the queue and without it, and with its memory kept through pauses or not, for steps that the host serves, for the usual ones and
 /// for passes of eight rows. Then it looks at the first steps after a pause.
 pub fn run(engine: &mut Engine, texts: &[Vec<u32>], arguments: &[String]) -> Result<(), Box<dyn Error>> {
-    let (rounds, pause) = (number(arguments, "--rounds", 4)?, number(arguments, "--pause", 20)?);
+    let (rounds, pause) = (number(arguments, "--rounds", 4)?, number(arguments, "--pause", 60)?);
     let Cases { steps, repeated, .. } = cases(texts, number(arguments, "--line", 0)?, 100, arguments)?;
     // The passes of eight rows go on with the same tokens.
     let (start, cycle) = (repeated.len() - steps, &repeated[repeated.len() - CYCLE..]);
@@ -151,8 +151,7 @@ pub fn run(engine: &mut Engine, texts: &[Vec<u32>], arguments: &[String]) -> Res
         }
     }
     // Memory that nothing keeps resident would show here.
-    let ways = [(true, false), (false, false), (true, true), (false, true)];
-    for (attached, kept) in ways.into_iter().chain(ways.into_iter().rev()) {
+    for (attached, kept) in [(true, true), (true, false), (false, true), (false, false), (true, true)] {
         engine.device().attach(attached);
         engine.device().keep_through_pauses(kept);
         let mut session = before(engine)?;

@@ -57,4 +57,4 @@ On 2026-12-24 on the Mac mini, macOS 27.2.1, commit `533521d`. Splash and `lwied
 
 ## Next step
 
-`plain_step handoffs` again, about 11 minutes: each form with that thread and without it, and pauses of 1 and 20 seconds.
+`plain_step handoffs` again, about 13 minutes: each form with that thread and without it, and pauses of 1 and 60 seconds.

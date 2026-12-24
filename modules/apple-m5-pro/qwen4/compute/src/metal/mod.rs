@@ -788,3 +788,27 @@ impl Running {
         if completed { Ok(times) } else { Err(io::Error::other(format!("Metal command failed: {}", error.text()))) }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Nothing may keep memory resident for a model that is gone.
+    #[test]
+    fn the_requests_for_residency_end_with_the_device() {
+        let device = Device::open().unwrap();
+        let buffer = device.buffer(1 << 20).unwrap();
+        let weak = Arc::downgrade(&device.0);
+        let keeper = thread::spawn({
+            let weak = weak.clone();
+            move || keep_resident(&weak)
+        });
+        drop(device);
+        // The buffer still needs its device.
+        thread::sleep(BEAT / 5);
+        assert!(!keeper.is_finished());
+        drop(buffer);
+        thread::sleep(2 * BEAT);
+        assert!(keeper.is_finished() && weak.strong_count() == 0);
+    }
+}

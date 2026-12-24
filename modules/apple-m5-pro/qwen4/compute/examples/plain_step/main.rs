@@ -6,7 +6,7 @@
 //!     cargo run --release --example plain_step -- MODEL time SEQUENCES [--line 0] [--other 2] [--from 850] [--steps 200] [--rounds 4]
 //!     cargo run --release --example plain_step -- MODEL waits SEQUENCES [--line 0] [--from 850] [--steps 200]
 //!
-//!     cargo run --release --example plain_step -- MODEL handoffs SEQUENCES [--line 0] [--from 850] [--steps 100] [--rounds 4] [--pause 20]
+//!     cargo run --release --example plain_step -- MODEL handoffs SEQUENCES [--line 0] [--from 850] [--steps 100] [--rounds 4] [--pause 60]
 //!
 //! `--slots N` holds fewer experts than the plan has room for.
 //!
