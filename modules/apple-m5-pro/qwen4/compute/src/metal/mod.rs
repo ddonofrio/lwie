@@ -365,7 +365,7 @@ impl View {
         Ok(Self { buffer: self.buffer.clone(), offset: self.offset + offset, length, arranged: self.arranged.clone() })
     }
 
-    fn contents(&self) -> *mut u8 {
+    pub(crate) fn contents(&self) -> *mut u8 {
         // SAFETY: `part` keeps the offset inside the allocation.
         unsafe { self.buffer.0.contents.add(self.offset) }
     }

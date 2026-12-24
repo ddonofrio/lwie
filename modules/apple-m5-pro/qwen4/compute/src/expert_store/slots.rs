@@ -4,7 +4,7 @@
 //! and the device then waits for that load. So a kernel that reads the table for
 //! a later block sees every earlier change.
 
-use super::{Admission, Arrived, Counters, ExpertFiles, Place, Placed, Reading, Replacement, Residency, ABSENT, PAGE, STAGE_BYTES};
+use super::{Admission, Ahead, AheadCounters, Answer, Arrived, Counters, ExpertFiles, Gate, Place, Placed, Reading, Replacement, Residency, ABSENT, PAGE, STAGE_BYTES};
 use crate::memory::{EXPERT_BYTES, FEWEST_SLOTS};
 use crate::metal::{Buffer, Command, Device, Pipeline, Running, View};
 use crate::routing::store::{Load, Use};
@@ -97,7 +97,9 @@ pub struct Slots {
     addresses: Buffer,
     /// For each key, its slot or `ABSENT`.
     table: Buffer,
+    /// `STAGED` rooms of needed reads, and then those of `ahead`.
     staging: Buffer,
+    ahead: Ahead,
     convert: Convert,
     /// Experts that `encode_staged` got and `publish` has not named yet.
     unpublished: Cell<usize>,
@@ -122,6 +124,7 @@ impl Slots {
             addresses: device.buffer_of(&addresses)?,
             table: device.buffer_of(&vec![ABSENT; KEYS])?,
             staging: device.buffer(STAGED * STAGE_BYTES)?,
+            ahead: Ahead::new(0),
             convert: Convert::new(device)?,
             unpublished: Cell::new(0),
             chunks, files, device: device.clone(),
@@ -258,8 +261,62 @@ impl Slots {
         Ok(each)
     }
 
+    /// Makes rooms for that many guesses, `STAGE_BYTES` each. Those of before are lost.
+    ///
+    /// # Safety
+    /// No command uses the staging memory, and none is being encoded.
+    pub unsafe fn reserve(&mut self, rooms: usize) -> io::Result<()> {
+        // A guess that is still being read keeps the old buffer.
+        self.staging = self.device.buffer((STAGED + rooms) * STAGE_BYTES)?;
+        self.ahead = Ahead::new(rooms);
+        Ok(())
+    }
+
+    /// Starts to read an expert that a block may ask for later, if a room is
+    /// free. It changes neither the slots nor the table.
+    pub fn guess(&self, key: u32) {
+        if self.expert(key).is_some() || self.ahead.rooms() == 0 {
+            return;
+        }
+        let owner = self.staging.whole();
+        // SAFETY: the rooms of the guesses come after those of the needed reads.
+        // Only `ahead` writes them, and a kernel reads one between `ask` and `leave`.
+        unsafe { self.ahead.guess(&self.files, key, owner.contents().add(STAGED * STAGE_BYTES), Box::new(owner)) };
+    }
+
+    /// Gives `answer` the place of a guessed expert's room in the staging memory,
+    /// in bytes, at once or when its read ends. Returns the answer if nobody has
+    /// guessed the expert. [`Ahead`] has the rules of an answer.
+    pub fn ask(&self, key: u32, answer: Answer) -> Result<(), Answer> {
+        self.ahead.ask(&self.files, key, Box::new(move |room| answer(room.map(|room| (STAGED + room) * STAGE_BYTES))))
+    }
+
+    /// Whether `ask` has an answer for this expert.
+    pub fn guessed(&self, key: u32) -> bool {
+        self.ahead.has(key)
+    }
+
+    /// No kernel reads the rooms of these experts any more, if they had one.
+    pub fn leave(&self, experts: &[Placed]) {
+        experts.iter().for_each(|one| self.ahead.leave(one.key));
+    }
+
+    /// The block has asked for its experts, so the other guesses for it were wrong.
+    pub fn pass(&self, block: usize) {
+        self.ahead.pass(&self.files, block);
+    }
+
+    pub fn ahead(&self) -> AheadCounters {
+        self.ahead.counters()
+    }
+
+    /// Holds the guesses back while something else reads what a pass needs.
+    pub fn gate(&self) -> Gate {
+        self.files.gate()
+    }
+
     /// The staging memory: `STAGED` rooms of `STAGE_BYTES`, in the order of the
-    /// experts that `read_staged` gets.
+    /// experts that `read_staged` gets, and then the rooms of the guesses.
     pub fn staging(&self) -> View {
         self.staging.whole()
     }
@@ -413,7 +470,7 @@ impl Slots {
         let keys: Vec<_> = experts.iter().map(|one| one.key).collect();
         // SAFETY: the caller's promise, and Metal starts a buffer on a page.
         unsafe {
-            let start = room.whole().bytes_mut().as_mut_ptr();
+            let start = room.whole().contents();
             debug_assert_eq!(start as usize % PAGE, 0);
             self.files.read_each(&keys, start, arrived)
         }

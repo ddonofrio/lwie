@@ -123,8 +123,8 @@ impl Arrival {
     }
 }
 
-/// What the route of a block guesses for reading ahead.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// What the route of a block guesses for reading ahead. Each has what the one before has.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Guesses {
     Off,
     /// From the scores that the route has anyway.
