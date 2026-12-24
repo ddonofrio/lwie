@@ -159,7 +159,7 @@ impl Weights {
 /// `i` adds the products whose index is `i` modulo 16, in order, and the lanes
 /// are then added from the first to the last. Each product is rounded before its
 /// addition, so hosts with and without fused multiply-add give the same bits.
-pub(super) fn dot(a: &[f32], b: &[f32]) -> f32 {
+pub(crate) fn dot(a: &[f32], b: &[f32]) -> f32 {
     debug_assert_eq!(a.len(), b.len());
     let mut lanes = [0.0_f32; LANES];
     let ((a, a_rest), (b, b_rest)) = (a.as_chunks::<LANES>(), b.as_chunks::<LANES>());

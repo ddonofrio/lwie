@@ -97,4 +97,6 @@ Add the note and its index entry with the change. Preserve previous decisions an
 - [Prepare the comparison of Qwen4's draft models](2026-12-24-qwen4-drafts.md)
 - [Add the scalar reference of the Qwen4 trunk, checked against llama.cpp on a tiny model](2026-12-24-qwen4-reference.md)
 - [Add the prediction block and the routing guess to the Qwen4 reference](2026-12-24-qwen4-prediction-block.md)
-- [Measure the two DFlash2 drafts of Qwen4](2026-12-24-qwen4-dflash2-results.md)
+- [Add the replay of Qwen4 expert routes, with Splash's own recycler as the control](2026-12-24-qwen4-routing.md)
+- [Bound the rows of the Qwen4 head offline, with tests against full scoring, and record how Splash selects tokens](2026-12-24-qwen4-head-bounds.md)
+- [Measure the drafts of Qwen4: incoai's DFlash2 keeps the most guesses](2026-12-24-qwen4-draft-results.md)

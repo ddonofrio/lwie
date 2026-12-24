@@ -24,14 +24,15 @@
 
 - [Protocol](../../benchmarks/qwen4-drafts.md), [scoring tool](../../benchmarks/drafts.py), [DFlash2 in FP32](../../benchmarks/dflash.py) and their tests ([scoring](../../benchmarks/tests/test_drafts.py), [DFlash2](../../benchmarks/tests/test_dflash.py))
 - [Cost of a guess](../../modules/apple-m5-pro/qwen4/prediction-block.md), from tensor sizes and Splash's code
-- [Guesses kept by the two DFlash2 drafts](../../modules/apple-m5-pro/qwen4/prediction-block.md#guesses-kept), RadixArk's and incoai's, on eight replies. Splash's own draft confirms the FP32 one on eight starts ([check](../../benchmarks/check_dflash.py))
-- **Missing.** The guesses of the prediction block, from the scalar reference on the same replies.
+- [Guesses kept by the block and by two DFlash2 drafts](../../modules/apple-m5-pro/qwen4/prediction-block.md#guesses-kept), RadixArk's and incoai's, on eight replies, and [what they mean in time](../../modules/apple-m5-pro/qwen4/prediction-block.md#what-it-means-in-time). Splash's own draft confirms the FP32 one on eight starts ([check](../../benchmarks/check_dflash.py))
+- **Missing.** Text after the reasoning closes, and times in an engine of LWIE.
 
 ## History
 
 - 2026-12-24 · Opened from issue #50. The accounting, the DFlash2 reference and the cost table were written without the Mac.
 - 2026-12-24 · Both DFlash2 drafts measured on the Mac. incoai's keeps more guesses than RadixArk's when sampling, 1.5% to 2.1% more tokens per pass, and costs the same. At temperature 0 there is no clear difference.
+- 2026-12-24 · The block measured on the same replies. The first half of the prediction holds: it keeps more first guesses, 75% against 71%. Its later guesses fail much more often, so it gives 16% fewer tokens per pass as a chain of seven and 12% fewer with trees. With Splash's times it would only equal incoai's draft if its guesses were free, so the falsifier is met.
 
 ## Next step
 
-Record the block's guesses on the same replies with the scalar reference, `--draft 7`, and score the block against both DFlash2 drafts.
+The maintainer chooses the draft. The figures favor incoai's DFlash2.
