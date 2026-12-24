@@ -1,0 +1,285 @@
+//! Passes of several rows on the small made model.
+
+#[path = "fixtures/small.rs"]
+mod small;
+
+use lwie_qwen4_metal::attention::ATTENDED;
+use lwie_qwen4_metal::engine::Tree;
+use lwie_qwen4_metal::ngram::store::{Window, END_TOKEN};
+
+/// Two branches from the first row, one of them with a branch of its own, and a
+/// second row after the text.
+const PARENTS: [Option<usize>; 9] = [None, Some(0), Some(0), Some(1), Some(2), Some(2), None, Some(6), Some(4)];
+const TOKENS: [u32; 9] = [7, 90, 11, 4095, 5, 0, 2048, 11, 7];
+
+#[test]
+fn a_tree_has_the_positions_and_windows_of_its_paths() {
+    let text = [11, END_TOKEN, 5];
+    let last = text.into_iter().fold(Window::START, Window::then);
+    let tree = Tree::new(3, last, &TOKENS, &PARENTS).unwrap();
+    for row in 0..TOKENS.len() {
+        let path = tree.attended.path(row);
+        assert_eq!(tree.attended.position(row) as usize, 2 + path.len());
+        assert_eq!(tree.windows[row], path.iter().fold(last, |window, &row| window.then(TOKENS[row])), "row {row}");
+    }
+    assert_eq!(tree.attended.path(8), [0, 2, 4, 8]);
+}
+
+#[test]
+fn only_a_path_from_the_text_on_can_be_kept() {
+    let tree = Tree::new(3, Window::START, &TOKENS, &PARENTS).unwrap();
+    assert_eq!(tree.end(&[]).unwrap(), None);
+    assert_eq!(tree.end(&[0]).unwrap(), Some(0));
+    assert_eq!(tree.end(&[0, 2, 4, 8]).unwrap(), Some(8));
+    assert_eq!(tree.end(&[6, 7]).unwrap(), Some(7));
+    for wrong in [&[2][..], &[0, 3], &[2, 0], &[0, 0], &[0, 9], &[0, 6]] {
+        assert!(tree.end(wrong).is_err(), "{wrong:?}");
+    }
+}
+
+#[test]
+fn a_pass_without_a_place_for_its_rows_is_refused() {
+    let new = |committed, parents: &[Option<usize>]| Tree::new(committed, Window::START, &vec![5; parents.len()], parents);
+    assert!(new(0, &[]).is_err());
+    assert!(new(0, &[None; 17]).is_err());
+    assert!(new(0, &[Some(0)]).is_err());
+    assert!(new(0, &[None, Some(2), Some(0)]).is_err());
+    assert!(Tree::new(0, Window::START, &[5, 5], &[None]).is_err());
+    // The length of the longest path counts, not the number of rows.
+    assert!(new(ATTENDED - 2, &[None, Some(0), Some(0), Some(0)]).is_ok());
+    assert!(new(ATTENDED - 2, &[None, Some(0), Some(1)]).is_err());
+}
+
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+mod device {
+    use super::small::{engine, Small, CAPTURES, VOCABULARY};
+    use super::{PARENTS, TOKENS};
+    use lwie_qwen4_metal::check::Report;
+    use lwie_qwen4_metal::engine::{Engine, Form, Session};
+    use lwie_qwen4_metal::metal::Device;
+    use lwie_qwen4_metal::output::best_of;
+
+    const TEXT: [u32; 6] = [11, 4095, 11, 4095, 7, 90];
+    const WIDTH: usize = 2048;
+    /// Passes of other sizes use other kernels, which round to BF16 where one row
+    /// does not.
+    const LIMIT: f64 = 1e-2;
+
+    struct Bench {
+        device: Device,
+        engine: Engine,
+    }
+
+    /// What the model says after one token.
+    #[derive(PartialEq)]
+    struct Row {
+        captures: Vec<f32>,
+        hidden: Vec<f32>,
+        scores: Vec<f32>,
+    }
+
+    /// What a text leaves behind, once its state is written.
+    #[derive(PartialEq)]
+    struct Left {
+        state: Vec<f32>,
+        keys: Vec<f32>,
+        values: Vec<f32>,
+        block_keys: Vec<f32>,
+    }
+
+    impl Bench {
+        /// The model's answer in a row of the last pass, which captured it at `place`.
+        fn row(&self, session: &Session, row: usize, place: usize) -> Row {
+            let width = CAPTURES.len() * WIDTH;
+            Row {
+                // SAFETY: the pass has ended.
+                captures: unsafe { session.captures().read(place * width, width) },
+                hidden: self.engine.hidden_after(row),
+                scores: self.engine.scores_after(row),
+            }
+        }
+
+        fn steps(&mut self, session: &mut Session, tokens: &[u32]) -> Option<Row> {
+            let mut last = None;
+            for &token in tokens {
+                let place = Session::place(session.tokens());
+                self.engine.step(session, token).unwrap();
+                last = Some(self.row(session, 0, place));
+            }
+            last
+        }
+
+        fn verify(&mut self, session: &mut Session, tokens: &[u32], parents: &[Option<usize>]) -> Vec<Row> {
+            let stepped = self.engine.verify(session, tokens, parents).unwrap();
+            assert!(!stepped.repeated);
+            assert_eq!(stepped.best.len(), tokens.len());
+            stepped.best.iter().enumerate().map(|(row, best)| {
+                let found = self.row(session, row, row);
+                assert_eq!(*best, best_of(&found.scores, None, 20), "row {row}");
+                found
+            }).collect()
+        }
+
+        fn keep(&self, session: &mut Session, kept: &[usize]) {
+            let mut command = self.device.command().unwrap();
+            self.engine.keep(&mut command, session, kept).unwrap();
+            command.commit().wait().unwrap();
+        }
+
+        fn left(&self, session: &mut Session) -> Left {
+            self.engine.settle(session).unwrap();
+            let stored = session.stored(0).unwrap();
+            Left {
+                state: (0..3).flat_map(|index| session.state(index)).collect(),
+                keys: stored.keys, values: stored.values, block_keys: stored.block_keys,
+            }
+        }
+
+        fn after(&mut self, tokens: &[u32]) -> (Session, Option<Row>) {
+            let mut session = self.engine.session().unwrap();
+            let last = self.steps(&mut session, tokens);
+            (session, last)
+        }
+    }
+
+    fn compare(report: &mut Report, name: &str, expected: &Row, found: &Row) {
+        report.compare_rounded(format!("{name}, captures"), LIMIT, &expected.captures, &found.captures);
+        report.compare_rounded(format!("{name}, row of the head"), LIMIT, &expected.hidden, &found.hidden);
+        report.compare_rounded(format!("{name}, scores"), LIMIT, &expected.scores, &found.scores);
+    }
+
+    fn compare_left(report: &mut Report, name: &str, expected: &Left, found: &Left) {
+        for (part, expected, found) in [
+            ("state", &expected.state, &found.state), ("keys", &expected.keys, &found.keys),
+            ("values", &expected.values, &found.values), ("block keys", &expected.block_keys, &found.block_keys),
+        ] {
+            report.compare_rounded(format!("{name}, {part}"), LIMIT, expected, found);
+        }
+    }
+
+    fn path(row: usize) -> Vec<usize> {
+        let mut path: Vec<_> = std::iter::successors(Some(row), |&row| PARENTS[row]).collect();
+        path.reverse();
+        path
+    }
+
+    /// One test, because the model takes a while to write.
+    #[test]
+    fn passes_of_several_rows_give_what_plain_steps_give() {
+        // The n-gram rows of tokens that follow each other only here are zeros,
+        // except those of the longest path.
+        let text: Vec<u32> = TEXT.into_iter().chain(path(8).into_iter().map(|row| TOKENS[row])).chain(TEXT).collect();
+        let small = Small::new(&text);
+        let device = Device::open().unwrap();
+        let mut bench = Bench { engine: engine(&device, &small), device };
+
+        chains(&mut bench, &text);
+        for form in [Form::default(), Form { early: true, ..Form::default() },
+                     Form { early: true, blocks: 1, ..Form::default() }, Form { patience: 0, ..Form::default() },
+                     Form { host_step: true, ..Form::default() }, Form { apart: true, ..Form::default() }] {
+            bench.engine.form = form;
+            trees(&mut bench);
+        }
+        bench.engine.form = Form::default();
+        a_pass_of_one_row_is_a_plain_step(&mut bench);
+        a_pass_that_keeps_nothing_leaves_no_trace(&mut bench);
+        wrong_calls_are_refused(&mut bench);
+    }
+
+    fn chains(bench: &mut Bench, text: &[u32]) {
+        let mut report = Report::default();
+        let mut plain = bench.engine.session().unwrap();
+        let expected: Vec<_> = text.iter().map(|&token| bench.steps(&mut plain, &[token]).unwrap()).collect();
+        let expected_left = bench.left(&mut plain);
+        for rows in 2..=16 {
+            let mut session = bench.engine.session().unwrap();
+            for (index, tokens) in text.chunks(rows).enumerate() {
+                let parents: Vec<_> = (0..tokens.len()).map(|row| row.checked_sub(1)).collect();
+                let found = bench.verify(&mut session, tokens, &parents);
+                for (row, found) in found.iter().enumerate() {
+                    let position = index * rows + row;
+                    let expected = &expected[position];
+                    compare(&mut report, &format!("chain of {rows}, token {position}"), expected, found);
+                    let first = |row: &Row| best_of(&row.scores, None, 1)[0];
+                    let (plain, own) = (first(expected), first(found));
+                    if plain.id != own.id {
+                        println!("chain of {rows}, token {position}: {plain:?} by plain steps and {own:?} here");
+                    }
+                }
+                bench.keep(&mut session, &(0..tokens.len()).collect::<Vec<_>>());
+            }
+            compare_left(&mut report, &format!("chain of {rows}"), &expected_left, &bench.left(&mut session));
+        }
+        assert!(report.passed(), "{report}");
+    }
+
+    fn trees(bench: &mut Bench) {
+        let mut report = Report::default();
+        let name = format!("{:?}", bench.engine.form);
+        for row in 0..TOKENS.len() {
+            let kept = path(row);
+            let tokens: Vec<_> = TEXT.into_iter().chain(kept.iter().map(|&row| TOKENS[row])).collect();
+            let (mut plain, expected) = bench.after(&tokens);
+            let (mut session, _) = bench.after(&TEXT);
+            let found = bench.verify(&mut session, &TOKENS, &PARENTS);
+            compare(&mut report, &format!("{name}, row {row}"), &expected.unwrap(), &found[row]);
+            // The passes after a commit go on from the kept path, plain or not.
+            bench.keep(&mut session, &kept);
+            assert_eq!(session.tokens() as usize, tokens.len());
+            let after = bench.verify(&mut session, &TEXT[..2], &[None, Some(0)]);
+            bench.keep(&mut session, &[0, 1]);
+            let last = bench.steps(&mut session, &TEXT[2..]).unwrap();
+            for (index, found) in after.iter().chain([&last]).enumerate() {
+                let count = [1, 1, TEXT.len() - 2][index];
+                let expected = bench.steps(&mut plain, &TEXT[index..index + count]).unwrap();
+                compare(&mut report, &format!("{name}, {index} after row {row}"), &expected, found);
+            }
+            compare_left(&mut report, &format!("{name}, after row {row}"), &bench.left(&mut plain), &bench.left(&mut session));
+        }
+        assert!(report.passed(), "{report}");
+
+        // Another path does not pass for this one.
+        let (_, expected) = bench.after(&[&TEXT[..], &[TOKENS[0], TOKENS[1]]].concat());
+        let (mut session, _) = bench.after(&TEXT);
+        let found = bench.verify(&mut session, &TOKENS, &PARENTS);
+        let mut control = Report::default();
+        compare(&mut control, "another path", &expected.unwrap(), &found[2]);
+        assert!(!control.passed(), "{control}");
+    }
+
+    fn a_pass_of_one_row_is_a_plain_step(bench: &mut Bench) {
+        let (mut plain, _) = bench.after(&TEXT);
+        let mut session = bench.engine.session().unwrap();
+        for token in TEXT {
+            bench.verify(&mut session, &[token], &[None]);
+            bench.keep(&mut session, &[0]);
+        }
+        let ends = [&mut plain, &mut session].map(|session| (bench.steps(session, &[5]), bench.left(session)));
+        assert!(ends[0] == ends[1]);
+    }
+
+    fn a_pass_that_keeps_nothing_leaves_no_trace(bench: &mut Bench) {
+        let (mut plain, _) = bench.after(&TEXT);
+        let (mut session, _) = bench.after(&TEXT[..3]);
+        for token in &TEXT[3..] {
+            bench.verify(&mut session, &TOKENS, &PARENTS);
+            bench.keep(&mut session, &[]);
+            bench.steps(&mut session, &[*token]);
+        }
+        let ends = [&mut plain, &mut session].map(|session| (bench.steps(session, &[5]), bench.left(session)));
+        assert!(ends[0] == ends[1]);
+    }
+
+    fn wrong_calls_are_refused(bench: &mut Bench) {
+        let (mut session, _) = bench.after(&TEXT);
+        let mut command = bench.device.command().unwrap();
+        assert!(bench.engine.keep(&mut command, &mut session, &[0]).is_err(), "no pass came before");
+        assert!(bench.engine.verify(&mut session, &[5, VOCABULARY], &[None, Some(0)]).is_err());
+        bench.verify(&mut session, &TOKENS, &PARENTS);
+        assert!(bench.engine.step(&mut session, 5).is_err(), "the pass waits for its kept rows");
+        assert!(bench.engine.keep(&mut command, &mut session, &[0, 3]).is_err(), "not a path");
+        bench.keep(&mut session, &[0, 1]);
+        assert_eq!(session.tokens() as usize, TEXT.len() + 2);
+        bench.steps(&mut session, &[5]);
+    }
+}

@@ -6,7 +6,7 @@ A profile selects the model's conversation format and generation settings. The [
 | --- | --- | --- | --- |
 | [omnicoder-9b](omnicoder-9b.json) | [Tesslate OmniCoder-9B](https://huggingface.co/Tesslate/OmniCoder-9B#recommended-sampling-parameters) | Reasoning, temperature 0.6, top-k 20, top-p 0.95 | [Q8_0](https://huggingface.co/Tesslate/OmniCoder-9B-GGUF/tree/c06117a99179f36962d782946970726b9fc9e533) loaded on Apple M5 Pro |
 | [qwen3.5-9b](qwen3.5-9b.json) | [Qwen3.5-9B](https://huggingface.co/Qwen/Qwen3.5-9B#best-practices) | General reasoning, temperature 1, top-k 20, top-p 0.95, presence penalty 1.5 | Profile and fixture checks. Hardware validation pending |
-| [qwen4-35b-a3b](qwen4-35b-a3b.json) | [The launch of issue #41](https://github.com/ddonofrio/lwie/issues/41) | Reasoning high, temperature 1, top-k 20, top-p 0.95, no penalties | In development. The SDK bundles it when [its module](../modules/apple-m5-pro/qwen4/plugin/README.md) generates |
+| [qwen4-35b-a3b](qwen4-35b-a3b.json) | [The launch of issue #41](https://github.com/ddonofrio/lwie/issues/41) | Reasoning high, temperature 1, top-k 20, top-p 0.95, no penalties | In development. The SDK bundles it once [its module](../modules/apple-m5-pro/qwen4/plugin/README.md) has generated on the device |
 
 A profile matches two values, the model architecture and a SHA-256 fingerprint of the header region **inside the GGUF file**. The fingerprint covers every byte from the beginning of the file up to the first tensor data byte. This includes metadata, tokenizer and template information, the tensor directory and any alignment padding before the tensor data.
 

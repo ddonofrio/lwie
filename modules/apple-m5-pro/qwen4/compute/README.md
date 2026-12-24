@@ -8,18 +8,33 @@ See [development](DEVELOPMENT.md) for the checks. This private Rust package hold
 - [The binder](src/qwen4.rs) matches the metadata and each tensor with the supported file. It returns the trunk and the prediction block as separate groups.
 - [The decoders](src/decode.rs) turn stored blocks into f32. They are the scalar reference for device kernels.
 - [The reference](REFERENCE.md) runs the trunk and the prediction block in f32 on the CPU and records their logits, routing and hidden rows. It is for comparisons, not for serving.
+- [The expert layouts](src/expert.rs) and [the expert pass](src/expert_pass.metal) are the candidates of [a measurement](../expert-pass.md). No engine uses them yet.
 - [The routing tools](src/routing/mod.rs) measure how concentrated the recorded expert routes are and [replay them](src/routing/store.rs) against a store with fewer slots than experts. The [routing note](../routing.md) explains the report.
 - [The memory plan](src/memory.rs) divides the [memory ceiling](#memory-plan) among the parts of the engine.
 - [The placement of the dense weights](src/dense.rs) and [the reads of the files](src/files.rs) decide what goes to device memory, and bring it there.
 - [The comparison](src/check.rs) gives the error of a kernel against the scalar result, for the [stage check](DEVELOPMENT.md#check-a-kernel-on-the-real-model).
 - [The tokenizer](src/tokenizer/mod.rs) reads the vocabulary and the merges from the first file, and turns text into tokens by [the rules of Splash](../prompt.md#tokenizer). Its tables hold 11.0 MB.
+- [The speculation loop](src/speculation.rs) chooses the guesses that a pass checks and tests them. The [note](../speculation.md) states its rules.
+- [The expert store](src/expert_store/mod.rs) keeps the account of the resident experts and reads the missing ones. Its device part needs Apple silicon. [Its guide](../expert-store.md) explains both.
+- [The n-gram rows](src/ngram/store.rs) come from the second file through a cache, and [their history](src/ngram/history.rs) places the rows that the convolution reads. The [n-gram note](../ngram.md) explains both.
+- [The expert step](src/expert_step/device.rs) routes the rows of a block on the device and runs their experts, with [a wait](../expert-store.md#the-expert-step) for those that are not in memory.
+- [The draft's folder and weights](src/draft/mod.rs) read a DFlash2 draft and round its matrices to 4 bits. The [draft note](../draft.md) explains it.
 - [The head bounds](src/head.rs) are an offline study of [the output head](../head.md): which rows can be among the 20 best tokens.
+- [The sampler](src/output/sampler.rs) draws a token from the best scores of a row, and [the scalar selection](src/output.rs) finds them in the scores of the whole vocabulary.
 
 ## On Apple silicon
 
 - [The device layer](src/metal/mod.rs) owns the device, its buffers, the compiled kernels and the commands. [The bridge](src/metal/bridge.m) holds its Metal calls.
 - [The model](src/model.rs) loads the dense weights and keeps them with their plan.
+- [The draft](src/draft/run.rs) guesses the next seven tokens and gives the odds of 16 candidates for each.
+- [The engine](src/engine/device.rs) runs one token through every block and gives the best ones to follow. [The note](../plain-step.md) explains its chain.
 - [The embedding](src/embedding.rs) is the first kernel: it copies the row of each token into the four streams.
+- [The dense products](src/dense_product.rs) multiply every other dense matrix by the rows of a pass, in [an order](src/dense_product/arrange.rs) of the same size as the file's. [The note](../dense-products.md) explains their use.
+- [The stream mixes](src/stream_mix.rs) turn the four streams of a row into the one that a mixer, the experts or the head reads, in [two dispatches](../dense-products.md#the-mixes).
+- [The recurrent step](src/recurrent.rs) plans the rows of a pass on every machine and runs them on the device. [Its note](../recurrent-step.md) explains it.
+- [The attention](src/attention.rs) stores int8 keys and values and attends to them, for the rows of a tree. [Its note](../attention.md) holds the layout.
+- [The n-gram stage](src/ngram/kernels.rs) adds the gated n-gram rows and their convolution into the streams before block 1.
+- [The head](src/output.rs) scores the vocabulary for the final rows and [selects](src/output/select.metal) the best tokens of each. [The note](../head.md#the-head-of-the-engine) explains it.
 
 ## Memory plan
 
@@ -28,13 +43,14 @@ The plan is a pure function of the ceiling, the reserve for an image model, the 
 | Part | Bytes | Source |
 | --- | ---: | --- |
 | Dense weights, in the formats of the file | 2,463,085,056 | The shapes that the binder checks, plus less than 1 MB of alignment |
-| Draft | 406,208,512 | What Splash plans for its own |
-| Recurrent state, histories and the rows of a cycle | 169,672,704 | What Splash plans for one request |
+| Draft | 406,208,512 | What Splash plans for its own. A load of the module takes the size of the folder it finds instead, 439,367,424 bytes for five layers, or none |
+| Recurrent state, histories, captured rows and the rows between dispatches | 123,510,560 | [The engine](src/engine/mod.rs), compared with its buffers by a test |
 | N-gram row cache | 208,683,008 | Splash's size |
+| Scores and selection keys of the output head, for 16 rows | 16,389,120 | The buffers of the head in [issue #86](https://github.com/ddonofrio/lwie/issues/86) |
 | Pipelines, command memory, the host process, and experts and rows on their way from the SSD | 500,000,000 | Placeholder until [QWEN4-30](../../../../.agents/investigations/qwen4-30.md) measures it |
 | Room of the image model, left empty | 901,939,200 | [The decision](https://github.com/ddonofrio/lwie/issues/78) |
 
-Under the ceiling of 20,030,000,000 bytes this leaves 9,026 expert slots at an empty context and 8,177 at 131,072 tokens. The store never has fewer than 256 slots, the experts of one block, because a prompt goes through all of them.
+Under the ceiling of 20,030,000,000 bytes this leaves 9,043 expert slots at an empty context and 8,194 at 131,072 tokens. The store never has fewer than 256 slots, the experts of one block, because a prompt goes through all of them.
 
 ## Two files
 

@@ -1,0 +1,311 @@
+use lwie_qwen4_metal::decode::Format;
+use lwie_qwen4_metal::dense::{Layout, Part, Weights};
+use lwie_qwen4_metal::dense_product::{arrange, matrices, prepare, Choice, Kernel, Rows, Shape, MOST_ROWS};
+use lwie_qwen4_metal::files::ModelFiles;
+use lwie_qwen4_metal::gguf::{self, Tensor};
+use lwie_qwen4_metal::metal::{footprint, Buffer, Device, Pipeline, View, HARDWARE};
+use lwie_qwen4_metal::qwen4;
+use std::collections::{BTreeMap, HashMap};
+use std::error::Error;
+use std::io;
+use std::path::Path;
+use std::time::Instant;
+
+const PASSES: [usize; 5] = [1, 2, 4, 8, 16];
+/// Times of a visit after its unmeasured command. The visit is their median.
+const REPEATS: usize = 3;
+/// Bytes read before each command, so that its weights come from memory.
+const SCRUB: usize = 64 << 20;
+/// The widest rows in and out of a product other than the head, 16 of them.
+const ROW_BYTES: usize = 16 * 12_288 * 4;
+/// Dispatches that write apart before a place is used again.
+const PLACES: usize = 32;
+
+/// Reads a span and computes nothing else. A group reads 32 KiB.
+const READ: &str = "
+#include <metal_stdlib>
+using namespace metal;
+kernel void read_span(device const uint4 *words [[buffer(0)]], device uint *sums [[buffer(1)]],
+                      constant uint &count [[buffer(2)]], uint group [[threadgroup_position_in_grid]],
+                      uint lane [[thread_index_in_threadgroup]]) {
+    uint4 sum = 0;
+    for (uint i = group * 2048 + lane; i < min(count, (group + 1) * 2048); i += 256) sum ^= words[i];
+    if (sum.x == 0x9e3779b9u && sum.y == sum.z) sums[lane] = sum.w;
+}";
+const READ_BYTES: usize = 2048 * 16;
+
+struct Matrix<'a> {
+    tensor: &'a Tensor,
+    shape: Shape,
+}
+
+/// What runs over the matrices of a set.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum Arm {
+    Read,
+    Best,
+    /// Repeats the first arm, for the noise.
+    Again,
+    Own(Choice),
+}
+
+impl Arm {
+    fn name(self) -> String {
+        match self {
+            Self::Read => "read".into(),
+            Self::Best => "best".into(),
+            Self::Again => "again".into(),
+            Self::Own(choice) => {
+                let kind = if choice.matrix { "matrix" } else { "lanes" };
+                let mut name = format!("{kind}-{}-{}", choice.simds, choice.parts);
+                for (on, suffix) in [(choice.spread, "-spread"), (choice.rounded, "-bf16"), (choice.direct, "-direct"), (!choice.tiles, "-file")] {
+                    name += if on { suffix } else { "" };
+                }
+                name
+            }
+        }
+    }
+}
+
+struct Bench<'a> {
+    device: Device,
+    arranged: Weights,
+    /// The order of the file, for the formats that a kernel can read so.
+    file: Option<Weights>,
+    kernels: HashMap<(Choice, Format, usize), Kernel>,
+    read: Pipeline,
+    rows: View,
+    rounded: View,
+    output: Buffer,
+    head: View,
+    scrubbed: usize,
+    all: Vec<Matrix<'a>>,
+}
+
+impl Bench<'_> {
+    fn compile(&mut self, shapes: &[(Shape, Choice, usize)]) -> io::Result<()> {
+        let missing: BTreeMap<_, _> = shapes.iter()
+            .filter(|(shape, choice, rows)| !self.kernels.contains_key(&(*choice, shape.format, *rows)))
+            .map(|&(shape, choice, rows)| (format!("{choice:?}{:?}{rows}", shape.format), (shape, choice, rows)))
+            .collect();
+        let missing: Vec<_> = missing.into_values().collect();
+        let device = &self.device;
+        let share = missing.len().div_ceil(10).max(1);
+        let compiled = std::thread::scope(|scope| {
+            let workers: Vec<_> = missing.chunks(share).map(|part| scope.spawn(move || {
+                part.iter().map(|&(shape, choice, rows)| {
+                    Ok(((choice, shape.format, rows), Kernel::new(device, shape, choice, rows, false)?))
+                }).collect::<io::Result<Vec<_>>>()
+            })).collect();
+            workers.into_iter().map(|worker| worker.join().expect("compilation does not panic")).collect::<io::Result<Vec<_>>>()
+        })?;
+        self.kernels.extend(compiled.into_iter().flatten());
+        Ok(())
+    }
+
+    /// GPU milliseconds of one command over the matrices at `set`.
+    fn command(&mut self, set: &[usize], arm: Arm, rows: usize, chain: bool) -> io::Result<f64> {
+        // The scrub leaves out the matrices under test. Blocks never read the embedding.
+        let embedding = self.arranged.buffer(Part::Embedding);
+        let span = embedding.view(self.scrubbed, SCRUB)?;
+        self.scrubbed = (self.scrubbed + SCRUB) % (embedding.length() / SCRUB * SCRUB);
+        let mut scrub = self.device.command()?;
+        scrub.dispatch(&self.read, &[&span, &self.output.whole()], &[(SCRUB / 16) as u32], SCRUB / READ_BYTES);
+        let scrub = scrub.commit();
+
+        let mut command = self.device.command()?;
+        for (index, &at) in set.iter().enumerate() {
+            let Matrix { tensor, shape } = self.all[at];
+            if chain && index > 0 {
+                command.barrier();
+            }
+            let place = self.output.view(index % PLACES * ROW_BYTES, ROW_BYTES)?;
+            let choice = match arm {
+                Arm::Read => {
+                    let count = tensor.bytes as usize / 16;
+                    command.dispatch(&self.read, &[self.arranged.view(tensor)?, &place], &[count as u32], (count * 16).div_ceil(READ_BYTES));
+                    continue;
+                }
+                Arm::Best | Arm::Again => Choice::new(shape, rows),
+                Arm::Own(choice) => choice,
+            };
+            let kernel = &self.kernels[&(choice, shape.format, rows)];
+            let weights = if choice.tiles { &self.arranged } else { self.file.as_ref().expect("the mode loads both orders") };
+            let view = if choice.rounded { &self.rounded } else { &self.rows };
+            let output = if shape.outputs * 16 * 4 > ROW_BYTES { &self.head } else { &place };
+            kernel.encode(
+                &mut command, shape, weights.view(tensor)?, Rows { view, stride: shape.inputs },
+                Rows { view: output, stride: shape.outputs }, None, rows,
+            );
+        }
+        let times = command.commit().wait()?;
+        scrub.wait()?;
+        Ok((times.end - times.start) * 1e3)
+    }
+
+    fn visit(&mut self, set: &[usize], arm: Arm, rows: usize, chain: bool) -> io::Result<f64> {
+        self.command(set, arm, rows, chain)?;
+        let mut times = (0..REPEATS).map(|_| self.command(set, arm, rows, chain)).collect::<io::Result<Vec<_>>>()?;
+        Ok(median(&mut times))
+    }
+
+    /// Every arm in every round, in mirrored orders. One list of times for each arm.
+    fn rounds(&mut self, set: &[usize], arms: &[Arm], rows: usize, chain: bool, rounds: usize) -> io::Result<Vec<Vec<f64>>> {
+        let mut times = vec![Vec::new(); arms.len()];
+        for round in 0..rounds {
+            let mut order: Vec<_> = (0..arms.len()).collect();
+            // Another arm starts each pair of rounds.
+            order.rotate_left(round / 2 % arms.len());
+            if round % 2 == 1 {
+                order.reverse();
+            }
+            for arm in order {
+                times[arm].push(self.visit(set, arms[arm], rows, chain)?);
+            }
+        }
+        Ok(times)
+    }
+
+    fn bytes(&self, set: &[usize]) -> f64 {
+        set.iter().map(|&at| self.all[at].tensor.bytes as f64).sum()
+    }
+}
+
+fn median(times: &mut [f64]) -> f64 {
+    times.sort_by(f64::total_cmp);
+    let middle = times.len() / 2;
+    if times.len() % 2 == 1 { times[middle] } else { (times[middle - 1] + times[middle]) / 2.0 }
+}
+
+/// The choices that a screen compares.
+fn choices(shape: Shape) -> Vec<Choice> {
+    let mut all = Vec::new();
+    for (simds, parts) in [(4, 1), (4, 2), (4, 4), (4, 8), (4, 16), (8, 4), (8, 8), (8, 16), (8, 32), (8, 64)] {
+        for spread in [false, true] {
+            for (matrix, rounded, direct, tiles) in [
+                (false, false, false, true), (false, false, false, false), (false, true, false, true),
+                (true, false, false, true), (true, true, false, true), (true, true, true, true), (true, false, false, false),
+            ] {
+                let choice = Choice { tiles, matrix, simds, parts, spread, rounded, direct };
+                if choice.valid(shape) && !(spread && parts == 1) {
+                    all.push(choice);
+                }
+            }
+        }
+    }
+    all
+}
+
+fn print(name: &str, bytes: f64, rows: usize, chain: bool, arms: &[Arm], times: Vec<Vec<f64>>) {
+    let first = times[0].clone();
+    for (arm, mut times) in arms.iter().zip(times) {
+        // Against the first arm, round by round.
+        let mut differences: Vec<_> = times.iter().zip(&first).map(|(time, first)| time - first).collect();
+        let (difference, time) = (median(&mut differences), median(&mut times));
+        println!(
+            "{name}\t{rows}\t{}\t{}\t{time:.4}\t{:.4}\t{:.4}\t{difference:+.4}\t{:+.4}\t{:+.4}\t{:.1}",
+            if chain { "chain" } else { "free" }, arm.name(), times[0], times[times.len() - 1],
+            differences[0], differences[differences.len() - 1], bytes / time / 1e6,
+        );
+    }
+}
+
+pub fn main() -> Result<(), Box<dyn Error>> {
+    let arguments: Vec<_> = std::env::args().skip(1).collect();
+    let (path, mode, rounds) = match arguments.as_slice() {
+        [path, mode] => (path, mode.as_str(), None),
+        [path, mode, rounds] => (path, mode.as_str(), Some(rounds.parse::<usize>()?)),
+        _ => return Err("Pass the first file of the model, a mode and optionally the rounds. Modes: screen, time".into()),
+    };
+    if !matches!(mode, "screen" | "time") || rounds == Some(0) {
+        return Err("The modes are screen and time, with at least one round".into());
+    }
+    let directory = gguf::open(Path::new(path))?;
+    let model = qwen4::bind(&directory)?;
+    let (device, files, layout) = (Device::open()?, ModelFiles::open(&directory)?, Layout::new(&model.trunk));
+    if device.name() != HARDWARE {
+        return Err(format!("The timing is for {HARDWARE}, and this is {}", device.name()).into());
+    }
+    let tensors = matrices(&model.trunk);
+    let arranged = Weights::load(&device, &files, &layout)?;
+    let start = Instant::now();
+    // SAFETY: nothing else uses the weights yet.
+    unsafe { prepare(&arranged, &tensors)? };
+    println!("# arranged {} matrices in {:.2} s", tensors.len(), start.elapsed().as_secs_f64());
+    let file = if mode == "screen" { Some(Weights::load(&device, &files, &layout)?) } else { None };
+
+    // Rows without order, so no value repeats. BF16 takes the high half of each.
+    let mut state = 1_u64;
+    let values: Vec<f32> = (0..MOST_ROWS * 8192).map(|_| {
+        state = state.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+        (state >> 40) as f32 / (1 << 23) as f32 - 1.0
+    }).collect();
+    let halves: Vec<u16> = values.iter().map(|value| (value.to_bits() >> 16) as u16).collect();
+    let head = Shape::of(model.trunk.output);
+    let mut bench = Bench {
+        read: device.library(READ, &[])?.pipeline("read_span", 256)?,
+        rows: device.buffer_of(&values)?.whole(),
+        rounded: device.buffer_of(&halves)?.whole(),
+        output: device.buffer(PLACES * ROW_BYTES)?,
+        head: device.buffer(MOST_ROWS * head.outputs * 4)?.whole(),
+        kernels: HashMap::new(),
+        scrubbed: 0,
+        all: tensors.iter().map(|tensor| Matrix { tensor, shape: Shape::of(tensor) }).collect(),
+        device, arranged, file,
+    };
+
+    // Matrices of one shape are one family.
+    let mut families: Vec<(Shape, Vec<usize>)> = Vec::new();
+    for (at, matrix) in bench.all.iter().enumerate() {
+        match families.iter_mut().find(|(shape, _)| *shape == matrix.shape) {
+            Some((_, set)) => set.push(at),
+            None => families.push((matrix.shape, vec![at])),
+        }
+    }
+    let name = |shape: Shape| format!("{:?}-{}-{}", shape.format, shape.inputs, shape.outputs);
+    println!("matrices\trows\torder\tarm\tms\tleast\tmost\tagainst_first\tleast\tmost\tgb_per_s");
+    if mode == "screen" {
+        for (shape, set) in &families {
+            let choices = choices(*shape);
+            let start = Instant::now();
+            let wanted: Vec<_> = PASSES.iter()
+                .flat_map(|&rows| choices.iter().map(move |&choice| (*shape, choice, rows)).chain([(*shape, Choice::new(*shape, rows), rows)]))
+                .collect();
+            bench.compile(&wanted)?;
+            println!("# {} compiled in {:.1} s", name(*shape), start.elapsed().as_secs_f64());
+            for rows in PASSES {
+                let arms: Vec<_> = [Arm::Best, Arm::Again, Arm::Read].into_iter().chain(choices.iter().copied().map(Arm::Own)).collect();
+                let times = bench.rounds(set, &arms, rows, false, rounds.unwrap_or(2))?;
+                print(&name(*shape), bench.bytes(set), rows, false, &arms, times);
+            }
+            bench.kernels.clear();
+        }
+    } else {
+        let wanted: Vec<_> = families.iter()
+            .flat_map(|(shape, _)| PASSES.map(|rows| (*shape, Choice::new(*shape, rows), rows)))
+            .collect();
+        let start = Instant::now();
+        bench.compile(&wanted)?;
+        println!("# {} kernels compiled in {:.1} s", bench.kernels.len(), start.elapsed().as_secs_f64());
+        // What Splash's profile counts as mixer projections: the matrices of the
+        // blocks without the router and the index.
+        let projections: Vec<_> = bench.all.iter().enumerate()
+            .filter(|(_, matrix)| !matches!(matrix.shape.format, Format::F32 | Format::BF16) && matrix.tensor.name.starts_with("blk."))
+            .map(|(at, _)| at).collect();
+        let sets: Vec<_> = families.iter().map(|(shape, set)| (name(*shape), set.clone()))
+            .chain([("projections".into(), projections), ("pass".into(), (0..bench.all.len()).collect())])
+            .collect();
+        let arms = [Arm::Best, Arm::Again, Arm::Read];
+        for (name, set) in &sets {
+            for rows in PASSES {
+                for chain in [false, true] {
+                    let times = bench.rounds(set, &arms, rows, chain, rounds.unwrap_or(12))?;
+                    print(name, bench.bytes(set), rows, chain, &arms, times);
+                }
+            }
+        }
+    }
+    println!("# footprint {}", footprint()?);
+    debug_assert!(bench.all.iter().all(|matrix| arrange::supported(matrix.shape.format)));
+    Ok(())
+}

@@ -2,7 +2,7 @@
 
 Follow [the module guide](../DEVELOPMENT.md). Run `cargo test -p lwie-module-qwen4` from the root. [The tests](tests/module.rs) call the exported entry with the synthetic model of the [compute library](../compute/tests/fixtures/qwen4.rs).
 
-`probe` and the plan run on macOS and Linux. A load ends with an error on a machine that is not an Apple M5 Pro. [The request tests](tests/serve.rs) run the module's steps on an engine that replays a script, in passes of 1 to 16 tokens.
+`probe` and the plan run on macOS and Linux. A load ends with an error on a machine that is not an Apple M5 Pro. [The request tests](tests/serve.rs) run the module's steps on an engine that replays a script, in passes of 1 to 16 tokens. [The loop tests](tests/generate.rs) run the real speculation loop over a target that counts. The part that joins them to the device is in [`generate.rs`](src/generate.rs) and compiles on Apple silicon only.
 
 [The tokenizer tests](tests/tokenizer.rs) use [a part of the vocabulary](../fixtures/tokenizer.json): each token and merge that the texts can reach. Their answers come from the `tokenizers` package, with the settings that Splash gives this model. [The generator](../fixtures/tokenizer.py) states its sources and writes the character classes of the split pattern too. Two more tests need files from outside the repository.
 
@@ -13,5 +13,18 @@ LWIE_QWEN4_MODEL=MODEL-00001-of-00002.gguf cargo test --release -p lwie-module-q
 ```
 
 The first compares 200,000 random texts over the whole vocabulary. The second reads the header of the real model.
+
+## Compare the routes
+
+The engine's program, the SDK and HTTP have to give the same token IDs for the same seed. Build the workspace in release mode, set `LWIE_PROFILE_DIR` to the `profiles` folder, and name the module's library in `LWIE_MODULE_PATH`. `prompts.txt` has a line of token IDs for each prompt. The arm `1x4r` is the shape that a request with a seed gets.
+
+```sh
+cargo run --release --locked --manifest-path modules/apple-m5-pro/qwen4/compute/Cargo.toml --example speculate -- MODEL DRAFT prompts.txt 1024 --seed 7 --arms 1x4r --stops 248044,248046 > program.jsonl
+cargo run --release --locked -p lwie --example ids -- MODEL prompts.txt 1024 7 > sdk.jsonl
+python3 benchmarks/tools/routes.py http prompts.txt 1024 7 > http.jsonl
+python3 benchmarks/tools/routes.py compare program.jsonl sdk.jsonl http.jsonl
+```
+
+The third line needs a running `lwied` with the model. Only one route can hold the model at a time, so eject it before the next one. `compare` fails at the first token that differs and prints the rates.
 
 The SDK compares the `hardware` value with the device before it probes a file.

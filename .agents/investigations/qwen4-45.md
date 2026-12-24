@@ -24,14 +24,15 @@
 ## Evidence
 
 - Code: [the request](../../modules/apple-m5-pro/qwen4/plugin/src/serve.rs), [the prompt](../../modules/apple-m5-pro/qwen4/plugin/src/prompt.rs), [the delivery](../../modules/apple-m5-pro/qwen4/plugin/src/delivery.rs) and [the tokenizer](../../modules/apple-m5-pro/qwen4/compute/src/tokenizer/mod.rs)
-- Tests: [requests on an engine that replays a script](../../modules/apple-m5-pro/qwen4/plugin/tests/serve.rs) and [token IDs](../../modules/apple-m5-pro/qwen4/plugin/tests/tokenizer.rs)
+- Tests: [requests on an engine that replays a script](../../modules/apple-m5-pro/qwen4/plugin/tests/serve.rs), [the loop over a counting target](../../modules/apple-m5-pro/qwen4/plugin/tests/generate.rs) and [token IDs](../../modules/apple-m5-pro/qwen4/plugin/tests/tokenizer.rs)
 - On a shared Linux machine, not the target: 200,000 random texts, 9,987,629 bytes, gave the 6,721,063 IDs of the `tokenizers` package. The run took 1.52 s with the comparisons included, and the tables held 11,022,461 bytes.
 - **Missing.** Every measurement on the Mac mini.
 
 ## History
 
 - 2026-12-24 · Opened with the host part: prompt, profile, delivery and their tests. The engine is a stand-in.
+- 2026-12-24 · Connected the speculation loop of issue #90, type-checked for Apple silicon. Added the tools for the three routes.
 
 ## Next step
 
-Connect the engine of issue #90, check that the three routes give the same token IDs, and measure them.
+On the Mac, [run the three routes](../../modules/apple-m5-pro/qwen4/plugin/DEVELOPMENT.md#compare-the-routes), check their token IDs, and measure them. For the comparison of issue #95, note that every request without a seed starts from the profile's seed 0. Its visits to a prompt then share their first draws and differ only through timings, so their spread says less than that of independent replies.

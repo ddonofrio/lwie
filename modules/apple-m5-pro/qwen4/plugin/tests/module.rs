@@ -2,13 +2,15 @@
 
 use compute::memory::{Limits, Parts, Plan};
 use lwie_module_api::Instance;
-use lwie_module_qwen4::{lwie_module_v1, report};
+use lwie_module_qwen4::{find_draft, lwie_module_v1, report};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
 #[path = "../../compute/tests/fixtures/qwen4.rs"]
 mod fixture;
 use fixture::{model, Files, Meta};
+#[path = "../../compute/tests/fixtures/draft/mod.rs"]
+mod draft_fixture;
 
 fn call(request: Value) -> Result<Value, String> {
     // SAFETY: the entry is linked into this test and outlives the instance.
@@ -77,11 +79,11 @@ fn a_probe_reports_the_reader_and_binder_errors() {
 fn a_report_holds_the_parts_and_the_slots() {
     let found = report(&Plan::new(Limits::default(), Parts::planned(2_463_085_056)).unwrap());
     assert_eq!(found["parts"]["dense"], 2_463_085_056_u64);
-    assert_eq!(found["parts"].as_object().unwrap().len(), 5);
+    assert_eq!(found["parts"].as_object().unwrap().len(), 6);
     assert_eq!(found["key_value_extent_bytes"], 45_219_840);
     assert_eq!(
         found["expert_slots"],
-        json!({"empty_context":9026,"full_context":8177})
+        json!({"empty_context":9043,"full_context":8194})
     );
 }
 
@@ -102,6 +104,37 @@ fn a_model_that_does_not_fit_is_refused_before_its_weights() {
     }
     let error = call(json!({"op":"load","path":"missing.gguf","settings":{}})).unwrap_err();
     assert!(error.contains("missing.gguf"), "{error}");
+}
+
+#[test]
+fn a_draft_is_found_beside_the_model_or_by_name() {
+    let folder = draft_fixture::Folder::new(&draft_fixture::draft(5));
+    let model = folder.0.join("model-00001-of-00002.gguf");
+    std::fs::write(&model, "").unwrap();
+    let none = |setting| find_draft(&model, setting).unwrap().unwrap_err();
+    assert_eq!(none("auto"), "Place dflash2 beside the model");
+    assert_eq!(none("off"), "Disabled by draft=off");
+    let named = find_draft(&model, folder.0.to_str().unwrap());
+    assert_eq!(named.unwrap().unwrap().1.layers, 5);
+    // A named folder has to load.
+    assert!(find_draft(&model, "missing").is_err());
+
+    let beside = folder.0.join("dflash2");
+    std::fs::create_dir(&beside).unwrap();
+    for name in ["config.json", "model.safetensors"] {
+        std::fs::rename(folder.0.join(name), beside.join(name)).unwrap();
+    }
+    assert_eq!(find_draft(&model, "auto").unwrap().unwrap().0, beside);
+    let links = folder.0.join("links");
+    std::fs::create_dir(&links).unwrap();
+    let link = links.join("model-00001-of-00002.gguf");
+    std::os::unix::fs::symlink(&model, &link).unwrap();
+    let found = find_draft(&link, "auto").unwrap().unwrap().0;
+    assert_eq!(found, beside.canonicalize().unwrap());
+
+    std::fs::remove_file(beside.join("model.safetensors")).unwrap();
+    let error = find_draft(&model, "auto").unwrap_err().to_string();
+    assert!(error.contains("is missing"), "{error}");
 }
 
 #[test]

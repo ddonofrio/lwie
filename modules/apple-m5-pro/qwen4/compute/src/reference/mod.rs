@@ -17,7 +17,7 @@ use crate::qwen4::{self, LayoutError, Prediction, Trunk};
 use std::{io, path::Path};
 use weights::Weights;
 
-pub use blocks::{ngram_rows, AttentionOutput, ExpertsOutput, Mixed};
+pub use blocks::{ngram_rows, AttentionOutput, ExpertsOutput, Mixed, RecurrentOutput, Stored};
 pub use draft::DraftStep;
 
 /// Blocks whose output the DFlash2 draft of Splash reads.
@@ -314,8 +314,8 @@ impl<'a> Reference<'a> {
         self.multiply(self.trunk.output, hidden)
     }
 
-    /// Multiplies by a whole matrix.
-    fn multiply(&self, tensor: &Tensor, input: &[f32]) -> io::Result<Vec<f32>> {
+    /// Multiplies each row of `input` by a whole matrix.
+    pub fn multiply(&self, tensor: &Tensor, input: &[f32]) -> io::Result<Vec<f32>> {
         let rows = tensor.dimensions.get(1).map_or(1, |&rows| rows as usize);
         self.weights.multiply(tensor, 0, rows, input)
     }

@@ -1,0 +1,51 @@
+# QWEN4-42 · Does the speculation loop generate faster than Splash with the text the target would give?
+
+**Status.** Open · **Stage.** Prototype · **Scope.** Qwen4-35B-A3B UD-IQ4_XS on Apple M5 Pro, one sequence, sampled and greedy · **Opened.** 2026-12-24
+
+## Reason
+
+[Issue #90](https://github.com/ddonofrio/lwie/issues/90) joins the draft and the verify pass, from the design in [issue #54](https://github.com/ddonofrio/lwie/issues/54). It gives the first generation rate to set beside Splash's.
+
+## Explanation
+
+| Field | Record |
+| --- | --- |
+| Observation | Splash's cycle takes 18.10 + 0.86·R ms for R rows and gives 2.08 to 2.76 tokens (PR #72 and PR #74). The best tree of 16 rows gives 3.00 tokens per pass with incoai's draft when sampling (PR #75) |
+| Mechanism | A row is checked when its chance of a token is worth its time. Every child drawn is tested, so the choice of rows changes the speed and not the odds of the text. Competing explanation for a slow result: the chances or the line are wrong, and rows are bought that do not pay |
+| Prediction | The emitted tokens follow the target's odds exactly for every choice of rows that the loop makes. At temperature 0 the tokens equal those of plain steps, except where two scores are within rounding. The rate passes Splash's 101.7 to 113.1 tokens/s on the four prompts of issue #42 |
+| Limit of the gain | Tokens per pass cannot exceed one more than the levels of the draft, eight |
+| Control | Splash in alternating runs, and plain steps with the same expert store |
+| Inputs | The four prompts of issue #42, 1,024 tokens, launch sampling and temperature 0 |
+| Invariants | A row never depends on the draws of its own children. No random number serves two choices. A seed repeats a reply |
+| Falsifier | An enumeration where a text's odds differ from the target's, or a rate below Splash's |
+| Measurement | Tokens per second, time, tokens and rows per cycle, missing experts and time without GPU work, then the five ABBA comparisons of issue #90 |
+| Decision | Each shape, cut and store size takes the arm that wins. The loop is on by default if it beats plain steps |
+
+## Evidence
+
+- Code: [the host's part](../../modules/apple-m5-pro/qwen4/compute/src/speculation.rs)
+- Tests: [every draw of small models](../../modules/apple-m5-pro/qwen4/compute/tests/speculation.rs)
+- Device: [the join with the engine and the draft](../../modules/apple-m5-pro/qwen4/compute/src/speculation/device.rs), [its test](../../modules/apple-m5-pro/qwen4/compute/tests/speculation_device.rs) and [the program that measures](../../modules/apple-m5-pro/qwen4/compute/examples/speculate/main.rs)
+- [The note on the loop](../../modules/apple-m5-pro/qwen4/speculation.md)
+- **Missing.** Every run on a device.
+
+## History
+
+- 2026-12-24 · Opened with the tree, the choice of rows, the acceptance and their tests. The enumeration confirms the odds of the text on small models. It also shows that the rule in issue #90 is too wide: a row chosen by the draws of its own children changes the text by more than 1e-3.
+- 2026-12-24 · Added the cycle that joins the draft and the pass, tested with small models in place of the device.
+- 2026-12-24 · Joined the cycle to the verify pass and the draft. It is type-checked for Apple silicon and has not run. Reading the two showed that the draft read the output head in the order of the file, after the engine had arranged it for the dense products. The draft now reads the arranged order.
+
+## Plan of the runs, fixed before the first
+
+All runs use the prompts of issue #42 (125, 90, 120 and 103 tokens), 1,024 tokens, the stop tokens 248044 and 248046, and no read-ahead.
+
+1. `speculation_device`, then the four prompts at temperature 0 with `--check`. The gate: each position where plain steps take another token has two scores within the rounding that `plain_step score` shows between runs of other sizes. Otherwise nothing is timed.
+2. The same seed twice with an `r` arm. The replies are equal.
+3. Launch sampling, visits in ABBA: `1x4`, `1x1`, `0.95x4`, `0.9x4` and `1x4r` in one process, then processes with the plan's slots, 6,614, 587 fewer than the plan's, and `--image-reserve 0`.
+4. Splash through its client, in processes that alternate with LWIE's. LWIE has no server in this branch, so its rate comes from the program, with the same definition: tokens after the first over the time after the first. The comparison with one client for both is that of issue #95.
+
+An arm wins when it is faster on the median of the four prompts and slower on none beyond the noise. If the winner changes with the kind of text, look for a rule that switches it.
+
+## Next step
+
+Run the device test, then the program on the Mac mini. The verify pass of issue #88 gives the cost of a row and of each size of pass, and until then the start values are Splash's. Read-ahead stays off in these figures, because it is the question of issue 107. The check of PR 105 with 587 slots fewer joins the comparisons. One more compares `repeatable` with the free choice of rows.

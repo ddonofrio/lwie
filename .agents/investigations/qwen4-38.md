@@ -1,0 +1,39 @@
+# QWEN4-38 · Do the head, the best 20 and the sampler fit in the time Splash's head takes?
+
+**Status.** Open · **Stage.** Prototype · **Scope.** Qwen4-35B-A3B UD-IQ4_XS on Apple M5 Pro, `output.weight` with 1 to 16 rows, isolated · **Opened.** 2026-12-24
+
+## Reason
+
+[Issue #86](https://github.com/ddonofrio/lwie/issues/86) asks for the last step of a pass: the scores of 248,320 tokens, the best 20 of each row and the draw, from the design in [issue #54](https://github.com/ddonofrio/lwie/issues/54).
+
+## Explanation
+
+| Field | Record |
+| --- | --- |
+| Observation | Splash's head product takes 1.41 ms in a plain step (PR #72). Reading its 417 MB takes at least 1.36 ms at 307 GB/s |
+| Mechanism | One product for all rows, then a selection that reads each score once and afterwards only 32 numbers for each part it keeps. Competing explanation for a slow result: at 16 rows the scores take 15.9 MB, and reading them back costs more than the choice |
+| Prediction | The selection adds less than 0.05 ms at one row and less than 0.15 ms at 16. The sampler takes less than 0.02 ms for 16 rows |
+| Limit of the gain | The product is bound by its bytes. The selection could at most cost nothing |
+| Control | The product alone, and a read of the same bytes |
+| Inputs | The first file of the model. Rows of random values for the timing, whose work does not depend on them, and rows of the scalar reference for the check |
+| Invariants | The selection equals a full sort of the same scores. The product keeps the limits of [QWEN4-31](qwen4-31.md) |
+| Falsifier | The selection takes more than a tenth of the product at any number of rows |
+| Measurement | GPU time of one command after a read of 64 MB that clears the caches. A visit is one unmeasured command and the median of three. Every arm runs in every round, in mirrored orders, 24 rounds |
+| Decision | The head becomes the engine's if the check passes. The division of the first kernel takes the fastest of the three arms if its gain exceeds five times the noise of the repeated arm |
+
+If the read of the scores is a visible part of the time, the next arm writes the best score of each block from the product itself, where the 32 outputs of a tile are already in one SIMD group. That removes the first kernel and its wait. It changes the source of issue #79, so it waits for a measurement that asks for it.
+
+## Evidence
+
+- Code: [the selection](../../modules/apple-m5-pro/qwen4/compute/src/output/select.metal), [its Rust side](../../modules/apple-m5-pro/qwen4/compute/src/output.rs) and [the sampler](../../modules/apple-m5-pro/qwen4/compute/src/output/sampler.rs)
+- Tests: [the selection and the sampler](../../modules/apple-m5-pro/qwen4/compute/tests/output.rs), and [the check on rows of the real model](../../modules/apple-m5-pro/qwen4/compute/examples/stage_check/checks/output.rs)
+- [The timing program](../../modules/apple-m5-pro/qwen4/compute/examples/head_time/run.rs)
+- **Missing.** Every run on a device.
+
+## History
+
+- 2026-12-24 · Opened with the kernels, the sampler and their tests. The source of the selection ran as C++ on a CPU, with coroutines for the lanes, and equalled a full sort for vocabularies of 40 to 1,048,576 tokens. No device has run it.
+
+## Next step
+
+The check on the real model, then the timing.

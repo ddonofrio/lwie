@@ -6,6 +6,7 @@ const DESIGN: Parts = Parts {
     draft: 410_000_000,
     state: 169_672_704,
     ngram_cache: 208_683_008,
+    head: 0,
     process: 500_000_000,
 };
 

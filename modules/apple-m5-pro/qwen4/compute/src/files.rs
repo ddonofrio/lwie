@@ -30,10 +30,28 @@ impl ModelFiles {
         self.0[tensor.part].read_exact_at(output, tensor.offset + start)
             .map_err(|error| io::Error::new(error.kind(), format!("Tensor {}: {error}", tensor.name)))
     }
+
+    /// Fills `output` from byte `offset` of a file on. The file has to hold the
+    /// first `needed` bytes, and may end before the others. A read of whole
+    /// pages into whole pages makes no copy on macOS.
+    pub fn read_pages(&self, part: usize, offset: u64, output: &mut [u8], needed: usize) -> io::Result<()> {
+        let mut done = 0;
+        while done < needed {
+            match self.0[part].read_at(&mut output[done..], offset + done as u64) {
+                Ok(0) => return Err(io::Error::new(io::ErrorKind::UnexpectedEof, format!(
+                    "File {part} of the model ends before byte {}", offset + needed as u64
+                ))),
+                Ok(bytes) => done += bytes,
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(())
+    }
 }
 
 #[cfg(target_os = "macos")]
-fn skip_cache(file: &File) -> io::Result<()> {
+pub(crate) fn skip_cache(file: &File) -> io::Result<()> {
     use std::{ffi::c_int, os::fd::AsRawFd};
     const F_NOCACHE: c_int = 48;
     unsafe extern "C" {
@@ -47,6 +65,6 @@ fn skip_cache(file: &File) -> io::Result<()> {
 }
 
 #[cfg(not(target_os = "macos"))]
-fn skip_cache(_file: &File) -> io::Result<()> {
+pub(crate) fn skip_cache(_file: &File) -> io::Result<()> {
     Ok(())
 }
