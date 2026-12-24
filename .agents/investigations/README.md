@@ -108,3 +108,4 @@ Entries dated before 23 December 2026 were backfilled from the repository at `ea
 | [QWEN4-14](qwen4-14.md) | Does LWIE's own scalar pass agree with Splash at 98% of the positions? | Open | Qwen4-35B-A3B, CPU, one text sequence |
 | [QWEN4-15](qwen4-15.md) | How concentrated is expert routing, and how many uses miss at a given number of resident experts? | Open | Qwen4-35B-A3B UD-IQ4_XS, offline replay |
 | [QWEN4-16](qwen4-16.md) | Does the model's own prediction block draft better than DFlash2? | Open | Qwen4-35B-A3B UD-IQ4_XS, one sequence |
+| [QWEN4-17](qwen4-17.md) | Can the top 20 be selected exactly without scoring the whole Q6_K head? | Open | Qwen4-35B-A3B, offline count of bytes |
