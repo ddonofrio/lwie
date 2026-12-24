@@ -10,7 +10,7 @@ use crate::stream_mix::{Half, Norm, SOURCE as HALVES};
 
 const KERNEL: &str = include_str!("whole_mix.metal");
 
-/// The headers of the shared sources, which must not open inside a namespace.
+/// The headers of the shared sources.
 const HEADERS: &str = "#include <metal_stdlib>\n#include <metal_tensor>\n#include <MetalPerformancePrimitives/MetalPerformancePrimitives.h>\nusing namespace metal;\n";
 
 /// How a whole mix computes.
@@ -56,13 +56,16 @@ impl Form {
 
     /// The source of a kernel for matrices of these formats.
     pub fn source(&self, down: Shape, up: Shape, rows: usize) -> String {
+        // Metal refuses a header inside a namespace, also one that is open already.
+        let shared: String = PRODUCTS.lines().chain(HALVES.lines()).filter(|line| !line.starts_with("#include"))
+            .flat_map(|line| [line, "\n"]).collect();
         let flags = [("GIVEN", i64::from(self.scales)), ("NORMED", 0), ("LATE", 0)];
         let half = |space: &str, choice: Choice, shape: Shape, parts: &[&str]| {
             let macros: Vec<_> = choice.macros(shape.format, rows, false).into_iter().chain(flags)
                 .chain(parts.iter().map(|part| (*part, 1))).collect();
             let define: String = macros.iter().map(|(name, value)| format!("#define {name} {value}\n")).collect();
             let undefine: String = macros.iter().map(|(name, _)| format!("#undef {name}\n")).collect();
-            format!("{define}namespace {space} {{\n{PRODUCTS}\n{HALVES}\n}}\n{undefine}#undef FLOATS\n")
+            format!("{define}namespace {space} {{\n{shared}}}\n{undefine}#undef FLOATS\n")
         };
         let own = [
             ("GIVEN", self.scales.into()), ("PRELOAD", self.preload.into()), ("UP_MATRIX", self.up.matrix.into()),
