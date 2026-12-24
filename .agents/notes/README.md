@@ -103,3 +103,4 @@ Add the note and its index entry with the change. Preserve previous decisions an
 - [Measure where a Splash decode cycle spends its time](2026-12-24-splash-decode-profile.md)
 - [Build the engine base of Qwen4 and its stage check](2026-12-24-qwen4-engine-base.md)
 - [Add the attention of Qwen4 over int8 keys and values](2026-12-24-qwen4-attention.md)
+- [Check each pull request once and cancel its older runs](2026-12-24-ci-single-run.md)
