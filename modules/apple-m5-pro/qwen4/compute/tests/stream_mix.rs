@@ -1,8 +1,8 @@
 //! The two halves of a mix against the formulas in f64.
 
 use lwie_qwen4_metal::decode::Format;
-use lwie_qwen4_metal::dense_product::{row_class, Shape};
-use lwie_qwen4_metal::stream_mix::Half;
+use lwie_qwen4_metal::dense_product::{row_class, Choice, Shape};
+use lwie_qwen4_metal::stream_mix::{Half, Norm};
 
 const DOWN: Shape = Shape { format: Format::Q8_0, inputs: 8192, outputs: 260 };
 const UP: Shape = Shape { format: Format::Q6_K, inputs: 256, outputs: 8192 };
@@ -14,8 +14,11 @@ fn every_mix_of_the_trunk_has_a_valid_choice() {
             (Half::Down, DOWN), (Half::Down, Shape { outputs: 256, ..DOWN }),
             (Half::Up, UP), (Half::Up, Shape { format: Format::Q8_0, ..UP }),
         ] {
-            assert!(half.valid(half.choice(row_class(rows)), shape), "{half:?} {shape:?} {rows}");
-            assert!(half.valid(half.in_registers(), shape) && !half.in_registers().matrix);
+            for norm in [Norm::Each, Norm::Once, Norm::Before] {
+                let class = row_class(rows);
+                assert!(half.valid(half.choice(norm, class), norm, shape, class), "{half:?} {norm:?} {shape:?} {rows}");
+                assert!(half.valid(half.in_registers(), norm, shape, class) && !half.in_registers().matrix);
+            }
         }
     }
 }
@@ -23,9 +26,18 @@ fn every_mix_of_the_trunk_has_a_valid_choice() {
 #[test]
 fn a_part_that_spans_two_streams_is_refused() {
     for parts in [1, 2] {
-        assert!(!Half::Down.valid(lwie_qwen4_metal::dense_product::Choice { parts, ..Half::Down.choice(1) }, DOWN));
+        assert!(!Half::Down.valid(Choice::lanes(4, parts), Norm::Each, DOWN, 1));
     }
-    assert!(!Half::Up.valid(Half::Up.choice(1), DOWN));
+    assert!(!Half::Up.valid(Half::Up.in_registers(), Norm::Each, DOWN, 1));
+}
+
+#[test]
+fn a_group_shares_no_more_than_32_kib() {
+    // The sums of the parts fill the memory, and the squares of the streams need more.
+    let choice = Choice::units(32, 32);
+    assert!(Half::Down.valid(choice, Norm::Once, DOWN, 8) && !Half::Down.valid(choice, Norm::Each, DOWN, 8));
+    let choice = Choice::units(16, 4);
+    assert!(Half::Up.valid(choice, Norm::Each, UP, 16) && !Half::Up.valid(choice, Norm::Once, UP, 16));
 }
 
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
@@ -33,9 +45,9 @@ mod device {
     use super::{DOWN, UP};
     use lwie_qwen4_metal::check::Report;
     use lwie_qwen4_metal::decode::Format;
-    use lwie_qwen4_metal::dense_product::{arrange::arrange, Shape};
+    use lwie_qwen4_metal::dense_product::{arrange::arrange, Choice, Shape};
     use lwie_qwen4_metal::metal::{Device, HARDWARE};
-    use lwie_qwen4_metal::stream_mix::{MixWeights, Norm, Scratch, StreamMixes};
+    use lwie_qwen4_metal::stream_mix::{Half, MixWeights, Norm, Scratch, StreamMixes};
 
     /// Values between -1 and 1.
     fn values(seed: u64, count: usize) -> Vec<f32> {
@@ -86,6 +98,11 @@ mod device {
             .map(|column| ((0..4).map(|s| normed[s * 2048 + column] * sigmoid(gates[s * 2048 + column])).sum::<f64>() / 4.0) as f32)
             .collect();
         (mixed, weights)
+    }
+
+    /// The choice of the module for four rows or more, which uses the matrix units.
+    fn units(half: Half, norm: Norm, rows: usize) -> Choice {
+        half.choice(norm, rows.max(4))
     }
 
     /// Compares passes of several sizes and reports the kernels in registers or
@@ -142,10 +159,10 @@ mod device {
     fn mixes_in_registers_equal_the_scalar_ones_and_kernels_without_the_norm_do_not() {
         let device = Device::open().unwrap();
         for norm in [Norm::Each, Norm::Once] {
-            let report = run(&StreamMixes::with(&device, |half, _| half.in_registers(), |_| norm).unwrap(), &device, &[1, 2, 3, 16], false);
+            let report = run(&StreamMixes::with(&device, |half, _, _| half.in_registers(), |_| norm).unwrap(), &device, &[1, 2, 3, 16], false);
             assert!(report.passed(), "{norm:?}\n{report}");
         }
-        let report = run(&StreamMixes::with(&device, |half, _| half.in_registers(), |_| Norm::Before).unwrap(), &device, &[1], false);
+        let report = run(&StreamMixes::with(&device, |half, _, _| half.in_registers(), |_| Norm::Before).unwrap(), &device, &[1], false);
         assert!(!report.passed(), "{report}");
     }
 
@@ -156,7 +173,7 @@ mod device {
             return;
         }
         for norm in [Norm::Each, Norm::Once] {
-            let report = run(&StreamMixes::with(&device, |half, _| half.choice(16), |_| norm).unwrap(), &device, &[1, 3, 8, 11, 16], true);
+            let report = run(&StreamMixes::with(&device, units, |_| norm).unwrap(), &device, &[1, 3, 8, 11, 16], true);
             assert!(report.passed(), "{norm:?}\n{report}");
         }
     }
