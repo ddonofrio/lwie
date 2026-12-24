@@ -261,8 +261,9 @@ pub fn main() -> Outcome<()> {
 }
 
 /// A number that no other run has: the standard library keys each hasher at random.
+/// 53 bits, so that a program that keeps numbers as doubles gives the same seed back.
 fn fresh_seed() -> u64 {
-    RandomState::new().build_hasher().finish()
+    RandomState::new().build_hasher().finish() >> 11
 }
 
 fn per(counts: &Counts, value: f64) -> f64 {
