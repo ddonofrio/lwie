@@ -91,5 +91,6 @@ Add the note and its index entry with the change. Preserve previous decisions an
 - [Create the Qwen4 module with its reader and binder, which match all 912 tensors of the real file](2026-12-24-qwen4-module-base.md)
 - [Confirm the Qwen4 prompt record against the running Splash](2026-12-24-qwen4-prompt-confirmed.md)
 - [Compare LWIE versions inside the same benchmark rounds](2026-12-24-benchmark-same-rounds.md)
+- [Prepare the fidelity reference for Qwen4, its comparison tool and its capture limits](2026-12-24-qwen4-fidelity-tool.md)
 - [Define what each version stage means and who changes it](2026-12-24-version-stages.md)
 - [Prepare the comparison of Qwen4's draft models](2026-12-24-qwen4-drafts.md)
