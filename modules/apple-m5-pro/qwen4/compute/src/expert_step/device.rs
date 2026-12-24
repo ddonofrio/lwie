@@ -71,8 +71,8 @@ pub struct Options {
     pub joined: bool,
     /// Blocks that keep their routes apart. More than one serves measurements only.
     pub scratches: usize,
-    /// A block whose kernels look for a missing expert only once, so that the
-    /// pass is lost there if the block misses one. For tests only.
+    /// A block whose kernels never look for a missing expert, so that the pass is
+    /// lost there if the block misses one. For tests only.
     pub loses_at: Option<usize>,
     /// What the route guesses for reading ahead. Nothing reads ahead yet.
     pub guesses: Guesses,
@@ -239,7 +239,7 @@ struct At<'a> {
 impl At<'_> {
     /// `Pass` of the source.
     fn constants(&self, loses_at: Option<usize>, tiles: Tiles) -> [u32; 6] {
-        let polls = if loses_at == Some(self.block) { 1 } else { POLLS };
+        let polls = if loses_at == Some(self.block) { 0 } else { POLLS };
         [self.ticket, self.rows as u32, (self.block * EXPERTS) as u32, polls, tiles as u32, self.matrices.next_router.is_some().into()]
     }
 }
