@@ -54,6 +54,7 @@ Entries dated before 23 December 2026 were backfilled from the repository at `ea
 | ID | Question | Status | Scope |
 | --- | --- | --- | --- |
 | [STOCK-01](stock-01.md) | How does loaded LWIE 0.0.1 compare with stock llama.cpp across context sizes? | Inconclusive | OmniCoder-9B Q8_0, M5 Pro, SDK |
+| [STOCK-02](stock-02.md) | How does the current LWIE compare with 0.0.1 and stock llama.cpp? | Open | OmniCoder-9B Q8_0, M5 Pro, SDK |
 | [PARALLEL-01](parallel-01.md) | Does aggregate generation scale with concurrent native sequences? | Inconclusive | 1 to 8 lanes, 10K and 50K |
 | [PARITY-01](parity-01.md) | Why does the 10K conversation diverge from stock at output token 770? | Inconclusive | Greedy, 131,072 positions |
 | [ENERGY-01](energy-01.md) | Can the benchmark report energy per token? | Inconclusive | Benchmark instruments |
@@ -97,3 +98,9 @@ Entries dated before 23 December 2026 were backfilled from the repository at `ea
 | [PREFILL-04](prefill-04.md) | Which prompt attention kernel should each block use? | Unrecorded | Block, head-major, register and device-query variants |
 | [PREFILL-05](prefill-05.md) | Do a first-layer dictionary and multi-row delta kernels remove repeated recurrent work? | Unrecorded | Recurrent layers during prefill |
 | [PREFILL-06](prefill-06.md) | Which routes shorten short prompts, for generation with equal outputs and for embeddings within tolerance? | Confirmed | Prompts below about 1,000 positions |
+
+### Qwen4 on Apple M5 Pro
+
+| ID | Question | Status | Scope |
+| --- | --- | --- | --- |
+| [QWEN4-13](qwen4-13.md) | Which exact token sequence does the Splash launch feed Qwen4 for a chat request? | Confirmed | Qwen4-35B-A3B UD-IQ4_XS, Splash 1.9.1 |
