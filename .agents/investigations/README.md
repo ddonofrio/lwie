@@ -110,4 +110,4 @@ Entries dated before 23 December 2026 were backfilled from the repository at `ea
 | [QWEN4-15](qwen4-15.md) | How concentrated is expert routing, and how many uses miss at a given number of resident experts? | Open | Qwen4-35B-A3B UD-IQ4_XS, offline replay |
 | [QWEN4-16](qwen4-16.md) | Does the model's own prediction block draft better than DFlash2? | Open | Qwen4-35B-A3B UD-IQ4_XS, one sequence |
 | [QWEN4-17](qwen4-17.md) | Can the top 20 be selected exactly without scoring the whole Q6_K head? | Open | Qwen4-35B-A3B, offline count of bytes |
-| [QWEN4-24](qwen4-24.md) | Where does 1 GB above Splash's memory gain the most tokens per second? | Open | Qwen4-35B-A3B UD-IQ4_XS on Apple M5 Pro, one request |
+| [QWEN4-25](qwen4-25.md) | Where does 1 GB above Splash's memory gain the most tokens per second? | Confirmed | Splash 1.9.1 with Qwen4-35B-A3B on Apple M5 Pro, temperature 0. LWIE's own loop stays open |

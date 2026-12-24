@@ -1,6 +1,6 @@
-# QWEN4-24 · Where does 1 GB above Splash's memory gain the most
+# QWEN4-25 · Where does 1 GB above Splash's memory gain the most
 
-**Status.** Open · **Stage.** Analysis · **Scope.** Qwen4-35B-A3B UD-IQ4_XS on Apple M5 Pro, one request · **Opened.** 2026-12-24
+**Status.** Confirmed · **Stage.** Measured in Splash · **Scope.** Qwen4-35B-A3B UD-IQ4_XS, Splash 1.9.1 on Apple M5 Pro, one request, temperature 0 and fixed rows · **Opened.** 2026-12-24
 
 ## Reason
 
@@ -16,17 +16,20 @@
 | Prediction | 1 GB saves about 1.1 ms at 8 checked rows and less at 4. The sign of the read-ahead's effect is unknown: it also brings right guesses |
 | Control | Splash `4250b866` in a separate copy, the launch's store size, the same text cycle by cycle |
 | Falsifier | A larger store that does not shorten the cycle in both repeats of every case |
-| Decision | Splits the 1 GB for [#54](https://github.com/ddonofrio/lwie/issues/54) |
+| Decision | The whole GB goes to experts. Read-ahead of one guess per block pays on code and costs no memory. Both feed [#54](https://github.com/ddonofrio/lwie/issues/54) |
 
 ## Evidence
 
 - [Protocol and rules](../../modules/apple-m5-pro/qwen4/memory-budget.md), its [reader](../../scripts/splash_store.py) with [tests](../../scripts/test_splash_store.py), and the [hand-back program](../../modules/apple-m5-pro/qwen4/compute/tests/store_handback.swift)
-- **Missing.** Every device run
+- [Results](../../modules/apple-m5-pro/qwen4/memory-budget.md#results) of 82 runs. Logs and traces stay on the Mac in `~/lwie-splash-store`
+- **Missing.** Any run of LWIE's own loop, read-ahead with a larger store, and sampled text
 
 ## History
 
 - 2026-12-24 · Opened. Splash has no option for its read-ahead, so the protocol adds a threshold to a copy.
+- 2026-12-24 · First round, 52 runs. 1 GB more of experts shortens the cycle in both repeats of all five cases, by 1.10 ms on average against 0.48 of noise. Turning the read-ahead off makes code 0.9 to 1.7 ms slower, against the idea that wrong guesses hurt. The short prose text never fills the larger stores.
+- 2026-12-24 · Second round, 30 runs, planned after seeing the first. Over long replies 1 GB saves 1.13 and 1.30 ms of 23.0 on code, and 0.58 and 0.52 of 19.2 on prose. Two or four guesses per block are slower than one. Confirmed at this scope.
 
 ## Next step
 
-Run the protocol on the Mac mini and rank the candidates.
+Repeat the comparison of store sizes in LWIE's own loop ([#90](https://github.com/ddonofrio/lwie/issues/90)), and time one guess per block there with its larger store. Reopen if LWIE's misses cost much more or less than Splash's 0.2 ms.
