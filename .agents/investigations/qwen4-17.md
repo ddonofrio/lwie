@@ -37,6 +37,6 @@
 
 ## Next step
 
-Time a kernel with four high bits in one stage against full scoring on the M5 Pro, once LWIE has a full head kernel for this model. [Issue #97](https://github.com/ddonofrio/lwie/issues/97) holds that trial. The control is the best full kernel over the order of the file, because the bound needs the head stored in planes. The bytes saved are worth at most 0.35 to 0.45 ms per pass if the control reads at 307 GB/s, so the measurement has to resolve that. Report each pass size apart, one row included. If it wins only for some, use it for those.
+Time a kernel with four high bits in one stage against [the head of the engine](qwen4-38.md) on the M5 Pro. [Issue #97](https://github.com/ddonofrio/lwie/issues/97) holds that trial. The control is the best full kernel over the order that the engine keeps, because the bound needs the head stored in planes. The bytes saved are worth at most 0.35 to 0.45 ms per pass if the control reads at 307 GB/s, so the measurement has to resolve that. Report each pass size apart, one row included. If it wins only for some, use it for those.
 
 A tighter bound is the only way to a larger gain, because ideal seeds save less than one point more in the long texts. Not tried: a separate three-bit copy of the head whose codes are chosen to make the remainder small. Its codes alone would take 191 MB beside the head, so its gain has to be weighed against that memory.

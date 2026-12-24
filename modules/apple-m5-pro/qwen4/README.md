@@ -2,11 +2,15 @@
 
 See the [development guide](DEVELOPMENT.md) for tests and open checks. [Issue #41](https://github.com/ddonofrio/lwie/issues/41) holds the goal, the verified facts and the order of the work.
 
-This module is in development and refuses to load a model. It reads the directory of the supported file, checks every tensor and reports a mismatch by name. The supported file is Unsloth's `UD-IQ4_XS` export in two GGUF parts, 912 tensors in total.
+This module is in development and generates no text yet. It loads the dense weights of the supported file into device memory and reports its [memory plan](compute/README.md#memory-plan). It checks every tensor and reports a mismatch by name. The supported file is Unsloth's `UD-IQ4_XS` export in two GGUF parts, 912 tensors in total.
 
-- [Compute library](compute/README.md) · Reader, binder, scalar decoders and the [scalar reference](compute/REFERENCE.md) of the trunk and the prediction block
+- [Compute library](compute/README.md) · Reader, binder, memory plan, device layer, scalar decoders and the [scalar reference](compute/REFERENCE.md) of the trunk and the prediction block
+- [Splash decode profile](splash-profile.md) · Where the reference engine spends a cycle on this Mac, and what is left to gain
 - [Expert routing](routing.md) · How to measure what a store with fewer slots than experts reads
-- [The output head](head.md) · How Splash selects the best tokens, and what each bound reads on the real head
+- [The output head](head.md) · How Splash selects the best tokens, the head and the sampler of the engine, and what each bound reads on the real head
+- [The n-gram embedding](ngram.md) · Its rows on the SSD, their cache and the kernels
+- [The dense products](dense-products.md) · The matrices of a pass and the kernels that multiply them
 - [Native module](plugin/README.md) · Entry point for the SDK
 - [The prompt Splash feeds the model](prompt.md) · Template, reasoning, stop tokens and tokenizer, with [reference prompts](fixtures/prompts.json)
+- [The fastest way to run a routed expert](expert-pass.md) · Layouts, kernels, their times and what they cost to prepare
 - [The prediction block against DFlash2](prediction-block.md) · What a guess of each draft costs. Their acceptance is not measured yet

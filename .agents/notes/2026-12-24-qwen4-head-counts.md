@@ -16,4 +16,4 @@ The long record joins four recordings of the [scalar reference](2026-12-24-qwen4
 
 ## Open work
 
-No kernel exists and nothing was timed. A trial needs the full head kernel of this model as its control.
+No kernel with a bound exists in the engine and nothing was timed. [Issue #97](https://github.com/ddonofrio/lwie/issues/97) holds the trial, with [the head of the engine](2026-12-24-qwen4-head.md) as its control.
