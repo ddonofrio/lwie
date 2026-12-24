@@ -18,6 +18,10 @@ using namespace metal;
 //   ROUNDED  1 the rows are stored in BF16, 0 in FP32
 //   DIRECT   1 the matrix units read stored BF16 rows from memory. They read
 //            whole tiles of 16 rows, so that memory has to exist
+//   AHEAD    how a lane loads the arranged codes of its run in registers. 0 four
+//            codes at a time, 1 all of them at once, 2 all of the next run while
+//            it multiplies this one, 3 four codes at a time, with the rows in
+//            threadgroup memory
 //   ADD      1 adds each output into the four streams of its row, times the
 //            weight of the stream, 0 stores it
 #ifndef FORMAT
@@ -47,6 +51,9 @@ using namespace metal;
 #ifndef DIRECT
 #define DIRECT 0
 #endif
+#ifndef AHEAD
+#define AHEAD 0
+#endif
 #ifndef ADD
 #define ADD 0
 #endif
@@ -54,6 +61,9 @@ using namespace metal;
 #define FLOATS (FORMAT <= 1)
 #if !TILES && FORMAT > 2
 #error "Q5_K and Q6_K need the arranged order"
+#endif
+#if AHEAD && (!TILES || MATRIX || FORMAT < 2)
+#error "Only lanes over arranged codes load a run at once"
 #endif
 #if DIRECT && !(ROUNDED && MATRIX)
 #error "Only the matrix units read rows from memory, in BF16"
@@ -114,6 +124,70 @@ struct Scales {
     float scale[GROUPS];
     float minimum[GROUPS];
 };
+
+#if AHEAD == 1 || AHEAD == 2
+// The stored bytes of a run. Nothing computes on them here, so a lane does not
+// wait for them until it uses them.
+struct Stored {
+    uint4 codes[CODES / 16];
+    uint4 extra;
+    uint4 header;
+    ushort scale;
+};
+
+inline Stored stored_run(Place at, uint run) {
+    Stored result;
+#pragma unroll
+    for (uint i = 0; i < CODES / 16; ++i) result.codes[i] = ((device const uint4 *)at.codes)[i];
+#if FORMAT == 3
+    const uint2 extra = *(device const uint2 *)at.extra;
+    result.extra.x = extra.x;
+    result.extra.y = extra.y;
+    result.header = *(device const uint4 *)at.header;
+#else
+#if FORMAT == 4
+    result.extra = *(device const uint4 *)at.extra;
+    result.scale = *(device const ushort *)at.scale;
+#endif
+    result.header.x = ((device const uint *)at.header)[run % 4];
+#endif
+    return result;
+}
+
+inline Scales scales(thread const Stored &from, uint run) {
+    Scales result;
+#pragma unroll
+    for (uint g = 0; g < GROUPS; ++g) {
+        result.minimum[g] = 0.0f;
+#if FORMAT == 2
+        result.scale[g] = float(as_type<half>(ushort(from.header.x >> (16 * g))));
+#elif FORMAT == 3
+        const uint group = run % 4 * 2 + g, shift = 8 * (group % 4);
+        const uint high = group < 4 ? 0u : from.header.w >> shift;
+        const uint scale = group < 4 ? (from.header.y >> shift) & 63u : (high & 15u) | (((from.header.y >> (shift + 6)) & 3u) << 4);
+        const uint minimum = group < 4 ? (from.header.z >> shift) & 63u : ((high >> 4) & 15u) | (((from.header.z >> (shift + 6)) & 3u) << 4);
+        result.scale[g] = float(as_type<half>(ushort(from.header.x & 0xFFFFu))) * float(scale);
+        result.minimum[g] = float(as_type<half>(ushort(from.header.x >> 16))) * float(minimum) - 16.0f * result.scale[g];
+#else
+        result.scale[g] = float(as_type<half>(from.scale)) * float(as_type<char>(uchar((from.header.x >> (8 * g)) & 0xFFu)));
+#endif
+    }
+    return result;
+}
+
+inline half4 code(thread const Stored &from, uint w) {
+#if FORMAT == 2
+    return half4(as_type<char4>(from.codes[w / 4][w % 4]));
+#else
+    const uint low = (from.codes[w % 8 / 4][w % 4] >> (w / 8 * 4)) & 0x0F0F0F0Fu;
+#if FORMAT == 3
+    return half4(as_type<uchar4>(low | (((from.extra[w / 8] >> (w % 8)) & 0x01010101u) << 4))) - 16.0h;
+#else
+    return half4(as_type<uchar4>(low | (((from.extra[w / 4] >> (w % 4 * 2)) & 0x03030303u) << 4))) - 32.0h;
+#endif
+#endif
+}
+#endif
 
 inline Scales scales(Place at, uint run) {
     Scales result;
@@ -184,6 +258,10 @@ inline float4 row_values(device const Value *row, uint w) {
 #else
 typedef float Value;
 inline float4 row_values(device const Value *row, uint w) { return ((device const float4 *)row)[w]; }
+#endif
+
+#if AHEAD == 3
+inline float4 row_values(threadgroup const float4 *row, uint w) { return row[w]; }
 #endif
 
 inline float across(float4 v) { return v.x + v.y + v.z + v.w; }
@@ -260,6 +338,14 @@ kernel void lwie_dense(device const uchar *matrix [[buffer(0)]],
     threadgroup RowSums sums;
     sum_rows(input, shape, sums, thread_index);
 #endif
+#if AHEAD == 3
+    threadgroup float4 held[ROWS][512];
+    for (uint i = thread_index; i < shape.rows * (shape.inputs / 4); i += THREADS) {
+        const uint r = i / (shape.inputs / 4), w = i % (shape.inputs / 4);
+        held[r][w] = row_values(input + r * shape.input_stride, w);
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+#endif
     const uint column = group * OUTPUTS + thread_index % OUTPUTS, part = thread_index / OUTPUTS;
     // Past the last output, a lane repeats it and stores nothing.
     const uint stored = min(column, shape.outputs - 1);
@@ -267,8 +353,18 @@ kernel void lwie_dense(device const uchar *matrix [[buffer(0)]],
     float total[ROWS];
 #pragma unroll
     for (uint r = 0; r < ROWS; ++r) total[r] = 0.0f;
+#if AHEAD == 2
+    Stored next = stored_run(place(matrix, shape, stored, runs.first), runs.first);
+#endif
     for (uint run = runs.first; run < runs.last; run += runs.step) {
+#if AHEAD == 2
+        const Stored at = next;
+        if (run + runs.step < runs.last) next = stored_run(place(matrix, shape, stored, run + runs.step), run + runs.step);
+#elif AHEAD == 1
+        const Stored at = stored_run(place(matrix, shape, stored, run), run);
+#else
         const Place at = place(matrix, shape, stored, run);
+#endif
 #if FLOATS
         float4 values[WORDS];
 #pragma unroll
@@ -282,7 +378,11 @@ kernel void lwie_dense(device const uchar *matrix [[buffer(0)]],
 #pragma unroll
         for (uint r = 0; r < ROWS; ++r) {
             if (r >= shape.rows) break;
+#if AHEAD == 3
+            threadgroup const float4 *row = held[r] + run * WORDS;
+#else
             device const Value *row = input + r * shape.input_stride + run * RUN;
+#endif
 #pragma unroll
             for (uint g = 0; g < GROUPS; ++g) {
                 float4 sum = 0.0f;
