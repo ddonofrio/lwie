@@ -1,0 +1,211 @@
+use lwie_qwen4_metal::dense::{Layout, Part, Weights};
+use lwie_qwen4_metal::dense_product::{prepare, DenseProducts, Rows, Shape, MOST_ROWS};
+use lwie_qwen4_metal::files::ModelFiles;
+use lwie_qwen4_metal::gguf;
+use lwie_qwen4_metal::metal::{footprint, Device, Pipeline, View, HARDWARE};
+use lwie_qwen4_metal::output::sampler::{draw, Settings, Uniforms};
+use lwie_qwen4_metal::output::{best_of, Head, Selection, MOST_KEPT};
+use lwie_qwen4_metal::qwen4;
+use std::error::Error;
+use std::hint::black_box;
+use std::io;
+use std::path::Path;
+use std::time::Instant;
+
+const PASSES: [usize; 5] = [1, 2, 4, 8, 16];
+/// Times of a visit after its unmeasured command. The visit is their median.
+const REPEATS: usize = 3;
+/// Bytes read before each command, so that the head comes from memory.
+const SCRUB: usize = 64 << 20;
+const KEEP: usize = Settings::LAUNCH.top_k;
+
+/// Reads a span and computes nothing else. A group reads 32 KiB.
+const READ: &str = "
+#include <metal_stdlib>
+using namespace metal;
+kernel void read_span(device const uint4 *words [[buffer(0)]], device uint *sums [[buffer(1)]],
+                      constant uint &count [[buffer(2)]], uint group [[threadgroup_position_in_grid]],
+                      uint lane [[thread_index_in_threadgroup]]) {
+    uint4 sum = 0;
+    for (uint i = group * 2048 + lane; i < min(count, (group + 1) * 2048); i += 256) sum ^= words[i];
+    if (sum.x == 0x9e3779b9u && sum.y == sum.z) sums[lane] = sum.w;
+}";
+const READ_BYTES: usize = 2048 * 16;
+
+#[derive(Debug, Clone, Copy)]
+enum Arm {
+    /// Scores and the best 20.
+    Head,
+    /// The same again, for the noise.
+    Again,
+    Scores,
+    /// The selection alone, over scores that are already there: the tokens it
+    /// keeps and the SIMD groups of its first kernel.
+    Select(usize, usize),
+    Read,
+}
+
+const ARMS: [Arm; 8] = [
+    Arm::Head, Arm::Again, Arm::Scores, Arm::Select(KEEP, 4), Arm::Select(KEEP, 2), Arm::Select(KEEP, 8),
+    Arm::Select(MOST_KEPT, 4), Arm::Read,
+];
+
+struct Bench {
+    device: Device,
+    weights: Weights,
+    matrix: View,
+    products: DenseProducts,
+    head: Head,
+    /// By the SIMD groups of the first kernel: 2, 4 and 8.
+    selections: [Selection; 3],
+    read: Pipeline,
+    shape: Shape,
+    hidden: View,
+    scores: View,
+    best: View,
+    scrubbed: usize,
+}
+
+impl Bench {
+    /// GPU milliseconds of one command.
+    fn command(&mut self, arm: Arm, rows: usize) -> io::Result<f64> {
+        let embedding = self.weights.buffer(Part::Embedding);
+        let span = embedding.view(self.scrubbed, SCRUB)?;
+        self.scrubbed = (self.scrubbed + SCRUB) % (embedding.length() / SCRUB * SCRUB);
+        let mut scrub = self.device.command()?;
+        scrub.dispatch(&self.read, &[&span, &self.best], &[(SCRUB / 16) as u32], SCRUB / READ_BYTES);
+        let scrub = scrub.commit();
+
+        let mut command = self.device.command()?;
+        let hidden = Rows { view: &self.hidden, stride: self.shape.inputs };
+        match arm {
+            Arm::Head | Arm::Again => self.head.encode(&mut command, &self.products, &self.matrix, hidden, None, KEEP, &self.best, rows),
+            Arm::Scores => self.head.encode_scores(&mut command, &self.products, &self.matrix, hidden, rows),
+            Arm::Select(keep, simds) => {
+                let scores = Rows { view: &self.scores, stride: self.shape.outputs };
+                self.selections[simds.ilog2() as usize - 1].encode(&mut command, scores, None, keep, &self.best, rows);
+            }
+            Arm::Read => {
+                let count = self.shape.bytes() / 16;
+                command.dispatch(&self.read, &[&self.matrix, &self.best], &[count as u32], (count * 16).div_ceil(READ_BYTES));
+            }
+        }
+        let times = command.commit().wait()?;
+        scrub.wait()?;
+        Ok((times.end - times.start) * 1e3)
+    }
+
+    fn visit(&mut self, arm: Arm, rows: usize) -> io::Result<f64> {
+        self.command(arm, rows)?;
+        let mut times = (0..REPEATS).map(|_| self.command(arm, rows)).collect::<io::Result<Vec<_>>>()?;
+        Ok(median(&mut times))
+    }
+}
+
+fn median(times: &mut [f64]) -> f64 {
+    times.sort_by(f64::total_cmp);
+    let middle = times.len() / 2;
+    if times.len() % 2 == 1 { times[middle] } else { (times[middle - 1] + times[middle]) / 2.0 }
+}
+
+/// Median microseconds of `work` over 101 runs.
+fn on_the_host(mut work: impl FnMut()) -> f64 {
+    let mut times: Vec<_> = (0..101).map(|_| {
+        let start = Instant::now();
+        work();
+        start.elapsed().as_secs_f64() * 1e6
+    }).collect();
+    median(&mut times)
+}
+
+pub fn main() -> Result<(), Box<dyn Error>> {
+    let arguments: Vec<_> = std::env::args().skip(1).collect();
+    let (path, rounds) = match arguments.as_slice() {
+        [path] => (path, 24),
+        [path, rounds] => (path, rounds.parse::<usize>()?),
+        _ => return Err("Pass the first file of the model and optionally the rounds".into()),
+    };
+    if rounds == 0 {
+        return Err("The timing needs at least one round".into());
+    }
+    let directory = gguf::open(Path::new(path))?;
+    let model = qwen4::bind(&directory)?;
+    let (device, files) = (Device::open()?, ModelFiles::open(&directory)?);
+    if device.name() != HARDWARE {
+        return Err(format!("The timing is for {HARDWARE}, and this is {}", device.name()).into());
+    }
+    let weights = Weights::load(&device, &files, &Layout::new(&model.trunk))?;
+    let tensor = model.trunk.output;
+    // SAFETY: nothing else uses the weights yet.
+    unsafe { prepare(&weights, &[tensor])? };
+    let shape = Shape::of(tensor);
+
+    // The work does not depend on the values. Rows without order repeat none.
+    let uniforms = Uniforms::new(1);
+    let hidden: Vec<f32> = (0..(MOST_ROWS * shape.inputs) as u32).map(|at| uniforms.at(at, 0) as f32 * 2.0 - 1.0).collect();
+    let mut bench = Bench {
+        matrix: weights.view(tensor)?.clone(),
+        products: DenseProducts::new(&device, &[(shape, false)])?,
+        head: Head::new(&device, shape, MOST_ROWS)?,
+        selections: [
+            Selection::compile(&device, shape.outputs, MOST_ROWS, 2)?,
+            Selection::compile(&device, shape.outputs, MOST_ROWS, 4)?,
+            Selection::compile(&device, shape.outputs, MOST_ROWS, 8)?,
+        ],
+        read: device.library(READ, &[])?.pipeline("read_span", 256)?,
+        hidden: device.buffer_of(&hidden)?.whole(),
+        scores: device.buffer(MOST_ROWS * shape.outputs * size_of::<f32>())?.whole(),
+        best: device.buffer(Selection::bytes(MOST_KEPT, MOST_ROWS).max(4096))?.whole(),
+        scrubbed: 0,
+        shape,
+        device,
+        weights,
+    };
+    // Real scores for the selection alone.
+    bench.command(Arm::Scores, MOST_ROWS)?;
+    for row in 0..MOST_ROWS {
+        // SAFETY: the command has ended, and nothing uses either buffer.
+        unsafe { bench.scores.write(row * shape.outputs, &bench.head.scores(row)) };
+    }
+
+    println!("rows\tarm\tms\tleast\tmost\tagainst_first\tleast\tmost");
+    for rows in PASSES {
+        let mut times = vec![Vec::new(); ARMS.len()];
+        for round in 0..rounds {
+            // Another arm starts each pair of rounds, and the second of a pair mirrors the first.
+            let mut order: Vec<_> = (0..ARMS.len()).collect();
+            order.rotate_left(round / 2 % ARMS.len());
+            if round % 2 == 1 {
+                order.reverse();
+            }
+            for arm in order {
+                times[arm].push(bench.visit(ARMS[arm], rows)?);
+            }
+        }
+        let first = times[0].clone();
+        for (arm, mut times) in ARMS.iter().zip(times) {
+            let mut differences: Vec<_> = times.iter().zip(&first).map(|(time, first)| time - first).collect();
+            let (difference, time) = (median(&mut differences), median(&mut times));
+            println!(
+                "{rows}\t{arm:?}\t{time:.4}\t{:.4}\t{:.4}\t{difference:+.4}\t{:+.4}\t{:+.4}",
+                times[0], times[times.len() - 1], differences[0], differences[differences.len() - 1],
+            );
+        }
+    }
+
+    // SAFETY: every command has ended.
+    let scores = unsafe { bench.head.scores(0) };
+    let best = best_of(&scores, None, KEEP);
+    let mut position = 0;
+    let sampler = on_the_host(|| for _ in 0..MOST_ROWS {
+        position += 1;
+        black_box(draw(&Settings::LAUNCH.odds(black_box(&best)).expect("the scores are finite"), uniforms.at(position, 0)));
+    });
+    let all = Settings { top_k: 0, ..Settings::LAUNCH };
+    let slow = on_the_host(|| {
+        black_box(all.odds(&best_of(black_box(&scores), None, scores.len())).expect("the scores are finite"));
+    });
+    println!("# sampler {sampler:.2} us for {MOST_ROWS} rows, slow path {slow:.0} us for one");
+    println!("# footprint {}", footprint()?);
+    Ok(())
+}

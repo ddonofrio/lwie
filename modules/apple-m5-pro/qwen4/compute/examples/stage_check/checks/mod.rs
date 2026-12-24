@@ -1,5 +1,6 @@
 mod dense_product;
 mod embedding;
+mod output;
 
 use lwie_qwen4_metal::check::Report;
 use lwie_qwen4_metal::dense::{Layout, Weights};
@@ -37,6 +38,9 @@ const CHECKS: &[(&str, Build)] = &[
     ("dense-matrix", |setup| dense_product::check(setup, dense_product::Kind::Matrix)),
     // Matrices in the order of the file. This check has to fail.
     ("dense-unprepared", |setup| dense_product::check(setup, dense_product::Kind::Unprepared)),
+    ("output", |setup| output::check(setup, true)),
+    // The head in the order of the file. This check has to fail.
+    ("output-unprepared", |setup| output::check(setup, false)),
 ];
 
 /// "What is the capital of France?" in the chat format of ../../../fixtures/prompts.json.

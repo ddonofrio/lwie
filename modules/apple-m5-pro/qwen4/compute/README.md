@@ -13,6 +13,7 @@ See [development](DEVELOPMENT.md) for the checks. This private Rust package hold
 - [The placement of the dense weights](src/dense.rs) and [the reads of the files](src/files.rs) decide what goes to device memory, and bring it there.
 - [The comparison](src/check.rs) gives the error of a kernel against the scalar result, for the [stage check](DEVELOPMENT.md#check-a-kernel-on-the-real-model).
 - [The head bounds](src/head.rs) are an offline study of [the output head](../head.md): which rows can be among the 20 best tokens.
+- [The sampler](src/output/sampler.rs) draws a token from the best scores of a row, and [the scalar selection](src/output.rs) finds them in the scores of the whole vocabulary.
 
 ## On Apple silicon
 
@@ -20,6 +21,7 @@ See [development](DEVELOPMENT.md) for the checks. This private Rust package hold
 - [The model](src/model.rs) loads the dense weights and keeps them with their plan.
 - [The embedding](src/embedding.rs) is the first kernel: it copies the row of each token into the four streams.
 - [The dense products](src/dense_product.rs) multiply every other dense matrix by the rows of a pass, in [an order](src/dense_product/arrange.rs) of the same size as the file's. [The note](../dense-products.md) explains their use.
+- [The head](src/output.rs) scores the vocabulary for the final rows and [selects](src/output/select.metal) the best tokens of each. [The note](../head.md#the-head-of-the-engine) explains it.
 
 ## Memory plan
 
