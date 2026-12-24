@@ -26,4 +26,4 @@ mod probe;
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 pub(crate) use device::pairs;
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-pub use device::{Chain, Conversion, Convert, ExpertStep, Finished, Matrices, Operands, Options, Pass};
+pub use device::{Chain, Chaining, Conversion, Convert, ExpertStep, Finished, Matrices, Operands, Options, Pass};
