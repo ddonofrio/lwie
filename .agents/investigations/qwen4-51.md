@@ -65,7 +65,7 @@ In the emulation all of them stay within the limits of the matrix units, and `ha
 
 The arms run for every family of coded weights, and then for all the matrices of a pass at once, so that a way that wins for one matrix and loses for others shows it. `operands` in `src/dense_product.rs` switches a winner on, by matrix, number of rows and kind of row. The second half of a mix takes the decoding too, and `block_chain` in the mode `mixes` times it there. The first half multiplies each weight by the norm, so it stays as it is.
 
-With `operands` changed for a trial, the small model of the tests stays within its limits in the emulation for `offset` with `direct` and `short`, and for `half` with `blocks`. With `unpacked`, `blocks` and `direct` together one row of 7 jumps to 2.8e-1, and with `blocks` or `unpacked` alone beside `direct` none does. That looks like a near tie between two experts, as in the plain step's test, and has not been checked.
+With `operands` changed for a trial, the small model of the tests stays within its limits in the emulation in each of three settings: `offset` with `direct` and `short`, `half` with `blocks`, and `unpacked` with `blocks` and `direct`. The last one swaps two experts whose scores are less than 1e-3 apart, which the test accepts.
 
 One idea is not built: another order of the header of Q5_K in the arranged matrix, with the four fields of a run side by side. It needs a run first that shows how much of the time the headers take.
 

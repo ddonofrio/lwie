@@ -21,16 +21,19 @@ struct Arm {
     name: &'static str,
     /// Kept rows that wait through a pass at most.
     patience: usize,
+    /// Stores the output rows in BF16.
+    rounded: bool,
 }
 
 const fn arm(name: &'static str, patience: usize) -> Arm {
-    Arm { name, patience }
+    Arm { name, patience, rounded: false }
 }
 
 /// The first arm is the control of the others: it stores the state in every pass.
 const ARMS: &[Arm] = &[
     arm("store", 0),
-    Arm { name: "bf16 rows", simd_groups: 8, macros: &[("ROUNDED", 1)], patience: 0 },
+    Arm { name: "bf16 rows", patience: 0, rounded: true },
+    Arm { name: "bf16 rows, wait-4", patience: 4, rounded: true },
     arm("wait-2", 2),
     arm("wait-3", 3),
     arm("wait-4", 4),
@@ -139,7 +142,7 @@ pub fn main() -> Result<(), Box<dyn Error>> {
     let arms: Vec<_> = ARMS.iter().filter(|arm| named.is_empty() || named.iter().any(|name| name == arm.name)).collect();
     let bench = Bench::new()?;
     println!("state and tape of {BLOCKS} blocks: {} bytes", bench.memory.bytes());
-    let kernel = Recurrent::new(&bench.device)?;
+    let kernels = [Recurrent::new(&bench.device)?, Recurrent::into_bf16(&bench.device)?];
 
     println!("{:<8} {:<14} {:>8} {:>8} {:>8} {:>10} {:>8}", "rows", "arm", "median", "lowest", "mean", "- first", "spread");
     for shape in shapes() {
@@ -152,7 +155,7 @@ pub fn main() -> Result<(), Box<dyn Error>> {
             for turn in 0..arms.len() {
                 let index = if forward { turn } else { arms.len() - 1 - turn };
                 let step = tapes[index].pass(&shape.parents);
-                let time = bench.time(|command, block| kernel.encode(
+                let time = bench.time(|command, block| kernels[usize::from(arm.rounded)].encode(
                     command, &step, &bench.memory, block, &bench.weights[block],
                     &bench.projected.whole(), &bench.gates.whole(), &bench.output.whole(),
                 ))?;
