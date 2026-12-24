@@ -13,7 +13,8 @@ using namespace mpp::tensor_ops;
 //                (src/expert.rs). With nibbles and tiles, the matrix units read
 //                the codes of down from memory
 //   NIBBLE_ROWS  rows of that product, 8 or 16: matmul2d refuses fewer
-//   NIBBLE_FROM  smaller tiles compute down with METHOD 0 instead
+//   NIBBLE_FROM  smaller tiles compute down with METHOD 0 instead. With 0 all
+//                go as in a chained pass, whose lanes load the codes
 //   PIECES       SIMD groups that share 32 outputs of gate and up: 1, 2, 4 or 8
 //   DIRECT       1: the matrix units read the shared expert's codes from memory
 //   METHOD       0 rows: a SIMD group computes one output at a time, and each
@@ -106,7 +107,7 @@ using namespace mpp::tensor_ops;
 #define COLUMNS (LAYOUT == 2 || LAYOUT == 4)
 #define NIBBLES (LAYOUT == 3 || LAYOUT == 4)
 // matmul2d reads operands from memory only where that memory is not coherent.
-#define DOWN_FROM_MEMORY (NIBBLES && CHAINED != 2 && NIBBLE_FROM <= 8)
+#define DOWN_FROM_MEMORY (NIBBLES && CHAINED != 2 && NIBBLE_FROM >= 1 && NIBBLE_FROM <= 8)
 
 #if HIDDEN_BF16
 typedef bfloat Hidden;

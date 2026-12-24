@@ -1,6 +1,7 @@
 // The recurrent step for the rows of a prompt chunk. The host compiles it after
 // ../recurrent.metal, whose operations it uses in the same order: a prompt leaves
-// the bits that the decode path would leave from the same products.
+// in the state the bits that the decode path would leave from the same products.
+// The outputs agree within rounding.
 //
 // The rows form one chain and all are kept. So the state stays in registers from
 // the first row of the chunk to the last, and nothing goes to the tape but the raw
@@ -53,9 +54,9 @@ kernel void lwie_prompt_recurrent_inputs(device const float *tape [[buffer(0)]],
         keep(values + row * VALUES + value_at, taps.at(2 * KEYS + value_at, convolution));
         if (lane == 0) {
             const float x = gates[row * 2 * HEADS + HEADS + head] + bias[head];
-            const float softplus = max(x, 0.0f) + precise::log(1.0f + precise::exp(-abs(x)));
-            own[KEY_HEADS + head] = precise::exp(softplus * a[head]);
-            own[KEY_HEADS + HEADS + head] = 1.0f / (1.0f + precise::exp(-gates[row * 2 * HEADS + head]));
+            const float softplus = max(x, 0.0f) + precise::log(1.0f + exponential(-abs(x)));
+            own[KEY_HEADS + head] = exponential(softplus * a[head]);
+            own[KEY_HEADS + HEADS + head] = 1.0f / (1.0f + exponential(-gates[row * 2 * HEADS + head]));
         }
     }
 }

@@ -583,7 +583,7 @@ inline void add_outputs(device const Step *step, device coherent(device) const f
 }
 
 #if !CHAINED
-static_assert(GATE_UP_GROUPS == CONVERTERS && DOWN_GROUPS == CONVERTERS, "an expert is converted in as many parts");
+static_assert(GATE_UP_GROUPS == CONVERTERS && (!LATER || DOWN_GROUPS == CONVERTERS), "an expert is converted in as many parts");
 
 // The grid is GATE_UP_GROUPS threadgroups for each tile.
 kernel void lwie_expert_step_in(

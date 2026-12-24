@@ -19,7 +19,6 @@ use lwie_qwen4_metal::gguf::{self, Directory};
 use std::{error::Error, fs, io, path::Path};
 
 /// What a check can use. The reference gives scalar results that no stage shows.
-#[allow(dead_code)] // No check reads the files yet.
 pub struct Setup<'a> {
     pub device: &'a Device,
     pub directory: &'a Directory,
@@ -58,9 +57,10 @@ const CHECKS: &[(&str, Build)] = &[
     ("mixes-once", |setup| stream_mix::check(setup, stream_mix::Kind::Once)),
     // Kernels that expect normed streams. This check has to fail.
     ("mixes-unnormed", |setup| stream_mix::check(setup, stream_mix::Kind::Unnormed)),
-    ("recurrent", |setup| recurrent::check(setup, false)),
+    ("recurrent", |setup| recurrent::check(setup, false, &[])),
+    ("recurrent-library", |setup| recurrent::check(setup, false, &[("LIBRARY", 1)])),
     // Reads the products of the row before. This check has to fail.
-    ("recurrent-late", |setup| recurrent::check(setup, true)),
+    ("recurrent-late", |setup| recurrent::check(setup, true, &[])),
     ("ngram", ngram::check),
     ("output", |setup| output::check(setup, output::Kind::Best)),
     ("output-registers", |setup| output::check(setup, output::Kind::Registers)),

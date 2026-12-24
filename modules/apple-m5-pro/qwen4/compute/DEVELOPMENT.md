@@ -176,15 +176,17 @@ cargo run --release --locked --example speculate -- MODEL-00001-of-00002.gguf DR
 cargo run --release --locked --example speculate -- MODEL-00001-of-00002.gguf DRAFT prompts.txt 1024 --temperature 0 --check > greedy.jsonl
 ```
 
-An arm is the cut of the draft's odds and the children of a row, with an `r` behind for a repeatable choice of rows. The visits go forth and back, so a slow drift of the machine cancels. `--prompts 49,38,42,43` cuts the reference sequences of issue #43 to their prompts. `--check` reads each reply again by plain steps and lists in `differing` every position where they take another token, with both scores. With `--registers` a pass computes the same for every number of rows, so any difference there is an error to find. Without it, one or two rows use f32 and more use BF16, and two tokens that are nearly tied can change places. `passes` has every pass of the reply: for each row the one it follows, or -1, the rows that stayed and the experts that were missing. In each line, `pass_ms` is the time of the target's pass in a cycle and `device_ms` the part of it with work on the device.
+An arm is the cut of the draft's odds and the children of a row, and the most rows of a pass if there is a third number. An `r` behind makes the choice of rows repeatable, and a `z` judges sampled guesses as at temperature 0. With `r`, the smallest chance that gets a row is `--row` times `--rate`, so `--row 1 --rate 0.3` fixes it at 0.3. The visits go forth and back, so a slow drift of the machine cancels. `--prompts 49,38,42,43` cuts the reference sequences of issue #43 to their prompts. `--check` reads each reply again by plain steps and lists in `check.differing` every position where they take another token, with both scores. The rows of a tree never have all the bits of plain steps, because the [recurrent step](../recurrent-step.md#the-walk) sums them in another order, and two tokens that are nearly tied can change places. `check.control` shows what such an order does by itself: plain steps that write the state after every token against the usual ones, with the largest shift of a score. With `--registers`, a differing token whose scores are further apart than twice that shift is an error to find. Without it, one or two rows use f32 and more use BF16, so more tokens can change. `passes` has every pass of the reply: for each row the one it follows, or -1, the rows that stayed the experts that were missing, the rows it was encoded for, and in `cycle_ms` the whole cycle with its draft. In each line, `pass_ms` is the time of the target's pass in a cycle and `device_ms` the part of it with work on the device.
 
 ## Check the draft
 
 [The tests](tests/draft.rs) of the reader, the rounding and the sizes run on every machine. [Those of the run](tests/draft_run.rs) need an Apple M5 Pro and pass over any other device, except the one that compiles the kernels. They use one layer with random weights. One run is compared with [what dflash.py gives](tests/fixtures/draft/generate.py), and the others with each other and with the host. The real draft is the check that decides:
 
+```sh
 cargo run --release --locked --example draft -- record MODEL-00001-of-00002.gguf DRAFT TEXTS CAPTURES OUTPUT
 python3 ../../../../benchmarks/compare_drafts.py DFLASH OUTPUT
 cargo run --release --locked --example draft -- time MODEL-00001-of-00002.gguf DRAFT TEXTS CAPTURES
+```
 
 `DFLASH` is the record that [dflash.py](../../../../benchmarks/dflash.py) writes from the same texts and captures. [The example](examples/draft/main.rs) also prints the largest difference between the odds of the device and those of the host. `time` gives the median of 101 runs for each choice of the kernels, and of each dispatch alone, with the guesses that each choice shares with the default. It holds ten copies of the draft, about 4.4 GB.
 
@@ -203,7 +205,7 @@ cargo run --release --locked --example plain_step -- MODEL-00001-of-00002.gguf w
 
 `score` writes a folder for [the fidelity protocol](../../../../benchmarks/qwen4-fidelity.md). The prompts are those of `texts.json`. With `--against` it compares the captured rows and the row of the head with the folder that [the reference](REFERENCE.md#records) wrote for the same sequences with `--key-values int8`. It prints the median and the largest error of each text, the token of the largest, and the first token above 5%. An error that jumps from one block to the next marks a wrong kernel. Without `--seed`, `generate` takes the best token each time.
 
-With `--rows 8`, `score` reads each text in chains of 8 tokens a pass, for the gate of [the verify pass](../verify-pass.md). `fidelity.py compare --base` compares two sizes.
+With `--rows 8`, `score` reads each text in chains of 8 tokens a pass, for the gate of [the verify pass](../verify-pass.md). `fidelity.py compare --base` compares two sizes. A second run with `--head-registers` computes only the head without the matrix units, so its difference from the first is the share of the head.
 
 With `--passes` and `--choices`, `score` replays the passes that a generation recorded. The kept rows have the tokens of the text. The refused ones have the likeliest tokens of the reference that the text does not have at their place. `fidelity.py choices` writes those. Each line of the file of passes is a reply in JSON:
 

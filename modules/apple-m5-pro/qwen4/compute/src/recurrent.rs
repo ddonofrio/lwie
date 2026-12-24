@@ -5,9 +5,9 @@
 //! tape. A later pass applies the kept rows to the state, in order, before it
 //! reads the state for its own rows. `../../recurrent-step.md` explains the design.
 //!
-//! [`Tape`] decides which place of the tape a row takes, which kept rows are still
-//! to apply and in which order the kernel visits a tree. One tape serves all the
-//! blocks, because every block runs the same rows.
+//! [`Tape`] decides which place of the tape a row takes and which kept rows are
+//! still to apply. One tape serves all the blocks, because every block runs the
+//! same rows.
 
 /// The most rows of a pass, and the most kept rows that wait for the state.
 pub const ROWS: usize = 16;
@@ -15,26 +15,11 @@ pub const ROWS: usize = 16;
 pub const PLACES: usize = 2 * ROWS;
 /// Tokens before a row that its taps read.
 pub const BEFORE: usize = 3;
-/// States that a tree of `ROWS` rows needs to come back to at one time.
-pub const SAVED: usize = 2;
 
 /// A tap before the first token, which reads zeros.
 const NOTHING: u8 = u8::MAX;
 /// Added to the index of a row of the same pass, to tell it from a place.
 const OWN: u8 = PLACES as u8;
-
-/// One row in the order in which the kernel walks the tree.
-#[repr(C)]
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct Visit {
-    pub row: u8,
-    /// The saved state to take first, counted from 1, or 0 to go on with the last one.
-    pub restore: u8,
-    /// Where to save the state that the row reads, counted from 1, or 0.
-    pub save: u8,
-    /// Whether to apply the row's own update, because other rows follow it.
-    pub advance: u8,
-}
 
 /// What one pass does. The kernel reads these bytes.
 #[repr(C)]
@@ -54,18 +39,12 @@ pub struct Step {
     /// For each row, where the raw inputs of the three tokens before it are, the
     /// oldest first: a place, `PLACES` plus a row of this pass, or 255 for none.
     pub before: [[u8; BEFORE]; ROWS],
-    pub visits: [Visit; ROWS],
 }
 
 // The size of `Step` in recurrent.metal.
-const _: () = assert!(size_of::<Step>() == 4 + 16 + 16 + 48 + 64);
+const _: () = assert!(size_of::<Step>() == 4 + 16 + 16 + 48);
 
 impl Step {
-    /// The states that the walk saves.
-    pub fn saved(&self) -> usize {
-        self.visits[..self.rows.into()].iter().map(|visit| visit.save.into()).max().unwrap_or(0)
-    }
-
     pub fn bytes(&self) -> &[u8] {
         // SAFETY: every field is made of bytes, so the struct has no padding.
         unsafe { std::slice::from_raw_parts((&raw const *self).cast(), size_of::<Self>()) }
@@ -140,7 +119,6 @@ impl Tape {
             }
             step.before[row] = before;
         }
-        walk(parents, &mut step.visits);
         step
     }
 
@@ -206,7 +184,6 @@ impl Tape {
             waiting_places,
             places: [0; ROWS],
             before: [[NOTHING; BEFORE]; ROWS],
-            visits: [Visit::default(); ROWS],
         };
         if store {
             self.waiting.clear();
@@ -216,57 +193,8 @@ impl Tape {
     }
 }
 
-/// Orders the rows of a tree so that few states have to be saved.
-///
-/// The output of a row needs the state before it and the row's own update, but
-/// not the state after it. So the children without children of their own go first
-/// and leave the state alone. Of the others, the one with most rows below goes
-/// last, because nothing has to come back after it.
-fn walk(parents: &[Option<usize>], visits: &mut [Visit; ROWS]) {
-    let mut sizes = [1_usize; ROWS];
-    for (row, parent) in parents.iter().enumerate().rev() {
-        if let Some(parent) = *parent {
-            sizes[parent] += sizes[row];
-        }
-    }
-    let children = |of: Option<usize>| {
-        let mut rows: Vec<_> = (0..parents.len()).filter(|&row| parents[row] == of).collect();
-        rows.sort_by_key(|&row| (sizes[row], row));
-        rows
-    };
-    // Rows still to visit, the next one last, with the saved state to take first.
-    let mut open: Vec<(usize, u8, u8, u8)> = Vec::new();
-    let add = |open: &mut Vec<_>, parent, level: u8| {
-        let rows = children(parent);
-        let after = rows.iter().filter(|&&row| sizes[row] > 1).count();
-        let mut entries = Vec::new();
-        let mut branches = 0;
-        for row in rows {
-            let branch = sizes[row] > 1;
-            let restore = if branch && branches > 0 { level + 1 } else { 0 };
-            // The state is saved once, before the first branch that is not the last.
-            let save = if branch && branches == 0 && after > 1 { level + 1 } else { 0 };
-            branches += usize::from(branch);
-            // Below the last branch the saved state is free again.
-            let below = if branch && branches < after { level + 1 } else { level };
-            entries.push((row, restore, save, below));
-        }
-        open.extend(entries.into_iter().rev());
-    };
-    add(&mut open, None, 0);
-    let mut next = visits.iter_mut();
-    while let Some((row, restore, save, below)) = open.pop() {
-        let advance = sizes[row] > 1;
-        *next.next().expect("there is a visit for each row") =
-            Visit { row: row as u8, restore, save, advance: advance.into() };
-        if advance {
-            add(&mut open, Some(row), below);
-        }
-    }
-}
-
-pub const SOURCE: &str = include_str!("recurrent.metal");
-
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+pub(crate) const SOURCE: &str = include_str!("recurrent.metal");
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 pub use device::{Memory, Recurrent, Weights};
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
@@ -274,7 +202,7 @@ pub(crate) use device::COPY;
 
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 mod device {
-    use super::{Step, BEFORE, PLACES, ROWS, SAVED, SOURCE};
+    use super::{Step, BEFORE, PLACES, ROWS};
     use crate::metal::{Buffer, Command, Device, Pipeline, View};
     use crate::qwen4::{self, RECURRENT_HEAD, RECURRENT_QKV, RECURRENT_RANK, RECURRENT_VALUES};
     use crate::dense;
@@ -343,10 +271,9 @@ mod device {
         }
     }
 
-    /// Kernels for up to `FEW` and up to `ROWS` rows, each for chains and for trees
-    /// that come back to a saved state.
+    /// Kernels for up to `FEW` and up to `ROWS` rows.
     #[derive(Debug)]
-    pub struct Recurrent([[Pipeline; 2]; 2]);
+    pub struct Recurrent([Pipeline; 2]);
 
     impl Recurrent {
         /// The bytes of the rows of the products of `attn_qkv_gate` and `ssm_beta_alpha`,
@@ -354,7 +281,6 @@ mod device {
         pub const PROJECTED_BYTES: usize = PROJECTED * VALUE;
         pub const GATE_BYTES: usize = GATES * VALUE;
         pub const OUTPUT_BYTES: usize = RECURRENT_VALUES as usize * VALUE;
-        /// What `COPIES` keeps for each row.
         pub const STATE_BYTES: usize = STATE;
 
         pub fn new(device: &Device) -> io::Result<Self> {
@@ -363,13 +289,12 @@ mod device {
 
         /// With `simd_groups` in each group, 4, 8 or 16, and the macros that the source lists.
         pub fn compile(device: &Device, simd_groups: usize, macros: &[(&str, i64)]) -> io::Result<Self> {
-            let build = |rows: usize, saved: usize| {
-                let mut all = vec![("ROWS", rows as i64), ("SAVED", saved as i64), ("SIMD_GROUPS", simd_groups as i64)];
+            let build = |rows: usize| {
+                let mut all = vec![("ROWS", rows as i64), ("SIMD_GROUPS", simd_groups as i64)];
                 all.extend_from_slice(macros);
-                device.safe_library(SOURCE, &all)?.pipeline("lwie_recurrent_step", 32 * simd_groups)
+                device.safe_library(super::SOURCE, &all)?.pipeline("lwie_recurrent_step", 32 * simd_groups)
             };
-            // Up to eight rows never need a second saved state.
-            Ok(Self([[build(FEW, 0)?, build(FEW, 1)?], [build(ROWS, 0)?, build(ROWS, SAVED)?]]))
+            Ok(Self([build(FEW)?, build(ROWS)?]))
         }
 
         /// Runs `step` in the recurrent block `index` of `memory`. `projected` and
@@ -379,26 +304,16 @@ mod device {
             &self, command: &mut Command, step: &Step, memory: &Memory, index: usize, weights: &Weights,
             projected: &View, gates: &View, output: &View,
         ) {
-            self.encode_with(command, step, memory, index, weights, [projected, gates, output], &[]);
-        }
-
-        /// With the buffer that `COPIES` adds: a state for each row.
-        #[allow(clippy::too_many_arguments)]
-        pub fn encode_with(
-            &self, command: &mut Command, step: &Step, memory: &Memory, index: usize, weights: &Weights,
-            [projected, gates, output]: [&View; 3], more: &[&View],
-        ) {
             let rows = usize::from(step.rows);
             assert!(
                 rows * Self::PROJECTED_BYTES <= projected.length() && rows * Self::GATE_BYTES <= gates.length()
                     && rows * Self::OUTPUT_BYTES <= output.length()
             );
-            let pipeline = &self.0[usize::from(rows > FEW)][usize::from(step.saved() > 0)];
+            let pipeline = &self.0[usize::from(rows > FEW)];
             let (state, tape) = (memory.state(index), memory.tape(index));
-            let mut views = vec![
+            let views = [
                 &state, &tape, projected, gates, &weights.convolution, &weights.a, &weights.bias, &weights.norm, output,
             ];
-            views.extend_from_slice(more);
             command.dispatch(pipeline, &views, step.bytes(), RECURRENT_RANK as usize);
         }
     }

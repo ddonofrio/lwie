@@ -370,7 +370,7 @@ impl Reader {
 
 fn recurrent_library(device: &Device) -> io::Result<Library> {
     device.safe_library(
-        &format!("{}\n{}", recurrent::SOURCE, prompt::RECURRENT_SOURCE), &[("ROWS", 8), ("SAVED", 0), ("SIMD_GROUPS", 16)],
+        &format!("{}\n{}", recurrent::SOURCE, prompt::RECURRENT_SOURCE), &[("ROWS", 8), ("SIMD_GROUPS", 16)],
     )
 }
 
