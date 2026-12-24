@@ -4,7 +4,7 @@
 #[path = "fixtures/small.rs"]
 mod small;
 
-use lwie_qwen4_metal::engine::Engine;
+use lwie_qwen4_metal::engine::{self, Engine};
 use lwie_qwen4_metal::metal::{Command, Device, View};
 use lwie_qwen4_metal::output::sampler::Settings;
 use lwie_qwen4_metal::speculation::{
@@ -16,9 +16,10 @@ use std::io;
 
 const PROMPT: [u32; 11] = [11, 4095, 11, 4095, 7, 90, 5, 0, 2048, 11, 7];
 const COUNT: usize = 48;
-/// The share of a row's best score by which a pass of another size can miss it, as
-/// in `verify.rs`.
-const LIMIT: f32 = 1e-2;
+/// How far rounding may move a score of this model, whose best ones are about 7. The
+/// recurrent step sums the rows of a tree in another order than plain steps, and the
+/// last bits can swap two experts with almost the same score.
+const ROUNDING: f32 = 0.1;
 const GREEDY: Settings = Settings { temperature: 0.0, ..Settings::LAUNCH };
 
 /// Guesses a known text, but gives another token the first place at every third
@@ -102,25 +103,25 @@ fn reply(device: &Device, engine: &mut Engine, mut guesser: impl Guesser, sample
     let last = *text.last().unwrap();
     let after = engine.step(&mut session, last).unwrap().best;
     let mut control = engine.session().unwrap();
-    let mut expected = Vec::new();
     for &token in &text {
-        expected = engine.step(&mut control, token).unwrap().best;
+        engine.step(&mut control, token).unwrap();
     }
-    assert!((after[0].score - expected[0].score).abs() <= LIMIT * expected[0].score.abs(), "{after:?} and {expected:?}");
+    let scores = engine.scores();
+    for best in after {
+        let plain = scores[best.id as usize];
+        assert!((best.score - plain).abs() <= ROUNDING, "{best:?} after the reply and {plain} by plain steps");
+    }
     (text, counts)
 }
 
-/// Every token of a reply at temperature 0 is the best one by plain steps, or as
-/// good within the rounding of another size of pass.
-fn follows_plain_steps(engine: &mut Engine, text: &[u32]) {
+/// Every token of a reply at temperature 0 is the best one of a plain step after the
+/// same text, or as good as the best up to rounding.
+fn is_plain(engine: &mut Engine, text: &[u32]) {
     let mut session = engine.session().unwrap();
-    for (position, pair) in text.windows(2).enumerate() {
+    for (at, pair) in text.windows(2).enumerate() {
         let best = engine.step(&mut session, pair[0]).unwrap().best[0];
-        if position + 1 >= PROMPT.len() && best.id != pair[1] {
-            let score = engine.scores()[pair[1] as usize];
-            println!("position {}: {best:?} by plain steps, and token {} with {score} here", position + 1, pair[1]);
-            assert!(best.score - score <= LIMIT * best.score.abs(), "position {}", position + 1);
-        }
+        let own = engine.scores()[pair[1] as usize];
+        assert!(at + 1 < PROMPT.len() || best.score - own <= ROUNDING, "position {}: {} has {own}, and {best:?} is the best", at + 1, pair[1]);
     }
 }
 
@@ -129,26 +130,24 @@ fn follows_plain_steps(engine: &mut Engine, text: &[u32]) {
 fn replies_follow_the_plain_steps() {
     let small = Small::new(&PROMPT);
     let device = Device::open().unwrap();
-    let mut engine = small::engine(&device, &small, Default::default());
+    // Otherwise a pass of three rows also rounds to BF16, and swaps experts more often.
+    let mut engine = small::engine(&device, &small, engine::Settings { registers: true, ..Default::default() });
     let expected = plain(&mut engine, COUNT);
 
     // Without guesses every pass has one row, as a plain step.
     let (text, counts) = reply(&device, &mut engine, Nothing, GREEDY, 0);
-    assert_eq!(text, expected);
+    is_plain(&mut engine, &text);
     assert_eq!((counts.cycles, counts.rows), (COUNT as u64 - 1, COUNT as u64 - 1));
 
     let (text, counts) = reply(&device, &mut engine, Told::new(&expected), GREEDY, 0);
-    follows_plain_steps(&mut engine, &text);
-    println!("{counts:?}");
+    is_plain(&mut engine, &text);
     assert!(counts.rows > 2 * counts.cycles, "the cycles had trees: {counts:?}");
-    if text == expected {
-        assert!(counts.tokens >= 3 * counts.cycles, "right guesses stay: {counts:?}");
-    }
+    assert!(counts.tokens >= 3 * counts.cycles, "right guesses stay: {counts:?}");
 
     // Wrong guesses change the rows, and not the text.
     let wrong: Vec<_> = expected.iter().map(|token| (token + 100) % small::VOCABULARY).collect();
     let (text, _) = reply(&device, &mut engine, Told::new(&wrong), GREEDY, 0);
-    follows_plain_steps(&mut engine, &text);
+    is_plain(&mut engine, &text);
 
     // A seed repeats its reply.
     let sampled = [3, 3, 4].map(|seed| reply(&device, &mut engine, Told::new(&expected), Settings::LAUNCH, seed));

@@ -15,6 +15,7 @@ use std::sync::atomic::Ordering;
 
 const PASS_SOURCE: &str = include_str!("../expert_pass.metal");
 const THREADS: usize = 128;
+const CHAINED_THREADS: usize = 64;
 const ROUTE_GROUPS: usize = 16;
 const SUM_GROUPS: usize = 16;
 /// The kernels of the router are compiled for these rows, and those of the
@@ -43,10 +44,23 @@ pub enum Conversion {
     /// The device multiplies with the bytes as the file has them, and rearranges
     /// them beside the products of down.
     Later,
-    /// The threadgroups that waited for the expert, before their products.
+    /// The threadgroups that waited for the expert, before their products. The
+    /// outputs of a row then have the same bits whether its experts were in the
+    /// store or not.
     First,
     /// The threads that read it. With `Spin` only.
     Host(Convert),
+}
+
+/// Which blocks compute both products of their experts in one dispatch, whose
+/// down starts beside the last threadgroups of gate and up. Others wait between them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Chaining {
+    Never,
+    /// Those that miss no expert. The route decides.
+    Resident,
+    /// All.
+    Always,
 }
 
 #[derive(Debug, Clone)]
@@ -60,20 +74,31 @@ pub struct Options {
     pub registers: bool,
     /// Blocks that keep their routes apart. More than one serves measurements only.
     pub scratches: usize,
-    /// A block whose kernels look for a missing expert only once, so that the
-    /// pass is lost there if the block misses one. For tests only.
+    /// A block whose kernels never look for a missing expert, so that the pass is
+    /// lost there if the block misses one. For tests only.
     pub loses_at: Option<usize>,
     /// What the route guesses for reading ahead. Nothing reads ahead yet.
     pub guesses: Guesses,
     pub conversion: Conversion,
+    pub chaining: Chaining,
     /// A copy of all slots, one after another, which the passes read in place of
     /// the store. For measurements without misses only.
     pub one_buffer: Option<View>,
 }
 
+impl Options {
+    /// Whether blocks that miss experts take two passes that round as the chained one.
+    fn rounds_alike(&self) -> bool {
+        self.chaining == Chaining::Resident && matches!(self.conversion, Conversion::First)
+    }
+}
+
 impl Default for Options {
     fn default() -> Self {
-        Self { mechanism: None, joined: true, registers: false, scratches: 1, loses_at: None, guesses: Guesses::Off, conversion: Conversion::Later, one_buffer: None }
+        Self {
+            mechanism: None, joined: true, registers: false, scratches: 1, loses_at: None, guesses: Guesses::Off, conversion: Conversion::First,
+            chaining: Chaining::Always, one_buffer: None,
+        }
     }
 }
 
@@ -175,9 +200,16 @@ struct Passes {
     down: Pipeline,
 }
 
+/// Both products of the resident experts, and of the missing ones.
+struct Chained {
+    resident: Pipeline,
+    missing: Pipeline,
+}
+
 struct Kernels {
     route: Vec<Pipeline>,
     passes: [Passes; 2],
+    chained: Option<Chained>,
     /// The kernels of their own when the step is not joined.
     apart: Option<(Pipeline, Pipeline)>,
 }
@@ -210,6 +242,8 @@ struct At<'a> {
     block: usize,
     /// Where its route and its rows go.
     scratch: usize,
+    /// How often its kernels look for a missing expert.
+    polls: u32,
     ticket: u32,
     rows: usize,
     matrices: &'a Matrices,
@@ -218,16 +252,22 @@ struct At<'a> {
 
 impl At<'_> {
     /// `Pass` of the source.
-    fn constants(&self, loses_at: Option<usize>, tiles: Tiles) -> [u32; 6] {
-        let polls = if loses_at == Some(self.block) { 1 } else { POLLS };
-        [self.ticket, self.rows as u32, (self.block * EXPERTS) as u32, polls, tiles as u32, self.matrices.next_router.is_some().into()]
+    fn constants(&self, tiles: Tiles) -> [u32; 6] {
+        [self.ticket, self.rows as u32, (self.block * EXPERTS) as u32, self.polls, tiles as u32, self.matrices.next_router.is_some().into()]
     }
 }
 
 /// Experts that a waiting kernel converts. They count as stored once it has.
 struct Pending {
     ticket: u32,
-    reads: Vec<Placed>,
+    /// Each with its place among the experts that the load misses.
+    reads: Vec<(usize, Placed)>,
+}
+
+impl Pending {
+    fn experts(&self) -> Vec<Placed> {
+        self.reads.iter().map(|(_, one)| *one).collect()
+    }
 }
 
 pub struct ExpertStep {
@@ -250,50 +290,67 @@ pub struct ExpertStep {
     mechanism: Mechanism,
     reason: Option<String>,
     convert: Option<Convert>,
+    chaining: Chaining,
     one_buffer: Option<View>,
 }
 
-fn compile(device: &Device, system: bool, options: &Options, rows: usize) -> io::Result<Library> {
+/// `chained` gives the library of the chained kernels, for any number of rows.
+fn compile(device: &Device, system: bool, options: &Options, rows: usize, chained: bool) -> io::Result<Library> {
     // Other chips lack the matrix units, and registers then do every product.
     let units = device.name() == HARDWARE && !options.registers;
+    // The arithmetic of the chained kernels, whichever way a block takes.
+    let alike = chained || options.rounds_alike();
     let macros = [
         ("ROWS", rows as i64),
         ("SYSTEM", system.into()),
         ("JOINED", options.joined.into()),
         ("LATER", matches!(options.conversion, Conversion::Later).into()),
-        ("PLAIN", (!matches!(options.conversion, Conversion::First)).into()),
+        ("PLAIN", matches!(options.conversion, Conversion::Host(_)).into()),
+        ("FORMS", options.chaining as i64),
         ("GUESSES", options.guesses as i64),
         ("ONE_BUFFER", options.one_buffer.is_some().into()),
-        // `tiles-walk-split4` of ../../expert-pass.md, and its form for one row.
+        // `tiles-walk-split4` of ../../expert-pass.md, and its form for one row, or
+        // `tiles-walk-chained-once-split2`.
         ("LAYOUT", 4),
         ("METHOD", 1),
         ("LOCAL_TABLE", 1),
-        ("PIECES", 4),
+        ("PIECES", if alike { 2 } else { 4 }),
+        ("SIMDS", if alike { 2 } else { 4 }),
+        ("CHAINED", if chained { 2 } else { 0 }),
+        ("STAGED", alike.into()),
+        ("ROW_ONCE", alike.into()),
         ("MATRIX_FROM", if units { 3 } else { 9 }),
-        ("NIBBLE_FROM", if !units { 9 } else if rows == 1 { 2 } else { 1 }),
+        ("NIBBLE_FROM", if alike { 0 } else if !units { 9 } else if rows == 1 { 2 } else { 1 }),
     ];
-    let scope = if system { "#pragma METAL internals : enable\n" } else { "" };
-    device.library(&format!("{scope}{SLOTS_SOURCE}{PASS_SOURCE}{SOURCE}"), &macros)
+    device.library(&format!("{SLOTS_SOURCE}{PASS_SOURCE}{SOURCE}"), &macros)
 }
 
 impl Kernels {
     /// Also gives the library for the probe.
     fn new(device: &Device, system: bool, options: &Options) -> io::Result<(Self, Library)> {
-        let libraries = std::thread::scope(|scope| {
-            CLASSES.map(|rows| scope.spawn(move || compile(device, system, options, rows)))
-                .into_iter().map(|one| one.join().expect("compilation does not panic")).collect::<io::Result<Vec<_>>>()
+        let (libraries, chained) = std::thread::scope(|scope| {
+            let chained = (options.chaining != Chaining::Never)
+                .then(|| scope.spawn(move || compile(device, system, options, MOST_ROWS, true)));
+            let libraries = CLASSES.map(|rows| scope.spawn(move || compile(device, system, options, rows, false)))
+                .into_iter().map(|one| one.join().expect("compilation does not panic")).collect::<io::Result<Vec<_>>>();
+            io::Result::Ok((libraries?, chained.map(|one| one.join().expect("compilation does not panic")).transpose()?))
         })?;
+        let chained = chained.map(|library| io::Result::Ok(Chained {
+            resident: library.pipeline("lwie_expert_step_resident", CHAINED_THREADS)?,
+            missing: library.pipeline("lwie_expert_step_missing", CHAINED_THREADS)?,
+        })).transpose()?;
         let route = libraries.iter().map(|library| library.pipeline("lwie_expert_route", THREADS)).collect::<io::Result<_>>()?;
+        let threads = if options.rounds_alike() { CHAINED_THREADS } else { THREADS };
         let passes = |library: &Library| io::Result::Ok(Passes {
-            gate_up: library.pipeline("lwie_expert_step_in", THREADS)?,
-            down: library.pipeline("lwie_expert_step_out", THREADS)?,
+            gate_up: library.pipeline("lwie_expert_step_in", threads)?,
+            down: library.pipeline("lwie_expert_step_out", threads)?,
         });
         let apart = if options.joined {
             None
         } else {
             Some((libraries[0].pipeline("lwie_expert_choose", THREADS)?, libraries[0].pipeline("lwie_expert_sum", THREADS)?))
         };
-        let kernels = Self { route, passes: [passes(&libraries[0])?, passes(&libraries[1])?], apart };
+        let kernels = Self { route, passes: [passes(&libraries[0])?, passes(&libraries[1])?], chained, apart };
         Ok((kernels, libraries.into_iter().next().expect("there are five")))
     }
 
@@ -351,6 +408,7 @@ impl ExpertStep {
         Ok(Self {
             kernels, mechanism, reason,
             convert: if let Conversion::Host(convert) = options.conversion { Some(convert) } else { None },
+            chaining: options.chaining,
             one_buffer: options.one_buffer.clone(),
             scratches: (0..options.scratches.max(1)).map(|_| Scratch::new(device)).collect::<io::Result<_>>()?,
             pairs: device.buffer_of(&pairs())?,
@@ -411,7 +469,7 @@ impl ExpertStep {
         let scratch = self.scratch(at.scratch);
         let class = CLASSES.iter().position(|&class| class == row_class(at.rows)).expect("every class has a kernel");
         let table = store.table().part(at.block * EXPERTS * 4, EXPERTS * 4).expect("the table has every block");
-        let constants = at.constants(self.loses_at, Tiles::All);
+        let constants = at.constants(Tiles::All);
         let (rounded, scores, step) = (scratch.rounded.whole(), scratch.scores.whole(), scratch.step.whole());
         let (record, guessed) = (self.record(at.block), self.guessed(at.block));
         let mut views = vec![
@@ -431,17 +489,39 @@ impl ExpertStep {
     fn encode_products(&self, command: &mut Command, store: &Slots, at: At<'_>, tiles: Tiles) {
         let scratch = self.scratch(at.scratch);
         let passes = &self.kernels.passes[usize::from(at.rows > 1)];
-        let constants = at.constants(self.loses_at, tiles);
+        let constants = at.constants(tiles);
         let step = scratch.step.whole();
         let experts = &self.one_buffer.clone().unwrap_or_else(|| store.chunks());
-        let groups = |product| step.part(Step::groups(tiles, product), 12).expect("the step has every size");
+        let groups = |tiles, product| step.part(Step::groups(tiles, product), 12).expect("the step has every size");
+        if let Some(chained) = &self.kernels.chained {
+            // The two dispatches run beside each other, and beside the next one: the
+            // route gives a block either these or the two passes below.
+            for (own, pipeline) in [(Tiles::Resident, &chained.resident), (Tiles::Missing, &chained.missing)] {
+                let runs = tiles == Tiles::All || tiles == own;
+                if !runs || own == Tiles::Missing && self.chaining == Chaining::Resident {
+                    continue;
+                }
+                command.dispatch_indirect(
+                    pipeline,
+                    &[
+                        experts, &at.matrices.shared_gate, &at.matrices.shared_up, &at.matrices.shared_down, &scratch.rounded.whole(),
+                        &scratch.hidden.whole(), &scratch.outputs.whole(), &self.pairs.whole(), &step, at.operands.stream_weights,
+                        at.operands.streams, &store.table(), &self.arrivals.whole(), &store.staging(), &self.freed.whole(),
+                    ],
+                    &at.constants(own), &groups(own, Product::Chained),
+                );
+            }
+            if self.chaining == Chaining::Always {
+                return;
+            }
+        }
         command.dispatch_indirect(
             &passes.gate_up,
             &[
                 experts, &at.matrices.shared_gate, &at.matrices.shared_up, &scratch.rounded.whole(), &scratch.hidden.whole(),
                 &self.pairs.whole(), &step, &store.table(), &self.arrivals.whole(), &store.staging(), &self.freed.whole(),
             ],
-            &constants, &groups(Product::GateUp),
+            &constants, &groups(tiles, Product::GateUp),
         );
         command.barrier();
         command.dispatch_indirect(
@@ -451,7 +531,7 @@ impl ExpertStep {
                 at.operands.stream_weights, at.operands.streams, &store.table(), &self.arrivals.whole(), &store.staging(),
                 &self.freed.whole(),
             ],
-            &constants, &groups(Product::Down),
+            &constants, &groups(tiles, Product::Down),
         );
     }
 
@@ -463,7 +543,7 @@ impl ExpertStep {
         command.barrier();
         // The kernel has no use for the first three places.
         let views = [&outputs, &outputs, &outputs, &outputs, &step, at.operands.stream_weights, at.operands.streams];
-        command.dispatch(sum, &views, &at.constants(self.loses_at, Tiles::All), SUM_GROUPS);
+        command.dispatch(sum, &views, &at.constants(Tiles::All), SUM_GROUPS);
     }
 
     /// Adds the experts of a block into the streams. The caller puts a barrier
@@ -488,7 +568,9 @@ impl ExpertStep {
         self.ticket += 1;
         let ticket = self.ticket;
         chain.steps.push((block, ticket));
-        let at = At { block, scratch: block, ticket, rows, matrices, operands };
+        // After a host step the expert is there, so only a kernel that waits can lose it.
+        let loses = chain.mechanism == Mechanism::Spin && self.loses_at == Some(block);
+        let at = At { block, scratch: block, polls: if loses { 0 } else { POLLS }, ticket, rows, matrices, operands };
         self.encode_route(&mut chain.command, store, at);
         if chain.mechanism == Mechanism::Spin {
             chain.command.barrier();
@@ -515,7 +597,7 @@ impl ExpertStep {
     /// The passes of a block whose route is still there from an earlier chain and
     /// missed nothing. For measurements.
     pub fn encode_again(&self, chain: &mut Chain, store: &Slots, block: usize, matrices: &Matrices, operands: Operands<'_>) {
-        let at = At { block, scratch: block, ticket: 0, rows: chain.pass.rows, matrices, operands };
+        let at = At { block, scratch: block, polls: POLLS, ticket: 0, rows: chain.pass.rows, matrices, operands };
         self.encode_products(&mut chain.command, store, at, Tiles::All);
         self.encode_sum(&mut chain.command, at);
     }
@@ -525,7 +607,7 @@ impl ExpertStep {
     pub fn encode_route_again(
         &self, chain: &mut Chain, store: &Slots, block: usize, scratch: usize, matrices: &Matrices, operands: Operands<'_>,
     ) {
-        let at = At { block, scratch, ticket: 0, rows: chain.pass.rows, matrices, operands };
+        let at = At { block, scratch, polls: POLLS, ticket: 0, rows: chain.pass.rows, matrices, operands };
         self.encode_route(&mut chain.command, store, at);
     }
 
@@ -576,6 +658,11 @@ impl ExpertStep {
                 let mut command = self.device.command()?;
                 store.encode_staged(&mut command, part)?;
                 command.commit().wait()?;
+                // SAFETY: their conversion has ended, and every reader comes after it.
+                unsafe { store.publish(part) };
+            } else {
+                // SAFETY: the next command converts them, and every reader comes after it.
+                unsafe { store.name(part) };
             }
             for (index, one) in part.iter().enumerate() {
                 let staged = (first == last).then(|| (index * STAGE_BYTES, store.place(one.key)));
@@ -583,8 +670,6 @@ impl ExpertStep {
                 arrival.write(self.arrival(first + index).words(), ticket);
             }
         }
-        // SAFETY: the next command converts them, and every reader comes after it.
-        unsafe { store.publish(&change.reads) };
         Ok(true)
     }
 
@@ -610,7 +695,8 @@ impl ExpertStep {
                 // The kernels of the block before have ended.
                 // SAFETY: the caller's promise.
                 pending = unsafe { self.settle(store, pending) };
-                stalled = record.stalled;
+                // Blocks with a scratch of their own do not see that an earlier one stalled.
+                stalled = record.stalled || pending.is_some();
                 if stalled {
                     break;
                 }
@@ -628,13 +714,18 @@ impl ExpertStep {
         // SAFETY: as above, and no command runs.
         unsafe {
             if let Some(lost) = self.settle(store, pending) {
-                store.withdraw(&lost.reads);
+                store.withdraw(&lost.experts());
                 stalled = true;
             }
         }
         // An error of the device explains one of the wait.
         let times = times.into_iter().collect::<io::Result<_>>()?;
         served?;
+        // SAFETY: no command runs.
+        let gave_up = |scratch: &Scratch| unsafe { scratch.step.whole().read::<u32>(Step::STALLED / 4, 1) }[0] != 0;
+        if !stalled && self.scratches.iter().any(gave_up) {
+            return Err(io::Error::other("A kernel of the expert step did not find an expert that the host had read"));
+        }
         self.unfinished = stalled;
         Ok(Finished { times, reads, waits, stalled })
     }
@@ -648,12 +739,11 @@ impl ExpertStep {
         let Pending { ticket, reads } = pending?;
         let view = self.freed.whole();
         let freed = view.words();
-        let (done, lost): (Vec<_>, Vec<_>) = reads.into_iter().enumerate()
+        let (done, lost): (Vec<_>, Vec<_>) = reads.into_iter()
             .partition(|(index, _)| freed[*index].load(Ordering::Acquire) == ticket);
-        let placed = |all: Vec<(usize, Placed)>| all.into_iter().map(|(_, one)| one).collect::<Vec<_>>();
         // SAFETY: the caller's promise. The table already has what this writes.
-        unsafe { store.publish(&placed(done)) };
-        (!lost.is_empty()).then(|| Pending { ticket, reads: placed(lost) })
+        unsafe { store.name(&Pending { ticket, reads: done }.experts()) };
+        (!lost.is_empty()).then_some(Pending { ticket, reads: lost })
     }
 
     /// Gives the store the load of a block, and reads what it misses while the
@@ -681,7 +771,7 @@ impl ExpertStep {
         }
         // The kernel takes one expert out of the table for each that it stores.
         assert!(change.evicted.len() <= change.reads.len(), "a load evicts no more experts than it reads");
-        *pending = Some(Pending { ticket, reads: change.reads.clone() });
+        *pending = Some(Pending { ticket, reads: change.reads.iter().copied().enumerate().collect() });
         for (turn, part) in change.reads.chunks(STAGED).enumerate() {
             let first = turn * STAGED;
             if turn > 0 {

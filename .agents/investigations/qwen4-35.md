@@ -21,6 +21,8 @@
 | Measurement | Host time from the request to the table, with the read, the conversion on the device and the rest apart. Arms of 4, 8 and 16 threads and pieces of 128, 256, 512 and 1,024 KiB, in mirrored order, 24 rounds. The control runs again as its own arm for the noise |
 | Decision | The arm with the lowest time for 1 and 2 missing experts, the usual case, becomes the default if it loses nothing at 4 and 8 |
 
+**Second protocol, written before its run.** The first one gave each arm other experts, and some experts were already in memory, so its arms cannot be compared. Now `reads` gives every arm the same experts in each round, in an order drawn anew. It drops the rounds in which any arm got an expert in less than 0.1 ms, which no SSD of this Mac can do. The arms are 4, 8 and 16 threads with pieces of 304, 512 and 1,024 KiB, and the control twice. A span has 34 to 37 pages of 16 KiB, so 1,024 KiB reads it whole, 304 KiB in two halves, and 512 KiB in a large part and a small one. Four processes with their own seeds run 1,000 rounds each. An arm becomes the default if the 95% interval of its paired difference lies below zero at 1 and at 2 experts in all four processes, and in none of them lies above zero at 4 or 8. Of several such arms the fastest at 1 and 2 wins, and of two that cannot be told apart, the one with fewer threads. The prediction is that whole spans win by 0.02 to 0.05 ms at one expert, because the small part of a span costs a request of its own.
+
 The device is idle before each request, so its clock may be lower than in a pass. [Issue #84](https://github.com/ddonofrio/lwie/issues/84) measures the wait inside a pass.
 
 ## Evidence
@@ -28,12 +30,38 @@ The device is idle before each request, so its clock may be lower than in a pass
 - Code: [the store](../../modules/apple-m5-pro/qwen4/compute/src/expert_store/mod.rs) and [the program that times it](../../modules/apple-m5-pro/qwen4/compute/examples/expert_store/main.rs)
 - Tests: [the account and the reads](../../modules/apple-m5-pro/qwen4/compute/tests/expert_store.rs) and [the device part](../../modules/apple-m5-pro/qwen4/compute/tests/expert_slots.rs)
 - Guide: [the expert store](../../modules/apple-m5-pro/qwen4/expert-store.md)
-- **Missing.** Every measurement on the Mac mini.
+- Commit measured: `da2af73`, on the Mac mini with macOS 27.2.1 and 47 GiB of free disk. Swap in use stayed at 1,206 MB. The raw output is on the maintainer's Mac in `~/lwie-expert-store-results`
+- **Missing.** The run of the second protocol.
+
+The stage check finds no wrong byte in any of the 40 blocks of the real model. The device tests pass, also under the validation layer of Metal, which reports nothing.
+
+**First fill.** 8,866 experts, 15.1 GB, in 2.24 and 2.28 s, which is 6.75 and 6.64 GB/s. The device converts 32 experts in a command beside the reads at 0.022 to 0.023 ms an expert. The process then holds 69 MB more than the bytes of the slots, 14 of them the staging memory.
+
+**Loads.** Medians in ms from the request to the table, with the control's 8 threads and 512 KiB. Two processes of 24 rounds, with the control twice in each, give these ranges. Some of the experts were already in memory, so the SSD alone is a little slower.
+
+| Missing | Total | Read | Conversion on the device | The rest |
+| ---: | ---: | ---: | ---: | ---: |
+| 1 | 0.61 to 0.64 | 0.43 to 0.46 | 0.014 to 0.015 | 0.16 to 0.17 |
+| 2 | 0.88 to 0.92 | 0.69 to 0.72 | 0.025 to 0.031 | 0.16 to 0.17 |
+| 4 | 1.45 to 1.52 | 1.21 to 1.30 | 0.055 to 0.066 | 0.16 to 0.17 |
+| 8 | 2.84 to 3.11 | 2.22 to 2.39 | 0.130 to 0.140 | 0.52 to 0.55 |
+
+What a load takes beside the read and the conversion jumps from 0.16 to about 0.55 ms in most loads of 8. The same happens in some of 4. The device may go to sleep during a read of about 2 ms. That is not checked, and a device that waits inside a pass would not show it.
+
+**Reads of recorded routes.** The store reads exactly what the offline replay counts. Each pair of replies runs after the other pair, which is not counted. The rows are all accepted, so real passes read more.
+
+| Counted replies | Slots | Experts read per token, passes of 1 row | Of 4 rows |
+| --- | ---: | ---: | ---: |
+| code-2 and prose-2 | 6,614 | 3.118 | 3.118 |
+| | 8,866 | 0.444 | 0.444 |
+| code-1 and prose-1 | 6,614 | 1.573 | 1.575 |
+| | 8,866 | 0.239 | 0.239 |
 
 ## History
 
 - 2026-12-24 · Opened with the store and its tests. No measurement yet.
+- 2026-12-24 · Measured on the Mac mini. The bytes, the account and the prediction of the first fill hold, and the conversion at 8 stays under 0.15 ms. The comparison of the arms is void: they read other experts, some of them from memory. A second protocol replaces it.
 
 ## Next step
 
-Time the arms and the first fill, and replay the recorded routes of [QWEN4-15](qwen4-15.md), on the Mac mini.
+Run the second protocol on the Mac mini, four times about one minute: `expert_store reads MODEL --rounds 1000 --seed 1` to `4`.

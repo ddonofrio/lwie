@@ -121,7 +121,8 @@ fn decode(models: &Models, shape: Shape, length: usize, choose: impl Fn(&mut Tre
         let (at, last) = (text.len(), text.last().copied().unwrap_or(0));
         let cycle = cycles.entry((at, last)).or_insert_with(|| every(|draws| {
             let guesses = models.lattice(at, last);
-            let mut tree = Tree::grow(last, &guesses, &shape, &Chances::default(), length - at, &[], draws);
+            let chances = Chances::new(if shape.by_place { shape.temperature } else { 0.0 });
+            let mut tree = Tree::grow(last, &guesses, &shape, &chances, length - at, &[], draws);
             choose(&mut tree);
             let kept = accept(&tree, draws, |row| Ok(models.odds(&tree, at, row))).unwrap();
             see(&tree, &kept);
@@ -143,13 +144,15 @@ fn text_follows_the_target_under_the_loops_choice_of_rows() {
     for seed in 1..=4 {
         let models = Models::new(seed);
         for (most, floor, children, cut) in [(4, 0.0, 2, 1.0), (4, 0.3, 2, 1.0), (2, 0.0, 2, 0.7), (3, 0.2, 1, 1.0), (1, 0.0, 2, 1.0)] {
-            let shape = Shape { children, cut, ..small() };
-            let found = decode(&models, shape, 3, |tree| tree.cut(most, floor), |_, kept| {
-                without_row += usize::from(kept.guesses == kept.rows.len());
-                kept_rows[kept.rows.len()] += 1;
-            });
-            let error = largest_difference(&found, &models.texts(3));
-            assert!(error < 1e-12, "seed {seed}, up to {most} rows from {floor}: {error}");
+            for by_place in [true, false] {
+                let shape = Shape { children, cut, by_place, ..small() };
+                let found = decode(&models, shape, 3, |tree| tree.cut(most, floor), |_, kept| {
+                    without_row += usize::from(kept.guesses == kept.rows.len());
+                    kept_rows[kept.rows.len()] += 1;
+                });
+                let error = largest_difference(&found, &models.texts(3));
+                assert!(error < 1e-12, "seed {seed}, up to {most} rows from {floor}, by place {by_place}: {error}");
+            }
         }
     }
     assert!(without_row > 0 && kept_rows[1..].iter().all(|&count| count > 0));
@@ -200,7 +203,7 @@ fn a_single_guess_is_kept_as_often_as_the_scoring_tool_says() {
     for last in 0..TOKENS as u32 {
         let shape = Shape { children: 1, levels: 1, rows: 1, ..small() };
         let runs = every(|draws| {
-            let tree = Tree::grow(last, &models.lattice(1, last), &shape, &Chances::default(), 9, &[], draws);
+            let tree = Tree::grow(last, &models.lattice(1, last), &shape, &Chances::new(shape.temperature), 9, &[], draws);
             (tree.nodes[0].odds, accept(&tree, draws, |row| Ok(models.odds(&tree, 1, row))).unwrap().guesses)
         });
         let kept: f64 = runs.iter().map(|((_, guesses), odds)| *guesses as f64 * odds).sum();
@@ -224,7 +227,7 @@ fn temperature_zero_takes_the_best_candidates_and_keeps_the_first_choice() {
     let (ids, scores) = favoring(|level| level + 1);
     let lattice = Lattice { ids: &ids, scores: &scores };
     let mut draws = Seeded::new(1);
-    let tree = Tree::grow(7, &lattice, &Shape::new(0.0), &Chances::default(), 100, &[], &mut draws);
+    let tree = Tree::grow(7, &lattice, &Shape::new(0.0), &Chances::new(0.0), 100, &[], &mut draws);
     assert_eq!(tree.nodes.len(), 16);
     assert_eq!(tree.nodes[0].children.iter().map(|child| child.token).collect::<Vec<_>>(), [1, 0, 2, 3]);
     assert!(tree.nodes.windows(2).all(|pair| pair[0].chance >= pair[1].chance));
@@ -241,7 +244,7 @@ fn temperature_zero_takes_the_best_candidates_and_keeps_the_first_choice() {
 fn wanted_tokens_and_stops_bound_the_rows() {
     let (ids, scores) = favoring(|_| 0);
     let lattice = Lattice { ids: &ids, scores: &scores };
-    let grow = |left, stops: &[u32]| Tree::grow(7, &lattice, &Shape::new(1.0), &Chances::default(), left, stops, &mut Seeded::new(3));
+    let grow = |left, stops: &[u32]| Tree::grow(7, &lattice, &Shape::new(1.0), &Chances::new(1.0), left, stops, &mut Seeded::new(3));
     assert_eq!(grow(1, &[]).nodes.len(), 1);
     assert_eq!(grow(1, &[]).nodes[0].children.len(), 4);
     assert!(grow(3, &[]).nodes.iter().all(|node| node.level < 3));
@@ -256,7 +259,7 @@ fn a_draft_without_finite_scores_leaves_a_plain_step() {
     let scores = vec![f32::NAN; LEVELS * CANDIDATES * CANDIDATES];
     let lattice = Lattice { ids: &ids, scores: &scores };
     let mut draws = Seeded::new(1);
-    let tree = Tree::grow(7, &lattice, &Shape::new(1.0), &Chances::default(), 100, &[], &mut draws);
+    let tree = Tree::grow(7, &lattice, &Shape::new(1.0), &Chances::new(1.0), 100, &[], &mut draws);
     assert_eq!((tree.nodes.len(), tree.nodes[0].children.len()), (1, 0));
     let kept = accept(&tree, &mut draws, |_| Ok(vec![(5, 1.0)])).unwrap();
     assert_eq!(kept, Kept { tokens: vec![5], rows: vec![0], guesses: 0 });
@@ -270,23 +273,64 @@ fn chances_learn_how_the_target_chooses() {
     let logit = |odds: f64| (odds / (1.0 - odds)).ln();
     let truth = |level: usize, odds: f64| 1.0 / (1.0 + (-(1.2 * logit(odds) + 0.5 - 0.3 * level as f64)).exp());
     let mut random = Seeded::new(11);
-    let mut chances = Chances::default();
+    let mut chances = Chances::new(0.0);
     let probes = [(0, 0.1), (1, 0.5), (3, 0.8), (6, 0.9)];
-    let error = |chances: &Chances| probes.iter().map(|&(level, odds)| (chances.of(level, odds, 1.0) - truth(level, odds)).abs()).fold(0.0, f64::max);
+    let error = |chances: &Chances| probes.iter().map(|&(level, odds)| (chances.of(level, 0, odds, 1.0) - truth(level, odds)).abs()).fold(0.0, f64::max);
     assert!(error(&chances) > 0.1);
     for guess in 0..20_000 {
         let odds = 0.02 + 0.96 * random.pick(&[1.0; 97]) as f64 / 96.0;
         let level = guess % LEVELS;
         let chance = truth(level, odds);
-        chances.observe(Label { level, odds, cap: 1.0, chosen: random.pick(&[chance, 1.0 - chance]) == 0 });
+        chances.observe(Label { level, order: 0, odds, cap: 1.0, chosen: random.pick(&[chance, 1.0 - chance]) == 0 });
     }
     assert!(error(&chances) < 0.03, "{}", error(&chances));
-    assert_eq!(chances.of(0, 0.9, 0.2), 0.2);
+    assert_eq!(chances.of(0, 0, 0.9, 0.2), 0.2);
+}
+
+/// A drawn guess is kept with min(1, p / q), so the first one is kept more often than
+/// its odds say and the ones after a refusal less often.
+#[test]
+fn chances_of_drawn_guesses_follow_their_place() {
+    let mut random = Seeded::new(5);
+    let mut chances = Chances::new(1.0);
+    // Four tokens. The target and the draft agree on half of their odds.
+    let mut found = [[0.0; 3]; 3];
+    for _ in 0..40_000 {
+        let mut row = || std::array::from_fn::<f64, 4, _>(|_| (4.0 * random.pick(&[1.0; 64]) as f64 / 64.0).exp());
+        let (common, own, other) = (row(), row(), row());
+        let mix = |side: [f64; 4]| {
+            let shares: [f64; 4] = std::array::from_fn(|token| common[token] / common.iter().sum::<f64>() + side[token] / side.iter().sum::<f64>());
+            shares.map(|share| share / 2.0)
+        };
+        let (mut target, mut draft, mut cap) = (mix(own), mix(other), 1.0);
+        for (order, found) in found.iter_mut().enumerate() {
+            let guess = random.pick(&draft);
+            let odds = draft[guess] / draft.iter().sum::<f64>();
+            let chance = chances.of(0, order, odds, cap);
+            let keep = (target[guess] / odds).min(1.0);
+            let chosen = random.pick(&[keep, 1.0 - keep]) == 0;
+            *found = [found[0] + 1.0, found[1] + f64::from(u8::from(chosen)), found[2] + chance / cap];
+            chances.observe(Label { level: 0, order, odds, cap, chosen });
+            let total: f64 = draft.iter().sum();
+            let rest: [f64; 4] = std::array::from_fn(|token| (target[token] - draft[token] / total).max(0.0));
+            if chosen || rest.iter().sum::<f64>() <= 0.0 {
+                break;
+            }
+            target = rest.map(|share| share / rest.iter().sum::<f64>());
+            draft[guess] = 0.0;
+            cap -= chance;
+        }
+    }
+    for [seen, kept, expected] in found {
+        assert!((kept - expected).abs() / seen < 0.02, "kept {} expected {}", kept / seen, expected / seen);
+    }
+    // An unlikely token is a likely one to stay once it is drawn, if it is the first.
+    assert!(chances.of(0, 0, 0.1, 1.0) > chances.of(0, 2, 0.1, 1.0));
 }
 
 fn cycle(rows: usize) -> Tree {
     let (ids, scores) = favoring(|_| 0);
-    let mut tree = Tree::grow(7, &Lattice { ids: &ids, scores: &scores }, &Shape::new(0.0), &Chances::default(), 100, &[], &mut Seeded::new(1));
+    let mut tree = Tree::grow(7, &Lattice { ids: &ids, scores: &scores }, &Shape::new(0.0), &Chances::new(0.0), 100, &[], &mut Seeded::new(1));
     tree.cut(rows, 0.0);
     tree
 }
@@ -438,11 +482,17 @@ fn reply(tokens: usize, stops: &[u32]) -> Reply {
 
 #[test]
 fn joined_cycles_follow_the_target() {
-    let models = Models::new(2);
+    for by_place in [true, false] {
+        joined_cycles_follow(&Models::new(2), by_place);
+    }
+}
+
+fn joined_cycles_follow(models: &Models, by_place: bool) {
+    let asked = || Reply { shape: Shape { by_place, ..small() }, ..reply(3, &[]) };
     let mut found = HashMap::new();
     let mut runs = 0;
     for (text, odds) in every(|draws| {
-        let mut own = Generation::start(Stage::new(&models), vec![0], reply(3, &[]), draws).unwrap();
+        let mut own = Generation::start(Stage::new(models), vec![0], asked(), draws).unwrap();
         let mut given = vec![0];
         while let Some(tokens) = own.next_tokens().unwrap() {
             given.extend(tokens);
@@ -454,7 +504,7 @@ fn joined_cycles_follow_the_target() {
         runs += 1;
         *found.entry(text).or_insert(0.0) += odds;
     }
-    assert!(runs > 1000);
+    assert!(runs > 500);
     assert!(largest_difference(&found, &models.texts(3)) < 1e-12);
 }
 

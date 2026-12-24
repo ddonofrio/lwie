@@ -1,5 +1,5 @@
 use super::{Check, Setup};
-use lwie_qwen4_metal::check::{difference, Report};
+use lwie_qwen4_metal::check::{difference, largest_share, Report};
 use lwie_qwen4_metal::dense_product::{matrices, prepare, DenseProducts, Rows, Shape, MOST_ROWS};
 use lwie_qwen4_metal::gguf::Tensor;
 use lwie_qwen4_metal::qwen4::{Mix, Mixer, STREAMS, STREAM_WIDTH, WIDTH};
@@ -10,10 +10,14 @@ use std::io;
 
 /// Rows of a pass. Three and eleven leave part of a kernel's rows empty.
 const PASSES: [usize; 7] = [1, 2, 3, 4, 8, 11, 16];
-/// The largest error when the rows stay in f32, over the root mean square.
+/// The largest error when the rows stay in f32, over the root mean square of its row.
 const EXACT: f64 = 1e-5;
 /// The root mean square of the errors when the rows round to BF16.
 const ROUNDED: f64 = 5e-3;
+/// What a gate or a stream weight, both sigmoids, may move when its product rounds.
+/// The sum of a product can cancel, so its error has no bound near its size. A value
+/// from a wrong place moves by more.
+const GATE: f32 = 1.0 / 16.0;
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum Kind {
@@ -31,9 +35,11 @@ pub enum Kind {
 
 /// The comparison with the largest error among the blocks.
 struct Worst {
+    /// The errors over their limits. Above 1 the comparison fails.
     error: f64,
     expected: Vec<f32>,
     found: Vec<f32>,
+    bounds: Vec<f32>,
 }
 
 struct Mixes {
@@ -50,11 +56,11 @@ pub fn check(setup: &Setup<'_>, kind: Kind) -> io::Result<Box<dyn Check>> {
     unsafe { prepare(setup.weights, &matrices(trunk))? };
     let kernels = match kind {
         Kind::Best => StreamMixes::new(device)?,
-        Kind::Registers => StreamMixes::with(device, |half, _| half.in_registers(), Norm::of)?,
-        // The choice for 16 rows is in the matrix units.
-        Kind::Matrix => StreamMixes::with(device, |half, _| half.choice(MOST_ROWS), Norm::of)?,
-        Kind::Once => StreamMixes::with(device, |half, rows| half.choice(rows), |_| Norm::Once)?,
-        Kind::Unnormed => StreamMixes::with(device, |half, _| half.in_registers(), |_| Norm::Before)?,
+        Kind::Registers => StreamMixes::with(device, |half, _, _| half.in_registers(), Norm::of)?,
+        // The choices from four rows on are in the matrix units.
+        Kind::Matrix => StreamMixes::with(device, |half, norm, rows| half.choice(norm, rows.max(4)), Norm::of)?,
+        Kind::Once => StreamMixes::with(device, |half, norm, rows| half.choice(norm, rows), |_| Norm::Once)?,
+        Kind::Unnormed => StreamMixes::with(device, |half, _, _| half.in_registers(), |_| Norm::Before)?,
     };
     let adding: Vec<_> = trunk.layers.iter()
         .flat_map(|layer| [mixer_output(&layer.mixer), layer.experts.shared_down])
@@ -71,6 +77,38 @@ fn mixer_output<'a>(mixer: &Mixer<'a>) -> &'a Tensor {
     }
 }
 
+fn uses_units(norm: Norm, rows: usize) -> bool {
+    [Half::Down, Half::Up].iter().any(|half| half.choice(norm, rows).matrix)
+}
+
+/// The size of the terms whose mean is each value of the mixed rows, without their gates.
+fn terms(streams: &[f32], norm: &[f32]) -> Vec<f32> {
+    let (width, count) = (WIDTH as usize, STREAMS as usize);
+    let normed: Vec<f32> = streams.chunks_exact(width).zip(norm.chunks_exact(width).cycle()).flat_map(|(stream, norm)| {
+        let size = size(stream).max(1e-3);
+        stream.iter().zip(norm).map(move |(value, norm)| (value * norm / size).abs())
+    }).collect();
+    normed.chunks_exact(width * count)
+        .flat_map(|row| (0..width).map(|column| (0..count).map(|stream| row[stream * width + column]).sum::<f32>() / count as f32))
+        .collect()
+}
+
+/// The root mean square.
+fn size(row: &[f32]) -> f32 {
+    (row.iter().map(|value| f64::from(*value).powi(2)).sum::<f64>() / row.len() as f64).sqrt() as f32
+}
+
+/// Divides each row by its own scalar size, so a row of unusual size does not hide the others.
+fn by_row(width: usize, expected: &mut [f32], found: &mut [f32], bounds: &mut [f32]) {
+    let rows = expected.chunks_exact_mut(width).zip(found.chunks_exact_mut(width)).zip(bounds.chunks_exact_mut(width));
+    for ((expected, found), bounds) in rows {
+        let size = size(expected);
+        if size > 0.0 {
+            expected.iter_mut().chain(found).chain(bounds).for_each(|value| *value /= size);
+        }
+    }
+}
+
 /// The last rows of a stage. The first tokens of a text have rows of an unusual size.
 fn last_rows(rows: &[f32], width: usize) -> &[f32] {
     &rows[rows.len().saturating_sub(MOST_ROWS * width)..]
@@ -82,7 +120,8 @@ impl Mixes {
         match self.kind {
             Kind::Registers | Kind::Unnormed => false,
             Kind::Matrix => true,
-            Kind::Best | Kind::Once => [Half::Down, Half::Up].iter().any(|half| half.choice(rows.next_power_of_two()).matrix),
+            Kind::Best => uses_units(Norm::of(rows), rows),
+            Kind::Once => uses_units(Norm::Once, rows),
         }
     }
 
@@ -94,6 +133,8 @@ impl Mixes {
         let streams = last_rows(streams, wide);
         let own = Mixed { output: last_rows(&mixed.output, width).to_vec(), stream_weights: last_rows(&mixed.stream_weights, count).to_vec() };
         let held = streams.len() / wide;
+        // SAFETY: no command writes the weights.
+        let bounds: Vec<_> = terms(streams, &unsafe { weights.norm.read::<f32>(0, wide) }).iter().map(|terms| terms * GATE).collect();
         // No stage shows what the output matrix reads. The mixed row stands in for it.
         let product = added.map(|tensor| {
             let shape = Shape::of(tensor);
@@ -119,22 +160,33 @@ impl Mixes {
             let (output, weights, after) = unsafe { (
                 output.read(0, rows * width), self.scratch.weights.read(0, rows * count), stored.read(0, streams.len()),
             ) };
-            self.keep(names[0], rows, &own.output[..rows * width], output);
+            self.keep(names[0], rows, width, &own.output[..rows * width], output, bounds[..rows * width].to_vec());
             if let Some((.., expected)) = &product {
-                self.keep(names[1], rows, &own.stream_weights[..rows * count], weights);
+                self.keep(names[1], rows, count, &own.stream_weights[..rows * count], weights, vec![2.0 * GATE; rows * count]);
                 // The rows after the pass stay as they were.
                 let expected = [&expected[..rows * wide], &streams[rows * wide..]].concat();
-                self.keep(names[2], rows, &expected, after);
+                // A stream moves by what is added to it, so that bounds the error.
+                let bounds = expected.chunks_exact(width).zip(streams.chunks_exact(width)).flat_map(|(after, before)| {
+                    let added: Vec<_> = after.iter().zip(before).map(|(after, before)| after - before).collect();
+                    vec![size(&added); width]
+                }).collect();
+                self.keep(names[2], rows, width, &expected, after, bounds);
             }
         }
         Ok(())
     }
 
-    fn keep(&mut self, name: &'static str, rows: usize, expected: &[f32], found: Vec<f32>) {
-        let error = difference(expected, &found);
-        let error = if self.rounds(rows) { error.mean } else { error.largest };
+    fn keep(&mut self, name: &'static str, rows: usize, width: usize, expected: &[f32], mut found: Vec<f32>, mut bounds: Vec<f32>) {
+        let mut expected = expected.to_vec();
+        by_row(width, &mut expected, &mut found, &mut bounds);
+        let error = difference(&expected, &found);
+        let error = if self.rounds(rows) {
+            (error.mean / ROUNDED).max(largest_share(&expected, &found, &bounds))
+        } else {
+            error.largest / EXACT
+        };
         if self.worst.get(&(name, rows)).is_none_or(|worst| error > worst.error) {
-            self.worst.insert((name, rows), Worst { error, expected: expected.to_vec(), found });
+            self.worst.insert((name, rows), Worst { error, expected, found, bounds });
         }
     }
 }
@@ -159,7 +211,7 @@ impl Check for Mixes {
                 for ((name, rows), worst) in std::mem::take(&mut self.worst) {
                     let shown = format!("{name} x{rows}");
                     if self.rounds(rows) {
-                        report.compare_rounded(shown, ROUNDED, &worst.expected, &worst.found);
+                        report.compare_bounded(shown, ROUNDED, &worst.expected, &worst.found, &worst.bounds);
                     } else {
                         report.compare(shown, EXACT, &worst.expected, &worst.found);
                     }

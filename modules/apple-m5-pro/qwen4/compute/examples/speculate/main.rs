@@ -9,7 +9,9 @@
 //!     --temperature T  1, the launch's, by default. 0 takes the best token.
 //!     --seed N         That of the first visit, a fresh one by default. Each visit adds
 //!                      one. It does not make a run repeatable: that takes an `r` arm.
-//!     --arms LIST      CUTxCHILDREN, with an `r` behind for `repeatable`. `1x4` by default.
+//!     --arms LIST      CUTxCHILDREN or CUTxCHILDRENxROWS, with an `r` behind for
+//!                      `repeatable` and a `z` to judge sampled guesses as at
+//!                      temperature 0. `1x4` by default, with up to 16 rows.
 //!     --visits N       Visits of each arm to a prompt, in the order ABBA. 1 by default.
 //!     --slots N        Expert slots in place of the plan's.
 //!     --image-reserve B  Bytes left for the image model, in place of the plan's.
@@ -17,8 +19,10 @@
 //!     --stops LIST     Tokens that end a reply. None by default.
 //!     --prompts LIST  Tokens of each sequence that are its prompt. All by default.
 //!     --registers      The same arithmetic for every number of rows, without the matrix
-//!                      units. A reply at temperature 0 then has to equal plain steps.
-//!     --check          Compares each reply at temperature 0 with plain steps.
+//!                      units. A reply at temperature 0 then differs from plain steps by
+//!                      the last bits of the recurrent step only.
+//!     --check          Compares each reply at temperature 0 with plain steps, and those
+//!                      with plain steps that sum in another order.
 
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 mod run;
