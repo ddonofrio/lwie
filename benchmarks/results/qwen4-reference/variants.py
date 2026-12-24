@@ -2,6 +2,7 @@
 
 Usage: variants.py WORK EVIDENCE MODEL. WORK holds the checkout with variants.diff applied (source/),
 its build (target-variants/) and the finished output of reference_check.py (check/).
+Each block has the median, the 90th percentile, the medians of the first 20 and the last 200 rows, and the first row.
 """
 import json, os, shutil, subprocess, sys
 from pathlib import Path
@@ -15,7 +16,7 @@ VARIANTS = [('f32', '', 'f32'), ('int8', '', 'int8'), ('epsilon', 'epsilon', 'f3
 texts = json.loads((E / 'texts/texts.json').read_text())
 rows = lambda f, b: np.fromfile(f / f'block-{b}.f32', '<f4').reshape(-1, 2048).astype('f8')
 error = lambda a, b: np.linalg.norm(a - b, axis=1) / np.linalg.norm(b, axis=1)
-show = lambda e: [round(float(x), 4) for x in (np.median(e), np.quantile(e, .9), np.median(e[:20]))]
+show = lambda e: [round(float(x), 4) for x in (np.median(e), np.quantile(e, .9), np.median(e[:20]), np.median(e[-200:]), e[0])]
 out = W / 'variants'; out.mkdir(exist_ok=True)
 for text in texts:
     name = text['name']
