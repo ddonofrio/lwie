@@ -99,11 +99,15 @@ func variants() -> [Variant] {
         Variant(name: "file-walk-shared", layout: 0, macros: ["METHOD": 1, "SHARED": 1]),
         Variant(name: "file-mixed-shared", layout: 0, macros: ["METHOD": 0, "MATRIX_FROM": 3, "SHARED": 1]),
     ]
-    for (suffix, more) in [("split2", ["PIECES": 2]), ("split4", ["PIECES": 4]), ("direct", ["DIRECT": 1]),
-                           ("direct-split2", ["DIRECT": 1, "PIECES": 2])] {
-        result.append(Variant(name: "nibbles-\(suffix)-shared", layout: 3,
-                              macros: joined.merging(more) { $1 }.merging(["SHARED": 1]) { $1 }))
+    let shared = joined.merging(["SHARED": 1]) { $1 }
+    for (layout, name) in layouts.enumerated() where name != "planes" {
+        for (suffix, more) in [("split4", ["PIECES": 4]), ("split8", ["PIECES": 8, "SIMDS": 8]),
+                               ("walk-split4", ["METHOD": 1, "PIECES": 4])] {
+            result.append(Variant(name: "\(name)-\(suffix)-shared", layout: layout,
+                                  macros: shared.merging(["NIBBLE_FROM": 3]) { $1 }.merging(more) { $1 }))
+        }
     }
+    result.append(Variant(name: "file-direct-shared", layout: 0, macros: shared.merging(["DIRECT": 1]) { $1 }))
     return result
 }
 
@@ -450,7 +454,7 @@ func time(_ source: String, _ inputs: Inputs, _ slots: Int, _ rounds: Int, _ all
         var arms: [Arm] = [Arm(name: "read only") { try readPass(reader, $0, inputs) }]
         for (variant, kernels) in compiled where item.shared == (variant.macros["SHARED"] == 1) {
             arms.append(Arm(name: variant.name) { try pass(kernels, variant, $0, inputs, .all) })
-            let split = variant.name.hasSuffix("split4")
+            let split = ["split4", "split4-shared"].contains { variant.name.hasSuffix($0) }
             if split || ["file-rows", "file-mixed", "nibbles-mixed"].contains(variant.name) {
                 arms.append(Arm(name: variant.name + " sorted") { try pass(kernels, variant, $0, inputs, .sorted) })
             }

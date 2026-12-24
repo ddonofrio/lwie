@@ -830,8 +830,8 @@ inline void down_nibbles(device const uchar *down, HiddenRows source, device flo
 #endif
 
 #if DIRECT
-#if PIECES > 2
-#error "matmul2d takes columns in multiples of 16"
+#if PIECES > 1
+#error "Products of 8 rows and 16 columns gave wrong sums on the device"
 #endif
 // The shared expert takes every row of a step, so its rows are consecutive.
 template <uint N>
