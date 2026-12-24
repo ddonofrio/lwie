@@ -58,8 +58,9 @@ impl Options {
 
     /// Refuses a misspelled option, which would otherwise measure the default.
     fn validate(&self) -> Outcome<()> {
-        const NAMES: [&str; 10] = [
-            "--temperature", "--seed", "--arms", "--visits", "--slots", "--image-reserve", "--row", "--rate", "--stops", "--check",
+        const NAMES: [&str; 11] = [
+            "--temperature", "--seed", "--arms", "--visits", "--slots", "--image-reserve", "--row", "--rate", "--stops", "--prompts",
+            "--check",
         ];
         let mut place = 0;
         while let Some(name) = self.0.get(place) {
@@ -96,11 +97,18 @@ pub fn main() -> Outcome<()> {
     };
     let options = Options(rest.to_vec());
     options.validate()?;
-    let prompts = fs::read_to_string(sequences)?.lines()
+    let mut prompts = fs::read_to_string(sequences)?.lines()
         .map(|line| line.split_whitespace().map(str::parse).collect())
         .collect::<Result<Vec<Vec<u32>>, _>>()?;
     if prompts.is_empty() || prompts.iter().any(Vec::is_empty) {
         return Err("Every sequence needs a token".into());
+    }
+    if let Some(list) = options.text("--prompts")? {
+        let lengths = list.split(',').map(str::parse).collect::<Result<Vec<usize>, _>>()?;
+        if lengths.len() != prompts.len() || lengths.iter().zip(&prompts).any(|(&length, prompt)| length == 0 || length > prompt.len()) {
+            return Err("--prompts needs a length within each sequence".into());
+        }
+        prompts.iter_mut().zip(lengths).for_each(|(prompt, length)| prompt.truncate(length));
     }
     let setting = Setting {
         sampler: Settings { temperature: options.number("--temperature")?.unwrap_or(1.0), ..Settings::LAUNCH },
@@ -142,15 +150,16 @@ pub fn main() -> Outcome<()> {
         for visit in 0..visits {
             // Every second visit goes back, so a drift of the machine cancels.
             let order: Vec<_> = if visit % 2 == 0 { arms.iter().collect() } else { arms.iter().rev().collect() };
+            let seed = setting.seed.wrapping_add(visit as u64);
             for arm in order {
                 let before = engine.counters();
                 let done = match &mut draft {
-                    Some(draft) => reply(&device, &mut engine, DFlash { draft }, prompt, arm, &setting)?,
-                    None => reply(&device, &mut engine, Nothing, prompt, arm, &setting)?,
+                    Some(draft) => reply(&device, &mut engine, DFlash { draft }, prompt, arm, &setting, seed)?,
+                    None => reply(&device, &mut engine, Nothing, prompt, arm, &setting, seed)?,
                 };
                 let experts = format!("{before:?} to {:?}", engine.counters());
                 let differing = if check { Some(differing(&mut engine, &done.text, prompt.len())?) } else { None };
-                let own = json!({ "prompt": index, "visit": visit, "arm": arm.name, "experts": experts });
+                let own = json!({ "prompt": index, "visit": visit, "seed": seed, "arm": arm.name, "experts": experts, "footprint": footprint()? });
                 println!("{}", line(own, &done, prompt.len(), differing));
                 eprintln!(
                     "prompt {index}, visit {visit}, {}: {:.1} tokens/s, {:.2} tokens and {:.2} ms a cycle", arm.name,
@@ -188,9 +197,9 @@ fn plan(parts: Parts, reserve: Option<u64>, slots: Option<u64>) -> Outcome<Plan>
 }
 
 fn reply(
-    device: &Device, engine: &mut Engine, mut guesser: impl Guesser, prompt: &[u32], arm: &Arm, setting: &Setting,
+    device: &Device, engine: &mut Engine, mut guesser: impl Guesser, prompt: &[u32], arm: &Arm, setting: &Setting, seed: u64,
 ) -> Outcome<Done> {
-    let mut draws = Seeded::new(setting.seed);
+    let mut draws = Seeded::new(seed);
     let start = Instant::now();
     let mut session = engine.session()?;
     let best = read_prompt(device, engine, &mut session, &mut guesser, prompt)?;

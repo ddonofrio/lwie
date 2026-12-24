@@ -142,7 +142,7 @@ cargo run --release --locked --example speculate -- MODEL-00001-of-00002.gguf DR
 cargo run --release --locked --example speculate -- MODEL-00001-of-00002.gguf DRAFT prompts.txt 1024 --temperature 0 --check > greedy.jsonl
 ```
 
-An arm is the cut of the draft's odds and the children of a row, with an `r` behind for a repeatable choice of rows. The visits go forth and back, so a slow drift of the machine cancels. `--check` reads each reply again by plain steps and lists in `differing` every position where they take another token, with both scores. A difference larger than the rounding of a pass is an error. In each line, `pass_ms` is the time of the target's pass in a cycle and `device_ms` the part of it with work on the device.
+An arm is the cut of the draft's odds and the children of a row, with an `r` behind for a repeatable choice of rows. The visits go forth and back, so a slow drift of the machine cancels. `--prompts 125,90,120,103` cuts [recorded sequences](../routing.md#input) to their prompts. `--check` reads each reply again by plain steps and lists in `differing` every position where they take another token, with both scores. A difference larger than the rounding of a pass is an error. In each line, `pass_ms` is the time of the target's pass in a cycle and `device_ms` the part of it with work on the device.
 
 ## Check the draft
 

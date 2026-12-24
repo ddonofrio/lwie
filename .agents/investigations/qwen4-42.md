@@ -35,6 +35,17 @@
 - 2026-12-24 · Added the cycle that joins the draft and the pass, tested with small models in place of the device.
 - 2026-12-24 · Joined the cycle to the verify pass and the draft. It is type-checked for Apple silicon and has not run. Reading the two showed that the draft read the output head in the order of the file, after the engine had arranged it for the dense products. The draft now reads the arranged order.
 
+## Plan of the runs, fixed before the first
+
+All runs use the prompts of issue #42 (125, 90, 120 and 103 tokens), 1,024 tokens, the stop tokens 248044 and 248046, and no read-ahead.
+
+1. `speculation_device`, then the four prompts at temperature 0 with `--check`. The gate: each position where plain steps take another token has two scores within the rounding that `plain_step score` shows between runs of other sizes. Otherwise nothing is timed.
+2. The same seed twice with an `r` arm. The replies are equal.
+3. Launch sampling, visits in ABBA: `1x4`, `1x1`, `0.95x4`, `0.9x4` and `1x4r` in one process, then processes with the plan's slots, 6,614, 587 fewer than the plan's, and `--image-reserve 0`.
+4. Splash through its client, in processes that alternate with LWIE's. LWIE has no server in this branch, so its rate comes from the program, with the same definition: tokens after the first over the time after the first. The comparison with one client for both is that of issue #95.
+
+An arm wins when it is faster on the median of the four prompts and slower on none beyond the noise. If the winner changes with the kind of text, look for a rule that switches it.
+
 ## Next step
 
 Run the device test, then the program on the Mac mini. The verify pass of issue #88 gives the cost of a row and of each size of pass, and until then the start values are Splash's. Read-ahead stays off in these figures, because it is the question of issue 107. The check of PR 105 with 587 slots fewer joins the comparisons. One more compares `repeatable` with the free choice of rows.
