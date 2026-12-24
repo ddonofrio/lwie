@@ -163,7 +163,11 @@ pub fn main() -> Result<(), Box<dyn Error>> {
     let uniforms = Uniforms::new(1);
     let hidden: Vec<f32> = (0..(MOST_ROWS * shape.inputs) as u32).map(|at| uniforms.at(at, 0) as f32 * 2.0 - 1.0).collect();
     let compile = |matrix| PASSES.iter().map(|&rows| {
-        Kernel::new(&device, shape, Choice { matrix, ..Choice::new(shape, rows) }, rows, false)
+        // The choice of the module where it takes this unit, and else the one of the
+        // nearest size that does.
+        let choice = Choice::new(shape, if matrix { rows.max(4) } else { rows.min(2) });
+        assert_eq!(choice.matrix, matrix, "The module takes another unit for {rows} rows");
+        Kernel::new(&device, shape, choice, rows, false)
     }).collect::<io::Result<Vec<_>>>();
     let mut bench = Bench {
         matrix: weights.view(tensor)?.clone(),
