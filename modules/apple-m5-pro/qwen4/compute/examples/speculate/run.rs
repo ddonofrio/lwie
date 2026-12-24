@@ -348,7 +348,8 @@ fn reply(
 ///
 /// A tree sums in another order than plain steps, so its last bits differ and a token
 /// that is nearly tied can change. `control` shows how much that alone does: plain
-/// steps that write the recurrent state after every token sum in a third order.
+/// steps that write the recurrent state after every token sum in a third order. Its
+/// scores are also those of the first plain steps.
 fn compare(engine: &mut Engine, text: &[u32], prompt: usize) -> Outcome<Value> {
     let form = engine.form;
     let mut session = engine.session()?;
@@ -373,7 +374,11 @@ fn compare(engine: &mut Engine, text: &[u32], prompt: usize) -> Outcome<Value> {
             continue;
         }
         if best.id != plain[0].id {
-            control.push(position);
+            // The plain steps keep the best scores only.
+            let score = plain.iter().find(|one| one.id == best.id).map(|one| one.score);
+            control.push(json!({
+                "position": position, "plain": plain[0].id, "plain_score": plain[0].score, "control": best.id, "control_score": score,
+            }));
         }
         let scores = engine.scores();
         shift = plain.iter().map(|one| (scores[one.id as usize] - one.score).abs()).fold(shift, f32::max);
