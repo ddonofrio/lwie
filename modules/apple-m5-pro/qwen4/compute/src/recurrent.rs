@@ -268,7 +268,7 @@ mod device {
             Self::compile(device, 8, &[])
         }
 
-        /// With `simd_groups` in each group, 4, 8 or 16, and the macros that the source lists.
+        /// With `simd_groups` in each group, 4 or 8, and the macros that the source lists.
         pub fn compile(device: &Device, simd_groups: usize, macros: &[(&str, i64)]) -> io::Result<Self> {
             let build = |rows: usize| {
                 let mut all = vec![("ROWS", rows as i64), ("SIMD_GROUPS", simd_groups as i64)];
