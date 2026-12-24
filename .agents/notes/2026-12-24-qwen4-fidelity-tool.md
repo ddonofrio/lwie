@@ -20,3 +20,5 @@ The tests replace Splash's program with a small script that follows its file con
 The [review](https://github.com/ddonofrio/lwie/pull/66#pullrequestreview-6494189871) found that a long text would abort a capture of hidden rows partway, and that the disk check left out those files. The command now refuses such a text before it starts and counts the files.
 
 The launch's K/V cache is int8, as the startup log and `/status` of the running server say (read during [issue #42](https://github.com/ddonofrio/lwie/issues/42)). The capture passes that format explicitly.
+
+The texts are fixed by a rule set before any capture: for each of the four short prompts of the baseline, the first measured greedy reply that encodes to at least 1,024 tokens. The greedy replies of one prompt differ from each other, so the rule names one of them.
