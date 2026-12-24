@@ -18,3 +18,5 @@ The sampler's rule for equal logits and for the end of the nucleus was read in `
 The tests replace Splash's program with a small script that follows its file contract. They cover the window plan for every reply length from 9 to 59, the joined dump, the sampler's cuts, both ways to pass, the 98% limit and the refusals. No model ran.
 
 The [review](https://github.com/ddonofrio/lwie/pull/66#pullrequestreview-6494189871) found that a long text would abort a capture of hidden rows partway, and that the disk check left out those files. The command now refuses such a text before it starts and counts the files.
+
+The launch's K/V cache is int8, as the startup log and `/status` of the running server say (read during [issue #42](https://github.com/ddonofrio/lwie/issues/42)). The capture passes that format explicitly.
