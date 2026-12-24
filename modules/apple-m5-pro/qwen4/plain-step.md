@@ -1,6 +1,6 @@
 # The plain step
 
-A plain step reads one token and gives the best ones to follow it. [The engine](compute/src/engine/device.rs) joins the kernels of the other notes into one chain, and [its tests](compute/tests/engine.rs) compare it with the scalar reference on a small made model. They pass in an emulation of the device on Linux. No step has run on a Metal device or on the real model yet.
+A plain step reads one token and gives the best ones to follow it. [The engine](compute/src/engine/device.rs) joins the kernels of the other notes into one chain, and [its tests](compute/tests/engine.rs) compare it with the scalar reference on a small made model. On the M5 Pro they pass, the real model gives [Splash's predictions](../../../benchmarks/results/qwen4-plain-step/README.md#predictions) within the project's mark, and a step takes 12.8 ms.
 
 ## What a step runs
 
@@ -17,11 +17,11 @@ The [n-gram rows](ngram.md) come from the SSD while the host encodes. Their kern
 
 ## Commands
 
-A step is one command. `Form` holds the other ways to run it, so that one engine can time them side by side. `patience` changes the order of the sums in the recurrent state, so also the last bits of a result. The others change no bit.
+A step is two commands: block 0 starts while the host encodes the rest. `Form` holds the other ways to run it, so that one engine can time them side by side. `patience` changes the order of the sums in the recurrent state, so also the last bits of a result. The others change no bit.
 
 | Field | What it does |
 | --- | --- |
-| `early` | Commits the embedding and block 0 at once, and the rest when it is encoded and the n-gram rows have come |
+| `early` | Commits the embedding and block 0 at once, and the rest when it is encoded and the n-gram rows have come. On by default, because it takes 0.3 ms less than one command |
 | `blocks` | With `early`, how many blocks each later command holds. They go out while the host encodes the others, once the n-gram rows have come |
 | `patience` | How many kept rows wait on the tape before the recurrent state is written |
 | `host_step` | The host serves the experts of every block between two commands, as Splash does |
@@ -42,8 +42,8 @@ The test on the small model holds a token to the reference up to the block where
 - **The last two tokens**, which complete the n-grams, and the history of the n-gram convolution.
 - **The rows of the draft.** The mix that blocks 20, 24, 28, 32 and 36 read, for each of the last 16 tokens. The five rows of a token lie together, at `Session::place`. The mix writes them there, so no dispatch copies them.
 
-The buffers of the engine and of a session take 124,567,328 bytes beside the weights, the experts, the head, and the keys and values. [The plan](compute/README.md#memory-plan) takes that figure from [the engine](compute/src/engine/mod.rs), and a device test compares it with the buffers that the system reports.
+The buffers of the engine and of a session take 124,567,328 bytes beside the weights, the experts, the head, and the keys and values. [The plan](compute/README.md#memory-plan) takes that figure from [the engine](compute/src/engine/mod.rs), and a device test compares it with the buffers that it holds. On the M5 Pro, Metal reports 1.9 MB more than they hold. The part of the process covers those.
 
-## Open measurements
+## Measurements
 
-[QWEN4-39](../../../.agents/investigations/qwen4-39.md) holds the fidelity gate and the first times beside Splash. [The development guide](compute/DEVELOPMENT.md#run-the-plain-step) has the commands.
+[The report](../../../benchmarks/results/qwen4-plain-step/README.md) has the fidelity gate, the time of each part and the cost of the waits. [QWEN4-39](../../../.agents/investigations/qwen4-39.md) holds the investigation. [The development guide](compute/DEVELOPMENT.md#run-the-plain-step) has the commands.

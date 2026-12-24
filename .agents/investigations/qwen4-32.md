@@ -46,7 +46,49 @@ A link is a wait for what came before. Products that do not depend on each other
 - Code: [the kernels](../../modules/apple-m5-pro/qwen4/compute/src/stream_mix.metal) and [their Rust side](../../modules/apple-m5-pro/qwen4/compute/src/stream_mix.rs)
 - Tests: [the two halves against the formulas](../../modules/apple-m5-pro/qwen4/compute/tests/stream_mix.rs), and [the check on rows of the real model](../../modules/apple-m5-pro/qwen4/compute/examples/stage_check/checks/stream_mix.rs)
 - [The timing program](../../modules/apple-m5-pro/qwen4/compute/examples/block_chain/chain.rs) and [the parts that only the other cuts run](../../modules/apple-m5-pro/qwen4/compute/examples/block_chain/parts.metal)
-- **Missing.** Every check and measurement on the Mac mini.
+- **Checks on the Mac mini.** The device tests and the four modes of the stage check pass on the real model, and the kernels without the norm fail.
+- **Missing.** The arm `given`.
+
+### Times of the mixes
+
+The first runs, 24 December 2026, at 25706a8 for the halves and f0b9179 for the rest. GPU milliseconds, medians of 12 rounds, both runs of each program. The halves ran once, in 8 rounds. An almost empty command took 0.012 to 0.014 ms, so the read that clears the caches does not fall into the times. The repeated arm differed by at most 0.024 ms. Swap did not change.
+
+The 80 mixes, down and up in a chain. `shared` is `once` with the choices of `each`:
+
+| Rows | `each` | `once` | `shared` |
+| ---: | ---: | ---: | ---: |
+| 1 | 1.844, 1.866 | 1.887, 1.882 | 1.937, 1.949 |
+| 2 | 2.211, 2.216 | 2.096, 2.102 | 2.256, 2.260 |
+| 4 | 2.466, 2.455 | 2.321, 2.318 | 2.313, 2.318 |
+| 8 | 2.739, 2.742 | 2.394, 2.389 | 2.386, 2.388 |
+| 16 | 4.490, 4.484 | 2.649, 2.658 | 3.300, 3.312 |
+
+Choices for the halves: every group shape of `choices()` in `block_chain/run.rs` ran in one run. In registers the first half is fastest in groups of 8 SIMD groups (`each`) or 4 (`once`) with 32 parts, at one and two rows. From four rows on the matrix units win by 0.4 ms and more, in groups of 16 or 32. The second half changes to the matrix units at four rows, by 0.05 to 0.2 ms. Storing its row in BF16 changed nothing beyond 0.01 ms.
+
+### Times of the chain
+
+The dense part of the 40 blocks:
+
+| Rows | `fused` | `once` | `splash` | `split` | `free` | `split-free` |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 7.281, 7.335 | 7.260, 7.262 | **7.106, 7.148** | 7.514, 7.449 | 5.740, 5.771 | 5.630, 5.654 |
+| 2 | 8.395, 8.388 | 8.187, 8.180 | 8.195, 8.173 | 8.393, 8.444 | 6.263, 6.256 | 6.087, 6.097 |
+| 4 | 9.724, 9.711 | 9.669, 9.592 | 9.640, 9.643 | 9.992, 9.958 | 6.992, 7.005 | 7.018, 7.031 |
+| 8 | 10.228, 10.171 | 9.911, 9.885 | **9.868, 9.822** | 10.262, 10.204 | 7.464, 7.470 | 7.466, 7.478 |
+| 16 | 12.914, 12.895 | 10.979, 10.934 | **10.735, 10.684** | 11.202, 11.194 | 8.288, 8.224 | 8.267, 8.264 |
+
+- The prediction for `splash` is wrong. It has 81 more waits than `fused` and is 0.17 ms faster at one row, not 0.2 to 0.6 slower.
+- `split` is 0.13 to 0.23 ms slower than `fused` at one row, not the 0.8 predicted.
+- All waits of `fused` together cost 1.5 ms at one row and 2.7 at 8, 3.8 and 6.7 µs for each. A further wait costs less than that average, since it stands before or after a small dispatch.
+- Against `once`, `splash` is level at two and four rows and faster at one, 8 and 16.
+
+### Causes of the first failed checks
+
+| Check | Cause, against sums in f64 on the real model |
+| --- | --- |
+| Adds into the streams | The check took the rounding of the mix for that of the product, which rounds from two rows on. Under a bound derived from that rounding the error uses at most 0.58 of it |
+| One mixed value in registers, 3.1e-5 of its row's size | The value is 40 times that size. The kernel is 1.4e-5 from the sum in f64 and the scalar reference in f32 is 1.8e-5 from it, on the other side |
+| Equal bits of `each` and `shared` | Fast math does not keep them at two rows. No part of the engine needs them, so the test is gone |
 
 ## History
 
@@ -55,7 +97,8 @@ A link is a wait for what came before. Products that do not depend on each other
 - 2026-12-24 · Took the larger groups, the spread runs and the loads of a run at a time from the dense products (QWEN4-31), and an output in BF16, before any run. 26 combinations matched the formulas in the emulation.
 - 2026-12-24 · The test of the matrix units failed in a second emulator, with a largest error of 5.7e-2 of the root mean square against a limit of 5e-2. The limit was wrong, not the kernel. A model in f64 that only rounds the rows to BF16 and the weights to FP16 gives the same 5.6e-2 at 8 rows and 5.7e-2 at 11 and 16. There a gate's sum of 0.88 comes from terms whose sizes add up to 167, so rounding moves it by 0.20. Each value now has its own bound: its gates may move by 1/16, a chosen figure. Rounding alone reaches a third of it. Wrong columns, swapped streams and a lost run still fail. A single wrong gate in a whole pass is seen a little less often than before, 50% against 60%.
 - 2026-12-24 · Added the mode `rows` and the arm `shared`. The second kernel now rounds the activation as the first does, so both places for the scales give the same bits in the emulator. Whether the device's fast math keeps them equal is for its test to show.
+- 2026-12-24 · First runs on the Mac mini. `once` became the default from two rows on. `splash` beat the fused chain, so the arm `given` was added: it adds the output in a small dispatch as `splash` does, but leaves only the scales there and no normed copy of the streams.
 
 ## Next step
 
-The check on the real model, then `mixes` to choose the unit and the threads of each half, then `rows` and `chain`.
+Time `given` in the chain. If it or `splash` stays the winner, the last products of the mixers and the experts write a plain row, and the dispatch before the next mix adds it.
