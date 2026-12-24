@@ -103,7 +103,6 @@ Add the note and its index entry with the change. Preserve previous decisions an
 - [Freeze the fidelity reference for Qwen4 and make its pass mark relative to Splash](2026-12-24-qwen4-fidelity-reference.md)
 - [Build the engine base of Qwen4](2026-12-24-qwen4-engine-base.md)
 - [Report the expert routes of Qwen4: wide use, recency, and 36% fewer reads for one more GiB](2026-12-24-qwen4-routing-results.md)
-- [Build the Qwen4 expert store](2026-12-24-qwen4-expert-store.md)
-- [Multiply the dense matrices of Qwen4](2026-12-24-qwen4-dense-products.md)
 - [Build the Qwen4 expert step](2026-12-24-qwen4-expert-step.md)
 - [Build the Qwen4 expert store, with the replacement policies of the offline replay and a fast search for the switching one](2026-12-24-qwen4-expert-store.md)
+- [Multiply the dense matrices of Qwen4 for 1 to 16 rows](2026-12-24-qwen4-dense-products.md)
