@@ -22,6 +22,8 @@ using namespace mpp::tensor_ops;
 //   MATRIX_FROM  tiles of this many rows or more use the matrix units; 9 is never
 //   SCALE_FIRST  matrix units: 1 scales every weight before the product, 0
 //                scales the sum of 32 products
+//   STAGED       1: a lane decodes the scales of one column of down for the four
+//                that use them, with SCALE_FIRST 1
 //   INT8_CODES   matrix units, with SCALE_FIRST 0: 1 passes the codes as int8
 //   HOLD         rows method: up to this many rows keep their inputs in registers
 //   LOCAL_TABLE  1 copies the code pairs to threadgroup memory
@@ -58,6 +60,9 @@ using namespace mpp::tensor_ops;
 #endif
 #ifndef SCALE_FIRST
 #define SCALE_FIRST 1
+#endif
+#ifndef STAGED
+#define STAGED 0
 #endif
 #ifndef INT8_CODES
 #define INT8_CODES 0
@@ -473,7 +478,7 @@ inline void down_walk(device const uchar *down, HiddenRows source, device float 
 // The scale and minimum of the eight groups of a block, for the 32 columns of a
 // SIMD group. Each lane decodes those of its own column for the others.
 typedef float2 GroupScales[8][32];
-constant constexpr bool STAGES = DOWN_FROM_MEMORY || DIRECT || (MATRIX_FROM <= 8 && !SCALE_FIRST);
+constant constexpr bool STAGES = DOWN_FROM_MEMORY || DIRECT || STAGED || (MATRIX_FROM <= 8 && !SCALE_FIRST);
 
 // The sums of a SIMD group, by row and column, for the others that share its
 // outputs.
@@ -613,12 +618,22 @@ inline Steps steps(Place at, uint x, Pairs pairs) {
 // The weights of a run that a lane holds, for its four columns.
 template <uint F>
 inline void matrix_weights(device const uchar *matrix, uint rows, uint inputs, uint first, uint run, uint2 at, Pairs pairs,
-                           thread half4 (&weights)[4][4]) {
+                           thread half4 (&weights)[4][4], threadgroup const GroupScales *staged = nullptr) {
 #pragma unroll
     for (uint j = 0; j < 4; ++j) {
         const Place column = place<F>(matrix, rows, inputs, first + at.y + 8 * j, run);
         const Steps codes = steps<F>(column, at.x, pairs);
 #if SCALE_FIRST
+#if STAGED
+        if (F == Q4_K) {
+#pragma unroll
+            for (uint s = 0; s < 4; ++s) {
+                const float2 scale = staged[0][run % 4 * 2 + s / 2][at.y + 8 * j];
+                weights[s][j] = half4(float4(codes.v[s]) * scale.x - scale.y);
+            }
+            continue;
+        }
+#endif
         const Scales scale = scales<F>(column, run);
 #pragma unroll
         for (uint s = 0; s < 4; ++s)
@@ -764,11 +779,10 @@ inline void down_matrix(device const uchar *down, HiddenRows source, device floa
     float sum[8] = {};
     clear(part);
     for (uint run = 0; run < INNER / 64; ++run) {
-#if !SCALE_FIRST
-        if (run % 4 == 0) stage_scales(Header<F>{down, WIDTH, INNER, first + lane}, run / 4, staged[0], lane);
-#endif
+        if ((!SCALE_FIRST || STAGED && F == Q4_K) && run % 4 == 0)
+            stage_scales(Header<F>{down, WIDTH, INNER, first + lane}, run / 4, staged[0], lane);
         half4 weights[4][4];
-        matrix_weights<F>(down, WIDTH, INNER, first, run, at, pairs, weights);
+        matrix_weights<F>(down, WIDTH, INNER, first, run, at, pairs, weights, staged);
 #pragma unroll
         for (uint s = 0; s < 4; ++s) {
             set_left(left, source, at, run * 64 + s * 16);
