@@ -90,7 +90,7 @@ The columns are the passes, the bytes stored beside the head, the median, 90th p
 [`Head`](compute/src/output.rs) turns the final rows of a pass into the best tokens of each. Journal entry [QWEN4-38](../../../.agents/investigations/qwen4-38.md), [issue #86](https://github.com/ddonofrio/lwie/issues/86).
 
 1. **Scores.** One [dense product](dense-products.md) of all the rows with the whole prepared head.
-2. **Selection on the GPU.** [Two kernels](compute/src/output/select.metal) give the best `keep` tokens of each row with their scores, up to 64, with an optional mask of admitted tokens. The order is the one [above](#what-an-exact-selection-has-to-keep). The selection adds no error: it equals a full sort of the same scores.
+2. **Selection on the GPU.** [Two kernels](compute/src/output/select.metal) give the best `keep` tokens of each row with their scores, up to 128, with an optional mask of admitted tokens. The order is the one [above](#what-an-exact-selection-has-to-keep). The selection adds no error: it equals a full sort of the same scores.
 3. **Sampler on the CPU.** [`Settings::odds`](compute/src/output/sampler.rs) applies temperature, min_p, top_k and top_p, and `draw` takes a token with a uniform number. `Uniforms` gives that number from the seed, the position and the number of the draw, so a request repeats, and the draw of a row does not depend on the pass that computed it. The odds are those of Splash. Its random numbers and the order of its draw differ, so the same seed gives another text there.
 
 The caller sees the selection only, so another way to find the same tokens can replace the scoring. `Head` holds the scores and keys of 16 rows, 16.4 MB.
@@ -139,6 +139,8 @@ The matrix units save 0.19, 1.9 and 6.5 ms at 4, 8 and 16 rows, so the head take
 
 The vocabulary is cut into blocks of 32 tokens, and the blocks into groups of 32. The first kernel writes the best score of each block. The second one takes the best `keep` groups, the best `keep` blocks in them and the best `keep` tokens in those. A part that is left out has `keep` parts before it, and the best token of each of those comes before all of its own. So the work is the same for any scores, and no list can overflow. Scores are compared as integers, which the math mode of the compiler does not change.
 
-### The slow path
+### Requests with a large top_k
 
-A request with top_k 0 or above 64 is not selected on the GPU. `Settings::kept` returns `None` for it. The caller then runs `encode_scores` and gives the scores of the row to `best_of` on the CPU, which sorts what the request keeps, up to the whole vocabulary. The result is exact. It takes 15 ms of the CPU for each row, about as long as a whole plain step of Splash, so the GPU has to select more tokens before a client can meet this path with its default settings. At temperature 0 one token is enough, whatever top_k says.
+The device selects up to 128 tokens, the most that the [SDK](../../../sdk/README.md) accepts for top_k ([issue #126](https://github.com/ddonofrio/lwie/issues/126)). `Settings::kept` gives the number for a request, and at temperature 0 it is one, whatever top_k says. A request without top_k gets the 20 of the profile. The lists of 64 parts fill 24 of the 32 KiB that a threadgroup has, so above 64 the parts take two turns, and a last turn merges the best of both. **The time for 128 is not measured yet.**
+
+`Settings::kept` returns `None` for top_k 0, which means the whole vocabulary, and above 128. No request reaches either. For them `encode_scores` and `best_of` on the CPU are exact and take 15 ms a row.

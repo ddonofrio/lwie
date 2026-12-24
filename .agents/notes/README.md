@@ -107,3 +107,4 @@ Add the note and its index entry with the change. Preserve previous decisions an
 - [Multiply the dense matrices of Qwen4 for 1 to 16 rows](2026-12-24-qwen4-dense-products.md)
 - [Build the n-gram stage of Qwen4](2026-12-24-qwen4-ngram.md)
 - [Turn the final rows of Qwen4 into tokens](2026-12-24-qwen4-head.md)
+- [Select up to 128 tokens on the GPU for Qwen4](2026-12-24-qwen4-top-k.md)

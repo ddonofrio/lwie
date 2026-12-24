@@ -54,6 +54,8 @@ At e5f3fa1, with that kernel, the checks give the same errors, the same 33 chang
 - 2026-12-24 · Two screens of the matrix choices at 4, 8 and 16 rows, at 4d729b2.
 - 2026-12-24 · Three checks and two timings with the new kernel, at e5f3fa1. The head becomes the engine's.
 
+- 2026-12-24 · [Issue #126](https://github.com/ddonofrio/lwie/issues/126) extends the selection from 64 to 128 tokens, the most that the SDK accepts. Prediction, before any run on a device: less than 0.2 ms at one row and less than 0.25 at 16, and the best 20 stay within 0.006 ms of their time, because the compiler removes the turns from their kernel. If the best 20 get slower by more than five times the noise, the kernel for 128 becomes a source of its own. The device code ran on Linux in the emulator and equalled a full sort for 65, 96, 100 and 128 tokens.
+
 ## Next step
 
-The fidelity runs of the engine report the head once apart, with the same hidden rows through registers and through the matrix units, to split its error from the one that reaches it.
+Time the best 20, 64 and 128 with `head_time`. The fidelity runs of the engine report the head once apart, with the same hidden rows through registers and through the matrix units, to split its error from the one that reaches it.
