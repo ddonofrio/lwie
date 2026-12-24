@@ -23,7 +23,7 @@ Two consequences shape the measurement.
 
 | Figure | Instrument |
 | --- | --- |
-| Time of a cycle, its rows and tokens | `decode-profile --step-log on` |
+| Time of a cycle, its rows and tokens | `decode-profile --step-log on`. It logs only the steps Splash sizes itself, so runs with fixed rows give GPU time and tokens per cycle |
 | GPU time per kernel, dispatch alone | `--attribute on`: each dispatch is its own command, which adds a command's start to each |
 | GPU time per kernel, back to back | `--census on`: the dispatches of one kernel in one command |
 | Cost of the cuts | Census: a captured cycle runs the same dispatches as one command without host steps. The fused cycle minus it is what the 41 cuts cost |
@@ -90,7 +90,7 @@ make -C "$COPY" -j10 build/splash.metallib build/host-step.metallib build/engine
 ```sh
 PYTHON="$SPLASH/src/.venv/bin/python"
 MODEL_ROOT="$SPLASH/home/Library/Application Support/Splash/models/.resolved/2f199c0c85f48bcd8c0654d2682fa4a14c53c92b90126d301818b5f7d7678a39"
-TOKENIZER="$MODEL_ROOT/tokenizer.json"
+TOKENIZER="$MODEL_ROOT/tokenizer/tokenizer.json"
 PROMPTS=/Users/diego/code/lwie/.build/qwen4-baseline-evidence/prompts
 for name in code code-new prose prose-new code-100k; do
   "$PYTHON" -B scripts/splash_profile.py ids "$TOKENIZER" "$PROMPTS/$name.txt" "$OUT/$name.ids"

@@ -216,6 +216,7 @@ FAMILIES = [  # The first pattern that matches a dispatch of the target's trunk 
     ('mixer projections', r'gguf_|decode_linear'),
     ('norms', r'norm_'),
     ('position tables', r'rope_'),
+    ('row copies', r'copy_rows'),
 ]
 
 
@@ -236,7 +237,7 @@ def dispatches(text, cycles):
     rows = [(name, float(us)) for _, name, us in (line.split() for line in text.splitlines() if line)]
     names = [name for name, _ in rows]
     draft = 'draft_verify_rows' in names
-    opens = 'rope_build_draft_range_tables' if draft else 'rope_build_tree_tables'
+    opens = 'rope_build_tables' if draft else 'rope_build_tree_tables'
     starts = [i for i, name in enumerate(names) if name.startswith(opens)]
     if len(starts) != cycles:
         raise ValueError(f'Found {len(starts)} cycles in the list, expected {cycles}')

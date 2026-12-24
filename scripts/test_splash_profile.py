@@ -99,14 +99,14 @@ class SplashProfileTests(unittest.TestCase):
                 rows(paths, 1)
 
     def test_a_dispatch_list_splits_into_parts_and_families(self):
-        cycle = ['rope_build_draft_range_tables_p32', 'draft_conv', 'draft_verify_rows', 'ngram_embedding_hash',
+        cycle = ['rope_build_tables', 'draft_conv', 'draft_verify_rows', 'ngram_embedding_hash',
                  'rope_build_tree_tables_p32', 'hyper_connection_norm_h2048', 'gguf_float_few_bf16_bf16',
-                 'hyper_connection_mix', 'gguf_decode_sg_fused_n128', 'gdn_decode', 'gguf_float_bf16',
+                 'hyper_connection_mix', 'copy_rows_bf16', 'gguf_decode_sg_fused_n128', 'gdn_decode', 'gguf_float_bf16',
                  'moe_route_select_f32', 'moe_group_routes_verified', 'moe_expert_load', 'moe_expert_gguf_m8_down',
                  'moe_combine', 'gguf_decode_sg_n128', 'decode_accept_tree']
         text = ''.join(f'{i} {name} 10.00\n' for i, name in enumerate(cycle * 2))
         report = dispatches(text, 2)
-        self.assertEqual(report['dispatches'], 18)
+        self.assertEqual(report['dispatches'], 19)
         self.assertEqual(report['parts']['draft']['dispatches'], 3)
         self.assertEqual(report['parts']['head, selection and commit']['dispatches'], 2)
         self.assertAlmostEqual(report['trunk']['hyper-connections']['ms'], 0.03)
