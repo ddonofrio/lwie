@@ -1,3 +1,4 @@
+use crate::profile;
 use lwie_qwen4_metal::dense::Layout;
 use lwie_qwen4_metal::draft::{Folder, Sizes};
 use lwie_qwen4_metal::engine::{self, Engine};
@@ -6,8 +7,8 @@ use lwie_qwen4_metal::metal::{footprint, Device};
 use lwie_qwen4_metal::model::Model;
 use lwie_qwen4_metal::output::sampler::Settings;
 use lwie_qwen4_metal::speculation::{
-    read_prompt, Costs, Counts, DFlash, Draws, Engine as Cycle, Generation, Guesser, Guesses, Joined, Nothing, Reply, Seeded,
-    Shape, Share, Spent, ROWS, SIZES,
+    read_prompt, Costs, Counts, Cycle as Recording, DFlash, Draws, Engine as Cycle, Generation, Guesser, Guesses, Joined, Nothing, Reply, Seeded,
+    Shape, Share, Span, Spent, ROWS,
 };
 use lwie_qwen4_metal::{gguf, prompt, qwen4};
 use serde_json::{json, Value};
@@ -18,10 +19,9 @@ type Outcome<T> = Result<T, Box<dyn Error>>;
 
 /// Tokens that the store leaves room for.
 const CONTEXT: u64 = 4096;
-/// Splash's figures for this model until the verify pass has its own: about
-/// 0.86 ms a row, and 2.49 tokens in a cycle of 22.4 ms (`benchmarks/`).
-const ROW: f64 = 0.86;
-const RATE: f64 = 0.111;
+
+/// Cycles at the start of a reply that no figure counts, as in `splash-profile.md`.
+const FIRST: usize = 64;
 
 #[derive(Debug, Clone)]
 struct Arm {
@@ -33,17 +33,20 @@ struct Arm {
     repeatable: bool,
     /// Judges sampled guesses by the chances that fit temperature 0.
     flat: bool,
+    /// Checks every row that a tree has.
+    wide: bool,
+    profiled: bool,
 }
 
 impl Arm {
     fn read(name: &str) -> Outcome<Self> {
-        let plain = name.trim_end_matches(['r', 'z']);
-        let marks = &name[plain.len()..];
+        let plain = name.trim_end_matches(['r', 'z', 'w', 'p']);
+        let has = |mark| name[plain.len()..].contains(mark);
         let (cut, children) = plain.split_once('x').ok_or_else(|| format!("{name} is no arm such as 0.95x4"))?;
         let (children, rows) = children.split_once('x').map_or((children, None), |(children, rows)| (children, Some(rows)));
         let arm = Self {
             name: name.into(), cut: cut.parse()?, children: children.parse()?, rows: rows.map_or(Ok(ROWS), str::parse)?,
-            repeatable: marks.contains('r'), flat: marks.contains('z'),
+            repeatable: has('r'), flat: has('z'), wide: has('w'), profiled: has('p'),
         };
         if !(arm.cut > 0.0 && arm.cut <= 1.0) || arm.children == 0 || !(1..=ROWS).contains(&arm.rows) {
             return Err(format!("{name} needs a cut above 0 and up to 1, a child, and 1 to {ROWS} rows").into());
@@ -69,9 +72,9 @@ impl Options {
 
     /// Refuses a misspelled option, which would otherwise measure the default.
     fn validate(&self) -> Outcome<()> {
-        const NAMES: [&str; 12] = [
+        const NAMES: [&str; 13] = [
             "--temperature", "--seed", "--arms", "--visits", "--slots", "--image-reserve", "--row", "--rate", "--stops", "--prompts",
-            "--check", "--registers",
+            "--check", "--registers", "--replays",
         ];
         let mut place = 0;
         while let Some(name) = self.0.get(place) {
@@ -170,6 +173,8 @@ struct Done {
     counts: Counts,
     spent: Spent,
     passes: Vec<Pass>,
+    /// Empty without a profile.
+    cycles: Vec<Recording>,
     prompt: f64,
     seconds: f64,
 }
@@ -201,7 +206,8 @@ pub fn main() -> Outcome<()> {
         seed: options.number("--seed")?.unwrap_or_else(fresh_seed),
         count: count.parse()?,
         costs: Costs {
-            row: options.number("--row")?.unwrap_or(ROW), rate: options.number("--rate")?.unwrap_or(RATE), sizes: [0.0; SIZES.len()],
+            rate: options.number("--rate")?.unwrap_or(Costs::MEASURED.rate),
+            ..options.number("--row")?.map_or(Costs::MEASURED, |row| Costs::line(row, 0.0))
         },
         stops: options.text("--stops")?.map_or(Ok(Vec::new()), |list| list.split(',').map(str::parse).collect())?,
         // The prompt pass has only the kernels of the matrix units.
@@ -215,6 +221,7 @@ pub fn main() -> Outcome<()> {
     }
     let arms = options.text("--arms")?.unwrap_or("1x4").split(',').map(Arm::read).collect::<Outcome<Vec<_>>>()?;
     let visits: usize = options.number("--visits")?.unwrap_or(1);
+    let measured = FIRST..FIRST + options.number("--replays")?.unwrap_or(128);
 
     let start = Instant::now();
     let folder = if folder == "none" { None } else { Some(Folder::open(Path::new(folder))?) };
@@ -234,6 +241,7 @@ pub fn main() -> Outcome<()> {
     );
 
     for (index, prompt) in prompts.iter().enumerate() {
+        let mut profiles = Vec::new();
         for visit in 0..visits {
             // Every second visit goes back, so a drift of the machine cancels.
             let order: Vec<_> = if visit % 2 == 0 { arms.iter().collect() } else { arms.iter().rev().collect() };
@@ -253,7 +261,18 @@ pub fn main() -> Outcome<()> {
                     done.counts.tokens as f64 / done.seconds, per(&done.counts, done.counts.tokens as f64),
                     per(&done.counts, done.seconds * 1e3),
                 );
+                if arm.profiled {
+                    profiles.push((visit, arm, done.cycles));
+                }
             }
+        }
+        // They bring experts of this text into memory, so they come after every reply.
+        for (visit, arm, cycles) in profiles {
+            let replayed = match &mut draft {
+                Some(draft) => profile::replay(&device, &mut engine, DFlash { draft }, prompt, &cycles, measured.clone(), arm.wide)?,
+                None => profile::replay(&device, &mut engine, Nothing, prompt, &cycles, measured.clone(), arm.wide)?,
+            };
+            println!("{}", json!({ "prompt": index, "visit": visit, "arm": arm.name, "replays": replayed }));
         }
     }
     eprintln!("Footprint {} bytes", footprint()?);
@@ -306,16 +325,21 @@ fn reply(
 
     let start = Instant::now();
     let shape = Shape { cut: arm.cut, children: arm.children, rows: arm.rows, by_place: !arm.flat, ..Shape::new(setting.sampler.temperature) };
+    // Rows that cost nothing are all worth their time.
+    let costs = if arm.wide { Costs::line(0.0, setting.costs.rate) } else { setting.costs };
     let asked = Reply {
-        shape, costs: setting.costs, repeatable: arm.repeatable, tokens: setting.count - 1, stops: setting.stops.clone(),
+        shape, costs, repeatable: arm.repeatable || arm.wide, tokens: setting.count - 1, stops: setting.stops.clone(),
     };
-    let joined = Joined::new(device, engine, &mut session, guesser, setting.sampler)?;
+    let mut joined = Joined::new(device, engine, &mut session, guesser, setting.sampler)?;
+    if arm.profiled {
+        joined.record();
+    }
     let joined = Recorded { engine: joined, size: 0, began: Instant::now(), passes: Vec::with_capacity(setting.count) };
     let mut generation = Generation::start(joined, [prompt, &[first]].concat(), asked, draws)?;
     while generation.next_tokens()?.is_some() {}
     let seconds = start.elapsed().as_secs_f64();
     let (Recorded { engine: joined, passes, .. }, text, counts) = generation.end()?;
-    Ok(Done { text, counts, spent: joined.spent(), passes, prompt: prompted, seconds })
+    Ok(Done { text, counts, spent: joined.spent(), passes, cycles: joined.cycles(), prompt: prompted, seconds })
 }
 
 /// The reply beside plain steps that read it. `differing` has the positions where they
@@ -357,6 +381,19 @@ fn compare(engine: &mut Engine, text: &[u32], prompt: usize) -> Outcome<Value> {
     Ok(json!({ "differing": differing, "control": { "differing": control, "largest_shift": shift } }))
 }
 
+/// A recorded cycle. Its times are in milliseconds from its start.
+fn timeline(cycle: &Recording) -> Value {
+    let from = cycle.span.0;
+    let time = |at: f64| ((at - from) * 1e6).round() / 1e3;
+    let spans = |spans: &[Span]| spans.iter().map(|span| [time(span.0), time(span.1)]).collect::<Vec<_>>();
+    json!({
+        "time": time(cycle.span.1), "rows": cycle.tokens.len(), "kept": cycle.kept.len(),
+        "missing": cycle.missing, "waits": cycle.waits, "lost": cycle.lost, "fetch": cycle.fetch * 1e3,
+        "draft": spans(&cycle.draft), "pass": spans(&cycle.pass), "served": spans(&cycle.served),
+        "host": cycle.host.iter().map(|(doing, span)| json!([doing.name(), time(span.0), time(span.1)])).collect::<Vec<_>>(),
+    })
+}
+
 fn line(mut own: Value, done: &Done, prompt: usize, checked: Option<Value>) -> Value {
     let Done { counts, spent, .. } = done;
     let more = json!({
@@ -372,6 +409,7 @@ fn line(mut own: Value, done: &Done, prompt: usize, checked: Option<Value>) -> V
             .map(|pass| json!({
                 "parents": pass.parents, "kept": pass.kept, "missing": pass.missing, "size": pass.size, "cycle_ms": pass.milliseconds,
             })).collect::<Vec<_>>(),
+        "timeline": done.cycles.iter().map(timeline).collect::<Vec<_>>(),
         "reply": done.text[prompt..], "check": checked,
     });
     let own_map = own.as_object_mut().expect("an object");

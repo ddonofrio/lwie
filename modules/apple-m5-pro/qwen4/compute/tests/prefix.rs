@@ -11,7 +11,7 @@ use lwie_qwen4_metal::metal::{Device, HARDWARE};
 use lwie_qwen4_metal::output::sampler;
 use lwie_qwen4_metal::prompt::Options;
 use lwie_qwen4_metal::speculation::conversation::{Conversation, Prompt};
-use lwie_qwen4_metal::speculation::{Costs, Generation, Joined, Nothing, Reply, Seeded, Shape, SIZES};
+use lwie_qwen4_metal::speculation::{Costs, Generation, Joined, Nothing, Reply, Seeded, Shape};
 use small::{engine, Small, VOCABULARY};
 
 /// Chunks of 64 rows in groups of two.
@@ -173,7 +173,7 @@ impl Bench {
         let session = conversation.session().unwrap();
         let joined = Joined::new(&self.device, &mut self.engine, session, Nothing, settings).unwrap();
         let asked = Reply {
-            shape: Shape::new(0.0), costs: Costs { row: 1.0, rate: 0.1, sizes: [0.0; SIZES.len()] }, repeatable: true,
+            shape: Shape::new(0.0), costs: Costs::line(1.0, 0.1), repeatable: true,
             tokens: reply - 1, stops: Vec::new(),
         };
         let mut generation = Generation::start(joined, text, asked, Seeded::new(0)).unwrap();

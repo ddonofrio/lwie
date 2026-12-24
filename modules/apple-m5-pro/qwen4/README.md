@@ -19,6 +19,7 @@ This module is in development. The SDK can reach its engine, which **no device h
 - [The n-gram embedding](ngram.md) · Its rows on the SSD, their cache and the kernels
 - [The output head](head.md) · How Splash selects the best tokens, the head and the sampler of the engine, and the bounds under study
 - [Splash decode profile](splash-profile.md) · Where the reference engine spends a cycle on this Mac, and what is left to gain
+- [LWIE's cycle profile](cycle-profile.md) · The same for this engine, stage by stage beside Splash
 - [Native module](plugin/README.md) · Entry point for the SDK
 - [The prompt Splash feeds the model](prompt.md) · Template, reasoning, stop tokens and tokenizer, with [reference prompts](fixtures/prompts.json)
 - [The fastest way to run a routed expert](expert-pass.md) · Layouts, kernels, their times and what they cost to prepare
