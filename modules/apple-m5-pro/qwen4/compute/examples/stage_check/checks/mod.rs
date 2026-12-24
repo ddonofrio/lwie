@@ -62,9 +62,10 @@ const CHECKS: &[(&str, Build)] = &[
     // Reads the products of the row before. This check has to fail.
     ("recurrent-late", |setup| recurrent::check(setup, true)),
     ("ngram", ngram::check),
-    ("output", |setup| output::check(setup, true)),
+    ("output", |setup| output::check(setup, output::Kind::Best)),
+    ("output-registers", |setup| output::check(setup, output::Kind::Registers)),
     // The head in the order of the file. This check has to fail.
-    ("output-unprepared", |setup| output::check(setup, false)),
+    ("output-unprepared", |setup| output::check(setup, output::Kind::Unprepared)),
 ];
 
 /// "What is the capital of France?" in the chat format of ../../../fixtures/prompts.json.
