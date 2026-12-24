@@ -10,7 +10,8 @@ using namespace mpp::tensor_ops;
 //   LAYERS, TARGETS  layers of the draft, and target blocks whose rows it reads
 //   CAUSAL           1: a row of the draft reads no later row of the draft
 //   CACHE_BITS       16 stores the keys and values of the window in FP16, 32 in FP32
-//   STEP_COLUMNS     inputs of one product of 4-bit codes, 64 or 32
+//   STEP_COLUMNS     inputs of one product of 4-bit codes, 64 or 32: a tensor of them
+//                    needs a multiple of 32
 //   PIECES           SIMD groups that share 32 outputs of a product, 1, 2 or 4
 //   HEAD_PIECES      the same for the output head, 1, 2, 4 or 8
 //   REMAINDER        0 leaves out the second BF16 row, for measurements
@@ -27,10 +28,10 @@ using namespace mpp::tensor_ops;
 #define CACHE_BITS 32
 #endif
 #ifndef STEP_COLUMNS
-#define STEP_COLUMNS 64
+#define STEP_COLUMNS 32
 #endif
 #ifndef PIECES
-#define PIECES 2
+#define PIECES 4
 #endif
 #ifndef HEAD_PIECES
 #define HEAD_PIECES 4

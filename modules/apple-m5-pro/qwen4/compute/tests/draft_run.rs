@@ -194,8 +194,8 @@ fn every_choice_of_kernels_gives_the_same_guesses() {
     assert!(expected.ids.as_flattened().iter().all(|&id| id < Vocabulary::Narrow.limit() || id >= Vocabulary::SPECIAL));
     for (name, tuning) in [
         ("one piece", Tuning { pieces: 1, head_pieces: 1, ..plain }),
-        ("more pieces", Tuning { pieces: 4, head_pieces: 8, ..plain }),
-        ("narrow steps", Tuning { step_columns: 32, head_pieces: 2, ..plain }),
+        ("fewer pieces", Tuning { pieces: 2, head_pieces: 8, ..plain }),
+        ("wide steps", Tuning { step_columns: 64, head_pieces: 2, ..plain }),
         ("half precision window", Tuning { cache_bits: 16, ..plain }),
     ] {
         let mut draft = setup.load(tuning);

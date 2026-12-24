@@ -45,9 +45,13 @@ pub fn main() -> Outcome<()> {
     let arguments: Vec<_> = std::env::args().skip(1).collect();
     let arguments: Vec<_> = arguments.iter().map(String::as_str).collect();
     let (model, folder, texts, captures, output) = match arguments[..] {
-        ["record", model, folder, texts, captures, output] => (model, folder, texts, captures, Some(output)),
+        ["record", model, folder, texts, captures, output] => (model, folder, texts, captures, Some((output, Tuning::default()))),
+        ["record", model, folder, texts, captures, output, arm] => {
+            let (_, tuning) = choices().into_iter().find(|(name, _)| *name == arm).ok_or("No arm has this name")?;
+            (model, folder, texts, captures, Some((output, tuning)))
+        }
         ["time", model, folder, texts, captures] => (model, folder, texts, captures, None),
-        _ => return Err("Pass record or time, the model, the draft, the texts and the captures, and the output of record".into()),
+        _ => return Err("Pass record or time, the model, the draft, the texts and the captures, and for record the output and perhaps an arm".into()),
     };
     let device = Device::open()?;
     if device.name() != HARDWARE {
@@ -64,7 +68,7 @@ pub fn main() -> Outcome<()> {
     let folder = Folder::open(Path::new(folder))?;
     let texts = read_texts(&target.device, &folder, Path::new(texts), Path::new(captures), if output.is_some() { usize::MAX } else { 1 })?;
     match output {
-        Some(output) => record(&target, &folder, &texts, Path::new(output)),
+        Some((output, tuning)) => record(&target, &folder, &texts, Path::new(output), tuning),
         None => time(&target, &folder, &texts[0]),
     }
 }
@@ -124,11 +128,11 @@ fn guess(target: &Target, draft: &mut Draft, text: &Text, start: usize, joined: 
     Ok((unsafe { draft.guesses() }, times))
 }
 
-fn record(target: &Target, folder: &Folder, texts: &[Text], output: &Path) -> Outcome<()> {
+fn record(target: &Target, folder: &Folder, texts: &[Text], output: &Path, tuning: Tuning) -> Outcome<()> {
     fs::create_dir(output)?;
     let mut names = BufWriter::new(File::create(output.join("sequences.txt"))?);
     let mut lines = BufWriter::new(File::create(output.join("draft-top20.tsv"))?);
-    let mut draft = Draft::load(&target.device, folder, &target.embedding, &target.head, Tuning::default())?;
+    let mut draft = Draft::load(&target.device, folder, &target.embedding, &target.head, tuning)?;
     let (mut table_error, mut odds_error) = (0.0_f32, 0.0_f32);
     for (index, text) in texts.iter().enumerate() {
         let tokens = &text.tokens;
@@ -182,6 +186,23 @@ fn odds(scores: &[f32; CANDIDATES]) -> [f32; CANDIDATES] {
     kept.map(|weight| weight / total)
 }
 
+/// The choices of the kernels that `time` compares with the default.
+fn choices() -> Vec<(&'static str, Tuning)> {
+    let plain = Tuning::default();
+    vec![
+        ("again", plain),
+        ("cache-16", Tuning { cache_bits: 16, ..plain }),
+        ("pieces-1", Tuning { pieces: 1, ..plain }),
+        ("pieces-2", Tuning { pieces: 2, ..plain }),
+        ("head-1", Tuning { head_pieces: 1, ..plain }),
+        ("head-2", Tuning { head_pieces: 2, ..plain }),
+        ("head-8", Tuning { head_pieces: 8, ..plain }),
+        ("step-64", Tuning { step_columns: 64, ..plain }),
+        ("no-remainder", Tuning { remainder: false, ..plain }),
+        ("pieces-2-step-64", Tuning { pieces: 2, step_columns: 64, ..plain }),
+    ]
+}
+
 fn time(target: &Target, folder: &Folder, text: &Text) -> Outcome<()> {
     let plain = Tuning::default();
     let sizes = Sizes::new(folder, plain.cache_bits);
@@ -197,17 +218,7 @@ fn time(target: &Target, folder: &Folder, text: &Text) -> Outcome<()> {
     guess(target, &mut first, text, start, JOINED)?;
     println!("# footprint after the first run {} bytes", footprint()? as i64 - held as i64);
     let mut arms = vec![("default", first)];
-    for (name, tuning) in [
-        ("again", plain),
-        ("cache-16", Tuning { cache_bits: 16, ..plain }),
-        ("pieces-1", Tuning { pieces: 1, ..plain }),
-        ("pieces-4", Tuning { pieces: 4, ..plain }),
-        ("head-1", Tuning { head_pieces: 1, ..plain }),
-        ("head-2", Tuning { head_pieces: 2, ..plain }),
-        ("head-8", Tuning { head_pieces: 8, ..plain }),
-        ("step-32", Tuning { step_columns: 32, ..plain }),
-        ("no-remainder", Tuning { remainder: false, ..plain }),
-    ] {
+    for (name, tuning) in choices() {
         let mut draft = Draft::load(&target.device, folder, &target.embedding, &target.head, tuning)?;
         fill(target, &mut draft, text, start - 1)?;
         arms.push((name, draft));
