@@ -19,13 +19,17 @@ The update of a row is `S' = d S + β (v - d S k) kᵀ`. With `c = β (k · z)`,
 
 ## When the state is written
 
-Writing the state costs about 0.23 ms a pass. So a pass stores it only when more than four kept rows wait, or when its own rows could fill the tape. Otherwise the queries go back over the waiting rows too. [QWEN4-48](../../../.agents/investigations/qwen4-48.md) has the measurements.
+A pass that does not write the state took as little as 0.30 ms at one row, against 0.53 for one that does. The rows that wait take most of that back in the passes that follow, so the mean falls by 0.04 to 0.07 ms. A pass stores it only when more than four kept rows wait, or when its own rows could fill the tape. Otherwise the queries go back over the waiting rows too. [QWEN4-48](../../../.agents/investigations/qwen4-48.md) has the measurements.
 
 ## Equal bits in the state
 
 A kept row has to leave the same state whether it was checked alone, in a chain or in a tree, and whenever it is applied. So the kernel compiles without fast arithmetic, fuses only the operations written as fused, and adds the four lanes of a product in a fixed order. The tape keeps f32. On the real model the state equals that of plain steps in every bit, in all 30 blocks.
 
-The outputs equal those of plain steps within rounding, up to about 1.1e-5 of the root mean square of the rows. They are not equal in every bit.
+The outputs equal those of plain steps within rounding, up to about 1.1e-5 of the root mean square of the rows. They are not equal in every bit. They also depend, in the last bits, on how many rows wait when the pass runs. So two runs of a sequence give the same outputs only with the same passes and the same waiting rows, and a copy of a sequence needs its waiting rows too.
+
+## The decay
+
+The decay of a row is `exp(a log(1 + e^x))`. It multiplies the whole state once for every token, so an error in it adds up. Where `x` is far below zero the sum `1 + e^x` keeps few digits of `e^x`. The kernel therefore computes the logarithm from `e^x` itself, by a series, and has its own exponential.
 
 ## The tape
 
@@ -47,4 +51,4 @@ GPU milliseconds of the 30 blocks on the M5 Pro, two runs of 100 rounds, the ste
 | 16 | 1.06 to 1.07 | 1.06 to 1.08 |
 | 16, tree | 1.03 to 1.04 | 1.01 to 1.02 |
 
-[QWEN4-33](../../../.agents/investigations/qwen4-33.md) compares this form with a walk of the tree in registers and with a copy of the state for each row. It also records the error of single values against the reference, which passes 1e-5 in ten blocks.
+[QWEN4-33](../../../.agents/investigations/qwen4-33.md) compares this form with a walk of the tree in registers and with a copy of the state for each row. It also records the errors of single values against the reference and their cause.
