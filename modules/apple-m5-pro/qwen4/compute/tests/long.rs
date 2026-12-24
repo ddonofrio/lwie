@@ -7,12 +7,13 @@ mod small;
 
 use lwie_qwen4_metal::check::Report;
 use lwie_qwen4_metal::engine::{Engine, Form, Session, Settings};
-use lwie_qwen4_metal::expert_step::Mechanism;
+use lwie_qwen4_metal::expert_step::{Mechanism, Options};
 use lwie_qwen4_metal::expert_store::CHUNK;
 use lwie_qwen4_metal::memory::{extent_bytes, Limits, Parts, Plan, EXPERT_BYTES};
 use lwie_qwen4_metal::metal::Device;
 use lwie_qwen4_metal::reference::{KeyValues, Stage};
-use small::{engine, Small, SLOTS};
+use lwie_qwen4_metal::routing::USED;
+use small::{engine, Small, BLOCKS, SLOTS};
 
 const WIDTH: usize = 2048;
 const ROWS: usize = 16;
@@ -141,29 +142,33 @@ fn a_choice_adds_three_dispatches_and_one_wait(engine: &mut Engine, text: &[u32]
     }
 }
 
-/// The rows of tokens whose experts have clear scores in every block, by the
-/// reference. The engine rounds rows to BF16, and where two experts are as good as
-/// equal it can choose the other one. Such a row then differs by far more than the
-/// rounding, and the rows around it do not. Every row that did so in an emulation of
-/// the device had scores closer than this share of the best one.
-const CLEAR: f32 = 0.01;
+/// The least share of the rows that use the reference's experts in every block. The
+/// engine rounds rows to BF16, and where two experts are as good as equal it can use
+/// the other one. That row then differs by far more than the rounding.
+const ALIKE: f64 = 0.8;
 
 /// The least share of the blocks that the reference leaves out which the engine leaves
 /// out too. Rounded rows can swap blocks with close scores.
 const SAME: f64 = 0.9;
 
+/// Sorts the experts of each token.
+fn in_order(mut experts: Vec<u32>) -> Vec<u32> {
+    experts.chunks_mut(USED).for_each(<[u32]>::sort_unstable);
+    experts
+}
+
 /// What the reference gives for each token of a text.
 struct Expected {
     hidden: Vec<f32>,
-    clear: Vec<bool>,
+    /// For each block the experts of the tokens, each token's in order.
+    experts: Vec<Vec<u32>>,
     /// The positions that the attention block reads.
     selected: Vec<Vec<usize>>,
 }
 
 fn reference(small: &Small, text: &[u32]) -> Expected {
     let reference = small.reference();
-    let used = reference.config().experts_used;
-    let mut expected = Expected { hidden: Vec::new(), clear: vec![true; text.len()], selected: Vec::new() };
+    let mut expected = Expected { hidden: Vec::new(), experts: Vec::new(), selected: Vec::new() };
     reference.walk(text, KeyValues::Int8Bf16, |stage| {
         match stage {
             Stage::MixerMix { block, mixed, .. } => {
@@ -171,12 +176,7 @@ fn reference(small: &Small, text: &[u32]) -> Expected {
                     expected.selected = attention.selected;
                 }
             }
-            Stage::Experts { block, input, .. } => {
-                let (_, scores) = reference.best_experts(block, input, used + 1)?;
-                for (clear, scores) in expected.clear.iter_mut().zip(scores.chunks_exact(used + 1)) {
-                    *clear &= scores[used - 1] - scores[used] > CLEAR * scores[0].abs();
-                }
-            }
+            Stage::Experts { experts, .. } => expected.experts.push(in_order(experts.chosen.clone())),
             Stage::OutputMix { hidden, .. } => expected.hidden = hidden.to_vec(),
             _ => {}
         }
@@ -194,15 +194,24 @@ fn a_long_text_gives_the_choices_and_the_rows_of_the_reference() {
     let text = text(3000);
     let small = Small::new(&text);
     let expected = reference(&small, &text);
-    let mut engine = engine(&Device::open().unwrap(), &small, Settings::default());
+    // The routes of every block stay readable after a pass.
+    let experts = Options { scratches: BLOCKS, ..Options::default() };
+    let mut engine = engine(&Device::open().unwrap(), &small, Settings { experts, ..Settings::default() });
     let mut session = engine.session().unwrap();
-    let mut found = Vec::new();
+    let (mut found, mut alike) = (Vec::new(), vec![true; text.len()]);
     // Blocks that the reference leaves out, those of them that the engine leaves out,
     // and as many as a choice of the latest blocks would.
     let (mut left, mut same, mut latest) = (0, 0, 0);
     for tokens in text.chunks(ROWS) {
         let first = session.tokens() as usize;
         engine.verify(&mut session, tokens, &chain(tokens.len())).unwrap();
+        for (block, expected) in expected.experts.iter().enumerate() {
+            // SAFETY: the pass has ended.
+            let used = in_order(unsafe { engine.experts().routes(block, tokens.len()) }.0);
+            for (row, used) in used.chunks(USED).enumerate() {
+                alike[first + row] &= used == &expected[(first + row) * USED..][..USED];
+            }
+        }
         for row in 0..tokens.len() {
             found.extend(engine.hidden_after(row));
             let Some(chosen) = engine.chosen(&session, row) else { continue };
@@ -221,9 +230,9 @@ fn a_long_text_gives_the_choices_and_the_rows_of_the_reference() {
     println!("The reference leaves out {left} blocks, the engine {:.4} of them, the latest 512 {:.4}", share(same), share(latest));
     assert!(left > 0 && share(same) > SAME && share(latest) < SAME);
 
-    let rows: Vec<_> = (0..text.len()).filter(|&row| expected.clear[row]).collect();
-    println!("{} of {} rows are clear", rows.len(), text.len());
-    assert!(rows.len() > text.len() / 3);
+    let rows: Vec<_> = (0..text.len()).filter(|&row| alike[row]).collect();
+    println!("{} of {} rows use the experts of the reference", rows.len(), text.len());
+    assert!(rows.len() as f64 > ALIKE * text.len() as f64);
     let of = |all: &[f32]| rows.iter().flat_map(|row| &all[row * WIDTH..][..WIDTH]).copied().collect::<Vec<_>>();
     let mut report = Report::default();
     report.compare_rounded("rows of the head", LIMIT, &of(&expected.hidden), &of(&found));
