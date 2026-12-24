@@ -22,6 +22,10 @@ using namespace mpp::tensor_ops;
 //   MATRIX_FROM  tiles of this many rows or more use the matrix units; 9 is never
 //   SCALE_FIRST  matrix units: 1 scales every weight before the product, 0
 //                scales the sum of 32 products
+//   STAGED       1: a lane decodes the scales of one column of down for the four
+//                that use them, with SCALE_FIRST 1
+//   ROW_ONCE     1: with pieces, a lane finds its row of the matrix units and
+//                clears the rows past the tile once, not at every step
 //   INT8_CODES   matrix units, with SCALE_FIRST 0: 1 passes the codes as int8
 //   HOLD         rows method: up to this many rows keep their inputs in registers
 //   LOCAL_TABLE  1 copies the code pairs to threadgroup memory
@@ -59,6 +63,12 @@ using namespace mpp::tensor_ops;
 #endif
 #ifndef SCALE_FIRST
 #define SCALE_FIRST 1
+#endif
+#ifndef STAGED
+#define STAGED 0
+#endif
+#ifndef ROW_ONCE
+#define ROW_ONCE 0
 #endif
 #ifndef INT8_CODES
 #define INT8_CODES 0
@@ -341,6 +351,7 @@ struct GateRows {
     uint rows;
     device const bfloat *at(uint r) const thread { return input + routes[min(r, rows - 1)] * WIDTH; }
     bfloat4 four(uint r, uint x) const thread { return ((device const bfloat4 *)(at(r) + x))[0]; }
+    static bfloat4 load(device const bfloat *at) { return ((device const bfloat4 *)at)[0]; }
 };
 
 struct HiddenRows {
@@ -348,6 +359,7 @@ struct HiddenRows {
     uint rows;
     HIDDEN_SPACE const Hidden *at(uint r) const thread { return hidden + min(r, rows - 1) * INNER; }
     bfloat4 four(uint r, uint x) const thread { return ((HIDDEN_SPACE const bfloat4 *)(at(r) + x))[0]; }
+    static bfloat4 load(HIDDEN_SPACE const Hidden *at) { return ((HIDDEN_SPACE const bfloat4 *)at)[0]; }
 };
 
 template <typename Inputs, uint R>
@@ -490,7 +502,7 @@ inline void down_walk(device const uchar *down, HiddenRows source, OutputRows ou
 // The scale and minimum of the eight groups of a block, for the 32 columns of a
 // SIMD group. Each lane decodes those of its own column for the others.
 typedef float2 GroupScales[8][32];
-constant constexpr bool STAGES = DOWN_FROM_MEMORY || DIRECT || (MATRIX_FROM <= 8 && !SCALE_FIRST);
+constant constexpr bool STAGES = DOWN_FROM_MEMORY || DIRECT || STAGED || (MATRIX_FROM <= 8 && !SCALE_FIRST);
 
 // The sums of a SIMD group, by row and column, for the others that share its
 // outputs.
@@ -630,12 +642,22 @@ inline Steps steps(Place at, uint x, Pairs pairs) {
 // The weights of a run that a lane holds, for its four columns.
 template <uint F>
 inline void matrix_weights(device const uchar *matrix, uint rows, uint inputs, uint first, uint run, uint2 at, Pairs pairs,
-                           thread half4 (&weights)[4][4]) {
+                           thread half4 (&weights)[4][4], threadgroup const GroupScales *staged = nullptr) {
 #pragma unroll
     for (uint j = 0; j < 4; ++j) {
         const Place column = place<F>(matrix, rows, inputs, first + at.y + 8 * j, run);
         const Steps codes = steps<F>(column, at.x, pairs);
 #if SCALE_FIRST
+#if STAGED
+        if (F == Q4_K) {
+#pragma unroll
+            for (uint s = 0; s < 4; ++s) {
+                const float2 scale = staged[0][run % 4 * 2 + s / 2][at.y + 8 * j];
+                weights[s][j] = half4(float4(codes.v[s]) * scale.x - scale.y);
+            }
+            continue;
+        }
+#endif
         const Scales scale = scales<F>(column, run);
 #pragma unroll
         for (uint s = 0; s < 4; ++s)
@@ -663,6 +685,14 @@ inline void set_left(thread Left &left, Source source, uint2 at, uint input) {
         left[ushort(i)] = low[i];
         left[ushort(4 + i)] = bfloat(0.0f);  // a tile has at most eight rows
     }
+}
+
+// As `set_left`, for a row that the caller found and a lower half that is zero.
+template <typename Left, typename Source, typename Row>
+inline void set_left_row(thread Left &left, Source source, Row row, uint input) {
+    const bfloat4 values = source.load(row + input);
+#pragma unroll
+    for (uint i = 0; i < 4; ++i) left[ushort(i)] = values[i];
 }
 
 // The eight sums of a lane that belong to rows 0 to 7.
@@ -753,12 +783,21 @@ inline void gate_up_pieces(device const uchar *gate, device const uchar *up, Gat
     device const uchar *matrix = piece % 2 == 0 ? gate : up;
     constexpr uint runs = WIDTH / 64 / (PIECES / 2);
     clear(part);
+#if ROW_ONCE
+    const auto row = source.at(at.y) + at.x;
+#pragma unroll
+    for (uint i = 4; i < 8; ++i) left[ushort(i)] = bfloat(0.0f);
+#endif
     for (uint run = piece / 2 * runs, end = run + runs; run < end; ++run) {
         half4 weights[4][4];
         matrix_weights<F>(matrix, INNER, WIDTH, first, run, at, pairs, weights);
 #pragma unroll
         for (uint s = 0; s < 4; ++s) {
+#if ROW_ONCE
+            set_left_row(left, source, row, run * 64 + s * 16);
+#else
             set_left(left, source, at, run * 64 + s * 16);
+#endif
             set_right(right, weights[s]);
             op.run(left, right, part);
         }
@@ -780,15 +819,23 @@ inline void down_matrix(device const uchar *down, HiddenRows source, OutputRows 
     const uint2 at = matrix_place(lane);
     float sum[8] = {};
     clear(part);
-    for (uint run = 0; run < INNER / 64; ++run) {
-#if !SCALE_FIRST
-        if (run % 4 == 0) stage_scales(Header<F>{down, WIDTH, INNER, first + lane}, run / 4, staged[0], lane);
+#if ROW_ONCE
+    const auto row = source.at(at.y) + at.x;
+#pragma unroll
+    for (uint i = 4; i < 8; ++i) left[ushort(i)] = bfloat(0.0f);
 #endif
+    for (uint run = 0; run < INNER / 64; ++run) {
+        if ((!SCALE_FIRST || STAGED && F == Q4_K) && run % 4 == 0)
+            stage_scales(Header<F>{down, WIDTH, INNER, first + lane}, run / 4, staged[0], lane);
         half4 weights[4][4];
-        matrix_weights<F>(down, WIDTH, INNER, first, run, at, pairs, weights);
+        matrix_weights<F>(down, WIDTH, INNER, first, run, at, pairs, weights, staged);
 #pragma unroll
         for (uint s = 0; s < 4; ++s) {
+#if ROW_ONCE
+            set_left_row(left, source, row, run * 64 + s * 16);
+#else
             set_left(left, source, at, run * 64 + s * 16);
+#endif
             set_right(right, weights[s]);
             op.run(left, right, part);
 #if !SCALE_FIRST
