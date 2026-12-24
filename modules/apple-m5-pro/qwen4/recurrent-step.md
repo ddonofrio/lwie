@@ -29,7 +29,7 @@ The outputs equal those of plain steps within rounding, up to about 1.1e-5 of th
 
 ## The decay
 
-The decay of a row is `exp(a log(1 + e^x))`. It multiplies the whole state once for every token, so an error in it adds up. Where `x` is far below zero the sum `1 + e^x` keeps few digits of `e^x`. The kernel therefore computes the logarithm from `e^x` itself, by a series, and has its own exponential.
+The decay of a row is `exp(a log(1 + e^x))`. It multiplies the whole state once for every token, so an error in it adds up. Where `x` is far below zero the sum `1 + e^x` keeps few digits of `e^x`. The kernel therefore computes the logarithm from `e^x` itself, by a series, and has its own exponential. On the real model its rows are then as close to f64 as those of the reference in f32: at most 1.0e-5 of the root mean square in a single value, against 1.4e-5.
 
 ## The tape
 
