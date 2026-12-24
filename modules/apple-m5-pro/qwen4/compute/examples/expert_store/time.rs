@@ -63,7 +63,9 @@ pub fn main(arguments: impl Iterator<Item = String>) -> Result<(), Box<dyn Error
             arms.push(Reading { threads, piece: piece << 10 });
         }
     }
-    if rounds == 0 || arms.is_empty() || slots + BLOCKS * MISSES[3] > BLOCKS * EXPERTS {
+    // The default runs once more, for the noise.
+    arms.push(Reading::default());
+    if rounds == 0 || slots + BLOCKS * MISSES[3] > BLOCKS * EXPERTS {
         return Err("Pass rounds, arms, and slots that leave absent experts".into());
     }
 
