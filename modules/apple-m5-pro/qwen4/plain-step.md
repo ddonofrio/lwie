@@ -1,23 +1,23 @@
 # The plain step
 
-A plain step reads one token and gives the best ones to follow it. [The engine](compute/src/engine/device.rs) joins the kernels of the other notes into one chain, and [its tests](compute/tests/engine.rs) compare it with the scalar reference on a small made model. No step has run on the real model yet.
+A plain step reads one token and gives the best ones to follow it. [The engine](compute/src/engine/device.rs) joins the kernels of the other notes into one chain, and [its tests](compute/tests/engine.rs) compare it with the scalar reference on a small made model. They pass in an emulation of the device on Linux. No step has run on a Metal device or on the real model yet.
 
 ## What a step runs
 
 | Group | What it computes | Dispatches |
 | --- | --- | ---: |
 | Start | The four streams of the token, and beside them its n-gram rows | 1 + 5 |
-| 30 recurrent blocks | [Mix](dense-products.md#the-mixes), two products, [recurrent step](recurrent-step.md), output product, mix, [experts](expert-store.md#the-expert-step) | 11 each |
-| 10 attention blocks | Mix, four products, [store and attend](attention.md), output product, mix, experts | 14 each |
+| 30 recurrent blocks | [Mix](dense-products.md#the-mixes), two products, [recurrent step](recurrent-step.md), output product, mix, [experts](expert-store.md#the-expert-step) | 12 each |
+| 10 attention blocks | Mix, four products, [store and attend](attention.md), output product, mix, experts | 15 each |
 | End | The place of the kept index row, the output mix, [the head and its selection](head.md#the-head-of-the-engine) | 1 + 2 + 3 |
 
-That is 482 dispatches when the kernels wait for the experts. Splash counts 863 for its plain step ([its profile](splash-profile.md)). The output products and the experts add into the streams themselves, so no dispatch only adds.
+That is 522 dispatches when the kernels wait for the experts. The experts of a block take three of them, and the route leaves one or two empty: a block that misses no expert runs one [chained pass](expert-pass.md), and another block runs two passes. So 442 to 482 have work. Splash counts 863 for its plain step ([its profile](splash-profile.md)). The output products and the experts add into the streams themselves, so no dispatch only adds.
 
 The [n-gram rows](ngram.md) come from the SSD while the host encodes. Their kernels run beside the embedding and block 0, which do not need them, and block 1 waits for them.
 
 ## Commands
 
-A step is one command. `Form` holds the other ways to run it, so that one engine can time them side by side. None changes a result.
+A step is one command. `Form` holds the other ways to run it, so that one engine can time them side by side. `patience` changes the order of the sums in the recurrent state, so also the last bits of a result. The others change no bit.
 
 | Field | What it does |
 | --- | --- |
@@ -27,6 +27,12 @@ A step is one command. `Form` holds the other ways to run it, so that one engine
 | `apart` | Gives each part a command of its own, to time it. The sum is longer than a step |
 
 A kernel that waits too long for an expert gives up, and what the pass computed is lost. The recurrent state and the keys and values are still as before it, so the engine runs the same token again with the host between the blocks. `Stepped::repeated` tells it.
+
+## When two runs give the same bits
+
+The chained pass sums in another order than the two passes. So the last bits of a step depend on which experts are in memory, and with them a near-tie between two experts or two tokens. Runs that miss the same experts give the same bits. With `Chaining::Never` every run does. On the small model the rows of a first reading, which misses experts, and of a second one, which misses none, have the same root mean square error against the reference, 8.2e-3 and 8.3e-3.
+
+The test on the small model holds a token to the reference up to the block where rounding swaps two of its experts, and it holds the swap to scores that differ by at most 0.01. Two of its 14 tokens have one, at differences of 0.0017 and 0.0006.
 
 ## What a session keeps
 
