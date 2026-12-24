@@ -1254,13 +1254,13 @@ kernel void lwie_expert_pass(
 constant constexpr uint DOWN_VECTORS = DOWN_TILE / 16;
 
 // Rewrites 32 rows of down from the file's order to that of `nibbles` and
-// `tiles`, which can be the same bytes. 128 threads share the work and `copy`.
-template <typename Stored>
+// `tiles`, which can be the same bytes. The threads share the work and `copy`.
+template <uint THREADS = 128, typename Stored>
 inline void convert_down_rows(Stored stored_tile, device packed_uint4 *tile, threadgroup uint4 *copy, uint thread_index) {
     constexpr uint block = 144 / 16;
-    for (uint at = thread_index; at < DOWN_VECTORS; at += 128) copy[at] = uint4(stored_tile[at]);
+    for (uint at = thread_index; at < DOWN_VECTORS; at += THREADS) copy[at] = uint4(stored_tile[at]);
     threadgroup_barrier(mem_flags::mem_threadgroup);
-    for (uint at = thread_index; at < DOWN_VECTORS; at += 128) {
+    for (uint at = thread_index; at < DOWN_VECTORS; at += THREADS) {
         if (at >= DOWN_CODES / 16) {
             const uint header = at - DOWN_CODES / 16;
             tile[at] = packed_uint4(copy[(header % 32 * 2 + header / 32) * block]);
@@ -1282,12 +1282,12 @@ inline void convert_down_rows(Stored stored_tile, device packed_uint4 *tile, thr
 
 // Rewrites 32 rows of gate or up from the file's order to that of `columns` and
 // `tiles`, from other bytes: 32 rows exceed the memory of a threadgroup. `from`
-// is the first of the rows, and `to` the matrix. 128 threads share the work.
-template <typename Stored>
+// is the first of the rows, and `to` the matrix. The threads share the work.
+template <uint THREADS = 128, typename Stored>
 inline void convert_gate_up_rows(Stored from, device uchar *to, uint tile, uint thread_index) {
     constexpr uint blocks = WIDTH / 256, codes = INNER * blocks * 128;
     const uint row = thread_index % 32;
-    for (uint item = thread_index / 32; item < blocks * 4; item += 4) {
+    for (uint item = thread_index / 32; item < blocks * 4; item += THREADS / 32) {
         const uint block = item / 4, run = item % 4;
         const Stored stored = from + (row * blocks + block) * (136 / 8);
         device packed_uint2 *out = (device packed_uint2 *)(to + (((tile * blocks + block) * 4 + run) * 32 + row) * 32);

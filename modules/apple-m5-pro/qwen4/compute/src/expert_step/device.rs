@@ -15,6 +15,7 @@ use std::sync::atomic::Ordering;
 
 const PASS_SOURCE: &str = include_str!("../expert_pass.metal");
 const THREADS: usize = 128;
+const CHAINED_THREADS: usize = 64;
 const ROUTE_GROUPS: usize = 16;
 const SUM_GROUPS: usize = 16;
 /// The kernels of the router are compiled for these rows, and those of the
@@ -49,6 +50,18 @@ pub enum Conversion {
     Host(Convert),
 }
 
+/// Which blocks compute both products of their experts in one dispatch, whose
+/// down starts beside the last threadgroups of gate and up. Others wait between them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Chaining {
+    Never,
+    /// Those that miss no expert. The route decides.
+    Resident,
+    /// All. A missing expert runs in the order of the file, as with
+    /// `Conversion::Later`, unless the host converts it.
+    Always,
+}
+
 #[derive(Debug, Clone)]
 pub struct Options {
     /// `None` takes `Spin` where it works.
@@ -64,6 +77,7 @@ pub struct Options {
     /// What the route guesses for reading ahead. Nothing reads ahead yet.
     pub guesses: Guesses,
     pub conversion: Conversion,
+    pub chaining: Chaining,
     /// A copy of all slots, one after another, which the passes read in place of
     /// the store. For measurements without misses only.
     pub one_buffer: Option<View>,
@@ -71,7 +85,10 @@ pub struct Options {
 
 impl Default for Options {
     fn default() -> Self {
-        Self { mechanism: None, joined: true, scratches: 1, loses_at: None, guesses: Guesses::Off, conversion: Conversion::Later, one_buffer: None }
+        Self {
+            mechanism: None, joined: true, scratches: 1, loses_at: None, guesses: Guesses::Off, conversion: Conversion::Later,
+            chaining: Chaining::Resident, one_buffer: None,
+        }
     }
 }
 
@@ -173,9 +190,16 @@ struct Passes {
     down: Pipeline,
 }
 
+/// Both products of the resident experts, and of the missing ones.
+struct Chained {
+    resident: Pipeline,
+    missing: Pipeline,
+}
+
 struct Kernels {
     route: Vec<Pipeline>,
     passes: [Passes; 2],
+    chained: Option<Chained>,
     /// The kernels of their own when the step is not joined.
     apart: Option<(Pipeline, Pipeline)>,
 }
@@ -246,27 +270,35 @@ pub struct ExpertStep {
     mechanism: Mechanism,
     reason: Option<String>,
     convert: Option<Convert>,
+    chaining: Chaining,
     one_buffer: Option<View>,
 }
 
-fn compile(device: &Device, system: bool, options: &Options, rows: usize) -> io::Result<Library> {
+/// `chained` gives the library of the chained kernels, for any number of rows.
+fn compile(device: &Device, system: bool, options: &Options, rows: usize, chained: bool) -> io::Result<Library> {
     // Other chips lack the matrix units, and registers then do every product.
     let units = device.name() == HARDWARE;
     let macros = [
         ("ROWS", rows as i64),
         ("SYSTEM", system.into()),
         ("JOINED", options.joined.into()),
-        ("LATER", matches!(options.conversion, Conversion::Later).into()),
-        ("PLAIN", (!matches!(options.conversion, Conversion::First)).into()),
+        ("LATER", (chained || matches!(options.conversion, Conversion::Later)).into()),
+        ("PLAIN", (options.chaining == Chaining::Always || !matches!(options.conversion, Conversion::First)).into()),
+        ("FORMS", options.chaining as i64),
         ("GUESSES", options.guesses as i64),
         ("ONE_BUFFER", options.one_buffer.is_some().into()),
-        // `tiles-walk-split4` of ../../expert-pass.md, and its form for one row.
+        // `tiles-walk-split4` of ../../expert-pass.md, and its form for one row, or
+        // `tiles-walk-chained-once-split2`.
         ("LAYOUT", 4),
         ("METHOD", 1),
         ("LOCAL_TABLE", 1),
-        ("PIECES", 4),
+        ("PIECES", if chained { 2 } else { 4 }),
+        ("SIMDS", if chained { 2 } else { 4 }),
+        ("CHAINED", if chained { 2 } else { 0 }),
+        ("STAGED", chained.into()),
+        ("ROW_ONCE", chained.into()),
         ("MATRIX_FROM", if units { 3 } else { 9 }),
-        ("NIBBLE_FROM", if !units { 9 } else if rows == 1 { 2 } else { 1 }),
+        ("NIBBLE_FROM", if chained { 1 } else if !units { 9 } else if rows == 1 { 2 } else { 1 }),
     ];
     let scope = if system { "#pragma METAL internals : enable\n" } else { "" };
     device.library(&format!("{scope}{SLOTS_SOURCE}{PASS_SOURCE}{SOURCE}"), &macros)
@@ -275,10 +307,17 @@ fn compile(device: &Device, system: bool, options: &Options, rows: usize) -> io:
 impl Kernels {
     /// Also gives the library for the probe.
     fn new(device: &Device, system: bool, options: &Options) -> io::Result<(Self, Library)> {
-        let libraries = std::thread::scope(|scope| {
-            CLASSES.map(|rows| scope.spawn(move || compile(device, system, options, rows)))
-                .into_iter().map(|one| one.join().expect("compilation does not panic")).collect::<io::Result<Vec<_>>>()
+        let (libraries, chained) = std::thread::scope(|scope| {
+            let chained = (options.chaining != Chaining::Never)
+                .then(|| scope.spawn(move || compile(device, system, options, MOST_ROWS, true)));
+            let libraries = CLASSES.map(|rows| scope.spawn(move || compile(device, system, options, rows, false)))
+                .into_iter().map(|one| one.join().expect("compilation does not panic")).collect::<io::Result<Vec<_>>>();
+            io::Result::Ok((libraries?, chained.map(|one| one.join().expect("compilation does not panic")).transpose()?))
         })?;
+        let chained = chained.map(|library| io::Result::Ok(Chained {
+            resident: library.pipeline("lwie_expert_step_resident", CHAINED_THREADS)?,
+            missing: library.pipeline("lwie_expert_step_missing", CHAINED_THREADS)?,
+        })).transpose()?;
         let route = libraries.iter().map(|library| library.pipeline("lwie_expert_route", THREADS)).collect::<io::Result<_>>()?;
         let passes = |library: &Library| io::Result::Ok(Passes {
             gate_up: library.pipeline("lwie_expert_step_in", THREADS)?,
@@ -289,7 +328,7 @@ impl Kernels {
         } else {
             Some((libraries[0].pipeline("lwie_expert_choose", THREADS)?, libraries[0].pipeline("lwie_expert_sum", THREADS)?))
         };
-        let kernels = Self { route, passes: [passes(&libraries[0])?, passes(&libraries[1])?], apart };
+        let kernels = Self { route, passes: [passes(&libraries[0])?, passes(&libraries[1])?], chained, apart };
         Ok((kernels, libraries.into_iter().next().expect("there are five")))
     }
 
@@ -347,6 +386,7 @@ impl ExpertStep {
         Ok(Self {
             kernels, mechanism, reason,
             convert: if let Conversion::Host(convert) = options.conversion { Some(convert) } else { None },
+            chaining: options.chaining,
             one_buffer: options.one_buffer.clone(),
             scratches: (0..options.scratches.max(1)).map(|_| Scratch::new(device)).collect::<io::Result<_>>()?,
             pairs: device.buffer_of(&pairs())?,
@@ -430,14 +470,36 @@ impl ExpertStep {
         let constants = at.constants(self.loses_at, tiles);
         let step = scratch.step.whole();
         let experts = &self.one_buffer.clone().unwrap_or_else(|| store.chunks());
-        let groups = |product| step.part(Step::groups(tiles, product), 12).expect("the step has every size");
+        let groups = |tiles, product| step.part(Step::groups(tiles, product), 12).expect("the step has every size");
+        if let Some(chained) = &self.kernels.chained {
+            // The two dispatches run beside each other, and beside the next one: the
+            // route gives a block either these or the two passes below.
+            for (own, pipeline) in [(Tiles::Resident, &chained.resident), (Tiles::Missing, &chained.missing)] {
+                let runs = tiles == Tiles::All || tiles == own;
+                if !runs || own == Tiles::Missing && self.chaining == Chaining::Resident {
+                    continue;
+                }
+                command.dispatch_indirect(
+                    pipeline,
+                    &[
+                        experts, &at.matrices.shared_gate, &at.matrices.shared_up, &at.matrices.shared_down, &scratch.rounded.whole(),
+                        &scratch.hidden.whole(), &scratch.outputs.whole(), &self.pairs.whole(), &step, at.operands.stream_weights,
+                        at.operands.streams, &store.table(), &self.arrivals.whole(), &store.staging(), &self.freed.whole(),
+                    ],
+                    &at.constants(self.loses_at, own), &groups(own, Product::Chained),
+                );
+            }
+            if self.chaining == Chaining::Always {
+                return;
+            }
+        }
         command.dispatch_indirect(
             &passes.gate_up,
             &[
                 experts, &at.matrices.shared_gate, &at.matrices.shared_up, &scratch.rounded.whole(), &scratch.hidden.whole(),
                 &self.pairs.whole(), &step, &store.table(), &self.arrivals.whole(), &store.staging(), &self.freed.whole(),
             ],
-            &constants, &groups(Product::GateUp),
+            &constants, &groups(tiles, Product::GateUp),
         );
         command.barrier();
         command.dispatch_indirect(
@@ -447,7 +509,7 @@ impl ExpertStep {
                 at.operands.stream_weights, at.operands.streams, &store.table(), &self.arrivals.whole(), &store.staging(),
                 &self.freed.whole(),
             ],
-            &constants, &groups(Product::Down),
+            &constants, &groups(tiles, Product::Down),
         );
     }
 

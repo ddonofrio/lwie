@@ -1,5 +1,5 @@
 use super::convert;
-use lwie_qwen4_metal::expert_step::{Conversion, ExpertStep, Finished, Matrices, Mechanism, Operands, Options, Pass};
+use lwie_qwen4_metal::expert_step::{Chaining, Conversion, ExpertStep, Finished, Matrices, Mechanism, Operands, Options, Pass};
 use lwie_qwen4_metal::expert_store::{ExpertFiles, Reading, Recent, Slots};
 use lwie_qwen4_metal::files::ModelFiles;
 use lwie_qwen4_metal::gguf::{self, Directory, Tensor};
@@ -210,11 +210,14 @@ fn resident(setup: &Setup<'_>, bench: &Bench<'_>, session: &Session, all_rows: &
         Options { joined: false, ..options(Mechanism::Spin) },
         options(Mechanism::HostStep),
         Options { one_buffer: Some(one_buffer.clone()), ..options(Mechanism::Spin) },
+        Options { chaining: Chaining::Never, ..options(Mechanism::Spin) },
+        Options { chaining: Chaining::Always, ..options(Mechanism::Spin) },
     ].iter().map(|options| ExpertStep::new(setup.device, options)).collect::<io::Result<Vec<_>>>()?;
     let arms = [
         ("spin", 0, Way::Whole), ("the passes alone", 0, Way::PassesAlone), ("spin, choice and sum apart", 1, Way::Whole),
         ("host step", 2, Way::Whole), ("spin again", 0, Way::Whole),
         ("the passes alone over one buffer", ONE_BUFFER, Way::PassesAlone), ("the passes alone again", 0, Way::PassesAlone),
+        ("spin, two passes", 4, Way::Whole), ("the two passes alone", 4, Way::PassesAlone), ("spin, always chained", 5, Way::Whole),
     ];
     println!("\n## Every expert in memory\n\nMilliseconds of 40 blocks: medians of {rounds} rounds, and the least and most of the paired difference.\n");
     println!("| Rows | Arm | Time | Without work | Against the first | Least | Most |\n| ---: | --- | ---: | ---: | ---: | ---: | ---: |");
@@ -228,6 +231,7 @@ fn resident(setup: &Setup<'_>, bench: &Bench<'_>, session: &Session, all_rows: &
             bench.pass(&mut steps[0], &mut store, &inputs, pass, Way::Whole)?;
             bench.pass(&mut steps[0], &mut store, &inputs, pass, Way::Whole)?;
             copy_used(&store, session, pass, &one_buffer)?;
+            bench.pass(&mut steps[4], &mut store, &inputs, pass, Way::Whole)?;
             bench.pass(&mut steps[ONE_BUFFER], &mut store, &inputs, pass, Way::Whole)?;
             let mut order: Vec<_> = (0..arms.len()).collect();
             if round % 2 == 1 {
@@ -262,23 +266,25 @@ fn resident(setup: &Setup<'_>, bench: &Bench<'_>, session: &Session, all_rows: &
 /// Each arm starts from the same store and runs the same passes of the last sequence.
 fn missing(setup: &Setup<'_>, bench: &Bench<'_>, sessions: &[Session], all_rows: &[usize], slots: usize, tokens: usize) -> Result<(), Box<dyn Error>> {
     let (last, session) = (sessions.len() - 1, sessions.last().expect("there is a sequence"));
-    let arms: [(&str, Mechanism, Conversion); 5] = [
-        ("spin", Mechanism::Spin, Conversion::Later),
-        ("host step", Mechanism::HostStep, Conversion::Later),
-        ("spin, converts first", Mechanism::Spin, Conversion::First),
-        ("spin, the host converts", Mechanism::Spin, Conversion::Host(convert::on_the_host)),
-        ("spin, nothing converts", Mechanism::Spin, Conversion::Host(convert::never)),
+    let arms = [
+        ("spin", Mechanism::Spin, Conversion::Later, Chaining::Resident),
+        ("spin, always chained", Mechanism::Spin, Conversion::Later, Chaining::Always),
+        ("spin, two passes", Mechanism::Spin, Conversion::Later, Chaining::Never),
+        ("host step", Mechanism::HostStep, Conversion::Later, Chaining::Resident),
+        ("spin, converts first", Mechanism::Spin, Conversion::First, Chaining::Resident),
+        ("spin, the host converts", Mechanism::Spin, Conversion::Host(convert::on_the_host), Chaining::Resident),
+        ("spin, nothing converts", Mechanism::Spin, Conversion::Host(convert::never), Chaining::Resident),
     ];
     for &rows in all_rows {
         let replay = Replay::new(sessions, last, rows, 2048);
-        for turn in [0, 1, 2, 3, 4, 4, 3, 2, 1, 0] {
-            let (name, mechanism, conversion) = arms[turn];
+        for turn in (0..arms.len()).chain((0..arms.len()).rev()) {
+            let (name, mechanism, conversion, chaining) = arms[turn];
             let mut store = setup.store(slots)?;
             for load in replay.loads.iter().filter(|load| !load.counted) {
                 // SAFETY: no command uses the store.
                 unsafe { store.serve(load, &replay.uses[load.uses.clone()])? };
             }
-            let mut step = ExpertStep::new(setup.device, &Options { mechanism: Some(mechanism), conversion, ..Options::default() })?;
+            let mut step = ExpertStep::new(setup.device, &Options { mechanism: Some(mechanism), conversion, chaining, ..Options::default() })?;
             let (mut spans, mut reads, mut waits) = (Vec::new(), 0, 0);
             let end = session.tokens.len().min(session.prompt + tokens);
             for token in (session.prompt..=end - rows).step_by(rows) {
