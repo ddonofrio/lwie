@@ -149,6 +149,18 @@ cargo run --release --locked --example speculate -- MODEL-00001-of-00002.gguf DR
 
 An arm is the cut of the draft's odds and the children of a row, with an `r` behind for a repeatable choice of rows. The visits go forth and back, so a slow drift of the machine cancels. `--prompts 49,38,42,43` cuts the reference sequences of issue #43 to their prompts. `--check` reads each reply again by plain steps and lists in `differing` every position where they take another token, with both scores. With `--registers` a pass computes the same for every number of rows, so any difference there is an error to find. Without it, one or two rows use f32 and more use BF16, and two tokens that are nearly tied can change places. `passes` has every pass of the reply: for each row the one it follows, or -1, the rows that stayed and the experts that were missing. In each line, `pass_ms` is the time of the target's pass in a cycle and `device_ms` the part of it with work on the device.
 
+## Read experts ahead
+
+`--guesses` records what the routes guess and the blocks miss, without reading ahead. [`read_ahead`](examples/read_ahead.rs) then counts rules over the records on any machine. `--ahead` makes the rooms for guesses, and an arm names its rule after `+`. [The note](../read-ahead.md) lists the parts of a rule.
+
+```sh
+cargo run --release --locked --example speculate -- MODEL-00001-of-00002.gguf DRAFT prompts.txt 1024 --guesses trace > counted.jsonl
+cargo run --release --locked --example read_ahead -- 0 next-block,same-block:most=2,agreed trace-*
+cargo run --release --locked --example speculate -- MODEL-00001-of-00002.gguf DRAFT prompts.txt 1024 --ahead 40 --arms 1x4,1x4+same-block --visits 4 > ahead.jsonl
+```
+
+The field `ahead` of each line has the guesses read, used and late. Compare arms of one process, because they have the same slots.
+
 ## Check the draft
 
 [The tests](tests/draft.rs) of the reader, the rounding and the sizes run on every machine. [Those of the run](tests/draft_run.rs) need an Apple M5 Pro and pass over any other device, except the one that compiles the kernels. They use one layer with random weights. One run is compared with [what dflash.py gives](tests/fixtures/draft/generate.py), and the others with each other and with the host. The real draft is the check that decides:

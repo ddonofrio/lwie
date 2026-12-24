@@ -41,7 +41,7 @@ A read that fails leaves its expert absent, and the next load that uses it reads
 
 **Reads.** An expert is one span in each of three tensors of the first file. Each span is widened to whole pages, because an uncached read goes straight to memory only then. The defaults, 8 threads beside the caller and pieces of 512 KiB, wait for a measurement.
 
-**First fill.** `fill` gives every slot an expert, as many of each block. They leave before any expert that has been used. It takes 112 MB more while it runs, which the empty [room of the image model](compute/README.md#memory-plan) covers. The staging memory of `serve` stays, 14 MB.
+**First fill.** `fill` gives every slot an expert, as many of each block. They leave before any expert that has been used. It takes 112 MB more while it runs, which the empty [room of the image model](compute/README.md#memory-plan) covers. The staging memory of `serve` stays, 14 MB, and `reserve` adds 1.75 MB for each room of the [read-ahead](read-ahead.md).
 
 ## Replacement
 
@@ -87,7 +87,7 @@ for each block: encode(chain, store, block, matrices, operands)   a barrier befo
 finished = finish(chain, store)
 ```
 
-`Options::guesses` lets the route also write what a read-ahead needs, and is off by default. Then the kernels have none of that code. Nothing reads ahead yet, which is [issue #107](https://github.com/ddonofrio/lwie/issues/107).
+`Options::guesses` lets the route also write what a read-ahead needs, and is off by default. Then the kernels have none of that code. [Reading experts ahead](read-ahead.md) tells how they are used.
 
 | `Guesses` | For each row |
 | --- | --- |

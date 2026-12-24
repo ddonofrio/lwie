@@ -118,3 +118,4 @@ Add the note and its index entry with the change. Preserve previous decisions an
 - [Run one token of Qwen4 through the whole model](2026-12-24-qwen4-plain-step.md)
 - [Multiply the dense matrices of Qwen4 for 1 to 16 rows](2026-12-24-qwen4-dense-products.md)
 - [Build the Qwen4 expert store, with the replacement policies of the offline replay and a fast search for the switching one](2026-12-24-qwen4-expert-store.md)
+- [Read Qwen4 experts before a block asks for them](2026-12-24-qwen4-read-ahead.md)
