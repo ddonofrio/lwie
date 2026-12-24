@@ -23,5 +23,6 @@ pub mod model;
 pub mod ngram;
 pub mod output;
 pub mod qwen4;
+pub mod recurrent;
 pub mod reference;
 pub mod routing;

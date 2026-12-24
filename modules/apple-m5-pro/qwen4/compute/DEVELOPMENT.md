@@ -60,13 +60,21 @@ cargo run --release --locked --example stage_check -- MODEL-00001-of-00002.gguf 
 cargo run --release --locked --example stage_check -- MODEL-00001-of-00002.gguf embedding-zeros
 ```
 
-It prints the root mean square and the largest error of each output, both over the root mean square of the scalar result, and exits with an error when the largest one passes the limit of the kernel. `embedding` has to pass and `embedding-zeros`, a kernel that writes zeros, has to fail. A third argument names a file of sequences, one line of token IDs for each. The reference takes about 25 tokens a second.
+It prints the root mean square and the largest error of each output, both over the root mean square of the scalar result, and exits with an error when the largest one passes the limit of the kernel. `embedding` has to pass and `embedding-zeros`, a kernel that writes zeros, has to fail. `recurrent` checks [the recurrent step](../recurrent-step.md) one row at a time and in trees, and `recurrent-late`, which reads the products of the row before, has to fail. A third argument names a file of sequences, one line of token IDs for each. The reference takes about 25 tokens a second.
 
 The dense products have four checks. `dense` runs the choices of the module, `dense-registers` and `dense-matrix` one unit for all of them, and `dense-unprepared`, which reads matrices in the order of the file, has to fail. Each compares passes of 1, 2, 3, 4, 8, 11 and 16 rows and prints the worst block of each matrix.
 
 `output` runs the head and its selection over every row, in passes of the same sizes. The selection has to equal a full sort of the kernel's own scores. The program prints each place where it differs from the scalar scores, with both scores, because tokens closer than the error of the product can swap. It also prints the overlap of the odds. `output-registers` does the same with the product in registers for every size, which shows what the matrix units cost in fidelity. `output-unprepared` has to fail.
 
 To add a check, write a module in [the folder of the checks](examples/stage_check/checks/mod.rs) and list it in `CHECKS`.
+
+## Time the recurrent step
+
+[The timing](examples/recurrent_step/timing.rs) runs the 30 recurrent blocks on synthetic rows, for several trees and several numbers of kept rows that wait. Run it alone on the machine.
+
+```sh
+cargo run --release --locked --example recurrent_step -- 100
+```
 
 ## Time the dense products
 
