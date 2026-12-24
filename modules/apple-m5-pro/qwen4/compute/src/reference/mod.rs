@@ -314,7 +314,7 @@ impl<'a> Reference<'a> {
         self.multiply(self.trunk.output, hidden)
     }
 
-    /// Multiplies by a whole matrix.
+    /// Multiplies each row of `input` by a whole matrix.
     pub fn multiply(&self, tensor: &Tensor, input: &[f32]) -> io::Result<Vec<f32>> {
         let rows = tensor.dimensions.get(1).map_or(1, |&rows| rows as usize);
         self.weights.multiply(tensor, 0, rows, input)

@@ -34,7 +34,7 @@ impl ModelFiles {
 }
 
 #[cfg(target_os = "macos")]
-fn skip_cache(file: &File) -> io::Result<()> {
+pub(crate) fn skip_cache(file: &File) -> io::Result<()> {
     use std::{ffi::c_int, os::fd::AsRawFd};
     const F_NOCACHE: c_int = 48;
     unsafe extern "C" {
@@ -48,6 +48,6 @@ fn skip_cache(file: &File) -> io::Result<()> {
 }
 
 #[cfg(not(target_os = "macos"))]
-fn skip_cache(_file: &File) -> io::Result<()> {
+pub(crate) fn skip_cache(_file: &File) -> io::Result<()> {
     Ok(())
 }
