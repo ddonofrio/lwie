@@ -43,8 +43,8 @@ pub struct Form {
     /// Commits the embedding and block 0 while the host still encodes the rest
     /// and reads the n-gram rows. Without it a step is one command.
     pub early: bool,
-    /// Kept rows that may wait before the recurrent state is written, at most
-    /// `recurrent::ROWS`. A session has the value of its start.
+    /// The most kept rows that wait through a step without its writing the
+    /// recurrent state, up to `recurrent::ROWS`. A session has the value of its start.
     pub patience: usize,
     /// Lets the host serve every block, on a device whose kernels could wait.
     pub host_step: bool,
@@ -54,7 +54,7 @@ pub struct Form {
 
 impl Default for Form {
     fn default() -> Self {
-        Self { early: false, patience: 4, host_step: false, apart: false }
+        Self { early: false, patience: recurrent::PATIENCE, host_step: false, apart: false }
     }
 }
 
