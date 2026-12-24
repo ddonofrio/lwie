@@ -530,6 +530,7 @@ version = "0.9.1-alpha"
 dependencies = [
  "lwie-module-api",
  "lwie-qwen4-metal",
+ "serde",
  "serde_json",
  "sha2",
 ]

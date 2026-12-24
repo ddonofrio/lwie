@@ -1,0 +1,204 @@
+// The Metal calls of mod.rs. A function that returns an object gives one
+// reference to the caller, who releases it with lwie_qwen4_release.
+#import <Metal/Metal.h>
+#include <mach/mach.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <string.h>
+
+typedef struct {
+    const void *buffer;
+    size_t offset;
+} Binding;
+
+static void write_text(char *out, size_t capacity, NSString *text) {
+    strlcpy(out, text.UTF8String ?: "Metal gave no reason", capacity);
+}
+
+const void *lwie_qwen4_device(void) {
+    return (__bridge_retained const void *)MTLCreateSystemDefaultDevice();
+}
+
+const void *lwie_qwen4_queue(const void *device) {
+    @autoreleasepool {
+        return (__bridge_retained const void *)[(__bridge id<MTLDevice>)device newCommandQueue];
+    }
+}
+
+void lwie_qwen4_name(const void *device, char *name, size_t capacity) {
+    @autoreleasepool {
+        write_text(name, capacity, ((__bridge id<MTLDevice>)device).name);
+    }
+}
+
+uint64_t lwie_qwen4_allocated(const void *device) {
+    return ((__bridge id<MTLDevice>)device).currentAllocatedSize;
+}
+
+// The set of a queue's resident buffers, or null before macOS 15.
+const void *lwie_qwen4_residency(const void *device, const void *raw_queue) {
+    if (@available(macOS 15.0, *)) {
+        @autoreleasepool {
+            id<MTLCommandQueue> queue = (__bridge id<MTLCommandQueue>)raw_queue;
+            id<MTLResidencySet> set =
+                [(__bridge id<MTLDevice>)device newResidencySetWithDescriptor:[MTLResidencySetDescriptor new]
+                                                                        error:NULL];
+            if (!set) return NULL;
+            [queue addResidencySet:set];
+            [set requestResidency];
+            return (__bridge_retained const void *)set;
+        }
+    }
+    return NULL;
+}
+
+void lwie_qwen4_residency_add(const void *raw_set, const void *buffer) {
+    if (@available(macOS 15.0, *)) {
+        @autoreleasepool {
+            id<MTLResidencySet> set = (__bridge id<MTLResidencySet>)raw_set;
+            [set addAllocation:(__bridge id<MTLBuffer>)buffer];
+            [set commit];
+        }
+    }
+}
+
+void lwie_qwen4_residency_remove(const void *raw_set, const void *buffer) {
+    if (@available(macOS 15.0, *)) {
+        @autoreleasepool {
+            id<MTLResidencySet> set = (__bridge id<MTLResidencySet>)raw_set;
+            [set removeAllocation:(__bridge id<MTLBuffer>)buffer];
+            [set commit];
+        }
+    }
+}
+
+const void *lwie_qwen4_buffer(const void *device, size_t length) {
+    @autoreleasepool {
+        return (__bridge_retained const void *)
+            [(__bridge id<MTLDevice>)device newBufferWithLength:length options:MTLResourceStorageModeShared];
+    }
+}
+
+uint8_t *lwie_qwen4_contents(const void *raw_buffer) {
+    // The caller owns the buffer for as long as it uses the bytes.
+    id<MTLBuffer> buffer __attribute__((objc_precise_lifetime)) = (__bridge id<MTLBuffer>)raw_buffer;
+    return buffer.contents;
+}
+
+static NSString *string(const uint8_t *bytes, size_t length) {
+    return [[NSString alloc] initWithBytes:bytes length:length encoding:NSUTF8StringEncoding];
+}
+
+const void *lwie_qwen4_library(const void *device, const uint8_t *source, size_t length,
+                               const uint8_t *const *names, const size_t *lengths, const int64_t *values,
+                               size_t count, char *error, size_t capacity) {
+    @autoreleasepool {
+        NSMutableDictionary<NSString *, NSObject *> *macros = [NSMutableDictionary new];
+        for (size_t i = 0; i < count; ++i) {
+            macros[string(names[i], lengths[i])] = @(values[i]);
+        }
+        MTLCompileOptions *options = [MTLCompileOptions new];
+        options.preprocessorMacros = macros;
+        // The default follows the SDK of the host program. Ask for the newest.
+#if __MAC_OS_X_VERSION_MAX_ALLOWED >= 260000
+        if (@available(macOS 26.0, *)) options.languageVersion = MTLLanguageVersion4_0;
+#endif
+#if __MAC_OS_X_VERSION_MAX_ALLOWED >= 270000
+        if (@available(macOS 27.0, *)) options.languageVersion = MTLLanguageVersion4_1;
+#endif
+        NSError *failure = nil;
+        id<MTLLibrary> library = [(__bridge id<MTLDevice>)device newLibraryWithSource:string(source, length)
+                                                                              options:options
+                                                                                error:&failure];
+        if (!library) write_text(error, capacity, failure.localizedDescription);
+        return (__bridge_retained const void *)library;
+    }
+}
+
+const void *lwie_qwen4_pipeline(const void *device, const void *library, const uint8_t *name, size_t length,
+                                size_t threads, char *error, size_t capacity) {
+    @autoreleasepool {
+        id<MTLFunction> function = [(__bridge id<MTLLibrary>)library newFunctionWithName:string(name, length)];
+        if (!function) {
+            write_text(error, capacity, @"the source has no kernel of this name");
+            return NULL;
+        }
+        NSError *failure = nil;
+        id<MTLComputePipelineState> pipeline =
+            [(__bridge id<MTLDevice>)device newComputePipelineStateWithFunction:function error:&failure];
+        if (!pipeline) {
+            write_text(error, capacity, failure.localizedDescription);
+            return NULL;
+        }
+        if (pipeline.threadExecutionWidth != 32 || !threads || threads > pipeline.maxTotalThreadsPerThreadgroup) {
+            NSString *reason = [NSString stringWithFormat:@"needs groups of %zu threads and SIMD groups of 32, and gets at most %lu and %lu",
+                                threads, (unsigned long)pipeline.maxTotalThreadsPerThreadgroup,
+                                (unsigned long)pipeline.threadExecutionWidth];
+            write_text(error, capacity, reason);
+            return NULL;
+        }
+        return (__bridge_retained const void *)pipeline;
+    }
+}
+
+bool lwie_qwen4_begin(const void *queue, const void **command, const void **encoder) {
+    @autoreleasepool {
+        id<MTLCommandBuffer> buffer = [(__bridge id<MTLCommandQueue>)queue commandBuffer];
+        id<MTLComputeCommandEncoder> pass = [buffer computeCommandEncoderWithDispatchType:MTLDispatchTypeConcurrent];
+        if (!pass) return false;
+        *command = (__bridge_retained const void *)buffer;
+        *encoder = (__bridge_retained const void *)pass;
+        return true;
+    }
+}
+
+void lwie_qwen4_dispatch(const void *raw_encoder, const void *pipeline, const Binding *bindings, size_t count,
+                         const uint8_t *constants, size_t length, size_t groups, size_t threads) {
+    id<MTLComputeCommandEncoder> encoder = (__bridge id<MTLComputeCommandEncoder>)raw_encoder;
+    [encoder setComputePipelineState:(__bridge id<MTLComputePipelineState>)pipeline];
+    for (size_t i = 0; i < count; ++i) {
+        [encoder setBuffer:(__bridge id<MTLBuffer>)bindings[i].buffer offset:bindings[i].offset atIndex:i];
+    }
+    if (length) [encoder setBytes:constants length:length atIndex:count];
+    [encoder dispatchThreadgroups:MTLSizeMake(groups, 1, 1) threadsPerThreadgroup:MTLSizeMake(threads, 1, 1)];
+}
+
+void lwie_qwen4_barrier(const void *encoder) {
+    [(__bridge id<MTLComputeCommandEncoder>)encoder memoryBarrierWithScope:MTLBarrierScopeBuffers];
+}
+
+void lwie_qwen4_end(const void *encoder) {
+    [(__bridge id<MTLComputeCommandEncoder>)encoder endEncoding];
+}
+
+void lwie_qwen4_commit(const void *command) {
+    @autoreleasepool {
+        [(__bridge id<MTLCommandBuffer>)command commit];
+    }
+}
+
+bool lwie_qwen4_wait(const void *raw_command, double *start, double *end, char *error, size_t capacity) {
+    @autoreleasepool {
+        id<MTLCommandBuffer> command = (__bridge id<MTLCommandBuffer>)raw_command;
+        [command waitUntilCompleted];
+        *start = command.GPUStartTime;
+        *end = command.GPUEndTime;
+        if (command.status == MTLCommandBufferStatusCompleted) return true;
+        write_text(error, capacity, command.error.localizedDescription);
+        return false;
+    }
+}
+
+// Zero when the system does not answer.
+uint64_t lwie_qwen4_footprint(void) {
+    task_vm_info_data_t info;
+    mach_msg_type_number_t count = TASK_VM_INFO_COUNT;
+    kern_return_t result = task_info(mach_task_self(), TASK_VM_INFO, (task_info_t)&info, &count);
+    return result == KERN_SUCCESS ? info.phys_footprint : 0;
+}
+
+void lwie_qwen4_release(const void *object) {
+    @autoreleasepool {
+        (void)(__bridge_transfer id)object;
+    }
+}

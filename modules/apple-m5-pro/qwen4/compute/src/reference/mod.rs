@@ -171,6 +171,21 @@ pub struct Run {
     pub hidden: Vec<f32>,
 }
 
+/// One stage of a pass with what it reads and gives, a row for each token.
+#[derive(Debug, Clone, Copy)]
+pub enum Stage<'a> {
+    Embedding { tokens: &'a [u32], streams: &'a [f32] },
+    /// The n-gram embedding, which is added to the streams.
+    Ngrams { tokens: &'a [u32], before: &'a [f32], after: &'a [f32] },
+    MixerMix { block: usize, streams: &'a [f32], mixed: &'a Mixed },
+    /// The recurrent step or the attention of a block.
+    Mixer { block: usize, input: &'a [f32], output: &'a [f32] },
+    ExpertMix { block: usize, streams: &'a [f32], mixed: &'a Mixed },
+    Experts { block: usize, input: &'a [f32], experts: &'a ExpertsOutput },
+    /// The final mix. `Reference::logits` gives the scores of `hidden`.
+    OutputMix { streams: &'a [f32], hidden: &'a [f32] },
+}
+
 fn invalid(message: String) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, message)
 }
@@ -203,7 +218,6 @@ impl<'a> Reference<'a> {
         if let Some(block) = captures.iter().find(|&&block| block + 1 >= self.blocks()) {
             return Err(invalid(format!("Block {block} has no next block to capture from")));
         }
-        let mut streams = self.embed(tokens)?;
         let mut run = Run {
             experts: Vec::new(),
             expert_weights: Vec::new(),
@@ -213,34 +227,66 @@ impl<'a> Reference<'a> {
             residual: Vec::new(),
             hidden: Vec::new(),
         };
-        for (index, layer) in self.trunk.layers.iter().enumerate() {
-            if index == self.config.ngram_block {
+        self.walk(tokens, key_values, |stage| {
+            match stage {
+                Stage::MixerMix { block, mixed, .. } => {
+                    for (capture, _) in run.captures.iter_mut().zip(captures).filter(|(_, at)| **at + 1 == block) {
+                        capture.clone_from(&mixed.output);
+                    }
+                }
+                Stage::ExpertMix { block, mixed, .. } if block + 1 < self.blocks() => {
+                    let (chosen, scores) = self.best_experts(block + 1, &mixed.output, NEXT_EXPERTS)?;
+                    run.next_experts.push(chosen);
+                    run.next_scores.push(scores);
+                }
+                Stage::Experts { experts, .. } => {
+                    run.experts.push(experts.chosen.clone());
+                    run.expert_weights.push(experts.weights.clone());
+                }
+                Stage::OutputMix { streams, hidden } => {
+                    run.residual = streams.to_vec();
+                    run.hidden = hidden.to_vec();
+                }
+                _ => {}
+            }
+            Ok(())
+        })?;
+        Ok(run)
+    }
+
+    /// Runs a sequence from its start and shows each stage as it ends, in the
+    /// order of the pass. Nothing is kept, so the memory is that of one block.
+    pub fn walk(
+        &self,
+        tokens: &[u32],
+        key_values: KeyValues,
+        mut see: impl FnMut(Stage<'_>) -> io::Result<()>,
+    ) -> io::Result<()> {
+        let mut streams = self.embed(tokens)?;
+        see(Stage::Embedding { tokens, streams: &streams })?;
+        for (block, layer) in self.trunk.layers.iter().enumerate() {
+            if block == self.config.ngram_block {
+                let before = streams.clone();
                 self.add_ngrams(tokens, &mut streams)?;
+                see(Stage::Ngrams { tokens, before: &before, after: &streams })?;
             }
             let mixed = self.mix(&layer.mixer_mix, &streams)?;
-            for (capture, _) in run.captures.iter_mut().zip(captures).filter(|(_, block)| **block + 1 == index) {
-                capture.clone_from(&mixed.output);
-            }
-            let output = self.mixer(index, &mixed.output, key_values)?;
+            see(Stage::MixerMix { block, streams: &streams, mixed: &mixed })?;
+            let output = self.mixer(block, &mixed.output, key_values)?;
+            see(Stage::Mixer { block, input: &mixed.output, output: &output })?;
             self.combine(&mut streams, &mixed, &output);
 
             let mixed = self.mix(&layer.expert_mix, &streams)?;
-            if index + 1 < self.blocks() {
-                let (chosen, scores) = self.best_experts(index + 1, &mixed.output, NEXT_EXPERTS)?;
-                run.next_experts.push(chosen);
-                run.next_scores.push(scores);
-            }
-            let experts = self.experts(index, &mixed.output)?;
+            see(Stage::ExpertMix { block, streams: &streams, mixed: &mixed })?;
+            let experts = self.experts(block, &mixed.output)?;
+            see(Stage::Experts { block, input: &mixed.output, experts: &experts })?;
             self.combine(&mut streams, &mixed, &experts.output);
-            run.experts.push(experts.chosen);
-            run.expert_weights.push(experts.weights);
             if streams.iter().any(|value| !value.is_finite()) {
-                return Err(io::Error::new(io::ErrorKind::InvalidData, format!("Block {index} gives a non-finite value")));
+                return Err(io::Error::new(io::ErrorKind::InvalidData, format!("Block {block} gives a non-finite value")));
             }
         }
-        run.hidden = self.mix(&self.trunk.output_mix, &streams)?.output;
-        run.residual = streams;
-        Ok(run)
+        let hidden = self.mix(&self.trunk.output_mix, &streams)?.output;
+        see(Stage::OutputMix { streams: &streams, hidden: &hidden })
     }
 
     /// The streams before the first block: copies of each token's embedding.

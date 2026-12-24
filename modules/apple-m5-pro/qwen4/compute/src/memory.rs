@@ -1,0 +1,134 @@
+//! What each part of the engine may hold, and how many experts fit in the rest.
+//!
+//! The ceiling is a bound on the footprint of the process. Keys and values grow
+//! with the context, and the expert store gives them the room.
+
+use crate::qwen4::{EXPERTS, LAYERS};
+use std::{fmt, io};
+
+/// Process footprint that the engine stays under.
+pub const CEILING: u64 = 20_030_000_000;
+/// Left empty for the image model, as much as Splash holds for it.
+pub const IMAGE_RESERVE: u64 = 901_939_200;
+pub const CONTEXT: u64 = 131_072;
+
+/// One routed expert in the file and in every layout of the store.
+pub const EXPERT_BYTES: u64 = 1_703_936;
+/// All the routed experts of the trunk.
+pub const ALL_EXPERTS: u64 = LAYERS as u64 * EXPERTS;
+/// A prompt goes through all the experts of a block, so the store never holds fewer.
+pub const FEWEST_SLOTS: u64 = EXPERTS;
+
+/// Keys, values, their scales and the index keys of one token in the ten attention blocks.
+pub const KEY_VALUE_BYTES: u64 = 11_040;
+/// Tokens that one extent of keys and values holds. The context grows by extents.
+pub const EXTENT_TOKENS: u64 = 4096;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Limits {
+    pub ceiling: u64,
+    pub image_reserve: u64,
+    /// Tokens that the context can reach.
+    pub context: u64,
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Self { ceiling: CEILING, image_reserve: IMAGE_RESERVE, context: CONTEXT }
+    }
+}
+
+/// The bytes of the parts that keep their size.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Parts {
+    /// `dense::Layout::total`.
+    pub dense: u64,
+    pub draft: u64,
+    /// Recurrent state, histories and the rows of a cycle.
+    pub state: u64,
+    pub ngram_cache: u64,
+    /// Pipelines, command memory and the host process.
+    pub process: u64,
+}
+
+impl Parts {
+    /// The design's sizes beside the dense weights of the file. Each ticket that
+    /// builds a part replaces its size with the one it measures.
+    pub fn planned(dense: u64) -> Self {
+        Self { dense, draft: 406_208_512, state: 169_672_704, ngram_cache: 208_683_008, process: 500_000_000 }
+    }
+
+    pub fn named(&self) -> [(&'static str, u64); 5] {
+        [
+            ("dense", self.dense),
+            ("draft", self.draft),
+            ("state", self.state),
+            ("ngram_cache", self.ngram_cache),
+            ("process", self.process),
+        ]
+    }
+
+    fn total(&self) -> Option<u64> {
+        self.named().iter().try_fold(0_u64, |sum, (_, bytes)| sum.checked_add(*bytes))
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Plan {
+    pub limits: Limits,
+    pub parts: Parts,
+    /// What experts, keys and values share.
+    shared: u64,
+}
+
+impl Plan {
+    /// Fails when the full context leaves too few slots.
+    pub fn new(limits: Limits, parts: Parts) -> io::Result<Self> {
+        let taken = parts.total().and_then(|bytes| bytes.checked_add(limits.image_reserve));
+        let shared = taken.and_then(|bytes| limits.ceiling.checked_sub(bytes)).ok_or_else(|| invalid(format!(
+            "A memory ceiling of {} bytes does not hold the fixed parts of the model", limits.ceiling
+        )))?;
+        let plan = Self { limits, parts, shared };
+        let needed = key_value_bytes(limits.context).and_then(|bytes| bytes.checked_add(FEWEST_SLOTS * EXPERT_BYTES));
+        if needed.is_none_or(|bytes| bytes > shared) {
+            return Err(invalid(format!(
+                "A context of {} tokens leaves fewer than {FEWEST_SLOTS} expert slots under a memory ceiling of {} bytes",
+                limits.context, limits.ceiling
+            )));
+        }
+        Ok(plan)
+    }
+
+    /// Expert slots while the context holds `tokens`, at most the planned context.
+    pub fn slots(&self, tokens: u64) -> u64 {
+        let held = key_value_bytes(tokens.min(self.limits.context)).expect("`new` checked the whole context");
+        ((self.shared - held) / EXPERT_BYTES).min(ALL_EXPERTS)
+    }
+}
+
+pub const fn extent_bytes() -> u64 {
+    EXTENT_TOKENS * KEY_VALUE_BYTES
+}
+
+/// The whole extents that `tokens` take, or none past 64 bits.
+pub fn key_value_bytes(tokens: u64) -> Option<u64> {
+    tokens.div_ceil(EXTENT_TOKENS).checked_mul(extent_bytes())
+}
+
+fn invalid(message: String) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidInput, message)
+}
+
+impl fmt::Display for Plan {
+    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        for (name, bytes) in self.parts.named() {
+            writeln!(out, "{name:<16} {bytes:>14}")?;
+        }
+        writeln!(out, "{:<16} {:>14}", "image_reserve", self.limits.image_reserve)?;
+        writeln!(out, "{:<16} {:>14}", "ceiling", self.limits.ceiling)?;
+        for tokens in [0, self.limits.context] {
+            writeln!(out, "slots at {tokens} tokens: {}", self.slots(tokens))?;
+        }
+        Ok(())
+    }
+}
