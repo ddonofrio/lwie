@@ -65,6 +65,7 @@ The first 64 cycles of a run are dropped: Splash learns the price of a row and f
 - **The trace.** Use its timings if item 0 shows the traced cycles within that noise of the untraced ones. Otherwise use only its shares.
 - **Overlap.** The waiting of the trace and the census difference must agree within 1 ms per cycle. If they do not, report both and leave the question open.
 - **Headroom.** A kernel's bound is its time minus the bytes it must read at 307 GB/s, the bandwidth [Apple states](https://www.apple.com/newsroom/2026/03/apple-debuts-m5-pro-and-m5-max-to-supercharge-the-most-demanding-pro-workflows/) for this chip. It is an estimate and an upper limit of what LWIE could save there.
+- **Time, not speed.** Compare the time per cycle. Replies differ between runs even at temperature 0, and the tokens accepted per cycle move the speed. Issue #42's pilot saw the time per cycle vary by 2% to 3%.
 - **A result that Splash already does something well** is recorded as such.
 
 ## Commands
@@ -84,11 +85,14 @@ make -C "$COPY" -j10 build/splash.metallib build/host-step.metallib build/engine
 { git rev-parse HEAD; git -C "$COPY" rev-parse HEAD; git -C "$COPY" diff | shasum -a 256; sw_vers; pmset -g batt; pmset -g therm; sysctl vm.swapusage; } > "$OUT/host.txt"
 ```
 
-`MODEL_ROOT` is the installation that the launch loads, read from the running engine's arguments. `TOKENIZER` is its `tokenizer.json`. The messages are the prompts of issue #42. `ids` renders each one as the launch does.
+`MODEL_ROOT` is the installation that the launch loads, read from the running engine's arguments. The messages are the prompts of issue #42, whose thread saved them with their digests and token counts. `ids` renders each one as the launch does.
 
 ```sh
 PYTHON="$SPLASH/src/.venv/bin/python"
-for name in code-1 code-2 prose-1 prose-2 deep; do
+MODEL_ROOT="$SPLASH/home/Library/Application Support/Splash/models/.resolved/2f199c0c85f48bcd8c0654d2682fa4a14c53c92b90126d301818b5f7d7678a39"
+TOKENIZER="$MODEL_ROOT/tokenizer.json"
+PROMPTS=/Users/diego/code/lwie/.build/qwen4-baseline-evidence/prompts
+for name in code code-new prose prose-new code-100k; do
   "$PYTHON" -B scripts/splash_profile.py ids "$TOKENIZER" "$PROMPTS/$name.txt" "$OUT/$name.ids"
 done
 LAUNCH="--kv-format int8 --state-format fp32 --weights original --ple-memory 208683008 --widths 1"
@@ -113,41 +117,41 @@ The shell must split `$LAUNCH` into words. Use `sh` or `bash`, or `setopt shword
 ```sh
 S="--expert-memory $STORE"
 # 0. Noise and the cost of the trace.
-A="1024 $S --prompt $OUT/code-1.ids --step-rows 8 --cycles 512 --answer-tokens 2048 $FUSED"
+A="1024 $S --prompt $OUT/code.ids --step-rows 8 --cycles 512 --answer-tokens 2048 $FUSED"
 run noise-off-1 $A; traced noise-on-1 $A; traced noise-on-2 $A; run noise-off-2 $A
 # 1. The launch's cycle.
-for name in code-1 code-2 prose-1 prose-2; do
+for name in code code-new prose prose-new; do
   traced launch-$name 1024 $S --prompt "$OUT/$name.ids" --cycles 512 --answer-tokens 2048 $SAMPLED $FUSED
 done
 # 2. Kernels, cut cost and dispatches.
-run kernels-rows8 1024 $S --prompt "$OUT/code-1.ids" --step-rows 8 --cycles 96 --attribute on --census on --dispatch-list "$OUT/kernels-rows8.list"
-run kernels-auto 1024 $S --prompt "$OUT/code-1.ids" --cycles 96 --attribute on --census on --dispatch-list "$OUT/kernels-auto.list"
+run kernels-rows8 1024 $S --prompt "$OUT/code.ids" --step-rows 8 --cycles 96 --attribute on --census on --dispatch-list "$OUT/kernels-rows8.list"
+run kernels-auto 1024 $S --prompt "$OUT/code.ids" --cycles 96 --attribute on --census on --dispatch-list "$OUT/kernels-auto.list"
 # 3. A plain step, and copied rows.
-traced plain-1 1024 $S --prompt "$OUT/code-1.ids" --plain 1 --cycles 512 --answer-tokens 2048 $FUSED
-run kernels-plain 1024 $S --prompt "$OUT/code-1.ids" --plain 1 --cycles 96 --attribute on --census on --dispatch-list "$OUT/kernels-plain.list"
-for r in 2 4 8 16; do run plain-$r 1024 $S --prompt "$OUT/code-1.ids" --plain $r --cycles 256 --answer-tokens 2048 $FUSED; done
+traced plain-1 1024 $S --prompt "$OUT/code.ids" --plain 1 --cycles 512 --answer-tokens 2048 $FUSED
+run kernels-plain 1024 $S --prompt "$OUT/code.ids" --plain 1 --cycles 96 --attribute on --census on --dispatch-list "$OUT/kernels-plain.list"
+for r in 2 4 8 16; do run plain-$r 1024 $S --prompt "$OUT/code.ids" --plain $r --cycles 256 --answer-tokens 2048 $FUSED; done
 # 4. Cost by rows.
-for t in $(seq 1 16); do run rows-$t-1 1024 $S --prompt "$OUT/code-1.ids" --step-rows $t --cycles 192 --answer-tokens 2048 --census on $FUSED; done
-for t in $(seq 16 -1 1); do run rows-$t-2 1024 $S --prompt "$OUT/code-1.ids" --step-rows $t --cycles 192 --answer-tokens 2048 --census on $FUSED; done
+for t in $(seq 1 16); do run rows-$t-1 1024 $S --prompt "$OUT/code.ids" --step-rows $t --cycles 192 --answer-tokens 2048 --census on $FUSED; done
+for t in $(seq 16 -1 1); do run rows-$t-2 1024 $S --prompt "$OUT/code.ids" --step-rows $t --cycles 192 --answer-tokens 2048 --census on $FUSED; done
 # 5. Misses. The last store is the launch's plus 1 GB.
 for bytes in 8000000000 9900000000 $STORE 12718763792; do
-  traced store-$bytes 1024 --expert-memory $bytes --prompt "$OUT/code-1.ids" --step-rows 8 --cycles 512 --answer-tokens 2048 $FUSED
+  traced store-$bytes 1024 --expert-memory $bytes --prompt "$OUT/code.ids" --step-rows 8 --cycles 512 --answer-tokens 2048 $FUSED
 done
 traced counting 1024 $S --prompt counting --step-rows 8 --cycles 512 --answer-tokens 2048 $FUSED
 # 6. Depth.
-traced deep-launch 101000 $S --prompt "$OUT/deep.ids" --cycles 320 --answer-tokens 2048 $SAMPLED $FUSED
-traced deep-plain 101000 $S --prompt "$OUT/deep.ids" --plain 1 --cycles 320 --answer-tokens 2048 --census on $FUSED
-traced deep-rows8 101000 $S --prompt "$OUT/deep.ids" --step-rows 8 --cycles 320 --answer-tokens 2048 --census on $FUSED
-run deep-kernels 101000 $S --prompt "$OUT/deep.ids" --step-rows 8 --cycles 32 --attribute on --dispatch-list "$OUT/deep-kernels.list"
+traced deep-launch 101000 $S --prompt "$OUT/code-100k.ids" --cycles 320 --answer-tokens 2048 $SAMPLED $FUSED
+traced deep-plain 101000 $S --prompt "$OUT/code-100k.ids" --plain 1 --cycles 320 --answer-tokens 2048 --census on $FUSED
+traced deep-rows8 101000 $S --prompt "$OUT/code-100k.ids" --step-rows 8 --cycles 320 --answer-tokens 2048 --census on $FUSED
+run deep-kernels 101000 $S --prompt "$OUT/code-100k.ids" --step-rows 8 --cycles 32 --attribute on --dispatch-list "$OUT/deep-kernels.list"
 ```
 
 Read them with the same script.
 
 ```sh
-python3 -B scripts/splash_profile.py profile "$OUT/launch-code-1.log"
-python3 -B scripts/splash_profile.py trace "$OUT/launch-code-1.trace"
+python3 -B scripts/splash_profile.py profile "$OUT/launch-code.log"
+python3 -B scripts/splash_profile.py trace "$OUT/launch-code.trace"
 python3 -B scripts/splash_profile.py dispatches "$OUT/kernels-rows8.list" 96
 python3 -B scripts/splash_profile.py rows "$OUT"/rows-*.log
 ```
 
-Remove the copy after the review. The logs stay in `$OUT` on the Mac.
+Keep the copy until [issue #50](https://github.com/ddonofrio/lwie/issues/50) has built its tool there. The logs stay in `$OUT` on the Mac.
