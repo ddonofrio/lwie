@@ -89,9 +89,15 @@ impl Choice {
         }
     }
 
-    /// The same without the matrix units, for devices that lack them.
+    /// The same without the matrix units, for devices that lack them. Such a device
+    /// can also refuse groups of more than 256 threads.
     pub fn in_registers(self) -> Self {
-        Self { matrix: false, direct: false, ..self }
+        Self { matrix: false, direct: false, simds: self.simds.min(8), ..self }
+    }
+
+    /// Whether the sums of the parts fit the 32 KiB of a threadgroup.
+    pub fn fits(&self, rows: usize) -> bool {
+        self.parts == 1 || self.simds * 32 * rows * size_of::<f32>() <= 32 << 10
     }
 
     /// Outputs that a threadgroup computes.
@@ -101,7 +107,7 @@ impl Choice {
 
     pub fn valid(&self, shape: Shape) -> bool {
         let threads = self.simds * 32;
-        self.simds.is_power_of_two() && self.simds <= 8 && self.parts.is_power_of_two() && self.parts <= threads
+        self.simds.is_power_of_two() && self.simds <= 32 && self.parts.is_power_of_two() && self.parts <= threads
             && shape.inputs.is_multiple_of(256) && self.parts <= shape.inputs / 64
             && (!self.matrix || self.parts <= self.simds)
             && (!self.direct || self.matrix && self.rounded)
@@ -204,7 +210,7 @@ mod device {
     impl Kernel {
         /// For passes of up to `rows` rows. With `add`, the outputs go into the streams.
         pub fn new(device: &Device, shape: Shape, choice: Choice, rows: usize, add: bool) -> io::Result<Self> {
-            if !choice.valid(shape) || !(1..=MOST_ROWS).contains(&rows) {
+            if !choice.valid(shape) || !(1..=MOST_ROWS).contains(&rows) || !choice.fits(rows) {
                 return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("{choice:?} does not multiply {shape:?} by {rows} rows")));
             }
             let library = device.library(SOURCE, &choice.macros(shape.format, rows, add))?;

@@ -72,6 +72,8 @@ enum Arm {
     Own(Choice),
     /// Reads the head in the order of its product.
     Tiles,
+    /// The bytes of the head taken for a matrix of rows of so many inputs.
+    Narrow(Choice, usize),
 }
 
 impl Arm {
@@ -81,6 +83,7 @@ impl Arm {
             Self::Best => "best".into(),
             Self::Again => "again".into(),
             Self::Tiles => "read-tiles".into(),
+            Self::Narrow(choice, inputs) => format!("{}-of-{inputs}", Self::Own(choice).name()),
             Self::Own(choice) => {
                 let kind = if choice.matrix { "matrix" } else { "lanes" };
                 let mut name = format!("{kind}-{}-{}", choice.simds, choice.parts);
@@ -106,6 +109,7 @@ struct Bench<'a> {
     rounded: View,
     output: Buffer,
     head: View,
+    narrow: View,
     scrubbed: usize,
     all: Vec<Matrix<'a>>,
 }
@@ -156,6 +160,14 @@ impl Bench<'_> {
                 }
                 Arm::Tiles => {
                     command.dispatch(&self.read_tiles, &[self.arranged.view(tensor)?, &place], &[0], tensor.bytes as usize / HEAD_TILE);
+                    continue;
+                }
+                Arm::Narrow(choice, inputs) => {
+                    let shape = Shape { inputs, outputs: shape.outputs * shape.inputs / inputs, ..shape };
+                    let output = Rows { view: &self.narrow, stride: shape.outputs };
+                    let input = Rows { view: &self.rows, stride: inputs };
+                    self.kernels[&(choice, shape.format, rows)]
+                        .encode(&mut command, shape, self.arranged.view(tensor)?, input, output, None, rows);
                     continue;
                 }
                 Arm::Best | Arm::Again => Choice::new(shape, rows),
@@ -212,7 +224,10 @@ fn median(times: &mut [f64]) -> f64 {
 /// The choices that a screen compares.
 fn choices(shape: Shape) -> Vec<Choice> {
     let mut all = Vec::new();
-    for (simds, parts) in [(4, 1), (4, 2), (4, 4), (4, 8), (4, 16), (8, 4), (8, 8), (8, 16), (8, 32), (8, 64)] {
+    // A matrix of few outputs needs large groups to occupy every core.
+    let large: &[_] = if shape.outputs <= 2048 { &[(16, 8), (16, 16), (16, 32), (16, 64), (32, 16), (32, 32), (32, 64)] } else { &[] };
+    let groups = [(4, 1), (4, 2), (4, 4), (4, 8), (4, 16), (8, 4), (8, 8), (8, 16), (8, 32), (8, 64)];
+    for &(simds, parts) in groups.iter().chain(large) {
         for spread in [false, true] {
             for (matrix, rounded, direct, tiles) in [
                 (false, false, false, true), (false, false, false, false), (false, true, false, true),
@@ -283,6 +298,8 @@ pub fn main() -> Result<(), Box<dyn Error>> {
         rounded: device.buffer_of(&halves)?.whole(),
         output: device.buffer(PLACES * ROW_BYTES)?,
         head: device.buffer(MOST_ROWS * head.outputs * 4)?.whole(),
+        // Two rows of eight times the outputs of the head are as many bytes.
+        narrow: device.buffer(MOST_ROWS * head.outputs * 4)?.whole(),
         kernels: HashMap::new(),
         scrubbed: 0,
         all: tensors.iter().map(|tensor| Matrix { tensor, shape: Shape::of(tensor) }).collect(),
@@ -310,11 +327,12 @@ pub fn main() -> Result<(), Box<dyn Error>> {
             let start = Instant::now();
             let wanted: Vec<_> = PASSES.iter()
                 .flat_map(|&rows| choices.iter().map(move |&choice| (*shape, choice, rows)).chain([(*shape, Choice::new(*shape, rows), rows)]))
+                .filter(|(_, choice, rows)| choice.fits(*rows))
                 .collect();
             bench.compile(&wanted)?;
             println!("# {} compiled in {:.1} s", name(*shape), start.elapsed().as_secs_f64());
             for rows in PASSES {
-                let arms: Vec<_> = [Arm::Best, Arm::Again, Arm::Read].into_iter().chain(choices.iter().copied().map(Arm::Own)).collect();
+                let arms: Vec<_> = [Arm::Best, Arm::Again, Arm::Read].into_iter().chain(choices.iter().copied().filter(|choice| choice.fits(rows)).map(Arm::Own)).collect();
                 let times = bench.rounds(set, &arms, rows, chain, rounds.unwrap_or(if chain { 4 } else { 2 }))?;
                 print(&name(*shape), bench.bytes(set), rows, chain, &arms, times);
             }
@@ -327,10 +345,16 @@ pub fn main() -> Result<(), Box<dyn Error>> {
         for rows in [1, 2] {
             bench.compile(&[(head, Choice::new(head, rows), rows)])?;
             let mut arms = vec![Arm::Best, Arm::Again, Arm::Read, Arm::Tiles];
-            for choice in [lanes(4, 4, false), lanes(4, 16, true), lanes(8, 16, false), lanes(8, 8, true)] {
-                let loads = [0, 1, 2].map(|ahead| Choice { ahead, ..choice });
-                bench.compile(&loads.map(|choice| (head, choice, rows)))?;
-                arms.extend(loads.map(Arm::Own));
+            let own = [(4, 4, false), (8, 8, true), (8, 16, false), (16, 16, true), (32, 32, false), (32, 32, true), (32, 16, true)]
+                .map(|(simds, parts, spread)| lanes(simds, parts, spread));
+            for choice in own {
+                bench.compile(&[(head, choice, rows)])?;
+                arms.push(Arm::Own(choice));
+            }
+            for (inputs, parts) in [(256, 2), (256, 4), (512, 4), (1024, 4), (2048, 4)] {
+                let choice = lanes(4, parts, false);
+                bench.compile(&[(head, choice, rows)])?;
+                arms.push(Arm::Narrow(choice, inputs));
             }
             let times = bench.rounds(&set, &arms, rows, false, rounds.unwrap_or(32))?;
             print(&name(head), bench.bytes(&set), rows, false, &arms, times);

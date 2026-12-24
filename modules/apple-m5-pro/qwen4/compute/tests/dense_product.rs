@@ -133,7 +133,7 @@ fn every_matrix_of_a_pass_has_a_valid_choice() {
         assert_eq!(shape.bytes() as u64, tensor.bytes);
         for rows in 1..=16 {
             let choice = Choice::new(shape, row_class(rows));
-            assert!(choice.valid(shape) && choice.in_registers().valid(shape), "{shape:?} {rows} {choice:?}");
+            assert!(choice.valid(shape) && choice.fits(row_class(rows)) && choice.in_registers().valid(shape), "{shape:?} {rows} {choice:?}");
         }
     }
 }
