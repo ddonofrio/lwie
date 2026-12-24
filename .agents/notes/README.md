@@ -104,3 +104,4 @@ Add the note and its index entry with the change. Preserve previous decisions an
 - [Build the engine base of Qwen4 and its stage check](2026-12-24-qwen4-engine-base.md)
 - [Add the attention of Qwen4 over int8 keys and values](2026-12-24-qwen4-attention.md)
 - [Choose 512 blocks of tokens in long Qwen4 contexts](2026-12-24-qwen4-block-choice.md)
+- [Check each pull request once and cancel its older runs](2026-12-24-ci-single-run.md)
