@@ -464,6 +464,7 @@ mod device {
     use lwie_qwen4_metal::decode::{from_bf16, to_bf16};
     use lwie_qwen4_metal::metal::Device;
     use lwie_qwen4_metal::recurrent::{Memory, Recurrent, Weights};
+    use lwie_qwen4_metal::dense_product::Signal;
     use lwie_qwen4_metal::signals::Signals;
 
     /// Random weights and rows of the sizes of the model.
@@ -571,7 +572,7 @@ mod device {
         let (expected, expected_state) = plain(&block, &mut Emulation::new(&block), &inputs, &tokens);
         let signals = Signals::new(&device).unwrap();
         for (kernel, signals, split) in [
-            (Recurrent::beside(&device).unwrap(), Some(&signals), false), (Recurrent::new(&device).unwrap(), None, true),
+            (Recurrent::overlapping(&device, Signal { counts: false, follows: true }).unwrap(), Some(&signals), false), (Recurrent::new(&device).unwrap(), None, true),
         ] {
             let machine = || {
                 let memory = Memory::new(&device, 1).unwrap();

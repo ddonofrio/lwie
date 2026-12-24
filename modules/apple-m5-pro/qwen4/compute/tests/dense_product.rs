@@ -164,7 +164,8 @@ mod device {
     use super::{decode, matrix, Decode, FORMATS};
     use lwie_qwen4_metal::check::Report;
     use lwie_qwen4_metal::decode::to_bf16;
-    use lwie_qwen4_metal::dense_product::{arrange::arrange, row_class, Choice, DenseProducts, Kernel, Rows, Shape};
+    use lwie_qwen4_metal::dense_product::{arrange::arrange, row_class, Beside, Choice, DenseProducts, Kernel, Rows, Shape, Signal};
+    use lwie_qwen4_metal::signals::Signals;
     use lwie_qwen4_metal::metal::{Device, View, HARDWARE};
 
     /// Values between -1 and 1.
@@ -377,5 +378,54 @@ mod device {
         let mut report = Report::default();
         report.compare("streams", 1e-5, &expected, &found);
         assert!(report.passed(), "{report}");
+    }
+
+    /// The first product writes what the second reads, with a barrier between them and
+    /// without. Each run is read once its columns are counted, so no bit changes.
+    #[test]
+    fn a_product_that_follows_another_gives_the_same_bits() {
+        let device = Device::open().unwrap();
+        let signals = Signals::new(&device).unwrap();
+        let first = Shape { format: super::Format::Q8_0, inputs: 2048, outputs: 2048 };
+        let arranged = |shape: Shape| {
+            let mut bytes = matrix(shape);
+            arrange(shape.format, shape.inputs, &mut bytes, 4).unwrap();
+            device.buffer_of(&bytes).unwrap().whole()
+        };
+        let (from, input) = (arranged(first), device.buffer_of(&values(16 * first.inputs)).unwrap().whole());
+        let input = Rows { view: &input, stride: first.inputs };
+        let counting = DenseProducts::overlapping(&device, &[(first, false)], Signal { counts: true, follows: false }).unwrap();
+        for format in [super::Format::Q8_0, super::Format::Q5_K, super::Format::Q6_K] {
+            let shape = Shape { format, inputs: 2048, outputs: 2048 };
+            let to = arranged(shape);
+            let usual = DenseProducts::new(&device, &[(shape, false)]).unwrap();
+            let following = DenseProducts::overlapping(&device, &[(shape, false)], Signal { counts: false, follows: true }).unwrap();
+            for rows in [1, 2, 3, 4, 8, 16] {
+                let output = |beside: bool| {
+                    signals.reset();
+                    let [between, output] = [first, shape].map(|shape| device.buffer(rows * shape.outputs * 4).unwrap().whole());
+                    let between = Rows { view: &between, stride: first.outputs };
+                    let output = Rows { view: &output, stride: shape.outputs };
+                    let mut command = device.command().unwrap();
+                    let counts = Beside { counts: Some(signals.mixed.expect(first.outputs)), after: None };
+                    counting.encode_beside(&mut command, first, &from, input, between, counts, rows);
+                    if beside {
+                        let after = Beside { counts: None, after: Some((&signals.mixed, &signals)) };
+                        following.encode_beside(&mut command, shape, &to, between, output, after, rows);
+                    } else {
+                        command.barrier();
+                        usual.encode(&mut command, shape, &to, between, output, rows);
+                    }
+                    command.commit().wait().unwrap();
+                    // SAFETY: the only command that uses the output has ended.
+                    unsafe { output.view.read::<u32>(0, rows * shape.outputs) }
+                };
+                let expected = output(false);
+                for _ in 0..4 {
+                    assert!(output(true) == expected, "{format:?} x{rows}");
+                    assert!(!signals.lost());
+                }
+            }
+        }
     }
 }

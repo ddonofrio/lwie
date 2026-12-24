@@ -305,7 +305,7 @@ pub fn row_class(rows: usize) -> usize {
 }
 
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-pub use device::{prepare, DenseProducts, Kernel, Rows};
+pub use device::{prepare, Beside, DenseProducts, Kernel, Rows, Signal};
 
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 mod device {
@@ -314,7 +314,7 @@ mod device {
     use crate::gguf::Tensor;
     use crate::metal::{Command, Device, Pipeline, View, HARDWARE};
     use crate::qwen4::STREAMS;
-    use crate::signals::{COUNTED, SOURCE as SIGNALS};
+    use crate::signals::{Count, Signals, COUNTED, POLLS, SOURCE as SIGNALS};
     use std::collections::{HashMap, HashSet};
     use std::io;
 
@@ -354,6 +354,24 @@ mod device {
         }
     }
 
+    /// How a kernel overlaps with others. `../../tails.md` explains it.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+    pub struct Signal {
+        /// Counts its outputs, for a dispatch that starts beside it.
+        pub counts: bool,
+        /// Starts beside the dispatch that writes its rows, and waits for each run of them.
+        pub follows: bool,
+    }
+
+    /// The counts that a kernel with a `Signal` takes.
+    #[derive(Debug, Clone, Copy, Default)]
+    pub struct Beside<'a> {
+        /// Those of its outputs.
+        pub counts: Option<&'a View>,
+        /// Those of its inputs, once the dispatch that writes them is encoded.
+        pub after: Option<(&'a Count, &'a Signals)>,
+    }
+
     /// One compiled choice for matrices of one format.
     #[derive(Debug)]
     pub struct Kernel {
@@ -361,25 +379,30 @@ mod device {
         choice: Choice,
         rows: usize,
         add: bool,
-        counted: bool,
+        signal: Signal,
     }
 
     impl Kernel {
         /// For passes of up to `rows` rows. With `add`, the outputs go into the streams.
         pub fn new(device: &Device, shape: Shape, choice: Choice, rows: usize, add: bool) -> io::Result<Self> {
-            Self::compile(device, shape, choice, rows, add, false)
+            Self::compile(device, shape, choice, rows, add, Signal::default())
         }
 
-        /// As `new`. With `counted`, the kernel counts its outputs in `signals::Signals`.
-        pub fn compile(device: &Device, shape: Shape, choice: Choice, rows: usize, add: bool, counted: bool) -> io::Result<Self> {
+        /// As `new`, for a kernel that overlaps with others.
+        pub fn compile(device: &Device, shape: Shape, choice: Choice, rows: usize, add: bool, signal: Signal) -> io::Result<Self> {
             if !choice.valid(shape) || !(1..=MOST_ROWS).contains(&rows) || !choice.fits(rows) {
                 return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("{choice:?} does not multiply {shape:?} by {rows} rows")));
             }
-            assert!(!counted || COUNTED.is_multiple_of(choice.outputs()), "The outputs of a group of {choice:?} belong to several counts");
-            let source = if counted { &format!("{SIGNALS}{SOURCE}") } else { SOURCE };
-            let library = device.library(source, &choice.macros(shape.format, rows, add))?;
+            assert!(!signal.counts || COUNTED.is_multiple_of(choice.outputs()), "The outputs of a group of {choice:?} belong to several counts");
+            // The rows of these kernels are read run by run.
+            let choice = if signal.follows && choice.ahead == 3 { choice.ahead(0) } else { choice };
+            assert!(!signal.follows || !choice.direct, "A product that starts early cannot read tiles of rows from memory");
+            let source = if signal == Signal::default() { SOURCE } else { &format!("{SIGNALS}{SOURCE}") };
+            let mut macros = choice.macros(shape.format, rows, add).to_vec();
+            macros.extend([("COUNTS", signal.counts.into()), ("FOLLOWS", signal.follows.into())]);
+            let library = device.library(source, &macros)?;
             let pipeline = library.pipeline("lwie_dense", choice.simds * 32)?;
-            Ok(Self { pipeline, choice, rows, add, counted })
+            Ok(Self { pipeline, choice, rows, add, signal })
         }
 
         /// `output` takes `rows` rows of the outputs of `matrix`. A kernel that adds
@@ -391,14 +414,14 @@ mod device {
             &self, command: &mut Command, shape: Shape, matrix: &View,
             input: Rows<'_>, output: Rows<'_>, weights: Option<&View>, rows: usize,
         ) {
-            self.encode_counted(command, shape, matrix, input, output, weights, None, rows);
+            self.encode_beside(command, shape, matrix, input, output, weights, Beside::default(), rows);
         }
 
-        /// As `encode`. A kernel that counts takes the counts of its outputs.
+        /// As `encode`, with the counts that the kernel was compiled for.
         #[allow(clippy::too_many_arguments)] // The operands of one product.
-        pub fn encode_counted(
+        pub fn encode_beside(
             &self, command: &mut Command, shape: Shape, matrix: &View,
-            input: Rows<'_>, output: Rows<'_>, weights: Option<&View>, counts: Option<&View>, rows: usize,
+            input: Rows<'_>, output: Rows<'_>, weights: Option<&View>, beside: Beside<'_>, rows: usize,
         ) {
             assert!(rows > 0 && rows <= self.rows && self.choice.valid(shape) && matrix.length() == shape.bytes());
             assert!(
@@ -416,11 +439,20 @@ mod device {
                 }
                 None => output.check(rows, shape.outputs, size_of::<f32>()),
             }
-            assert_eq!(self.counted, counts.is_some(), "Only a kernel that counts takes counts");
+            let Beside { counts, after } = beside;
+            let given = Signal { counts: counts.is_some(), follows: after.is_some() };
+            assert_eq!(self.signal, given, "A kernel takes the counts that it was compiled for");
+            assert!(after.is_none_or(|(ready, _)| {
+                shape.inputs <= 32 * COUNTED && shape.inputs.div_ceil(COUNTED) * size_of::<u32>() <= ready.view().length()
+            }));
             assert!(counts.is_none_or(|counts| shape.outputs.div_ceil(COUNTED) * size_of::<u32>() <= counts.length()));
-            let constants = [shape.inputs, shape.outputs, rows, input.stride, output.stride].map(|value| value as u32);
+            let mut constants = [shape.inputs, shape.outputs, rows, input.stride, output.stride].map(|value| value as u32).to_vec();
+            if let Some((ready, _)) = after {
+                constants.extend([ready.wanted(), POLLS]);
+            }
             // The place of the weights is never empty.
-            let views: Vec<_> = [matrix, input.view, output.view, weights.unwrap_or(output.view)].into_iter().chain(counts).collect();
+            let views: Vec<_> = [matrix, input.view, output.view, weights.unwrap_or(output.view)].into_iter().chain(counts)
+                .chain(after.into_iter().flat_map(|(ready, signals)| [ready.view(), signals.whole()])).collect();
             command.dispatch(
                 &self.pipeline,
                 &views,
@@ -442,25 +474,25 @@ mod device {
         /// Compiles for matrices that `prepare` has arranged. `add` marks those
         /// whose outputs go into the streams.
         pub fn new(device: &Device, matrices: &[(Shape, bool)]) -> io::Result<Self> {
-            Self::build(device, matrices, if device.name() == HARDWARE { Kind::Fastest } else { Kind::Registers }, false)
+            Self::build(device, matrices, if device.name() == HARDWARE { Kind::Fastest } else { Kind::Registers }, Signal::default())
         }
 
-        /// As `new`, for products that count their outputs.
-        pub fn counted(device: &Device, matrices: &[(Shape, bool)]) -> io::Result<Self> {
-            Self::build(device, matrices, if device.name() == HARDWARE { Kind::Fastest } else { Kind::Registers }, true)
+        /// As `new`, for products that overlap with others.
+        pub fn overlapping(device: &Device, matrices: &[(Shape, bool)], signal: Signal) -> io::Result<Self> {
+            Self::build(device, matrices, if device.name() == HARDWARE { Kind::Fastest } else { Kind::Registers }, signal)
         }
 
         /// The same for rows stored in BF16.
         pub fn over_bf16(device: &Device, matrices: &[(Shape, bool)]) -> io::Result<Self> {
-            Self::build(device, matrices, if device.name() == HARDWARE { Kind::Rounded } else { Kind::RoundedRegisters }, false)
+            Self::build(device, matrices, if device.name() == HARDWARE { Kind::Rounded } else { Kind::RoundedRegisters }, Signal::default())
         }
 
         /// The same with `Choice::alike`.
         pub fn alike(device: &Device, matrices: &[(Shape, bool)]) -> io::Result<Self> {
-            Self::build(device, matrices, Kind::Alike, false)
+            Self::build(device, matrices, Kind::Alike, Signal::default())
         }
 
-        fn build(device: &Device, matrices: &[(Shape, bool)], kind: Kind, counted: bool) -> io::Result<Self> {
+        fn build(device: &Device, matrices: &[(Shape, bool)], kind: Kind, signal: Signal) -> io::Result<Self> {
             let mut wanted = HashSet::new();
             for &(shape, add) in matrices {
                 for rows in [1, 2, 4, 8, 16] {
@@ -474,7 +506,7 @@ mod device {
                     // The inputs only bound the choice, which has fitted a shape above.
                     let inputs = if choice.blocks { 256 * choice.parts } else { 64 * choice.parts.max(4) };
                     let shape = Shape { format, inputs, outputs: 32 };
-                    Kernel::compile(device, shape, choice, rows, add, counted).map(|kernel| (key, kernel))
+                    Kernel::compile(device, shape, choice, rows, add, signal).map(|kernel| (key, kernel))
                 })).collect();
                 compiling.into_iter().map(|one| one.join().expect("compilation does not panic")).collect::<io::Result<_>>()
             })?;
@@ -497,22 +529,22 @@ mod device {
             self.kernel(shape, rows, true).encode(command, shape, matrix, input, streams, Some(weights), rows);
         }
 
-        /// `encode` of a set from `counted`.
+        /// `encode` of a set from `overlapping`.
         #[allow(clippy::too_many_arguments)] // The operands of one product.
-        pub fn encode_counted(
-            &self, command: &mut Command, shape: Shape, matrix: &View, input: Rows<'_>, output: Rows<'_>, counts: &View, rows: usize,
+        pub fn encode_beside(
+            &self, command: &mut Command, shape: Shape, matrix: &View, input: Rows<'_>, output: Rows<'_>, beside: Beside<'_>, rows: usize,
         ) {
-            self.kernel(shape, rows, false).encode_counted(command, shape, matrix, input, output, None, Some(counts), rows);
+            self.kernel(shape, rows, false).encode_beside(command, shape, matrix, input, output, None, beside, rows);
         }
 
-        /// `encode_add` of a set from `counted`.
+        /// `encode_add` of a set from `overlapping`.
         #[allow(clippy::too_many_arguments)] // The operands of one product.
-        pub fn encode_add_counted(
+        pub fn encode_add_beside(
             &self, command: &mut Command, shape: Shape, matrix: &View, input: Rows<'_>, streams: &View, weights: &View,
-            counts: &View, rows: usize,
+            beside: Beside<'_>, rows: usize,
         ) {
             let streams = Rows { view: streams, stride: shape.outputs };
-            self.kernel(shape, rows, true).encode_counted(command, shape, matrix, input, streams, Some(weights), Some(counts), rows);
+            self.kernel(shape, rows, true).encode_beside(command, shape, matrix, input, streams, Some(weights), beside, rows);
         }
 
         fn kernel(&self, shape: Shape, rows: usize, add: bool) -> &Kernel {

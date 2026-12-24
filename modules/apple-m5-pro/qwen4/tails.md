@@ -12,10 +12,10 @@ A barrier waits for the last threadgroup of the dispatch before it, and the othe
 | Expert products → mix of the next block | The same | Yes, in the same way. The n-gram stage before block 1 keeps its wait |
 | Input products → recurrent step | A head reads its own query, key, value and gates | Yes, each head alone: `Form::early_state` |
 | Input products → store → attend | A head reads its own query, key and value. The index row needs its whole product | Not built. Ten blocks have it |
-| Recurrent step or attention → output product | Every threadgroup reads the whole row | Only with a cut by columns like that of the mix. Not built |
+| Recurrent step or attention → output product | Every threadgroup reads the whole row, 64 columns after the other | Yes, each run of columns once it is there: `Form::early_output` |
 | First half of a mix → second half | Every threadgroup reads all 256 values and the weights | No. The first half ends with one small threadgroup |
-| Second half of a mix → products | Every threadgroup reads the whole row | Only with a cut by columns. Not built |
-| Mix → route | The same, for 256 scores | Only with a cut by columns. Not built |
+| Second half of a mix → input products | The same | Yes, in the same way: `Form::early_inputs` |
+| Mix → route | The same, for 256 scores | It could, in the same way. Not built |
 | Route → expert products | The chosen experts | No |
 | Gate and up → down | The hidden rows of the same expert | [The chained kernel](expert-pass.md) does it already |
 
@@ -34,7 +34,13 @@ Metal does not promise that the first dispatch gets the cores first. If the seco
 
 The usual first half of a mix has a threadgroup for some outputs that reads all 8,192 values of the streams. [The early one](compute/src/early_mix.metal) has a threadgroup for some outputs of 256 columns. It leaves its sums in memory, and the last threadgroup to end adds them up. That costs another reading of the partial sums and more threadgroups, so it can lose more than it wins. `block_chain early` therefore times it also after a barrier, in cuts of 128, 256 and 512 columns.
 
-The sums of a mix then have another order, so its rows differ by rounding. The other two forms keep every bit.
+The sums of a mix then have another order, so its rows differ by rounding. The other forms keep every bit.
+
+## Products that follow
+
+`early_inputs` and `early_output` start [a dense product](compute/src/dense_product.metal) beside the dispatch that writes its rows. The product goes through its inputs in the usual order. Before it reads 128 columns, a SIMD group looks whether they are counted, and it waits if they are not. The partial sums stay in the matrix units or in registers, so nothing more goes to memory and no sum changes its order. One look takes in the counts of all columns, one to a lane, so a group that starts after the row is complete looks once.
+
+The waiting groups hold their cores. That costs nothing while no other work is ready, and the threadgroups of the first dispatch have started before. The idea for the matrix units is Splash's, whose attention adds slices of one product in turn.
 
 ## Limits
 

@@ -186,6 +186,7 @@ mod device {
     use crate::metal::{Buffer, Command, Device, Pipeline, View};
     use crate::qwen4::{self, RECURRENT_HEAD, RECURRENT_QKV, RECURRENT_RANK, RECURRENT_VALUES};
     use crate::dense;
+    use crate::dense_product::Signal;
     use crate::signals::{Signals, POLLS, SOURCE as SIGNALS};
     use std::io;
 
@@ -251,8 +252,7 @@ mod device {
     #[derive(Debug)]
     pub struct Recurrent {
         kernels: [Pipeline; 2],
-        /// Whether a head waits for its own inputs only.
-        beside: bool,
+        signal: Signal,
     }
 
     impl Recurrent {
@@ -267,9 +267,10 @@ mod device {
             Self::compile(device, 8, &[])
         }
 
-        /// For steps that run beside the products of their inputs, which count them.
-        pub fn beside(device: &Device) -> io::Result<Self> {
-            Self::build(device, 8, &[], true)
+        /// For steps that overlap with others. One that `follows` runs beside the
+        /// products of its inputs, which count them.
+        pub fn overlapping(device: &Device, signal: Signal) -> io::Result<Self> {
+            Self::build(device, 8, &[], signal)
         }
 
         /// The same with the output rows stored in BF16.
@@ -279,17 +280,17 @@ mod device {
 
         /// With `simd_groups` in each group, 4 or 8, and the macros that the source lists.
         pub fn compile(device: &Device, simd_groups: usize, macros: &[(&str, i64)]) -> io::Result<Self> {
-            Self::build(device, simd_groups, macros, false)
+            Self::build(device, simd_groups, macros, Signal::default())
         }
 
-        fn build(device: &Device, simd_groups: usize, macros: &[(&str, i64)], beside: bool) -> io::Result<Self> {
-            let source = if beside { &format!("{SIGNALS}{SOURCE}") } else { SOURCE };
+        fn build(device: &Device, simd_groups: usize, macros: &[(&str, i64)], signal: Signal) -> io::Result<Self> {
+            let source = if signal == Signal::default() { SOURCE } else { &format!("{SIGNALS}{SOURCE}") };
             let build = |rows: usize| {
-                let mut all = vec![("ROWS", rows as i64), ("SIMD_GROUPS", simd_groups as i64)];
+                let mut all = vec![("ROWS", rows as i64), ("SIMD_GROUPS", simd_groups as i64), ("COUNTS", signal.counts.into()), ("FOLLOWS", signal.follows.into())];
                 all.extend_from_slice(macros);
                 device.safe_library(source, &all)?.pipeline("lwie_recurrent_step", 32 * simd_groups)
             };
-            Ok(Self { kernels: [build(FEW)?, build(ROWS)?], beside })
+            Ok(Self { kernels: [build(FEW)?, build(ROWS)?], signal })
         }
 
         /// Runs `step` in the recurrent block `index` of `memory`. `projected` and
@@ -300,18 +301,21 @@ mod device {
             &self, command: &mut Command, step: &Step, memory: &Memory, index: usize, weights: &Weights,
             projected: &View, gates: &View, output: &View,
         ) {
-            assert!(!self.beside, "A step beside its products needs their counts");
+            assert_eq!(self.signal, Signal::default(), "A step that overlaps with others needs the counts");
             self.dispatch(command, step, memory, index, weights, [projected, gates, output], None);
         }
 
-        /// As `encode`, for kernels from `beside`. No barrier has to stand between
-        /// this and the products that `signals` counts.
+        /// As `encode`, for kernels from `overlapping`. No barrier has to stand between
+        /// one that follows and the products that `signals` counts.
         #[allow(clippy::too_many_arguments)]
         pub fn encode_beside(
             &self, command: &mut Command, step: &Step, memory: &Memory, index: usize, weights: &Weights,
             rows: [&View; 3], signals: &Signals,
         ) {
-            assert!(self.beside);
+            assert_ne!(self.signal, Signal::default());
+            if self.signal.counts {
+                signals.gated.expect(Self::OUTPUT_BYTES / VALUE);
+            }
             self.dispatch(command, step, memory, index, weights, rows, Some(signals));
         }
 

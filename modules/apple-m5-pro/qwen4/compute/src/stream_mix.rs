@@ -111,6 +111,7 @@ mod device {
     use crate::dense_product::{row_class, Choice, Rows, Shape, MOST_ROWS};
     use crate::metal::{Command, Device, Pipeline, View, HARDWARE};
     use crate::qwen4::{Mix, MIX_RANK, STREAMS, STREAM_WIDTH, WIDTH};
+    use crate::signals::SOURCE as SIGNALS;
     use std::collections::HashMap;
     use std::io;
 
@@ -169,11 +170,21 @@ mod device {
         format: Format,
         rows: usize,
         norm: Norm,
+        counted: bool,
     }
 
     impl Kernel {
         /// For passes of up to `rows` rows. Both halves of a mix need the same `norm`.
         pub fn new(device: &Device, half: Half, shape: Shape, choice: Choice, rows: usize, norm: Norm) -> io::Result<Self> {
+            Self::compile(device, half, shape, choice, rows, norm, false)
+        }
+
+        /// As `new`. With `counted`, a second half counts the columns that it finishes.
+        #[allow(clippy::too_many_arguments)] // One compiled form.
+        pub fn compile(
+            device: &Device, half: Half, shape: Shape, choice: Choice, rows: usize, norm: Norm, counted: bool,
+        ) -> io::Result<Self> {
+            let counted = counted && half == Half::Up;
             if !half.valid(choice, norm, shape, rows) {
                 return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("{choice:?} does not compute {half:?} of {shape:?} for {rows} rows with the norm {norm:?}")));
             }
@@ -182,9 +193,10 @@ mod device {
                 Half::Up => ("MIX_UP", "lwie_mix_up"),
             };
             let mut macros = choice.macros(shape.format, rows, false).to_vec();
-            macros.extend([(own, 1), ("LATE", (norm == Norm::Once).into()), ("NORMED", (norm == Norm::Before).into())]);
-            let pipeline = device.library(&source(), &macros)?.pipeline(name, choice.simds * 32)?;
-            Ok(Self { pipeline, half, choice, format: shape.format, rows, norm })
+            macros.extend([(own, 1), ("LATE", (norm == Norm::Once).into()), ("NORMED", (norm == Norm::Before).into()), ("COUNTS", counted.into())]);
+            let signals = if counted { SIGNALS } else { "" };
+            let pipeline = device.library(&format!("{signals}{}", source()), &macros)?.pipeline(name, choice.simds * 32)?;
+            Ok(Self { pipeline, half, choice, format: shape.format, rows, norm, counted })
         }
 
         /// `streams` holds the four streams of each row, in f32.
@@ -203,7 +215,12 @@ mod device {
         }
 
         /// `mixed` takes 2,048 values for each row, in BF16 if the choice rounds.
-        pub fn encode_up(&self, command: &mut Command, mix: &MixWeights, streams: &View, scratch: &Scratch, mixed: Rows<'_>, rows: usize) {
+        /// A kernel that counts takes `counts`.
+        #[allow(clippy::too_many_arguments)] // The operands of one mix.
+        pub fn encode_up(
+            &self, command: &mut Command, mix: &MixWeights, streams: &View, scratch: &Scratch, mixed: Rows<'_>, counts: Option<&View>, rows: usize,
+        ) {
+            assert_eq!(self.counted, counts.is_some(), "Only a mix that counts takes counts");
             self.check(Half::Up, mix.up_shape, &mix.up, streams, rows);
             let (shape, width) = (mix.up_shape, WIDTH as usize);
             mixed.check(rows, width, if self.choice.rounded { 2 } else { FLOAT });
@@ -211,7 +228,7 @@ mod device {
             let (low, stride) = if self.norm == Norm::Once { (&scratch.sums, mix.down_shape.outputs) } else { (&scratch.low, shape.inputs) };
             command.dispatch(
                 &self.pipeline,
-                &[&mix.up, low, streams, &mix.norm, &scratch.scales, mixed.view, &scratch.weights],
+                &[&mix.up, low, streams, &mix.norm, &scratch.scales, mixed.view, &scratch.weights].into_iter().chain(counts).collect::<Vec<_>>(),
                 &[shape.inputs, shape.outputs, rows, stride, mixed.stride].map(|value| value as u32),
                 // Four outputs give one value of the row.
                 width / (self.choice.outputs() / STREAMS as usize),
@@ -235,22 +252,33 @@ mod device {
             Self::storing(device, false)
         }
 
+        /// The same with second halves that count the columns that they finish.
+        pub fn counted(device: &Device) -> io::Result<Self> {
+            Self::build(device, |half, norm, rows| Self::best(device, half, norm, rows), Norm::of, true)
+        }
+
+        fn best(device: &Device, half: Half, norm: Norm, rows: usize) -> Choice {
+            if device.name() == HARDWARE { half.choice(norm, rows) } else { half.in_registers() }
+        }
+
         /// The same with the mixed rows stored in BF16.
         pub fn into_bf16(device: &Device) -> io::Result<Self> {
             Self::storing(device, true)
         }
 
         fn storing(device: &Device, rounded: bool) -> io::Result<Self> {
-            let units = device.name() == HARDWARE;
-            let choose = |half: Half, norm, rows| {
-                let choice = if units { half.choice(norm, rows) } else { half.in_registers() };
-                Choice { rounded: rounded && half == Half::Up, ..choice }
-            };
+            let choose = |half: Half, norm, rows| Choice { rounded: rounded && half == Half::Up, ..Self::best(device, half, norm, rows) };
             Self::with(device, choose, Norm::of)
         }
 
         /// With a choice for each half and class of rows, and a norm for each class.
         pub fn with(device: &Device, choose: impl Fn(Half, Norm, usize) -> Choice, norm: impl Fn(usize) -> Norm) -> io::Result<Self> {
+            Self::build(device, choose, norm, false)
+        }
+
+        fn build(
+            device: &Device, choose: impl Fn(Half, Norm, usize) -> Choice, norm: impl Fn(usize) -> Norm, counted: bool,
+        ) -> io::Result<Self> {
             let (rank, wide) = (MIX_RANK as usize, STREAM_WIDTH as usize);
             // The output mix has another format in its second half.
             let halves = [(Half::Down, Format::Q8_0, wide, rank), (Half::Up, Format::Q6_K, rank, wide), (Half::Up, Format::Q8_0, rank, wide)];
@@ -261,7 +289,7 @@ mod device {
                     let choice = choose(half, norm, rows);
                     scope.spawn(move || {
                         let shape = Shape { format, inputs, outputs };
-                        Kernel::new(device, half, shape, choice, rows, norm).map(|kernel| ((half, format, rows), kernel))
+                        Kernel::compile(device, half, shape, choice, rows, norm, counted).map(|kernel| ((half, format, rows), kernel))
                     })
                 }).collect();
                 compiling.into_iter().map(|one| one.join().expect("compilation does not panic")).collect::<io::Result<_>>()
@@ -277,7 +305,15 @@ mod device {
         /// The second half, over the same streams. `mixed` takes 2,048 values for
         /// each row, of f32, or of BF16 after `into_bf16`.
         pub fn encode_up(&self, command: &mut Command, mix: &MixWeights, streams: &View, scratch: &Scratch, mixed: Rows<'_>, rows: usize) {
-            self.kernel(Half::Up, mix.up_shape, rows).encode_up(command, mix, streams, scratch, mixed, rows);
+            self.kernel(Half::Up, mix.up_shape, rows).encode_up(command, mix, streams, scratch, mixed, None, rows);
+        }
+
+        /// As `encode_up`, for a set from `counted`.
+        #[allow(clippy::too_many_arguments)] // The operands of one mix.
+        pub fn encode_up_counted(
+            &self, command: &mut Command, mix: &MixWeights, streams: &View, scratch: &Scratch, mixed: Rows<'_>, counts: &View, rows: usize,
+        ) {
+            self.kernel(Half::Up, mix.up_shape, rows).encode_up(command, mix, streams, scratch, mixed, Some(counts), rows);
         }
 
         fn kernel(&self, half: Half, shape: Shape, rows: usize) -> &Kernel {

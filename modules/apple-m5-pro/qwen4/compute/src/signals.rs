@@ -44,6 +44,12 @@ mod device {
             &self.view
         }
 
+        /// Expects `rows` rows whose kernels count each one apart.
+        pub fn expect_rows(&self, rows: usize) -> &View {
+            self.wanted.fetch_add((rows * COUNTED) as u32, Ordering::Relaxed);
+            &self.view
+        }
+
         pub fn wanted(&self) -> u32 {
             self.wanted.load(Ordering::Relaxed)
         }
@@ -60,15 +66,22 @@ mod device {
         pub inputs: Count,
         /// The product of `ssm_beta_alpha`.
         pub gates: Count,
+        /// The rows that a mix leaves.
+        pub mixed: Count,
+        /// What the output product of a mixer reads.
+        pub gated: Count,
     }
 
     impl Signals {
         pub fn new(device: &Device) -> io::Result<Self> {
-            let words = device.buffer((3 + 16 + 96) * WORD)?;
+            let words = device.buffer((3 + 16 + 96 + 16 + 32) * WORD)?;
             let count = |first: usize, words_of: usize| {
                 io::Result::Ok(Count { view: words.view(first * WORD, words_of * WORD)?, wanted: AtomicU32::new(0) })
             };
-            Ok(Self { gates: count(2, 1)?, streams: count(3, 16)?, inputs: count(19, 96)?, whole: words.whole(), words })
+            Ok(Self {
+                gates: count(2, 1)?, streams: count(3, 16)?, inputs: count(19, 96)?, mixed: count(115, 16)?, gated: count(131, 32)?,
+                whole: words.whole(), words,
+            })
         }
 
         pub fn whole(&self) -> &View {
@@ -78,7 +91,7 @@ mod device {
         /// Starts the counts of a pass. No command may use them.
         pub fn reset(&self) {
             self.words.whole().words().iter().for_each(|word| word.store(0, Ordering::Relaxed));
-            [&self.streams, &self.inputs, &self.gates].into_iter().for_each(|count| count.wanted.store(0, Ordering::Relaxed));
+            [&self.streams, &self.inputs, &self.gates, &self.mixed, &self.gated].into_iter().for_each(|count| count.wanted.store(0, Ordering::Relaxed));
         }
 
         /// Whether a dispatch gave up its wait. The rows of the pass are then wrong.

@@ -14,14 +14,22 @@ using namespace metal;
 //   ROWS         the most rows of a pass, 8 or 16
 //   SIMD_GROUPS  of a group, 4 or 8. More need groups that not every Mac allows
 //   ROUNDED      1 stores the output rows in BF16. Everything else stays in f32
-//   SIGNALS      1 starts a head once its own inputs are there, beside the products
-//                that give them. signals.metal defines it and comes first
+//   FOLLOWS      1 starts a head once its own inputs are there, beside the products
+//                that give them
+//   COUNTS       1 counts the output columns that a head has finished
+//                These two need signals.metal before this source
 #ifndef ROUNDED
 #define ROUNDED 0
 #endif
 #ifndef SIGNALS
 #define SIGNALS 0
 #define COHERENT
+#endif
+#ifndef FOLLOWS
+#define FOLLOWS 0
+#endif
+#ifndef COUNTS
+#define COUNTS 0
 #endif
 
 constant constexpr uint HEAD = 128, HEADS = 32, KEY_HEADS = 16, WAITING = 16, PLACES = 32;
@@ -38,7 +46,7 @@ struct Step {
 };
 
 #if SIGNALS
-// A step beside its products, with the columns of each count to wait for.
+// A step that overlaps with others, with the columns of each count to wait for.
 struct Beside {
     Step step;
     uint inputs, gates, polls;
@@ -114,9 +122,10 @@ inline void keep(device float *values, float4 x) { *(device float4 *)values = x;
 
 #if ROUNDED
 typedef bfloat Output;
-inline void keep(device bfloat *values, float4 x) { *(device bfloat4 *)values = bfloat4(x); }
+inline void give(device COHERENT bfloat *values, float4 x) { *(device COHERENT bfloat4 *)values = bfloat4(x); }
 #else
 typedef float Output;
+inline void give(device COHERENT float *values, float4 x) { *(device COHERENT float4 *)values = x; }
 #endif
 
 // Four taps over four channels of the raw rows, the oldest first, and silu.
@@ -144,7 +153,7 @@ kernel void lwie_recurrent_step(device float *states [[buffer(0)]],
                                 device const float *a [[buffer(5)]],
                                 device const float *bias [[buffer(6)]],
                                 device const float *norm [[buffer(7)]],
-                                device Output *output [[buffer(8)]],
+                                device COHERENT Output *output [[buffer(8)]],
 #if SIGNALS
                                 device Counts &counts [[buffer(9)]],
                                 constant Beside &beside [[buffer(10)]],
@@ -172,6 +181,8 @@ kernel void lwie_recurrent_step(device float *states [[buffer(0)]],
     const bool tapes_keys = head < KEY_HEADS;
 #if SIGNALS
     constant Step &step = beside.step;
+#endif
+#if FOLLOWS
     if (simd == 0 && lane == 0) {
         // The query, the key, the value and the output gate.
         const uint4 of = uint4(key_head, KEY_HEADS + key_head, 2 * KEY_HEADS + head, 2 * KEY_HEADS + HEADS + head);
@@ -313,6 +324,9 @@ kernel void lwie_recurrent_step(device float *states [[buffer(0)]],
         const float4 x = float4(line[0], line[1], line[2], line[3]) * ROOT;
         const float scale = precise::rsqrt(simd_sum(dot(x, x)) / float(HEAD) + EPSILON);
         const float4 gate = sigmoid(load_input(projected + row * PROJECTED + RAW + head * HEAD + at));
-        keep(output + row * VALUES + head * HEAD + at, x * scale * load(norm + at) * gate);
+        give(output + row * VALUES + head * HEAD + at, x * scale * load(norm + at) * gate);
     }
+#if COUNTS
+    finish(counts.gated[head], HEAD, simd * 32 + lane);
+#endif
 }

@@ -11,9 +11,12 @@ pub fn run(engine: &mut Engine, text: &Text) -> io::Result<()> {
         ("again", one),
         ("early-mix", Form { early_mix: true, ..one }),
         ("early-state", Form { early_state: true, ..one }),
+        ("early-inputs", Form { early_inputs: true, ..one }),
+        ("early-output", Form { early_output: true, ..one }),
+        ("same-bits", Form { early_state: true, early_inputs: true, early_output: true, settle_beside: true, ..one }),
         ("both", Form { early_mix: true, early_state: true, ..one }),
         ("settle-beside", Form { settle_beside: true, ..one }),
-        ("all", Form { early_mix: true, early_state: true, settle_beside: true, ..one }),
+        ("all", Form { early_mix: true, early_state: true, early_inputs: true, early_output: true, settle_beside: true, ..one }),
     ];
     for rows in [1, 2, 4, 8] {
         compare(engine, text, rows, &arms)?;

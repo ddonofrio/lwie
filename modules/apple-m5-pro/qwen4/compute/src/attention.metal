@@ -7,6 +7,8 @@ using namespace metal;
 //   ZEROS    1 writes zeros instead of the attended rows, for the test of the stage check
 //   QUERIES  query heads that one group of `lwie_attention` computes, 1 or 2
 //   ROUNDED  1 stores the attended rows in BF16, the only rows that change
+//   SIGNALS  1 counts the columns of the attended rows that `lwie_attention` has
+//            finished. signals.metal defines it and comes first
 //   SIMDS    SIMD groups in such a group, 8, 16 or 32
 #ifndef ZEROS
 #define ZEROS 0
@@ -19,6 +21,15 @@ using namespace metal;
 #endif
 #ifndef SIMDS
 #define SIMDS 32
+#endif
+#ifndef SIGNALS
+#define SIGNALS 0
+#define COHERENT
+#endif
+#if SIGNALS
+#define ATTEND_CONSTANTS 5
+#else
+#define ATTEND_CONSTANTS 4
 #endif
 
 // Stored codes have to equal those of the scalar reference. So attention.rs
@@ -214,8 +225,11 @@ typedef float Attended;
 kernel void lwie_attention(device const uchar *extent [[buffer(0)]],
                            device const float *queries [[buffer(1)]],
                            device const float *queries_in [[buffer(2)]],
-                           device Attended *output [[buffer(3)]],
-                           constant uint *constants [[buffer(4)]],
+                           device COHERENT Attended *output [[buffer(3)]],
+#if SIGNALS
+                           device atomic_uint *counts [[buffer(4)]],
+#endif
+                           constant uint *constants [[buffer(ATTEND_CONSTANTS)]],
                            uint group [[threadgroup_position_in_grid]],
                            uint thread_index [[thread_index_in_threadgroup]],
                            uint simd [[simdgroup_index_in_threadgroup]],
@@ -344,6 +358,11 @@ kernel void lwie_attention(device const uchar *extent [[buffer(0)]],
             output[index * HEAD + dimension] = Attended(ZEROS ? 0.0f : value / all / (1.0f + exp(-gate)));
         }
     }
+#if SIGNALS
+    // The columns of a head are in several counts, and each row adds to them.
+    for (uint i = 0; i < QUERIES * HEAD / COUNTED; ++i)
+        finish(counts[head * (HEAD / COUNTED) + i], COUNTED, thread_index);
+#endif
 }
 
 // Makes the first rows of a path committed tokens, in every attention block. The

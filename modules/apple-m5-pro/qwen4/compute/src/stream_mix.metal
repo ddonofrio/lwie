@@ -11,6 +11,8 @@
 //   MATRIX, SIMDS, PARTS and AHEAD (0 or 1) are as in dense_product.metal
 //   SPREAD  1 gives a part every n-th run of its stream, 0 consecutive runs
 //   ROUNDED 1 the second kernel stores the mixed row in BF16. All other rows stay in f32
+//   COUNTS  1 counts the columns of the mixed row that the second half has finished.
+//             signals.metal comes first then
 //   NORMED  1 reads rows that a kernel has normed already, for a comparison
 //   LATE    0 every group of the first kernel sums the squares of all the streams
 //             and applies the scales
@@ -263,6 +265,11 @@ kernel void lwie_mix_down(device const uchar *matrix [[buffer(0)]],
 #endif
 
 #ifdef MIX_UP
+#if COUNTS
+#define MIX_SHAPE_BUFFER 8
+#else
+#define MIX_SHAPE_BUFFER 7
+#endif
 #if ROUNDED
 inline Value as_value(float x) { return as_type<ushort>(bfloat(x)); }
 #else
@@ -320,9 +327,12 @@ kernel void lwie_mix_up(device const uchar *matrix [[buffer(0)]],
                         device const float *streams [[buffer(2)]],
                         device const float *norm [[buffer(3)]],
                         device const float *scales_in [[buffer(4)]],
-                        device Value *output [[buffer(5)]],
+                        device COHERENT Value *output [[buffer(5)]],
                         device float *weights [[buffer(6)]],
-                        constant Shape &shape [[buffer(7)]],
+#if COUNTS
+                        device atomic_uint *counts [[buffer(7)]],
+#endif
+                        constant Shape &shape [[buffer(MIX_SHAPE_BUFFER)]],
                         uint group [[threadgroup_position_in_grid]],
                         uint simd [[simdgroup_index_in_threadgroup]],
                         uint lane [[thread_index_in_simdgroup]]) {
@@ -356,6 +366,9 @@ kernel void lwie_mix_up(device const uchar *matrix [[buffer(0)]],
         }
         output[row * shape.output_stride + column] = as_value(sum / STREAMS);
     }
+#if COUNTS
+    finish(counts[group * 32 / COUNTED], 32, simd * 32 + lane);
+#endif
 }
 #else
 // The four lanes of a quad compute one value of the mixed row, a stream each.
@@ -364,9 +377,12 @@ kernel void lwie_mix_up(device const uchar *matrix [[buffer(0)]],
                         device const float *streams [[buffer(2)]],
                         device const float *norm [[buffer(3)]],
                         device const float *scales_in [[buffer(4)]],
-                        device Value *output [[buffer(5)]],
+                        device COHERENT Value *output [[buffer(5)]],
                         device float *weights [[buffer(6)]],
-                        constant Shape &shape [[buffer(7)]],
+#if COUNTS
+                        device atomic_uint *counts [[buffer(7)]],
+#endif
+                        constant Shape &shape [[buffer(MIX_SHAPE_BUFFER)]],
                         uint group [[threadgroup_position_in_grid]],
                         uint quad [[quadgroup_index_in_threadgroup]],
                         uint stream [[thread_index_in_quadgroup]]) {
@@ -410,6 +426,9 @@ kernel void lwie_mix_up(device const uchar *matrix [[buffer(0)]],
         const float sum = quad_sum(gated(streams, norm, scales_in, r, stream, column, total[r]));
         if (stream == 0) output[r * shape.output_stride + column] = as_value(sum / STREAMS);
     }
+#if COUNTS
+    finish(counts[column / COUNTED], THREADS / STREAMS, quad * STREAMS + stream);
+#endif
 }
 #endif
 #endif

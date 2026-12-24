@@ -195,10 +195,12 @@ mod device {
                 for (name, form, same) in [
                     ("early state", Form { early_state: true, ..plain }, true),
                     ("state settled beside", Form { settle_beside: true, ..plain }, true),
-                    ("both", Form { early_state: true, settle_beside: true, ..plain }, true),
+                    ("early inputs", Form { early_inputs: true, ..plain }, true),
+                    ("early output", Form { early_output: true, ..plain }, true),
+                    ("every form that keeps the bits", Form { early_state: true, early_inputs: true, early_output: true, settle_beside: true, ..plain }, true),
                     ("early mixes", Form { early_mix: true, ..plain }, false),
-                    ("all", Form { early_mix: true, early_state: true, settle_beside: true, ..plain }, false),
-                    ("all, in parts", Form { early_mix: true, early_state: true, settle_beside: true, apart: true, ..plain }, false),
+                    ("all", Form { early_mix: true, early_state: true, early_inputs: true, early_output: true, settle_beside: true, ..plain }, false),
+                    ("all, in parts", Form { early_mix: true, early_state: true, early_inputs: true, early_output: true, settle_beside: true, apart: true, ..plain }, false),
                 ] {
                     engine.form = form;
                     let found = read_noting(&mut engine, &TEXT);

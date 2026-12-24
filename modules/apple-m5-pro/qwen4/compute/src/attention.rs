@@ -102,6 +102,7 @@ pub use device::{Cache, Kernels, Norms, Products, Read, Step, SOURCE};
 
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 mod device {
+    use crate::signals::{Count, SOURCE as SIGNALS};
     use super::{Rows, ATTENDED, BLOCKS, INDEX_WIDTH, KEY_WIDTH, OUTPUT_WIDTH, QUERY_WIDTH, REGION_BYTES, ROWS};
     use crate::memory::{extent_bytes, EXTENT_TOKENS};
     use crate::metal::{Buffer, Command, Device, Pipeline, View};
@@ -275,6 +276,7 @@ mod device {
         simds: i64,
         /// Bytes of a value of an attended row.
         value: usize,
+        counted: bool,
     }
 
     impl Kernels {
@@ -286,12 +288,22 @@ mod device {
         /// the largest group that the GPU can run: 32 SIMD groups on an M5 Pro, fewer
         /// where a thread has fewer registers. A given `SIMDS` is the only one tried.
         pub fn compile(device: &Device, macros: &[(&str, i64)]) -> io::Result<Self> {
+            Self::build(device, macros, false)
+        }
+
+        /// As `new`, and `attend` counts the columns that it finishes.
+        pub fn counted(device: &Device) -> io::Result<Self> {
+            Self::build(device, &[], true)
+        }
+
+        fn build(device: &Device, macros: &[(&str, i64)], counted: bool) -> io::Result<Self> {
+            let source = if counted { &format!("{SIGNALS}{SOURCE}") } else { SOURCE };
             let value = |name| macros.iter().find(|(known, _)| *known == name).map(|(_, value)| *value);
             let attend = |simds: i64| {
                 let mut macros: Vec<_> = macros.iter().copied().filter(|(name, _)| *name != "SIMDS").collect();
                 macros.push(("SIMDS", simds));
                 // Only the outputs of `attend` may add in another order.
-                device.library(SOURCE, &macros)?.pipeline("lwie_attention", 32 * simds as usize).map(|kernel| (kernel, simds))
+                device.library(source, &macros)?.pipeline("lwie_attention", 32 * simds as usize).map(|kernel| (kernel, simds))
             };
             let (attend, simds) = match value("SIMDS") {
                 Some(simds) => attend(simds)?,
@@ -305,6 +317,7 @@ mod device {
                 queries: value("QUERIES").unwrap_or(1) as usize,
                 simds,
                 value: if value("ROUNDED") == Some(1) { 2 } else { FLOAT },
+                counted,
             })
         }
 
@@ -334,6 +347,16 @@ mod device {
         /// `output` takes `OUTPUT_WIDTH` values for each row, of f32, or of BF16 with
         /// the macro `ROUNDED`.
         pub fn attend(&self, command: &mut Command, step: &Step<'_>, output: &View) {
+            self.encode_attend(command, step, output, None);
+        }
+
+        /// The same for kernels from `counted`.
+        pub fn attend_counted(&self, command: &mut Command, step: &Step<'_>, output: &View, counts: &Count) {
+            self.encode_attend(command, step, output, Some(counts.expect_rows(step.rows.count())));
+        }
+
+        fn encode_attend(&self, command: &mut Command, step: &Step<'_>, output: &View, counts: Option<&View>) {
+            assert_eq!(self.counted, counts.is_some(), "Only an attention that counts takes counts");
             let Step { cache, block, rows, products, queries } = *step;
             let count = rows.count();
             assert!(rows.longest() <= ATTENDED, "A row that sees {} tokens has to choose among them", rows.longest());
@@ -341,7 +364,7 @@ mod device {
             assert!(products.queries.length() >= count * QUERY_WIDTH * FLOAT);
             let [extent, _] = cache.around(rows.committed());
             command.dispatch(
-                &self.attend, &[&extent, queries, products.queries, output], &constants(block, rows),
+                &self.attend, &[&extent, queries, products.queries, output].into_iter().chain(counts).collect::<Vec<_>>(), &constants(block, rows),
                 count * HEADS as usize / self.queries,
             );
         }

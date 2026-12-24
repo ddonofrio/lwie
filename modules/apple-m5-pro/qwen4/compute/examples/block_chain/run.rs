@@ -141,7 +141,7 @@ fn mixes(clock: &mut Clock, mixes: &[MixWeights], streams: &[f32], rounds: usize
                         }
                         match half {
                             Half::Down => kernels[arm].encode_down(command, mix, &streams, &scratch, rows),
-                            Half::Up => kernels[arm].encode_up(command, mix, &streams, &scratch, Rows { view: &mixed, stride: WIDTH as usize }, rows),
+                            Half::Up => kernels[arm].encode_up(command, mix, &streams, &scratch, Rows { view: &mixed, stride: WIDTH as usize }, None, rows),
                         }
                     }
                 })?;

@@ -1,7 +1,7 @@
 //! The dense part of the blocks as a chain of dispatches.
 
 use lwie_qwen4_metal::dense::Weights;
-use lwie_qwen4_metal::dense_product::{DenseProducts, Rows, Shape, MOST_ROWS};
+use lwie_qwen4_metal::dense_product::{Beside, DenseProducts, Rows, Shape, Signal, MOST_ROWS};
 use lwie_qwen4_metal::early_mix::{Cut as Tiles, EarlyMix};
 use lwie_qwen4_metal::gguf::Tensor;
 use lwie_qwen4_metal::metal::{Command, Device, Pipeline, View};
@@ -164,7 +164,9 @@ impl Chain {
             blocks,
             output_mix: MixWeights::new(weights, &trunk.output_mix)?,
             products: DenseProducts::new(device, &shapes)?,
-            counted: DenseProducts::counted(device, &shapes.iter().copied().filter(|(_, add)| *add).collect::<Vec<_>>())?,
+            counted: DenseProducts::overlapping(
+                device, &shapes.iter().copied().filter(|(_, add)| *add).collect::<Vec<_>>(), Signal { counts: true, follows: false },
+            )?,
             early: early.iter().map(|cut| EarlyMix::with(device, cut)).collect::<io::Result<_>>()?,
             signals: Signals::new(device)?,
             lost: Cell::new(0),
@@ -306,7 +308,7 @@ impl<'a> Pass<'a> {
         if let Cut::Early { .. } = self.cut {
             let input = Rows { view: input, stride: matrix.shape.inputs };
             let counts = chain.signals.streams.expect(matrix.shape.outputs);
-            chain.counted.encode_add_counted(self.command, matrix.shape, &matrix.view, input, streams, &scratch.weights, counts, self.rows);
+            chain.counted.encode_add_beside(self.command, matrix.shape, &matrix.view, input, streams, &scratch.weights, Beside { counts: Some(counts), after: None }, self.rows);
             self.dispatches += 1;
             self.adding = true;
             return;

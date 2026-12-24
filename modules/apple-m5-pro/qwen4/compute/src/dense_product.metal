@@ -31,8 +31,10 @@ using namespace metal;
 //            threadgroup memory
 //   ADD      1 adds each output into the four streams of its row, times the
 //            weight of the stream, 0 stores it
-//   SIGNALS  1 counts the finished outputs for a dispatch that starts beside this
-//            one. signals.metal defines it and comes first
+//   COUNTS   1 counts the finished outputs for a dispatch that starts beside this one
+//   FOLLOWS  1 starts beside the dispatch that writes its rows. Each SIMD group waits
+//            for the inputs of a run before it reads them, so the sums keep their order
+//            These two need signals.metal before this source
 #ifndef FORMAT
 #define FORMAT 2
 #endif
@@ -79,10 +81,51 @@ using namespace metal;
 #define SIGNALS 0
 #define COHERENT
 #endif
-#if SIGNALS
+#ifndef COUNTS
+#define COUNTS 0
+#endif
+#ifndef FOLLOWS
+#define FOLLOWS 0
+#endif
+#if (COUNTS || FOLLOWS) && !SIGNALS
+#error "The counts are in signals.metal"
+#endif
+#if FOLLOWS && (DIRECT || AHEAD == 3)
+#error "A product that starts early loads each run once it is there"
+#endif
+
+#if FOLLOWS
+#define INPUT COHERENT
+#else
+#define INPUT
+#endif
+// The counts take the places before the shape.
+#if COUNTS && FOLLOWS
+#define READY_BUFFER 5
+#define SIGNALS_BUFFER 6
+#define SHAPE_BUFFER 7
+#elif FOLLOWS
+#define READY_BUFFER 4
+#define SIGNALS_BUFFER 5
+#define SHAPE_BUFFER 6
+#elif COUNTS
 #define SHAPE_BUFFER 5
 #else
 #define SHAPE_BUFFER 4
+#endif
+#if COUNTS
+#define COUNTS_ARGUMENT device atomic_uint *counts [[buffer(4)]],
+#else
+#define COUNTS_ARGUMENT
+#endif
+#if FOLLOWS
+#define FOLLOWS_ARGUMENTS \
+    device atomic_uint *ready [[buffer(READY_BUFFER)]], \
+    device Counts &signals [[buffer(SIGNALS_BUFFER)]],
+#define AWAIT(run) \
+    await(seen, (run) * RUN, OUTPUTS % 32 == 0, ready, shape.inputs, shape.wanted, shape.polls, signals, lane)
+#else
+#define FOLLOWS_ARGUMENTS
 #endif
 
 #define FLOATS (FORMAT <= 1)
@@ -110,6 +153,9 @@ constant constexpr uint STREAMS = 4;
 struct Shape {
     uint inputs, outputs, rows;
     uint input_stride, output_stride;  // values between two rows
+#if FOLLOWS
+    uint wanted, polls;                // of each count of the inputs
+#endif
 };
 
 // ---- weights ----
@@ -317,12 +363,12 @@ inline float4 weight(Place at, uint w) {
 
 #if ROUNDED
 typedef ushort Value;
-inline float4 row_values(device const Value *row, uint w) {
-    return as_type<float4>(uint4(((device const ushort4 *)row)[w]) << 16);
+inline float4 row_values(device INPUT const Value *row, uint w) {
+    return as_type<float4>(uint4(((device INPUT const ushort4 *)row)[w]) << 16);
 }
 #else
 typedef float Value;
-inline float4 row_values(device const Value *row, uint w) { return ((device const float4 *)row)[w]; }
+inline float4 row_values(device INPUT const Value *row, uint w) { return ((device INPUT const float4 *)row)[w]; }
 #endif
 
 #if AHEAD == 3
@@ -357,7 +403,7 @@ inline void fold(threadgroup const Partial *partial, device COHERENT float *outp
     }
 }
 
-#if SIGNALS
+#if COUNTS
 // The host checks that the outputs of a group share a count.
 inline void count_outputs(device atomic_uint *counts, constant Shape &shape, uint group, uint thread_index) {
     const uint first = group * OUTPUTS;
@@ -385,32 +431,37 @@ inline Span runs_of(uint part, uint inputs) {
 constant constexpr uint MOST_GROUPS = 64;
 typedef float RowSums[ROWS][MOST_GROUPS];
 
-inline void sum_rows(device const Value *input, constant Shape &shape, threadgroup RowSums &sums, uint thread_index) {
+inline float sum_of(device INPUT const Value *values) {
+    float4 sum = 0.0f;
+#pragma unroll
+    for (uint w = 0; w < 8; ++w) sum += row_values(values, w);
+    return across(sum);
+}
+
+inline void sum_rows(device INPUT const Value *input, constant Shape &shape, threadgroup RowSums &sums, uint thread_index) {
     const uint groups = shape.inputs / 32;
     for (uint i = thread_index; i < shape.rows * groups; i += THREADS) {
-        device const Value *values = input + i / groups * shape.input_stride + i % groups * 32;
-        float4 sum = 0.0f;
-#pragma unroll
-        for (uint w = 0; w < 8; ++w) sum += row_values(values, w);
-        sums[i / groups][i % groups] = across(sum);
+        sums[i / groups][i % groups] = sum_of(input + i / groups * shape.input_stride + i % groups * 32);
     }
     threadgroup_barrier(mem_flags::mem_threadgroup);
 }
 
 kernel void lwie_dense(device const uchar *matrix [[buffer(0)]],
-                       device const Value *input [[buffer(1)]],
+                       device INPUT const Value *input [[buffer(1)]],
                        device COHERENT float *output [[buffer(2)]],
                        device const float *weights [[buffer(3)]],
-#if SIGNALS
-                       device atomic_uint *counts [[buffer(4)]],
-#endif
+                       COUNTS_ARGUMENT
+                       FOLLOWS_ARGUMENTS
                        constant Shape &shape [[buffer(SHAPE_BUFFER)]],
                        uint group [[threadgroup_position_in_grid]],
+#if FOLLOWS
+                       uint lane [[thread_index_in_simdgroup]],
+#endif
                        uint thread_index [[thread_index_in_threadgroup]]) {
 #if PARTS > 1
     threadgroup Partial partial[PARTS];
 #endif
-#if FORMAT == 3
+#if FORMAT == 3 && !FOLLOWS
     threadgroup RowSums sums;
     sum_rows(input, shape, sums, thread_index);
 #endif
@@ -432,7 +483,13 @@ kernel void lwie_dense(device const uchar *matrix [[buffer(0)]],
 #if AHEAD == 2
     Stored next = stored_run(place(matrix, shape, stored, runs.first), runs.first);
 #endif
+#if FOLLOWS
+    uint seen = 0;
+#endif
     for (uint run = runs.first; run < runs.last; run += runs.step) {
+#if FOLLOWS
+        AWAIT(run);
+#endif
 #if AHEAD == 2
         const Stored at = next;
         if (run + runs.step < runs.last) next = stored_run(place(matrix, shape, stored, run + runs.step), run + runs.step);
@@ -457,7 +514,7 @@ kernel void lwie_dense(device const uchar *matrix [[buffer(0)]],
 #if AHEAD == 3
             threadgroup const float4 *row = held[r] + run * WORDS;
 #else
-            device const Value *row = input + r * shape.input_stride + run * RUN;
+            device INPUT const Value *row = input + r * shape.input_stride + run * RUN;
 #endif
 #pragma unroll
             for (uint g = 0; g < GROUPS; ++g) {
@@ -470,7 +527,9 @@ kernel void lwie_dense(device const uchar *matrix [[buffer(0)]],
 #else
                 total[r] += across(sum) * scaled.scale[g];
 #endif
-#if FORMAT == 3
+#if FORMAT == 3 && FOLLOWS
+                total[r] -= scaled.minimum[g] * sum_of(row + g * 32);
+#elif FORMAT == 3
                 total[r] -= scaled.minimum[g] * sums[r][run * 2 + g];
 #endif
             }
@@ -484,7 +543,7 @@ kernel void lwie_dense(device const uchar *matrix [[buffer(0)]],
 #pragma unroll
     for (uint r = 0; r < ROWS; ++r) store(output, weights, shape, r, column, total[r]);
 #endif
-#if SIGNALS
+#if COUNTS
     count_outputs(counts, shape, group, thread_index);
 #endif
 }
@@ -518,12 +577,11 @@ constant constexpr auto MATMUL =
     matmul2d_descriptor(TILE_ROWS, 32, STEP, false, true, false, matmul2d_descriptor::mode::multiply_accumulate);
 
 kernel void lwie_dense(device const uchar *matrix [[buffer(0)]],
-                       device const Value *input [[buffer(1)]],
+                       device INPUT const Value *input [[buffer(1)]],
                        device COHERENT float *output [[buffer(2)]],
                        device const float *weights [[buffer(3)]],
-#if SIGNALS
-                       device atomic_uint *counts [[buffer(4)]],
-#endif
+                       COUNTS_ARGUMENT
+                       FOLLOWS_ARGUMENTS
                        constant Shape &shape [[buffer(SHAPE_BUFFER)]],
                        uint group [[threadgroup_position_in_grid]],
                        uint simd [[simdgroup_index_in_threadgroup]],
@@ -549,10 +607,16 @@ kernel void lwie_dense(device const uchar *matrix [[buffer(0)]],
     // Runs that follow each other in the part.
     constexpr uint together = BLOCKS ? 4 : 1;
     const Span runs = runs_of(part, shape.inputs / together);
+#if FOLLOWS
+    uint seen = 0;
+#endif
     for (uint start = runs.first; start < runs.last; start += runs.step)
 #pragma unroll
     for (uint next = 0; next < together; ++next) {
         const uint run = start * together + next;
+#if FOLLOWS
+        AWAIT(run);
+#endif
         half4 values[STEPS][4];
 #pragma unroll
         for (uint j = 0; j < 4; ++j) {
@@ -612,7 +676,7 @@ kernel void lwie_dense(device const uchar *matrix [[buffer(0)]],
 #if PARTS > 1
     fold(partial, output, weights, shape, group, simd * 32 + lane);
 #endif
-#if SIGNALS
+#if COUNTS
     count_outputs(counts, shape, group, simd * 32 + lane);
 #endif
 }
