@@ -11,6 +11,7 @@ STORE = 'runtime/model/ExpertStore.cpp'
 # Splash 1.9.1 has no option for the read-ahead of a decode step. These lines, for a separate copy, read
 # a guess ahead only if its router score leads the best score that its row leaves out by at least
 # LWIE_READ_AHEAD_LEAD. `inf` reads nothing ahead. Without the variable the store does what Splash does.
+# LWIE_READ_AHEAD_DEPTH is the number of guesses that a block reads, 1 in Splash.
 # LWIE_EXPERT_FILE_CACHE turns on the server's --expert-file-cache, which the profiling tool lacks.
 GATE = '''        static const float lwieLeast = [] {
           const char *value = std::getenv("LWIE_READ_AHEAD_LEAD");
@@ -33,9 +34,16 @@ GATE = '''        static const float lwieLeast = [] {
           if (lead < lwieLeast) break;
         }
 '''
+DEPTH = '''        static const size_t lwieDepth = [] {
+          const char *value = std::getenv("LWIE_READ_AHEAD_DEPTH");
+          return value ? std::strtoul(value, nullptr, 10) : 1UL;
+        }();
+        if (loadUse == LoadUse::Decode && experts.size() >= lwieDepth) break;
+'''
 EDITS = [('#include <atomic>\n', '#include <atomic>\n#include <cmath>\n#include <cstdlib>\n'),
          ('        experts.push_back(expert);\n        // Further guesses compete',
           GATE + '        experts.push_back(expert);\n        // Further guesses compete'),
+         ('        if (loadUse == LoadUse::Decode) break;\n', DEPTH),
          ('  if (options.fileCache) impl.openDecodeFiles();',
           '  if (options.fileCache || std::getenv("LWIE_EXPERT_FILE_CACHE")) impl.openDecodeFiles();')]
 
