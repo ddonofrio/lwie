@@ -10,7 +10,7 @@ LWIE, pronounced *Louie*, is a native inference engine specialized for each comb
 
 During prompt processing, a block of tokens shares the cost of staging the weights. During generation, the module keeps state on the GPU and combines operations to reduce memory traffic. See [how Qwen3.5 runs on Apple M5 Pro](docs/architecture/qwen35-metal.md) for the execution paths, trade-offs and evidence.
 
-**Development · 0.5.3-alpha.** [Build, install and verify LWIE on a Mac](docs/install.md). Try the [Rust SDK](sdk/README.md) on Apple M5 Pro. Explore the [design](docs/README.md) or the [contributor guide](DEVELOPMENT.md).
+**Development · 0.6.1-alpha.** [Build, install and verify LWIE on a Mac](docs/install.md). Try the [Rust SDK](sdk/README.md) on Apple M5 Pro. Explore the [design](docs/README.md) or the [contributor guide](DEVELOPMENT.md).
 
 ## Performance
 
@@ -23,6 +23,8 @@ The charts compare [LWIE 0.5.0-alpha at c079d8cc](https://github.com/ddonofrio/l
 ### Prefill speed
 
 Prefill measures how many input tokens the engine processes per second. The timer ends at synchronized logits in llama.cpp and at fused greedy selection in LWIE.
+
+**The two engines ran on different days.** In the [control runs](benchmarks/results/omnicoder-m5-pro-v3/report.md#control-points), the machine processed prompts up to 10.7% faster than on the day of the llama.cpp values. Part of LWIE's lead here may come from that.
 
 ![Prefill speed with MTP off. At 110K, LWIE 0.5.0-alpha reached 945.58 tokens/s and llama.cpp reached 555.23 tokens/s.](benchmarks/results/omnicoder-m5-pro-v3/data/results/figures/first/04-single-request-prefill-mtp-off.png)
 
@@ -47,6 +49,8 @@ MTP on · [CSV](benchmarks/results/omnicoder-m5-pro-v3/data/results/figures/firs
 ### Full-request speedup
 
 Both charts use **stock llama.cpp with MTP off as 1×** at each prompt length. Divide that reference time by each engine's full request time. At 110K with MTP on, LWIE took 147.773 s and llama.cpp took 243.484 s.
+
+**The two engines ran on different days.** In the [control runs](benchmarks/results/omnicoder-m5-pro-v3/report.md#control-points), the machine processed requests in up to 6.5% less time than on the day of the llama.cpp values. Part of LWIE's lead here may come from that.
 
 ![Full-request speedup with MTP off. At 110K, LWIE 0.5.0-alpha reached 1.54× and llama.cpp reached 1.00×.](benchmarks/results/omnicoder-m5-pro-v3/data/results/figures/first/03-full-request-speedup-mtp-off.png)
 

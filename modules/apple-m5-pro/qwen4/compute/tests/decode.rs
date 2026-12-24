@@ -1,11 +1,7 @@
 //! Compares the scalar decoders with fixtures from llama.cpp's reference decoders.
 //! `fixtures/decode/generate.c` writes the files and states the pinned revision.
 
-// The decoders use only the standard library, so this test includes them by path.
-#[path = "../src/decode.rs"]
-mod decode;
-
-use decode::Format;
+use lwie_qwen4_metal::decode::Format;
 use std::io::ErrorKind;
 
 // FNV-1a digests of all 65,536 decoded patterns, printed by the generator.
@@ -42,7 +38,7 @@ const FIXTURES: [Fixture; 9] = [
 
 impl Fixture {
     fn expected(&self) -> Vec<u32> {
-        self.values.chunks_exact(4).map(|b| u32::from_le_bytes(b.try_into().unwrap())).collect()
+        self.values.as_chunks::<4>().0.iter().map(|b| u32::from_le_bytes(*b)).collect()
     }
 }
 

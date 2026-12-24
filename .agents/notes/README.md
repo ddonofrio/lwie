@@ -86,3 +86,4 @@ Add the note and its index entry with the change. Preserve previous decisions an
 - [Run prompts and short outputs as plain steps with a head loaded](2026-12-23-mtp-review.md)
 - [State the block counts and memory conditions of the second benchmark study](2026-12-24-benchmark-study-conditions.md)
 - [Publish the second benchmark study, its control points and the repeat schedule](2026-12-24-benchmark-control-points.md)
+- [Create the Qwen4 module with its reader and binder, which match all 912 tensors of the real file](2026-12-24-qwen4-module-base.md)

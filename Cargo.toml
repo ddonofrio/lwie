@@ -1,10 +1,10 @@
 [workspace]
 resolver = "2"
-members = ["cli", "scripts/fixture", "daemon", "control", "sdk", "module-api", "modules/apple-m5-pro/qwen3.5/plugin"]
-exclude = ["modules/apple-m5-pro/qwen3.5/compute"]
+members = ["cli", "scripts/fixture", "daemon", "control", "sdk", "module-api", "modules/apple-m5-pro/qwen3.5/plugin", "modules/apple-m5-pro/qwen4/plugin"]
+exclude = ["modules/apple-m5-pro/qwen3.5/compute", "modules/apple-m5-pro/qwen4/compute"]
 
 [workspace.package]
-version = "0.5.3-alpha"
+version = "0.6.1-alpha"
 edition = "2021"
 license = "AGPL-3.0-only"
 publish = false

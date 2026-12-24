@@ -2,7 +2,7 @@
 
 Run `./scripts/check` from the repository root. See the [development guide](DEVELOPMENT.md) to add a check.
 
-- [check](check) runs the common checks locally, before a push and in CI.
+- [check](check) runs the common checks locally, before a push and in CI. It includes the [Qwen4 compute library](../modules/apple-m5-pro/qwen4/compute/DEVELOPMENT.md) on every system, and the Qwen3.5 one on macOS.
 - [check_docs.py](check_docs.py) checks tracked guides, relative links, heading anchors, module guides, the root README as the GitHub homepage, Markdown whitespace, the note index and the investigation journal, where each entry needs an index link and one status line. The staged mode also verifies the change record.
 - [stage_profile.py](stage_profile.py) turns the engine's stage profiles into read rates and shares for the [Splash baseline](../modules/splash/baseline.md#commands). [test_stage_profile.py](test_stage_profile.py) covers it with synthetic logs.
 - [test_docs.py](test_docs.py) uses small in-memory trees to exercise broken and valid links.

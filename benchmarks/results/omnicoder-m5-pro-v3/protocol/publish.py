@@ -360,8 +360,15 @@ def front(root, where="benchmarks/results/omnicoder-m5-pro-v3"):
         "generation_tps": "Generation starts at the first output token. Each response contributes 1,023 intervals between tokens.",
         "speedup": f"Both charts use **stock llama.cpp with MTP off as 1×** at each prompt length. Divide that reference time by each engine's full request time. At 110K with MTP on, LWIE took {seconds(CANDIDATE + '-mtp', SWEEP[-1])} s and llama.cpp took {seconds(STOCK + '-mtp', SWEEP[-1])} s.",
     }
+    moved = {c["metric"] for c in summary["controls"] if not c["passed"]}
+    source = {"prefill_tps": "prefill_tps", "speedup": "total_ns", "generation_tps": "generation_tps"}
     for title, stem, metric, section in FRONT:
         lines += [f"### {title}", "", notes[metric], ""]
+        if source[metric] in moved:
+            most = max((c["change"] for c in summary["controls"] if c["metric"] == source[metric]), key=abs)
+            effect = f"prompts up to {most:.1%} faster" if most > 0 else f"requests in up to {-most:.1%} less time"
+            lines += [f"**The two engines ran on different days.** In the [control runs]({rep}#control-points), the machine "
+                      f"processed {effect} than on the day of the llama.cpp values. Part of LWIE's lead here may come from that.", ""]
         for name in ("off", "on"):
             output = f"{stem}-mtp-{name}"
             _, chosen, _ = largest(points(root, "first", output))
