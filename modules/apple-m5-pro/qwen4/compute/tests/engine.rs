@@ -120,6 +120,7 @@ mod device {
             assert!(read(&mut engine, &TEXT) == first, "{name} differs");
         }
 
+        a_step_has_few_dispatches(&mut engine);
         parts_name_each_command(&mut engine);
         an_unknown_token_leaves_the_session_as_it_was(&mut engine);
     }
@@ -135,6 +136,16 @@ mod device {
         let held = device.allocated() - weights - store - extent_bytes();
         println!("The buffers hold {held} bytes, and the plan {planned}");
         assert!(held <= planned && held * 20 >= planned * 19, "{held} bytes are not within 5% below {planned}");
+    }
+
+    /// 11 dispatches for a recurrent block, 14 for one with attention, and 12 around them.
+    fn a_step_has_few_dispatches(engine: &mut Engine) {
+        engine.form = Form::default();
+        let mut session = engine.session().unwrap();
+        let stepped = engine.step(&mut session, TEXT[0]).unwrap();
+        if engine.experts().mechanism() == Mechanism::Spin {
+            assert_eq!(stepped.times.iter().map(|times| times.dispatches).collect::<Vec<_>>(), [3 * 11 + 14 + 12]);
+        }
     }
 
     fn parts_name_each_command(engine: &mut Engine) {
