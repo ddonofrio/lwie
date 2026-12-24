@@ -2,7 +2,7 @@
 
 [Back to the module](README.md) · [QWEN4-34](../../../.agents/investigations/qwen4-34.md) · [Issue #82](https://github.com/ddonofrio/lwie/issues/82)
 
-Every fourth block of the trunk has full attention, ten in all. This note covers how their keys and values are stored and the kernels that read them while a row attends to every token, up to 2,051 of them: 512 complete blocks of four tokens and the three after them. At 1,000 tokens the ten blocks take 0.25 ms at 1 to 4 rows and 0.28 ms at 8 ([times](#times)).
+Every fourth block of the trunk has full attention, ten in all. This note covers how their keys and values are stored and the kernels that read them. A row attends to every token up to 2,051 of them: 512 complete blocks of four tokens and the three after them. [Past that](#past-2051-tokens) it chooses 512 blocks, and **that has not been timed yet**. At 1,000 tokens the ten blocks take 0.25 ms at 1 to 4 rows and 0.28 ms at 8 ([times](#times)).
 
 ## A pass
 
@@ -13,7 +13,7 @@ Every fourth block of the trunk has full attention, ten in all. This note covers
 | Attend | `lwie_attention`, or `lwie_attention_units` with `lwie_attention_join` | The queries and the history | The gated rows of the 16 heads |
 | Output product, added into the streams | Issue #79 | The gated rows | The streams |
 
-The product of the index queries is needed only past 2,051 tokens, by issue #92.
+The product of the index queries is needed only past 2,051 tokens.
 
 `lwie_attention_keep` runs once for all ten blocks when the host knows which rows stay, in the draft command. It moves their keys and values to their positions, and keeps their index keys. A plain step needs it too, for the index keys. It moves nothing there.
 
@@ -58,7 +58,7 @@ The boundaries lie between the three histories that were timed, so they are not 
 2. The weights go to threadgroup memory, already multiplied by the scale of their value.
 3. Each lane sums eight tokens of every page for one dimension.
 
-It needs no dispatch that joins parts, but every group reads the history again. A GPU that refuses 1,024 threads for this kernel, as the virtual one of the CI does with its limit of 896, gets groups of 512 or 256.
+It needs no dispatch that joins parts, but every group reads the history again. A GPU that refuses 1,024 threads for this kernel, as the virtual one of the CI does with its limit of 896, gets groups of 512 or 256. The attention to every token and the one to chosen blocks take the same size, so a GPU that refuses it for either gets the smaller groups in both.
 
 **Matrix units.** A group of eight SIMD groups takes 16 queries of the same key head, from two rows of the pass, so they share one read of the history. It scores 256 tokens at a time straight from the stored int8 keys, keeps a running maximum for the softmax, and multiplies the weights by the int8 values. Several groups share a longer history, each with a part of it, and `lwie_attention_join` adds the parts in a dispatch of its own. There are enough parts for each to read its tokens at once, up to 8, and no more than 16 groups for a key head. That rule gives the fastest number of parts at every length and number of rows that was timed.
 
@@ -105,4 +105,44 @@ The kernel is the closer of the two, and its errors lean to no side. Safe math a
 
 **In the matrix units** queries and weights are in BF16. The root mean square of the errors has to stay within 5e-3, and each value within what that rounding can move it. On the real model it is at most 1.7e-3, and no value uses more than 8% of its own bound. A row of a tree in this form can differ from a plain step in registers by as much. The sum of the weights, which divides the result, is in f32, while the weights that multiply the values are rounded to BF16. So the two do not match exactly, and the bound allows for it.
 
-**Index keys are rounded.** The design stores them in BF16, and the reference scores blocks with f32 keys. The two can choose different blocks when scores are close. Issue #92 has to allow for it.
+**Index keys are rounded.** The design stores them in BF16, and the reference scores blocks with f32 keys. The two can choose different blocks when scores are close. The reference's mode `Int8Bf16` rounds them too, and the choice is compared with that mode.
+
+## Past 2,051 tokens
+
+[QWEN4-44](../../../.agents/investigations/qwen4-44.md) · [Issue #92](https://github.com/ddonofrio/lwie/issues/92)
+
+A pass takes this way when one of its rows sees more than 2,051 tokens.
+
+| Step of a block | Kernel | Waits for |
+| --- | --- | --- |
+| Store, as above | `lwie_attention_store` | The products |
+| Score: the positive part of query times key, summed over the four index heads | `lwie_choice_score` | The products. It runs beside the store |
+| Choose the best 512 complete blocks, the earlier one first among equals | `lwie_choice_select` | The scores |
+| Attend to them and to the tokens after the last complete block | `lwie_attention` with `CHOSEN` | The store and the choice |
+
+So a block has one more wait than in a short context. The scores need no step before them because each group norms and rotates the queries it uses, and one group pools the keys of the blocks that the pass itself completes. The store computes those keys again for the extents.
+
+**The scores have the bits of the reference.** Two scores that differ in their last bit can change places, so another order of sums can change the choice. The kernel keeps the 16 partial sums and rounds each product. One lane holds one key in registers and scores it for eight rows.
+
+**The choice counts, it does not sort.** A score is never negative, so its bits order as the scores do. One group of 1,024 threads, or fewer where the GPU refuses them, counts a row's scores in 4,096 bins, goes on inside the bin of the 512th score, and needs at most three turns. The list holds the blocks in the order of the text.
+
+**The attention counts places in the list, not positions.** So a row whose list holds every block gives the bits of the short form in registers, and a row of a tree gives those of its plain step.
+
+**A second form in the matrix units.** Each row has a list of its own, so a group of `lwie_attention_chosen` takes the eight query heads of one row that share a key head, and a part of the list. It copies the keys of 16 blocks into threadgroup memory, scores them, copies their values to the same place and adds them. Queries and weights are in BF16, as in the short form. Nothing depends on the other rows, so a row of a tree has the bits of its plain step when both take as many parts. The number of parts follows the rows and the tokens of a pass, so by default the two can differ within the rounding of BF16, as in the short form. Only `Kernels::always` promises equal bits: it keeps one form for every pass. It is not timed yet, so `Form::new` still takes registers. Two rows that share most of their blocks could read them once, as Splash's do. How many they share is not measured.
+
+**Extents by address.** A full context has 32 extents, more than a kernel can bind. The kernels of this way read their addresses from a list. Metal does not see such reads. The store and the scores bind the raw index keys that `lwie_attention_keep` writes, so their command waits for the one before. What stores a prompt's keys has to write them too. A command does not keep those extents alive either, so the cache has to outlive it.
+
+**Room.** The scores take 64 bytes for each block of four tokens, 2.1 MB at 131,072 tokens, and the lists 67 KB. All ten blocks share them. A prompt takes up to 64 rows at a time and four times the room for scores. The memory plan has no line for them yet.
+
+**The order of the values.** A page of 32 tokens holds the values of one dimension together. That suits a row that reads every token. A chosen block is four tokens of a page, and its values lie in every eighth part of the page's lines. With `RUN` at 4 they lie together. The timing compares both. The order is that of the stored bytes, so one has to serve short and long contexts.
+
+**The short form keeps its own read.** It reads whole pages of committed values, and the long form reads four tokens at a time. The macro `FOURS` gives the short form the other read, for the timing.
+
+**In registers, for now.** The matrix units win from about 1,100 tokens in the short form, so they may win here too. There two rows share one read of the history, and here each row has blocks of its own.
+
+### A conversation that starts again
+
+The rotations of the last 64 positions and the raw keys of the open block of four belong to the end of the sequence.
+
+- **A shorter or a new conversation in the same cache** writes rotations over places that a running pass can still read. Wait for the last command first.
+- **Going back to a token inside a block of four** leaves the raw keys of other tokens in that block. Go back to a multiple of four and run the tokens after it again. The index keys of the blocks before it stay right.
