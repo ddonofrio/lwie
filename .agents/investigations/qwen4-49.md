@@ -31,7 +31,7 @@
 ## Plan of the runs, fixed before the first
 
 1. **Tests on the device.** `expert_step` and `verify`. Nothing is timed before both pass.
-2. **The count.** `speculate --guesses` records the scores and the missing experts of one reply for each prompt, at launch sampling, with the slots of the plan and with 6,614. No guess is read. `read_ahead` then counts every rule below over the same records:
+2. **The count.** `speculate --guesses` records the scores and the missing experts of one reply for each prompt, at launch sampling, with 8,866 slots, with the 8,265 that the plan leaves at the full context, and with 6,614. No guess is read. `read_ahead` then counts every rule below over the same records:
    - `next-block` and `same-block`, each with one and with two guesses a block, and `agreed`
    - each of them with `likely`, which weighs a row by the chance that its token stays
    - thresholds on the weight, `least=0.05`, `0.1`, `0.2` and `0.4` for `next-block`, and `0.5`, `0.8` and `1.5` for `same-block`
