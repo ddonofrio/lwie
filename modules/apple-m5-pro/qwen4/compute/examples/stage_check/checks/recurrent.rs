@@ -63,8 +63,9 @@ impl Sequence<'_> {
 
 /// The gated rows in f64 from the same products, and what rounding may add to each
 /// value. A head whose products with the state cancel gives small sums from large
-/// terms, and its norm makes their rounding errors as large as the sums.
-fn exact(setup: &Setup<'_>, tensors: &qwen4::Recurrent<'_>, products: &RecurrentOutput) -> io::Result<(Vec<f64>, Vec<f64>)> {
+/// terms, and its norm makes their rounding errors as large as the sums. With
+/// `rounded` the inputs of the state, before their norm, are computed in f32.
+fn exact(setup: &Setup<'_>, tensors: &qwen4::Recurrent<'_>, products: &RecurrentOutput, rounded: bool) -> io::Result<(Vec<f64>, Vec<f64>)> {
     const HEAD: usize = qwen4::RECURRENT_HEAD as usize;
     const HEADS: usize = qwen4::RECURRENT_RANK as usize;
     const RAW: usize = qwen4::RECURRENT_QKV as usize;
@@ -85,6 +86,12 @@ fn exact(setup: &Setup<'_>, tensors: &qwen4::Recurrent<'_>, products: &Recurrent
     let rows = products.projected.len() / WIDTH;
     let mixed: Vec<f64> = (0..rows * RAW).map(|at| {
         let (row, channel) = (at / RAW, at % RAW);
+        if rounded {
+            let sum = (0..4).filter(|tap| row + tap >= 3).fold(0.0, |sum, tap| {
+                sum + taps[channel * 4 + tap] as f32 * products.projected[(row + tap - 3) * WIDTH + channel]
+            });
+            return f64::from(sum * (1.0 / (1.0 + (-sum).exp())));
+        }
         let sum: f64 = (0..4).filter(|tap| row + tap >= 3)
             .map(|tap| taps[channel * 4 + tap] * f64::from(products.projected[(row + tap - 3) * WIDTH + channel])).sum();
         sum * sigmoid(sum)
@@ -102,8 +109,15 @@ fn exact(setup: &Setup<'_>, tensors: &qwen4::Recurrent<'_>, products: &Recurrent
             };
             let (query, key) = (unit(0), unit(KEYS));
             let gates = &products.beta_alpha[row * 2 * HEADS..][..2 * HEADS];
-            let beta = sigmoid(gates[head].into());
-            let decay = ((f64::from(gates[HEADS + head]) + bias[head]).exp().ln_1p() * a[head]).exp();
+            let (mut beta, mut decay) = (
+                sigmoid(gates[head].into()),
+                ((f64::from(gates[HEADS + head]) + bias[head]).exp().ln_1p() * a[head]).exp(),
+            );
+            if rounded {
+                let x = gates[HEADS + head] + bias[head] as f32;
+                beta = (1.0 / (1.0 + (-gates[head]).exp())).into();
+                decay = (((x.max(0.0) + (-x.abs()).exp().ln_1p()) * a[head] as f32).exp()).into();
+            }
             let (mut lines, mut errors) = ([0.0; HEAD], [0.0; HEAD]);
             for (line, state) in state.as_chunks_mut::<HEAD>().0.iter_mut().enumerate() {
                 let change = (inputs[2 * KEYS + head * HEAD + line] - decay * dot(state, &key)) * beta;
@@ -157,9 +171,12 @@ impl Check for Rows {
             tape.keep(&[0]);
         }
         report.compare(format!("block {block}, one row"), LIMIT, &products.gated, &expected);
-        let (right, bounds) = exact(setup, tensors, &products)?;
+        let (right, bounds) = exact(setup, tensors, &products, false)?;
         describe(format!("block {block}, kernel"), &right, &bounds, &expected);
         describe(format!("block {block}, reference"), &right, &bounds, &products.gated);
+        let (gated, _) = exact(setup, tensors, &products, true)?;
+        let gated: Vec<_> = gated.iter().map(|&value| value as f32).collect();
+        describe(format!("block {block}, f32 inputs"), &right, &bounds, &gated);
         if self.late {
             return Ok(());
         }
@@ -195,7 +212,7 @@ impl Check for Rows {
         if let Some(step) = tape.settle() {
             passes.run(&step, &[])?;
         }
-        report.equal_bits(format!("block {block}, trees"), &expected, &found);
+        report.compare(format!("block {block}, trees"), LIMIT, &expected, &found);
         report.equal_bits(format!("block {block}, state"), &plain.state(), &passes.state());
         Ok(())
     }

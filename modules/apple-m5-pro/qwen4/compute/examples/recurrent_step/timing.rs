@@ -1,4 +1,4 @@
-use lwie_qwen4_metal::metal::{Buffer, Device, Pipeline, View};
+use lwie_qwen4_metal::metal::{Buffer, Device, Pipeline};
 use lwie_qwen4_metal::recurrent::{Memory, Recurrent, Tape, Weights, ROWS};
 use std::{error::Error, io};
 
@@ -7,7 +7,6 @@ const BLOCKS: usize = 30;
 const SWEEP: usize = 256 << 20;
 const DEFAULT_ROUNDS: usize = 40;
 
-/// `sweep` reads a buffer, and `touch` reads and writes a state without any other work.
 const SOURCE: &str = "
 #include <metal_stdlib>
 using namespace metal;
@@ -16,13 +15,6 @@ kernel void sweep(device const uint4 *input [[buffer(0)]], device uint4 *output 
     uint4 sum = 0;
     for (uint i = 0; i < 256; ++i) sum ^= input[(group * 256 + i) * 256 + thread_index];
     if (all(sum == 12345)) output[thread_index] = sum;
-}
-kernel void touch(device float4 *state [[buffer(0)]],
-                  uint group [[threadgroup_position_in_grid]], uint thread_index [[thread_index_in_threadgroup]]) {
-    for (uint i = 0; i < 4096 / 256; ++i) {
-        device float4 *value = state + (group * 4096 + i * 256 + thread_index);
-        *value = *value * 0.999f;
-    }
 }";
 
 struct Arm {
@@ -33,25 +25,22 @@ struct Arm {
     patience: usize,
 }
 
-const fn arm(name: &'static str, simd_groups: usize, patience: usize) -> Arm {
-    Arm { name, simd_groups, macros: &[], patience }
+const fn arm(name: &'static str, patience: usize) -> Arm {
+    Arm { name, simd_groups: 8, macros: &[], patience }
 }
 
-/// The first arm is the control of the others.
+/// The first arm is the control of the others: it stores the state in every pass.
 const ARMS: &[Arm] = &[
-    arm("walk", 8, 0),
-    Arm { name: "copies", simd_groups: 8, macros: &[("COPIES", 1)], patience: 0 },
-    Arm { name: "inputs", simd_groups: 8, macros: &[("SKIP", 1)], patience: 0 },
-    Arm { name: "wide", simd_groups: 8, macros: &[("WIDE", 1)], patience: 0 },
-    Arm { name: "wide-4", simd_groups: 4, macros: &[("WIDE", 1)], patience: 0 },
-    Arm { name: "read", simd_groups: 8, macros: &[("READ", 1)], patience: 0 },
-    Arm { name: "read-wide", simd_groups: 8, macros: &[("READ", 1), ("WIDE", 1)], patience: 0 },
-    Arm { name: "read-wide-4", simd_groups: 4, macros: &[("READ", 1), ("WIDE", 1)], patience: 0 },
-    arm("walk-4", 4, 0),
-    arm("walk-16", 16, 0),
-    arm("walk-wait-4", 8, 4),
-    arm("walk-wait-6", 8, 6),
-    arm("walk-wait-8", 8, 8),
+    arm("store", 0),
+    Arm { name: "library", simd_groups: 8, macros: &[("LIBRARY", 1)], patience: 0 },
+    Arm { name: "apply-4", simd_groups: 8, macros: &[("APPLY", 1)], patience: 4 },
+    Arm { name: "apply-8", simd_groups: 8, macros: &[("APPLY", 1)], patience: 8 },
+    arm("wait-4", 4),
+    arm("wait-6", 6),
+    arm("wait-8", 8),
+    arm("wait-12", 12),
+    arm("wait-16", 16),
+    Arm { name: "wait-8 of 16", simd_groups: 16, macros: &[], patience: 8 },
 ];
 
 struct Shape {
@@ -87,10 +76,8 @@ struct Bench {
     projected: Buffer,
     gates: Buffer,
     output: Buffer,
-    copies: Buffer,
     swept: Buffer,
     sweep: Pipeline,
-    touch: Pipeline,
 }
 
 impl Bench {
@@ -119,10 +106,8 @@ impl Bench {
             projected,
             gates,
             output: device.buffer(ROWS * Recurrent::OUTPUT_BYTES)?,
-            copies: device.buffer(ROWS * Recurrent::STATE_BYTES)?,
             swept: device.buffer(SWEEP)?,
             sweep: library.pipeline("sweep", 256)?,
-            touch: library.pipeline("touch", 256)?,
             device,
         })
     }
@@ -161,14 +146,6 @@ pub fn main() -> Result<(), Box<dyn Error>> {
     let kernels = arms.iter().map(|arm| Recurrent::compile(&bench.device, arm.simd_groups, arm.macros))
         .collect::<io::Result<Vec<_>>>()?;
 
-    let mut touches = Vec::new();
-    for _ in 0..rounds {
-        touches.push(bench.time(|command, block| {
-            command.dispatch::<u32>(&bench.touch, &[&bench.memory.state(block)], &[], 32);
-        })?);
-    }
-    println!("reading and writing the states: {:.3} ms", median(&mut touches));
-
     println!("{:<8} {:<14} {:>8} {:>8} {:>8} {:>10} {:>8}", "rows", "arm", "median", "lowest", "mean", "- first", "spread");
     for shape in shapes() {
         let mut tapes: Vec<_> = arms.iter().map(|arm| Tape::new(arm.patience)).collect();
@@ -180,10 +157,9 @@ pub fn main() -> Result<(), Box<dyn Error>> {
             for turn in 0..arms.len() {
                 let index = if forward { turn } else { arms.len() - 1 - turn };
                 let step = tapes[index].pass(&shape.parents);
-                let more: &[&View] = if arms[index].name == "copies" { &[&bench.copies.whole()] } else { &[] };
-                let time = bench.time(|command, block| kernels[index].encode_with(
+                let time = bench.time(|command, block| kernels[index].encode(
                     command, &step, &bench.memory, block, &bench.weights[block],
-                    [&bench.projected.whole(), &bench.gates.whole(), &bench.output.whole()], more,
+                    &bench.projected.whole(), &bench.gates.whole(), &bench.output.whole(),
                 ))?;
                 tapes[index].keep(&kept);
                 if round >= 4 {

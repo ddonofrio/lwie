@@ -33,9 +33,7 @@ const CHECKS: &[(&str, Build)] = &[
     // A kernel that writes zeros. This check has to fail.
     ("embedding-zeros", |setup| embedding::check(setup, true)),
     ("recurrent", |setup| recurrent::check(setup, false, &[])),
-    ("recurrent-wide", |setup| recurrent::check(setup, false, &[("WIDE", 1)])),
-    ("recurrent-read", |setup| recurrent::check(setup, false, &[("READ", 1)])),
-    ("recurrent-read-wide", |setup| recurrent::check(setup, false, &[("READ", 1), ("WIDE", 1)])),
+    ("recurrent-library", |setup| recurrent::check(setup, false, &[("LIBRARY", 1)])),
     // Reads the products of the row before. This check has to fail.
     ("recurrent-late", |setup| recurrent::check(setup, true, &[])),
 ];
