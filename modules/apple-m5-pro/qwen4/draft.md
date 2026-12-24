@@ -29,7 +29,7 @@ These are the reasons for the design. Each one that has an alternative is an arm
 - **4-bit matrices beside the matrix units.** Weights keep the rounding of Splash ([`GgufPreparation.cpp:254`](https://github.com/incoai/splash/blob/4250b8664936b2cfb21d556bea517c9dfe1961a8/runtime/model/GgufPreparation.cpp#L254)). A tile holds the codes of 32 outputs and 64 inputs, then their factors and offsets, so one product reads one span.
 - **Two BF16 rows for each FP32 row.** The matrix units take BF16 rows, and a run has eight rows where they take 16. The second eight carry what the first lost in the rounding. Zeros in their place save no time and give 9% of the rows of guesses other candidates. A product that leaves them out is [still to be timed](#forms-still-to-be-timed).
 - **Four SIMD groups for 32 outputs, and 32 inputs a step.** Each shortens the run by 10%, and both by 14%.
-- **One copy of the head.** The draft reads it in the [order of the dense products](dense-products.md), as the target does. The embedding keeps the order of the file.
+- **One copy of the head.** The draft reads it in [two parts](head.md#skipping-tokens), as the target does. The embedding keeps the order of the file.
 - **The best 16 without a sort.** Each group of 32 tokens keeps its best score. The 16 groups with the best ones hold the best 16 tokens.
 
 ## Fewer tokens to score
@@ -46,7 +46,7 @@ The list is **on when sampling**. At temperature 0 a run reads Splash's ranges u
 
 Every range has the special tokens. A text that the list does not fit goes back to the larger ranges by itself.
 
-The head keeps 32 tokens in one tile, and the bytes of one token lie between those of the others. Reading scattered tokens there would touch many lines for few bytes. So the draft keeps a table of 4,096 rows in the order of the head. The GPU copies the new rows of a cycle beside the first step of the run. When the table is full, the 64 tokens that were seen longest ago make place. A token of the leading range that is also in the table counts once.
+The head keeps the high bits of 32 tokens in one tile, and the bytes of one token lie between those of the others. Reading scattered tokens there would touch many lines for few bytes. So the draft keeps a table of 4,096 rows in the order of the head. The GPU copies the new rows of a cycle beside the first step of the run. When the table is full, the 64 tokens that were seen longest ago make place. A token of the leading range that is also in the table counts once.
 
 The list starts again with each request, so a seed gives the same text whatever ran before.
 

@@ -26,12 +26,21 @@
 - [How Splash selects, the rule for ties and the schemes](../../modules/apple-m5-pro/qwen4/head.md)
 - Code: [the bounds](../../modules/apple-m5-pro/qwen4/compute/src/head.rs) and [the program that counts](../../modules/apple-m5-pro/qwen4/compute/examples/head_bounds.rs)
 - Tests: [the comparison with full scoring](../../modules/apple-m5-pro/qwen4/compute/tests/head.rs), on synthetic blocks
-- **Missing.** Every count on the real head, and every timing.
+- Tests of the kernels: [the two parts and the selection](../../modules/apple-m5-pro/qwen4/compute/tests/head_parts.rs)
+- Raw output of the timing on the Mac mini: `~/lwie-token-selection-results`
+- **Missing.** A timing of the head in one copy, inside a whole pass.
+
+## The trial on the device
+
+[Issue #97](https://github.com/ddonofrio/lwie/issues/97) timed the bound of the four high bits with the 20 best estimates as seeds. [The table](../../modules/apple-m5-pro/qwen4/head.md#skipping-tokens) has the times. The head with skipping is 0.31 to 0.35 ms shorter at one and two rows and 0.1 ms at 4 and 8, and 0.02 to 0.05 ms longer at 16. In every timed pass the selection had the bits that the same formula gives without skipping. By the mix of pass sizes that the loop runs, that is 0.19 ms a cycle, about 0.9%.
+
+A second copy of the head beside the whole one takes about 190 expert slots, which costs more than that. **Decision.** The head has one copy in two parts, the engine skips tokens up to 8 rows, and the draft reads the parts too. A timing of a whole pass and of the draft's run against the arranged head has to confirm it. If reading two parts costs the draft and the passes of 16 rows more than the smaller passes gain, the arranged head stays.
 
 ## History
 
 - 2026-12-24 · Opened with the reading of Splash, the bounds and their tests. No result yet.
+- 2026-12-25 · Timed on the Mac mini with a second copy of the head, then written with one.
 
 ## Next step
 
-Run the program on the Mac mini with the real head and the rows that [QWEN4-14](qwen4-14.md) records.
+On the Mac mini, run `skip_time` over the recorded rows, `draft time`, and whole passes at 1, 2, 4 and 8 rows, each in turns with the build before.

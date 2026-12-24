@@ -11,7 +11,7 @@ use lwie_qwen4_metal::expert_step::Mechanism;
 use lwie_qwen4_metal::handoff::POLLS;
 use lwie_qwen4_metal::metal::{Command, Device, View, HARDWARE};
 use lwie_qwen4_metal::output::sampler::Settings;
-use lwie_qwen4_metal::output::Candidate;
+use lwie_qwen4_metal::output::{Candidate, Scored};
 use lwie_qwen4_metal::prompt::Options;
 use lwie_qwen4_metal::speculation::{
     read_prompt, Costs, Counts, Cycle, Engine as _, Generation, Guesser, Guesses, Joined, Later, Lattice, Nothing, Reply, Seeded, Shape,
@@ -196,14 +196,23 @@ fn copying(text: &[u32]) -> (&[u32], Option<u32>, Shape) {
     (prompt, Some(*last), Shape { lookup: Some(3), trust: 0.0, ..Shape::new(0.0) })
 }
 
+/// An engine in the form that replies take.
+fn reply_engine(device: &Device, small: &Small, settings: engine::Settings) -> Engine {
+    let mut engine = small::engine(device, small, settings);
+    engine.form = engine::Form::default();
+    engine
+}
+
 /// `after` are the best tokens of a step that ends `text`. Plain steps give them the
 /// same scores up to rounding.
 fn goes_on_from(engine: &mut Engine, text: &[u32], after: &[Candidate]) {
     let mut control = engine.session().unwrap();
+    let usual = std::mem::replace(&mut engine.form.scored, Scored::All);
     for &token in text {
         engine.step(&mut control, token).unwrap();
     }
     let scores = engine.scores();
+    engine.form.scored = usual;
     for best in after {
         let plain = scores[best.id as usize];
         assert!((best.score - plain).abs() <= ROUNDING, "{best:?} after the cycles and {plain} by plain steps");
@@ -255,11 +264,13 @@ fn timeline_is_whole(cycles: &[Cycle], counts: &Counts) {
 /// same text, or as good as the best up to rounding.
 fn is_plain(engine: &mut Engine, text: &[u32]) {
     let mut session = engine.session().unwrap();
+    let usual = std::mem::replace(&mut engine.form.scored, Scored::All);
     for (at, pair) in text.windows(2).enumerate() {
         let best = engine.step(&mut session, pair[0]).unwrap().best[0];
         let own = engine.scores()[pair[1] as usize];
         assert!(at < text.len() - COUNT || best.score - own <= ROUNDING, "position {}: {} has {own}, and {best:?} is the best", at + 1, pair[1]);
     }
+    engine.form.scored = usual;
 }
 
 /// A pass of 16 rows whose rows all stay, as a long copied run gives. No reply above
@@ -294,7 +305,7 @@ fn replies_follow_the_plain_steps() {
     let small = Small::new(&PROMPT);
     let device = Device::open().unwrap();
     // Otherwise a pass of three rows also rounds to BF16, and swaps experts more often.
-    let mut engine = small::engine(&device, &small, engine::Settings { registers: true, ..Default::default() });
+    let mut engine = reply_engine(&device, &small, engine::Settings { registers: true, ..Default::default() });
     a_step_notes_when_the_host_works(&mut engine);
     let expected = plain(&mut engine, COUNT);
 
@@ -365,7 +376,7 @@ fn a_reply_goes_on_from_the_prompt_pass() {
         return;
     }
     let small = Small::new(&PROMPT);
-    let mut engine = small::engine(&device, &small, engine::Settings { registers: true, ..Default::default() });
+    let mut engine = reply_engine(&device, &small, engine::Settings { registers: true, ..Default::default() });
     let options = |window| Options { width: 64, group: 1, rooms: 2, borrow: false, window, ..Options::default() };
 
     let mut session = engine.session().unwrap();
@@ -398,7 +409,7 @@ fn a_reply_goes_on_from_the_prompt_pass() {
 /// With `registers`, an engine has one arithmetic for every number of rows, which a
 /// pass ahead fills. It has no expert yet, so its first passes miss all. None where no kernel waits for the host.
 fn waiting_engine(device: &Device, small: &Small, registers: bool) -> Option<Engine> {
-    let mut engine = small::engine(device, small, engine::Settings { registers, ..Default::default() });
+    let mut engine = reply_engine(device, small, engine::Settings { registers, ..Default::default() });
     if engine.experts().mechanism() != Mechanism::Spin {
         println!("No kernel waits for the host here: {:?}", engine.experts().reason());
         let mut session = engine.session().unwrap();

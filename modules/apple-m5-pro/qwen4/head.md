@@ -1,6 +1,6 @@
 # The output head
 
-The head of Qwen4-35B-A3B is `output.weight`, a Q6_K matrix of 248,320 rows of 1,680 bytes, 417,177,600 bytes in all. The sampler of the [fixed launch](https://github.com/ddonofrio/lwie/issues/41) needs only the 20 best tokens. This note records how Splash selects them, what an exact selection has to keep, and the bounds that could avoid reading every row. [QWEN4-17](../../../.agents/investigations/qwen4-17.md) holds the question. **No bound has been measured on the real head yet.**
+The head of Qwen4-35B-A3B is `output.weight`, a Q6_K matrix of 248,320 rows of 1,680 bytes, 417,177,600 bytes in all. The sampler of the [fixed launch](https://github.com/ddonofrio/lwie/issues/41) needs only the 20 best tokens. This note records how Splash selects them, what an exact selection has to keep, and the bounds that could avoid reading every row. [QWEN4-17](../../../.agents/investigations/qwen4-17.md) holds the question. The engine skips tokens by such a bound in passes of up to 8 rows ([below](#skipping-tokens)).
 
 ## How Splash selects
 
@@ -87,13 +87,39 @@ The columns are the passes, the bytes stored beside the head, the median, 90th p
 
 ## The head of the engine
 
-[`Head`](compute/src/output.rs) turns the final rows of a pass into the best tokens of each. Journal entry [QWEN4-38](../../../.agents/investigations/qwen4-38.md), [issue #86](https://github.com/ddonofrio/lwie/issues/86).
+[`Head`](compute/src/output/head.rs) turns the final rows of a pass into the best tokens of each. Journal entry [QWEN4-38](../../../.agents/investigations/qwen4-38.md), [issue #86](https://github.com/ddonofrio/lwie/issues/86).
 
-1. **Scores.** One [dense product](dense-products.md) of all the rows with the whole prepared head.
+1. **Scores.** Up to 8 rows, estimates of all tokens and exact scores of [those that can be among the best](#skipping-tokens). With more rows, one [dense product](dense-products.md) with the whole head.
 2. **Selection on the GPU.** [Two kernels](compute/src/output/select.metal) give the best `keep` tokens of each row with their scores, up to 128, with an optional mask of admitted tokens. The order is the one [above](#what-an-exact-selection-has-to-keep). The selection adds no error: it equals a full sort of the same scores.
 3. **Sampler on the CPU.** [`Settings::odds`](compute/src/output/sampler.rs) applies temperature, min_p, top_k and top_p, and `draw` takes a token with a uniform number. `Uniforms` gives that number from the seed, the position and the number of the draw, so a request repeats, and the draw of a row does not depend on the pass that computed it. The odds are those of Splash. Its random numbers and the order of its draw differ, so the same seed gives another text there.
 
-The caller sees the selection only, so another way to find the same tokens can replace the scoring. `Head` holds the scores and keys of 16 rows, 16.4 MB.
+The caller sees the selection only, so another way to find the same tokens can replace the scoring. `Head` holds the scores and keys of 16 rows, and the norms, 20.5 MB.
+
+### Skipping tokens
+
+The four high bits of each code with its scales are 70% of the head. A product with them gives an estimate of every score, and a stored norm bounds what the two low bits can add. The 20 best estimates get their exact scores, whose lowest is the cutoff. Only the tokens whose estimate and bound reach it read their low bits. [The code](compute/src/output/head.rs) gives the steps and the margin for rounding. The score of a token is the same whether others are skipped or not, so the selection keeps every bit of that formula.
+
+**One copy in two parts.** [The head](compute/src/output/parts.rs) is stored with the high bits first, in the order of the dense products, and the low bits behind them, token by token. Together they take the bytes of the file. The norms add 4 MB, two or three slots. A second copy of the head would cost about 190 expert slots, which is worth more than the bound saves. So every reader takes the two parts:
+
+| Reader | What it reads |
+| --- | --- |
+| Passes of up to 8 rows | The high bits, and the low bits of the tokens that stay |
+| Passes of 9 to 16 rows, and `encode_scores` | Both parts in one product, with the bits that the arranged matrix gives |
+| [The draft](draft.md) | Both parts. `Tuning::low_bits` leaves out the low ones, which makes its scores estimates. It is on until a timing decides |
+
+`Engine::scores` needs `Form::scored` at `Scored::All`, which gives every token its exact score by the same formula and is slow.
+
+Milliseconds that the head adds behind 90 other products of a pass, at d545e843 with a second copy of the head, medians of 64 passes over recorded texts, two runs:
+
+| Rows | Whole head | Skipping |
+| ---: | ---: | ---: |
+| 1 | 1.43 | 1.08 |
+| 2 | 1.45 | 1.14 |
+| 4 | 1.73 | 1.63 · 1.64 |
+| 8 | 1.86 | 1.74 · 1.75 |
+| 16 | 2.12 | 2.14 · 2.17 |
+
+**The form with one copy has not run on a device yet.** The products have since become faster in both, so [the timing](compute/DEVELOPMENT.md#time-the-output-head) has to be repeated.
 
 ### Times
 
@@ -126,7 +152,7 @@ The head now takes 8 SIMD groups with 8 spread parts at both sizes, about 0.48 m
 
 The selection is exact for the scores that it gets. Those of one and two rows come from registers, with a limit of 1e-5 for their largest error. From three rows the dense product takes the matrix units, which round the rows to BF16 and the weights to FP16, with a limit of 5e-3 for the root mean square. So a row that is checked in a wide pass has other scores than in its plain step, and tokens with nearly equal scores can change places, enter the 20 or change the draw. The error of no other product reaches the tokens so directly.
 
-The checks `output` and `output-registers` compare both units with the scalar head on 29 rows of a short chat prompt:
+At e5f3fa1, before the head skipped tokens, the checks `output` and `output-registers` compared both units with the scalar head on 29 rows of a short chat prompt:
 
 | Unit | Mean error | Largest error | Other token among the 20 places | Same first token | Overlap of the odds |
 | --- | ---: | ---: | ---: | ---: | ---: |

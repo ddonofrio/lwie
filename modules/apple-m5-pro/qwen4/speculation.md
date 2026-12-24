@@ -20,7 +20,7 @@ The rows come in the order in which they were chosen, and a row always comes aft
 
 [`Joined`](compute/src/speculation/device.rs) is that trait over the real engine and any `Guesser`. `DFlash` is the draft and `Nothing` gives plain steps. One command commits the kept rows and runs the draft. The draft reads rows of the pass that has ended and the commit writes keys and values, so the two run side by side. The engine encodes a pass when its rows are known and can send it to the device in parts, so `prepare` does nothing. `read_prompt` takes all but the last token of a prompt through [the prompt pass](prompt-pass.md), adds the captured rows of the last 2,048 to the draft's window, and gives the best tokens after a plain step of the last one. Checks for equal bits read a prompt by plain steps instead, because the pass has only the kernels of the matrix units.
 
-The draft shares the output head with the engine, which stores it in the order of the dense products. The engine has to be loaded before the first run of the draft.
+The draft shares the output head with the engine, which splits it into [two parts](head.md#skipping-tokens). The engine has to be loaded before the first run of the draft.
 
 ## The text follows the target
 

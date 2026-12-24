@@ -7,7 +7,7 @@ use crate::dense::Weights;
 use crate::dense_product::{Sizes, MOST_ROWS};
 use crate::expert::{arrange_shared, Matrix};
 use crate::expert_store::{Placed, Slots, SLOTS_SOURCE, STAGED, STAGE_BYTES};
-use crate::metal::{now, Buffer, Command, Device, Event, Library, Pipeline, Running, Times, View, HARDWARE};
+use crate::metal::{now, Buffer, Command, Device, Event, Library, Order, Pipeline, Running, Times, View, HARDWARE};
 use crate::qwen4::{Experts, EXPERT_WIDTH, STREAMS, WIDTH};
 use crate::routing::store::Load;
 use crate::routing::{BLOCKS, EXPERTS, USED};
@@ -763,7 +763,7 @@ impl ExpertStep {
         assert!(rows * outputs * ROW * 4 <= operands.streams.length());
         let own = [&matrices.router, &matrices.shared_router, &matrices.shared_gate, &matrices.shared_up, &matrices.shared_down];
         assert!(
-            own.into_iter().chain(&matrices.next_router).all(|matrix| matrix.arranged() != Some(true)),
+            own.into_iter().chain(&matrices.next_router).all(|matrix| matches!(matrix.order(), None | Some(Order::File))),
             "The expert step reads the matrices of block {block} in the order of the file",
         );
         assert_eq!(matrices.tiled_shared, self.form.tiled_shared, "The shared expert of block {block} has another order");

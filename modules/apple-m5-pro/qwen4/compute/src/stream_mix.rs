@@ -129,7 +129,7 @@ mod device {
     use crate::decode::Format;
     use crate::dense::Weights;
     use crate::dense_product::{Choice, Rows, Shape, Sizes, MOST_ROWS};
-    use crate::metal::{Command, Device, Pipeline, View, HARDWARE};
+    use crate::metal::{Command, Device, Order, Pipeline, View, HARDWARE};
     use crate::qwen4::{Mix, MIX_RANK, STREAMS, STREAM_WIDTH, WIDTH};
     use std::collections::HashMap;
     use std::io;
@@ -255,7 +255,7 @@ mod device {
         fn check(&self, half: Half, shape: Shape, matrix: &View, streams: &View, rows: usize) {
             assert!(self.half == half && self.format == shape.format && half.valid(self.choice, self.norm, shape, self.rows));
             assert!(rows > 0 && rows <= self.rows && matrix.length() == shape.bytes());
-            assert!(matrix.arranged() != Some(false), "A mix reads arranged matrices: is `prepare` missing?");
+            assert!(matches!(matrix.order(), None | Some(Order::Tiles)), "A mix reads arranged matrices: is `prepare` missing?");
             assert!(rows * STREAM_WIDTH as usize * FLOAT <= streams.length());
         }
     }

@@ -57,7 +57,7 @@ fn a_pass_without_a_place_for_its_rows_is_refused() {
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 mod device {
     use super::expected::{Expected, Found};
-    use super::small::{engine, Small, BLOCKS, CAPTURES, VOCABULARY};
+    use super::small::{engine, form, Small, BLOCKS, CAPTURES, VOCABULARY};
     use super::{PARENTS, TOKENS};
     use lwie_qwen4_metal::check::difference;
     use lwie_qwen4_metal::dense_product::Sizes;
@@ -268,9 +268,9 @@ mod device {
             TEXT.into_iter().chain(path(row).into_iter().map(|row| TOKENS[row])).chain(TEXT).collect()
         }).collect();
         let expected: Vec<_> = texts.iter().map(|text| expected(text)).collect();
-        for form in [Form::default(), Form { early: false, ..Form::default() },
-                     Form { early: true, blocks: 1, ..Form::default() }, Form { patience: 0, ..Form::default() },
-                     Form { host_step: true, ..Form::default() }, Form { apart: true, ..Form::default() }] {
+        for form in [form(), Form { early: false, ..form() },
+                     Form { early: true, blocks: 1, ..form() }, Form { patience: 0, ..form() },
+                     Form { host_step: true, ..form() }, Form { apart: true, ..form() }] {
             bench.engine.form = form;
             for (row, expected) in expected.iter().enumerate() {
                 println!("{form:?}, the path of row {row}");
@@ -279,7 +279,7 @@ mod device {
             // Another path does not pass for this one.
             assert!(!read_with_a_tree(&mut bench, 1, 2).agree(&expected[1]));
         }
-        bench.engine.form = Form::default();
+        bench.engine.form = form();
         a_pass_of_one_row_is_a_plain_step(&mut bench);
         a_pass_that_keeps_nothing_leaves_no_trace(&mut bench);
         wrong_calls_are_refused(&mut bench);
@@ -293,7 +293,7 @@ mod device {
             bench.engine.form.rounded = rounded;
             chains(&mut bench, &whole, &text, sizes);
         }
-        bench.engine.form = Form::default();
+        bench.engine.form = form();
 
         // Without the matrix units, the rows beside a path do not change a bit of it.
         bench.engine = engine(&bench.device, &small, Settings { registers: true, ..apart(Options::default()) });
@@ -348,7 +348,7 @@ mod device {
                 }
             }
         }
-        bench.engine.form = Form::default();
+        bench.engine.form = form();
 
         // Wrong calls and passes that nobody needs do not hold the device.
         let (mut session, _) = bench.after(&TEXT);
@@ -515,7 +515,7 @@ mod device {
         }
         let ends = [&mut plain, &mut session].map(|session| (bench.steps(session, &[5]), bench.left(session)));
         assert!(ends[0] == ends[1]);
-        bench.engine.form = Form::default();
+        bench.engine.form = form();
     }
 
     /// A pass whose expert comes too late runs twice. The first run can already have
@@ -565,7 +565,7 @@ mod device {
                 assert!(ends[0] == ends[1], "{name}, after the tree");
             }
         }
-        bench.engine.form = Form::default();
+        bench.engine.form = form();
     }
 
     fn wrong_calls_are_refused(bench: &mut Bench) {
