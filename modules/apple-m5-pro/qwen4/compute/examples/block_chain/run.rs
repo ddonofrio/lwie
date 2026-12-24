@@ -1,4 +1,4 @@
-use crate::chain::{Chain, Count, Cut, Split, Whole, Work};
+use crate::chain::{Chain, Count, Cut, Split, Work};
 use lwie_qwen4_metal::check::difference;
 use lwie_qwen4_metal::decode::Format;
 use lwie_qwen4_metal::dense::{Layout, Part, Weights};
@@ -8,7 +8,6 @@ use lwie_qwen4_metal::gguf;
 use lwie_qwen4_metal::metal::{footprint, Buffer, Command, Device, Pipeline, HARDWARE};
 use lwie_qwen4_metal::qwen4::{self, STREAM_WIDTH};
 use lwie_qwen4_metal::stream_mix::{Half, Kernel, MixWeights, Norm, Scratch, StreamMixes};
-use lwie_qwen4_metal::whole_mix::{Form, WholeMix};
 use std::error::Error;
 use std::io;
 use std::path::Path;
@@ -164,9 +163,12 @@ fn by_rows(clock: &mut Clock, mixes: &[MixWeights], streams: &[f32], rounds: usi
     let once = StreamMixes::with(&clock.device, |half, norm, rows| half.choice(norm, rows), |_| Norm::Once)?;
     // Only the place of the scales differs from `each`.
     let shared = StreamMixes::with(&clock.device, |half, _, rows| half.choice(Norm::Each, rows), |_| Norm::Once)?;
-    let arms = [("each", &each), ("again", &each), ("once", &once), ("shared", &shared)];
+    // A dispatch before the halves leaves the scales, or normed streams.
+    let given = StreamMixes::with(&clock.device, |half, norm, rows| half.choice(norm, rows), |_| Norm::Given)?;
+    let before = StreamMixes::with(&clock.device, |half, norm, rows| half.choice(norm, rows), |_| Norm::Before)?;
+    let arms = [("each", &each), ("again", &each), ("once", &once), ("shared", &shared), ("given", &given), ("before", &before)];
     let encode = |command: &mut Command, kernels: &StreamMixes, mix: &MixWeights, rows: usize| {
-        kernels.encode_down(command, mix, &streams, &scratch, rows);
+        kernels.encode_down(command, mix, &streams, None, &scratch, rows);
         command.barrier();
         kernels.encode_up(command, mix, &streams, &scratch, &mixed, rows);
     };
@@ -204,75 +206,8 @@ fn by_rows(clock: &mut Clock, mixes: &[MixWeights], streams: &[f32], rounds: usi
     Ok(())
 }
 
-/// The forms of a whole mix in one dispatch that `whole` compares.
-fn forms(rows: usize) -> Vec<Form> {
-    let (lanes, units) = (Choice::lanes, Choice::units);
-    let pairs = [
-        (lanes(4, 32), lanes(4, 1)), (lanes(4, 16), lanes(4, 1)), (lanes(8, 32), lanes(8, 1)), (lanes(8, 64), lanes(8, 1)),
-        (units(4, 4), units(4, 1)), (units(8, 8), units(8, 2)), (units(16, 16), units(16, 4)),
-    ];
-    pairs.into_iter()
-        // The slower kind of arithmetic runs only where the halves came close.
-        .filter(|(down, _)| rows == 2 || down.matrix == (rows > 2))
-        .flat_map(|(down, up)| [(true, true), (true, false), (false, true)].map(|(scales, preload)| Form { down: down.spread(), up, scales, preload }))
-        .collect()
-}
-
-/// The 80 mixes, each in one dispatch or in two or three.
-fn whole(clock: &mut Clock, mixes: &[MixWeights], streams: &[f32], rounds: usize) -> Result<(), Box<dyn Error>> {
-    let (scratch, streams) = (Scratch::new(&clock.device)?, clock.device.buffer_of(streams)?.whole());
-    let mixed = clock.device.buffer(MOST_ROWS * 2048 * 4)?.whole();
-    let halves = [Norm::Each, Norm::Once, Norm::Given]
-        .map(|norm| StreamMixes::with(&clock.device, |half, norm, rows| half.choice(norm, rows), |_| norm));
-    let [each, once, given] = halves;
-    let halves = [("each", each?), ("once", once?), ("given", given?)];
-    println!("rows\tarm\tms\tleast\tmost\tagainst_each\tleast\tmost");
-    for rows in BY_ROWS {
-        let (down, up) = (mixes[0].down_shape, mixes[0].up_shape);
-        let forms: Vec<_> = forms(rows).into_iter().filter(|form| form.valid(down, up, rows)).collect();
-        let kernels = forms.iter().map(|form| WholeMix::new(&clock.device, *form, down, up, rows)).collect::<io::Result<Vec<_>>>()?;
-        // The second arm repeats the first, for the noise. The last two run without waits.
-        let own = [0, 0, 1, 2];
-        let free = own.len() + kernels.len();
-        let times = clock.rounds(free + 2, rounds, |arm, command| {
-            for (index, mix) in mixes.iter().enumerate() {
-                let waits = arm < free;
-                if waits && index > 0 {
-                    command.barrier();
-                }
-                if arm >= own.len() && waits {
-                    kernels[arm - own.len()].encode(command, mix, [&streams, &mixed], None, &scratch, rows);
-                    continue;
-                }
-                let (name, halves) = &halves[if waits { own[arm] } else { (arm - free) * 2 }];
-                if *name == "given" {
-                    halves.encode_scales(command, &streams, None, &scratch, rows);
-                    if waits {
-                        command.barrier();
-                    }
-                }
-                halves.encode_down(command, mix, &streams, &scratch, rows);
-                if waits {
-                    command.barrier();
-                }
-                halves.encode_up(command, mix, &streams, &scratch, &mixed, rows);
-            }
-        })?;
-        let labels = ["each", "again", "once", "given"].map(String::from).into_iter()
-            .chain(forms.iter().map(|form| {
-                let kind = match (form.scales, form.preload) { (true, true) => "whole", (true, false) => "whole-no-preload", _ => "whole-each" };
-                format!("{kind}, {} {}", name(form.down), name(form.up))
-            }))
-            .chain(["each, no waits", "given, no waits"].map(String::from));
-        for (label, own) in labels.zip(&times) {
-            println!("{rows}\t{label}\t{}", summary(own, &times[0]));
-        }
-    }
-    Ok(())
-}
-
 /// The arms of `chain`, with whether a dispatch waits for the one before.
-const ARMS: [(&str, Cut, bool); 11] = [
+const ARMS: [(&str, Cut, bool); 8] = [
     ("fused", Cut::Fused, true),
     // Repeats the first arm, for the noise.
     ("again", Cut::Fused, true),
@@ -282,9 +217,6 @@ const ARMS: [(&str, Cut, bool); 11] = [
     ("split", Cut::Split, true),
     ("free", Cut::Fused, false),
     ("split-free", Cut::Split, false),
-    ("whole", Cut::Whole(Whole::Given), true),
-    ("whole-each", Cut::Whole(Whole::Each), true),
-    ("whole-no-preload", Cut::Whole(Whole::NoPreload), true),
 ];
 
 /// Places in `ARMS`.
@@ -297,14 +229,14 @@ fn chain(clock: &mut Clock, chain: &Chain, rounds: usize) -> Result<(), Box<dyn 
     // The cuts compute the same row, up to rounding that 40 blocks pass on.
     for rows in BY_ROWS {
         let mut found = Vec::new();
-        for cut in [Cut::Fused, Cut::Once, Cut::Splash, Cut::Given, Cut::Split, Cut::Whole(Whole::Given), Cut::Whole(Whole::Each), Cut::Whole(Whole::NoPreload)] {
+        for cut in [Cut::Fused, Cut::Once, Cut::Splash, Cut::Given, Cut::Split] {
             // SAFETY: every earlier command has ended.
             unsafe { chain.reset() };
             clock.command(|command| { chain.encode(command, cut, true, rows); })?;
             // SAFETY: as above.
             found.push(unsafe { chain.mixed(rows) });
         }
-        for (cut, own) in ["once", "splash", "given", "split", "whole", "whole-each", "whole-no-preload"].iter().zip(&found[1..]) {
+        for (cut, own) in ["once", "splash", "given", "split"].iter().zip(&found[1..]) {
             let error = difference(&found[0], own);
             println!("# {rows} rows, {cut} against fused: rms {:.1e}, largest {:.1e}", error.mean, error.largest);
         }
@@ -407,10 +339,10 @@ pub fn main() -> Result<(), Box<dyn Error>> {
     let (path, mode, rounds) = match arguments.as_slice() {
         [path, mode] => (path, mode.as_str(), None),
         [path, mode, rounds] => (path, mode.as_str(), Some(rounds.parse::<usize>()?)),
-        _ => return Err("Pass the first file of the model, a mode and optionally the rounds. Modes: mixes, rows, whole, chain, place".into()),
+        _ => return Err("Pass the first file of the model, a mode and optionally the rounds. Modes: mixes, rows, chain, place".into()),
     };
-    if !matches!(mode, "mixes" | "rows" | "whole" | "chain" | "place") || rounds == Some(0) {
-        return Err("The modes are mixes, rows, whole, chain and place, with at least one round".into());
+    if !matches!(mode, "mixes" | "rows" | "chain" | "place") || rounds == Some(0) {
+        return Err("The modes are mixes, rows, chain and place, with at least one round".into());
     }
     let directory = gguf::open(Path::new(path))?;
     let model = qwen4::bind(&directory)?;
@@ -450,8 +382,6 @@ pub fn main() -> Result<(), Box<dyn Error>> {
         debug_assert!(own.iter().all(|mix| mix.up_shape.format == Format::Q6_K));
         if mode == "mixes" {
             mixes(&mut clock, &own, &start, rounds.unwrap_or(8))?;
-        } else if mode == "whole" {
-            whole(&mut clock, &own, &start, rounds.unwrap_or(12))?;
         } else {
             by_rows(&mut clock, &own, &start, rounds.unwrap_or(12))?;
         }

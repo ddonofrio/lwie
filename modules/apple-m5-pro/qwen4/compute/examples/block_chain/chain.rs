@@ -1,13 +1,11 @@
 //! The dense part of the blocks as a chain of dispatches.
 
-use lwie_qwen4_metal::decode::Format;
 use lwie_qwen4_metal::dense::Weights;
-use lwie_qwen4_metal::dense_product::{row_class, DenseProducts, Rows, Shape, MOST_ROWS};
+use lwie_qwen4_metal::dense_product::{DenseProducts, Rows, Shape, MOST_ROWS};
 use lwie_qwen4_metal::gguf::Tensor;
 use lwie_qwen4_metal::metal::{Command, Device, Pipeline, Running, View};
 use lwie_qwen4_metal::qwen4::{Mix, Mixer, Trunk, STREAMS, STREAM_WIDTH, WIDTH};
 use lwie_qwen4_metal::stream_mix::{MixWeights, Norm, Scratch, StreamMixes};
-use lwie_qwen4_metal::whole_mix::{Form, WholeMix};
 use std::io;
 
 const PARTS: &str = include_str!("parts.metal");
@@ -34,23 +32,6 @@ pub enum Cut {
     Given,
     /// Adds, norms, activations, gates and products apart.
     Split,
-    /// A mix in one dispatch.
-    Whole(Whole),
-}
-
-/// The forms of a mix in one dispatch.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Whole {
-    /// The dispatch adds the output of the block before and computes the scales.
-    Given,
-    /// The products add into the streams, and each group of the first half computes the scales.
-    Each,
-    /// `Given`, without the early reads of the weights.
-    NoPreload,
-}
-
-impl Whole {
-    const ALL: [Self; 3] = [Self::Given, Self::Each, Self::NoPreload];
 }
 
 /// What a chain runs of its work. Without a piece the results mean nothing.
@@ -106,7 +87,6 @@ struct Block {
 
 struct Parts {
     norm: Pipeline,
-    add_norm: Pipeline,
     low: Pipeline,
     gate: Pipeline,
     add: Pipeline,
@@ -135,8 +115,6 @@ pub struct Chain {
     once: StreamMixes,
     given: StreamMixes,
     normed: StreamMixes,
-    /// By form, format of the second half and class of rows.
-    wholes: Vec<(Whole, Format, usize, WholeMix)>,
     parts: Parts,
     memory: Memory,
     /// The streams that each pass starts from.
@@ -190,7 +168,6 @@ impl Chain {
             })
         }).collect::<io::Result<Vec<_>>>()?;
 
-        let output_mix = MixWeights::new(weights, &trunk.output_mix)?;
         let mut shapes = Vec::new();
         for (layer, block) in trunk.layers.iter().zip(&blocks) {
             let mixes = [&layer.mixer_mix, &layer.expert_mix].into_iter().flat_map(|mix: &Mix<'_>| [mix.down, mix.up]);
@@ -200,25 +177,13 @@ impl Chain {
         }
         shapes.extend([trunk.output_mix.down, trunk.output_mix.up].map(|tensor| (Shape::of(tensor), false)));
 
-        let mut wholes = Vec::new();
-        for whole in Whole::ALL {
-            for mix in [&blocks[0].mixer_mix, &output_mix] {
-                for rows in [1, 2, 4, 8, 16] {
-                    let form = Form { preload: whole != Whole::NoPreload, ..Form::new(whole != Whole::Each, rows) };
-                    let kernel = WholeMix::new(device, form, mix.down_shape, mix.up_shape, rows)?;
-                    wholes.push((whole, mix.up_shape.format, rows, kernel));
-                }
-            }
-        }
-
-        let (plain, adds) = (device.library(PARTS, &[])?, device.library(PARTS, &[("ADDS", 1)])?);
+        let plain = device.library(PARTS, &[])?;
         let rows = |values: usize| io::Result::Ok(device.buffer(MOST_ROWS * values * size_of::<f32>())?.whole());
         let wide = STREAM_WIDTH as usize;
         assert_eq!(start.len(), MOST_ROWS * wide);
         Ok(Self {
             blocks,
-            output_mix,
-            wholes,
+            output_mix: MixWeights::new(weights, &trunk.output_mix)?,
             products: DenseProducts::new(device, &shapes)?,
             // The machine is the one that the choices are for.
             mixes: StreamMixes::with(device, |half, norm, rows| half.choice(norm, rows), |_| Norm::Each)?,
@@ -227,7 +192,6 @@ impl Chain {
             normed: StreamMixes::with(device, |half, norm, rows| half.choice(norm, rows), |_| Norm::Before)?,
             parts: Parts {
                 norm: plain.pipeline("part_norm", THREADS)?,
-                add_norm: adds.pipeline("part_norm", THREADS)?,
                 low: plain.pipeline("part_low", THREADS)?,
                 gate: plain.pipeline("part_gate", THREADS)?,
                 add: plain.pipeline("part_add", THREADS)?,
@@ -324,7 +288,7 @@ impl<'a> Pass<'a> {
         self.link();
         if let Cut::Fused | Cut::Once = self.cut {
             let mixes = if self.cut == Cut::Once { &chain.once } else { &chain.mixes };
-            mixes.encode_down(self.command, mix, streams, scratch, rows);
+            mixes.encode_down(self.command, mix, streams, None, scratch, rows);
             self.dispatches += 1;
             self.end(true);
             self.link();
@@ -333,34 +297,20 @@ impl<'a> Pass<'a> {
             self.end(true);
             return;
         }
-        if self.cut == Cut::Given {
+        if let Cut::Given | Cut::Splash = self.cut {
+            let mixes = if self.cut == Cut::Given { &chain.given } else { &chain.normed };
             let added = std::mem::take(&mut self.branch).then_some(branch);
-            chain.given.encode_scales(self.command, streams, added, scratch, rows);
-            self.link_after_product();
-            chain.given.encode_down(self.command, mix, streams, scratch, rows);
-            self.link_after_product();
-            chain.given.encode_up(self.command, mix, streams, scratch, mixed, rows);
+            // It waits for a dispatch of its own that norms.
+            mixes.encode_down(self.command, mix, streams, added, scratch, rows);
+            self.dispatches += 2;
+            self.links += 1;
+            self.link();
+            mixes.encode_up(self.command, mix, streams, scratch, mixed, rows);
             self.dispatches += 1;
             return;
         }
-        if let Cut::Whole(whole) = self.cut {
-            let added = std::mem::take(&mut self.branch).then_some(branch);
-            let own = (whole, mix.up_shape.format, row_class(rows));
-            let (.., kernel) = chain.wholes.iter().find(|(form, format, rows, _)| (*form, *format, *rows) == own).expect("every form is compiled");
-            kernel.encode(self.command, mix, [streams, mixed], added, scratch, rows);
-            self.dispatches += 1;
-            return;
-        }
-        let norm = if std::mem::take(&mut self.branch) { &chain.parts.add_norm } else { &chain.parts.norm };
-        self.part(norm, &[streams, &mix.norm, normed, branch, &scratch.weights], &[], rows * STREAMS as usize);
+        self.part(&chain.parts.norm, &[streams, &mix.norm, normed], &[], rows * STREAMS as usize);
         self.link();
-        if self.cut == Cut::Splash {
-            chain.normed.encode_down(self.command, mix, normed, scratch, rows);
-            self.link_after_product();
-            chain.normed.encode_up(self.command, mix, normed, scratch, mixed, rows);
-            self.dispatches += 1;
-            return;
-        }
         let (down, up) = (
             Matrix { shape: mix.down_shape, view: mix.down.clone() }, Matrix { shape: mix.up_shape, view: mix.up.clone() },
         );
@@ -373,25 +323,19 @@ impl<'a> Pass<'a> {
         self.part(&chain.parts.gate, &[normed, gates, mixed], &[], rows * WIDE / THREADS);
     }
 
-    /// Counts a dispatch and waits for it.
-    fn link_after_product(&mut self) {
-        self.dispatches += 1;
-        self.link();
-    }
-
     /// The product that ends a mixer or the experts, and its add into the streams.
     fn output(&mut self, matrix: &Matrix, input: &View) {
         let chain = self.chain;
         let Memory { streams, branch, scratch, .. } = &chain.memory;
         self.link();
-        if let Cut::Fused | Cut::Once | Cut::Whole(Whole::Each) = self.cut {
+        if let Cut::Fused | Cut::Once = self.cut {
             let input = Rows { view: input, stride: matrix.shape.inputs };
             chain.products.encode_add(self.command, matrix.shape, &matrix.view, input, streams, &scratch.weights, self.rows);
             self.dispatches += 1;
             return;
         }
         self.product(matrix, input, branch);
-        if let Cut::Splash | Cut::Given | Cut::Whole(_) = self.cut {
+        if let Cut::Splash | Cut::Given = self.cut {
             self.branch = true;
             return;
         }

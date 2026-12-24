@@ -24,7 +24,6 @@ using namespace metal;
 //            threadgroup memory
 //   ADD      1 adds each output into the four streams of its row, times the
 //            weight of the stream, 0 stores it
-//   WITHOUT_KERNELS  defined where another source only uses the functions
 #ifndef FORMAT
 #define FORMAT 2
 #endif
@@ -325,7 +324,6 @@ inline void sum_rows(device const Value *input, constant Shape &shape, threadgro
     threadgroup_barrier(mem_flags::mem_threadgroup);
 }
 
-#ifndef WITHOUT_KERNELS
 kernel void lwie_dense(device const uchar *matrix [[buffer(0)]],
                        device const Value *input [[buffer(1)]],
                        device float *output [[buffer(2)]],
@@ -411,7 +409,6 @@ kernel void lwie_dense(device const uchar *matrix [[buffer(0)]],
     for (uint r = 0; r < ROWS; ++r) store(output, weights, shape, r, column, total[r]);
 #endif
 }
-#endif
 
 #else
 // ---- products in the matrix units ----
@@ -440,7 +437,6 @@ using Operand = remove_addrspace_t<T>;
 constant constexpr auto MATMUL =
     matmul2d_descriptor(TILE_ROWS, 32, STEP, false, true, false, matmul2d_descriptor::mode::multiply_accumulate);
 
-#ifndef WITHOUT_KERNELS
 kernel void lwie_dense(device const uchar *matrix [[buffer(0)]],
                        device const Value *input [[buffer(1)]],
                        device float *output [[buffer(2)]],
@@ -524,5 +520,4 @@ kernel void lwie_dense(device const uchar *matrix [[buffer(0)]],
     fold(partial, output, weights, shape, group, simd * 32 + lane);
 #endif
 }
-#endif
 #endif

@@ -11,7 +11,7 @@
 //   MATRIX, SIMDS, PARTS and AHEAD (0 or 1) are as in dense_product.metal
 //   SPREAD  1 gives a part every n-th run of its stream, 0 consecutive runs
 //   ROUNDED 1 the second kernel stores the mixed row in BF16. All other rows stay in f32
-//   NORMED  1 reads rows that a kernel has normed already, for a comparison
+//   NORMED  1 reads the rows that lwie_mix_norm has normed
 //   GIVEN   1 lwie_mix_scale has left the scales, and the first kernel applies them
 //   LATE    0 every group of the first kernel sums the squares of all the streams
 //             and applies the scales
@@ -19,11 +19,6 @@
 //             the sum of each stream, and the second kernel scales them. So every
 //             group of the second computes the low-rank rows, and the first of
 //             them writes the weights
-//   HANDOFF the space of the rows that one half leaves for the other. Memory has to
-//             be coherent where both halves run in one dispatch (whole_mix.metal)
-#ifndef HANDOFF
-#define HANDOFF device
-#endif
 #ifndef NORMED
 #define NORMED 0
 #endif
@@ -104,8 +99,8 @@ inline uint2 sum_place(uint2 at, uint e) {
 #endif
 
 // What a thread adds to the sum of the squares of a stream.
-inline float squares_of(HANDOFF const float *stream, uint thread_index) {
-    HANDOFF const float4 *values = (HANDOFF const float4 *)stream;
+inline float squares_of(device const float *stream, uint thread_index) {
+    device const float4 *values = (device const float4 *)stream;
     float sum = 0.0f;
     for (uint i = thread_index; i < WIDTH / 4; i += THREADS) sum += dot(values[i], values[i]);
     return sum;
@@ -114,20 +109,29 @@ inline float squares_of(HANDOFF const float *stream, uint thread_index) {
 inline float scale_of(float squares) { return rsqrt(squares / WIDTH + EPSILON); }
 
 #ifdef MIX_SCALE
-// The scale of each stream, one group for each. With ADDS, or WITH_OUTPUT, it first adds the output
+// The scale of each stream, one group for each. With ADDS it first adds the output
 // of a block into the streams, with the stream weights that the last mix left.
-template <bool WITH_OUTPUT>
-inline void scale_group(HANDOFF float *streams, device const float *branch, HANDOFF const float *weights,
-                        HANDOFF float *scales_out, threadgroup float *squares, uint group, uint simd, uint lane) {
+kernel void lwie_mix_scale(device float *streams [[buffer(0)]],
+                           device const float *branch [[buffer(1)]],
+                           device const float *weights [[buffer(2)]],
+                           device float *scales_out [[buffer(3)]],
+                           uint group [[threadgroup_position_in_grid]],
+                           uint simd [[simdgroup_index_in_threadgroup]],
+                           uint lane [[thread_index_in_simdgroup]]) {
+    threadgroup float squares[SIMDS];
     const uint thread_index = simd * 32 + lane;
-    HANDOFF float4 *values = (HANDOFF float4 *)(streams + group * WIDTH);
+#if ADDS
+    device float4 *values = (device float4 *)(streams + group * WIDTH);
     device const float4 *added = (device const float4 *)(branch + group / STREAMS * WIDTH);
     float sum = 0.0f;
     for (uint i = thread_index; i < WIDTH / 4; i += THREADS) {
-        float4 value = values[i];
-        if (WITH_OUTPUT) values[i] = value += added[i] * weights[group];
+        const float4 value = values[i] + added[i] * weights[group];
+        values[i] = value;
         sum += dot(value, value);
     }
+#else
+    float sum = squares_of(streams + group * WIDTH, thread_index);
+#endif
     sum = simd_sum(sum);
     if (lane == 0) squares[simd] = sum;
     threadgroup_barrier(mem_flags::mem_threadgroup);
@@ -138,18 +142,45 @@ inline void scale_group(HANDOFF float *streams, device const float *branch, HAND
     scales_out[group] = scale_of(total);
 }
 
-#ifndef WITHOUT_KERNELS
-kernel void lwie_mix_scale(device float *streams [[buffer(0)]],
-                           device const float *branch [[buffer(1)]],
-                           device const float *weights [[buffer(2)]],
-                           device float *scales_out [[buffer(3)]],
-                           uint group [[threadgroup_position_in_grid]],
-                           uint simd [[simdgroup_index_in_threadgroup]],
-                           uint lane [[thread_index_in_simdgroup]]) {
+// The normed streams, one group for each stream. With ADDS it adds as above.
+kernel void lwie_mix_norm(device float *streams [[buffer(0)]],
+                          device const float *branch [[buffer(1)]],
+                          device const float *weights [[buffer(2)]],
+                          device const float *norm [[buffer(3)]],
+                          device float *normed [[buffer(4)]],
+                          uint group [[threadgroup_position_in_grid]],
+                          uint simd [[simdgroup_index_in_threadgroup]],
+                          uint lane [[thread_index_in_simdgroup]]) {
+    constexpr uint OWN = WIDTH / 4 / THREADS;
     threadgroup float squares[SIMDS];
-    scale_group<ADDS>(streams, branch, weights, scales_out, squares, group, simd, lane);
-}
+    const uint thread_index = simd * 32 + lane;
+    device float4 *from = (device float4 *)(streams + group * WIDTH);
+    float4 values[OWN];
+    float sum = 0.0f;
+#pragma unroll
+    for (uint i = 0; i < OWN; ++i) {
+        const uint at = thread_index + i * THREADS;
+        values[i] = from[at];
+#if ADDS
+        values[i] += ((device const float4 *)(branch + group / STREAMS * WIDTH))[at] * weights[group];
+        from[at] = values[i];
 #endif
+        sum += dot(values[i], values[i]);
+    }
+    sum = simd_sum(sum);
+    if (lane == 0) squares[simd] = sum;
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    float total = 0.0f;
+#pragma unroll
+    for (uint i = 0; i < SIMDS; ++i) total += squares[i];
+    const float scale = scale_of(total);
+    device const float4 *trained = (device const float4 *)(norm + group % STREAMS * WIDTH);
+#pragma unroll
+    for (uint i = 0; i < OWN; ++i) {
+        const uint at = thread_index + i * THREADS;
+        ((device float4 *)(normed + group * WIDTH))[at] = values[i] * scale * trained[at];
+    }
+}
 #endif
 
 #ifdef MIX_DOWN
@@ -168,10 +199,10 @@ inline Span stream_runs(uint part) {
 #endif
 }
 
+#if !LATE && !NORMED && !GIVEN
 // The sum of the squares of each stream, by SIMD group.
 typedef float Squares[ROWS][STREAMS][SIMDS];
 
-#if !LATE && !NORMED && !GIVEN
 inline float stream_scale(threadgroup const Squares &squares, uint row, uint stream) {
     float sum = 0.0f;
 #pragma unroll
@@ -184,9 +215,17 @@ inline float stream_scale(threadgroup const Squares &squares, uint row, uint str
 // its streams. With LATE, `low` takes the outputs of each stream of each row
 // instead, and `weights` nothing. The groups after the last output then compute
 // the scales, one group for each stream of a row.
-inline void down_group(device const uchar *matrix, HANDOFF const float *streams, device const float *norm,
-                       HANDOFF float *low, HANDOFF float *weights, HANDOFF float *scales_out, constant Shape &shape,
-                       threadgroup Partial *partial, threadgroup Squares *squares, uint group, uint simd, uint lane) {
+kernel void lwie_mix_down(device const uchar *matrix [[buffer(0)]],
+                          device const float *streams [[buffer(1)]],
+                          device const float *norm [[buffer(2)]],
+                          device float *low [[buffer(3)]],
+                          device float *weights [[buffer(4)]],
+                          device float *scales_out [[buffer(5)]],
+                          constant Shape &shape [[buffer(6)]],
+                          uint group [[threadgroup_position_in_grid]],
+                          uint simd [[simdgroup_index_in_threadgroup]],
+                          uint lane [[thread_index_in_simdgroup]]) {
+    threadgroup Partial partial[PARTS];
     const uint thread_index = simd * 32 + lane;
 #if LATE
     const uint products = (shape.outputs + OUTPUTS - 1) / OUTPUTS;
@@ -204,11 +243,12 @@ inline void down_group(device const uchar *matrix, HANDOFF const float *streams,
         return;
     }
 #elif !NORMED && !GIVEN
+    threadgroup Squares squares;
     for (uint row = 0; row < shape.rows; ++row) {
 #pragma unroll
         for (uint stream = 0; stream < STREAMS; ++stream) {
             const float sum = simd_sum(squares_of(streams + (row * STREAMS + stream) * WIDTH, thread_index));
-            if (lane == 0) (*squares)[row][stream][simd] = sum;
+            if (lane == 0) squares[row][stream][simd] = sum;
         }
     }
 #endif
@@ -217,7 +257,7 @@ inline void down_group(device const uchar *matrix, HANDOFF const float *streams,
     const uint part = simd * 32 / OUTPUTS, first = simd * 32 % OUTPUTS;
     const uint2 at = matrix_place(lane);
     float sums[HELD];
-    multiply<!NORMED>(matrix, (HANDOFF const float4 *)streams, norm, shape, shape.input_stride, group * OUTPUTS + first, stream_runs(part), at, sums);
+    multiply<!NORMED>(matrix, (device const float4 *)streams, norm, shape, shape.input_stride, group * OUTPUTS + first, stream_runs(part), at, sums);
 #pragma unroll
     for (uint e = 0; e < HELD; ++e) {
         const uint2 to = sum_place(at, e);
@@ -249,7 +289,7 @@ inline void down_group(device const uchar *matrix, HANDOFF const float *streams,
 #pragma unroll
         for (uint r = 0; r < ROWS; ++r) {
             if (r >= shape.rows) break;
-            HANDOFF const float4 *row = (HANDOFF const float4 *)(streams + r * shape.input_stride) + run * WORDS;
+            device const float4 *row = (device const float4 *)(streams + r * shape.input_stride) + run * WORDS;
 #pragma unroll
             for (uint g = 0; g < GROUPS; ++g) {
                 float4 sum = 0.0f;
@@ -282,7 +322,7 @@ inline void down_group(device const uchar *matrix, HANDOFF const float *streams,
 #elif GIVEN
             sum += own * scales_out[row * STREAMS + stream];
 #else
-            sum += own * stream_scale(*squares, row, stream);
+            sum += own * stream_scale(squares, row, stream);
 #endif
         }
 #if !LATE
@@ -296,31 +336,9 @@ inline void down_group(device const uchar *matrix, HANDOFF const float *streams,
     }
 #if !LATE && !NORMED && !GIVEN
     if (group == 0 && thread_index < shape.rows * STREAMS)
-        scales_out[thread_index] = stream_scale(*squares, thread_index / STREAMS, thread_index % STREAMS);
+        scales_out[thread_index] = stream_scale(squares, thread_index / STREAMS, thread_index % STREAMS);
 #endif
 }
-
-#ifndef WITHOUT_KERNELS
-kernel void lwie_mix_down(device const uchar *matrix [[buffer(0)]],
-                          device const float *streams [[buffer(1)]],
-                          device const float *norm [[buffer(2)]],
-                          device float *low [[buffer(3)]],
-                          device float *weights [[buffer(4)]],
-                          device float *scales_out [[buffer(5)]],
-                          constant Shape &shape [[buffer(6)]],
-                          uint group [[threadgroup_position_in_grid]],
-                          uint simd [[simdgroup_index_in_threadgroup]],
-                          uint lane [[thread_index_in_simdgroup]]) {
-    threadgroup Partial partial[PARTS];
-#if LATE || NORMED || GIVEN
-    threadgroup Squares *squares = nullptr;
-#else
-    threadgroup Squares sums;
-    threadgroup Squares *squares = &sums;
-#endif
-    down_group(matrix, streams, norm, low, weights, scales_out, shape, partial, squares, group, simd, lane);
-}
-#endif
 #endif
 
 #ifdef MIX_UP
@@ -331,7 +349,7 @@ inline Value as_value(float x) { return x; }
 #endif
 
 // What a stream adds to a value of the mixed row.
-inline float gated(HANDOFF const float *streams, device const float *norm, HANDOFF const float *scales_in,
+inline float gated(device const float *streams, device const float *norm, device const float *scales_in,
                    uint row, uint stream, uint column, float gate) {
     const uint index = stream * WIDTH + column;
     const float value = streams[row * STREAMS * WIDTH + index] * sigmoid(gate);
@@ -342,21 +360,21 @@ inline float gated(HANDOFF const float *streams, device const float *norm, HANDO
 #endif
 }
 
-// The low-rank rows, which LATE computes from the sums of each stream and its scale.
+#if LATE
+// The low-rank rows, from the sums of each stream and its scale.
 typedef float4 LowRows[ROWS][RANK / 4];
 
-#if LATE
 // The sums of output `output` of a row, or of the four from there on.
 template <typename Value>
-inline Value scaled_sum(HANDOFF const float *sums, HANDOFF const float *scales_in, constant Shape &shape, uint row, uint output) {
+inline Value scaled_sum(device const float *sums, device const float *scales_in, constant Shape &shape, uint row, uint output) {
     Value sum = Value(0.0f);
 #pragma unroll
     for (uint stream = 0; stream < STREAMS; ++stream)
-        sum += *(HANDOFF const Value *)(sums + (row * STREAMS + stream) * shape.input_stride + output) * scales_in[row * STREAMS + stream];
+        sum += *(device const Value *)(sums + (row * STREAMS + stream) * shape.input_stride + output) * scales_in[row * STREAMS + stream];
     return sum / float(STREAMS);
 }
 
-inline void compute_low(HANDOFF const float *sums, HANDOFF const float *scales_in, HANDOFF float *weights,
+inline void compute_low(device const float *sums, device const float *scales_in, device float *weights,
                         constant Shape &shape, threadgroup LowRows &low, uint group, uint thread_index) {
     for (uint i = thread_index; i < shape.rows * (RANK / 4); i += THREADS) {
         const float4 sum = scaled_sum<float4>(sums, scales_in, shape, i / (RANK / 4), i % (RANK / 4) * 4);
@@ -376,20 +394,27 @@ inline void compute_low(HANDOFF const float *sums, HANDOFF const float *scales_i
 #error "A SIMD group multiplies a part of the gates of one stream"
 #endif
 
-typedef float Gates[STREAMS][ROWS][32];
-
-inline void up_group(device const uchar *matrix, HANDOFF const float *low, HANDOFF const float *streams,
-                     device const float *norm, HANDOFF const float *scales_in, device Value *output, HANDOFF float *weights,
-                     constant Shape &shape, threadgroup Gates *gates, threadgroup LowRows *low_rows,
-                     uint group, uint simd, uint lane) {
+kernel void lwie_mix_up(device const uchar *matrix [[buffer(0)]],
+                        device const float *low [[buffer(1)]],
+                        device const float *streams [[buffer(2)]],
+                        device const float *norm [[buffer(3)]],
+                        device const float *scales_in [[buffer(4)]],
+                        device Value *output [[buffer(5)]],
+                        device float *weights [[buffer(6)]],
+                        constant Shape &shape [[buffer(7)]],
+                        uint group [[threadgroup_position_in_grid]],
+                        uint simd [[simdgroup_index_in_threadgroup]],
+                        uint lane [[thread_index_in_simdgroup]]) {
+    threadgroup float gates[PARTS][STREAMS][ROWS][32];
     const uint part = simd % PARTS, stream_of = simd / PARTS;
     const uint2 at = matrix_place(lane);
     float sums[HELD];
 #if LATE
-    compute_low(low, scales_in, weights, shape, *low_rows, group, simd * 32 + lane);
-    threadgroup const float4 *rows = &(*low_rows)[0][0];
+    threadgroup LowRows low_rows;
+    compute_low(low, scales_in, weights, shape, low_rows, group, simd * 32 + lane);
+    threadgroup const float4 *rows = &low_rows[0][0];
 #else
-    HANDOFF const float4 *rows = (HANDOFF const float4 *)low;
+    device const float4 *rows = (device const float4 *)low;
 #endif
     multiply<false>(matrix, rows, norm, shape, RANK, stream_of * WIDTH + group * 32, runs_of(part, RANK), at, sums);
 #pragma unroll
@@ -411,8 +436,8 @@ inline void up_group(device const uchar *matrix, HANDOFF const float *low, HANDO
         output[row * shape.output_stride + column] = as_value(sum / STREAMS);
     }
 }
-
-#ifndef WITHOUT_KERNELS
+#else
+// The four lanes of a quad compute one value of the mixed row, a stream each.
 kernel void lwie_mix_up(device const uchar *matrix [[buffer(0)]],
                         device const float *low [[buffer(1)]],
                         device const float *streams [[buffer(2)]],
@@ -422,29 +447,15 @@ kernel void lwie_mix_up(device const uchar *matrix [[buffer(0)]],
                         device float *weights [[buffer(6)]],
                         constant Shape &shape [[buffer(7)]],
                         uint group [[threadgroup_position_in_grid]],
-                        uint simd [[simdgroup_index_in_threadgroup]],
-                        uint lane [[thread_index_in_simdgroup]]) {
-    threadgroup Gates gates[PARTS];
-#if LATE
-    threadgroup LowRows rows;
-    threadgroup LowRows *low_rows = &rows;
-#else
-    threadgroup LowRows *low_rows = nullptr;
-#endif
-    up_group(matrix, low, streams, norm, scales_in, output, weights, shape, gates, low_rows, group, simd, lane);
-}
-#endif
-#else
-// The four lanes of a quad compute one value of the mixed row, a stream each.
-inline void up_group(device const uchar *matrix, HANDOFF const float *low, HANDOFF const float *streams,
-                     device const float *norm, HANDOFF const float *scales_in, device Value *output, HANDOFF float *weights,
-                     constant Shape &shape, threadgroup LowRows *low_rows, uint group, uint quad, uint stream) {
+                        uint quad [[quadgroup_index_in_threadgroup]],
+                        uint stream [[thread_index_in_quadgroup]]) {
     const uint column = group * (THREADS / STREAMS) + quad;
 #if LATE
-    compute_low(low, scales_in, weights, shape, *low_rows, group, quad * STREAMS + stream);
-    threadgroup const float4 *rows = &(*low_rows)[0][0];
+    threadgroup LowRows low_rows;
+    compute_low(low, scales_in, weights, shape, low_rows, group, quad * STREAMS + stream);
+    threadgroup const float4 *rows = &low_rows[0][0];
 #else
-    HANDOFF const float4 *rows = (HANDOFF const float4 *)low;
+    device const float4 *rows = (device const float4 *)low;
 #endif
     float total[ROWS];
 #pragma unroll
@@ -479,27 +490,5 @@ inline void up_group(device const uchar *matrix, HANDOFF const float *low, HANDO
         if (stream == 0) output[r * shape.output_stride + column] = as_value(sum / STREAMS);
     }
 }
-
-#ifndef WITHOUT_KERNELS
-kernel void lwie_mix_up(device const uchar *matrix [[buffer(0)]],
-                        device const float *low [[buffer(1)]],
-                        device const float *streams [[buffer(2)]],
-                        device const float *norm [[buffer(3)]],
-                        device const float *scales_in [[buffer(4)]],
-                        device Value *output [[buffer(5)]],
-                        device float *weights [[buffer(6)]],
-                        constant Shape &shape [[buffer(7)]],
-                        uint group [[threadgroup_position_in_grid]],
-                        uint quad [[quadgroup_index_in_threadgroup]],
-                        uint stream [[thread_index_in_quadgroup]]) {
-#if LATE
-    threadgroup LowRows rows;
-    threadgroup LowRows *low_rows = &rows;
-#else
-    threadgroup LowRows *low_rows = nullptr;
-#endif
-    up_group(matrix, low, streams, norm, scales_in, output, weights, shape, low_rows, group, quad, stream);
-}
-#endif
 #endif
 #endif
