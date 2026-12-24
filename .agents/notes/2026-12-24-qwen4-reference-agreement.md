@@ -17,3 +17,7 @@
 
 - `python -m unittest discover -s benchmarks/tests` covers the script with a stand-in for the reference.
 - The script that ran on the Mac mini was the first version, at commit `e239bad`. The committed one makes the same comparisons, and also takes the texts and modes as options. It has only run with the stand-in.
+
+## A fix carried along
+
+Clippy 1.101 rejects a `then` with a plain value in [the routing library](../../modules/apple-m5-pro/qwen4/compute/src/routing/mod.rs), so it is now `then_some`. The result is the same. `./scripts/check` passes with Rust 1.101 on Linux.
