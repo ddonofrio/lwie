@@ -35,6 +35,21 @@ fn rounded_rows_have_a_limit_of_the_mean() {
 }
 
 #[test]
+fn an_error_has_the_bound_of_its_value() {
+    let passes = |found: &[f32], bounds: &[f32]| {
+        let mut report = Report::default();
+        report.compare_bounded("output", 5e-1, &[1.0, 20.0], found, bounds);
+        report.passed()
+    };
+    assert!(passes(&[1.0, 21.0], &[0.01, 1.5]));
+    assert!(!passes(&[1.1, 20.0], &[0.01, 1.5]));
+    assert!(!passes(&[1.0, 21.0], &[0.01, 0.5]));
+    assert!(passes(&[1.0, 20.0], &[0.0, 0.0]));
+    assert!(!passes(&[1.0, f32::NAN], &[0.01, 1.5]));
+    assert!(!passes(&[1.0, 20.0], &[0.01]));
+}
+
+#[test]
 fn a_limit_of_zero_asks_for_equal_values() {
     assert!(passes(0.0, &[1.0, 0.0], &[1.0, -0.0]));
     assert!(!passes(0.0, &[1.0], &[1.0 + f32::EPSILON]));

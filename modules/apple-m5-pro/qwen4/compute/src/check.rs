@@ -28,6 +28,19 @@ pub fn difference(expected: &[f32], found: &[f32]) -> Difference {
     Difference { mean: over(mean(squares)), largest: over(largest) }
 }
 
+/// The largest error over the bound of its value. Infinite when a value is missing
+/// or not finite.
+pub fn largest_share(expected: &[f32], found: &[f32], bounds: &[f32]) -> f64 {
+    if expected.len() != found.len() || expected.len() != bounds.len() {
+        return f64::INFINITY;
+    }
+    expected.iter().zip(found).zip(bounds).map(|((&expected, &found), &bound)| {
+        let error = (f64::from(expected) - f64::from(found)).abs();
+        let share = if error == 0.0 { 0.0 } else { error / f64::from(bound) };
+        if share.is_nan() { f64::INFINITY } else { share }
+    }).fold(0.0, f64::max)
+}
+
 #[derive(Debug, Clone, PartialEq)]
 struct Row {
     name: String,
@@ -35,6 +48,8 @@ struct Row {
     limit: f64,
     /// What the largest error may be, when the limit is one of the mean.
     most: Option<f64>,
+    /// The largest error over the bound of its own value, for a comparison with bounds.
+    share: Option<f64>,
     difference: Difference,
     /// Set when the output has to equal bit for bit.
     same_bits: Option<bool>,
@@ -43,9 +58,9 @@ struct Row {
 impl Row {
     fn passed(&self) -> bool {
         let Difference { mean, largest } = self.difference;
-        self.values > 0 && self.same_bits != Some(false) && match self.most {
-            None => largest <= self.limit,
-            Some(most) => mean <= self.limit && largest <= most,
+        self.values > 0 && self.same_bits != Some(false) && match (self.most, self.share) {
+            (None, None) => largest <= self.limit,
+            (most, share) => mean <= self.limit && most.is_none_or(|most| largest <= most) && share.is_none_or(|share| share <= 1.0),
         }
     }
 }
@@ -59,7 +74,7 @@ impl Report {
     /// and a limit of zero asks for equal values.
     pub fn compare(&mut self, name: impl Into<String>, limit: f64, expected: &[f32], found: &[f32]) {
         let difference = difference(expected, found);
-        self.0.push(Row { name: name.into(), values: expected.len(), limit, most: None, difference, same_bits: None });
+        self.0.push(Row { name: name.into(), values: expected.len(), limit, most: None, share: None, difference, same_bits: None });
     }
 
     /// Compares an output of a kernel that rounds its input. It passes when the
@@ -67,7 +82,16 @@ impl Report {
     /// times that, which a value from a wrong place is.
     pub fn compare_rounded(&mut self, name: impl Into<String>, limit: f64, expected: &[f32], found: &[f32]) {
         let difference = difference(expected, found);
-        self.0.push(Row { name: name.into(), values: expected.len(), limit, most: Some(10.0 * limit), difference, same_bits: None });
+        self.0.push(Row { name: name.into(), values: expected.len(), limit, most: Some(10.0 * limit), share: None, difference, same_bits: None });
+    }
+
+    /// As `compare_rounded`, but each error has a bound of its own, `bounds`, in
+    /// place of one for all. What rounding does to a sum grows with the sizes of its
+    /// terms, so a large value or one whose terms cancel has a larger error.
+    pub fn compare_bounded(&mut self, name: impl Into<String>, limit: f64, expected: &[f32], found: &[f32], bounds: &[f32]) {
+        let share = largest_share(expected, found, bounds);
+        let difference = difference(expected, found);
+        self.0.push(Row { name: name.into(), values: expected.len(), limit, most: None, share: Some(share), difference, same_bits: None });
     }
 
     /// Compares one output bit for bit, so zeros of another sign differ too.
