@@ -163,8 +163,6 @@ struct Attention {
     round: Pipeline,
     /// Over the whole history, and over chosen blocks of tokens.
     attend: [Attend; 2],
-    /// Chooses among the blocks of tokens past `ATTENDED` tokens.
-    choice: BlockChoice,
     /// Positions whose rotations a chunk has.
     ring: usize,
 }
@@ -206,6 +204,8 @@ const fn ring(width: usize) -> usize {
 #[derive(Clone, Copy)]
 struct AttentionRows<'a> {
     cache: &'a Cache,
+    /// Chooses among the blocks of tokens past `ATTENDED` tokens.
+    choice: &'a BlockChoice,
     /// The memory of the cache, and where each part of it lies.
     extents: &'a [View],
     addresses: &'a View,
@@ -236,7 +236,6 @@ impl Attention {
             open: device.library(prompt::ATTENTION_SOURCE, &[])?.pipeline("lwie_prompt_open", 64)?,
             round: device.library(prompt::ROWS_SOURCE, &[])?.pipeline("lwie_prompt_round", 256)?,
             attend: [attend(0)?, attend(1)?],
-            choice: BlockChoice::new(device)?,
             ring,
         })
     }
@@ -244,7 +243,7 @@ impl Attention {
     /// Stores the keys and values of the rows. With `attends` each row then reads
     /// what it sees.
     fn encode(&self, command: &mut Command, chunk: &AttentionRows<'_>, attends: bool) -> io::Result<()> {
-        let AttentionRows { cache, extents, addresses, rotations, scratch, block, position, rows, norms, index_query_norm } = *chunk;
+        let AttentionRows { cache, choice, extents, addresses, rotations, scratch, block, position, rows, norms, index_query_norm } = *chunk;
         assert!(block < ATTENTION_BLOCKS);
         let Scratch { queries, keys, values, index_keys, index_queries, rotated, rounded, scores, entry_weights, attended, .. } = scratch;
         let extent = position / crate::memory::EXTENT_TOKENS as usize;
@@ -272,9 +271,9 @@ impl Attention {
                 let rotations = rotations.part(start % self.ring * ROTATION * FLOAT, count * ROTATION * FLOAT)?;
                 let seen = Seen::Prompt { first: start as u32, rows: count, rotations: &rotations };
                 let index_queries = from(index_queries, INDEX_QUERY_WIDTH * FLOAT)?;
-                self.choice.score(command, cache, block, seen, &index_queries, [index_query_norm, &norms[2]])?;
+                choice.score(command, cache, block, seen, &index_queries, [index_query_norm, &norms[2]])?;
                 command.barrier();
-                self.choice.select(command, seen);
+                choice.select(command, seen);
                 command.barrier();
             }
             let pages = entries(start + count) / PAGE;
@@ -285,7 +284,7 @@ impl Attention {
             let Attend { score, weigh, add } = &self.attend[usize::from(chosen)];
             // The lists come after the other views.
             let listed = |views: usize| views + usize::from(chosen);
-            let lists = self.choice.lists();
+            let lists = choice.lists();
             command.dispatch(score, &[addresses, &own, scores, lists][..listed(3)], &constants, (count * 2 * pages).div_ceil(8));
             command.barrier();
             command.dispatch(weigh, &[addresses, scores, entry_weights, lists][..listed(3)], &constants, count * HEADS as usize);
@@ -314,9 +313,6 @@ impl Reader {
             for mix in [&block.mixer_mix, &block.expert_mix, &own.output_mix] {
                 add(mix.down_shape, true, Stored::Float);
                 add(mix.up_shape, true, Stored::Half);
-            }
-            if let Mix::Attention { index_queries, .. } = &block.mixer {
-                add(index_queries.0.shape, true, Stored::Float);
             }
             let (apart, last) = block.mixer.matrices();
             apart.into_iter().chain([last]).for_each(|matrix| add(matrix.shape, true, Stored::Float));
@@ -638,7 +634,7 @@ impl Engine {
     /// Compiles the kernels that read prompts, so that the first prompt does not.
     pub fn prepare_prompt(&mut self, options: &Options) -> io::Result<()> {
         if let Some(problem) = options.problem() {
-            return Err(invalid(problem));
+            return Err(invalid(problem.into()));
         }
         let same = |reader: &Reader| reader.width == options.width && reader.kernels.products.sets == options.sets;
         if !self.reader.as_ref().is_some_and(same) {
@@ -664,14 +660,15 @@ impl Engine {
         &mut self, session: &mut Session, tokens: &[u32], options: &Options, see: Option<(usize, &mut See<'_>)>,
     ) -> io::Result<Prompt> {
         let start = Instant::now();
-        if session.broken {
-            return Err(invalid("An earlier step of this session failed"));
+        if session.broken || session.open.is_some() {
+            return Err(invalid("An earlier pass of this session failed or has not said which rows it keeps".into()));
         }
         if tokens.is_empty() || tokens.iter().any(|&token| token as usize >= self.kernels.vocabulary) {
-            return Err(invalid("A prompt has at least one token, and each is in the vocabulary"));
+            return Err(invalid("A prompt has at least one token, and each is in the vocabulary".into()));
         }
         let end = session.tokens as usize + tokens.len();
         self.prepare_prompt(options)?;
+        self.make_room(session, end as u64)?;
         self.settle(session)?;
         session.broken = true;
 
@@ -738,7 +735,7 @@ impl Engine {
         if end > ATTENDED as usize {
             // Any rows that end where the prompt does take the most room.
             let rotations = &work.host[0][0].rotations;
-            reader.kernels.attention.choice.prepare(device, Seen::Prompt { first: end as u32 - 1, rows: 1, rotations })?;
+            own.choice.prepare(device, Seen::Prompt { first: end as u32 - 1, rows: 1, rotations })?;
         }
         let store = &*store;
         let groups: Vec<_> = spans.chunks(count).collect();
@@ -770,11 +767,11 @@ impl Engine {
             while at < e { c = attention_batch(at, e - at, ring); at += c; }
             let _ = first; let first = e - c;
             let mut f = std::fs::File::create("/tmp/lists.txt")?;
-            for row in 0..c { let l = unsafe { reader.kernels.attention.choice.list(Seen::Prompt { first: first as u32, rows: c, rotations: &work.host[0][0].rotations }, row) };
+            for row in 0..c { let l = unsafe { own.choice.list(Seen::Prompt { first: first as u32, rows: c, rotations: &work.host[0][0].rotations }, row) };
                 writeln!(f, "{} {}", first + row, l.iter().map(|v| v.to_string()).collect::<Vec<_>>().join(" "))?; }
         } // DEBUG
-        read.memory += reader.kernels.attention.choice.bytes();
-        reader.kernels.attention.choice.release();
+        read.memory += own.choice.bytes();
+        own.choice.release();
         // An error of a thread is the cause of the one that the pass saw.
         let (prepared, loaded) = (prepared?, loaded?);
         let mut times = outcome?;
@@ -1158,19 +1155,19 @@ impl Pass<'_> {
                 self.recurrent(command, *index, weights, span);
                 self.product(command, output.into(), &scratch.state_output, &scratch.added, rows);
             }
-            Mix::Attention { index, queries, keys, values, index_keys, index_queries, norms, output } => {
+            Mix::Attention { index, queries, keys, values, index_keys, index_queries, norms, index_query_norm, output } => {
                 for (matrix, output) in [
                     (queries, &scratch.queries), (keys, &scratch.keys), (values, &scratch.values), (index_keys, &scratch.index_keys),
                 ] {
                     self.product(command, matrix.into(), &scratch.mixed, output, rows);
                 }
                 if routes && span.position + rows > ATTENDED as usize {
-                    self.product(command, (&index_queries.0).into(), &scratch.mixed, &scratch.index_queries, rows);
+                    self.product(command, index_queries.into(), &scratch.mixed, &scratch.index_queries, rows);
                 }
                 command.barrier();
                 let chunk = AttentionRows {
-                    cache: &self.session.cache, extents: &self.extents, addresses: &self.addresses, rotations: &host.rotations,
-                    scratch, block: *index, position: span.position, rows, norms, index_query_norm: &index_queries.1,
+                    cache: &self.session.cache, choice: &self.own.choice, extents: &self.extents, addresses: &self.addresses, rotations: &host.rotations,
+                    scratch, block: *index, position: span.position, rows, norms, index_query_norm,
                 };
                 self.kernels.attention.encode(command, &chunk, routes)?;
                 if !routes {
@@ -1446,8 +1443,9 @@ mod tests {
         let addresses = device.buffer_of(&addresses).unwrap().whole();
         let work = Work::new(&device, &options, ROWS, 1).unwrap();
         let (scratch, rotations) = (&work.scratch, &work.host[0][0].rotations);
-        let mut kernels = Attention::new(&device, ROWS).unwrap();
-        kernels.choice.prepare(&device, Seen::Prompt { first: (FIRST + ROWS - 1) as u32, rows: 1, rotations }).unwrap();
+        let kernels = Attention::new(&device, ROWS).unwrap();
+        let mut choice = BlockChoice::new(&device).unwrap();
+        choice.prepare(&device, Seen::Prompt { first: (FIRST + ROWS - 1) as u32, rows: 1, rotations }).unwrap();
         // SAFETY: no command uses the work yet.
         unsafe {
             for position in FIRST - 3..FIRST + ROWS {
@@ -1459,7 +1457,7 @@ mod tests {
         let mut command = device.command().unwrap();
         let norms = [(); 3].map(|()| norm.clone());
         let chunk = AttentionRows {
-            cache: &cache, extents: &extents, addresses: &addresses, rotations, scratch, block: BLOCK, position: FIRST, rows: ROWS,
+            cache: &cache, choice: &choice, extents: &extents, addresses: &addresses, rotations, scratch, block: BLOCK, position: FIRST, rows: ROWS,
             norms: &norms, index_query_norm: &norm,
         };
         kernels.encode(&mut command, &chunk, true).unwrap();

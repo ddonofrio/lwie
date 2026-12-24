@@ -5,7 +5,7 @@ use lwie_qwen4_metal::attention::choice::{chooses, Choice, Seen};
 use lwie_qwen4_metal::attention::{
     Cache, Kernels, Products, Rows, Step, INDEX_QUERY_WIDTH, INDEX_WIDTH, KEY_WIDTH, OUTPUT_WIDTH, QUERY_WIDTH, ROWS,
 };
-use lwie_qwen4_metal::metal::{Buffer, Device};
+use lwie_qwen4_metal::metal::{Buffer, Device, HARDWARE};
 
 const BLOCK: usize = 7;
 const BUDGET: usize = 512;
@@ -230,6 +230,19 @@ impl Bench {
         command.commit().wait().unwrap();
         // SAFETY: the command has ended.
         unsafe { output.read(0, rows.count() * OUTPUT_WIDTH) }
+    }
+}
+
+/// Other machines may get smaller groups. The two attentions need the same ones,
+/// or a row has other bits in each.
+#[test]
+fn the_supported_machine_gets_the_largest_groups() {
+    let bench = Bench::new(&[]);
+    let (whole, [select, chosen]) = (bench.kernels.threads(), bench.choice.threads());
+    println!("{}: {whole} threads attend to every token, {select} choose blocks, {chosen} attend to them", bench.device.name());
+    assert_eq!(whole, chosen);
+    if bench.device.name() == HARDWARE {
+        assert_eq!([whole, select], [1024; 2]);
     }
 }
 

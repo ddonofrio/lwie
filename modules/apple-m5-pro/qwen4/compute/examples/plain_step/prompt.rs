@@ -1,10 +1,8 @@
 use super::run::{number, option};
-use lwie_qwen4_metal::attention::ATTENDED;
 use lwie_qwen4_metal::engine::Engine;
 use lwie_qwen4_metal::memory::EXPERT_BYTES;
 use lwie_qwen4_metal::metal::footprint;
 use lwie_qwen4_metal::ngram::store::ROW_BYTES;
-use lwie_qwen4_metal::output::best_of;
 use lwie_qwen4_metal::prompt::Options;
 use std::error::Error;
 use std::time::Instant;
@@ -52,7 +50,7 @@ pub fn run(engine: &mut Engine, texts: &[Vec<u32>], arguments: &[String]) -> Res
     let visits = number(arguments, "--visits", 2)?;
     println!(
         "tokens\tvisit\tarm\tfirst token ms\tprompt ms\ttokens/s\tspan ms\tbusy ms\twaiting ms\texperts read\treading ms\tn-gram groups\t\
-         fetching ms\tGB read\twork MB\tfootprint GB\ttoken\troute"
+         fetching ms\tGB read\twork MB\tfootprint GB\ttoken"
     );
     for length in lengths {
         for visit in 0..=visits {
@@ -65,19 +63,8 @@ pub fn run(engine: &mut Engine, texts: &[Vec<u32>], arguments: &[String]) -> Res
                 let before = engine.counters().bytes;
                 let mut session = engine.session()?;
                 let start = Instant::now();
-                let mut token = None;
-                // A step does not choose among the blocks of a long text yet, so
-                // the pass itself gives the scores there.
-                let steps = length <= ATTENDED as usize;
-                let read = if steps {
-                    let read = engine.prompt(&mut session, &text[..length - 1], &options)?;
-                    token = Some(engine.step(&mut session, text[length - 1])?.best[0].id);
-                    read
-                } else {
-                    engine.score_prompt(&mut session, &text[..length], &options, length - 1, &mut |_, _, scores| {
-                        token = Some(best_of(scores, None, 1)[0].id);
-                    })?
-                };
+                let read = engine.prompt(&mut session, &text[..length - 1], &options)?;
+                let token = engine.step(&mut session, text[length - 1])?.best[0].id;
                 let first = start.elapsed().as_secs_f64();
                 // The first round leaves the store as every later one finds it.
                 if visit == 0 {
@@ -87,10 +74,10 @@ pub fn run(engine: &mut Engine, texts: &[Vec<u32>], arguments: &[String]) -> Res
                 let bytes = engine.counters().bytes - before + read.reads as u64 * EXPERT_BYTES
                     + (read.ngram_reads * GROUP_ROWS * ROW_READ.max(ROW_BYTES)) as u64;
                 println!(
-                    "{length}\t{visit}\t{name}\t{:.1}\t{:.1}\t{:.1}\t{:.1}\t{:.1}\t{:.1}\t{}\t{:.1}\t{}\t{:.1}\t{:.2}\t{:.0}\t{:.3}\t{}\t{}",
+                    "{length}\t{visit}\t{name}\t{:.1}\t{:.1}\t{:.1}\t{:.1}\t{:.1}\t{:.1}\t{}\t{:.1}\t{}\t{:.1}\t{:.2}\t{:.0}\t{:.3}\t{token}",
                     first * 1e3, ms(read.total), length as f64 / first, ms(read.span), ms(read.busy), ms(read.waiting), read.reads,
                     ms(read.reading), read.ngram_reads, ms(read.fetching), bytes as f64 / 1e9, read.memory as f64 / 1e6,
-                    footprint()? as f64 / 1e9, token.ok_or("The prompt gave no token")?, if steps { "step" } else { "pass" },
+                    footprint()? as f64 / 1e9,
                 );
             }
         }

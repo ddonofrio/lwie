@@ -4,12 +4,10 @@
 mod small;
 
 use lwie_qwen4_metal::reference::KeyValues;
-use small::{Small, BLOCKS, VOCABULARY};
+use small::{Small, BLOCKS, CAPTURES, VOCABULARY};
 
 /// Some tokens come twice, so that some n-grams and experts do too.
 const TEXT: [u32; 14] = [11, 4095, 11, 4095, 7, 90, 7, 11, 4095, 0, 0, 0, 5, 2048];
-/// The blocks whose rows are captured, in place of those that the draft reads.
-const CAPTURES: [usize; 2] = [0, 2];
 
 /// The model is of use only if its rows neither vanish nor grow, and if its
 /// tokens and its experts differ.
@@ -33,35 +31,22 @@ fn the_small_model_has_rows_of_a_usual_size() {
 mod device {
     use super::*;
     use lwie_qwen4_metal::check::Report;
-    use lwie_qwen4_metal::dense::{Layout, Weights};
+    use small::{engine, SLOTS};
+    use lwie_qwen4_metal::dense::Layout;
     use lwie_qwen4_metal::engine::{state_bytes, Engine, Form, Part, Session, Settings};
     use lwie_qwen4_metal::expert_step::Mechanism;
-    use lwie_qwen4_metal::expert_store::{ExpertFiles, Reading, Recent, Slots, STAGED, STAGE_BYTES};
-    use lwie_qwen4_metal::files::ModelFiles;
+    use lwie_qwen4_metal::expert_store::{STAGED, STAGE_BYTES};
     use lwie_qwen4_metal::metal::Device;
-    use lwie_qwen4_metal::ngram::store::{Reads, RowStore};
     use lwie_qwen4_metal::memory::{extent_bytes, Parts, EXPERT_BYTES};
     use lwie_qwen4_metal::output::best_of;
     use lwie_qwen4_metal::reference::Run;
 
     const WIDTH: usize = 2048;
-    const SLOTS: usize = 256;
+    /// What the choice of blocks holds before a text is long, from its part of the plan.
+    const CHOICE_LISTS: u64 = 66_560;
     /// The experts round their rows to BF16, and the error goes through the
     /// blocks after them.
     const LIMIT: f64 = 1e-2;
-
-    fn engine(device: &Device, small: &Small) -> Engine {
-        let trunk = small.trunk();
-        let files = ModelFiles::open(&small.directory).unwrap();
-        let weights = Weights::load(device, &files, &Layout::new(&trunk)).unwrap();
-        // Empty, so the first steps miss every expert that they use.
-        let experts = ExpertFiles::open(&small.directory, &trunk, Reading::default()).unwrap();
-        let store = Slots::new(device, experts, SLOTS, Box::new(Recent::new(SLOTS))).unwrap();
-        let rows = RowStore::open(&small.directory, &trunk.ngram, 1 << 20, Reads::default()).unwrap();
-        let settings = Settings { captures: CAPTURES.to_vec(), ..Settings::default() };
-        // SAFETY: the weights are new and only this engine has them.
-        unsafe { Engine::new(device, &weights, &trunk, store, rows, settings).unwrap() }
-    }
 
     /// What a step gives, for each token of a text.
     #[derive(Default, PartialEq)]
@@ -112,7 +97,7 @@ mod device {
         let run = reference.run(&TEXT, KeyValues::Int8, &CAPTURES).unwrap();
         let scores = reference.logits(&run.hidden).unwrap();
         let device = Device::open().unwrap();
-        let mut engine = engine(&device, &small);
+        let mut engine = engine(&device, &small, Settings::default());
         the_plan_has_room_for_the_buffers(&device, &small, &mut engine);
         println!("{:?}, {:?}", engine.experts().mechanism(), engine.experts().reason());
 
@@ -149,7 +134,7 @@ mod device {
         let weights = Layout::new(&small.trunk()).total();
         let store = SLOTS as u64 * EXPERT_BYTES + (STAGED * STAGE_BYTES) as u64;
         // The head of this model has fewer scores, so it takes less than its part.
-        let planned = state_bytes(3) + Parts::planned(0).head * u64::from(VOCABULARY) / 248_320;
+        let planned = state_bytes(3) + CHOICE_LISTS + Parts::planned(0).head * u64::from(VOCABULARY) / 248_320;
         let held = device.allocated() - weights - store - extent_bytes();
         println!("The buffers hold {held} bytes, and the plan {planned}");
         assert!(held <= planned && held * 20 >= planned * 19, "{held} bytes are not within 5% below {planned}");

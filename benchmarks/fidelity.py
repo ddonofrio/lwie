@@ -2,7 +2,8 @@
 
 `texts` turns recorded chat replies into token sequences with Splash's own
 template and tokenizer. `capture` runs Splash's `teacher-logits` over every
-reply position. `compare` counts how closely another dump agrees.
+reply position. `compare` counts how closely another dump agrees. `choices`
+lists the likely tokens at each position.
 """
 import argparse
 import hashlib
@@ -243,9 +244,20 @@ def read_dump(directory):
     return sequences, rows, logits.reshape(len(rows), -1)
 
 
-def compare_text(reference, candidate):
-    """Agreement at every position of a reference text, in order."""
+def compare_text(reference, candidate, base=None):
+    """Agreement at every position of a reference text, in order.
+
+    With `base`, another dump gives the expected rows at those positions.
+    """
     (tokens,), rows, expected = read_dump(reference)
+    if base is not None:
+        sequences, other, expected = read_dump(base)
+        if tokens not in sequences:
+            raise ValueError(f'{base}: no sequence has the tokens of {reference}')
+        index = sequences.index(tokens)
+        if missing := sum((index, prefix) not in other for _, prefix in rows):
+            raise ValueError(f'{base}: {missing} reference positions are missing')
+        rows = {(0, prefix): other[index, prefix] for _, prefix in rows}
     sequences, other, got = read_dump(candidate)
     if tokens not in sequences:
         raise ValueError(f'{candidate}: no sequence has the tokens of {reference}')
@@ -277,12 +289,12 @@ def marks(own=None):
     return {count: PASS * own[count] for count in ('same_top', 'overlap')}
 
 
-def compare(reference, candidate, positions=POSITIONS, own=None):
+def compare(reference, candidate, positions=POSITIONS, own=None, base=None):
     """Both counts of issue #43. Either one at its mark passes, over enough positions."""
     texts = json.loads((reference / 'texts.json').read_text())
     # A candidate has one folder per text, or one dump that holds every sequence.
     folders = {text['name']: candidate / text['name'] for text in texts}
-    by_text = {name: compare_text(reference / name, folder if folder.is_dir() else candidate)
+    by_text = {name: compare_text(reference / name, folder if folder.is_dir() else candidate, base)
                for name, folder in folders.items()}
     by_kind = {kind: [item for text in texts if text['kind'] == kind for item in by_text[text['name']]]
                for kind in KINDS}
@@ -298,6 +310,24 @@ def compare(reference, candidate, positions=POSITIONS, own=None):
             'enough_positions': enough,
             'marks': least,
             'passes': enough and any(overall[count] >= mark for count, mark in least.items())}
+
+
+# Choices
+
+def likely(row, count):
+    """The likeliest tokens of a row, the lower ID first among equals."""
+    row = np.asarray(row)
+    ids = np.flatnonzero(row >= np.partition(row, -count)[-count]) if row.size > count else np.arange(row.size)
+    return ids[np.argsort(-row[ids], kind='stable')][:count].tolist()
+
+
+def choices(reference, out):
+    """Write the likely tokens after every reference prefix: the text's index, the prefix length and the IDs."""
+    with out.open('x') as file:
+        for index, text in enumerate(json.loads((reference / 'texts.json').read_text())):
+            _, rows, logits = read_dump(reference / text['name'])
+            for (_, prefix), row in sorted(rows.items()):
+                print(index, prefix, *likely(logits[row], TOP_K), file=file)
 
 
 def finite(value):
@@ -330,16 +360,22 @@ def main(argv=None):
     check.add_argument('reference', type=Path)
     check.add_argument('candidate', type=Path)
     check.add_argument('--own', type=Path, help="report of Splash against itself, which makes the 98%% relative to it")
+    check.add_argument('--base', type=Path, help='dump that takes the place of the reference rows, to compare two of an engine')
     check.add_argument('--positions', type=int, default=POSITIONS, help='least positions, half of each kind')
+    guesses = commands.add_parser('choices', help="write the reference's likely tokens, for the refused rows of a replay")
+    guesses.add_argument('reference', type=Path)
+    guesses.add_argument('out', type=Path, help='new file')
     args = parser.parse_args(argv)
     if args.command == 'texts':
         render, encode = splash_tokenizer(args.splash_source, args.model_root)
         print(json.dumps(prepare(json.loads(args.visits.read_text()), render, encode, args.out), indent=2))
     elif args.command == 'capture':
         capture(args)
+    elif args.command == 'choices':
+        choices(args.reference, args.out)
     else:
         own = json.loads(args.own.read_text()) if args.own else None
-        report = compare(args.reference, args.candidate, args.positions, own)
+        report = compare(args.reference, args.candidate, args.positions, own, args.base)
         print(json.dumps(finite(report), indent=2, allow_nan=False))
         return 0 if report['passes'] else 1
     return 0

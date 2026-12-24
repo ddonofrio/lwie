@@ -8,7 +8,7 @@ A plain step reads one token and gives the best ones to follow it. [The engine](
 | --- | --- | ---: |
 | Start | The four streams of the token, and beside them its n-gram rows | 1 + 5 |
 | 30 recurrent blocks | [Mix](dense-products.md#the-mixes), two products, [recurrent step](recurrent-step.md), output product, mix, [experts](expert-store.md#the-expert-step) | 11 each |
-| 10 attention blocks | Mix, four products, [store and attend](attention.md), output product, mix, experts | 14 each |
+| 10 attention blocks | Mix, four products, [store and attend](attention.md), output product, mix, experts | 14 each, or 17 [past 2,051 tokens](attention.md#past-2051-tokens) |
 | End | The place of the kept index row, the output mix, [the head and its selection](head.md#the-head-of-the-engine) | 1 + 2 + 3 |
 
 That is 482 dispatches when the kernels wait for the experts. Splash counts 863 for its plain step ([its profile](splash-profile.md)). The output products and the experts add into the streams themselves, so no dispatch only adds.
@@ -22,6 +22,7 @@ A step is one command. `Form` holds the other ways to run it, so that one engine
 | Field | What it does |
 | --- | --- |
 | `early` | Commits the embedding and block 0 at once, and the rest when it is encoded and the n-gram rows have come |
+| `blocks` | With `early`, how many blocks each later command holds. They go out while the host encodes the others, once the n-gram rows have come |
 | `patience` | How many kept rows wait on the tape before the recurrent state is written |
 | `host_step` | The host serves the experts of every block between two commands, as Splash does |
 | `apart` | Gives each part a command of its own, to time it. The sum is longer than a step |
@@ -31,7 +32,7 @@ A kernel that waits too long for an expert gives up, and what the pass computed 
 ## What a session keeps
 
 - **The recurrent state** with the rows that still wait on the tape. `Engine::settle` applies them. A copy of the state needs that first.
-- **Keys and values**, for at most 2,051 tokens in this version.
+- **Keys and values**, up to 131,072 tokens. The rows of a pass need places among them too. They take [their memory](attention.md#memory-from-the-experts) from the expert store.
 - **The last two tokens**, which complete the n-grams, and the history of the n-gram convolution.
 - **The rows of the draft.** The mix that blocks 20, 24, 28, 32 and 36 read, for each of the last 16 tokens. The five rows of a token lie together, at `Session::place`. The mix writes them there, so no dispatch copies them.
 

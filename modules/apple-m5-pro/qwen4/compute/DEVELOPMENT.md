@@ -72,6 +72,8 @@ The mixes have four in the same way: `mixes`, `mixes-registers`, `mixes-matrix`,
 
 The expert step has three checks: `expert-step` with the kernels that wait, `expert-guesses` with the guesses for reading ahead as well, and `expert-host-step`. All use a store of few slots, so that most passes miss experts. They list every row whose experts differ, with both scores, and fail if those do not tie.
 
+`attention` runs a text through passes of 1 to 16 rows, some of them trees with wrong guesses. Past 2,051 tokens it also compares the positions that each row attends to, and prints how many choices change because the index keys are in BF16. Give it sequences of 3,000 to 8,000 tokens for that.
+
 To add a check, write a module in [the folder of the checks](examples/stage_check/checks/mod.rs) and list it in `CHECKS`.
 
 ## Time the dense products
@@ -112,6 +114,31 @@ cargo run --release --locked --example recurrent_step -- 100
 cargo run --release --locked --example attention_time -- 6
 ```
 
+Lengths after the rounds replace the two short histories. Past 2,051 tokens it times the scores and the choice of blocks too.
+
+```sh
+cargo run --release --locked --example attention_time -- 6 1000 2000 4000 8000 32000 100000 131000
+```
+
+[The tests of the choice](tests/choice.rs) leave out a full context, which allocates 1.5 GB. Run it on the Mac mini with `cargo test --release --locked --test choice -- --ignored`.
+
+## Time a long context
+
+[The program](examples/long_context/time.rs) reads a text of the real model in passes of 16 tokens and stops at each length of `--at`. There it times passes of 1 and 8 rows, whole and then part by part. Run the stage check of the attention first, and leave the machine idle.
+
+```sh
+cargo run --release --locked --example long_context -- MODEL-00001-of-00002.gguf SEQUENCES --at 1000,32000,100000 > long.tsv
+```
+
+| Line | Columns |
+| --- | --- |
+| `room` | The tokens of the text when the store changed its size, its slots before and after, the milliseconds of the change, and the missing experts in the 256 tokens before and after it |
+| `pass` | The tokens before the visit, the visit, the rows, the median milliseconds in all and on the device, and the mean missing experts and waits |
+| `part` | The same visit with every part in its own command. `Choice` is the scores and the choice of blocks, and `Attention` the store and the reads |
+| `memory` | The tokens, the slots and the footprint of the process |
+
+After the last length a new text starts, so the store grows back and its passes are timed again. Every timed pass keeps its rows, so the text needs 2,304 tokens past the last length. [The tests of long texts](tests/long.rs) compare with the scalar reference only in a release build: `cargo test --release --locked --test long -- --ignored`.
+
 ## Time the head
 
 [The program](examples/head_time/run.rs) times the head on the real matrix. Stop Splash and `lwied` first, and leave the machine idle.
@@ -146,6 +173,16 @@ cargo run --release --locked --example plain_step -- MODEL-00001-of-00002.gguf t
 
 `score` writes a folder for [the fidelity protocol](../../../../benchmarks/qwen4-fidelity.md). The prompts are those of `texts.json`. With `--against` it compares the captured rows and the row of the head with the folder that [the reference](REFERENCE.md#records) wrote for the same sequences with `--key-values int8`. It prints the median and the largest error of each text, the token of the largest, and the first token above 5%. An error that jumps from one block to the next marks a wrong kernel. Without `--seed`, `generate` takes the best token each time.
 
+With `--rows 8`, `score` reads each text in chains of 8 tokens a pass, for the gate of [the verify pass](../verify-pass.md). `fidelity.py compare --base` compares two sizes.
+
+With `--passes` and `--choices`, `score` replays the passes that a generation recorded. The kept rows have the tokens of the text. The refused ones have the likeliest tokens of the reference that the text does not have at their place. `fidelity.py choices` writes those. Each line of the file of passes is a reply in JSON:
+
+```json
+{"prompt": 0, "passes": [{"parents": [-1, 0, 0, 1], "kept": [0, 1]}]}
+```
+
+`parents` names for each row the one that it follows, with -1 for the first, and `kept` is the path that stays. The replies to prompt 0 serve text 0, in order. After the last pass comes the first again, and the replay starts at the last token of the prompt. The program prints how many positions passes of each size scored.
+
 `time` reads a text up to `--from` and times the `--steps` tokens after it. In the case `text` the text goes on. In `repeated` its last four tokens come again and again, so their experts are in memory. Each line has the medians of a visit in milliseconds.
 
 | Column | Content |
@@ -160,13 +197,18 @@ cargo run --release --locked --example plain_step -- MODEL-00001-of-00002.gguf t
 
 `one` and `again` are the same form, so their difference is the noise. A line that begins with `#` gives the dispatches of a step, or the time of a part when each runs in a command of its own. The parts add up to more than a step.
 
-Lengths after the rounds replace the two short histories. Past 2,051 tokens it times the scores and the choice of blocks too.
+## Time the verify pass
+
+[The tests](tests/verify.rs) compare every row of chains and trees with plain steps, on the same small model. They also compare what the commit leaves, and the passes after it. [The program](examples/verify_pass/main.rs) times passes on the real model. Stop Splash and `lwied` first.
 
 ```sh
-cargo run --release --locked --example attention_time -- 6 1000 2000 4000 8000 32000 100000 131000
+cargo run --release --locked --example verify_pass -- MODEL-00001-of-00002.gguf rows sequences.txt > rows.tsv
+cargo run --release --locked --example verify_pass -- MODEL-00001-of-00002.gguf forms sequences.txt > forms.tsv
 ```
 
-[The tests of the choice](tests/choice.rs) leave out a full context, which allocates 1.5 GB. Run it on the Mac mini with `cargo test --release --locked --test choice -- --ignored`.
+`rows` times 1 to 16 rows upward and then downward, first in trees and then with copies of one token, and fits a line to the medians. A tree keeps three tokens of the text. Its other rows are tokens that the model finds likely and the text does not have, so they bring the experts of refused guesses. `forms` times the ways to run a pass at five sizes, in two rounds of mirrored order.
+
+The times are medians in milliseconds with the columns of the plain step. The commit runs between two passes and no figure includes it. `experts` is the mean of the different experts of a block, `missing` those read from the SSD in a pass, and `n-gram reads` the reads of its fetch.
 
 ## Run the prompt pass
 
@@ -174,12 +216,12 @@ cargo run --release --locked --example attention_time -- 6 1000 2000 4000 8000 3
 
 ```sh
 cargo run --release --locked --example plain_step -- MODEL-00001-of-00002.gguf score sequences.txt NEW-FOLDER --chunks --prompts 49,38,42,43 --against REFERENCE-FOLDER
-cargo run --release --locked --example plain_step -- MODEL-00001-of-00002.gguf prompt long.txt --tokens 1000,8000,32000,100000 --context 100352 > prompt.tsv
-cargo run --release --locked --example plain_step -- MODEL-00001-of-00002.gguf prompt long.txt --tokens 8000 --arms best,again,width-1024,width-4096 --context 8192 > arms.tsv
+cargo run --release --locked --example plain_step -- MODEL-00001-of-00002.gguf prompt long.txt --tokens 1000,8000,32000,100000 > prompt.tsv
+cargo run --release --locked --example plain_step -- MODEL-00001-of-00002.gguf prompt long.txt --tokens 8000 --arms best,again,width-1024,width-4096 > arms.tsv
 cargo run --release --locked --example plain_step -- MODEL-00001-of-00002.gguf prime sequences.txt > prime.tsv
 ```
 
-`score --chunks` writes the same folder as `score`, so [the fidelity protocol](../../../../benchmarks/qwen4-fidelity.md) can compare the two routes. `prompt` prints a line for each prompt and arm. `span` goes from the first command to the end of the last, `busy` is the part of it with a command, and `waiting` is the time in which the host had nothing to encode until experts, routes or n-gram rows came. `GB read` counts experts and n-gram blocks. A route of `pass` means that the prompt pass itself scored the last token, because a step reads at most 2,051 tokens so far.
+`score --chunks` writes the same folder as `score`, so [the fidelity protocol](../../../../benchmarks/qwen4-fidelity.md) can compare the two routes. `prompt` prints a line for each prompt and arm. `span` goes from the first command to the end of the last, `busy` is the part of it with a command, and `waiting` is the time in which the host had nothing to encode until experts, routes or n-gram rows came. `GB read` counts experts and n-gram blocks.
 
 `prime` compares how many of the last tokens leave their experts in the store. Every arm goes on over the text itself, so all of them run the same tokens.
 

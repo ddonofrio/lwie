@@ -6,19 +6,13 @@
 mod small;
 
 use lwie_qwen4_metal::check::{difference, Report};
-use lwie_qwen4_metal::dense::{Layout, Weights};
 use lwie_qwen4_metal::engine::{Engine, Form, Session, Settings};
-use lwie_qwen4_metal::expert_store::{ExpertFiles, Reading, Recent, Slots};
-use lwie_qwen4_metal::files::ModelFiles;
 use lwie_qwen4_metal::metal::{Device, HARDWARE};
-use lwie_qwen4_metal::ngram::store::{Reads, RowStore};
 use lwie_qwen4_metal::prompt::Options;
 use lwie_qwen4_metal::reference::{KeyValues, Reference, Run, Stage};
-use small::{Small, VOCABULARY};
+use small::{engine, Small, CAPTURES, VOCABULARY};
 
 const WIDTH: usize = 2048;
-const SLOTS: usize = 256;
-const CAPTURES: [usize; 2] = [0, 2];
 /// Tokens before the ones that both routes then read in steps.
 const PROMPT: usize = 150;
 const STEPS: usize = 4;
@@ -33,19 +27,6 @@ const OPTIONS: Options =
 fn text() -> Vec<u32> {
     // Some n-grams come twice.
     (0..(PROMPT + STEPS) as u32).map(|i| if i % 5 == 0 { 11 } else { i * i * 37 % VOCABULARY }).collect()
-}
-
-/// Its store is empty.
-fn engine(device: &Device, small: &Small) -> Engine {
-    let trunk = small.trunk();
-    let files = ModelFiles::open(&small.directory).unwrap();
-    let weights = Weights::load(device, &files, &Layout::new(&trunk)).unwrap();
-    let experts = ExpertFiles::open(&small.directory, &trunk, Reading::default()).unwrap();
-    let store = Slots::new(device, experts, SLOTS, Box::new(Recent::new(SLOTS))).unwrap();
-    let rows = RowStore::open(&small.directory, &trunk.ngram, 1 << 20, Reads::default()).unwrap();
-    let settings = Settings { captures: CAPTURES.to_vec(), ..Settings::default() };
-    // SAFETY: the weights are new and only this engine has them.
-    unsafe { Engine::new(device, &weights, &trunk, store, rows, settings).unwrap() }
 }
 
 /// What a route leaves: the rows of the head from the prompt's end on, the captured
@@ -138,7 +119,7 @@ fn a_prompt_leaves_what_plain_steps_leave() {
     let mut report = Report::default();
 
     // Nothing is in the store, so every expert that a row uses goes through a room.
-    let mut own = engine(&device, &small);
+    let mut own = engine(&device, &small, Settings::default());
     let mut scored = (Vec::new(), Vec::new());
     let mut session = own.session().unwrap();
     let read = own.score_prompt(&mut session, &text[..PROMPT], &OPTIONS, 30, &mut |row, hidden, scores| {
@@ -172,7 +153,7 @@ fn a_prompt_leaves_what_plain_steps_leave() {
 
     println!("{report}");
     // The steps bring some of the experts into the store, a prompt starts inside a text, and a chunk is short.
-    let mut own = engine(&device, &small);
+    let mut own = engine(&device, &small, Settings::default());
     for (name, first, options) in [
         ("after three steps", 3, OPTIONS),
         ("after one step", 1, Options { sets: 1, group: 1, prime: 4, ..OPTIONS }),
@@ -225,15 +206,14 @@ fn rows_past_the_attended_tokens_equal_the_reference() {
         Ok(())
     }).unwrap();
     let (_attended, stored) = stored.unwrap();
-    let mut own = engine(&device, &small);
+    let mut own = engine(&device, &small, Settings::default());
     let mut session = own.session().unwrap();
     let mut found = Vec::new();
     let wide = Options { width: 512, ..OPTIONS };
     own.score_prompt(&mut session, &text[..FIRST], &wide, FROM, &mut |_, hidden, _| found.extend_from_slice(hidden)).unwrap();
     own.score_prompt(&mut session, &text[FIRST..], &OPTIONS, 0, &mut |_, hidden, _| found.extend_from_slice(hidden)).unwrap();
     let mut report = Report::default();
-    // SAFETY: the prompts have ended.
-    let kept = unsafe { session.stored(0).unwrap() };
+    let kept = session.stored(0).unwrap();
     report.compare_rounded("stored keys", LIMIT, &stored.keys, &kept.keys);
     report.compare_rounded("stored values", LIMIT, &stored.values, &kept.values);
     report.compare_rounded("keys of the blocks of tokens", LIMIT, &stored.block_keys, &kept.block_keys);

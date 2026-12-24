@@ -1,0 +1,69 @@
+//! How the plan divides the memory between the experts and the texts.
+
+use lwie_qwen4_metal::engine::Room;
+use lwie_qwen4_metal::expert_store::CHUNK;
+use lwie_qwen4_metal::memory::{key_value_bytes, Limits, Parts, Plan, CONTEXT, EXPERT_BYTES};
+
+fn plan() -> Plan {
+    Plan::new(Limits::default(), Parts::planned(2_463_085_056)).unwrap()
+}
+
+/// The store after a text asked for room. It shrinks as `Slots::release_chunk` does.
+fn after(room: &Room, share: &mut lwie_qwen4_metal::engine::Share, tokens: u64, mut slots: usize) -> usize {
+    let wanted = room.slots(share, tokens, slots).unwrap();
+    while slots > wanted {
+        slots -= if slots.is_multiple_of(CHUNK) { CHUNK } else { slots % CHUNK };
+    }
+    if slots + CHUNK <= wanted {
+        slots = wanted;
+    }
+    share.take(tokens);
+    slots
+}
+
+#[test]
+fn a_text_that_grows_takes_memory_from_the_experts_and_keeps_within_the_plan() {
+    let plan = plan();
+    let room = Room::new(plan);
+    let mut share = room.share();
+    let full = plan.slots(0) as usize;
+    // Experts, keys and values never hold more than the plan gives them at any length.
+    let shared = plan.slots(CONTEXT) * EXPERT_BYTES + key_value_bytes(CONTEXT).unwrap() + EXPERT_BYTES;
+    let (mut slots, mut changes) = (full, 0);
+    for tokens in (1..=CONTEXT).step_by(13).chain([CONTEXT]) {
+        let next = after(&room, &mut share, tokens, slots);
+        assert!(next <= slots, "the store grew at {tokens} tokens");
+        assert!(next as u64 * EXPERT_BYTES + key_value_bytes(tokens).unwrap() <= shared);
+        assert!(next <= plan.slots(tokens) as usize && next + CHUNK > plan.slots(tokens) as usize, "{next} slots at {tokens} tokens");
+        changes += usize::from(next != slots);
+        slots = next;
+    }
+    // At most one change for each extent.
+    assert!((20..=32).contains(&changes), "{changes}");
+}
+
+#[test]
+fn a_new_text_gives_the_experts_their_memory_back() {
+    let plan = plan();
+    let room = Room::new(plan);
+    let mut long = room.share();
+    let small = after(&room, &mut long, 100_000, plan.slots(0) as usize);
+    // While the long text is there, a short one takes more.
+    let mut short = room.share();
+    let both = after(&room, &mut short, 10, small);
+    assert!(both <= small && both + CHUNK > plan.slots(102_400 + 4096) as usize, "{both}");
+    // A text keeps its extents.
+    assert_eq!(after(&room, &mut long, 5, both), both);
+    drop(long);
+    assert_eq!(after(&room, &mut short, 11, both), plan.slots(4096) as usize);
+}
+
+#[test]
+fn texts_that_together_pass_the_context_are_refused() {
+    let room = Room::new(plan());
+    let (mut one, two) = (room.share(), room.share());
+    one.take(CONTEXT - 4096);
+    assert!(room.slots(&two, 4096, 5000).is_ok());
+    assert!(room.slots(&two, 4097, 5000).is_err());
+    assert!(room.slots(&one, CONTEXT, 5000).is_ok());
+}

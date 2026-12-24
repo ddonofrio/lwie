@@ -1,0 +1,166 @@
+use lwie_qwen4_metal::dense::Layout;
+use lwie_qwen4_metal::engine::{Engine, Form, Part, Session, Settings, Stepped};
+use lwie_qwen4_metal::memory::{Limits, Parts, Plan};
+use lwie_qwen4_metal::metal::footprint;
+use lwie_qwen4_metal::model::Model;
+use lwie_qwen4_metal::output::Candidate;
+use lwie_qwen4_metal::{gguf, qwen4};
+use std::collections::BTreeMap;
+use std::{error::Error, fs, io, path::Path, time::Instant};
+
+/// Tokens of each pass that brings the text to a length.
+const READ: usize = 16;
+/// Rows of the timed passes, in the order of their visits.
+const VISITS: [usize; 4] = [1, 8, 8, 1];
+/// Tokens whose missing experts are counted on both sides of a change of the store.
+const NEAR: usize = 256;
+
+type Verified = Stepped<Vec<Vec<Candidate>>>;
+
+fn median(mut values: Vec<f64>) -> f64 {
+    values.sort_unstable_by(f64::total_cmp);
+    values[values.len() / 2]
+}
+
+/// Reads tokens as a chain and keeps them all, so that every pass goes on from a
+/// text of this length.
+fn pass(engine: &mut Engine, session: &mut Session, tokens: &[u32]) -> io::Result<Verified> {
+    let parents: Vec<_> = (0..tokens.len()).map(|row| row.checked_sub(1)).collect();
+    let stepped = engine.verify(session, tokens, &parents)?;
+    let mut command = engine.device().command()?;
+    // SAFETY: the command ends before the next pass.
+    unsafe { engine.keep(&mut command, session, &(0..tokens.len()).collect::<Vec<_>>())? };
+    command.commit().wait()?;
+    Ok(stepped)
+}
+
+/// Brings the session to `end` tokens, and prints each change of the store.
+fn read(engine: &mut Engine, session: &mut Session, text: &[u32], end: usize) -> io::Result<()> {
+    // The missing experts of each pass, and the passes before which the store changed.
+    let (mut reads, mut changes) = (Vec::new(), Vec::new());
+    while (session.tokens() as usize) < end {
+        let from = session.tokens() as usize;
+        let tokens = &text[from..end.min(from + READ)];
+        let (slots, start) = (engine.slots(), Instant::now());
+        engine.make_room(session, (from + tokens.len()) as u64)?;
+        if engine.slots() != slots {
+            changes.push((reads.len(), from, slots, engine.slots(), start.elapsed()));
+        }
+        reads.push(pass(engine, session, tokens)?.reads);
+    }
+    let sum = |from: usize, to: usize| reads[from.min(reads.len())..to.min(reads.len())].iter().sum::<usize>();
+    for (index, from, before, after, time) in changes {
+        let near = NEAR / READ;
+        println!(
+            "room\t{from}\t{before}\t{after}\t{:.3}\t{}\t{}", time.as_secs_f64() * 1e3,
+            sum(index.saturating_sub(near), index), sum(index, index + near),
+        );
+    }
+    Ok(())
+}
+
+/// Times passes at the length that the session has. They add their tokens to it.
+fn visits(engine: &mut Engine, session: &mut Session, text: &[u32], passes: usize) -> io::Result<()> {
+    for apart in [false, true] {
+        engine.form = Form { apart, ..Form::default() };
+        for (visit, rows) in VISITS.into_iter().enumerate() {
+            let tokens = session.tokens();
+            let mut found = Vec::with_capacity(passes);
+            for _ in 0..passes {
+                let from = session.tokens() as usize;
+                found.push(pass(engine, session, &text[from..from + rows])?);
+            }
+            if apart {
+                parts(tokens, visit, rows, &found);
+                continue;
+            }
+            let of = |part: fn(&Verified) -> f64| median(found.iter().map(part).collect());
+            let mean = |part: fn(&Verified) -> usize| found.iter().map(part).sum::<usize>() as f64 / passes as f64;
+            println!(
+                "pass\t{tokens}\t{visit}\t{rows}\t{:.3}\t{:.3}\t{:.2}\t{:.2}",
+                of(|one| one.total.as_secs_f64() * 1e3),
+                of(|one| (one.times[one.times.len() - 1].end - one.times[0].start) * 1e3),
+                mean(|one| one.reads), mean(|one| one.waits),
+            );
+        }
+    }
+    engine.form = Form::default();
+    Ok(())
+}
+
+/// The median time of each part of a pass, whose commands run one after another.
+fn parts(tokens: u32, visit: usize, rows: usize, found: &[Verified]) {
+    let mut all: BTreeMap<Part, Vec<f64>> = BTreeMap::new();
+    for one in found {
+        if one.times.len() != one.parts.len() {
+            println!("# This machine needs host steps, so the parts have no times of their own");
+            return;
+        }
+        let mut sums: BTreeMap<Part, f64> = BTreeMap::new();
+        for (part, times) in one.parts.iter().zip(&one.times) {
+            *sums.entry(*part).or_default() += (times.end - times.start) * 1e3;
+        }
+        sums.into_iter().for_each(|(part, time)| all.entry(part).or_default().push(time));
+    }
+    for (part, times) in all {
+        println!("part\t{tokens}\t{visit}\t{rows}\t{part:?}\t{:.3}", median(times));
+    }
+}
+
+fn memory(engine: &Engine, session: &Session) -> io::Result<()> {
+    println!("memory\t{}\t{}\t{}", session.tokens(), engine.slots(), footprint()?);
+    Ok(())
+}
+
+fn option<'a>(arguments: &'a [String], name: &str, default: &'a str) -> Result<&'a str, String> {
+    let Some(at) = arguments.iter().position(|argument| argument == name) else { return Ok(default) };
+    arguments.get(at + 1).map(String::as_str).ok_or_else(|| format!("{name} needs a value"))
+}
+
+pub fn main() -> Result<(), Box<dyn Error>> {
+    let arguments: Vec<_> = std::env::args().skip(1).collect();
+    let [path, sequences, rest @ ..] = arguments.as_slice() else {
+        return Err("Pass the first file of the model and a file of sequences".into());
+    };
+    let line: usize = option(rest, "--line", "0")?.parse()?;
+    let passes: usize = option(rest, "--passes", "64")?.parse()?;
+    let stops = option(rest, "--at", "1000,32000,100000")?.split(',').map(str::parse).collect::<Result<Vec<usize>, _>>()?;
+    let text = fs::read_to_string(sequences)?.lines().nth(line).ok_or_else(|| format!("There is no line {line}"))?
+        .split_whitespace().map(str::parse).collect::<Result<Vec<u32>, _>>()?;
+    // The visits run twice, whole and in parts.
+    let timed = 2 * passes * VISITS.iter().sum::<usize>();
+    if passes == 0 || stops[0] == 0 || stops.windows(2).any(|pair| pair[1] < pair[0] + timed) {
+        return Err(format!("The lengths have to rise by {timed} tokens or more, which their passes read").into());
+    }
+    let needed = stops[stops.len() - 1] + timed;
+    if needed > text.len() {
+        return Err(format!("The passes need {needed} tokens, and the text has {}", text.len()).into());
+    }
+
+    let directory = gguf::open(Path::new(path))?;
+    let dense = Layout::new(&qwen4::bind(&directory)?.trunk).total();
+    let plan = Plan::new(Limits::default(), Parts::planned(dense))?;
+    let mut engine = Engine::load(Model::load(directory, plan)?, 0, Settings::default())?;
+    println!("# {:?} {:?}", engine.experts().mechanism(), engine.experts().reason());
+    println!("# room\ttokens\tslots before\tslots after\tms\tmissing in {NEAR} tokens before\tand after");
+    println!("# pass\ttokens\tvisit\trows\ttotal\tdevice\tmissing\twaits");
+    println!("# part\ttokens\tvisit\trows\tpart\tms");
+    println!("# memory\ttokens\tslots\tfootprint");
+    let mut session = engine.session()?;
+    for &stop in &stops {
+        read(&mut engine, &mut session, &text, stop)?;
+        visits(&mut engine, &mut session, &text, passes)?;
+        memory(&engine, &session)?;
+    }
+
+    // A new text gives the experts their memory back. Its passes tell whether a
+    // store that shrank and grew is as fast as the first one.
+    drop(session);
+    let mut session = engine.session()?;
+    println!("# A new text");
+    read(&mut engine, &mut session, &text, stops[0])?;
+    visits(&mut engine, &mut session, &text, passes)?;
+    memory(&engine, &session)?;
+    println!("# {:?}", engine.counters());
+    Ok(())
+}

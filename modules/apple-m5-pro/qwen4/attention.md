@@ -78,13 +78,25 @@ So a block has one more wait than in a short context. The scores need no step be
 
 **Extents by address.** A full context has 32 extents, more than a kernel can bind. The kernels of this way read their addresses from a list. Metal does not see such reads. The store and the scores bind the raw index keys that `lwie_attention_keep` writes, so their command waits for the one before. What stores a prompt's keys has to write them too. A command does not keep those extents alive either, so the cache has to outlive it.
 
-**Room.** The scores take 64 bytes for each block of four tokens, 2.1 MB at 131,072 tokens, and the lists 67 KB. All ten blocks share them. A prompt takes up to 64 rows at a time and four times the room for scores. The memory plan has no line for them yet.
+**Room.** The scores take 64 bytes for each block of four tokens, 2.1 MB at 131,072 tokens, and the lists 67 KB. All ten blocks share them. A prompt takes up to 64 rows at a time and four times the room for scores. [The memory plan](compute/README.md#memory-plan) has a part for them.
 
 **The order of the values.** A page of 32 tokens holds the values of one dimension together. That suits a row that reads every token. A chosen block is four tokens of a page, and its values lie in every eighth part of the page's lines. With `RUN` at 4 they lie together. The timing compares both. The order is that of the stored bytes, so one has to serve short and long contexts.
 
 **The short form keeps its own read.** It reads whole pages of committed values, and the long form reads four tokens at a time. The macro `FOURS` gives the short form the other read, for the timing.
 
+### Memory from the experts
+
+Keys and values and the expert store share one amount of memory. [The engine](compute/src/engine/room.rs) counts the extents that all its sessions hold and gives the store what is left.
+
+- **A text that grows.** Before a pass needs a new extent, the store gives back chunks of 32 slots until the extent fits. An extent takes the room of 26 or 27 experts, so some extents need no change. The store has at most 31 slots less than the plan allows.
+- **A text that ends.** Dropping its session gives the extents back. The next pass of another session then grows the store, if a whole chunk or more fits. The new slots are empty until experts miss.
+- **A prompt.** `Engine::make_room` takes the length of the whole prompt, so the store shrinks once and not in every extent.
+- **Several sessions** share the context. A pass that would take them past 131,072 tokens together is refused, and its session stays as it was.
+
 ### A conversation that starts again
+
+The engine gives each conversation a cache of its own, and every pass waits for its commands. So the first rule below holds there without more care.
+
 
 The rotations of the last 64 positions and the raw keys of the open block of four belong to the end of the sequence.
 

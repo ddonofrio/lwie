@@ -1,6 +1,7 @@
 //! Runs the engine by plain steps, one token after another.
 //!
-//!     cargo run --release --example plain_step -- MODEL score SEQUENCES FOLDER --prompts 49,38,42,43 [--against FOLDER]
+//!     cargo run --release --example plain_step -- MODEL score SEQUENCES FOLDER --prompts 49,38,42,43 [--rows 1] [--against FOLDER]
+//!         [--passes REPLIES --choices CHOICES]
 //!     cargo run --release --example plain_step -- MODEL generate SEQUENCES COUNT [--seed N]
 //!     cargo run --release --example plain_step -- MODEL prompt SEQUENCES [--tokens 1000,8000] [--arms best,wide] [--visits 2]
 //!     cargo run --release --example plain_step -- MODEL prime SEQUENCES [--from 1000] [--steps 256] [--visits 2]
@@ -8,12 +9,16 @@
 //!
 //! MODEL is the first file of the model, and SEQUENCES has a line of token IDs for
 //! each text. `score` writes a new folder that `benchmarks/fidelity.py` reads, and
-//! compares its rows with the ones that the example `reference` wrote. `generate`
+//! compares its rows with the ones that the example `reference` wrote. With
+//! `--rows` it reads the text in chains of that many tokens, and with `--passes` in
+//! the passes that a generation recorded. `generate`
 //! continues each line, with the best token or with the launch's sampler and a
 //! seed. `score --chunks` reads the texts by the prompt pass. `prompt` times that
 //! pass and the first token after it, and `prime` the steps after it for several
 //! numbers of tokens whose experts enter the store. `time` prints a table. `../../DEVELOPMENT.md` explains its columns.
 
+#[cfg(any(test, all(target_os = "macos", target_arch = "aarch64")))]
+mod replay;
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 mod prompt;
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
@@ -43,7 +48,8 @@ mod run {
     use lwie_qwen4_metal::{gguf, qwen4};
     use std::{error::Error, fs, path::Path, time::Instant};
 
-    /// Tokens that the store leaves room for without `--context`.
+    /// Tokens that the first store leaves room for without `--context`. It shrinks
+    /// for a longer text.
     const CONTEXT: usize = 4096;
 
     /// What follows an option, if it is there.

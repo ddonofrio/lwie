@@ -176,7 +176,7 @@ mod device {
 
     impl Rows<'_> {
         /// Panics when `rows` of `width` values are not in the view.
-        fn check(&self, rows: usize, width: usize, bytes: usize) {
+        pub(crate) fn check(&self, rows: usize, width: usize, bytes: usize) {
             assert!(self.stride >= width && self.stride.is_multiple_of(4), "Rows of {width} values have a stride of {}", self.stride);
             assert!(((rows - 1) * self.stride + width) * bytes <= self.view.length(), "{rows} rows are not in their view");
         }
@@ -245,7 +245,15 @@ mod device {
         /// Compiles for matrices that `prepare` has arranged. `add` marks those
         /// whose outputs go into the streams.
         pub fn new(device: &Device, matrices: &[(Shape, bool)]) -> io::Result<Self> {
-            let units = device.name() == HARDWARE;
+            Self::build(device, matrices, device.name() == HARDWARE)
+        }
+
+        /// The same without the matrix units, so that passes of every size round alike.
+        pub fn in_registers(device: &Device, matrices: &[(Shape, bool)]) -> io::Result<Self> {
+            Self::build(device, matrices, false)
+        }
+
+        fn build(device: &Device, matrices: &[(Shape, bool)], units: bool) -> io::Result<Self> {
             let mut wanted = HashSet::new();
             for &(shape, add) in matrices {
                 for rows in [1, 2, 4, 8, 16] {
