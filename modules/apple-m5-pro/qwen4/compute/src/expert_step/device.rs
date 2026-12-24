@@ -283,7 +283,7 @@ fn compile(device: &Device, system: bool, options: &Options, rows: usize, chaine
         ("SYSTEM", system.into()),
         ("JOINED", options.joined.into()),
         ("LATER", (chained || matches!(options.conversion, Conversion::Later)).into()),
-        ("PLAIN", (options.chaining == Chaining::Always || !matches!(options.conversion, Conversion::First)).into()),
+        ("PLAIN", matches!(options.conversion, Conversion::Host(_)).into()),
         ("FORMS", options.chaining as i64),
         ("GUESSES", options.guesses as i64),
         ("ONE_BUFFER", options.one_buffer.is_some().into()),
