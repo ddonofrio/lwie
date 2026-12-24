@@ -49,6 +49,12 @@ A group of 1,024 threads computes one query head from the scores to the gated ro
 
 Splash computes eight query heads together over a part of the history, and a second dispatch joins the parts (`runtime/metal/kernels/common/paged_attention_tile.h` 24-28 at [`4250b866`](https://github.com/incoai/splash/tree/4250b8664936b2cfb21d556bea517c9dfe1961a8)). It reads the history fewer times and needs one more dispatch and one more wait in each block. The source can also put two heads in a group and use smaller groups. A GPU that refuses 1,024 threads for this kernel, as the virtual one of the CI does with its limit of 896, gets groups of 512 or 256. The [timing](compute/DEVELOPMENT.md#time-the-attention) compares the forms.
 
+## Several rows in the matrix units
+
+A second form multiplies in the matrix units of the M5 Pro. A group of eight SIMD groups takes 8 or 16 queries of the same key head, from as many rows of the pass, so rows share one read of the history. It scores 256 tokens at a time from the stored int8 keys, keeps a running maximum for the softmax, and multiplies the weights by the int8 values. The history can also be split between several groups, and `lwie_attention_join` adds their parts in a dispatch of its own.
+
+The matrix units take queries and weights in BF16. So this form stays within 5e-3 of the reference and not within 1e-5, and a row of a tree equals the plain step of the same form only.
+
 ## Precision
 
 Stored codes have to equal the reference's. So the store kernel is compiled in safe math without fused products, keeps the 16 partial sums of the reference, and uses the correctly rounded division and square root. Attention itself keeps f32 and may add in another order, within 1e-5.
