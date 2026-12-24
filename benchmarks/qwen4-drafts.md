@@ -26,7 +26,7 @@ Splash shapes its tree in each cycle by its estimates, and adds guesses copied f
 
 | File | Content |
 | --- | --- |
-| Texts | The folder of [`fidelity.py texts`](https://github.com/ddonofrio/lwie/pull/66): `texts.json` and one `.u32` file of token IDs per text |
+| Texts | The folder of [`fidelity.py texts`](qwen4-fidelity.md): `texts.json` and one `.u32` file of token IDs per text |
 | Target | `sequences.txt` and either `top20.tsv` or `logits.f32` with `records.txt`. One folder, or one per text beside `texts.json` |
 | Draft | `sequences.txt` and `draft-top20.tsv` |
 
@@ -43,6 +43,12 @@ python benchmarks/dflash.py MODEL-00001-of-00002.gguf DRAFT_FOLDER TEXTS CAPTURE
 ```
 
 `gguf` reads the target's embedding and head. By default the tool rounds the draft's matrices to 4 bits as Splash does when it loads them. `--stored` skips that. It keeps activations in FP32, where Splash uses BF16. The [test values](tests/fixtures/dflash/generate.py) come from Splash's own reference in Python and from MLX's quantizer. That reference has no causal attention, which this draft uses, so the mask and the 2,048-token window are tested separately.
+
+[check_dflash.py](check_dflash.py) compares it with Splash's own draft. Run `teacher-logits` with `--draft yes`, one `--window END:8` per start to check and `--captured-rows` with the text's `captures.f32`, so that both read the same rows. Each window writes the candidates after token `END - 8`:
+
+```sh
+python benchmarks/check_dflash.py DFLASH2 TEXTS/NAME.u32 PREFIX-*.draft.json
+```
 
 ## Score
 
