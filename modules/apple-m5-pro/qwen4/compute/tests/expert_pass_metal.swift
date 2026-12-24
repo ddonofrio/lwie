@@ -738,7 +738,8 @@ struct Splash {
 }
 
 /// Times the passes of LWIE and Splash in the same rounds over the same experts.
-func compare(_ source: String, _ inputs: Inputs, _ rounded: Data, _ splash: Splash, _ rounds: Int, _ all: [Variant], _ wanted: [String]?) throws {
+/// `splashRounded` rounds the values that Splash stores in BF16.
+func compare(_ source: String, _ inputs: Inputs, _ rounded: Data, _ splashRounded: Data, _ splash: Splash, _ rounds: Int, _ all: [Variant], _ wanted: [String]?) throws {
     let reader = try pipeline(library(source, [:]), "lwie_expert_read")
     let compiled = try all.map { ($0, try kernels(source, $0)) }
     let little = try pipeline(library("""
@@ -752,7 +753,7 @@ func compare(_ source: String, _ inputs: Inputs, _ rounded: Data, _ splash: Spla
             memset(splash.output.contents(), 0xFF, splash.output.length)
             _ = try splash.pass(step, tiles, item.rows, inputs, chained: together)
             splash.widen(step, inputs)
-            let worst = error(step, inputs, rounded)
+            let worst = error(step, inputs, splashRounded)
             print("\(item.name): splash\(together ? "-chained" : "-apart") error \(String(format: "%.2e", worst))")
             guard worst <= 5e-3 else { throw Failure(details: "Splash's kernel does not match the scalar decoders") }
         }
@@ -1156,7 +1157,7 @@ func main() throws {
     case "time": try time(source, inputs, slots, rounds, all, wantedCases)
     case "compare":
         guard all.allSatisfy({ $0.macros["SHARED"] == 1 }) else { throw Failure(details: "compare takes the shared kernels only") }
-        try compare(source, inputs, read(folder, "output-bf16.f32"), Splash(arguments[3], folder, slots), rounds, all, wantedCases)
+        try compare(source, inputs, read(folder, "output-bf16.f32"), read(folder, "output-splash.f32"), Splash(arguments[3], folder, slots), rounds, all, wantedCases)
     case "beside": try beside(source, inputs, folder, arguments[3], slots, rounds, all, wantedCases)
     default: throw Failure(details: "Unknown mode " + arguments[0])
     }

@@ -30,3 +30,4 @@ These are isolated kernels. The passes are not shown to beat Splash's: its own b
 
 - [QWEN4-25](../investigations/qwen4-25.md) to [QWEN4-27](../investigations/qwen4-27.md) measure the pass with missing experts, against Splash's own kernels and with extra dependent dispatches.
 - The wrong sums of a product of 8 rows by 16 columns were most likely ours: `matmul2d_descriptor` takes rows, outputs and then inputs, and the call swapped the last two. The emulation repeated the same mistake, so it did not show it.
+- Splash stores gate, up, the hidden rows and the output in BF16, and our kernels the hidden rows only. Against our reference its pass differed by 5.8e-3, over the limit of 5e-3. The limit stays, and Splash's output is now compared with a reference that rounds what it rounds.
