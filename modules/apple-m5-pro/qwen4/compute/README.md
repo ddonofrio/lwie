@@ -1,13 +1,39 @@
 # Qwen4 compute library
 
-See [development](DEVELOPMENT.md) for the checks. This private Rust package holds the parts of the Qwen4 module that need no device.
+See [development](DEVELOPMENT.md) for the checks. This private Rust package holds the parts of the Qwen4 module that need no device, and the base of its execution on Apple silicon.
+
+## On every machine
 
 - [The reader](src/gguf.rs) opens both files of the model from the path of the first. It bounds the metadata and every tensor span.
 - [The binder](src/qwen4.rs) matches the metadata and each tensor with the supported file. It returns the trunk and the prediction block as separate groups.
 - [The decoders](src/decode.rs) turn stored blocks into f32. They are the scalar reference for device kernels.
 - [The reference](REFERENCE.md) runs the trunk and the prediction block in f32 on the CPU and records their logits, routing and hidden rows. It is for comparisons, not for serving.
 - [The routing tools](src/routing/mod.rs) measure how concentrated the recorded expert routes are and [replay them](src/routing/store.rs) against a store with fewer slots than experts. The [routing note](../routing.md) explains the report.
+- [The memory plan](src/memory.rs) divides the [memory ceiling](#memory-plan) among the parts of the engine.
+- [The placement of the dense weights](src/dense.rs) and [the reads of the files](src/files.rs) decide what goes to device memory, and bring it there.
+- [The comparison](src/check.rs) gives the error of a kernel against the scalar result, for the [stage check](DEVELOPMENT.md#check-a-kernel-on-the-real-model).
 - [The head bounds](src/head.rs) are an offline study of [the output head](../head.md): which rows can be among the 20 best tokens.
+
+## On Apple silicon
+
+- [The device layer](src/metal/mod.rs) owns the device, its buffers, the compiled kernels and the commands. [The bridge](src/metal/bridge.m) holds its Metal calls.
+- [The model](src/model.rs) loads the dense weights and keeps them with their plan.
+- [The embedding](src/embedding.rs) is the first kernel: it copies the row of each token into the four streams.
+
+## Memory plan
+
+The plan is a pure function of the ceiling, the reserve for an image model, the context and the size of each part. Experts take what the other parts leave. Keys and values grow by extents of 4,096 tokens, 45,219,840 bytes each, and every extent comes out of the expert store.
+
+| Part | Bytes | Source |
+| --- | ---: | --- |
+| Dense weights, in the formats of the file | 2,463,085,056 | The shapes that the binder checks, plus less than 1 MB of alignment |
+| Draft | 406,208,512 | What Splash plans for its own |
+| Recurrent state, histories and the rows of a cycle | 169,672,704 | What Splash plans for one request |
+| N-gram row cache | 208,683,008 | Splash's size |
+| Pipelines, command memory and the host process | 500,000,000 | Placeholder until [QWEN4-30](../../../../.agents/investigations/qwen4-30.md) measures it |
+| Room of the image model, left empty | 901,939,200 | [The decision](https://github.com/ddonofrio/lwie/issues/78) |
+
+Under the ceiling of 20,030,000,000 bytes this leaves 9,026 expert slots at an empty context and 8,177 at 131,072 tokens. The store never has fewer than 256 slots, the experts of one block, because a prompt goes through all of them.
 
 ## Two files
 

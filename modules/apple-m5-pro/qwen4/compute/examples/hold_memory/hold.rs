@@ -1,0 +1,195 @@
+use lwie_qwen4_metal::dense::{Layout, Part};
+use lwie_qwen4_metal::gguf;
+use lwie_qwen4_metal::memory::{extent_bytes, Limits, Parts, Plan, ALL_EXPERTS, EXPERT_BYTES, EXTENT_TOKENS};
+use lwie_qwen4_metal::metal::{footprint, Buffer, Pipeline};
+use lwie_qwen4_metal::model::Model;
+use lwie_qwen4_metal::qwen4::{self, EXPERTS, LAYERS};
+use std::error::Error;
+use std::ffi::{c_char, c_int, c_void, CStr};
+use std::io;
+use std::path::Path;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
+
+/// Slots that share a buffer.
+const CHUNK: usize = 32;
+const SLOT: usize = EXPERT_BYTES as usize;
+const READERS: usize = 16;
+
+/// Each group sums 1 MiB. Without the sum the compiler could leave out the reads.
+const READ: &str = "
+#include <metal_stdlib>
+using namespace metal;
+kernel void read_all(device const uint4 *words [[buffer(0)]], device uint *sums [[buffer(1)]],
+                     uint group [[threadgroup_position_in_grid]], uint lane [[thread_index_in_threadgroup]]) {
+    uint4 sum = 0;
+    for (uint i = lane; i < 65536; i += 256) sum += words[group * 65536 + i];
+    sums[lane] = sum.x + sum.y + sum.z + sum.w;
+}";
+const READ_BYTES: usize = 1 << 20;
+const READ_THREADS: usize = 256;
+
+pub fn main() -> Result<(), Box<dyn Error>> {
+    let mut arguments = std::env::args().skip(1);
+    let path = arguments.next().ok_or("Pass the first file of the model")?;
+    let (mut context, mut slots, mut seconds) = (0_u64, None, 600);
+    while let Some(option) = arguments.next() {
+        let value: u64 = arguments.next().ok_or_else(|| format!("{option} needs a number"))?.parse()?;
+        match option.as_str() {
+            "--context" => context = value,
+            "--slots" => slots = Some(value),
+            "--seconds" => seconds = value,
+            _ => return Err(format!("Unknown option {option}").into()),
+        }
+    }
+
+    let swap = swap_used()?;
+    let start = Instant::now();
+    let directory = gguf::open(Path::new(&path))?;
+    let dense = Layout::new(&qwen4::bind(&directory)?.trunk).total();
+    let plan = Plan::new(Limits::default(), Parts::planned(dense))?;
+    let model = Model::load(directory, plan)?;
+    println!("# load {:.2} s", start.elapsed().as_secs_f64());
+    let dense: u64 = Part::ALL.iter().map(|&part| {
+        let bytes = model.dense.buffer(part).length() as u64;
+        println!("# dense {:<10} {bytes:>12}", part.name());
+        bytes
+    }).sum();
+    let mut held = Held { buffers: Vec::new(), bytes: dense };
+    held.report("load", &model)?;
+
+    for (name, bytes) in plan.parts.named() {
+        // The dense weights are loaded, and the process takes its own part.
+        if !matches!(name, "dense" | "process") {
+            held.add(&model, bytes as usize)?;
+            held.report(name, &model)?;
+        }
+    }
+    for _ in 0..context.div_ceil(EXTENT_TOKENS) {
+        held.add(&model, extent_bytes() as usize)?;
+    }
+    held.report("key_values", &model)?;
+    let slots = slots.unwrap_or(plan.slots(context)).min(ALL_EXPERTS) as usize;
+    let filled = Instant::now();
+    let store = store(&model, slots)?;
+    println!("# store {slots} slots in {:.2} s", filled.elapsed().as_secs_f64());
+    held.bytes += (slots * SLOT) as u64;
+    held.report("store", &model)?;
+
+    let read = model.device.library(READ, &[])?.pipeline("read_all", READ_THREADS)?;
+    let limit = plan.limits.ceiling - plan.limits.image_reserve;
+    println!("second\tfootprint\tdevice\tpressure\tswap\tread_ms");
+    let start = Instant::now();
+    for second in 0..=seconds {
+        std::thread::sleep(Duration::from_secs(second).saturating_sub(start.elapsed()));
+        let times = read_store(&model, &read, &store)?;
+        let (footprint, now) = (footprint()?, swap_used()?);
+        println!("{second}\t{footprint}\t{}\t{}\t{now}\t{times:.1}", model.device.allocated(), pressure()?);
+        if now > swap {
+            return Err(format!("Swap grew from {swap} to {now} bytes").into());
+        }
+        if footprint > limit {
+            return Err(format!("The footprint of {footprint} bytes passes {limit}").into());
+        }
+    }
+    println!("# held {slots} slots at {context} tokens for {seconds} s");
+    Ok(())
+}
+
+struct Held {
+    buffers: Vec<Buffer>,
+    /// In all the buffers of the process.
+    bytes: u64,
+}
+
+impl Held {
+    /// A buffer of bytes that do not compress.
+    fn add(&mut self, model: &Model, bytes: usize) -> io::Result<()> {
+        let buffer = model.device.buffer(bytes)?;
+        let mut state = 0x9e37_79b9_7f4a_7c15_u64 ^ self.bytes;
+        // SAFETY: nothing else uses the new buffer.
+        for word in unsafe { buffer.whole().bytes_mut() }.chunks_mut(8) {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            word.copy_from_slice(&state.to_le_bytes()[..word.len()]);
+        }
+        self.buffers.push(buffer);
+        self.bytes += bytes as u64;
+        Ok(())
+    }
+
+    fn report(&self, name: &str, model: &Model) -> io::Result<()> {
+        let footprint = footprint()?;
+        println!("# after {name:<11} buffers {:>12} device {:>12} footprint {footprint:>12} rest {:>11}",
+            self.bytes, model.device.allocated(), footprint as i64 - self.bytes as i64);
+        Ok(())
+    }
+}
+
+/// Buffers of up to `CHUNK` slots, filled with as many experts of each block.
+fn store(model: &Model, slots: usize) -> Result<Vec<Buffer>, Box<dyn Error>> {
+    let layout = qwen4::bind(&model.directory)?;
+    let chunks = (0..slots).step_by(CHUNK)
+        .map(|first| model.device.buffer(CHUNK.min(slots - first) * SLOT))
+        .collect::<io::Result<Vec<_>>>()?;
+    let next = AtomicUsize::new(0);
+    let fill = || {
+        loop {
+            let slot = next.fetch_add(1, Ordering::Relaxed);
+            if slot >= slots {
+                return io::Result::Ok(());
+            }
+            let experts = &layout.trunk.layers[slot % LAYERS].experts;
+            let expert = (slot / LAYERS) as u64;
+            let mut start = slot % CHUNK * SLOT;
+            for tensor in [experts.gate, experts.up, experts.down] {
+                let bytes = tensor.bytes / EXPERTS;
+                let view = chunks[slot / CHUNK].view(start, bytes as usize)?;
+                // SAFETY: each slot goes to one thread, and no command uses the store yet.
+                model.files.read(tensor, expert * bytes, unsafe { view.bytes_mut() })?;
+                start += bytes as usize;
+            }
+        }
+    };
+    std::thread::scope(|scope| {
+        let readers: Vec<_> = (0..READERS).map(|_| scope.spawn(fill)).collect();
+        readers.into_iter().try_for_each(|reader| reader.join().expect("a reader does not panic"))
+    })?;
+    Ok(chunks)
+}
+
+/// Reads the whole store on the device, and gives the milliseconds that it took.
+fn read_store(model: &Model, read: &Pipeline, store: &[Buffer]) -> io::Result<f64> {
+    let sums = model.device.buffer(READ_THREADS * size_of::<u32>())?;
+    let mut command = model.device.command()?;
+    for chunk in store {
+        command.dispatch::<u32>(read, &[&chunk.whole(), &sums.whole()], &[], chunk.length() / READ_BYTES);
+    }
+    let times = command.commit().wait()?;
+    Ok((times.end - times.start) * 1000.0)
+}
+
+unsafe extern "C" {
+    fn sysctlbyname(name: *const c_char, value: *mut c_void, length: *mut usize, new: *mut c_void, new_length: usize) -> c_int;
+}
+
+/// Reads a value of up to `N` words of 64 bits.
+fn system<const N: usize>(name: &CStr) -> io::Result<[u64; N]> {
+    let (mut value, mut length) = ([0_u64; N], N * 8);
+    // SAFETY: the array has `length` bytes, and nothing is set.
+    let result = unsafe {
+        sysctlbyname(name.as_ptr(), value.as_mut_ptr().cast(), &mut length, std::ptr::null_mut(), 0)
+    };
+    if result == 0 { Ok(value) } else { Err(io::Error::last_os_error()) }
+}
+
+/// 1 is normal, 2 a warning and 4 critical.
+fn pressure() -> io::Result<u64> {
+    system::<1>(c"kern.memorystatus_vm_pressure_level").map(|value| value[0])
+}
+
+/// `struct xsw_usage` holds the total, the available and the used bytes, and two flags.
+fn swap_used() -> io::Result<u64> {
+    system::<4>(c"vm.swapusage").map(|value| value[2])
+}
