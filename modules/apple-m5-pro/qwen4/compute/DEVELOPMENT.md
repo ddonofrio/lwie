@@ -147,7 +147,7 @@ cargo run --release --locked --example plain_step -- MODEL-00001-of-00002.gguf w
 
 `score` writes a folder for [the fidelity protocol](../../../../benchmarks/qwen4-fidelity.md). The prompts are those of `texts.json`. With `--against` it compares the captured rows and the row of the head with the folder that [the reference](REFERENCE.md#records) wrote for the same sequences with `--key-values int8`. It prints the median and the largest error of each text, the token of the largest, and the first token above 5%. An error that jumps from one block to the next marks a wrong kernel. Without `--seed`, `generate` takes the best token each time.
 
-`time` reads a text up to `--from` and times the `--steps` tokens after it. In the case `text` the text goes on. In `repeated` its last four tokens come again and again, so their experts are in memory. Each line has the medians of a visit in milliseconds.
+`time` reads a text up to `--from` and times the `--steps` tokens after it. In the case `text` the text of `--line` goes on, a code text, and `other` does the same with that of `--other`, a prose text. In `repeated` the last four tokens come again and again, so their experts are in memory. The arms take turns from step to step, and a round reads the text once for each arm, so every arm runs every token. The arms whose names hold `state` take turns from reading to reading, because a session keeps that setting. Each line has the medians of a round in milliseconds.
 
 | Column | Content |
 | --- | --- |
@@ -158,8 +158,9 @@ cargo run --release --locked --example plain_step -- MODEL-00001-of-00002.gguf w
 | `fetch` | The read of the n-gram rows |
 | `reads`, `waits` | Mean experts read in a step, and mean blocks that waited for one |
 | `total mean` | The mean of `total` |
+| `less total`, `less device` | How much shorter than the first arm of its group, as the median over the tokens of the difference for the same token |
 
-`one` and `again` are the same form, so their difference is the noise. A line that begins with `#` gives the dispatches of a step, or the time of a part when each runs in a command of its own. The parts add up to more than a step.
+`one` and `again` are the same form, so their difference is the noise. Judge `early` by `total`, because it moves the wait for the n-gram rows, which `device` does not hold. A line that begins with `#` gives the dispatches of a step, or the time of a part when each runs in a command of its own. The parts add up to more than a step.
 
 `waits` shows what the barriers cost. After each step of the case `repeated` that missed no expert it runs the dispatches of that step again, with the experts that the step chose. `whole` has every barrier, and `whole-free` has none, so its outputs are wrong and only its time counts. The difference is the time in which cores wait for the end of a dispatch. `without-passes` leaves out the products of the experts, and `passes` runs only them. So `whole` less `without-passes` is what they take inside a step, to set beside `passes`. Compare `whole` with the step itself in the first line: they should agree.
 
