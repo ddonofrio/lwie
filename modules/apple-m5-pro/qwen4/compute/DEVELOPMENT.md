@@ -66,15 +66,39 @@ The dense products have four checks. `dense` runs the choices of the module, `de
 
 The mixes have six in the same way: `mixes`, `mixes-registers`, `mixes-matrix`, `mixes-once`, which computes the scales of the streams once, `mixes-given`, which computes them with the add in a dispatch before, and `mixes-unnormed`, whose kernels expect normed streams and which has to fail. Each covers both mixes of every block, the output mix, the stream weights, and a product that adds into the streams with those weights.
 
+The expert step has three checks: `expert-step` with the kernels that wait, `expert-guesses` with the guesses for reading ahead as well, and `expert-host-step`. All use a store of few slots, so that most passes miss experts. They list every row whose experts differ, with both scores, and fail if those do not tie.
+
 `output` runs the head and its selection over every row, in passes of the same sizes. The selection has to equal a full sort of the kernel's own scores. The program prints each place where it differs from the scalar scores, with both scores, because tokens closer than the error of the product can swap. It also prints the overlap of the odds. `output-registers` does the same with the product in registers for every size, which shows what the matrix units cost in fidelity. `output-unprepared` has to fail.
+
+To add a check, write a module in [the folder of the checks](examples/stage_check/checks/mod.rs) and list it in `CHECKS`.
 
 `attention` runs a text through passes of 1 to 16 rows, some of them trees with wrong guesses. Past 2,051 tokens it also compares the positions that each row attends to, and prints how many choices change because the index keys are in BF16. Give it sequences of 3,000 to 8,000 tokens for that. It computes the rows in f64 and prints how far the kernel, the same kernel in safe math and the f32 reference are from them. The slant it prints is the part of an error that follows the values: rounding leaves none, and a defect that always errs to one side does.
 
 `attention-units` does the same with the forms in the matrix units, which round queries and weights to BF16, and gives each value a bound of its own. `attention-zeros` and `attention-late`, where a row stores the values of the token before its own, have to fail.
 
-The expert step has three checks: `expert-step` with the kernels that wait, `expert-guesses` with the guesses for reading ahead as well, and `expert-host-step`. All use a store of few slots, so that most passes miss experts. They list every row whose experts differ, with both scores, and fail if those do not tie.
+## Time the recurrent step
 
-To add a check, write a module in [the folder of the checks](examples/stage_check/checks/mod.rs) and list it in `CHECKS`.
+[The timing](examples/recurrent_step/timing.rs) runs the 30 recurrent blocks on synthetic rows, for several trees and several numbers of kept rows that wait. Run it alone on the machine.
+
+```sh
+cargo run --release --locked --example recurrent_step -- 100
+```
+
+## Time the attention
+
+[The timing](examples/attention_time.rs) fills a synthetic history and needs no model. It prints one line for each history, number of rows, part and form of the kernel. The part `Empty` is a command that does nothing, and shows what a command costs by itself.
+
+```sh
+cargo run --release --locked --example attention_time -- 6
+```
+
+Lengths after the rounds replace the short histories. Past 2,051 tokens it times the scores and the choice of blocks too.
+
+```sh
+cargo run --release --locked --example attention_time -- 6 1000 2000 4000 8000 32000 100000 131000
+```
+
+[The tests of the choice](tests/choice.rs) leave out a full context, which allocates 1.5 GB. Run it on the Mac mini with `cargo test --release --locked --test choice -- --ignored`.
 
 ## Time the dense products
 
@@ -102,29 +126,15 @@ cargo run --release --locked --example block_chain -- MODEL-00001-of-00002.gguf 
 
 `mixes` runs the choices for each half of a mix over the 80 mixes of the blocks. `rows` runs the whole mixes at 1, 2, 4, 8 and 16 rows and prints the rise over one row, with the scales computed by every group (`each`) or once (`once`, and `shared` with the choices of `each`). `chain` runs the dense part of the 40 blocks as [the journal entry](../../../../.agents/investigations/qwen4-32.md) cuts it. It first prints how far the last row of each cut is from that of `fused`. A large difference means that a cut computes something else. The last lines give the time of a wait.
 
-## Time the recurrent step
+## Time the expert step
 
-[The timing](examples/recurrent_step/timing.rs) runs the 30 recurrent blocks on synthetic rows, for several trees and several numbers of kept rows that wait. Run it alone on the machine.
-
-```sh
-cargo run --release --locked --example recurrent_step -- 100
-```
-
-## Time the attention
-
-[The timing](examples/attention_time.rs) fills a synthetic history and needs no model. It prints one line for each history, number of rows, part and form of the kernel. The part `Empty` is a command that does nothing, and shows what a command costs by itself.
+[The program](examples/expert_step_time/main.rs) runs the 40 blocks as a chain over [recorded routes](../routing.md#input). Stop Splash and `lwied` first, and leave the machine idle.
 
 ```sh
-cargo run --release --locked --example attention_time -- 6
+cargo run --release --locked --example expert_step_time -- MODEL-00001-of-00002.gguf CODE-1 PROSE-1 CODE-2 PROSE-2 --prompts 125,90,120,103
 ```
 
-Lengths after the rounds replace the two short histories. Past 2,051 tokens it times the scores and the choice of blocks too.
-
-```sh
-cargo run --release --locked --example attention_time -- 6 1000 2000 4000 8000 32000 100000 131000
-```
-
-[The tests of the choice](tests/choice.rs) leave out a full context, which allocates 1.5 GB. Run it on the Mac mini with `cargo test --release --locked --test choice -- --ignored`.
+It prints two tables, with every expert in memory and with the misses of two sizes of store. [QWEN4-36](../../../../.agents/investigations/qwen4-36.md) explains the arms. The first part holds two stores of 3,200 slots, 11 GB. The second fills up to 8,866, 15.1 GB. `--miss-arms 0,1,2` takes only those arms, and `--rounds 0` leaves out the first part.
 
 ## Time a long context
 
@@ -154,16 +164,6 @@ cargo run --release --locked --example head_time -- MODEL-00001-of-00002.gguf > 
 `Head` is the product with its selection and `Again` repeats it, so their difference is the noise. `Scores` is the product alone, and `Registers` and `Matrix` are the product in one unit. `Blocks` and `Tokens` are the two kernels of the selection apart, `Select(keep, simds)` both together, with the tokens it keeps and the SIMD groups of its first kernel, and `Read` only reads the bytes. Every command first reads 64 MB, because a head with a command of its own takes longer than one after other work. `Nothing` is that read alone, and each time is what the arm adds to it in the same round. The columns are the median, least and most milliseconds and the same for the difference with `Head`, round by round. The last lines give the time of the sampler and of the slow path on the CPU.
 
 With the word `screen` at the end, the program times the product with every choice of the matrix units at 4, 8 and 16 rows. `after` runs it behind the read of the same command, as in a pass, and `alone` in a command of its own.
-
-## Time the expert step
-
-[The program](examples/expert_step_time/main.rs) runs the 40 blocks as a chain over [recorded routes](../routing.md#input). Stop Splash and `lwied` first, and leave the machine idle.
-
-```sh
-cargo run --release --locked --example expert_step_time -- MODEL-00001-of-00002.gguf CODE-1 PROSE-1 CODE-2 PROSE-2 --prompts 125,90,120,103
-```
-
-It prints two tables, with every expert in memory and with the misses of two sizes of store. [QWEN4-36](../../../../.agents/investigations/qwen4-36.md) explains the arms. The first part holds two stores of 3,200 slots, 11 GB. The second fills up to 8,866, 15.1 GB. `--miss-arms 0,1,2` takes only those arms, and `--rounds 0` leaves out the first part.
 
 ## Run the plain step
 

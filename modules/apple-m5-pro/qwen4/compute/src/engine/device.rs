@@ -867,7 +867,7 @@ impl Kernels {
                     encoder.end(Part::Choice)?;
                     self.choice.select(encoder.command(), seen);
                     encoder.end(Part::Choice)?;
-                    self.choice.attend(encoder.command(), &step, &work.gated);
+                    self.choice.attend(&self.attention, encoder.command(), &step, &work.gated);
                 } else {
                     encoder.end(Part::Attention)?;
                     self.attention.attend(encoder.command(), &step, &work.gated);

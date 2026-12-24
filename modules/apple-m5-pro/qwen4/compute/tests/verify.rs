@@ -294,17 +294,21 @@ mod device {
             bench.verify(&mut session, &text[..rows], &chain(rows))
         };
         let longest = first(16);
-        for rows in 1..16 {
-            for (row, found) in first(rows).iter().enumerate() {
-                assert!(*found == longest[row], "row {row} of a chain of {rows}, {}", found.apart(&longest[row]));
+        // The first of these passes read experts, and the second finds them in memory.
+        let mut different = Vec::new();
+        for rows in (1..=16).rev() {
+            for (row, found) in first(rows).iter().enumerate().filter(|(row, found)| **found != longest[*row]) {
+                different.push(format!("row {row} of a chain of {rows}, {}", found.apart(&longest[row])));
             }
         }
+        assert!(different.is_empty(), "{different:#?}");
     }
 
     /// The rows of a path come first in the tree, because the recurrent step adds the rows
     /// before an output in an order that follows their places. The path alone goes through
     /// one pass too: plain steps group the rows in another way, which changes the last bits.
     fn trees_equal_their_paths(bench: &mut Bench) {
+        let mut different = Vec::new();
         for row in 0..TOKENS.len() {
             let kept = path(row);
             let order: Vec<_> = kept.iter().copied().chain((0..TOKENS.len()).filter(|row| !kept.contains(row))).collect();
@@ -323,8 +327,11 @@ mod device {
                 (read, bench.left(&mut session))
             });
             let apart: Vec<_> = ends[0].0.iter().zip(&ends[1].0).map(|(alone, beside)| alone.apart(beside)).collect();
-            assert!(ends[0] == ends[1], "the path of row {row}, {apart:?}");
+            if ends[0] != ends[1] {
+                different.push(format!("the path of row {row}, {apart:?}"));
+            }
         }
+        assert!(different.is_empty(), "{different:#?}");
     }
 
     /// As with the default options, where a block's routes take the place of the last one's.

@@ -58,7 +58,7 @@ The boundaries lie between the three histories that were timed, so they are not 
 2. The weights go to threadgroup memory, already multiplied by the scale of their value.
 3. Each lane sums eight tokens of every page for one dimension.
 
-It needs no dispatch that joins parts, but every group reads the history again. A GPU that refuses 1,024 threads for this kernel, as the virtual one of the CI does with its limit of 896, gets groups of 512 or 256.
+It needs no dispatch that joins parts, but every group reads the history again. A GPU that refuses 1,024 threads for this kernel, as the virtual one of the CI does with its limit of 896, gets groups of 512 or 256. The attention to every token and the one to chosen blocks take the same size, so a GPU that refuses it for either gets the smaller groups in both.
 
 **Matrix units.** A group of eight SIMD groups takes 16 queries of the same key head, from two rows of the pass, so they share one read of the history. It scores 256 tokens at a time straight from the stored int8 keys, keeps a running maximum for the softmax, and multiplies the weights by the int8 values. Several groups share a longer history, each with a part of it, and `lwie_attention_join` adds the parts in a dispatch of its own. There are enough parts for each to read its tokens at once, up to 8, and no more than 16 groups for a key head. That rule gives the fastest number of parts at every length and number of rows that was timed.
 
@@ -127,6 +127,8 @@ So a block has one more wait than in a short context. The scores need no step be
 **The choice counts, it does not sort.** A score is never negative, so its bits order as the scores do. One group of 1,024 threads, or fewer where the GPU refuses them, counts a row's scores in 4,096 bins, goes on inside the bin of the 512th score, and needs at most three turns. The list holds the blocks in the order of the text.
 
 **The attention counts places in the list, not positions.** So a row whose list holds every block gives the bits of the short form in registers, and a row of a tree gives those of its plain step.
+
+**A second form in the matrix units.** Each row has a list of its own, so a group of `lwie_attention_chosen` takes the eight query heads of one row that share a key head, and a part of the list. It copies the keys of 16 blocks into threadgroup memory, scores them, copies their values to the same place and adds them. Queries and weights are in BF16, as in the short form. Nothing depends on the other rows, so a row of a tree has the bits of its plain step when both take as many parts. The number of parts follows the rows and the tokens of a pass, so by default the two can differ within the rounding of BF16, as in the short form. Only `Kernels::always` promises equal bits: it keeps one form for every pass. It is not timed yet, so `Form::new` still takes registers. Two rows that share most of their blocks could read them once, as Splash's do. How many they share is not measured.
 
 **Extents by address.** A full context has 32 extents, more than a kernel can bind. The kernels of this way read their addresses from a list. Metal does not see such reads. The store and the scores bind the raw index keys that `lwie_attention_keep` writes, so their command waits for the one before. What stores a prompt's keys has to write them too. A command does not keep those extents alive either, so the cache has to outlive it.
 

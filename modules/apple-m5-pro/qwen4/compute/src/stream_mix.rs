@@ -232,10 +232,10 @@ mod device {
     #[derive(Debug)]
     pub struct StreamMixes {
         kernels: HashMap<(Half, Format, usize), Kernel>,
-        scales: Pipeline,
-        adding: Pipeline,
         /// One kernel for passes of every size.
         alike: bool,
+        scales: Pipeline,
+        adding: Pipeline,
     }
 
     impl StreamMixes {

@@ -12,11 +12,10 @@
 //! The rows of the pass that see fewer tokens take the same way and give the same
 //! bits as `Kernels::attend` in registers.
 
-use super::device::{constants, in_largest_groups, in_registers, Cache, Step, FLOAT, OPEN_BYTES, SOURCE as ATTENTION};
-use super::{Rows, ATTENDED, BLOCKS, INDEX_QUERY_WIDTH, OUTPUT_WIDTH, QUERY_WIDTH, ROWS};
+use super::device::{constants, in_largest_groups, Cache, Kernels, Step, FLOAT, OPEN_BYTES, SOURCE as ATTENTION};
+use super::{Rows, ATTENDED, BLOCKS, INDEX_QUERY_WIDTH, ROWS};
 use crate::memory::EXTENT_TOKENS;
 use crate::metal::{Buffer, Command, Device, Pipeline, View};
-use crate::qwen4::HEADS;
 use std::io;
 
 const SOURCE: &str = include_str!("choice.metal");
@@ -76,9 +75,6 @@ impl Seen<'_> {
 pub struct Choice {
     score: Pipeline,
     select: Pipeline,
-    attend: Pipeline,
-    /// Query heads in one group of `attend`.
-    queries: usize,
     /// Blocks in one group of `score`.
     run: usize,
     scores: Option<Buffer>,
@@ -105,8 +101,6 @@ impl Choice {
             select: in_largest_groups("COUNTERS", macros, |macros, threads| {
                 device.safe_library(&source, macros)?.pipeline("lwie_choice_select", threads)
             })?,
-            attend: in_largest_groups("SIMDS", &[macros, &[("CHOSEN", 1)]].concat(), |macros, threads| in_registers(device, macros, threads))?,
-            queries: value("QUERIES", 1),
             run: 32 * scorers,
             scores: None,
             stride: 0,
@@ -114,9 +108,9 @@ impl Choice {
         })
     }
 
-    /// SIMD groups in one group of `select` and in one of `attend`.
-    pub fn simds(&self) -> [i64; 2] {
-        [&self.select, &self.attend].map(|kernel| kernel.threads() as i64 / 32)
+    /// SIMD groups in one group of `select`.
+    pub fn simds(&self) -> i64 {
+        self.select.threads() as i64 / 32
     }
 
     /// Makes room for the scores of the rows. It grows by whole extents.
@@ -197,17 +191,10 @@ impl Choice {
 
     /// Attends from each row to the tokens of its list. `Kernels::store` for the
     /// same rows has to run before it in the same command, because it binds what
-    /// earlier commands write, and this one reaches the extents by address.
-    pub fn attend(&self, command: &mut Command, step: &Step<'_>, output: &View) {
-        let Step { cache, block, rows, products, queries } = *step;
-        let count = rows.count();
-        assert!(queries.length().min(output.length()) >= count * OUTPUT_WIDTH * FLOAT);
-        assert!(products.queries.length() >= count * QUERY_WIDTH * FLOAT);
-        command.dispatch(
-            &self.attend,
-            &[&cache.addresses.whole(), queries, products.queries, output, &self.lists],
-            &constants(block, rows), count * HEADS as usize / self.queries,
-        );
+    /// earlier commands write, and this one reaches the extents by address. `kernels`
+    /// are those of that store, and their form is the one that attends.
+    pub fn attend(&self, kernels: &Kernels, command: &mut Command, step: &Step<'_>, output: &View) {
+        kernels.attend_to(command, step, Some(&self.lists), output);
     }
 
     /// The blocks that a row attends to, in order. The last one holds the tokens

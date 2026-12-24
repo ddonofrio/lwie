@@ -191,6 +191,17 @@ impl Bench {
         }
     }
 
+    /// A cache with the first `count` tokens of the text.
+    fn fill(&mut self, count: u32) -> Cache {
+        let mut cache = Cache::new(&self.device).unwrap();
+        for first in (0..count).step_by(ROWS) {
+            let rows = Rows::chain(first, ROWS.min((count - first) as usize));
+            let read: Vec<_> = (u64::from(first)..).take(rows.count()).collect();
+            self.pass(&mut cache, &rows, &read, chooses(&rows));
+        }
+        cache
+    }
+
     /// Runs a pass whose rows read `read`, keeps the path of the last row and
     /// gives the rows of the output, from the choice or from the whole history.
     fn pass(&mut self, cache: &mut Cache, rows: &Rows, read: &[u64], chosen: bool) -> Vec<f32> {
@@ -220,7 +231,7 @@ impl Bench {
             command.barrier();
             self.choice.select(&mut command, seen);
             command.barrier();
-            self.choice.attend(&mut command, &step, &output);
+            self.choice.attend(&self.kernels, &mut command, &step, &output);
         } else {
             command.barrier();
             self.kernels.attend(&mut command, &step, &output);
@@ -233,23 +244,53 @@ impl Bench {
     }
 }
 
-/// Other machines may get smaller groups. The two attentions need the same ones,
-/// or a row has other bits in each.
+/// The rows of trees and chains in the matrix units, against the same rows in
+/// registers. Queries and weights are in BF16, so they agree within 5e-3. A row
+/// has the bits of its plain step, whatever the other rows are.
+#[test]
+fn the_matrix_units_attend_to_the_chosen_blocks() {
+    let mut registers = Bench::new(&[]);
+    if registers.device.name() != HARDWARE {
+        return;
+    }
+    // Lists of a few blocks, of all the places, and across two extents.
+    for (start, parts) in [(1_u32, 1), (30, 2), (700, 4), (2046, 8), (4091, 4)] {
+        let mut units = Bench::new(&[]);
+        units.kernels = units.kernels.always(Form::Units { parts });
+        let read = Vec::from_iter(9000_u64..9012);
+        // The sums of the parts have room for rows times parts up to 64.
+        for tree in [&TREE[..], &TREE[..1], &TREE[..5]].into_iter().filter(|tree| parts * tree.len() <= 64) {
+            let rows = Rows::new(start, tree);
+            let [mut cache, mut twin] = [(); 2].map(|()| registers.fill(start));
+            let expected = registers.pass(&mut cache, &rows, &read[..tree.len()], true);
+            let found = units.pass(&mut twin, &rows, &read[..tree.len()], true);
+            for (row, (expected, found)) in expected.chunks(OUTPUT_WIDTH).zip(found.chunks(OUTPUT_WIDTH)).enumerate() {
+                let size = expected.iter().map(|value| value * value).sum::<f32>();
+                let error = expected.iter().zip(found).map(|(a, b)| (a - b) * (a - b)).sum::<f32>();
+                assert!((error / size).sqrt() < 5e-3, "row {row} of {} after {start} tokens in {parts} parts: {}", tree.len(), (error / size).sqrt());
+            }
+        }
+    }
+}
+
+/// Other machines may get smaller groups.
 #[test]
 fn the_supported_machine_gets_the_largest_groups() {
     let bench = Bench::new(&[]);
-    let (whole, [select, chosen]) = (bench.kernels.simds(), bench.choice.simds());
-    println!("{}: {whole} SIMD groups attend to every token, {select} choose blocks, {chosen} attend to them", bench.device.name());
-    assert_eq!(whole, chosen);
+    let (attend, select) = (bench.kernels.simds(), bench.choice.simds());
+    println!("{}: {attend} SIMD groups attend, {select} choose blocks", bench.device.name());
     if bench.device.name() == HARDWARE {
-        assert_eq!([whole, select], [32; 2]);
+        assert_eq!([attend, select], [32; 2]);
     }
 }
 
 #[test]
 fn a_choice_of_every_token_has_the_bits_of_the_whole_history() {
-    for macros in [&[][..], &[("QUERIES", 2)], &[("SIMDS", 16), ("COUNTERS", 16)], &[("RUN", 4), ("COUNTERS", 8)]] {
+    for (macros, heads) in [
+        (&[][..], 1), (&[], 2), (&[("SIMDS", 16), ("COUNTERS", 16)], 1), (&[("RUN", 4), ("COUNTERS", 8)], 1),
+    ] {
         let mut bench = Bench::new(macros);
+        bench.kernels = bench.kernels.always(Form::Registers { heads });
         let [mut whole, mut chosen] = [(); 2].map(|()| Cache::new(&bench.device).unwrap());
         for start in [0, 16, 32] {
             let rows = Rows::chain(start, 16);
@@ -264,28 +305,29 @@ fn a_choice_of_every_token_has_the_bits_of_the_whole_history() {
 
 #[test]
 fn a_row_of_a_tree_has_the_bits_of_plain_steps_past_the_budget() {
-    let mut bench = Bench::new(&[]);
-    // The rows reach the 513th block, and the second extent.
-    for start in [2046_u32, 4091] {
-        let fill = |bench: &mut Bench| {
-            let mut cache = Cache::new(&bench.device).unwrap();
-            for first in (0..start).step_by(ROWS) {
-                let rows = Rows::chain(first, ROWS.min((start - first) as usize));
-                let read: Vec<_> = (u64::from(first)..).take(rows.count()).collect();
-                bench.pass(&mut cache, &rows, &read, chooses(&rows));
+    for form in [Form::Registers { heads: 1 }, Form::Units { parts: 4 }] {
+        let mut bench = Bench::new(&[]);
+        let units = form != Form::Registers { heads: 1 };
+        if units {
+            if bench.device.name() != HARDWARE {
+                return;
             }
-            cache
-        };
-        let (rows, read) = (Rows::new(start, &TREE), Vec::from_iter(9000_u64..9012));
-        let mut cache = fill(&mut bench);
-        let tree = bench.pass(&mut cache, &rows, &read, true);
-        for row in [10, 11] {
-            let (mut plain, mut output) = (fill(&mut bench), Vec::new());
-            for (depth, &row) in rows.path(row).iter().enumerate() {
-                let step = Rows::chain(start + depth as u32, 1);
-                output = bench.pass(&mut plain, &step, &read[row..=row], chooses(&step));
+            bench.kernels = bench.kernels.always(form);
+        }
+        // The rows reach the 513th block, and the second extent.
+        for start in [2046_u32, 4091] {
+            let (rows, read) = (Rows::new(start, &TREE), Vec::from_iter(9000_u64..9012));
+            let mut cache = bench.fill(start);
+            let tree = bench.pass(&mut cache, &rows, &read, true);
+            for row in [10, 11] {
+                let (mut plain, mut output) = (bench.fill(start), Vec::new());
+                for (depth, &row) in rows.path(row).iter().enumerate() {
+                    let step = Rows::chain(start + depth as u32, 1);
+                    // The units attend to a whole history in another kernel.
+                    output = bench.pass(&mut plain, &step, &read[row..=row], units || chooses(&step));
+                }
+                assert!(output == tree[row * OUTPUT_WIDTH..][..OUTPUT_WIDTH], "{form:?}, row {row} after {start} tokens");
             }
-            assert!(output == tree[row * OUTPUT_WIDTH..][..OUTPUT_WIDTH], "row {row} after {start} tokens");
         }
     }
 }
