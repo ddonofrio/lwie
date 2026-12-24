@@ -71,10 +71,11 @@ impl<E: Engine, D: Draws> Generation<E, D> {
             return Err(io::Error::new(io::ErrorKind::InvalidInput, "a reply needs a known token"));
         };
         let ends = reply.tokens == 0 || reply.stops.contains(last);
-        let choices = Speculation::new(reply.shape, reply.costs, reply.repeatable, draws);
+        let mut choices = Speculation::new(reply.shape, reply.costs, reply.repeatable, draws);
         let began = Instant::now();
         if !ends {
             engine.draft(&text, &[])?;
+            choices.read(&text);
             engine.prepare(choices.size())?;
         }
         Ok(Self { engine, choices, text, left: reply.tokens, stops: reply.stops, began: (!ends).then_some(began), given: Instant::now() })
@@ -105,6 +106,7 @@ impl<E: Engine, D: Draws> Generation<E, D> {
         }
         self.choices.finish(&tree, &kept, missing, (now - began).saturating_sub(held).as_secs_f64() * 1e3);
         if !ends {
+            self.choices.read(&self.text);
             self.engine.prepare(self.choices.size())?;
             self.began = Some(now);
         }

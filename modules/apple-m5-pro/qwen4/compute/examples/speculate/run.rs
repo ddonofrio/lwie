@@ -7,7 +7,7 @@ use lwie_qwen4_metal::model::Model;
 use lwie_qwen4_metal::output::sampler::Settings;
 use lwie_qwen4_metal::speculation::{
     read_prompt, Costs, Counts, DFlash, Draws, Engine as Cycle, Generation, Guesser, Guesses, Joined, Nothing, Reply, Seeded,
-    Shape, Share, Spent, SIZES,
+    Shape, Share, Spent, LONGEST, SHORTEST, SIZES,
 };
 use lwie_qwen4_metal::{gguf, qwen4};
 use serde_json::{json, Value};
@@ -28,16 +28,24 @@ struct Arm {
     name: String,
     cut: f64,
     children: usize,
+    lookup: Option<usize>,
     repeatable: bool,
 }
 
 impl Arm {
     fn read(name: &str) -> Outcome<Self> {
         let plain = name.strip_suffix('r').unwrap_or(name);
-        let (cut, children) = plain.split_once('x').ok_or_else(|| format!("{name} is no arm such as 0.95x4"))?;
-        let arm = Self { name: name.into(), cut: cut.parse()?, children: children.parse()?, repeatable: plain != name };
+        let (drawn, lookup) = plain.split_once('+').map_or((plain, None), |(drawn, lookup)| (drawn, Some(lookup)));
+        let (cut, children) = drawn.split_once('x').ok_or_else(|| format!("{name} is no arm such as 0.95x4+3"))?;
+        let arm = Self {
+            name: name.into(), cut: cut.parse()?, children: children.parse()?, lookup: lookup.map(str::parse).transpose()?,
+            repeatable: plain != name,
+        };
         if !(arm.cut > 0.0 && arm.cut <= 1.0) || arm.children == 0 {
             return Err(format!("{name} needs a cut above 0 and up to 1, and a child").into());
+        }
+        if arm.lookup.is_some_and(|length| !(SHORTEST..=LONGEST).contains(&length)) {
+            return Err(format!("{name} needs a match of {SHORTEST} to {LONGEST} tokens").into());
         }
         Ok(arm)
     }
@@ -280,7 +288,7 @@ fn reply(
     let prompted = start.elapsed().as_secs_f64();
 
     let start = Instant::now();
-    let shape = Shape { cut: arm.cut, children: arm.children, ..Shape::new(setting.sampler.temperature) };
+    let shape = Shape { cut: arm.cut, children: arm.children, lookup: arm.lookup, ..Shape::new(setting.sampler.temperature) };
     let asked = Reply {
         shape, costs: setting.costs, repeatable: arm.repeatable, tokens: setting.count - 1, stops: setting.stops.clone(),
     };
@@ -317,7 +325,7 @@ fn line(mut own: Value, done: &Done, prompt: usize, differing: Option<Vec<Value>
         // Without the first token, which the prompt gives.
         "seconds": done.seconds, "tokens_per_second": counts.tokens as f64 / done.seconds,
         "cycles": counts.cycles, "tokens": counts.tokens, "rows": counts.rows, "pass_rows": counts.pass_rows,
-        "kept": counts.kept, "missing_experts": counts.missing_experts,
+        "kept": counts.kept, "matches": counts.matches, "copied": counts.copied, "missing_experts": counts.missing_experts,
         "draft_ms": per(counts, spent.draft * 1e3), "pass_ms": per(counts, spent.passes * 1e3),
         "encode_ms": per(counts, spent.encode * 1e3), "fetch_ms": per(counts, spent.fetch * 1e3),
         "device_ms": per(counts, spent.device * 1e3), "repeated": spent.repeated,

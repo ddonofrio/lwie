@@ -118,3 +118,4 @@ Add the note and its index entry with the change. Preserve previous decisions an
 - [Build the Qwen4 expert step](2026-12-24-qwen4-expert-step.md)
 - [Check a tree of guesses in one pass of Qwen4](2026-12-24-qwen4-verify-pass.md)
 - [Run one token of Qwen4 through the whole model](2026-12-24-qwen4-plain-step.md)
+- [Copy guesses for Qwen4 from the request's own text](2026-12-24-qwen4-copied-guesses.md)

@@ -95,14 +95,17 @@ impl Pace {
     }
 
     /// The size of the next pass, up to `most` rows: the one whose rows gave the
-    /// most over the last cycles, less what the size costs by itself.
-    pub fn size(&self, most: usize) -> usize {
+    /// most over the last cycles, less what the size costs by itself. `ahead` has
+    /// the chances of guesses that are known already, at least which a row may hold.
+    pub fn size(&self, most: usize, ahead: &[f64]) -> usize {
         let holds = |size: &usize| *size <= most.max(1);
         if self.cycles == 0 || self.explores() {
             let other = if self.cycles > 0 && self.sums.rows / self.sums.cycles > 6.0 { 4 } else { 8 };
             return SIZES.into_iter().filter(holds).rfind(|&size| size <= other).unwrap_or(1);
         }
-        let worth = |index: usize| self.gains[index] - self.costs.sizes[index] * self.rate();
+        let floor = self.floor();
+        let known = |size: usize| ahead.iter().take(size - 1).map(|chance| (chance - floor).max(0.0)).sum::<f64>();
+        let worth = |index: usize| self.gains[index].max(known(SIZES[index])) - self.costs.sizes[index] * self.rate();
         let allowed = SIZES.iter().filter(|size| holds(size)).count();
         let best = (0..allowed).rev().max_by(|&a, &b| worth(a).total_cmp(&worth(b)));
         best.map_or(1, |index| SIZES[index])

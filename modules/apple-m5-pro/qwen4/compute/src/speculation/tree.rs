@@ -1,6 +1,6 @@
 //! The tree of a cycle and the test of its guesses.
 
-use super::{Chances, Draws, Share, CANDIDATES, LEVELS, ROWS};
+use super::{Agreement, Chances, Copied, Copies, Draws, Share, CANDIDATES, LEVELS, ROWS};
 use std::io;
 
 /// Which trees a request may use.
@@ -15,12 +15,14 @@ pub struct Shape {
     pub children: usize,
     pub levels: usize,
     pub rows: usize,
+    /// The shortest match whose next tokens are guesses too. None copies nothing.
+    pub lookup: Option<usize>,
 }
 
 impl Shape {
     /// Trees as wide as Splash's, with every candidate of the draft.
     pub fn new(temperature: f64) -> Self {
-        Self { temperature, cut: 1.0, children: 4, levels: LEVELS, rows: ROWS }
+        Self { temperature, cut: 1.0, children: 4, levels: LEVELS, rows: ROWS, lookup: None }
     }
 }
 
@@ -36,6 +38,21 @@ pub struct Lattice<'a> {
 
 impl Lattice<'_> {
     pub const SCORES: usize = LEVELS * CANDIDATES * CANDIDATES;
+
+    /// The place of `token` among the candidates of a level, and what that says.
+    fn find(&self, level: usize, token: u32) -> (Option<usize>, Agreement) {
+        let known = self.scores.get(level * CANDIDATES * CANDIDATES..).is_some_and(|scores| {
+            scores.iter().take(CANDIDATES).any(|score| score.is_finite())
+        });
+        if !known {
+            return (None, Agreement::Unknown);
+        }
+        match self.ids[level].iter().position(|&id| id == token) {
+            Some(0) => (Some(0), Agreement::Best),
+            Some(place) => (Some(place), Agreement::Candidate),
+            None => (None, Agreement::Absent),
+        }
+    }
 
     /// The odds of a level's candidates after `before`, whole and after the cut.
     /// A score that is not finite has none.
@@ -68,15 +85,31 @@ impl Lattice<'_> {
     }
 }
 
-/// A guess that a row drew.
+/// What a tree starts from.
+#[derive(Debug, Clone, Copy)]
+pub struct Start<'a> {
+    /// The last token of the text.
+    pub token: u32,
+    pub copied: &'a Copied,
+    /// Tokens still wanted.
+    pub left: usize,
+    /// None is wanted after one of these.
+    pub stops: &'a [u32],
+}
+
+/// A guess after a row.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Child {
     pub token: u32,
-    /// Its place among the candidates of its level.
-    pub place: usize,
+    /// Its place among the candidates of its level. A copied token may have none.
+    pub place: Option<usize>,
+    /// Set for a token copied from the text. The others are drawn from the draft.
+    pub copied: Option<Agreement>,
     /// The draft's odds of it, before the cut.
     pub odds: f64,
-    /// What the chances of the children drawn before it left of 1.
+    /// The chance that the text goes on with it after its row.
+    pub chance: f64,
+    /// What the chances of the children before it left of 1.
     pub cap: f64,
     /// The node of the tree that it became.
     pub node: Option<usize>,
@@ -92,10 +125,23 @@ pub struct Node {
     /// The chance that every guess up to this one is kept. A row adds a token
     /// with this chance.
     pub chance: f64,
-    /// In the order drawn. The target tests all of them.
+    /// A copied one, then the others in the order drawn. The target tests all of them.
     pub children: Vec<Child>,
-    /// What the children were drawn from, by candidate.
+    /// What the children were drawn from, by candidate. A copied child has none.
     pub odds: [f64; CANDIDATES],
+    /// Its place among the candidates of the level before, on which the draft's
+    /// scores depend. The first node has place 0.
+    place: Option<usize>,
+    /// Every guess up to this one is a copied token.
+    along: bool,
+}
+
+impl Node {
+    fn new(token: u32) -> Self {
+        Self {
+            token, parent: None, level: 0, chance: 1.0, children: Vec::new(), odds: [0.0; CANDIDATES], place: Some(0), along: true,
+        }
+    }
 }
 
 /// The rows of a cycle, the most likely first.
@@ -105,6 +151,8 @@ pub struct Tree {
     pub nodes: Vec<Node>,
     /// The first nodes are the rows of the pass.
     pub rows: usize,
+    /// Tokens of the match that the copied guesses come from.
+    pub matched: usize,
     ids: [[u32; CANDIDATES]; LEVELS],
 }
 
@@ -120,21 +168,27 @@ impl Tree {
     ///
     /// A node has its place before it draws its children. So its own draws never
     /// decide whether it gets a row, which keeps the text exact.
-    pub fn grow(token: u32, guesses: &Lattice, shape: &Shape, chances: &Chances, left: usize, stops: &[u32],
-                draws: &mut impl Draws) -> Self {
-        let mut tree = Self { nodes: Vec::with_capacity(ROWS), rows: 1, ids: *guesses.ids };
+    pub fn grow(
+        start: &Start<'_>, guesses: &Lattice, shape: &Shape, (chances, copies): (&Chances, &Copies), draws: &mut impl Draws,
+    ) -> Self {
+        let copied = start.copied;
+        let mut tree = Self { nodes: Vec::with_capacity(ROWS), rows: 1, matched: copied.length, ids: *guesses.ids };
         let mut open: Vec<Open> = Vec::new();
-        let mut next = (Node { token, parent: None, level: 0, chance: 1.0, children: Vec::new(), odds: [0.0; CANDIDATES] }, 0);
+        let mut next = Node::new(start.token);
         loop {
-            let (mut node, before) = next;
+            let mut node = next;
+            let mut cap = 1.0;
+            if let Some(&token) = copied.tokens.get(node.level).filter(|_| node.along) {
+                node.copy(token, copied.length, guesses, shape, chances, copies);
+                cap -= node.children[0].chance;
+            }
             if node.level < shape.levels.min(LEVELS) {
-                node.draw(guesses, before, shape, chances, draws);
+                node.draw(guesses, shape, chances, cap, draws);
             }
             // The row of a guess gives the token after it, if one is wanted.
-            if node.level + 1 < left {
-                let chance = |child: &Child| node.chance * chances.of(node.level, child.odds, child.cap);
-                open.extend(node.children.iter().enumerate().filter(|(_, child)| !stops.contains(&child.token))
-                    .map(|(place, child)| Open { parent: tree.nodes.len(), child: place, chance: chance(child) }));
+            if node.level + 1 < start.left {
+                open.extend(node.children.iter().enumerate().filter(|(_, child)| !start.stops.contains(&child.token))
+                    .map(|(place, child)| Open { parent: tree.nodes.len(), child: place, chance: node.chance * child.chance }));
             }
             tree.nodes.push(node);
             if tree.nodes.len() >= shape.rows.min(ROWS) {
@@ -147,10 +201,10 @@ impl Tree {
             let parent = &mut tree.nodes[taken.parent];
             let child = &mut parent.children[taken.child];
             child.node = Some(index);
-            next = (Node {
-                token: child.token, parent: Some(taken.parent), level: parent.level + 1, chance: taken.chance,
-                children: Vec::new(), odds: [0.0; CANDIDATES],
-            }, child.place);
+            next = Node {
+                parent: Some(taken.parent), level: parent.level + 1, chance: taken.chance, place: child.place,
+                along: parent.along && child.copied.is_some(), ..Node::new(child.token)
+            };
         }
         tree.rows = tree.nodes.len();
         tree
@@ -173,10 +227,30 @@ impl Tree {
 }
 
 impl Node {
-    fn draw(&mut self, guesses: &Lattice, before: usize, shape: &Shape, chances: &Chances, draws: &mut impl Draws) {
-        let [whole, odds] = guesses.odds(self.level, before, shape);
+    /// Adds the copied token as the first child. It comes from the text, so it is
+    /// known before anything is drawn.
+    fn copy(&mut self, token: u32, length: usize, guesses: &Lattice, shape: &Shape, chances: &Chances, copies: &Copies) {
+        let (place, agreement) = guesses.find(self.level, token);
+        let mut chance = copies.of(length, self.level, agreement);
+        let mut odds = 0.0;
+        if let (Some(before), Some(place)) = (self.place, place) {
+            odds = guesses.odds(self.level, before, shape)[0][place];
+            chance = chance.max(chances.of(self.level, odds, 1.0));
+        }
+        self.children.push(Child { token, place, copied: Some(agreement), odds, chance, cap: 1.0, node: None });
+    }
+
+    /// Draws children from the draft's odds without the copied token, which the
+    /// target has refused when it tests them. After a token that is no candidate
+    /// the draft has no odds.
+    fn draw(&mut self, guesses: &Lattice, shape: &Shape, chances: &Chances, mut cap: f64, draws: &mut impl Draws) {
+        let Some(before) = self.place else { return };
+        let [whole, mut odds] = guesses.odds(self.level, before, shape);
+        if let Some(place) = self.children.first().and_then(|copied| copied.place) {
+            odds[place] = 0.0;
+        }
         self.odds = odds;
-        let (mut left, mut cap) = (odds, 1.0);
+        let mut left = odds;
         for _ in 0..shape.children {
             if left.iter().sum::<f64>() <= 0.0 {
                 break;
@@ -187,8 +261,11 @@ impl Node {
                 draws.pick(&left)
             };
             left[place] = 0.0;
-            self.children.push(Child { token: guesses.ids[self.level][place], place, odds: whole[place], cap, node: None });
-            cap -= chances.of(self.level, whole[place], cap);
+            let chance = chances.of(self.level, whole[place], cap);
+            self.children.push(Child {
+                token: guesses.ids[self.level][place], place: Some(place), copied: None, odds: whole[place], chance, cap, node: None,
+            });
+            cap -= chance;
         }
     }
 }
@@ -208,7 +285,8 @@ pub struct Kept {
 ///
 /// A guess is kept with probability min(1, p / q). After a refusal the test goes
 /// on with what is left: the target's max(p - q, 0) and the draft's odds without
-/// that guess. With the target's odds on one token this keeps the best token only.
+/// that guess. A copied guess is one with odds q of 1. With the target's odds on
+/// one token this keeps the best token only.
 pub fn accept(tree: &Tree, draws: &mut impl Draws, mut target: impl FnMut(usize) -> io::Result<Vec<Share>>) -> io::Result<Kept> {
     let mut kept = Kept { tokens: Vec::new(), rows: vec![0], guesses: 0 };
     let mut row = 0;
@@ -241,11 +319,14 @@ pub fn accept(tree: &Tree, draws: &mut impl Draws, mut target: impl FnMut(usize)
 fn keeps(node: &Node, order: usize, child: &Child, ids: &[[u32; CANDIDATES]; LEVELS], odds: &mut Vec<Share>,
          draws: &mut impl Draws) -> bool {
     let mut draft = node.odds;
-    node.children[..order].iter().for_each(|refused| draft[refused.place] = 0.0);
+    node.children[..order].iter().filter_map(|refused| refused.place).for_each(|place| draft[place] = 0.0);
     let total: f64 = draft.iter().sum();
-    let guessed = |token| ids[node.level].iter().position(|&id| id == token).map_or(0.0, |place| draft[place] / total);
+    let guessed = |token| match child.copied {
+        Some(_) => f64::from(u8::from(token == child.token)),
+        None => ids[node.level].iter().position(|&id| id == token).map_or(0.0, |place| draft[place] / total),
+    };
     let wanted = odds.iter().find(|share| share.0 == child.token).map_or(0.0, |share| share.1);
-    let keep = (wanted / (draft[child.place] / total)).min(1.0);
+    let keep = (wanted / guessed(child.token)).min(1.0);
     if draws.pick(&[keep, 1.0 - keep]) == 0 {
         return true;
     }

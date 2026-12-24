@@ -1,6 +1,6 @@
 # The speculation loop
 
-[Back to the module](README.md) · Investigation [QWEN4-42](../../../.agents/investigations/qwen4-42.md) · [What each draft costs](prediction-block.md) · [Tests](compute/DEVELOPMENT.md)
+[Back to the module](README.md) · Investigations [QWEN4-42](../../../.agents/investigations/qwen4-42.md) and [QWEN4-53](../../../.agents/investigations/qwen4-53.md) · [What each draft costs](prediction-block.md) · [Tests](compute/DEVELOPMENT.md)
 
 A cycle checks several guesses of the draft in one pass of the target and keeps those that agree. [The host's part](compute/src/speculation.rs) decides which guesses get a row, which ones stay and how large the next pass is. It runs on every machine. [The device's part](compute/src/speculation/device.rs) joins it to the engine and the draft and needs Apple silicon. **No device has run it yet**, and nothing here is measured with the model.
 
@@ -8,7 +8,8 @@ A cycle checks several guesses of the draft in one pass of the target and keeps 
 
 | Step | Call | What it reads |
 | --- | --- | --- |
-| Choose the size of the pass, before the draft runs | `size` | Finished cycles |
+| Find the guesses that the text itself gives, while the draft runs | `read` | The prompt and the reply so far |
+| Choose the size of the pass, before the draft has ended | `size` | Finished cycles and the copied guesses |
 | Grow the tree and pick its rows | `grow` | The draft's candidates and scores, the tokens still wanted, the stop tokens |
 | Test the guesses and draw the token after them | `accept` | The target's odds for the rows on the path |
 | Learn from the cycle | `finish` | The tree, what stayed and the time |
@@ -29,6 +30,28 @@ The draft shares the output head with the engine, which stores it in the order o
 - **No random number serves two choices**, because the draws of one branch can decide a row of another.
 
 The tests enumerate every draw of a small target and draft. The odds of each text equal the target's within 1e-12, for several floors, sizes and shapes, and also while the loop learns from its cycles.
+
+## Guesses copied from the text
+
+Where the last tokens of a request occurred earlier in it, the tokens that followed them there are guesses too. They cost no draft run. `Shape::lookup` is the shortest match that is copied, 3 tokens or more. **It is off by default until a measurement supports it.**
+
+[The index](compute/src/speculation/lookup.rs) gives the longest run of last tokens that also ends earlier, compared up to 64 tokens, and the most recent place among equals. The rule and the structure are Splash's ([`LookupProposals.hpp`](https://github.com/incoai/splash/blob/4250b8664936b2cfb21d556bea517c9dfe1961a8/runtime/model/LookupProposals.hpp#L18-L38)). It takes about 0.1 µs a token on the cloud machine, and by its arithmetic at most 76 bytes a token, 10 MB for 131,072. The first cycle reads the whole prompt.
+
+- **The copied token is the first child of its row**, and the target tests it first. This is the test above with a proposal of odds 1: the target keeps the token with its own odds of it, and after a refusal both sides lose it. The row draws its other children from the draft's odds without that token, so no guess is tested twice.
+- **The text stays exact.** The copied token comes from the text and not from a draw, so it is fixed before anything is drawn after its row. A row may depend on it. The tests go over every draw, with copied tokens that are candidates of the draft and others that are not.
+- **It costs nothing to test one.** With one drawn child, the chance that the row keeps some guess is never lower with the copied token than without it. Only a row costs time, and a copied guess gets one by its own chance.
+- **Up to 15 tokens are copied**, past the draft's seven levels. After a copied token that is no candidate the draft has no odds, so that row has its copied child only.
+
+[The chance of a copied token](compute/src/speculation/copies.rs) starts from Splash's table, by the length of the match, the place of the token and what the draft thinks of it. The table is a fit on two other models at temperature 0, and every tested token corrects it. The learned constants of the draft's guesses do not see copied ones.
+
+These points differ from Splash. None is measured.
+
+| Point | Splash | Here |
+| --- | --- | --- |
+| The copied token among the draws | The draft can draw it too, and it then joins that row | The draft draws from the others |
+| A match that reaches the end of the text | Copies up to the last token ([`LookupProposals.hpp`](https://github.com/incoai/splash/blob/4250b8664936b2cfb21d556bea517c9dfe1961a8/runtime/model/LookupProposals.hpp#L62-L65)) | Goes on over the copied tokens, as a repeated pattern does |
+| Size of the pass | See the table below | The copied guesses alone can ask for a larger pass, because they are known before the draft |
+| Learning | Shared by all requests | For each request, so a seed repeats a reply |
 
 ## Which guesses get a row
 
