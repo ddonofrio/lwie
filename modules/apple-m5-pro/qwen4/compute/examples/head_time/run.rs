@@ -34,6 +34,8 @@ const READ_BYTES: usize = 2048 * 16;
 
 #[derive(Debug, Clone, Copy)]
 enum Arm {
+    /// Only the read that comes before every arm.
+    Nothing,
     /// Scores and the best 20.
     Head,
     /// The same again, for the noise.
@@ -51,8 +53,8 @@ enum Arm {
     Read,
 }
 
-const ARMS: [Arm; 12] = [
-    Arm::Head, Arm::Again, Arm::Scores, Arm::Registers, Arm::Matrix, Arm::Blocks, Arm::Tokens,
+const ARMS: [Arm; 13] = [
+    Arm::Nothing, Arm::Head, Arm::Again, Arm::Scores, Arm::Registers, Arm::Matrix, Arm::Blocks, Arm::Tokens,
     Arm::Select(KEEP, 4), Arm::Select(KEEP, 2), Arm::Select(KEEP, 8), Arm::Select(MOST_KEPT, 4), Arm::Read,
 ];
 
@@ -77,19 +79,20 @@ struct Bench {
 }
 
 impl Bench {
-    /// GPU milliseconds of one command.
+    /// GPU milliseconds of one command, the read before the arm included.
     fn command(&mut self, arm: Arm, rows: usize) -> io::Result<f64> {
         let embedding = self.weights.buffer(Part::Embedding);
         let span = embedding.view(self.scrubbed, SCRUB)?;
         self.scrubbed = (self.scrubbed + SCRUB) % (embedding.length() / SCRUB * SCRUB);
-        let mut scrub = self.device.command()?;
-        scrub.dispatch(&self.read, &[&span, &self.best], &[(SCRUB / 16) as u32], SCRUB / READ_BYTES);
-        let scrub = scrub.commit();
-
         let mut command = self.device.command()?;
+        // In the same command, as in a pass: a head with a command of its own takes
+        // about 0.2 ms more (QWEN4-31).
+        command.dispatch(&self.read, &[&span, &self.best], &[(SCRUB / 16) as u32], SCRUB / READ_BYTES);
+        command.barrier();
         let hidden = Rows { view: &self.hidden, stride: self.shape.inputs };
         let scores = Rows { view: &self.scores, stride: self.shape.outputs };
         match arm {
+            Arm::Nothing => {}
             Arm::Head | Arm::Again => self.head.encode(&mut command, &self.products, &self.matrix, hidden, None, KEEP, &self.best, rows),
             Arm::Scores => self.head.encode_scores(&mut command, &self.products, &self.matrix, hidden, rows),
             Arm::Registers | Arm::Matrix => {
@@ -108,7 +111,6 @@ impl Bench {
             }
         }
         let times = command.commit().wait()?;
-        scrub.wait()?;
         Ok((times.end - times.start) * 1e3)
     }
 
@@ -161,7 +163,11 @@ pub fn main() -> Result<(), Box<dyn Error>> {
     let uniforms = Uniforms::new(1);
     let hidden: Vec<f32> = (0..(MOST_ROWS * shape.inputs) as u32).map(|at| uniforms.at(at, 0) as f32 * 2.0 - 1.0).collect();
     let compile = |matrix| PASSES.iter().map(|&rows| {
-        Kernel::new(&device, shape, Choice { matrix, ..Choice::new(shape, rows) }, rows, false)
+        // The choice of the module where it takes this unit, and else the one of the
+        // nearest size that does.
+        let choice = Choice::new(shape, if matrix { rows.max(4) } else { rows.min(2) });
+        assert_eq!(choice.matrix, matrix, "The module takes another unit for {rows} rows");
+        Kernel::new(&device, shape, choice, rows, false)
     }).collect::<io::Result<Vec<_>>>();
     let mut bench = Bench {
         matrix: weights.view(tensor)?.clone(),
@@ -191,7 +197,7 @@ pub fn main() -> Result<(), Box<dyn Error>> {
     }
     bench.command(Arm::Blocks, MOST_ROWS)?;
 
-    println!("rows\tarm\tms\tleast\tmost\tagainst_first\tleast\tmost");
+    println!("rows\tarm\tms\tleast\tmost\tagainst_head\tleast\tmost");
     for rows in PASSES {
         let mut times = vec![Vec::new(); ARMS.len()];
         for round in 0..rounds {
@@ -205,9 +211,10 @@ pub fn main() -> Result<(), Box<dyn Error>> {
                 times[arm].push(bench.visit(ARMS[arm], rows)?);
             }
         }
-        let first = times[0].clone();
+        let (nothing, head) = (times[0].clone(), times[1].clone());
         for (arm, mut times) in ARMS.iter().zip(times) {
-            let mut differences: Vec<_> = times.iter().zip(&first).map(|(time, first)| time - first).collect();
+            times.iter_mut().zip(&nothing).for_each(|(time, nothing)| *time -= nothing);
+            let mut differences: Vec<_> = times.iter().zip(head.iter().zip(&nothing)).map(|(time, (head, nothing))| time - (head - nothing)).collect();
             let (difference, time) = (median(&mut differences), median(&mut times));
             println!(
                 "{rows}\t{arm:?}\t{time:.4}\t{:.4}\t{:.4}\t{difference:+.4}\t{:+.4}\t{:+.4}",

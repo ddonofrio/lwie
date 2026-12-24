@@ -375,6 +375,11 @@ mod device {
             self.attend.threads()
         }
 
+        /// SIMD groups in one group of the attention.
+        pub fn simds(&self) -> i64 {
+            self.attend.threads() as i64 / 32
+        }
+
         /// Stores the keys and values of the rows, and writes `Step::queries`.
         pub fn store(&self, command: &mut Command, step: &Step<'_>, norms: Norms<'_>) -> io::Result<()> {
             let Step { cache, block, rows, products, queries } = *step;
