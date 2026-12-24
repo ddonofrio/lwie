@@ -2,7 +2,7 @@
 
 [Back to the module](README.md) · Journal entry [QWEN4-35](../../../.agents/investigations/qwen4-35.md) · [Issue #83](https://github.com/ddonofrio/lwie/issues/83)
 
-The model has 10,240 routed experts of 1,703,936 bytes, and the [memory plan](compute/README.md#memory-plan) holds 8,292 to 8,866 of them. The store keeps them in device memory, tells kernels where each one is, and brings a missing one from the SSD. Nothing here has been timed yet.
+The model has 10,240 routed experts of 1,703,936 bytes, and the [memory plan](compute/README.md#memory-plan) sets how many of them fit. The store keeps them in device memory, tells kernels where each one is, and brings a missing one from the SSD. [QWEN4-35](../../../.agents/investigations/qwen4-35.md) holds the measurements.
 
 ## Parts
 
@@ -39,9 +39,9 @@ When a load misses an expert, no running command may use the store: neither the 
 
 A read that fails leaves its expert absent, and the next load that uses it reads it again.
 
-**Reads.** An expert is one span in each of three tensors of the first file. Each span is widened to whole pages, because an uncached read goes straight to memory only then. The defaults, 8 threads beside the caller and pieces of 512 KiB, wait for a measurement.
+**Reads.** An expert is one span in each of three tensors of the first file. Each span is widened to whole pages, because an uncached read goes straight to memory only then. The defaults, 8 threads beside the caller and pieces of 512 KiB, wait for a [paired measurement](../../../.agents/investigations/qwen4-35.md).
 
-**First fill.** `fill` gives every slot an expert, as many of each block. They leave before any expert that has been used. It takes 112 MB more while it runs, which the empty [room of the image model](compute/README.md#memory-plan) covers. The staging memory of `serve` stays, 14 MB.
+**First fill.** `fill` gives every slot an expert, as many of each block. They leave before any expert that has been used. It takes 2.3 s for 8,866 experts on the Mac mini. It takes 112 MB more while it runs, which the empty [room of the image model](compute/README.md#memory-plan) covers. The staging memory of `serve` stays, 14 MB.
 
 ## Replacement
 
@@ -59,11 +59,14 @@ With `Recent`, a store that shrank and grew reads what a store of its final size
 
 ## The expert step
 
-[`ExpertStep`](compute/src/expert_step/device.rs) takes the mixed rows of a block and adds the outputs of its experts into the streams. Journal entry [QWEN4-36](../../../.agents/investigations/qwen4-36.md). It has not run on a Mac yet. The device runs three dispatches, encoded before the routes are known:
+[`ExpertStep`](compute/src/expert_step/device.rs) takes the mixed rows of a block and adds the outputs of its experts into the streams. Journal entry [QWEN4-36](../../../.agents/investigations/qwen4-36.md). It has not run on a Mac yet. The device runs up to four dispatches, encoded before the routes are known:
 
 1. `route` multiplies the router, chooses the best 8 experts of each row, the lower number first among equals, and looks their slots up in the table. It writes the size of the next two dispatches and a record for the host.
 2. `step_in` multiplies gate and up of every expert, the shared one too.
 3. `step_out` multiplies down and adds the rows, best expert first and the shared one last.
+4. `step_resident` does the work of 2 and 3 in one dispatch, without the wait between them. The route decides: a block that misses no expert takes this one, and the other two then have no threadgroups.
+
+`Options::chaining` sets which blocks take the single dispatch. `Resident` is the default, because the [chained pass](expert-pass.md) was faster only in a timing with every expert in memory. `Always` also runs the missing experts that way, in a dispatch beside that of the resident ones. `Never` keeps the two passes.
 
 A missing expert is handled in one of two ways:
 
@@ -102,7 +105,8 @@ From the [compute library](compute/README.md):
 ```sh
 cargo run --release --locked --example expert_store -- replay CODE-1 PROSE-1 CODE-2 PROSE-2 --prompts 125,90,120,103 --earlier 2
 cargo run --release --locked --example expert_store -- time MODEL-00001-of-00002.gguf
+cargo run --release --locked --example expert_store -- reads MODEL-00001-of-00002.gguf
 cargo run --release --locked --example stage_check -- MODEL-00001-of-00002.gguf expert-store
 ```
 
-`replay` takes [recorded routes](routing.md#input) and fails if the store reads another number of experts than the replay counts. It runs on any machine. `time` fills the store and times loads that miss 1, 2, 4 and 8 experts, on an idle Mac with Splash and `lwied` stopped. The stage check brings the experts of a real prompt into a store of 1,024 slots and compares every slot with the scalar arrangement.
+`replay` takes [recorded routes](routing.md#input) and fails if the store reads another number of experts than the replay counts. It runs on any machine. `time` fills the store and times loads that miss 1, 2, 4 and 8 experts, on an idle Mac with Splash and `lwied` stopped. `reads` compares ways to divide a request, each on the same experts. The stage check brings the experts of a real prompt into a store of 1,024 slots and compares every slot with the scalar arrangement.

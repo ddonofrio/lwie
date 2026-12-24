@@ -24,12 +24,24 @@ Found while [QWEN4-33](qwen4-33.md) was written. The step applies kept rows from
 ## Evidence
 
 - [The plan of a pass](../../modules/apple-m5-pro/qwen4/compute/src/recurrent.rs), `patience`, and its [tests](../../modules/apple-m5-pro/qwen4/compute/tests/recurrent.rs)
-- **Missing.** Every measurement on the Mac mini.
+- Mac mini, M5 Pro, 100 rounds, two runs. Mean GPU milliseconds of a pass less that of the same kernel when it stores in every pass, applying the kept rows in registers ([QWEN4-33](qwen4-33.md) has the conditions):
+
+| Rows, kept rows | Up to 4 wait | Up to 6 | Up to 8 | Up to 16 |
+| --- | --- | --- | --- | --- |
+| 1, 1 | -0.052 to -0.061 | -0.041 | -0.018 to -0.027 | +0.072 |
+| 2, 2 | -0.033 to -0.040 | -0.031 | -0.014 to -0.016 | +0.083 |
+| 4, 2 | -0.005 to +0.008 | -0.028 to -0.029 | -0.026 to -0.035 | +0.052 |
+| 8, 3 | +0.004 to +0.005 | -0.002 to +0.011 | +0.003 to +0.009 | -0.011 |
+| 8 in a tree, 3 | +0.003 to +0.018 | +0.004 | -0.020 to -0.029 | +0.060 |
+| 16, 4 | 0.000 | -0.004 | 0.000 | 0.000 |
+
+At one row a pass that does not store takes as little as 0.30 ms against 0.53, so the write costs about 0.23 ms and the rows applied again take most of it back.
 
 ## History
 
 - 2026-12-24 · Opened with the implementation, before any measurement.
+- 2026-12-24 · Measured with the walk. Waiting pays at 1 to 4 rows, with a different number at each. Waiting for 16 rows, the default until then, loses.
 
 ## Next step
 
-Time the arms `walk-wait-4`, `walk-wait-8` and `walk-wait-16` with those of QWEN4-33.
+Make a waiting row cheaper. The outputs now come from the state before the pass, by queries that go back over the rows before them. In a pass that does not store, a query can go back over the waiting rows too, and the state needs no update in registers. Hypothesis: a waiting row then costs each row of the pass one product of 128 values and one more term in each sum, instead of an update of the whole state, so that waiting pays at more sizes and for more rows. Arms: `store` (control), `apply-4` and `apply-8` (as measured above, with the new outputs), `wait-4`, `-6`, `-8`, `-12` and `-16`. The lowest mean at each number of rows goes in. A number that wins by less than the spread between two runs does not count.

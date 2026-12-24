@@ -1,7 +1,7 @@
 //! Runs the engine by plain steps, one token after another.
 //!
 //!     cargo run --release --example plain_step -- MODEL score SEQUENCES FOLDER --prompts 49,38,42,43 [--rows 1] [--against FOLDER]
-//!         [--passes REPLIES --choices CHOICES]
+//!         [--passes REPLIES --choices CHOICES] [--head-registers]
 //!     cargo run --release --example plain_step -- MODEL generate SEQUENCES COUNT [--seed N]
 //!     cargo run --release --example plain_step -- MODEL time SEQUENCES [--line 0] [--other 2] [--from 850] [--steps 200] [--rounds 3]
 //!     cargo run --release --example plain_step -- MODEL waits SEQUENCES [--line 0] [--from 850] [--steps 200]
@@ -73,7 +73,8 @@ mod run {
         let directory = gguf::open(Path::new(path))?;
         let dense = Layout::new(&qwen4::bind(&directory)?.trunk).total();
         let plan = Plan::new(Limits::default(), Parts::planned(dense))?;
-        let mut settings = Settings::default();
+        let head_registers = rest.iter().any(|argument| argument == "--head-registers");
+        let mut settings = Settings { head_registers, ..Settings::default() };
         if mode == "waits" {
             settings.experts.scratches = 2 * LAYERS;
         }
