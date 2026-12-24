@@ -31,6 +31,7 @@
 ## History
 
 - 2026-12-24 · Opened. The kernel source ran in an emulation of the lanes on the CPU, with synthetic rows. All the stored codes, scales and index keys of 4,110 tokens equal the scalar ones, across two extents. Nine rows of a tree have the bits of their plain steps. The largest error of an output is 2.5e-6 of its root mean square, at 2,047 to 2,049 tokens. Nothing was timed.
+- 2026-12-24 · First run on Metal, on the CI's virtual GPU. It allows this kernel 896 threads for each group and not 1,024, so no device test started. Without a given size, the attention now takes the largest group that the GPU runs. The timing fixes the size of every form.
 
 ## Next step
 

@@ -28,9 +28,9 @@ mod timing {
 
     type Arm = (&'static str, &'static [(&'static str, i64)]);
     const ARMS: [Arm; 5] = [
-        ("one head, 32 groups", &[]),
-        ("one head, 32 groups, again", &[]),
-        ("two heads, 32 groups", &[("QUERIES", 2)]),
+        ("one head, 32 groups", &[("SIMDS", 32)]),
+        ("one head, 32 groups, again", &[("SIMDS", 32)]),
+        ("two heads, 32 groups", &[("QUERIES", 2), ("SIMDS", 32)]),
         ("one head, 16 groups", &[("SIMDS", 16)]),
         ("two heads, 16 groups", &[("QUERIES", 2), ("SIMDS", 16)]),
     ];

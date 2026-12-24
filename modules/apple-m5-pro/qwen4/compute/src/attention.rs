@@ -279,16 +279,26 @@ mod device {
             Self::compile(device, &[])
         }
 
-        /// With the macros that the source lists.
+        /// With the macros that the source lists. Without `SIMDS`, the attention takes
+        /// the largest group that the GPU can run: 32 SIMD groups on an M5 Pro, fewer
+        /// where a thread has fewer registers. A given `SIMDS` is the only one tried.
         pub fn compile(device: &Device, macros: &[(&str, i64)]) -> io::Result<Self> {
-            let value = |name, default| macros.iter().find(|(known, _)| *known == name).map_or(default, |(_, value)| *value);
-            // Only the outputs of `attend` may add in another order.
-            let (exact, library) = (device.safe_library(SOURCE, macros)?, device.library(SOURCE, macros)?);
+            let value = |name| macros.iter().find(|(known, _)| *known == name).map(|(_, value)| *value);
+            let attend = |simds: i64| {
+                let mut macros: Vec<_> = macros.iter().copied().filter(|(name, _)| *name != "SIMDS").collect();
+                macros.push(("SIMDS", simds));
+                // Only the outputs of `attend` may add in another order.
+                device.library(SOURCE, &macros)?.pipeline("lwie_attention", 32 * simds as usize)
+            };
+            let exact = device.safe_library(SOURCE, macros)?;
             Ok(Self {
                 store: exact.pipeline("lwie_attention_store", 32)?,
-                attend: library.pipeline("lwie_attention", 32 * value("SIMDS", 32) as usize)?,
+                attend: match value("SIMDS") {
+                    Some(simds) => attend(simds)?,
+                    None => attend(32).or_else(|_| attend(16)).or_else(|_| attend(8))?,
+                },
                 keep: exact.pipeline("lwie_attention_keep", 32)?,
-                queries: value("QUERIES", 1) as usize,
+                queries: value("QUERIES").unwrap_or(1) as usize,
             })
         }
 
