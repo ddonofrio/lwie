@@ -128,6 +128,9 @@ func variants() -> [Variant] {
                                   macros: shared.merging(["METHOD": 1, "PIECES": pieces, "NIBBLE_FROM": from]) { $1 }))
         }
     }
+    // The matrix units read 16 columns of the shared gate or up at a time.
+    result.append(Variant(name: "tiles-walk-split2-direct-shared", layout: 4,
+                          macros: shared.merging(["METHOD": 1, "PIECES": 2, "DIRECT": 1]) { $1 }))
     result.append(Variant(name: "file-direct-shared", layout: 0, macros: shared.merging(["DIRECT": 1]) { $1 }))
     return result
 }

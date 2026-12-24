@@ -809,7 +809,7 @@ inline void direct_product(device const uchar *codes, uint group_bytes, int stri
                            threadgroup GroupScales *staged, uint lane, thread Held &held) {
     using Left = tensor<HIDDEN_SPACE bfloat, extents<int, 32, N>, tensor_inline>;
     using Right = tensor<device Code, extents<int, 32, C>, tensor_inline>;
-    matmul2d<matmul2d_descriptor(N, 32, C, false, true, false, matmul2d_descriptor::mode::multiply), execution_simdgroup> op;
+    matmul2d<matmul2d_descriptor(N, C, 32, false, true, false, matmul2d_descriptor::mode::multiply), execution_simdgroup> op;
     auto part = op.template get_destination_cooperative_tensor<Left, Right, float>();
 #pragma unroll
     for (ushort e = 0; e < MOST_HELD; ++e) {
@@ -858,8 +858,8 @@ inline void down_nibbles(device const uchar *down, HiddenRows source, device flo
 #if CHAINED
 #error "A chained pass keeps its hidden rows in threadgroup memory"
 #endif
-#if PIECES > 1
-#error "Products of 8 rows and 16 columns gave wrong sums on the device"
+#if PIECES > 2
+#error "matmul2d needs 16 columns or more"
 #endif
 // The shared expert takes every row of a step, so its rows are consecutive.
 template <uint N>
