@@ -36,7 +36,7 @@ A guess waits in a room of the staging memory, in the order of the file, and nev
 
 ## Needed reads go first
 
-- No thread starts a new piece of a guess, 512 KiB at most, while a needed read is open. The fetch of the n-gram rows counts as one.
+- No thread starts a new piece of a guess, 512 KiB at most, while a needed read is open. A needed read takes a whole span in one piece, because that is faster, and a guess half of one, so that it ends sooner. The fetch of the n-gram rows counts as one.
 - At most four threads read guesses.
 - A block that asks for a guess in flight turns the rest of its read into a needed one. The expert is not read twice.
 - A guess whose block has passed without it is dropped if its read has not ended.

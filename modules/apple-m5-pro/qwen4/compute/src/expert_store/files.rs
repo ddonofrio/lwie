@@ -39,11 +39,14 @@ pub type Arrived = Box<dyn Fn(usize) + Send + Sync>;
 
 /// The most threads that read guesses at once, as in Splash (`ExpertStore.cpp:46`).
 const GUESSING: usize = 4;
+/// The most bytes of one read of a guess, half a span. A needed read that comes
+/// during it shares the SSD with less of it.
+const GUESS_PIECE: usize = 512 << 10;
 
 /// Takes the result of a guess, on the thread that ends it.
 pub type Ended = Box<dyn FnOnce(io::Result<()>) + Send>;
 
-/// How a request is divided. QWEN4-35 compares the defaults with others.
+/// How a request is divided. The defaults won the comparison of QWEN4-35.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Reading {
     /// Threads beside the one that asks.
@@ -53,9 +56,9 @@ pub struct Reading {
 }
 
 impl Default for Reading {
-    /// Pieces of 512 KiB, as Splash reads its experts (`ExpertStore.cpp:44`).
+    /// A piece takes a whole span. More threads gain nothing, and fewer lose from two experts on.
     fn default() -> Self {
-        Self { threads: 8, piece: 512 << 10 }
+        Self { threads: 8, piece: 1024 << 10 }
     }
 }
 
@@ -119,7 +122,7 @@ impl ExpertFiles {
     pub unsafe fn read_each(&self, keys: &[u32], room: *mut u8, arrived: Arrived) -> io::Result<Vec<Duration>> {
         let start = Instant::now();
         // SAFETY: the caller has the rooms.
-        let pieces = unsafe { self.pieces(keys, room) };
+        let pieces = unsafe { self.pieces(keys, room, self.piece) };
         let mut left = vec![0; keys.len()];
         pieces.iter().for_each(|piece| left[piece.expert] += 1);
         let ends = Arc::new(left.into_iter().map(|left| (AtomicUsize::new(left), Mutex::new(Duration::ZERO))).collect::<Vec<_>>());
@@ -152,7 +155,7 @@ impl ExpertFiles {
             return None;
         }
         // SAFETY: the caller's promise.
-        let pieces = unsafe { self.pieces(&[key], room) };
+        let pieces = unsafe { self.pieces(&[key], room, self.piece.min(GUESS_PIECE)) };
         let source = self.source.clone();
         let batch = Arc::new(Batch::new(pieces.len(), Box::new(move |index| {
             let _alive = &owner;
@@ -179,11 +182,11 @@ impl ExpertFiles {
         Gate(self.readers.shared.clone())
     }
 
-    /// The reads that bring each expert into its own room.
+    /// The reads that bring each expert into its own room, of `most` bytes each.
     ///
     /// # Safety
     /// `room` has the bytes of all the rooms.
-    unsafe fn pieces(&self, keys: &[u32], room: *mut u8) -> Vec<Piece> {
+    unsafe fn pieces(&self, keys: &[u32], room: *mut u8, most: usize) -> Vec<Piece> {
         assert_eq!(room as usize % PAGE, 0, "a room starts on a page");
         let mut pieces = Vec::new();
         for (index, &key) in keys.iter().enumerate() {
@@ -193,15 +196,15 @@ impl ExpertFiles {
                 let inside = (offset % PAGE as u64) as usize;
                 // The span ends here, and its last page may pass the end of the file.
                 let end = inside + SIZES[matrix];
-                for at in (0..end).step_by(self.piece) {
+                for at in (0..end).step_by(most) {
                     pieces.push(Piece {
                         expert: index,
                         part,
                         offset: offset - inside as u64 + at as u64,
                         // SAFETY: the caller has the room, and the pieces lie inside it.
                         to: Target(unsafe { room.add(index * STAGE_BYTES + first + at) }),
-                        length: self.piece.min(end.next_multiple_of(PAGE) - at),
-                        needed: self.piece.min(end - at),
+                        length: most.min(end.next_multiple_of(PAGE) - at),
+                        needed: most.min(end - at),
                     });
                 }
             }
