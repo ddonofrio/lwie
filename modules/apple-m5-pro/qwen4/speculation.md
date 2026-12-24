@@ -46,6 +46,8 @@ These points differ from Splash. None is measured.
 | Cycles that only keep the line honest | Every 32nd | Every 32nd, and only if the recent cycles had almost equal rows |
 | Learning the chances | A fit every 64 cycles | A small step after every guess |
 
+The time of a cycle leaves out the time in which the caller has the tokens, so a slow reader does not make rows look expensive.
+
 `Costs` gives the first line, the first rate and the cost of each size. Issue #88 measures them.
 
 ## Repeat a reply

@@ -85,6 +85,7 @@ pub struct Counts {
     /// Guesses kept, by their place after the last token of the text.
     pub kept: [u64; LEVELS],
     pub missing_experts: u64,
+    /// Without the time in which the caller had the tokens.
     pub milliseconds: f64,
 }
 
@@ -125,7 +126,8 @@ impl<D: Draws> Speculation<D> {
         accept(tree, &mut self.draws, target)
     }
 
-    /// Ends a cycle that took `milliseconds` from the end of the one before.
+    /// Ends a cycle that took `milliseconds` from the end of the one before,
+    /// without the caller's time.
     pub fn finish(&mut self, tree: &Tree, kept: &Kept, missing_experts: u64, milliseconds: f64) {
         let size = self.size();
         self.chances.learn(tree, kept);

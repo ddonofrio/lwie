@@ -15,6 +15,8 @@ A run takes the last token of the text, the target's rows of the tokens before i
 3. The target's head scores the last seven rows. While the last 64 tokens lie in the first 95,744 rows or in the 320 special ones, it reads only those. Then come 148,288 rows, and then all. Splash has the same rule ([`DFlashDraft.hpp:316-329`](https://github.com/incoai/splash/blob/4250b8664936b2cfb21d556bea517c9dfe1961a8/runtime/model/DFlashDraft.hpp#L316-L329)).
 4. The best 16 tokens of each row are its candidates. The table of rank 256 scores each one after each candidate of the level before, and gives their odds at the temperature of the request. The cut keeps the best candidates up to that share, and 1 keeps all.
 
+The check that decides is the record of [the example](compute/examples/draft/main.rs) on the real draft, level by level against the scalar form. The device tests use one layer with random weights. One of them compares a run past the end of the window with the scalar form, and the others compare the kernels with each other.
+
 `Draft::encode` adds the run to a command that the caller owns. A prompt only needs step 1, which is `Draft::encode_window`.
 
 ## How the kernels save time

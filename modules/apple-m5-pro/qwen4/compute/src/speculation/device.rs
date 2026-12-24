@@ -15,8 +15,8 @@ pub trait Guesser {
     /// `rows` and in the order of the text. Without a barrier, the run starts
     /// beside what the command already has.
     fn encode(&mut self, command: &mut Command, text: &[u32], captures: &View, rows: &[usize]) -> io::Result<()>;
-    /// Adds rows as `encode` does, and guesses nothing.
-    fn read(&mut self, command: &mut Command, text: &[u32], captures: &View, rows: &[usize]) -> io::Result<()>;
+    /// Adds the rows of the last of `known` tokens, and guesses nothing.
+    fn read(&mut self, command: &mut Command, known: usize, captures: &View, rows: &[usize]) -> io::Result<()>;
     /// The guesses of the last run, whose command has ended.
     fn guesses(&mut self) -> io::Result<Guesses>;
 }
@@ -30,7 +30,7 @@ impl Guesser for Nothing {
         Ok(())
     }
 
-    fn read(&mut self, _: &mut Command, _: &[u32], _: &View, _: &[usize]) -> io::Result<()> {
+    fn read(&mut self, _: &mut Command, _: usize, _: &View, _: &[usize]) -> io::Result<()> {
         Ok(())
     }
 
@@ -46,13 +46,10 @@ pub struct DFlash<'a> {
 }
 
 impl DFlash<'_> {
-    fn prepare(&mut self, text: &[u32], rows: &[usize]) -> io::Result<()> {
-        let Some((&token, before)) = text.split_last() else {
-            return Err(io::Error::new(io::ErrorKind::InvalidInput, "the draft needs a known token"));
-        };
+    fn prepare(&mut self, token: u32, known: usize, rows: &[usize]) -> io::Result<()> {
         let rows: Vec<_> = rows.iter().map(|&row| row as u32).collect();
         // The loop computes the odds itself, from the scores.
-        let request = Request { token, known: before.len(), rows: &rows, temperature: 0.0, cut: 1.0 };
+        let request = Request { token, known, rows: &rows, temperature: 0.0, cut: 1.0 };
         // SAFETY: `Device` waits for each command of the draft before the next.
         unsafe { self.draft.prepare(&request) }
     }
@@ -60,13 +57,17 @@ impl DFlash<'_> {
 
 impl Guesser for DFlash<'_> {
     fn encode(&mut self, command: &mut Command, text: &[u32], captures: &View, rows: &[usize]) -> io::Result<()> {
-        self.prepare(text, rows)?;
+        let Some((&token, before)) = text.split_last() else {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "the draft needs a known token"));
+        };
+        self.prepare(token, before.len(), rows)?;
         self.draft.encode(command, captures, rows.len(), Vocabulary::of(text));
         Ok(())
     }
 
-    fn read(&mut self, command: &mut Command, text: &[u32], captures: &View, rows: &[usize]) -> io::Result<()> {
-        self.prepare(text, rows)?;
+    fn read(&mut self, command: &mut Command, known: usize, captures: &View, rows: &[usize]) -> io::Result<()> {
+        // Such a run reads no token.
+        self.prepare(0, known, rows)?;
         self.draft.encode_window(command, captures, rows.len());
         Ok(())
     }
@@ -151,16 +152,14 @@ pub fn read_prompt(
     /// Fewer tokens than the places for captured rows.
     const PART: usize = 8;
     let mut best = Vec::new();
-    for (index, part) in prompt.chunks(PART).enumerate() {
+    for part in prompt.chunks(PART) {
         let mut rows = Vec::with_capacity(PART);
         for &token in part {
             rows.push(Session::place(session.tokens()));
             best = engine.step(session, token)?.best;
         }
-        // The guesser sees the rows of the tokens before the last one of its text.
-        let text = [&prompt[..index * PART + part.len()], &part[..1]].concat();
         let mut command = device.command()?;
-        guesser.read(&mut command, &text, session.captures(), &rows)?;
+        guesser.read(&mut command, session.tokens() as usize, session.captures(), &rows)?;
         command.commit().wait()?;
     }
     Ok(best)

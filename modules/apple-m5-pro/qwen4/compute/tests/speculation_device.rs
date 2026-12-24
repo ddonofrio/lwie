@@ -39,13 +39,13 @@ impl Told {
 
 impl Guesser for Told {
     fn encode(&mut self, command: &mut Command, text: &[u32], captures: &View, rows: &[usize]) -> io::Result<()> {
-        self.read(command, text, captures, rows)
+        self.known = text.len();
+        self.read(command, text.len() - 1, captures, rows)
     }
 
-    fn read(&mut self, _: &mut Command, text: &[u32], _: &View, rows: &[usize]) -> io::Result<()> {
+    fn read(&mut self, _: &mut Command, known: usize, _: &View, rows: &[usize]) -> io::Result<()> {
         self.read += rows.len();
-        self.known = text.len();
-        assert_eq!(self.read + 1, self.known, "every row before the last token comes once");
+        assert_eq!(self.read, known, "every row comes once");
         Ok(())
     }
 
@@ -55,7 +55,7 @@ impl Guesser for Told {
         for (level, ids) in ids.iter_mut().enumerate() {
             let position = self.known + level;
             let right = self.text.get(position).copied().unwrap_or(0);
-            let place = usize::from(position % 3 == 0);
+            let place = usize::from(position.is_multiple_of(3));
             *ids = std::array::from_fn(|candidate| (right + ((candidate + CANDIDATES - place) % CANDIDATES) as u32) % small::VOCABULARY);
             for (index, score) in scores[level * CANDIDATES * CANDIDATES..][..CANDIDATES * CANDIDATES].iter_mut().enumerate() {
                 *score = -((index % CANDIDATES) as f32);

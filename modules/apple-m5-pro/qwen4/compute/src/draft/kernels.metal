@@ -89,7 +89,7 @@ inline void store_split(device uchar *split, uint inputs, uint row, uint run, ui
     device bfloat2 *at = (device bfloat2 *)split + (row * inputs + run * 64) / 2 + lane;
     const bfloat2 high = bfloat2(value);
     at[0] = high;
-    at[BLOCK * inputs / 2] = REMAINDER ? bfloat2(value - float2(high)) : bfloat2(0.0f);
+    at[BLOCK * inputs / 2] = REMAINDER ? bfloat2(value - float2(high)) : bfloat2(float2(0.0f));
     const float sum = simd_sum(value.x + value.y);
     if (lane == 0) run_sums(split, inputs)[run * BLOCK + row] = sum;
 }
@@ -622,7 +622,8 @@ kernel void lwie_draft_select(
             if ((n == 0 || ahead(last, next)) && ahead(next, own)) own = next;
         }
         last = best_of(own, simd, lane, bests);
-        tiles[n] = last.index;
+        // Only scores that are not numbers leave no place.
+        tiles[n] = min(last.index, shape.tiles - 1);
     }
     const uint at[2] = {tiles[thread_index / 32] * 32 + lane, tiles[8 + thread_index / 32] * 32 + lane};
     const float score[2] = {logits[level * shape.tiles * 32 + at[0]], logits[level * shape.tiles * 32 + at[1]]};
@@ -635,7 +636,7 @@ kernel void lwie_draft_select(
         }
         last = best_of(own, simd, lane, bests);
         if (thread_index == 0) {
-            ids[level * CANDIDATES + n] = token_of(shape, last.index);
+            ids[level * CANDIDATES + n] = token_of(shape, min(last.index, shape.tiles * 32 - 1));
             scores[level * CANDIDATES + n] = last.score;
         }
     }
