@@ -106,3 +106,7 @@ Entries dated before 23 December 2026 were backfilled from the repository at `ea
 | [QWEN4-13](qwen4-13.md) | Which exact token sequence does the Splash launch feed Qwen4 for a chat request? | Confirmed | Qwen4-35B-A3B UD-IQ4_XS, Splash 1.9.1 |
 | [QWEN4-14](qwen4-14.md) | Does LWIE's own scalar pass agree with Splash at 98% of the positions? | Open | Qwen4-35B-A3B, CPU, one text sequence |
 | [QWEN4-16](qwen4-16.md) | Does the model's own prediction block draft better than DFlash2? | Open | Qwen4-35B-A3B UD-IQ4_XS, one sequence |
+| [QWEN4-18](qwen4-18.md) | Can an expert pass run on the file's own bytes at the speed of a rearranged expert? | Open | Routed experts of Qwen4-35B-A3B, isolated kernels |
+| [QWEN4-19](qwen4-19.md) | Do 32 interleaved rows make an expert pass faster? | Open | Routed experts of Qwen4-35B-A3B, isolated kernels |
+| [QWEN4-20](qwen4-20.md) | Do separate planes of codes and scales make an expert pass faster? | Open | Routed experts of Qwen4-35B-A3B, isolated kernels |
+| [QWEN4-21](qwen4-21.md) | Does one dispatch for all experts of a block beat one for each? | Open | Routed experts of Qwen4-35B-A3B, isolated kernels |

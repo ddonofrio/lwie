@@ -2,6 +2,7 @@
 //! decoders and the scalar reference of the trunk. No kernel exists yet.
 
 pub mod decode;
+pub mod expert;
 pub mod gguf;
 pub mod qwen4;
 pub mod reference;
