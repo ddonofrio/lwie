@@ -1,6 +1,6 @@
 //! Times the head of the real model with its selection, and the sampler.
 //!
-//!     cargo run --release --example head_time -- <first model file> [rounds]
+//!     cargo run --release --example head_time -- <first model file> [screen]
 //!
 //! `../../DEVELOPMENT.md` explains the output.
 
