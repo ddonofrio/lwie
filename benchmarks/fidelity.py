@@ -165,8 +165,8 @@ def capture_text(binary, metallib, model_root, texts, text, out, window_rows, ca
 def capture(args):
     texts = json.loads((args.texts / 'texts.json').read_text())
     lengths = {text['name']: text['prompt'] + text['reply'] for text in texts}
-    if args.captures and (long := [name for name, length in lengths.items() if length - 2 - BLOCK > CHUNK]):
-        raise ValueError(f"{', '.join(long)}: hidden rows need texts of at most {CHUNK + BLOCK + 2} tokens")
+    if args.captures and (long := [name for name, length in lengths.items() if length - 1 - BLOCK > CHUNK]):
+        raise ValueError(f"{', '.join(long)}: hidden rows need texts of at most {CHUNK + BLOCK + 1} tokens")
     # Every window of a text stays on the disk until they are joined.
     row = args.vocabulary * 4
     need = row * (sum(text['reply'] for text in texts) + max(text['reply'] for text in texts) + 64)

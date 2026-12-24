@@ -151,9 +151,9 @@ class CaptureTest(unittest.TestCase):
         self.assertFalse((self.root / 'out' / 'a').exists())
 
     def test_refuses_captures_of_a_long_text_before_running(self):
-        self.index[0]['reply'] = 2047
+        self.index[0]['reply'] = 2046
         (self.root / 'texts' / 'texts.json').write_text(json.dumps(self.index))
-        with self.assertRaisesRegex(ValueError, 'at most 2058 tokens'):
+        with self.assertRaisesRegex(ValueError, 'at most 2057 tokens'):
             self.run_capture('out', '--captures')
         self.assertFalse((self.root / 'out').exists())
 

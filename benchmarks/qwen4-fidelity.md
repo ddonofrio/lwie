@@ -11,6 +11,8 @@ LWIE has to reproduce Splash with 98% fidelity on Qwen4-35B-A3B. Splash's server
 | `same_top` | The share of positions where both engines have the same most likely next token |
 | `overlap` | The mean, over the positions, of the probability that both engines share. It uses the odds the launch draws from: temperature 1.0, then the 20 most likely tokens, then the fewest of them whose share passes 0.95 |
 
+The tool sums the odds in FP64 and Splash's sampler in FP32, so a token exactly at the 0.95 limit can fall on either side. That touches single positions and leaves the mean as it is.
+
 The maintainer asked for the most lenient way of counting. Which count is looser on this model is unknown, so reading that answer as "either one" is the project's interpretation. The report also gives the KL divergence of the candidate from the reference, each kind and text apart, and the first position where the first choice differs.
 
 ## Write a dump that the tool accepts
@@ -57,7 +59,7 @@ This needs the Mac that holds the model. Use the Python environment of the Splas
      --metallib "$SPLASH/src/build/splash.metallib" --model-root "$MODEL_ROOT"
    ```
 
-   One run of 4,096 positions takes 4.1 GB, and 1.1 GB more while it works. The command refuses to start if the disk would keep less than 3 GB free. `--captures` accepts texts of at most 2,058 tokens, because Splash's tool captures only a prefill that fits one command.
+   One run of 4,096 positions takes 4.1 GB, and 1.1 GB more while it works. The command refuses to start if the disk would keep less than 3 GB free. `--captures` accepts texts of at most 2,057 tokens, because Splash's tool captures only a prefill that fits one command.
 
 Each text is read in windows of 256 positions, so the tool holds about 250 MB of logits in memory. A window starts with a prefill of all the text before it. The runtime options are fixed in the script and equal the launch's: int8 K/V, FP32 states, BF16 activations and original weights. Each text's folder keeps the exact command, the log and the digests in `capture.json`.
 
