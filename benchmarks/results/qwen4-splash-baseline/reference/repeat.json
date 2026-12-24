@@ -1,0 +1,75 @@
+{
+  "overall": {
+    "positions": 4096,
+    "same_top": 1.0,
+    "overlap": 1.0,
+    "kl_mean": 0.0,
+    "kl_median": 0.0,
+    "kl_max": 0.0,
+    "reference_top_is_next": 0.959716796875
+  },
+  "kinds": {
+    "code": {
+      "positions": 2048,
+      "same_top": 1.0,
+      "overlap": 1.0,
+      "kl_mean": 0.0,
+      "kl_median": 0.0,
+      "kl_max": 0.0,
+      "reference_top_is_next": 0.978515625
+    },
+    "prose": {
+      "positions": 2048,
+      "same_top": 1.0,
+      "overlap": 1.0,
+      "kl_mean": 0.0,
+      "kl_median": 0.0,
+      "kl_max": 0.0,
+      "reference_top_is_next": 0.94091796875
+    }
+  },
+  "texts": {
+    "g-code": {
+      "positions": 1024,
+      "same_top": 1.0,
+      "overlap": 1.0,
+      "kl_mean": 0.0,
+      "kl_median": 0.0,
+      "kl_max": 0.0,
+      "reference_top_is_next": 0.974609375,
+      "first_different_top": null
+    },
+    "g-code-new": {
+      "positions": 1024,
+      "same_top": 1.0,
+      "overlap": 1.0,
+      "kl_mean": 0.0,
+      "kl_median": 0.0,
+      "kl_max": 0.0,
+      "reference_top_is_next": 0.982421875,
+      "first_different_top": null
+    },
+    "g-prose": {
+      "positions": 1024,
+      "same_top": 1.0,
+      "overlap": 1.0,
+      "kl_mean": 0.0,
+      "kl_median": 0.0,
+      "kl_max": 0.0,
+      "reference_top_is_next": 0.9443359375,
+      "first_different_top": null
+    },
+    "g-prose-new": {
+      "positions": 1024,
+      "same_top": 1.0,
+      "overlap": 1.0,
+      "kl_mean": 0.0,
+      "kl_median": 0.0,
+      "kl_max": 0.0,
+      "reference_top_is_next": 0.9375,
+      "first_different_top": null
+    }
+  },
+  "enough_positions": true,
+  "passes": true
+}

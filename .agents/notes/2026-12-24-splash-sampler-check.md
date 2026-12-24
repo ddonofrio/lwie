@@ -8,6 +8,6 @@ With 49 GiB free, the repeat planned 6,614 slots again, which confirmed that exp
 
 The review of this change led to an error in the merged report. Its tokens and milliseconds per cycle divided by a Splash counter that leaves out the cycles that verify no draft, 16% to 19% of them with the launch's sampling. They were about a fifth too high in series L. The report now counts every cycle, and three independent counts in the recorded data agree: L `code` takes 22.4 ms and yields 2.49 tokens per cycle, in place of 27.3 and 3.08. Rates, memory and first token never used that counter. The client's summary does not use it either.
 
-Later comparisons use the same client and sampler for both engines, count every cycle, and confirm the slot count at every start. [QWEN4-10](../investigations/qwen4-10.md) records the plans. The engine is unchanged. The version moves to `0.9.1-alpha`.
+Later comparisons use the same client and sampler for both engines, count every cycle, and confirm the slot count at every start. [QWEN4-10](../investigations/qwen4-10.md) records the plans. The engine is unchanged. The version moves to `0.11.1-alpha`.
 
 Validation: the 99 benchmark tests passed on Linux. After the correction, which changes no code, the 10 tests of the client, the 23 script tests and `python3 -B scripts/check_docs.py` passed on the Mac. The Cargo steps of `./scripts/check` were skipped to keep the Mac free for another measurement and are left to continuous integration.

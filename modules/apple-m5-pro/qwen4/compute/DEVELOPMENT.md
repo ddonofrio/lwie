@@ -7,7 +7,9 @@ cargo clippy --locked --all-targets -- -D warnings
 cargo test --locked
 ```
 
-[The contributor checks](../../../../scripts/README.md) run both on macOS and Linux. [The model tests](tests/qwen4.rs) write the two headers of the supported file and leave the weights as a hole, so each model reports 32 GB and occupies less than one megabyte. Use a temporary folder on a file system with sparse files, such as APFS or ext4. [The fixture](tests/fixtures/qwen4.rs) repeats the tensor table of [issue #46](https://github.com/ddonofrio/lwie/issues/46) on its own, so an error in the binder's table fails the tests. An error in both passes them, and the real file is the check for that.
+[The contributor checks](../../../../scripts/README.md) run both on macOS and Linux. The device layer builds only on Apple silicon, and [its tests](tests/metal.rs) run on any such Mac, the one of the CI included. [The build script](build.rs) compiles the bridge with the Apple command line tools.
+
+[The model tests](tests/qwen4.rs) write the two headers of the supported file and leave the weights as a hole, so each model reports 32 GB and occupies less than one megabyte. Use a temporary folder on a file system with sparse files, such as APFS or ext4. [The fixture](tests/fixtures/qwen4.rs) repeats the tensor table of [issue #46](https://github.com/ddonofrio/lwie/issues/46) on its own, so an error in the binder's table fails the tests. An error in both passes them, and the real file is the check for that.
 
 [The reference tests](tests/reference.rs) compare each stage with what llama.cpp gives on a tiny model. The limits leave room for another order of sums and another exponential. [The generator](tests/fixtures/reference/generate.cpp) states how to write the fixtures again. Change its model and [the one of the test](tests/fixtures/reference.rs) together.
 
@@ -25,3 +27,53 @@ shasum -a 256 directory.txt
 ```
 
 It prints one sorted line per tensor, then binds the model. Expect `912 tensors match the supported file`, exit status zero and the digest in the [development note](../../../../.agents/notes/2026-12-24-qwen4-module-base.md). A mismatch keeps the listing and reports the first difference.
+
+## Add a kernel
+
+1. Write `src/NAME.metal` and `src/NAME.rs`, as [the embedding](src/embedding.rs) does. The Rust side compiles the pipelines once and has an `encode` function that takes a `Command` and views. It adds no barrier: the caller decides what waits.
+2. Take the weights with `Weights::view`, from the tensors that the binder names. Resolve the views before the first command. A layout that keeps the bytes of the file can be written over the view after the load and before any command.
+3. Test it in `tests/` on synthetic weights against the scalar decoders. A test for Apple silicon runs in the CI, whose Mac is another chip, so a kernel that needs the matrix units of the M5 Pro asks for the device first.
+4. Add a stage check for the real model.
+
+A command runs its dispatches at the same time unless `barrier` stands between them. Commands run in the order of their commits, so a chain of several can be committed before the host waits for the last. Metal orders them by whole buffers, so memory that two commands should use at the same time belongs in two buffers.
+
+Kernels compile in fast math. Compile a kernel that has to give the bits of another one with `safe_library`, and compare it with `Report::equal_bits`.
+
+## Check a kernel on the real model
+
+[The stage check](examples/stage_check/main.rs) runs the scalar reference over token sequences and shows a check each [stage](src/reference/mod.rs) as it ends, with its input and its output. The check runs its kernel on that input.
+
+```sh
+cargo run --release --locked --example stage_check -- MODEL-00001-of-00002.gguf embedding
+cargo run --release --locked --example stage_check -- MODEL-00001-of-00002.gguf embedding-zeros
+```
+
+It prints the root mean square and the largest error of each output, both over the root mean square of the scalar result, and exits with an error when the largest one passes the limit of the kernel. `embedding` has to pass and `embedding-zeros`, a kernel that writes zeros, has to fail. A third argument names a file of sequences, one line of token IDs for each. The reference takes about 25 tokens a second.
+
+The dense products have four checks. `dense` runs the choices of the module, `dense-registers` and `dense-matrix` one unit for all of them, and `dense-unprepared`, which reads matrices in the order of the file, has to fail. Each compares passes of 1, 2, 3, 4, 8, 11 and 16 rows and prints the worst block of each matrix.
+
+To add a check, write a module in [the folder of the checks](examples/stage_check/checks/mod.rs) and list it in `CHECKS`.
+
+## Time the dense products
+
+[The program](examples/dense_time/run.rs) reads the weights of the real model. Stop Splash and `lwied` first, and leave the machine idle.
+
+```sh
+cargo run --release --locked --example dense_time -- MODEL-00001-of-00002.gguf screen > screen.tsv
+cargo run --release --locked --example dense_time -- MODEL-00001-of-00002.gguf chain > chain.tsv
+cargo run --release --locked --example dense_time -- MODEL-00001-of-00002.gguf time > time.tsv
+cargo run --release --locked --example dense_time -- MODEL-00001-of-00002.gguf head > head.tsv
+cargo run --release --locked --example dense_time -- MODEL-00001-of-00002.gguf head-after > head-after.tsv
+```
+
+`screen` runs every valid choice for each shape of matrix in two rounds, and holds the weights twice, 5 GB. `chain` does the same in four rounds for the choices over rows of f32, each product waiting for the one before, and the choices of the module come from it. `head` compares the head alone, twice, in parts and after other products. `head-after` compares kernels of the head behind the projections at 4, 8 and 16 rows. `time` runs the choices of the module in 12 rounds, for each shape, for the projections that Splash's profile counts and for the whole pass. In `free` the products of a command run at once. In `chain` each waits for the one before. `best` and `again` are the same kernels, so their difference is the noise, and `read` only reads the bytes. A number after the mode sets the rounds, and in `screen` and `chain` the start of a name after it, such as `Q5_K`, times only those matrices. The columns are the median, least and most milliseconds, the same for the difference with `best` round by round, and the rate.
+
+## Measure the memory plan
+
+[The hold](examples/hold_memory/main.rs) loads the model, allocates every part of the plan, fills the expert store from the file and reads it on the device once a second. It prints the footprint, the memory pressure and the swap, and stops when swap grows or the footprint passes the plan.
+
+```sh
+cargo run --release --locked --example hold_memory -- MODEL-00001-of-00002.gguf --context 131072 --seconds 600
+```
+
+It takes almost all the memory of the machine. Stop Splash and `lwied` first.
