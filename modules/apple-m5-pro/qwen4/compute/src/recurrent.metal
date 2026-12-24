@@ -13,16 +13,6 @@ using namespace metal;
 
 //   ROWS         the most rows of a pass, 8 or 16
 //   SIMD_GROUPS  of a group, 4, 8 or 16
-//   APPLY        1 applies the kept rows in registers in the passes that do not
-//                store the state too. Only the measurement uses it
-//   LIBRARY      1 takes the exponentials of the Metal library. Only the
-//                measurement uses it
-#ifndef APPLY
-#define APPLY 0
-#endif
-#ifndef LIBRARY
-#define LIBRARY 0
-#endif
 
 constant constexpr uint HEAD = 128, HEADS = 32, KEY_HEADS = 16, WAITING = 16, PLACES = 32;
 constant constexpr uint KEYS = KEY_HEADS * HEAD, VALUES = HEADS * HEAD, RAW = 2 * KEYS + VALUES;
@@ -67,11 +57,8 @@ inline float change(float state_key, float value, float decay, float beta) {
     return fma(-decay, state_key, value) * beta;
 }
 
-#if LIBRARY
-template <class T> inline T exponential(T x) { return precise::exp(x); }
-#else
-// The library may miss by four units in the last place, and a decay is applied to
-// the state once for every token. This one misses by about one. From -87 to 88.
+// Faster here than the library's, and within about one unit in the last place. From
+// -87 to 88.
 template <class T, class Integer> inline T exponential_of(T x) {
     x = clamp(x, T(-87.0f), T(88.0f));
     const T power = rint(x * 1.44269504f);
@@ -86,7 +73,6 @@ template <class T, class Integer> inline T exponential_of(T x) {
 }
 inline float exponential(float x) { return exponential_of<float, int>(x); }
 inline float4 exponential(float4 x) { return exponential_of<float4, int4>(x); }
-#endif
 
 inline float4 sigmoid(float4 x) { return 1.0f / (1.0f + exponential(-x)); }
 
@@ -189,7 +175,7 @@ kernel void lwie_recurrent_step(device float *states [[buffer(0)]],
     // `S (decay (z - c k)) + c v`. So a query goes back over the rows before it, and
     // the state before the pass gives the output. A pass that does not store the
     // state goes back over the kept rows that wait too.
-    const uint carried = APPLY || step.store ? 0 : step.waiting;
+    const uint carried = step.store ? 0 : step.waiting;
     float4 turned[TURNS];
     for (uint turn = 0; turn < TURNS; ++turn) {
         const uint row = simd + turn * SIMD_GROUPS;

@@ -146,7 +146,12 @@ fn patience_decides_when_the_state_is_stored() {
         }).collect::<Vec<_>>()
     };
     assert_eq!(stores(0), [0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]);
-    assert_eq!(stores(6), [0, 0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0]);
+    assert_eq!(stores(4), [0, 0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0]);
+    // The rows of a long chain could all be kept, and the tape has to hold them.
+    let mut tape = Tape::new(ROWS);
+    tape.pass(&chain(1));
+    tape.keep(&[0]);
+    assert_eq!(tape.pass(&chain(ROWS)).store, 1);
 }
 
 #[test]
@@ -363,7 +368,7 @@ fn trees_equal_plain_steps<'a>(
     let tokens = inputs.gates.len() / (2 * block.value_heads);
     let mut random = Random(7);
     for round in 0..rounds {
-        let mut tape = Tape::new([0, 5, ROWS][round % 3]);
+        let mut tape = Tape::new([0, 4, ROWS][round % 3]);
         let mut passes = machine();
         let mut text: Vec<usize> = Vec::new();
         for pass in 0..4 {
@@ -521,8 +526,8 @@ mod device {
         let weights = weights(&device, &block);
         let tokens: Vec<_> = (0..24).collect();
         let (expected, expected_state) = plain(&block, &mut Emulation::new(&block), &inputs, &tokens);
-        for (simd_groups, macros) in [(8, &[][..]), (4, &[]), (16, &[]), (8, &[("APPLY", 1)]), (8, &[("LIBRARY", 1)])] {
-            let kernel = Recurrent::compile(&device, simd_groups, macros).unwrap();
+        for simd_groups in [4, 8, 16] {
+            let kernel = Recurrent::compile(&device, simd_groups, &[]).unwrap();
             let machine = || {
                 let memory = Memory::new(&device, 1).unwrap();
                 Box::new(Kernel { device: &device, kernel: &kernel, weights: &weights, memory }) as Box<dyn Machine + '_>

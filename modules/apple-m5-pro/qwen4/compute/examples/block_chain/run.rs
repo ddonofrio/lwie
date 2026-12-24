@@ -7,7 +7,7 @@ use lwie_qwen4_metal::files::ModelFiles;
 use lwie_qwen4_metal::gguf;
 use lwie_qwen4_metal::metal::{footprint, Buffer, Command, Device, Pipeline, HARDWARE};
 use lwie_qwen4_metal::qwen4::{self, STREAM_WIDTH, WIDTH};
-use lwie_qwen4_metal::stream_mix::{Half, Kernel, MixWeights, Norm, Scratch};
+use lwie_qwen4_metal::stream_mix::{Half, Kernel, MixWeights, Norm, Scratch, StreamMixes};
 use std::error::Error;
 use std::io;
 use std::path::Path;
@@ -90,6 +90,9 @@ fn summary(times: &[f64], against: &[f64]) -> String {
     format!("{time:.4}\t{:.4}\t{:.4}\t{difference:+.4}\t{:+.4}\t{:+.4}", times[0], times[last], differences[0], differences[last])
 }
 
+/// The sizes of a pass that `rows` and `chain` time.
+const BY_ROWS: [usize; 5] = [1, 2, 4, 8, 16];
+
 /// The choices that `mixes` compares for passes of up to `rows` rows.
 fn choices(half: Half, norm: Norm, shape: Shape, rows: usize) -> Vec<Choice> {
     let (lanes, units) = (Choice::lanes, Choice::units);
@@ -152,6 +155,54 @@ fn mixes(clock: &mut Clock, mixes: &[MixWeights], streams: &[f32], rounds: usize
     Ok(())
 }
 
+/// Whole mixes, each half waiting for the one before, by the rows of a pass.
+fn by_rows(clock: &mut Clock, mixes: &[MixWeights], streams: &[f32], rounds: usize) -> Result<(), Box<dyn Error>> {
+    let (scratch, streams) = (Scratch::new(&clock.device)?, clock.device.buffer_of(streams)?.whole());
+    let mixed = clock.device.buffer(MOST_ROWS * 2048 * 4)?.whole();
+    let each = StreamMixes::with(&clock.device, |half, norm, rows| half.choice(norm, rows), |_| Norm::Each)?;
+    let once = StreamMixes::with(&clock.device, |half, norm, rows| half.choice(norm, rows), |_| Norm::Once)?;
+    // Only the place of the scales differs from `each`, so the bits should not.
+    let shared = StreamMixes::with(&clock.device, |half, _, rows| half.choice(Norm::Each, rows), |_| Norm::Once)?;
+    let arms = [("each", &each), ("again", &each), ("once", &once), ("shared", &shared)];
+    let encode = |command: &mut Command, kernels: &StreamMixes, mix: &MixWeights, rows: usize| {
+        kernels.encode_down(command, mix, &streams, &scratch, rows);
+        command.barrier();
+        kernels.encode_up(command, mix, &streams, &scratch, Rows { view: &mixed, stride: WIDTH as usize }, rows);
+    };
+    for rows in BY_ROWS {
+        let mut found = Vec::new();
+        for kernels in [&each, &shared] {
+            clock.command(|command| encode(command, kernels, &mixes[0], rows))?;
+            // SAFETY: the only command that writes the row has ended.
+            found.push(unsafe { mixed.read::<f32>(0, rows * 2048) });
+        }
+        let same = found[0].iter().zip(&found[1]).filter(|(a, b)| a.to_bits() == b.to_bits()).count();
+        println!("# {rows} rows, shared against each: {same} of {} values have the same bits", found[0].len());
+    }
+    println!("rows\tarm\tms\tleast\tmost\tagainst_each\tleast\tmost");
+    // All sizes take turns in each round, so the rise of a row is paired too.
+    let times = clock.rounds(BY_ROWS.len() * arms.len(), rounds, |arm, command| {
+        for (index, mix) in mixes.iter().enumerate() {
+            if index > 0 {
+                command.barrier();
+            }
+            encode(command, arms[arm % arms.len()].1, mix, BY_ROWS[arm / arms.len()]);
+        }
+    })?;
+    for (rows, times) in BY_ROWS.iter().zip(times.chunks_exact(arms.len())) {
+        for ((name, _), own) in arms.iter().zip(times) {
+            println!("{rows}\t{name}\t{}", summary(own, &times[0]));
+        }
+    }
+    println!("rows\tarm\tms\tleast\tmost\tover_one_row\tleast\tmost");
+    for (rows, own) in BY_ROWS.iter().zip(times.chunks_exact(arms.len())).skip(1) {
+        for (arm, (name, _)) in arms.iter().enumerate() {
+            println!("{rows}\t{name}\t{}", summary(&own[arm], &times[arm]));
+        }
+    }
+    Ok(())
+}
+
 /// The arms of `chain`, with whether a dispatch waits for the one before.
 const ARMS: [(&str, Cut, bool); 7] = [
     ("fused", Cut::Fused, true),
@@ -169,12 +220,10 @@ const FUSED: usize = 0;
 const SPLIT: usize = 4;
 const FREE: usize = 5;
 const SPLIT_FREE: usize = 6;
-/// Rows of a pass that `chain` times.
-const ROWS: [usize; 4] = [1, 4, 8, 16];
 
 fn chain(clock: &mut Clock, chain: &Chain, rounds: usize) -> Result<(), Box<dyn Error>> {
     // The cuts compute the same row, up to rounding that 40 blocks pass on.
-    for rows in ROWS {
+    for rows in BY_ROWS {
         let mut found = Vec::new();
         for cut in [Cut::Fused, Cut::Once, Cut::Splash, Cut::Split] {
             // SAFETY: every earlier command has ended.
@@ -189,7 +238,7 @@ fn chain(clock: &mut Clock, chain: &Chain, rounds: usize) -> Result<(), Box<dyn 
         }
     }
     println!("rows\tarm\tdispatches\tlinks\tms\tleast\tmost\tagainst_fused\tleast\tmost");
-    for rows in ROWS {
+    for rows in BY_ROWS {
         let mut counts = [Count { dispatches: 0, links: 0 }; ARMS.len()];
         let times = clock.rounds(ARMS.len(), rounds, |arm, command| {
             let (_, cut, waits) = ARMS[arm];
@@ -217,10 +266,10 @@ pub fn main() -> Result<(), Box<dyn Error>> {
     let (path, mode, rounds) = match arguments.as_slice() {
         [path, mode] => (path, mode.as_str(), None),
         [path, mode, rounds] => (path, mode.as_str(), Some(rounds.parse::<usize>()?)),
-        _ => return Err("Pass the first file of the model, a mode and optionally the rounds. Modes: mixes, chain".into()),
+        _ => return Err("Pass the first file of the model, a mode and optionally the rounds. Modes: mixes, rows, chain".into()),
     };
-    if !matches!(mode, "mixes" | "chain") || rounds == Some(0) {
-        return Err("The modes are mixes and chain, with at least one round".into());
+    if !matches!(mode, "mixes" | "rows" | "chain") || rounds == Some(0) {
+        return Err("The modes are mixes, rows and chain, with at least one round".into());
     }
     let directory = gguf::open(Path::new(path))?;
     let model = qwen4::bind(&directory)?;
@@ -245,13 +294,17 @@ pub fn main() -> Result<(), Box<dyn Error>> {
         scrubbed: 0,
         device: device.clone(),
     };
-    if mode == "mixes" {
+    if mode != "chain" {
         let own: Vec<_> = model.trunk.layers.iter()
             .flat_map(|layer| [&layer.mixer_mix, &layer.expert_mix])
             .map(|mix| MixWeights::new(&weights, mix))
             .collect::<io::Result<_>>()?;
         debug_assert!(own.iter().all(|mix| mix.up_shape.format == Format::Q6_K));
-        mixes(&mut clock, &own, &start, rounds.unwrap_or(8))?;
+        if mode == "mixes" {
+            mixes(&mut clock, &own, &start, rounds.unwrap_or(8))?;
+        } else {
+            by_rows(&mut clock, &own, &start, rounds.unwrap_or(12))?;
+        }
     } else {
         chain(&mut clock, &Chain::new(&device, &weights, &model.trunk, start)?, rounds.unwrap_or(12))?;
     }

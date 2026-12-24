@@ -54,8 +54,7 @@ kernel void lwie_prompt_recurrent_inputs(device const float *tape [[buffer(0)]],
         keep(values + row * VALUES + value_at, taps.at(2 * KEYS + value_at, convolution));
         if (lane == 0) {
             const float x = gates[row * 2 * HEADS + HEADS + head] + bias[head];
-            const float softplus = max(x, 0.0f) + precise::log(1.0f + exponential(-abs(x)));
-            own[KEY_HEADS + head] = exponential(softplus * a[head]);
+            own[KEY_HEADS + head] = exponential(softplus(x) * a[head]);
             own[KEY_HEADS + HEADS + head] = 1.0f / (1.0f + exponential(-gates[row * 2 * HEADS + head]));
         }
     }
