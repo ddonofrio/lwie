@@ -13,6 +13,7 @@
 
 use std::ffi::{c_char, c_void, CStr};
 use std::marker::PhantomData;
+use std::sync::atomic::AtomicU32;
 use std::sync::{Arc, Mutex};
 use std::{io, mem, ptr, slice};
 
@@ -45,6 +46,7 @@ unsafe extern "C" {
     fn lwie_qwen4_residency_remove(set: Raw, buffer: Raw);
     fn lwie_qwen4_buffer(device: Raw, length: usize) -> Raw;
     fn lwie_qwen4_contents(buffer: Raw) -> *mut u8;
+    fn lwie_qwen4_address(buffer: Raw) -> u64;
     fn lwie_qwen4_library(
         device: Raw, source: *const u8, length: usize,
         names: *const *const u8, lengths: *const usize, values: *const i64, count: usize, safe: bool,
@@ -57,11 +59,15 @@ unsafe extern "C" {
     fn lwie_qwen4_begin(queue: Raw, command: *mut Raw, encoder: *mut Raw) -> bool;
     fn lwie_qwen4_dispatch(
         encoder: Raw, pipeline: Raw, bindings: *const Binding, count: usize,
-        constants: *const u8, length: usize, groups: usize, threads: usize,
+        constants: *const u8, length: usize, groups: Binding, threads: usize,
     );
     fn lwie_qwen4_barrier(encoder: Raw);
     fn lwie_qwen4_end(encoder: Raw);
     fn lwie_qwen4_commit(command: Raw);
+    fn lwie_qwen4_ended(command: Raw) -> bool;
+    fn lwie_qwen4_event(device: Raw) -> Raw;
+    fn lwie_qwen4_event_value(event: Raw) -> u64;
+    fn lwie_qwen4_signal(command: Raw, event: Raw, value: u64);
     fn lwie_qwen4_wait(command: Raw, start: *mut f64, end: *mut f64, error: *mut c_char, capacity: usize) -> bool;
     fn lwie_qwen4_footprint() -> u64;
     fn lwie_qwen4_release(object: Raw);
@@ -213,6 +219,12 @@ impl Device {
         Ok(Library { object, device: self.0.clone() })
     }
 
+    /// An event whose value is zero.
+    pub fn event(&self) -> io::Result<Event> {
+        // SAFETY: the device is live.
+        Object::new(unsafe { lwie_qwen4_event(self.0.device.0) }, || "Metal gave no event".into()).map(Event)
+    }
+
     pub fn command(&self) -> io::Result<Command> {
         let (mut command, mut encoder) = (ptr::null(), ptr::null());
         // SAFETY: the queue is live. On success both places hold owned objects.
@@ -319,6 +331,24 @@ impl View {
         unsafe { self.buffer.0.contents.add(self.offset) }
     }
 
+    /// Where kernels see the first byte. A kernel can read an address from a
+    /// buffer in place of a bound view. The memory is resident while a view
+    /// lives, because the queue has a residency set, and without one this fails.
+    /// Metal does not see such a use: between commands that share the bytes, the
+    /// caller waits or binds something else that the first one writes.
+    pub fn address(&self) -> io::Result<u64> {
+        let mut resident = false;
+        self.buffer.0.device.with_residency(|_| resident = true);
+        if !resident {
+            return Err(io::Error::new(io::ErrorKind::Unsupported, "The system keeps no buffer resident for a queue"));
+        }
+        // SAFETY: the buffer is live.
+        match unsafe { lwie_qwen4_address(self.buffer.0.object.0) } {
+            0 => Err(io::Error::new(io::ErrorKind::Unsupported, "The system gives no address for a buffer")),
+            start => Ok(start + self.offset as u64),
+        }
+    }
+
     /// # Safety
     /// While the result lives, no command and no other reference uses these bytes.
     #[allow(clippy::mut_from_ref)]
@@ -351,6 +381,16 @@ impl View {
             values.set_len(count);
         }
         values
+    }
+
+    /// The bytes as words that the host and a running command may both change.
+    /// Panics if they are not whole words.
+    pub fn words(&self) -> &[AtomicU32] {
+        let start = self.contents().cast::<AtomicU32>();
+        assert!(start.is_aligned() && self.length.is_multiple_of(4), "The view has no whole words");
+        // SAFETY: the span is aligned and inside the allocation, and the host
+        // changes it through atomics only while the result lives.
+        unsafe { slice::from_raw_parts(start, self.length / 4) }
     }
 
     /// The first byte of `count` values.
@@ -416,8 +456,21 @@ impl Command {
     /// places from 0 on, and `constants` the place after them if there are any.
     /// Panics on more views or constants than Metal takes.
     pub fn dispatch<T: Plain>(&mut self, pipeline: &Pipeline, views: &[&View], constants: &[T], groups: usize) {
+        assert!(groups > 0, "Metal does not take this dispatch");
+        self.encode(pipeline, views, constants, Binding { buffer: ptr::null(), offset: groups });
+    }
+
+    /// As `dispatch`, with the number of groups that the device finds in `groups`
+    /// when the dispatch starts: three u32, of which the last two are one. The
+    /// first may be zero.
+    pub fn dispatch_indirect<T: Plain>(&mut self, pipeline: &Pipeline, views: &[&View], constants: &[T], groups: &View) {
+        assert!(groups.length >= 12 && groups.offset.is_multiple_of(4), "Metal does not take this dispatch");
+        self.encode(pipeline, views, constants, Binding { buffer: groups.buffer.0.object.0, offset: groups.offset });
+    }
+
+    fn encode<T: Plain>(&mut self, pipeline: &Pipeline, views: &[&View], constants: &[T], groups: Binding) {
         let length = mem::size_of_val(constants);
-        assert!(views.len() <= MAX_VIEWS && length <= MAX_CONSTANTS && groups > 0, "Metal does not take this dispatch");
+        assert!(views.len() <= MAX_VIEWS && length <= MAX_CONSTANTS, "Metal does not take this dispatch");
         let mut bindings = [Binding { buffer: ptr::null(), offset: 0 }; MAX_VIEWS];
         for (binding, view) in bindings.iter_mut().zip(views) {
             *binding = Binding { buffer: view.buffer.0.object.0, offset: view.offset };
@@ -439,11 +492,35 @@ impl Command {
     }
 
     pub fn commit(self) -> Running {
+        self.end(None)
+    }
+
+    /// Commits, and gives the event `value` once the device has run the command.
+    pub fn commit_and_signal(self, event: &Event, value: u64) -> Running {
+        self.end(Some((event, value)))
+    }
+
+    fn end(self, signal: Option<(&Event, u64)>) -> Running {
         let Self { encoder, command, device, .. } = self;
         drop(encoder);
+        if let Some((event, value)) = signal {
+            // SAFETY: both objects are live, and the encoder has ended.
+            unsafe { lwie_qwen4_signal(command.0, event.0.0, value) };
+        }
         // SAFETY: the encoder has ended, and this is the only commit.
         unsafe { lwie_qwen4_commit(command.0) };
         Running { command, _device: device }
+    }
+}
+
+/// A value that commands raise as they end. The host can read it at any time.
+#[derive(Debug)]
+pub struct Event(Object);
+
+impl Event {
+    pub fn value(&self) -> u64 {
+        // SAFETY: the event is live.
+        unsafe { lwie_qwen4_event_value(self.0.0) }
     }
 }
 
@@ -462,6 +539,12 @@ pub struct Running {
 }
 
 impl Running {
+    /// Whether the command has run or failed.
+    pub fn ended(&self) -> bool {
+        // SAFETY: the command is live.
+        unsafe { lwie_qwen4_ended(self.command.0) }
+    }
+
     pub fn wait(self) -> io::Result<Times> {
         let mut times = Times { start: 0.0, end: 0.0 };
         let mut error = Message::new();

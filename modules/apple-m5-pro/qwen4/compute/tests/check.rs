@@ -22,6 +22,19 @@ fn a_kernel_that_returns_zeros_fails() {
 }
 
 #[test]
+fn rounded_rows_have_a_limit_of_the_mean() {
+    let passes = |error: f32, others: f32| {
+        let mut report = Report::default();
+        let found: [f32; 10_000] = std::array::from_fn(|i| 1.0 + if i == 7 { error } else { others });
+        report.compare_rounded("output", 5e-3, &[1.0; 10_000], &found);
+        report.passed()
+    };
+    assert!(passes(0.04, 1e-3));
+    assert!(!passes(0.06, 1e-3));
+    assert!(!passes(0.0, 6e-3));
+}
+
+#[test]
 fn a_limit_of_zero_asks_for_equal_values() {
     assert!(passes(0.0, &[1.0, 0.0], &[1.0, -0.0]));
     assert!(!passes(0.0, &[1.0], &[1.0 + f32::EPSILON]));

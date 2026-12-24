@@ -8,7 +8,7 @@ The reference now shows each stage of a pass as it ends. Its recorded run uses t
 
 ## A figure of the design
 
-The design counted 2,445,492,224 bytes of dense weights, Splash's figure for its own form of them. The file holds 2,463,085,056 bytes for the same tensors. The plan therefore gives 9,026 expert slots at an empty context and 8,177 at 131,072 tokens, where the design gave 9,034 and 8,185. The design's figures remain as a test and give its counts exactly.
+The design counted 2,445,492,224 bytes of dense weights, Splash's figure for its own form of them. The file holds 2,463,085,056 bytes for the same tensors. The buffers of the output head, 16,389,120 bytes, had no line. The plan therefore gives 9,016 expert slots at an empty context and 8,167 at 131,072 tokens, where the design gave 9,034 and 8,185. The design's figures remain as a test and give its counts exactly.
 
 `load` used to be refused by `validate`, which kept the resident model of the host. It now replaces that model with one that cannot generate yet. The module is not part of the [installation](../../docs/install.md), so no installed host meets this.
 
