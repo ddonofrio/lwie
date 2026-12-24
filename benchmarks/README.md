@@ -90,6 +90,10 @@ cargo build --release --locked -p lwie-module-qwen35 -p lwie --example benchmark
 
 Both adapters use pretokenized input, a greedy sampler, the named model profile, a fixed seed, `{"temperature":0.0}`, and `eog-or-budget` stopping. For MTP, follow the [verified OmniCoder and Qwen3.5 file layout](omnicoder-mtp.md). Require a draft-capable adapter and recorded verification steps for an enabled series. The [MTP build and settings](omnicoder-mtp.md#measure-four-token-proposals) enable the separate four-draft path. The current public LWIE adapter supports one sequence. Use the module's actual parallel limits before reserving memory. The runner records process RSS for both engines and the Metal allocator separately where available. Stock llama.cpp measures the process directly. LWIE measures the public library path. Use the common `loaded` scope for this comparison and a distinct experiment for client timing.
 
+## Draft models on Qwen4
+
+[The protocol](qwen4-drafts.md) compares the guesses of two drafts on the same recorded text. [dflash.py](dflash.py) computes the DFlash2 draft and [drafts.py](drafts.py) counts what each pass keeps.
+
 ## Embedding measurements
 
 [embeddings.py](embeddings.py) needs only the Python standard library and a running daemon with [embeddings enabled](../daemon/README.md#embeddings) and local authentication off. Prepare each input as a JSON array of token IDs. Run the [SDK example](../sdk/examples/embeddings.rs) first, with no other model loaded. It reads one job from stdin with `library`, `model`, `context_capacity`, `input_files`, `visits` and `output_tokens`, and reports time, Metal allocation, repeatability and the greedy IDs before and after.

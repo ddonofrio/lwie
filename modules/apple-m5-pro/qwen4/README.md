@@ -7,3 +7,4 @@ This module is in development and refuses to load a model. It reads the director
 - [Compute library](compute/README.md) · Reader, binder and scalar decoders
 - [Native module](plugin/README.md) · Entry point for the SDK
 - [The prompt Splash feeds the model](prompt.md) · Template, reasoning, stop tokens and tokenizer, with [reference prompts](fixtures/prompts.json)
+- [The prediction block against DFlash2](prediction-block.md) · What a guess of each draft costs. Their acceptance is not measured yet

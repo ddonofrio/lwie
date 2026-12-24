@@ -93,3 +93,4 @@ Add the note and its index entry with the change. Preserve previous decisions an
 - [Compare LWIE versions inside the same benchmark rounds](2026-12-24-benchmark-same-rounds.md)
 - [Define what each version stage means and who changes it](2026-12-24-version-stages.md)
 - [Measure the speed and memory of Splash with Qwen4-35B-A3B](2026-12-24-splash-qwen4-baseline.md)
+- [Prepare the comparison of Qwen4's draft models](2026-12-24-qwen4-drafts.md)
