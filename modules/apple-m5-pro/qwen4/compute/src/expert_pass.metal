@@ -11,8 +11,7 @@ using namespace mpp::tensor_ops;
 //
 //   LAYOUT       0 file, 1 planes, 2 columns, 3 nibbles (src/expert.rs). With
 //                nibbles, the matrix units read the codes of down from memory
-//   NIBBLE_ROWS  rows of that product, or 0 for the least of 1, 2, 4 and 8 that
-//                holds the tile
+//   NIBBLE_ROWS  rows of that product, 8 or 16: matmul2d refuses fewer
 //   NIBBLE_FROM  smaller tiles compute down with METHOD 0 instead
 //   PIECES       SIMD groups that share 32 outputs of gate and up: 1, 2 or 4
 //   DIRECT       1: the matrix units read the shared expert's codes from memory
@@ -32,7 +31,7 @@ using namespace mpp::tensor_ops;
 #define LAYOUT 0
 #endif
 #ifndef NIBBLE_ROWS
-#define NIBBLE_ROWS 0
+#define NIBBLE_ROWS 8
 #endif
 #ifndef NIBBLE_FROM
 #define NIBBLE_FROM 1
@@ -789,6 +788,9 @@ inline void down_nibbles(device const uchar *down, HiddenRows source, device flo
 #endif
 
 #if DIRECT
+#if PIECES > 2
+#error "matmul2d takes columns in multiples of 16"
+#endif
 // The shared expert takes every row of a step, so its rows are consecutive.
 template <uint N>
 inline void shared_gate_up(device const uchar *gate, device const uchar *up, GateRows source, device Hidden *hidden,
@@ -892,13 +894,6 @@ inline void down_tile(device const uchar *down, HiddenRows source, device float 
 #define TAKE_PAIRS const Pairs table = pairs;
 #endif
 
-// Calls FUNCTION<N>(...) with the least N that holds the tile's rows.
-#define FIT(ROWS, FUNCTION, ...) \
-    if (ROWS == 1) FUNCTION<1>(__VA_ARGS__); \
-    else if (ROWS == 2) FUNCTION<2>(__VA_ARGS__); \
-    else if (ROWS <= 4) FUNCTION<4>(__VA_ARGS__); \
-    else FUNCTION<8>(__VA_ARGS__);
-
 // The grid is 512 / 32 * PIECES / SIMDS threadgroups for each tile. `routes` names each
 // route's row of `input`.
 kernel void lwie_expert_gate_up(
@@ -924,7 +919,7 @@ kernel void lwie_expert_gate_up(
 #if SHARED
     if (tile.shared) {
 #if DIRECT
-        FIT(tile.rows, shared_gate_up, shared, shared + SHARED_GATE_BYTES, source, rows, simd_group * (32 / PIECES), lane, own)
+        shared_gate_up<8>(shared, shared + SHARED_GATE_BYTES, source, rows, simd_group * (32 / PIECES), lane, own);
 #else
         gate_up_tile<Q8_0>(shared, shared + SHARED_GATE_BYTES, source, rows, simd_group, table, lane, own, exchange);
 #endif
@@ -957,7 +952,7 @@ kernel void lwie_expert_down(
 #if SHARED
     if (tile.shared) {
 #if DIRECT
-        FIT(tile.rows, shared_down, shared + 2 * SHARED_GATE_BYTES, source, rows, first, lane, own)
+        shared_down<8>(shared + 2 * SHARED_GATE_BYTES, source, rows, first, lane, own);
 #else
         down_tile<Q8_0>(shared + 2 * SHARED_GATE_BYTES, source, rows, first, none, lane, sums[simd], own);
 #endif
@@ -973,11 +968,7 @@ kernel void lwie_expert_down(
         return;
     }
     hidden_sums(source, sums[simd], lane);
-#if NIBBLE_ROWS == 0
-    FIT(tile.rows, down_nibbles, down, source, rows, first, lane, sums[simd], own)
-#else
     down_nibbles<NIBBLE_ROWS>(down, source, rows, first, lane, sums[simd], own);
-#endif
 #else
     down_tile<Q4_K>(expert + 2 * GATE_BYTES, source, rows, first, none, lane, sums[simd], own);
 #endif

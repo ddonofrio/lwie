@@ -58,7 +58,7 @@ func variants() -> [Variant] {
     // The matrix units read down in 4 bits. Gate and up keep a method above.
     let nibbles: [(String, [String: Int])] = [
         ("rows", [:]), ("matrix", ["MATRIX_FROM": 1]), ("mixed", ["MATRIX_FROM": 3]),
-        ("mixed-late", ["MATRIX_FROM": 3, "SCALE_FIRST": 0]), ("mixed-8", ["MATRIX_FROM": 3, "NIBBLE_ROWS": 8]),
+        ("mixed-late", ["MATRIX_FROM": 3, "SCALE_FIRST": 0]),
         ("mixed-16", ["MATRIX_FROM": 3, "NIBBLE_ROWS": 16]),
         ("from2", ["MATRIX_FROM": 3, "NIBBLE_FROM": 2]), ("from3", ["MATRIX_FROM": 3, "NIBBLE_FROM": 3]),
     ]
@@ -89,7 +89,7 @@ func variants() -> [Variant] {
         Variant(name: "file-mixed-shared", layout: 0, macros: ["METHOD": 0, "MATRIX_FROM": 3, "SHARED": 1]),
     ]
     for (suffix, more) in [("split2", ["PIECES": 2]), ("split4", ["PIECES": 4]), ("direct", ["DIRECT": 1]),
-                           ("direct-split2", ["DIRECT": 1, "PIECES": 2]), ("direct-split4", ["DIRECT": 1, "PIECES": 4])] {
+                           ("direct-split2", ["DIRECT": 1, "PIECES": 2])] {
         result.append(Variant(name: "nibbles-\(suffix)-shared", layout: 3,
                               macros: joined.merging(more) { $1 }.merging(["SHARED": 1]) { $1 }))
     }
