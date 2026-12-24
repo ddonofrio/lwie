@@ -1,4 +1,5 @@
 mod dense_product;
+mod attention;
 mod embedding;
 mod experts;
 mod recurrent;
@@ -31,9 +32,11 @@ pub trait Check {
 
 type Build = fn(&Setup<'_>) -> io::Result<Box<dyn Check>>;
 
+/// A check whose name ends in `-zeros` runs a kernel that writes zeros, and has to fail.
 const CHECKS: &[(&str, Build)] = &[
+    ("attention", |setup| attention::check(setup, false)),
+    ("attention-zeros", |setup| attention::check(setup, true)),
     ("embedding", |setup| embedding::check(setup, false)),
-    // A kernel that writes zeros. This check has to fail.
     ("embedding-zeros", |setup| embedding::check(setup, true)),
     ("dense", |setup| dense_product::check(setup, dense_product::Kind::Best)),
     ("dense-registers", |setup| dense_product::check(setup, dense_product::Kind::Registers)),

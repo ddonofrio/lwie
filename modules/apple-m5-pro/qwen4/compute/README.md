@@ -23,6 +23,7 @@ See [development](DEVELOPMENT.md) for the checks. This private Rust package hold
 - [The embedding](src/embedding.rs) is the first kernel: it copies the row of each token into the four streams.
 - [The dense products](src/dense_product.rs) multiply every other dense matrix by the rows of a pass, in [an order](src/dense_product/arrange.rs) of the same size as the file's. [The note](../dense-products.md) explains their use.
 - [The recurrent step](src/recurrent.rs) plans the rows of a pass on every machine and runs them on the device. [Its note](../recurrent-step.md) explains it.
+- [The attention](src/attention.rs) stores int8 keys and values and attends to them, for the rows of a tree. [Its note](../attention.md) holds the layout.
 
 ## Memory plan
 
@@ -34,7 +35,7 @@ The plan is a pure function of the ceiling, the reserve for an image model, the 
 | Draft | 406,208,512 | What Splash plans for its own |
 | Recurrent state, histories and the rows of a cycle | 169,672,704 | What Splash plans for one request |
 | N-gram row cache | 208,683,008 | Splash's size |
-| Pipelines, command memory and the host process | 500,000,000 | Placeholder until [QWEN4-30](../../../../.agents/investigations/qwen4-30.md) measures it |
+| Pipelines, command memory, the host process, and experts and rows on their way from the SSD | 500,000,000 | Placeholder until [QWEN4-30](../../../../.agents/investigations/qwen4-30.md) measures it |
 | Room of the image model, left empty | 901,939,200 | [The decision](https://github.com/ddonofrio/lwie/issues/78) |
 
 Under the ceiling of 20,030,000,000 bytes this leaves 9,026 expert slots at an empty context and 8,177 at 131,072 tokens. The store never has fewer than 256 slots, the experts of one block, because a prompt goes through all of them.

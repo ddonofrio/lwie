@@ -43,7 +43,9 @@ It prints one sorted line per tensor, then binds the model. Expect `912 tensors 
 3. Test it in `tests/` on synthetic weights against the scalar decoders. A test for Apple silicon runs in the CI, whose Mac is another chip, so a kernel that needs the matrix units of the M5 Pro asks for the device first.
 4. Add a stage check for the real model.
 
-A command runs its dispatches at the same time unless `barrier` stands between them. Commands run in the order of their commits, so a chain of several can be committed before the host waits for the last.
+A command runs its dispatches at the same time unless `barrier` stands between them. Commands run in the order of their commits, so a chain of several can be committed before the host waits for the last. Metal orders them by whole buffers, so memory that two commands should use at the same time belongs in two buffers.
+
+Kernels compile in fast math. Compile a kernel that has to give the bits of another one with `safe_library`, and compare it with `Report::equal_bits`.
 
 ## Check a kernel on the real model
 
@@ -77,6 +79,14 @@ cargo run --release --locked --example dense_time -- MODEL-00001-of-00002.gguf t
 
 ```sh
 cargo run --release --locked --example recurrent_step -- 100
+`attention` runs a text through passes of 1 to 16 rows, some of them trees with wrong guesses. It takes at most 2,051 tokens in a sequence.
+
+## Time the attention
+
+[The timing](examples/attention_time.rs) fills a synthetic history and needs no model. It prints one line for each history, number of rows, part and form of the kernel.
+
+```sh
+cargo run --release --locked --example attention_time -- 6
 ```
 
 ## Measure the memory plan

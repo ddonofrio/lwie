@@ -18,6 +18,7 @@ use std::{io, path::Path};
 use weights::Weights;
 
 pub use blocks::{ngram_rows, AttentionOutput, ExpertsOutput, Mixed, RecurrentOutput};
+pub use blocks::{ngram_rows, AttentionOutput, ExpertsOutput, Mixed, Stored};
 pub use draft::DraftStep;
 
 /// Blocks whose output the DFlash2 draft of Splash reads.
@@ -315,6 +316,7 @@ impl<'a> Reference<'a> {
     }
 
     /// Multiplies each row of `input` by a whole matrix.
+    /// Multiplies by a whole matrix.
     pub fn multiply(&self, tensor: &Tensor, input: &[f32]) -> io::Result<Vec<f32>> {
         let rows = tensor.dimensions.get(1).map_or(1, |&rows| rows as usize);
         self.weights.multiply(tensor, 0, rows, input)

@@ -14,4 +14,4 @@ The design counted 2,445,492,224 bytes of dense weights, Splash's figure for its
 
 ## Validation and open work
 
-The tests of the plan, the placement, the file reads and the comparison pass on Linux. The kernel and the device layer have tests that run on Apple silicon. [QWEN4-30](../investigations/qwen4-30.md) holds the measurements on the Mac mini.
+The tests of the plan, the placement, the file reads and the comparison pass on Linux. The kernel and the device layer have tests that run on Apple silicon. One of them asks for safe math in both ways that Metal offers, the compile option and the pragma, because the recurrent step has to give equal bits from different kernels. [QWEN4-30](../investigations/qwen4-30.md) holds the measurements on the Mac mini.
