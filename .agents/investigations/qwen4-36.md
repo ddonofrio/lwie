@@ -42,7 +42,15 @@ Alone on the device, the order of the file with the conversion beside down was t
 - Tests: [the step against the reference](../../modules/apple-m5-pro/qwen4/compute/tests/expert_step.rs), and [the check on rows of the real model](../../modules/apple-m5-pro/qwen4/compute/examples/stage_check/checks/expert_step.rs)
 - [The timing program](../../modules/apple-m5-pro/qwen4/compute/examples/expert_step_time/run.rs)
 - Guide: [the expert step](../../modules/apple-m5-pro/qwen4/expert-store.md#the-expert-step)
-- **Missing.** The check on the real model and every time.
+- **Agreement with the reference**, first 4,096 tokens of `code-1`, all 40 blocks, one block at a time in passes of 1 to 16 rows, store of 1,024 slots, `Spin` with the default options, commit `e2a38f7`:
+
+| Output | Largest root mean square | Limit | Largest error |
+| --- | --- | --- | --- |
+| Expert weights | 3.8e-7 | 1e-5 | 2.2e-6 |
+| Output of the experts | 2.7e-3, block 36 | 5e-3 | 9.5e-2, block 6, within what rounding can do to its terms |
+
+  Two rows of 163,840 had two experts in each other's place, with scores that differ by at most 1e-6. The sets are the same. On the built-in prompt of 29 tokens `HostStep` and the guesses pass too. `Later` and `Always` ran only in the device test, not on rows of the real model.
+- **Missing.** Every time.
 
 ## History
 
