@@ -184,6 +184,7 @@ impl Tiny {
     }
 
     /// Changes a tensor's stored form in place of its values.
+    #[allow(dead_code)] // Only the tests of the reference change a tensor.
     pub fn replace(&mut self, name: &str, format: Format, bytes: &[u8]) {
         let tensor = self.tensors.get_mut(name).expect(name);
         tensor.format = format;

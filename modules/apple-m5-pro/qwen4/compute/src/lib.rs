@@ -4,6 +4,7 @@
 //! reference, the memory plan, and the offline studies of routing and of the
 //! output head. The device layer and what runs on it build on Apple silicon only.
 
+pub mod attention;
 pub mod check;
 pub mod decode;
 pub mod dense;
@@ -24,5 +25,6 @@ pub mod model;
 pub mod ngram;
 pub mod output;
 pub mod qwen4;
+pub mod recurrent;
 pub mod reference;
 pub mod routing;
