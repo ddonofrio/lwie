@@ -297,7 +297,8 @@ inline void compute_low(device const float *sums, device const float *scales_in,
                         constant Shape &shape, threadgroup LowRows &low, uint group, uint thread_index) {
     for (uint i = thread_index; i < shape.rows * (RANK / 4); i += THREADS) {
         const float4 sum = scaled_sum<float4>(sums, scales_in, shape, i / (RANK / 4), i % (RANK / 4) * 4);
-        low[i / (RANK / 4)][i % (RANK / 4)] = sum / (1.0f + exp(-sum));
+        // As silu() rounds, so both places for the scales give the same bits.
+        low[i / (RANK / 4)][i % (RANK / 4)] = sum * (1.0f / (1.0f + exp(-sum)));
     }
     // The output mix has no weights.
     if (group == 0 && shape.input_stride == INJECT) {
