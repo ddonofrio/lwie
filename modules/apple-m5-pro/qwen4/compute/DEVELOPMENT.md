@@ -1,0 +1,21 @@
+# Checking the Qwen4 compute library
+
+Follow the [target guide](../DEVELOPMENT.md). From this directory run
+
+```sh
+cargo clippy --locked --all-targets -- -D warnings
+cargo test --locked
+```
+
+[The contributor checks](../../../../scripts/README.md) run both on macOS and Linux. [The model tests](tests/qwen4.rs) write the two headers of the supported file and leave the weights as a hole, so each model reports 32 GB and occupies less than one megabyte. Use a temporary folder on a file system with sparse files, such as APFS or ext4. [The fixture](tests/fixtures/qwen4.rs) repeats the tensor table of [issue #46](https://github.com/ddonofrio/lwie/issues/46) on its own, so an error in the binder's table fails the tests.
+
+## Check the real file
+
+Pass the first file of the model. The example reads the two headers only.
+
+```sh
+cargo run --locked --example directory -- MODEL-00001-of-00002.gguf > directory.txt
+shasum -a 256 directory.txt
+```
+
+It prints one sorted line per tensor, then binds the model. Expect `912 tensors match the supported file` and exit status zero. A mismatch keeps the listing and reports the first difference.

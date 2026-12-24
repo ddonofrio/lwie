@@ -1,0 +1,15 @@
+[package]
+name = "lwie-module-qwen4"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+compute = { package = "lwie-qwen4-metal", path = "../compute" }
+lwie-module-api.workspace = true
+serde_json.workspace = true
+sha2 = "0.10"

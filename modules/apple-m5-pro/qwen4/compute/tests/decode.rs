@@ -1,11 +1,7 @@
 //! Compares the scalar decoders with fixtures from llama.cpp's reference decoders.
 //! `fixtures/decode/generate.c` writes the files and states the pinned revision.
 
-// The decoders use only the standard library, so this test includes them by path.
-#[path = "../src/decode.rs"]
-mod decode;
-
-use decode::Format;
+use lwie_qwen4_metal::decode::Format;
 use std::io::ErrorKind;
 
 // FNV-1a digests of all 65,536 decoded patterns, printed by the generator.
