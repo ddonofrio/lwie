@@ -1,0 +1,37 @@
+# QWEN4-43 · Can LWIE read a Qwen4 prompt as fast as Splash?
+
+**Status.** Open · **Stage.** Prototype · **Scope.** Qwen4-35B-A3B UD-IQ4_XS on Apple M5 Pro with 24 GiB, one prompt at a time, up to 2,051 attended tokens · **Opened.** 2026-12-24
+
+## Reason
+
+[Issue #91](https://github.com/ddonofrio/lwie/issues/91) builds the prompt pass from the design in [issue #54](https://github.com/ddonofrio/lwie/issues/54). Splash gives its first token after 12.56 s at 32,000 tokens and after 40.82 s at 100,000 ([the baseline](../../benchmarks/results/qwen4-splash-baseline/README.md)). The goal is to equal it.
+
+## Explanation
+
+| Field | Record |
+| --- | --- |
+| Observation | 32,000 tokens in 12.56 s are 0.39 ms a token. A group of four chunks of 2,048 tokens may then take 3.2 s |
+| Mechanism | Every token is known, so each block runs over all the rows of a group before the next. A matrix is decoded once for many rows, an absent expert is read once for the group, and the host reads the experts of the next part while the device computes. Competing explanation: the memory traffic of the rows, and not that of the weights, sets the time, and then wider chunks do not help |
+| Prediction | The device waits less than 5% of the time for the SSD with four chunks. Chunks of 2,048 rows beat 1,024 and are within 5% of 4,096 |
+| Limit of the gain | None is claimed. Equal to Splash at 32,000 and 100,000 tokens |
+| Control | Splash's times for the same prompts, and plain steps of LWIE for the results |
+| Inputs | The prompts of [issue #42](https://github.com/ddonofrio/lwie/issues/42) with about 1,000, 8,000, 32,000 and 100,000 tokens, and the texts of [issue #43](https://github.com/ddonofrio/lwie/issues/43) |
+| Invariants | Keys, values, the recurrent state and the final rows equal those of plain steps within the limits of the kernels. The footprint stays under 20.03 GB and swap does not grow |
+| Falsifier | The first token at 32,000 tokens takes longer than 12.56 s by more than the spread of the repetitions |
+| Measurement | Host time to the first token, tokens a second, bytes read, peak footprint, and the time in which the device had no command. Arms: chunks of 1,024, 2,048 and 4,096 rows, groups of 1, 2 and 4 chunks, product tiles of 32, 64 and 128 rows, BF16 and FP16 operands, n-gram reads sorted and not, priming on and off |
+| Decision | The fastest arm that passes the fidelity mark becomes the default. An arm that wins only for some lengths is used only for those |
+
+Past 2,051 tokens a row has to choose among the blocks of its history, which is [issue #92](https://github.com/ddonofrio/lwie/issues/92). Until then a longer prompt attends to every token, and its times are not comparable with Splash's.
+
+## Evidence
+
+- Code: [the prompt pass](../../modules/apple-m5-pro/qwen4/compute/src/prompt/mod.rs)
+- **Missing.** Every measurement on the Mac mini.
+
+## History
+
+- 2026-12-24 · Opened before the first run.
+
+## Next step
+
+Check the pass against the scalar reference, and then time the arms, on the Mac mini.

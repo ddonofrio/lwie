@@ -7,6 +7,10 @@ using namespace metal;
 //   ZEROS    1 writes zeros instead of the attended rows, for the test of the stage check
 //   QUERIES  query heads that one group of `lwie_attention` computes, 1 or 2
 //   SIMDS    SIMD groups in such a group, 8, 16 or 32
+//   CHAIN    1 compiles only `lwie_attention_store`, for the rows of a prompt chunk:
+//            any number that follow each other. They are all kept, so the index
+//            keys go to their places at once
+//   RING     positions whose rotations the memory holds
 #ifndef ZEROS
 #define ZEROS 0
 #endif
@@ -15,6 +19,12 @@ using namespace metal;
 #endif
 #ifndef SIMDS
 #define SIMDS 32
+#endif
+#ifndef CHAIN
+#define CHAIN 0
+#endif
+#ifndef RING
+#define RING 64
 #endif
 
 // Stored codes have to equal those of the scalar reference, so sums keep its
@@ -25,7 +35,7 @@ constant constexpr uint LANES = 32;
 constant constexpr uint HEADS = 16, KV_HEADS = 2, HEAD = 256, INDEX_HEAD = 128, PAIRS = 32, POOL = 4;
 constant constexpr uint SHARED = HEADS / KV_HEADS;
 constant constexpr uint EXTENT = 4096, PAGE = 32, BLOCKS = EXTENT / POOL;
-constant constexpr uint RING = 64, ROWS = 16;
+constant constexpr uint ROWS = 16;
 // Every token is attended up to 512 complete blocks and three more tokens.
 constant constexpr uint ATTENDED = 2051, PAGES = (ATTENDED + PAGE - 1) / PAGE;
 
@@ -36,6 +46,19 @@ constant constexpr ulong VALUE_SCALES = KEY_SCALES + KV_HEADS * EXTENT * 4;
 constant constexpr ulong INDEX = VALUE_SCALES + KV_HEADS * EXTENT * 4;
 constant constexpr ulong REGION = INDEX + ulong(BLOCKS) * INDEX_HEAD * 2;
 
+#if CHAIN
+struct Row {
+    uint depth;
+
+    uint at(uint depth) const {
+        return depth;
+    }
+};
+
+Row row_of(constant uint *, uint row) {
+    return {row};
+}
+#else
 // A row of a pass: its depth below the committed tokens, and its path. Digit
 // `d` of the path, four bits, is the row at depth `d`.
 struct Row {
@@ -50,6 +73,7 @@ struct Row {
 Row row_of(constant uint *table, uint row) {
     return {table[3 * row], {table[3 * row + 1], table[3 * row + 2]}};
 }
+#endif
 
 // Where a key head's token lies. Keys are contiguous for a token. Values are
 // contiguous for a dimension over the 32 tokens of a page.
@@ -152,8 +176,14 @@ kernel void lwie_attention_store(device const float *queries_in [[buffer(0)]],
             own[j] = sum * 0.25f;
         }
         norm_and_rotate<M>(own, index_norm, rotations + first % RING * 2 * PAIRS, lane);
+#if CHAIN
+        device uchar *own_extent = position / EXTENT == committed / EXTENT ? extent : next_extent;
+        device ushort *indexed = (device ushort *)(own_extent + block * REGION + INDEX) + position % EXTENT / POOL * INDEX_HEAD;
+#else
+        device ushort *indexed = index_out + row * INDEX_HEAD;
+#endif
         for (uint j = 0; j < M; ++j) {
-            index_out[row * INDEX_HEAD + lane + LANES * j] = bf16(own[j]);
+            indexed[lane + LANES * j] = bf16(own[j]);
         }
         return;
     }
@@ -195,6 +225,7 @@ kernel void lwie_attention_store(device const float *queries_in [[buffer(0)]],
     }
 }
 
+#if !CHAIN
 // Attends from each query head to every token that its row sees, and applies the
 // gate of the head. Each step divides its work by the position of a token, never
 // by the shape of the pass, so a row of a tree has the bits of a plain step.
@@ -384,3 +415,4 @@ kernel void lwie_attention_keep(device const uchar *rows [[buffer(0)]],
         }
     }
 }
+#endif
