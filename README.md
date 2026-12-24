@@ -10,13 +10,13 @@ LWIE, pronounced *Louie*, is a native inference engine specialized for each comb
 
 During prompt processing, a block of tokens shares the cost of staging the weights. During generation, the module keeps state on the GPU and combines operations to reduce memory traffic. See [how Qwen3.5 runs on Apple M5 Pro](docs/architecture/qwen35-metal.md) for the execution paths, trade-offs and evidence.
 
-**Development · 0.6.2-alpha.** [Build, install and verify LWIE on a Mac](docs/install.md). Try the [Rust SDK](sdk/README.md) on Apple M5 Pro. Explore the [design](docs/README.md) or the [contributor guide](DEVELOPMENT.md).
+**Development · 0.6.3-alpha.** [Build, install and verify LWIE on a Mac](docs/install.md). Try the [Rust SDK](sdk/README.md) on Apple M5 Pro. Explore the [design](docs/README.md) or the [contributor guide](DEVELOPMENT.md).
 
 ## Performance
 
 [Try a local model](#try-a-local-model) · [Full 0.5.0-alpha report](benchmarks/results/omnicoder-m5-pro-v3/report.md) · [Data and reproduction](#benchmark-data-and-reproduction)
 
-**OmniCoder-9B Q8_0 on Apple M5 Pro, 24 GiB.** With multi-token prediction (MTP) enabled in both engines, a 10K coding request took **19.192 s in LWIE** and **23.687 s in llama.cpp** from prompt processing through response completion. With MTP and [eight concurrent 10K requests](benchmarks/results/omnicoder-m5-pro-v3/report.md#scalability), LWIE generated 87.06 tokens/s in total and llama.cpp 197.51.
+**OmniCoder-9B Q8_0 on Apple M5 Pro, 24 GiB.** With multi-token prediction (MTP) enabled in both engines, a 10K coding request took **19.192 s in LWIE** and **23.687 s in llama.cpp** from prompt processing through response completion. A default LWIE load, which chooses its draft depth, took 15.592 s. With MTP and [eight concurrent 10K requests](benchmarks/results/omnicoder-m5-pro-v3/report.md#scalability), LWIE generated 87.06 tokens/s in total and llama.cpp 197.51.
 
 The charts compare [LWIE 0.5.0-alpha at c079d8cc](https://github.com/ddonofrio/lwie/commit/c079d8cc051b43b70d18459b86d7782084db755b) and [stock llama.cpp at 7b923e60](https://github.com/ggml-org/llama.cpp/commit/7b923e60af99239b876f33c192b736623ab573cf) on the first request after loading. Each run used one sequence with 131,072 positions, a 10K–110K coding prompt and 1,024 greedy output tokens. Here, 1K means 1,000 formatted input tokens. LWIE points show the midpoint of 2 rounds. The llama.cpp values were measured on 2026-12-21, with eight rounds at 10K and 20K and one at each longer prompt. [Control runs](benchmarks/results/omnicoder-m5-pro-v3/report.md#control-points) found a difference. v0.0.1 ran again beside the new version at four control points. It processed prompts up to 10.7% faster than in its published study, and its requests took up to 6.5% less time. The cause is unknown. llama.cpp was not measured again, so part of LWIE's lead in prefill and request time may come from this change. Generation speed passed every check.
 
@@ -62,7 +62,9 @@ MTP on · [CSV](benchmarks/results/omnicoder-m5-pro-v3/data/results/figures/firs
 
 ### Progress since v0.0.1
 
-Both versions run as an application loads them, without options. The full request time changed by -61.2% at 10K and -25.7% at 110K. [Every length and setting](benchmarks/results/omnicoder-m5-pro-v3/report.md#compared-with-v001)
+Both versions run as an application loads them, without options. v0.0.1 did not draft tokens by default, and 0.5.0-alpha does when it finds a prediction head. In the same rounds, the full request time changed by -60.9% at 10K and -22.5% at 100K. [Same rounds](benchmarks/results/omnicoder-m5-pro-v3/report.md#same-rounds) · [Every length and setting](benchmarks/results/omnicoder-m5-pro-v3/report.md#compared-with-v001)
+
+The charts take v0.0.1 from its published study. The machine changed since then, so part of the gain in requests per hour may come from that.
 
 ![Generation of each version. At 110K, LWIE 0.5.0-alpha reached 68.30 tokens/s and LWIE 0.0.1 reached 22.04 tokens/s.](benchmarks/results/omnicoder-m5-pro-v3/data/results/figures/first/compare-default-generation.png)
 

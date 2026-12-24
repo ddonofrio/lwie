@@ -17,7 +17,7 @@ The question is which token sequence the launch feeds the model for a chat reque
 - Agreement with the launch's log of 2026-12-22: the same template line, and 49 input tokens for the `code` prompt.
 - The Qwen3.5 and Qwen4 GGUF headers hold equal tokens and merges. Six token types differ.
 - Device check of 2026-12-24 on the Mac: [`check_splash.py`](../../modules/apple-m5-pro/qwen4/fixtures/check_splash.py) at `b3eb28d` against Splash 1.9.1 loaded with the launch's `serve.sh`. All 21 cases agree, exit code 0. Its full output stays on the Mac.
-- **Missing.** Server confirmation of the IDs of the quoted control token. The server confirms its text and count, and the IDs rest on the offline preparation alone.
+- **Missing.** Server confirmation of the IDs of the quoted control token. The server confirms its text and its count of 33. Reading the quoted text as control tokens would give a lower count, so that error is ruled out. The exact IDs rest on the offline preparation alone.
 
 ## History
 
