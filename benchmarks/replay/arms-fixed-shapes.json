@@ -1,0 +1,8 @@
+[
+  {"name": "chain of 7", "draft": "incoai", "cut": 0.9, "children": 1, "rows": 0},
+  {"name": "chain of 7, RadixArk", "draft": "radixark", "cut": 0.9, "children": 1, "rows": 0},
+  {"name": "chain of 3", "draft": "incoai", "cut": 0.9, "children": 1, "levels": 3, "rows": 0},
+  {"name": "one guess", "draft": "incoai", "cut": 0.9, "children": 1, "levels": 1, "rows": 0},
+  {"name": "two tries of one guess", "draft": "incoai", "cut": 0.9, "children": 2, "levels": 1, "rows": 0},
+  {"name": "three tries of one guess", "draft": "incoai", "cut": 1, "children": 3, "levels": 1, "rows": 0}
+]

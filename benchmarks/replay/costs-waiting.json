@@ -1,0 +1,11 @@
+{
+  "about": "As costs-at-once.json, with every dense product waiting for the one before.",
+  "parts": {
+    "experts": {"1": 2.33, "2": 3.83, "4": 5.60, "8": 8.13, "16": 11.9},
+    "dense": {"1": 8.48, "4": 11.59, "8": 12.34, "16": 13.54}
+  },
+  "sources": "Dense products: PR 101. Two rows are not in issue 54, so their 9.52 is on the line between one and four. The rest as in costs-at-once.json.",
+  "pass": {"1": 10.31, "2": 12.85, "4": 16.69, "8": 19.97, "16": 24.94},
+  "draft": 1.4,
+  "rest": 2.3
+}
