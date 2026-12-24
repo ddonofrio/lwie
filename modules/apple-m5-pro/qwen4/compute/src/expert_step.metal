@@ -10,9 +10,8 @@
 //
 //   ROWS    the most rows of a pass: 1, 2, 4, 8 or 16
 //   SYSTEM  1 lets a running kernel see what the host writes. It needs a memory
-//           scope that Metal's public headers leave out, so the source has to
-//           start with `#pragma METAL internals : enable`. With 0 the host has
-//           to write before the command starts
+//           scope that Metal's public headers leave out. With 0 the host has to
+//           write before the command starts
 //   LATER   1 computes a missing expert in the order of the file, from where the
 //           host read it, and converts it beside the products of down. With 0,
 //           and in a block that misses more than the staging memory holds, its
@@ -50,6 +49,8 @@
 #endif
 
 #if SYSTEM
+// The headers of the matrix units turn the qualifier below off again.
+#pragma METAL internals : enable
 constant constexpr thread_scope WITH_HOST = static_cast<thread_scope>(3);
 typedef volatile coherent(system) device uint *HostWords;
 typedef volatile coherent(system) device const uint *FromHost;
