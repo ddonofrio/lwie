@@ -328,7 +328,7 @@ fn compile(device: &Device, system: bool, options: &Options, rows: usize, chaine
     ];
     let of = |name: &str, usual: i64| std::env::var(name).ok().map_or(usual, |text| text.parse().expect("a number"));
     let mut macros = macros.to_vec();
-    macros.extend([("CHAIN_POLLS", of("CHAIN_POLLS", 4096)), ("V_LOOK", of("V_LOOK", 0)), ("V_LEFT", of("V_LEFT", 1)), ("V_READY", of("V_READY", 1))]);
+    macros.extend([("CHAIN_POLLS", of("CHAIN_POLLS", 4096)), ("V_LOOK", of("V_LOOK", 0)), ("V_LEFT", of("V_LEFT", 1)), ("V_READY", of("V_READY", 1)), ("V_PLAIN", of("V_PLAIN", 0)), ("V_LOAD", of("V_LOAD", 0)), ("V_BARRIER", of("V_BARRIER", 0))]);
     device.library(&format!("{SLOTS_SOURCE}{PASS_SOURCE}{SOURCE}"), &macros)
 }
 

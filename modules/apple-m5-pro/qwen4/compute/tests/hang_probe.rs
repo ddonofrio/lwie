@@ -183,7 +183,8 @@ fn child(arm: &str) {
     let model = qwen4::bind(&directory).unwrap();
     let mut numbers = Numbers(84);
     write_weights(&directory, &model, &mut numbers);
-    let device = Device::open().unwrap();
+    // After a hang the machine has no device for a while.
+    let device = (0..60).find_map(|_| Device::open().ok().or_else(|| { std::thread::sleep(Duration::from_secs(1)); None })).unwrap();
     let reader = ModelFiles::open(&directory).unwrap();
     let view = |tensor: &Tensor| {
         let mut bytes = vec![0_u8; tensor.bytes as usize];
@@ -210,7 +211,7 @@ fn child(arm: &str) {
     let seen = crumbs.clone();
     let start = Instant::now();
     std::thread::spawn(move || {
-        for after in [500, 1000, 6000] {
+        for after in [500, 3000] {
             std::thread::sleep(Duration::from_millis(after).saturating_sub(start.elapsed()));
             say(&format!("after {after} ms {}", counts(&seen)));
         }
@@ -232,9 +233,8 @@ fn hang_probe() {
         return child(&arm);
     }
     for (arm, set) in [
-        ("host never 1", ""), ("host resident 1", ""), ("host never 1", ""), ("host always 1", ""), ("host always 1", "CHAIN_POLLS=0"),
-        ("host always 1", "CHAIN_POLLS=64"), ("host always 1", "CHAIN_POLLS=1048576"), ("host always 1", "V_LOOK=1"), ("host always 1", "V_LOOK=2"),
-        ("host always 1", "V_LEFT=0"), ("host always 1", "V_READY=0"), ("spin resident 1", ""), ("spin always 4", ""), ("host never 1", ""),
+        ("host always 1", "V_READY=0"), ("host always 1", "V_PLAIN=1"), ("host always 1", "V_LOAD=2"), ("host always 1", "V_BARRIER=1"),
+        ("host always 1", "V_BARRIER=2"), ("host always 1", "V_LEFT=0"), ("host always 1", ""),
     ] {
         say(&format!("==== {arm} {set}"));
         let mut command = std::process::Command::new(std::env::current_exe().unwrap());
@@ -248,9 +248,9 @@ fn hang_probe() {
             if let Some(status) = child.try_wait().unwrap() {
                 break status.to_string();
             }
-            if start.elapsed() > Duration::from_secs(40) {
+            if start.elapsed() > Duration::from_secs(110) {
                 child.kill().unwrap();
-                break "killed after 40 s".into();
+                break "killed after 110 s".into();
             }
             std::thread::sleep(Duration::from_millis(20));
         };

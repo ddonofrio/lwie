@@ -836,6 +836,8 @@ struct Chained {
         const uint first = (part * SIMDS + simd) * 32, thread_index = simd * 32 + lane;
         const HiddenRows source{hidden + tile.first_route * INNER, tile.rows};
         const OutputRows rows = (OutputRows)(outputs + tile.first_route * WIDTH);
+        CRUMB(step, 25);
+        if (tile.shared) CRUMB(step, 26);
         // Without LATER, threadgroups of this dispatch convert a missing expert.
         constexpr uint Weights = Missing && !LATER ? Q4_K | FRESH : Q4_K;
         threadgroup RowSums &sums = memory.sums[simd];
@@ -855,6 +857,7 @@ struct Chained {
             if (thread_index == 0) leave_room(freed, step, *pass, tile.slot & ~WAITING);
         }
         FIRST(step, 5);
+        CRUMB(step, 27);
 #if JOINED
         if (ends(step->summed[part], step->tiles, thread_index, before)) {
             add_outputs(step, outputs, stream_weights, streams, pass->rows, part * SIMDS * 32 + thread_index);
@@ -962,7 +965,12 @@ inline void chained_down(Chained at, Tile tile, uint part, device atomic_uint *s
     }
     atomic_thread_fence(mem_flags::mem_device, memory_order_seq_cst, thread_scope_device);
     if (Missing) fence_with_host();
+#if V_BARRIER == 0
     threadgroup_barrier(mem_flags::mem_device);
+#elif V_BARRIER == 1
+    threadgroup_barrier(mem_flags::mem_device | mem_flags::mem_threadgroup);
+#endif
+    CRUMB(at.step, 24);
 #if V_READY
     at.down<Missing>(tile, part, memory.found, memory.down, memory.before);
 #endif

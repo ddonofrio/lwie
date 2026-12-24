@@ -128,8 +128,13 @@ typedef float Hidden;
 #define HIDDEN_SPACE threadgroup
 typedef device coherent(device) Hidden *HiddenOut;
 #elif CHAINED == 2
+#if V_PLAIN
+#define HIDDEN_SPACE device
+typedef device Hidden *HiddenOut;
+#else
 #define HIDDEN_SPACE device coherent(device)
 typedef device coherent(device) Hidden *HiddenOut;
+#endif
 #else
 #define HIDDEN_SPACE device
 typedef device Hidden *HiddenOut;
@@ -368,7 +373,11 @@ struct GateInputs {
 struct DownInputs {
     typedef Hidden Value;
     HIDDEN_SPACE const Hidden *start;
+#if V_LOAD == 2
+    vec<Hidden, 4> stored(uint w) const thread { return as_type<vec<Hidden, 4>>(((HIDDEN_SPACE const uint2 *)start)[w]); }
+#else
     vec<Hidden, 4> stored(uint w) const thread { return ((HIDDEN_SPACE const vec<Hidden, 4> *)start)[w]; }
+#endif
     float4 at(uint w) const thread { return float4(stored(w)); }
 };
 
