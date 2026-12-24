@@ -137,7 +137,7 @@ fn the_first_fill_takes_every_block_alike_and_leaves_first() {
         .map(|policy| replacement(&policy, 400, &replay));
     for rule in rules.into_iter().chain([Box::new(Recent::new(400)) as Box<dyn Replacement>]) {
         let mut store = Store::new(400, rule);
-        let placed = store.residency.fill();
+        let placed = store.residency.fill(&[]);
         assert_eq!(placed, first_fill(400));
         assert_eq!(store.held().len(), 0, "a slot counts once its bytes are there");
         store.write(&placed);

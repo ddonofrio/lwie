@@ -56,6 +56,7 @@ mod device {
     use compute::attention::ATTENDED;
     use compute::draft::Draft;
     use compute::engine::{self, Settings};
+    use compute::expert_store::SavedUses;
     use compute::gguf::Directory;
     use compute::memory::Plan;
     use compute::model::Model;
@@ -63,7 +64,7 @@ mod device {
     use compute::speculation::{read_prompt, DFlash, Draws, Guesser, Joined, Nothing, Seeded};
     use lwie_module_api::Result;
     use serde_json::{json, Value};
-    use std::{io, time::Instant};
+    use std::{io, path::PathBuf, time::Instant};
 
     /// The engine and the draft of a loaded model.
     pub struct Loaded {
@@ -73,10 +74,23 @@ mod device {
         /// What `status` says about the draft.
         speculation: Value,
         capacity: usize,
+        /// The file that keeps which experts the replies used.
+        uses: Option<PathBuf>,
     }
 
     impl Loaded {
-        pub fn load(directory: Directory, plan: Plan, found: Found) -> io::Result<Self> {
+        pub fn load(
+            directory: Directory,
+            plan: Plan,
+            found: Found,
+            uses: Option<PathBuf>,
+        ) -> io::Result<Self> {
+            // The engine then starts without the file, which only costs reads.
+            if let Some(Err(error)) = uses.as_ref().map(|path| SavedUses::read(path)) {
+                if error.kind() != io::ErrorKind::NotFound {
+                    eprintln!("expert_uses: {error}");
+                }
+            }
             let mut model = Model::load(directory, plan)?;
             let speculation = match found {
                 Ok((path, folder)) => {
@@ -90,13 +104,21 @@ mod device {
             let capacity = plan.limits.context.min(ATTENDED.into());
             let draft = model.draft.take();
             // The engine stores the head in the order that the draft reads, so it comes first.
-            let engine = engine::Engine::load(model, capacity, Settings::default())?;
+            let engine = engine::Engine::load(
+                model,
+                capacity,
+                Settings {
+                    uses: uses.clone(),
+                    ..Settings::default()
+                },
+            )?;
             Ok(Self {
                 engine,
                 draft,
                 plan,
                 speculation,
                 capacity: capacity as usize,
+                uses,
             })
         }
 
@@ -106,7 +128,7 @@ mod device {
                 "plan":report_plan(&self.plan),"speculation":self.speculation,
                 "ngram_cache_bytes":self.plan.parts.ngram_cache,
                 "experts":{"slots":self.engine.slots(),"routed":used.routed,"read":used.read,
-                    "read_bytes":used.bytes,"waits":used.waits}})
+                    "read_bytes":used.bytes,"waits":used.waits,"uses":self.uses}})
         }
     }
 
@@ -123,13 +145,17 @@ mod device {
             deliver: &mut dyn FnMut(u32) -> bool,
         ) -> Result<Value> {
             let engine = &mut self.engine;
-            match &mut self.draft {
+            let result = match &mut self.draft {
                 Some(draft) => {
                     generate(engine, DFlash { draft }, prompt, sampling, budget, deliver)
                 }
                 None => generate(engine, Nothing, prompt, sampling, budget, deliver),
+            };
+            // Also after a failure, so that no reply counts the uses of an earlier one.
+            if let Err(error) = engine.end_reply() {
+                eprintln!("expert_uses: {error}");
             }
-            .map_err(|e| e.to_string())
+            result.map_err(|e| e.to_string())
         }
     }
 

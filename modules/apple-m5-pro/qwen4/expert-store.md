@@ -41,7 +41,18 @@ A read that fails leaves its expert absent, and the next load that uses it reads
 
 **Reads.** An expert is one span in each of three tensors of the first file. Each span is widened to whole pages, because an uncached read goes straight to memory only then. A piece of 1 MiB takes a whole span, and 8 threads help the caller. That reads 5% to 6% faster than pieces of 512 KiB, which is how Splash divides an expert ([QWEN4-35](../../../.agents/investigations/qwen4-35.md)).
 
-**First fill.** `fill` gives every slot an expert, as many of each block. They leave before any expert that has been used. It takes 2.3 s for 8,866 experts on the Mac mini. It takes 112 MB more while it runs, which the empty [room of the image model](compute/README.md#memory-plan) covers. The staging memory of `serve` stays, 14 MB.
+**First fill.** `fill(best)` gives every slot an expert: those of the list, and then as many of each block. They leave before any expert that has been used, and the best one last. [`SavedUses`](compute/src/expert_store/uses.rs) gives the list from the uses of earlier replies. It takes 2.3 s for 8,866 experts on the Mac mini. It takes 112 MB more while it runs, which the empty [room of the image model](compute/README.md#memory-plan) covers. The staging memory of `serve` stays, 14 MB.
+
+## The uses of earlier replies
+
+A new process does not know which experts a reply will ask for, and a store that is filled alike for every block reads many of them. `Settings::uses` names a small file, 41 KB, that holds for each expert the chance that a reply uses it within 256 tokens, summed over the earlier replies. `Engine::load` fills the store by it. `Engine::end_reply` adds the reply that has just ended and replaces the file in one step.
+
+- An expert ranks by that chance and not by its number of uses, because only the first use reads it.
+- Replies shorter than 256 tokens weigh less. Beyond a weight of 64 replies the earlier ones count half.
+- Without the file, or with a damaged one, the store starts as before. A result never depends on it.
+- The file has no text. It does tell which experts the replies used, and so roughly what kind of text they were.
+
+Counted on eight recorded replies, each with a file of the other seven and with one-row passes: 185 experts read in the first 256 tokens instead of 1,092. With the experts of the prompt's last 64 tokens in the store it is 142 instead of 650 ([issue #131](https://github.com/ddonofrio/lwie/issues/131#issuecomment-8045465959)). The time that this saves is not measured yet.
 
 ## Replacement
 

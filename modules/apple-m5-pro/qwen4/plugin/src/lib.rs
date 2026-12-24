@@ -35,7 +35,8 @@ fn options() -> Value {
         "context":{"default":memory::CONTEXT,"minimum":CONTEXT.start(),"maximum":CONTEXT.end(),"scope":"load","help":"Context capacity in tokens (2 to 1048576)"},
         "memory_ceiling":{"default":memory::CEILING,"minimum":1,"maximum":LARGEST,"scope":"load","help":"Bytes that the process stays under. Experts take what the other parts leave"},
         "image_reserve":{"default":memory::IMAGE_RESERVE,"minimum":0,"maximum":LARGEST,"scope":"load","help":"Bytes left empty for an image model"},
-        "draft":{"default":"auto","choices":["auto","off","PATH"],"scope":"load","help":"Draft model: auto (the folder dflash2 beside the model), off, or a folder"}
+        "draft":{"default":"auto","choices":["auto","off","PATH"],"scope":"load","help":"Draft model: auto (the folder dflash2 beside the model), off, or a folder"},
+        "expert_uses":{"default":"off","choices":["off","PATH"],"scope":"load","help":"File that remembers which experts earlier replies used, to load those first: off, or a path"}
     })
 }
 
@@ -46,6 +47,7 @@ struct Settings {
     memory_ceiling: u64,
     image_reserve: u64,
     draft: String,
+    expert_uses: String,
 }
 
 impl Default for Settings {
@@ -55,6 +57,7 @@ impl Default for Settings {
             memory_ceiling: memory::CEILING,
             image_reserve: memory::IMAGE_RESERVE,
             draft: "auto".into(),
+            expert_uses: "off".into(),
         }
     }
 }
@@ -82,7 +85,16 @@ impl Settings {
         if read.draft.is_empty() {
             return Err("Use auto, off or a folder for draft".into());
         }
+        if read.expert_uses.is_empty() {
+            return Err("Use off or a file for expert_uses".into());
+        }
         Ok(read)
+    }
+
+    /// The file that keeps the uses of experts, if the load has one.
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    fn uses(&self) -> Option<PathBuf> {
+        (self.expert_uses != "off").then(|| PathBuf::from(&self.expert_uses))
     }
 
     fn limits(&self) -> Limits {
@@ -201,7 +213,7 @@ impl Module for Qwen4 {
         {
             let load = || {
                 let tokenizer = Tokenizer::load(&directory)?;
-                let engine = Loaded::load(directory, plan, found)?;
+                let engine = Loaded::load(directory, plan, found, settings.uses())?;
                 io::Result::Ok(Self { engine, tokenizer })
             };
             load().map_err(|e| e.to_string())
