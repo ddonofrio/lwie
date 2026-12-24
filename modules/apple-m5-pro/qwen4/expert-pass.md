@@ -178,6 +178,18 @@ Splash's figures come from its `gguf-moe-benchmark` at `4250b866`, multiplied fr
 
 For LWIE this means that few dependent dispatches in a block, cheap conversions and reads that delay nothing matter more than a faster kernel. The next measurement is the pass with misses: conversions in the same command, with and without SSD reads beside it.
 
+## Next measurements
+
+Not run yet. Both modes first check every output against the scalar decoders.
+
+- **`beside`** · [QWEN4-25](../../../.agents/investigations/qwen4-25.md). A step with 14 or 26 missing experts, with no reads, reads of up to 2 GB/s and reads as fast as the SSD gives them. A missing expert is converted before its block, converted beside the resident experts, or run in the file's order and converted afterwards.
+- **`compare`** · [QWEN4-26](../../../.agents/investigations/qwen4-26.md) and [QWEN4-27](../../../.agents/investigations/qwen4-27.md). Splash's kernels, from the library of its own build, against `tiles` at 1 to 6 and 8 rows, in mirrored orders over the same experts. Extra dispatches that do almost nothing show what each wait costs.
+
+```sh
+"$OUT/expert_pass" beside src/expert_pass.metal "$OUT/fixture" "$MODEL" | tee "$OUT/beside.txt"
+"$OUT/expert_pass" compare src/expert_pass.metal "$OUT/fixture" SPLASH/build/splash.metallib | tee "$OUT/compare.txt"
+```
+
 ## Commands
 
 Use an idle Mac with Splash's server and `lwied` stopped. From [the compute library](compute/README.md):
