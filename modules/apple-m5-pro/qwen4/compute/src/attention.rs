@@ -115,6 +115,7 @@ mod device {
     use std::io;
 
     pub const SOURCE: &str = include_str!("attention.metal");
+    const CHOSEN_UNITS: &str = include_str!("attention/chosen_units.metal");
 
     pub(super) const FLOAT: usize = size_of::<f32>();
     /// Tokens in a block of the index.
@@ -354,6 +355,10 @@ mod device {
         /// (QWEN4-34).
         pub fn new(rows: &Rows) -> Self {
             let (count, tokens) = (rows.count(), rows.longest());
+            // The units are not timed over a choice of blocks yet.
+            if tokens > ATTENDED {
+                return Self::Registers { heads: 1 };
+            }
             let (heads, longest) = match count {
                 1 => (1, 1024),
                 2 => (2, 512),
@@ -375,23 +380,34 @@ mod device {
     struct Units {
         store: Pipeline,
         attend: Pipeline,
+        /// Attends to the blocks that `choice` lists.
+        chosen: Pipeline,
         join: Pipeline,
         /// The sums of each part, their highest score and their weight.
         partial: Buffer,
     }
 
     impl Units {
-        fn attend(&self, command: &mut Command, step: &Step<'_>, output: &View, parts: usize) {
+        /// With the lists of `choice`, a group takes one row and not two, because each
+        /// row has blocks of its own.
+        fn attend(&self, command: &mut Command, step: &Step<'_>, lists: Option<&View>, output: &View, parts: usize) {
             let Step { cache, block, rows, products, queries } = *step;
             let count = rows.count();
             assert!((1..=PARTS).contains(&parts) && count * parts <= PARTED);
             let partial = self.partial.whole();
             let constants: Vec<_> = constants(block, rows).into_iter().chain([parts as u32]).collect();
-            let tiles = (count * (HEADS / KV_HEADS) as usize).div_ceil(TILE);
-            command.dispatch(
-                &self.attend, &[&cache.extents[0].whole(), queries, products.queries, output, &partial], &constants,
-                tiles * parts * KV_HEADS as usize,
-            );
+            let groups = parts * KV_HEADS as usize;
+            if let Some(lists) = lists {
+                command.dispatch(
+                    &self.chosen, &[&cache.addresses.whole(), queries, products.queries, output, &partial, lists], &constants,
+                    count * groups,
+                );
+            } else {
+                command.dispatch(
+                    &self.attend, &[&cache.extents[0].whole(), queries, products.queries, output, &partial], &constants,
+                    (count * (HEADS / KV_HEADS) as usize).div_ceil(TILE) * groups,
+                );
+            }
             if parts > 1 {
                 command.barrier();
                 command.dispatch(&self.join, &[&partial, products.queries, output], &[parts as u32], count * HEADS as usize);
@@ -429,9 +445,12 @@ mod device {
             let units = if device.name() == HARDWARE && value("RUN").unwrap_or(32) == 32 {
                 let macros: Vec<_> = macros.iter().copied().chain([("TILE", TILE as i64)]).collect();
                 let library = device.library(SOURCE, &macros)?;
+                // One row has eight queries for each key head.
+                let chosen: Vec<_> = macros.iter().copied().filter(|(name, _)| *name != "TILE").chain([("TILE", 8), ("CHOSEN", 1)]).collect();
                 Some(Units {
                     store: device.safe_library(SOURCE, &macros)?.pipeline("lwie_attention_store", 32)?,
                     attend: library.pipeline("lwie_attention_units", 256)?,
+                    chosen: device.library(&format!("{SOURCE}\n{CHOSEN_UNITS}"), &chosen)?.pipeline("lwie_attention_chosen", 256)?,
                     join: library.pipeline("lwie_attention_join", 32)?,
                     partial: device.buffer(PARTED * HEADS as usize * (HEAD as usize + 2) * FLOAT)?,
                 })
@@ -455,12 +474,19 @@ mod device {
             Self { form: Some(form), ..self }
         }
 
-        /// The form of a pass. A GPU without the matrix units takes registers, and so
-        /// does `Choice::attend`, which reads the queries that `store` writes.
+        /// Attends in the matrix units to the blocks of `lists`, if that is the form of
+        /// the pass, and says whether it did.
+        pub(super) fn attend_chosen(&self, command: &mut Command, step: &Step<'_>, lists: &View, output: &View) -> bool {
+            let (Form::Units { parts }, Some(units)) = (self.choose(step.rows), &self.units) else {
+                return false;
+            };
+            units.attend(command, step, Some(lists), output, parts);
+            true
+        }
+
+        /// The form of a pass. A GPU without the matrix units takes registers. `store`
+        /// writes the queries in the order that the form reads.
         fn choose(&self, rows: &Rows) -> Form {
-            if rows.longest() > ATTENDED {
-                return Form::Registers { heads: 1 };
-            }
             match self.form.unwrap_or_else(|| Form::new(rows)) {
                 Form::Units { .. } if self.units.is_none() => Form::Registers { heads: rows.count().min(2) },
                 form => form,
@@ -504,7 +530,7 @@ mod device {
             assert!(products.queries.length() >= count * QUERY_WIDTH * FLOAT);
             let extent = cache.extents[0].whole();
             let heads = match (self.choose(rows), &self.units) {
-                (Form::Units { parts }, Some(units)) => return units.attend(command, step, output, parts),
+                (Form::Units { parts }, Some(units)) => return units.attend(command, step, None, output, parts),
                 (Form::Registers { heads }, _) => heads,
                 _ => unreachable!("The units were asked of a GPU that has none"),
             };

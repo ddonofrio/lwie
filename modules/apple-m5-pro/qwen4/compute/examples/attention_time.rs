@@ -79,10 +79,10 @@ mod timing {
             (Part::Select | Part::Keep | Part::Empty, _) => false,
             (Part::Score, _) => has("SCORERS"),
             // The order of the values, or that of the queries.
-            (Part::Store, _) => has("RUN") || !chooses(rows) && *form == Form::Units { parts: 1 },
-            // A choice is attended to in registers, and always reads in fours.
+            (Part::Store, _) => has("RUN") || *form == Form::Units { parts: 1 },
             (Part::Attend, _) if has("SCORERS") => false,
-            (_, Form::Units { parts }) => !chooses(rows) && parts * rows.count() <= PARTED,
+            (_, Form::Units { parts }) => parts * rows.count() <= PARTED,
+            // A choice always reads in fours.
             _ => !has(if chooses(rows) { "FOURS" } else { "SCORERS" }),
         }
     }
@@ -175,7 +175,7 @@ kernel void after(device const uint *input [[buffer(0)]], device uint *output [[
                 }
                 if matches!(part, Part::Both | Part::Attend) {
                     if chooses(rows) {
-                        choice.attend(&mut command, &step, &output);
+                        choice.attend(kernels, &mut command, &step, &output);
                     } else {
                         kernels.attend(&mut command, &step, &output);
                     }
@@ -238,7 +238,7 @@ kernel void after(device const uint *input [[buffer(0)]], device uint *output [[
                         all.iter().try_for_each(|arm| bench.run(arm, &cache, &rows, part).map(drop))?;
                     }
                 }
-                let best = if chooses(&rows) { Form::Registers { heads: 1 } } else { Form::new(&rows) };
+                let best = Form::new(&rows);
                 let apart = |part| match part {
                     Part::Both => true,
                     Part::Score | Part::Select => chooses(&rows),

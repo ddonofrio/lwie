@@ -12,7 +12,7 @@
 //! The rows of the pass that see fewer tokens take the same way and give the same
 //! bits as `Kernels::attend` in registers.
 
-use super::device::{constants, in_largest_groups, in_registers, Cache, Step, FLOAT, OPEN_BYTES, SOURCE as ATTENTION};
+use super::device::{constants, in_largest_groups, in_registers, Cache, Kernels, Step, FLOAT, OPEN_BYTES, SOURCE as ATTENTION};
 use super::{Rows, ATTENDED, BLOCKS, INDEX_QUERY_WIDTH, OUTPUT_WIDTH, QUERY_WIDTH, ROWS};
 use crate::memory::EXTENT_TOKENS;
 use crate::metal::{Buffer, Command, Device, Pipeline, View};
@@ -178,12 +178,16 @@ impl Choice {
 
     /// Attends from each row to the tokens of its list. `Kernels::store` for the
     /// same rows has to run before it in the same command, because it binds what
-    /// earlier commands write, and this one reaches the extents by address.
-    pub fn attend(&self, command: &mut Command, step: &Step<'_>, output: &View) {
+    /// earlier commands write, and this one reaches the extents by address. `kernels`
+    /// are those of that store, and their form is the one that attends.
+    pub fn attend(&self, kernels: &Kernels, command: &mut Command, step: &Step<'_>, output: &View) {
         let Step { cache, block, rows, products, queries } = *step;
         let count = rows.count();
         assert!(queries.length().min(output.length()) >= count * OUTPUT_WIDTH * FLOAT);
         assert!(products.queries.length() >= count * QUERY_WIDTH * FLOAT);
+        if kernels.attend_chosen(command, step, &self.lists.whole(), output) {
+            return;
+        }
         command.dispatch(
             &self.attend,
             &[&cache.addresses.whole(), queries, products.queries, output, &self.lists.whole()],
