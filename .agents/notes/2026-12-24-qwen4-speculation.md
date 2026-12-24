@@ -1,6 +1,6 @@
-# Choose and test the guesses of Qwen4's draft on the host
+# Choose and test the guesses of Qwen4's draft, and join them to the engine
 
-[Issue #90](https://github.com/ddonofrio/lwie/issues/90) asked for the speculation loop. This change adds the part that needs no device: [the tree, the choice of rows, the acceptance and the cost line](../../modules/apple-m5-pro/qwen4/compute/src/speculation.rs). [The note](../../modules/apple-m5-pro/qwen4/speculation.md) explains the rules, and [QWEN4-42](../investigations/qwen4-42.md) holds the hypothesis and the protocol.
+[Issue #90](https://github.com/ddonofrio/lwie/issues/90) asked for the speculation loop. This change adds [the tree, the choice of rows, the acceptance and the cost line](../../modules/apple-m5-pro/qwen4/compute/src/speculation.rs). [The join with the device](../../modules/apple-m5-pro/qwen4/compute/src/speculation/device.rs) puts the engine and the draft behind the loop. [The note](../../modules/apple-m5-pro/qwen4/speculation.md) explains the rules, and [QWEN4-42](../investigations/qwen4-42.md) holds the hypothesis and the protocol.
 
 ## Decisions
 
@@ -9,8 +9,8 @@
 - **Random numbers are never reused.** Numbers tied to a position would link the draws of two branches, and one branch can decide the rows of the other.
 - **The host computes the draft's odds from its table of scores.** The chances read the odds before the cut and the draws read them after it, and the device gives only one of the two.
 - **A request with a seed does not learn from the clock.** Otherwise its rows, and then its text, would change between runs.
-
 - **The device is behind a trait** with the calls of a cycle in their order. The verify pass and the draft can then change without the loop, and the tests run whole replies without a device.
+- **The device test gives the loop a known text as guesses**, some in second place, so that whole trees run and stay without a trained draft.
 
 ## Validation
 
@@ -18,4 +18,4 @@
 
 ## Open work
 
-The costs of a row and of each size of pass, the joined cycle and every measurement on the Mac mini. The number of levels and candidates and the pair of a token with its odds are also defined by the draft and the sampler on their branches. One definition stays when the branches meet.
+No device has run the join, which is only type-checked. The costs of a row and of each size of pass, and every measurement on the Mac mini are missing.

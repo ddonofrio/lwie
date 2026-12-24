@@ -25,14 +25,16 @@
 
 - Code: [the host's part](../../modules/apple-m5-pro/qwen4/compute/src/speculation.rs)
 - Tests: [every draw of small models](../../modules/apple-m5-pro/qwen4/compute/tests/speculation.rs)
+- Device: [the join with the engine and the draft](../../modules/apple-m5-pro/qwen4/compute/src/speculation/device.rs), [its test](../../modules/apple-m5-pro/qwen4/compute/tests/speculation_device.rs) and [the program that measures](../../modules/apple-m5-pro/qwen4/compute/examples/speculate/main.rs)
 - [The note on the loop](../../modules/apple-m5-pro/qwen4/speculation.md)
-- **Missing.** The joined cycle and every run with the model.
+- **Missing.** Every run on a device.
 
 ## History
 
 - 2026-12-24 · Opened with the tree, the choice of rows, the acceptance and their tests. The enumeration confirms the odds of the text on small models. It also shows that the rule in issue #90 is too wide: a row chosen by the draws of its own children changes the text by more than 1e-3.
 - 2026-12-24 · Added the cycle that joins the draft and the pass, tested with small models in place of the device.
+- 2026-12-24 · Joined the cycle to the verify pass and the draft. It is type-checked for Apple silicon and has not run. Reading the two showed that the draft read the output head in the order of the file, after the engine had arranged it for the dense products. The draft now reads the arranged order.
 
 ## Next step
 
-The verify pass of issue #88 gives the cost of a row and of each size of pass. Then the cycle is joined and measured. Read-ahead stays off in these figures, because it is the question of issue 107. The check of PR 105 with 587 slots fewer joins the comparisons. One more compares `repeatable` with the free choice of rows.
+Run the device test, then the program on the Mac mini. The verify pass of issue #88 gives the cost of a row and of each size of pass, and until then the start values are Splash's. Read-ahead stays off in these figures, because it is the question of issue 107. The check of PR 105 with 587 slots fewer joins the comparisons. One more compares `repeatable` with the free choice of rows.

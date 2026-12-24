@@ -2,7 +2,7 @@
 
 [Back to the module](README.md) · Investigation [QWEN4-42](../../../.agents/investigations/qwen4-42.md) · [What each draft costs](prediction-block.md) · [Tests](compute/DEVELOPMENT.md)
 
-A cycle checks several guesses of the draft in one pass of the target and keeps those that agree. [The host's part](compute/src/speculation.rs) decides which guesses get a row, which ones stay and how large the next pass is. It runs on every machine. The passes that it plans need the verify pass of [issue #88](https://github.com/ddonofrio/lwie/issues/88), so **nothing here has run with the model yet**.
+A cycle checks several guesses of the draft in one pass of the target and keeps those that agree. [The host's part](compute/src/speculation.rs) decides which guesses get a row, which ones stay and how large the next pass is. It runs on every machine. [The device's part](compute/src/speculation/device.rs) joins it to the engine and the draft and needs Apple silicon. **No device has run it yet**, and nothing here is measured with the model.
 
 ## A cycle
 
@@ -15,7 +15,11 @@ A cycle checks several guesses of the draft in one pass of the target and keeps 
 
 The rows come in the order in which they were chosen, and a row always comes after the one it follows. `Tree::parents` is the list that the attention and the recurrent step take.
 
-[A generation](compute/src/speculation/cycle.rs) joins these calls with the device, which it reaches through the trait `Engine`. It starts the draft of the next cycle before it gives the caller the tokens of the last one, so the device works while the caller sends them. The next pass is encoded while the draft runs. At the end of a reply only the kept rows are committed. The tests use small models in place of the device. The real engine behind the trait is still missing.
+[A generation](compute/src/speculation/cycle.rs) joins these calls with the device, which it reaches through the trait `Engine`. It starts the draft of the next cycle before it gives the caller the tokens of the last one, so the device works while the caller sends them. The next pass is encoded while the draft runs. At the end of a reply only the kept rows are committed. The tests use small models in place of the device.
+
+[`Joined`](compute/src/speculation/device.rs) is that trait over the real engine and any `Guesser`. `DFlash` is the draft and `Nothing` gives plain steps. One command commits the kept rows and runs the draft. The draft reads rows of the pass that has ended and the commit writes keys and values, so the two run side by side. The engine encodes a pass when its rows are known and can send it to the device in parts, so `prepare` does nothing. `read_prompt` reads a prompt by plain steps, which is slow and only good enough for these measurements.
+
+The draft shares the output head with the engine, which stores it in the order of the dense products. The engine has to be loaded before the first run of the draft.
 
 ## The text follows the target
 
