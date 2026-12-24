@@ -11,11 +11,11 @@
 //!   and are not counted (0)
 //! - `--slots 6614,7244,7874`: sizes of the store
 //! - `--rows 1,2,4,8`: tokens of a pass, all accepted
-//! - `--half-lives 256,1024,4096`: tokens in which a use loses half its value
+//! - `--half-lives 128,256,1024`: tokens in which a use loses half its value
 //! - `--chunk 2048`: prompt tokens of a pass
 //! - `--branches FOLDER`: sequences that leave a session with rejected tokens
 
-use lwie_qwen4_metal::routing::store::{run, Outcome, Policy, Replay, DEPTHS, PARTS};
+use lwie_qwen4_metal::routing::store::{run, Outcome, Policy, Replay, DEPTHS, LEADS, PARTS};
 use lwie_qwen4_metal::routing::{covered, covering, distinct, ranked, read, recalled, repeated, uses, Session};
 use lwie_qwen4_metal::routing::{BLOCKS, EXPERTS, KEYS};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -182,8 +182,10 @@ fn parallel<T: Sync, R: Send>(cases: &[T], work: impl Fn(&T) -> R + Sync) -> Vec
 fn store(sessions: &[Session], options: &Options) {
     let mut policies = vec![("Optimum".to_string(), Policy::Optimum), ("Adaptive, as Splash".into(), Policy::Adaptive),
         ("Least recently used".into(), Policy::Recent)];
-    policies.extend(options.half_lives.iter()
-        .map(|&half_life| (format!("Frequency, half-life {half_life}"), Policy::Frequent(half_life))));
+    for &half_life in &options.half_lives {
+        policies.push((format!("Frequency, half-life {half_life}"), Policy::Frequent(half_life)));
+        policies.push((format!("Switching, half-life {half_life}"), Policy::Switching(half_life)));
+    }
     if options.earlier > 0 {
         let mut counts = vec![0; KEYS];
         for session in &sessions[..options.earlier] {
@@ -236,12 +238,23 @@ fn ahead(outcomes: &[(usize, usize, String, Outcome)]) {
                 format!("{:.3}", outcome.per_token(ahead.waits))]);
         }
     }
+
+    println!("\nReading only the likeliest one, and only if its score leads the ninth of its row by enough.\n");
+    header(&["Policy", "Rows", "Slots", "Lead at least", "Misses avoided", "Wrong reads per token", "Waiting blocks per token"]);
+    for (rows, slots, name, outcome) in outcomes {
+        for (ahead, least) in outcome.sure.iter().flatten().zip(LEADS) {
+            row([name.clone(), rows.to_string(), slots.to_string(), format!("{least:.2}"),
+                percent(ahead.right as f64 / outcome.misses.max(1) as f64),
+                format!("{:.3}", outcome.per_token(ahead.reads - ahead.right)),
+                format!("{:.3}", outcome.per_token(ahead.waits))]);
+        }
+    }
 }
 
 fn main() -> Result<(), Box<dyn Error>> {
     let mut options = Options {
         prompts: Vec::new(), earlier: 0, slots: vec![6614, 7244, 7874], rows: vec![1, 2, 4, 8],
-        half_lives: vec![256.0, 1024.0, 4096.0], chunk: 2048, branches: None,
+        half_lives: vec![128.0, 256.0, 1024.0], chunk: 2048, branches: None,
     };
     let mut sessions = Vec::new();
     let mut arguments = std::env::args().skip(1);
