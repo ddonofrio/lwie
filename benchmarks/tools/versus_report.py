@@ -48,6 +48,27 @@ def cycles(visit, engine):
     return None if None in counts else counts[1] - counts[0]
 
 
+def eighth(visit):
+    """Seconds from the request to the first eighth of the reply's text. The client keeps the length of every piece in both engines."""
+    pieces = visit.get("emissions") or []
+    goal, seen = sum(length for _, length in pieces) / 8, 0
+    for at, length in pieces:
+        seen += length
+        if seen >= goal:
+            return (at - visit["start_ns"]) / 1e9
+    return None
+
+
+def early_misses(visit, tokens=128):
+    """Experts that were missing in the passes that made the first tokens. Only LWIE reports its passes."""
+    seen = missing = 0
+    for one in visit.get("result", {}).get("passes") or []:
+        if seen >= tokens:
+            break
+        seen, missing = seen + len(one["kept"]), missing + one["missing"]
+    return missing if seen >= tokens else None
+
+
 def reasons(visit):
     """Whether the reply has reasoning. lwied streams it before </think>, and Splash in a field of its own."""
     return bool((visit["text"].partition("</think>")[0] if visit["engine"] == "lwie" else visit["reasoning"]).strip())
@@ -64,6 +85,8 @@ def facts(visit):
         "tokens": count,
         "seed": visit.get("result", {}).get("seed"),
         "experts_read": (visit.get("result", {}).get("experts") or {}).get("read"),
+        "eighth_s": eighth(visit),
+        "early_misses": early_misses(visit),
         "cycles": passes,
         "tokens_per_cycle": (count - 1) / passes if passes and count else None,
         "ms_per_cycle": 1e3 * (count - 1) / rate / passes if passes and rate else None,
@@ -375,8 +398,10 @@ ARMS = {"splash": "Splash", "lwie": "LWIE", "lwie-uses": "LWIE with the file"}
 STARTS = {  # The field, its heading, its digits, and whether more (1) or less (-1) is better
     "first_tok_s": ("First reply, tokens/s", 1, 1),
     "four_tok_s": ("Mean of the first four replies, tokens/s", 1, 1),
+    "first_eighth_s": ("First reply, to an eighth of its text, s", 2, -1),
     "first_request_s": ("First reply, whole request, s", 2, -1),
     "load_s": ("Load, s", 1, -1),
+    "first_misses": ("Experts missing for the first 128 tokens", 0, -1),
     "first_reads": ("Experts read during the first reply", 0, -1),
     "four_reads": ("Experts read during the first four replies", 0, -1),
 }
@@ -400,7 +425,7 @@ def starts(rows, processes):
     loads = {row["process"]: row.get("load_s") for row in processes}
     for process, own in visits.items():
         rates, reads = [row["tok_s"] for row in own], [row["experts_read"] for row in own]
-        values = {"first_tok_s": rates[0], "first_request_s": own[0]["request_s"], "load_s": loads.get(process), "first_reads": reads[0],
+        values = {"first_tok_s": rates[0], "first_request_s": own[0]["request_s"], "load_s": loads.get(process), "first_reads": reads[0], "first_eighth_s": own[0]["eighth_s"], "first_misses": own[0]["early_misses"],
                   "four_tok_s": statistics.mean(rates) if None not in rates else None, "four_reads": sum(reads) if None not in reads else None}
         for field, value in values.items():
             if value is not None:
@@ -474,6 +499,10 @@ def unseen(plan):
     return ["", f"The series is sized to show a lead of this many tokens/s: {leads}. A smaller true lead can print as \"no difference shown\", which does not mean that LWIE is not faster."]
 
 
+def fresh_note(found):
+    return " The table and the goal also hold the visits of new processes without the file of expert uses." if any(length_of(row) == "start" for row in found["counted"]) else ""
+
+
 def two_figures(found):
     if "start" not in found["plan"]["stages"]:
         return []
@@ -506,7 +535,10 @@ def start_part(found):
     text += ["The median over the processes, their range and their number:", "", *table(["Figure", *ARMS.values()], body), "",
              "The mean difference between neighbors, with its 95% interval by Student's t:", "",
              *table(["Figure", "With the file less without", "With the file less Splash", "Without the file less Splash"], gaps), "",
-             "The first reply of a process comes to all four prompts in turn, so its range is wide. The file decides which experts are in memory at the start. By design it changes no token."]
+             "Each figure of the first reply is taken over the four prompts together, and each prompt comes first in as many processes of every arm. The prompts differ, so the range is wide. "
+             "By the estimate of the protocol, a gain under about 9 tokens/s in the first reply, or 4.5 in the mean of four, can stay unseen. "
+             "`Load` runs from the start of the server until it takes requests. LWIE fills its store within it. "
+             "An eighth of the text is about 128 tokens. The file decides which experts are in memory at the start. By design it changes no token."]
     return text
 
 
@@ -606,13 +638,16 @@ def irregular(found):
         causes[(NAMES[row["engine"]], row["left_out"])] = causes.get((NAMES[row["engine"]], row["left_out"]), 0) + 1
     text += [f"- {count} visits of {engine} left out: {cause}." for (engine, cause), count in sorted(causes.items())] or ["- No visit is left out."]
     for engine, name in NAMES.items():
-        own = [row for row in found["counted"] if row["engine"] == engine]
+        own = [row for row in found["counted"] if row["engine"] == engine and length_of(row) != "start"]
         for field, words in (("short", "ended before the limit"), ("reasoning", "have no reasoning")):
             where = {}
             for row in own:
                 if row[field] == (field == "short"):
                     where[f"{row['series']} `{row['prompt']}`"] = where.get(f"{row['series']} `{row['prompt']}`", 0) + 1
             text.append(f"- {name}: {sum(where.values())} of {len(own)} replies {words}" + (f" ({', '.join(f'{cell} {count}' for cell, count in sorted(where.items()))})." if where else ".") + (" They count like the others." if where else ""))
+    fresh = [row for row in found["counted"] if length_of(row) == "start"]
+    if fresh:
+        text.append(f"- New processes, all arms, counted apart: {sum(row['short'] for row in fresh)} of {len(fresh)} replies ended before the limit and {sum(not row['reasoning'] for row in fresh)} have no reasoning.")
     return text
 
 
@@ -664,7 +699,7 @@ def write(found, title, warning=None):
         for metric in ("tok_s", "ttft_s", "tokens_per_cycle", "ms_per_cycle"):
             text += [f"**{METRICS[metric][0]}**", "", *comparison(depth, metric), ""]
     text += ["A long prompt slower than Splash's does not fail the version. The `code` row is the short prompt in the same processes.", "", "## Memory", "", *memory_table(found), "",
-             f"The ceiling is {found['plan']['memory_ceiling_bytes'] / 1e9:.2f} GB and holds for the highest visit.", "", "## Fidelity", "", *fidelity_part(found["fidelity"]), "",
+             f"The ceiling is {found['plan']['memory_ceiling_bytes'] / 1e9:.2f} GB and holds for the highest visit.{fresh_note(found)}", "", "## Fidelity", "", *fidelity_part(found["fidelity"]), "",
              *(["## LWIE with the file of expert uses", "", *start_part(found), ""] if "start" in found["plan"]["stages"] else []),
              "## The bets of the design", "", *bets_table(found["bets"]), "", "## Conditions", ""]
     text += conditions(found) if any(not row.get("adopted") for row in found["processes"]) else ["Not recorded."]

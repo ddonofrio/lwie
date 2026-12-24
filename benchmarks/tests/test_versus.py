@@ -136,6 +136,13 @@ class Records(unittest.TestCase):
             self.assertAlmostEqual(row["tokens_per_cycle"], 1023 / 512)
             self.assertAlmostEqual(row["ms_per_cycle"], 1023 / 512 / 100 * 1e3)
 
+    def test_the_start_of_a_reply_has_figures_of_its_own(self):
+        pieces = [[10**9 * (2 + place), 1] for place in range(16)]
+        row = versus_report.facts(visit("lwie", "p", start_ns=10**9, emissions=pieces, result={"passes": [stub_engines.PASS] * 100}))
+        self.assertEqual(row["eighth_s"], 2.0)  # The second of sixteen pieces
+        self.assertEqual(row["early_misses"], 64)  # Two tokens and one missing expert a pass
+        self.assertIsNone(versus_report.facts(visit("splash", "p"))["early_misses"])
+
     def test_swap_is_read_in_bytes(self):
         self.assertEqual(versus_report.swap_bytes("total = 2048.00M  used = 1.50M  free = 1.00M"), 3 << 19)
         self.assertEqual(versus_report.swap_bytes("used = 2.00G"), 2 << 30)

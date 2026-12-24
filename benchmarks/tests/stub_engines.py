@@ -22,7 +22,7 @@ from unittest import mock
 
 HERE = Path(__file__).resolve()
 RESULTS = HERE.parents[1] / "results"
-PASS = {"parents": [-1, 0, 0], "kept": [0, 2], "missing": 0}  # Two tokens a cycle
+PASS = {"parents": [-1, 0, 0], "kept": [0, 2], "missing": 1}  # Two tokens a cycle
 
 
 # The servers
