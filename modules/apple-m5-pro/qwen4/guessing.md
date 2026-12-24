@@ -56,6 +56,10 @@ The cost of a row is not even: the third row takes 2.5 ms, the eighth 0.5 and th
 | 0.12, 2 children | +1.3% | +1.1% | +2.3% | +1.9% |
 | 0.12, 3 children | +1.4% | +1.3% | +2.5% | +2.1% |
 
+A sibling brings fewer new experts than a deeper row. [Pricing it apart](row-price.md) gains 0.2% to 0.4% more when sampling and nothing visible at temperature 0.
+
+The loop now asks this of each row and learns the rate and one factor on the table from its own cycles. Its learned rate settles near 0.123 when sampling and 0.137 at temperature 0, above the best one. With 0.9 of the learned rate the gains over the old line are +1.3%, +0.9%, +2.5% and +2.2% in the order of the table, against +1.1%, +0.8%, +2.0% and +2.2% with all of it. Part 0.7 gives +1.1%, +0.2%, +1.8% and +0.7%, and a longer memory of 67 or 200 cycles changes nothing clear.
+
 ## Copied guesses
 
 A match is a run of at least three last tokens that occurred earlier. These replies have one in 2% to 13% of their cycles. Four sampled replies of 12,000 tokens have one at 9% to 18% of the first 1,024 positions, and at 28% to 45% after 8,192.
