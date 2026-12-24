@@ -221,7 +221,7 @@ mod device {
             TEXT.into_iter().chain(path(row).into_iter().map(|row| TOKENS[row])).chain(TEXT).collect()
         }).collect();
         let expected: Vec<_> = texts.iter().map(|text| expected(text)).collect();
-        for form in [Form::default(), Form { early: true, ..Form::default() },
+        for form in [Form::default(), Form { early: false, ..Form::default() },
                      Form { early: true, blocks: 1, ..Form::default() }, Form { patience: 0, ..Form::default() },
                      Form { host_step: true, ..Form::default() }, Form { apart: true, ..Form::default() }] {
             bench.engine.form = form;

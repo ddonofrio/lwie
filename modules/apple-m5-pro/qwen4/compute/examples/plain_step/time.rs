@@ -131,11 +131,13 @@ pub fn waits(engine: &mut Engine, texts: &[Vec<u32>], arguments: &[String]) -> R
         ("passes", Replay { rest: false, ..whole }),
         ("passes-free", Replay { waits: false, rest: false, ..whole }),
     ];
+    // The replay is one command, so the step beside it is one too.
+    engine.form = Form { early: false, ..Form::default() };
     let (mut session, mut spare) = (engine.session()?, engine.session()?);
     let (mut own, mut times, mut counts) = (Vec::new(), vec![Vec::new(); arms.len()], [(0, 0); 6]);
     for (index, &token) in text.iter().enumerate() {
         let stepped = engine.step(&mut session, token)?;
-        if index + steps < text.len() || stepped.reads > 0 || stepped.times.len() != 1 {
+        if index + steps < text.len() || stepped.reads > 0 {
             continue;
         }
         own.push((stepped.times[0].end - stepped.times[0].start) * 1e3);
@@ -165,12 +167,13 @@ pub fn run(engine: &mut Engine, texts: &[Vec<u32>], arguments: &[String]) -> Res
     let other = cases(texts, number(arguments, "--other", 2)?, arguments)?.text;
 
     let best = Form::default();
+    let one = Form { early: false, ..best };
     let forms = Turns {
         arms: vec![
-            ("one", best),
-            ("again", best),
-            ("early", Form { early: true, ..best }),
-            ("host-step", Form { host_step: true, ..best }),
+            ("one", one),
+            ("again", one),
+            ("early", best),
+            ("host-step", Form { host_step: true, ..one }),
         ],
         by_step: true,
     };

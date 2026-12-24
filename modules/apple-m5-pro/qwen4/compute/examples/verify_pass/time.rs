@@ -231,8 +231,8 @@ fn parts(engine: &mut Engine, text: &Text) -> io::Result<()> {
 }
 
 fn forms(engine: &mut Engine, text: &Text) -> io::Result<()> {
-    let one = Form::default();
-    let early = Form { early: true, ..one };
+    let one = Form { early: false, ..Form::default() };
+    let early = Form::default();
     let arms = [
         ("one", one),
         ("again", one),
@@ -259,6 +259,6 @@ fn forms(engine: &mut Engine, text: &Text) -> io::Result<()> {
             }
         }
     }
-    engine.form = one;
+    engine.form = early;
     Ok(())
 }
