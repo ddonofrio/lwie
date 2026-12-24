@@ -101,7 +101,6 @@ Add the note and its index entry with the change. Preserve previous decisions an
 - [Add the replay of Qwen4 expert routes, with Splash's own recycler as the control](2026-12-24-qwen4-routing.md)
 - [Bound the rows of the Qwen4 head offline, with tests against full scoring, and record how Splash selects tokens](2026-12-24-qwen4-head-bounds.md)
 - [Freeze the fidelity reference for Qwen4 and make its pass mark relative to Splash](2026-12-24-qwen4-fidelity-reference.md)
-- [Build the engine base of Qwen4](2026-12-24-qwen4-engine-base.md)
 - [Multiply the dense matrices of Qwen4 for 1 to 16 rows](2026-12-24-qwen4-dense-products.md)
 - [Report the expert routes of Qwen4: wide use, recency, and 36% fewer reads for one more GiB](2026-12-24-qwen4-routing-results.md)
 - [Build the Qwen4 expert store, with the replacement policies of the offline replay and a fast search for the switching one](2026-12-24-qwen4-expert-store.md)

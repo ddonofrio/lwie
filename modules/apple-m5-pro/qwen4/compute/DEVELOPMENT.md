@@ -64,6 +64,8 @@ The dense products have four checks. `dense` runs the choices of the module, `de
 
 The mixes have four in the same way: `mixes`, `mixes-registers`, `mixes-matrix`, and `mixes-unnormed`, whose kernels expect normed streams and which has to fail. Each covers both mixes of every block, the output mix, the stream weights, and a product that adds into the streams with those weights.
 
+`attention` runs a text through passes of 1 to 16 rows, some of them trees with wrong guesses. It takes at most 2,051 tokens in a sequence.
+
 To add a check, write a module in [the folder of the checks](examples/stage_check/checks/mod.rs) and list it in `CHECKS`.
 
 ## Time the dense products
@@ -83,7 +85,7 @@ cargo run --release --locked --example dense_time -- MODEL-00001-of-00002.gguf t
 
 ```sh
 cargo run --release --locked --example recurrent_step -- 100
-`attention` runs a text through passes of 1 to 16 rows, some of them trees with wrong guesses. It takes at most 2,051 tokens in a sequence.
+```
 
 ## Time the attention
 

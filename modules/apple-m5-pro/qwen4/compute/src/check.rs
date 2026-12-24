@@ -43,11 +43,10 @@ struct Row {
 impl Row {
     fn passed(&self) -> bool {
         let Difference { mean, largest } = self.difference;
-        self.values > 0 && match self.most {
+        self.values > 0 && self.same_bits != Some(false) && match self.most {
             None => largest <= self.limit,
             Some(most) => mean <= self.limit && largest <= most,
         }
-        self.values > 0 && self.same_bits != Some(false) && self.difference.largest <= self.limit
     }
 }
 
@@ -60,7 +59,7 @@ impl Report {
     /// and a limit of zero asks for equal values.
     pub fn compare(&mut self, name: impl Into<String>, limit: f64, expected: &[f32], found: &[f32]) {
         let difference = difference(expected, found);
-        self.0.push(Row { name: name.into(), values: expected.len(), limit, most: None, difference });
+        self.0.push(Row { name: name.into(), values: expected.len(), limit, most: None, difference, same_bits: None });
     }
 
     /// Compares an output of a kernel that rounds its input. It passes when the
@@ -68,8 +67,7 @@ impl Report {
     /// times that, which a value from a wrong place is.
     pub fn compare_rounded(&mut self, name: impl Into<String>, limit: f64, expected: &[f32], found: &[f32]) {
         let difference = difference(expected, found);
-        self.0.push(Row { name: name.into(), values: expected.len(), limit, most: Some(10.0 * limit), difference });
-        self.0.push(Row { name: name.into(), values: expected.len(), limit, difference, same_bits: None });
+        self.0.push(Row { name: name.into(), values: expected.len(), limit, most: Some(10.0 * limit), difference, same_bits: None });
     }
 
     /// Compares one output bit for bit, so zeros of another sign differ too.

@@ -287,8 +287,6 @@ impl Reference<'_> {
     pub fn mixer(&self, block: usize, input: &[f32], key_values: KeyValues) -> io::Result<Vec<f32>> {
         match &self.trunk.layers[block].mixer {
             Mixer::Recurrent(tensors) => Ok(self.recur(tensors, input)?.output),
-            Mixer::Attention(tensors) => Ok(self.attend_text(tensors, input, key_values)?.output),
-            Mixer::Recurrent(tensors) => self.recurrent(tensors, input),
             Mixer::Attention(tensors) => Ok(self.attend_text(tensors, input, key_values)?.0.output),
         }
     }
