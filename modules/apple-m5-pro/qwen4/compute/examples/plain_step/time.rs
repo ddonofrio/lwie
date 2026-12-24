@@ -1,6 +1,7 @@
 use super::run::number;
 use lwie_qwen4_metal::engine::{Engine, Form, Part, Replay, Stepped};
 use lwie_qwen4_metal::metal::Times;
+use lwie_qwen4_metal::recurrent::ROWS;
 use std::collections::BTreeMap;
 use std::error::Error;
 use std::io;
@@ -174,7 +175,15 @@ pub fn run(engine: &mut Engine, texts: &[Vec<u32>], arguments: &[String]) -> Res
         by_step: true,
     };
     // A session keeps the patience of its start.
-    let states = Turns { arms: vec![("one-state", best), ("again-state", best), ("state-every-step", Form { patience: 0, ..best })], by_step: false };
+    let states = Turns {
+        arms: vec![
+            ("one-state", best),
+            ("again-state", best),
+            ("state-every-step", Form { patience: 0, ..best }),
+            ("state-after-16", Form { patience: ROWS, ..best }),
+        ],
+        by_step: false,
+    };
     println!("case\tround\tarm\ttotal\tdevice\tempty\tencode\tfetch\treads\twaits\ttotal mean\tless total\tless device");
     for (case, text) in [("repeated", &repeated), ("text", &text), ("other", &other)] {
         // Brings the store to the state that every reading starts from.

@@ -5,7 +5,7 @@ use crate::decode::from_bf16;
 use crate::dense::Weights;
 use crate::dense_product::{prepare, DenseProducts, Rows, Shape, MOST_ROWS};
 use crate::embedding::{Embedding, ROW_BYTES};
-use crate::expert_step::{Chain, ExpertStep, Finished, Matrices, Mechanism, Operands, Options, Pass};
+use crate::expert_step::{Chain, Chaining, Conversion, ExpertStep, Finished, Matrices, Mechanism, Operands, Options, Pass};
 use crate::expert_store::{Counters, ExpertFiles, Reading, Recent, Slots};
 use crate::gguf::Tensor;
 use crate::metal::{Command, Device, Times, View};
@@ -35,14 +35,17 @@ pub struct Settings {
     /// every size of a pass. The number of rows then no longer chooses the
     /// arithmetic, which checks for equal results need. It is slower.
     pub registers: bool,
-    /// Also compiles the kernels that `Form::rounded` needs. Not with `registers`.
+    /// Also compiles the kernels that `Form::rounded` needs. Not with
+    /// `registers` or `head_registers`.
     pub rounded: bool,
+    /// The same for the product of the head alone, to tell its share of a difference.
+    pub head_registers: bool,
     pub experts: Options,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { keep: 20, captures: DRAFT_BLOCKS.to_vec(), registers: false, rounded: false, experts: Options::default() }
+        Self { keep: 20, captures: DRAFT_BLOCKS.to_vec(), registers: false, rounded: false, head_registers: false, experts: Options::default() }
     }
 }
 
@@ -81,8 +84,8 @@ pub struct Form {
     /// the first ones while the host encodes the others. Such a command is
     /// committed only once the n-gram rows are there. Zero leaves the rest in one.
     pub blocks: usize,
-    /// Kept rows that may wait before the recurrent state is written. A session
-    /// has the value of its start.
+    /// Kept rows that may wait before the recurrent state is written, at most
+    /// `recurrent::ROWS`. A session has the value of its start.
     pub patience: usize,
     /// Lets the host serve every block, on a device whose kernels could wait.
     pub host_step: bool,
@@ -94,7 +97,7 @@ pub struct Form {
 
 impl Default for Form {
     fn default() -> Self {
-        Self { early: false, blocks: 0, patience: recurrent::ROWS, host_step: false, rounded: Rounded::NEVER, apart: false }
+        Self { early: false, blocks: 0, patience: 4, host_step: false, rounded: Rounded::NEVER, apart: false }
     }
 }
 
@@ -193,6 +196,8 @@ struct Kernels {
     output_mix: MixWeights,
     head: Head,
     head_matrix: View,
+    /// The product of the head, when it is apart from the others.
+    head_product: Option<DenseProducts>,
     work: Work,
 }
 
@@ -263,7 +268,7 @@ impl Engine {
         if trunk.layers.len() <= NGRAM_BLOCK || settings.captures.iter().any(|&block| block + 1 >= trunk.layers.len()) {
             return Err(invalid("The model has too few blocks for the n-gram rows or the captured blocks".into()));
         }
-        if settings.registers && settings.rounded {
+        if settings.rounded && (settings.registers || settings.head_registers) {
             return Err(invalid("Rows in BF16 would make the size of a pass choose the arithmetic".into()));
         }
         let mut arranged = Vec::new();
@@ -277,7 +282,12 @@ impl Engine {
         arranged.extend([trunk.output_mix.down, trunk.output_mix.up, trunk.output]);
         // SAFETY: the caller's promise, and no tensor is named twice.
         unsafe { prepare(weights, &arranged)? };
-        let experts = Options { registers: settings.registers || settings.experts.registers, ..settings.experts.clone() };
+        let experts = if settings.registers {
+            // A chained block sums in another order, and only blocks without misses chain.
+            Options { registers: true, chaining: Chaining::Never, conversion: Conversion::First, ..settings.experts.clone() }
+        } else {
+            settings.experts.clone()
+        };
 
         Ok(Self {
             kernels: Kernels::new(device, weights, trunk, &settings)?,
@@ -715,6 +725,7 @@ impl Kernels {
             output_mix: MixWeights::new(weights, &trunk.output_mix)?,
             head: Head::new(device, head, MOST_ROWS)?,
             head_matrix: weights.view(trunk.output)?.clone(),
+            head_product: settings.head_registers.then(|| DenseProducts::alike(device, &shapes[..1])).transpose()?,
             work: Work {
                 tokens: rows(size_of::<u32>())?,
                 streams: rows(ROW_BYTES)?,
@@ -795,7 +806,7 @@ impl Kernels {
         }
         let last = self.pieces(rounded.head, count);
         self.mix(encoder, &last.mixes, &self.output_mix, hidden, count)?;
-        self.head.encode(encoder.command(), &last.products, &self.head_matrix, hidden, None, settings.keep, &work.best, count);
+        self.head.encode(encoder.command(), self.head_product.as_ref().unwrap_or(&last.products), &self.head_matrix, hidden, None, settings.keep, &work.best, count);
         if encoder.apart {
             encoder.parts.push(Part::Head);
         }

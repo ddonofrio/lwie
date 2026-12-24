@@ -56,7 +56,7 @@ mod device {
     use super::{PARENTS, TOKENS};
     use lwie_qwen4_metal::check::{difference, Report};
     use lwie_qwen4_metal::engine::{Engine, Form, Rounded, Session, Settings};
-    use lwie_qwen4_metal::expert_step::{Mechanism, Options};
+    use lwie_qwen4_metal::expert_step::{Chaining, Mechanism, Options};
     use lwie_qwen4_metal::recurrent::ROWS;
     use lwie_qwen4_metal::decode::{from_bf16, to_bf16};
     use lwie_qwen4_metal::metal::{Device, HARDWARE};
@@ -195,7 +195,9 @@ mod device {
             bench.engine.form = form;
             trees(&mut bench);
         }
-        bench.engine.form = Form::default();
+        // A block that misses an expert runs other kernels than one that chains, so
+        // only passes that never chain have equal bits whatever the store holds.
+        bench.engine = engine(&bench.device, &small, unchained(Options::default()));
         a_pass_of_one_row_is_a_plain_step(&mut bench);
         a_pass_that_keeps_nothing_leaves_no_trace(&mut bench);
         wrong_calls_are_refused(&mut bench);
@@ -214,6 +216,10 @@ mod device {
         chains(&mut bench, &text);
         trees(&mut bench);
         assert!(bench.failed.is_empty(), "{}", bench.failed.join("\n"));
+    }
+
+    fn unchained(experts: Options) -> Settings {
+        Settings { experts: Options { chaining: Chaining::Never, ..experts }, ..Settings::default() }
     }
 
     fn chains(bench: &mut Bench, text: &[u32]) {
@@ -377,8 +383,7 @@ mod device {
         for block in 0..BLOCKS {
             for patience in [0, ROWS] {
                 // The store of a new engine is empty, so its passes miss experts.
-                let settings = Settings { experts: Options { loses_at: Some(block), ..Options::default() }, ..Settings::default() };
-                let mut losing = engine(&bench.device, small, settings);
+                let mut losing = engine(&bench.device, small, unchained(Options { loses_at: Some(block), ..Options::default() }));
                 bench.engine.form.patience = patience;
                 losing.form.patience = patience;
                 let name = format!("block {block}, patience {patience}");
