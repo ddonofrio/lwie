@@ -32,6 +32,7 @@
 ## History
 
 - 2026-12-24 · Opened before any run on a device. The kernels ran on Linux as C++ with stand-ins for Metal, on a random draft of two layers with the real dimensions, against the scalar form. This checks the formulas and no property of the device. Of 35 rows of guesses near and past the end of the window, all had the same 16 candidates with the window in FP32, and 32 with the window in FP16. Without the second BF16 rows, 8 of 21 rows of another set had the same candidates. FP32 is the default until the device says what it costs.
+- 2026-12-24 · The head kernel now reads the order of the dense products, still before any run on a device. In the same emulation all 35 rows of guesses kept their candidates and their scores.
 
 ## Next step
 

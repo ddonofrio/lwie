@@ -5,6 +5,8 @@
 #[path = "fixtures/draft/mod.rs"]
 mod fixture;
 
+use lwie_qwen4_metal::decode::Format;
+use lwie_qwen4_metal::dense_product::arrange::arrange;
 use lwie_qwen4_metal::draft::pack::round_bf16;
 use lwie_qwen4_metal::draft::{Draft, Folder, Guesses, Request, Sizes, Tuning, Vocabulary, CANDIDATES, LEVELS, MOST_ROWS, SOURCE};
 use lwie_qwen4_metal::metal::{Device, View, HARDWARE};
@@ -69,6 +71,8 @@ fn setup() -> Option<Setup> {
     };
     // F16 of about 0.002 and 0.0001.
     let (embedding, head) = (blocks(176, &[0, 2], 0x1019), blocks(210, &[208], 0x068E));
+    // SAFETY: no command uses the head yet.
+    arrange(Format::Q6_K, WIDTH, unsafe { head.bytes_mut() }, 4).unwrap();
     let captures: Vec<f32> = (0..ROWS * TARGETS * WIDTH).map(|_| random.value()).collect();
     let captures = device.buffer_of(&captures).unwrap().whole();
     Some(Setup { folder: Folder::open(&files.0).unwrap(), device, embedding, head, captures, _files: files })

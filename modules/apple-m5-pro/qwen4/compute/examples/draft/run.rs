@@ -1,3 +1,5 @@
+use lwie_qwen4_metal::decode::Format;
+use lwie_qwen4_metal::dense_product::arrange::arrange;
 use lwie_qwen4_metal::draft::{
     Dispatch, Draft, Folder, Guesses, Request, Sizes, Tuning, Vocabulary, BLOCK, CANDIDATES, LEVELS, MOST_ROWS, WINDOW,
 };
@@ -55,6 +57,8 @@ pub fn main() -> Outcome<()> {
         head: tensor(&device, &directory, "output.weight")?,
         device,
     };
+    // SAFETY: no command uses the head yet.
+    arrange(Format::Q6_K, WIDTH as usize, unsafe { target.head.bytes_mut() }, 8)?;
     let folder = Folder::open(Path::new(folder))?;
     let texts = read_texts(&target.device, &folder, Path::new(texts), Path::new(captures), if output.is_some() { usize::MAX } else { 1 })?;
     match output {

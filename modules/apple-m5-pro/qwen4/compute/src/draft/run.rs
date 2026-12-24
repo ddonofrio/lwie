@@ -150,8 +150,9 @@ pub struct Draft {
 }
 
 impl Draft {
-    /// `embedding` is the target's `token_embd.weight` and `head` its
-    /// `output.weight`.
+    /// `embedding` is the target's `token_embd.weight` in the order of the file.
+    /// `head` is its `output.weight` in that of `dense_product::arrange`, which it
+    /// has to have before the first run.
     pub fn load(device: &Device, folder: &Folder, embedding: &View, head: &View, tuning: Tuning) -> io::Result<Self> {
         let sizes = Sizes::new(folder, tuning.cache_bits);
         let weights = Weights::load(device, folder, &sizes)?;

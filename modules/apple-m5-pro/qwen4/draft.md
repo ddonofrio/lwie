@@ -24,7 +24,7 @@ These are the reasons for the design. Each one that has an alternative is an arm
 - **Fewer dispatches.** A run of five layers has 62 dispatches in 54 steps that wait for each other. The norm before a part, the convolution after it and the sum with the stream are inside the product between them.
 - **4-bit matrices beside the matrix units.** Weights keep the rounding of Splash ([`GgufPreparation.cpp:254`](https://github.com/incoai/splash/blob/4250b8664936b2cfb21d556bea517c9dfe1961a8/runtime/model/GgufPreparation.cpp#L254)). A tile holds the codes of 32 outputs and 64 inputs, then their factors and offsets, so one product reads one span.
 - **Two BF16 rows for each FP32 row.** The matrix units take BF16 rows, and a run has eight rows where they take 16. The second eight carry what the first lost in the rounding.
-- **The head stays in the order of the file.** The draft and the target share one copy of it.
+- **One copy of the head.** The draft reads it in the [order of the dense products](dense-products.md), as the target does. The embedding keeps the order of the file.
 - **The best 16 without a sort.** Each group of 32 tokens keeps its best score. The 16 groups with the best ones hold the best 16 tokens.
 
 ## Memory
