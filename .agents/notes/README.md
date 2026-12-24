@@ -105,4 +105,5 @@ Add the note and its index entry with the change. Preserve previous decisions an
 - [Check each pull request once and cancel its older runs](2026-12-24-ci-single-run.md)
 - [Build the engine base of Qwen4 and its stage check](2026-12-24-qwen4-engine-base.md)
 - [Multiply the dense matrices of Qwen4 for 1 to 16 rows](2026-12-24-qwen4-dense-products.md)
+- [Build the n-gram stage of Qwen4](2026-12-24-qwen4-ngram.md)
 - [Turn the final rows of Qwen4 into tokens](2026-12-24-qwen4-head.md)
