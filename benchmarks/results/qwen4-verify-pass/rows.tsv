@@ -1,0 +1,65 @@
+kind	rows	order	total ms	device ms	experts per block	missing per pass
+tree	1	up	12.819	12.376	8.00	0.03
+tree	1	down	12.971	12.489	8.00	0
+tree	2	up	15.071	14.624	13.03	0.09
+tree	2	down	15.228	14.762	13.03	0
+tree	3	up	17.640	17.193	17.14	0.11
+tree	3	down	17.666	17.192	17.14	0
+tree	4	up	19.180	18.607	19.97	0.34
+tree	4	down	19.054	18.572	19.97	0
+tree	5	up	20.459	19.939	22.24	0.39
+tree	5	down	20.361	19.862	22.24	0
+tree	6	up	21.348	20.836	25.10	0.36
+tree	6	down	21.207	20.719	25.10	0
+tree	7	up	22.083	21.544	26.97	0.45
+tree	7	down	21.831	21.349	26.97	0
+tree	8	up	22.570	22.021	28.40	0.25
+tree	8	down	22.439	21.953	28.40	0
+tree	9	up	24.979	24.405	30.19	0.27
+tree	9	down	24.816	24.349	30.19	0
+tree	10	up	25.542	24.956	31.58	0.28
+tree	10	down	25.481	25.015	31.58	0
+tree	11	up	26.518	25.736	32.69	0.17
+tree	11	down	26.085	25.614	32.69	0
+tree	12	up	26.820	26.195	34.19	0.17
+tree	12	down	26.622	26.139	34.19	0
+tree	13	up	27.479	26.826	35.14	0.19
+tree	13	down	27.384	26.897	35.14	0
+tree	14	up	28.085	27.363	36.09	0.31
+tree	14	down	27.959	27.457	36.09	0
+tree	15	up	28.315	27.738	37.12	0.20
+tree	15	down	28.658	28.168	37.12	0
+tree	16	up	28.956	28.360	38.21	0.19
+tree	16	down	28.926	28.431	38.21	0
+copies	1	up	12.98			
+copies	1	down	12.91			
+copies	2	up	14.22			
+copies	2	down	14.21			
+copies	3	up	15.70			
+copies	3	down	15.70			
+copies	4	up	16.35			
+copies	4	down	16.33			
+copies	5	up	17.00			
+copies	5	down	17.04			
+copies	6	up	17.19			
+copies	6	down	17.20			
+copies	7	up	17.37			
+copies	7	down	17.35			
+copies	8	up	17.60			
+copies	8	down	17.56			
+copies	9	up	20.06			
+copies	9	down	20.07			
+copies	10	up	20.61			
+copies	10	down	20.65			
+copies	11	up	21.21			
+copies	11	down	21.13			
+copies	12	up	21.32			
+copies	12	down	21.31			
+copies	13	up	21.51			
+copies	13	down	21.51			
+copies	14	up	21.73			
+copies	14	down	21.72			
+copies	15	up	21.93			
+copies	15	down	21.92			
+copies	16	up	22.06			
+copies	16	down	22.08			
