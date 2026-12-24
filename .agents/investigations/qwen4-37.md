@@ -87,3 +87,5 @@ Two earlier runs had 16 and 32 readers only. For 4 tokens they gave 470 and 409,
 ## Next step
 
 Time the pass with block 0 in its own command, committed before the fetch, against one command that waits for the rows. Issues #87 and #88 do it. Check the share of rows found on a real long reply once the engine generates.
+
+When the Mac mini is free, replay the five texts with 16 and 24 MiB, which `texts` now includes: each 8 MiB less is room for about five experts. Repeat `reads` on another day before these times enter a comparison with Splash, because one run was slow without a known cause.
