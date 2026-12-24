@@ -53,7 +53,7 @@ mod device {
     use lwie_qwen4_metal::expert_step::{Mechanism, Options};
     use lwie_qwen4_metal::expert_store::{ExpertFiles, Reading, Recent, Slots, STAGED, STAGE_BYTES};
     use lwie_qwen4_metal::files::ModelFiles;
-    use lwie_qwen4_metal::metal::Device;
+    use lwie_qwen4_metal::metal::{Device, HARDWARE};
     use lwie_qwen4_metal::ngram::store::{Reads, RowStore};
     use lwie_qwen4_metal::memory::{extent_bytes, Parts, EXPERT_BYTES};
     use lwie_qwen4_metal::output::best_of;
@@ -245,6 +245,9 @@ mod device {
         read(&mut engine, &TEXT);
         let (mut session, mut spare) = (engine.session().unwrap(), engine.session().unwrap());
         let whole = Replay { waits: true, passes: true, rest: true };
+        // Another device never computes both products of an expert in one dispatch.
+        let passes = if device.name() == HARDWARE { 3 * BLOCKS } else { 2 * BLOCKS };
+        let rest = 3 * 12 + 15 + 12 - 3 * BLOCKS;
         for (position, &token) in TEXT.iter().enumerate() {
             let stepped = engine.step(&mut session, token).unwrap();
             assert!(engine.hidden() == hidden[position * WIDTH..][..WIDTH], "position {position} differs after a replay");
@@ -255,10 +258,10 @@ mod device {
                 let times = engine.replay(&session, &mut spare, replay).unwrap();
                 (times.dispatches, times.barriers > 0)
             };
-            assert_eq!(count(whole), (63, true));
-            assert_eq!(count(Replay { waits: false, ..whole }), (63, false));
-            assert_eq!(count(Replay { passes: false, ..whole }), (63 - 3 * BLOCKS, true));
-            assert_eq!(count(Replay { rest: false, ..whole }), (3 * BLOCKS, true));
+            assert_eq!(count(whole), (rest + passes, true));
+            assert_eq!(count(Replay { waits: false, ..whole }), (rest + passes, false));
+            assert_eq!(count(Replay { passes: false, ..whole }), (rest, true));
+            assert_eq!(count(Replay { rest: false, ..whole }), (passes, true));
         }
     }
 
