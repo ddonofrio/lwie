@@ -171,7 +171,9 @@ class Acceptance(unittest.TestCase):
     def test_a_gain_inside_the_noise_fails(self):
         found = judge(session({"splash": 100.0, "lwie": 100.3}, spread=6))
         self.assertIs(found["goals"]["Speed"][0], False)
-        self.assertIn("no difference shown", versus_report.write(found, "T"))
+        text = versus_report.write(found, "T")
+        self.assertIn("no difference shown", text)
+        self.assertIn("6 on `code-new`", text.partition("## ")[0])
 
     def test_too_few_visits_decide_nothing(self):
         self.assertIsNone(judge(session({"splash": 100, "lwie": 120}, visits=4))["goals"]["Speed"][0])

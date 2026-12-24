@@ -413,6 +413,14 @@ def noise(cells):
     return table(["Series and prompt", "Engine", "Medians of the processes, in order", "95% interval"], body)
 
 
+def unseen(plan):
+    """What "no difference shown" leaves open."""
+    if "extension" not in plan:
+        return []
+    leads = ", ".join(f"{lead} on `{prompt}`" for prompt, lead in plan["extension"]["smallest_lead_tok_s"].items())
+    return ["", f"The series is sized to show a lead of this many tokens/s: {leads}. A smaller true lead can print as \"no difference shown\", which does not mean that LWIE is not faster."]
+
+
 def paired_note(found):
     pairs = {cell["tok_s"]["difference"]["paired"] for part in ("main", "depth") for cell in found[part].values() if cell["tok_s"]["difference"]}
     if pairs == {True}:
@@ -546,6 +554,7 @@ def write(found, title, warning=None):
         text += [f"**{warning}**", ""]
     text += ["**The acceptance is not decided.**" if found["result"] is None else f"**The version {MARK[found['result']]} the acceptance.**", ""]
     text += table(["Goal", "Result", "What decided it"], [[goal, f"**{MARK[mark]}**", "<br>".join(notes)] for goal, (mark, notes) in found["goals"].items()])
+    text += unseen(found["plan"])
     text += ["", "## How to read the figures", "",
              "A cell gives the median over the visits, their range in parentheses and their number. A difference is the median of LWIE less that of Splash, with a 95% interval in parentheses.",
              "The interval holds that of a bootstrap over processes and then visits, and that of Student's t over the medians of the processes. " + paired_note(found) + "\"What it shows\" names an engine only if the interval leaves zero out. "
