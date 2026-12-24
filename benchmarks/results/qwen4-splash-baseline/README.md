@@ -2,6 +2,8 @@
 
 Measured on 24 December 2026 for [issue #42](https://github.com/ddonofrio/lwie/issues/42). Splash 1.9.1 ran with the maintainer's launch settings on a Mac mini with Apple M5 Pro and 24 GiB. The [investigation](../../../.agents/investigations/qwen4-10.md) holds the experiment record and the plan fixed before the main visits.
 
+> **Correction of 24 December 2026.** The version merged with [pull request 70](https://github.com/ddonofrio/lwie/pull/70) gave wrong figures for tokens per cycle and milliseconds per cycle. They were too high, by about a fifth in series L, because they divided by a counter of Splash that leaves some cycles out. This version [counts every cycle](#what-a-cycle-is). The rates, the memory and the times to the first token are unaffected.
+
 ## Result
 
 **The number to beat**, series L, 64 visits per prompt:
@@ -17,16 +19,16 @@ Splash's processes peak at 18.11 GB in a short request and at 19.03 GB in a requ
 
 ## Deviations and limits, read first
 
-1. **Every visit ran with the sampler active. Its cost is undetected and bounded.** During the reply the client reads the process footprints ten times a second and Splash's `/status` once a second. Under the baseline's plan, the [sampler check](#sampler) detected no cost, and up to 4.0 tokens/s (3.3%) stays compatible with it. An earlier check with a smaller expert store found 2.4 tokens/s less, 95% interval 0.6 to 4.3. The figures here are published as measured. Measure LWIE with the same client and the same sampler.
+1. **Every visit ran with the sampler active. Its cost is undetected and bounded.** During the reply the client reads the process footprints ten times a second and Splash's `/status` once a second. Under the baseline's plan, the [sampler check](#sampler) detected no cost, and up to 4.0 tokens/s stays compatible with it, 3.2% of the mean sampled rate. An earlier check with a smaller expert store found 2.4 tokens/s less, 95% interval 0.6 to 4.3. The figures here are published as measured. Measure LWIE with the same client and the same sampler.
 2. **The run count is 64, below what the formula asks.** The pilot's spread gave n = 119 to 8,607 per prompt and series. The ticket caps n at 64 until the instrument improves. The coordinating session decided on 24 December 2026 to stop at 64, before the main visits ran.
 3. **The noise budget of 0.4 tokens/s is missed.** The 95% intervals reach ±1.0 to ±1.6 tokens/s for three prompts of series L and ±4.6 for `code-new`. The [noise section](#noise) gives each one.
 4. **None of the improvements that the ticket names has a demonstrated benefit here:**
    - *Longer replies.* A reply twice as long takes as long as two replies and is worth about two of them while its parts vary independently. Split by characters, the times of the two halves correlate between −0.50 and 0.26 in seven of the eight cells and at 0.83 in `L code-new`, where a longer reply helps least. The negative values, in prose above all, leave room for some saving. Joining recorded replies in pairs [shows no gain](#noise). Real replies of 2,048 tokens remain unmeasured.
    - *Series G only.* Its spread exceeds that of series L in three of four prompts. All 64 texts of each prompt differ at temperature 0.
-   - *A quieter machine.* The Mac ran no other job, on mains power, with no thermal warning and level swap. Activity Monitor and the Claude app stayed open. The rate correlates with the tokens per cycle at 0.63 to 0.97, and those follow the text.
+   - *A quieter machine.* The Mac ran no other job, on mains power, with no thermal warning and level swap. Activity Monitor and the Claude app stayed open. The rate correlates with the tokens per cycle at 0.70 to 0.98, and those follow the text.
 5. **The mean of `L code-new` cannot resolve 2 tokens/s.** It mixes replies with and without reasoning, which run at different speeds.
 6. **The plan matches the expected one** in version, commit, context and expert store. One value differs: `context_bounds.disk` read 805,248 tokens in place of 1,048,576, because the disk had 18 GiB free. The active bound is still the requested 131,072.
-7. **The plan depends on free disk.** All nine baseline processes had at least 18.2 GiB free and planned 6,614 expert slots. Below about 14.2 GiB the same launch [plans 5,637](#free-disk-and-the-expert-store) and runs slower. Check the slot count before every comparison.
+7. **The plan depends on free disk.** All nine baseline processes had at least 18.2 GiB free and planned 6,614 expert slots. With 11.0 GiB the same launch [planned 5,637](#free-disk-and-the-expert-store) and ran slower. **The rule is to confirm 6,614 slots in the log of every start.** The limit of about 14.2 GiB is guidance.
 8. **The display slept during 13 of the 512 visits.** Eight ran above the median of their cell and five below. One is the fastest visit of G `code`. All of them count.
 
 ## Identities
@@ -66,18 +68,18 @@ The first command ran once in each of four fresh processes, `main-1` to `main-4`
 
 ## Speed
 
-Each cell gives the median and, in parentheses, the range over 64 visits. The rate divides N − 1 tokens by the time from the first to the last emission. The server's own `predicted_per_second` divides the same N − 1 by its own decode time and gives the same medians within 0.01 tokens/s. Accepted share is accepted over drafted tokens. Tokens per cycle count every token a verification cycle delivers.
+Each cell gives the median and, in parentheses, the range over 64 visits. The rate divides N − 1 tokens by the time from the first to the last emission. The server's own `predicted_per_second` divides the same N − 1 by its own decode time and gives the same medians within 0.01 tokens/s. Accepted share is accepted over drafted tokens. Tokens per cycle and ms per cycle count [every cycle](#what-a-cycle-is).
 
 | Series and prompt | Tokens/s | Accepted share, % | Tokens per cycle | ms per cycle | First token, s |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| L `code` | 112.20 (101.96–127.25) | 59.1 (47.0–75.3) | 3.08 (2.74–3.77) | 27.3 (25.8–30.8) | 0.572 (0.370–0.661) |
-| L `code-new` | 113.10 (101.55–158.98) | 66.5 (56.7–85.6) | 3.35 (2.98–5.40) | 30.2 (26.9–34.0) | 0.526 (0.490–0.659) |
-| L `prose` | 101.72 (95.07–107.53) | 39.0 (33.5–43.4) | 2.47 (2.32–2.60) | 24.2 (23.3–25.6) | 0.544 (0.489–0.644) |
-| L `prose-new` | 104.27 (99.49–110.96) | 48.1 (42.0–54.0) | 2.66 (2.47–2.90) | 25.4 (23.9–26.8) | 0.575 (0.498–0.702) |
-| G `code` | 123.32 (106.06–134.75) | 54.7 (39.3–63.5) | 2.97 (2.61–3.35) | 23.9 (22.7–29.6) | 0.415 (0.343–0.631) |
-| G `code-new` | 125.12 (114.81–146.97) | 67.9 (52.0–79.0) | 3.34 (2.79–4.43) | 26.9 (23.7–31.1) | 0.451 (0.347–0.630) |
-| G `prose` | 115.52 (105.23–121.42) | 29.1 (24.7–33.7) | 2.48 (2.35–2.60) | 21.4 (20.9–22.5) | 0.290 (0.238–0.644) |
-| G `prose-new` | 120.82 (112.28–131.59) | 40.3 (31.7–47.0) | 2.70 (2.52–2.92) | 22.2 (21.3–23.9) | 0.332 (0.257–0.665) |
+| L `code` | 112.20 (101.96–127.25) | 59.1 (47.0–75.3) | 2.49 (2.21–3.01) | 22.4 (21.4–24.4) | 0.572 (0.370–0.661) |
+| L `code-new` | 113.10 (101.55–158.98) | 66.5 (56.7–85.6) | 2.76 (2.36–5.37) | 24.5 (22.3–33.8) | 0.526 (0.490–0.659) |
+| L `prose` | 101.72 (95.07–107.53) | 39.0 (33.5–43.4) | 2.08 (1.92–2.19) | 20.4 (19.9–21.3) | 0.544 (0.489–0.644) |
+| L `prose-new` | 104.27 (99.49–110.96) | 48.1 (42.0–54.0) | 2.21 (2.04–2.36) | 21.2 (20.4–21.8) | 0.575 (0.498–0.702) |
+| G `code` | 123.32 (106.06–134.75) | 54.7 (39.3–63.5) | 2.90 (2.56–3.33) | 23.4 (22.2–29.5) | 0.415 (0.343–0.631) |
+| G `code-new` | 125.12 (114.81–146.97) | 67.9 (52.0–79.0) | 3.13 (2.67–4.28) | 25.2 (23.0–29.4) | 0.451 (0.347–0.630) |
+| G `prose` | 115.52 (105.23–121.42) | 29.1 (24.7–33.7) | 2.47 (2.30–2.60) | 21.4 (20.8–22.1) | 0.290 (0.238–0.644) |
+| G `prose-new` | 120.82 (112.28–131.59) | 40.3 (31.7–47.0) | 2.70 (2.52–2.92) | 22.2 (21.3–23.7) | 0.332 (0.257–0.665) |
 
 **Bound on the rate.** The rate is exact when every token arrives as its own piece. If the first piece held k tokens, it would read high by (k − 1)/1,023, in Splash's favour: about 0.2% for k = 3. Splash sends one piece per token, also when a cycle delivers several, so this bias is absent from most visits. The number of pieces equals the number of tokens in 428 of the 512 visits. 68 hold one piece fewer and 16 hold two to five fewer. Even if all the missing tokens belonged to the first or last piece, the rate would read high by at most 0.1% in the former and 0.6% in the latter, the highest value being in the reply of 364 tokens.
 
@@ -90,15 +92,49 @@ Each cell gives the median and, in parentheses, the range over 64 visits. The ra
 
 Three replies of series L ended before 1,024 tokens and count like the others: `code-new` at 914 and 364 tokens, `prose-new` at 979.
 
+### What a cycle is
+
+Splash gives two counts, and they differ.
+
+- **All cycles, used throughout this report.** The change of `scheduler.decode_batches` in `/status` over the visit.
+- **Drafting cycles.** `metrics.speculation.cycles` in the response counts only the cycles with at least one drafted token to verify (`runtime/engine/Engine.cpp:2135`). The version merged with pull request 70 divided by this one.
+
+The share of cycles that the second count leaves out:
+
+| Series | `code` | `code-new` | `prose` | `prose-new` |
+| --- | ---: | ---: | ---: | ---: |
+| L | 18.5% | 16.7% | 15.9% | 16.8% |
+| G | 1.8% | 5.9% | 0.5% | 0.3% |
+
+**Why some cycles verify no draft.** With streamed experts, Splash verifies a drafted token only when its estimated chance of acceptance reaches a floor, which follows the measured cost of a row (`runtime/model/StepCosts.cpp:490`, `runtime/metal/kernels/decode/sampling.metal:1889`). When every drafted token falls below it, the cycle verifies the anchor alone and yields one token. Series G drafts the most likely candidates. Series L draws them at random from the draft's probabilities, so an unlikely token is drawn more often, and its estimate is low (`runtime/metal/abi/Sampling.h`, `DraftTreeParams`). That reason is read from the source.
+
+**Checks of the count.** Each holds in every one of the 512 main visits, the 9 of series D and the 128 of the sampler checks:
+
+- The host steps of the expert store, 40 per cycle with one per block, give the same number of cycles.
+- The output tokens after the first, less the accepted ones, give the same number or one fewer.
+
+Splash's own `metrics.decode_cycle_ms` divided by the same count also gives the medians below within 0.01 ms.
+
+Outside support comes from the per-cycle log of Splash's `decode-profile`, recorded for [pull request 72](https://github.com/ddonofrio/lwie/pull/72) with the launch's sampling. It holds one reply of 512 cycles per prompt, with other texts than here. Its time is GPU time over the last 448 cycles.
+
+| Prompt | Cycles that verified the anchor alone | Mean tokens per cycle | Mean GPU ms per cycle | Series L here, medians |
+| --- | ---: | ---: | ---: | --- |
+| `code` | 17.4% | 2.47 | 22.66 | 2.49 and 22.36 ms |
+| `code-new` | 14.1% | 3.59 | 26.78 | 2.76 and 24.50 ms |
+| `prose` | 19.1% | 2.06 | 20.64 | 2.08 and 20.41 ms |
+| `prose-new` | 16.4% | 2.11 | 21.38 | 2.21 and 21.18 ms |
+
+Three prompts agree closely. `code-new` differs, and its text varies most: its visits here range from 2.36 to 5.37 tokens per cycle.
+
 ### After a long prompt
 
 Series D has three visits per length, one in each of three processes. Its short row is the `code` prompt in the same processes.
 
 | Input tokens | Tokens/s | Tokens per cycle | ms per cycle | First token, s | Prompt tokens/s |
 | ---: | ---: | ---: | ---: | ---: | ---: |
-| 49 | 128.2 (123.1–129.0) | 3.04 (2.94–3.09) | 23.9 (23.5–24.1) | 0.42 (0.36–0.45) | — |
-| 32,000 | 135.5 (131.5–138.2) | 3.69 (3.67–3.93) | 28.1 (27.1–28.5) | 12.56 (12.31–13.53) | 2,553 (2,370–2,605) |
-| 100,000 | 120.6 (119.0–122.3) | 3.55 (3.44–3.59) | 29.3 (28.9–29.5) | 40.82 (40.56–43.77) | 2,453 (2,288–2,469) |
+| 49 | 128.2 (123.1–129.0) | 3.04 (2.94–3.07) | 23.9 (23.5–24.0) | 0.42 (0.36–0.45) | — |
+| 32,000 | 135.5 (131.5–138.2) | 3.63 (3.59–3.90) | 27.3 (26.8–28.3) | 12.56 (12.31–13.53) | 2,553 (2,370–2,605) |
+| 100,000 | 120.6 (119.0–122.3) | 3.44 (3.42–3.53) | 28.8 (28.6–28.8) | 40.82 (40.56–43.77) | 2,453 (2,288–2,469) |
 
 The long prompts are LWIE source code followed by a question about it. Their text differs from the short prompt, so the rows compare whole requests and leave the cost of depth alone unmeasured.
 
@@ -144,20 +180,20 @@ Each median has two 95% intervals that respect the four processes: a bootstrap o
 
 ### Second target: time per cycle
 
-The rate is tokens per cycle over time per cycle. The second factor stands beside the rate as its own target, because it separates a faster cycle from a better draft. These figures come from the same recorded visits, with the intervals and the simulation above.
+The rate is tokens per cycle over time per cycle. The second factor stands beside the rate as its own target, because it separates a faster cycle from a better draft. These figures count [every cycle](#what-a-cycle-is) of the same recorded visits, with the intervals and the simulation above.
 
 | Series and prompt | Median ms per cycle | SD | Half-width | Detected at even odds | Same, for the rate | Detected at 80%, ms |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| L `code` | 27.33 | 1.03 | 0.28 | 0.40 ms, 1.4% | 2.0% | 0.5 |
-| L `code-new` | 30.24 | 1.75 | 1.95 | 2.76 ms, 9.1% | 5.8% | 3.6 |
-| L `prose` | 24.16 | 0.53 | 0.20 | 0.28 ms, 1.2% | 1.5% | 0.4 |
-| L `prose-new` | 25.45 | 0.59 | 0.38 | 0.54 ms, 2.1% | 1.4% | 0.7 |
-| G `code` | 23.86 | 0.96 | 0.43 | 0.61 ms, 2.6% | 2.6% | 0.8 |
-| G `code-new` | 26.86 | 1.65 | 0.54 | 0.76 ms, 2.8% | 3.7% | 1.0 |
-| G `prose` | 21.45 | 0.38 | 0.24 | 0.34 ms, 1.6% | 1.8% | 0.4 |
-| G `prose-new` | 22.21 | 0.45 | 0.21 | 0.30 ms, 1.3% | 3.3% | 0.4 |
+| L `code` | 22.36 | 0.63 | 0.40 | 0.56 ms, 2.5% | 2.0% | 0.7 |
+| L `code-new` | 24.50 | 2.53 | 1.79 | 2.52 ms, 10.3% | 5.8% | 3.3 |
+| L `prose` | 20.41 | 0.29 | 0.25 | 0.35 ms, 1.7% | 1.5% | 0.5 |
+| L `prose-new` | 21.18 | 0.34 | 0.21 | 0.30 ms, 1.4% | 1.4% | 0.4 |
+| G `code` | 23.40 | 0.97 | 0.52 | 0.73 ms, 3.1% | 2.6% | 1.0 |
+| G `code-new` | 25.15 | 1.38 | 0.46 | 0.65 ms, 2.6% | 3.7% | 0.9 |
+| G `prose` | 21.36 | 0.31 | 0.25 | 0.35 ms, 1.7% | 1.8% | 0.5 |
+| G `prose-new` | 22.20 | 0.43 | 0.16 | 0.23 ms, 1.0% | 3.3% | 0.3 |
 
-As a share of its median, time per cycle resolves a smaller difference than the rate in five cells, an equal one in G `code` and a larger one in L `code-new` and L `prose-new`. The gain is modest in most cells. Time per cycle depends on the rows verified per cycle, and so on the text and the draft. Compare it on the same prompts with tokens per cycle beside it. An engine that verifies more rows can have slower cycles and a higher rate.
+As a share of its median, time per cycle resolves a smaller difference than the rate in three cells of series G, an equal one in L `prose-new` and a larger one in the other four. In series L it is therefore no sharper than the rate, and its use is to explain a difference. Time per cycle depends on the rows verified per cycle, and so on the text and the draft. A cycle that verifies the anchor alone is short, so an engine must be compared with all its cycles counted. Compare it on the same prompts with tokens per cycle beside it. An engine that verifies more rows can have slower cycles and a higher rate.
 
 ### Sampler
 
@@ -168,26 +204,30 @@ Two checks of 24 December 2026 ran G `code`, each in one fresh process: a warm-u
 | Quantity | Median, sampler on | Median, off | Mean difference, on − off | 95% interval | Detected at even odds | Detected at 80% |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
 | Tokens/s | 123.20 | 124.46 | −0.89 | −3.97 to +2.19 | 3.1 | 4.3 |
-| ms per cycle | 23.55 | 23.64 | −0.07 | −0.37 to +0.23 | 0.3 | 0.4 |
+| ms per cycle | 23.14 | 23.36 | −0.16 | −0.48 to +0.17 | 0.3 | 0.5 |
 | First token, ms | 412 | 394 | +25 | −11 to +61 | 36 | 50 |
-| Tokens per cycle | 2.91 | 2.94 | −0.03 | −0.13 to +0.07 | 0.10 | 0.14 |
+| Tokens per cycle | 2.85 | 2.91 | −0.04 | −0.13 to +0.05 | 0.09 | 0.13 |
 
 **First check, 5,637 slots.**
 
 | Quantity | Median, sampler on | Median, off | Mean difference, on − off | 95% interval | Detected at even odds | Detected at 80% |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
 | Tokens/s | 104.90 | 106.92 | −2.45 | −4.31 to −0.58 | 1.9 | 2.6 |
-| ms per cycle | 27.35 | 27.40 | +0.11 | −0.48 to +0.70 | 0.6 | 0.8 |
+| ms per cycle | 25.80 | 26.06 | −0.10 | −0.58 to +0.38 | 0.5 | 0.7 |
 | First token, ms | 597 | 572 | +29 | +10 to +48 | 19 | 27 |
-| Tokens per cycle | 2.87 | 2.94 | −0.06 | −0.15 to +0.03 | 0.09 | 0.13 |
+| Tokens per cycle | 2.70 | 2.78 | −0.08 | −0.16 to +0.01 | 0.08 | 0.12 |
 
 The interval is Student's t over the 16 blocks of four visits. A bootstrap over blocks of the difference of medians gives −3.4 to +2.0 tokens/s in the repeat and −4.1 to −0.3 in the first check. The last column is 1.4 times the one before it, from a simulation with 16 blocks.
 
-**Reading.** By the rule fixed before the runs, the repeat detects no cost: the intervals of the rate and of the time per cycle both include zero. The largest costs compatible with it are 4.0 tokens/s (3.3%) and 0.23 ms per cycle (1.0%). The first check found a cost in the rate and none in the time per cycle. The two agree with each other, because the repeat's wider interval contains the first estimate of −2.45. A small cost therefore remains possible. The time per cycle, the primary quantity, shows none in either run.
+**Reading.** By the rule fixed before the runs, the repeat detects no cost: the intervals of the rate and of the time per cycle both include zero. The largest costs compatible with it are 4.0 tokens/s and 0.17 ms per cycle, 3.2% and 0.7% of the sampled means. By the same rule the first check found a cost, in the rate and not in the time per cycle. The two runs are compatible, because the repeat's wider interval contains the first estimate of −2.45. A small cost therefore remains possible.
 
-**What it means for the number to beat.** Without the sampler the repeat ran 0.8% faster, with an interval from 1.7% slower to 3.3% faster. If the same share held for the other cells, which is an assumption, the 112.2 tokens/s of L `code` would move by +0.9 (−1.9 to +3.7) and the 101.7 of L `prose` by +0.8 (−1.7 to +3.4). The data give no ground for a correction, and the published figures stay as measured. Running LWIE with the same client and sampler keeps that uncertainty out of the comparison as far as the sampler costs both engines the same.
+**Where the first check's difference lies.** All of it lies in the tokens per cycle, which were about 2.7% lower with the sampler, while the cycles were about 0.4% shorter. Neither part excludes zero by itself. The two arms decoded different texts: no request carried a seed, and all 64 replies are distinct in each run, at temperature 0. A chance difference between the texts of the arms is therefore a likely explanation. An effect of the sampler through the same quantity cannot be excluded, because Splash's choice of rows follows its measured cycle times (`runtime/model/Runtime.cpp:3693`, `runtime/model/StepCosts.cpp:532`). Drafted tokens per cycle show no established difference: −0.16 (−0.35 to +0.03) in the repeat and −0.11 (−0.25 to +0.03) in the first check. Tokens/s is the quantity that covers both paths, and the time per cycle covers one.
 
-**The repeat reproduces the baseline.** Its sampled visits have a median of 123.20 tokens/s and 23.55 ms per cycle. The 64 baseline visits of G `code` have 123.32 and 23.86.
+**First token.** Both runs lean to a small cost: +29 ms (10 to 48) in the first check, which excludes zero, and +25 ms (−11 to +61) in the repeat, which includes it.
+
+**What it means for the number to beat.** Without the sampler the repeat ran 0.8% faster, with an interval from 1.7% slower to 3.3% faster. The first check gives 2.4% (0.6% to 4.2%). The base of these shares is the sampled rate of each block: they are the mean over the 16 blocks of the unsampled rate over the sampled one, less 1. Against the mean sampled rate of the whole run, 124.04 and 105.55 tokens/s, the same differences are 0.7% and 2.3%. If the repeat's share held for the other cells, which is an assumption, the 112.2 tokens/s of L `code` would move by +0.9 (−1.9 to +3.7) and the 101.7 of L `prose` by +0.8 (−1.7 to +3.4). The data give no ground for a correction, and the published figures stay as measured. Running LWIE with the same client and sampler keeps that uncertainty out of the comparison as far as the sampler costs both engines the same.
+
+**The repeat reproduces the baseline.** Its sampled visits have a median of 123.20 tokens/s and 23.14 ms per cycle. The 64 baseline visits of G `code` have 123.32 and 23.40.
 
 | Condition | First check | Repeat |
 | --- | --- | --- |
@@ -218,7 +258,9 @@ The 977 missing slots of 1,703,936 bytes are exactly the difference in `target_w
 
 **The repeat tested the explanation.** The rule read from the source predicted that the same launch with room on the disk would plan 6,614 slots again. It did, before the first visit. G `code` then ran at 123.2 tokens/s in place of 104.9, sampler on in both. That is one process per state, two hours apart, so the size of the slowdown is indicative.
 
-By the source, the least free disk for this launch is 10 GiB + 4 × 1,115,160,576 = 15,198,060,544 bytes, or 14.15 GiB. This is a derivation, and no run at that limit has tested it.
+By the source, the least free disk for this launch is 10 GiB + 4 × 1,115,160,576 = 15,198,060,544 bytes, or 14.15 GiB. This is a derivation, and no run at that limit has tested it. It is guidance, and the slot count in the log of each start is the rule.
+
+Idle caches do not enter this figure for this launch. The room is the free bytes plus the bytes that the caller says are held (`runtime/engine/DiskSpace.cpp:52`). The start tests the volume of the temporary directory with nothing held (`runtime/engine/RuntimeResources.mm:235-236`). It adds the idle caches of the cache root only under `--persistent-cache` (`runtime/engine/RuntimeResources.mm:237-241`), which `serve.sh` leaves out.
 
 ## Evidence
 
@@ -234,7 +276,8 @@ The raw data stay on the maintainer's Mac in `/Users/diego/code/lwie/.build/qwen
 | `issue-49/visits.jsonl` | Four long replies of 12,000 tokens for [issue #49](https://github.com/ddonofrio/lwie/issues/49), kept out of every figure here |
 | `prompts.json`, `prompts/` | Frozen prompts with token counts and digests |
 | `main-1/` and the other process folders | Server log, command lines, first `/status` and host state |
-| `analysis.py`, `analysis_memory.py`, `analysis_review.py`, `analysis_sampler.py`, `analysis_sampler_2.py` | Scripts behind the intervals, the memory table, the time per cycle, joined replies and detection, and the two sampler checks |
+| `analysis_cycles.py` | Script behind every per-cycle figure, with both counts, and the checks of the count |
+| `analysis.py`, `analysis_memory.py`, `analysis_review.py`, `analysis_sampler.py`, `analysis_sampler_2.py` | Scripts behind the intervals, the memory table, joined replies and detection, and the two sampler checks. Their per-cycle figures use the drafting cycles and are superseded |
 
 Each line of a `.jsonl` file is one visit. `request_body` holds the exact request, `text` the raw answer, `reasoning` the raw reasoning and `emissions` the time and length of each piece. `before` and `after` hold the full `/status` and the host state. `usage`, `timings`, `metrics` and `finish` come from the response. A warm-up has `"round": "warm-up"`. The client now adds `sampler`, true or false. The baseline visits predate the field and all ran with it.
 
