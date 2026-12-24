@@ -21,6 +21,7 @@ pub const EXPERT_BYTES: u64 = 1_703_936;
 pub const ALL_EXPERTS: u64 = LAYERS as u64 * EXPERTS;
 /// The largest store that stayed for ten minutes with swap level on the Mac mini,
 /// beside no keys and values. Swap grew while larger ones were filled (QWEN4-30).
+/// Issue 108 is to lift this.
 pub const MOST_SLOTS: u64 = 8866;
 /// A prompt goes through all the experts of a block, so the store never holds fewer.
 pub const FEWEST_SLOTS: u64 = EXPERTS;
