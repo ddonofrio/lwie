@@ -6,6 +6,7 @@ This module is in development and generates no text yet. It loads the dense weig
 
 - [Compute library](compute/README.md) · Reader, binder, memory plan, device layer, scalar decoders and the [scalar reference](compute/REFERENCE.md) of the trunk and the prediction block
 - [Expert routing](routing.md) · How widely the experts are used, and what a store with fewer slots than experts reads
+- [The expert store](expert-store.md) · How the engine holds the experts in memory and reads a missing one
 - [The output head](head.md) · How Splash selects the best tokens, and the bounds under study
 - [Native module](plugin/README.md) · Entry point for the SDK
 - [The prompt Splash feeds the model](prompt.md) · Template, reasoning, stop tokens and tokenizer, with [reference prompts](fixtures/prompts.json)

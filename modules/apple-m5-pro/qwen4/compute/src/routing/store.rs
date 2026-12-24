@@ -7,6 +7,7 @@
 //! its content from one session to the next.
 
 use super::{Session, BLOCKS, EXPERTS, KEYS, USED};
+use crate::expert_store::Replacement;
 use std::collections::BTreeSet;
 
 /// Read-ahead depths reported: how many absent experts a block reads for the next one.
@@ -167,14 +168,15 @@ impl Outcome {
     }
 }
 
-/// Runs a policy over a replay. A load may need no more experts than `slots`.
-pub fn run(replay: &Replay, sessions: &[Session], policy: &Policy, slots: usize) -> Outcome {
-    assert!(slots >= replay.widest(), "{slots} slots cannot hold a load of {} experts", replay.widest());
+/// The rule of a policy for an empty store. `Fixed` reads an absent expert at
+/// every load and never gives it a slot, so it runs in a replay only. `Optimum`
+/// reads the future from `replay`, which the others do not use.
+pub fn replacement(policy: &Policy, slots: usize, replay: &Replay) -> Box<dyn Replacement> {
     let frequent = |half_life: f64| {
         assert!(half_life > 0.0, "a half-life is a positive number of tokens");
         Ordered::new(slots, Rank::Frequent { half_life, scores: vec![None; KEYS] })
     };
-    let mut store: Box<dyn Store> = match policy {
+    match policy {
         Policy::Adaptive => Box::new(Adaptive::new(slots)),
         Policy::Recent => Box::new(Ordered::new(slots, Rank::Recent)),
         Policy::Frequent(half_life) => Box::new(frequent(*half_life)),
@@ -189,7 +191,13 @@ pub fn run(replay: &Replay, sessions: &[Session], policy: &Policy, slots: usize)
             Box::new(Fixed { held })
         }
         Policy::Optimum => Box::new(Ordered::new(slots, Rank::Future(replay.next()))),
-    };
+    }
+}
+
+/// Runs a policy over a replay. A load may need no more experts than `slots`.
+pub fn run(replay: &Replay, sessions: &[Session], policy: &Policy, slots: usize) -> Outcome {
+    assert!(slots >= replay.widest(), "{slots} slots cannot hold a load of {} experts", replay.widest());
+    let mut store = replacement(policy, slots, replay);
     let predicted = sessions.iter().all(|session| session.predictions.is_some());
     let mut outcome = Outcome {
         parts: vec![(0, 0); sessions.len() * PARTS],
@@ -197,7 +205,7 @@ pub fn run(replay: &Replay, sessions: &[Session], policy: &Policy, slots: usize)
         sure: predicted.then(Default::default),
         ..Outcome::default()
     };
-    let mut missed = Vec::new();
+    let (mut missed, mut evicted) = (Vec::new(), Vec::new());
     for (index, load) in replay.loads.iter().enumerate() {
         let session = &sessions[load.session];
         let mut candidates = Vec::new();
@@ -207,7 +215,8 @@ pub fn run(replay: &Replay, sessions: &[Session], policy: &Policy, slots: usize)
             candidates.retain(|&(key, _)| !store.holds(key));
         }
         missed.clear();
-        store.load(index, load, &replay.uses[load.uses.clone()], &mut missed);
+        evicted.clear();
+        store.load(index, load, &replay.uses[load.uses.clone()], &mut missed, &mut evicted);
         if !load.counted {
             outcome.other_reads += missed.len() as u64;
             continue;
@@ -262,23 +271,23 @@ fn ranking(session: &Session, load: &Load) -> Vec<(u32, f32)> {
     sums.into_iter().map(|(key, _, lead)| (key, lead)).collect()
 }
 
-trait Store {
-    fn holds(&self, key: u32) -> bool;
-    /// Puts every expert of the load in a slot and names those it had to read.
-    fn load(&mut self, index: usize, load: &Load, uses: &[Use], missed: &mut Vec<u32>);
-}
-
 struct Fixed {
     held: Vec<bool>,
 }
 
-impl Store for Fixed {
+impl Replacement for Fixed {
     fn holds(&self, key: u32) -> bool {
         self.held[key as usize]
     }
 
-    fn load(&mut self, _: usize, _: &Load, uses: &[Use], missed: &mut Vec<u32>) {
+    fn load(&mut self, _: usize, _: &Load, uses: &[Use], missed: &mut Vec<u32>, _: &mut Vec<u32>) {
         missed.extend(uses.iter().map(|one| one.key).filter(|&key| !self.holds(key)));
+    }
+
+    fn fill(&mut self, _: &[u32]) {}
+
+    fn resize(&mut self, _: usize, _: &mut Vec<u32>) {
+        unreachable!("a fixed set runs in a replay only");
     }
 }
 
@@ -304,20 +313,40 @@ impl Ordered {
     }
 }
 
-impl Store for Ordered {
+impl Replacement for Ordered {
     fn holds(&self, key: u32) -> bool {
         self.held[key as usize].is_some()
     }
 
-    fn load(&mut self, index: usize, load: &Load, uses: &[Use], missed: &mut Vec<u32>) {
-        self.follow(index, load, uses, missed, None);
+    fn load(&mut self, index: usize, load: &Load, uses: &[Use], missed: &mut Vec<u32>, evicted: &mut Vec<u32>) {
+        self.follow(index, load, uses, missed, evicted, None);
+    }
+
+    /// With the lowest rank, so any used expert outranks them.
+    fn fill(&mut self, keys: &[u32]) {
+        for &key in keys {
+            self.held[key as usize] = Some(0);
+            self.order.insert((0, key));
+        }
+    }
+
+    fn resize(&mut self, slots: usize, evicted: &mut Vec<u32>) {
+        self.slots = slots;
+        while self.order.len() > slots {
+            let (_, key) = self.order.pop_first().expect("the order is longer than the slots");
+            self.held[key as usize] = None;
+            evicted.push(key);
+        }
     }
 }
 
 impl Ordered {
     /// A load that evicts no expert that `kept` holds. `kept` has as many
     /// slots and the experts of this load.
-    fn follow(&mut self, index: usize, load: &Load, uses: &[Use], missed: &mut Vec<u32>, kept: Option<&Ordered>) {
+    fn follow(
+        &mut self, index: usize, load: &Load, uses: &[Use],
+        missed: &mut Vec<u32>, evicted: &mut Vec<u32>, kept: Option<&Ordered>,
+    ) {
         // The experts of the load leave the order, so none of them can be evicted.
         for one in uses {
             match self.held[one.key as usize] {
@@ -331,10 +360,11 @@ impl Ordered {
             let leaving = *leaving.expect("the load fits in the slots");
             self.order.remove(&leaving);
             self.held[leaving.1 as usize] = None;
+            evicted.push(leaving.1);
         }
         for (at, one) in uses.iter().enumerate() {
             let rank = match &mut self.rank {
-                Rank::Recent => index as u64,
+                Rank::Recent => index as u64 + 1,
                 Rank::Future(next) => NEVER - next[load.uses.start + at],
                 Rank::Frequent { half_life, scores } => {
                     let new = load.clock as f64 / *half_life + f64::from(one.rows).log2();
@@ -342,7 +372,8 @@ impl Ordered {
                     let sum = score.map_or(new, |old| old.max(new) + (-(old - new).abs()).exp2().ln_1p() / std::f64::consts::LN_2);
                     *score = Some(sum);
                     // Scores are never negative, so their bits sort as they do.
-                    sum.to_bits()
+                    // Zero is for the experts that nothing has used.
+                    sum.to_bits() + 1
                 }
             };
             self.held[one.key as usize] = Some(rank);
@@ -359,20 +390,30 @@ struct Switching {
     store: Ordered,
 }
 
-impl Store for Switching {
+impl Replacement for Switching {
     fn holds(&self, key: u32) -> bool {
         self.store.holds(key)
     }
 
-    fn load(&mut self, index: usize, load: &Load, uses: &[Use], missed: &mut Vec<u32>) {
+    fn load(&mut self, index: usize, load: &Load, uses: &[Use], missed: &mut Vec<u32>, evicted: &mut Vec<u32>) {
         let fade = (-(load.rows as f64) / BLOCKS as f64 / WINDOW).exp2();
         for (side, misses) in self.sides.iter_mut().zip(&mut self.misses) {
             let mut missed = Vec::new();
-            side.load(index, load, uses, &mut missed);
+            side.load(index, load, uses, &mut missed, &mut Vec::new());
             *misses = *misses * fade + missed.len() as f64;
         }
         let better = &self.sides[usize::from(self.misses[1] < self.misses[0])];
-        self.store.follow(index, load, uses, missed, Some(better));
+        self.store.follow(index, load, uses, missed, evicted, Some(better));
+    }
+
+    fn fill(&mut self, keys: &[u32]) {
+        self.sides.iter_mut().for_each(|side| side.fill(keys));
+        self.store.fill(keys);
+    }
+
+    fn resize(&mut self, slots: usize, evicted: &mut Vec<u32>) {
+        self.sides.iter_mut().for_each(|side| side.resize(slots, &mut Vec::new()));
+        self.store.resize(slots, evicted);
     }
 }
 
@@ -413,13 +454,15 @@ struct Adaptive {
     target: usize,
     entries: Vec<Entry>,
     lists: [List; 4],
+    /// The experts that gave up their slots in the current call.
+    evicted: Vec<u32>,
 }
 
 impl Adaptive {
     fn new(slots: usize) -> Self {
         let entry = Entry { list: NOWHERE, before: NONE, after: NONE, load: usize::MAX, scan: false };
         let list = List { oldest: NONE, newest: NONE, count: 0 };
-        Self { slots, target: 0, entries: vec![entry; KEYS], lists: [list; 4] }
+        Self { slots, target: 0, entries: vec![entry; KEYS], lists: [list; 4], evicted: Vec::new() }
     }
 
     fn count(&self, list: usize) -> usize {
@@ -468,6 +511,7 @@ impl Adaptive {
     fn evict(&mut self, key: u32, trace: bool) {
         let Entry { list, scan, .. } = self.entries[key as usize];
         self.remove(key);
+        self.evicted.push(key);
         if trace && !scan {
             self.insert(key, if list == ONCE { ONCE_GONE } else { AGAIN_GONE }, false);
         }
@@ -531,12 +575,12 @@ impl Adaptive {
     }
 }
 
-impl Store for Adaptive {
+impl Replacement for Adaptive {
     fn holds(&self, key: u32) -> bool {
         self.entries[key as usize].list <= AGAIN
     }
 
-    fn load(&mut self, index: usize, load: &Load, uses: &[Use], missed: &mut Vec<u32>) {
+    fn load(&mut self, index: usize, load: &Load, uses: &[Use], missed: &mut Vec<u32>, evicted: &mut Vec<u32>) {
         let scan = load.scan();
         for one in uses {
             if !self.holds(one.key) {
@@ -553,5 +597,31 @@ impl Store for Adaptive {
         for &key in missed.iter() {
             self.claim(key, index, scan);
         }
+        evicted.append(&mut self.evicted);
+    }
+
+    /// As a scan brings them: another load takes their slots first.
+    fn fill(&mut self, keys: &[u32]) {
+        for &key in keys.iter().rev() {
+            self.entries[key as usize].scan = true;
+            self.insert(key, ONCE, true);
+        }
+    }
+
+    fn resize(&mut self, slots: usize, evicted: &mut Vec<u32>) {
+        const NO_LOAD: usize = usize::MAX - 1;
+        self.slots = slots;
+        self.target = self.target.min(slots);
+        while self.count(ONCE) + self.count(AGAIN) > slots {
+            self.replace(NO_LOAD, false);
+        }
+        // The lists keep the limits that a claim relies on.
+        while self.count(ONCE) + self.count(ONCE_GONE) > slots && self.count(ONCE_GONE) > 0 {
+            self.drop_oldest(ONCE_GONE);
+        }
+        while self.lists.iter().map(|list| list.count).sum::<usize>() > 2 * slots && self.count(AGAIN_GONE) > 0 {
+            self.drop_oldest(AGAIN_GONE);
+        }
+        evicted.append(&mut self.evicted);
     }
 }

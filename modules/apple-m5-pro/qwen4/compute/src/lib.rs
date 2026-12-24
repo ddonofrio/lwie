@@ -10,6 +10,7 @@ pub mod dense;
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 pub mod embedding;
 pub mod expert;
+pub mod expert_store;
 pub mod files;
 pub mod gguf;
 pub mod head;
