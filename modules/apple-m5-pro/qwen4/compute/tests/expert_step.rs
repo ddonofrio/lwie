@@ -290,10 +290,14 @@ fn the_step_agrees_with_the_reference_and_survives_a_failed_read() {
                 let label = format!("a pass lost at block {lost_at}, {chaining:?}, {} rows", case.rows);
                 let (lost, _) = bench.run(&mut step, &mut store, case, Mechanism::Spin).unwrap();
                 assert!(lost.stalled, "{label}");
+                let mut before = None;
                 for mechanism in [Mechanism::HostStep, Mechanism::Spin] {
                     let (again, streams) = bench.run(&mut step, &mut store, case, mechanism).unwrap();
                     assert!(!again.stalled, "{label}, {mechanism:?}");
                     bench.check(&step, &BLOCKS, case, &streams, &format!("{label}, again with {mechanism:?}"));
+                    // The first of them reads what the lost pass did not keep.
+                    let found = bits(case, &streams);
+                    assert!(chaining == Chaining::Resident || *before.get_or_insert(found.clone()) == found, "{label}: other bits");
                 }
             }
         }
