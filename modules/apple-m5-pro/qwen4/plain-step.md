@@ -32,7 +32,7 @@ A kernel that waits too long for an expert gives up, and what the pass computed 
 
 Two runs of a text give the same bits, whichever experts they miss, because the [expert step](expert-store.md#the-expert-step) sums a missing expert as one in memory. Another `patience` changes the last bits, and with them can swap a near-tie.
 
-The test on the small model holds a token to the reference up to the block where rounding swaps two of its experts, and it holds the swap to scores that differ by at most 0.01. Two of its 14 tokens have one, at differences of 0.0017 and 0.0006.
+The test on the small model holds a token to the reference up to the block where rounding swaps two of its experts, and it holds the swap to scores that differ by at most 0.01. Two of its 14 tokens have one, at differences of 0.0017 and 0.0006. A reference that takes the same experts as the device there agrees with it: the relative error of the rows after block 2 falls from 0.17 and 0.29 to 0.0045 and 0.0092.
 
 ## What a session keeps
 

@@ -1,5 +1,7 @@
 //! The plain step on a small made model.
 
+#[path = "fixtures/expected.rs"]
+mod expected;
 #[path = "fixtures/small.rs"]
 mod small;
 
@@ -45,7 +47,7 @@ fn the_small_model_has_rows_of_a_usual_size() {
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 mod device {
     use super::*;
-    use lwie_qwen4_metal::check::Report;
+    use expected::{Expected, Found};
     use lwie_qwen4_metal::dense::{Layout, Weights};
     use lwie_qwen4_metal::engine::{state_bytes, Engine, Form, Part, Replay, Session, Settings};
     use lwie_qwen4_metal::expert_step::{Mechanism, Options};
@@ -55,17 +57,10 @@ mod device {
     use lwie_qwen4_metal::ngram::store::{Reads, RowStore};
     use lwie_qwen4_metal::memory::{extent_bytes, Parts, EXPERT_BYTES};
     use lwie_qwen4_metal::output::best_of;
-    use lwie_qwen4_metal::reference::{Reference, Run, Stage};
 
     const WIDTH: usize = 2048;
     const SLOTS: usize = 256;
-    /// The experts round their rows to BF16, and the error goes through the
-    /// blocks after them.
-    const LIMIT: f64 = 1e-2;
-    /// That error can swap two experts whose router scores are this close, and the
-    /// row after them is then another. Scores of chosen experts are 0.1 to 1.5.
-    const TIE: f32 = 1e-2;
-    /// The most tokens of the text that may have such a swap. The Linux emulation has 2.
+    /// The most tokens of the text that may have a swap of two experts. The Linux emulation has 2.
     const SWAPS: usize = 3;
 
     fn engine(device: &Device, small: &Small, experts: Options) -> Engine {
@@ -135,86 +130,20 @@ mod device {
         Read { rows, repeated, experts }
     }
 
-    /// What the reference gives for the text.
-    struct Expected<'a> {
-        reference: Reference<'a>,
-        run: Run,
-        scores: Vec<f32>,
-        /// For each block, the rows that its router reads.
-        inputs: Vec<Vec<f32>>,
-    }
-
-    impl<'a> Expected<'a> {
-        fn new(small: &'a Small) -> Self {
-            let reference = small.reference();
-            let run = reference.run(&TEXT, KeyValues::Int8, &CAPTURES).unwrap();
-            let scores = reference.logits(&run.hidden).unwrap();
-            let mut inputs = Vec::new();
-            let keep = |stage: Stage<'_>| {
-                if let Stage::ExpertMix { mixed, .. } = stage {
-                    inputs.push(mixed.output.clone());
-                }
-                Ok(())
-            };
-            reference.walk(&TEXT, KeyValues::Int8, keep).unwrap();
-            Self { reference, run, scores, inputs }
-        }
-
-        /// The first block where a token has other experts than in the reference, or
-        /// `BLOCKS`, and how far apart the scores of the swapped experts are.
-        fn swap(&self, found: &Read, token: usize) -> (usize, f32) {
-            for block in 0..BLOCKS {
-                let count = self.run.experts[block].len() / TEXT.len();
-                let own = |experts: &[u32]| experts[token * count..][..count].to_vec();
-                let (expected, found) = (own(&self.run.experts[block]), own(&found.experts[block]));
-                let input = &self.inputs[block][token * WIDTH..][..WIDTH];
-                let (order, scores) = self.reference.best_experts(block, input, 256).unwrap();
-                let score = |expert: &u32| scores[order.iter().position(|one| one == expert).unwrap()];
-                let lost = expected.iter().filter(|one| !found.contains(one)).map(score).reduce(f32::max);
-                let won = found.iter().filter(|one| !expected.contains(one)).map(score).reduce(f32::min);
-                if let (Some(lost), Some(won)) = (lost, won) {
-                    return (block, lost - won);
-                }
-            }
-            (BLOCKS, 0.0)
-        }
-
-        /// Whether the rows are those of the reference. A token counts up to the
-        /// block where rounding swapped two of its experts.
-        fn agrees(&self, found: &Read) -> bool {
-            assert_eq!(found.experts.len(), BLOCKS);
-            let swaps: Vec<_> = (0..TEXT.len()).map(|token| self.swap(found, token)).collect();
-            let kept = |blocks: usize, width: usize, rows: &[f32]| -> Vec<f32> {
-                let same = swaps.iter().zip(rows.chunks(width)).filter(|((block, _), _)| *block >= blocks);
-                same.flat_map(|(_, row)| row.to_vec()).collect()
-            };
-            let found = &found.rows;
-            let mut report = Report::default();
-            let mut compare = |name: String, blocks, width, expected: &[f32], found: &[f32]| {
-                report.compare_rounded(name, LIMIT, &kept(blocks, width, expected), &kept(blocks, width, found));
-            };
-            for ((block, expected), found) in CAPTURES.iter().zip(&self.run.captures).zip(&found.captures) {
-                compare(format!("rows after block {block}"), block + 1, WIDTH, expected, found);
-            }
-            compare("rows of the head".into(), BLOCKS, WIDTH, &self.run.hidden, &found.hidden);
-            compare("scores".into(), BLOCKS, VOCABULARY as usize, &self.scores, &found.scores);
-            println!("{report}");
-            let swapped: Vec<_> = swaps.iter().enumerate().filter(|(_, (block, _))| *block < BLOCKS).collect();
-            println!("Tokens with a swap, its block and the distance of the scores: {swapped:?}");
-            report.passed() && swapped.len() <= SWAPS && swapped.iter().all(|(_, (_, apart))| *apart <= TIE)
-        }
-    }
-
     /// One test, because the model takes a while to write.
     #[test]
     fn plain_steps_give_the_rows_of_the_reference_in_every_form() {
         let small = Small::new(&TEXT);
-        let expected = Expected::new(&small);
+        let expected = Expected::new(small.reference(), &TEXT, &CAPTURES);
+        let agrees = |read: &Read| {
+            let Rows { captures, hidden, scores, .. } = &read.rows;
+            expected.agrees(Found { experts: &read.experts, captures, hidden, scores }, SWAPS)
+        };
         let device = Device::open().unwrap();
         the_plan_has_room_for_the_buffers(&device, &small);
         let mut engine = engine(&device, &small, Options { scratches: BLOCKS, ..Options::default() });
         let missing = read_noting(&mut engine, &TEXT);
-        assert!(expected.agrees(&missing));
+        assert!(agrees(&missing));
         let reads = engine.counters().read;
         assert!(reads > 0);
         let resident = read_noting(&mut engine, &TEXT);
@@ -223,13 +152,13 @@ mod device {
         // The tape sums the state's rows in another order, so the last bits differ.
         for patience in [0, 16] {
             engine.form = Form { patience, ..Form::default() };
-            assert!(expected.agrees(&read_noting(&mut engine, &TEXT)), "the state waits for {patience} rows");
+            assert!(agrees(&read_noting(&mut engine, &TEXT)), "the state waits for {patience} rows");
         }
         engine.form = Form::default();
         // Another token before a row changes it.
         let mut other = TEXT;
         other[0] = 12;
-        assert!(!expected.agrees(&read_noting(&mut engine, &other)));
+        assert!(!agrees(&read_noting(&mut engine, &other)));
         drop(engine);
 
         // With the default options the blocks share a scratch.
