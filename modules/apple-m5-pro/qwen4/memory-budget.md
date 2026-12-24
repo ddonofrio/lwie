@@ -14,7 +14,7 @@ Measured on 2026-12-24 on the reference Mac (M5 Pro, 24 GiB, macOS 27.2.1) with 
 | ---: | --- | --- | --- |
 | 1 | **More resident experts** | Long replies: +5.6% on code and +3.0% on prose, 6.2 and 3.0 tokens/s at Splash's rates. At 100,000 tokens +3.3% on code | Measured in Splash, to confirm in LWIE |
 | 2 | The model's own block beside DFlash2 | -2.5% to +3.2%, or -1.5% to +1.9% for the 0.59 GB it takes | Estimate of [issue #50](https://github.com/ddonofrio/lwie/issues/50), which favors the block |
-| 3 | A larger n-gram row cache | At most 0.4% to 1.4%, for removing every wait of that step (0.08 to 0.38 ms per cycle) | Measured limit. [Issue #85](https://github.com/ddonofrio/lwie/issues/85) asks whether a smaller one is enough |
+| 3 | A larger n-gram row cache | At most 0.4% to 1.4%, for removing every wait of that step (0.08 to 0.38 ms per cycle) | Measured limit. [Pull request 98](https://github.com/ddonofrio/lwie/pull/98) found that 32 MiB serve almost as many rows on recorded texts, which leaves room for 103 more experts |
 | | Copies of the recurrent state | None in generation. A follow-up turn saves most of its prompt time, for at most 0.17 GB a copy | [Issue #94](https://github.com/ddonofrio/lwie/issues/94) |
 | | Another layout of the experts | Nothing to buy: every layout of [issue #52](https://github.com/ddonofrio/lwie/issues/52) holds the same bytes | |
 | | A cache of selected K/V blocks | None: the whole context of 131,072 tokens stays in memory | [Issue #41](https://github.com/ddonofrio/lwie/issues/41) |
