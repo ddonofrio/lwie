@@ -1,0 +1,71 @@
+# Replay the speculation loop on recorded texts
+
+The way a cycle guesses is host logic, so records can score it without the device. The replay runs [the loop's own code](../modules/apple-m5-pro/qwen4/speculation.md) over a recorded text and takes the time of each pass from a table. The investigation is [QWEN4-52](../.agents/investigations/qwen4-52.md), from [issue #121](https://github.com/ddonofrio/lwie/issues/121), and [the answers](../modules/apple-m5-pro/qwen4/guessing.md) are a note of the module.
+
+**Its times are modeled.** They are sums of kernels measured alone, and no pass of LWIE has confirmed them. Compare arms with it. Do not report a speed from it.
+
+## How a text is replayed
+
+A cycle draws guesses at random and tests them at random. A recorded text is one result of such draws. The replay grows the loop's tree and [draws again, only among the outcomes that give the recorded text](../modules/apple-m5-pro/qwen4/compute/src/speculation/replay.rs). The cycles are then distributed as those of a request that wrote this text. [A test](../modules/apple-m5-pro/qwen4/compute/tests/replay.rs) lets a small model write texts with the loop, replays them and compares the cycles.
+
+The tree, the test of the guesses, the learned chances, the choice of rows and the copied guesses are the engine's functions. Only the draft, the target and the clock are replaced.
+
+- **Off the text** the record has no odds of the target. The replay needs none, because the loop never goes on from a refused guess.
+- **The draft** is known at every start, with the scores of its 16 candidates after each of the 16 before them. So a guess after a refused candidate has its true odds.
+- **Limits.** The texts are four sampled and four greedy replies of 1,024 tokens, all of them reasoning. The table charges the same for every pass of a size, so a pass that misses more experts than another is not seen.
+
+## Make a record
+
+1. Record the texts, the target's odds and the draft as in [the draft protocol](qwen4-drafts.md). The captures of the target's rows are needed again in the next step.
+2. Write the draft's scores after every candidate. This takes the processor about two and a half minutes for four texts.
+
+   ```sh
+   python benchmarks/draft_lattices.py MODEL-00001-of-00002.gguf DFLASH2 TEXTS CAPTURES DRAFT_RECORD LATTICE
+   ```
+
+3. Pack all of it. Leave out `--target` for replies generated at temperature 0, and `--block` without a record of the model's own block.
+
+   ```sh
+   python benchmarks/replay_record.py TEXTS RECORD --target TARGET --draft incoai=LATTICE radixark=LATTICE_2 --block BLOCK
+   ```
+
+`record.json` lists the texts. Each text has these little-endian files, one row for each start:
+
+| File | A row |
+| --- | --- |
+| `NAME.tokens.u32` | One token of the prompt and the reply |
+| `NAME.target.ids.u32`, `NAME.target.odds.f32` | The target's 20 best tokens after a prefix, and their odds under the request's cuts |
+| `NAME.DRAFT.ids.u32` | 7 levels of 16 candidates, in the order of the draft's own scores |
+| `NAME.DRAFT.scores.u16` | 7 × 16 × 16 distances from the best score, in steps of 1/1024: level, candidate before, candidate |
+| `NAME.block.ids.u32`, `NAME.block.scores.f32` | The 20 best first guesses of the model's own block |
+
+## Score
+
+```sh
+cd modules/apple-m5-pro/qwen4/compute
+cargo run --release --locked --example replay -- RECORD COSTS.json ARMS.json 64 > replay.jsonl
+python ../../../../benchmarks/replay_report.py replay.jsonl
+```
+
+The last argument is the number of replays of each text. The report compares every arm with the first one. Its interval resamples blocks of 128 tokens, so it covers these texts and not other kinds of text. Differences under about 0.3% need more replays.
+
+The folder `replay/` holds the cost tables, such as [the middle one](replay/costs-design-middle.json), and the arms of the note, such as [its questions](replay/arms-questions.json). A cost table has the milliseconds of a `pass` by its rows, of a run of the `draft` and of the `rest` of a cycle. Sizes that are missing lie on a line between their neighbours, and 1 and 16 rows are required. An arm has these fields:
+
+| Field | Meaning |
+| --- | --- |
+| `name` | Its title in the report |
+| `draft` | The draft of the record, or a list of two to switch between |
+| `children`, `levels`, `most`, `cut` | Children of a row, depth of the draft, most rows, and the top_p of the draft's odds. By default 4, 7, 16 and 1 |
+| `rows` | `"sized"` chooses the size before the draft and is the default. `"free"` takes every row that pays. A number is a fixed floor on a row's chance, and a list is one floor for each row |
+| `leftover` | Use the guesses that the last run of the draft left, from this chance on |
+| `poor` | No draft while the recent cycles kept fewer guesses than this |
+| `block`, `ideal` | The share of the block's odds, or of the target's own, in the first guess. No draft can know the target's odds, so `ideal` is a bound |
+| `trial` | Cycles between two trials of the draft that is not in use |
+| `more` | Milliseconds more for a run of the draft |
+| `lookup`, `carry` | The shortest match that is copied, and whether the counts of the texts before go on |
+| `row`, `rate` | The first cost of a row and the first tokens per millisecond |
+
+## Checks
+
+- With [passes that cost nothing more](replay/costs-free-rows.json) and [fixed shapes](replay/arms-fixed-shapes.json) it gives the tokens per pass of [drafts.py](drafts.py). The note has both.
+- **Not done yet:** the tokens and rows per cycle of the loop on the Mac, on the same prompts. Until they agree, a score is a reason to measure and nothing more.

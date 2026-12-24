@@ -1,0 +1,207 @@
+# Which guesses are worth their time
+
+[Back to the module](README.md) · Investigation [QWEN4-52](../../../.agents/investigations/qwen4-52.md) · [The speculation loop](speculation.md) · [How the replay works](../../../benchmarks/qwen4-replay.md)
+
+[Issue #121](https://github.com/ddonofrio/lwie/issues/121) asked which ways to guess save time with LWIE's own costs. The answers come from a replay of the loop over recorded replies.
+
+**Every time here is modeled and none is measured.** The tokens and rows come from eight recorded replies of 1,024 tokens, four sampled and four at temperature 0. The milliseconds come from tables that add up kernels measured alone. The loop on the Mac has the last word, and [QWEN4-42](../../../.agents/investigations/qwen4-42.md) will compare them.
+
+## Answers
+
+Speed is tokens per millisecond. "The loop" is four children, every candidate of the draft and any number of rows up to 16.
+
+| Question | Answer |
+| --- | --- |
+| **What does the loop give?** | With the middle table, 2.42 tokens and 3.70 rows a cycle and 8.08 ms a token when sampling, 7.26 with the low table and 9.23 with the high one. At temperature 0 it is 2.71 tokens, 3.95 rows and 7.34 ms |
+| **How many rows are best?** | Let the loop choose, up to 8. A limit of 8 costs nothing. A limit of 4 costs 2.2% to 2.8% when sampling and 6% to 7% at temperature 0, and a limit of 2 costs 13% to 21% |
+| **Which floor, cut and children?** | A fixed floor of 0.25 to 0.30 is the best one, and at most 0.9% better than the loop's own choice. The draft's odds need no cut. Two to six children give the same within 0.8%. One child gives the same when sampling and costs up to 2.7% at temperature 0 |
+| **Any number of rows, or a size before the draft?** | The same within 0.2% |
+| **What is one more point of the first guess worth?** | About 0.6% of speed when sampling and 0.95% at temperature 0. With Splash's line it is 0.9% and more, so the first guess carries less of the gain here |
+| **The model's own block for the first guess?** | 1.5% to 3.3% faster before its cost, for 4 to 5 points more of first guesses kept. It needs a run of the block in under about 0.5 ms a cycle and 594 MB. **No ticket** |
+| **Switching between the two drafts?** | −0.4% to +0.3%. **No ticket** |
+| **Leftover guesses, or no draft after poor cycles?** ([#124](https://github.com/ddonofrio/lwie/issues/124)) | Every rule loses or does nothing |
+| **Guesses copied from the text?** ([#122](https://github.com/ddonofrio/lwie/issues/122)) | Nothing on these texts, which hardly repeat. A match of 6 tokens or more loses nothing. Text that repeats is not scored yet |
+
+## A change that gains: the chances of a drawn guess
+
+The loop gives a row to a guess by its chance of staying, and learned that chance from the draft's odds and the level alone. That is right at temperature 0. When sampling it is wrong in both directions. A drawn guess is kept with min(1, p/q), so an unlikely first child often stays: 36% of those expected at 15%. A later child is only tested after the target refused all before it: 26% stayed of those expected at 48%.
+
+[The chances](compute/src/speculation/chances.rs) now have a slope for the first child, one for the later ones and a constant for each place. The start values are a fit on the four sampled texts. The same rows then go to better guesses.
+
+| Table | Before, ms a token | After | Speed |
+| --- | ---: | ---: | ---: |
+| Dense products at once | 7.19 | 6.89 | +4.3% |
+| Each waiting for the one before | 8.32 | 7.96 | +4.5% |
+| Design, middle | 8.50 | 8.07 | +5.3% |
+
+Fitted on three texts and scored on the fourth, the gain is 4.2% with the first table and 4.5% with the second. With Splash's start values in the new form it is 3.3% and 3.9%, so most of it comes from the form. Temperature 0 does not change.
+
+## Copied guesses
+
+A match is a run of at least three last tokens that occurred earlier. These replies have one in 2% to 13% of their cycles. Four sampled replies of 12,000 tokens have one at 9% to 18% of the first 1,024 positions, and at 28% to 45% after 8,192.
+
+[Splash's start table](speculation.md#guesses-copied-from-the-text) was fitted at temperature 0. On sampled prose it expects 9.4 of 19.5 first copies to stay, and 3.2 do. These shares were counted in the four long replies, without the part of one that repeats itself forever:
+
+| Match | First copied token | Second | Third and fourth | Fifth to eighth | Later |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 3 | 36% | 48% | 54% | 64% | 74% |
+| 4 to 7 | 50% | 57% | 63% | 68% | 83% |
+| 8 to 15 | 70% | 72% | 75% | 82% | 89% |
+| 16 to 31 | 87% | 89% | 90% | 95% | 95% |
+| 32 to 63 | 97% | 97% | 97% | 96% | 96% |
+| 64 | 99% | 98% | 98% | 99% | 99% |
+
+A sampled request [starts from them](compute/src/speculation/copies.rs). Speed against the loop without copies, middle table:
+
+| Shortest match | Sampled, Splash's start | Sampled, own start | Temperature 0 |
+| --- | ---: | ---: | ---: |
+| 3 | −0.4% | −0.1% | −0.7% |
+| 4 | −0.2% | −0.1% | −0.5% |
+| 6 | −0.1% | +0.1% | −0.1% |
+| 8 | 0.0% | 0.0% | −0.2% |
+| 3, counts carried between replies | −0.4% | −0.1% | −0.6% |
+| 4, counts carried between replies | −0.2% | −0.1% | −0.4% |
+
+The 95% intervals are about 0.15% wide to each side when sampling and 0.5% at temperature 0. The loop pays for a copied row only when its chance pays, so where a text repeats it can use them. Whether that wins needs replies that repeat, and they are not recorded yet.
+
+## Check of the tool
+
+With passes that all cost the same, the replay gives the tokens per pass of [drafts.py](../../../benchmarks/drafts.py).
+
+| Fixed shape, sampled | Replay | drafts.py |
+| --- | ---: | ---: |
+| Chain of seven | 2.626 | 2.627 |
+| Chain of three | 2.365 | 2.367 |
+| One guess | 1.699 | 1.698 |
+| Two tries of one guess | 1.788 | 1.786 |
+| Three tries of one guess, no cut | 1.845 | 1.843 |
+
+## Every arm
+
+Speed against the loop with any number of rows. Differences under 0.3% are noise. The files in `benchmarks/replay/` have [the exact arms](../../../benchmarks/replay/arms-questions.json) and [the sources of each table](../../../benchmarks/replay/costs-design-middle.json). "At once" and "waiting" add the kernels of PR #77 and PR #101. The design's tables add the measured expert step of PR #106 to the parts in issue #54, with 16 rows on the line from 4 to 8. "Ideal" mixes the target's own odds into the first guess, which no draft can do.
+
+### Sampled, against the loop with any number of rows
+
+| Arm | At once | Waiting | Design, low | Design, middle | Design, high |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| loop, size chosen first | +0.0% | +0.0% | +0.2% | +0.2% | +0.1% |
+| loop, any number of rows | 6.893 ms | 7.963 ms | 7.262 ms | 8.078 ms | 9.226 ms |
+| plain steps | -44.6% | -43.2% | -41.4% | -40.6% | -38.5% |
+| cut 0.95 | -0.9% | -0.9% | -0.1% | -0.1% | +0.1% |
+| cut 0.9 | -1.3% | -1.3% | -0.6% | -0.6% | -0.6% |
+| 1 child | -0.5% | -0.5% | +0.1% | +0.3% | +0.2% |
+| 2 children | +0.2% | +0.2% | +0.0% | +0.1% | +0.0% |
+| 3 children | +0.1% | +0.0% | -0.0% | +0.1% | +0.0% |
+| 6 children | +0.2% | +0.1% | +0.0% | -0.0% | -0.0% |
+| RadixArk | +0.5% | +0.4% | +0.1% | +0.3% | +0.2% |
+| floor 0.05 | -5.2% | -2.9% | -15.2% | -14.9% | -20.3% |
+| floor 0.10 | -0.7% | -0.1% | -5.1% | -5.1% | -8.2% |
+| floor 0.15 | +0.2% | +0.2% | -1.8% | -1.8% | -3.6% |
+| floor 0.20 | +0.0% | -0.0% | -0.3% | -0.3% | -1.2% |
+| floor 0.25 | -0.7% | -0.6% | +0.1% | +0.2% | -0.2% |
+| floor 0.30 | -1.5% | -1.2% | +0.1% | +0.3% | +0.4% |
+| floor 0.40 | -4.1% | -3.4% | -1.4% | -1.0% | -0.4% |
+| leftover always | -9.9% | -10.2% | -10.0% | -8.9% | -8.0% |
+| leftover from 0.5 | -7.7% | -7.9% | -7.8% | -6.9% | -6.1% |
+| leftover from 0.7 | -4.9% | -5.2% | -5.1% | -4.5% | -3.9% |
+| leftover from 0.9 | -2.6% | -2.6% | -2.6% | -2.4% | -2.2% |
+| leftover from 0.99 | -1.2% | -1.2% | -1.2% | -1.0% | -0.8% |
+| no draft under 0.25 kept | +0.0% | +0.0% | +0.0% | +0.0% | +0.0% |
+| no draft under 0.5 kept | +0.0% | +0.0% | +0.0% | +0.0% | +0.0% |
+| no draft under 1 kept | +0.0% | -0.0% | -0.1% | -0.2% | -0.2% |
+| no draft under 1.5 kept | -1.1% | -1.2% | -1.3% | -0.9% | -1.2% |
+| leftover from 0.9, no draft under 0.5 | -2.6% | -2.6% | -2.6% | -2.4% | -2.2% |
+
+### Temperature 0, against the loop with any number of rows
+
+| Arm | At once | Waiting | Design, low | Design, middle | Design, high |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| loop, size chosen first | +0.0% | +0.2% | +0.1% | +0.0% | -0.0% |
+| loop, any number of rows | 6.215 ms | 7.167 ms | 6.619 ms | 7.344 ms | 8.406 ms |
+| plain steps | -50.1% | -48.8% | -46.6% | -46.0% | -44.0% |
+| cut 0.95 | -0.2% | +0.2% | -0.1% | -0.1% | +0.2% |
+| cut 0.9 | -0.4% | -0.0% | -0.0% | -0.2% | -0.1% |
+| 1 child | -2.5% | -2.7% | -1.0% | -0.8% | -0.8% |
+| 2 children | -0.4% | -0.4% | -0.6% | -0.8% | +0.2% |
+| 3 children | -0.0% | +0.1% | +0.0% | -0.1% | -0.0% |
+| 6 children | +0.2% | +0.3% | -0.2% | -0.2% | +0.3% |
+| RadixArk | -0.1% | -0.1% | +0.2% | -0.1% | -0.3% |
+| floor 0.05 | -6.2% | -3.9% | -17.6% | -17.4% | -23.2% |
+| floor 0.10 | -1.2% | -0.1% | -6.1% | -6.2% | -10.0% |
+| floor 0.15 | -0.7% | -0.5% | -2.7% | -2.9% | -5.1% |
+| floor 0.20 | +0.2% | +0.2% | -0.0% | -0.2% | -1.5% |
+| floor 0.25 | -0.3% | -0.1% | +0.9% | +0.7% | +0.1% |
+| floor 0.30 | -1.7% | -1.4% | +0.3% | +0.3% | +0.2% |
+| floor 0.40 | -5.2% | -4.5% | -2.0% | -1.8% | -1.2% |
+| leftover always | -10.6% | -11.2% | -10.1% | -9.2% | -8.1% |
+| leftover from 0.5 | -8.6% | -9.1% | -8.8% | -8.2% | -7.2% |
+| leftover from 0.7 | -5.7% | -6.2% | -6.5% | -5.8% | -5.3% |
+| leftover from 0.9 | -3.4% | -3.7% | -3.3% | -3.6% | -3.3% |
+| leftover from 0.99 | -1.7% | -1.4% | -1.6% | -1.7% | -1.4% |
+| no draft under 0.25 kept | +0.0% | +0.0% | +0.0% | +0.0% | +0.0% |
+| no draft under 0.5 kept | +0.0% | +0.0% | +0.0% | +0.0% | +0.0% |
+| no draft under 1 kept | -0.1% | +0.0% | -0.0% | -0.1% | +0.0% |
+| no draft under 1.5 kept | -0.9% | -1.0% | -0.7% | -0.7% | -0.8% |
+| leftover from 0.9, no draft under 0.5 | -3.4% | -3.7% | -3.3% | -3.6% | -3.3% |
+
+### Sampled, sizes, shapes and first guesses
+
+| Arm | Splash's line | Design, low | Design, middle | Design, high |
+| --- | ---: | ---: | ---: | ---: |
+| 4 children, up to 16 rows | 8.445 ms | 7.262 ms | 8.078 ms | 9.226 ms |
+| up to 2 rows | -27.9% | -14.9% | -14.3% | -12.9% |
+| up to 3 rows | -13.2% | -5.8% | -5.5% | -4.9% |
+| up to 4 rows | -6.2% | -2.8% | -2.7% | -2.2% |
+| up to 5 rows | -3.2% | -1.4% | -1.2% | -1.1% |
+| up to 6 rows | -1.7% | -0.5% | -0.4% | -0.3% |
+| up to 8 rows | -0.1% | +0.2% | +0.4% | +0.1% |
+| 1 child | -3.2% | +0.1% | +0.3% | +0.2% |
+| 2 children | -0.2% | +0.0% | +0.1% | +0.0% |
+| floor 0.15 | -0.9% | -1.8% | -1.8% | -3.6% |
+| floor 0.2 | -3.0% | -0.3% | -0.3% | -1.2% |
+| floor 0.25 | -5.3% | +0.1% | +0.2% | -0.2% |
+| floor 0.3 | -7.4% | +0.1% | +0.3% | +0.4% |
+| floor 0.35 | -9.7% | -0.5% | -0.2% | +0.2% |
+| floor 0.4 | -11.9% | -1.4% | -1.0% | -0.4% |
+| floor 0.5 | -17.5% | -4.9% | -4.3% | -3.2% |
+| size chosen first | -0.0% | +0.2% | +0.2% | +0.1% |
+| RadixArk | +0.1% | +0.1% | +0.3% | +0.2% |
+| switch, trial every 8 | -0.1% | -0.1% | +0.1% | -0.1% |
+| switch, trial every 32 | -0.1% | -0.2% | +0.0% | -0.0% |
+| block's odds | +2.4% | +1.5% | +1.7% | +1.8% |
+| half block | +3.1% | +2.8% | +2.7% | +2.6% |
+| ideal 0.1 | +2.9% | +1.9% | +2.0% | +1.8% |
+| ideal 0.25 | +6.4% | +5.0% | +5.0% | +4.8% |
+| ideal 0.5 | +10.2% | +10.0% | +10.0% | +9.9% |
+| ideal 1 | +14.2% | +15.5% | +15.6% | +15.7% |
+
+### Temperature 0, sizes, shapes and first guesses
+
+| Arm | Splash's line | Design, low | Design, middle | Design, high |
+| --- | ---: | ---: | ---: | ---: |
+| 4 children, up to 16 rows | 7.599 ms | 6.619 ms | 7.344 ms | 8.406 ms |
+| up to 2 rows | -33.8% | -20.9% | -20.6% | -19.0% |
+| up to 3 rows | -18.6% | -11.1% | -11.0% | -10.0% |
+| up to 4 rows | -10.7% | -6.9% | -7.0% | -5.8% |
+| up to 5 rows | -4.3% | -3.1% | -3.3% | -2.6% |
+| up to 6 rows | -2.2% | -2.0% | -2.2% | -1.5% |
+| up to 8 rows | +0.4% | +0.0% | -0.1% | +0.1% |
+| 1 child | -5.0% | -1.0% | -0.8% | -0.8% |
+| 2 children | -0.1% | -0.6% | -0.8% | +0.2% |
+| floor 0.15 | -1.3% | -2.7% | -2.9% | -5.1% |
+| floor 0.2 | -2.3% | -0.0% | -0.2% | -1.5% |
+| floor 0.25 | -4.5% | +0.9% | +0.7% | +0.1% |
+| floor 0.3 | -7.5% | +0.3% | +0.3% | +0.2% |
+| floor 0.35 | -10.1% | -0.4% | -0.3% | -0.0% |
+| floor 0.4 | -13.2% | -2.0% | -1.8% | -1.2% |
+| floor 0.5 | -18.1% | -4.9% | -4.6% | -3.5% |
+| size chosen first | +0.0% | +0.1% | +0.0% | -0.0% |
+| RadixArk | +0.1% | +0.2% | -0.1% | -0.3% |
+| switch, trial every 8 | +0.3% | +0.3% | -0.2% | -0.4% |
+| switch, trial every 32 | -0.0% | +0.2% | -0.0% | -0.3% |
+| block's odds | +2.9% | +3.0% | +2.6% | +2.6% |
+| half block | +3.7% | +3.3% | +3.1% | +3.1% |
+| ideal 0.1 | +5.7% | +3.7% | +3.4% | +2.5% |
+| ideal 0.25 | +8.1% | +9.6% | +9.5% | +7.9% |
+| ideal 0.5 | +11.3% | +15.3% | +14.9% | +14.9% |
+| ideal 1 | +15.1% | +17.4% | +17.3% | +16.6% |

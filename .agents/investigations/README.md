@@ -134,4 +134,5 @@ Entries dated before 23 December 2026 were backfilled from the repository at `ea
 | [QWEN4-39](qwen4-39.md) | Does the plain step give Splash's predictions, and in what time? | Open | Qwen4-35B-A3B UD-IQ4_XS on Apple M5 Pro, one token a pass |
 | [QWEN4-36](qwen4-36.md) | Can the device run the expert step without waiting for the host? | Open | Expert step of Qwen4-35B-A3B, 40 blocks as a chain |
 | [QWEN4-41](qwen4-41.md) | Does LWIE's DFlash2 run guess as the scalar reference, and in less time than Splash's? | Open | DFlash2 for Qwen4-35B-A3B, eight rows, one sequence |
+| [QWEN4-52](qwen4-52.md) | Which ways to guess are worth their time, on recorded texts? | Open | Qwen4-35B-A3B UD-IQ4_XS, recorded replies with modeled times |
 | [QWEN4-53](qwen4-53.md) | Do guesses copied from the request's own text make generation faster? | Open | Qwen4-35B-A3B UD-IQ4_XS, the host's part of the speculation loop |

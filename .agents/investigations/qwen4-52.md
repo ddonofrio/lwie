@@ -24,12 +24,25 @@
 
 - Code: [the replay](../../modules/apple-m5-pro/qwen4/compute/src/speculation/replay.rs) and [its program](../../modules/apple-m5-pro/qwen4/compute/examples/replay.rs), [the draft's scores after every candidate](../../benchmarks/draft_lattices.py), [the record](../../benchmarks/replay_record.py), [the report](../../benchmarks/replay_report.py)
 - Tests: [cycles that wrote a text against its replay](../../modules/apple-m5-pro/qwen4/compute/tests/replay.rs)
-- **Missing.** The records, every score, and the comparison with the loop on the Mac.
+- [Every arm with its scores](../../modules/apple-m5-pro/qwen4/guessing.md#every-arm), the losing ones included, and [the check against drafts.py](../../modules/apple-m5-pro/qwen4/guessing.md#check-of-the-tool)
+- Records: `records.tgz`, 70,120,196 bytes, SHA-256 `8c811e2889a05fe4751b36c078e885426d46704ff7a2c2dbc01e7d9d4f60bc05`, copied from the Mac mini, and `replay-records.tgz`, packed from them, SHA-256 `b24b465621244ebef7b97e32691ffd4b9198753bc122617cfebbe85ecffccc41`. Both are in the project's files and not in the repository
+- **Missing.** The comparison with the loop on the Mac, and replies that repeat their prompt or themselves
+
+| Prediction | Result, modeled |
+| --- | --- |
+| 1. Fixed shapes as in `drafts.py` | Held, within 0.002 tokens per pass |
+| 2. Any number of rows beats a size chosen first by 1% | **Failed.** They differ by at most 0.2% |
+| 3. A higher floor for the second row gains under 1% | Held for one fixed floor on every row, +0.9% at most. A floor for the second row alone was not scored |
+| 4. Leftover guesses and skipped runs gain under 2% | Held. They lose up to 11% and never gain |
+| 5. The block's first guess and switching gain under 2% after their cost | Held for switching. The block gives 1.5% to 3.3% before its cost, which is not measured |
+
+Not predicted: the loop's chances were wrong when sampling. Chances by the place of the child give 4.3% to 5.4% more speed.
 
 ## History
 
 - 2026-12-24 · Opened with the tool. One count was made before this entry, because issue #122 waits for it: how often the last tokens of a text occurred earlier in it. It is in the note of this work.
+- 2026-12-24 · All arms scored. The new chances went to the loop's branch, #124 was closed without a build, and the first copied tokens got start values for sampling.
 
 ## Next step
 
-Copy the records, check the fixed shapes against `drafts.py`, then score the questions of the ticket in their order.
+Record four replies that repeat, sampled and at temperature 0, and score the copied guesses on them. After the loop has run on the Mac, compare its tokens and rows per cycle with the replay of the same prompts. If they differ beyond the noise, these scores do not count.

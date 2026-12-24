@@ -42,7 +42,7 @@ Where the last tokens of a request occurred earlier in it, the tokens that follo
 - **It costs no time to test one.** With one drawn child, the chance that the row keeps some guess is never lower with the copied token than without it. With two or three it was lower in under 1% of 70,000 random pairs of odds, by at most 0.033, and higher by 0.10 to 0.13 on average. Only a row costs time, and a copied guess gets one by its own chance.
 - **Up to 15 tokens are copied**, past the draft's seven levels. After a copied token that is no candidate the draft has no odds, so that row has its copied child only.
 
-[The chance of a copied token](compute/src/speculation/copies.rs) starts from Splash's table, by the length of the match, the place of the token and what the draft thinks of it. The table is a fit on two other models at temperature 0, and every tested token corrects it. The learned constants of the draft's guesses do not see copied ones.
+[The chance of a copied token](compute/src/speculation/copies.rs) starts from Splash's table, by the length of the match, the place of the token and what the draft thinks of it. The table is a fit on two other models at temperature 0. A sampled request starts from [shares counted in sampled replies of this model](guessing.md#copied-guesses), and the draft's opinion shifts them as in the table. Every tested token corrects both. The learned constants of the draft's guesses do not see copied ones.
 
 These points differ from Splash. None is measured.
 
@@ -55,7 +55,7 @@ These points differ from Splash. None is measured.
 
 ## Which guesses get a row
 
-A row adds one token if every guess up to it stays. Its chance is the product of the chances along its path. The chance of a guess is a logistic function of the draft's odds, with one constant for each level, and is at most what the guesses before it left. The start values are Splash's for two other models ([`VerifyBudget.hpp`](https://github.com/incoai/splash/blob/4250b8664936b2cfb21d556bea517c9dfe1961a8/runtime/model/VerifyBudget.hpp#L46-L53)). They are corrected after every cycle.
+A row adds one token if every guess up to it stays. Its chance is the product of the chances along its path. The chance of a guess is a logistic function of the draft's odds, with one constant for each level, and is at most what the guesses before it left. When sampling, it also has a slope and a constant for the place among the children, because a later child is only tested after a refusal. [Recorded replies](guessing.md#a-change-that-gains-the-chances-of-a-drawn-guess) gave its start values. At temperature 0 the start values are Splash's for two other models ([`VerifyBudget.hpp`](https://github.com/incoai/splash/blob/4250b8664936b2cfb21d556bea517c9dfe1961a8/runtime/model/VerifyBudget.hpp#L46-L53)). They are corrected after every cycle.
 
 A row is checked when its chance is at least the time of a row multiplied by the recent tokens per millisecond. The time of a row is the slope of a line fitted to the recent cycles. The rule is Splash's for experts that stream from the SSD ([`models.md`](https://github.com/incoai/splash/blob/4250b8664936b2cfb21d556bea517c9dfe1961a8/docs/models.md?plain=1#L1297-L1312)).
 

@@ -98,6 +98,8 @@ Both adapters use pretokenized input, a greedy sampler, the named model profile,
 
 [The protocol](qwen4-drafts.md) compares the guesses of two drafts on the same recorded text. [dflash.py](dflash.py) computes the DFlash2 draft and [drafts.py](drafts.py) counts what each pass keeps. [compare_drafts.py](compare_drafts.py) compares two records of one draft, such as LWIE's kernels against dflash.py.
 
+[The replay](qwen4-replay.md) runs the engine's speculation loop over the same records and scores a way to guess in modeled time per token.
+
 ## Embedding measurements
 
 [embeddings.py](embeddings.py) needs only the Python standard library and a running daemon with [embeddings enabled](../daemon/README.md#embeddings) and local authentication off. Prepare each input as a JSON array of token IDs. Run the [SDK example](../sdk/examples/embeddings.rs) first, with no other model loaded. It reads one job from stdin with `library`, `model`, `context_capacity`, `input_files`, `visits` and `output_tokens`, and reports time, Metal allocation, repeatability and the greedy IDs before and after.
