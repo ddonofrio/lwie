@@ -3,7 +3,7 @@
 use super::weights::dot;
 use super::{KeyValues, Reference};
 use crate::gguf::Tensor;
-use crate::qwen4::{Attention, Mix, Mixer, Recurrent};
+use crate::qwen4::{Attention, Experts, Mix, Mixer, Recurrent};
 use std::cmp::Ordering;
 use std::io;
 
@@ -21,6 +21,42 @@ pub struct ExpertsOutput {
     /// The routed experts of each token, best first.
     pub chosen: Vec<u32>,
     pub weights: Vec<f32>,
+}
+
+/// The keys and values of the rows that an attention block has run. A sequence's
+/// own rows come first, at the index of their position, and drafted rows follow.
+#[derive(Debug, Default)]
+pub(super) struct Stored {
+    keys: Vec<f32>,
+    values: Vec<f32>,
+    /// The raw keys of the sparse selection, before the mean over a block.
+    indexer_keys: Vec<f32>,
+    /// The selection key of each complete block of the sequence's own rows.
+    block_keys: Vec<f32>,
+}
+
+/// Where a row stands. It sees the sequence's own rows before its drafted ones.
+#[derive(Debug, Clone)]
+pub(super) struct Place {
+    pub position: usize,
+    /// The stored rows of the last positions up to this one, in order. Empty for
+    /// one of the sequence's own rows.
+    pub drafted: Vec<usize>,
+}
+
+impl Place {
+    /// The first position that a drafted row holds.
+    fn first_drafted(&self) -> usize {
+        self.position + 1 - self.drafted.len()
+    }
+
+    /// The stored row of a position.
+    fn row(&self, position: usize) -> usize {
+        match position.checked_sub(self.first_drafted()) {
+            Some(index) => self.drafted[index],
+            None => position,
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -44,7 +80,7 @@ fn softplus(x: f32) -> f32 {
 }
 
 /// Divides by the root mean square and multiplies by the weights.
-fn rms_norm(row: &mut [f32], weights: &[f32], epsilon: f32) {
+pub(super) fn rms_norm(row: &mut [f32], weights: &[f32], epsilon: f32) {
     let scale = 1.0 / (dot(row, row) / row.len() as f32 + epsilon).sqrt();
     for (value, weight) in row.iter_mut().zip(weights) {
         *value = *value * scale * weight;
@@ -178,7 +214,7 @@ impl Reference<'_> {
     }
 
     /// Norms each stream of each token apart, with weights for all of them.
-    fn normalize(&self, weights: &Tensor, streams: &mut [f32]) -> io::Result<()> {
+    pub(super) fn normalize(&self, weights: &Tensor, streams: &mut [f32]) -> io::Result<()> {
         let weights = self.weights.whole(weights)?;
         for (stream, weights) in streams.chunks_exact_mut(self.config.width)
             .zip(weights.chunks_exact(self.config.width).cycle())
@@ -239,7 +275,7 @@ impl Reference<'_> {
     pub fn mixer(&self, block: usize, input: &[f32], key_values: KeyValues) -> io::Result<Vec<f32>> {
         match &self.trunk.layers[block].mixer {
             Mixer::Recurrent(tensors) => self.recurrent(tensors, input),
-            Mixer::Attention(tensors) => Ok(self.attend(tensors, input, key_values)?.output),
+            Mixer::Attention(tensors) => Ok(self.attend_text(tensors, input, key_values)?.output),
         }
     }
 
@@ -247,7 +283,7 @@ impl Reference<'_> {
     pub fn attention(&self, block: usize, input: &[f32], key_values: KeyValues) -> io::Result<Option<AttentionOutput>> {
         match &self.trunk.layers[block].mixer {
             Mixer::Recurrent(_) => Ok(None),
-            Mixer::Attention(tensors) => self.attend(tensors, input, key_values).map(Some),
+            Mixer::Attention(tensors) => self.attend_text(tensors, input, key_values).map(Some),
         }
     }
 
@@ -311,21 +347,40 @@ impl Reference<'_> {
         self.multiply(tensors.output, &joined)
     }
 
-    fn attend(&self, tensors: &Attention, input: &[f32], key_values: KeyValues) -> io::Result<AttentionOutput> {
+    /// The attention over a sequence from its start.
+    fn attend_text(&self, tensors: &Attention, input: &[f32], key_values: KeyValues) -> io::Result<AttentionOutput> {
+        let places: Vec<_> = (0..input.len() / self.config.width)
+            .map(|position| Place { position, drafted: Vec::new() })
+            .collect();
+        self.attend(tensors, &mut Stored::default(), input, &places, key_values)
+    }
+
+    /// Stores the keys and values of the input rows, then attends from each row to
+    /// what its place sees.
+    pub(super) fn attend(
+        &self,
+        tensors: &Attention,
+        stored: &mut Stored,
+        input: &[f32],
+        places: &[Place],
+        key_values: KeyValues,
+    ) -> io::Result<AttentionOutput> {
         let config = &self.config;
         let (heads, size) = (config.heads, config.head);
-        let tokens = input.len() / config.width;
-        let rotations: Vec<_> = (0..tokens)
+        let tokens = places.len();
+        let end = places.iter().map(|place| place.position + 1).max().unwrap_or(0);
+        let rotations: Vec<_> = (0..end)
             .map(|position| Rotation::new(position, config.rope_dimensions, config.rope_base))
             .collect();
-        let selected = self.select(tensors, input, &rotations)?;
+        let selected = self.select(tensors, stored, input, places, &rotations)?;
 
         let mut queries = self.multiply(tensors.q, input)?;
         let mut keys = self.multiply(tensors.k, input)?;
         let mut values = self.multiply(tensors.v, input)?;
         let (q_norm, k_norm) = (self.weights.whole(tensors.q_norm)?, self.weights.whole(tensors.k_norm)?);
         let kv_width = config.kv_heads * size;
-        for (token, rotation) in rotations.iter().enumerate() {
+        for (token, place) in places.iter().enumerate() {
+            let rotation = &rotations[place.position];
             // A head's query, then its output gate.
             for pair in queries[token * 2 * heads * size..][..2 * heads * size].chunks_exact_mut(2 * size) {
                 rms_norm(&mut pair[..size], &q_norm, config.epsilon);
@@ -339,6 +394,9 @@ impl Reference<'_> {
         if key_values == KeyValues::Int8 {
             keys.chunks_exact_mut(size).chain(values.chunks_exact_mut(size)).for_each(round_to_int8);
         }
+        stored.keys.extend(keys);
+        stored.values.extend(values);
+        let (keys, values) = (&stored.keys, &stored.values);
 
         let root = 1.0 / (size as f32).sqrt();
         let shared = heads / config.kv_heads;
@@ -348,7 +406,7 @@ impl Reference<'_> {
             for (head, output) in row.chunks_exact_mut(size).enumerate() {
                 let pair = &queries[(token * heads + head) * 2 * size..][..2 * size];
                 let (query, gate) = pair.split_at(size);
-                let stored = |position: usize| (position * config.kv_heads + head / shared) * size;
+                let stored = |position| (places[token].row(position) * config.kv_heads + head / shared) * size;
                 let mut weights: Vec<_> = selected[token].iter()
                     .map(|&position| dot(query, &keys[stored(position)..][..size]) * root)
                     .collect();
@@ -365,39 +423,55 @@ impl Reference<'_> {
         Ok(AttentionOutput { output: self.multiply(tensors.output, &joined)?, selected })
     }
 
-    /// The positions that each token attends to: those of its best complete
-    /// blocks, and those after its last complete block up to itself.
-    fn select(&self, tensors: &Attention, input: &[f32], rotations: &[Rotation]) -> io::Result<Vec<Vec<usize>>> {
+    /// The positions that each row attends to: those of its best complete blocks,
+    /// and those after its last complete block up to itself.
+    fn select(
+        &self,
+        tensors: &Attention,
+        stored: &mut Stored,
+        input: &[f32],
+        places: &[Place],
+        rotations: &[Rotation],
+    ) -> io::Result<Vec<Vec<usize>>> {
         let config = &self.config;
         let (heads, size, pool) = (config.indexer_heads, config.indexer_head, config.pool);
         let mut queries = self.multiply(tensors.indexer_q, input)?;
         let norm = self.weights.whole(tensors.indexer_q_norm)?;
-        for (row, rotation) in queries.chunks_exact_mut(heads * size).zip(rotations) {
+        for (row, place) in queries.chunks_exact_mut(heads * size).zip(places) {
             for query in row.chunks_exact_mut(size) {
                 rms_norm(query, &norm, config.epsilon);
-                rotation.apply(query);
+                rotations[place.position].apply(query);
             }
         }
+        stored.indexer_keys.extend(self.multiply(tensors.indexer_k, input)?);
+        let norm = self.weights.whole(tensors.indexer_k_norm)?;
         // One key for each complete block: the mean of its raw keys, then the norm,
         // then the rotation of its first position.
-        let raw = self.multiply(tensors.indexer_k, input)?;
-        let norm = self.weights.whole(tensors.indexer_k_norm)?;
-        let mut keys = Vec::with_capacity(raw.len() / pool);
-        for (block, members) in raw.chunks_exact(pool * size).enumerate() {
+        let block_key = |raw: &[f32], place: &Place, block: usize| {
             let mut key = vec![0.0; size];
-            for member in members.chunks_exact(size) {
+            for position in block * pool..(block + 1) * pool {
+                let member = &raw[place.row(position) * size..][..size];
                 key.iter_mut().zip(member).for_each(|(sum, value)| *sum += value);
             }
             key.iter_mut().for_each(|value| *value *= 1.0 / pool as f32);
             rms_norm(&mut key, &norm, config.epsilon);
             rotations[block * pool].apply(&mut key);
-            keys.extend(key);
+            key
+        };
+        for place in places.iter().filter(|place| place.drafted.is_empty() && (place.position + 1) % pool == 0) {
+            stored.block_keys.extend(block_key(&stored.indexer_keys, place, place.position / pool));
         }
 
         let root = 1.0 / (size as f32).sqrt();
-        Ok(queries.chunks_exact(heads * size).enumerate().map(|(token, row)| {
-            let complete = (token + 1) / pool;
-            let scores: Vec<f32> = keys.chunks_exact(size).take(complete).map(|key| {
+        Ok(queries.chunks_exact(heads * size).zip(places).map(|(row, place)| {
+            let complete = (place.position + 1) / pool;
+            // The blocks without a drafted row share their keys.
+            let own = complete.min(place.first_drafted() / pool);
+            let drafted: Vec<f32> = (own..complete)
+                .flat_map(|block| block_key(&stored.indexer_keys, place, block))
+                .collect();
+            let keys = stored.block_keys[..own * size].chunks_exact(size).chain(drafted.chunks_exact(size));
+            let scores: Vec<f32> = keys.map(|key| {
                 row.chunks_exact(size).fold(0.0, |sum, query| sum + dot(query, key).max(0.0)) * root
             }).collect();
             let mut best: Vec<usize> = (0..complete).collect();
@@ -405,28 +479,42 @@ impl Reference<'_> {
             best.truncate(config.budget / pool);
             best.sort_unstable();
             best.into_iter().flat_map(|block| block * pool..(block + 1) * pool)
-                .chain(complete * pool..token + 1)
+                .chain(complete * pool..place.position + 1)
                 .collect()
         }).collect())
     }
 
     /// The routed experts and the shared one.
     pub fn experts(&self, block: usize, input: &[f32]) -> io::Result<ExpertsOutput> {
-        let tensors = &self.trunk.layers[block].experts;
+        self.route(&self.trunk.layers[block].experts, input)
+    }
+
+    /// The `count` experts that a block's router scores highest for each row, best
+    /// first, and their raw scores.
+    pub fn best_experts(&self, block: usize, input: &[f32], count: usize) -> io::Result<(Vec<u32>, Vec<f32>)> {
+        self.best(&self.trunk.layers[block].experts, input, count)
+    }
+
+    fn best(&self, tensors: &Experts, input: &[f32], count: usize) -> io::Result<(Vec<u32>, Vec<f32>)> {
+        let all = tensors.router.dimensions[1] as usize;
+        let (mut chosen, mut best_scores) = (Vec::new(), Vec::new());
+        for scores in self.multiply(tensors.router, input)?.chunks_exact(all) {
+            let mut best: Vec<usize> = (0..all).collect();
+            best.sort_unstable_by(best_first(scores));
+            best.truncate(count);
+            best_scores.extend(best.iter().map(|&expert| scores[expert]));
+            chosen.extend(best.into_iter().map(|expert| expert as u32));
+        }
+        Ok((chosen, best_scores))
+    }
+
+    pub(super) fn route(&self, tensors: &Experts, input: &[f32]) -> io::Result<ExpertsOutput> {
         let (width, used, inner) = (self.config.width, self.config.experts_used, self.config.expert_width);
         let tokens = input.len() / width;
         let count = tensors.router.dimensions[1] as usize;
 
-        let (mut chosen, mut weights) = (Vec::new(), Vec::new());
-        for scores in self.multiply(tensors.router, input)?.chunks_exact(count) {
-            let mut best: Vec<usize> = (0..count).collect();
-            best.sort_unstable_by(best_first(scores));
-            best.truncate(used);
-            let mut best_scores: Vec<_> = best.iter().map(|&expert| scores[expert]).collect();
-            softmax(&mut best_scores);
-            chosen.extend(best.into_iter().map(|expert| expert as u32));
-            weights.extend(best_scores);
-        }
+        let (chosen, mut weights) = self.best(tensors, input, used)?;
+        weights.chunks_exact_mut(used).for_each(softmax);
 
         // Each expert runs once, over the tokens that chose it.
         let mut parts = vec![0.0; tokens * used * width];

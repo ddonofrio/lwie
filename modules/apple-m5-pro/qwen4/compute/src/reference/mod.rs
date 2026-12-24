@@ -1,4 +1,4 @@
-//! The scalar forward pass of the trunk, in f32 on the CPU.
+//! The scalar forward pass of the trunk and of the prediction block, in f32 on the CPU.
 //!
 //! Its purpose is to be right and readable: device code is compared with it, and
 //! it records what later work needs. `../../REFERENCE.md` cites the source of
@@ -8,18 +8,23 @@
 //! over all positions, so each block's weights are read once.
 
 mod blocks;
+mod draft;
 pub mod record;
 mod weights;
 
 use crate::gguf::{Directory, Tensor, Value};
-use crate::qwen4::{self, LayoutError, Trunk};
+use crate::qwen4::{self, LayoutError, Prediction, Trunk};
 use std::{io, path::Path};
 use weights::Weights;
 
 pub use blocks::{ngram_rows, AttentionOutput, ExpertsOutput, Mixed};
+pub use draft::DraftStep;
 
 /// Blocks whose output the DFlash2 draft of Splash reads.
 pub const DRAFT_BLOCKS: [usize; 5] = [19, 23, 27, 31, 35];
+
+/// Experts recorded for each guess of the next block's routes.
+pub const NEXT_EXPERTS: usize = 16;
 
 /// The sizes and constants that the formulas use.
 #[derive(Debug, Clone, PartialEq)]
@@ -141,6 +146,7 @@ pub enum KeyValues {
 pub struct Reference<'a> {
     config: Config,
     trunk: Trunk<'a>,
+    prediction: Prediction<'a>,
     weights: Weights,
 }
 
@@ -151,6 +157,12 @@ pub struct Run {
     pub experts: Vec<Vec<u32>>,
     /// The weight of each of `experts`.
     pub expert_weights: Vec<Vec<f32>>,
+    /// For each block but the first, its `NEXT_EXPERTS` best experts for the row
+    /// that the experts of the block before it read, best first. Splash reads
+    /// experts ahead with this guess.
+    pub next_experts: Vec<Vec<u32>>,
+    /// The raw router score of each of `next_experts`.
+    pub next_scores: Vec<Vec<f32>>,
     /// For each requested block, the row that the next block's mixer reads.
     pub captures: Vec<Vec<f32>>,
     /// All the streams after the last block. The prediction block reads them.
@@ -164,9 +176,14 @@ fn invalid(message: String) -> io::Error {
 }
 
 impl<'a> Reference<'a> {
-    /// `files` are the paths of the parts that the trunk's tensors name.
-    pub fn new<P: AsRef<Path>>(config: Config, trunk: Trunk<'a>, files: &[P]) -> io::Result<Self> {
-        Ok(Self { config, trunk, weights: Weights::open(files)? })
+    /// `files` are the paths of the parts that the tensors name.
+    pub fn new<P: AsRef<Path>>(
+        config: Config,
+        trunk: Trunk<'a>,
+        prediction: Prediction<'a>,
+        files: &[P],
+    ) -> io::Result<Self> {
+        Ok(Self { config, trunk, prediction, weights: Weights::open(files)? })
     }
 
     pub fn config(&self) -> &Config {
@@ -190,6 +207,8 @@ impl<'a> Reference<'a> {
         let mut run = Run {
             experts: Vec::new(),
             expert_weights: Vec::new(),
+            next_experts: Vec::new(),
+            next_scores: Vec::new(),
             captures: vec![Vec::new(); captures.len()],
             residual: Vec::new(),
             hidden: Vec::new(),
@@ -206,6 +225,11 @@ impl<'a> Reference<'a> {
             self.combine(&mut streams, &mixed, &output);
 
             let mixed = self.mix(&layer.expert_mix, &streams)?;
+            if index + 1 < self.blocks() {
+                let (chosen, scores) = self.best_experts(index + 1, &mixed.output, NEXT_EXPERTS)?;
+                run.next_experts.push(chosen);
+                run.next_scores.push(scores);
+            }
             let experts = self.experts(index, &mixed.output)?;
             self.combine(&mut streams, &mixed, &experts.output);
             run.experts.push(experts.chosen);
@@ -221,17 +245,22 @@ impl<'a> Reference<'a> {
 
     /// The streams before the first block: copies of each token's embedding.
     fn embed(&self, tokens: &[u32]) -> io::Result<Vec<f32>> {
+        let embeddings = self.embeddings(tokens)?;
+        Ok(embeddings.chunks_exact(self.config.width)
+            .flat_map(|row| row.repeat(self.config.streams))
+            .collect())
+    }
+
+    fn embeddings(&self, tokens: &[u32]) -> io::Result<Vec<f32>> {
         let vocabulary = self.trunk.embedding.dimensions[1];
         if let Some(token) = tokens.iter().find(|&&token| u64::from(token) >= vocabulary) {
             return Err(invalid(format!("Token {token} is outside the vocabulary of {vocabulary}")));
         }
-        let mut streams = Vec::with_capacity(tokens.len() * self.config.width * self.config.streams);
-        let mut row = vec![0.0; self.config.width];
-        for &token in tokens {
-            self.weights.rows(self.trunk.embedding, token as usize, &mut row)?;
-            (0..self.config.streams).for_each(|_| streams.extend_from_slice(&row));
+        let mut rows = vec![0.0; tokens.len() * self.config.width];
+        for (&token, row) in tokens.iter().zip(rows.chunks_exact_mut(self.config.width)) {
+            self.weights.rows(self.trunk.embedding, token as usize, row)?;
         }
-        Ok(streams)
+        Ok(rows)
     }
 
     /// The scores of the whole vocabulary for each row of `Run::hidden`.

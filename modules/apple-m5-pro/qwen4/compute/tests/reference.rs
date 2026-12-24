@@ -6,7 +6,7 @@ mod fixtures;
 
 use fixtures::{Tiny, ATTENTION_BLOCK, BLOCKS, MULTIPLIERS, OFFSETS, SIZES};
 use lwie_qwen4_metal::decode::Format;
-use lwie_qwen4_metal::reference::{ngram_rows, record::Recorder, KeyValues, Run};
+use lwie_qwen4_metal::reference::{ngram_rows, record::{Options, Recorder}, KeyValues, Run};
 
 const TOKENS: &[u8] = include_bytes!("fixtures/reference/tokens.u8");
 
@@ -37,6 +37,10 @@ fn close(what: &str, actual: &[f32], expected: &[f32], limit: f32) {
     let difference = difference(actual, expected);
     println!("{what}: {difference:.1e}");
     assert!(difference < limit, "{what} differs by {difference:e}; the limit is {limit:e}");
+}
+
+fn integers(bytes: &[u8]) -> Vec<u32> {
+    bytes.as_chunks::<4>().0.iter().map(|bytes| u32::from_le_bytes(*bytes)).collect()
 }
 
 fn bits(values: &[f32]) -> Vec<u32> {
@@ -131,9 +135,66 @@ fn whole_pass_matches() {
     close("hidden", &actual.hidden, &expected!("final.f32"), PASS);
     close("logits", &tiny.reference().logits(&actual.hidden).unwrap(), &expected!("logits.f32"), PASS);
     close("expert weights", &actual.expert_weights.concat(), &expected!("expert_weights.f32"), PASS);
-    let experts: Vec<_> = include_bytes!("fixtures/reference/experts.i32")
-        .as_chunks::<4>().0.iter().map(|bytes| u32::from_le_bytes(*bytes)).collect();
-    assert_eq!(actual.experts.concat(), experts);
+    assert_eq!(actual.experts.concat(), integers(include_bytes!("fixtures/reference/experts.i32")));
+}
+
+#[test]
+fn prediction_block_matches_over_the_text() {
+    let tiny = Tiny::new();
+    let reference = tiny.reference();
+    let streams = expected!("streams.f32");
+    let steps = reference.draft(&tokens(), block(&streams, BLOCKS - 1), KeyValues::F32, 1, 1).unwrap();
+    assert_eq!(steps[0].starts, (1..=TOKENS.len()).collect::<Vec<_>>());
+    close("draft streams", &steps[0].residual, &expected!("draft_streams.f32"), PASS);
+    close("draft logits", &reference.logits(&steps[0].hidden).unwrap(), &expected!("draft_logits.f32"), PASS);
+}
+
+#[test]
+fn drafts_match_at_every_depth() {
+    const DEPTH: usize = 6;
+    let tiny = Tiny::new();
+    let reference = tiny.reference();
+    let streams = expected!("streams.f32");
+    let residual = block(&streams, BLOCKS - 1);
+    let steps = reference.draft(&tokens(), residual, KeyValues::F32, 1, DEPTH).unwrap();
+    let (hidden, experts) = (expected!("draft_hidden.f32"), integers(include_bytes!("fixtures/reference/draft_experts.i32")));
+    let starts = TOKENS.len() - DEPTH;
+    assert_eq!(hidden.len(), starts * DEPTH * 16);
+    for (step, rows) in steps.iter().enumerate() {
+        assert_eq!(rows.starts[..starts], (1..=starts).collect::<Vec<_>>());
+        let of_step = |row: usize| row * DEPTH + step;
+        let expected: Vec<_> = (0..starts).flat_map(|row| &hidden[of_step(row) * 16..][..16]).copied().collect();
+        close(&format!("draft depth {}", step + 1), &rows.hidden[..starts * 16], &expected, PASS);
+        let expected: Vec<_> = (0..starts).flat_map(|row| &experts[of_step(row) * 3..][..3]).copied().collect();
+        assert_eq!(rows.experts[..starts * 3], expected);
+    }
+
+    // A later first start gives the same rows. The last depth has none left.
+    let later = reference.draft(&tokens(), residual, KeyValues::F32, 39, DEPTH).unwrap();
+    assert_eq!(later.iter().map(|rows| rows.starts.len()).collect::<Vec<_>>(), [43, 3, 2, 1]);
+    assert_eq!(later[3].starts, [39]);
+    assert_eq!(bits(&later[3].hidden), bits(&steps[3].hidden[38 * 16..39 * 16]));
+}
+
+#[test]
+fn next_experts_come_from_the_next_router() {
+    let tiny = Tiny::new();
+    let run = run(&tiny, &tokens(), KeyValues::F32);
+    let inputs = expected!("experts_in.f32");
+    assert_eq!((run.next_experts.len(), run.next_scores.len()), (BLOCKS - 1, BLOCKS - 1));
+    for index in 0..BLOCKS - 1 {
+        let router = tiny.values(&format!("blk.{}.ffn_gate_inp.weight", index + 1));
+        for (token, input) in block(&inputs, index).as_chunks::<16>().0.iter().enumerate() {
+            let scores: Vec<f32> = router.as_chunks::<16>().0.iter()
+                .map(|row| row.iter().zip(input).map(|(a, b)| a * b).sum())
+                .collect();
+            // The tiny model has 8 experts, fewer than a row holds.
+            let chosen = &run.next_experts[index][token * 8..][..8];
+            let expected: Vec<_> = chosen.iter().map(|&expert| scores[expert as usize]).collect();
+            assert!(expected.is_sorted_by(|a, b| a > b), "block {index}, token {token}");
+            assert!(difference(&run.next_scores[index][token * 8..][..8], &expected) < PASS);
+        }
+    }
 }
 
 #[test]
@@ -198,11 +259,12 @@ fn records_have_the_documented_layout() {
     let reference = tiny.reference();
     let tokens = tokens();
     let folder = tiny.path.with_extension("record");
-    let mut recorder = Recorder::create(&folder, &reference, KeyValues::F32, 2, &[1]).unwrap();
+    let options = Options { key_values: KeyValues::F32, shortest: 2, captures: vec![1], draft: 3, compact: false };
+    let mut recorder = Recorder::create(&folder, &reference, options.clone()).unwrap();
     recorder.add(&tokens[..4]).unwrap();
     recorder.add(&tokens).unwrap();
     recorder.finish().unwrap();
-    assert!(Recorder::create(&folder, &reference, KeyValues::F32, 2, &[1]).is_err(), "a used folder");
+    assert!(Recorder::create(&folder, &reference, options.clone()).is_err(), "a used folder");
 
     let read = |name: &str| std::fs::read(folder.join(name)).unwrap();
     let text = |name: &str| String::from_utf8(read(name)).unwrap();
@@ -235,5 +297,35 @@ fn records_have_the_documented_layout() {
     // The second token of the first sequence, in its last block.
     assert_eq!(experts[(BLOCKS + 3) * 3..][..3], short.experts[3][3..6]);
     assert_eq!(floats("expert-weights.f32")[(BLOCKS + 3) * 3..][..3], bits(&short.expert_weights[3][3..6]));
+    let next: Vec<u32> = read("next-experts.u16").as_chunks::<2>().0.iter().map(|b| u16::from_le_bytes(*b).into()).collect();
+    assert_eq!(next.len(), (4 + tokens.len()) * (BLOCKS - 1) * 8);
+    // The second token of the first sequence, in its last row.
+    assert_eq!(next[(BLOCKS - 1 + 2) * 8..][..8], short.next_experts[2][8..16]);
+    assert_eq!(floats("next-scores.f32")[(BLOCKS - 1 + 2) * 8..][..8], bits(&short.next_scores[2][8..16]));
+
+    // Four tokens hold the guesses of two steps from 2 tokens and of one from 3.
+    let drafts = text("draft-top20.tsv");
+    let lines: Vec<Vec<_>> = drafts.lines().map(|line| line.split('\t').collect()).collect();
+    let keys: Vec<_> = lines.iter().take(4).map(|line| line[..3].join(" ")).collect();
+    assert_eq!(keys, ["0 2 1", "0 2 2", "0 3 1", "1 2 1"]);
+    assert_eq!(lines.len(), 3 + (41 + 40 + 39));
+    let steps = reference.draft(&tokens[..4], &short.residual, KeyValues::F32, 2, 3).unwrap();
+    let scores = reference.logits(&steps[1].hidden[..16]).unwrap();
+    let highest = (0..64).max_by(|&a, &b| scores[a].total_cmp(&scores[b])).unwrap();
+    assert_eq!((lines[1].len(), lines[1][3]), (23, format!("{highest}:{}", scores[highest]).as_str()));
+    let chosen: Vec<u32> = read("draft-experts.u16").as_chunks::<2>().0.iter().map(|b| u16::from_le_bytes(*b).into()).collect();
+    assert_eq!(chosen.len(), lines.len() * 3);
+    assert_eq!(chosen[3..6], steps[1].experts[..3]);
+    std::fs::remove_dir_all(&folder).unwrap();
+
+    let mut recorder = Recorder::create(&folder, &reference, Options { compact: true, draft: 0, ..options }).unwrap();
+    recorder.add(&tokens).unwrap();
+    recorder.finish().unwrap();
+    let mut names: Vec<_> = std::fs::read_dir(&folder).unwrap().map(|entry| entry.unwrap().file_name().into_string().unwrap()).collect();
+    names.sort();
+    assert_eq!(names, [
+        "expert-weights.f32", "experts.u16", "hidden.f32", "next-experts.u16", "next-scores.f32",
+        "records.txt", "sequences.txt", "top20.tsv",
+    ]);
     std::fs::remove_dir_all(folder).unwrap();
 }
