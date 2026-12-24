@@ -4,7 +4,7 @@
 
 ## Outcome
 
-The 20 best tokens can be selected exactly without reading the whole head. The best routes read 67% of its bytes for a pass of 1 row and 74% for 16 rows. At the stated memory bandwidth that is worth at most 0.45 ms and 0.35 ms per pass. The tokens of the previous step are poor seeds, and even ideal seeds would add less than one point in the long texts.
+The 20 best tokens can be selected exactly without reading the whole head. The best routes read 67% of its bytes for a pass of 1 row and 74% for 16 rows. If full scoring reads at the stated memory bandwidth, that is worth at most 0.45 ms and 0.35 ms per pass. The tokens of the previous step are poor seeds, and even ideal seeds would add less than one point in the long texts.
 
 ## Validation
 
