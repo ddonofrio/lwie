@@ -89,6 +89,27 @@ Splash's 5.5 ms come from the dispatches of one kernel back to back in a command
 
 The loss column is the median of the differences round by round. A command with the head alone pays about 0.22 ms once, whatever share of the head it computes down to an eighth. After other products the head adds 1.39 to 1.42 ms at one and two rows, free or chained, which is about what reading it takes. The cause of the cost alone is unknown.
 
+**At 4, 8 and 16 rows the place of the head decides its kernel.** Each kernel below ran in 24 rounds in each of two runs, and the cells give both medians. *After a read* is the added time behind a barrier after a read of 64 MB, from the head's own thread ([issue #86](https://github.com/ddonofrio/lwie/issues/86)), and the other columns are whole commands. A kernel is its SIMD groups, its parts and `s` for spread.
+
+| Rows | Kernel | The head alone | After a read | Projections and head, free | Projections and head, chain |
+| ---: | --- | ---: | ---: | ---: | ---: |
+| 4 | 4-4s, in use | 1.839, 1.840 | | 8.23, 8.27 | 10.87, 10.95 |
+| 4 | 4-4 | 1.860, 1.868 | | 8.28, 8.28 | 10.90, 10.99 |
+| 4 | 8-8s | 1.896, 1.900 | | 8.30, 8.33 | 10.93, 11.00 |
+| 4 | 4-2s | 1.854, 1.855 | | 8.75, 8.76 | 11.38, 11.44 |
+| 8 | 8-8s, in use | 1.952, 1.954 | 1.798, 1.793 | 8.83, 9.00 | 11.21, 11.22 |
+| 8 | 4-4s | 1.885, 1.893 | 2.109, 2.139 | 8.75, 8.95 | 11.55, 11.52 |
+| 8 | 4-4 | 1.921, 1.925 | 1.782, 1.767 | 8.81, 8.99 | 11.56, 11.56 |
+| 8 | 4-2s | 1.896, 1.896 | 2.275, 2.276 | 9.25, 9.37 | 11.63, 11.69 |
+| 16 | 8-8s, in use | 2.158, 2.193 | 2.022, 2.021 | 9.72, 10.01 | 12.40, 12.37 |
+| 16 | 4-4s | 2.018, 2.039 | 2.328, 2.348 | 9.59, 9.91 | 12.33, 12.34 |
+| 16 | 4-4 | 2.060, 2.093 | 1.914, 1.917 | 9.62, 9.97 | 12.69, 12.65 |
+| 16 | 4-2s | 2.013, 2.036 | 2.371, 2.361 | 10.03, 10.19 | 12.70, 12.81 |
+
+In a pass the head waits for the output mix, so the two columns with a wait count most. At 8 and 16 rows 8-8s is the only kernel that is fast in both. It costs up to 0.14 ms where the head runs alone, which the engine should not do. The other kernels fall into two groups of times about 0.35 ms apart from one visit to the next, whose cause is unknown.
+
+The rows of the head and of every dense product in the tables above come from before this comparison, with 4-2s at 8 and 16 rows.
+
 ### Open
 
 - **Rates below 85% of the best family's, at one row and free (256 of 301 GB/s):** Q8_0 2,048 to 64, BF16 2,048 to 128 and the two output mixes. They take 0.06 ms together, and even reading them alone stays below that rate. The head alone, at 260, is just above it.

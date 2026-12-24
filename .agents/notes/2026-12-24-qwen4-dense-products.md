@@ -9,7 +9,7 @@
 - **A view carries the order of its matrix.** The result of a kernel over the wrong order is plausible numbers, so `Weights` marks its matrices, `prepare` changes the mark and a product refuses the wrong one. A plain buffer has no mark and stays unchecked.
 - **Rows are f32 at the interface.** The matrix units round them to BF16 in registers. Rows stored in BF16 are arms of the measurement.
 - **The adding form is a macro of the same kernel**, so it adds what the plain form stores.
-- **The limit for rounded rows is a mean.** The stage check compared the largest error only. Issue #52 measured its 5e-3 as a root mean square, so the comparison now has that form too, with a bound beside it for each value, from the sizes of its own terms. The expected values are sums in f64.
+- **The limit for rounded rows is a mean.** The stage check compared the largest error only. Issue #52 measured its 5e-3 as a root mean square, so the comparison now has that form too, with a bound beside it for each value, from the sizes of its own terms. The expected values are sums in f64. The report prints the largest share of those bounds. The head also has to put the right 20 tokens first, since the mean of 248,320 scores hides one that is wrong.
 
 Splash's kernels were read for their choices. The places of the operands in the matrix units come from its documentation and were confirmed on the device by issue #52.
 
