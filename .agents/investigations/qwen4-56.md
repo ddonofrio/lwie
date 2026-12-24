@@ -29,13 +29,13 @@
 - **Four rows in one reduction.** The router product adds the 32 lanes of each output for four rows at once.
 - **Slices.** The router product gets threadgroups of its own for each four rows, from five rows on.
 
-- **Plain row.** The step writes the output of a row as it is, and the dispatch that norms the streams for the next mix adds it, as Splash does. The thread of the mixes measured that cut on the dense part of the chain, with the shared expert in place of the step: a gain at 1 and 16 rows, level between (issue #80). This arm runs with that dispatch, and so does its control. It is timed on a branch that also holds the mixes.
+- **Plain row.** `Operands::output` lets a block write the output of a row as it is, and the dispatch that norms the streams for the next mix adds it, as Splash does. A chain can hold both forms. The thread of the mixes measured that cut on the dense part of the chain, with the shared expert in place of the step: Splash's cut wins at one row and from five on, and at 2 to 4 rows the products of the mix add ([QWEN4-32](qwen4-32.md)). The sum of the step costs more than that of the shared expert, so arms 16 to 22 time each norm with the whole next mix after the step.
 
 The choice of the experts is left out. QWEN4-36 already shares it among the SIMD groups of a threadgroup.
 
 ## Evidence
 
-- Code: [the kernels](../../modules/apple-m5-pro/qwen4/compute/src/expert_step.metal), [the options](../../modules/apple-m5-pro/qwen4/compute/src/expert_step/device.rs), [the timing program](../../modules/apple-m5-pro/qwen4/compute/examples/expert_step_time/run.rs), arms 0, 4 and 11 to 15. The arms with the scales of the next mix are 16 to 20
+- Code: [the kernels](../../modules/apple-m5-pro/qwen4/compute/src/expert_step.metal), [the options](../../modules/apple-m5-pro/qwen4/compute/src/expert_step/device.rs), [the timing program](../../modules/apple-m5-pro/qwen4/compute/examples/expert_step_time/run.rs), arms 0, 4 and 11 to 15, and 16 to 22 with the next mix
 - [The device test](../../modules/apple-m5-pro/qwen4/compute/tests/expert_step.rs) compares the bits of every form. It has not run on a device.
 - The kernels ran as C++ on a CPU, one block at 1 to 16 rows, with and without misses, threadgroups in three orders at 8 rows and in one at the others. The streams have the bits of the present form in every case that ran both. That run says nothing about time.
 

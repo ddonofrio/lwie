@@ -20,8 +20,6 @@
 //           the route of a later block, which runs after this dispatch
 //   EACH_ROW  1 adds a row into the streams once its last expert has ended, so that
 //           threadgroups share the rows. 0 adds all rows after the last expert
-//   PLAIN_ROW  1 writes the output of a row as it is, for a kernel after the step
-//           that adds it into the streams. `streams` is then a row and not four
 //   SLICED  1 gives the router product threadgroups of its own for each four rows
 //   PACKED  1 adds the lanes of up to four rows in one reduction
 //   JOINED  1 as in the title. 0 gives the choice of the experts and the sum
@@ -51,9 +49,6 @@
 #endif
 #ifndef EACH_ROW
 #define EACH_ROW 0
-#endif
-#ifndef PLAIN_ROW
-#define PLAIN_ROW 0
 #endif
 #ifndef SLICED
 #define SLICED 0
@@ -103,6 +98,8 @@ struct Pass {
     uint polls;   // how often a threadgroup looks for a missing expert
     uint tiles;   // the tiles of a dispatch: ALL, RESIDENT or MISSING
     uint next;    // whether another block follows, for GUESSES 2
+    uint plain;   // 1 writes the output of a row as it is, for a kernel after the step
+                  // that adds it into the streams. `streams` is then a row and not four
 };
 constant constexpr uint RESIDENT = 1, MISSING = 2;
 
@@ -689,25 +686,25 @@ inline void stored_down(FromStaging down, HiddenRows source, OutputRows output, 
 #endif
 
 // Adds an output of a row into its streams, each expert times its weight: the
-// best one first and the shared one last.
+// best one first and the shared one last. Or writes it, if `plain`.
 inline void add_output(device const Step *step, device coherent(device) const float *outputs, device const float *stream_weights,
-                       device float *streams, uint r, uint column) {
+                       device float *streams, bool plain, uint r, uint column) {
     float sum = 0.0f;
 #pragma unroll
     for (uint k = 0; k < PLACES; ++k)
         sum += outputs[step->place[r * PLACES + k] * WIDTH + column] * step->weights[r * PLACES + k];
-#if PLAIN_ROW
-    streams[r * WIDTH + column] = sum;
-#else
+    if (plain) {
+        streams[r * WIDTH + column] = sum;
+        return;
+    }
 #pragma unroll
     for (uint s = 0; s < STREAMS; ++s) streams[(r * STREAMS + s) * WIDTH + column] += stream_weights[r * STREAMS + s] * sum;
-#endif
 }
 
 // Counts the rows of a tile that has ended for one part of the outputs. Adds
 // those that no other expert is still missing.
 inline void end_rows(device Step *step, Tile tile, uint part, device coherent(device) const float *outputs,
-                     device const float *stream_weights, device float *streams, uint simd, uint lane, uint column,
+                     device const float *stream_weights, device float *streams, bool plain, uint simd, uint lane, uint column,
                      threadgroup uint &ready) {
     atomic_thread_fence(mem_flags::mem_device, memory_order_seq_cst, thread_scope_device);
     threadgroup_barrier(mem_flags::mem_device | mem_flags::mem_threadgroup);
@@ -728,12 +725,12 @@ inline void end_rows(device Step *step, Tile tile, uint part, device coherent(de
     atomic_thread_fence(mem_flags::mem_device, memory_order_seq_cst, thread_scope_device);
     threadgroup_barrier(mem_flags::mem_threadgroup);
     for (uint left = ready; left != 0; left &= left - 1)
-        add_output(step, outputs, stream_weights, streams, step->routes[tile.first_route + ctz(left)], column);
+        add_output(step, outputs, stream_weights, streams, plain, step->routes[tile.first_route + ctz(left)], column);
 }
 
 inline void add_outputs(device const Step *step, device coherent(device) const float *outputs, device const float *stream_weights,
-                        device float *streams, uint rows, uint column) {
-    for (uint r = 0; r < rows; ++r) add_output(step, outputs, stream_weights, streams, r, column);
+                        device float *streams, bool plain, uint rows, uint column) {
+    for (uint r = 0; r < rows; ++r) add_output(step, outputs, stream_weights, streams, plain, r, column);
 }
 
 #if !CHAINED
@@ -848,10 +845,10 @@ kernel void lwie_expert_step_out(
     const uint thread_index = simd * 32 + lane;
     const uint column = part * SIMDS * 32 + thread_index;
 #if EACH_ROW
-    end_rows(step, tile, part, outputs, stream_weights, streams, simd, lane, column, before);
+    end_rows(step, tile, part, outputs, stream_weights, streams, pass.plain, simd, lane, column, before);
 #else
     if (ends(step->summed[part][0], step->tiles, thread_index, before))
-        add_outputs(step, outputs, stream_weights, streams, pass.rows, column);
+        add_outputs(step, outputs, stream_weights, streams, pass.plain, pass.rows, column);
 #endif
 #endif
 }
@@ -940,10 +937,10 @@ struct Chained {
 #if JOINED
         const uint column = part * SIMDS * 32 + thread_index;
 #if EACH_ROW
-        end_rows(step, tile, part, outputs, stream_weights, streams, simd, lane, column, before);
+        end_rows(step, tile, part, outputs, stream_weights, streams, pass->plain, simd, lane, column, before);
 #else
         if (ends(step->summed[part][0], step->tiles, thread_index, before))
-            add_outputs(step, outputs, stream_weights, streams, pass->rows, column);
+            add_outputs(step, outputs, stream_weights, streams, pass->plain, pass->rows, column);
 #endif
 #endif
     }
@@ -1105,7 +1102,7 @@ kernel void lwie_expert_sum(
     device float *streams [[buffer(6)]],
     constant Pass &pass [[buffer(7)]],
     uint column [[thread_position_in_grid]]) {
-    add_outputs(step, outputs, stream_weights, streams, pass.rows, column);
+    add_outputs(step, outputs, stream_weights, streams, pass.plain, pass.rows, column);
 }
 #endif
 

@@ -1,6 +1,6 @@
 use super::{Check, Setup};
 use lwie_qwen4_metal::check::Report;
-use lwie_qwen4_metal::expert_step::{ExpertStep, Guess, Guesses, Matrices, Mechanism, Operands, Options, Pass};
+use lwie_qwen4_metal::expert_step::{ExpertStep, Guess, Guesses, Matrices, Mechanism, Operands, Options, Output, Pass};
 use lwie_qwen4_metal::expert_store::{ExpertFiles, Reading, Recent, Slots, ABSENT};
 use lwie_qwen4_metal::gguf::Tensor;
 use lwie_qwen4_metal::qwen4::{EXPERTS, WIDTH};
@@ -198,7 +198,7 @@ impl Check for Steps {
             // SAFETY: the chain ends here, and nothing else uses the store.
             let finished = unsafe {
                 let mut chain = self.step.begin(Pass { rows, session: 0, token: first }, self.step.mechanism())?;
-                let operands = Operands { input: &rows_in, stream_weights: &stream_weights, streams: &streams };
+                let operands = Operands { input: &rows_in, stream_weights: &stream_weights, streams: &streams, output: Output::Streams };
                 self.step.encode(&mut chain, &mut self.store, block, &self.matrices[block], operands)?;
                 self.step.finish(chain, &mut self.store)?
             };

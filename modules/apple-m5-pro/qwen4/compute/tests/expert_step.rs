@@ -104,6 +104,8 @@ struct Case {
 struct Bench<'a> {
     device: &'a Device,
     matrices: Vec<Matrices>,
+    /// The output of each block. A chain can hold both forms.
+    outputs: [Output; 2],
 }
 
 impl Bench<'_> {
@@ -124,7 +126,7 @@ impl Bench<'_> {
                 let input = self.device.buffer_of(&case.inputs[index])?.whole();
                 let stream_weights = self.device.buffer_of(&STREAM_WEIGHTS.repeat(case.rows))?.whole();
                 let output = self.device.buffer(case.rows * 4 * WIDTH * 4)?.whole();
-                let operands = Operands { input: &input, stream_weights: &stream_weights, streams: &output };
+                let operands = Operands { input: &input, stream_weights: &stream_weights, streams: &output, output: self.outputs[index] };
                 if route {
                     step.encode(&mut chain, store, block, &self.matrices[index], operands)?;
                 } else {
@@ -134,9 +136,9 @@ impl Bench<'_> {
                 streams.push(output);
             }
             let finished = step.finish(chain, store)?;
-            if step.output() == Output::Row {
-                // What the kernel after the step does.
-                for output in &mut streams {
+            for (output, form) in streams.iter_mut().zip(self.outputs) {
+                if form == Output::Row {
+                    // What the kernel after the step does.
                     let rows = output.read::<f32>(0, case.rows * WIDTH);
                     let added: Vec<f32> = rows.as_chunks::<WIDTH>().0.iter()
                         .flat_map(|row| STREAM_WEIGHTS.iter().flat_map(move |weight| row.iter().map(move |value| 0.0 + weight * value)))
@@ -203,7 +205,7 @@ fn the_step_agrees_with_the_reference_and_survives_a_failed_read() {
     }).into();
     // The second block follows the first one here.
     matrices[0].next_router = Some(matrices[1].router.clone());
-    let bench = Bench { device: &device, matrices };
+    let mut bench = Bench { device: &device, matrices, outputs: [Output::Streams, Output::Row] };
     let cases = ROWS.map(|rows| {
         let mut inputs: Vec<Vec<f32>> = BLOCKS.iter().map(|_| (0..rows * WIDTH).map(|_| numbers.value()).collect()).collect();
         // The rows of the second block are alike, so most of them choose the same experts.
@@ -239,7 +241,6 @@ fn the_step_agrees_with_the_reference_and_survives_a_failed_read() {
     let sharings = [each, Sharing { sliced: true, packed: true, ..each }, Sharing { packed: true, ..Sharing::default() }];
     for options in forms.iter().flat_map(|options| [Chaining::Resident, Chaining::Always].map(|chaining| Options { chaining, ..options.clone() })) {
         arms.extend(sharings.iter().map(|&sharing| Options { sharing, ..options.clone() }));
-        arms.extend([Sharing::default(), each].map(|sharing| Options { sharing, output: Output::Row, ..options.clone() }));
     }
     arms.push(Options { joined: false, chaining: Chaining::Always, ..Options::default() });
 
@@ -299,6 +300,8 @@ fn the_step_agrees_with_the_reference_and_survives_a_failed_read() {
                 most = most.max(finished.reads);
                 bench.check(&step, &BLOCKS, case, &streams, &label);
                 let before = bits(case, &streams);
+                // Each block takes both forms in turn, with the same bits.
+                bench.outputs.reverse();
                 let (again, streams) = bench.run(&mut step, &mut store, case, mechanism).unwrap();
                 assert_eq!((again.reads, again.waits), (0, 0), "{label}");
                 bench.check(&step, &BLOCKS, case, &streams, &label);

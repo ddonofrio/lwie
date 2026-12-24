@@ -77,20 +77,9 @@ pub struct Options {
     pub conversion: Conversion,
     pub chaining: Chaining,
     pub sharing: Sharing,
-    pub output: Output,
     /// A copy of all slots, one after another, which the passes read in place of
     /// the store. For measurements without misses only.
     pub one_buffer: Option<View>,
-}
-
-/// Where the output of a row goes.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Output {
-    /// Times its weights into the four streams of the row.
-    Streams,
-    /// As it is into `Operands::streams`, which then has 2,048 values for each row.
-    /// A kernel after the step adds them into the streams.
-    Row,
 }
 
 /// How the threadgroups share the rows of a pass around its products. No choice
@@ -117,7 +106,7 @@ impl Default for Options {
     fn default() -> Self {
         Self {
             mechanism: None, joined: true, scratches: 1, loses_at: None, guesses: Guesses::Off, conversion: Conversion::First,
-            chaining: Chaining::Resident, sharing: Sharing::default(), output: Output::Streams, one_buffer: None,
+            chaining: Chaining::Resident, sharing: Sharing::default(), one_buffer: None,
         }
     }
 }
@@ -154,6 +143,17 @@ impl Matrices {
     }
 }
 
+/// Where the output of a row goes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Output {
+    /// Times its weights into the four streams of the row.
+    #[default]
+    Streams,
+    /// As it is into `Operands::streams`, which then has 2,048 values for each row.
+    /// A kernel after the step adds them into the streams.
+    Row,
+}
+
 /// The rows of a pass, one after another in f32.
 #[derive(Debug, Clone, Copy)]
 pub struct Operands<'a> {
@@ -161,9 +161,10 @@ pub struct Operands<'a> {
     pub input: &'a View,
     /// Four weights for each row.
     pub stream_weights: &'a View,
-    /// Four streams of 2,048 values for each row. The step adds to them, unless its
-    /// output is `Output::Row`.
+    /// Four streams of 2,048 values for each row. The step adds to them, unless
+    /// `output` is `Output::Row`.
     pub streams: &'a View,
+    pub output: Output,
 }
 
 /// What the replacement of experts knows of a pass, and its size.
@@ -271,8 +272,8 @@ struct At<'a> {
 
 impl At<'_> {
     /// `Pass` of the source.
-    fn constants(&self, tiles: Tiles) -> [u32; 6] {
-        [self.ticket, self.rows as u32, (self.block * EXPERTS) as u32, self.polls, tiles as u32, self.matrices.next_router.is_some().into()]
+    fn constants(&self, tiles: Tiles) -> [u32; 7] {
+        [self.ticket, self.rows as u32, (self.block * EXPERTS) as u32, self.polls, tiles as u32, self.matrices.next_router.is_some().into(), (self.operands.output == Output::Row).into()]
     }
 }
 
@@ -310,7 +311,6 @@ pub struct ExpertStep {
     reason: Option<String>,
     chaining: Chaining,
     sliced: bool,
-    output: Output,
     one_buffer: Option<View>,
 }
 
@@ -328,7 +328,6 @@ fn compile(device: &Device, system: bool, options: &Options, rows: usize, chaine
         ("FORMS", options.chaining as i64),
         ("GUESSES", options.guesses as i64),
         ("EACH_ROW", options.sharing.each_row.into()),
-        ("PLAIN_ROW", (options.output == Output::Row).into()),
         ("SLICED", options.sharing.sliced.into()),
         ("PACKED", options.sharing.packed.into()),
         ("ONE_BUFFER", options.one_buffer.is_some().into()),
@@ -437,7 +436,6 @@ impl ExpertStep {
             kernels, mechanism, reason,
             chaining: options.chaining,
             sliced: options.sharing.sliced,
-            output: options.output,
             one_buffer: options.one_buffer.clone(),
             scratches: (0..options.scratches.max(1)).map(|_| Scratch::new(device)).collect::<io::Result<_>>()?,
             pairs: device.buffer_of(&pairs())?,
@@ -452,10 +450,6 @@ impl ExpertStep {
             unfinished: false,
             device: device.clone(),
         })
-    }
-
-    pub fn output(&self) -> Output {
-        self.output
     }
 
     pub fn mechanism(&self) -> Mechanism {
@@ -594,7 +588,7 @@ impl ExpertStep {
         let rows = chain.pass.rows;
         let streams = STREAMS as usize;
         assert!(rows * ROW * 4 <= operands.input.length() && rows * streams * 4 <= operands.stream_weights.length());
-        let outputs = if self.output == Output::Row { 1 } else { streams };
+        let outputs = if operands.output == Output::Row { 1 } else { streams };
         assert!(rows * outputs * ROW * 4 <= operands.streams.length());
         let own = [&matrices.router, &matrices.shared_router, &matrices.shared_gate, &matrices.shared_up, &matrices.shared_down];
         assert!(
