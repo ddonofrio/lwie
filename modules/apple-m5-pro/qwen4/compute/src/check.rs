@@ -41,6 +41,34 @@ pub fn largest_share(expected: &[f32], found: &[f32], bounds: &[f32]) -> f64 {
     }).fold(0.0, f64::max)
 }
 
+/// Whether the `count` largest values of each row of `width` are the same in both.
+/// Returns how far `expected` puts a value that `found` leaves out above one that
+/// it takes in, over what chance explains: six standard deviations of the
+/// difference of two errors of the row. Values closer than that are ties.
+pub fn best_share(width: usize, count: usize, expected: &[f32], found: &[f32]) -> f64 {
+    let finite = expected.iter().chain(found).all(|value| value.is_finite());
+    if expected.len() != found.len() || expected.is_empty() || !expected.len().is_multiple_of(width) || !finite {
+        return f64::INFINITY;
+    }
+    let best = |row: &[f32]| {
+        let mut order: Vec<_> = (0..row.len()).collect();
+        order.sort_unstable_by(|&a, &b| row[b].total_cmp(&row[a]));
+        order.truncate(count);
+        order
+    };
+    expected.chunks_exact(width).zip(found.chunks_exact(width)).map(|(expected, found)| {
+        let (right, taken) = (best(expected), best(found));
+        let out = right.iter().filter(|at| !taken.contains(at)).map(|&at| f64::from(expected[at])).fold(f64::NEG_INFINITY, f64::max);
+        let within = taken.iter().filter(|at| !right.contains(at)).map(|&at| f64::from(expected[at])).fold(f64::INFINITY, f64::min);
+        // Also when both have the same values.
+        if out <= within {
+            return 0.0;
+        }
+        let squares: f64 = expected.iter().zip(found).map(|(a, b)| (f64::from(*a) - f64::from(*b)).powi(2)).sum();
+        (out - within) / (6.0 * (2.0 * squares / width as f64).sqrt())
+    }).fold(0.0, f64::max)
+}
+
 #[derive(Debug, Clone, PartialEq)]
 struct Row {
     name: String,
@@ -94,6 +122,14 @@ impl Report {
         self.0.push(Row { name: name.into(), values: expected.len(), limit, most: None, share: Some(share), difference, same_bits: None });
     }
 
+    /// Compares the `count` largest values of each row of `width`, as `best_share`
+    /// does. It sees one wrong score that the mean of a wide row hides.
+    pub fn compare_best(&mut self, name: impl Into<String>, width: usize, count: usize, expected: &[f32], found: &[f32]) {
+        let share = best_share(width, count, expected, found);
+        let difference = difference(expected, found);
+        self.0.push(Row { name: name.into(), values: expected.len(), limit: f64::INFINITY, most: None, share: Some(share), difference, same_bits: None });
+    }
+
     /// Compares one output bit for bit, so zeros of another sign differ too.
     pub fn equal_bits(&mut self, name: impl Into<String>, expected: &[f32], found: &[f32]) {
         let same = expected.len() == found.len()
@@ -110,11 +146,13 @@ impl Report {
 
 impl fmt::Display for Report {
     fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
-        writeln!(out, "{:<32} {:>10} {:>9} {:>9} {:>9}", "output", "values", "rms", "largest", "limit")?;
+        writeln!(out, "{:<32} {:>10} {:>9} {:>9} {:>9} {:>6}", "output", "values", "rms", "largest", "limit", "share")?;
         for row in &self.0 {
             let Difference { mean, largest } = row.difference;
             let verdict = if row.passed() { "" } else { "  FAILED" };
-            writeln!(out, "{:<32} {:>10} {mean:>9.1e} {largest:>9.1e} {:>9.1e}{verdict}", row.name, row.values, row.limit)?;
+            // The largest error over the bound of its value, where values have one.
+            let share = row.share.map_or("-".into(), |share| format!("{share:.2}"));
+            writeln!(out, "{:<32} {:>10} {mean:>9.1e} {largest:>9.1e} {:>9.1e} {share:>6}{verdict}", row.name, row.values, row.limit)?;
         }
         if self.0.is_empty() {
             writeln!(out, "No output was compared")?;
