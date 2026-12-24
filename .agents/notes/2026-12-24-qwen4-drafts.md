@@ -11,6 +11,7 @@
 - **Each draft has its own cuts.** The rule holds for any odds the draft uses, and Splash does not cut its draft's at top_p. Each draft is reported at its best cut.
 - **An upper limit for switching.** It chooses the better draft at each start with knowledge of the text to come. A small limit closes the idea without building a rule.
 - **A check against Splash's draft.** [check_dflash.py](../../benchmarks/check_dflash.py) compares the FP32 guesses with the candidates that Splash's own tool writes for chosen starts.
+- **Wrong guesses for issue #49.** [wrong_guesses.py](../../benchmarks/wrong_guesses.py) writes texts that continue with refused guesses. They stay within the first 512 reply tokens, because the scalar reference runs each one from its beginning.
 
 ## Validation
 

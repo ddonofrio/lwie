@@ -50,6 +50,8 @@ python benchmarks/dflash.py MODEL-00001-of-00002.gguf DRAFT_FOLDER TEXTS CAPTURE
 python benchmarks/check_dflash.py DFLASH2 TEXTS/NAME.u32 PREFIX-*.draft.json
 ```
 
+[wrong_guesses.py](wrong_guesses.py) takes the arguments of `dflash.py` and writes a file of sequences instead. Each one leaves a text with seven guesses that begin with a wrong one. [Issue #49](https://github.com/ddonofrio/lwie/issues/49) compares the experts of those rows with the experts of accepted rows.
+
 ## Score
 
 ```sh
