@@ -18,6 +18,8 @@ Nothing has run on the Mac yet. The device code ran on Linux in an emulator that
 
 On the small made model of four blocks, 150 tokens in chunks of 64 leave rows, scores and captured rows within 1.1% (root mean square) of the scalar reference, and plain steps after the prompt go on within 0.8% of plain steps from the start. The comparison leaves out tokens whose eighth and ninth expert score within 1% of the best, because rounding decides those on every route. The test passes too when commands run late and when the dispatches between two barriers run in reverse.
 
+Past 2,051 tokens the attention of a chunk agrees with that of the steps within 0.3%, with the same keys, values and lists of blocks. In a whole pass of 2,110 tokens the median row of the small model is within 1%, but a few rows are 13% to 24% away. Rounding swaps up to three of their 512 blocks whose scores nearly tie, and one of them then uses another expert. The test allows a fifth of the rows to do so.
+
 ## Open work
 
 The stage checks, the fidelity gate and every time in [QWEN4-43](../investigations/qwen4-43.md) need the Mac mini.

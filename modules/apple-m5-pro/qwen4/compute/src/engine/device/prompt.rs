@@ -115,18 +115,20 @@ impl Products {
         (shape.format, arranged, (shape.outputs / 32).clamp(1, 8), stored)
     }
 
+    fn library(device: &Device, sets: usize, (format, tiles, simds, stored): Key) -> io::Result<Library> {
+        let choice = Choice { tiles, matrix: true, simds, parts: 1, spread: false, rounded: true, direct: false };
+        let mut macros = choice.macros(format, MOST_ROWS, false).to_vec();
+        macros.extend([("SETS", sets as i64), ("RESULT", stored as i64)]);
+        device.library(&format!("{}\n{}", dense_product::SOURCE, prompt::PRODUCT_SOURCE), &macros)
+    }
+
     fn new(device: &Device, sets: usize, keys: impl IntoIterator<Item = Key>) -> io::Result<Self> {
-        let source = format!("{}\n{}", dense_product::SOURCE, prompt::PRODUCT_SOURCE);
         let mut kernels = HashMap::new();
         for key in keys {
-            let (format, tiles, simds, stored) = key;
             if kernels.contains_key(&key) {
                 continue;
             }
-            let choice = Choice { tiles, matrix: true, simds, parts: 1, spread: false, rounded: true, direct: false };
-            let mut macros = choice.macros(format, MOST_ROWS, false).to_vec();
-            macros.extend([("SETS", sets as i64), ("RESULT", stored as i64)]);
-            kernels.insert(key, device.library(&source, &macros)?.pipeline("lwie_prompt_product", simds * 32)?);
+            kernels.insert(key, Self::library(device, sets, key)?.pipeline("lwie_prompt_product", key.2 * 32)?);
         }
         Ok(Self { kernels, sets })
     }
@@ -322,18 +324,8 @@ impl Reader {
         }
 
         let rows = device.library(prompt::ROWS_SOURCE, &[])?;
-        let recurrent = device.safe_library(
-            &format!("{}\n{}", recurrent::SOURCE, prompt::RECURRENT_SOURCE), &[("ROWS", 8), ("SAVED", 0), ("SIMD_GROUPS", 16)],
-        )?;
-        let experts = |layout| {
-            let source = format!("{SLOTS_SOURCE}{}\n{}", include_str!("../../expert_pass.metal"), prompt::EXPERTS_SOURCE);
-            let macros = [
-                ("LAYOUT", layout), ("SETS", TILE_SETS as i64), ("METHOD", 1), ("LOCAL_TABLE", 1), ("PIECES", 4),
-                ("MATRIX_FROM", 3), ("HIDDEN_BF16", 1), ("SCALE_FIRST", 1),
-            ];
-            device.library(&source, &macros)
-        };
-        let [stored, staged] = [experts(4)?, experts(0)?];
+        let recurrent = recurrent_library(device)?;
+        let [stored, staged] = [experts_library(device, 4)?, experts_library(device, 0)?];
         let passes = |library: &Library| io::Result::Ok(Passes {
             inputs: library.pipeline("lwie_prompt_experts_in", 256)?,
             outputs: library.pipeline("lwie_prompt_experts_out", 256)?,
@@ -365,6 +357,22 @@ impl Reader {
         };
         Ok(Self { width: options.width, kernels })
     }
+}
+
+fn recurrent_library(device: &Device) -> io::Result<Library> {
+    device.safe_library(
+        &format!("{}\n{}", recurrent::SOURCE, prompt::RECURRENT_SOURCE), &[("ROWS", 8), ("SAVED", 0), ("SIMD_GROUPS", 16)],
+    )
+}
+
+/// The passes of the routed experts, over the order of the store, 4, or of the file, 0.
+fn experts_library(device: &Device, layout: i64) -> io::Result<Library> {
+    let source = format!("{SLOTS_SOURCE}{}\n{}", include_str!("../../expert_pass.metal"), prompt::EXPERTS_SOURCE);
+    let macros = [
+        ("LAYOUT", layout), ("SETS", TILE_SETS as i64), ("METHOD", 1), ("LOCAL_TABLE", 1), ("PIECES", 4),
+        ("MATRIX_FROM", 3), ("HIDDEN_BF16", 1), ("SCALE_FIRST", 1),
+    ];
+    device.library(&source, &macros)
 }
 
 /// The key and the value matrix of the n-gram stage, in the order of the file.
@@ -760,16 +768,6 @@ impl Engine {
             let outcome = pass.run(groups, Links { freed, preparations, ask, done, arrivals }, see, &mut read);
             (outcome, preparing.join().expect("the preparation does not panic"), loading.join().expect("the reads do not panic"))
         });
-        if end > 2051 { // DEBUG
-            use std::io::Write;
-            let first = (end - 20) as u32; let last = spans.last().unwrap(); let e = last.position + last.rows.len();
-            let ring = ring(options.width); let mut at = last.position; let mut c = 0;
-            while at < e { c = attention_batch(at, e - at, ring); at += c; }
-            let _ = first; let first = e - c;
-            let mut f = std::fs::File::create("/tmp/lists.txt")?;
-            for row in 0..c { let l = unsafe { own.choice.list(Seen::Prompt { first: first as u32, rows: c, rotations: &work.host[0][0].rotations }, row) };
-                writeln!(f, "{} {}", first + row, l.iter().map(|v| v.to_string()).collect::<Vec<_>>().join(" "))?; }
-        } // DEBUG
         read.memory += own.choice.bytes();
         own.choice.release();
         // An error of a thread is the cause of the one that the pass saw.
@@ -1418,6 +1416,32 @@ mod tests {
             found.extend(unsafe { output.read::<f32>(0, rows.count() * OUTPUT_WIDTH) });
         }
         found
+    }
+
+    /// A machine without the matrix units runs no prompt, but it can tell whether
+    /// the kernels are valid.
+    #[test]
+    fn every_source_compiles() {
+        let device = Device::open().unwrap();
+        for sets in [1, 2, 4, 8] {
+            for (format, tiles) in [
+                (Format::BF16, true), (Format::BF16, false), (Format::Q8_0, true), (Format::Q8_0, false), (Format::Q5_K, true),
+                (Format::Q6_K, true),
+            ] {
+                for stored in [Stored::Float, Stored::Half] {
+                    Products::library(&device, sets, (format, tiles, 8, stored)).unwrap();
+                }
+            }
+        }
+        device.library(prompt::ROWS_SOURCE, &[]).unwrap();
+        recurrent_library(&device).unwrap();
+        for layout in [4, 0] {
+            experts_library(&device, layout).unwrap();
+        }
+        for chosen in [0, 1] {
+            device.library(prompt::ATTENTION_SOURCE, &[("CHOSEN", chosen)]).unwrap();
+        }
+        device.library(attention::SOURCE, &[("CHAIN", 1), ("RING", 4096)]).unwrap();
     }
 
     /// The rows of a chunk stand before and after the point where they choose, and
