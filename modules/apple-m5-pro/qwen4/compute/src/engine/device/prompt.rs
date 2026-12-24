@@ -14,11 +14,12 @@ use crate::decode::Format;
 use crate::dense_product::{self, Choice, Rows, MOST_ROWS};
 use crate::embedding::ROW_BYTES;
 use crate::expert_step::{pairs, Matrices};
-use crate::expert_store::{ExpertFiles, Slots, SLOTS_SOURCE, STAGE_BYTES};
+use crate::expert_store::{self, Slots, CHUNK, SLOTS_SOURCE, STAGE_BYTES};
+use crate::memory::EXPERT_BYTES;
 use crate::metal::{Buffer, Command, Device, Library, Pipeline, Running, Times, View};
 use crate::ngram::history::REACH;
 use crate::ngram::kernels::{State as NgramState, FACTORS};
-use crate::ngram::store::{RowStore, Window, TOKEN_BYTES};
+use crate::ngram::store::{Window, TOKEN_BYTES};
 use crate::prompt::{self, chunks, places, Options, Part, ATTENTION_BATCH, ROOM, TILE_SETS};
 use crate::qwen4::{EXPERTS, EXPERT_WIDTH, HEADS, KV_HEADS, MIX_RANK, NGRAM_BLOCK, STREAMS};
 use crate::recurrent::{self, Recurrent};
@@ -76,7 +77,9 @@ pub struct Prompt {
     /// Memory taken for the time of the prompt.
     pub memory: usize,
     /// The captured rows of the last `Options::window` tokens, in f32. The rows
-    /// of a token lie together, at its position modulo the window.
+    /// of a token lie together, at its position modulo the window. The draft reads
+    /// them and drops the view before the next pass, because that pass gives their
+    /// memory back to the expert store.
     pub window: Option<View>,
 }
 
@@ -678,24 +681,30 @@ impl Engine {
         self.prepare_prompt(options)?;
         self.make_room(session, end as u64)?;
         self.settle(session)?;
-        session.broken = true;
 
         let spans: Vec<_> = chunks(tokens.len(), options.width).into_iter()
             .map(|rows| Span { position: session.tokens as usize + rows.start, rows }).collect();
         let count = options.group.min(spans.len());
         let rows = spans.iter().map(|span| span.rows.len()).max().unwrap_or(0).next_multiple_of(64);
         let slots = self.store.slots();
-        if options.borrow {
-            let needed = Work::bytes(options, rows, count);
-            let mut freed = 0;
-            while freed < needed {
-                // SAFETY: no command of this engine is running.
-                freed += unsafe { self.store.release_chunk()? };
-            }
-        }
-        let read = self.read_groups(session, tokens, options, &spans, rows, count, see);
+        let window = self.window_bytes(options, end);
+        let borrowed = match options.borrow {
+            // SAFETY: no command of this engine is running.
+            true => unsafe { self.borrow(self.needed(options, rows, count, tokens.len(), end)) },
+            false => Ok(()),
+        };
+        let read = borrowed.and_then(|()| {
+            session.broken = true;
+            self.read_groups(session, tokens, options, &spans, rows, count, see)
+        });
+        // The caller has the window until the next pass, whose `make_room` takes
+        // these slots back. A store without a plan does not wait for that.
+        let lent = match (&read, &self.room) {
+            (Ok(_), Some(_)) if options.borrow => window.div_ceil(CHUNK * EXPERT_BYTES as usize) * CHUNK,
+            _ => 0,
+        };
         // SAFETY: `read_groups` waits for its commands, also after an error.
-        let grown = unsafe { self.store.grow(slots) };
+        let grown = unsafe { self.store.grow(slots.saturating_sub(lent).max(self.store.slots())) };
         let (mut read, tail) = read?;
         grown?;
         self.prime(session.tokens as usize, &tail, &mut read)?;
@@ -706,6 +715,38 @@ impl Engine {
         session.broken = false;
         (read.tokens, read.chunks, read.total) = (tokens.len(), spans.len(), start.elapsed());
         Ok(read)
+    }
+
+    /// Bytes of the captured rows that `Prompt::window` holds after `end` tokens.
+    fn window_bytes(&self, options: &Options, end: usize) -> usize {
+        options.window.min(end).max(1) * self.settings.captures.len() * ROW * FLOAT
+    }
+
+    /// Bytes of the experts of the last tokens, block after block. The last block
+    /// has none for rows without scores.
+    fn tail_bytes(&self, options: &Options, tokens: usize) -> usize {
+        (self.kernels.blocks.len() - 1) * options.prime.min(tokens) * USED * size_of::<u16>()
+    }
+
+    /// The most bytes that `read_groups` takes for a prompt of `tokens` tokens.
+    fn needed(&self, options: &Options, rows: usize, count: usize, tokens: usize, end: usize) -> usize {
+        let chosen = if end > ATTENDED as usize { BlockChoice::prompt_bytes(end) } else { 0 };
+        // The last page has the addresses of the extents.
+        Work::bytes(options, rows, count) + self.window_bytes(options, end) + self.tail_bytes(options, tokens) + chosen
+            + expert_store::PAGE
+    }
+
+    /// Takes `needed` bytes or a few more from the store.
+    ///
+    /// # Safety
+    /// No command uses the store.
+    unsafe fn borrow(&mut self, needed: usize) -> io::Result<()> {
+        let mut freed = 0;
+        while freed < needed {
+            // SAFETY: the caller's promise.
+            freed += unsafe { self.store.release_chunk()? };
+        }
+        Ok(())
     }
 
     #[allow(clippy::too_many_arguments)] // One call, apart so that its memory goes back before the store grows.
@@ -723,20 +764,12 @@ impl Engine {
         }
         let extents = session.cache.reserve(&self.device, end as u64)?;
         let addresses = extents.iter().map(View::address).collect::<io::Result<Vec<_>>>()?;
-        let captures = self.settings.captures.len();
         let window = options.window.min(end).max(1);
-        let kept = match captures {
-            0 => None,
-            _ => Some(self.device.buffer(window * captures * ROW * FLOAT)?.whole()),
-        };
-        // The experts of the last tokens, block after block. The last block has none
-        // for rows without scores.
+        let made = |bytes| Ok::<_, io::Error>(if bytes == 0 { None } else { Some(self.device.buffer(bytes)?.whole()) });
+        let kept = made(self.window_bytes(options, end))?;
         let prime = options.prime.min(tokens.len());
         let blocks = self.kernels.blocks.len() - 1;
-        let tail = match prime {
-            0 => None,
-            _ => Some(self.device.buffer(blocks * prime * USED * size_of::<u16>())?.whole()),
-        };
+        let tail = made(self.tail_bytes(options, tokens.len()))?;
         let start = session.window;
         let Self { rows: table, kernels: own, reader, store, device, settings, .. } = self;
         let reader = reader.as_mut().expect("prepare_prompt makes it");
@@ -753,7 +786,8 @@ impl Engine {
             kept: kept.as_ref().map(|view| (view, window)), tail: tail.as_ref().map(|view| (view, prime)),
         };
 
-        let mut read = Prompt { memory: work.memory, ..Prompt::default() };
+        let views = [&kept, &tail].into_iter().flatten().map(View::length).sum::<usize>();
+        let mut read = Prompt { memory: work.memory + views, ..Prompt::default() };
         let (outcome, prepared, loaded) = std::thread::scope(|scope| {
             let (freed, free) = channel();
             let (prepare, preparations) = channel();
@@ -761,9 +795,14 @@ impl Engine {
             let (done, used) = channel();
             let (arrive, arrivals) = channel();
             let (host, rooms, groups) = (&work.host, &work.rooms, &groups);
-            let preparing = scope.spawn(move || prepare_groups(table, tokens, start, groups, host, options.width, &free, &prepare));
+            let fetch = |windows: &[Window], rows: &mut [u8]| table.fetch(windows, rows).map(|fetched| fetched.read);
+            let preparing = scope.spawn(move || prepare_groups(fetch, tokens, start, groups, host, options.width, &free, prepare));
             let files = store.files();
-            let loading = scope.spawn(move || load_experts(files, rooms, &jobs, &used, &arrive));
+            let load = |keys: &[u32], room: &Buffer| {
+                // SAFETY: the room has `ROOM` places, starts on a page, and no command reads it now.
+                unsafe { files.read(keys, room.whole().bytes_mut().as_mut_ptr()) }.map(drop)
+            };
+            let loading = scope.spawn(move || load_experts(load, rooms, &jobs, &used, arrive));
             // This drops the ends of the channels, and then the threads end too.
             let outcome = pass.run(groups, Links { freed, preparations, ask, done, arrivals }, see, &mut read);
             (outcome, preparing.join().expect("the preparation does not panic"), loading.join().expect("the reads do not panic"))
@@ -835,20 +874,39 @@ fn busy(mut times: Vec<Times>) -> (Duration, Duration) {
     (Duration::from_secs_f64(span.max(0.0)), Duration::from_secs_f64(covered))
 }
 
-/// Fills a set for each group, once the commands that read it have ended.
+/// Waits for every command, also after one that failed, and returns the first error.
+fn finish(commands: impl IntoIterator<Item = Running>, times: &mut Vec<Times>) -> io::Result<()> {
+    let mut outcome = Ok(());
+    for command in commands {
+        outcome = outcome.and(command.wait().map(|ended| times.push(ended)));
+    }
+    outcome
+}
+
+/// Fills a set for each group, once the commands that read it have ended. `fetch`
+/// reads the n-gram rows of some tokens, and returns how many reads that took.
+/// Every command that comes through `free` has ended when this returns.
 #[allow(clippy::too_many_arguments)] // The operands of one thread.
 fn prepare_groups(
-    table: &mut RowStore, tokens: &[u32], mut window: Window, groups: &[&[Span]], host: &[Vec<HostRows>], width: usize,
-    free: &Receiver<Vec<Running>>, prepared: &Sender<Prepared>,
+    fetch: impl FnMut(&[Window], &mut [u8]) -> io::Result<usize>, tokens: &[u32], window: Window, groups: &[&[Span]],
+    host: &[Vec<HostRows>], width: usize, free: &Receiver<Vec<Running>>, prepared: Sender<Prepared>,
 ) -> io::Result<Measured> {
     let mut measured = Measured::default();
-    let ring = ring(width);
+    // This drops `prepared`, so after an error the pass ends and sends no more.
+    let outcome = fill_sets(fetch, tokens, window, groups, host, ring(width), free, prepared, &mut measured);
+    let ended = finish(free.iter().flatten(), &mut measured.times);
+    outcome.and(ended).map(|()| measured)
+}
+
+#[allow(clippy::too_many_arguments)] // As above.
+fn fill_sets(
+    mut fetch: impl FnMut(&[Window], &mut [u8]) -> io::Result<usize>, tokens: &[u32], mut window: Window, groups: &[&[Span]],
+    host: &[Vec<HostRows>], ring: usize, free: &Receiver<Vec<Running>>, prepared: Sender<Prepared>, measured: &mut Measured,
+) -> io::Result<()> {
     for (index, group) in groups.iter().enumerate() {
         if index >= host.len() {
-            let Ok(commands) = free.recv() else { return Ok(measured) };
-            for command in commands {
-                measured.times.push(command.wait()?);
-            }
+            let Ok(commands) = free.recv() else { return Ok(()) };
+            finish(commands, &mut measured.times)?;
         }
         let set = index % host.len();
         for (span, rows) in group.iter().zip(&host[set]) {
@@ -856,7 +914,7 @@ fn prepare_groups(
             unsafe { rows.tokens.write(0, &tokens[span.rows.clone()]) };
         }
         if prepared.send(Prepared::Tokens(set)).is_err() {
-            return Ok(measured);
+            return Ok(());
         }
         let start = Instant::now();
         for (span, rows) in group.iter().zip(&host[set]) {
@@ -866,7 +924,7 @@ fn prepare_groups(
             }).collect();
             let packed = rows.packed.part(0, windows.len() * TOKEN_BYTES)?;
             // SAFETY: as above.
-            measured.count += table.fetch(&windows, unsafe { packed.bytes_mut() })?.read;
+            measured.count += fetch(&windows, unsafe { packed.bytes_mut() })?;
         }
         measured.time += start.elapsed();
         for (span, rows) in group.iter().zip(&host[set]) {
@@ -877,42 +935,44 @@ fn prepare_groups(
             }
         }
         if prepared.send(Prepared::All).is_err() {
-            return Ok(measured);
+            return Ok(());
         }
     }
-    // The sets that are left end with the pass.
-    while let Ok(commands) = free.recv() {
-        for command in commands {
-            measured.times.push(command.wait()?);
-        }
-    }
-    Ok(measured)
+    Ok(())
 }
 
 /// Reads the experts of each job into the next room, once the commands that read
-/// that room have ended.
+/// that room have ended. Every command that comes through `used` has ended when
+/// this returns.
 fn load_experts(
-    files: &ExpertFiles, rooms: &[Buffer], jobs: &Receiver<Job>, used: &Receiver<Running>, arrived: &Sender<()>,
+    read: impl FnMut(&[u32], &Buffer) -> io::Result<()>, rooms: &[Buffer], jobs: &Receiver<Job>, used: &Receiver<Running>,
+    arrived: Sender<()>,
 ) -> io::Result<Measured> {
     let mut measured = Measured::default();
+    // This drops `arrived`, so after an error the pass ends and sends no more.
+    let outcome = fill_rooms(read, rooms, jobs, used, arrived, &mut measured);
+    let ended = finish(used, &mut measured.times);
+    outcome.and(ended).map(|()| measured)
+}
+
+fn fill_rooms(
+    mut read: impl FnMut(&[u32], &Buffer) -> io::Result<()>, rooms: &[Buffer], jobs: &Receiver<Job>, used: &Receiver<Running>,
+    arrived: Sender<()>, measured: &mut Measured,
+) -> io::Result<()> {
     for (index, Job(keys)) in jobs.iter().enumerate() {
         if index >= rooms.len() {
-            let Ok(command) = used.recv() else { return Ok(measured) };
-            measured.times.push(command.wait()?);
+            let Ok(command) = used.recv() else { return Ok(()) };
+            finish([command], &mut measured.times)?;
         }
         let start = Instant::now();
-        // SAFETY: the room has `ROOM` places, starts on a page, and no command reads it now.
-        unsafe { files.read(&keys, rooms[index % rooms.len()].whole().bytes_mut().as_mut_ptr())? };
+        read(&keys, &rooms[index % rooms.len()])?;
         measured.time += start.elapsed();
         measured.count += keys.len();
         if arrived.send(()).is_err() {
             break;
         }
     }
-    while let Ok(command) = used.recv() {
-        measured.times.push(command.wait()?);
-    }
-    Ok(measured)
+    Ok(())
 }
 
 /// The pass's ends of the channels.
@@ -964,8 +1024,9 @@ impl Pass<'_> {
             self.group(group, &links, &mut see, &mut commands, read)
         });
         drop(links);
-        let times: io::Result<Vec<_>> = commands.into_iter().map(Running::wait).collect::<Vec<_>>().into_iter().collect();
-        encoded.and(times)
+        let mut times = Vec::new();
+        let ended = finish(commands, &mut times);
+        encoded.and(ended).map(|()| times)
     }
 
     fn group(
@@ -1011,7 +1072,7 @@ impl Pass<'_> {
                 let residents = later.pop().expect("the part of the residents came last");
                 commands.push(residents);
                 // All of them end, also when one fails.
-                later.into_iter().map(Running::wait).collect::<Vec<_>>().into_iter().collect::<io::Result<Vec<_>>>()?;
+                finish(later, &mut Vec::new())?;
                 let mut used = [false; EXPERTS as usize];
                 for (chunk, span) in self.work.chunks.iter().zip(group) {
                     // SAFETY: the commands that write the routes have ended.
@@ -1351,7 +1412,7 @@ mod tests {
     use super::*;
     use crate::attention::{Kernels as StepKernels, Products as StepProducts, Rows as StepRows, Step};
     use crate::check::Report;
-    use crate::metal::HARDWARE;
+    use crate::metal::{Event, HARDWARE};
 
     const BLOCK: usize = 7;
     const WIDTHS: [usize; 5] = [QUERY_WIDTH, KEY_WIDTH, KEY_WIDTH, INDEX_WIDTH, INDEX_QUERY_WIDTH];
@@ -1442,6 +1503,112 @@ mod tests {
             device.library(prompt::ATTENTION_SOURCE, &[("CHOSEN", chosen)]).unwrap();
         }
         device.library(attention::SOURCE, &[("CHAIN", 1), ("RING", 4096)]).unwrap();
+    }
+
+    /// Commands that take a while, and the event that counts those that ended.
+    struct Slow {
+        device: Device,
+        kernel: Pipeline,
+        memory: View,
+        ended: Event,
+        sent: u64,
+    }
+
+    impl Slow {
+        fn new() -> Self {
+            const SPIN: &str = "#include <metal_stdlib>
+                using namespace metal;
+                kernel void spin(device atomic_uint *value [[buffer(0)]], uint thread_index [[thread_index_in_threadgroup]]) {
+                    for (uint i = 0; i < 200000; ++i) atomic_fetch_add_explicit(value, thread_index, memory_order_relaxed);
+                }";
+            let device = Device::open().unwrap();
+            let kernel = device.library(SPIN, &[]).unwrap().pipeline("spin", 32).unwrap();
+            let (memory, ended) = (device.buffer(4).unwrap().whole(), device.event().unwrap());
+            Self { device, kernel, memory, ended, sent: 0 }
+        }
+
+        fn command(&mut self) -> Running {
+            let mut command = self.device.command().unwrap();
+            command.dispatch::<u32>(&self.kernel, &[&self.memory], &[], 1);
+            self.sent += 1;
+            command.commit_and_signal(&self.ended, self.sent)
+        }
+    }
+
+    /// The error comes back only when no command runs any more, because the store
+    /// then takes back the memory that they use.
+    #[test]
+    fn a_failed_read_waits_for_the_commands_that_were_sent() {
+        let mut slow = Slow::new();
+        let rooms = [(); 2].map(|()| slow.device.buffer(64).unwrap());
+        for fails in 0..4 {
+            let ((ask, jobs), (done, used), (arrive, arrivals)) = (channel(), channel(), channel());
+            (0..4).for_each(|key| ask.send(Job(vec![key])).unwrap());
+            drop(ask);
+            let read = |keys: &[u32], _: &Buffer| if keys == [fails] { Err(io::Error::other("a failed read")) } else { Ok(()) };
+            let error = std::thread::scope(|scope| {
+                let rooms = &rooms;
+                let loading = scope.spawn(move || load_experts(read, rooms, &jobs, &used, arrive));
+                // The pass sends a command for each room that arrives, and stops when none comes.
+                while arrivals.recv().is_ok() {
+                    done.send(slow.command()).unwrap();
+                }
+                done.send(slow.command()).unwrap();
+                drop(done);
+                loading.join().unwrap().err().unwrap()
+            });
+            assert_eq!((error.to_string().as_str(), slow.ended.value()), ("a failed read", slow.sent));
+        }
+    }
+
+    #[test]
+    fn a_failed_fetch_waits_for_the_commands_that_were_sent() {
+        let mut slow = Slow::new();
+        let spans: Vec<_> = (0..4).map(|chunk| Span { rows: chunk * 64..(chunk + 1) * 64, position: chunk * 64 }).collect();
+        let groups: Vec<_> = spans.chunks(1).collect();
+        let view = |bytes| slow.device.buffer(bytes).unwrap().whole();
+        let host: Vec<_> = (0..SETS).map(|_| vec![HostRows {
+            tokens: view(64 * 4), rotations: view(ring(64) * ROTATION * FLOAT), packed: view(64 * TOKEN_BYTES),
+        }]).collect();
+        for fails in 0..4 {
+            let ((freed, free), (prepare, preparations)) = (channel(), channel());
+            let mut fetches = 0;
+            let fetch = |_: &[Window], _: &mut [u8]| {
+                fetches += 1;
+                if fetches > fails { Err(io::Error::other("a failed fetch")) } else { Ok(1) }
+            };
+            let error = std::thread::scope(|scope| {
+                let (groups, host) = (&groups, &host);
+                let window = Window::START;
+                let preparing = scope.spawn(move || prepare_groups(fetch, &[1; 256], window, groups, host, 64, &free, prepare));
+                while let Ok(prepared) = preparations.recv() {
+                    if matches!(prepared, Prepared::All) {
+                        freed.send(vec![slow.command(), slow.command()]).unwrap();
+                    }
+                }
+                freed.send(vec![slow.command()]).unwrap();
+                drop(freed);
+                preparing.join().unwrap().err().unwrap()
+            });
+            assert_eq!((error.to_string().as_str(), slow.ended.value()), ("a failed fetch", slow.sent));
+        }
+    }
+
+    /// The store gives this memory up before the pass takes it.
+    #[test]
+    fn the_work_takes_the_bytes_that_the_store_gives() {
+        let device = Device::open().unwrap();
+        for (width, count, rooms) in [(64, 1, 2), (512, 2, 3)] {
+            let options = Options { width, rooms, ..Options::default() };
+            let (taken, planned) = (Work::new(&device, &options, width, count).unwrap().memory, Work::bytes(&options, width, count));
+            assert!(taken.abs_diff(planned) * 100 <= taken, "{taken} bytes, and {planned} in the plan");
+        }
+        let mut choice = BlockChoice::new(&device).unwrap();
+        let (lists, rotations) = (choice.bytes(), device.buffer(4).unwrap().whole());
+        for end in [2052, 8192, 40_000] {
+            choice.prepare(&device, Seen::Prompt { first: end - 1, rows: 1, rotations: &rotations }).unwrap();
+            assert_eq!(choice.bytes() - lists, BlockChoice::prompt_bytes(end as usize));
+        }
     }
 
     /// The rows of a chunk stand before and after the point where they choose, and

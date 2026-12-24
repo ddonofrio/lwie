@@ -42,6 +42,10 @@ A fetch takes its [n-gram rows](ngram.md) in the order of the file, and rows in 
 
 The working memory of a pass with four chunks of 2,048 rows takes the place of expert slots. `Options::borrow` makes the store shrink for the time of the prompt and grow back after it. The slots come back empty, and the experts that miss next take them. `Prompt::memory` reports the bytes.
 
+The captured rows for the draft leave with `Prompt::window`, 84 MB for 2,048 tokens. The store stays smaller by that much until the next pass, so the draft reads the window and drops it before.
+
+After an error the two helper threads still wait for every command that the pass sent them. Only then does the store grow back.
+
 ## What a prompt leaves
 
 - Keys and values, the index keys, and the raw index keys of the open block of four tokens.

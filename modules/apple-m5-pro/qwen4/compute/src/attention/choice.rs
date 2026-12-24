@@ -121,8 +121,7 @@ impl Choice {
 
     /// Makes room for the scores of the rows. It grows by whole extents.
     pub fn prepare(&mut self, device: &Device, seen: Seen<'_>) -> io::Result<()> {
-        let extent = EXTENT_TOKENS as usize / POOL as usize;
-        let stride = (seen.longest() as usize / POOL as usize).next_multiple_of(extent).max(self.stride);
+        let stride = Self::places(seen.longest() as usize).max(self.stride);
         let rows = if matches!(seen, Seen::Pass(_)) { ROWS } else { PROMPT_ROWS };
         let bytes = rows * stride * FLOAT;
         if self.scores.as_ref().is_none_or(|scores| scores.length() < bytes) {
@@ -132,6 +131,16 @@ impl Choice {
         }
         self.stride = stride;
         Ok(())
+    }
+
+    /// Bytes that `prepare` takes for rows of a prompt that ends at `longest` tokens.
+    pub fn prompt_bytes(longest: usize) -> usize {
+        PROMPT_ROWS * Self::places(longest) * FLOAT
+    }
+
+    /// Blocks of the extents that hold `longest` tokens.
+    fn places(longest: usize) -> usize {
+        (longest / POOL as usize).next_multiple_of(EXTENT_TOKENS as usize / POOL as usize)
     }
 
     /// Gives the memory of the scores back until the next `prepare`.

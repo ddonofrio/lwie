@@ -10,7 +10,8 @@ use lwie_qwen4_metal::engine::{Engine, Form, Session, Settings};
 use lwie_qwen4_metal::metal::{Device, HARDWARE};
 use lwie_qwen4_metal::prompt::Options;
 use lwie_qwen4_metal::reference::{KeyValues, Reference, Run, Stage};
-use small::{engine, Small, CAPTURES, VOCABULARY};
+use small::{engine, Small, CAPTURES, SLOTS, VOCABULARY};
+use std::fs::OpenOptions;
 
 const WIDTH: usize = 2048;
 /// Tokens before the ones that both routes then read in steps.
@@ -178,7 +179,20 @@ fn a_prompt_leaves_what_plain_steps_leave() {
     assert!(own.prompt(&mut session, &[], &OPTIONS).is_err());
     assert!(own.prompt(&mut session, &[VOCABULARY], &OPTIONS).is_err());
     assert!(own.prompt(&mut session, &text, &Options { width: 100, ..OPTIONS }).is_err());
-    assert_eq!(session.tokens(), 0);
+    // The store has the fewest slots, so it can lend none, and the session is as before.
+    assert!(own.prompt(&mut session, &text, &Options { borrow: true, ..OPTIONS }).is_err());
+    assert_eq!((session.tokens(), own.slots()), (0, SLOTS));
+    own.prompt(&mut session, &text[..PROMPT], &OPTIONS).unwrap();
+
+    // The experts of the third block go from the file.
+    let mut own = engine(&device, &small, Settings::default());
+    let gate = small.trunk().layers[2].experts.gate;
+    OpenOptions::new().write(true).open(&small.directory.parts[gate.part].path).unwrap().set_len(gate.offset).unwrap();
+    for options in [OPTIONS, Options { ahead_from: 1000, ..OPTIONS }] {
+        let mut session = own.session().unwrap();
+        println!("{}", own.prompt(&mut session, &text[..PROMPT], &options).unwrap_err());
+        assert!(own.step(&mut session, text[0]).is_err());
+    }
 }
 
 /// How many of the marked rows differ from the expected ones by more than `LIMIT`.

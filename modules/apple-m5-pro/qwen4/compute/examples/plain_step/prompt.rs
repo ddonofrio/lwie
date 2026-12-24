@@ -1,15 +1,23 @@
 use super::run::{number, option};
-use lwie_qwen4_metal::engine::Engine;
+use lwie_qwen4_metal::check::difference;
+use lwie_qwen4_metal::engine::{Engine, Prompt, Session};
 use lwie_qwen4_metal::memory::EXPERT_BYTES;
 use lwie_qwen4_metal::metal::footprint;
 use lwie_qwen4_metal::ngram::store::ROW_BYTES;
 use lwie_qwen4_metal::prompt::Options;
+use lwie_qwen4_metal::qwen4::WIDTH;
+use lwie_qwen4_metal::reference::DRAFT_BLOCKS;
 use std::error::Error;
 use std::time::Instant;
 
 /// Rows of a group of the n-gram table, and what a read of one brings.
 const GROUP_ROWS: usize = 8;
 const ROW_READ: usize = 4096;
+
+/// The arm that reads the prompt by plain steps.
+const STEPS: &str = "steps";
+/// Steps after a prompt whose mean `prime` prints apart.
+const EARLY: usize = 64;
 
 /// The forms of the pass. Each differs from `best` in one thing.
 fn arms() -> Vec<(&'static str, Options)> {
@@ -27,6 +35,9 @@ fn arms() -> Vec<(&'static str, Options)> {
         ("rooms-4", Options { rooms: 4, ..best }),
         ("by-routes", Options { ahead_from: usize::MAX, ..best }),
         ("ahead", Options { ahead_from: 0, ..best }),
+        // Its memory comes on top of the plan. Only for prompts of one short chunk.
+        ("no-borrow", Options { borrow: false, ..best }),
+        (STEPS, best),
     ]
 }
 
@@ -63,7 +74,14 @@ pub fn run(engine: &mut Engine, texts: &[Vec<u32>], arguments: &[String]) -> Res
                 let before = engine.counters().bytes;
                 let mut session = engine.session()?;
                 let start = Instant::now();
-                let read = engine.prompt(&mut session, &text[..length - 1], &options)?;
+                let read = if name == STEPS {
+                    for &token in &text[..length - 1] {
+                        engine.step(&mut session, token)?;
+                    }
+                    Prompt { total: start.elapsed(), ..Prompt::default() }
+                } else {
+                    engine.prompt(&mut session, &text[..length - 1], &options)?
+                };
                 let token = engine.step(&mut session, text[length - 1])?.best[0].id;
                 let first = start.elapsed().as_secs_f64();
                 // The first round leaves the store as every later one finds it.
@@ -94,7 +112,7 @@ pub fn prime(engine: &mut Engine, texts: &[Vec<u32>], arguments: &[String]) -> R
         return Err(format!("Pass two texts of at least {} tokens", from + steps).into());
     }
     let arms = list(arguments, "--prime", "0,16,64,256")?.iter().map(|count| count.parse()).collect::<Result<Vec<usize>, _>>()?;
-    println!("text\tvisit\tprimed tokens\tfirst token ms\tpriming ms\texperts primed\tms a step\treads a step\tfirst 32: ms a step\treads a step");
+    println!("text\tvisit\tprimed tokens\tfirst token ms\tpriming ms\texperts primed\tms a step\treads a step\tfirst 64: ms a step\treads a step");
     for visit in 0..=visits {
         let mut order = arms.clone();
         if visit % 2 == 1 {
@@ -118,12 +136,52 @@ pub fn prime(engine: &mut Engine, texts: &[Vec<u32>], arguments: &[String]) -> R
                     let sum = part.iter().fold((0.0, 0.0), |sum, one| (sum.0 + one.0, sum.1 + one.1));
                     (sum.0 / part.len() as f64, sum.1 / part.len() as f64)
                 };
-                let (all, early) = (mean(&stepped), mean(&stepped[..steps.min(32)]));
+                let (all, early) = (mean(&stepped), mean(&stepped[..steps.min(EARLY)]));
                 println!(
                     "{index}\t{visit}\t{prime}\t{first:.1}\t{:.1}\t{}\t{:.3}\t{:.2}\t{:.3}\t{:.2}",
                     read.priming.as_secs_f64() * 1e3, read.primed, all.0, all.1, early.0, early.1,
                 );
             }
+        }
+    }
+    Ok(())
+}
+
+/// Reads the start of a text again and again and compares the captured rows, whose
+/// bits have to stay. Rows that change show a read of memory that a command still
+/// writes. The first pass is compared with plain steps too.
+pub fn repeat(engine: &mut Engine, texts: &[Vec<u32>], arguments: &[String]) -> Result<(), Box<dyn Error>> {
+    let (tokens, visits) = (number(arguments, "--tokens", 8192)?, number(arguments, "--visits", 20)?);
+    let text = texts.iter().max_by_key(|text| text.len()).and_then(|text| text.get(..tokens)).ok_or("Pass a longer text")?;
+    let width = DRAFT_BLOCKS.len() * WIDTH as usize;
+    let mut session = engine.session()?;
+    for &token in text {
+        engine.step(&mut session, token)?;
+    }
+    let place = Session::place(tokens as u32 - 1);
+    // SAFETY: the steps have ended.
+    let stepped: Vec<f32> = unsafe { session.captures().read(place * width, width) };
+    let ahead = Options { ahead_from: 0, ..Options::default() };
+    let held = ahead.window.min(tokens);
+    let mut firsts: Vec<Vec<f32>> = Vec::new();
+    // The slots that the first pass borrows come back empty. From then on the same
+    // experts are absent each time.
+    engine.prompt(&mut engine.session()?, text, &ahead)?;
+    println!("arm\tvisit\tms\trows that changed");
+    for visit in 0..visits {
+        for (arm, options) in [ahead, Options { ahead_from: usize::MAX, ..ahead }].into_iter().enumerate() {
+            let mut session = engine.session()?;
+            let read = engine.prompt(&mut session, text, &options)?;
+            let window = read.window.ok_or("The engine captures no rows")?;
+            // SAFETY: the prompt has ended.
+            let rows: Vec<f32> = unsafe { window.read(0, held * width) };
+            if visit == 0 {
+                println!("# last row against plain steps: {:.2e}", difference(&stepped, &rows[(tokens - 1) % held * width..][..width]).mean);
+                firsts.push(rows.clone());
+            }
+            let bits = |row: &[f32]| row.iter().map(|value| value.to_bits()).collect::<Vec<_>>();
+            let changed = rows.chunks(width).zip(firsts[arm].chunks(width)).filter(|(row, first)| bits(row) != bits(first)).count();
+            println!("{}\t{visit}\t{:.1}\t{changed}", ["ahead", "by-routes"][arm], read.total.as_secs_f64() * 1e3);
         }
     }
     Ok(())

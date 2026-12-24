@@ -12,6 +12,10 @@
 - **N-gram rows are read in the order of the file.** Rows in one block of 4,096 bytes then cost one read. `Reads::sorted` keeps the other order for the measurement.
 - **Priming reads from the SSD.** The issue hopes for experts that are in a room anyway. A swap inside the pass needs the routes on the host before the room is free again. The plain read shows first whether priming pays at all.
 
+- **The window of the draft is lent, not added.** The captured rows leave the pass, so the store grows back without their bytes until the next one.
+- **A failed read waits.** The helper threads hold commands that the pass sent them. After an error they first tell the pass to stop and then wait for all of those, because the store takes their memory back. Two tests fail a read and a fetch at each place.
+- **Addresses without a residency set.** The virtual GPU of GitHub's Mac gives none. There every dispatch names the buffers whose address was taken. The Mac mini has the set and does nothing more.
+
 ## Validation
 
 Nothing has run on the Mac yet. The device code ran on Linux in an emulator that compiles the Metal source as C++ and replaces the bridge. It checks results, missing barriers and missing waits. It says nothing about speed and does not replace the Mac.
