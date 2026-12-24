@@ -41,11 +41,17 @@ const fn arm(name: &'static str, simd_groups: usize, patience: usize) -> Arm {
 const ARMS: &[Arm] = &[
     arm("walk", 8, 0),
     Arm { name: "copies", simd_groups: 8, macros: &[("COPIES", 1)], patience: 0 },
+    Arm { name: "inputs", simd_groups: 8, macros: &[("SKIP", 1)], patience: 0 },
+    Arm { name: "wide", simd_groups: 8, macros: &[("WIDE", 1)], patience: 0 },
+    Arm { name: "wide-4", simd_groups: 4, macros: &[("WIDE", 1)], patience: 0 },
+    Arm { name: "read", simd_groups: 8, macros: &[("READ", 1)], patience: 0 },
+    Arm { name: "read-wide", simd_groups: 8, macros: &[("READ", 1), ("WIDE", 1)], patience: 0 },
+    Arm { name: "read-wide-4", simd_groups: 4, macros: &[("READ", 1), ("WIDE", 1)], patience: 0 },
     arm("walk-4", 4, 0),
     arm("walk-16", 16, 0),
     arm("walk-wait-4", 8, 4),
+    arm("walk-wait-6", 8, 6),
     arm("walk-wait-8", 8, 8),
-    arm("walk-wait-16", 8, 16),
 ];
 
 struct Shape {
@@ -174,7 +180,7 @@ pub fn main() -> Result<(), Box<dyn Error>> {
             for turn in 0..arms.len() {
                 let index = if forward { turn } else { arms.len() - 1 - turn };
                 let step = tapes[index].pass(&shape.parents);
-                let more: &[&View] = if arms[index].macros.is_empty() { &[] } else { &[&bench.copies.whole()] };
+                let more: &[&View] = if arms[index].name == "copies" { &[&bench.copies.whole()] } else { &[] };
                 let time = bench.time(|command, block| kernels[index].encode_with(
                     command, &step, &bench.memory, block, &bench.weights[block],
                     [&bench.projected.whole(), &bench.gates.whole(), &bench.output.whole()], more,

@@ -16,8 +16,21 @@ using namespace metal;
 //   SIMD_GROUPS  of a group, 4, 8 or 16
 //   COPIES       1 keeps a state for each row in memory instead of walking the
 //                tree in registers. Only the measurement uses it
+//   WIDE         1 spreads a state row over the 32 lanes of a SIMD group instead of four
+//   READ         1 gives the outputs from the state before the pass, with queries
+//                that carry the updates of the row's own path
+//   SKIP         1 leaves out the state, 2 the inputs too. Only for the measurement
 #ifndef COPIES
 #define COPIES 0
+#endif
+#ifndef WIDE
+#define WIDE 0
+#endif
+#ifndef READ
+#define READ 0
+#endif
+#ifndef SKIP
+#define SKIP 0
 #endif
 
 constant constexpr uint HEAD = 128, HEADS = 32, KEY_HEADS = 16, WAITING = 16, PLACES = 32;
@@ -90,6 +103,32 @@ struct Taps {
     }
 };
 
+#if WIDE
+// The products of the eight state rows of a SIMD group with a row of 128 values.
+struct Eight {
+    float4 low, high;
+};
+
+inline Eight products(thread const Part &state, float4 x) {
+    const float4 low(dot(state.columns[0], x), dot(state.columns[1], x), dot(state.columns[2], x), dot(state.columns[3], x));
+    const float4 high(dot(state.columns[4], x), dot(state.columns[5], x), dot(state.columns[6], x), dot(state.columns[7], x));
+    return {simd_sum(low), simd_sum(high)};
+}
+
+inline void advance_eight(thread Part &state, float4 key, float decay, Eight delta) {
+    for (uint j = 0; j < 4; ++j) state.columns[j] = fma(state.columns[j], decay, delta.low[j] * key);
+    for (uint j = 0; j < 4; ++j) state.columns[4 + j] = fma(state.columns[4 + j], decay, delta.high[j] * key);
+}
+
+inline Eight changes(Eight state_key, Eight value, float decay, float beta) {
+    return {fma(-decay, state_key.low, value.low) * beta, fma(-decay, state_key.high, value.high) * beta};
+}
+
+template <class Values> inline Eight eight(Values values) {
+    return {float4(values[0], values[1], values[2], values[3]), float4(values[4], values[5], values[6], values[7])};
+}
+#endif
+
 kernel void lwie_recurrent_step(device float *states [[buffer(0)]],
                                 device float *tape [[buffer(1)]],
                                 device const float *projected [[buffer(2)]],
@@ -112,6 +151,9 @@ kernel void lwie_recurrent_step(device float *states [[buffer(0)]],
     threadgroup float4 queries[ROWS * HEAD / 4], keys[ROWS * HEAD / 4];
     threadgroup float lines[ROWS * HEAD];
     threadgroup float decays[ROWS], betas[ROWS], crosses[ROWS];
+#if READ
+    threadgroup float coefficients[ROWS * ROWS];
+#endif
 
     // The parts of the tape, each with a row for every place.
     device float *taped_keys = tape + PLACES * RAW;
@@ -169,6 +211,100 @@ kernel void lwie_recurrent_step(device float *states [[buffer(0)]],
     }
     threadgroup_barrier(mem_flags::mem_threadgroup);
 
+#if READ
+    // With `c = beta (k z)` the update of a row turns `S' z` into
+    // `S (decay (z - c k)) + c v`. So a row's query goes up its path.
+    constexpr uint TURNS = (ROWS + SIMD_GROUPS - 1) / SIMD_GROUPS;
+    float4 carried[TURNS];
+    for (uint turn = 0; turn < TURNS; ++turn) {
+        const uint row = simd + turn * SIMD_GROUPS;
+        if (row >= rows) continue;
+        float4 z = queries[row * HEAD / 4 + lane];
+        if (lane < ROWS) coefficients[row * ROWS + lane] = 0.0f;
+        simdgroup_barrier(mem_flags::mem_threadgroup);
+        for (uint at = row;;) {
+            const float4 key = keys[at * HEAD / 4 + lane];
+            const float c = betas[at] * simd_sum(dot(key, z));
+            z = decays[at] * fma(-c, key, z);
+            if (lane == 0) coefficients[row * ROWS + at] = c;
+            const uint parent = step.before[at][2];
+            if (parent < PLACES || parent == NOTHING) break;
+            at = parent - PLACES;
+        }
+        carried[turn] = z;
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    for (uint turn = 0; turn < TURNS; ++turn) {
+        const uint row = simd + turn * SIMD_GROUPS;
+        if (row < rows) queries[row * HEAD / 4 + lane] = carried[turn];
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+#endif
+
+#if WIDE && !SKIP
+    // 2. As below, with a state row over the whole SIMD group.
+    for (uint batch = 0; batch < BATCHES; ++batch) {
+        const uint dimension = 8 * (batch * SIMD_GROUPS + simd);
+        device float4 *stored = (device float4 *)states + (head * HEAD + dimension) * HEAD / 4 + lane;
+        Part state;
+        for (uint j = 0; j < 8; ++j) state.columns[j] = step.empty ? float4(0.0f) : stored[j * HEAD / 4];
+        for (uint i = 0; i < step.waiting; ++i) {
+            const uint place = step.waiting_places[i];
+            const float4 key = load(taped_keys + place * KEYS + key_head * HEAD + 4 * lane);
+            const float decay = taped_decays[place * HEADS + head], beta = taped_betas[place * HEADS + head];
+            const Eight value = eight(taped_values + place * VALUES + head * HEAD + dimension);
+            advance_eight(state, key, decay, changes(products(state, key), value, decay, beta));
+        }
+        if (step.store) {
+            for (uint j = 0; j < 8; ++j) stored[j * HEAD / 4] = state.columns[j];
+        }
+#if READ
+        for (uint row = rows; row-- > 0;) {
+            Eight sum = products(state, queries[row * HEAD / 4 + lane]);
+            for (uint at = 0; at <= row; ++at) {
+                const float c = coefficients[row * ROWS + at];
+                const Eight value = eight(lines + at * HEAD + dimension);
+                sum.low = fma(c, value.low, sum.low);
+                sum.high = fma(c, value.high, sum.high);
+            }
+            simdgroup_barrier(mem_flags::mem_threadgroup);
+            if (lane < 4) lines[row * HEAD + dimension + lane] = sum.low[lane];
+            else if (lane < 8) lines[row * HEAD + dimension + lane] = sum.high[lane - 4];
+            simdgroup_barrier(mem_flags::mem_threadgroup);
+        }
+#else
+#if SAVED > 0
+        Part saved[SAVED];
+#endif
+        for (uint i = 0; i < rows; ++i) {
+            const Visit visit = step.visits[i];
+            const uint row = visit.row;
+#if SAVED > 0
+            if (visit.restore == 1) state = saved[0];
+#endif
+#if SAVED > 1
+            if (visit.restore == 2) state = saved[1];
+#endif
+            const float4 key = keys[row * HEAD / 4 + lane], query = queries[row * HEAD / 4 + lane];
+            const float decay = decays[row], cross = crosses[row];
+            const Eight with_key = products(state, key), with_query = products(state, query);
+            const Eight delta = changes(with_key, eight(lines + row * HEAD + dimension), decay, betas[row]);
+            const float4 low = fma(decay, with_query.low, delta.low * cross);
+            const float4 high = fma(decay, with_query.high, delta.high * cross);
+            simdgroup_barrier(mem_flags::mem_threadgroup);
+            if (lane < 4) lines[row * HEAD + dimension + lane] = low[lane];
+            else if (lane < 8) lines[row * HEAD + dimension + lane] = high[lane - 4];
+#if SAVED > 0
+            if (visit.save == 1) saved[0] = state;
+#endif
+#if SAVED > 1
+            if (visit.save == 2) saved[1] = state;
+#endif
+            if (visit.advance) advance_eight(state, key, decay, delta);
+        }
+#endif
+    }
+#elif !SKIP
     // 2. The state: the kept rows of earlier passes, then the tree of this one.
     const uint quarter = lane % 4;
     for (uint batch = 0; batch < BATCHES; ++batch) {
@@ -192,6 +328,21 @@ kernel void lwie_recurrent_step(device float *states [[buffer(0)]],
             for (uint j = 0; j < VECTORS; ++j) stored[4 * j] = state.columns[j];
         }
 
+#if READ
+        for (uint row = rows; row-- > 0;) {
+            threadgroup const float4 *query = queries + row * HEAD / 4 + quarter;
+            float4 sums = 0.0f;
+            for (uint j = 0; j < VECTORS; ++j) sums = fma(state.columns[j], query[4 * j], sums);
+            float sum = total(sums);
+            for (uint at = quarter; at <= row; at += 4) {
+                sum = fma(coefficients[row * ROWS + at], lines[at * HEAD + dimension], sum);
+            }
+            sum = across(sum);
+            simdgroup_barrier(mem_flags::mem_threadgroup);
+            if (quarter == 0) lines[row * HEAD + dimension] = sum;
+            simdgroup_barrier(mem_flags::mem_threadgroup);
+        }
+#else
 #if SAVED > 0
         Part saved[SAVED];
 #endif
@@ -246,7 +397,9 @@ kernel void lwie_recurrent_step(device float *states [[buffer(0)]],
             if (visit.advance) advance(state, key, decay, delta);
 #endif
         }
+#endif
     }
+#endif
     threadgroup_barrier(mem_flags::mem_threadgroup);
 
     // 3. The norm and the gate of each output row, as in the first part.

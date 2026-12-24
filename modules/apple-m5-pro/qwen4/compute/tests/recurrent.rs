@@ -572,4 +572,35 @@ mod device {
             trees_equal_plain_steps(&block, &inputs, machine, 5);
         }
     }
+
+    /// The forms that spread a state row over a SIMD group, and those that read the
+    /// state before the pass, within the limit of the emulation.
+    #[test]
+    fn other_forms_equal_the_emulation() {
+        let device = Device::open().unwrap();
+        let (block, inputs) = synthetic(24);
+        let weights = weights(&device, &block);
+        for macros in [&[("WIDE", 1)][..], &[("READ", 1)], &[("READ", 1), ("WIDE", 1)]] {
+            let kernel = Recurrent::compile(&device, 8, macros).unwrap();
+            let machine = || {
+                let memory = Memory::new(&device, 1).unwrap();
+                Box::new(Kernel { device: &device, kernel: &kernel, weights: &weights, memory, copies: None }) as Box<dyn Machine>
+            };
+            let mut passes = machine();
+            let (mut tape, mut emulation, mut random) = (Tape::new(5), Emulation::new(&block), Random(5));
+            for pass in 0..12 {
+                let parents = match one_for_each_kernel().into_iter().nth(pass) {
+                    Some(parents) => parents,
+                    None => random.tree([ROWS, 7, 12, 3][pass % 4]),
+                };
+                let own: Vec<_> = parents.iter().map(|_| random.below(24)).collect();
+                let (step, inputs) = (tape.pass(&parents), block.select(&inputs, &own));
+                close(&passes.run(&step, &inputs), &emulation.run(&step, &inputs));
+                tape.keep(&random.path(&parents));
+            }
+            if macros == [("WIDE", 1)] {
+                trees_equal_plain_steps(&block, &inputs, machine, 3);
+            }
+        }
+    }
 }
