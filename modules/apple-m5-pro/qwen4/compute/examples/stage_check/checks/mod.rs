@@ -2,6 +2,8 @@ mod dense_product;
 mod embedding;
 mod expert_step;
 mod experts;
+mod ngram;
+mod output;
 
 use lwie_qwen4_metal::check::Report;
 use lwie_qwen4_metal::dense::{Layout, Weights};
@@ -40,11 +42,16 @@ const CHECKS: &[(&str, Build)] = &[
     ("expert-step", |setup| expert_step::check(setup, Mechanism::Spin, Guesses::Off)),
     ("expert-guesses", |setup| expert_step::check(setup, Mechanism::Spin, Guesses::Both)),
     ("expert-host-step", |setup| expert_step::check(setup, Mechanism::HostStep, Guesses::Off)),
+    ("ngram", ngram::check),
     ("dense", |setup| dense_product::check(setup, dense_product::Kind::Best)),
     ("dense-registers", |setup| dense_product::check(setup, dense_product::Kind::Registers)),
     ("dense-matrix", |setup| dense_product::check(setup, dense_product::Kind::Matrix)),
     // Matrices in the order of the file. This check has to fail.
     ("dense-unprepared", |setup| dense_product::check(setup, dense_product::Kind::Unprepared)),
+    ("output", |setup| output::check(setup, output::Kind::Best)),
+    ("output-registers", |setup| output::check(setup, output::Kind::Registers)),
+    // The head in the order of the file. This check has to fail.
+    ("output-unprepared", |setup| output::check(setup, output::Kind::Unprepared)),
 ];
 
 /// "What is the capital of France?" in the chat format of ../../../fixtures/prompts.json.
