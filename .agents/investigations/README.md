@@ -97,3 +97,9 @@ Entries dated before 23 December 2026 were backfilled from the repository at `ea
 | [PREFILL-04](prefill-04.md) | Which prompt attention kernel should each block use? | Unrecorded | Block, head-major, register and device-query variants |
 | [PREFILL-05](prefill-05.md) | Do a first-layer dictionary and multi-row delta kernels remove repeated recurrent work? | Unrecorded | Recurrent layers during prefill |
 | [PREFILL-06](prefill-06.md) | Which routes shorten short prompts, for generation with equal outputs and for embeddings within tolerance? | Confirmed | Prompts below about 1,000 positions |
+
+### Qwen4 on Apple M5 Pro
+
+| ID | Question | Status | Scope |
+| --- | --- | --- | --- |
+| [QWEN4-11](qwen4-11.md) | Do Splash's teacher-forced logits give a stable reference for the 98% fidelity? | Open | Qwen4-35B-A3B UD-IQ4_XS, Splash 1.9.1 |
