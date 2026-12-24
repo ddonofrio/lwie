@@ -7,3 +7,4 @@ This module is in development and refuses to load a model. It reads the director
 - [Compute library](compute/README.md) · Reader, binder, scalar decoders, the [scalar reference](compute/REFERENCE.md) of the trunk and the head bounds
 - [The output head](head.md) · How Splash selects the best tokens, and the bounds under study
 - [Native module](plugin/README.md) · Entry point for the SDK
+- [The prompt Splash feeds the model](prompt.md) · Template, reasoning, stop tokens and tokenizer, with [reference prompts](fixtures/prompts.json)

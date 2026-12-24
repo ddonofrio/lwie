@@ -32,3 +32,5 @@ Left for the Mac mini, after issue #43:
 - Run the header check of the configuration on the real file. The epsilon, the sections and the optional keys were read in the converter and in Splash, and the real file has not been asked.
 - Run the real file in both modes, and report the agreement with Splash, the error of each captured block and the first position that diverges.
 - Record the time and the peak memory for a sequence of the length that issue #43 fixes.
+
+The thread that measures Splash read the format of its keys and values from the running server. It is int8 with one scale for each 256 values, so the int8 run is the one that repeats the launch.
