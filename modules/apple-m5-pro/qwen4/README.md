@@ -5,9 +5,11 @@ See the [development guide](DEVELOPMENT.md) for tests and open checks. [Issue #4
 This module is in development and generates no text yet. It loads the dense weights of the supported file into device memory and reports its [memory plan](compute/README.md#memory-plan). It checks every tensor and reports a mismatch by name. The supported file is Unsloth's `UD-IQ4_XS` export in two GGUF parts, 912 tensors in total.
 
 - [Compute library](compute/README.md) · Reader, binder, memory plan, device layer, scalar decoders and the [scalar reference](compute/REFERENCE.md) of the trunk and the prediction block
-- [Expert routing](routing.md) · How to measure what a store with fewer slots than experts reads
+- [Expert routing](routing.md) · How widely the experts are used, and what a store with fewer slots than experts reads
+- [The expert store](expert-store.md) · How the engine holds the experts in memory and reads a missing one
 - [The output head](head.md) · How Splash selects the best tokens, and the bounds under study
 - [The dense products](dense-products.md) · The matrices of a pass and the kernels that multiply them
 - [Native module](plugin/README.md) · Entry point for the SDK
 - [The prompt Splash feeds the model](prompt.md) · Template, reasoning, stop tokens and tokenizer, with [reference prompts](fixtures/prompts.json)
+- [The fastest way to run a routed expert](expert-pass.md) · Layouts, kernels, their times and what they cost to prepare
 - [The prediction block against DFlash2](prediction-block.md) · What a guess of each draft costs. Their acceptance is not measured yet

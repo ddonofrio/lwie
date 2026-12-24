@@ -1,5 +1,6 @@
 mod dense_product;
 mod embedding;
+mod experts;
 
 use lwie_qwen4_metal::check::Report;
 use lwie_qwen4_metal::dense::{Layout, Weights};
@@ -7,13 +8,14 @@ use lwie_qwen4_metal::files::ModelFiles;
 use lwie_qwen4_metal::metal::Device;
 use lwie_qwen4_metal::qwen4::{self, ModelLayout};
 use lwie_qwen4_metal::reference::{Config, KeyValues, Reference, Stage};
-use lwie_qwen4_metal::gguf;
+use lwie_qwen4_metal::gguf::{self, Directory};
 use std::{error::Error, fs, io, path::Path};
 
 /// What a check can use. The reference gives scalar results that no stage shows.
 #[allow(dead_code)] // No check reads the files yet.
 pub struct Setup<'a> {
     pub device: &'a Device,
+    pub directory: &'a Directory,
     pub model: &'a ModelLayout<'a>,
     pub weights: &'a Weights,
     pub files: &'a ModelFiles,
@@ -37,6 +39,7 @@ const CHECKS: &[(&str, Build)] = &[
     ("dense-matrix", |setup| dense_product::check(setup, dense_product::Kind::Matrix)),
     // Matrices in the order of the file. This check has to fail.
     ("dense-unprepared", |setup| dense_product::check(setup, dense_product::Kind::Unprepared)),
+    ("expert-store", experts::check),
 ];
 
 /// "What is the capital of France?" in the chat format of ../../../fixtures/prompts.json.
@@ -68,7 +71,7 @@ pub fn main() -> Result<(), Box<dyn Error>> {
     let reference = Reference::new(Config::supported(&directory)?, own.trunk, own.prediction, &paths)?;
     let (device, files) = (Device::open()?, ModelFiles::open(&directory)?);
     let weights = Weights::load(&device, &files, &Layout::new(&model.trunk))?;
-    let setup = Setup { device: &device, model: &model, weights: &weights, files: &files, reference: &reference };
+    let setup = Setup { device: &device, directory: &directory, model: &model, weights: &weights, files: &files, reference: &reference };
 
     let mut check = build(&setup)?;
     let mut report = Report::default();

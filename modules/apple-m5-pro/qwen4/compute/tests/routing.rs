@@ -1,23 +1,11 @@
+#[path = "fixtures/routing/mod.rs"]
+mod fixture;
+
+use fixture::{synthetic, Draws};
 use lwie_qwen4_metal::routing::store::{run, Ahead, Load, Policy, Replay, Use, PARTS};
 use lwie_qwen4_metal::routing::{covered, covering, distinct, ranked, read, recalled, repeated, uses};
 use lwie_qwen4_metal::routing::{Predictions, Session, BLOCKS, EXPERTS, KEYS, PREDICTED, USED};
 use std::fs;
-
-/// splitmix64, as in the generator of the fixture.
-struct Draws(u64);
-
-impl Draws {
-    fn next(&mut self) -> u64 {
-        self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
-        let z = (self.0 ^ (self.0 >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
-        let z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
-        z ^ (z >> 31)
-    }
-
-    fn below(&mut self, limit: usize) -> usize {
-        (self.next() % limit as u64) as usize
-    }
-}
 
 /// A session whose experts come from `chosen(token, block)`, the first of 8 that follow one another.
 fn session(tokens: usize, prompt: usize, chosen: impl Fn(usize, usize) -> usize) -> Session {
@@ -28,27 +16,6 @@ fn session(tokens: usize, prompt: usize, chosen: impl Fn(usize, usize) -> usize)
         }
     }
     Session { name: "text".into(), prompt, tokens: (0..tokens as u32).collect(), experts, predictions: None }
-}
-
-/// The routes of `tests/fixtures/routing/generate.cpp`.
-fn synthetic() -> Vec<Session> {
-    let mut draws = Draws(49);
-    (0..3).map(|index| {
-        let mut experts = Vec::new();
-        for token in 0..440 {
-            for block in 0..BLOCKS {
-                let start = experts.len();
-                while experts.len() < start + USED {
-                    let u = draws.next() >> 48;
-                    let expert = (((u * u * u) >> 40) as usize + block * 37 + index * 20 + token / 64 * 3) % EXPERTS;
-                    if !experts[start..].contains(&(expert as u16)) {
-                        experts.push(expert as u16);
-                    }
-                }
-            }
-        }
-        Session { name: index.to_string(), prompt: 120, tokens: vec![0; 440], experts, predictions: None }
-    }).collect()
 }
 
 #[test]
@@ -118,7 +85,7 @@ fn no_choice_of_experts_misses_less_than_the_optimum() {
         let sessions = [session(count, 0, |_, _| 0)];
         let least = fewest(&loads, slots as u32);
         assert_eq!(run(&replay, &sessions, &Policy::Optimum, slots).misses, least, "{slots} slots, {loads:?}");
-        for policy in [Policy::Adaptive, Policy::Recent, Policy::Frequent(4.0)] {
+        for policy in [Policy::Adaptive, Policy::Recent, Policy::Frequent(4.0), Policy::Switching(4.0)] {
             let misses = run(&replay, &sessions, &policy, slots).misses;
             assert!(misses >= least, "{policy:?} misses {misses}, fewer than {least}");
             better += misses - least;
@@ -150,6 +117,20 @@ fn each_policy_evicts_by_its_own_rule() {
     // Only the first experts of the fixed set have a slot, and the rest are read each time.
     assert_eq!(misses(&Policy::Fixed(vec![1, 2, 3]), 2, &keys), 1);
     assert_eq!(misses(&Policy::Fixed(vec![2, 3, 1]), 2, &keys), 4);
+}
+
+#[test]
+fn switching_follows_the_side_that_missed_less() {
+    // Both sides miss 1, 2 and 3 alike, so recency decides and expert 1 leaves. Counting uses keeps it, and
+    // from its return on the store follows that side: experts 4 and 5 push each other out and 1 stays.
+    let keys = [1, 1, 1, 2, 3, 1, 4, 5, 1];
+    assert_eq!(misses(&Policy::Recent, 2, &keys), 7);
+    assert_eq!(misses(&Policy::Frequent(1000.0), 2, &keys), 5);
+    assert_eq!(misses(&Policy::Switching(1000.0), 2, &keys), 6);
+    // Recency hits expert 3 once, and counting uses missed it: the store is back at recency and drops 1.
+    let keys = [1, 1, 1, 2, 3, 2, 3, 2, 3, 4, 1];
+    assert_eq!(misses(&Policy::Recent, 2, &keys), 5);
+    assert_eq!(misses(&Policy::Switching(1000.0), 2, &keys), 5);
 }
 
 #[test]
@@ -185,7 +166,7 @@ fn a_store_that_holds_every_expert_reads_each_one_once() {
             before.iter_mut().zip(counts).for_each(|(all, one)| *all += one);
         }
     }
-    for policy in [Policy::Adaptive, Policy::Recent, Policy::Frequent(64.0), Policy::Optimum] {
+    for policy in [Policy::Adaptive, Policy::Recent, Policy::Frequent(64.0), Policy::Switching(64.0), Policy::Optimum] {
         let outcome = run(&replay, &sessions, &policy, KEYS);
         assert_eq!(outcome.misses, first, "{policy:?}");
         assert!(outcome.parts[..PARTS].iter().all(|part| *part == (0, 0)), "the earlier session is not counted");
@@ -259,6 +240,16 @@ fn reading_ahead_takes_the_likeliest_absent_experts() {
         Ahead { reads: 10 * blocks, right: 6 * blocks, waits: 4 * blocks + 4 },
         Ahead { reads: 14 * blocks, right: 8 * blocks, waits: 4 * blocks + 4 },
     ]);
+
+    // Each score is one below the last, so the likeliest expert leads the ninth by 8. After token 0 the
+    // two likeliest are held from the token before, and the first absent one leads by 6.
+    let mut sure = |step| {
+        predict(&mut sessions[0], |token, _| token * 8 + EXPERTS - 2, step);
+        run(&replay, &sessions, &Policy::Recent, KEYS).sure.unwrap().map(|ahead| (ahead.reads, ahead.right))
+    };
+    assert_eq!(sure(1.0), [(4 * blocks, 3 * blocks); 5]);
+    // Now the leads are 1 and 0.75.
+    assert_eq!(sure(0.125), [(4 * blocks, 3 * blocks), (4 * blocks, 3 * blocks), (4 * blocks, 3 * blocks), (blocks, 0), (0, 0)]);
 
     // Two rows predict experts 0 to 7 and 7 to 14 with equal weights. The sum puts expert 7, the only
     // one that the next blocks use, before the others.

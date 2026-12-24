@@ -40,6 +40,7 @@ unsafe extern "C" {
     fn lwie_qwen4_residency_remove(set: Raw, buffer: Raw);
     fn lwie_qwen4_buffer(device: Raw, length: usize) -> Raw;
     fn lwie_qwen4_contents(buffer: Raw) -> *mut u8;
+    fn lwie_qwen4_address(buffer: Raw) -> u64;
     fn lwie_qwen4_library(
         device: Raw, source: *const u8, length: usize,
         names: *const *const u8, lengths: *const usize, values: *const i64, count: usize,
@@ -298,6 +299,18 @@ impl View {
     fn contents(&self) -> *mut u8 {
         // SAFETY: `part` keeps the offset inside the allocation.
         unsafe { self.buffer.0.contents.add(self.offset) }
+    }
+
+    /// Where kernels see the first byte. A kernel can read an address from a
+    /// buffer in place of a bound view. The memory is resident while a view
+    /// lives. Metal does not see such a use: between commands that share the
+    /// bytes, the caller waits or binds something else that the first one writes.
+    pub fn address(&self) -> io::Result<u64> {
+        // SAFETY: the buffer is live.
+        match unsafe { lwie_qwen4_address(self.buffer.0.object.0) } {
+            0 => Err(io::Error::new(io::ErrorKind::Unsupported, "The system gives no address for a buffer")),
+            start => Ok(start + self.offset as u64),
+        }
     }
 
     /// # Safety
