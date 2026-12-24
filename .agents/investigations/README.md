@@ -110,9 +110,19 @@ Entries dated before 23 December 2026 were backfilled from the repository at `ea
 | [QWEN4-15](qwen4-15.md) | How concentrated is expert routing, and how many uses miss at a given number of resident experts? | Open | Qwen4-35B-A3B UD-IQ4_XS, offline replay |
 | [QWEN4-16](qwen4-16.md) | Does the model's own prediction block draft better than DFlash2? | Open | Qwen4-35B-A3B UD-IQ4_XS, one sequence |
 | [QWEN4-17](qwen4-17.md) | Can the top 20 be selected exactly without scoring the whole Q6_K head? | Open | Qwen4-35B-A3B, offline count of bytes |
+| [QWEN4-18](qwen4-18.md) | Can an expert pass run on the file's own bytes at the speed of a rearranged expert? | Rejected | Routed experts of Qwen4-35B-A3B, isolated kernels |
+| [QWEN4-19](qwen4-19.md) | Do 32 interleaved rows make an expert pass faster? | Confirmed | Routed experts of Qwen4-35B-A3B, isolated kernels |
+| [QWEN4-20](qwen4-20.md) | Do separate planes of codes and scales make an expert pass faster? | Rejected | Routed experts of Qwen4-35B-A3B, isolated kernels |
+| [QWEN4-21](qwen4-21.md) | Does one dispatch for all experts of a block beat one for each? | Confirmed | Routed experts of Qwen4-35B-A3B, isolated kernels |
+| [QWEN4-22](qwen4-22.md) | Do 4-bit weights read by the matrix units make the down product faster? | Confirmed | Routed experts of Qwen4-35B-A3B, isolated kernels |
+| [QWEN4-23](qwen4-23.md) | Do smaller SIMD groups and the longest experts first shorten the waits of a block? | Confirmed | Routed and shared experts of Qwen4-35B-A3B, isolated kernels |
+| [QWEN4-24](qwen4-24.md) | Does one dispatch for both products of an expert remove a wait? | Confirmed | Routed and shared experts of Qwen4-35B-A3B, isolated kernels, every expert resident |
+| [QWEN4-25](qwen4-25.md) | What do missing experts cost a step, beside SSD reads? | Confirmed | Routed and shared experts of Qwen4-35B-A3B, isolated kernels. The layout only: the predicted place of the conversion failed |
+| [QWEN4-26](qwen4-26.md) | Is the expert pass faster than Splash's in one program? | Rejected | Routed and shared experts of Qwen4-35B-A3B, isolated kernels |
+| [QWEN4-27](qwen4-27.md) | What do waits between dependent dispatches cost? | Rejected | Routed and shared experts of Qwen4-35B-A3B, isolated kernels |
 | [QWEN4-30](qwen4-30.md) | Is the memory plan of the first Qwen4 version livable? | Open | Qwen4-35B-A3B UD-IQ4_XS, resident memory without inference |
 | [QWEN4-31](qwen4-31.md) | Do LWIE's dense products reach Splash's bandwidth from 1 to 16 rows? | Confirmed | Qwen4-35B-A3B UD-IQ4_XS, isolated kernels |
-| [QWEN4-34](qwen4-34.md) | How fast can the rows of a pass attend over int8 keys and values without a step that joins partial sums? | Open | Qwen4-35B-A3B on Apple M5 Pro, up to 2,051 tokens |
+| [QWEN4-34](qwen4-34.md) | How fast can the rows of a pass attend over int8 keys and values without a step that joins partial sums? | Confirmed | Qwen4-35B-A3B on Apple M5 Pro, up to 2,051 tokens |
 | [QWEN4-37](qwen4-37.md) | Do the n-gram rows arrive before the pass that needs them, and how large a cache do they need? | Confirmed | Qwen4-35B-A3B UD-IQ4_XS, n-gram stage on Apple M5 Pro |
 | [QWEN4-38](qwen4-38.md) | Do the head, the best 20 and the sampler fit in the time Splash's head takes? | Open | Qwen4-35B-A3B UD-IQ4_XS, isolated kernels |
 | [QWEN4-44](qwen4-44.md) | What does a pass pay to choose 512 blocks in a long context? | Open | Qwen4-35B-A3B on Apple M5 Pro, 2,052 to 131,072 tokens |
