@@ -10,14 +10,26 @@
 //
 //   MATRIX  as in dense_product.metal
 //   NORMED  1 reads rows that a kernel has normed already, for a comparison
+//   LATE    0 every group of the first kernel sums the squares of all the streams
+//             and applies the scales
+//           1 further groups of the first kernel sum the squares once. It leaves
+//             the sum of each stream, and the second kernel scales them. So every
+//             group of the second computes the low-rank rows, and the first of
+//             them writes the weights
 #ifndef NORMED
 #define NORMED 0
+#endif
+#ifndef LATE
+#define LATE 0
 #endif
 #if FORMAT != 2 && FORMAT != 4
 #error "The mixes of the trunk are Q8_0 and Q6_K"
 #endif
+#if LATE && NORMED
+#error "Normed rows have no scale"
+#endif
 
-constant constexpr uint WIDTH = 2048, RANK = 256;
+constant constexpr uint WIDTH = 2048, RANK = 256, INJECT = RANK + STREAMS;
 constant constexpr float EPSILON = 1e-6f;
 
 inline float sigmoid(float x) { return 1.0f / (1.0f + exp(-x)); }
@@ -26,9 +38,9 @@ inline float silu(float x) { return x * sigmoid(x); }
 #if MATRIX
 // Multiplies 32 outputs from `column` on, which leaves sum e of `sums` as
 // matrix_place says. The norm goes into the weights.
-template <bool WITH_NORM>
-inline void multiply(device const uchar *matrix, device const float *input, device const float *norm,
-                     constant Shape &shape, uint column, Span runs, uint2 at, thread float (&result)[HELD]) {
+template <bool WITH_NORM, typename Rows>
+inline void multiply(device const uchar *matrix, Rows input, device const float *norm,
+                     constant Shape &shape, uint stride, uint column, Span runs, uint2 at, thread float (&result)[HELD]) {
     matmul2d<MATMUL, execution_simdgroup> op;
     auto right = op.template get_right_input_cooperative_tensor<bfloat, half, float>();
     auto left = op.template get_left_input_cooperative_tensor<bfloat, half, float>();
@@ -60,7 +72,7 @@ inline void multiply(device const uchar *matrix, device const float *input, devi
                 const uint r = at.y + 8 * t;
                 float4 row = 0.0f;
                 if (r < min(uint(ROWS), shape.rows))
-                    row = ((device const float4 *)(input + r * shape.input_stride))[run * WORDS + s * 4 + at.x / 4];
+                    row = input[r * stride / 4 + run * WORDS + s * 4 + at.x / 4];
 #pragma unroll
                 for (uint i = 0; i < 4; ++i) left[ushort(4 * t + i)] = bfloat(row[i]);
             }
@@ -82,25 +94,19 @@ inline uint2 sum_place(uint2 at, uint e) {
 #error "A part takes the inputs of one stream"
 #endif
 
+// What a thread adds to the sum of the squares of a stream.
+inline float squares_of(device const float *stream, uint thread_index) {
+    device const float4 *values = (device const float4 *)stream;
+    float sum = 0.0f;
+    for (uint i = thread_index; i < WIDTH / 4; i += THREADS) sum += dot(values[i], values[i]);
+    return sum;
+}
+
+inline float scale_of(float squares) { return rsqrt(squares / WIDTH + EPSILON); }
+
+#if !LATE
 // The sum of the squares of each stream, by SIMD group.
 typedef float Squares[ROWS][STREAMS][SIMDS];
-
-inline void sum_squares(device const float *streams, constant Shape &shape, threadgroup Squares &squares,
-                        uint thread_index, uint simd, uint lane) {
-    device const float4 *values = (device const float4 *)streams;
-    for (uint row = 0; row < shape.rows; ++row) {
-#pragma unroll
-        for (uint stream = 0; stream < STREAMS; ++stream) {
-            float sum = 0.0f;
-            for (uint i = thread_index; i < WIDTH / 4; i += THREADS) {
-                const float4 value = values[(row * STREAMS + stream) * (WIDTH / 4) + i];
-                sum += dot(value, value);
-            }
-            sum = simd_sum(sum);
-            if (lane == 0) squares[row][stream][simd] = sum;
-        }
-    }
-}
 
 inline float stream_scale(threadgroup const Squares &squares, uint row, uint stream) {
 #if NORMED
@@ -109,12 +115,15 @@ inline float stream_scale(threadgroup const Squares &squares, uint row, uint str
     float sum = 0.0f;
 #pragma unroll
     for (uint simd = 0; simd < SIMDS; ++simd) sum += squares[row][stream][simd];
-    return rsqrt(sum / WIDTH + EPSILON);
+    return scale_of(sum);
 #endif
 }
+#endif
 
 // `low` takes RANK values for each row, `weights` and `scales` one for each of
-// its streams.
+// its streams. With LATE, `low` takes the outputs of each stream of each row
+// instead, and `weights` nothing. The groups after the last output then compute
+// the scales, one group for each stream of a row.
 kernel void lwie_mix_down(device const uchar *matrix [[buffer(0)]],
                           device const float *streams [[buffer(1)]],
                           device const float *norm [[buffer(2)]],
@@ -126,17 +135,40 @@ kernel void lwie_mix_down(device const uchar *matrix [[buffer(0)]],
                           uint simd [[simdgroup_index_in_threadgroup]],
                           uint lane [[thread_index_in_simdgroup]]) {
     threadgroup Partial partial[PARTS];
-    threadgroup Squares squares;
     const uint thread_index = simd * 32 + lane;
+#if LATE
+    threadgroup float squares[SIMDS];
+    const uint products = (shape.outputs + OUTPUTS - 1) / OUTPUTS;
+    if (group >= products) {
+        const uint stream = group - products;
+        const float sum = simd_sum(squares_of(streams + stream * WIDTH, thread_index));
+        if (lane == 0) squares[simd] = sum;
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+        if (thread_index > 0) return;
+        float total = 0.0f;
+#pragma unroll
+        for (uint i = 0; i < SIMDS; ++i) total += squares[i];
+        scales_out[stream] = scale_of(total);
+        return;
+    }
+#else
+    threadgroup Squares squares;
 #if !NORMED
-    sum_squares(streams, shape, squares, thread_index, simd, lane);
+    for (uint row = 0; row < shape.rows; ++row) {
+#pragma unroll
+        for (uint stream = 0; stream < STREAMS; ++stream) {
+            const float sum = simd_sum(squares_of(streams + (row * STREAMS + stream) * WIDTH, thread_index));
+            if (lane == 0) squares[row][stream][simd] = sum;
+        }
+    }
+#endif
 #endif
 
 #if MATRIX
     const uint part = simd * 32 / OUTPUTS, first = simd * 32 % OUTPUTS;
     const uint2 at = matrix_place(lane);
     float sums[HELD];
-    multiply<!NORMED>(matrix, streams, norm, shape, group * OUTPUTS + first, runs_of(part, shape.inputs), at, sums);
+    multiply<!NORMED>(matrix, (device const float4 *)streams, norm, shape, shape.input_stride, group * OUTPUTS + first, runs_of(part, shape.inputs), at, sums);
 #pragma unroll
     for (uint e = 0; e < HELD; ++e) {
         const uint2 to = sum_place(at, e);
@@ -182,23 +214,33 @@ kernel void lwie_mix_down(device const uchar *matrix [[buffer(0)]],
     for (uint i = thread_index; i < shape.rows * OUTPUTS; i += THREADS) {
         const uint row = i / OUTPUTS, output = group * OUTPUTS + i % OUTPUTS;
         if (output >= shape.outputs) continue;
+#if !LATE
         float sum = 0.0f;
+#endif
 #pragma unroll
         for (uint stream = 0; stream < STREAMS; ++stream) {
             float own = 0.0f;
 #pragma unroll
             for (uint p = 0; p < PARTS / STREAMS; ++p) own += partial[stream * (PARTS / STREAMS) + p][row][i % OUTPUTS];
+#if LATE
+            low[(row * STREAMS + stream) * shape.outputs + output] = own;
+#else
             sum += own * stream_scale(squares, row, stream);
+#endif
         }
+#if !LATE
         sum /= STREAMS;
         if (output < RANK) {
             low[row * RANK + output] = silu(sum);
         } else {
             weights[row * STREAMS + output - RANK] = 2.0f * sigmoid(sum);
         }
+#endif
     }
+#if !LATE
     if (group == 0 && thread_index < shape.rows * STREAMS)
         scales_out[thread_index] = stream_scale(squares, thread_index / STREAMS, thread_index % STREAMS);
+#endif
 }
 #endif
 
@@ -215,6 +257,35 @@ inline float gated(device const float *streams, device const float *norm, device
 #endif
 }
 
+#if LATE
+// The low-rank rows, from the sums of each stream and its scale.
+typedef float4 LowRows[ROWS][RANK / 4];
+
+// The sums of output `output` of a row, or of the four from there on.
+template <typename Value>
+inline Value scaled_sum(device const float *sums, device const float *scales_in, constant Shape &shape, uint row, uint output) {
+    Value sum = Value(0.0f);
+#pragma unroll
+    for (uint stream = 0; stream < STREAMS; ++stream)
+        sum += *(device const Value *)(sums + (row * STREAMS + stream) * shape.input_stride + output) * scales_in[row * STREAMS + stream];
+    return sum / float(STREAMS);
+}
+
+inline void compute_low(device const float *sums, device const float *scales_in, device float *weights,
+                        constant Shape &shape, threadgroup LowRows &low, uint group, uint thread_index) {
+    for (uint i = thread_index; i < shape.rows * (RANK / 4); i += THREADS) {
+        const float4 sum = scaled_sum<float4>(sums, scales_in, shape, i / (RANK / 4), i % (RANK / 4) * 4);
+        low[i / (RANK / 4)][i % (RANK / 4)] = sum / (1.0f + exp(-sum));
+    }
+    // The output mix has no weights.
+    if (group == 0 && shape.input_stride == INJECT) {
+        for (uint i = thread_index; i < shape.rows * STREAMS; i += THREADS)
+            weights[i] = 2.0f * sigmoid(scaled_sum<float>(sums, scales_in, shape, i / STREAMS, RANK + i % STREAMS));
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+}
+#endif
+
 #if MATRIX
 #if SIMDS != 4
 #error "Each SIMD group multiplies the gates of one stream"
@@ -226,14 +297,22 @@ kernel void lwie_mix_up(device const uchar *matrix [[buffer(0)]],
                         device const float *norm [[buffer(3)]],
                         device const float *scales_in [[buffer(4)]],
                         device float *output [[buffer(5)]],
-                        constant Shape &shape [[buffer(6)]],
+                        device float *weights [[buffer(6)]],
+                        constant Shape &shape [[buffer(7)]],
                         uint group [[threadgroup_position_in_grid]],
                         uint simd [[simdgroup_index_in_threadgroup]],
                         uint lane [[thread_index_in_simdgroup]]) {
     threadgroup float gates[STREAMS][ROWS][32];
     const uint2 at = matrix_place(lane);
     float sums[HELD];
-    multiply<false>(matrix, low, norm, shape, simd * WIDTH + group * 32, {0, RANK / RUN, 1}, at, sums);
+#if LATE
+    threadgroup LowRows low_rows;
+    compute_low(low, scales_in, weights, shape, low_rows, group, simd * 32 + lane);
+    threadgroup const float4 *rows = &low_rows[0][0];
+#else
+    device const float4 *rows = (device const float4 *)low;
+#endif
+    multiply<false>(matrix, rows, norm, shape, RANK, simd * WIDTH + group * 32, {0, RANK / RUN, 1}, at, sums);
 #pragma unroll
     for (uint e = 0; e < HELD; ++e) {
         const uint2 to = sum_place(at, e);
@@ -257,11 +336,19 @@ kernel void lwie_mix_up(device const uchar *matrix [[buffer(0)]],
                         device const float *norm [[buffer(3)]],
                         device const float *scales_in [[buffer(4)]],
                         device float *output [[buffer(5)]],
-                        constant Shape &shape [[buffer(6)]],
+                        device float *weights [[buffer(6)]],
+                        constant Shape &shape [[buffer(7)]],
                         uint group [[threadgroup_position_in_grid]],
                         uint quad [[quadgroup_index_in_threadgroup]],
                         uint stream [[thread_index_in_quadgroup]]) {
     const uint column = group * (THREADS / STREAMS) + quad;
+#if LATE
+    threadgroup LowRows low_rows;
+    compute_low(low, scales_in, weights, shape, low_rows, group, quad * STREAMS + stream);
+    threadgroup const float4 *rows = &low_rows[0][0];
+#else
+    device const float4 *rows = (device const float4 *)low;
+#endif
     float total[ROWS];
 #pragma unroll
     for (uint r = 0; r < ROWS; ++r) total[r] = 0.0f;
@@ -275,12 +362,11 @@ kernel void lwie_mix_up(device const uchar *matrix [[buffer(0)]],
 #pragma unroll
         for (uint r = 0; r < ROWS; ++r) {
             if (r >= shape.rows) break;
-            device const float4 *row = (device const float4 *)(low + r * shape.input_stride) + run * WORDS;
 #pragma unroll
             for (uint g = 0; g < GROUPS; ++g) {
                 float4 sum = 0.0f;
 #pragma unroll
-                for (uint w = g * GROUP; w < (g + 1) * GROUP; ++w) sum = fma(float4(values[w]), row[w], sum);
+                for (uint w = g * GROUP; w < (g + 1) * GROUP; ++w) sum = fma(float4(values[w]), rows[r * (RANK / 4) + run * WORDS + w], sum);
                 total[r] += across(sum) * scaled.scale[g];
             }
         }

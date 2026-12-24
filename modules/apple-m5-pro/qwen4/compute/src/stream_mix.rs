@@ -25,7 +25,7 @@ pub enum Half {
 impl Half {
     /// How a pass of `rows` rows computes.
     pub fn choice(self, rows: usize) -> Choice {
-        let base = Choice { tiles: true, matrix: false, simds: 8, parts: 32, spread: false, rounded: false, direct: false };
+        let base = Choice::lanes(8, 32);
         match self {
             Self::Down if rows >= 8 => Choice { matrix: true, parts: 8, ..base },
             Self::Down => base,
@@ -49,12 +49,30 @@ impl Half {
     }
 }
 
+/// Where the streams get their norm.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Norm {
+    /// Every group of the first half computes the scales of all the streams.
+    Each,
+    /// The first half computes them once, and the second applies them.
+    Once,
+    /// Another kernel has normed the streams already.
+    Before,
+}
+
+impl Norm {
+    /// How a pass of `rows` rows norms.
+    pub const fn of(_rows: usize) -> Self {
+        Self::Each
+    }
+}
+
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 pub use device::{Kernel, MixWeights, Scratch, StreamMixes};
 
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 mod device {
-    use super::{source, Half};
+    use super::{source, Half, Norm};
     use crate::decode::Format;
     use crate::dense::Weights;
     use crate::dense_product::{row_class, Choice, Rows, Shape, MOST_ROWS};
@@ -93,6 +111,8 @@ mod device {
     pub struct Scratch {
         /// 256 values for each row.
         pub low: View,
+        /// The sums of each stream, for kernels that norm once.
+        pub sums: View,
         /// The weight of each stream of a row, for `DenseProducts::encode_add`.
         /// The output mix writes none.
         pub weights: View,
@@ -103,7 +123,7 @@ mod device {
     impl Scratch {
         pub fn new(device: &Device) -> io::Result<Self> {
             let rows = |values: u64| Ok::<_, io::Error>(device.buffer(MOST_ROWS * values as usize * FLOAT)?.whole());
-            Ok(Self { low: rows(MIX_RANK)?, weights: rows(STREAMS)?, scales: rows(STREAMS)? })
+            Ok(Self { low: rows(MIX_RANK)?, sums: rows(STREAMS * (MIX_RANK + STREAMS))?, weights: rows(STREAMS)?, scales: rows(STREAMS)? })
         }
     }
 
@@ -115,12 +135,12 @@ mod device {
         choice: Choice,
         format: Format,
         rows: usize,
+        norm: Norm,
     }
 
     impl Kernel {
-        /// For passes of up to `rows` rows. A `normed` kernel reads streams that
-        /// another one has normed.
-        pub fn new(device: &Device, half: Half, shape: Shape, choice: Choice, rows: usize, normed: bool) -> io::Result<Self> {
+        /// For passes of up to `rows` rows. Both halves of a mix need the same `norm`.
+        pub fn new(device: &Device, half: Half, shape: Shape, choice: Choice, rows: usize, norm: Norm) -> io::Result<Self> {
             if !half.valid(choice, shape) || !(1..=MOST_ROWS).contains(&rows) {
                 return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("{choice:?} does not compute {half:?} of {shape:?} for {rows} rows")));
             }
@@ -129,20 +149,23 @@ mod device {
                 Half::Up => ("MIX_UP", "lwie_mix_up"),
             };
             let mut macros = choice.macros(shape.format, rows, false).to_vec();
-            macros.extend([(own, 1), ("NORMED", normed.into())]);
+            macros.extend([(own, 1), ("LATE", (norm == Norm::Once).into()), ("NORMED", (norm == Norm::Before).into())]);
             let pipeline = device.library(&source(), &macros)?.pipeline(name, choice.simds * 32)?;
-            Ok(Self { pipeline, half, choice, format: shape.format, rows })
+            Ok(Self { pipeline, half, choice, format: shape.format, rows, norm })
         }
 
         /// `streams` holds the four streams of each row, in f32.
         pub fn encode_down(&self, command: &mut Command, mix: &MixWeights, streams: &View, scratch: &Scratch, rows: usize) {
             self.check(Half::Down, mix.down_shape, &mix.down, streams, rows);
             let shape = mix.down_shape;
+            let products = shape.outputs.div_ceil(self.choice.outputs());
+            let (low, scales) = if self.norm == Norm::Once { (&scratch.sums, rows * STREAMS as usize) } else { (&scratch.low, 0) };
             command.dispatch(
                 &self.pipeline,
-                &[&mix.down, streams, &mix.norm, &scratch.low, &scratch.weights, &scratch.scales],
+                &[&mix.down, streams, &mix.norm, low, &scratch.weights, &scratch.scales],
                 &[shape.inputs, shape.outputs, rows, shape.inputs, 0].map(|value| value as u32),
-                shape.outputs.div_ceil(self.choice.outputs()),
+                // The scales have a group for each stream of a row.
+                products + scales,
             );
         }
 
@@ -151,10 +174,12 @@ mod device {
             self.check(Half::Up, mix.up_shape, &mix.up, streams, rows);
             let (shape, width) = (mix.up_shape, WIDTH as usize);
             mixed.check(rows, width, FLOAT);
+            // The sums have the stride of the outputs of the first half.
+            let (low, stride) = if self.norm == Norm::Once { (&scratch.sums, mix.down_shape.outputs) } else { (&scratch.low, shape.inputs) };
             command.dispatch(
                 &self.pipeline,
-                &[&mix.up, &scratch.low, streams, &mix.norm, &scratch.scales, mixed.view],
-                &[shape.inputs, shape.outputs, rows, shape.inputs, mixed.stride].map(|value| value as u32),
+                &[&mix.up, low, streams, &mix.norm, &scratch.scales, mixed.view, &scratch.weights],
+                &[shape.inputs, shape.outputs, rows, stride, mixed.stride].map(|value| value as u32),
                 // A group computes a fourth of its threads in values of the row.
                 width / (self.choice.simds * 32 / STREAMS as usize),
             );
@@ -175,30 +200,21 @@ mod device {
         pub fn new(device: &Device) -> io::Result<Self> {
             let units = device.name() == HARDWARE;
             let choose = |half: Half, rows| if units { half.choice(rows) } else { half.in_registers() };
-            Self::with(device, choose)
+            Self::with(device, choose, Norm::of)
         }
 
-        /// With a choice for each half and class of rows.
-        pub fn with(device: &Device, choose: impl Fn(Half, usize) -> Choice) -> io::Result<Self> {
-            Self::build(device, choose, false)
-        }
-
-        /// For streams that another kernel has normed.
-        pub fn normed(device: &Device, choose: impl Fn(Half, usize) -> Choice) -> io::Result<Self> {
-            Self::build(device, choose, true)
-        }
-
-        fn build(device: &Device, choose: impl Fn(Half, usize) -> Choice, normed: bool) -> io::Result<Self> {
+        /// With a choice for each half and class of rows, and a norm for each class.
+        pub fn with(device: &Device, choose: impl Fn(Half, usize) -> Choice, norm: impl Fn(usize) -> Norm) -> io::Result<Self> {
             let (rank, wide) = (MIX_RANK as usize, STREAM_WIDTH as usize);
             // The output mix has another format in its second half.
             let halves = [(Half::Down, Format::Q8_0, wide, rank), (Half::Up, Format::Q6_K, rank, wide), (Half::Up, Format::Q8_0, rank, wide)];
             let kernels = std::thread::scope(|scope| {
                 let compiling: Vec<_> = halves.iter().flat_map(|half| [1, 2, 4, 8, 16].map(|rows| (half, rows))).map(|(half, rows)| {
                     let &(half, format, inputs, outputs) = half;
-                    let choice = choose(half, rows);
+                    let (choice, norm) = (choose(half, rows), norm(rows));
                     scope.spawn(move || {
                         let shape = Shape { format, inputs, outputs };
-                        Kernel::new(device, half, shape, choice, rows, normed).map(|kernel| ((half, format, rows), kernel))
+                        Kernel::new(device, half, shape, choice, rows, norm).map(|kernel| ((half, format, rows), kernel))
                     })
                 }).collect();
                 compiling.into_iter().map(|one| one.join().expect("compilation does not panic")).collect::<io::Result<_>>()

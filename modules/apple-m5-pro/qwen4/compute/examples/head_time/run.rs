@@ -1,5 +1,5 @@
 use lwie_qwen4_metal::dense::{Layout, Part, Weights};
-use lwie_qwen4_metal::dense_product::{prepare, DenseProducts, Rows, Shape, MOST_ROWS};
+use lwie_qwen4_metal::dense_product::{prepare, Choice, DenseProducts, Kernel, Rows, Shape, MOST_ROWS};
 use lwie_qwen4_metal::files::ModelFiles;
 use lwie_qwen4_metal::gguf;
 use lwie_qwen4_metal::metal::{footprint, Device, Pipeline, View, HARDWARE};
@@ -39,15 +39,21 @@ enum Arm {
     /// The same again, for the noise.
     Again,
     Scores,
+    /// The scores in registers, and in the matrix units, whatever the module takes.
+    Registers,
+    Matrix,
     /// The selection alone, over scores that are already there: the tokens it
     /// keeps and the SIMD groups of its first kernel.
     Select(usize, usize),
+    /// Each of its two kernels alone.
+    Blocks,
+    Tokens,
     Read,
 }
 
-const ARMS: [Arm; 8] = [
-    Arm::Head, Arm::Again, Arm::Scores, Arm::Select(KEEP, 4), Arm::Select(KEEP, 2), Arm::Select(KEEP, 8),
-    Arm::Select(MOST_KEPT, 4), Arm::Read,
+const ARMS: [Arm; 12] = [
+    Arm::Head, Arm::Again, Arm::Scores, Arm::Registers, Arm::Matrix, Arm::Blocks, Arm::Tokens,
+    Arm::Select(KEEP, 4), Arm::Select(KEEP, 2), Arm::Select(KEEP, 8), Arm::Select(MOST_KEPT, 4), Arm::Read,
 ];
 
 struct Bench {
@@ -55,6 +61,8 @@ struct Bench {
     weights: Weights,
     matrix: View,
     products: DenseProducts,
+    /// In registers and in the matrix units, for 1, 2, 4, 8 and 16 rows.
+    units: [Vec<Kernel>; 2],
     head: Head,
     /// By the SIMD groups of the first kernel: 2, 4 and 8.
     selections: [Selection; 3],
@@ -62,6 +70,8 @@ struct Bench {
     shape: Shape,
     hidden: View,
     scores: View,
+    /// Where the arms of one unit write.
+    made: View,
     best: View,
     scrubbed: usize,
 }
@@ -78,11 +88,18 @@ impl Bench {
 
         let mut command = self.device.command()?;
         let hidden = Rows { view: &self.hidden, stride: self.shape.inputs };
+        let scores = Rows { view: &self.scores, stride: self.shape.outputs };
         match arm {
             Arm::Head | Arm::Again => self.head.encode(&mut command, &self.products, &self.matrix, hidden, None, KEEP, &self.best, rows),
             Arm::Scores => self.head.encode_scores(&mut command, &self.products, &self.matrix, hidden, rows),
+            Arm::Registers | Arm::Matrix => {
+                let kernel = &self.units[usize::from(matches!(arm, Arm::Matrix))][rows.ilog2() as usize];
+                kernel.encode(&mut command, self.shape, &self.matrix, hidden, Rows { view: &self.made, ..scores }, None, rows);
+            }
+            Arm::Blocks => self.selections[1].encode_blocks(&mut command, scores, None, rows),
+            // The keys are those of the last selection, which any scores give.
+            Arm::Tokens => self.selections[1].encode_tokens(&mut command, scores, None, KEEP, &self.best, rows),
             Arm::Select(keep, simds) => {
-                let scores = Rows { view: &self.scores, stride: self.shape.outputs };
                 self.selections[simds.ilog2() as usize - 1].encode(&mut command, scores, None, keep, &self.best, rows);
             }
             Arm::Read => {
@@ -143,9 +160,13 @@ pub fn main() -> Result<(), Box<dyn Error>> {
     // The work does not depend on the values. Rows without order repeat none.
     let uniforms = Uniforms::new(1);
     let hidden: Vec<f32> = (0..(MOST_ROWS * shape.inputs) as u32).map(|at| uniforms.at(at, 0) as f32 * 2.0 - 1.0).collect();
+    let compile = |matrix| PASSES.iter().map(|&rows| {
+        Kernel::new(&device, shape, Choice { matrix, ..Choice::new(shape, rows) }, rows, false)
+    }).collect::<io::Result<Vec<_>>>();
     let mut bench = Bench {
         matrix: weights.view(tensor)?.clone(),
         products: DenseProducts::new(&device, &[(shape, false)])?,
+        units: [compile(false)?, compile(true)?],
         head: Head::new(&device, shape, MOST_ROWS)?,
         selections: [
             Selection::compile(&device, shape.outputs, MOST_ROWS, 2)?,
@@ -155,18 +176,20 @@ pub fn main() -> Result<(), Box<dyn Error>> {
         read: device.library(READ, &[])?.pipeline("read_span", 256)?,
         hidden: device.buffer_of(&hidden)?.whole(),
         scores: device.buffer(MOST_ROWS * shape.outputs * size_of::<f32>())?.whole(),
+        made: device.buffer(MOST_ROWS * shape.outputs * size_of::<f32>())?.whole(),
         best: device.buffer(Selection::bytes(MOST_KEPT, MOST_ROWS).max(4096))?.whole(),
         scrubbed: 0,
         shape,
         device,
         weights,
     };
-    // Real scores for the selection alone.
+    // Real scores for the selection alone, and its keys for `Tokens`.
     bench.command(Arm::Scores, MOST_ROWS)?;
     for row in 0..MOST_ROWS {
         // SAFETY: the command has ended, and nothing uses either buffer.
         unsafe { bench.scores.write(row * shape.outputs, &bench.head.scores(row)) };
     }
+    bench.command(Arm::Blocks, MOST_ROWS)?;
 
     println!("rows\tarm\tms\tleast\tmost\tagainst_first\tleast\tmost");
     for rows in PASSES {
