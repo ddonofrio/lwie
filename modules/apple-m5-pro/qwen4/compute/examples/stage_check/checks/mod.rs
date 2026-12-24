@@ -4,6 +4,7 @@ mod embedding;
 mod experts;
 mod recurrent;
 mod ngram;
+mod stream_mix;
 
 use lwie_qwen4_metal::check::Report;
 use lwie_qwen4_metal::dense::{Layout, Weights};
@@ -49,6 +50,11 @@ const CHECKS: &[(&str, Build)] = &[
     // Reads the products of the row before. This check has to fail.
     ("recurrent-late", |setup| recurrent::check(setup, true)),
     ("ngram", ngram::check),
+    ("mixes", |setup| stream_mix::check(setup, stream_mix::Kind::Best)),
+    ("mixes-registers", |setup| stream_mix::check(setup, stream_mix::Kind::Registers)),
+    ("mixes-matrix", |setup| stream_mix::check(setup, stream_mix::Kind::Matrix)),
+    // Kernels that expect normed streams. This check has to fail.
+    ("mixes-unnormed", |setup| stream_mix::check(setup, stream_mix::Kind::Unnormed)),
 ];
 
 /// "What is the capital of France?" in the chat format of ../../../fixtures/prompts.json.

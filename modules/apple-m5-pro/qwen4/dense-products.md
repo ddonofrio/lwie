@@ -31,6 +31,15 @@ Rows start at a multiple of 16 bytes, and a view can hold more than the product 
 | Output mix, down and up | Q8_0 | 8,192 to 256, 256 to 8,192 | 1 each |
 | Head | Q6_K | 2,048 to 248,320 | 1 |
 
+## The mixes
+
+[`StreamMixes`](compute/src/stream_mix.rs) runs a mix in two dispatches, [designed in issue #80](https://github.com/ddonofrio/lwie/issues/80) and not measured yet either ([QWEN4-32](../../../.agents/investigations/qwen4-32.md)).
+
+1. `encode_down` reads the four streams of each row. It leaves the low-rank rows, the stream weights and the scale of each stream in a `Scratch`.
+2. `encode_up` reads the scratch and the same streams, and writes the mixed row of 2,048 values.
+
+The second waits for the first, so put a barrier between them. The product that ends the block takes the stream weights with `encode_add`. All mixes of a pass can share one scratch, because the add runs before the next mix. The output mix writes no weights.
+
 ## Correctness
 
 Rows that stay in f32 have a limit of 1e-5 for the largest error over the root mean square of the outputs. The matrix units take rows in BF16 and weights in FP16. The root mean square of their error has a limit of 5e-3, the measure and the limit of issue #52, and no error may pass ten times that.
