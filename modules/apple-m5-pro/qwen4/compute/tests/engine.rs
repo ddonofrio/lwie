@@ -48,7 +48,7 @@ mod device {
     use lwie_qwen4_metal::check::Report;
     use lwie_qwen4_metal::dense::{Layout, Weights};
     use lwie_qwen4_metal::engine::{state_bytes, Engine, Form, Part, Replay, Session, Settings};
-    use lwie_qwen4_metal::expert_step::{Chaining, Mechanism, Options};
+    use lwie_qwen4_metal::expert_step::{Mechanism, Options};
     use lwie_qwen4_metal::expert_store::{ExpertFiles, Reading, Recent, Slots, STAGED, STAGE_BYTES};
     use lwie_qwen4_metal::files::ModelFiles;
     use lwie_qwen4_metal::metal::Device;
@@ -212,17 +212,15 @@ mod device {
         let expected = Expected::new(&small);
         let device = Device::open().unwrap();
         the_plan_has_room_for_the_buffers(&device, &small);
-        // A block that misses no expert sums in another order (`Chaining::Resident`),
-        // so equal bits need the same misses.
         let mut engine = engine(&device, &small, Options { scratches: BLOCKS, ..Options::default() });
         let missing = read_noting(&mut engine, &TEXT);
         assert!(expected.agrees(&missing));
         let reads = engine.counters().read;
         assert!(reads > 0);
         let resident = read_noting(&mut engine, &TEXT);
-        assert!(expected.agrees(&resident));
+        assert!(resident.rows == missing.rows, "experts in memory give other bits than missing ones");
         assert_eq!(engine.counters().read, reads);
-        // The tape sums the state's rows in another order too.
+        // The tape sums the state's rows in another order, so the last bits differ.
         for patience in [0, 16] {
             engine.form = Form { patience, ..Form::default() };
             assert!(expected.agrees(&read_noting(&mut engine, &TEXT)), "the state waits for {patience} rows");
@@ -255,19 +253,16 @@ mod device {
         let spins = engine.experts().mechanism() == Mechanism::Spin;
         drop(engine);
         if spins {
-            a_lost_pass_runs_again(&device, &small);
+            a_lost_pass_runs_again(&device, &small, &missing);
         }
         a_replay_leaves_the_steps_as_they_are(&device, &small, &resident.rows.hidden);
     }
 
     /// Block `LOST_AT` looks only once for each expert that it misses. The blocks after it
     /// and the recurrent state must not keep what the lost pass left, also when
-    /// rows of earlier tokens wait on the tape. The second run misses fewer experts,
-    /// so only without chained passes are the bits the same.
-    fn a_lost_pass_runs_again(device: &Device, small: &Small) {
-        let options = Options { chaining: Chaining::Never, scratches: BLOCKS, ..Options::default() };
-        let first = read_noting(&mut engine(device, small, options.clone()), &TEXT);
-        let mut engine = engine(device, small, Options { loses_at: Some(LOST_AT), ..options });
+    /// rows of earlier tokens wait on the tape.
+    fn a_lost_pass_runs_again(device: &Device, small: &Small, first: &Read) {
+        let mut engine = engine(device, small, Options { loses_at: Some(LOST_AT), ..Options::default() });
         let Read { rows, repeated, .. } = read_noting(&mut engine, &TEXT);
         assert_eq!(repeated, new_experts(&first.experts[LOST_AT]));
         assert!(rows == first.rows, "a pass that ran again differs");
@@ -287,14 +282,13 @@ mod device {
         assert!(held <= planned && held * 20 >= planned * 19, "{held} bytes are not within 5% below {planned}");
     }
 
-    /// 12 dispatches for a recurrent block, 15 for one with attention, and 12 around them.
-    /// One or two of a block's are empty, because the route chooses its form of the passes.
+    /// 11 dispatches for a recurrent block, 14 for one with attention, and 12 around them.
     fn a_step_has_few_dispatches(engine: &mut Engine) {
         engine.form = Form::default();
         let mut session = engine.session().unwrap();
         let stepped = engine.step(&mut session, TEXT[0]).unwrap();
         if engine.experts().mechanism() == Mechanism::Spin {
-            assert_eq!(stepped.times.iter().map(|times| times.dispatches).collect::<Vec<_>>(), [3 * 12 + 15 + 12]);
+            assert_eq!(stepped.times.iter().map(|times| times.dispatches).collect::<Vec<_>>(), [3 * 11 + 14 + 12]);
         }
     }
 
@@ -326,10 +320,10 @@ mod device {
                 let times = engine.replay(&session, &mut spare, replay).unwrap();
                 (times.dispatches, times.barriers > 0)
             };
-            assert_eq!(count(whole), (63, true));
-            assert_eq!(count(Replay { waits: false, ..whole }), (63, false));
-            assert_eq!(count(Replay { passes: false, ..whole }), (63 - 3 * BLOCKS, true));
-            assert_eq!(count(Replay { rest: false, ..whole }), (3 * BLOCKS, true));
+            assert_eq!(count(whole), (59, true));
+            assert_eq!(count(Replay { waits: false, ..whole }), (59, false));
+            assert_eq!(count(Replay { passes: false, ..whole }), (59 - 2 * BLOCKS, true));
+            assert_eq!(count(Replay { rest: false, ..whole }), (2 * BLOCKS, true));
         }
     }
 
