@@ -21,6 +21,8 @@ cargo test --locked
 
 [The routing tests](tests/routing.rs) use synthetic routes. The misses of adaptive replacement come from [a program that calls Splash's own recycler](tests/fixtures/routing/generate.cpp), and the optimum is compared with a search over every choice in 400 small cases.
 
+[The expert store tests](tests/expert_store.rs) give its account the loads of the offline replay, with every policy, and compare its reads with bytes written to a sparse model. [The device tests](tests/expert_slots.rs) look the experts up with a kernel, as a pass does. Run them once with `MTL_DEBUG_LAYER=1` after a change to the views: the conversion reads from offsets inside a page.
+
 [The head tests](tests/head.rs) compare every [bound on the output head](../head.md) with full scoring on synthetic blocks, and give each kind of bound the input that reaches it.
 
 [The n-gram tests](tests/ngram.rs) fill the n-gram tensors of the sparse model with pseudo-random values. The store is compared with the bytes of the file on every machine, and the kernels with the scalar reference on Apple silicon.
