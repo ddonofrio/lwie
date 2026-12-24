@@ -17,8 +17,8 @@
 | Control | `HostStep`, which is what Splash does. The first arm repeated |
 | Inputs | The shared experts and routed experts of the real file, and the routes recorded for [QWEN4-15](qwen4-15.md). A synthetic router gives each row its recorded experts, at the size of the real one |
 | Invariants | The chosen experts equal those of the scalar reference, but for scores that tie. Weights within 1e-5. The root mean square of the outputs' error within 5e-3, the limit of the expert pass, with each row over its own size. A value off by more than ten times that has to stay within what rounding can do to its own terms |
-| Falsifier | `Spin` is not shorter than `HostStep` at the misses of 9,026 slots, or a device test of its memory scope fails |
-| Measurement | From the start of the first command to the end of the last, and in it the time without a command. Resident: 1, 2, 4 and 8 rows, 12 rounds in mirrored order, the median of three passes for each arm. Missing: 6,614 and 9,026 slots at 1 and 4 rows, 240 tokens of the last sequence, each arm twice in mirrored order from the same store |
+| Falsifier | `Spin` is not shorter than `HostStep` at the misses of 8,866 slots, or a device test of its memory scope fails |
+| Measurement | From the start of the first command to the end of the last, and in it the time without a command. Resident: 1, 2, 4 and 8 rows, 12 rounds in mirrored order, the median of three passes for each arm. Missing: 6,614 and 8,866 slots at 1 and 4 rows, 240 tokens of the last sequence, each arm twice in mirrored order from the same store |
 | Also report | The passes inside the step beside the kernels alone, 2.4, 3.9, 5.7 and 8.2 to 8.3 ms at 1, 2, 4 and 8 rows. Splash's 8-row cycle has 1.8 to 3 ms around its passes without an explanation, so a rest of that kind here is a finding |
 | Decision | The mechanism with the shorter step at the plan's misses. A difference counts if its median exceeds five times that of the repeated arm |
 
@@ -30,6 +30,8 @@ The arms beside the two mechanisms:
 | The passes over one buffer | What does the store's address for each 32 slots cost? The expert pass was timed over one buffer |
 | Converts first | Is it slower when the threadgroups of a missing expert rearrange it before their products? The other arms multiply with the bytes as the file has them and rearrange them beside down |
 | The host converts | Is a missing expert ready earlier when the threads that read it also rearrange it? |
+| Two passes | What does one dispatch for both products gain inside the step? [Issue #52](https://github.com/ddonofrio/lwie/issues/52) measured 0.1 to 0.3 ms for it alone, with every expert in memory |
+| Always chained | Does it also gain in a block that misses experts? By default only blocks without misses take it |
 | Nothing converts | How much can any other conversion gain? Its outputs are wrong, so it is a limit and no candidate |
 
 Alone on the device, the order of the file with the conversion beside down was the cheapest way to handle a miss ([QWEN4-25](qwen4-25.md)), so it is the default until this chain is timed.
@@ -48,6 +50,7 @@ Alone on the device, the order of the file with the conversion beside down was t
 - 2026-12-24 · The route can also write guesses for reading ahead ([issue #107](https://github.com/ddonofrio/lwie/issues/107)). A macro leaves them out of the kernels of every arm here. In the emulation they matched the scalar scores at 1 to 16 rows.
 - 2026-12-24 · Two results of [issue #52](https://github.com/ddonofrio/lwie/issues/52) went in before the first run. The shared expert goes first at every number of rows. A missing expert runs in the order of the file and is converted beside down, which the emulation passes at 1 to 16 rows. A block that misses more than 8 still converts first, because the staging memory has 8 rooms.
 - 2026-12-24 · The first run of [QWEN4-31](qwen4-31.md) on a Mac failed where terms cancel, on a bound of ten times the mean limit without a reason behind it. The check here had the same one. It now bounds such a value by the sizes of its terms, before its own first run.
+- 2026-12-24 · Added the chained pass of issue #52. Alone and with every expert in memory it took 2.30 to 8.14 ms at 1 to 8 rows, against 2.49 to 8.45 in two dispatches. It is the default for blocks that miss nothing. In the emulation it passes at 1 to 16 rows with up to 35 misses, whether the threadgroups of down start before or after those of gate and up.
 
 ## Next step
 

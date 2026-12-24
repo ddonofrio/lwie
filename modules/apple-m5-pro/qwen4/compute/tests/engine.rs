@@ -136,6 +136,7 @@ mod device {
             ("a second reading", Form::default()),
             ("early", Form { early: true, ..Form::default() }),
             ("state written in every step", Form { patience: 0, ..Form::default() }),
+            ("state written after 16 rows", Form { patience: 16, ..Form::default() }),
             ("parts apart", Form { apart: true, ..Form::default() }),
             ("host step", Form { host_step: true, ..Form::default() }),
         ] {

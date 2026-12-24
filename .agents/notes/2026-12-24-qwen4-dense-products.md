@@ -17,7 +17,7 @@ Splash's kernels were read for their choices. The places of the operands in the 
 
 The arranged order is tested on every machine against the scalar decoders. The kernel source ran as C++ with stand-ins for Metal, its lanes as coroutines, over all formats, both units, passes of 1, 2, 3, 6, 11 and 16 rows and seven divisions of the work. All 1,536 cases pass; with matrices in the order of the file the comparison fails, as it must.
 
-On the Mac mini at ecb5e26 the seven tests and the check `dense` pass, with 0 of 140 comparisons outside the limits. `dense-registers`, `dense-matrix` and the whole crate passed at 1ea4519, whose kernels are the same and whose choices differ for one matrix. `dense-unprepared` fails, as it must.
+On the Mac mini at 330aaae, the final kernels, the seven tests and the check `dense` pass, with 0 of 147 comparisons outside the limits. `dense-registers`, `dense-matrix` and the whole crate passed at 1ea4519, whose kernels are the same and whose choices differ for one matrix. `dense-unprepared` fails, as it must.
 
 The projections take 5.16 ms at one row and the head adds 1.40 ms to them. [The report](../../modules/apple-m5-pro/qwen4/dense-products.md#times) has every family.
 
