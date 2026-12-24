@@ -53,6 +53,9 @@ impl State {
         self.spare.truncate(limit - self.copies.len());
     }
 
+    /// Copies with memory, also those that hold nothing yet.
+    pub(super) fn held(&self) -> usize { self.copies.len() + self.taking.len() + self.spare.len() }
+
     /// Positions and buffers of the copies the running prompt takes.
     pub(super) fn taking(&self) -> impl Iterator<Item = (usize, *const c_void)> + '_ {
         self.taking.iter().map(|copy| (copy.position, copy.buffer.0))
@@ -76,8 +79,7 @@ impl NativeModel {
 
     /// Bytes allocated for copies, including memory that waits for one.
     pub fn prefix_snapshot_bytes(&self) -> usize {
-        let p = &self.prefix;
-        (p.copies.len() + p.taking.len() + p.spare.len()) * recurrent_copy_bytes(&self.bindings)
+        self.prefix.held() * recurrent_copy_bytes(&self.bindings)
     }
 
     /// Start a request whose prompt is `tokens`, in place of `reset`. Returns

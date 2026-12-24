@@ -1214,7 +1214,11 @@ pub(super) fn execute(model: &mut NativeModel, tokens: &[u32], end: usize, dense
             handles.to_mut().extend(extras.iter().map(|b|b.0));
         }
         half_slots=Some((Slice{buffer:base,byte_offset:0},Slice{buffer:base+1,byte_offset:0}));
-        let count = match model.shared_blocks { 0 => crate::prefill::auto_shared_blocks(tokens.len()), count => count };
+        #[cfg(feature = "speculative")]
+        let tight = model.speculation.is_some() && model.prefix.held() >= crate::prefix::DEFAULT_SNAPSHOTS;
+        #[cfg(not(feature = "speculative"))]
+        let tight = false;
+        let count = match model.shared_blocks { 0 => crate::prefill::auto_shared_blocks(tokens.len(), tight), count => count };
         if count > 1 {
             let layout = model.blocked_prefill.as_ref().and_then(|p| p.plan.shared_layout(skip, tokens.len(), count, staged.is_some()));
             let size = layout.map_or(0, |layout| layout.bytes);
