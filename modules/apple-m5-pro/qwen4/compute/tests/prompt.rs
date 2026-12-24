@@ -195,6 +195,43 @@ fn a_prompt_leaves_what_plain_steps_leave() {
     }
 }
 
+/// The same prompt has to give the same reply, whatever ran before it.
+#[test]
+fn no_bit_depends_on_the_store_or_on_the_time_of_a_read() {
+    let device = Device::open().unwrap();
+    if device.name() != HARDWARE {
+        println!("{} has no matrix units, so no prompt pass", device.name());
+        return;
+    }
+    let text = text();
+    let small = Small::new(&text);
+    let mut own = engine(&device, &small, Settings::default());
+    let rows = |engine: &mut Engine, options: Options| {
+        let mut session = engine.session().unwrap();
+        let window = engine.prompt(&mut session, &text[..PROMPT], &options).unwrap().window.unwrap();
+        // SAFETY: the prompt has ended.
+        unsafe { window.read::<u32>(0, 100 * CAPTURES.len() * WIDTH) }
+    };
+    let forms = [("groups of two chunks", OPTIONS), ("one chunk", Options { width: 192, ..OPTIONS })];
+    let empty = forms.map(|(_, options)| rows(&mut own, options));
+    assert_eq!(own.counters().read, 0);
+    // The steps bring some of the experts into the store.
+    for steps in [0, 3] {
+        let mut session = own.session().unwrap();
+        for &token in &text[..steps] {
+            own.step(&mut session, token).unwrap();
+        }
+        for ((name, options), empty) in forms.iter().zip(&empty) {
+            for ahead_from in [100, 1000] {
+                let found = rows(&mut own, Options { ahead_from, ..*options });
+                let changed = empty.iter().zip(&found).filter(|(empty, found)| empty != found).count();
+                println!("{name}, ahead from {ahead_from} rows, after {steps} steps: {changed} of {} values changed", found.len());
+                assert_eq!(changed, 0);
+            }
+        }
+    }
+}
+
 /// How many of the marked rows differ from the expected ones by more than `LIMIT`.
 fn astray(name: &str, expected: &[f32], found: &[f32], marks: &[bool]) {
     let (width, mut errors) = (expected.len() / marks.len(), Vec::new());

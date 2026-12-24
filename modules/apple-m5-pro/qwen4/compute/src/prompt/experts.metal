@@ -22,7 +22,7 @@ constant constexpr uint NOT_NOW = 0xFFFFFFFFu, IN_ROOM = 0x80000000u;
 // plan.rs has the numbers of a part in the same order.
 struct Part {
     uint rows;
-    uint first;                // whether no part of the block ran before
+    uint first;                // whether the block has no sum of an earlier part
     uint most;                 // tiles that the memory holds
     uint sources[EXPERT_COUNT];  // a slot, a place in the room with IN_ROOM, or NOT_NOW
     uint places[ROOM][3];      // where gate, up and down start in the room
@@ -287,6 +287,9 @@ kernel void lwie_prompt_experts_out(device const LwieChunk *chunks [[buffer(0)]]
 
 // Adds the experts of a part into the output of the block, which holds the shared
 // expert's before the first part. One group a row.
+//
+// A row adds its experts in the order of their numbers, and a part has all those
+// between two numbers. So the bits do not depend on where the parts are cut.
 kernel void lwie_prompt_experts_sum(device const ushort *chosen [[buffer(0)]],
                                     device const float *weights [[buffer(1)]],
                                     device const float4 *outputs [[buffer(2)]],
@@ -295,11 +298,17 @@ kernel void lwie_prompt_experts_sum(device const ushort *chosen [[buffer(0)]],
                                     uint row [[threadgroup_position_in_grid]],
                                     uint thread_index [[thread_index_in_threadgroup]]) {
     constexpr uint THREADS = 128, VECTORS = WIDTH / 4;
+    uint order[USED];
+    for (uint k = 0; k < USED; ++k) {
+        uint place = 0;
+        for (uint other = 0; other < USED; ++other) place += chosen[row * USED + other] < chosen[row * USED + k] ? 1 : 0;
+        order[place] = k;
+    }
     for (uint i = thread_index; i < VECTORS; i += THREADS) {
         float4 sum = output[row * VECTORS + i];
         if (part.first) sum *= weights[row * PLACES + USED];
-        for (uint k = 0; k < USED; ++k) {
-            const uint route = row * USED + k;
+        for (uint n = 0; n < USED; ++n) {
+            const uint k = order[n], route = row * USED + k;
             if (part.sources[chosen[route]] != NOT_NOW) sum += outputs[route * VECTORS + i] * weights[row * PLACES + k];
         }
         output[row * VECTORS + i] = sum;
