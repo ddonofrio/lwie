@@ -10,6 +10,7 @@ use lwie_qwen4_metal::speculation::{
 };
 use lwie_qwen4_metal::{gguf, qwen4};
 use serde_json::{json, Value};
+use std::hash::{BuildHasher, Hasher, RandomState};
 use std::{error::Error, fs, path::Path, time::Instant};
 
 type Outcome<T> = Result<T, Box<dyn Error>>;
@@ -112,7 +113,7 @@ pub fn main() -> Outcome<()> {
     }
     let setting = Setting {
         sampler: Settings { temperature: options.number("--temperature")?.unwrap_or(1.0), ..Settings::LAUNCH },
-        seed: options.number("--seed")?.unwrap_or(0),
+        seed: options.number("--seed")?.unwrap_or_else(fresh_seed),
         count: count.parse()?,
         costs: Costs {
             row: options.number("--row")?.unwrap_or(ROW), rate: options.number("--rate")?.unwrap_or(RATE), sizes: [0.0; SIZES.len()],
@@ -171,6 +172,11 @@ pub fn main() -> Outcome<()> {
     }
     eprintln!("Footprint {} bytes", footprint()?);
     Ok(())
+}
+
+/// A number that no other run has: the standard library keys each hasher at random.
+fn fresh_seed() -> u64 {
+    RandomState::new().build_hasher().finish()
 }
 
 fn per(counts: &Counts, value: f64) -> f64 {

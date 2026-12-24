@@ -7,7 +7,8 @@
 //! each reply has up to COUNT tokens. Every reply is a line of JSON.
 //!
 //!     --temperature T  1, the launch's, by default. 0 takes the best token.
-//!     --seed N         That of the first visit, 0 by default. Each visit adds one.
+//!     --seed N         That of the first visit, a fresh one by default. Each visit adds
+//!                      one. It does not make a run repeatable: that takes an `r` arm.
 //!     --arms LIST      CUTxCHILDREN, with an `r` behind for `repeatable`. `1x4` by default.
 //!     --visits N       Visits of each arm to a prompt, in the order ABBA. 1 by default.
 //!     --slots N        Expert slots in place of the plan's.
