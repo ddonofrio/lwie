@@ -34,6 +34,29 @@ kernel void read_span(device const uint4 *words [[buffer(0)]], device uint *sums
 }";
 const READ_BYTES: usize = 2048 * 16;
 
+/// Reads the bytes of arranged Q6_K rows of 2,048 inputs, each lane those that a
+/// product of 4 SIMD groups and 4 parts gives it, and computes nothing else.
+const READ_TILES: &str = "
+#include <metal_stdlib>
+using namespace metal;
+kernel void read_tiles(device const uchar *matrix [[buffer(0)]], device uint *sums [[buffer(1)]],
+                       uint group [[threadgroup_position_in_grid]], uint lane [[thread_index_in_simdgroup]],
+                       uint simd [[simdgroup_index_in_threadgroup]]) {
+    uint4 sum = 0;
+    for (uint block = simd * 2; block < simd * 2 + 2; ++block) {
+        device const uchar *from = matrix + (group * 8 + block) * 6720;
+        for (uint run = 0; run < 4; ++run) {
+            device const uint4 *codes = (device const uint4 *)(from + (run * 32 + lane) * 32);
+            sum ^= codes[0] ^ codes[1] ^ *(device const uint4 *)(from + 4096 + (run * 32 + lane) * 16);
+        }
+        sum ^= *(device const uint4 *)(from + 6144 + lane * 16);
+        sum.x ^= *(device const ushort *)(from + 6656 + lane * 2);
+    }
+    if (sum.x == 0x9e3779b9u && sum.y == sum.z) sums[lane] = sum.w;
+}";
+/// Bytes of 32 outputs of the head.
+const HEAD_TILE: usize = 8 * 6720;
+
 struct Matrix<'a> {
     tensor: &'a Tensor,
     shape: Shape,
@@ -47,6 +70,10 @@ enum Arm {
     /// Repeats the first arm, for the noise.
     Again,
     Own(Choice),
+    /// Reads the head in the order of its product.
+    Tiles,
+    /// The head in dispatches of so many outputs.
+    Split(Choice, usize),
 }
 
 impl Arm {
@@ -55,6 +82,8 @@ impl Arm {
             Self::Read => "read".into(),
             Self::Best => "best".into(),
             Self::Again => "again".into(),
+            Self::Tiles => "read-tiles".into(),
+            Self::Split(choice, outputs) => format!("{}-by-{outputs}", Self::Own(choice).name()),
             Self::Own(choice) => {
                 let kind = if choice.matrix { "matrix" } else { "lanes" };
                 let mut name = format!("{kind}-{}-{}", choice.simds, choice.parts);
@@ -74,6 +103,7 @@ struct Bench<'a> {
     file: Option<Weights>,
     kernels: HashMap<(Choice, Format, usize), Kernel>,
     read: Pipeline,
+    read_tiles: Pipeline,
     rows: View,
     rounded: View,
     output: Buffer,
@@ -124,6 +154,22 @@ impl Bench<'_> {
                 Arm::Read => {
                     let count = tensor.bytes as usize / 16;
                     command.dispatch(&self.read, &[self.arranged.view(tensor)?, &place], &[count as u32], (count * 16).div_ceil(READ_BYTES));
+                    continue;
+                }
+                Arm::Tiles => {
+                    command.dispatch(&self.read_tiles, &[self.arranged.view(tensor)?, &place], &[0], tensor.bytes as usize / HEAD_TILE);
+                    continue;
+                }
+                Arm::Split(choice, outputs) => {
+                    let (matrix, kernel) = (self.arranged.view(tensor)?, &self.kernels[&(choice, shape.format, rows)]);
+                    let input = Rows { view: &self.rows, stride: shape.inputs };
+                    for start in (0..shape.outputs).step_by(outputs) {
+                        let part = Shape { outputs: outputs.min(shape.outputs - start), ..shape };
+                        let bytes = Shape { outputs: start, ..shape }.bytes();
+                        let output = self.head.part(start * 4, self.head.length() - start * 4)?;
+                        let output = Rows { view: &output, stride: shape.outputs };
+                        kernel.encode(&mut command, part, &matrix.part(bytes, part.bytes())?, input, output, None, rows);
+                    }
                     continue;
                 }
                 Arm::Best | Arm::Again => Choice::new(shape, rows),
@@ -215,10 +261,10 @@ pub fn main() -> Result<(), Box<dyn Error>> {
     let (path, mode, rounds) = match arguments.as_slice() {
         [path, mode] => (path, mode.as_str(), None),
         [path, mode, rounds] => (path, mode.as_str(), Some(rounds.parse::<usize>()?)),
-        _ => return Err("Pass the first file of the model, a mode and optionally the rounds. Modes: screen, time".into()),
+        _ => return Err("Pass the first file of the model, a mode and optionally the rounds. Modes: screen, chain, time, head".into()),
     };
-    if !matches!(mode, "screen" | "time") || rounds == Some(0) {
-        return Err("The modes are screen and time, with at least one round".into());
+    if !matches!(mode, "screen" | "chain" | "time" | "head") || rounds == Some(0) {
+        return Err("The modes are screen, chain, time and head, with at least one round".into());
     }
     let directory = gguf::open(Path::new(path))?;
     let model = qwen4::bind(&directory)?;
@@ -244,6 +290,7 @@ pub fn main() -> Result<(), Box<dyn Error>> {
     let head = Shape::of(model.trunk.output);
     let mut bench = Bench {
         read: device.library(READ, &[])?.pipeline("read_span", 256)?,
+        read_tiles: device.library(READ_TILES, &[])?.pipeline("read_tiles", 128)?,
         rows: device.buffer_of(&values)?.whole(),
         rounded: device.buffer_of(&halves)?.whole(),
         output: device.buffer(PLACES * ROW_BYTES)?,
@@ -264,9 +311,14 @@ pub fn main() -> Result<(), Box<dyn Error>> {
     }
     let name = |shape: Shape| format!("{:?}-{}-{}", shape.format, shape.inputs, shape.outputs);
     println!("matrices\trows\torder\tarm\tms\tleast\tmost\tagainst_first\tleast\tmost\tgb_per_s");
-    if mode == "screen" {
+    if matches!(mode, "screen" | "chain") {
+        // In a chain only the choices over rows of f32, which the module can take.
+        let chain = mode == "chain";
         for (shape, set) in &families {
-            let choices = choices(*shape);
+            let mut choices = choices(*shape);
+            if chain {
+                choices.retain(|choice| choice.tiles && !choice.rounded);
+            }
             let start = Instant::now();
             let wanted: Vec<_> = PASSES.iter()
                 .flat_map(|&rows| choices.iter().map(move |&choice| (*shape, choice, rows)).chain([(*shape, Choice::new(*shape, rows), rows)]))
@@ -275,10 +327,24 @@ pub fn main() -> Result<(), Box<dyn Error>> {
             println!("# {} compiled in {:.1} s", name(*shape), start.elapsed().as_secs_f64());
             for rows in PASSES {
                 let arms: Vec<_> = [Arm::Best, Arm::Again, Arm::Read].into_iter().chain(choices.iter().copied().map(Arm::Own)).collect();
-                let times = bench.rounds(set, &arms, rows, false, rounds.unwrap_or(2))?;
-                print(&name(*shape), bench.bytes(set), rows, false, &arms, times);
+                let times = bench.rounds(set, &arms, rows, chain, rounds.unwrap_or(if chain { 4 } else { 2 }))?;
+                print(&name(*shape), bench.bytes(set), rows, chain, &arms, times);
             }
             bench.kernels.clear();
+        }
+    } else if mode == "head" {
+        // One dispatch over the head is slower than many over other matrices.
+        let lanes = |simds, parts, spread| Choice { simds, parts, spread, ..Choice::new(head, 1).in_registers() };
+        let set = [bench.all.len() - 1];
+        for rows in [1, 2] {
+            let mut arms = vec![Arm::Best, Arm::Again, Arm::Read, Arm::Tiles];
+            for choice in [lanes(4, 4, false), lanes(4, 16, true), lanes(8, 16, false), lanes(8, 8, true)] {
+                bench.compile(&[(head, choice, rows), (head, Choice::new(head, rows), rows)])?;
+                arms.push(Arm::Own(choice));
+                arms.extend([12_288, 62_080].map(|outputs| Arm::Split(choice, outputs)));
+            }
+            let times = bench.rounds(&set, &arms, rows, false, rounds.unwrap_or(32))?;
+            print(&name(head), bench.bytes(&set), rows, false, &arms, times);
         }
     } else {
         let wanted: Vec<_> = families.iter()

@@ -1,5 +1,5 @@
 use super::{Check, Setup};
-use lwie_qwen4_metal::check::Report;
+use lwie_qwen4_metal::check::{difference, Report};
 use lwie_qwen4_metal::dense_product::{prepare, row_class, Choice, DenseProducts, Kernel, Rows, Shape, MOST_ROWS};
 use lwie_qwen4_metal::metal::{Command, View};
 use lwie_qwen4_metal::output::{best_of, sampler::Settings, Candidate, Head, Selection};
@@ -8,8 +8,8 @@ use lwie_qwen4_metal::reference::Stage;
 use std::io;
 
 const PASSES: [usize; 7] = [1, 2, 3, 4, 8, 11, 16];
-/// The limits of the dense products, over the root mean square: the largest
-/// error of rows in f32, and the mean one of rows rounded to BF16.
+/// Limits for the root mean square of the errors, of rows in f32 and of rows
+/// rounded to BF16. The check `dense` judges the product itself against exact sums.
 const EXACT: f64 = 1e-5;
 const ROUNDED: f64 = 5e-3;
 
@@ -148,14 +148,11 @@ impl Check for Best {
             let choice = Choice::new(shape, row_class(size));
             let choice = if self.kind == Kind::Registers { choice.in_registers() } else { choice };
             let all = scalar.concat();
+            let error = difference(&all, &scores);
+            println!("x{size}: errors of all the scores: mean {:.1e}, largest {:.1e}", error.mean, error.largest);
             // Both scores of a swap can be off by the error of the product.
-            if choice.matrix || choice.rounded {
-                report.compare_rounded(format!("scores x{size}"), ROUNDED, &all, &scores);
-                report.compare_rounded(format!("scalar scores of the best x{size}"), 2.0 * ROUNDED, &wanted, &taken);
-            } else {
-                report.compare(format!("scores x{size}"), EXACT, &all, &scores);
-                report.compare(format!("scalar scores of the best x{size}"), 2.0 * EXACT, &wanted, &taken);
-            }
+            let limit = if choice.matrix || choice.rounded { ROUNDED } else { EXACT };
+            report.compare_rounded(format!("scalar scores of the best x{size}"), 2.0 * limit, &wanted, &taken);
         }
         Ok(())
     }

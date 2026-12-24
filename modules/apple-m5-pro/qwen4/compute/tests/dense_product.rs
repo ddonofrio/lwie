@@ -143,7 +143,7 @@ mod device {
     use super::{decode, matrix, FORMATS};
     use lwie_qwen4_metal::check::Report;
     use lwie_qwen4_metal::dense_product::{arrange::arrange, row_class, Choice, DenseProducts, Kernel, Rows, Shape};
-    use lwie_qwen4_metal::metal::{Device, HARDWARE};
+    use lwie_qwen4_metal::metal::{Device, View, HARDWARE};
 
     /// Values between -1 and 1.
     fn values(count: usize) -> Vec<f32> {
@@ -223,6 +223,7 @@ mod device {
     fn products_in_the_matrix_units_equal_the_scalar_ones() {
         let device = Device::open().unwrap();
         if device.name() != HARDWARE {
+            eprintln!("Skipped: {} lacks the matrix units", device.name());
             return;
         }
         let mut report = Report::default();
@@ -238,6 +239,26 @@ mod device {
             }
         }
         assert!(report.passed(), "{report}");
+    }
+
+    #[test]
+    #[should_panic(expected = "in an order that it does not read")]
+    fn a_kernel_refuses_a_matrix_marked_with_another_order() {
+        let device = Device::open().unwrap();
+        let case = &cases()[2];
+        let kernel = Kernel::new(&device, case.shape, Choice::new(case.shape, 1).in_registers(), 1, false).unwrap();
+        let [input, output] = [case.shape.inputs, case.shape.outputs].map(|values| device.buffer(values * 4).unwrap().whole());
+        let encode = |matrix: &View| kernel.encode(
+            &mut device.command().unwrap(), case.shape, matrix,
+            Rows { view: &input, stride: case.shape.inputs }, Rows { view: &output, stride: case.shape.outputs }, None, 1,
+        );
+        let matrix = device.buffer_of(&case.arranged).unwrap().whole();
+        let marked = matrix.clone().in_file_order();
+        marked.part(0, 16).unwrap().mark_arranged();
+        assert_eq!((matrix.arranged(), marked.arranged()), (None, Some(true)));
+        encode(&matrix);
+        encode(&marked);
+        encode(&matrix.in_file_order());
     }
 
     #[test]
