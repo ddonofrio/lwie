@@ -97,7 +97,7 @@ With 8,866 slots `HostStep` took 9.37 and 7.36 ms at 1 row and 14.03 and 14.71 a
 | Expert weights | 3.8e-7 | 1e-5 | 2.2e-6 |
 | Output of the experts | 2.7e-3, block 36 | 5e-3 | 9.5e-2, block 6, within what rounding can do to its terms |
 
-  The largest error takes all of what rounding can do to its terms: the share prints as 1.00 in blocks 35, 37 and 39.
+  The share of 1.00 that the check prints for blocks 35, 37 and 39 says nothing about the margin. A value whose error is at most ten times the limit of the mean gets that figure as its bound, so among many rows the largest comes close to it. Only errors above it are held against what rounding can do.
 
   Two rows of 163,840 had two experts in each other's place, with scores that differ by at most 1e-6. The sets are the same. On the built-in prompt of 29 tokens `HostStep` and the guesses pass too. `Later` and `Always` ran only in the device test, not on rows of the real model.
 - **Device test**, `Spin` and `HostStep`, all forms, 1 to 16 rows, passes at commit `14b8d30`, also with the Metal debug layer. `HostStep` passes there on 29 rows.
