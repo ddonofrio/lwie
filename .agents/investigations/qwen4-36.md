@@ -27,10 +27,11 @@ The arms beside the two mechanisms:
 | --- | --- |
 | Choice and sum apart | Does it pay to run the choice of the experts and the sum inside the dispatches before them? |
 | The passes over one buffer | What does the store's address for each 32 slots cost? The expert pass was timed over one buffer |
+| Converts first | Is it slower when the threadgroups of a missing expert rearrange it before their products? The other arms multiply with the bytes as the file has them and rearrange them beside down |
 | The host converts | Is a missing expert ready earlier when the threads that read it also rearrange it? |
 | Nothing converts | How much can any other conversion gain? Its outputs are wrong, so it is a limit and no candidate |
 
-The issue also names a pass that reads a new expert in the order of the file and converts it after the cycle. It is not built. `Nothing converts` leaves out all of its conversion and keeps the faster kernel, so it bounds what that way can gain. If the bound exceeds the noise, that way is built next.
+Alone on the device, the order of the file with the conversion beside down was the cheapest way to handle a miss ([QWEN4-25](qwen4-25.md)), so it is the default until this chain is timed.
 
 ## Evidence
 
@@ -44,6 +45,8 @@ The issue also names a pass that reads a new expert in the order of the file and
 
 - 2026-12-24 · Opened with the kernels, their tests and the protocol. The kernel source ran as C++ on a CPU, with coroutines for the lanes, for one block at 1 to 16 rows. Choices, record, table and slots were exact, the weights within 2.0e-6 and the streams within 1.8e-3. That run has neither the matrix units nor a second processor that writes, so it says nothing about `Spin`.
 - 2026-12-24 · The route can also write guesses for reading ahead ([issue #107](https://github.com/ddonofrio/lwie/issues/107)). A macro leaves them out of the kernels of every arm here. In the emulation they matched the scalar scores at 1 to 16 rows.
+
+- 2026-12-24 · Two results of [issue #52](https://github.com/ddonofrio/lwie/issues/52) went in before the first run. The shared expert goes first at every number of rows. A missing expert runs in the order of the file and is converted beside down, which the emulation passes at 1 to 16 rows. A block that misses more than 8 still converts first, because the staging memory has 8 rooms.
 
 ## Next step
 

@@ -114,6 +114,8 @@ typedef constant half2 *Pairs;
 
 constant constexpr uint WIDTH = 2048, INNER = 512;
 constant constexpr uint IQ4_XS = 0, Q4_K = 1, Q8_0 = 2;
+// Added to a format, a matrix in the order of the file whatever LAYOUT says.
+constant constexpr uint STORED = 4;
 constant constexpr uint GATE_BYTES = 557056, EXPERT_BYTES = 1703936, SHARED_GATE_BYTES = 1114112;
 
 struct Tile {
@@ -138,14 +140,18 @@ constant constexpr uint DOWN_TILE = 9216, DOWN_CODES = 8192;
 
 template <uint F>
 inline Place place(device const uchar *matrix, uint rows, uint inputs, uint row, uint run) {
-    if (F == Q8_0) {
+    if ((F & 3) == Q8_0) {
         device const uchar *codes = matrix + (row * (inputs / 64) + run) * 68;
         return {codes, codes};
     }
-    const uint header = F == Q4_K ? 16 : 8, blocks = inputs / 256, block = run / 4;
+    const uint header = (F & 3) == Q4_K ? 16 : 8, blocks = inputs / 256, block = run / 4;
     const uint index = row * blocks + block;
+    if (F & STORED) {
+        device const uchar *start = matrix + index * (header + 128);
+        return {start + header + (run % 4) * 32, start};
+    }
 #if NIBBLES
-    if (F == Q4_K) {
+    if ((F & 3) == Q4_K) {
         device const uchar *tile = matrix + row / 32 * DOWN_TILE;
         return {tile + (run * 64 + row % 32) * 16, tile + DOWN_CODES + (block * 32 + row % 32) * 16};
     }
@@ -171,14 +177,14 @@ struct Scales {
 template <uint F>
 inline Scales scales(Place at, uint run) {
     Scales result;
-    if (F == Q8_0) {
+    if ((F & 3) == Q8_0) {
         result.scale[0] = float(as_type<half>(*(device const ushort *)at.header));
         result.scale[1] = float(as_type<half>(*(device const ushort *)(at.header + 34)));
         result.minimum[0] = result.minimum[1] = 0.0f;
         return result;
     }
     const uint first = (run % 4) * 2;
-    if (F == IQ4_XS) {
+    if ((F & 3) == IQ4_XS) {
         const uint2 h = uint2(*(device const packed_uint2 *)at.header);
         const float scale = float(as_type<half>(ushort(h.x & 0xFFFFu)));
         for (uint j = 0; j < 2; ++j) {
@@ -236,7 +242,7 @@ struct Codes {
 template <uint F>
 inline Codes codes(Place at, Pairs pairs) {
     Codes result;
-    if (F == Q8_0) {
+    if ((F & 3) == Q8_0) {
 #pragma unroll
         for (uint w = 0; w < 16; ++w) result.v[w] = signed_codes(q8_word(at.codes + w / 8 * 34 + 2 + w % 8 * 4));
         return result;
@@ -256,7 +262,7 @@ inline Codes codes(Place at, Pairs pairs) {
     const uint4 b = uint4(*(device const packed_uint4 *)(at.codes + 16));
 #pragma unroll
     for (uint w = 0; w < 4; ++w) {
-        if (F == IQ4_XS) {
+        if ((F & 3) == IQ4_XS) {
             iq4_pairs(a[w], pairs, result.v[w], result.v[4 + w]);
             iq4_pairs(b[w], pairs, result.v[8 + w], result.v[12 + w]);
         } else {
@@ -305,7 +311,7 @@ inline float product(thread const Codes &codes, thread const Scales &scales, thr
         second = fma(float4(codes.v[8 + w]), inputs.at(8 + w), second);
     }
     float result = across(first) * scales.scale[0] + across(second) * scales.scale[1];
-    if (F == Q4_K) result -= scales.minimum[0] * sums.x + scales.minimum[1] * sums.y;
+    if ((F & 3) == Q4_K) result -= scales.minimum[0] * sums.x + scales.minimum[1] * sums.y;
     return result;
 }
 
@@ -388,7 +394,7 @@ inline void down_rows(device const uchar *down, HiddenRows source, OutputRows ou
     take<DownInputs, R>(source, run, rows);
     float2 sums[R];
 #pragma unroll
-    for (uint r = 0; r < R; ++r) sums[r] = F != Q4_K ? float2(0.0f) : R <= HOLD ? input_sums(rows.held[R <= HOLD ? r : 0]) : input_sums(rows.direct[r]);
+    for (uint r = 0; r < R; ++r) sums[r] = (F & 3) != Q4_K ? float2(0.0f) : R <= HOLD ? input_sums(rows.held[R <= HOLD ? r : 0]) : input_sums(rows.direct[r]);
     for (uint c = 0; c < 8; ++c) {
         const uint n = first + c * 4 + quarter;
         const Place d = place<F>(down, WIDTH, INNER, n, run);
@@ -464,7 +470,7 @@ inline void down_walk(device const uchar *down, HiddenRows source, OutputRows ou
         for (uint r = 0; r < R; ++r) {
             DownInputs x;
             x.start = start[r] + run * 64;
-            const float2 row_sums = F == Q4_K ? sums[min(r, source.rows - 1)][run] : float2(0.0f);
+            const float2 row_sums = (F & 3) == Q4_K ? sums[min(r, source.rows - 1)][run] : float2(0.0f);
             sum[r] += product<F>(down_codes, down_scales, x, row_sums);
         }
     }
@@ -587,13 +593,13 @@ struct Steps {
 template <uint F>
 inline Steps steps(Place at, uint x, Pairs pairs) {
     Steps result;
-    if (F == Q8_0) {
+    if ((F & 3) == Q8_0) {
 #pragma unroll
         for (uint s = 0; s < 4; ++s) result.v[s] = signed_codes(q8_word(at.codes + s / 2 * 34 + 2 + s % 2 * 16 + x));
         return result;
     }
     const uint a = *(device const uint *)(at.codes + x), b = *(device const uint *)(at.codes + 16 + x);
-    if (F == IQ4_XS) {
+    if ((F & 3) == IQ4_XS) {
         iq4_pairs(a, pairs, result.v[0], result.v[1]);
         iq4_pairs(b, pairs, result.v[2], result.v[3]);
     } else {
@@ -771,7 +777,7 @@ inline void down_matrix(device const uchar *down, HiddenRows source, OutputRows 
             op.run(left, right, part);
 #if !SCALE_FIRST
             if (s % 2 == 1) {
-                const float2 row_sums = F == Q4_K ? sums[min(at.y, source.rows - 1)][run] : float2(0.0f);
+                const float2 row_sums = (F & 3) == Q4_K ? sums[min(at.y, source.rows - 1)][run] : float2(0.0f);
                 add_scaled(part, staged[0], run % 4 * 2 + s / 2, at, s == 1 ? row_sums.x : row_sums.y, sum);
                 clear(part);
             }
@@ -951,7 +957,7 @@ template <uint F>
 inline void down_tile(device const uchar *down, HiddenRows source, OutputRows output, uint first, Pairs pairs, uint lane,
                       threadgroup RowSums &sums, threadgroup GroupScales *staged) {
     const bool matrix = source.rows >= MATRIX_FROM;
-    if (F == Q4_K && (matrix ? !SCALE_FIRST : METHOD == 1)) hidden_sums(source, sums, lane);
+    if ((F & 3) == Q4_K && (matrix ? !SCALE_FIRST : METHOD == 1)) hidden_sums(source, sums, lane);
 #if MATRIX_FROM <= 8
     if (matrix) {
         down_matrix<F>(down, source, output, first, pairs, lane, sums, staged);

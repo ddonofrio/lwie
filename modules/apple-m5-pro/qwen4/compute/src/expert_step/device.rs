@@ -36,6 +36,19 @@ const ROW: usize = WIDTH as usize;
 /// three matrices, where they start in it, and the slot.
 pub type Convert = fn(&[u8], Place, &mut [u8]);
 
+/// Who rearranges a missing expert, and when. A block that misses more experts
+/// than `STAGED` has the device do it first, unless the host does it.
+#[derive(Debug, Clone, Copy)]
+pub enum Conversion {
+    /// The device multiplies with the bytes as the file has them, and rearranges
+    /// them beside the products of down.
+    Later,
+    /// The threadgroups that waited for the expert, before their products.
+    First,
+    /// The threads that read it. With `Spin` only.
+    Host(Convert),
+}
+
 #[derive(Debug, Clone)]
 pub struct Options {
     /// `None` takes `Spin` where it works.
@@ -50,9 +63,7 @@ pub struct Options {
     pub loses_at: Option<usize>,
     /// What the route guesses for reading ahead. Nothing reads ahead yet.
     pub guesses: Guesses,
-    /// Converts missing experts on the threads that read them, in place of the
-    /// kernel. With `Spin` only.
-    pub convert: Option<Convert>,
+    pub conversion: Conversion,
     /// A copy of all slots, one after another, which the passes read in place of
     /// the store. For measurements without misses only.
     pub one_buffer: Option<View>,
@@ -60,7 +71,7 @@ pub struct Options {
 
 impl Default for Options {
     fn default() -> Self {
-        Self { mechanism: None, joined: true, scratches: 1, loses_at: None, guesses: Guesses::Off, convert: None, one_buffer: None }
+        Self { mechanism: None, joined: true, scratches: 1, loses_at: None, guesses: Guesses::Off, conversion: Conversion::Later, one_buffer: None }
     }
 }
 
@@ -245,6 +256,8 @@ fn compile(device: &Device, system: bool, options: &Options, rows: usize) -> io:
         ("ROWS", rows as i64),
         ("SYSTEM", system.into()),
         ("JOINED", options.joined.into()),
+        ("LATER", matches!(options.conversion, Conversion::Later).into()),
+        ("PLAIN", (!matches!(options.conversion, Conversion::First)).into()),
         ("GUESSES", options.guesses as i64),
         ("ONE_BUFFER", options.one_buffer.is_some().into()),
         // `tiles-walk-split4` of ../../expert-pass.md, and its form for one row.
@@ -328,12 +341,12 @@ impl ExpertStep {
                 Err(error) => host_step(Some(error.to_string()))?,
             },
         };
-        if options.convert.is_some() && mechanism != Mechanism::Spin {
+        if matches!(options.conversion, Conversion::Host(_)) && mechanism != Mechanism::Spin {
             return Err(io::Error::new(io::ErrorKind::Unsupported, "Only a step that waits lets the host convert"));
         }
         Ok(Self {
             kernels, mechanism, reason,
-            convert: options.convert,
+            convert: if let Conversion::Host(convert) = options.conversion { Some(convert) } else { None },
             one_buffer: options.one_buffer.clone(),
             scratches: (0..options.scratches.max(1)).map(|_| Scratch::new(device)).collect::<io::Result<_>>()?,
             pairs: device.buffer_of(&pairs())?,
@@ -431,7 +444,8 @@ impl ExpertStep {
             &passes.down,
             &[
                 experts, &at.matrices.shared_down, &scratch.hidden.whole(), &scratch.outputs.whole(), &step,
-                at.operands.stream_weights, at.operands.streams,
+                at.operands.stream_weights, at.operands.streams, &store.table(), &self.arrivals.whole(), &store.staging(),
+                &self.freed.whole(),
             ],
             &constants, &groups(Product::Down),
         );
