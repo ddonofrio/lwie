@@ -28,7 +28,8 @@ fn pass(engine: &mut Engine, session: &mut Session, tokens: &[u32]) -> io::Resul
     let parents: Vec<_> = (0..tokens.len()).map(|row| row.checked_sub(1)).collect();
     let stepped = engine.verify(session, tokens, &parents)?;
     let mut command = engine.device().command()?;
-    engine.keep(&mut command, session, &(0..tokens.len()).collect::<Vec<_>>())?;
+    // SAFETY: the command ends before the next pass.
+    unsafe { engine.keep(&mut command, session, &(0..tokens.len()).collect::<Vec<_>>())? };
     command.commit().wait()?;
     Ok(stepped)
 }

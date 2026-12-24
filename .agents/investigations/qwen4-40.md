@@ -17,7 +17,7 @@
 | Control | Plain steps of the same engine for the results. For the times, the first form repeated, and Splash's recorded times as a bearing |
 | Inputs | The first text of [the frozen reference](../../benchmarks/results/qwen4-splash-baseline/reference.md), a code text. A pass of a tree holds the next three tokens of the text and beside them tokens that the model finds likely, as refused guesses. A pass of copies holds one token many times |
 | Invariants | Each row equals the plain step of its own path within the limits of the kernels. A pass that keeps nothing leaves every bit as it was. Process memory below 20.03 GB and level swap |
-| Falsifier | Neither count of the fidelity tool reaches its mark in chains of 8 rows, or a pass of 8 rows takes 21.3 ms or more, Splash's 23.0 less the 1.77 of its draft |
+| Falsifier | Neither count of the fidelity tool reaches its mark at one of the sizes 2, 4, 8 and 16 or in trees, or a pass of 8 rows takes 21.3 ms or more, Splash's 23.0 less the 1.77 of its draft |
 | Measurement | 64 passes a visit after 8 that do not count, every size upward and then downward. The median of the time from the call to the result, distinct and missing experts, the time without a command, and the reads of n-gram rows |
 | Decision | The line goes to the loop of [issue #90](https://github.com/ddonofrio/lwie/issues/90). The fastest form becomes the default if its gain is over five times the difference between the two equal arms. If the forms win at different sizes, each size takes its own |
 
@@ -26,7 +26,7 @@ The arms at 1, 2, 4, 8 and 16 rows:
 | Arm | Question |
 | --- | --- |
 | Early start | Does it pay to run block 0 while the host fetches the n-gram rows and encodes? A tree with refused guesses can need over a hundred reads |
-| Early start, then commands of 16, 8 or 4 blocks | Does the device stay busy while the host still encodes? |
+| Early start, then commands of 16, 8, 4, 2 or 1 blocks | Does the device stay busy while the host still encodes? |
 | State written in every pass, and after 4 or 8 waiting rows | Which wait is best with the kept rows of real passes? [QWEN4-48](qwen4-48.md) asks it for the kernel alone |
 | Host step | What does the wait inside the pass save when several rows miss experts? |
 
@@ -39,10 +39,15 @@ The arms at 1, 2, 4, 8 and 16 rows:
 - Guide: [the verify pass](../../modules/apple-m5-pro/qwen4/verify-pass.md)
 - **Missing.** Every run on a device.
 
+## Fidelity by size
+
+The issue asks for every compiled size apart since 24 December 2026: all positions in chains of 2, 4, 8 and 16 rows, and once in trees of 8 rows with three kept and five refused. Each run is compared with Splash's reference and with the plain steps of the same engine. The second comparison tells how much the size of a pass moves the model. The size that a token gets in a generation depends on the clock, so a large difference here would make replies depend on it too.
+
 ## History
 
 - 2026-12-24 · Opened with the pass, the commit of a kept path, their tests and the programs. The code type-checks for Apple silicon. No device has run it.
+- 2026-12-24 · Added the scoring by size, the replay of recorded passes, and a test that loses a pass at each block with kept rows waiting. By reading, the second run applies them once: the tape drops them when it plans the write. The device has to confirm it.
 
 ## Next step
 
-The test on the small model, then the fidelity gate in chains of 8 rows and the times, after the plain step has passed its own gate.
+The test on the small model, then the fidelity gate by size and the times, after the plain step has passed its own gate.

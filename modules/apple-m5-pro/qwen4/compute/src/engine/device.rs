@@ -32,12 +32,16 @@ pub struct Settings {
     pub keep: usize,
     /// Blocks whose output a session keeps for the draft, as the next mixer reads it.
     pub captures: Vec<usize>,
+    /// Leaves the matrix units out of every kernel. The number of rows of a pass
+    /// then no longer chooses the arithmetic, which checks for equal results need.
+    /// It is slower.
+    pub registers: bool,
     pub experts: Options,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { keep: 20, captures: DRAFT_BLOCKS.to_vec(), experts: Options::default() }
+        Self { keep: 20, captures: DRAFT_BLOCKS.to_vec(), registers: false, experts: Options::default() }
     }
 }
 
@@ -233,10 +237,11 @@ impl Engine {
         arranged.extend([trunk.output_mix.down, trunk.output_mix.up, trunk.output]);
         // SAFETY: the caller's promise, and no tensor is named twice.
         unsafe { prepare(weights, &arranged)? };
+        let experts = Options { registers: settings.registers || settings.experts.registers, ..settings.experts.clone() };
 
         Ok(Self {
-            kernels: Kernels::new(device, weights, trunk, settings.keep)?,
-            experts: ExpertStep::new(device, &settings.experts)?,
+            kernels: Kernels::new(device, weights, trunk, &settings)?,
+            experts: ExpertStep::new(device, &experts)?,
             form: Form::default(),
             room: None,
             settings, store, rows,
@@ -309,9 +314,13 @@ impl Engine {
 
     /// Adds tokens of the last `verify` to the text: a token with all those that it
     /// follows, in order, or none. The others leave no trace. The device's part goes
-    /// into `command`, which has to be committed before the next pass, and which may
-    /// do other work beside it.
-    pub fn keep(&self, command: &mut Command, session: &mut Session, kept: &[usize]) -> io::Result<()> {
+    /// into `command`, which may do other work beside it.
+    ///
+    /// # Safety
+    /// The caller commits `command` before the next pass of the session, and waits
+    /// for it before it reads what the session stores. Nothing can check that, and
+    /// the next pass would read keys and values of other tokens.
+    pub unsafe fn keep(&self, command: &mut Command, session: &mut Session, kept: &[usize]) -> io::Result<()> {
         let tree = session.open.as_ref().ok_or_else(|| invalid("No pass waits for its kept rows".into()))?;
         if let Some(last) = tree.end(kept)? {
             self.kernels.attention.keep(command, &session.cache, &tree.attended, last);
@@ -583,7 +592,7 @@ impl Encoder<'_> {
 }
 
 impl Kernels {
-    fn new(device: &Device, weights: &Weights, trunk: &Trunk<'_>, keep: usize) -> io::Result<Self> {
+    fn new(device: &Device, weights: &Weights, trunk: &Trunk<'_>, settings: &Settings) -> io::Result<Self> {
         let matrix = |tensor| Matrix::new(weights, tensor);
         let (mut recurrent, mut attention) = (0.., 0..);
         let next = |counter: &mut std::ops::RangeFrom<usize>| counter.next().expect("a range without end");
@@ -620,13 +629,18 @@ impl Kernels {
             shapes.extend(apart.into_iter().map(|matrix| (matrix.shape, false)));
             shapes.push((added.shape, true));
         }
+        let (products, mixes) = if settings.registers {
+            (DenseProducts::in_registers(device, &shapes)?, StreamMixes::with(device, |half, _| half.in_registers())?)
+        } else {
+            (DenseProducts::new(device, &shapes)?, StreamMixes::new(device)?)
+        };
         let rows = |bytes: usize| io::Result::Ok(device.buffer(MOST_ROWS * bytes)?.whole());
         Ok(Self {
             vocabulary: head.outputs,
             embedding: Embedding::new(device)?,
             embedding_matrix: weights.view(trunk.embedding)?.clone(),
-            products: DenseProducts::new(device, &shapes)?,
-            mixes: StreamMixes::new(device)?,
+            products,
+            mixes,
             recurrent: Recurrent::new(device)?,
             attention: attention::Kernels::new(device)?,
             choice: Choice::new(device)?,
@@ -645,7 +659,7 @@ impl Kernels {
                 queries: rows(OUTPUT_WIDTH * FLOAT)?,
                 gated: rows(OUTPUT_WIDTH * FLOAT)?,
                 scratch: Scratch::new(device)?,
-                best: rows(Selection::bytes(keep, 1))?,
+                best: rows(Selection::bytes(settings.keep, 1))?,
             },
         })
     }

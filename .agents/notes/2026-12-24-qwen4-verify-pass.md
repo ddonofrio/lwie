@@ -12,4 +12,4 @@
 
 ## Validation and open work
 
-The tests of the rows run on every machine. The code type-checks for Apple silicon, and no device has run it. A kept row has the bits of a plain step only where the same kernels computed both, because passes of other sizes round in other places. The tests therefore ask for equal bits from passes of one row and from passes that keep nothing, and for the limit of the kernels elsewhere.
+The tests of the rows run on every machine. The code type-checks for Apple silicon, and no device has run it. A kept row has the bits of a plain step only where the same kernels computed both, because passes of other sizes round in other places. The tests therefore ask for equal bits from passes of one row and from passes that keep nothing, and for the limit of the kernels elsewhere. With `Settings::registers` they ask for equal bits from every chain and tree. Whether the compiler keeps that promise across the kernels of each size is not known until a device runs them.

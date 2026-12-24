@@ -18,14 +18,14 @@ Each token is a row, and names the row that it follows. A row sees the text and 
 ## Its calls
 
 1. `Engine::verify` runs the rows, waits, and gives the best tokens of each. The text stays as it was.
-2. `Engine::keep` takes the rows that stay, a path from the text on, or none. It writes into a command of the caller, which can hold the draft too. The caller commits it before the next pass.
+2. `Engine::keep` takes the rows that stay, a path from the text on, or none. It writes into a command of the caller, which can hold the draft too. The caller has to commit it before the next pass. Nothing checks that, so the call is `unsafe`.
 
-A plain step is a pass of one row that keeps itself. If an expert comes too late, the pass runs again with the host between the blocks, as [the plain step](plain-step.md#commands) does.
+A plain step is a pass of one row that keeps itself. If an expert comes too late, the pass runs again with the host between the blocks, as [the plain step](plain-step.md#commands) does. The first run can already have written the recurrent state with the rows that waited. The tape forgets those rows when it plans the write, so the second run reads the new state and does not apply them again. Everything else that the first run wrote is in places that the second one writes over.
 
 ## Rounding
 
-Passes of different sizes use different kernels, and some round their rows to BF16. So a kept row differs from a plain step within the limit of those kernels. It has the same bits when the same kernels ran, and a refused row changes nothing.
+Passes of different sizes use different kernels, and some round their rows to BF16. So a kept row differs from a plain step within the limit of those kernels. It has the same bits when the same kernels ran, and a refused row changes nothing. `Settings::registers` leaves the matrix units out of every kernel, so the number of rows no longer chooses the arithmetic. Checks for equal results load the engine that way. It is slower and never the default.
 
 ## Open measurements
 
-[The timing program](compute/DEVELOPMENT.md#time-the-verify-pass) gives the cost by rows and compares the forms of a pass. [The fidelity protocol](../../../benchmarks/qwen4-fidelity.md) reads the reference texts in chains of 8 rows.
+[The timing program](compute/DEVELOPMENT.md#time-the-verify-pass) gives the cost by rows and compares the forms of a pass. [The fidelity protocol](../../../benchmarks/qwen4-fidelity.md) reads the reference texts in chains of every compiled size, and once in trees, where refused rows stand beside the text. The same program replays the passes of a recorded generation.

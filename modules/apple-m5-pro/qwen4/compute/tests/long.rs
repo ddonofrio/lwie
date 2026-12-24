@@ -6,7 +6,7 @@
 mod small;
 
 use lwie_qwen4_metal::check::Report;
-use lwie_qwen4_metal::engine::{Engine, Form, Session};
+use lwie_qwen4_metal::engine::{Engine, Form, Session, Settings};
 use lwie_qwen4_metal::expert_step::Mechanism;
 use lwie_qwen4_metal::expert_store::CHUNK;
 use lwie_qwen4_metal::memory::{extent_bytes, Limits, Parts, Plan, EXPERT_BYTES};
@@ -41,7 +41,8 @@ fn read(engine: &mut Engine, session: &mut Session, tokens: &[u32]) -> Vec<f32> 
 
 fn keep(engine: &Engine, session: &mut Session, kept: &[usize]) {
     let mut command = engine.device().command().unwrap();
-    engine.keep(&mut command, session, kept).unwrap();
+    // SAFETY: the command ends before the next pass.
+    unsafe { engine.keep(&mut command, session, kept).unwrap() };
     command.commit().wait().unwrap();
 }
 
@@ -58,9 +59,17 @@ fn a_long_text_chooses_its_blocks_and_takes_memory_from_the_experts() {
     let text = text(4112);
     let small = Small::new(&text);
     let device = Device::open().unwrap();
-    let mut engine = engine(&device, &small);
 
-    a_tree_past_the_budget_gives_what_plain_steps_give(&mut engine, &text);
+    // Without the matrix units, the rows of a pass have the bits of plain steps. One
+    // tree reaches the 513th and the 514th block. The other goes on in the second
+    // extent, where the commit moves its last rows.
+    let mut exact = engine(&device, &small, Settings { registers: true, ..Settings::default() });
+    for before in [2050, 4093] {
+        a_tree_gives_what_plain_steps_give(&mut exact, &text, before);
+    }
+    drop(exact);
+
+    let mut engine = engine(&device, &small, Settings::default());
     a_choice_adds_three_dispatches_and_one_wait(&mut engine, &text);
 
     let mut session = engine.session().unwrap();
@@ -88,9 +97,8 @@ fn a_long_text_chooses_its_blocks_and_takes_memory_from_the_experts() {
     }
 }
 
-fn a_tree_past_the_budget_gives_what_plain_steps_give(engine: &mut Engine, text: &[u32]) {
-    // The rows of the tree reach the 513th block, and the deepest one the 514th.
-    let (before, parents) = (2050, [None, Some(0), Some(0), Some(1), Some(3), Some(4), Some(5)]);
+fn a_tree_gives_what_plain_steps_give(engine: &mut Engine, text: &[u32], before: usize) {
+    let parents = [None, Some(0), Some(0), Some(1), Some(3), Some(4), Some(5)];
     let tokens = &text[before..before + parents.len()];
     let mut session = engine.session().unwrap();
     read(engine, &mut session, &text[..before]);
@@ -104,14 +112,21 @@ fn a_tree_past_the_budget_gives_what_plain_steps_give(engine: &mut Engine, text:
     read(engine, &mut plain, &text[..before]);
     for row in kept {
         engine.step(&mut plain, tokens[row]).unwrap();
-        report.compare_rounded(format!("row {row}"), LIMIT, &engine.hidden(), &found[row]);
+        report.compare_rounded(format!("row {row} after {before}"), 0.0, &engine.hidden(), &found[row]);
     }
     // Both texts go on from the same place.
     for &token in &text[..8] {
         engine.step(&mut plain, token).unwrap();
         let expected = engine.hidden();
         engine.step(&mut session, token).unwrap();
-        report.compare_rounded(format!("{} tokens", plain.tokens()), LIMIT, &expected, &engine.hidden());
+        report.compare_rounded(format!("{} tokens", plain.tokens()), 0.0, &expected, &engine.hidden());
+    }
+    let [expected, left] = [&plain, &session].map(|session| session.stored(0).unwrap());
+    for (part, expected, left) in [
+        ("keys", expected.keys, left.keys), ("values", expected.values, left.values),
+        ("block keys", expected.block_keys, left.block_keys),
+    ] {
+        report.compare_rounded(format!("{part} after {before}"), 0.0, &expected, &left);
     }
     assert!(report.passed(), "{report}");
 }
@@ -134,7 +149,7 @@ fn a_long_text_gives_the_rows_of_the_reference() {
     let text = text(2100);
     let small = Small::new(&text);
     let expected = small.reference().run(&text, KeyValues::Int8Bf16, &CAPTURES).unwrap().hidden;
-    let mut engine = engine(&Device::open().unwrap(), &small);
+    let mut engine = engine(&Device::open().unwrap(), &small, Settings::default());
     let mut session = engine.session().unwrap();
     let found = read(&mut engine, &mut session, &text);
     let past = 2051 * WIDTH;

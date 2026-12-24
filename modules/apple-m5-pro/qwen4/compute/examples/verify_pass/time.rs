@@ -65,7 +65,8 @@ fn median(mut values: Vec<f64>) -> f64 {
 
 fn keep(engine: &Engine, session: &mut Session, kept: &[usize]) -> io::Result<()> {
     let mut command = engine.device().command()?;
-    engine.keep(&mut command, session, kept)?;
+    // SAFETY: the command ends here, before another pass.
+    unsafe { engine.keep(&mut command, session, kept)? };
     command.commit().wait().map(|_| ())
 }
 
@@ -184,6 +185,8 @@ fn forms(engine: &mut Engine, text: &Text) -> io::Result<()> {
         ("early, 16 blocks", Form { blocks: 16, ..early }),
         ("early, 8 blocks", Form { blocks: 8, ..early }),
         ("early, 4 blocks", Form { blocks: 4, ..early }),
+        ("early, 2 blocks", Form { blocks: 2, ..early }),
+        ("early, 1 block", Form { blocks: 1, ..early }),
         ("state every pass", Form { patience: 0, ..one }),
         ("state after 4", Form { patience: 4, ..one }),
         ("state after 8", Form { patience: 8, ..one }),
