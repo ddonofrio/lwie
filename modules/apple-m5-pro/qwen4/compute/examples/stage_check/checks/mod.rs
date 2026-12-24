@@ -1,5 +1,6 @@
 mod dense_product;
 mod embedding;
+mod ngram;
 mod stream_mix;
 
 use lwie_qwen4_metal::check::Report;
@@ -8,13 +9,14 @@ use lwie_qwen4_metal::files::ModelFiles;
 use lwie_qwen4_metal::metal::Device;
 use lwie_qwen4_metal::qwen4::{self, ModelLayout};
 use lwie_qwen4_metal::reference::{Config, KeyValues, Reference, Stage};
-use lwie_qwen4_metal::gguf;
+use lwie_qwen4_metal::gguf::{self, Directory};
 use std::{error::Error, fs, io, path::Path};
 
 /// What a check can use. The reference gives scalar results that no stage shows.
 #[allow(dead_code)] // No check reads the files yet.
 pub struct Setup<'a> {
     pub device: &'a Device,
+    pub directory: &'a Directory,
     pub model: &'a ModelLayout<'a>,
     pub weights: &'a Weights,
     pub files: &'a ModelFiles,
@@ -33,6 +35,7 @@ const CHECKS: &[(&str, Build)] = &[
     ("embedding", |setup| embedding::check(setup, false)),
     // A kernel that writes zeros. This check has to fail.
     ("embedding-zeros", |setup| embedding::check(setup, true)),
+    ("ngram", ngram::check),
     ("dense", |setup| dense_product::check(setup, dense_product::Kind::Best)),
     ("dense-registers", |setup| dense_product::check(setup, dense_product::Kind::Registers)),
     ("dense-matrix", |setup| dense_product::check(setup, dense_product::Kind::Matrix)),
@@ -75,7 +78,7 @@ pub fn main() -> Result<(), Box<dyn Error>> {
     let reference = Reference::new(Config::supported(&directory)?, own.trunk, own.prediction, &paths)?;
     let (device, files) = (Device::open()?, ModelFiles::open(&directory)?);
     let weights = Weights::load(&device, &files, &Layout::new(&model.trunk))?;
-    let setup = Setup { device: &device, model: &model, weights: &weights, files: &files, reference: &reference };
+    let setup = Setup { device: &device, directory: &directory, model: &model, weights: &weights, files: &files, reference: &reference };
 
     let mut check = build(&setup)?;
     let mut report = Report::default();
