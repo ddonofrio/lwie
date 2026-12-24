@@ -17,6 +17,7 @@ pub mod memory;
 pub mod metal;
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 pub mod model;
+pub mod ngram;
 pub mod qwen4;
 pub mod reference;
 pub mod routing;

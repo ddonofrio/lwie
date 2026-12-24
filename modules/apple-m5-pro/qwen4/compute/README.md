@@ -12,6 +12,7 @@ See [development](DEVELOPMENT.md) for the checks. This private Rust package hold
 - [The memory plan](src/memory.rs) divides the [memory ceiling](#memory-plan) among the parts of the engine.
 - [The placement of the dense weights](src/dense.rs) and [the reads of the files](src/files.rs) decide what goes to device memory, and bring it there.
 - [The comparison](src/check.rs) gives the error of a kernel against the scalar result, for the [stage check](DEVELOPMENT.md#check-a-kernel-on-the-real-model).
+- [The n-gram rows](src/ngram/store.rs) come from the second file through a cache, and [their history](src/ngram/history.rs) places the rows that the convolution reads. The [n-gram note](../ngram.md) explains both.
 - [The head bounds](src/head.rs) are an offline study of [the output head](../head.md): which rows can be among the 20 best tokens.
 
 ## On Apple silicon
@@ -19,6 +20,7 @@ See [development](DEVELOPMENT.md) for the checks. This private Rust package hold
 - [The device layer](src/metal/mod.rs) owns the device, its buffers, the compiled kernels and the commands. [The bridge](src/metal/bridge.m) holds its Metal calls.
 - [The model](src/model.rs) loads the dense weights and keeps them with their plan.
 - [The embedding](src/embedding.rs) is the first kernel: it copies the row of each token into the four streams.
+- [The n-gram stage](src/ngram/kernels.rs) adds the gated n-gram rows and their convolution into the streams before block 1.
 
 ## Memory plan
 
