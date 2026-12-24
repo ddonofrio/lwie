@@ -1,48 +1,20 @@
 name: Verify LWIE
+# Temporary, for issue 143: only the search for the hang. The next commit takes it out.
 on:
-  push:
-    branches: [main]
   pull_request:
-
-# A newer commit replaces the run of the same pull request. Each run on main has its own group, so it always finishes.
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
-
+  cancel-in-progress: true
 permissions:
   contents: read
-
 jobs:
-  check:
-    strategy:
-      matrix:
-        os: [macos-latest, ubuntu-latest]
-    runs-on: ${{ matrix.os }}
+  hang:
+    runs-on: macos-latest
+    timeout-minutes: 14
     steps:
       - uses: actions/checkout@v4
         with:
-          fetch-depth: 0
+          ref: ${{ github.event.pull_request.head.sha }}
           persist-credentials: false
-      - run: rustup component add rustfmt clippy
-      - name: Run contributor checks
-        env:
-          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
-        run: |
-          if [[ -n "$BASE" && "$BASE" != 0000000000000000000000000000000000000000 ]]; then
-            ./scripts/check --base "$BASE"
-          else
-            ./scripts/check
-          fi
-
-  benchmarks:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.13"
-      - run: python -m pip install -r benchmarks/requirements.txt
-      - run: PYTHONPATH=benchmarks python -B -m unittest discover -s benchmarks/tests
-      - run: python -B benchmarks/benchmark.py fixture
+      - run: system_profiler SPDisplaysDataType; sysctl hw.model machdep.cpu.brand_string hw.ncpu
+      - run: cargo test --locked --manifest-path modules/apple-m5-pro/qwen4/compute/Cargo.toml --test hang_probe -- --nocapture 2>&1

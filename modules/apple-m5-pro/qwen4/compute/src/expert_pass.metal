@@ -98,6 +98,9 @@ using namespace mpp::tensor_ops;
 #define SIMDS 4
 #endif
 
+#ifndef CHAIN_POLLS
+#define CHAIN_POLLS 4096
+#endif
 #ifndef JOINED
 #define JOINED 0
 #endif
@@ -1224,7 +1227,7 @@ struct DownMemory {
     RowSums sums[SIMDS];
 };
 
-constant constexpr uint READY = 1, LEFT = 2, POLLS = 4096;
+constant constexpr uint READY = 1, LEFT = 2, POLLS = CHAIN_POLLS;
 
 // Both products of every tile in one dispatch, so down starts beside the last
 // threadgroups of gate and up. The idea is Splash's. The grid is GATE_UP_GROUPS
