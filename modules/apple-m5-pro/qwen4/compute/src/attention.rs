@@ -98,13 +98,13 @@ impl Rows {
 }
 
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-pub use device::{Cache, Kernels, Norms, Products, Read, Step, SOURCE};
+pub use device::{Cache, Form, Kernels, Norms, Products, Read, Step, SOURCE};
 
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 mod device {
     use super::{Rows, ATTENDED, BLOCKS, INDEX_WIDTH, KEY_WIDTH, OUTPUT_WIDTH, QUERY_WIDTH, REGION_BYTES, ROWS};
     use crate::memory::{extent_bytes, EXTENT_TOKENS};
-    use crate::metal::{Buffer, Command, Device, Pipeline, View};
+    use crate::metal::{Buffer, Command, Device, Pipeline, View, HARDWARE};
     use crate::qwen4::{HEAD, HEADS, KV_HEADS};
     use std::io;
 
@@ -257,18 +257,55 @@ mod device {
         pub block: usize,
         pub rows: &'a Rows,
         pub products: Products<'a>,
-        /// The rotated queries, `OUTPUT_WIDTH` values for each row. `store` writes
-        /// them and `attend` reads them.
+        /// The rotated queries, with room for `OUTPUT_WIDTH` values of f32 for each
+        /// row. `store` writes them and `attend` reads them, in the order of the form.
         pub queries: &'a View,
     }
 
     /// `Attention::q_norm`, `Attention::k_norm` and `Attention::indexer_k_norm`.
     pub type Norms<'a> = [&'a View; 3];
 
+    /// Rows times parts that the sums of a history's parts have room for.
+    const PARTED: usize = 64;
+    /// The most parts of a history.
+    const PARTS: usize = 8;
+
+    /// How a pass attends.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum Form {
+        /// In registers. A row of a tree has the bits of its plain step.
+        Registers,
+        /// In the matrix units, with queries and weights in BF16. A group takes
+        /// `queries` that read the same keys, 8 or 16, and one of `parts` of the
+        /// history. More than one part takes a second dispatch, which joins them.
+        Units { queries: usize, parts: usize },
+    }
+
+    impl Form {
+        /// The form for the rows of a pass. The matrix units are not timed yet, so no
+        /// pass takes them by itself.
+        pub fn new(_rows: &Rows) -> Self {
+            Self::Registers
+        }
+    }
+
+    /// The kernels of the matrix units for groups of 8 and of 16 queries.
+    #[derive(Debug)]
+    struct Units {
+        store: Pipeline,
+        attend: [Pipeline; 2],
+        join: Pipeline,
+        /// The sums of each part, their highest score and their weight.
+        partial: Buffer,
+    }
+
     #[derive(Debug)]
     pub struct Kernels {
         store: Pipeline,
         attend: Pipeline,
+        /// Only where the GPU has the matrix units.
+        units: Option<Units>,
+        form: Option<Form>,
         keep: Pipeline,
         /// Query heads in one group of `attend`.
         queries: usize,
@@ -296,16 +333,49 @@ mod device {
                 None => attend(32).or_else(|first| attend(16).or_else(|_| attend(8)).map_err(|_| first))?,
             };
             let exact = device.safe_library(SOURCE, macros)?;
+            let units = |queries: i64| {
+                let macros: Vec<_> = macros.iter().copied().chain([("TILE", queries)]).collect();
+                device.library(SOURCE, &macros)?.pipeline("lwie_attention_units", 256)
+            };
+            let units = if device.name() == HARDWARE {
+                let macros: Vec<_> = macros.iter().copied().chain([("TILE", 8)]).collect();
+                Some(Units {
+                    store: device.safe_library(SOURCE, &macros)?.pipeline("lwie_attention_store", 32)?,
+                    attend: [units(8)?, units(16)?],
+                    join: device.library(SOURCE, &macros)?.pipeline("lwie_attention_join", 32)?,
+                    partial: device.buffer(PARTED * HEADS as usize * (HEAD as usize + 2) * FLOAT)?,
+                })
+            } else {
+                None
+            };
             Ok(Self {
                 store: exact.pipeline("lwie_attention_store", 32)?,
                 attend,
+                units,
+                form: None,
                 keep: exact.pipeline("lwie_attention_keep", 32)?,
                 queries: value("QUERIES").unwrap_or(1) as usize,
                 simds,
             })
         }
 
-        /// SIMD groups in one group of the attention.
+        /// Runs every pass in one form, for tests, timings and passes that have to
+        /// give the bits of a plain step. Panics on the matrix units of a GPU without
+        /// them.
+        pub fn always(self, form: Form) -> Self {
+            assert!(form == Form::Registers || self.units.is_some(), "This GPU has no matrix units");
+            Self { form: Some(form), ..self }
+        }
+
+        /// The units and the choice of a pass that runs in them.
+        fn units(&self, rows: &Rows) -> Option<(&Units, usize, usize)> {
+            match (self.form.unwrap_or_else(|| Form::new(rows)), &self.units) {
+                (Form::Units { queries, parts }, Some(units)) => Some((units, queries, parts)),
+                _ => None,
+            }
+        }
+
+        /// SIMD groups in one group of the attention in registers.
         pub fn simds(&self) -> i64 {
             self.simds
         }
@@ -319,7 +389,8 @@ mod device {
             assert!(queries.length() >= count * OUTPUT_WIDTH * FLOAT);
             let [index_in, index_out] = cache.index_views(block)?;
             let [extent, next] = cache.around(rows.committed());
-            command.dispatch(&self.store, &[
+            let store = self.units(rows).map_or(&self.store, |(units, ..)| &units.store);
+            command.dispatch(store, &[
                 products.queries, products.keys, products.values, norms[0], norms[1], norms[2],
                 &cache.rotations.whole(), &index_in, &cache.open.view(block * OPEN_BYTES, OPEN_BYTES)?,
                 queries, &index_out, &extent, &next,
@@ -328,14 +399,30 @@ mod device {
         }
 
         /// Attends from each row to all the tokens it sees, at most `ATTENDED`.
-        /// `output` takes `OUTPUT_WIDTH` values for each row.
+        /// `output` takes `OUTPUT_WIDTH` values for each row. A form with parts has a
+        /// barrier inside.
         pub fn attend(&self, command: &mut Command, step: &Step<'_>, output: &View) {
             let Step { cache, block, rows, products, queries } = *step;
             let count = rows.count();
             assert!(rows.longest() <= ATTENDED, "A row that sees {} tokens has to choose among them", rows.longest());
             assert!(queries.length().min(output.length()) >= count * OUTPUT_WIDTH * FLOAT);
             assert!(products.queries.length() >= count * QUERY_WIDTH * FLOAT);
-            let [extent, _] = cache.around(rows.committed());
+            let extent = cache.extents[0].whole();
+            if let Some((units, queries, parts)) = self.units(rows) {
+                assert!([8, 16].contains(&queries) && (1..=PARTS).contains(&parts) && count * parts <= PARTED);
+                let partial = units.partial.whole();
+                let constants: Vec<_> = constants(block, rows).into_iter().chain([parts as u32]).collect();
+                let tiles = (count * (HEADS / KV_HEADS) as usize).div_ceil(queries);
+                command.dispatch(
+                    &units.attend[queries / 8 - 1], &[&extent, step.queries, products.queries, output, &partial],
+                    &constants, tiles * parts * KV_HEADS as usize,
+                );
+                if parts > 1 {
+                    command.barrier();
+                    command.dispatch(&units.join, &[&partial, products.queries, output], &[parts as u32], count * HEADS as usize);
+                }
+                return;
+            }
             command.dispatch(
                 &self.attend, &[&extent, queries, products.queries, output], &constants(block, rows),
                 count * HEADS as usize / self.queries,
@@ -358,6 +445,7 @@ mod device {
         }
     }
 
+    /// The block, the committed tokens, `ROWS` places of the table, and the rows.
     fn constants(block: usize, rows: &Rows) -> Vec<u32> {
         assert!(block < BLOCKS);
         let mut constants = vec![block as u32, rows.committed()];
@@ -365,6 +453,8 @@ mod device {
             let [low, high] = rows.packed(row);
             constants.extend([rows.path(row).len() as u32 - 1, low, high]);
         }
+        constants.resize(2 + 3 * ROWS, 0);
+        constants.push(rows.count() as u32);
         constants
     }
 
