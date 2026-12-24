@@ -45,6 +45,17 @@ impl Default for Settings {
     }
 }
 
+/// The outputs that go as a plain row to the next mix, which adds them while it norms
+/// the streams, in passes where the mixes can. The last dispatch of a mixer or of an
+/// expert step adds the others.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Plain {
+    None,
+    Mixers,
+    /// Also the experts, but before the n-gram rows, whose gate reads whole streams.
+    All,
+}
+
 /// How the engine runs a step. It can change between two steps, and the results do not.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Form {
@@ -60,17 +71,14 @@ pub struct Form {
     pub patience: usize,
     /// Lets the host serve every block, on a device whose kernels could wait.
     pub host_step: bool,
-    /// Lets the next mix add the output of a mixer or of the experts while it norms
-    /// the streams, in passes where the mixes can. Otherwise the last dispatch of
-    /// the mixer or of the expert step adds it.
-    pub joined: bool,
+    pub plain: Plain,
     /// Runs each part in a command of its own, to time it. A step then takes longer.
     pub apart: bool,
 }
 
 impl Default for Form {
     fn default() -> Self {
-        Self { early: true, blocks: 0, patience: recurrent::PATIENCE, host_step: false, joined: true, apart: false }
+        Self { early: true, blocks: 0, patience: recurrent::PATIENCE, host_step: false, plain: Plain::Mixers, apart: false }
     }
 }
 
@@ -471,6 +479,11 @@ impl Engine {
         command.commit().wait().map(|_| ())
     }
 
+    /// Changes the kernels of the mixes and gives those before. For measurements.
+    pub fn replace_mixes(&mut self, mixes: StreamMixes) -> StreamMixes {
+        std::mem::replace(&mut self.kernels.mixes, mixes)
+    }
+
     /// The scores of the whole vocabulary after the last step.
     pub fn scores(&self) -> Vec<f32> {
         self.scores_after(0)
@@ -697,7 +710,7 @@ impl Kernels {
         encoder.end(if rows_ready { Part::Ngram } else { Part::Embedding })?;
 
         let hidden = Rows { view: &work.mixed, stride: ROW };
-        let joined = plan.form.joined && self.mixes.adds(count);
+        let plain = if self.mixes.adds(count) { plan.form.plain } else { Plain::None };
         // The row of the experts that the next mix still has to add.
         let mut left = None;
         for (index, block) in self.blocks.iter().enumerate() {
@@ -735,12 +748,11 @@ impl Kernels {
             let mixed = Rows { view: &mixed.0, stride: mixed.1 };
             self.mix(encoder, &block.mixer_mix, left, mixed, count)?;
             // The mixer has read its row by the time it writes this one.
-            let branch = joined.then_some(&work.mixed);
+            let branch = (plain != Plain::None).then_some(&work.mixed);
             self.mixer(encoder, plan, &block.mixer, mixed, branch)?;
 
             self.mix(encoder, &block.expert_mix, branch, hidden, count)?;
-            // The gate of the n-gram rows reads whole streams.
-            left = (joined && index + 1 != NGRAM_BLOCK).then_some(&work.gated);
+            left = (plain == Plain::All && index + 1 != NGRAM_BLOCK).then_some(&work.gated);
             self.experts(encoder, experts, store, index, left)?;
             if plan.ends_command(index) {
                 encoder.chain.split(encoder.device)?;

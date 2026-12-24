@@ -1,12 +1,13 @@
 use crate::trees::{line, pass, Kind};
 use lwie_qwen4_metal::dense::Layout;
 use lwie_qwen4_metal::dense_product::MOST_ROWS;
-use lwie_qwen4_metal::engine::{Engine, Form, Part, Session, Settings, Stepped};
+use lwie_qwen4_metal::engine::{Engine, Form, Part, Plain, Session, Settings, Stepped};
 use lwie_qwen4_metal::memory::{Limits, Parts, Plan};
 use lwie_qwen4_metal::metal::footprint;
 use lwie_qwen4_metal::model::Model;
 use lwie_qwen4_metal::output::Candidate;
 use lwie_qwen4_metal::qwen4::{self, LAYERS};
+use lwie_qwen4_metal::stream_mix::{Norm, StreamMixes};
 use lwie_qwen4_metal::gguf;
 use std::{collections::BTreeMap, error::Error, fs, io, path::Path, time::Instant};
 
@@ -134,7 +135,7 @@ fn run(engine: &mut Engine, text: &Text, kind: Kind, rows: usize, form: Form) ->
 pub fn main() -> Result<(), Box<dyn Error>> {
     let arguments: Vec<_> = std::env::args().skip(1).collect();
     let [path, mode, sequences, rest @ ..] = arguments.as_slice() else {
-        return Err("Pass the first file of the model, `rows`, `forms` or `parts`, and a file of sequences".into());
+        return Err("Pass the first file of the model, `rows`, `forms`, `parts` or `mixes`, and a file of sequences".into());
     };
     let index = number(rest, "--line", 0)?;
     let tokens = fs::read_to_string(sequences)?.lines().nth(index).ok_or_else(|| format!("There is no line {index}"))?
@@ -157,6 +158,7 @@ pub fn main() -> Result<(), Box<dyn Error>> {
     match mode.as_str() {
         "rows" => sizes(&mut engine, &text)?,
         "forms" => forms(&mut engine, &text)?,
+        "mixes" => mixes(&mut engine, &text, number(rest, "--rounds", 4)?)?,
         "parts" => parts(&mut engine, &text)?,
         _ => return Err(format!("Unknown mode {mode}").into()),
     }
@@ -239,6 +241,42 @@ fn parts(engine: &mut Engine, text: &Text) -> io::Result<()> {
     Ok(())
 }
 
+/// The mixes that norm in a dispatch of their own, with and without outputs that they
+/// add, against those that norm as they multiply.
+fn mixes(engine: &mut Engine, text: &Text, rounds: usize) -> io::Result<()> {
+    let own = Form::default();
+    let arms = [
+        ("once", Norm::Once, Plain::None),
+        ("once again", Norm::Once, Plain::None),
+        ("before", Norm::Before, Plain::None),
+        ("before, mixers plain", Norm::Before, Plain::Mixers),
+        ("before, all plain", Norm::Before, Plain::All),
+    ];
+    let build = |norm| StreamMixes::with(engine.device(), |half, norm, rows| half.choice(norm, rows), |_| norm);
+    // `other` holds the kernels that the engine does not.
+    let (mut other, first) = (build(Norm::Before)?, build(Norm::Once)?);
+    let mut norm = Norm::Once;
+    let usual = engine.replace_mixes(first);
+    println!("rows\tround\tarm\t{COLUMNS}");
+    for rows in [1, 4, 5, 8] {
+        for round in 0..rounds {
+            for turn in 0..arms.len() {
+                // Odd rounds go the other way.
+                let place = if round % 2 == 0 { turn } else { arms.len() - 1 - turn };
+                let (name, wanted, plain) = arms[(round / 2 + place) % arms.len()];
+                if norm != wanted {
+                    other = engine.replace_mixes(other);
+                    norm = wanted;
+                }
+                println!("{rows}\t{round}\t{name}\t{}", visit(engine, text, Kind::Tree, rows, Form { plain, ..own })?);
+            }
+        }
+    }
+    engine.replace_mixes(usual);
+    engine.form = own;
+    Ok(())
+}
+
 fn forms(engine: &mut Engine, text: &Text) -> io::Result<()> {
     let one = Form { early: false, ..Form::default() };
     let early = Form::default();
@@ -246,7 +284,6 @@ fn forms(engine: &mut Engine, text: &Text) -> io::Result<()> {
         ("one", one),
         ("again", one),
         ("early", early),
-        ("early, added", Form { joined: false, ..early }),
         ("early, 16 blocks", Form { blocks: 16, ..early }),
         ("early, 8 blocks", Form { blocks: 8, ..early }),
         ("early, 4 blocks", Form { blocks: 4, ..early }),

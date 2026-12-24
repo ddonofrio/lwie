@@ -11,7 +11,7 @@ A plain step reads one token and gives the best ones to follow it. [The engine](
 | 10 attention blocks | Mix, four products, [store and attend](attention.md), output product, mix, experts | 17 each |
 | End | The place of the kept index row, the output mix, [the head and its selection](head.md#the-head-of-the-engine) | 1 + 3 + 3 |
 
-That is 603 dispatches when the kernels wait for the experts. The passes of a block take three of them, and the route leaves one or two empty: a block that misses no expert runs one chained pass, and another block runs two. So 523 to 563 have work. Splash counts 863 for its plain step ([its profile](splash-profile.md)). No dispatch only adds: the first dispatch of a mix also adds the output of the mixer or of the experts before it. The experts of block 0 add their own, because the gate of the n-gram rows reads whole streams. From two to four rows the mixes norm in another way, and every output product and expert step adds.
+That is 603 dispatches when the kernels wait for the experts. The passes of a block take three of them, and the route leaves one or two empty: a block that misses no expert runs one chained pass, and another block runs two. So 523 to 563 have work. Splash counts 863 for its plain step ([its profile](splash-profile.md)). No dispatch only adds: the first dispatch of the second mix of a block also adds the output of the mixer before it, and the experts add their own. From two to four rows the mixes norm in another way, and every output product adds.
 
 The [n-gram rows](ngram.md) come from the SSD while the host encodes. Their kernels run beside the embedding and block 0, which do not need them, and block 1 waits for them.
 
@@ -25,7 +25,7 @@ A step is two commands: block 0 starts while the host encodes the rest. `Form` h
 | `blocks` | With `early`, how many blocks each later command holds. They go out while the host encodes the others, once the n-gram rows have come |
 | `patience` | How many kept rows wait on the tape before the recurrent state is written |
 | `host_step` | The host serves the experts of every block between two commands, as Splash does |
-| `joined` | The next mix adds an output, as above. Without it the output product and the experts always add |
+| `plain` | The outputs that the next mix adds: those of the mixers, those of the experts too, or none |
 | `apart` | Gives each part a command of its own, to time it. The sum is longer than a step |
 
 A kernel that waits too long for an expert gives up, and what the pass computed is lost. The recurrent state and the keys and values are still as before it, so the engine runs the same token again with the host between the blocks. `Stepped::repeated` tells it.
