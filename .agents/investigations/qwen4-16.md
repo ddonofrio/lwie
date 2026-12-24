@@ -10,7 +10,7 @@
 
 | Field | Record |
 | --- | --- |
-| Observation | Splash emitted 2.6 tokens per cycle with DFlash2 and kept 58% of the guesses, in an uncontrolled run (#41). Its cycle counter leaves out cycles without a draft (`runtime/engine/Engine.cpp` 2135), so the tokens per cycle are too high |
+| Observation | Splash emitted 2.6 tokens per cycle with DFlash2 and kept 58% of the guesses, in an uncontrolled run (#41) |
 | Mechanism | The block reads the target's last streams and each guessed token, so its first guess should be the better one. Its chain repeats its weights and the head for each guess and loses accuracy with depth. DFlash2 makes seven guesses in one run |
 | Prediction | The block keeps more first guesses than DFlash2. DFlash2 is cheaper per guess: at least 5 times fewer bytes for seven guesses with the 96,064-row head. The sign of the result in tokens per second is open |
 | Control | DFlash2 on the same starts of the same texts, computed from the target rows that Splash captured |

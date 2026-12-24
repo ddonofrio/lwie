@@ -99,7 +99,7 @@ Gains over incoai's draft, with 95% intervals:
 - **incoai's draft is ahead of RadixArk's** when sampling, at no extra cost. At temperature 0 these texts show no difference.
 - **Code against prose.** With incoai's draft and the sampled chain, code gets 2.88 tokens per pass and prose 2.41. The block gets 2.29 and 2.14.
 
-Two checks support the DFlash2 figures. On eight starts the FP32 draft and Splash's own share at least 98.6% of the odds at each of 40 compared positions, 99.6% on average, and have the same first choice at 39. In the sampled texts 0.4% of the tokens are outside the target's odds. At temperature 0, 4.4% of the reply's tokens are not the first choice of Splash's repeated run. The score counts the tokens that the reply holds, so it does not use that run.
+Three checks support the DFlash2 figures. Splash served RadixArk's draft in [issue #42](https://github.com/ddonofrio/lwie/issues/42) with medians of 2.49 and 2.76 tokens per cycle on the two code prompts and 2.08 and 2.21 on the two of prose, sampled, at about four checked rows. The score gives 2.34 for a chain of three over the four texts. On eight starts the FP32 draft and Splash's own share at least 98.6% of the odds at each of 40 compared positions, 99.6% on average, and have the same first choice at 39. In the sampled texts 0.4% of the tokens are outside the target's odds. At temperature 0, 4.4% of the reply's tokens are not the first choice of Splash's repeated run. The score counts the tokens that the reply holds, so it does not use that run.
 
 ## What it means in time
 
