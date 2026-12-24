@@ -125,7 +125,7 @@ fn mixes(clock: &mut Clock, mixes: &[MixWeights], streams: &[f32], rounds: usize
     let (scratch, streams) = (Scratch::new(&clock.device)?, clock.device.buffer_of(streams)?.whole());
     let mixed = clock.device.buffer(MOST_ROWS * 2048 * 4)?.whole();
     for half in [Half::Down, Half::Up] {
-        for (norm, rows) in [Norm::Each, Norm::Once].into_iter().flat_map(|norm| [1, 2, 4, 8, 16].map(|rows| (norm, rows))) {
+        for (norm, rows) in [Norm::Each, Norm::Once, Norm::Given].into_iter().flat_map(|norm| [1, 2, 4, 8, 16].map(|rows| (norm, rows))) {
             let best = half.choice(norm, rows);
             // The second arm repeats the first, for the noise.
             let shape = if half == Half::Down { mixes[0].down_shape } else { mixes[0].up_shape };
