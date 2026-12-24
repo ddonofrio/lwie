@@ -33,15 +33,6 @@ Rows start at a multiple of 16 bytes, and a view can hold more than the product 
 | Output mix, down and up | Q8_0 | 8,192 to 256, 256 to 8,192 | 1 each |
 | Head | Q6_K | 2,048 to 248,320 | 1 |
 
-## The mixes
-
-[`StreamMixes`](compute/src/stream_mix.rs) runs a mix in two dispatches, [designed in issue #80](https://github.com/ddonofrio/lwie/issues/80) and not measured yet either ([QWEN4-32](../../../.agents/investigations/qwen4-32.md)).
-
-1. `encode_down` reads the four streams of each row. It leaves the low-rank rows, the stream weights and the scale of each stream in a `Scratch`.
-2. `encode_up` reads the scratch and the same streams, and writes the mixed row of 2,048 values.
-
-The second waits for the first, so put a barrier between them. The product that ends the block takes the stream weights with `encode_add`. All mixes of a pass can share one scratch, because the add runs before the next mix. The output mix writes no weights.
-
 ## Times
 
 M5 Pro, GPU time, medians of 12 rounds. Each family is every matrix of that shape in a pass, and each cell gives milliseconds and GB/s. In `free` the products run at once. In `chain` each waits for the one before. *Read* is the rate, at one row, of a kernel that only reads the same bytes. The stated bandwidth is 307 GB/s.
@@ -107,6 +98,17 @@ The loss column is the median of the differences round by round. A command with 
 - Q8_0 4,096 to 2,048 at two rows uses the kernel that is 3% faster in a chain and 10% slower at once with others.
 
 The [screen](dense-products-screen.md) has the fastest arm of every kind, and the [journal](../../../.agents/investigations/qwen4-31.md) what each idea gave.
+
+## The mixes
+
+[`StreamMixes`](compute/src/stream_mix.rs) runs a mix in two dispatches, [designed in issue #80](https://github.com/ddonofrio/lwie/issues/80) and not measured yet ([QWEN4-32](../../../.agents/investigations/qwen4-32.md)).
+
+1. `encode_down` reads the four streams of each row. It leaves the low-rank rows, the stream weights and the scale of each stream in a `Scratch`.
+2. `encode_up` reads the scratch and the same streams, and writes the mixed row of 2,048 values.
+
+The second waits for the first, so put a barrier between them. The product that ends the block takes the stream weights with `encode_add`. All mixes of a pass can share one scratch, because the add runs before the next mix. The output mix writes no weights.
+
+`Half::choice` starts from the fastest choices of the products alone, as far as the 32 KiB that the threads of a group share allow, because the sums of the squares need some of it. `encode_up` can store the mixed row in BF16, for the products after it that round their rows anyway. No choice of the module does so yet.
 
 ## Correctness
 

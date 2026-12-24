@@ -54,6 +54,7 @@ pub struct Parts {
     pub draft: u64,
     /// Recurrent state, histories and the rows of a cycle.
     pub state: u64,
+    /// Rows of the n-gram table. A larger cache found as many on replies (QWEN4-37).
     pub ngram_cache: u64,
     /// Scores and selection keys of the output head, for passes of up to 16 rows.
     pub head: u64,
@@ -72,7 +73,7 @@ impl Parts {
             dense,
             draft: 406_208_512,
             state: state_bytes((LAYERS - LAYERS / ATTENTION_INTERVAL) as u64),
-            ngram_cache: 208_683_008,
+            ngram_cache: 32 << 20,
             head: 16_389_120,
             choice: 8_455_168,
             process: 500_000_000,

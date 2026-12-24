@@ -28,13 +28,27 @@ If the read of the scores is a visible part of the time, the next arm writes the
 - Code: [the selection](../../modules/apple-m5-pro/qwen4/compute/src/output/select.metal), [its Rust side](../../modules/apple-m5-pro/qwen4/compute/src/output.rs) and [the sampler](../../modules/apple-m5-pro/qwen4/compute/src/output/sampler.rs)
 - Tests: [the selection and the sampler](../../modules/apple-m5-pro/qwen4/compute/tests/output.rs), and [the check on rows of the real model](../../modules/apple-m5-pro/qwen4/compute/examples/stage_check/checks/output.rs)
 - [The timing program](../../modules/apple-m5-pro/qwen4/compute/examples/head_time/run.rs)
-- **Missing.** Every run on a device.
+- Raw output on the Mac mini, in `~/lwie-head-results`: `output`, `output-registers`, `output-unprepared`, `head` and `head-2`
+- **Missing.** The product's other kernels after other work in the same command. Rows of more than one prompt.
+
+## Result
+
+At d3a0574, on macOS 27.2.1 with swap level, the checks pass and [the times](../../modules/apple-m5-pro/qwen4/head.md#times) repeat within 0.01 ms.
+
+- **The predictions hold.** The selection adds 0.037 ms at one row and 0.088 at 16, at most 3.7% of the product. The sampler takes 2.6 µs for 16 rows.
+- **The matrix units stay from three rows.** They save 0.18, 1.4 and 6.1 ms at 4, 8 and 16 rows, and the noise is at most 0.006. They keep an overlap of 0.9992 with the scalar odds, against 1.0000 in registers.
+- **The division of the first kernel does not matter.** 2, 4 and 8 SIMD groups are level, so it keeps 4.
+- **The slow path takes 15.2 ms a row.**
+- **Not predicted.** At 8 and 16 rows the product takes 2.27 and 2.38 ms after other work, against 1.90 and 2.01 alone in its command ([QWEN4-31](qwen4-31.md)). At one and two rows it is the other way round. Its kernels were chosen alone.
+
+The arm that writes the best score of each block from the product could save at most the first kernel, 0.012 ms at one row and 0.063 at 16.
 
 ## History
 
 - 2026-12-24 · Opened with the kernels, the sampler and their tests. The source of the selection ran as C++ on a CPU, with coroutines for the lanes, and equalled a full sort for vocabularies of 40 to 1,048,576 tokens. No device has run it.
 - 2026-12-24 · The review of PR 111 asked for the product in registers as an arm at every size of a pass, and for the two kernels of the selection apart. Both were added before the first run.
+- 2026-12-24 · First run on the Mac mini, two timings and three checks.
 
 ## Next step
 
-The check on the real model, then the timing.
+`head_time` with `screen`: every choice of the matrix units at 4, 8 and 16 rows, after other work and alone. A choice that wins after other work by more than five times the noise replaces the head's in the table of the dense products.

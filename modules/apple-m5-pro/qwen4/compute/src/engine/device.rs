@@ -690,7 +690,7 @@ impl Kernels {
             shapes.push((added.shape, true));
         }
         let (products, mixes) = if settings.registers {
-            (DenseProducts::alike(device, &shapes)?, StreamMixes::with(device, |half, _| half.in_registers(), |_| Norm::of(1))?)
+            (DenseProducts::alike(device, &shapes)?, StreamMixes::with(device, |half, _, _| half.in_registers(), |_| Norm::of(1))?)
         } else {
             (DenseProducts::new(device, &shapes)?, StreamMixes::new(device)?)
         };

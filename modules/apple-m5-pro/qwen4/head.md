@@ -87,7 +87,7 @@ The columns are the passes, the bytes stored beside the head, the median, 90th p
 
 ## The head of the engine
 
-[`Head`](compute/src/output.rs) turns the final rows of a pass into the best tokens of each. Journal entry [QWEN4-38](../../../.agents/investigations/qwen4-38.md), [issue #86](https://github.com/ddonofrio/lwie/issues/86). **It is not measured on the Mac yet.**
+[`Head`](compute/src/output.rs) turns the final rows of a pass into the best tokens of each. Journal entry [QWEN4-38](../../../.agents/investigations/qwen4-38.md), [issue #86](https://github.com/ddonofrio/lwie/issues/86).
 
 1. **Scores.** One [dense product](dense-products.md) of all the rows with the whole prepared head.
 2. **Selection on the GPU.** [Two kernels](compute/src/output/select.metal) give the best `keep` tokens of each row with their scores, up to 64, with an optional mask of admitted tokens. The order is the one [above](#what-an-exact-selection-has-to-keep). The selection adds no error: it equals a full sort of the same scores.
@@ -95,9 +95,34 @@ The columns are the passes, the bytes stored beside the head, the median, 90th p
 
 The caller sees the selection only, so another way to find the same tokens can replace the scoring. `Head` holds the scores and keys of 16 rows, 16.4 MB.
 
+### Times
+
+GPU milliseconds that each part adds to a command which first reads 64 MB, on the Mac mini at d3a0574, medians of 24 rounds. A second run gave the same within 0.01 ms.
+
+| Rows | Scores | Scores in registers | Best 20 | Scores and best 20 | Reading the head |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 1.387 | 1.386 | 0.037 | 1.423 | 1.384 |
+| 2 | 1.395 | 1.395 | 0.038 | 1.432 | 1.379 |
+| 4 | 1.677 | 1.861 | 0.043 | 1.717 | 1.380 |
+| 8 | 2.265 | 3.692 | 0.057 | 2.321 | 1.379 |
+| 16 | 2.377 | 8.473 | 0.088 | 2.459 | 1.379 |
+
+Splash's head product takes 1.41 ms at one row, by [its profile](splash-profile.md) and not in a run beside this one. The best 64 take 0.075 ms at one row and 0.125 at 16. The sampler takes 2.6 µs for 16 rows on the CPU.
+
+At 8 and 16 rows the product is about 0.37 ms slower here than [alone in its command](dense-products.md#times), while at one and two rows it is 0.2 ms faster. The cause is open.
+
 ### The error of the scores
 
-The selection is exact for the scores that it gets. Those of one and two rows come from registers, with a limit of 1e-5 for their largest error. From three rows the dense product takes the matrix units, which round the rows to BF16 and the weights to FP16, with a limit of 5e-3 for the root mean square. So a row that is checked in a wide pass has other scores than in its plain step, and tokens with nearly equal scores can change places, enter the 20 or change the draw. The error of no other product reaches the tokens so directly. The checks `output` and `output-registers` give the overlap of the odds with the scalar ones for each size of a pass and each unit, and `head_time` gives the time of both. If the matrix units save little here, the head stays in registers.
+The selection is exact for the scores that it gets. Those of one and two rows come from registers, with a limit of 1e-5 for their largest error. From three rows the dense product takes the matrix units, which round the rows to BF16 and the weights to FP16, with a limit of 5e-3 for the root mean square. So a row that is checked in a wide pass has other scores than in its plain step, and tokens with nearly equal scores can change places, enter the 20 or change the draw. The error of no other product reaches the tokens so directly.
+
+The checks `output` and `output-registers` compare both units with the scalar head on 29 rows of a short chat prompt:
+
+| Unit | Mean error | Largest error | Other token among the 20 places | Same first token | Overlap of the odds |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Registers | 1.9e-7 | 2.3e-6 | 0 of 580 | 29 of 29 | 1.000000 |
+| Matrix units | 1.2e-3 | 9.2e-3 | 33 of 580 | 29 of 29 | 0.999216 |
+
+The matrix units save 0.18, 1.4 and 6.1 ms at 4, 8 and 16 rows, so the head takes them there. 29 rows are few, so the fidelity run of the plain engine and of the verify pass has to judge the whole engine at the sizes of pass that it uses.
 
 ### How the selection stays exact
 
@@ -105,4 +130,4 @@ The vocabulary is cut into blocks of 32 tokens, and the blocks into groups of 32
 
 ### The slow path
 
-A request with top_k 0 or above 64 is not selected on the GPU. `Settings::kept` returns `None` for it. The caller then runs `encode_scores` and gives the scores of the row to `best_of` on the CPU, which sorts what the request keeps, up to the whole vocabulary. The result is exact. Its time is not measured yet, and `head_time` prints it. If it is large, the GPU has to select more tokens before a client can meet this path with its default settings. At temperature 0 one token is enough, whatever top_k says.
+A request with top_k 0 or above 64 is not selected on the GPU. `Settings::kept` returns `None` for it. The caller then runs `encode_scores` and gives the scores of the row to `best_of` on the CPU, which sorts what the request keeps, up to the whole vocabulary. The result is exact. It takes 15.2 ms of the CPU for each row, about as long as a whole plain step of Splash, so the GPU has to select more tokens before a client can meet this path with its default settings. At temperature 0 one token is enough, whatever top_k says.

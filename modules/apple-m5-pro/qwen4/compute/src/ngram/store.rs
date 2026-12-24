@@ -89,7 +89,7 @@ pub const MOST_BLOCK: usize = 16_384;
 
 impl Default for Reads {
     fn default() -> Self {
-        Self { readers: 16, block: 4096, file_cache: false, sorted: true }
+        Self { readers: 48, block: 4096, file_cache: false, sorted: true }
     }
 }
 
