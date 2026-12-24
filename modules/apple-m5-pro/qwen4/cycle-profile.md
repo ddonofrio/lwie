@@ -51,7 +51,7 @@ cargo run --release --locked --example speculate -- MODEL-00001-of-00002.gguf DR
 python3 -B ../../../../scripts/cycle_profile.py launch.jsonl rows.jsonl
 ```
 
-`p` behind an arm asks for the profile. `1x4` beside it, in the order ABBA, shows whether the notes cost speed. `w` gives each pass 16 rows where the tree has them, and its replays also run the first 1, 2, 4 and 8 rows of each pass, so that every size has the same texts. `--replays` sets how many cycles run again, 128 by default.
+`p` behind an arm asks for the profile. `1x4` beside it, in the order ABBA, shows whether the notes cost speed. `w` checks every row that the tree has, up to 16, and its replays also run the first 1, 2, 4 and 8 rows of each pass, so that every size has the same texts. `--replays` sets how many cycles run again, 128 by default.
 
 ## Rules fixed before the run
 
