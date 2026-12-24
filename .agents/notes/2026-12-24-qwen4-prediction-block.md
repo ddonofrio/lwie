@@ -29,3 +29,5 @@ The example also ran the sparse full-size model of zeros on Linux: 40 tokens wit
 ## Open work
 
 The real file has not been run. Its acceptance by depth, its routes and its time belong to the turn on the Mac mini, with [QWEN4-14](../investigations/qwen4-14.md).
+
+Splash does not agree with itself on more than 96.4% of first choices when it prefills the same text in another way, as [issue #43](https://github.com/ddonofrio/lwie/issues/43) found. So a result near that value does not show a wrong formula, and the captured blocks are the place to look for one.
