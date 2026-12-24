@@ -29,6 +29,11 @@ class OpenAIClient(service_test.LocalService):
             self.assertEqual(''.join(text), 'Hi é!')
             self.assertEqual(part.usage.completion_tokens, 4)
             self.assertEqual(client.completions.create(model=model, prompt=[3, 5]).choices[0].text, 'Hi é!')
+            # The client requests base64 and decodes it.
+            vectors = client.embeddings.create(model=model, input=['a', 'hello']).data
+            self.assertEqual([v.index for v in vectors], [0, 1])
+            for vector in vectors:
+                self.assertAlmostEqual(sum(x * x for x in vector.embedding), 1, places=6)
             params = {'model': model, 'input': 'hello', 'store': False}
             self.assertEqual(client.responses.create(**params).output_text, 'Hi é!')
             events = list(client.responses.create(**params, stream=True))

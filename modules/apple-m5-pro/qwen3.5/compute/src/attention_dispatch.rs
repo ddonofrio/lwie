@@ -365,6 +365,18 @@ impl AttentionDispatch {
         Ok(())
     }
 
+    /// Whether `rows` rows from `start` in one pass read attention with the
+    /// chunked arithmetic, and so do the same positions in plain steps.
+    #[cfg(feature = "speculative")]
+    pub(crate) fn plain_rows(&self, start: usize, rows: usize) -> bool {
+        cfg!(feature = "attention-chunked") && self.path == AttentionPath::Chunked
+            && self.matrix.chunked_rows(start, rows) == rows
+            && (start..start + rows).all(|at| self.matrix.chunked_rows(at, 1) == 1)
+    }
+
+    #[cfg(feature = "speculative")]
+    pub(crate) fn path(&self) -> AttentionPath { self.path }
+
     /// Choose where the matrix reader replaces the chunked one, for
     /// subsequent launches. Anything but `Off` needs the attention-matrix
     /// feature and the FP16 cache.

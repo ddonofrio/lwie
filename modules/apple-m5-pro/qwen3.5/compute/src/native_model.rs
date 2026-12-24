@@ -16,6 +16,9 @@ use crate::{
 #[cfg(feature="prefill-hybrid")]
 #[path="native_hybrid.rs"]
 mod hybrid;
+#[cfg(feature = "prefill-fp16")]
+#[path = "prefill_shared.rs"]
+mod prefill_shared;
 
 #[cfg(all(test, feature = "sequences", feature = "prefill-fp16"))]
 #[path = "prefill_delta_four_check.rs"]
@@ -32,6 +35,11 @@ pub mod mtp;
 #[cfg(feature = "sequences")]
 #[path = "sequences.rs"]
 pub mod sequences;
+
+// Prompt prefixes kept between requests: the session's half of `crate::prefix`.
+#[cfg(all(feature = "prefill-fp16", feature = "speculative"))]
+#[path = "native_prefix.rs"]
+pub mod prefix;
 
 // Sampling: the session's half of `crate::sample`.
 #[cfg(feature = "sampling")]
@@ -80,8 +88,21 @@ struct BlockedPrefill {
 /// The attention reader of every step once speculation is enabled: the one
 /// whose arithmetic the pass's n-row attention has.
 #[cfg(feature = "speculative")]
-const SPECULATIVE_PATH: AttentionPath =
+pub(crate) const SPECULATIVE_PATH: AttentionPath =
     if cfg!(feature = "attention-chunked") { AttentionPath::Chunked } else { AttentionPath::Legacy };
+
+/// Longest embedding prompt that runs in exact passes instead of prefill
+/// blocks. A block first repacks every weight matrix, which a few positions don't repay.
+#[cfg(feature = "speculative")]
+pub(crate) const SHORT_PROMPT: usize = 32;
+
+/// Whether a session with speculation enabled can read attention through
+/// `path`: always the pass's own, another one only for a whole sequence of
+/// plain steps, chosen before its first position.
+#[cfg(feature = "speculative")]
+fn speculative_session_accepts(path: AttentionPath, position: usize, sequences: usize) -> bool {
+    path == SPECULATIVE_PATH || (position == 0 && sequences == 1)
+}
 
 #[cfg(feature = "speculative")]
 struct Speculation {
@@ -98,6 +119,9 @@ pub struct NativeModel {
     #[cfg(feature="prefill-fp16")]
     half_prefill:bool,
     #[cfg(feature = "prefill-fp16")]
+    /// Zero selects the count by prompt length.
+    shared_blocks: usize,
+    #[cfg(feature = "prefill-fp16")]
     dictionary_rows: Option<hybrid::DictionaryRows>,
     #[cfg(feature="prefill-fp16")]
     prefill_attention:crate::attention_dispatch::PrefillAttention,
@@ -113,6 +137,13 @@ pub struct NativeModel {
     blocked_prefill: Option<BlockedPrefill>,
     #[cfg(feature = "speculative")]
     speculation: Option<Speculation>,
+    #[cfg(all(feature = "prefill-fp16", feature = "speculative"))]
+    prefix: prefix::State,
+    /// Handle of the short prompts' scratch, one of `buffers`.
+    #[cfg(feature = "speculative")]
+    prompt_slot: usize,
+    #[cfg(feature = "speculative")]
+    short_prompt: usize,
     #[cfg(feature = "sampling")]
     sampling: sampling::State,
     #[cfg(feature = "prefill-blocked")]
@@ -165,6 +196,8 @@ impl NativeModel {
         let bytes = bindings.buffer_lengths().iter().try_fold(0_u64, |sum, &len| {
             sum.checked_add(len as u64).ok_or_else(|| io::Error::other("Metal memory total overflow"))
         })?;
+        #[cfg(feature = "speculative")]
+        let bytes = bytes + crate::speculate::Scratch::prompt(0).len as u64;
         let recommended = unsafe { lwie_metal_working_set(device.0) };
         if recommended != 0 && bytes > recommended {
             return Err(io::Error::other(format!(
@@ -221,6 +254,13 @@ impl NativeModel {
             .map(|upload| upload.destination.buffer).collect();
         let weights: Vec<_> = uploaded_buffers.into_iter().map(|index| buffers[index].0).collect();
         let lease = unsafe { lwie_metal_prepare_weights(device.0, queue.0, weights.as_ptr(), weights.len()) };
+        #[cfg(feature = "speculative")]
+        let prompt_slot = buffers.len();
+        #[cfg(feature = "speculative")]
+        buffers.push(object(
+            unsafe { lwie_metal_shared_buffer(device.0, crate::speculate::Scratch::prompt(prompt_slot).len) },
+            "Couldn't allocate short prompt scratch",
+        )?);
         let handles = buffers.iter().map(|object| object.0).collect();
         let mut model = Self {
             _weight_residency: (!lease.is_null()).then_some(OwnedMetal(lease)),
@@ -228,6 +268,8 @@ impl NativeModel {
             paired_sampling: None,
             #[cfg(feature="prefill-fp16")]
             half_prefill:false,
+            #[cfg(feature = "prefill-fp16")]
+            shared_blocks: 0,
             #[cfg(feature = "prefill-fp16")]
             dictionary_rows: None,
             #[cfg(feature="prefill-fp16")]
@@ -244,6 +286,12 @@ impl NativeModel {
             blocked_prefill: None,
             #[cfg(feature = "speculative")]
             speculation: None,
+            #[cfg(all(feature = "prefill-fp16", feature = "speculative"))]
+            prefix: Default::default(),
+            #[cfg(feature = "speculative")]
+            prompt_slot,
+            #[cfg(feature = "speculative")]
+            short_prompt: SHORT_PROMPT,
             #[cfg(feature = "sampling")]
             sampling: Default::default(),
             #[cfg(feature = "prefill-blocked")]
@@ -307,9 +355,10 @@ impl NativeModel {
     /// without resetting state. Chunked needs the attention-chunked feature.
     pub fn set_attention_path(&mut self, path: AttentionPath) -> io::Result<()> {
         #[cfg(feature = "speculative")]
-        if self.speculation.is_some() && path != SPECULATIVE_PATH {
+        if self.speculation.is_some()
+            && !speculative_session_accepts(path, self.position, self.bindings.workspace.sequences()) {
             return Err(io::Error::new(io::ErrorKind::Unsupported,
-                "Every step of a speculative session reads attention with the pass's arithmetic"));
+                "Reset a speculative session before choosing an attention reader its passes do not use"));
         }
         self.dispatch.set_attention_path(path)
     }
@@ -318,7 +367,8 @@ impl NativeModel {
     /// here on every step, plain ones included, reads attention with the
     /// pass's arithmetic: the chunked reader in a build with
     /// `attention-chunked`, the legacy one otherwise. A plain step with other
-    /// arithmetic would leave a state the pass does not reproduce.
+    /// arithmetic would leave a state the pass does not reproduce, so another
+    /// reader serves only a whole sequence, and passes refuse it.
     /// Call before blocked prefill allocates its scratch.
     #[cfg(feature = "speculative")]
     pub fn enable_speculation(&mut self) -> io::Result<()> {
@@ -346,6 +396,19 @@ impl NativeModel {
         #[cfg(all(feature = "sequences", feature = "sampling"))]
         if self.sequences() == 2 { self.prepare_paired_sampling(); }
         Ok(())
+    }
+
+    /// Whether the pass's scratch, `head` further bytes and the widest prompt
+    /// arena with its staging fit the recommended working set.
+    #[cfg(all(feature = "speculative", feature = "prefill-fp16"))]
+    fn speculation_fits(&self, head: u64) -> bool {
+        const WIDEST: usize = 4096;
+        let recommended = unsafe { lwie_metal_working_set(self.device.0) };
+        let scratch = crate::speculate::Scratch::new(0, self.bindings.workspace.sequences()).len;
+        let wide_rows = unsafe { lwie_metal_is_m5_pro(self.device.0) };
+        let arena = crate::prefill::Plan::new(0, wide_rows).with_wide_hybrid(WIDEST).bytes();
+        let staging: usize = hybrid::half_staging_sizes(WIDEST).iter().sum();
+        recommended == 0 || self.resident_bytes + head + (scratch + arena + staging) as u64 <= recommended
     }
 
     /// Consume `pass` (the anchor, then the proposals) in one pass, keep the
@@ -538,6 +601,20 @@ impl NativeModel {
         Ok(())
     }
 
+    /// Let up to `blocks` neighbouring blocks of later FP16 prompts read one
+    /// expansion of each weight tensor. Zero selects the count by prompt length
+    /// and one turns sharing off. The outputs and the state do not change. A
+    /// prompt with several blocks holds more scratch while it runs, and expands
+    /// per block when that does not fit.
+    #[cfg(feature = "prefill-fp16")]
+    pub fn set_shared_prompt_blocks(&mut self, blocks: usize) -> io::Result<()> {
+        if blocks > 16 {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "Share weights between 1 and 16 prompt blocks, or 0 to select"));
+        }
+        self.shared_blocks = blocks;
+        Ok(())
+    }
+
     /// Choose the FP16 prefill's attention for later prompts: today's
     /// per-query kernels or the block products. The strict modes ignore it.
     #[cfg(feature="prefill-fp16")]
@@ -565,15 +642,19 @@ impl NativeModel {
         Ok(())
     }
 
+    #[cfg(feature = "prefill-hybrid")]
+    fn uses_half_operands(&self) -> bool {
+        #[cfg(feature = "prefill-fp16")]
+        { self.half_prefill }
+        #[cfg(not(feature = "prefill-fp16"))]
+        { false }
+    }
+
     #[cfg(feature = "prefill-blocked")]
     fn blocked_wide_width(&self, tokens: usize) -> io::Result<Option<usize>> {
         #[cfg(feature = "prefill-hybrid")]
         if self.hybrid_enabled && tokens >= crate::prefill::MIN_WIDE_HYBRID_PROMPT {
-            #[cfg(feature = "prefill-fp16")]
-            let half = self.half_prefill;
-            #[cfg(not(feature = "prefill-fp16"))]
-            let half = false;
-            return Ok(Some(self.prefill_width.unwrap_or_else(|| crate::prefill::auto_width(tokens, half))));
+            return Ok(Some(self.prefill_width.unwrap_or_else(|| crate::prefill::auto_width(tokens, self.uses_half_operands()))));
         }
         let _ = tokens;
         Ok(None)
@@ -664,6 +745,8 @@ impl NativeModel {
     /// can borrow the model. Inactive KV slots need not be cleared.
     pub fn reset(&mut self) -> io::Result<()> {
         self.poisoned = true;
+        #[cfg(all(feature = "prefill-fp16", feature = "speculative"))]
+        self.prefix.clear();
         for range in self.bindings.reset_ranges() {
             buffer_bytes(&mut self.buffers, range.start, range.byte_len)?.fill(0);
         }
@@ -684,8 +767,57 @@ impl NativeModel {
     /// on its positions, each serial step catches it up on its own, in
     /// order, and the head's pending row ends holding the last position's
     /// final normalized hidden state. The trunk's work is the same.
-    fn consume(&mut self, tokens: &[u32], head: Option<&FedHead>, _plain_prefill: bool) -> io::Result<u32> {
-        let end = self.position.checked_add(tokens.len());
+    fn consume(&mut self, tokens: &[u32], head: Option<&FedHead>, plain_prefill: bool) -> io::Result<u32> {
+        self.consume_from(tokens, 0, head, plain_prefill)
+    }
+
+    /// [`Self::consume`] when the session already holds the first `skip` of
+    /// `tokens`, whole blocks of the hybrid prompt path. The rest runs as it
+    /// would after them in one prompt.
+    fn consume_from(&mut self, tokens: &[u32], skip: usize, head: Option<&FedHead>, plain_prefill: bool)
+        -> io::Result<u32>
+    {
+        let end = self.advance(tokens, skip, head, plain_prefill, true)?;
+        self.read_selected_token(end)
+    }
+
+    /// Process all provided IDs in order and return the final normalized
+    /// hidden state of the last one, the vector the output head reads. The
+    /// prompt ends before the vocabulary selection. Up to 16 IDs the vector is
+    /// the one that [`Self::greedy`] leaves. A longer prompt takes the fastest
+    /// route, whose rounding differs within the tolerance of embeddings: exact
+    /// passes to 32 IDs, then FP16 operands and one block for the last rows.
+    pub fn hidden(&mut self, tokens: &[u32]) -> io::Result<Vec<f32>> {
+        let end = self.advance(tokens, 0, None, true, false)?;
+        let values = self.read_normalized()?;
+        self.position = end;
+        self.poisoned = false;
+        Ok(values)
+    }
+
+    /// The normalized range after a completed step.
+    fn read_normalized(&mut self) -> io::Result<Vec<f32>> {
+        let range = self.bindings.workspace.ffn().normalized;
+        let bytes = buffer_bytes(&mut self.buffers, range, crate::qwen35::WIDTH as usize * size_of::<f32>())?;
+        Ok(bytes.chunks_exact(4).map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]])).collect())
+    }
+
+    /// Whether a prompt of `count` IDs runs in exact passes: it is short and
+    /// a pass reads attention with the arithmetic of plain steps.
+    #[cfg(feature = "speculative")]
+    fn runs_exact_passes(&self, count: usize) -> bool {
+        self.prefill_enabled && (2..=self.short_prompt).contains(&count)
+            && self.dispatch.attention().plain_rows(self.position, count)
+    }
+
+    /// Run the IDs after the first `skip` on the device, with the vocabulary
+    /// selection after the last one if `select` is set, and return the end
+    /// position.
+    /// The session stays poisoned until the caller reads the result.
+    fn advance(&mut self, tokens: &[u32], skip: usize, head: Option<&FedHead>, _plain_prefill: bool, select: bool)
+        -> io::Result<usize>
+    {
+        let end = self.position.checked_sub(skip).and_then(|origin| origin.checked_add(tokens.len()));
         let Some(end) = end.filter(|&end| end <= self.bindings.workspace.capacity()) else {
             return Err(io::Error::new(io::ErrorKind::InvalidInput, "Decode context capacity exceeded"));
         };
@@ -699,10 +831,17 @@ impl NativeModel {
             return Err(io::Error::new(io::ErrorKind::InvalidInput, "Token outside the supported vocabulary"));
         }
         #[cfg(feature = "sampling")]
-        self.stage(tokens);
+        self.stage(tokens.get(skip..).unwrap_or_default());
 
+        #[cfg(feature = "speculative")]
+        // Passes equal plain steps. Longer generation prompts keep their
+        // blocks, whose rounding differs from both.
+        let exact = head.is_none() && (!select || tokens.len() < crate::prefill::MIN_PROMPT)
+            && self.runs_exact_passes(tokens.len());
+        #[cfg(not(feature = "speculative"))]
+        let exact = false;
         #[cfg(feature = "prefill-blocked")]
-        let use_blocked=self.prefill_enabled && tokens.len()>=crate::prefill::min_prompt();
+        let use_blocked=!exact && self.prefill_enabled && tokens.len()>=crate::prefill::min_prompt();
         #[cfg(feature = "prefill-blocked")]
         if use_blocked {
             let wide_hybrid=self.blocked_wide_width(tokens.len())?;
@@ -711,6 +850,7 @@ impl NativeModel {
             #[cfg(feature="prefill-hybrid")]
             let started=hybrid::host_seconds();
             self.allocate_blocked_prefill(wide_hybrid)?;
+            if let Some(blocked) = self.blocked_prefill.as_mut() { blocked.plan.one_tail = !select; }
             #[cfg(feature = "sequences")]
             if let Some(cache) = self.blocked_prefill.as_mut().and_then(|b| b.first_projection.as_deref_mut()) {
                 *cache = Default::default();
@@ -721,7 +861,7 @@ impl NativeModel {
             }
         }
         #[cfg(feature="prefill-hybrid")]
-        if use_blocked && self.hybrid_enabled && tokens.len()>=hybrid::MIN_PROMPT {
+        if use_blocked && self.hybrid_enabled && tokens.len()>=hybrid::min_prompt(!select && self.uses_half_operands()) {
             self.poisoned=true;
             let started=hybrid::host_seconds();
             let mut dense=std::mem::take(&mut self.hybrid_dense);
@@ -729,20 +869,21 @@ impl NativeModel {
             if hybrid::profile_mode().is_some() {
                 eprintln!("prefill_host dense_ms={:.3}",(hybrid::host_seconds()-started)*1e3);
             }
-            let result=hybrid::execute(self,tokens,end,&mut dense,head,_plain_prefill);
+            let result=hybrid::execute(self,tokens,end,&mut dense,head,_plain_prefill,skip,select);
             self.hybrid_dense=dense;
             #[cfg(feature = "prefill-fp16")]
             { self.half_skipped_host_workspace |= self.half_prefill; }
             result?;
-            return self.read_selected_token(end);
+            return Ok(end);
         }
+        if skip != 0 { return Err(io::Error::other("Only the hybrid prompt path resumes")); }
         // A plain step without a head can be profiled (LWIE_STEP_PROFILE).
         #[cfg(feature="prefill-hybrid")]
-        if tokens.len()==1 && head.is_none() {
+        if select && tokens.len()==1 && head.is_none() {
             if let Some(mode)=hybrid::step_profile_mode() {
                 self.poisoned=true;
                 hybrid::profile_step(self,end-1,last,mode)?;
-                return self.read_selected_token(end);
+                return Ok(end);
             }
         }
         // The head's buffers follow the trunk's in the encoder's table.
@@ -761,10 +902,22 @@ impl NativeModel {
             } else {0};
             #[cfg(not(feature = "prefill-blocked"))]
             let consumed=0;
+            #[cfg(feature = "speculative")]
+            let consumed = if exact {
+                let scratch = crate::speculate::Scratch::prompt(self.prompt_slot);
+                let normalized = self.bindings.workspace.ffn().normalized;
+                let mut start = self.position;
+                for ids in tokens.chunks(crate::speculate::PROMPT_WIDTH) {
+                    scratch.encode_prompt(&mut encoder, &self.bindings, self.dispatch.attention(), start, ids, normalized)?;
+                    start += ids.len();
+                }
+                if select { self.dispatch.encode_selection(&mut encoder, &self.bindings)?; }
+                tokens.len()
+            } else { consumed };
             for (offset, &token) in tokens[consumed..].iter().enumerate() {
                 let position = self.position + consumed + offset;
                 feed_before(&mut encoder, &self.bindings, head, base, position, token)?;
-                if position + 1 == end {
+                if select && position + 1 == end {
                     self.dispatch.encode_greedy(&mut encoder, &self.bindings, position, last)?;
                 } else {
                     self.dispatch.encode_token(&mut encoder, &self.bindings, position, token)?;
@@ -774,7 +927,7 @@ impl NativeModel {
         }
         self.poisoned = true;
         command.finish()?;
-        self.read_selected_token(end)
+        Ok(end)
     }
 
     fn read_selected_token(&mut self,end:usize)->io::Result<u32> {
@@ -908,6 +1061,10 @@ impl Pending {
 impl Drop for Pending {
     fn drop(&mut self) { self.end(); }
 }
+
+#[cfg(all(test, feature = "prefill-fp16", feature = "speculative"))]
+#[path = "prefill_shared_check.rs"]
+mod prefill_shared_check;
 
 #[cfg(all(test, feature = "speculative"))]
 #[path = "spec_q8_check.rs"]
@@ -2563,6 +2720,28 @@ mod weight_readiness_check {
             expected = Some(ids);
             model.reset().unwrap();
         }
+    }
+}
+
+#[cfg(all(test, feature = "prefill-fp16"))]
+#[path = "hidden_check.rs"]
+mod hidden_check;
+
+#[cfg(all(test, feature = "prefill-fp16", feature = "sequences"))]
+#[path = "short_prompt_check.rs"]
+mod short_prompt_check;
+
+#[cfg(all(test, feature = "speculative", feature = "attention-chunked"))]
+mod speculative_path_tests {
+    use super::*;
+
+    #[test]
+    fn a_speculative_session_takes_another_reader_only_for_a_whole_sequence() {
+        assert!(speculative_session_accepts(AttentionPath::Chunked, 0, 1));
+        assert!(speculative_session_accepts(AttentionPath::Chunked, 7, 2));
+        assert!(speculative_session_accepts(AttentionPath::Legacy, 0, 1));
+        assert!(!speculative_session_accepts(AttentionPath::Legacy, 1, 1));
+        assert!(!speculative_session_accepts(AttentionPath::Legacy, 0, 2));
     }
 }
 

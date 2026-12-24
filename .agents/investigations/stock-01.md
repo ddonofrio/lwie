@@ -22,14 +22,15 @@ The entry is Inconclusive as a whole because the per-comparison decisions are mi
 - [Benchmark protocol](../../benchmarks/README.md)
 - Development notes: [study closure](../notes/2026-12-21-omnicoder-v0-0-1-benchmarks.md), [adapters](../notes/2026-12-20-native-measurements.md)
 - Pull request [#18](https://github.com/ddonofrio/lwie/pull/18)
-- **Missing.** Replication above 20K. The measured version is 0.0.1. Later versions have no comparison.
+- **Missing.** Replication above 20K. The measured version is 0.0.1. [STOCK-02](stock-02.md) compares 0.5.0-alpha with these values.
 
 ## History
 
 - 2026-12-20 · Opened with the protocol for issue #8.
 - 2026-12-21 · Closed for v0.0.1 with the shortened schedule. Mixed decisions, recorded as Inconclusive at study level.
 - 2026-12-23 · Backfilled into the journal.
+- 2026-12-24 · STOCK-02 ran v0.0.1 again at four points. Generation matched. Prefill was up to 10.7% faster, for an unknown reason.
 
 ## Next step
 
-Repeat the cells above 20K with eight matched rounds on an idle M5 Pro before claiming a speedup there. Reopen with a new ID for each new LWIE version or stock revision. [PARALLEL-01](parallel-01.md), [PARITY-01](parity-01.md), [ENERGY-01](energy-01.md) and [MTP-01](mtp-01.md) follow findings of this study.
+Repeat the cells above 20K with eight matched rounds on an idle M5 Pro before claiming a speedup there. Reopen with a new ID for each new LWIE version or stock revision. [PARALLEL-01](parallel-01.md), [PARITY-01](parity-01.md), [ENERGY-01](energy-01.md) and [MTP-01](mtp-01.md) follow findings of this study. [STOCK-02](stock-02.md) repeats it on a later version.

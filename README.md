@@ -10,70 +10,86 @@ LWIE, pronounced *Louie*, is a native inference engine specialized for each comb
 
 During prompt processing, a block of tokens shares the cost of staging the weights. During generation, the module keeps state on the GPU and combines operations to reduce memory traffic. See [how Qwen3.5 runs on Apple M5 Pro](docs/architecture/qwen35-metal.md) for the execution paths, trade-offs and evidence.
 
-**Development · 0.2.3-alpha.** [Build, install and verify LWIE on a Mac](docs/install.md). Try the [Rust SDK](sdk/README.md) on Apple M5 Pro. Explore the [design](docs/README.md) or the [contributor guide](DEVELOPMENT.md).
+**Development · 0.6.2-alpha.** [Build, install and verify LWIE on a Mac](docs/install.md). Try the [Rust SDK](sdk/README.md) on Apple M5 Pro. Explore the [design](docs/README.md) or the [contributor guide](DEVELOPMENT.md).
 
 ## Performance
 
-[Try a local model](#try-a-local-model) · [Full v0.0.1 report](benchmarks/results/omnicoder-m5-pro-v2/report.md) · [Data and reproduction](#benchmark-data-and-reproduction)
+[Try a local model](#try-a-local-model) · [Full 0.5.0-alpha report](benchmarks/results/omnicoder-m5-pro-v3/report.md) · [Data and reproduction](#benchmark-data-and-reproduction)
 
-**OmniCoder-9B Q8_0 on Apple M5 Pro, 24 GiB.** With multi-token prediction (MTP) enabled in both engines, a 10K coding request took a median **19.063 s in LWIE** and **23.687 s in llama.cpp** from prompt processing through response completion. In a separate round with MTP and [eight concurrent 10K requests](benchmarks/results/omnicoder-m5-pro-v2/report.md#scalability), llama.cpp delivered higher aggregate generation throughput.
+**OmniCoder-9B Q8_0 on Apple M5 Pro, 24 GiB.** With multi-token prediction (MTP) enabled in both engines, a 10K coding request took **19.192 s in LWIE** and **23.687 s in llama.cpp** from prompt processing through response completion. With MTP and [eight concurrent 10K requests](benchmarks/results/omnicoder-m5-pro-v3/report.md#scalability), LWIE generated 87.06 tokens/s in total and llama.cpp 197.51.
 
-The charts compare [LWIE v0.0.1 at a8eb13d0](https://github.com/ddonofrio/lwie/commit/a8eb13d0255e0100f3be0251149dcc1d5dc3f376) and [stock llama.cpp at 7b923e60](https://github.com/ggml-org/llama.cpp/commit/7b923e60af99239b876f33c192b736623ab573cf) on the first request after loading. Each run used one sequence with 131,072 positions, a 10K–110K coding prompt and 1,024 greedy output tokens. Here, 1K means 1,000 formatted input tokens. The 10K and 20K points show medians over eight matched rounds. Each longer prompt had one matched round.
+The charts compare [LWIE 0.5.0-alpha at c079d8cc](https://github.com/ddonofrio/lwie/commit/c079d8cc051b43b70d18459b86d7782084db755b) and [stock llama.cpp at 7b923e60](https://github.com/ggml-org/llama.cpp/commit/7b923e60af99239b876f33c192b736623ab573cf) on the first request after loading. Each run used one sequence with 131,072 positions, a 10K–110K coding prompt and 1,024 greedy output tokens. Here, 1K means 1,000 formatted input tokens. LWIE points show the midpoint of 2 rounds. The llama.cpp values were measured on 2026-12-21, with eight rounds at 10K and 20K and one at each longer prompt. [Control runs](benchmarks/results/omnicoder-m5-pro-v3/report.md#control-points) found a difference. v0.0.1 ran again beside the new version at four control points. It processed prompts up to 10.7% faster than in its published study, and its requests took up to 6.5% less time. The cause is unknown. llama.cpp was not measured again, so part of LWIE's lead in prefill and request time may come from this change. Generation speed passed every check.
 
 ### Prefill speed
 
 Prefill measures how many input tokens the engine processes per second. The timer ends at synchronized logits in llama.cpp and at fused greedy selection in LWIE.
 
-![Input tokens per second with MTP off. At 110K, LWIE processed 846.72 and llama.cpp 555.23.](benchmarks/results/omnicoder-m5-pro-v2/data/results/figures/first/04-single-request-prefill-mtp-off.png)
+**The two engines ran on different days.** In the [control runs](benchmarks/results/omnicoder-m5-pro-v3/report.md#control-points), the machine processed prompts up to 10.7% faster than on the day of the llama.cpp values. Part of LWIE's lead here may come from that.
 
-MTP off · [CSV](benchmarks/results/omnicoder-m5-pro-v2/data/results/figures/first/04-single-request-prefill-mtp-off.csv) · [Report](benchmarks/results/omnicoder-m5-pro-v2/report.md#single-request-prefill) · [Full size](benchmarks/results/omnicoder-m5-pro-v2/data/results/figures/first/04-single-request-prefill-mtp-off.png)
+![Prefill speed with MTP off. At 110K, LWIE 0.5.0-alpha reached 945.58 tokens/s and llama.cpp reached 555.23 tokens/s.](benchmarks/results/omnicoder-m5-pro-v3/data/results/figures/first/04-single-request-prefill-mtp-off.png)
 
-![Input tokens per second with MTP on. At 110K, LWIE processed 808.07 and llama.cpp 502.94.](benchmarks/results/omnicoder-m5-pro-v2/data/results/figures/first/04-single-request-prefill-mtp-on.png)
+MTP off · [CSV](benchmarks/results/omnicoder-m5-pro-v3/data/results/figures/first/04-single-request-prefill-mtp-off.csv) · [Report](benchmarks/results/omnicoder-m5-pro-v3/report.md#single-request-prefill) · [Full size](benchmarks/results/omnicoder-m5-pro-v3/data/results/figures/first/04-single-request-prefill-mtp-off.png)
 
-MTP on · [CSV](benchmarks/results/omnicoder-m5-pro-v2/data/results/figures/first/04-single-request-prefill-mtp-on.csv) · [Report](benchmarks/results/omnicoder-m5-pro-v2/report.md#single-request-prefill) · [Full size](benchmarks/results/omnicoder-m5-pro-v2/data/results/figures/first/04-single-request-prefill-mtp-on.png)
+![Prefill speed with MTP on. At 110K, LWIE 0.5.0-alpha reached 853.64 tokens/s and llama.cpp reached 502.94 tokens/s.](benchmarks/results/omnicoder-m5-pro-v3/data/results/figures/first/04-single-request-prefill-mtp-on.png)
+
+MTP on · [CSV](benchmarks/results/omnicoder-m5-pro-v3/data/results/figures/first/04-single-request-prefill-mtp-on.csv) · [Report](benchmarks/results/omnicoder-m5-pro-v3/report.md#single-request-prefill) · [Full size](benchmarks/results/omnicoder-m5-pro-v3/data/results/figures/first/04-single-request-prefill-mtp-on.png)
 
 ### Generation speed
 
 Generation starts at the first output token. Each response contributes 1,023 intervals between tokens.
 
-![Generation with MTP off. At 110K, LWIE produced 22.04 tokens/s and llama.cpp 19.67.](benchmarks/results/omnicoder-m5-pro-v2/data/results/figures/first/01-single-request-generation-mtp-off.png)
+![Generation speed with MTP off. At 110K, LWIE 0.5.0-alpha reached 22.41 tokens/s and llama.cpp reached 19.67 tokens/s.](benchmarks/results/omnicoder-m5-pro-v3/data/results/figures/first/01-single-request-generation-mtp-off.png)
 
-MTP off · [CSV](benchmarks/results/omnicoder-m5-pro-v2/data/results/figures/first/01-single-request-generation-mtp-off.csv) · [Report](benchmarks/results/omnicoder-m5-pro-v2/report.md#single-request-generation) · [Full size](benchmarks/results/omnicoder-m5-pro-v2/data/results/figures/first/01-single-request-generation-mtp-off.png)
+MTP off · [CSV](benchmarks/results/omnicoder-m5-pro-v3/data/results/figures/first/01-single-request-generation-mtp-off.csv) · [Report](benchmarks/results/omnicoder-m5-pro-v3/report.md#single-request-generation) · [Full size](benchmarks/results/omnicoder-m5-pro-v3/data/results/figures/first/01-single-request-generation-mtp-off.png)
 
-![Generation with MTP on. At 110K, LWIE produced 69.98 tokens/s and llama.cpp 41.30.](benchmarks/results/omnicoder-m5-pro-v2/data/results/figures/first/01-single-request-generation-mtp-on.png)
+![Generation speed with MTP on. At 110K, LWIE 0.5.0-alpha reached 54.10 tokens/s and llama.cpp reached 41.30 tokens/s.](benchmarks/results/omnicoder-m5-pro-v3/data/results/figures/first/01-single-request-generation-mtp-on.png)
 
-MTP on · [CSV](benchmarks/results/omnicoder-m5-pro-v2/data/results/figures/first/01-single-request-generation-mtp-on.csv) · [Report](benchmarks/results/omnicoder-m5-pro-v2/report.md#single-request-generation) · [Full size](benchmarks/results/omnicoder-m5-pro-v2/data/results/figures/first/01-single-request-generation-mtp-on.png)
+MTP on · [CSV](benchmarks/results/omnicoder-m5-pro-v3/data/results/figures/first/01-single-request-generation-mtp-on.csv) · [Report](benchmarks/results/omnicoder-m5-pro-v3/report.md#single-request-generation) · [Full size](benchmarks/results/omnicoder-m5-pro-v3/data/results/figures/first/01-single-request-generation-mtp-on.png)
 
 ### Full-request speedup
 
-Both charts use **stock llama.cpp with MTP off as 1×** at each prompt length. Divide that reference time by each engine’s full request time. At 110K with MTP on, LWIE took 150.747 s and llama.cpp took 243.484 s. Against the common reference, those times correspond to 1.66× and 1.03×.
+Both charts use **stock llama.cpp with MTP off as 1×** at each prompt length. Divide that reference time by each engine's full request time. At 110K with MTP on, LWIE took 147.773 s and llama.cpp took 243.484 s.
 
-![Full-request speedup with MTP off. At 110K, LWIE reached 1.42 times the llama.cpp baseline.](benchmarks/results/omnicoder-m5-pro-v2/data/results/figures/first/03-full-request-speedup-mtp-off.png)
+**The two engines ran on different days.** In the [control runs](benchmarks/results/omnicoder-m5-pro-v3/report.md#control-points), the machine processed requests in up to 6.5% less time than on the day of the llama.cpp values. Part of LWIE's lead here may come from that.
 
-MTP off · [CSV](benchmarks/results/omnicoder-m5-pro-v2/data/results/figures/first/03-full-request-speedup-mtp-off.csv) · [Report](benchmarks/results/omnicoder-m5-pro-v2/report.md#full-request-speedup) · [Full size](benchmarks/results/omnicoder-m5-pro-v2/data/results/figures/first/03-full-request-speedup-mtp-off.png)
+![Full-request speedup with MTP off. At 110K, LWIE 0.5.0-alpha reached 1.54× and llama.cpp reached 1.00×.](benchmarks/results/omnicoder-m5-pro-v3/data/results/figures/first/03-full-request-speedup-mtp-off.png)
 
-![Full-request speedup with MTP on for both engines, relative to llama.cpp with MTP off at each length.](benchmarks/results/omnicoder-m5-pro-v2/data/results/figures/first/03-full-request-speedup-mtp-on.png)
+MTP off · [CSV](benchmarks/results/omnicoder-m5-pro-v3/data/results/figures/first/03-full-request-speedup-mtp-off.csv) · [Report](benchmarks/results/omnicoder-m5-pro-v3/report.md#full-request-speedup) · [Full size](benchmarks/results/omnicoder-m5-pro-v3/data/results/figures/first/03-full-request-speedup-mtp-off.png)
 
-MTP on · [CSV](benchmarks/results/omnicoder-m5-pro-v2/data/results/figures/first/03-full-request-speedup-mtp-on.csv) · [Report](benchmarks/results/omnicoder-m5-pro-v2/report.md#full-request-speedup) · [Full size](benchmarks/results/omnicoder-m5-pro-v2/data/results/figures/first/03-full-request-speedup-mtp-on.png)
+![Full-request speedup with MTP on. At 110K, LWIE 0.5.0-alpha reached 1.69× and llama.cpp reached 1.03×.](benchmarks/results/omnicoder-m5-pro-v3/data/results/figures/first/03-full-request-speedup-mtp-on.png)
+
+MTP on · [CSV](benchmarks/results/omnicoder-m5-pro-v3/data/results/figures/first/03-full-request-speedup-mtp-on.csv) · [Report](benchmarks/results/omnicoder-m5-pro-v3/report.md#full-request-speedup) · [Full size](benchmarks/results/omnicoder-m5-pro-v3/data/results/figures/first/03-full-request-speedup-mtp-on.png)
+
+### Progress since v0.0.1
+
+Both versions run as an application loads them, without options. The full request time changed by -61.2% at 10K and -25.7% at 110K. [Every length and setting](benchmarks/results/omnicoder-m5-pro-v3/report.md#compared-with-v001)
+
+![Generation of each version. At 110K, LWIE 0.5.0-alpha reached 68.30 tokens/s and LWIE 0.0.1 reached 22.04 tokens/s.](benchmarks/results/omnicoder-m5-pro-v3/data/results/figures/first/compare-default-generation.png)
+
+Generation · [CSV](benchmarks/results/omnicoder-m5-pro-v3/data/results/figures/first/compare-default-generation.csv) · [Report](benchmarks/results/omnicoder-m5-pro-v3/report.md#compared-with-v001) · [Full size](benchmarks/results/omnicoder-m5-pro-v3/data/results/figures/first/compare-default-generation.png)
+
+![Completed requests per hour of each version. At 110K, LWIE 0.5.0-alpha reached 27.49 completed requests/hour and LWIE 0.0.1 reached 20.42 completed requests/hour.](benchmarks/results/omnicoder-m5-pro-v3/data/results/figures/first/compare-default-request.png)
+
+Completed requests per hour · [CSV](benchmarks/results/omnicoder-m5-pro-v3/data/results/figures/first/compare-default-request.csv) · [Report](benchmarks/results/omnicoder-m5-pro-v3/report.md#compared-with-v001) · [Full size](benchmarks/results/omnicoder-m5-pro-v3/data/results/figures/first/compare-default-request.png)
 
 ### Benchmark data and reproduction
 
-The [v0.0.1 report](benchmarks/results/omnicoder-m5-pro-v2/report.md#figures) covers first use and reset, [two 50K requests](benchmarks/results/omnicoder-m5-pro-v2/report.md#single-vs-parallel), [parallel prefill](benchmarks/results/omnicoder-m5-pro-v2/report.md#parallel-prefill), [requests per hour](benchmarks/results/omnicoder-m5-pro-v2/report.md#end-to-end-throughput), [scaling](benchmarks/results/omnicoder-m5-pro-v2/report.md#scalability), [memory efficiency](benchmarks/results/omnicoder-m5-pro-v2/report.md#memory-efficiency) and [revision history](benchmarks/results/omnicoder-m5-pro-v2/report.md#revision-history). [MTP acceptance](benchmarks/results/omnicoder-m5-pro-v2/report.md#mtp-acceptance) covers code and prose. The [conversation replay](benchmarks/results/omnicoder-m5-pro-v2/report.md#conversation-parity-diagnostic) records where the engines chose different tokens after 770 matching output tokens.
+The [0.5.0-alpha report](benchmarks/results/omnicoder-m5-pro-v3/report.md) covers first use and reset, [two 50K requests](benchmarks/results/omnicoder-m5-pro-v3/report.md#single-vs-parallel), [parallel prefill](benchmarks/results/omnicoder-m5-pro-v3/report.md#parallel-prefill), [requests per hour](benchmarks/results/omnicoder-m5-pro-v3/report.md#end-to-end-throughput), [scaling](benchmarks/results/omnicoder-m5-pro-v3/report.md#scalability), [memory efficiency](benchmarks/results/omnicoder-m5-pro-v3/report.md#memory-efficiency), [MTP acceptance](benchmarks/results/omnicoder-m5-pro-v3/report.md#mtp-acceptance), [output parity](benchmarks/results/omnicoder-m5-pro-v3/report.md#output-parity) and the [comparison with v0.0.1](benchmarks/results/omnicoder-m5-pro-v3/report.md#compared-with-v001). The [v0.0.1 report](benchmarks/results/omnicoder-m5-pro-v2/report.md) holds the source of the llama.cpp values.
 
-[Measurement method](benchmarks/results/omnicoder-m5-pro-v2/method.md) · [Offline reproduction](benchmarks/results/omnicoder-m5-pro-v2/reproduce.md#rebuild-the-figures-offline) · [Evidence and checksums](benchmarks/results/omnicoder-m5-pro-v2/report.md#evidence-and-audit-tables)
+[Measurement method](benchmarks/results/omnicoder-m5-pro-v3/method.md) · [Offline reproduction](benchmarks/results/omnicoder-m5-pro-v3/reproduce.md#rebuild-the-figures-offline) · [Evidence and checksums](benchmarks/results/omnicoder-m5-pro-v3/report.md#evidence)
 
 <details>
 <summary>Source runs and evidence archives</summary>
 
 | Study | Settings | Runs (gzip) | Results |
 | --- | --- | --- | --- |
-| Single request · original schedule | [Manifest](benchmarks/results/omnicoder-m5-pro-v2/data/evidence/m5-omnicoder-v2/experiment.json) | [JSONL](benchmarks/results/omnicoder-m5-pro-v2/data/evidence/m5-omnicoder-v2/runs.jsonl.gz) | [Summary](benchmarks/results/omnicoder-m5-pro-v2/data/results/summary.json) |
-| Single request · continuation | [Manifest](benchmarks/results/omnicoder-m5-pro-v2/data/evidence/m5-omnicoder-v2-short/experiment.json) | [JSONL](benchmarks/results/omnicoder-m5-pro-v2/data/evidence/m5-omnicoder-v2-short/runs.jsonl.gz) | [Summary](benchmarks/results/omnicoder-m5-pro-v2/data/results/summary.json) |
-| 50K · 1 or 2 requests | [Manifest](benchmarks/results/omnicoder-m5-pro-v2/parallel-data/evidence/m5-omnicoder-v2-parallel-51200/experiment.json) | [JSONL](benchmarks/results/omnicoder-m5-pro-v2/parallel-data/evidence/m5-omnicoder-v2-parallel-51200/runs.jsonl.gz) | [Summary](benchmarks/results/omnicoder-m5-pro-v2/parallel-data/results/pair/summary.json) |
-| 10K · 1 to 8 requests | [Manifest](benchmarks/results/omnicoder-m5-pro-v2/parallel-data/evidence/m5-omnicoder-v2-scaling-12288/experiment.json) | [JSONL](benchmarks/results/omnicoder-m5-pro-v2/parallel-data/evidence/m5-omnicoder-v2-scaling-12288/runs.jsonl.gz) | [Summary](benchmarks/results/omnicoder-m5-pro-v2/parallel-data/results/scale/summary.json) |
+| Single request | [Manifest](benchmarks/results/omnicoder-m5-pro-v3/data/evidence/m5-omnicoder-v3/experiment.json) | [JSONL](benchmarks/results/omnicoder-m5-pro-v3/data/evidence/m5-omnicoder-v3/runs.jsonl.gz) | [Summary](benchmarks/results/omnicoder-m5-pro-v3/data/results/summary.json) |
+| Single request · ordinary load | [Manifest](benchmarks/results/omnicoder-m5-pro-v3/data/evidence/m5-omnicoder-v3-served/experiment.json) | [JSONL](benchmarks/results/omnicoder-m5-pro-v3/data/evidence/m5-omnicoder-v3-served/runs.jsonl.gz) | [Summary](benchmarks/results/omnicoder-m5-pro-v3/data/results/summary.json) |
+| 50K · 1 or 2 requests | [Manifest](benchmarks/results/omnicoder-m5-pro-v3/data/evidence/m5-omnicoder-v3-parallel-51200/experiment.json) | [JSONL](benchmarks/results/omnicoder-m5-pro-v3/data/evidence/m5-omnicoder-v3-parallel-51200/runs.jsonl.gz) | [Summary](benchmarks/results/omnicoder-m5-pro-v3/data/results/summary.json) |
+| 10K · 1 to 8 requests | [Manifest](benchmarks/results/omnicoder-m5-pro-v3/data/evidence/m5-omnicoder-v3-scaling-12288/experiment.json) | [JSONL](benchmarks/results/omnicoder-m5-pro-v3/data/evidence/m5-omnicoder-v3-scaling-12288/runs.jsonl.gz) | [Summary](benchmarks/results/omnicoder-m5-pro-v3/data/results/summary.json) |
 
-- Single requests · [Archive index](benchmarks/results/omnicoder-m5-pro-v2/data/evidence/volumes.json) · [Checksums](benchmarks/results/omnicoder-m5-pro-v2/data/SHA256SUMS)
-- Parallel requests · [Archive index](benchmarks/results/omnicoder-m5-pro-v2/parallel-data/evidence/volumes.json) · [Checksums](benchmarks/results/omnicoder-m5-pro-v2/parallel-data/SHA256SUMS)
+- LWIE 0.5.0-alpha · [Archive index](benchmarks/results/omnicoder-m5-pro-v3/data/evidence/volumes.json) · [Checksums](benchmarks/results/omnicoder-m5-pro-v3/data/SHA256SUMS)
+- llama.cpp and LWIE 0.0.1 · [Single requests](benchmarks/results/omnicoder-m5-pro-v2/data/SHA256SUMS) · [Parallel requests](benchmarks/results/omnicoder-m5-pro-v2/parallel-data/SHA256SUMS)
 
 </details>
 

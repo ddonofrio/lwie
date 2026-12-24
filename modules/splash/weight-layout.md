@@ -2,7 +2,7 @@
 
 [Back to the Splash study](README.md)
 
-**Verdict: postpone, measure first.** Run the decode stage measurement in [where the time goes](baseline.md#the-first-three-measurements). Open the experiment only for a projection family that reads below 230 GB/s.
+**Verdict: open, kernel shapes first.** The [measurement](baseline.md#results-on-the-m5-pro) bounds the gain at 1.4% to 1.6% of the projections of a plain step and 2.5% to 2.9% in passes of 2 and 4 positions. In a pass of 4 the tiled feed-forward down tensor reads no faster than the tensors in GGUF order, so the order alone does not explain the gap.
 
 ## What Splash does
 
@@ -32,22 +32,22 @@ So 70% of the trunk already has a GPU-specific layout. The candidate is the rema
 
 A layout changes the order of bytes. It leaves their count unchanged. The [baseline](baseline.md#generation) estimates that a plain step reads 7.9 GB at about 257 GB/s on a device that states 307 GB/s. If every family reached the device limit, a token would cost 25.7 ms instead of 30.8 ms, a ceiling of 19%. The 30% that keeps GGUF order can contribute at most its share of that ceiling, about 6% of a token, and only when those projections read slower than the others today.
 
-Both figures are estimates. The per-family rate is unknown until the stage profile runs.
+Both figures are estimates from before the run. [Measured](baseline.md#results-on-the-m5-pro), the interleaved families read 278 to 280 GB/s in a plain step against 296 for the fastest layout, and the bound falls to 1.4% to 1.6%.
 
 ## Hypothesis record
 
 | Field | Content |
 | --- | --- |
 | ID | SPLASH-07 |
-| Observation | Recurrent and attention projections read 34-byte interleaved blocks. Feed-forward tensors and the head read planes. Evidence: load loop in `native_model.rs`. Per-family rates are unmeasured. |
+| Observation | Recurrent and attention projections read 34-byte interleaved blocks. Feed-forward tensors and the head read planes. Evidence: load loop in `native_model.rs`. They read at 94% to 95% of the faster feed-forward layout in a plain step. |
 | Mechanism | Separating scales from codes aligns each 32-byte code run to the loader, so one `simdgroup` iteration issues aligned vector loads. Competing explanation: the memory bus is saturated either way and the order has no effect. |
-| Prediction | If the interleaved families read below 230 GB/s, repacking brings them to the feed-forward rate. Minimum useful effect: 1.0% of plain generation time at 10K. Cost ceiling: zero additional bytes at rest, load time within 2%. |
+| Prediction | If the interleaved families read below 95% of the faster feed-forward layout at some pass width, repacking brings them to the feed-forward rate. Minimum useful effect: 1.0% of plain generation time at 10K. Cost ceiling: zero additional bytes at rest, load time within 2%. |
 | Control | Same revision with the repack feature off, clean build directory, same model file. |
 | Inputs | The 10K code prompt of the v0.0.1 report, greedy, 1,024 output tokens, plain and MTP. |
 | Invariants | Token IDs equal in greedy mode. Same reduction order per row, so logits are bit-equal. Resident memory unchanged. |
-| Falsifier | The stage profile shows the interleaved families within 5% of the feed-forward rate. Then the mechanism has nothing to recover. |
-| Measurement | `LWIE_STEP_PROFILE=alternate`, bytes per `multiply_*` stage divided by stage time. Then eight matched rounds of unprofiled generation. |
-| Decision | Analysis stage. Postponed until the stage profile exists. Reopen if a family reads below 230 GB/s, or when a 4-bit format arrives with a Qwen4 module, where planes are required. |
+| Falsifier | The interleaved families read within 5% of the faster feed-forward layout at every pass width. Then the mechanism has nothing to recover. |
+| Measurement | Read rate of each family in one command buffer, checked against `LWIE_STEP_PROFILE=alternate`, under the [rules fixed before the run](baseline.md#decision-rules-fixed-before-the-run). Then eight matched rounds of unprofiled generation. |
+| Decision | Analysis stage. The spread criterion failed, so the rules gave no verdict and the question stays open. Sweep kernel shapes at 2 and 4 positions first. Repack only if a gap remains, or when a 4-bit format arrives with a Qwen4 module, where planes are required. |
 
 ## Implementation plan if the measurement opens it
 

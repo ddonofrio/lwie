@@ -614,7 +614,9 @@ fn check_prepared_pair_ffn_input(direct_norm: bool) {
         assert_eq!(model.pipelines.register_setup_attempts, setup);
         assert_eq!(handles(&model), ready);
         assert_eq!(model.metal_allocated_bytes(), metal);
-        assert_eq!(hybrid::LATE_ATTENTION_TEST_STAGED_BYTES.replace(None), Some(metal));
+        // While a prompt with several blocks runs, only their shared workspace is new.
+        let shared = hybrid::SHARED_BYTES.take() as u64;
+        assert_eq!(hybrid::LATE_ATTENTION_TEST_STAGED_BYTES.replace(None), Some(metal + shared));
         let active = ranges(&model, 0, 0, a.len() + 32).into_iter()
             .chain(ranges(&model, 1, 0, b.len() + 32)).collect::<Vec<_>>();
         if let Some((expected_ids, expected_ranges)) = &gold {

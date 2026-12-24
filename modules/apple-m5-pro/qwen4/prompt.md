@@ -2,7 +2,7 @@
 
 This note answers [issue #45](https://github.com/ddonofrio/lwie/issues/45): the exact token sequence that the maintainer's Splash launch gives the model for a chat request, and the rules that produce it. The Qwen4 module reproduces these rules so that both engines are compared on the same input. The record is [QWEN4-13](../../../.agents/investigations/qwen4-13.md).
 
-**Evidence.** The rules were read in Splash 1.9.1, commit `4250b8664936b2cfb21d556bea517c9dfe1961a8`, and in the header of the launch's GGUF. The texts and token IDs in [`fixtures/prompts.json`](fixtures/prompts.json) come from running Splash's own request preparation on Linux, without an engine, over the tokenizer Splash derived from that GGUF on the Mac. The run printed the same template line as the launch's log. It gives 49 tokens for the `code` prompt of `splash/measure.py`, and the log records `input 49` for that prompt. **Pending.** The same comparison against the running server, with the [device check](#device-check).
+**Evidence.** The rules were read in Splash 1.9.1, commit `4250b8664936b2cfb21d556bea517c9dfe1961a8`, and in the header of the launch's GGUF. The texts and token IDs in [`fixtures/prompts.json`](fixtures/prompts.json) come from running Splash's own request preparation on Linux, without an engine, over the tokenizer Splash derived from that GGUF on the Mac. The run printed the same template line as the launch's log. It gives 49 tokens for the `code` prompt of `splash/measure.py`, and the log records `input 49` for that prompt. On 2026-12-24 the running server on the Mac agreed on all 21 cases, with the [device check](#device-check). It leaves the IDs of one case, the quoted control token, unconfirmed.
 
 Paths below are relative to `splash/src` on the Mac. `T` is the GGUF's `tokenizer.chat_template`, SHA-256 `50383841da44f207c2963a785171af043576cd160e905140878537cf72dd4e78`, also saved as `splash/research/gguf-chat_template.jinja`.
 
@@ -223,10 +223,10 @@ The other fifteen cover a quoted control token, an image, untrimmed text, text t
 
 ## Device check
 
-Run it when the Mac is free. It needs the Splash launch and runs no inference. From the LWIE checkout, with `splash/serve.sh` running in another terminal:
+It passed on 2026-12-24 against Splash 1.9.1, 21 of 21 cases. Repeat it if the launch changes its Splash version, GGUF or template. It needs the Splash launch and runs no inference. From the LWIE checkout, with `splash/serve.sh` running in another terminal:
 
 ```sh
 python3 -B modules/apple-m5-pro/qwen4/fixtures/check_splash.py
 ```
 
-[The script](fixtures/check_splash.py) compares each text through `/apply-template`, the IDs through `/tokenize` and the count through `count_tokens`. `/tokenize` reads a quoted control token as the token, so that case is compared by text and count, and the server leaves its IDs unconfirmed. The other IDs become confirmed when it reports every check true.
+[The script](fixtures/check_splash.py) compares each text through `/apply-template`, the IDs through `/tokenize` and the count through `count_tokens`. `/tokenize` reads a quoted control token as the token, so that case is compared by text and count, and the server leaves its IDs unconfirmed. The IDs of the other 20 cases are confirmed.

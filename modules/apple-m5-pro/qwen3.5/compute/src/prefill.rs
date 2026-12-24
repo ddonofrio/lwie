@@ -26,6 +26,12 @@ fn legacy_tail() -> bool { std::env::var_os("LWIE_TEST_LEGACY_PREFILL_TAIL").is_
 #[cfg(not(test))]
 fn legacy_tail() -> bool { false }
 
+/// Measure embeddings with the blocks of a generation prompt.
+#[cfg(test)]
+pub(crate) fn split_tail() -> bool { legacy_tail() || std::env::var_os("LWIE_TEST_SPLIT_PREFILL_TAIL").is_some() }
+#[cfg(not(test))]
+fn split_tail() -> bool { false }
+
 pub(crate) fn min_prompt() -> usize {
     if legacy_tail() { TILE + 1 } else { MIN_PROMPT }
 }
@@ -53,7 +59,25 @@ pub(crate) fn auto_width(prompt:usize,half:bool)->usize {
     if half && prompt>HALF_FULL_WIDTH {HALF_FULL_WIDTH} else {HYBRID_FULL_WIDTH}
 }
 
-#[cfg(all(feature = "prefill-fp16", feature = "sequences"))]
+/// Blocks that share one expansion of the weights. The scratch of eight takes
+/// 805 MB. The peak above llama.cpp stays under 1 GB with it only for long
+/// prompts, where the K/V cache of llama.cpp has grown.
+#[cfg(feature = "prefill-fp16")]
+///
+/// `tight` is a session that also holds a prediction head and three prefix
+/// copies, 158 MB more. Fewer blocks then keep it under that limit: three
+/// instead of four until the cache of llama.cpp has grown, six instead of
+/// eight for long prompts. Up to 7,168 tokens the fourth block is at most half
+/// full, so four fit.
+pub(crate) fn auto_shared_blocks(prompt: usize, tight: bool) -> usize {
+    match prompt {
+        90_000.. => if tight { 6 } else { 8 },
+        7_169..=32_000 if tight => 3,
+        _ => 4,
+    }
+}
+
+#[cfg(feature = "prefill-fp16")]
 pub(crate) const FULL_RECURRENT_QKV_BYTES: usize = QKV * HALF_FULL_WIDTH * size_of::<f32>();
 
 /// What a block hands the model's MTP head: its weights and cache, as
@@ -124,6 +148,23 @@ pub(crate) trait PrefillEncoder: Encoder {
     #[cfg(feature = "prefill-hybrid")]
     fn use_half_ffn(&self, _positions: u32) -> bool { false }
 
+    /// The blocks that share one expansion of the weights, and the memory for
+    /// the workspaces and inputs of all but the first of them.
+    #[cfg(feature = "prefill-fp16")]
+    fn shared_blocks(&self) -> Option<(SharedLayout, Slice)> { None }
+
+    /// A layer starts.
+    #[cfg(feature = "prefill-fp16")]
+    fn begin_layer(&mut self) {}
+
+    /// Record the next block, whose staged inputs go to `inputs` or to X.
+    #[cfg(feature = "prefill-fp16")]
+    fn record_block(&mut self, _inputs: Option<Slice>) -> io::Result<()> { Err(unsupported()) }
+
+    /// Encode the recorded blocks with one expansion of each tensor.
+    #[cfg(feature = "prefill-fp16")]
+    fn run_recorded(&mut self) -> io::Result<()> { Err(unsupported()) }
+
     #[cfg(feature = "prefill-fp16")]
     fn attend_with_device_queries(&mut self, _first: u32, _queries: [Slice; 4], _packed: Slice)
         -> io::Result<bool> { Ok(false) }
@@ -153,6 +194,7 @@ pub(crate) trait PrefillEncoder: Encoder {
 
 impl PrefillEncoder for crate::native_encoder::MetalEncoder<'_> {}
 
+#[derive(Clone)]
 struct Workspace {
     wide_rows: bool,
     compact_ffn: bool,
@@ -238,6 +280,47 @@ impl Workspace {
             return Self::for_prepared(self.hidden.slice.buffer, positions, self.wide_rows);
         }
         original
+    }
+
+    /// Bytes of the planes, without the packing buffer.
+    #[cfg(feature = "prefill-fp16")]
+    fn planes_len(&self) -> usize {
+        if self.compact_ffn { self.up.at(self.storage_n).byte_offset } else { self.packed.byte_offset }
+    }
+
+    /// Bytes of a further block beside the first one.
+    #[cfg(feature = "prefill-fp16")]
+    fn beside_len(&self, turn: Turn) -> usize {
+        match turn {
+            Turn::Tensor => self.planes_len() + self.storage_n * INTERMEDIATE * 2,
+            Turn::Layer => 2 * self.storage_n * HIDDEN * 4,
+        }
+    }
+
+    /// The workspace of a further block at `base`, and its place for staged
+    /// inputs when it has one. The rest belongs to the group's `first` block.
+    /// Small projections always pack in its buffer, because no block holds
+    /// them for longer. Between layers only `hidden` and `norm` live.
+    #[cfg(feature = "prefill-fp16")]
+    fn beside(&self, base: Slice, first: &Self, turn: Turn) -> (Self, Option<Slice>) {
+        let mut work = self.clone();
+        if turn == Turn::Layer {
+            // A narrower block keeps the first one's places, which are clear
+            // of its live planes.
+            work = first.clone();
+            (work.n, work.storage_n) = (self.n, self.storage_n);
+            work.hidden.slice = base;
+            work.norm.slice = offset(base, self.storage_n * HIDDEN * 4);
+            return (work, None);
+        }
+        for plane in [&mut work.hidden, &mut work.norm, &mut work.qkv, &mut work.z, &mut work.alpha, &mut work.beta,
+            &mut work.gates, &mut work.mixed, &mut work.projected, &mut work.gate, &mut work.up, &mut work.key, &mut work.value]
+        {
+            plane.slice = offset(base, plane.slice.byte_offset);
+        }
+        work.packed = first.packed;
+        work.len = base.byte_offset + self.planes_len();
+        (work, Some(offset(base, self.planes_len())))
     }
 
     fn ffn_planes(&self, half: bool) -> (Plane, Plane, bool) {
@@ -373,7 +456,7 @@ impl Workspace {
     }
 
     fn encode(&self,e:&mut impl PrefillEncoder, b:&Bindings, start:usize, tokens:&[u32],
-              head:Option<&HeadFeed>,_full_block:bool)->io::Result<()> {
+              head:Option<&HeadFeed>,_full_block:bool,_copy:Option<Slice>)->io::Result<()> {
         debug_assert_eq!(tokens.len(),self.n);
         // Without a head the last layer stops at its K/V, the only part of
         // it later decode reads. With one it runs to the output norm.
@@ -398,8 +481,12 @@ impl Workspace {
         #[cfg(not(all(feature = "prefill-fp16", feature = "sequences")))]
         let recurrent: Option<Slice> = None;
         self.embed(e,b.embedding,tokens,Some(b.layers().first().ok_or_else(unsupported)?.norm))?;
+        #[cfg(feature = "speculative")]
+        let mut copy = _copy.map(|to| (to, recurrent_copy(b)));
         for (index,layer) in b.layers().iter().enumerate() {
             let last=index+1==b.layers().len();
+            #[cfg(feature = "prefill-fp16")]
+            if index != 0 { e.begin_layer(); }
             match &layer.mixer {
                 BoundMixer::Recurrent {weights:w,work}=>{
                     #[cfg(all(test, feature = "prefill-fp16", feature = "sequences"))]
@@ -444,6 +531,16 @@ impl Workspace {
                     #[cfg(all(test, feature = "prefill-fp16", feature = "sequences", feature = "sampling", feature = "mtp", feature = "kv-fp16"))]
                     if share {
                         e.capture_owner_and_queries(start, index, [work.history, work.state, self.mixed.slice])?;
+                    }
+                    // The next block may run this layer before this block runs
+                    // the next one, so each layer copies its own state.
+                    #[cfg(feature = "speculative")]
+                    if let Some((to, ranges)) = copy.as_mut() {
+                        for (range, at) in ranges.by_ref().take(2) {
+                            let words = (range.byte_len / 16) as u32;
+                            e.dispatch(Kernel::SpecCopy, words.div_ceil(256), 256, &[range.start, offset(*to, at)],
+                                Some((2, &words.to_le_bytes())))?;
+                        }
                     }
                     e.dispatch(Kernel::PrefillDeltaOutput,(self.n*32) as u32,32,
                         &[self.mixed.slice,self.z.slice,w.norm],Some((3,&eps)))?;
@@ -505,7 +602,10 @@ impl Workspace {
                     #[cfg(not(feature = "prefill-fp16"))]
                     let device_queries = false;
                     if !device_queries {
-                        e.dispatch(attention, (self.n * if paired { 2 } else { 4 }) as u32,
+                        // An odd block pairs its last live row with a padding
+                        // row, whose key is the slot of the ID kept for decode.
+                        let rows = if paired { self.n.next_multiple_of(2) } else { self.n };
+                        e.dispatch(attention, (rows * if paired { 2 } else { 4 }) as u32,
                             128, &inputs, Some((4, &(start as u32).to_le_bytes())))?;
                     }
                     e.buffer_barrier()?;
@@ -552,7 +652,11 @@ impl Workspace {
         #[cfg(all(test,feature="mtp"))]
         let head=head.filter(|_| std::env::var_os("LWIE_TEST_FEED_LAYER_ONLY").is_none());
         #[cfg(feature="mtp")]
-        if let Some(head)=head { self.encode_head(e,b,start,tokens,head)?; }
+        if let Some(head)=head {
+            #[cfg(feature = "prefill-fp16")]
+            e.begin_layer();
+            self.encode_head(e,b,start,tokens,head)?;
+        }
         Ok(())
     }
 
@@ -604,10 +708,48 @@ impl Workspace {
     }
 }
 
+/// Full blocks a prompt skips because their state is already in place, and
+/// the copies of the recurrent state it takes after others (`crate::prefix`).
+#[derive(Default)]
+pub(crate) struct Replay {
+    /// Positions skipped, a multiple of the full block's width.
+    pub skip: usize,
+    /// Prompt position and destination of each copy, ascending.
+    pub copies: Vec<(usize, Slice)>,
+}
+
+impl Replay {
+    /// The destination of the copy due at the end of the block at `consumed`.
+    fn copy_at(&self, consumed: usize) -> Option<Slice> {
+        self.copies.iter().find(|c| c.0 == consumed).map(|c| c.1)
+    }
+}
+
+/// Every recurrent range of the selected sequence and its offset in a copy,
+/// two for each recurrent layer in order.
+#[cfg(feature = "speculative")]
+pub(crate) fn recurrent_copy(b: &Bindings) -> impl Iterator<Item = (crate::decode_workspace::Range, usize)> + '_ {
+    let mut end = 0;
+    b.workspace.reset_ranges().map(move |range| {
+        let at = end;
+        end = (at + range.byte_len).next_multiple_of(256);
+        (range, at)
+    })
+}
+
+/// Bytes of one copy.
+#[cfg(feature = "speculative")]
+pub(crate) fn recurrent_copy_bytes(b: &Bindings) -> usize {
+    recurrent_copy(b).last().map_or(0, |(range, at)| at + range.byte_len)
+}
+
 pub(crate) struct Plan {
     widths: [Workspace; CHUNK_WIDTHS.len()],
     #[cfg(feature="prefill-hybrid")]
     wide_hybrid: Option<Workspace>,
+    /// Pad the whole remainder of a prompt into one block. Its operands round
+    /// differently from two blocks, so it serves embeddings only.
+    pub(crate) one_tail: bool,
 }
 
 impl Plan {
@@ -616,6 +758,7 @@ impl Plan {
             widths: CHUNK_WIDTHS.map(|n| Workspace::new(buffer, n, wide_rows)),
             #[cfg(feature="prefill-hybrid")]
             wide_hybrid: None,
+            one_tail: false,
         }
     }
 
@@ -660,14 +803,79 @@ impl Plan {
     pub(crate) fn widest(&self)->usize { self.wide_hybrid.as_ref().unwrap_or(&self.widths[0]).n }
 
     #[cfg(feature="prefill-hybrid")]
-    pub(crate) fn encode_hybrid(&self,e:&mut impl PrefillEncoder,b:&Bindings,start:usize,
-                                tokens:&[u32],head:Option<&HeadFeed>)->io::Result<usize> {
-        let full=if tokens.len()>=MIN_WIDE_HYBRID_PROMPT {
+    fn full_for(&self, prompt: usize) -> &Workspace {
+        if prompt>=MIN_WIDE_HYBRID_PROMPT {
             self.wide_hybrid.as_ref().unwrap_or(&self.widths[0])
         } else {
             &self.widths[0]
+        }
+    }
+
+    /// Positions of each full block of a hybrid prompt of `prompt` IDs.
+    #[cfg(all(feature = "prefill-fp16", feature = "speculative"))]
+    pub(crate) fn hybrid_width(&self,prompt:usize)->usize { self.full_for(prompt).n }
+
+    /// `tokens` is the whole prompt, whose first position is `start`, also
+    /// when `replay` skips blocks of it.
+    #[cfg(feature="prefill-hybrid")]
+    pub(crate) fn encode_hybrid(&self,e:&mut impl PrefillEncoder,b:&Bindings,start:usize,
+                                tokens:&[u32],head:Option<&HeadFeed>,replay:&Replay)->io::Result<usize> {
+        self.encode_with_width(e,b,start,tokens,self.full_for(tokens.len()),head,replay)
+    }
+
+    /// How `encode_hybrid` shares expansions between up to `count` blocks of a
+    /// prompt after its first `skip` positions, with the least memory.
+    /// `scratch` reserves room for prepared recurrent inputs. `None` for a
+    /// single block.
+    #[cfg(feature = "prefill-fp16")]
+    pub(crate) fn shared_layout(&self, skip: usize, prompt: usize, count: usize, scratch: bool) -> Option<SharedLayout> {
+        let blocks = self.blocks(self.full_for(prompt), skip, prompt);
+        let groups = groups(&blocks, count);
+        if groups.iter().all(|group| group.len() < 2) { return None; }
+        [Turn::Tensor, Turn::Layer].map(|turn| {
+            let blocks = groups.iter().map(|group| group[1..].iter().map(|block| block.work.beside_len(turn)).sum::<usize>())
+                .max().unwrap_or(0);
+            let (bank, scratch) = if turn == Turn::Layer { (LAYER_BANK_BYTES, if scratch { FULL_RECURRENT_QKV_BYTES } else { 0 }) } else { (0, 0) };
+            SharedLayout { count, turn, bank, blocks: bank + scratch, bytes: bank + scratch + blocks }
+        }).into_iter().min_by_key(|layout| layout.bytes)
+    }
+
+    /// The blocks of at least one tile that a prompt runs as after its first
+    /// `skip` positions, a multiple of the full block.
+    fn blocks(&self, full: &Workspace, skip: usize, prompt: usize) -> Vec<Block> {
+        let mut blocks = Vec::new();
+        let mut consumed = skip;
+        let mut push = |work: Workspace, full: bool| {
+            let positions = consumed..consumed + work.n;
+            consumed += work.n;
+            blocks.push(Block { work, positions, full });
+            consumed
         };
-        self.encode_with_width(e,b,start,tokens,full,head)
+        let mut done = skip;
+        while done + full.n < prompt { done = push(full.clone(), true); }
+        let rest = prompt.saturating_sub(1 + done);
+        if self.one_tail && rest >= TILE && !split_tail() {
+            // Each projection packs its weights only once for the rest.
+            let mut work = full.tail(rest.next_multiple_of(TILE));
+            work.n = rest;
+            push(work, false);
+            return blocks;
+        }
+        // Keep the remaining complete 32-position tiles in a single block
+        // so each projection packs its weights only once for this tail.
+        let tail = rest / TILE * TILE;
+        if tail != 0 { done = push(full.tail(tail), false); }
+        // The last partial tile uses the existing workspace. Projection
+        // lanes do not exchange data across positions; stateful dispatches
+        // and cache writes see only the live prefix, not its padding.
+        let remaining = prompt.saturating_sub(1 + done);
+        if remaining >= MIN_PADDED_TAIL && !legacy_tail() {
+            debug_assert!(remaining < TILE);
+            let mut work = full.tail(TILE);
+            work.n = remaining;
+            push(work, false);
+        }
+        blocks
     }
 
     /// Encode full blocks, retaining at least the last ID for greedy decode.
@@ -675,43 +883,99 @@ impl Plan {
     /// positions, in order; the caller feeds it the positions left.
     pub(crate) fn encode(&self,e:&mut impl PrefillEncoder,b:&Bindings,start:usize,
                          tokens:&[u32],head:Option<&HeadFeed>)->io::Result<usize> {
-        self.encode_with_width(e,b,start,tokens,&self.widths[0],head)
+        self.encode_with_width(e,b,start,tokens,&self.widths[0],head,&Replay::default())
     }
 
     fn encode_with_width(&self,e:&mut impl PrefillEncoder,b:&Bindings,start:usize,
-                         tokens:&[u32],full:&Workspace,head:Option<&HeadFeed>)->io::Result<usize> {
+                         tokens:&[u32],full:&Workspace,head:Option<&HeadFeed>,replay:&Replay)->io::Result<usize> {
         if tokens.is_empty() { return Ok(0); }
-        let mut consumed=0;
-        while consumed + full.n < tokens.len() {
-            full.encode(e, b, start + consumed, &tokens[consumed..consumed + full.n], head, true)?;
-            consumed += full.n;
-        }
-        // Keep the remaining complete 32-position tiles in a single block
-        // so each projection packs its weights only once for this tail.
-        let tail = (tokens.len() - 1 - consumed) / TILE * TILE;
-        if tail != 0 {
-            let work = full.tail(tail);
-            work.encode(e, b, start + consumed, &tokens[consumed..consumed + tail], head, false)?;
-            consumed += tail;
-        }
-        // The last partial tile uses the existing workspace. Projection
-        // lanes do not exchange data across positions; stateful dispatches
-        // and cache writes see only the live prefix, not its padding.
-        let remaining = tokens.len() - 1 - consumed;
-        if remaining >= MIN_PADDED_TAIL && !legacy_tail() {
-            debug_assert!(remaining < TILE);
-            let mut work = full.tail(TILE);
-            work.n = remaining;
-            work.encode(e, b, start + consumed, &tokens[consumed..consumed+remaining], head, false)?;
-            return Ok(consumed + remaining);
+        if replay.skip % full.n != 0 || replay.skip >= tokens.len() { return Err(unsupported()); }
+        let blocks = self.blocks(full, replay.skip, tokens.len());
+        let mut consumed = blocks.last().map_or(replay.skip, |block| block.positions.end);
+        #[cfg(feature = "prefill-fp16")]
+        let shared = e.shared_blocks();
+        #[cfg(feature = "prefill-fp16")]
+        let groups = groups(&blocks, shared.map_or(1, |(layout, _)| layout.count));
+        #[cfg(not(feature = "prefill-fp16"))]
+        let groups = blocks.chunks(1);
+        for group in groups {
+            #[cfg(feature = "prefill-fp16")]
+            if let Some((layout, memory)) = shared.filter(|_| group.len() > 1) {
+                let mut place = offset(memory, layout.blocks);
+                for (index, Block { work, positions, full }) in group.iter().enumerate() {
+                    let beside = (index != 0).then(|| work.beside(place, &group[0].work, layout.turn));
+                    e.record_block(beside.as_ref().and_then(|&(_, inputs)| inputs))?;
+                    if index != 0 { place = offset(place, work.beside_len(layout.turn)); }
+                    beside.as_ref().map_or(work, |(work, _)| work)
+                        .encode(e, b, start + positions.start, &tokens[positions.clone()], head, *full,
+                            replay.copy_at(positions.end))?;
+                }
+                e.run_recorded()?;
+                continue;
+            }
+            for Block { work, positions, full } in group {
+                work.encode(e, b, start + positions.start, &tokens[positions.clone()], head, *full, replay.copy_at(positions.end))?;
+            }
         }
         let small = &self.widths[1];
         while consumed + small.n < tokens.len() {
-            small.encode(e, b, start + consumed, &tokens[consumed..consumed + small.n], head, false)?;
+            small.encode(e, b, start + consumed, &tokens[consumed..consumed + small.n], head, false, None)?;
             consumed += small.n;
         }
         Ok(consumed)
     }
+}
+
+/// The part of every block that runs before the next block takes its turn.
+#[cfg(feature = "prefill-fp16")]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Turn {
+    /// The work up to the next expansion. W holds one tensor, and each block
+    /// has every plane of a workspace.
+    Tensor,
+    /// A layer. W holds all the tensors of one, and a block keeps only the
+    /// planes that live between layers.
+    Layer,
+}
+
+/// FP16 bytes of a layer's tensors beside the first feed-forward one, which
+/// uses W: two feed-forward tensors, QKV, Z and the output projection.
+#[cfg(feature = "prefill-fp16")]
+pub(crate) const LAYER_BANK_BYTES: usize = 2 * HIDDEN * (2 * INTERMEDIATE + QKV + 2 * HIDDEN);
+
+/// The memory with which the blocks of a prompt share expansions.
+#[cfg(feature = "prefill-fp16")]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct SharedLayout {
+    pub(crate) count: usize,
+    pub(crate) turn: Turn,
+    /// Bytes for the expanded tensors of a layer, at the start.
+    pub(crate) bank: usize,
+    /// Where the planes of the further blocks start.
+    pub(crate) blocks: usize,
+    pub(crate) bytes: usize,
+}
+
+struct Block {
+    work: Workspace,
+    positions: std::ops::Range<usize>,
+    full: bool,
+}
+
+/// The blocks that share expansions, `count` at a time. A padded last tile
+/// needs little memory, so it joins the group before it.
+#[cfg(feature = "prefill-fp16")]
+fn groups(blocks: &[Block], count: usize) -> Vec<&[Block]> {
+    let mut groups = Vec::new();
+    let mut rest = blocks;
+    while !rest.is_empty() {
+        let mut size = count.max(1).min(rest.len());
+        if rest.len() == size + 1 && rest[size].work.n < TILE { size += 1; }
+        let (group, later) = rest.split_at(size);
+        groups.push(group);
+        rest = later;
+    }
+    groups
 }
 
 fn offset(s:Slice,bytes:usize)->Slice {Slice {byte_offset:s.byte_offset+bytes,..s}}
@@ -823,6 +1087,87 @@ mod tests {
 mod alias_tests {
     use super::*;
     use std::ops::Range;
+
+    #[test]
+    #[cfg(feature = "prefill-fp16")]
+    fn blocks_that_share_expansions_cover_the_prompt_in_separate_memory() {
+        let base = Slice { buffer: 11, byte_offset: 0 };
+        for compact in [false, true] {
+            let mut plan = Plan::new(9, true).with_wide_hybrid(HALF_FULL_WIDTH);
+            if compact { plan.wide_hybrid = Some(Workspace::for_prepared(9, HALF_FULL_WIDTH, true)); }
+            for prompt in [257, 497, 500, 2049, 3000, 4097, 6145, 10_000, 10_017] {
+                for one_tail in [false, true] {
+                    plan.one_tail = one_tail;
+                    let blocks = plan.blocks(plan.full_for(prompt), 0, prompt);
+                    let mut position = 0;
+                    for block in &blocks {
+                        assert_eq!((block.positions.start, block.positions.len()), (position, block.work.n));
+                        position = block.positions.end;
+                    }
+                    assert!((1..=MIN_PADDED_TAIL).contains(&(prompt - position)), "{prompt}");
+                    for count in 1..=8 {
+                        let groups = groups(&blocks, count);
+                        assert_eq!(groups.iter().map(|group| group.len()).sum::<usize>(), blocks.len());
+                        let Some(layout) = plan.shared_layout(0, prompt, count, compact) else {
+                            assert!(groups.iter().all(|group| group.len() == 1));
+                            continue;
+                        };
+                        let mut widest = 0;
+                        for group in groups {
+                            let first = &group[0].work;
+                            let mut place = offset(base, layout.blocks);
+                            for block in &group[1..] {
+                                let (work, inputs) = block.work.beside(place, first, layout.turn);
+                                let end = place.byte_offset + block.work.beside_len(layout.turn);
+                                let own = [work.hidden, work.norm];
+                                let rest = [work.projected, work.gate, work.up, work.qkv, work.z, work.mixed, work.key,
+                                    work.value, work.alpha, work.beta, work.gates];
+                                let planes = own.iter().chain(if layout.turn == Turn::Tensor { &rest[..] } else { &[] });
+                                for &plane in planes {
+                                    let range = extent(plane, work.storage_n);
+                                    assert!(plane.slice.buffer == base.buffer && range.start >= place.byte_offset
+                                        && range.end <= inputs.map_or(end, |x| x.byte_offset), "{prompt} {count}");
+                                }
+                                assert!(!extent(work.hidden, work.storage_n).contains(&work.norm.slice.byte_offset));
+                                if layout.turn == Turn::Layer {
+                                    // What the first block keeps between layers is out of reach.
+                                    assert!(work.storage_n <= first.storage_n);
+                                    let live = extent(first.norm, first.storage_n).end;
+                                    assert!(rest.iter().all(|p| p.slice.buffer == 9 && p.slice.byte_offset >= live));
+                                }
+                                assert_eq!(work.packed.buffer, 9);
+                                // Rank weights pack while the first block still holds its mixer planes.
+                                for plane in [first.hidden, first.norm, first.qkv, first.z, first.mixed, first.key, first.value,
+                                    first.alpha, first.beta, first.gates] {
+                                    assert!(extent(plane, first.storage_n).end <= first.packed.byte_offset);
+                                }
+                                place = offset(base, end);
+                            }
+                            widest = widest.max(place.byte_offset);
+                        }
+                        assert_eq!(layout.bytes, widest);
+                    }
+                }
+            }
+        }
+        let layout = |prompt, count| Plan::new(9, true).with_wide_hybrid(HALF_FULL_WIDTH).shared_layout(0, prompt, count, false);
+        // The blocks that a resumed prompt skips need no memory.
+        let resumed = Plan::new(9, true).with_wide_hybrid(HALF_FULL_WIDTH);
+        assert!(resumed.shared_layout(8192, 10_000, 8, false).is_none());
+        assert!(resumed.shared_layout(4096, 10_000, 8, false).unwrap().bytes < resumed.shared_layout(0, 10_000, 8, false).unwrap().bytes);
+        assert!(layout(2049, 2).is_none());
+        let counts = |tight| [257, 7168, 7169, 32_000, 32_001, 89_999, 90_000, 262_144].map(|n| auto_shared_blocks(n, tight));
+        assert_eq!(counts(false), [4, 4, 4, 4, 4, 4, 8, 8]);
+        assert_eq!(counts(true), [4, 4, 3, 3, 4, 4, 6, 6]);
+        let bytes = |prompt, tight| layout(prompt, auto_shared_blocks(prompt, tight)).unwrap().bytes;
+        assert_eq!(bytes(9313, false) - bytes(9313, true), 64 << 20);
+        assert_eq!(bytes(97_452, false) - bytes(97_452, true), 128 << 20);
+        assert!((6146..=7168).all(|n| bytes(n, true) <= bytes(9313, true) + (32 << 20)));
+        assert!([2049, 3000, 10_000, 17_000, 89_999].iter()
+            .all(|&n| layout(n, auto_shared_blocks(n, false)).map_or(0, |l| l.bytes) <= 512 << 20));
+        assert_eq!(layout(4097, 2).unwrap().turn, Turn::Tensor);
+        assert_eq!(layout(10_000, 4).unwrap().turn, Turn::Layer);
+    }
 
     fn extent(plane: Plane, n: usize) -> Range<usize> {
         plane.slice.byte_offset..plane.slice.byte_offset + plane.stride * 4 * n
@@ -997,5 +1342,84 @@ mod alias_tests {
         assert!(!ffn(&w));
         w.key.slice = w.mixed.slice;
         assert!(!feed(&w));
+    }
+
+    /// Every dispatch of a prompt path, and nothing executed.
+    #[cfg(feature = "speculative")]
+    #[derive(Default)]
+    struct Trace(Vec<(Kernel, u32, u32, Vec<Slice>, Vec<u8>)>);
+    #[cfg(feature = "speculative")]
+    impl PrefillEncoder for Trace {}
+    #[cfg(feature = "speculative")]
+    impl Encoder for Trace {
+        fn dispatch(&mut self, k: Kernel, groups: u32, threads: u32, bindings: &[Slice],
+            inline: Option<(usize, &[u8])>) -> io::Result<()>
+        {
+            self.0.push((k, groups, threads, bindings.to_vec(), inline.map_or(Vec::new(), |(_, b)| b.to_vec())));
+            Ok(())
+        }
+        fn buffer_barrier(&mut self) -> io::Result<()> { Ok(()) }
+    }
+
+    #[cfg(feature = "speculative")]
+    #[test]
+    fn a_resumed_prompt_dispatches_the_rest_of_the_whole_prompt() {
+        let b = Bindings::new(&crate::test_directory::directory(), 8192, 2 * 1024 * 1024 * 1024).unwrap();
+        let plan = Plan::new(90, true).with_wide_hybrid(2048);
+        let ids: Vec<u32> = (0..6500).collect();
+        let run = |ids: &[u32], replay: Replay| {
+            let mut e = Trace::default();
+            let consumed = plan.encode_hybrid(&mut e, &b, 0, ids, None, &replay).unwrap();
+            (consumed, e.0)
+        };
+        let (consumed, whole) = run(&ids, Replay::default());
+        for skip in [2048, 4096, 6144] {
+            let (end, rest) = run(&ids, Replay { skip, copies: Vec::new() });
+            assert_eq!(end, consumed);
+            assert!(!rest.is_empty() && whole.ends_with(&rest));
+            // The skipped part is what a shorter prompt runs before its tail.
+            let (_, shorter) = run(&ids[..skip + 1], Replay::default());
+            assert_eq!(whole.len(), shorter.len() + rest.len());
+            assert!(whole.starts_with(&shorter));
+        }
+        for skip in [1024, 6500, 8192] {
+            let replay = Replay { skip, copies: Vec::new() };
+            assert!(plan.encode_hybrid(&mut Trace::default(), &b, 0, &ids, None, &replay).is_err());
+        }
+    }
+
+    #[cfg(feature = "speculative")]
+    #[test]
+    fn copies_hold_every_recurrent_range_at_the_end_of_their_block() {
+        let b = Bindings::new(&crate::test_directory::directory(), 8192, 2 * 1024 * 1024 * 1024).unwrap();
+        let plan = Plan::new(90, true).with_wide_hybrid(2048);
+        let ids: Vec<u32> = (0..6500).collect();
+        let run = |copies: Vec<(usize, Slice)>| {
+            let mut e = Trace::default();
+            plan.encode_hybrid(&mut e, &b, 0, &ids, None, &Replay { skip: 0, copies }).unwrap();
+            e.0
+        };
+        let to = Slice { buffer: 91, byte_offset: 0 };
+        let plain = run(Vec::new());
+        let copied = run(vec![(4096, to)]);
+        let copies: Vec<_> = copied.iter().filter(|d| d.0 == Kernel::SpecCopy).collect();
+        assert_eq!(copies.len(), 48);
+        assert_eq!(copied.iter().filter(|d| d.0 != Kernel::SpecCopy).cloned().collect::<Vec<_>>(), plain);
+        // Each layer copies right after its own state update in the block that
+        // ends there, so a block that runs beside it cannot have changed it.
+        let steps: Vec<_> = copied.iter().enumerate().filter(|(_, d)| d.0 == Kernel::PrefillDeltaStep).collect();
+        for (i, pair) in copies.chunks(2).enumerate() {
+            let (at, step) = steps[24 + i];
+            assert_eq!([&copied[at + 1], &copied[at + 2]], [pair[0], pair[1]]);
+            assert_eq!(step.3[2], pair[1].3[0]);
+        }
+        let mut end = 0;
+        for (d, range) in copies.iter().zip(b.workspace.reset_ranges()) {
+            assert_eq!((d.3[0], d.3[1].buffer), (range.start, 91));
+            assert!(d.3[1].byte_offset >= end);
+            assert_eq!(u32::from_le_bytes(d.4[..].try_into().unwrap()) as usize * 16, range.byte_len);
+            end = d.3[1].byte_offset + range.byte_len;
+        }
+        assert_eq!(end, recurrent_copy_bytes(&b));
     }
 }
