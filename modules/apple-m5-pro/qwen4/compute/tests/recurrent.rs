@@ -458,6 +458,7 @@ mod device {
     use super::*;
     use lwie_qwen4_metal::metal::Device;
     use lwie_qwen4_metal::recurrent::{Memory, Recurrent, Weights};
+    use lwie_qwen4_metal::signals::Signals;
 
     /// Random weights and rows of the sizes of the model.
     fn synthetic(tokens: usize) -> (Block, Inputs) {
@@ -483,6 +484,10 @@ mod device {
         kernel: &'a Recurrent,
         weights: &'a Weights,
         memory: Memory,
+        /// For a kernel that runs beside its products. Here they have ended before.
+        signals: Option<&'a Signals>,
+        /// Whether a step that stores the state runs as the two of `Step::split`.
+        split: bool,
     }
 
     impl Machine for Kernel<'_> {
@@ -493,9 +498,21 @@ mod device {
             let (projected, gates) = (of(&inputs.projected), of(&inputs.gates));
             let output = self.device.buffer(rows.max(1) * Recurrent::OUTPUT_BYTES).unwrap();
             let mut command = self.device.command().unwrap();
-            self.kernel.encode(
-                &mut command, step, &self.memory, 0, self.weights, &projected.whole(), &gates.whole(), &output.whole(),
-            );
+            let mut encode = |step: &Step| {
+                let rows = [&projected.whole(), &gates.whole(), &output.whole()];
+                match self.signals {
+                    Some(signals) => self.kernel.encode_beside(&mut command, step, &self.memory, 0, self.weights, rows, signals),
+                    None => self.kernel.encode(&mut command, step, &self.memory, 0, self.weights, rows[0], rows[1], rows[2]),
+                }
+                command.barrier();
+            };
+            match step.split().filter(|_| self.split) {
+                Some((settle, rest)) => {
+                    encode(&settle);
+                    encode(&rest);
+                }
+                None => encode(step),
+            }
             command.commit().wait().unwrap();
             // SAFETY: the only command that uses the output has ended.
             unsafe { output.whole().read(0, rows * 4096) }
@@ -521,11 +538,28 @@ mod device {
         let weights = weights(&device, &block);
         let tokens: Vec<_> = (0..24).collect();
         let (expected, expected_state) = plain(&block, &mut Emulation::new(&block), &inputs, &tokens);
+        let signals = Signals::new(&device).unwrap();
+        for (kernel, signals, split) in [
+            (Recurrent::beside(&device).unwrap(), Some(&signals), false), (Recurrent::new(&device).unwrap(), None, true),
+        ] {
+            let machine = || {
+                let memory = Memory::new(&device, 1).unwrap();
+                Box::new(Kernel { device: &device, kernel: &kernel, weights: &weights, memory, signals, split }) as Box<dyn Machine + '_>
+            };
+            // The bits of the kernel that the others are compared with.
+            let usual = Recurrent::new(&device).unwrap();
+            let memory = Memory::new(&device, 1).unwrap();
+            let mut usual = Kernel { device: &device, kernel: &usual, weights: &weights, memory, signals: None, split: false };
+            let found = plain(&block, &mut *machine(), &inputs, &tokens);
+            let wanted = plain(&block, &mut usual, &inputs, &tokens);
+            assert!(bits(&found.0.concat()) == bits(&wanted.0.concat()) && bits(&found.1) == bits(&wanted.1));
+            trees_equal_plain_steps(&block, &inputs, machine, 3);
+        }
         for (simd_groups, macros) in [(8, &[][..]), (4, &[]), (16, &[]), (8, &[("APPLY", 1)]), (8, &[("LIBRARY", 1)])] {
             let kernel = Recurrent::compile(&device, simd_groups, macros).unwrap();
             let machine = || {
                 let memory = Memory::new(&device, 1).unwrap();
-                Box::new(Kernel { device: &device, kernel: &kernel, weights: &weights, memory }) as Box<dyn Machine + '_>
+                Box::new(Kernel { device: &device, kernel: &kernel, weights: &weights, memory, signals: None, split: false }) as Box<dyn Machine + '_>
             };
             let (outputs, state) = plain(&block, &mut *machine(), &inputs, &tokens);
             close(&outputs.concat(), &expected.concat());

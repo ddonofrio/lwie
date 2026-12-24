@@ -1,8 +1,9 @@
-use crate::chain::{Chain, Count, Cut};
+use crate::chain::{Chain, Count, Cut, EarlyCut};
 use lwie_qwen4_metal::check::difference;
 use lwie_qwen4_metal::decode::Format;
 use lwie_qwen4_metal::dense::{Layout, Part, Weights};
 use lwie_qwen4_metal::dense_product::{matrices, prepare, Choice, Shape, MOST_ROWS};
+use lwie_qwen4_metal::early_mix::Cut as Tiles;
 use lwie_qwen4_metal::files::ModelFiles;
 use lwie_qwen4_metal::gguf;
 use lwie_qwen4_metal::metal::{footprint, Buffer, Command, Device, Pipeline, HARDWARE};
@@ -212,15 +213,68 @@ fn chain(clock: &mut Clock, chain: &Chain, rounds: usize) -> Result<(), Box<dyn 
     Ok(())
 }
 
+/// Lanes for one and two rows, and matrix units from four.
+const fn tiles(rows: usize, columns: usize, lanes: Choice, units: Choice) -> Tiles {
+    Tiles { columns, choice: if rows <= 2 { lanes } else { units } }
+}
+
+/// The cuts that `early` compares, the one of the module first.
+const EARLY: [(&str, EarlyCut); 6] = [
+    ("256", Tiles::new),
+    ("128", |rows| tiles(rows, 128, Choice::lanes(4, 4), Choice::units(4, 4))),
+    ("512", |rows| tiles(rows, 512, Choice::lanes(4, 4), Choice::units(4, 4))),
+    ("256-wide", |rows| tiles(rows, 256, Choice::lanes(8, 8), Choice::units(8, 8))),
+    ("512-wide", |rows| tiles(rows, 512, Choice::lanes(8, 16), Choice::units(16, 16))),
+    ("256-spread", |rows| tiles(rows, 256, Choice::lanes(8, 8).spread(), Choice::units(8, 4))),
+];
+
+/// Mixes that start beside the product before them, against the fused chain. Each
+/// also runs after a wait, which tells what its cut costs without the overlap.
+fn early(clock: &mut Clock, chain: &Chain, rounds: usize) -> Result<(), Box<dyn Error>> {
+    let mut arms = vec![("fused".to_owned(), Cut::Fused, true), ("again".to_owned(), Cut::Fused, true), ("free".to_owned(), Cut::Fused, false)];
+    for (cut, (name, _)) in EARLY.iter().enumerate() {
+        arms.push((format!("{name} beside"), Cut::Early { cut, beside: true }, true));
+        arms.push((format!("{name} after"), Cut::Early { cut, beside: false }, true));
+    }
+    for rows in ROWS {
+        let mut rows_of = |cut| -> io::Result<_> {
+            // SAFETY: every earlier command has ended.
+            unsafe { chain.reset() };
+            clock.command(|command| { chain.encode(command, cut, true, rows); })?;
+            // SAFETY: as above.
+            Ok(unsafe { chain.mixed(rows) })
+        };
+        let expected = rows_of(Cut::Fused)?;
+        for (name, cut, _) in &arms[3..] {
+            let error = difference(&expected, &rows_of(*cut)?);
+            println!("# {rows} rows, {name} against fused: rms {:.1e}, largest {:.1e}", error.mean, error.largest);
+        }
+    }
+    println!("rows\tarm\tdispatches\tlinks\tms\tleast\tmost\tagainst_fused\tleast\tmost");
+    for rows in ROWS {
+        let mut counts = vec![Count { dispatches: 0, links: 0 }; arms.len()];
+        let times = clock.rounds(arms.len(), rounds, |arm, command| {
+            // SAFETY: the clock waits for a command before it encodes the next.
+            unsafe { chain.reset() };
+            counts[arm] = chain.encode(command, arms[arm].1, arms[arm].2, rows);
+        })?;
+        for ((arm, count), own) in arms.iter().zip(counts).zip(&times) {
+            println!("{rows}\t{}\t{}\t{}\t{}", arm.0, count.dispatches, count.links, summary(own, &times[0]));
+        }
+    }
+    println!("# {} passes gave up a wait", chain.lost());
+    Ok(())
+}
+
 pub fn main() -> Result<(), Box<dyn Error>> {
     let arguments: Vec<_> = std::env::args().skip(1).collect();
     let (path, mode, rounds) = match arguments.as_slice() {
         [path, mode] => (path, mode.as_str(), None),
         [path, mode, rounds] => (path, mode.as_str(), Some(rounds.parse::<usize>()?)),
-        _ => return Err("Pass the first file of the model, a mode and optionally the rounds. Modes: mixes, chain".into()),
+        _ => return Err("Pass the first file of the model, a mode and optionally the rounds. Modes: mixes, chain, early".into()),
     };
-    if !matches!(mode, "mixes" | "chain") || rounds == Some(0) {
-        return Err("The modes are mixes and chain, with at least one round".into());
+    if !matches!(mode, "mixes" | "chain" | "early") || rounds == Some(0) {
+        return Err("The modes are mixes, chain and early, with at least one round".into());
     }
     let directory = gguf::open(Path::new(path))?;
     let model = qwen4::bind(&directory)?;
@@ -253,7 +307,10 @@ pub fn main() -> Result<(), Box<dyn Error>> {
         debug_assert!(own.iter().all(|mix| mix.up_shape.format == Format::Q6_K));
         mixes(&mut clock, &own, &start, rounds.unwrap_or(8))?;
     } else {
-        chain(&mut clock, &Chain::new(&device, &weights, &model.trunk, start)?, rounds.unwrap_or(12))?;
+        let cuts = if mode == "early" { EARLY.map(|(_, cut)| cut).to_vec() } else { Vec::new() };
+        let chains = Chain::new(&device, &weights, &model.trunk, start, &cuts)?;
+        let run = if mode == "early" { early } else { chain };
+        run(&mut clock, &chains, rounds.unwrap_or(12))?;
     }
     println!("# footprint {}", footprint()?);
     Ok(())

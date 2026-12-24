@@ -2,10 +2,13 @@
 
 use lwie_qwen4_metal::dense::Weights;
 use lwie_qwen4_metal::dense_product::{DenseProducts, Rows, Shape, MOST_ROWS};
+use lwie_qwen4_metal::early_mix::{Cut as Tiles, EarlyMix};
 use lwie_qwen4_metal::gguf::Tensor;
 use lwie_qwen4_metal::metal::{Command, Device, Pipeline, View};
 use lwie_qwen4_metal::qwen4::{Mix, Mixer, Trunk, STREAMS, STREAM_WIDTH, WIDTH};
+use lwie_qwen4_metal::signals::Signals;
 use lwie_qwen4_metal::stream_mix::{MixWeights, Norm, Scratch, StreamMixes};
+use std::cell::Cell;
 use std::io;
 
 const PARTS: &str = include_str!("parts.metal");
@@ -29,7 +32,14 @@ pub enum Cut {
     Splash,
     /// Adds, norms, activations, gates and products apart.
     Split,
+    /// `Fused` with a mix that takes the streams tile by tile, one of those that
+    /// `Chain::new` got. It starts beside the product that adds into the streams,
+    /// or after it.
+    Early { cut: usize, beside: bool },
 }
+
+/// How many rows a pass has, to how the early mix cuts it.
+pub type EarlyCut = fn(usize) -> Tiles;
 
 /// A matrix of the model, ready to bind.
 struct Matrix {
@@ -80,6 +90,12 @@ pub struct Chain {
     mixes: StreamMixes,
     once: StreamMixes,
     normed: StreamMixes,
+    /// Products that count their outputs, for the early mixes.
+    counted: DenseProducts,
+    early: Vec<EarlyMix>,
+    signals: Signals,
+    /// Passes in which an early mix gave up its wait.
+    lost: Cell<usize>,
     parts: Parts,
     memory: Memory,
     /// The streams that each pass starts from.
@@ -97,6 +113,8 @@ struct Pass<'a> {
     links: usize,
     /// An output that the next norm adds.
     branch: bool,
+    /// Whether the last product still adds into the streams.
+    adding: bool,
 }
 
 /// What a pass encoded.
@@ -108,7 +126,7 @@ pub struct Count {
 }
 
 impl Chain {
-    pub fn new(device: &Device, weights: &Weights, trunk: &Trunk<'_>, start: Vec<f32>) -> io::Result<Self> {
+    pub fn new(device: &Device, weights: &Weights, trunk: &Trunk<'_>, start: Vec<f32>, early: &[EarlyCut]) -> io::Result<Self> {
         let matrix = |tensor: &Tensor| io::Result::Ok(Matrix { shape: Shape::of(tensor), view: weights.view(tensor)?.clone() });
         let blocks = trunk.layers.iter().map(|layer| {
             let (inputs, steps, output) = match &layer.mixer {
@@ -146,6 +164,10 @@ impl Chain {
             blocks,
             output_mix: MixWeights::new(weights, &trunk.output_mix)?,
             products: DenseProducts::new(device, &shapes)?,
+            counted: DenseProducts::counted(device, &shapes.iter().copied().filter(|(_, add)| *add).collect::<Vec<_>>())?,
+            early: early.iter().map(|cut| EarlyMix::with(device, cut)).collect::<io::Result<_>>()?,
+            signals: Signals::new(device)?,
+            lost: Cell::new(0),
             // The machine is the one that the choices are for.
             mixes: StreamMixes::with(device, |half, norm, rows| half.choice(norm, rows), |_| Norm::Each)?,
             once: StreamMixes::with(device, |half, norm, rows| half.choice(norm, rows), |_| Norm::Once)?,
@@ -168,9 +190,11 @@ impl Chain {
     }
 
     /// Encodes the 40 blocks and the output mix. Without `waits` the dispatches
-    /// may run at once, and their results mean nothing.
+    /// may run at once, and their results mean nothing. The passes before have ended.
     pub fn encode(&self, command: &mut Command, cut: Cut, waits: bool, rows: usize) -> Count {
-        let mut pass = Pass { chain: self, command, cut, waits, rows, dispatches: 0, links: 0, branch: false };
+        let mut pass = Pass { chain: self, command, cut, waits, rows, dispatches: 0, links: 0, branch: false, adding: false };
+        self.lost.set(self.lost.get() + usize::from(self.signals.lost()));
+        self.signals.reset();
         for block in &self.blocks {
             pass.block(block);
         }
@@ -185,6 +209,11 @@ impl Chain {
     pub unsafe fn reset(&self) {
         // SAFETY: the caller leaves the streams to this call.
         unsafe { self.memory.streams.write(0, &self.start) }
+    }
+
+    /// Passes before the last one whose results are wrong because a wait was given up.
+    pub fn lost(&self) -> usize {
+        self.lost.get()
     }
 
     /// The row that the output mix of the last pass gave.
@@ -222,6 +251,16 @@ impl<'a> Pass<'a> {
     fn mix(&mut self, mix: &MixWeights) {
         let (chain, rows) = (self.chain, self.rows);
         let Memory { streams, normed, low_product, gates, mixed, branch, scratch, .. } = &chain.memory;
+        if let Cut::Early { cut, beside } = self.cut {
+            if !(beside && std::mem::take(&mut self.adding)) {
+                self.link();
+            }
+            chain.early[cut].encode(self.command, mix, streams, scratch, &chain.signals, rows);
+            self.link_after_product();
+            chain.mixes.encode_up(self.command, mix, streams, scratch, mixed, rows);
+            self.dispatches += 1;
+            return;
+        }
         self.link();
         if let Cut::Fused | Cut::Once = self.cut {
             let mixes = if self.cut == Cut::Once { &chain.once } else { &chain.mixes };
@@ -264,6 +303,14 @@ impl<'a> Pass<'a> {
         let chain = self.chain;
         let Memory { streams, branch, scratch, .. } = &chain.memory;
         self.link();
+        if let Cut::Early { .. } = self.cut {
+            let input = Rows { view: input, stride: matrix.shape.inputs };
+            let counts = chain.signals.streams.expect(matrix.shape.outputs);
+            chain.counted.encode_add_counted(self.command, matrix.shape, &matrix.view, input, streams, &scratch.weights, counts, self.rows);
+            self.dispatches += 1;
+            self.adding = true;
+            return;
+        }
         if let Cut::Fused | Cut::Once = self.cut {
             let input = Rows { view: input, stride: matrix.shape.inputs };
             chain.products.encode_add(self.command, matrix.shape, &matrix.view, input, streams, &scratch.weights, self.rows);

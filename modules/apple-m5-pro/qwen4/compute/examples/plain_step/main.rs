@@ -4,12 +4,13 @@
 //!     cargo run --release --example plain_step -- MODEL generate SEQUENCES COUNT [--seed N]
 //!     cargo run --release --example plain_step -- MODEL time SEQUENCES [--line 0] [--other 2] [--from 850] [--steps 200] [--rounds 3]
 //!     cargo run --release --example plain_step -- MODEL waits SEQUENCES [--line 0] [--from 850] [--steps 200]
+//!     cargo run --release --example plain_step -- MODEL tails SEQUENCES [--line 0] [--from 850] [--steps 200] [--rounds 3]
 //!
 //! MODEL is the first file of the model, and SEQUENCES has a line of token IDs for
 //! each text. `score` writes a new folder that `benchmarks/fidelity.py` reads, and
 //! compares its rows with the ones that the example `reference` wrote. `generate`
 //! continues each line, with the best token or with the launch's sampler and a
-//! seed. `time` and `waits` print a table. `../../DEVELOPMENT.md` explains its columns.
+//! seed. `time`, `waits` and `tails` print a table. `../../DEVELOPMENT.md` explains its columns.
 
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 mod score;
@@ -55,7 +56,7 @@ mod run {
     pub fn main() -> Result<(), Box<dyn Error>> {
         let arguments: Vec<_> = std::env::args().skip(1).collect();
         let [path, mode, sequences, rest @ ..] = arguments.as_slice() else {
-            return Err("Pass the first file of the model, `score`, `generate`, `time` or `waits`, and a file of sequences".into());
+            return Err("Pass the first file of the model, `score`, `generate`, `time`, `waits` or `tails`, and a file of sequences".into());
         };
         let texts = fs::read_to_string(sequences)?.lines()
             .map(|line| line.split_whitespace().map(str::parse).collect())
@@ -72,6 +73,7 @@ mod run {
         if mode == "waits" {
             settings.experts.scratches = 2 * LAYERS;
         }
+        settings.overlap = mode == "tails";
         let mut engine = Engine::load(Model::load(directory, plan)?, CONTEXT, settings)?;
         eprintln!(
             "Loaded in {:.1} s: {} expert slots, {:?}{}", start.elapsed().as_secs_f64(), engine.slots(), engine.experts().mechanism(),
@@ -82,6 +84,7 @@ mod run {
             "generate" => generate(&mut engine, &texts, rest)?,
             "time" => time::run(&mut engine, &texts, rest)?,
             "waits" => time::waits(&mut engine, &texts, rest)?,
+            "tails" => time::tails(&mut engine, &texts, rest)?,
             _ => return Err(format!("Unknown mode {mode}").into()),
         }
         eprintln!("Footprint {} bytes. {:?}", footprint()?, engine.counters());

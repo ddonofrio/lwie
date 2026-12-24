@@ -2,6 +2,7 @@
 
 use lwie_qwen4_metal::decode::Format;
 use lwie_qwen4_metal::dense_product::{row_class, Choice, Shape};
+use lwie_qwen4_metal::early_mix::Cut;
 use lwie_qwen4_metal::stream_mix::{Half, Norm};
 
 const DOWN: Shape = Shape { format: Format::Q8_0, inputs: 8192, outputs: 260 };
@@ -21,6 +22,19 @@ fn every_mix_of_the_trunk_has_a_valid_choice() {
             }
         }
     }
+}
+
+#[test]
+fn every_first_half_has_a_valid_cut() {
+    for rows in [1, 2, 4, 8, 16] {
+        for outputs in [256, 260] {
+            assert!(Cut::new(rows).valid(Shape { outputs, ..DOWN }, rows));
+        }
+    }
+    let cut = Cut::new(1);
+    assert!(!Cut { columns: 64, ..cut }.valid(DOWN, 1) && !Cut { choice: Choice::lanes(4, 2), ..cut }.valid(DOWN, 1));
+    // A stream of a tile has fewer runs than parts.
+    assert!(!Cut { columns: 128, choice: Choice::lanes(8, 16) }.valid(DOWN, 1));
 }
 
 #[test]
@@ -46,7 +60,9 @@ mod device {
     use lwie_qwen4_metal::check::Report;
     use lwie_qwen4_metal::decode::Format;
     use lwie_qwen4_metal::dense_product::{arrange::arrange, Choice, Shape};
-    use lwie_qwen4_metal::metal::{Device, HARDWARE};
+    use lwie_qwen4_metal::early_mix::{Cut, EarlyMix};
+    use lwie_qwen4_metal::metal::{Command, Device, View, HARDWARE};
+    use lwie_qwen4_metal::signals::Signals;
     use lwie_qwen4_metal::stream_mix::{Half, MixWeights, Norm, Scratch, StreamMixes};
 
     /// Values between -1 and 1.
@@ -105,9 +121,16 @@ mod device {
         half.choice(norm, rows.max(4))
     }
 
+    /// A first half: the mix, the streams and the rows.
+    type Down<'a> = &'a dyn Fn(&mut Command, &MixWeights, &View, &Scratch, usize);
+
+    fn run(kernels: &StreamMixes, device: &Device, passes: &[usize], rounded: bool) -> Report {
+        run_after(&|command, mix, streams, scratch, rows| kernels.encode_down(command, mix, streams, scratch, rows), kernels, device, passes, rounded)
+    }
+
     /// Compares passes of several sizes and reports the kernels in registers or
     /// in the matrix units.
-    fn run(kernels: &StreamMixes, device: &Device, passes: &[usize], rounded: bool) -> Report {
+    fn run_after(down_half: Down<'_>, kernels: &StreamMixes, device: &Device, passes: &[usize], rounded: bool) -> Report {
         let mut report = Report::default();
         for (down_shape, up_shape) in [(DOWN, UP), (Shape { outputs: 256, ..DOWN }, Shape { format: Format::Q8_0, ..UP })] {
             let ((down, down_weights), (up, up_weights)) = (matrix(down_shape), matrix(up_shape));
@@ -129,7 +152,7 @@ mod device {
             for &rows in passes {
                 let (scratch, output) = (Scratch::new(device).unwrap(), device.buffer(16 * 2048 * 4).unwrap().whole());
                 let mut command = device.command().unwrap();
-                kernels.encode_down(&mut command, &mix, &stored, &scratch, rows);
+                down_half(&mut command, &mix, &stored, &scratch, rows);
                 command.barrier();
                 kernels.encode_up(&mut command, &mix, &stored, &scratch, &output, rows);
                 command.commit().wait().unwrap();
@@ -176,5 +199,46 @@ mod device {
             let report = run(&StreamMixes::with(&device, units, |_| norm).unwrap(), &device, &[1, 3, 8, 11, 16], true);
             assert!(report.passed(), "{norm:?}\n{report}");
         }
+    }
+
+    /// The streams are complete here, so no count has to come.
+    #[test]
+    fn an_early_mix_equals_the_scalar_one_for_every_cut() {
+        let device = Device::open().unwrap();
+        let signals = Signals::new(&device).unwrap();
+        let kernels = StreamMixes::with(&device, |half, _, _| half.in_registers(), |_| Norm::Each).unwrap();
+        let mut cuts = vec![
+            Cut { columns: 256, choice: Choice::lanes(4, 4) }, Cut { columns: 128, choice: Choice::lanes(4, 4) },
+            Cut { columns: 512, choice: Choice::lanes(8, 16).ahead(1) }, Cut { columns: 256, choice: Choice::lanes(8, 8).spread() },
+        ];
+        if device.name() == HARDWARE {
+            cuts.extend([
+                Cut { columns: 256, choice: Choice::units(4, 4) }, Cut { columns: 512, choice: Choice::units(16, 16) },
+                Cut { columns: 256, choice: Choice::units(8, 4) },
+            ]);
+        }
+        for cut in cuts {
+            let early = EarlyMix::with(&device, |_| cut).unwrap();
+            let first = |command: &mut Command, mix: &MixWeights, streams: &View, scratch: &Scratch, rows| {
+                early.encode(command, mix, streams, scratch, &signals, rows);
+            };
+            let report = run_after(&first, &kernels, &device, &[1, 3, 16], cut.choice.matrix);
+            assert!(report.passed(), "{cut:?}\n{report}");
+        }
+        assert!(!signals.lost());
+    }
+
+    /// Nothing counts, so every group gives up.
+    #[test]
+    fn a_count_that_does_not_come_loses_the_pass() {
+        let device = Device::open().unwrap();
+        let signals = Signals::new(&device).unwrap();
+        let kernels = StreamMixes::with(&device, |half, _, _| half.in_registers(), |_| Norm::Each).unwrap();
+        let early = EarlyMix::new(&device).unwrap();
+        signals.streams.expect(2048);
+        run_after(&|command, mix, streams, scratch, rows| early.encode(command, mix, streams, scratch, &signals, rows), &kernels, &device, &[1], false);
+        assert!(signals.lost());
+        signals.reset();
+        assert!(!signals.lost() && signals.streams.wanted() == 0);
     }
 }

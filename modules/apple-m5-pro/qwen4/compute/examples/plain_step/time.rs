@@ -1,5 +1,5 @@
 use super::run::number;
-use lwie_qwen4_metal::engine::{Engine, Form, Part, Replay, Stepped};
+use lwie_qwen4_metal::engine::{Engine, Form, Part, Replay, Stepped, Wait};
 use lwie_qwen4_metal::metal::Times;
 use std::collections::BTreeMap;
 use std::error::Error;
@@ -7,6 +7,8 @@ use std::io;
 
 /// Tokens of the text that the case `repeated` goes on with, again and again.
 const CYCLE: usize = 4;
+
+const COLUMNS: &str = "case\tround\tarm\ttotal\tdevice\tempty\tencode\tfetch\treads\twaits\ttotal mean\tless total\tless device\trepeated";
 
 /// The milliseconds of a step.
 struct Sample {
@@ -19,6 +21,8 @@ struct Sample {
     fetch: f64,
     reads: f64,
     waits: f64,
+    /// Whether the step ran twice.
+    repeated: bool,
 }
 
 impl Sample {
@@ -34,6 +38,7 @@ impl Sample {
             fetch: stepped.fetch.as_secs_f64() * 1e3,
             reads: stepped.reads as f64,
             waits: stepped.waits as f64,
+            repeated: stepped.repeated,
         }
     }
 }
@@ -89,10 +94,10 @@ impl Turns {
             let of = |part: fn(&Sample) -> f64| median(own.iter().map(part).collect());
             let less = |part: fn(&Sample) -> f64| median(samples[0].iter().zip(own).map(|(one, own)| part(one) - part(own)).collect());
             println!(
-                "{case}\t{round}\t{name}\t{:.3}\t{:.3}\t{:.3}\t{:.3}\t{:.3}\t{:.2}\t{:.2}\t{:.3}\t{:.3}\t{:.3}",
+                "{case}\t{round}\t{name}\t{:.3}\t{:.3}\t{:.3}\t{:.3}\t{:.3}\t{:.2}\t{:.2}\t{:.3}\t{:.3}\t{:.3}\t{}",
                 of(|one| one.total), of(|one| one.device), of(|one| one.empty), of(|one| one.encode), of(|one| one.fetch),
                 mean(own.iter().map(|one| one.reads)), mean(own.iter().map(|one| one.waits)), mean(own.iter().map(|one| one.total)),
-                less(|one| one.total), less(|one| one.device),
+                less(|one| one.total), less(|one| one.device), own.iter().filter(|one| one.repeated).count(),
             );
         }
     }
@@ -122,16 +127,18 @@ fn cases(texts: &[Vec<u32>], line: usize, arguments: &[String]) -> Result<Cases,
 pub fn waits(engine: &mut Engine, texts: &[Vec<u32>], arguments: &[String]) -> Result<(), Box<dyn Error>> {
     let Cases { steps, repeated: text, .. } = cases(texts, number(arguments, "--line", 0)?, arguments)?;
     let whole = Replay { waits: true, without: None, passes: true, rest: true };
-    let arms = [
-        ("whole", whole),
-        ("again", whole),
-        ("whole-free", Replay { waits: false, ..whole }),
-        ("without-passes", Replay { passes: false, ..whole }),
-        ("passes", Replay { rest: false, ..whole }),
-        ("passes-free", Replay { waits: false, rest: false, ..whole }),
+    let mut arms = vec![
+        ("whole".to_owned(), whole),
+        ("again".to_owned(), whole),
+        ("whole-free".to_owned(), Replay { waits: false, ..whole }),
+        ("without-passes".to_owned(), Replay { passes: false, ..whole }),
+        ("passes".to_owned(), Replay { rest: false, ..whole }),
+        ("passes-free".to_owned(), Replay { waits: false, rest: false, ..whole }),
     ];
+    // One kind of wait left out at a time.
+    arms.extend(Wait::ALL.map(|wait| (format!("without-{wait:?}"), Replay { without: Some(wait), ..whole })));
     let (mut session, mut spare) = (engine.session()?, engine.session()?);
-    let (mut own, mut times, mut counts) = (Vec::new(), vec![Vec::new(); arms.len()], [(0, 0); 6]);
+    let (mut own, mut times, mut counts) = (Vec::new(), vec![Vec::new(); arms.len()], vec![(0, 0); arms.len()]);
     for (index, &token) in text.iter().enumerate() {
         let stepped = engine.step(&mut session, token)?;
         if index + steps < text.len() || stepped.reads > 0 || stepped.times.len() != 1 {
@@ -175,7 +182,7 @@ pub fn run(engine: &mut Engine, texts: &[Vec<u32>], arguments: &[String]) -> Res
     };
     // A session keeps the patience of its start.
     let states = Turns { arms: vec![("one-state", best), ("again-state", best), ("state-every-step", Form { patience: 0, ..best })], by_step: false };
-    println!("case\tround\tarm\ttotal\tdevice\tempty\tencode\tfetch\treads\twaits\ttotal mean\tless total\tless device");
+    println!("{COLUMNS}");
     for (case, text) in [("repeated", &repeated), ("text", &text), ("other", &other)] {
         // Brings the store to the state that every reading starts from.
         let last = read(engine, text, steps, |_| best)?.pop().expect("a reading has a step");
@@ -188,6 +195,47 @@ pub fn run(engine: &mut Engine, texts: &[Vec<u32>], arguments: &[String]) -> Res
             }
         }
         parts(engine, case, text, steps)?;
+    }
+    engine.form = best;
+    Ok(())
+}
+
+/// Times the forms in which a dispatch starts beside the one before it. The
+/// engine needs `Settings::overlap`.
+pub fn tails(engine: &mut Engine, texts: &[Vec<u32>], arguments: &[String]) -> Result<(), Box<dyn Error>> {
+    let rounds = number(arguments, "--rounds", 3)?;
+    let Cases { steps, text, repeated } = cases(texts, number(arguments, "--line", 0)?, arguments)?;
+    let best = Form::default();
+    let forms = Turns {
+        arms: vec![
+            ("one", best),
+            ("again", best),
+            ("early-mix", Form { early_mix: true, ..best }),
+            ("early-state", Form { early_state: true, ..best }),
+            ("both", Form { early_mix: true, early_state: true, ..best }),
+            ("settle-beside", Form { settle_beside: true, ..best }),
+            ("all", Form { early_mix: true, early_state: true, settle_beside: true, ..best }),
+        ],
+        by_step: true,
+    };
+    let eager = Form { patience: 0, ..best };
+    let states = Turns {
+        arms: vec![
+            ("one-state", best), ("again-state", best), ("state-every-step", eager),
+            ("state-every-step-beside", Form { settle_beside: true, ..eager }),
+        ],
+        by_step: false,
+    };
+    println!("{COLUMNS}");
+    for (case, text) in [("repeated", &repeated), ("text", &text)] {
+        // Brings the store to the state that every reading starts from.
+        read(engine, text, steps, |_| best)?;
+        for round in 0..rounds {
+            forms.print(case, round, &forms.round(engine, text, steps, round)?);
+            if case == "repeated" {
+                states.print(case, round, &states.round(engine, text, steps, round)?);
+            }
+        }
     }
     engine.form = best;
     Ok(())
