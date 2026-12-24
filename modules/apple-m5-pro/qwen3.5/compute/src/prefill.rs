@@ -114,6 +114,8 @@ thread_local! {
     /// The (first position, count) of every catch-up handed to a head, in
     /// encoding order: blocks here, serial steps in `native_model`.
     pub(crate) static FED: std::cell::RefCell<Vec<(usize, usize)>> = const { std::cell::RefCell::new(Vec::new()) };
+    /// Where blocks keep the final normalized hidden state of every position that they hand to a head.
+    pub(crate) static KEPT_ROWS: std::cell::Cell<Option<Slice>> = const { std::cell::Cell::new(None) };
 }
 
 /// Without the `mtp` feature no block feeds a head: the type has no value,
@@ -673,6 +675,12 @@ impl Workspace {
         if local+self.n>head.capacity { return Err(unsupported()); }
         #[cfg(test)]
         FED.with(|f| f.borrow_mut().push((start,self.n)));
+        #[cfg(test)]
+        if let Some(to) = KEPT_ROWS.get() {
+            let words = (self.n * HIDDEN / 4) as u32;
+            e.dispatch(Kernel::SpecCopy, words.div_ceil(256), 256, &[self.norm.slice, offset(to, start * HIDDEN * 4)],
+                Some((2, &words.to_le_bytes())))?;
+        }
         self.embed(e,b.embedding,tokens,None)?;
         // The FFN is done. Its gate holds the concatenation until eh_proj
         // consumes it, before the head can reuse the mixer planes.

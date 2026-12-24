@@ -107,7 +107,7 @@ do
 done
 ```
 
-A check sets the width of a block with `set_prefill_width`. The last one compares the prediction head's cache after a blocked prompt with the one of plain steps. Where a row is more than 5% of the largest value away, it processes a prompt that ends there, so that plain steps write the same row after the same prompt route, and requires that those two agree.
+A check sets the width of a block with `set_prefill_width`. The last one compares the prediction head's cache after a blocked prompt with the one of plain steps. With FP16 operands above 256 IDs it also lets plain steps of the head write its cache from the hidden rows that the blocks gave it, and requires that every row agrees within 5% of the largest value.
 
 ## Measure shared weight expansions
 

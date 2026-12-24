@@ -1902,6 +1902,25 @@ mod prefill_feed_check {
          read(work.pending, WIDTH_BYTES))
     }
 
+    /// The head's K and V slots of `tokens` as its plain steps write them, each from the row of the position before.
+    fn steps_from(model: &NativeModel, head: &mut MtpHead, tokens: &[u32], hidden: *const c_void) -> (Vec<u8>, Vec<u8>) {
+        let mut handles = head.handles(model);
+        let base = model.handles.len();
+        let rows = Slice { buffer: handles.len(), byte_offset: 0 };
+        handles.push(hidden);
+        for start in (1..tokens.len()).step_by(256) {
+            let part = &tokens[start..tokens.len().min(start + 256)];
+            let command = Pending::begin(&model.queue).unwrap();
+            {
+                let mut e = unsafe { MetalEncoder::new(command.encoder.0, &model.pipelines, &handles).unwrap() };
+                head.encode_catch_up(&mut e, &model.bindings, base, start, part, MtpHead::at(rows, (start - 1) * WIDTH_BYTES), WIDTH_BYTES).unwrap();
+            }
+            command.finish().unwrap();
+        }
+        let state = head_state(head, tokens.len());
+        (state.0, state.1)
+    }
+
     fn spoil(head: &mut MtpHead) {
         let work = *head.plan.work();
         for cache in [work.key_cache, work.value_cache] {
@@ -1987,6 +2006,8 @@ mod prefill_feed_check {
         model.enable_speculation().unwrap();
         let mut head = MtpHead::load(&model, env::var_os("LWIE_MTP_GGUF").expect("point at the MTP GGUF")).unwrap();
         head.set_variants(&["high:131072".parse().unwrap()]).unwrap();
+        let kept_rows = super::super::object(unsafe { super::super::lwie_metal_shared_buffer(model.device.0, longest * WIDTH_BYTES) },
+            "Could not allocate the hidden rows of a check").unwrap();
         let mut failures = Vec::new();
         for &len in &lengths {
             let prompt = &python[..len];
@@ -2008,7 +2029,12 @@ mod prefill_feed_check {
             println!("FEED len={len} mode=Serial first={} head={:?} passes={}", serial.0, serial.5.head, serial.5.total());
             for mode in [Mode::Blocked, Mode::Hybrid, Mode::Fp16] {
                 let empty = run(&mut model, &mut head, mode, PrefillHead::Empty);
+                let kept_rows = (mode == Mode::Fp16).then_some(kept_rows.0);
+                super::super::hybrid::KEPT_ROWS_BUFFER.set(kept_rows);
                 let fed = run(&mut model, &mut head, mode, PrefillHead::Feed);
+                super::super::hybrid::KEPT_ROWS_BUFFER.set(None);
+                // Short prompts take another route, which keeps none.
+                let kept = crate::prefill::KEPT_ROWS.take().is_some();
                 let tag = format!("len={len} mode={mode:?}");
                 if empty.0 != fed.0 { failures.push(format!("{tag}: first token {} fed against {}", fed.0, empty.0)); }
                 if empty.2 != fed.2 { failures.push(format!("{tag}: the trunk's state or K/V differs when feeding")); }
@@ -2042,40 +2068,42 @@ mod prefill_feed_check {
                 if pd > 0.05 * pm {
                     failures.push(format!("{tag}: the head's pending row is far from the serial one's"));
                 }
-                // A row of the head reads the trunk's hidden state of the position before. A far row may only
-                // repeat how far the trunk itself is. A shorter prompt shows it: the last ID never joins a block,
-                // so plain steps write that row of the head after the same trunk route.
                 let row = |x: &[f32], p: usize| x[p * slot..(p + 1) * slot].to_vec();
-                let far: Vec<usize> = (0..len).filter(|&p| {
-                    compare(&row(&k, p), &row(&serial_k, p)).0 > 0.05 * km || compare(&row(&v, p), &row(&serial_v, p)).0 > 0.05 * vm
-                }).collect();
-                if far.len() > 16 {
-                    failures.push(format!("{tag}: {} positions of the head's cache are far from the serial ones", far.len()));
+                let share = |got: &[f32], want: &[f32], p: usize, max: f64| compare(&row(got, p), &row(want, p)).0 / max;
+                let from_serial = |p: usize| [share(&k, &serial_k, p, km), share(&v, &serial_v, p, vm)];
+                let far = |shares: [f64; 2]| shares.iter().any(|&share| share > 0.05);
+                let rows: Vec<usize> = (0..len).filter(|&p| far(from_serial(p))).collect();
+                // The blocks of the hybrid route kept the rows that they gave the head. Plain steps of the head
+                // read the same rows here, so what differs is the head's own arithmetic, whatever the trunk rounds.
+                let Some(kept_rows) = kept_rows.filter(|_| kept) else {
+                    if !rows.is_empty() { failures.push(format!("{tag}: the head's rows {rows:?} are far from the serial ones")); }
                     continue;
-                }
-                // The K/V of the trunk's last attention layer, at the position whose hidden state the head reads.
+                };
+                let blocks = fed.1.iter().filter(|&&(_, n)| n > 1).map(|&(start, n)| start + n).max().unwrap();
+                let steps = steps_from(&model, &mut head, &prompt[..blocks], kept_rows);
+                let (steps_k, steps_v) = (values(&steps.0), values(&steps.1));
+                let own = |p: usize| [share(&k, &steps_k, p, km), share(&v, &steps_v, p, vm)];
+                let largest = (1..blocks).map(|p| (p, own(p))).max_by(|a, b| a.1[0].max(a.1[1]).total_cmp(&b.1[0].max(b.1[1]))).unwrap();
+                println!("FEED {tag} head_against_its_steps_on_the_same_rows: largest={:?} at {} of {blocks}, far_from_serial={}",
+                    largest.1, largest.0, rows.len());
+                // Beside each far row, how far the trunk was at the position that the head reads: its last K/V.
                 let [.., trunk_k, trunk_v] = &fed.2[..] else { unreachable!() };
                 let [.., plain_k, plain_v] = &serial.2[..] else { unreachable!() };
-                let trunk_rows = [(values(trunk_k), values(plain_k)), (values(trunk_v), values(plain_v))];
-                for p in far {
-                    let shares = trunk_rows.each_ref().map(|(got, want)| {
-                        let at = p.saturating_sub(1);
-                        compare(&row(got, at), &row(want, at)).0 / compare(want, want).1
-                    });
-                    set(&mut model, mode);
-                    model.reset().unwrap();
-                    spoil(&mut head);
-                    prefill_with_head_as(&mut model, &mut head, &prompt[..p + 1], PrefillHead::Feed).unwrap();
-                    let steps = head_state(&mut head, p + 1);
-                    let own = [(&k, values(&steps.0), km), (&v, values(&steps.1), vm)]
-                        .map(|(got, want, max)| compare(&row(got, p), &row(&want, p)).0 / max);
-                    println!("FEED {tag} far position={p} head_against_serial_route={:?} trunk_against_serial_route={shares:?} \
-                        head_against_steps_on_this_route={own:?}",
-                        [(&k, &serial_k, km), (&v, &serial_v, vm)].map(|(got, want, max)| compare(&row(got, p), &row(want, p)).0 / max));
-                    if own.iter().any(|&share| share > 0.05) {
-                        failures.push(format!("{tag}: the head's row {p} is far from the one that steps write on the same route"));
-                    }
+                let [trunk_k, trunk_v, plain_k, plain_v] = [trunk_k, trunk_v, plain_k, plain_v].map(|bytes| values(bytes));
+                let [trunk_km, trunk_vm] = [&plain_k, &plain_v].map(|x| compare(x, x).1);
+                for &p in rows.iter().flat_map(|p| [p.saturating_sub(1), *p, p + 1].into_iter().filter(|&p| p > 0 && p < blocks)
+                    .collect::<Vec<_>>()).collect::<std::collections::BTreeSet<_>>().iter().take(48)
+                {
+                    println!("FEED {tag} position={p} head_from_serial={:.4?} head_from_its_steps={:.4?} trunk_before_from_serial={:.4?}",
+                        from_serial(p), own(p), [share(&trunk_k, &plain_k, p - 1, trunk_km), share(&trunk_v, &plain_v, p - 1, trunk_vm)]);
                 }
+                let wrong: Vec<usize> = (1..blocks).filter(|&p| far(own(p))).collect();
+                if !wrong.is_empty() {
+                    failures.push(format!("{tag}: the head's rows {wrong:?} are far from its own steps on the same hidden states"));
+                }
+                // Row 0 reads no block, and plain steps wrote the rows after the blocks.
+                let alone: Vec<usize> = rows.into_iter().filter(|&p| p == 0).collect();
+                if !alone.is_empty() { failures.push(format!("{tag}: the head's first row is far from the serial one")); }
             }
         }
         assert!(failures.is_empty(), "{failures:?}");
