@@ -33,7 +33,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     match report.as_str() {
         "reads" => reads::reads(&directory, &model.trunk.ngram)?,
         "texts" if !rest.is_empty() && rest.len().is_multiple_of(2) => {
-            let texts = rest.chunks_exact(2).map(|pair| Ok((Path::new(&pair[0]), pair[1].parse()?)))
+            let texts = rest.as_chunks::<2>().0.iter().map(|pair| Ok((Path::new(&pair[0]), pair[1].parse()?)))
                 .collect::<Result<Vec<_>, Box<dyn Error>>>()?;
             reads::texts(&directory, &model.trunk.ngram, &texts)?;
         }
