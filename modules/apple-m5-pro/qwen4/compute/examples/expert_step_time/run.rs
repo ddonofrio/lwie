@@ -212,14 +212,14 @@ fn resident(setup: &Setup<'_>, bench: &Bench<'_>, session: &Session, all_rows: &
         options(Mechanism::HostStep),
         Options { one_buffer: Some(one_buffer.clone()), ..options(Mechanism::Spin) },
         Options { chaining: Chaining::Never, ..options(Mechanism::Spin) },
-        Options { chaining: Chaining::Always, ..options(Mechanism::Spin) },
+        Options { chaining: Chaining::Resident, ..options(Mechanism::Spin) },
         Options { scratches: 1, ..options(Mechanism::Spin) },
     ].iter().map(|options| ExpertStep::new(setup.device, options)).collect::<io::Result<Vec<_>>>()?;
     let arms = [
         ("spin", 0, Way::Whole), ("the passes alone", 0, Way::PassesAlone), ("spin, choice and sum apart", 1, Way::Whole),
         ("host step", 2, Way::Whole), ("spin again", 0, Way::Whole),
         ("the passes alone over one buffer", ONE_BUFFER, Way::PassesAlone), ("the passes alone again", 0, Way::PassesAlone),
-        ("spin, two passes", 4, Way::Whole), ("the two passes alone", 4, Way::PassesAlone), ("spin, always chained", 5, Way::Whole),
+        ("spin, two passes", 4, Way::Whole), ("the two passes alone", 4, Way::PassesAlone), ("spin, chained without misses only", 5, Way::Whole),
         ("spin, one scratch", 6, Way::Whole),
     ];
     println!("\n## Every expert in memory\n\nMilliseconds of 40 blocks: medians of {rounds} rounds, and the least and most of the paired difference.\n");
@@ -283,13 +283,14 @@ struct Misses {
 fn missing(setup: &Setup<'_>, bench: &Bench<'_>, sessions: &[Session], slots: usize, misses: &Misses) -> Result<(), Box<dyn Error>> {
     let (last, session) = (sessions.len() - 1, sessions.last().expect("there is a sequence"));
     let arms = [
-        ("spin", Mechanism::Spin, Conversion::First, Chaining::Resident),
-        ("spin, always chained", Mechanism::Spin, Conversion::Later, Chaining::Always),
+        ("spin", Mechanism::Spin, Conversion::First, Chaining::Always),
+        ("spin, converts later", Mechanism::Spin, Conversion::Later, Chaining::Always),
         ("spin, two passes", Mechanism::Spin, Conversion::First, Chaining::Never),
-        ("host step", Mechanism::HostStep, Conversion::First, Chaining::Resident),
-        ("spin, converts later", Mechanism::Spin, Conversion::Later, Chaining::Resident),
-        ("spin, the host converts", Mechanism::Spin, Conversion::Host(convert::on_the_host), Chaining::Resident),
-        ("spin, nothing converts", Mechanism::Spin, Conversion::Host(convert::never), Chaining::Resident),
+        ("host step", Mechanism::HostStep, Conversion::First, Chaining::Always),
+        ("spin, chained without misses only", Mechanism::Spin, Conversion::First, Chaining::Resident),
+        ("spin, chained without misses only, converts later", Mechanism::Spin, Conversion::Later, Chaining::Resident),
+        ("spin, the host converts", Mechanism::Spin, Conversion::Host(convert::on_the_host), Chaining::Always),
+        ("spin, nothing converts", Mechanism::Spin, Conversion::Host(convert::never), Chaining::Always),
     ];
     let chosen = if misses.arms.is_empty() { (0..arms.len()).collect() } else { misses.arms.clone() };
     for &rows in &misses.rows {

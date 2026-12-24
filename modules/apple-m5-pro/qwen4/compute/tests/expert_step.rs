@@ -153,6 +153,11 @@ impl Bench<'_> {
     }
 }
 
+fn bits(case: &Case, streams: &[View]) -> Vec<Vec<u32>> {
+    // SAFETY: every command has ended.
+    streams.iter().map(|streams| unsafe { streams.read(0, case.rows * 4 * WIDTH) }).collect()
+}
+
 #[test]
 fn the_step_agrees_with_the_reference_and_survives_a_failed_read() {
     let files = fixture::Files::new(&fixture::model());
@@ -202,10 +207,10 @@ fn the_step_agrees_with_the_reference_and_survives_a_failed_read() {
     let (apart, first, forms) = (arms.clone(), arms.clone(), arms.clone());
     arms.extend(apart.into_iter().map(|options| Options { joined: false, ..options }));
     arms.extend(first.into_iter().map(|options| Options { conversion: Conversion::Later, ..options }));
-    for chaining in [Chaining::Never, Chaining::Always] {
+    for chaining in [Chaining::Never, Chaining::Resident] {
         arms.extend(forms.iter().map(|options| Options { chaining, ..options.clone() }));
     }
-    arms.push(Options { joined: false, chaining: Chaining::Always, ..Options::default() });
+    arms.push(Options { joined: false, chaining: Chaining::Resident, ..Options::default() });
 
     for guesses in [Guesses::SameBlock, Guesses::Both] {
         for options in &arms {
@@ -253,15 +258,19 @@ fn the_step_agrees_with_the_reference_and_survives_a_failed_read() {
             for index in order {
                 let case = &cases[index];
                 let label = format!("{options:?}, {} rows", case.rows);
-                let before = store.counters().read;
+                let read = store.counters().read;
                 let (finished, streams) = bench.run(&mut step, &mut store, case, mechanism).unwrap();
                 assert!(!finished.stalled, "{label}");
-                assert_eq!(store.counters().read - before, finished.reads as u64, "{label}");
+                assert_eq!(store.counters().read - read, finished.reads as u64, "{label}");
                 most = most.max(finished.reads);
                 bench.check(&step, &BLOCKS, case, &streams, &label);
+                let before = bits(case, &streams);
                 let (again, streams) = bench.run(&mut step, &mut store, case, mechanism).unwrap();
                 assert_eq!((again.reads, again.waits), (0, 0), "{label}");
                 bench.check(&step, &BLOCKS, case, &streams, &label);
+                if matches!(options.conversion, Conversion::First) && options.chaining != Chaining::Resident {
+                    assert!(before == bits(case, &streams), "{label}: other bits once the store has the experts");
+                }
                 let (_, streams) = bench.pass(&mut step, &mut store, case, mechanism, false).unwrap();
                 bench.check(&step, &BLOCKS, case, &streams, &format!("{label}, the passes alone"));
             }

@@ -142,6 +142,11 @@ constant constexpr uint WIDTH = 2048, INNER = 512;
 constant constexpr uint IQ4_XS = 0, Q4_K = 1, Q8_0 = 2;
 // Added to a format, a matrix in the order of the file whatever LAYOUT says.
 constant constexpr uint STORED = 4;
+// Added to a format, a matrix that other threadgroups of the same dispatch write.
+constant constexpr uint FRESH = 8;
+// Whether a matrix has its 4-bit codes in tiles.
+template <uint F>
+constant constexpr bool TILED = (F & 3) == Q4_K && !(F & STORED);
 constant constexpr uint GATE_BYTES = 557056, EXPERT_BYTES = 1703936, SHARED_GATE_BYTES = 1114112;
 
 struct Tile {
@@ -156,15 +161,22 @@ struct Tile {
 // Where a matrix lies. A running kernel sees what the host has written meanwhile
 // only through the memory scope of the system: other loads can find older bytes in
 // the caches of the device. So with SYSTEM a matrix in the order STORED uses it.
-template <bool HOST>
+// Other threadgroups of a dispatch need the scope of the device in the same way.
+template <uint WRITER>
 struct Memory {
     typedef device const uchar *Bytes;
     template <typename T>
     static T load(Bytes at) { return *(device const T *)at; }
 };
+template <>
+struct Memory<FRESH> {
+    typedef device coherent(device) const uchar *Bytes;
+    template <typename T>
+    static T load(Bytes at) { return *(device coherent(device) const T *)at; }
+};
 #if SYSTEM
 template <>
-struct Memory<true> {
+struct Memory<STORED> {
     typedef coherent(system) device const uchar *Bytes;
     template <typename T>
     static T load(Bytes at) { return *(coherent(system) device const T *)at; }
@@ -172,11 +184,11 @@ struct Memory<true> {
 #endif
 
 template <uint F>
-using Bytes = typename Memory<(F & STORED) != 0>::Bytes;
+using Bytes = typename Memory<F & (STORED | FRESH)>::Bytes;
 
 template <uint F, typename T>
 inline T load(Bytes<F> at) {
-    return Memory<(F & STORED) != 0>::template load<T>(at);
+    return Memory<F & (STORED | FRESH)>::template load<T>(at);
 }
 
 // The 32 bytes of codes of 64 consecutive inputs of a row, and their header.
@@ -302,7 +314,7 @@ inline Codes codes(Place<F> at, Pairs pairs) {
     }
     const uint4 a = uint4(load<F, packed_uint4>(at.codes));
 #if NIBBLES
-    if (F == Q4_K) {
+    if (TILED<F>) {
         const uint4 second = uint4(load<F, packed_uint4>(at.codes + 512));
 #pragma unroll
         for (uint w = 0; w < 4; ++w) {
@@ -654,7 +666,7 @@ inline Steps steps(Place<F> at, uint x, Pairs pairs) {
         return result;
     }
 #if NIBBLES
-    if (F == Q4_K) {
+    if (TILED<F>) {
 #pragma unroll
         for (uint s = 0; s < 4; ++s) {
             const uint two = load<F, ushort>(at.codes + s / 2 * 512 + s % 2 * 8 + x / 2);
@@ -686,7 +698,7 @@ inline void matrix_weights(Bytes<F> matrix, uint rows, uint inputs, uint first, 
         const Steps codes = steps<F>(column, at.x, pairs);
 #if SCALE_FIRST
 #if STAGED
-        if (F == Q4_K) {
+        if (TILED<F>) {
 #pragma unroll
             for (uint s = 0; s < 4; ++s) {
                 const float2 scale = staged[0][run % 4 * 2 + s / 2][at.y + 8 * j];
@@ -862,7 +874,7 @@ inline void down_matrix(Bytes<F> down, HiddenRows source, OutputRows output, uin
     for (uint i = 4; i < 8; ++i) left[ushort(i)] = bfloat(0.0f);
 #endif
     for (uint run = 0; run < INNER / 64; ++run) {
-        if ((!SCALE_FIRST || STAGED && F == Q4_K) && run % 4 == 0)
+        if ((!SCALE_FIRST || STAGED && TILED<F>) && run % 4 == 0)
             stage_scales(Header<F>{down, WIDTH, INNER, first + lane}, run / 4, staged[0], lane);
         half4 weights[4][4];
         matrix_weights<F>(down, WIDTH, INNER, first, run, at, pairs, weights, staged);
@@ -1292,8 +1304,8 @@ constant constexpr uint DOWN_VECTORS = DOWN_TILE / 16;
 
 // Rewrites 32 rows of down from the file's order to that of `nibbles` and
 // `tiles`, which can be the same bytes. The threads share the work and `copy`.
-template <uint THREADS = 128, typename Stored>
-inline void convert_down_rows(Stored stored_tile, device packed_uint4 *tile, threadgroup uint4 *copy, uint thread_index) {
+template <uint THREADS = 128, typename Stored, typename Out>
+inline void convert_down_rows(Stored stored_tile, Out tile, threadgroup uint4 *copy, uint thread_index) {
     constexpr uint block = 144 / 16;
     for (uint at = thread_index; at < DOWN_VECTORS; at += THREADS) copy[at] = uint4(stored_tile[at]);
     threadgroup_barrier(mem_flags::mem_threadgroup);

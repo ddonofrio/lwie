@@ -57,8 +57,9 @@ pub enum Chaining {
     Never,
     /// Those that miss no expert. The route decides.
     Resident,
-    /// All. A missing expert runs in the order of the file, as with
-    /// `Conversion::Later`, unless the host converts it.
+    /// All. With `Conversion::First` the outputs of a row have the same bits whether
+    /// its experts were in the store or not. The other pairs of options round them
+    /// in another way when one was missing, except `Never` with `First`.
     Always,
 }
 
@@ -87,7 +88,7 @@ impl Default for Options {
     fn default() -> Self {
         Self {
             mechanism: None, joined: true, scratches: 1, loses_at: None, guesses: Guesses::Off, conversion: Conversion::First,
-            chaining: Chaining::Resident, one_buffer: None,
+            chaining: Chaining::Always, one_buffer: None,
         }
     }
 }
@@ -290,7 +291,7 @@ fn compile(device: &Device, system: bool, options: &Options, rows: usize, chaine
         ("ROWS", rows as i64),
         ("SYSTEM", system.into()),
         ("JOINED", options.joined.into()),
-        ("LATER", (chained || matches!(options.conversion, Conversion::Later)).into()),
+        ("LATER", matches!(options.conversion, Conversion::Later).into()),
         ("PLAIN", matches!(options.conversion, Conversion::Host(_)).into()),
         ("FORMS", options.chaining as i64),
         ("GUESSES", options.guesses as i64),
