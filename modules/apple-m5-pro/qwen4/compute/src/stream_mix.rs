@@ -272,6 +272,12 @@ mod device {
             Self::build(device, |half, norm, rows| Self::best(device, half, norm, rows), Norm::of, false, true)
         }
 
+        /// The same for the first half of `EarlyMix`, which applies the scales itself at
+        /// every size of a pass.
+        pub fn after_early(device: &Device, counted: bool) -> io::Result<Self> {
+            Self::build(device, |half, norm, rows| Self::best(device, half, norm, rows), |_| Norm::Each, false, counted)
+        }
+
         fn best(device: &Device, half: Half, norm: Norm, rows: usize) -> Choice {
             if device.name() == HARDWARE { half.choice(norm, rows) } else { half.in_registers() }
         }

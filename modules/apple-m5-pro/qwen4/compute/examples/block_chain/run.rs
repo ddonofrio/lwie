@@ -280,10 +280,12 @@ const EARLY: [(&str, EarlyCut); 6] = [
     ("256-spread", |rows| tiles(rows, 256, Choice::lanes(8, 8).spread(), Choice::units(8, 4))),
 ];
 
-/// Mixes that start beside the product before them, against the fused chain. Each
+/// Mixes that start beside the product before them, against the fused chain.
+/// The module computes the scales once from two rows on, as `once` does. Each
 /// also runs after a wait, which tells what its cut costs without the overlap.
 fn early(clock: &mut Clock, chain: &Chain, rounds: usize) -> Result<(), Box<dyn Error>> {
-    let mut arms = vec![("fused".to_owned(), Cut::Fused, true), ("again".to_owned(), Cut::Fused, true), ("free".to_owned(), Cut::Fused, false)];
+    let mut arms: Vec<_> = [("fused", Cut::Fused, true), ("again", Cut::Fused, true), ("once", Cut::Once, true), ("free", Cut::Fused, false)]
+        .map(|(name, cut, waits)| (name.to_owned(), cut, waits)).into();
     for (cut, (name, _)) in EARLY.iter().enumerate() {
         arms.push((format!("{name} beside"), Cut::Early { cut, beside: true }, true));
         arms.push((format!("{name} after"), Cut::Early { cut, beside: false }, true));
@@ -297,7 +299,7 @@ fn early(clock: &mut Clock, chain: &Chain, rounds: usize) -> Result<(), Box<dyn 
             Ok(unsafe { chain.mixed(rows) })
         };
         let expected = rows_of(Cut::Fused)?;
-        for (name, cut, _) in &arms[3..] {
+        for (name, cut, _) in &arms[4..] {
             let error = difference(&expected, &rows_of(*cut)?);
             println!("# {rows} rows, {name} against fused: rms {:.1e}, largest {:.1e}", error.mean, error.largest);
         }

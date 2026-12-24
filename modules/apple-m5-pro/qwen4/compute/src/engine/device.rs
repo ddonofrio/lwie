@@ -228,7 +228,10 @@ struct Overlap {
     /// that do both.
     products: [DenseProducts; 3],
     mix: EarlyMix,
+    /// Second halves that count, after the usual first half.
     mixes: StreamMixes,
+    /// Second halves after the early one, without counts and with them.
+    after_early: [StreamMixes; 2],
     /// In the same order.
     recurrent: [Recurrent; 3],
     attention: attention::Kernels,
@@ -810,6 +813,7 @@ impl Kernels {
             products: each(|signal| DenseProducts::overlapping(device, &shapes[1..], signal))?,
             mix: EarlyMix::new(device)?,
             mixes: StreamMixes::counted(device)?,
+            after_early: [StreamMixes::after_early(device, false)?, StreamMixes::after_early(device, true)?],
             recurrent: each(|signal| Recurrent::overlapping(device, signal))?,
             attention: attention::Kernels::counted(device)?,
         })).transpose()?;
@@ -973,11 +977,13 @@ impl Kernels {
         }
         encoder.end(Part::Mixes, Wait::MixDown)?;
         if followed {
-            let Overlap { mixes, signals, .. } = self.overlap();
+            let Overlap { mixes, after_early, signals, .. } = self.overlap();
+            let mixes = if adding { &after_early[1] } else { mixes };
             let counts = signals.mixed.expect(ROW);
             mixes.encode_up_counted(encoder.command(), weights, streams, scratch, mixed, counts, rows);
             return encoder.beside(Part::Mixes);
         }
+        let mixes = if adding { &self.overlap().after_early[0] } else { mixes };
         mixes.encode_up(encoder.command(), weights, streams, scratch, mixed, rows);
         encoder.end(Part::Mixes, wait)
     }

@@ -93,7 +93,8 @@ mod device {
             Ok(Self { kernels: built.try_into().expect("there are five"), sums: device.buffer(sums)?.whole() })
         }
 
-        /// As `StreamMixes::encode_down`. No barrier has to stand between this and
+        /// As `StreamMixes::encode_down`, for the second halves of
+        /// `StreamMixes::after_early`. No barrier has to stand between this and
         /// the dispatches that add into the streams, if `signals` counts them.
         pub fn encode(&self, command: &mut Command, mix: &MixWeights, streams: &View, scratch: &Scratch, signals: &Signals, rows: usize) {
             let shape = mix.down_shape;
