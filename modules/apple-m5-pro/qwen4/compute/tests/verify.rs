@@ -389,6 +389,8 @@ mod device {
                     (Form { early_inputs: true, ..plain }, true),
                     (Form { early_output: true, ..plain }, true),
                     (Form { early_route: true, ..plain }, true),
+                    (Form { shared_beside: true, ..plain }, true),
+                    (Form { joined_gate: true, ..plain }, true),
                     (Form { early_state: true, early_inputs: true, early_output: true, early_route: true, settle_beside: true, ..plain }, true),
                     (Form { early_mix: true, ..plain }, false),
                     (Form { early_mix: true, early_state: true, early_inputs: true, early_output: true, early_route: true, settle_beside: true, ..plain }, false),

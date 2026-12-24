@@ -18,6 +18,9 @@ use std::sync::atomic::Ordering;
 const PASS_SOURCE: &str = include_str!("../expert_pass.metal");
 const THREADS: usize = 128;
 const CHAINED_THREADS: usize = 64;
+/// Threadgroups of a chained pass for each tile, and the rows of a tile.
+const CHAINED_GROUPS: usize = 48;
+const TILE_ROWS: usize = 8;
 const ROUTE_GROUPS: usize = 16;
 const SUM_GROUPS: usize = 16;
 /// The kernels of the router are compiled for these rows, and those of the
@@ -193,6 +196,9 @@ pub struct Operands<'a> {
     /// Starts the route beside the mix that writes `input`, which has these counts. No
     /// barrier then stands before the step. It needs `Options::counted`.
     pub after: Option<(&'a Count, &'a Signals)>,
+    /// Computes the shared expert beside the route, which it does not depend on. It
+    /// needs `Options::counted` and not `after`.
+    pub shared_beside: bool,
 }
 
 /// What the replacement of experts knows of a pass, and its size.
@@ -266,6 +272,8 @@ struct Kernels {
     route: Vec<Pipeline>,
     /// Those that start beside the mix.
     following: Vec<Pipeline>,
+    /// The shared expert beside the route.
+    shared: Option<Pipeline>,
     products: Products,
     counted: Option<Products>,
     /// The kernels of their own when the step is not joined.
@@ -310,11 +318,11 @@ struct At<'a> {
 
 impl At<'_> {
     /// `Pass` of the source.
-    fn constants(&self, tiles: Tiles) -> [u32; 7] {
+    fn constants(&self, tiles: Tiles) -> [u32; 8] {
         let mixed = self.operands.after.map_or(0, |(count, _)| count.wanted());
         [
             self.ticket, self.rows as u32, (self.block * EXPERTS) as u32, self.polls, tiles as u32,
-            self.matrices.next_router.is_some().into(), mixed,
+            self.matrices.next_router.is_some().into(), self.operands.shared_beside.into(), mixed,
         ]
     }
 }
@@ -337,6 +345,8 @@ pub struct ExpertStep {
     kernels: Kernels,
     scratches: Vec<Scratch>,
     pairs: Buffer,
+    /// The numbers of the rows, as routes of the shared expert.
+    places: Buffer,
     records: Buffer,
     arrivals: Buffer,
     guessed: Buffer,
@@ -357,7 +367,7 @@ pub struct ExpertStep {
 }
 
 /// `chained` gives the library of the chained kernels, for any number of rows.
-fn compile(device: &Device, system: bool, options: &Options, rows: usize, chained: bool, counted: bool) -> io::Result<Library> {
+fn compile(device: &Device, system: bool, options: &Options, rows: usize, chained: bool, counted: bool, shared: bool) -> io::Result<Library> {
     // Other chips lack the matrix units, and registers then do every product.
     let units = device.name() == HARDWARE && !options.registers;
     // The arithmetic of the chained kernels, whichever way a block takes.
@@ -370,6 +380,7 @@ fn compile(device: &Device, system: bool, options: &Options, rows: usize, chaine
         ("SHARED_TILES", form.tiled_shared.into()),
         ("STEP", if form.wide && alike { 32 } else { 16 }),
         ("OUTPUT_BF16", form.rounded.into()),
+        ("INPUT_F32", shared.into()),
         ("ROWS", rows as i64),
         ("SYSTEM", system.into()),
         ("JOINED", options.joined.into()),
@@ -413,7 +424,7 @@ impl Products {
     fn counted(device: &Device, system: bool, options: &Options) -> io::Result<(Self, Vec<Pipeline>)> {
         let chains = options.chaining != Chaining::Never;
         std::thread::scope(|scope| {
-            let build = |rows, chained| scope.spawn(move || compile(device, system, options, rows, chained, true));
+            let build = |rows, chained| scope.spawn(move || compile(device, system, options, rows, chained, true, false));
             let (libraries, chained) = (CLASSES.map(|rows| build(rows, false)), chains.then(|| build(MOST_ROWS, true)));
             let libraries = libraries.into_iter().map(|one| one.join().expect("compilation does not panic")).collect::<io::Result<Vec<_>>>()?;
             let chained = chained.map(|one| one.join().expect("compilation does not panic")).transpose()?;
@@ -431,8 +442,8 @@ impl Kernels {
     fn new(device: &Device, system: bool, options: &Options) -> io::Result<(Self, Library)> {
         let (libraries, chained) = std::thread::scope(|scope| {
             let chained = (options.chaining != Chaining::Never)
-                .then(|| scope.spawn(move || compile(device, system, options, MOST_ROWS, true, false)));
-            let libraries = CLASSES.map(|rows| scope.spawn(move || compile(device, system, options, if options.registers { MOST_ROWS } else { rows }, false, false)))
+                .then(|| scope.spawn(move || compile(device, system, options, MOST_ROWS, true, false, false)));
+            let libraries = CLASSES.map(|rows| scope.spawn(move || compile(device, system, options, if options.registers { MOST_ROWS } else { rows }, false, false, false)))
                 .into_iter().map(|one| one.join().expect("compilation does not panic")).collect::<io::Result<Vec<_>>>();
             io::Result::Ok((libraries?, chained.map(|one| one.join().expect("compilation does not panic")).transpose()?))
         })?;
@@ -445,7 +456,10 @@ impl Kernels {
             let choose = libraries.iter().map(|library| library.pipeline("lwie_expert_choose", THREADS)).collect::<io::Result<_>>()?;
             Some((choose, libraries[0].pipeline("lwie_expert_sum", THREADS)?))
         };
-        let kernels = Self { route, following, products, counted, apart };
+        let shared = options.counted.then(|| {
+            compile(device, system, options, MOST_ROWS, true, false, true)?.pipeline("lwie_expert_step_shared", CHAINED_THREADS)
+        }).transpose()?;
+        let kernels = Self { route, following, shared, products, counted, apart };
         Ok((kernels, libraries.into_iter().next().expect("there are five")))
     }
 
@@ -517,6 +531,7 @@ impl ExpertStep {
             form: options.form,
             scratches: (0..options.scratches.max(1)).map(|_| Scratch::new(device)).collect::<io::Result<_>>()?,
             pairs: device.buffer_of(&pairs())?,
+            places: device.buffer_of(&std::array::from_fn::<u32, MOST_ROWS, _>(|row| row as u32))?,
             records: device.buffer(BLOCKS * RECORD_STRIDE)?,
             arrivals: device.buffer(MOST_USED * Arrival::WORDS * 4)?,
             guessed: device.buffer(BLOCKS * GUESS_STRIDE)?,
@@ -596,6 +611,20 @@ impl ExpertStep {
             command.barrier();
             command.dispatch(&choose[class], &views, &constants, 1);
         }
+    }
+
+    /// The shared expert, for a dispatch beside the route.
+    fn encode_shared(&self, command: &mut Command, at: At<'_>) {
+        let scratch = self.scratch(at.scratch);
+        let kernel = self.kernels.shared.as_ref().expect("the options ask for kernels that overlap");
+        command.dispatch(
+            kernel,
+            &[
+                &at.matrices.shared_gate, &at.matrices.shared_up, &at.matrices.shared_down, at.operands.input, &scratch.hidden.whole(),
+                &scratch.outputs.whole(), &self.pairs.whole(), &scratch.step.whole(), &self.places.whole(),
+            ],
+            &at.constants(Tiles::All), at.rows.div_ceil(TILE_ROWS) * CHAINED_GROUPS,
+        );
     }
 
     fn encode_products(&self, command: &mut Command, store: &Slots, at: At<'_>, tiles: Tiles) {
@@ -702,14 +731,22 @@ impl ExpertStep {
         if let Some(counts) = operands.counts {
             counts.expect(ROW);
         }
+        assert!(!operands.shared_beside || operands.after.is_none(), "The shared expert does not wait for counts");
         self.encode_route(&mut chain.command, store, at);
         if chain.mechanism == Mechanism::Spin {
+            if operands.shared_beside {
+                self.encode_shared(&mut chain.command, at);
+            }
             chain.command.barrier();
             self.encode_products(&mut chain.command, store, at, Tiles::All);
             self.encode_sum(&mut chain.command, at);
             return Ok(());
         }
         let route = std::mem::replace(&mut chain.command, self.device.command()?).commit_and_signal(&self.routed, ticket.into());
+        if operands.shared_beside {
+            self.encode_shared(&mut chain.command, at);
+            chain.command.barrier();
+        }
         self.encode_products(&mut chain.command, store, at, Tiles::Resident);
         chain.running.push(route);
         chain.split(&self.device)?;
@@ -732,6 +769,10 @@ impl ExpertStep {
         let at = At { block, scratch: block, polls: POLLS, ticket: 0, rows: chain.pass.rows, matrices, operands };
         if let Some(counts) = operands.counts {
             counts.expect(ROW);
+        }
+        if operands.shared_beside {
+            self.encode_shared(&mut chain.command, at);
+            chain.command.barrier();
         }
         self.encode_products(&mut chain.command, store, at, Tiles::All);
         self.encode_sum(&mut chain.command, at);

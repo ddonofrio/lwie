@@ -13,18 +13,18 @@ use std::{collections::BTreeMap, error::Error, fs, io, path::Path, time::Instant
 /// Tokens that the store leaves room for.
 const CONTEXT: u64 = 4096;
 /// Passes at the start of a visit that no figure counts.
-const FIRST: usize = 8;
+pub const FIRST: usize = 8;
 /// Rounds of a comparison between forms.
 const ROUNDS: usize = 4;
 
 type Verified = Stepped<Vec<Vec<Candidate>>>;
 
 pub struct Text {
-    tokens: Vec<u32>,
+    pub tokens: Vec<u32>,
     /// For each token, the best ones to follow it.
-    best: Vec<Vec<u32>>,
-    from: usize,
-    passes: usize,
+    pub best: Vec<Vec<u32>>,
+    pub from: usize,
+    pub passes: usize,
 }
 
 /// The figures of a visit: medians in milliseconds, and means of the counts.
@@ -61,13 +61,13 @@ fn number(arguments: &[String], name: &str, default: usize) -> Result<usize, Box
     Ok(arguments.get(at + 1).ok_or_else(|| format!("{name} needs a value"))?.parse()?)
 }
 
-fn median(mut values: Vec<f64>) -> f64 {
+pub fn median(mut values: Vec<f64>) -> f64 {
     values.sort_unstable_by(f64::total_cmp);
     let middle = values.len() / 2;
     if values.len() % 2 == 1 { values[middle] } else { (values[middle - 1] + values[middle]) / 2.0 }
 }
 
-fn keep(engine: &Engine, session: &mut Session, kept: &[usize]) -> io::Result<()> {
+pub fn keep(engine: &Engine, session: &mut Session, kept: &[usize]) -> io::Result<()> {
     let mut command = engine.device().command()?;
     // SAFETY: the command ends here, before another pass.
     unsafe { engine.keep(&mut command, session, kept)? };
@@ -75,7 +75,7 @@ fn keep(engine: &Engine, session: &mut Session, kept: &[usize]) -> io::Result<()
 }
 
 /// Reads tokens in chains, and gives the best ones to follow each.
-fn read(engine: &mut Engine, session: &mut Session, tokens: &[u32]) -> io::Result<Vec<Vec<u32>>> {
+pub fn read(engine: &mut Engine, session: &mut Session, tokens: &[u32]) -> io::Result<Vec<Vec<u32>>> {
     let mut best = Vec::with_capacity(tokens.len());
     for part in tokens.chunks(MOST_ROWS) {
         let parents: Vec<_> = (0..part.len()).map(|row| row.checked_sub(1)).collect();
@@ -189,7 +189,7 @@ pub fn main() -> Result<(), Box<dyn Error>> {
         "rows" => sizes(&mut engine, &text)?,
         "forms" => forms(&mut engine, &text)?,
         "bf16" => super::bf16::run(&mut engine, &text)?,
-        "tails" => super::tails::run(&mut engine, &text)?,
+        "tails" => super::tails::run(&mut engine, &text, rest)?,
         "parts" => parts(&mut engine, &text)?,
         _ => return Err(format!("Unknown mode {mode}").into()),
     }

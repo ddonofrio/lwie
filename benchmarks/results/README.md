@@ -6,6 +6,7 @@
 - [Splash with Qwen4-35B-A3B on Apple M5 Pro](qwen4-splash-baseline/README.md) gives the speed and memory that LWIE is compared with, and the precision of the figures.
 - [The Qwen4 scalar reference against Splash](qwen4-reference/README.md) gives the agreement of LWIE's exact calculation with Splash, and what rounding alone changes.
 - [The first plain step of Qwen4 in LWIE](qwen4-plain-step/README.md) gives its agreement with Splash, the time of a step by parts and what the waits between dispatches cost.
+- [What the waits between dispatches cost](qwen4-tails/README.md) splits the waits of a Qwen4 pass by kind at 1, 4 and 8 rows, and times the forms that overlap at one row.
 - [Passes of 1 to 16 rows of Qwen4 in LWIE](qwen4-verify-pass/README.md) gives the cost of a checked row, the agreement of rows of 8 with Splash, and the forms of a pass.
 - [SDK and service overhead](sdk-2026-12-20.md) compares the standalone Metal path, embedded SDK and HTTP delivery.
 - [Splash's predictions on Qwen4](qwen4-splash-baseline/reference.md) are the reference for LWIE's fidelity, with the noise of Splash against itself and the pass mark.

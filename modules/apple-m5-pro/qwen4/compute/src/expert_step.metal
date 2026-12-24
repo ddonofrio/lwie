@@ -99,6 +99,7 @@ struct Pass {
     uint polls;   // how often a threadgroup looks for a missing expert
     uint tiles;   // the tiles of a dispatch: ALL, RESIDENT or MISSING
     uint next;    // whether another block follows, for GUESSES 2
+    uint apart;   // whether the shared expert has a dispatch of its own beside the route
     uint mixed;   // what the counts of its rows reach, for a route beside the mix
 };
 constant constexpr uint RESIDENT = 1, MISSING = 2;
@@ -471,7 +472,7 @@ inline void choose(device coherent(device) const float *scores, device const uin
     // Tiles and routes of the resident experts and of the missing ones. The first
     // SIMD group counts them, and then all threads place the experts of the rows.
     // The shared expert goes first, which is faster at any number of rows (issue 52).
-    const uint shared_tiles = (rows + TILE_ROWS - 1) / TILE_ROWS;
+    const uint shared_tiles = pass.apart ? 0 : (rows + TILE_ROWS - 1) / TILE_ROWS;
     uint4 total = 0;
     uint2 all_used = 0;
     if (simd == 0) set_tiles(table, step, record, pass, lane, shared_tiles, total, all_used, chosen);
@@ -695,7 +696,7 @@ kernel void lwie_expert_step_in(
     device const LwieChunk *chunks [[buffer(0)]],
     device const uchar *shared_gate [[buffer(1)]],
     device const uchar *shared_up [[buffer(2)]],
-    device const bfloat *input [[buffer(3)]],
+    device const GateValue *input [[buffer(3)]],
     device Hidden *hidden [[buffer(4)]],
     constant half2 *pairs [[buffer(5)]],
     device Step *step [[buffer(6)]],
@@ -820,7 +821,8 @@ struct Dense {
 struct Chained {
     device const LwieChunk *chunks;
     Dense shared;
-    device const bfloat *input;
+    device const GateValue *input;
+    device const uint *routes;
     HiddenOut hidden;
     device coherent(device) Output *outputs;
     device Step *step;
@@ -835,6 +837,7 @@ struct Chained {
     HostWords freed;
     constant Pass *pass;
     uint simd, lane;
+    bool adds;  // whether the last tile adds the outputs into the streams
 
     // Of a missing expert, the slot if it has the converted bytes.
     template <bool Missing>
@@ -848,7 +851,7 @@ struct Chained {
 
     template <bool Missing>
     void gate_up(Tile tile, uint part, Pairs pairs, threadgroup Exchange *exchange) const thread {
-        const GateRows source{input, step->routes + tile.first_route, tile.rows};
+        const GateRows source{input, routes + tile.first_route, tile.rows};
         const HiddenOut rows = hidden + tile.first_route * INNER;
         const uint simd_group = part * SIMDS + simd;
         if (tile.shared) {
@@ -894,7 +897,7 @@ struct Chained {
             if (thread_index == 0) leave_room(freed, step, *pass, tile.slot & ~WAITING);
         }
 #if JOINED
-        if (ends(step->summed[part], step->tiles, thread_index, before)) {
+        if (adds && ends(step->summed[part], step->tiles, thread_index, before)) {
             add_outputs(step, outputs, stream_weights, streams, pass->rows, part * SIMDS * 32 + thread_index);
 #if SIGNALS
             finish(counts[part * SIMDS * 32 / COUNTED], SIMDS * 32, thread_index);
@@ -983,7 +986,7 @@ inline void chained_down(Chained at, Tile tile, uint part, device atomic_uint *s
     device const uchar *shared_gate [[buffer(1)]],              \
     device const uchar *shared_up [[buffer(2)]],                \
     device const uchar *shared_down [[buffer(3)]],              \
-    device const bfloat *input [[buffer(4)]],                   \
+    device const GateValue *input [[buffer(4)]],                   \
     HiddenOut hidden [[buffer(5)]],                             \
     device coherent(device) Output *outputs [[buffer(6)]],       \
     constant half2 *pairs [[buffer(7)]],                        \
@@ -1000,8 +1003,8 @@ inline void chained_down(Chained at, Tile tile, uint part, device atomic_uint *s
     uint simd [[simdgroup_index_in_threadgroup]],               \
     uint lane [[thread_index_in_simdgroup]]
 #define CHAINED_VALUES                                                                                                     \
-    const Chained at{chunks, Dense{shared_gate, shared_up, shared_down}, input, hidden, outputs, step, stream_weights,      \
-                     streams, CHAINED_COUNT_VALUES table, arrivals, staging, freed, &pass, simd, lane}
+    const Chained at{chunks, Dense{shared_gate, shared_up, shared_down}, input, step->routes, hidden, outputs, step, stream_weights, \
+                     streams, CHAINED_COUNT_VALUES table, arrivals, staging, freed, &pass, simd, lane, true}
 
 // The resident experts of a block, first the threadgroups of gate and up of every
 // tile and then those of down. The idea is Splash's.
@@ -1105,4 +1108,36 @@ kernel void lwie_expert_probe(
     const StagedVectors stored = (StagedVectors)staging;
     for (uint at = group * 128 + thread_index; at < round.vectors; at += 64 * 128) found[at] = packed_uint4(stored[at]);
 }
+
+#if INPUT_F32 && !SIGNALS
+// The shared expert, which every row takes, beside the route. It leaves its outputs
+// where a chained pass would, and the dispatches after the route add them. The route
+// is still rounding the rows, so this reads those of the mix. `routes` has the
+// numbers from zero on. The grid is CHAINED_IN + CHAINED_DOWN threadgroups for each
+// tile.
+kernel void lwie_expert_step_shared(
+    device const uchar *shared_gate [[buffer(0)]],
+    device const uchar *shared_up [[buffer(1)]],
+    device const uchar *shared_down [[buffer(2)]],
+    device const GateValue *input [[buffer(3)]],
+    HiddenOut hidden [[buffer(4)]],
+    device coherent(device) Output *outputs [[buffer(5)]],
+    constant half2 *pairs [[buffer(6)]],
+    device Step *step [[buffer(7)]],
+    device const uint *routes [[buffer(8)]],
+    constant Pass &pass [[buffer(9)]],
+    uint group [[threadgroup_position_in_grid]],
+    uint simd [[simdgroup_index_in_threadgroup]],
+    uint lane [[thread_index_in_simdgroup]]) {
+    const Chained at{nullptr, Dense{shared_gate, shared_up, shared_down}, input, routes, hidden, outputs, step, nullptr, nullptr,
+                     nullptr, nullptr, nullptr, nullptr, &pass, simd, lane, false};
+    threadgroup ChainedMemory memory;
+    const uint all_in = (pass.rows + TILE_ROWS - 1) / TILE_ROWS * CHAINED_IN;
+    const uint index = group < all_in ? group / CHAINED_IN : (group - all_in) / CHAINED_DOWN, first = index * TILE_ROWS;
+    const Tile tile{0, first, min(pass.rows - first, TILE_ROWS), 1};
+    device atomic_uint *state = step->states + index * (1 + CHAINED_DOWN);
+    if (group < all_in) chained_in<false>(at, tile, group % CHAINED_IN, state, pairs, memory, nullptr);
+    else chained_down<false>(at, tile, (group - all_in) % CHAINED_DOWN, state, memory);
+}
+#endif
 #endif

@@ -50,7 +50,7 @@ mod device {
     use expected::{Expected, Found};
     use small::{CAPTURES, SLOTS};
     use lwie_qwen4_metal::dense::Layout;
-    use lwie_qwen4_metal::engine::{state_bytes, Engine, Form, Part, Replay, Session, Settings};
+    use lwie_qwen4_metal::engine::{state_bytes, Engine, Form, Held, Part, Replay, Session, Settings};
     use lwie_qwen4_metal::expert_step::{Chaining, Conversion, Mechanism, Options};
     use lwie_qwen4_metal::expert_store::{STAGED, STAGE_BYTES};
     use lwie_qwen4_metal::metal::{Device, HARDWARE};
@@ -198,6 +198,10 @@ mod device {
                     ("early inputs", Form { early_inputs: true, ..plain }, true),
                     ("early output", Form { early_output: true, ..plain }, true),
                     ("early route", Form { early_route: true, ..plain }, true),
+                    ("shared expert beside", Form { shared_beside: true, ..plain }, chaining != Chaining::Never),
+                    ("n-gram gate and sum in one", Form { joined_gate: true, ..plain }, true),
+                    ("every barrier held", Form { early_state: true, early_inputs: true, early_output: true, early_route: true, held: Held::Yes, ..plain }, true),
+                    ("counts unread", Form { early_state: true, early_inputs: true, early_output: true, early_route: true, held: Held::Unread, ..plain }, true),
                     ("every form that keeps the bits", Form { early_state: true, early_inputs: true, early_output: true, early_route: true, settle_beside: true, ..plain }, true),
                     ("early mixes", Form { early_mix: true, ..plain }, false),
                     ("all", Form { early_mix: true, early_state: true, early_inputs: true, early_output: true, early_route: true, settle_beside: true, ..plain }, false),

@@ -289,10 +289,13 @@ mod device {
                     store.fetch(&wanted, packed.bytes_mut()).unwrap();
                 }
                 let streams = device.buffer_of(&take(&before)).unwrap().whole();
+                let joined = device.buffer_of(&take(&before)).unwrap().whole();
                 let mut command = device.command().unwrap();
                 kernels.decode(&mut command, &state, count);
                 command.barrier();
                 kernels.products(&mut command, &tensors, &state, count);
+                command.barrier();
+                kernels.gate_and_add(&mut command, &tensors, &state, &joined, count);
                 command.barrier();
                 kernels.gate(&mut command, &tensors, &state, &streams, count);
                 command.barrier();
@@ -300,6 +303,10 @@ mod device {
                 command.commit().wait().unwrap();
                 // SAFETY: the only command that uses the streams has ended.
                 let found: Vec<f32> = unsafe { streams.read(0, count * WIDE) };
+                // SAFETY: as above.
+                let together: Vec<f32> = unsafe { joined.read(0, count * WIDE) };
+                let same = found.iter().zip(&together).all(|(one, other)| one.to_bits() == other.to_bits());
+                assert!(same, "{name}, {count} rows from {}: one dispatch gives other bits", rows[0]);
                 report.compare(format!("{name}, {count} rows from {}", rows[0]), LIMIT, &take(&after), &found);
                 // Keeps the last branch.
                 let mut kept = vec![count - 1];

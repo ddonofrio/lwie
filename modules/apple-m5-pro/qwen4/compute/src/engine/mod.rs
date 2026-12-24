@@ -68,4 +68,4 @@ impl Wait {
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 mod device;
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-pub use device::{Engine, Form, Replay, Rounded, Session, Settings, Stepped};
+pub use device::{Engine, Form, Held, Replay, Rounded, Session, Settings, Stepped};

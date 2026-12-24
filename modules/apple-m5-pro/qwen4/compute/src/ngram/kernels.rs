@@ -19,6 +19,8 @@ const FACTORS: usize = 2 * STREAMS as usize;
 const PRODUCT_ROWS: [usize; 5] = [1, 2, 4, 8, 16];
 /// Matrix rows of one group of `lwie_ngram_product`.
 const GROUP_ROWS: usize = 16;
+/// Rows that `lwie_ngram_gate_add` has places for.
+const MOST_TOGETHER: usize = 16;
 
 /// The dense tensors of the stage, as the file stores them.
 #[derive(Debug)]
@@ -58,6 +60,8 @@ pub struct State {
     values: View,
     /// For each slot, `FACTORS` numbers.
     factors: View,
+    /// For each row, the factors that `gate_and_add` has so far. Zero between passes.
+    arrived: View,
     rows: usize,
 }
 
@@ -76,6 +80,7 @@ impl State {
             // the start of the text reads zeros and a scale of zero.
             values: buffer(held * ROW * FLOAT)?,
             factors: buffer(held * FACTORS * FLOAT)?,
+            arrived: buffer(rows * size_of::<u32>())?,
             rows,
         })
     }
@@ -100,6 +105,7 @@ pub struct Kernels {
     products: Vec<Pipeline>,
     gate: Pipeline,
     add: Pipeline,
+    both: Pipeline,
 }
 
 impl Kernels {
@@ -122,6 +128,7 @@ impl Kernels {
             }).collect::<io::Result<_>>()?,
             gate: library.pipeline("lwie_ngram_gate", 256)?,
             add: library.pipeline("lwie_ngram_add", 256)?,
+            both: library.pipeline("lwie_ngram_gate_add", 256)?,
         })
     }
 
@@ -164,6 +171,16 @@ impl Kernels {
         command.dispatch::<u32>(&self.add, &[
             &state.values, &state.factors, &state.slots, &tensors.convolution, &tensors.convolution_norm, streams,
         ], &[], rows);
+    }
+
+    /// `gate` and `add` in one dispatch, with the same bits.
+    pub fn gate_and_add(&self, command: &mut Command, tensors: &Tensors, state: &State, streams: &View, rows: usize) {
+        self.check(state, streams, rows);
+        assert!(rows <= MOST_TOGETHER, "One dispatch takes at most {MOST_TOGETHER} rows");
+        command.dispatch(&self.both, &[
+            &state.keys, streams, &tensors.key_norm, &tensors.query_norm, &state.values, &state.slots, &state.factors,
+            &tensors.convolution, &tensors.convolution_norm, &state.arrived,
+        ], &[rows as u32], rows);
     }
 
     fn check(&self, state: &State, streams: &View, rows: usize) {

@@ -99,6 +99,8 @@ struct Case {
 struct Bench<'a> {
     device: &'a Device,
     matrices: Vec<Matrices>,
+    /// Whether the shared expert runs beside the route.
+    beside: bool,
 }
 
 impl Bench<'_> {
@@ -119,7 +121,7 @@ impl Bench<'_> {
                 let input = self.device.buffer_of(&case.inputs[index])?.whole();
                 let stream_weights = self.device.buffer_of(&[1.0_f32, 0.5, 0.0, -2.0].repeat(case.rows))?.whole();
                 let output = self.device.buffer(case.rows * 4 * WIDTH * 4)?.whole();
-                let operands = Operands { input: &input, stream_weights: &stream_weights, streams: &output, counts: None, after: None };
+                let operands = Operands { input: &input, stream_weights: &stream_weights, streams: &output, counts: None, after: None, shared_beside: self.beside };
                 if route {
                     step.encode(&mut chain, store, block, &self.matrices[index], operands)?;
                 } else {
@@ -187,7 +189,7 @@ fn the_step_agrees_with_the_reference_and_survives_a_failed_read() {
     }).into();
     // The second block follows the first one here.
     matrices[0].next_router = Some(matrices[1].router.clone());
-    let bench = Bench { device: &device, matrices };
+    let bench = Bench { device: &device, matrices, beside: false };
     let cases = ROWS.map(|rows| {
         let inputs: Vec<Vec<f32>> = BLOCKS.iter().map(|_| (0..rows * WIDTH).map(|_| numbers.value()).collect()).collect();
         let expected = BLOCKS.iter().zip(&inputs).map(|(&block, input)| reference.experts(block, input).unwrap()).collect();
@@ -297,29 +299,48 @@ fn the_step_agrees_with_the_reference_and_survives_a_failed_read() {
             unsafe { own.tile_shared().unwrap() };
             own
         }).collect(),
+        beside: false,
     };
+    let [plain_beside, tiled_beside] = [&bench, &tiled].map(|one| Bench { device: &device, matrices: one.matrices.clone(), beside: true });
     let quiet = Form { narrow: true, lean: true, ahead: true, tiled_shared: true, ..Form::default() };
     let first = arms.iter().rfind(|options| options.joined && options.chaining == Chaining::Resident && options.conversion == Conversion::First);
     let changed = [(Conversion::First, Chaining::Resident), (Conversion::Later, Chaining::Always), (Conversion::First, Chaining::Always)];
     for (conversion, chaining) in changed {
         let options = Options { conversion, chaining, ..first.unwrap().clone() };
-        let forms = [Form::default(), quiet, Form { wide: true, ..quiet }, Form { rounded: true, ..quiet }];
+        // With `true` the shared expert runs beside the route, which changes no bit.
+        let forms = [
+            (Form::default(), false), (quiet, false), (Form::default(), true), (quiet, true), (Form { wide: true, ..quiet }, false),
+            (Form { rounded: true, ..quiet }, false),
+        ];
         let mut expected: Vec<Vec<Vec<u32>>> = Vec::new();
-        for form in forms {
-            let mut step = ExpertStep::new(&device, &Options { form, scratches: 40, ..options.clone() }).unwrap();
-            let (mechanism, bench) = (step.mechanism(), if form.tiled_shared { &tiled } else { &bench });
+        for (form, beside) in forms {
+            let mut step = ExpertStep::new(&device, &Options { form, counted: beside, scratches: 40, ..options.clone() }).unwrap();
+            let bench = match (form.tiled_shared, beside) {
+                (false, false) => &bench,
+                (true, false) => &tiled,
+                (false, true) => &plain_beside,
+                (true, true) => &tiled_beside,
+            };
+            let mechanism = step.mechanism();
             let mut store = store();
-            for index in [4, 0, 2, 3, 3] {
+            for (at, index) in [4, 0, 2, 3, 3].into_iter().enumerate() {
                 let case = &cases[index];
-                let label = format!("{options:?} with {form:?}, {} rows", case.rows);
+                let label = format!("{options:?} with {form:?}, beside {beside}, {} rows", case.rows);
                 let (_, streams) = bench.run(&mut step, &mut store, case, mechanism).unwrap();
                 bench.check(&step, &BLOCKS, case, &streams, &label);
                 let found = bits(case, &streams);
-                if form == Form::default() {
+                if form == Form::default() && !beside {
                     expected.push(found);
-                } else if form == quiet {
-                    assert!(expected.remove(0) == found, "{label}: other bits");
+                } else if form == quiet || beside {
+                    assert!(expected[at] == found, "{label}: other bits");
                 }
+            }
+            if beside {
+                let case = &cases[3];
+                let (_, streams) = bench.run(&mut step, &mut store, case, Mechanism::HostStep).unwrap();
+                assert!(expected[4] == bits(case, &streams), "{options:?} with {form:?}, beside the route with host steps: other bits");
+                let (_, streams) = bench.pass(&mut step, &mut store, case, mechanism, false).unwrap();
+                assert!(expected[4] == bits(case, &streams), "{options:?} with {form:?}, beside the route, the passes alone: other bits");
             }
         }
     }

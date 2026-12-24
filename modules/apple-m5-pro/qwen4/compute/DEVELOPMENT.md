@@ -217,7 +217,9 @@ cargo run --release --locked --example verify_pass -- MODEL-00001-of-00002.gguf 
 
 `early` runs the dense chain of `chain` with the early mix in six cuts. An arm that ends in `beside` starts the mix without a barrier, and one that ends in `after` keeps it. So `after` less `fused` is the price of the cut, and `after` less `beside` what the overlap wins. The last line counts the passes that gave up a wait, whose times say nothing.
 
-`tails` times trees of 1, 2, 4 and 8 rows with the forms of the engine, alone and together, in four rounds of mirrored order. Its columns and its last lines are those of [the verify pass](#time-the-verify-pass). `repeated` has to be zero.
+`tails` times trees of 1, 2, 4 and 8 rows, or of those after `--rows`, with [the forms of the engine](examples/plain_step/forms.rs). `--arms early-route,shared-beside` picks some of them. After a pass that brings the experts, each form runs the same pass, and then the text goes on. The order of the forms turns from pass to pass. So `less device` compares equal work: it is the median of what each pass saves against the first arm, and `again` shows the noise. The quarters and the two halves of the run tell whether that holds. `repeated` has to be zero.
+
+An arm that starts with `held` keeps the barrier of its form, so it shows what the counts and the first look cost without any overlap. An arm with `unread` also runs the usual second dispatch, so only the counts are left. `shared-beside` and `joined-gate` have no counts.
 
 `plain_step tails` compares the same forms from step to step at one row, on the same tokens, so it sees smaller differences. It also writes the recurrent state in every step, with and without `settle_beside`.
 

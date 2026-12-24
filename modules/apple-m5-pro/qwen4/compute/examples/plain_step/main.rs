@@ -5,7 +5,7 @@
 //!     cargo run --release --example plain_step -- MODEL generate SEQUENCES COUNT [--seed N]
 //!     cargo run --release --example plain_step -- MODEL time SEQUENCES [--line 0] [--other 2] [--from 850] [--steps 200] [--rounds 3]
 //!     cargo run --release --example plain_step -- MODEL waits SEQUENCES [--line 0] [--from 850] [--steps 200]
-//!     cargo run --release --example plain_step -- MODEL tails SEQUENCES [--line 0] [--from 850] [--steps 200] [--rounds 3]
+//!     cargo run --release --example plain_step -- MODEL tails SEQUENCES [--line 0] [--from 850] [--steps 200] [--rounds 3] [--arms NAMES]
 //!
 //! MODEL is the first file of the model, and SEQUENCES has a line of token IDs for
 //! each text. `score` writes a new folder that `benchmarks/fidelity.py` reads, and
@@ -18,6 +18,8 @@
 
 #[cfg(any(test, all(target_os = "macos", target_arch = "aarch64")))]
 mod replay;
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+mod forms;
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 mod score;
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]

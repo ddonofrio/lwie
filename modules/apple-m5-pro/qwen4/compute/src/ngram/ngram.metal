@@ -13,7 +13,7 @@ using namespace metal;
 #endif
 
 constant constexpr uint WIDTH = 2048, STREAMS = 4, WIDE = WIDTH * STREAMS;
-constant constexpr uint LANES = 32, TAPS = 4;
+constant constexpr uint LANES = 32, TAPS = 4, MOST_ROWS = 16, GATE_SIMDS = 8;
 constant constexpr float EPSILON = 1e-6f;
 
 // The non-linear codes of IQ4_NL, as in ../decode.rs.
@@ -76,21 +76,13 @@ kernel void lwie_ngram_product(device const ushort4 *matrix [[buffer(0)]],
     }
 }
 
-// One group computes the factors of a row. Two SIMD groups share a stream, and
+// Computes the factors of a row, in one group. Two SIMD groups share a stream, and
 // all eight the value row.
-kernel void lwie_ngram_gate(device const float4 *keys [[buffer(0)]],
-                            device const float4 *streams [[buffer(1)]],
-                            device const float4 *key_norm [[buffer(2)]],
-                            device const float4 *query_norm [[buffer(3)]],
-                            device const float4 *values [[buffer(4)]],
-                            device const uint *slots [[buffer(5)]],
-                            device float *factors [[buffer(6)]],
-                            uint row [[threadgroup_position_in_grid]],
-                            uint simd_group [[simdgroup_index_in_threadgroup]],
-                            uint lane [[thread_index_in_simdgroup]],
-                            uint thread_index [[thread_index_in_threadgroup]]) {
-    constexpr uint THREADS = 256, GROUPS = THREADS / LANES;
-    threadgroup float4 shares[GROUPS];
+template <typename Factors>
+inline void gate_row(device const float4 *keys, device const float4 *streams, device const float4 *key_norm,
+                     device const float4 *query_norm, device const float4 *values, device const uint *slots, Factors factors,
+                     uint row, uint simd_group, uint lane, uint thread_index, threadgroup float4 *shares) {
+    constexpr uint THREADS = 256, GROUPS = GATE_SIMDS;
     const uint slot = slots[row * TAPS + TAPS - 1];
     // The squares of the key and the query, their product, and the square of the value.
     float4 sums = 0;
@@ -124,15 +116,10 @@ kernel void lwie_ngram_gate(device const float4 *keys [[buffer(0)]],
     factors[slot * 2 * STREAMS + STREAMS + stream] = gate * rsqrt(gate * gate * square / float(WIDTH) + EPSILON);
 }
 
-// One group adds the stage into the streams of a row, eight values of each stream a thread.
-kernel void lwie_ngram_add(device const float *values [[buffer(0)]],
-                           device const float *factors [[buffer(1)]],
-                           device const uint4 *slots [[buffer(2)]],
-                           device const half4 *convolution [[buffer(3)]],
-                           device const float *convolution_norm [[buffer(4)]],
-                           device float *streams [[buffer(5)]],
-                           uint row [[threadgroup_position_in_grid]],
-                           uint thread_index [[thread_index_in_threadgroup]]) {
+// Adds the stage into the streams of a row, in one group, eight values of each stream a thread.
+template <typename Factors>
+inline void add_row(device const float *values, Factors factors, device const uint4 *slots, device const half4 *convolution,
+                    device const float *convolution_norm, device float *streams, uint row, uint thread_index) {
     constexpr uint THREADS = 256;
     const uint4 source = slots[row];
     for (uint i = thread_index; i < WIDTH; i += THREADS) {
@@ -148,5 +135,72 @@ kernel void lwie_ngram_add(device const float *values [[buffer(0)]],
             const float silu = sum / (1.0f + exp(min(-sum, 80.0f)));
             streams[row * WIDE + channel] += taps.w * factors[factor.w] + silu;
         }
+    }
+}
+
+#define GATE_ARGUMENTS                                     \
+    device const float4 *keys [[buffer(0)]],               \
+    device const float4 *streams [[buffer(1)]],            \
+    device const float4 *key_norm [[buffer(2)]],           \
+    device const float4 *query_norm [[buffer(3)]],         \
+    device const float4 *values [[buffer(4)]],             \
+    device const uint *slots [[buffer(5)]],                \
+    uint row [[threadgroup_position_in_grid]],             \
+    uint simd_group [[simdgroup_index_in_threadgroup]],    \
+    uint lane [[thread_index_in_simdgroup]],               \
+    uint thread_index [[thread_index_in_threadgroup]]
+
+kernel void lwie_ngram_gate(device float *factors [[buffer(6)]], GATE_ARGUMENTS) {
+    threadgroup float4 shares[GATE_SIMDS];
+    gate_row(keys, streams, key_norm, query_norm, values, slots, factors, row, simd_group, lane, thread_index, shares);
+}
+
+kernel void lwie_ngram_add(device const float *values [[buffer(0)]],
+                           device const float *factors [[buffer(1)]],
+                           device const uint4 *slots [[buffer(2)]],
+                           device const half4 *convolution [[buffer(3)]],
+                           device const float *convolution_norm [[buffer(4)]],
+                           device float *streams [[buffer(5)]],
+                           uint row [[threadgroup_position_in_grid]],
+                           uint thread_index [[thread_index_in_threadgroup]]) {
+    add_row(values, factors, slots, convolution, convolution_norm, streams, row, thread_index);
+}
+
+inline bool names(uint4 taps, uint slot) { return taps.x == slot || taps.y == slot || taps.z == slot || taps.w == slot; }
+
+// Both steps in one dispatch. A row reads the factors of its taps, which can be
+// other rows of the pass. So each group counts its row for the rows that read it,
+// and the group that brings the last factors of a row adds that row. Nothing waits
+// in a loop. A row counts itself, so its streams change only after its own gate.
+kernel void lwie_ngram_gate_add(GATE_ARGUMENTS,
+                                device coherent(device) float *factors [[buffer(6)]],
+                                device const half4 *convolution [[buffer(7)]],
+                                device const float *convolution_norm [[buffer(8)]],
+                                device atomic_uint *arrived [[buffer(9)]],
+                                constant uint &rows [[buffer(10)]]) {
+    threadgroup float4 shares[GATE_SIMDS];
+    threadgroup uint complete[MOST_ROWS];
+    gate_row(keys, streams, key_norm, query_norm, values, slots, factors, row, simd_group, lane, thread_index, shares);
+    atomic_thread_fence(mem_flags::mem_device, memory_order_seq_cst, thread_scope_device);
+    threadgroup_barrier(mem_flags::mem_device | mem_flags::mem_threadgroup);
+    if (thread_index < rows) {
+        // Two rows of a pass have two slots, and a row names a slot once.
+        const uint4 taps = ((device const uint4 *)slots)[thread_index];
+        uint needed = 0;
+        for (uint other = 0; other < rows; ++other) needed += names(taps, slots[other * TAPS + TAPS - 1]) ? 1 : 0;
+        bool last = false;
+        if (names(taps, slots[row * TAPS + TAPS - 1])) {
+            last = atomic_fetch_add_explicit(&arrived[thread_index], 1u, memory_order_relaxed) == needed - 1;
+            if (last) atomic_store_explicit(&arrived[thread_index], 0u, memory_order_relaxed);
+        }
+        complete[thread_index] = last;
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    atomic_thread_fence(mem_flags::mem_device, memory_order_seq_cst, thread_scope_device);
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    for (uint one = 0; one < rows; ++one) {
+        if (complete[one])
+            add_row((device const float *)values, factors, (device const uint4 *)slots, convolution, convolution_norm,
+                    (device float *)streams, one, thread_index);
     }
 }

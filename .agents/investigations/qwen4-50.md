@@ -16,7 +16,7 @@
 | Limit of the gain | The pass without any barrier, and without the barriers of one kind |
 | Control | The form of the engine with a barrier at each dependency, in the same process, with a repeated arm for the noise |
 | Inputs | The real file and the texts of [QWEN4-39](qwen4-39.md) |
-| Invariants | The early recurrent step and the state that is written beside another dispatch keep every bit. The early mix adds in another order, and stays within 5e-3 of the usual one as a root mean square for each row. No pass gives up a wait |
+| Invariants | Every form but the early mix keeps every bit. The early mix adds in another order, and stays within 5e-3 of the usual one as a root mean square for each row. No pass gives up a wait |
 | Falsifier | The whole pool is under 0.3 ms at 4 rows, or a form that overlaps takes as long as the same kernels with a barrier between them |
 | Measurement | Below, under the next step. Device time and total time of whole passes, in mirrored order |
 | Decision | A form stays on at the sizes of a pass where it shortens the whole pass by more than five times the difference of the repeated arm and every round agrees in the sign. Below that size of effect, more rounds decide |
@@ -31,6 +31,7 @@
 ## Evidence
 
 - [The counts](../../modules/apple-m5-pro/qwen4/compute/src/signals.metal), [the early mix](../../modules/apple-m5-pro/qwen4/compute/src/early_mix.metal) and the forms `early_mix`, `early_state` and `settle_beside` of [the engine](../../modules/apple-m5-pro/qwen4/compute/src/engine/device.rs)
+- [The first times on the M5 Pro](../../benchmarks/results/qwen4-tails/README.md)
 - [Commands](../../modules/apple-m5-pro/qwen4/compute/DEVELOPMENT.md#time-the-ends-of-the-dispatches)
 
 ## History
@@ -41,12 +42,15 @@
 - 2026-12-24 · Two more forms that work in the matrix units and keep every bit: `early_inputs` and `early_output`. A product starts beside the dispatch that writes its rows and waits for each 128 columns before it reads them. Prediction: at 4 rows they win back a third to a half of the 80 waits that they cover. They lose if a SIMD group that polls keeps the last groups of the first dispatch from a core. In the emulation, steps of one row and pairs of products of 1 to 16 rows keep every bit.
 - 2026-12-24 · Merged with the attention in the matrix units, which has no counts. So in texts over 128 tokens from 3 rows on, over 512 at 2 and over 1,024 at one, `early_output` covers the 30 recurrent blocks only. A further form, `early_route`, starts the router of the experts beside the mix, for 40 waits a pass. Prediction: it wins back less of each wait than a product does, because a SIMD group reads 512 columns at once.
 - 2026-12-24 · The merge had changed the default of the mixes: from two rows on the second half applies the scales. The early first half has applied them already, so `early_mix` gave wrong rows from two rows on. The check of passes of several rows found it. The overlap now has second halves of its own, without scales.
+- 2026-12-24 · First run on the M5 Pro, 10 minutes ([results](../../benchmarks/results/qwen4-tails/README.md)). All waits cost 2.7 ms of 12.5 at one row, 3.9 of 19.7 at four and 3.3 at eight, above the prediction of 1 to 3 ms at four. The largest kind stands before the expert products: 0.6 ms at one row and 1.1 at four. At one row no form wins: `early_route` is level, `early_state` and `early_mix` lose 0.15 to 0.19 ms, and `early_inputs` and `early_output` about 0.5. So the predictions of a gain are wrong at one row. At four rows the waits are longer, and the forms are still untimed there. `block_chain early` did not run.
+- 2026-12-24 · New form for the largest kind: `shared_beside` computes the shared expert beside the route. It needs no poll and no count, so it lacks what the forms above pay for. Prediction: it wins at 4 rows, where a route holds the device for longer than at one, and at most what the shared expert takes. It loses if the two compete for memory or if the smaller remaining pass has as long a tail as before.
+- 2026-12-24 · [The design's review](https://github.com/ddonofrio/lwie/issues/116#issuecomment-8049970294) of these times. Beside the route it finds only the shared expert, at most 0.43 ms a pass by its bytes. Built from its list: `joined_gate`, which removes one of the three waits of the n-gram stage, and arms that keep the barriers, to tell the cost of the counts from that of the looks. `verify_pass tails` now runs every form on the same pass before the text goes on, because 13 passes had left a noise of 0.12 to 0.17 ms. A shorter choice of the experts in the route belongs to [issue #130](https://github.com/ddonofrio/lwie/issues/130).
 
 ## Next step
 
-The plain step agrees with Splash on the M5 Pro. A short run comes first: steps 2 and 3 below and `plain_step tails`, to choose the next form. Then the whole list, once the verify pass agrees with the reference too:
+The short run is done. The second one, of 40 minutes, times the forms at 4 rows and `shared_beside` at 1 and 4:
 
 1. The device tests `stream_mix`, `recurrent`, `dense_product`, `engine` and `verify`. They tell whether a dispatch without a barrier sees the counts of the one before it.
 2. `plain_step waits`, for the size of the pool and of each kind of wait at one row, and with `--rows 4` at four. If the pool is under 0.3 ms at 4 rows, stop.
 3. `block_chain early`, for the best cut of the early mix at each size of a pass.
-4. `verify_pass tails` at 1, 2, 4 and 8 rows, twice.
+4. `verify_pass tails` at 4 rows with every arm, then at 1, 2 and 8 rows with the arms that did not lose, twice.

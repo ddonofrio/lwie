@@ -115,14 +115,37 @@ pub struct Form {
     /// Starts the route of the experts beside the mix that writes its rows. Each of its
     /// SIMD groups waits for 512 columns.
     pub early_route: bool,
+    /// Computes the n-gram gates and adds the stage in one dispatch.
+    pub joined_gate: bool,
+    /// Computes the shared expert of a block beside its route, which it does not depend
+    /// on. Not with `early_route`.
+    pub shared_beside: bool,
     /// In a pass that writes the recurrent state, applies the kept rows and writes
     /// it beside the mix before the step.
     pub settle_beside: bool,
+    pub held: Held,
+}
+
+/// Which barriers stand although a form can go without them. Then nothing overlaps, and
+/// the time shows what the kernels of the form cost. For measurements.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Held {
+    No,
+    /// Those of `early_state`, `early_inputs`, `early_output` and `early_route`. The second
+    /// dispatch looks at the counts and finds them complete.
+    Yes,
+    /// The same, before the usual kernel, which looks at no counts.
+    Unread,
 }
 
 impl Form {
+    /// Whether the kernels of a form look for the counts.
+    fn reads(&self, form: bool) -> bool {
+        form && self.held != Held::Unread
+    }
+
     fn overlaps(&self) -> bool {
-        self.early_mix || self.early_state || self.early_inputs || self.early_output || self.early_route
+        self.early_mix || self.early_state || self.early_inputs || self.early_output || self.early_route || self.shared_beside
     }
 }
 
@@ -130,7 +153,7 @@ impl Default for Form {
     fn default() -> Self {
         Self {
             early: true, blocks: 0, patience: recurrent::PATIENCE, host_step: false, rounded: Rounded::NEVER, apart: false,
-            early_mix: false, early_state: false, early_inputs: false, early_output: false, early_route: false, settle_beside: false,
+            early_mix: false, early_state: false, early_inputs: false, early_output: false, early_route: false, shared_beside: false, settle_beside: false, joined_gate: false, held: Held::No,
         }
     }
 }
@@ -462,13 +485,16 @@ impl Engine {
         if self.form.overlaps() && tree.rows() >= mixed.min(gated) {
             return Err(invalid("The products that overlap have no form for rows in BF16".into()));
         }
+        if self.form.early_route && self.form.shared_beside {
+            return Err(invalid("The shared expert does not wait for the mix as an early route does".into()));
+        }
         self.head_rounded = tree.rows() >= head;
         session.broken = true;
         let mechanism = if self.form.host_step { Mechanism::HostStep } else { self.experts.mechanism() };
         let (mut stepped, mut stalled) = self.run(session, tree, keeps, mechanism, self.form)?;
         if stalled {
             session.advance(tree, &[]);
-            let form = Form { early_mix: false, early_state: false, early_inputs: false, early_output: false, early_route: false, ..self.form };
+            let form = Form { early_mix: false, early_state: false, early_inputs: false, early_output: false, early_route: false, shared_beside: false, ..self.form };
             (stepped, stalled) = self.run(session, tree, keeps, Mechanism::HostStep, form)?;
             stepped.repeated = true;
         }
@@ -578,7 +604,7 @@ impl Engine {
             kernels.encode(&mut encoder, experts, store, &plan)?;
         } else {
             for index in 0..blocks {
-                kernels.experts(&mut encoder, experts, store, index, false, false)?;
+                kernels.experts(&mut encoder, experts, store, index, false, plan.form)?;
             }
         }
         // SAFETY: the chain only reads the store.
@@ -875,9 +901,13 @@ impl Kernels {
                     self.ngram.products(encoder.command(), &self.ngram_tensors, ngram, count);
                     encoder.end(Part::Ngram, Wait::Ngram)?;
                 }
-                self.ngram.gate(encoder.command(), &self.ngram_tensors, ngram, &work.streams, count);
-                encoder.end(Part::Ngram, Wait::Ngram)?;
-                self.ngram.add(encoder.command(), &self.ngram_tensors, ngram, &work.streams, count);
+                if plan.form.joined_gate {
+                    self.ngram.gate_and_add(encoder.command(), &self.ngram_tensors, ngram, &work.streams, count);
+                } else {
+                    self.ngram.gate(encoder.command(), &self.ngram_tensors, ngram, &work.streams, count);
+                    encoder.end(Part::Ngram, Wait::Ngram)?;
+                    self.ngram.add(encoder.command(), &self.ngram_tensors, ngram, &work.streams, count);
+                }
                 encoder.end(Part::Ngram, Wait::Ngram)?;
             }
 
@@ -901,15 +931,15 @@ impl Kernels {
                 encoder.beside(Part::Recurrent)?;
             }
             let step = settled.as_ref().map_or(plan.step, |(_, step)| step);
-            self.mix(encoder, &before.mixes, &block.mixer_mix, mixed, count, adding, plan.form.early_inputs, Wait::MixUp)?;
+            self.mix(encoder, &before.mixes, &block.mixer_mix, mixed, count, adding, plan.form.early_inputs, plan.form.held, Wait::MixUp)?;
             adding = plan.form.early_mix;
             self.mixer(encoder, plan, step, &block.mixer, &before.products, mixed)?;
 
             // The router reads these in f32, and rounds them for the experts itself.
-            self.mix(encoder, &self.exact.mixes, &block.expert_mix, hidden, count, adding, plan.form.early_route, Wait::ExpertMix)?;
+            self.mix(encoder, &self.exact.mixes, &block.expert_mix, hidden, count, adding, plan.form.early_route, plan.form.held, Wait::ExpertMix)?;
             // The n-gram stage reads whole streams.
             adding = plan.form.early_mix && index + 1 != NGRAM_BLOCK;
-            self.experts(encoder, experts, store, index, adding, plan.form.early_route)?;
+            self.experts(encoder, experts, store, index, adding, plan.form)?;
             if plan.ends_command(index) {
                 encoder.chain.split(encoder.device)?;
             }
@@ -921,7 +951,7 @@ impl Kernels {
             encoder.beside(Part::Attention)?;
         }
         let last = self.pieces(rounded.head, count);
-        self.mix(encoder, &last.mixes, &self.output_mix, hidden, count, adding, false, Wait::MixUp)?;
+        self.mix(encoder, &last.mixes, &self.output_mix, hidden, count, adding, false, Held::No, Wait::MixUp)?;
         self.head.encode(encoder.command(), self.head_product.as_ref().unwrap_or(&last.products), &self.head_matrix, hidden, None, settings.keep, &work.best, count);
         if encoder.apart {
             encoder.parts.push(Part::Head);
@@ -935,15 +965,16 @@ impl Kernels {
     }
 
     /// The expert step of a block, added into the streams. With `early`, the next
-    /// mix starts beside it. With `follows`, its route starts beside the mix before.
+    /// mix starts beside it. `form` tells what starts beside its route.
     fn experts(
-        &self, encoder: &mut Encoder<'_>, experts: &mut ExpertStep, store: &mut Slots, index: usize, early: bool, follows: bool,
+        &self, encoder: &mut Encoder<'_>, experts: &mut ExpertStep, store: &mut Slots, index: usize, early: bool, form: Form,
     ) -> io::Result<()> {
         let (work, matrices) = (&self.work, &self.blocks[index].experts);
         let operands = Operands {
             input: &work.mixed, stream_weights: &work.scratch.weights, streams: &work.streams,
             counts: early.then(|| &self.overlap().signals.streams),
-            after: follows.then(|| &self.overlap().signals).map(|signals| (&signals.mixed, signals)),
+            after: form.reads(form.early_route).then(|| &self.overlap().signals).map(|signals| (&signals.mixed, signals)),
+            shared_beside: form.shared_beside,
         };
         let Some(replay) = encoder.replay else {
             // SAFETY: a session steps alone, and the engine changes the store here only.
@@ -966,7 +997,7 @@ impl Kernels {
     #[allow(clippy::too_many_arguments)] // The operands of one mix.
     fn mix(
         &self, encoder: &mut Encoder<'_>, mixes: &StreamMixes, weights: &MixWeights, mixed: Rows<'_>, rows: usize, adding: bool, followed: bool,
-        wait: Wait,
+        held: Held, wait: Wait,
     ) -> io::Result<()> {
         let Work { streams, scratch, .. } = &self.work;
         if adding {
@@ -981,7 +1012,7 @@ impl Kernels {
             let mixes = if adding { &after_early[1] } else { mixes };
             let counts = signals.mixed.expect(ROW);
             mixes.encode_up_counted(encoder.command(), weights, streams, scratch, mixed, counts, rows);
-            return encoder.beside(Part::Mixes);
+            return if held == Held::No { encoder.beside(Part::Mixes) } else { encoder.end(Part::Mixes, wait) };
         }
         let mixes = if adding { &self.overlap().after_early[0] } else { mixes };
         mixes.encode_up(encoder.command(), weights, streams, scratch, mixed, rows);
@@ -1003,15 +1034,16 @@ impl Kernels {
         let after = self.pieces(form.rounded.gated, count);
         // The products of the row that the mix before leaves.
         let read = |encoder: &mut Encoder<'_>, matrix: &Matrix, output: &View, counts: Option<&Count>| {
-            if counts.is_none() && !form.early_inputs {
+            let follows = form.reads(form.early_inputs);
+            if counts.is_none() && !follows {
                 return product(encoder, inputs, matrix, mixed, output, count);
             }
             let signals = &self.overlap().signals;
             let beside = Beside {
                 counts: counts.map(|counts| counts.expect(matrix.shape.outputs)),
-                after: form.early_inputs.then_some((&signals.mixed, signals)),
+                after: follows.then_some((&signals.mixed, signals)),
             };
-            signalled(&self.overlap().products, counts.is_some(), form.early_inputs)
+            signalled(&self.overlap().products, counts.is_some(), follows)
                 .encode_beside(encoder.command(), matrix.shape, &matrix.view, mixed, Rows { view: output, stride: matrix.shape.outputs }, beside, count);
         };
         // The attention counts in registers only.
@@ -1024,11 +1056,11 @@ impl Kernels {
                 let counted = |of: fn(&Signals) -> &Count| form.early_state.then(|| of(&self.overlap().signals));
                 read(encoder, projection, &work.projected, counted(|signals| &signals.inputs));
                 read(encoder, gates, &work.gates, counted(|signals| &signals.gates));
-                if form.early_state { encoder.beside(Part::RecurrentProducts)? } else { encoder.end(Part::RecurrentProducts, Wait::Inputs)? }
-                if form.early_state || early_output {
+                if form.early_state && form.held == Held::No { encoder.beside(Part::RecurrentProducts)? } else { encoder.end(Part::RecurrentProducts, Wait::Inputs)? }
+                if form.reads(form.early_state) || early_output {
                     let Overlap { signals, recurrent, .. } = self.overlap();
                     let rows = [&work.projected, &work.gates, &work.gated];
-                    signalled(recurrent, early_output, form.early_state)
+                    signalled(recurrent, early_output, form.reads(form.early_state))
                         .encode_beside(encoder.command(), step, &plan.session.memory, *index, weights, rows, signals);
                 } else {
                     self.recurrent(encoder.command(), &after.recurrent, step, &plan.session.memory, *index, weights);
@@ -1060,16 +1092,17 @@ impl Kernels {
                 (Part::AttentionProducts, (Part::Attention, Wait::Attention), output)
             }
         };
-        if early_output { encoder.beside(own.0)? } else { encoder.end(own.0, own.1)? }
+        if early_output && form.held == Held::No { encoder.beside(own.0)? } else { encoder.end(own.0, own.1)? }
         let input = Rows { view: &work.gated, stride: output.shape.inputs };
         let (streams, weights) = (&work.streams, &work.scratch.weights);
-        if form.early_mix || early_output {
+        let follows = form.reads(early_output);
+        if form.early_mix || follows {
             let signals = &self.overlap().signals;
             let beside = Beside {
                 counts: form.early_mix.then(|| signals.streams.expect(output.shape.outputs)),
-                after: early_output.then_some((&signals.gated, signals)),
+                after: follows.then_some((&signals.gated, signals)),
             };
-            signalled(&self.overlap().products, form.early_mix, early_output)
+            signalled(&self.overlap().products, form.early_mix, follows)
                 .encode_add_beside(encoder.command(), output.shape, &output.view, input, streams, weights, beside, count);
         } else {
             after.products.encode_add(encoder.command(), output.shape, &output.view, input, streams, weights, count);

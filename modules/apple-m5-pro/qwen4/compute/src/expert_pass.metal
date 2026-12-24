@@ -53,6 +53,10 @@ using namespace mpp::tensor_ops;
 //   STEP         inputs that a product of the matrix units takes, 16 or 32
 //   TURNS        parts of down that a threadgroup of a chained pass computes, one
 //                after another: fewer threadgroups that start and wait
+//   INPUT_F32    1 reads the rows of gate and up in f32 and rounds them to BF16 itself
+#ifndef INPUT_F32
+#define INPUT_F32 0
+#endif
 #ifndef LAYOUT
 #define LAYOUT 0
 #endif
@@ -479,11 +483,19 @@ struct HeldInputs {
     float4 at(uint w) const thread { return float4(v[w]); }
 };
 
+// What gate and up read.
+#if INPUT_F32
+typedef float GateValue;
+#else
+typedef bfloat GateValue;
+#endif
+inline bfloat4 gate_values(device const GateValue *at, uint w) { return bfloat4(((device const vec<GateValue, 4> *)at)[w]); }
+
 // Inputs that stay in memory: those of gate and up, and the hidden rows.
 struct GateInputs {
     typedef bfloat Value;
-    device const bfloat *start;
-    bfloat4 stored(uint w) const thread { return ((device const bfloat4 *)start)[w]; }
+    device const GateValue *start;
+    bfloat4 stored(uint w) const thread { return gate_values(start, w); }
     float4 at(uint w) const thread { return float4(stored(w)); }
 };
 
@@ -526,12 +538,12 @@ inline float activation(float gate, float up) { return gate / (1.0f + exp(-gate)
 
 // Row r of a tile, or its last row past the end.
 struct GateRows {
-    device const bfloat *input;
+    device const GateValue *input;
     device const uint *routes;
     uint rows;
-    device const bfloat *at(uint r) const thread { return input + routes[min(r, rows - 1)] * WIDTH; }
-    bfloat4 four(uint r, uint x) const thread { return ((device const bfloat4 *)(at(r) + x))[0]; }
-    static bfloat4 load(device const bfloat *at) { return ((device const bfloat4 *)at)[0]; }
+    device const GateValue *at(uint r) const thread { return input + routes[min(r, rows - 1)] * WIDTH; }
+    bfloat4 four(uint r, uint x) const thread { return gate_values(at(r) + x, 0); }
+    static bfloat4 load(device const GateValue *at) { return gate_values(at, 0); }
 };
 
 struct HiddenRows {
@@ -613,7 +625,7 @@ template <uint F, uint R>
 inline void gate_up_walk(Bytes<F> gate, Bytes<F> up, GateRows source, HiddenOut hidden,
                          uint n, Pairs pairs) {
     float gate_sum[R], up_sum[R];
-    device const bfloat *start[R];
+    device const GateValue *start[R];
 #pragma unroll
     for (uint r = 0; r < R; ++r) {
         gate_sum[r] = up_sum[r] = 0.0f;
@@ -627,7 +639,7 @@ inline void gate_up_walk(Bytes<F> gate, Bytes<F> up, GateRows source, HiddenOut 
         for (uint r = 0; r < R; ++r) {
             HeldInputs<bfloat> x;
 #pragma unroll
-            for (uint w = 0; w < 16; ++w) x.v[w] = ((device const vec<bfloat, 4> *)(start[r] + run * 64))[w];
+            for (uint w = 0; w < 16; ++w) x.v[w] = gate_values(start[r] + run * 64, w);
             gate_sum[r] += product<F>(gate_codes, gate_scales, x, float2(0.0f));
             up_sum[r] += product<F>(up_codes, up_scales, x, float2(0.0f));
         }
@@ -734,7 +746,7 @@ inline void gate_up_walk_pieces(Bytes<F> gate, Bytes<F> up, GateRows source, Hid
     const Bytes<F> matrix = piece % 2 == 0 ? gate : up;
     constexpr uint runs = WIDTH / 64 / (PIECES / 2);
     float sum[R];
-    device const bfloat *start[R];
+    device const GateValue *start[R];
 #pragma unroll
     for (uint r = 0; r < R; ++r) {
         sum[r] = 0.0f;
@@ -1350,7 +1362,7 @@ kernel void lwie_expert_gate_up(
     device const uchar *shared [[buffer(1)]],
     device const Tile *tiles [[buffer(2)]],
     device const uint *routes [[buffer(3)]],
-    device const bfloat *input [[buffer(4)]],
+    device const GateValue *input [[buffer(4)]],
     device Hidden *hidden [[buffer(5)]],
     constant half2 *pairs [[buffer(6)]],
     uint group [[threadgroup_position_in_grid]],
@@ -1431,7 +1443,7 @@ kernel void lwie_expert_pass(
     device const uchar *shared [[buffer(1)]],
     device const Tile *tiles [[buffer(2)]],
     device const uint *routes [[buffer(3)]],
-    device const bfloat *input [[buffer(4)]],
+    device const GateValue *input [[buffer(4)]],
     device coherent(device) Hidden *hidden [[buffer(5)]],
     constant half2 *pairs [[buffer(6)]],
     OutputRows output [[buffer(7)]],

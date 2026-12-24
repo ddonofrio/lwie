@@ -235,22 +235,7 @@ pub fn tails(engine: &mut Engine, texts: &[Vec<u32>], arguments: &[String]) -> R
     let rounds = number(arguments, "--rounds", 3)?;
     let Cases { steps, text, repeated } = cases(texts, number(arguments, "--line", 0)?, arguments)?;
     let best = Form::default();
-    let forms = Turns {
-        arms: vec![
-            ("one", best),
-            ("again", best),
-            ("early-mix", Form { early_mix: true, ..best }),
-            ("early-state", Form { early_state: true, ..best }),
-            ("early-inputs", Form { early_inputs: true, ..best }),
-            ("early-output", Form { early_output: true, ..best }),
-            ("early-route", Form { early_route: true, ..best }),
-            ("same-bits", Form { early_state: true, early_inputs: true, early_output: true, early_route: true, settle_beside: true, ..best }),
-            ("both", Form { early_mix: true, early_state: true, ..best }),
-            ("settle-beside", Form { settle_beside: true, ..best }),
-            ("all", Form { early_mix: true, early_state: true, early_inputs: true, early_output: true, early_route: true, settle_beside: true, ..best }),
-        ],
-        by_step: true,
-    };
+    let forms = Turns { arms: super::forms::chosen(arguments, best)?, by_step: true };
     let eager = Form { patience: 0, ..best };
     let states = Turns {
         arms: vec![
