@@ -1,6 +1,6 @@
 //! The order of a cycle on the device and the host.
 
-use super::{Costs, Counts, Draws, Lattice, Shape, Share, Speculation, CANDIDATES, LEVELS};
+use super::{Copies, Costs, Counts, Draws, Lattice, Shape, Share, Speculation, CANDIDATES, LEVELS};
 use std::io;
 use std::time::Instant;
 
@@ -79,6 +79,17 @@ impl<E: Engine, D: Draws> Generation<E, D> {
             engine.prepare(choices.size())?;
         }
         Ok(Self { engine, choices, text, left: reply.tokens, stops: reply.stops, began: (!ends).then_some(began), given: Instant::now() })
+    }
+
+    /// As `Speculation::learned`, before the first tokens.
+    pub fn learned(mut self, copies: Copies) -> Self {
+        self.choices = self.choices.learned(copies);
+        self
+    }
+
+    /// What the copied guesses showed so far, for the next reply of the same kind.
+    pub fn copies(&self) -> &Copies {
+        self.choices.copies()
     }
 
     /// The tokens of the next cycle, or none after the end. An error ends the

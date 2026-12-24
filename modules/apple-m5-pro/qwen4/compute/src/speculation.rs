@@ -121,6 +121,21 @@ impl<D: Draws> Speculation<D> {
         }
     }
 
+    /// Goes on from what the copied guesses of earlier replies showed. Replies at
+    /// temperature 0 keep a copied token more often than sampled ones, so each kind
+    /// has its own. A repeatable reply starts afresh, or its rows would depend on
+    /// the replies before it.
+    pub fn learned(mut self, copies: Copies) -> Self {
+        if !self.pace.repeatable() {
+            self.copies = copies;
+        }
+        self
+    }
+
+    pub fn copies(&self) -> &Copies {
+        &self.copies
+    }
+
     /// Finds the copied guesses of the next cycle. `text` is the prompt and the
     /// reply so far.
     pub fn read(&mut self, text: &[u32]) {

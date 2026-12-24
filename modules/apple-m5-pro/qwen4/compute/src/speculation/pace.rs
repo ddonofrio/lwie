@@ -57,6 +57,10 @@ impl Pace {
         Self { costs, repeatable, sums: Sums::default(), cycles: 0, gains: [0.0; SIZES.len()] }
     }
 
+    pub fn repeatable(&self) -> bool {
+        self.repeatable
+    }
+
     fn spread(&self) -> f64 {
         let mean = self.sums.rows / self.sums.cycles;
         (self.sums.squares / self.sums.cycles - mean * mean).max(0.0)

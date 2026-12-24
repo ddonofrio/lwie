@@ -678,6 +678,22 @@ fn copies_learn_how_often_the_target_takes_them() {
 }
 
 #[test]
+fn a_reply_goes_on_from_the_copies_of_another() {
+    let models = Models::new(2);
+    let start = |repeatable| {
+        let asked = Reply { shape: Shape { lookup: Some(3), ..small() }, repeatable, ..reply(100, &[]) };
+        Generation::start(Stage::new(&models), vec![0], asked, Seeded::new(4)).unwrap()
+    };
+    let mut first = start(false);
+    while first.next_tokens().unwrap().is_some() {}
+    let chance = |copies: &Copies| copies.of(4, 0, Agreement::Unknown);
+    let learned = chance(first.copies());
+    assert_ne!(learned, chance(&Copies::default()));
+    assert_eq!(chance(start(false).learned(first.copies().clone()).copies()), learned);
+    assert_eq!(chance(start(true).learned(first.copies().clone()).copies()), chance(&Copies::default()));
+}
+
+#[test]
 fn a_reply_reads_its_prompt_for_copies() {
     let models = Models::new(2);
     let run = |lookup| {

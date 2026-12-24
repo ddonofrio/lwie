@@ -41,9 +41,8 @@ impl Lattice<'_> {
 
     /// The place of `token` among the candidates of a level, and what that says.
     fn find(&self, level: usize, token: u32) -> (Option<usize>, Agreement) {
-        let known = self.scores.get(level * CANDIDATES * CANDIDATES..).is_some_and(|scores| {
-            scores.iter().take(CANDIDATES).any(|score| score.is_finite())
-        });
+        const LEVEL: usize = CANDIDATES * CANDIDATES;
+        let known = self.scores.chunks(LEVEL).nth(level).is_some_and(|scores| scores.iter().any(|score| score.is_finite()));
         if !known {
             return (None, Agreement::Unknown);
         }
