@@ -68,12 +68,15 @@ pub struct Choice {
     /// Whether the matrix units read the stored rows from memory. The rows then
     /// need room for 16.
     pub direct: bool,
+    /// How a lane loads arranged codes: 0 four at a time, 1 a run at once, 2 the
+    /// next run while it multiplies this one.
+    pub ahead: u8,
 }
 
 impl Choice {
     /// Registers for passes of one and two rows, matrix units from three.
     pub fn new(shape: Shape, rows: usize) -> Self {
-        let choice = Self { tiles: true, matrix: false, simds: 8, parts: 8, spread: false, rounded: false, direct: false };
+        let choice = Self { tiles: true, matrix: false, simds: 8, parts: 8, spread: false, rounded: false, direct: false, ahead: 0 };
         // The matrix units take no fewer than 32 outputs for each SIMD group, which
         // leaves cores without work on a matrix of few outputs.
         let few = shape.outputs <= 512;
@@ -102,13 +105,14 @@ impl Choice {
             && shape.inputs.is_multiple_of(256) && self.parts <= shape.inputs / 64
             && (!self.matrix || self.parts <= self.simds)
             && (!self.direct || self.matrix && self.rounded)
+            && (self.ahead == 0 || self.ahead <= 2 && self.tiles && !self.matrix && !matches!(shape.format, Format::F32 | Format::BF16))
             && arrange::supported(shape.format)
             && (self.tiles || !matches!(shape.format, Format::Q5_K | Format::Q6_K))
             && (shape.format != Format::Q5_K || shape.inputs <= 2048)
     }
 
     /// The macros of the source for passes of up to `rows` rows.
-    pub fn macros(&self, format: Format, rows: usize, add: bool) -> [(&'static str, i64); 10] {
+    pub fn macros(&self, format: Format, rows: usize, add: bool) -> [(&'static str, i64); 11] {
         let format = match format {
             Format::F32 => 0,
             Format::BF16 => 1,
@@ -127,6 +131,7 @@ impl Choice {
             ("MATRIX", self.matrix.into()),
             ("ROUNDED", self.rounded.into()),
             ("DIRECT", self.direct.into()),
+            ("AHEAD", self.ahead.into()),
             ("ADD", add.into()),
         ]
     }

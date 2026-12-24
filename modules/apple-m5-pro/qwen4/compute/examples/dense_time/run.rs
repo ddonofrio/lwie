@@ -72,8 +72,6 @@ enum Arm {
     Own(Choice),
     /// Reads the head in the order of its product.
     Tiles,
-    /// The head in dispatches of so many outputs.
-    Split(Choice, usize),
 }
 
 impl Arm {
@@ -83,13 +81,13 @@ impl Arm {
             Self::Best => "best".into(),
             Self::Again => "again".into(),
             Self::Tiles => "read-tiles".into(),
-            Self::Split(choice, outputs) => format!("{}-by-{outputs}", Self::Own(choice).name()),
             Self::Own(choice) => {
                 let kind = if choice.matrix { "matrix" } else { "lanes" };
                 let mut name = format!("{kind}-{}-{}", choice.simds, choice.parts);
                 for (on, suffix) in [(choice.spread, "-spread"), (choice.rounded, "-bf16"), (choice.direct, "-direct"), (!choice.tiles, "-file")] {
                     name += if on { suffix } else { "" };
                 }
+                name += ["", "-whole", "-ahead"][choice.ahead as usize];
                 name
             }
         }
@@ -160,18 +158,6 @@ impl Bench<'_> {
                     command.dispatch(&self.read_tiles, &[self.arranged.view(tensor)?, &place], &[0], tensor.bytes as usize / HEAD_TILE);
                     continue;
                 }
-                Arm::Split(choice, outputs) => {
-                    let (matrix, kernel) = (self.arranged.view(tensor)?, &self.kernels[&(choice, shape.format, rows)]);
-                    let input = Rows { view: &self.rows, stride: shape.inputs };
-                    for start in (0..shape.outputs).step_by(outputs) {
-                        let part = Shape { outputs: outputs.min(shape.outputs - start), ..shape };
-                        let bytes = Shape { outputs: start, ..shape }.bytes();
-                        let output = self.head.part(start * 4, self.head.length() - start * 4)?;
-                        let output = Rows { view: &output, stride: shape.outputs };
-                        kernel.encode(&mut command, part, &matrix.part(bytes, part.bytes())?, input, output, None, rows);
-                    }
-                    continue;
-                }
                 Arm::Best | Arm::Again => Choice::new(shape, rows),
                 Arm::Own(choice) => choice,
             };
@@ -232,9 +218,11 @@ fn choices(shape: Shape) -> Vec<Choice> {
                 (false, false, false, true), (false, false, false, false), (false, true, false, true),
                 (true, false, false, true), (true, true, false, true), (true, true, true, true), (true, false, false, false),
             ] {
-                let choice = Choice { tiles, matrix, simds, parts, spread, rounded, direct };
-                if choice.valid(shape) && !(spread && parts == 1) {
-                    all.push(choice);
+                for ahead in [0, 1, 2] {
+                    let choice = Choice { tiles, matrix, simds, parts, spread, rounded, direct, ahead };
+                    if choice.valid(shape) && !(spread && parts == 1) && (ahead == 0 || !rounded) {
+                        all.push(choice);
+                    }
                 }
             }
         }
@@ -333,15 +321,16 @@ pub fn main() -> Result<(), Box<dyn Error>> {
             bench.kernels.clear();
         }
     } else if mode == "head" {
-        // One dispatch over the head is slower than many over other matrices.
+        // The head gets less from the same kernel than other matrices.
         let lanes = |simds, parts, spread| Choice { simds, parts, spread, ..Choice::new(head, 1).in_registers() };
         let set = [bench.all.len() - 1];
         for rows in [1, 2] {
+            bench.compile(&[(head, Choice::new(head, rows), rows)])?;
             let mut arms = vec![Arm::Best, Arm::Again, Arm::Read, Arm::Tiles];
             for choice in [lanes(4, 4, false), lanes(4, 16, true), lanes(8, 16, false), lanes(8, 8, true)] {
-                bench.compile(&[(head, choice, rows), (head, Choice::new(head, rows), rows)])?;
-                arms.push(Arm::Own(choice));
-                arms.extend([12_288, 62_080].map(|outputs| Arm::Split(choice, outputs)));
+                let loads = [0, 1, 2].map(|ahead| Choice { ahead, ..choice });
+                bench.compile(&loads.map(|choice| (head, choice, rows)))?;
+                arms.extend(loads.map(Arm::Own));
             }
             let times = bench.rounds(&set, &arms, rows, false, rounds.unwrap_or(32))?;
             print(&name(head), bench.bytes(&set), rows, false, &arms, times);
