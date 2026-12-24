@@ -91,9 +91,13 @@ The columns are the passes, the bytes stored beside the head, the median, 90th p
 
 1. **Scores.** One [dense product](dense-products.md) of all the rows with the whole prepared head.
 2. **Selection on the GPU.** [Two kernels](compute/src/output/select.metal) give the best `keep` tokens of each row with their scores, up to 64, with an optional mask of admitted tokens. The order is the one [above](#what-an-exact-selection-has-to-keep). The selection adds no error: it equals a full sort of the same scores.
-3. **Sampler on the CPU.** [`Settings::odds`](compute/src/output/sampler.rs) applies temperature, min_p, top_k and top_p, and `draw` takes a token with a uniform number. `Uniforms` gives that number from the seed, the position and the number of the draw, so a request repeats and a row does not depend on the pass that computed it.
+3. **Sampler on the CPU.** [`Settings::odds`](compute/src/output/sampler.rs) applies temperature, min_p, top_k and top_p, and `draw` takes a token with a uniform number. `Uniforms` gives that number from the seed, the position and the number of the draw, so a request repeats, and the draw of a row does not depend on the pass that computed it. The odds are those of Splash. Its random numbers and the order of its draw differ, so the same seed gives another text there.
 
 The caller sees the selection only, so another way to find the same tokens can replace the scoring. `Head` holds the scores and keys of 16 rows, 16.4 MB.
+
+### The error of the scores
+
+The selection is exact for the scores that it gets. Those of one and two rows come from registers, with a limit of 1e-5 for their largest error. From three rows the dense product takes the matrix units, which round the rows to BF16 and the weights to FP16, with a limit of 5e-3 for the root mean square. So a row that is checked in a wide pass has other scores than in its plain step, and tokens with nearly equal scores can change places, enter the 20 or change the draw. The error of no other product reaches the tokens so directly. The checks `output` and `output-registers` give the overlap of the odds with the scalar ones for each size of a pass and each unit, and `head_time` gives the time of both. If the matrix units save little here, the head stays in registers.
 
 ### How the selection stays exact
 
@@ -101,4 +105,4 @@ The vocabulary is cut into blocks of 32 tokens, and the blocks into groups of 32
 
 ### The slow path
 
-A request with top_k 0 or above 64 is not selected on the GPU. `Settings::kept` returns `None` for it. The caller then runs `encode_scores` and gives the scores of the row to `best_of` on the CPU, which sorts what the request keeps, up to the whole vocabulary. The result is exact. At temperature 0 one token is enough, whatever top_k says.
+A request with top_k 0 or above 64 is not selected on the GPU. `Settings::kept` returns `None` for it. The caller then runs `encode_scores` and gives the scores of the row to `best_of` on the CPU, which sorts what the request keeps, up to the whole vocabulary. The result is exact. Its time is not measured yet, and `head_time` prints it. If it is large, the GPU has to select more tokens before a client can meet this path with its default settings. At temperature 0 one token is enough, whatever top_k says.

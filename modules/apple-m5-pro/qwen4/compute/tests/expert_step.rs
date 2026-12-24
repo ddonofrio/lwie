@@ -7,7 +7,7 @@ mod fixture;
 use lwie_qwen4_metal::check::difference;
 use lwie_qwen4_metal::decode::Format;
 use lwie_qwen4_metal::expert::MATRICES;
-use lwie_qwen4_metal::expert_step::{Chain, ExpertStep, Finished, Guesses, Matrices, Mechanism, Operands, Options, Pass};
+use lwie_qwen4_metal::expert_step::{Chain, Conversion, ExpertStep, Finished, Guesses, Matrices, Mechanism, Operands, Options, Pass};
 use lwie_qwen4_metal::expert_store::{ExpertFiles, Reading, Recent, Slots, ABSENT, STAGED};
 use lwie_qwen4_metal::files::ModelFiles;
 use lwie_qwen4_metal::gguf::{self, Directory, Tensor};
@@ -199,7 +199,9 @@ fn the_step_agrees_with_the_reference_and_survives_a_failed_read() {
     if default.mechanism() == Mechanism::Spin {
         arms.push(Options { mechanism: Some(Mechanism::Spin), ..Options::default() });
     }
-    arms.extend(arms.clone().into_iter().map(|options| Options { joined: false, ..options }));
+    let (apart, first) = (arms.clone(), arms.clone());
+    arms.extend(apart.into_iter().map(|options| Options { joined: false, ..options }));
+    arms.extend(first.into_iter().map(|options| Options { conversion: Conversion::First, ..options }));
 
     for guesses in [Guesses::SameBlock, Guesses::Both] {
         for options in &arms {

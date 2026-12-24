@@ -52,7 +52,7 @@ The time of a cycle leaves out the time in which the caller has the tokens, so a
 
 ## Repeat a reply
 
-The time of a cycle changes between runs, and it decides rows, which decide what is drawn. A request whose client chose a seed sets `repeatable`. The loop takes the two apart: a request without a seed draws a fresh one, which only starts the random numbers. The floor of a repeatable request stays at the start values and no choice reads the clock. This costs speed when those values are not right, so other requests do not use it. How much it costs is not measured yet.
+The time of a cycle changes between runs, and it decides rows, which decide what is drawn. A request whose client chose a seed sets `repeatable`. The loop takes the two apart: a request without a seed draws a fresh one, which only starts the random numbers. The floor of a repeatable request stays at the start values and no choice reads the clock. The chances of the guesses start from their start values in every request and learn from its own cycles, so nothing comes from earlier requests, and a pass that the engine gives up runs the same tree again. This costs speed when those values are not right, so other requests do not use it. How much it costs is not measured yet.
 
 ## Cost on the host
 

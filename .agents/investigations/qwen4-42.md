@@ -43,7 +43,7 @@ All runs use the prompts of issue #42 (49, 38, 42 and 43 tokens), 1,024 tokens, 
 2. The same seed twice with an `r` arm. The replies are equal.
 3. Launch sampling, visits in ABBA: `1x4`, `1x2`, `1x1`, `0.95x4`, `0.9x4` and `1x4r` in one process, then processes with the plan's slots, 6,614, and 587 fewer than the plan's. `--image-reserve 0` joins them only if the plan stops below its limit of 8,866 slots, the most that held on the Mac mini, because otherwise the store does not grow.
 4. Fidelity over the real mix. The passes that the code and prose visits recorded are replayed over the reference texts of issue #43 with `plain_step score --passes`, and `fidelity.py compare --own` has to pass. The report has the plain figures and the share of positions at each size of pass.
-5. After the first runs, `Costs` takes the row and the rate of LWIE's own line, and `1x4r` runs again beside `1x4`. If the fixed floor still loses speed, learn the figures across requests, which reads no clock inside a reply.
+5. After the first runs, `Costs` takes the row and the rate of LWIE's own line, and `1x4r` runs again beside `1x4`. If the fixed floor still loses speed, look for better start values, by the kind of text or by the size of the pass. They cannot come from earlier requests, because a seed has to repeat a reply in a fresh process too.
 6. Splash through its client, in processes that alternate with LWIE's. LWIE has no server in this branch, so its rate comes from the program, with the same definition: tokens after the first over the time after the first. The comparison with one client for both is that of issue #95.
 
 The record gives tokens and rows per cycle for one, two and four children side by side.

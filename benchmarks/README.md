@@ -92,7 +92,7 @@ Both adapters use pretokenized input, a greedy sampler, the named model profile,
 
 ## Fidelity to Splash on Qwen4
 
-[The protocol](qwen4-fidelity.md) defines when LWIE agrees with Splash at 98%, how to capture the reference and how another engine writes a comparable dump. [fidelity.py](fidelity.py) prepares the texts, runs the capture and compares.
+[The protocol](qwen4-fidelity.md) defines when LWIE agrees with Splash at 98%, how to capture the reference and how another engine writes a comparable dump. [fidelity.py](fidelity.py) prepares the texts, runs the capture and compares. [reference_check.py](reference_check.py) runs the [scalar reference](../modules/apple-m5-pro/qwen4/compute/REFERENCE.md) on the same texts and scores it, with the [first result](results/qwen4-reference/README.md).
 
 ## Draft models on Qwen4
 

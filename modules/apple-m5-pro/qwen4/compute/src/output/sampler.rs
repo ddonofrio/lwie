@@ -113,6 +113,10 @@ pub fn draw(shares: &[Share], uniform: f64) -> u32 {
 /// The random numbers of a request. Each is a function of the seed, the position
 /// of the token and the number of the draw there, so a request repeats and a row
 /// does not depend on the other rows of its pass.
+///
+/// The same seed gives another text than in Splash, which has other random numbers
+/// and draws in the order of the IDs, where `draw` goes from the best token down.
+/// The odds of each token are the same.
 #[derive(Debug, Clone, Copy)]
 pub struct Uniforms {
     seed: u64,
