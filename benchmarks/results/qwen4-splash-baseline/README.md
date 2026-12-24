@@ -17,7 +17,7 @@ Splash's processes peak at 18.11 GB in a short request and at 19.03 GB in a requ
 
 ## Deviations and limits, read first
 
-1. **Every visit ran with the sampler active, and it probably slows Splash a little.** During the reply the client reads the process footprints ten times a second and Splash's `/status` once a second. The [sampler check](#sampler) found 2.4 tokens/s less with it, 95% interval 0.6 to 4.3, but under a smaller expert store than the baseline's. The figures here are published as measured. Measure LWIE with the same client and the same sampler.
+1. **Every visit ran with the sampler active. Its cost is undetected and bounded.** During the reply the client reads the process footprints ten times a second and Splash's `/status` once a second. Under the baseline's plan, the [sampler check](#sampler) detected no cost, and up to 4.0 tokens/s (3.3%) stays compatible with it. An earlier check with a smaller expert store found 2.4 tokens/s less, 95% interval 0.6 to 4.3. The figures here are published as measured. Measure LWIE with the same client and the same sampler.
 2. **The run count is 64, below what the formula asks.** The pilot's spread gave n = 119 to 8,607 per prompt and series. The ticket caps n at 64 until the instrument improves. The coordinating session decided on 24 December 2026 to stop at 64, before the main visits ran.
 3. **The noise budget of 0.4 tokens/s is missed.** The 95% intervals reach ±1.0 to ±1.6 tokens/s for three prompts of series L and ±4.6 for `code-new`. The [noise section](#noise) gives each one.
 4. **None of the improvements that the ticket names has a demonstrated benefit here:**
@@ -159,9 +159,18 @@ As a share of its median, time per cycle resolves a smaller difference than the 
 
 ### Sampler
 
-A separate check of 24 December 2026 ran G `code` in one fresh process: a warm-up, then 32 visits with the sampler and 32 without, in the order on, off, off, on. The [plan](../../../.agents/investigations/qwen4-10.md#plan-for-the-sampler-check-fixed-before-it-runs) was fixed first.
+Two checks of 24 December 2026 ran G `code`, each in one fresh process: a warm-up, then 32 visits with the sampler and 32 without, in the order on, off, off, on. Both [plans](../../../.agents/investigations/qwen4-10.md#plan-for-the-sampler-check-fixed-before-it-runs) were fixed first. The first process planned 5,637 expert slots because the disk was nearly full. **The repeat had the baseline's 6,614 slots and is the one that applies to the baseline.** The runs are kept apart and are not pooled.
 
-**First limit: this process had 5,637 expert slots, not the baseline's 6,614.** Its rates lie near 106 tokens/s against 123 in the baseline. The comparison inside the process holds. Its size under the baseline's plan is unmeasured.
+**Repeat, 6,614 slots.**
+
+| Quantity | Median, sampler on | Median, off | Mean difference, on − off | 95% interval | Detected at even odds | Detected at 80% |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Tokens/s | 123.20 | 124.46 | −0.89 | −3.97 to +2.19 | 3.1 | 4.3 |
+| ms per cycle | 23.55 | 23.64 | −0.07 | −0.37 to +0.23 | 0.3 | 0.4 |
+| First token, ms | 412 | 394 | +25 | −11 to +61 | 36 | 50 |
+| Tokens per cycle | 2.91 | 2.94 | −0.03 | −0.13 to +0.07 | 0.10 | 0.14 |
+
+**First check, 5,637 slots.**
 
 | Quantity | Median, sampler on | Median, off | Mean difference, on − off | 95% interval | Detected at even odds | Detected at 80% |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -170,13 +179,24 @@ A separate check of 24 December 2026 ran G `code` in one fresh process: a warm-u
 | First token, ms | 597 | 572 | +29 | +10 to +48 | 19 | 27 |
 | Tokens per cycle | 2.87 | 2.94 | −0.06 | −0.15 to +0.03 | 0.09 | 0.13 |
 
-The interval is Student's t over the 16 blocks of four visits. A bootstrap over blocks of the difference of medians agrees: −4.1 to −0.3 tokens/s. The last column is 1.4 times the one before it, from a simulation with 16 blocks.
+The interval is Student's t over the 16 blocks of four visits. A bootstrap over blocks of the difference of medians gives −3.4 to +2.0 tokens/s in the repeat and −4.1 to −0.3 in the first check. The last column is 1.4 times the one before it, from a simulation with 16 blocks.
 
-**Reading.** By the rule fixed before the run, the sampler has a cost, because the interval of the rate excludes zero. The primary quantity, time per cycle, shows none, and its interval allows up to 0.7 ms (2.6%). The loss therefore has no established mechanism: part of it may be the chance difference in tokens per cycle.
+**Reading.** By the rule fixed before the runs, the repeat detects no cost: the intervals of the rate and of the time per cycle both include zero. The largest costs compatible with it are 4.0 tokens/s (3.3%) and 0.23 ms per cycle (1.0%). The first check found a cost in the rate and none in the time per cycle. The two agree with each other, because the repeat's wider interval contains the first estimate of −2.45. A small cost therefore remains possible. The time per cycle, the primary quantity, shows none in either run.
 
-**What it means for the number to beat.** Without the sampler this process ran 2.4% faster (0.6% to 4.2%). If the same share held for the baseline, which is an assumption, the 112.2 tokens/s of L `code` would be understated by about 2.7 (0.7 to 4.7) and the 101.7 of L `prose` by about 2.4 (0.6 to 4.2). The published figures stay as measured.
+**What it means for the number to beat.** Without the sampler the repeat ran 0.8% faster, with an interval from 1.7% slower to 3.3% faster. If the same share held for the other cells, which is an assumption, the 112.2 tokens/s of L `code` would move by +0.9 (−1.9 to +3.7) and the 101.7 of L `prose` by +0.8 (−1.7 to +3.4). The data give no ground for a correction, and the published figures stay as measured. Running LWIE with the same client and sampler keeps that uncertainty out of the comparison as far as the sampler costs both engines the same.
 
-System swap stayed at 554.50 MB and macOS pressure at normal in every reading. Splash itself reported `warning` after 41 of the 64 visits. Chrome Remote Desktop used about 16% of one core.
+**The repeat reproduces the baseline.** Its sampled visits have a median of 123.20 tokens/s and 23.55 ms per cycle. The 64 baseline visits of G `code` have 123.32 and 23.86.
+
+| Condition | First check | Repeat |
+| --- | --- | --- |
+| Free disk before the start | 11.0 GiB | 49 GiB |
+| Load average over one minute | 1.7 | 1.8 |
+| System swap, constant in every reading | 554.50 MB | 581.62 MB |
+| macOS pressure | Normal | Normal |
+| Visits after which Splash reported `warning` | 41 of 64 | 62 of 64 |
+| Errors, cached tokens, thermal warnings | 0 | 0 |
+
+Chrome Remote Desktop used a median of 14% of one core in the first check (8% to 22%) and 5% in the repeat (3% to 19%).
 
 The recorded baseline visits agree that single reads are cheap. The gap between bursts of tokens in which a `/status` read ends is 1.31 ms longer than the others (standard error 0.09), and shifting the sample times by 333 ms gives the same excess, 1.35 ms (0.10), because a long gap is more likely to contain any instant. This is inferred and cannot show a steady cost.
 
@@ -184,15 +204,17 @@ The recorded baseline visits agree that single reads are cheap. The gap between 
 
 Splash keeps 10 GiB of the volume free and gives its automatic SSD cache a quarter of what lies above. The cache needs two state slots and 1 GiB, 1,115,160,576 bytes here (`runtime/engine/RuntimeResources.mm:233`, `runtime/engine/DiskSpace.cpp:74`). With less, it stays off. K/V can then no longer spill, and the expert store starts at 85% of its slots with the rest held back.
 
-| | Nine baseline processes | Sampler check |
-| --- | ---: | ---: |
-| Free disk when Splash started | 18.3 to 18.5 GiB | 11.0 GiB |
-| SSD cache | On, up to 2.1 GiB | Off |
-| Expert slots | 6,614 | 5,637 |
-| `target_weights_bytes` | 14,164,256,016 | 12,499,510,544 |
-| `host_held_back_bytes` | 0 | 1,695,416,320 |
+| | Nine baseline processes | First sampler check | Repeat |
+| --- | ---: | ---: | ---: |
+| Free disk when Splash started | 18.3 to 18.5 GiB | 11.0 GiB | 49.1 GiB |
+| SSD cache | On, up to 2.1 GiB | Off | On, up to 9.8 GiB |
+| Expert slots | 6,614 | 5,637 | 6,614 |
+| `target_weights_bytes` | 14,164,256,016 | 12,499,510,544 | 14,164,256,016 |
+| `host_held_back_bytes` | 0 | 1,695,416,320 | 0 |
 
-The 977 missing slots of 1,703,936 bytes are exactly the difference in `target_weights_bytes`. The command line, `serve.sh`, the budget, the recommended working set and the GPU limit are equal. The store never grew back during the 65 visits.
+The 977 missing slots of 1,703,936 bytes are exactly the difference in `target_weights_bytes`. The command line, `serve.sh`, the budget, the recommended working set and the GPU limit are equal. The store never grew back during the 65 visits of the first check.
+
+**The repeat tested the explanation.** The rule read from the source predicted that the same launch with room on the disk would plan 6,614 slots again. It did, before the first visit. G `code` then ran at 123.2 tokens/s in place of 104.9, sampler on in both. That is one process per state, two hours apart, so the size of the slowdown is indicative.
 
 By the source, the least free disk for this launch is 10 GiB + 4 × 1,115,160,576 = 15,198,060,544 bytes, or 14.15 GiB. This is a derivation, and no run at that limit has tested it.
 
@@ -207,11 +229,12 @@ The raw data stay on the maintainer's Mac in `/Users/diego/code/lwie/.build/qwen
 | `main.jsonl`, `main.log` | 512 main visits and 4 warm-ups |
 | `depth.jsonl` | Series D with its short requests |
 | `pilot-1.jsonl`, `pilot-2.jsonl`, `verify.jsonl` | Pilot and first verification visit |
-| `sampler.jsonl`, `sampler-1/` | Sampler check, 64 visits and a warm-up, with 5,637 expert slots |
+| `sampler.jsonl`, `sampler-1/` | First sampler check, 64 visits and a warm-up, with 5,637 expert slots |
+| `sampler-2.jsonl`, `sampler-2/` | Repeat of the sampler check, 64 visits and a warm-up, with 6,614 expert slots |
 | `issue-49/visits.jsonl` | Four long replies of 12,000 tokens for [issue #49](https://github.com/ddonofrio/lwie/issues/49), kept out of every figure here |
 | `prompts.json`, `prompts/` | Frozen prompts with token counts and digests |
 | `main-1/` and the other process folders | Server log, command lines, first `/status` and host state |
-| `analysis.py`, `analysis_memory.py`, `analysis_review.py`, `analysis_sampler.py` | Scripts behind the intervals, the memory table, the time per cycle, joined replies and detection, and the sampler check |
+| `analysis.py`, `analysis_memory.py`, `analysis_review.py`, `analysis_sampler.py`, `analysis_sampler_2.py` | Scripts behind the intervals, the memory table, the time per cycle, joined replies and detection, and the two sampler checks |
 
 Each line of a `.jsonl` file is one visit. `request_body` holds the exact request, `text` the raw answer, `reasoning` the raw reasoning and `emissions` the time and length of each piece. `before` and `after` hold the full `/status` and the host state. `usage`, `timings`, `metrics` and `finish` come from the response. A warm-up has `"round": "warm-up"`. The client now adds `sampler`, true or false. The baseline visits predate the field and all ran with it.
 

@@ -76,13 +76,8 @@ The first check ran with 5,637 expert slots. The coordinating session asked on 2
 - 2026-12-24 · The coordinating session relayed how the project counts the 1 GB: option A, 20.03 GB of process footprint provided swap does not grow. Diego was asked, did not pick an option, and answered that the documentation already settles it. Option A is the project's reading of that documentation.
 - 2026-12-24 · Follow-up to the [peer review](https://github.com/ddonofrio/lwie/pull/70). The report states the sampler, the bound on the rate, the detection odds, the source of the ceiling and the time per cycle. The client gained `--sampler`. The figures of the baseline are unchanged.
 - 2026-12-24 · Sampler check run with 64 visits. The rate falls by 2.4 tokens/s with the sampler (0.6 to 4.3) and the time per cycle shows no difference. The process had 5,637 expert slots, because low free disk turned the SSD cache off. Every baseline process had 6,614. The published figures stay as measured.
+- 2026-12-24 · Repeat of the sampler check run with 64 visits after the disk had 49 GiB free. The process planned 6,614 slots with the SSD cache on, as the free-disk rule predicted. No cost detected: −0.9 tokens/s with the sampler (−4.0 to +2.2) and −0.07 ms per cycle (−0.37 to +0.23). This run applies to the baseline, and its sampled median of 123.2 tokens/s matches the baseline's 123.3. The published figures stay as measured.
 
 ## Next step
 
-**Open: the sampler under the baseline's plan.** The first check ran with 5,637 expert slots in place of 6,614, because the disk had 11.0 GiB free. The repeat is planned above and takes about 11 minutes. Its script checks the free disk and the slot count, and writes to `sampler-2.jsonl`.
-
-```sh
-/Users/diego/code/lwie/.build/qwen4-baseline-evidence/sampler-check-2.sh
-```
-
-Compare LWIE with Splash in interleaved processes once LWIE runs this model, with the same client and 6,614 slots confirmed at every start. Reopen if the launch changes its Splash version, model files or settings.
+Compare LWIE with Splash in interleaved processes once LWIE runs this model, with the same client and sampler and 6,614 slots confirmed at every start. Keep at least 16 GiB of disk free. Reopen if the launch changes its Splash version, model files or settings.
