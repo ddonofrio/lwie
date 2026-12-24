@@ -2,7 +2,177 @@
 
 [Back to the module](README.md) · Journal entry [QWEN4-12](../../../.agents/investigations/qwen4-12.md) · [Issue #44](https://github.com/ddonofrio/lwie/issues/44)
 
-**This page holds the protocol. The results are pending: nothing here ran on the Mac yet.** Facts about Splash come from reading its source at `4250b8664936b2cfb21d556bea517c9dfe1961a8` (1.9.1). Paths under `runtime/` and `dev/` belong to that tree.
+Measured on 2026-12-24 on the Mac mini (M5 Pro, 24 GiB, macOS 27.2.1, AC power) with Splash 1.9.1 at `4250b8664936b2cfb21d556bea517c9dfe1961a8`. All 57 runs finished. Paths under `runtime/` and `dev/` belong to that tree. Each table names its runs, and [Commands](#commands) holds the command of each run.
+
+## Answers
+
+1. **Expert passes are the largest cost and the largest opening.** At 8 rows the experts take about 11.9 ms of a 23.0 ms cycle without host steps. Reading their bytes at the chip's stated bandwidth takes 6.4 ms.
+2. **Splash already does the dense projections well.** At one row they run at about 90% of the stated bandwidth, and the head at 96%. A faster kernel of the same bytes can save about 0.5 ms there.
+3. **Most host-step time overlaps GPU work.** Host steps span 42% of the cycle on `code`, close to the 43% that Splash recorded on 2026-12-22. The GPU is without work for 7% to 22% of a launch cycle.
+4. **The waiting comes from experts read from the SSD.** It falls from 18.7 ms to 0.4 ms per cycle as misses fall from 81 to 5. With few misses the 41 cuts leave almost no waiting.
+5. **A plain step takes 15.4 ms.** An 8-row cycle with its draft takes 25.7 to 25.9 ms, so it pays from about 1.7 tokens per cycle.
+6. **Depth costs little.** At 100,000 tokens an 8-row cycle takes about 4 ms more. Sparse attention and its index explain about 1.3 ms and waiting about 1.7 ms.
+
+## Results
+
+Times are GPU milliseconds per cycle. A cycle's time is the median after the first 64 cycles. The [reader](../../../scripts/splash_profile.py) names in brackets say which of its reports gives a column.
+
+### Noise
+
+| Run | Trace | Cycle |
+| --- | --- | ---: |
+| `noise-off-1` | off | 25.69 |
+| `noise-on-1` | on | 25.80 |
+| `noise-on-2` | on | 25.87 |
+| `noise-off-2` | off | 25.93 |
+
+The two untraced runs differ by 0.24 ms, so a difference counts from 1.2 ms. The traced runs fall between them, so the trace's timings are used.
+
+### The launch's cycle
+
+Runs `launch-*`, one sampled reply each [`profile`, `trace`]. *Without work* is time in which no buffer with real work ran.
+
+| Prompt | Cycle | Verify rows | Tokens per cycle | Missing experts | Without work, median | Without work, mean | Share of the cycle |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `code` | 21.24 | 3.5 | 2.50 | 14.2 | 2.27 | 3.24 | 14.9% |
+| `code-new` | 25.68 | 4.6 | 3.69 | 26.2 | 4.34 | 5.66 | 21.9% |
+| `prose` | 20.53 | 3.8 | 2.02 | 7.0 | 1.08 | 1.46 | 7.4% |
+| `prose-new` | 20.81 | 3.6 | 2.15 | 9.2 | 1.59 | 2.09 | 10.2% |
+
+The share uses means. Tokens per cycle come from one reply and are not a speed result. [Issue #42](https://github.com/ddonofrio/lwie/issues/42) holds those.
+
+### Kernels
+
+Runs `kernels-rows8`, `kernels-plain` and `deep-kernels`, 32 cycles after the first 64 in the short ones. *Alone* gives each dispatch its own command, so it adds a command's start [`profile`, attributed]. *Back to back* runs the dispatches of one kernel in one command [`profile`, census].
+
+| Whole cycle | 8 rows | Plain, 1 row |
+| --- | ---: | ---: |
+| Fused, after 64 cycles | 24.09 | 16.02 |
+| Fused, all cycles, as the census prints it | 27.36 | 18.57 |
+| Every dispatch alone | 32.52 | 24.91 |
+| The captured cycle, one command without host steps | 23.03 | 13.73 |
+| Every kernel back to back | 21.20 | 11.73 |
+
+Outside the experts, a dispatch alone takes about 4 µs longer than back to back: 14.2 ms against 11.1 ms over 767 dispatches at 8 rows. The fused cycle does not pay that. The sum of separate dispatches is therefore larger than the cycle and only ranks kernels.
+
+| Part of the trunk, each dispatch alone [`dispatches`] | Dispatches | 8 rows | Plain | 8 rows, 100,000 tokens |
+| --- | ---: | ---: | ---: | ---: |
+| Expert passes | 160 | 15.38 | 10.29 | 14.57 |
+| Mixer projections | 252 | 7.30 | 6.61 | 7.14 |
+| Expert repack, for experts just read | 40 | 2.94 | 3.46 | 2.56 |
+| Expert routing | 198 | 1.39 | 1.33 | 1.32 |
+| Recurrent | 30 | 0.68 | 0.60 | 0.68 |
+| Hyper-connections | 82 | 0.61 | 0.53 | 0.58 |
+| Attention | 30 | 0.31 | 0.28 | 0.89 |
+| Expert combine | 40 | 0.24 | 0.19 | 0.23 |
+| Sparse index | 10, 40 at depth | 0.06 | 0.04 | 0.74 |
+| N-gram table, position tables and row copies | 10 to 11 | 0.09 | 0.06 | 0.09 |
+| **Target trunk** | 852 to 883 | 29.00 | 23.39 | 28.78 |
+| **Draft** | 91 | 1.77 | none | 1.80 |
+| **Head, selection and commit** | 23, 11 plain | 1.75 | 1.52 | 1.71 |
+
+Mixer projections include the shared expert and the hyper-connection matrices. The kernel names (`attention_q8_…`) confirm int8 K/V.
+
+### Headroom
+
+The bytes come from the shapes and formats of [issue #46](https://github.com/ddonofrio/lwie/issues/46) and the distinct experts of the captured cycles. The bound reads them once at 307 GB/s. The time of the experts is the captured cycle minus every other kernel back to back, so it also holds what kernels wait for each other.
+
+| Work | Bytes | Bound | Splash | Largest possible gain |
+| --- | ---: | ---: | ---: | ---: |
+| Experts, 8 rows | 1.98 GB | 6.4 | 11.9 | 5.5 |
+| Experts, plain | 0.55 GB | 1.8 | 4.3 | 2.6 |
+| Mixer projections, plain (`gguf_column_a`, `_fused`, `_l`, `_u`) | 1.54 GB | 5.0 | 5.5 | 0.5 |
+| Head, plain (`gguf_column_a_f32`) | 0.42 GB | 1.36 | 1.41 | 0.05 |
+
+The gains are upper limits. No kernel reaches the stated bandwidth, and an expert's rows also cost arithmetic.
+
+### Cost by rows
+
+Runs `rows-T-1` and `rows-T-2` [`rows`]. Distinct experts are per block, from eight captured cycles.
+
+| Rows | Cycle, both passes | Median | Distinct experts | Expert bytes, GB |
+| ---: | --- | ---: | ---: | ---: |
+| 1 | 17.03, 16.62 | 16.83 | 8.0 | 0.55 |
+| 2 | 19.60, 19.52 | 19.56 | 12.9 | 0.88 |
+| 3 | 21.44, 21.48 | 21.46 | 16.8 | 1.14 |
+| 4 | 20.76, 20.35 | 20.55 | 18.5 | 1.26 |
+| 5 | 22.98, 22.32 | 22.65 | 23.5 | 1.60 |
+| 6 | 25.29, 24.89 | 25.09 | 22.2 | 1.51 |
+| 7 | 25.25, 24.69 | 24.97 | 26.0 | 1.77 |
+| 8 | 25.54, 24.87 | 25.20 | 27.9 | 1.90 |
+| 9 | 27.05, 26.84 | 26.94 | 29.5 | 2.01 |
+| 10 | 27.00, 26.42 | 26.71 | 33.5 | 2.29 |
+| 11 | 27.58, 27.36 | 27.47 | 30.7 | 2.09 |
+| 12 | 28.71, 28.36 | 28.54 | 30.2 | 2.06 |
+| 13 | 28.94, 29.19 | 29.06 | 34.5 | 2.35 |
+| 14 | 29.80, 30.28 | 30.04 | 39.8 | 2.71 |
+| 15 | 30.28, 30.52 | 30.40 | 38.3 | 2.61 |
+| 16 | 30.62, 31.36 | 30.99 | 43.2 | 2.94 |
+
+The fitted line is 18.10 ms plus 0.86 ms per row, draft included. Its largest residual is 2.13 ms, at one row, which the line overstates. Eight rows route 64 experts per block and touch 28 distinct ones.
+
+Rows that copy tokens, without a draft (`plain-1` to `plain-16`):
+
+| Rows | 1 | 2 | 4 | 8 | 16 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Cycle | 15.37 | 17.24 | 18.45 | 20.00 | 23.84 |
+
+### Dispatches
+
+A cycle with a draft runs 967 dispatches: 91 in the draft, 853 in the trunk and 23 after it. A plain step runs 863. At 100,000 tokens a drafted cycle runs 997, because the sparse index adds three to each of the 10 attention blocks.
+
+### Host steps and misses
+
+Runs `store-*` and `counting`, 8 rows [`trace`, `profile`]. The three phases of a host step add up to *step time*. Its overlap is the part that ran beside GPU work.
+
+| Store | Resident | Missing experts | Cycle | Without work, median | Without work, mean | Step time, mean | Overlap |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 8.00 GB | 4,431 | 80.8 | 38.63 | 14.78 | 18.70 | 27.13 | 31% |
+| 9.90 GB | 5,546 | 42.5 | 30.19 | 6.87 | 9.20 | 17.93 | 49% |
+| 11.72 GB, the launch's | 6,614 | 21.1 | 25.78 | 3.03 | 4.08 | 12.99 | 69% |
+| 12.72 GB | 7,200 | 15.5 | 24.92 | 2.48 | 3.01 | 11.94 | 75% |
+| 11.72 GB, `counting` | 6,237 | 5.2 | 22.72 | 0.07 | 0.45 | 9.93 | 96% |
+
+- A missing expert costs about 0.2 ms of waiting. Most of it is the host's work, which includes the read. The pickup of a step waits 0.03 ms per cycle in total.
+- Between the launch's store and one 1 GB larger, the cycle changes by 0.86 ms. That is below the 1.2 ms fixed before the run, so it **does not count as a gain** here. Misses fall by a quarter.
+
+### Depth
+
+Runs `deep-*` at about 100,000 tokens. The prompts differ, so part of the change is the text.
+
+| Step | About 1,000 tokens | About 100,000 tokens | Without work, median, short and deep |
+| --- | ---: | ---: | --- |
+| Launch's rows, `code` and `code-100k` | 21.24 | 25.52 | 2.27 and 3.11 |
+| Plain | 15.37 | 17.08 | 1.83 and 2.72 |
+| 8 rows | 25.80 | 29.77 | 3.23 and 4.95 |
+
+### Trace against census
+
+The rule asks both instruments for the same waiting within 1 ms. The census subtracts its captured cycle from a fused time that covers every cycle, warm-up included. The reader now also subtracts it from the median after 64 cycles. That second figure was added after the run, so both are shown.
+
+| Run | Trace, median | Trace, mean | Census as printed | Census after 64 cycles |
+| --- | ---: | ---: | ---: | ---: |
+| `deep-plain` | 2.72 | 3.15 | 3.35 | 2.51 |
+| `deep-rows8` | 4.95 | 6.81 | 5.54 | 4.82 |
+| 8 rows, short: `noise-on-1` against `rows-8-1` and `rows-8-2` | 3.23 | 4.30 | 1.98, 2.17 | 1.34, 1.38 |
+
+The medians agree in the two runs that hold both instruments. The mean of `deep-rows8` does not, because slow cycles raise it. For 8 rows on a short prompt the figures come from different runs and differ by more than 1 ms, so that waiting **stays open between 1.3 and 3.2 ms**.
+
+### Limits of these results
+
+- **One prompt family.** The kernel, row and store runs all continue `code`. One reply was measured per launch prompt.
+- **Stores still filling.** `rows-1`, `rows-4`, `counting`, `kernels-auto` and `kernels-plain` ended with fewer than 6,614 residents, so their misses include first reads.
+- **`deep-kernels`** ran 32 cycles and drops none. Only its kernel times are used.
+- **`deep-plain` and `deep-rows8`** hold about 8 extra census cycles in their traces.
+- **`code-100k`** holds literal control tokens. The runs read them as control tokens, 99,863 for the text. Read as plain text they are 99,978.
+- **Raw data.** The logs, traces and lists stay on the Mac in `~/lwie-splash-profile/out`. The archive of the readings has SHA-256 `b8883f9337fb860afdc4fb1bcb4abbc382073d6a10129f32bdd28c919ae9d75e`.
+
+### What this means for LWIE
+
+- [#52](https://github.com/ddonofrio/lwie/issues/52) has the largest target: up to 5.5 ms of a cycle in the expert passes at 8 rows.
+- [#53](https://github.com/ddonofrio/lwie/issues/53): each avoided miss is worth about 0.2 ms. The launch's code prompts miss 14 to 26 experts per cycle.
+- [#54](https://github.com/ddonofrio/lwie/issues/54): cutting the command at every block leaves almost no waiting when few experts miss and the passes over resident experts run beside each step.
+- [#50](https://github.com/ddonofrio/lwie/issues/50): the draft takes 1.8 ms with each dispatch alone. A verify row costs about 0.86 ms.
 
 ## What a cycle is
 
@@ -154,4 +324,4 @@ python3 -B scripts/splash_profile.py dispatches "$OUT/kernels-rows8.list" 96
 python3 -B scripts/splash_profile.py rows "$OUT"/rows-*.log
 ```
 
-Keep the copy until [issue #50](https://github.com/ddonofrio/lwie/issues/50) has built its tool there. The logs stay in `$OUT` on the Mac.
+Keep the copy until [issue #50](https://github.com/ddonofrio/lwie/issues/50) has built its tool there.

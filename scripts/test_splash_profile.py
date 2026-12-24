@@ -81,6 +81,7 @@ class SplashProfileTests(unittest.TestCase):
         self.assertTrue(kernels['moe_expert_gguf_m8_gate_up_mixed']['indirect'])
         self.assertEqual(kernels['gguf_decode_sg_fused_n128']['ms'], 14)
         self.assertAlmostEqual(report['census']['host_steps_ms'], 3)
+        self.assertAlmostEqual(report['census']['host_steps_after_skip_ms'], 24 - report['census']['captured_ms'])
         with self.assertRaises(ValueError):
             profile('device Apple M5 Pro')
 

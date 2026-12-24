@@ -102,4 +102,8 @@ Entries dated before 23 December 2026 were backfilled from the repository at `ea
 
 | ID | Question | Status | Scope |
 | --- | --- | --- | --- |
-| [QWEN4-12](qwen4-12.md) | Where does a Splash decode cycle spend its time on this Mac? | Open | Qwen4-35B-A3B UD-IQ4_XS, Splash 1.9.1, decode |
+| [QWEN4-11](qwen4-11.md) | Do Splash's teacher-forced logits give a stable reference for the 98% fidelity? | Open | Qwen4-35B-A3B UD-IQ4_XS, Splash 1.9.1 |
+| [QWEN4-12](qwen4-12.md) | Where does a Splash decode cycle spend its time on this Mac? | Confirmed | Qwen4-35B-A3B UD-IQ4_XS, Splash 1.9.1, decode |
+| [QWEN4-13](qwen4-13.md) | Which exact token sequence does the Splash launch feed Qwen4 for a chat request? | Confirmed | Qwen4-35B-A3B UD-IQ4_XS, Splash 1.9.1 |
+| [QWEN4-14](qwen4-14.md) | Does LWIE's own scalar pass agree with Splash at 98% of the positions? | Open | Qwen4-35B-A3B, CPU, one text sequence |
+| [QWEN4-16](qwen4-16.md) | Does the model's own prediction block draft better than DFlash2? | Open | Qwen4-35B-A3B UD-IQ4_XS, one sequence |

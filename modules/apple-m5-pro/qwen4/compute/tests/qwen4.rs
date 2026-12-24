@@ -1,6 +1,7 @@
 use lwie_qwen4_metal::decode::Format;
 use lwie_qwen4_metal::gguf::{self, Directory};
 use lwie_qwen4_metal::qwen4::{bind, Mixer};
+use lwie_qwen4_metal::reference::Config;
 use std::fs;
 use std::path::Path;
 
@@ -192,6 +193,42 @@ fn each_kept_array_needs_its_length() {
         rejected(|model| model[0].set(&key, Meta::U64s(vec![1; length + 1])), &[&key, &expected]);
         rejected(|model| model[0].set(&key, Meta::I32s(vec![-1; length])), &[&key, &expected]);
         rejected(|model| model[0].unset(&key), &[&key, "missing", &expected]);
+    }
+}
+
+#[test]
+fn the_reference_accepts_only_the_keys_its_formulas_use() {
+    let config = |change: &dyn Fn(&mut Contents)| {
+        let mut model = model();
+        change(&mut model[0]);
+        let files = Files::new(&model);
+        Config::supported(&check(&files.first()).unwrap()).map_err(|error| error.to_string())
+    };
+    let supported = config(&|_| {}).unwrap();
+    assert_eq!((supported.epsilon, supported.pool, supported.budget), (1e-6, 4, 2048));
+    for (key, value) in [
+        ("attention.layer_norm_rms_epsilon", Meta::F32(1e-5)),
+        ("rope.dimension_sections", Meta::I32s(vec![11, 11, 0, 10])),
+        ("attention.recurrent_layers", Meta::I32s(vec![1; 41])),
+        ("attention.compress_ratios", Meta::I32s(vec![0; 41])),
+    ] {
+        let key = format!("qwen4exp.{key}");
+        let error = config(&|contents| contents.set(&key, value.clone())).unwrap_err();
+        assert!(error.contains(&key) && error.contains("expected"), "{error}");
+    }
+    // Keys that the supported file does without.
+    for (key, value, accepted) in [
+        ("expert_weights_scale", Meta::F32(1.0), true),
+        ("expert_weights_scale", Meta::F32(2.0), false),
+        ("expert_gating_func", Meta::U32(1), true),
+        ("expert_gating_func", Meta::U32(2), false),
+        ("attention.scale", Meta::F32(0.5), false),
+        ("rope.scaling.factor", Meta::F32(4.0), false),
+        ("rope.scaling.type", Meta::Text("yarn".into()), false),
+    ] {
+        let key = format!("qwen4exp.{key}");
+        let result = config(&|contents| contents.metadata.push((key.clone(), value.clone())));
+        assert_eq!(result.is_ok(), accepted, "{key}: {result:?}");
     }
 }
 

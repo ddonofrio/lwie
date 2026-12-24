@@ -199,7 +199,10 @@ def profile(text, skip=WARM_CYCLES):
             out['census']['kernels'] = table(lines[start + 1:], ('count', 'us', 'ms', 'least_ms', 'most_ms',
                                                                 'replayed_us', 'ratio'))
             # A captured cycle runs the same dispatches as one command without its host steps.
-            out['census']['host_steps_ms'] = out['census']['fused_ms'] - out['census']['captured_ms']
+            # The census's own fused time covers every cycle, `after_skip` only those kept.
+            captured = out['census']['captured_ms']
+            out['census']['host_steps_ms'] = out['census']['fused_ms'] - captured
+            out['census']['host_steps_after_skip_ms'] = out['fused']['median_ms'] - captured
     return out
 
 

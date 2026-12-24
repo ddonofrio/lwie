@@ -1,6 +1,6 @@
 # QWEN4-12 · Where a Splash decode cycle spends its time
 
-**Status.** Open · **Stage.** Analysis · **Scope.** Qwen4-35B-A3B UD-IQ4_XS, Splash 1.9.1 as launched on Apple M5 Pro, decode · **Opened.** 2026-12-24
+**Status.** Confirmed · **Stage.** Measured · **Scope.** Qwen4-35B-A3B UD-IQ4_XS, Splash 1.9.1 as launched on Apple M5 Pro, decode · **Opened.** 2026-12-24
 
 ## Reason
 
@@ -23,12 +23,14 @@ The question is the split of a cycle between kernels, dispatch boundaries, verif
 ## Evidence
 
 - [Protocol](../../modules/apple-m5-pro/qwen4/splash-profile.md) and its [reader](../../scripts/splash_profile.py), covered by [synthetic logs](../../scripts/test_splash_profile.py)
-- **Missing.** Every device measurement.
+- [Results](../../modules/apple-m5-pro/qwen4/splash-profile.md#results) of 57 runs. The raw logs stay on the Mac in `~/lwie-splash-profile/out`
+- **Missing.** The waiting of 8 rows on a short prompt, measured by both instruments in one run. They give 1.3 to 3.2 ms from different runs.
 
 ## History
 
 - 2026-12-24 · Opened from issue #44. Splash's tools read, protocol and reader prepared off the device. The source shows 41 host steps per cycle, one more than the issue states, and that Splash's own step counters overlap GPU work.
+- 2026-12-24 · Confirmed for code, with a smaller effect than the counters suggest. The GPU is without work for a median of 2.27 and 4.34 ms per cycle on the two code prompts, above the 1.2 ms of noise. On the prose prompts it is 1.08 and 1.59 ms, and the first is within noise. Between 55% and 80% of the launch's host-step time overlaps GPU work. The expert passes are the largest cost.
 
 ## Next step
 
-Run the protocol on the Mac after issue #42.
+Use the results in [#52](https://github.com/ddonofrio/lwie/issues/52), [#53](https://github.com/ddonofrio/lwie/issues/53), [#54](https://github.com/ddonofrio/lwie/issues/54) and [#50](https://github.com/ddonofrio/lwie/issues/50). Reopen if Splash's version or the launch's store changes.
