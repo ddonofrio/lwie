@@ -293,9 +293,13 @@ impl Engine {
 
     /// Adds tokens of the last `verify` to the text: a token with all those that it
     /// follows, in order, or none. The others leave no trace. The device's part goes
-    /// into `command`, which has to be committed before the next pass, and which may
-    /// do other work beside it.
-    pub fn keep(&self, command: &mut Command, session: &mut Session, kept: &[usize]) -> io::Result<()> {
+    /// into `command`, which may do other work beside it.
+    ///
+    /// # Safety
+    /// The caller commits `command` before the next pass of the session, and waits
+    /// for it before it reads what the session stores. Nothing can check that, and
+    /// the next pass would read keys and values of other tokens.
+    pub unsafe fn keep(&self, command: &mut Command, session: &mut Session, kept: &[usize]) -> io::Result<()> {
         let tree = session.open.as_ref().ok_or_else(|| invalid("No pass waits for its kept rows".into()))?;
         if let Some(last) = tree.end(kept)? {
             self.kernels.attention.keep(command, &session.cache, &tree.attended, last);

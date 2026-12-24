@@ -127,11 +127,19 @@ impl<'a, G: Guesser> Joined<'a, G> {
         self.spent
     }
 
-    fn keep(&mut self, command: &mut Command, kept: &[usize]) -> io::Result<()> {
+    /// Commits the kept rows, beside what `more` adds, in one command.
+    fn keep(
+        &mut self, kept: &[usize], more: impl FnOnce(&mut Self, &mut Command) -> io::Result<()>,
+    ) -> io::Result<Running> {
+        let mut command = self.device.command()?;
         if std::mem::take(&mut self.open) {
-            self.engine.keep(command, self.session, kept)?;
+            // SAFETY: the command is committed below, also after an error of `more`,
+            // and commands run in the order of their commits.
+            unsafe { self.engine.keep(&mut command, self.session, kept)? };
         }
-        Ok(())
+        let added = more(self, &mut command);
+        let running = command.commit();
+        added.map(|()| running)
     }
 }
 
@@ -160,15 +168,16 @@ pub fn read_prompt(
 
 impl<G: Guesser> Engine for Joined<'_, G> {
     fn draft(&mut self, text: &[u32], kept: &[usize]) -> io::Result<()> {
-        let mut command = self.device.command()?;
-        self.keep(&mut command, kept)?;
-        if self.session.tokens() as usize + 1 != text.len() {
-            return Err(io::Error::new(io::ErrorKind::InvalidInput, format!(
-                "the session has read {} tokens of a text of {}", self.session.tokens(), text.len()
-            )));
-        }
-        self.guesser.encode(&mut command, text, self.session.captures(), kept)?;
-        self.running = Some(command.commit());
+        let running = self.keep(kept, |own, command| {
+            let read = own.session.tokens() as usize;
+            if read + 1 != text.len() {
+                return Err(io::Error::new(io::ErrorKind::InvalidInput, format!(
+                    "the session has read {read} tokens of a text of {}", text.len()
+                )));
+            }
+            own.guesser.encode(command, text, own.session.captures(), kept)
+        })?;
+        self.running = Some(running);
         Ok(())
     }
 
@@ -207,9 +216,7 @@ impl<G: Guesser> Engine for Joined<'_, G> {
     }
 
     fn settle(&mut self, kept: &[usize]) -> io::Result<()> {
-        let mut command = self.device.command()?;
-        self.keep(&mut command, kept)?;
-        command.commit().wait().map(|_| ())
+        self.keep(kept, |_, _| Ok(()))?.wait().map(|_| ())
     }
 }
 
