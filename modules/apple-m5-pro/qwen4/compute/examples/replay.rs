@@ -80,6 +80,11 @@ fn read(folder: &Path, index: &Value) -> Result<Vec<Recorded>> {
     }).collect()
 }
 
+/// A figure for each row after the first. Rows without one have 0.
+fn places(value: &Value) -> [f64; ROWS] {
+    std::array::from_fn(|row| row.checked_sub(1).and_then(|row| value[row].as_f64()).unwrap_or(0.0))
+}
+
 /// Milliseconds for every number of rows, on lines between those that were measured.
 fn table(costs: &Value) -> Result<Table> {
     let pass = costs["pass"].as_object().ok_or("COSTS has no pass")?;
@@ -97,7 +102,7 @@ fn table(costs: &Value) -> Result<Table> {
         }
     }
     let number = |key: &str| costs[key].as_f64().ok_or(format!("COSTS has no {key}"));
-    Ok(Table { pass: times, draft: number("draft")?, rest: number("rest")? })
+    Ok(Table { pass: times, alone: places(&costs["alone"]), beside: places(&costs["beside"]), draft: number("draft")?, rest: number("rest")? })
 }
 
 /// What an arm asks for beside the loop's own settings.
@@ -140,6 +145,7 @@ fn plan(arm: &Value, temperature: f64, table: &Table, whole: bool) -> Result<Pla
                 temperature, cut: number("cut").unwrap_or(1.0), children: count("children", 4), levels: count("levels", LEVELS),
                 rows: count("most", ROWS), lookup: arm["lookup"].as_u64().map(|value| value as usize),
                 trust: number("trust").unwrap_or(Shape::new(temperature).trust), by_place: true,
+                beside: places(&arm["beside"]),
             },
             rows, whole,
             costs: Costs {
@@ -262,7 +268,7 @@ fn line(arm: &Value, plan: &Plan, texts: &[Recorded], table: &Table, repeats: u6
     let (recorded, before) = texts.split_last().ok_or("the record has no text")?;
     let first = *recorded.text.starts.start();
     let mut blocks = vec![[0.0; 3]; recorded.text.starts.clone().count().div_ceil(BLOCK)];
-    let (mut rows, mut drafts, mut sizes) = (0, 0, [0; ROWS + 1]);
+    let (mut rows, mut beside, mut drafts, mut sizes) = (0, 0, 0, [0; ROWS + 1]);
     let (mut matches, mut copied) = (0, 0);
     // By kind, drawn and copied, and level: guesses, taken, expected, and bits of surprise.
     let mut fit = [[[0.0; 4]; ROWS]; 2];
@@ -284,9 +290,9 @@ fn line(arm: &Value, plan: &Plan, texts: &[Recorded], table: &Table, repeats: u6
             let block = &mut blocks[(start - first) / BLOCK];
             *block = [block[0] + f64::from(tokens), block[1] + time, block[2] + 1.0];
         }
-        (rows, drafts) = (rows + tally.rows, drafts + tally.drafts);
+        (rows, beside, drafts) = (rows + tally.rows, beside + tally.beside, drafts + tally.drafts);
         sizes.iter_mut().zip(tally.sizes).for_each(|(sum, count)| *sum += count);
     }
-    Ok(json!({"arm": arm, "text": recorded.text.name, "repeats": repeats, "blocks": blocks, "rows": rows, "drafts": drafts, "sizes": sizes,
+    Ok(json!({"arm": arm, "text": recorded.text.name, "repeats": repeats, "blocks": blocks, "rows": rows, "beside": beside, "drafts": drafts, "sizes": sizes,
              "matches": matches, "copied": copied, "fit": {"drawn": fit[0], "copied": fit[1]}}))
 }

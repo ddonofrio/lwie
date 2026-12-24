@@ -49,7 +49,7 @@ python ../../../../benchmarks/replay_report.py replay.jsonl
 
 The last argument is the number of replays of each text. The report compares every arm with the first one. Its interval resamples blocks of 128 tokens, so it covers these texts and not other kinds of text. Differences under about 0.3% need more replays.
 
-The folder `replay/` holds the cost tables, such as [the middle one](replay/costs-design-middle.json), and the arms of the note, such as [its questions](replay/arms-questions.json). A cost table has the milliseconds of a `pass` by its rows, of a run of the `draft` and of the `rest` of a cycle. Sizes that are missing lie on a line between their neighbours, and 1 and 16 rows are required. An arm has these fields:
+The folder `replay/` holds the cost tables, such as [the middle one](replay/costs-design-middle.json), and the arms of the note, such as [its questions](replay/arms-questions.json). A cost table has the milliseconds of a `pass` by its rows, of a run of the `draft` and of the `rest` of a cycle. Sizes that are missing lie on a line between their neighbours, and 1 and 16 rows are required. `alone` and `beside` are lists for the rows after the first: what a row without a sibling before it, or with one, takes more than the pass says ([why](../modules/apple-m5-pro/qwen4/row-price.md)). An arm has these fields:
 
 | Field | Meaning |
 | --- | --- |
@@ -63,6 +63,7 @@ The folder `replay/` holds the cost tables, such as [the middle one](replay/cost
 | `trial` | Cycles between two trials of the draft that is not in use |
 | `more` | Milliseconds more for a run of the draft |
 | `lookup`, `carry` | The shortest match that is copied, and whether the counts of the texts before go on |
+| `beside` | A list like that of `rows`: how much lower the floor of a row is if a sibling stands before it |
 | `row`, `rate` | The first cost of a row and the first tokens per millisecond |
 
 ## Checks

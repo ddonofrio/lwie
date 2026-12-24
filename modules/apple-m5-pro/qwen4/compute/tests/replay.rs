@@ -56,7 +56,9 @@ impl Models {
             let copied = shape.lookup.map_or_else(Copied::default, |shortest| copier.read(&tokens, (shortest, shape.trust), &mut copies));
             let start = Start { token: last, copied: &copied, left: LENGTH - known, stops: &[] };
             let mut tree = Tree::grow(&start, &run.lattice(), &shape, (&chances, &copies), &mut draws);
-            tree.cut(ROWS, floor);
+            // A row with a sibling before it has a lower floor.
+            tree.rows = 1 + tree.nodes[1..].iter().zip(&shape.beside[1..])
+                .take_while(|(node, less)| node.chance >= floor - if node.beside { **less } else { 0.0 }).count();
             let kept = accept(&tree, &mut draws, |row| Ok(self.odds(known + tree.nodes[row].level, tree.nodes[row].token).clone())).unwrap();
             chances.learn(&tree, &kept);
             copies.learn(&tree, &kept);
@@ -73,7 +75,7 @@ fn arm(shape: Shape, floor: f64) -> Arm {
 }
 
 fn table() -> Table {
-    Table { pass: std::array::from_fn(|rows| 5.0 + rows as f64), draft: 1.0, rest: 0.5 }
+    Table { pass: std::array::from_fn(|rows| 5.0 + rows as f64), alone: [0.0; ROWS], beside: [0.0; ROWS], draft: 1.0, rest: 0.5 }
 }
 
 fn replayed(models: &Models, text: &Text, arm: &Arm, seed: u64) -> Tally {
@@ -87,7 +89,8 @@ fn a_replay_takes_the_cycles_that_wrote_the_text() {
     let models = Models::new();
     let shape = |children, levels| Shape { children, levels, ..Shape::new(1.0) };
     let copied = |children, trust| Shape { lookup: Some(3), trust, ..shape(children, 5) };
-    for (shape, floor) in [(shape(1, 7), 0.0), (shape(3, 7), 0.1), (shape(4, 3), 0.3), (shape(2, 7), 1.1), (copied(4, 0.0), 0.1), (copied(1, 0.0), 0.0), (copied(2, 1.0), 0.1)] {
+    let beside = Shape { beside: [0.1; ROWS], ..shape(4, 5) };
+    for (shape, floor) in [(beside, 0.2), (shape(1, 7), 0.0), (shape(3, 7), 0.1), (shape(4, 3), 0.3), (shape(2, 7), 1.1), (copied(4, 0.0), 0.1), (copied(1, 0.0), 0.0), (copied(2, 1.0), 0.1)] {
         let mut sums = [[0.0; 3]; 2];
         for seed in 0..300 {
             let (text, cycles, rows) = models.write(shape, floor, seed);
@@ -157,4 +160,23 @@ fn a_cycle_takes_the_time_of_its_rows_and_its_draft() {
     assert!(tally.drafts < tally.cycles && tally.tokens as usize == LENGTH - 1);
     let time: f64 = tally.sizes.iter().zip(table().pass).map(|(&count, time)| count as f64 * time).sum();
     assert!((tally.milliseconds - time - 0.5 * tally.cycles as f64 - tally.drafts as f64).abs() < 1e-6);
+}
+
+#[test]
+fn a_row_beside_a_sibling_has_its_own_price() {
+    let models = Models::new();
+    let (text, ..) = models.write(Shape::new(1.0), 0.0, 3);
+    let run = |shape: Shape, table: &Table| {
+        let draft = |known: usize, _: &Tally| models.run(known, text.tokens[known - 1]);
+        replay(&text, draft, table, &arm(shape, 0.2), &mut Copies::new(0.0), 5).unwrap()
+    };
+    let own = Table { alone: [0.25; ROWS], beside: [-0.5; ROWS], ..table() };
+    let (flat, priced) = (run(Shape::new(1.0), &table()), run(Shape::new(1.0), &own));
+    let alone = flat.rows - flat.cycles - flat.beside;
+    assert!(alone > 0 && flat.beside > 0 && (flat.rows, flat.beside) == (priced.rows, priced.beside));
+    assert!((priced.milliseconds - flat.milliseconds - 0.25 * alone as f64 + 0.5 * flat.beside as f64).abs() < 1e-6);
+    let lower = run(Shape { beside: [0.1; ROWS], ..Shape::new(1.0) }, &table());
+    assert!(lower.beside * flat.cycles > flat.beside * lower.cycles);
+    // One child of a row never stands beside another.
+    assert_eq!(run(Shape { children: 1, ..Shape::new(1.0) }, &table()).beside, 0);
 }

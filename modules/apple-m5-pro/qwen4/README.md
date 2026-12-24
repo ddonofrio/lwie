@@ -13,6 +13,7 @@ This module is in development and the SDK cannot generate text with it yet. It l
 - [The expert store](expert-store.md) · How the engine holds the experts in memory and reads a missing one
 - [The speculation loop](speculation.md) · Which guesses the target checks and why the text stays exact
 - [Which guesses are worth their time](guessing.md) · Rows, drafts, copied and leftover guesses, scored on recorded replies with modeled times
+- [What a verify row costs by its place](row-price.md) · New experts of a second child and of a deeper row, and what two prices gain
 - [The draft](draft.md) · The DFlash2 kernels that guess seven tokens in one run
 - [The dense products](dense-products.md) · The matrices of a pass, the kernels that multiply them and the mixes of the streams
 - [The n-gram embedding](ngram.md) · Its rows on the SSD, their cache and the kernels

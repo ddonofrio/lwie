@@ -26,12 +26,15 @@ pub struct Shape {
     /// When sampling, gives a guess the chance that fits its place among the
     /// children. Without it, the chance that fits temperature 0.
     pub by_place: bool,
+    /// By place in the pass: what the floor of a row with a sibling before it lies
+    /// below that of a row without one. It brings fewer new experts.
+    pub beside: [f64; ROWS],
 }
 
 impl Shape {
     /// Trees as wide as Splash's, with every candidate of the draft.
     pub fn new(temperature: f64) -> Self {
-        Self { temperature, cut: 1.0, children: 4, levels: LEVELS, rows: ROWS, lookup: None, trust: TRUST, by_place: true }
+        Self { temperature, cut: 1.0, children: 4, levels: LEVELS, rows: ROWS, lookup: None, trust: TRUST, by_place: true, beside: [0.0; ROWS] }
     }
 }
 
@@ -136,6 +139,8 @@ pub struct Node {
     pub chance: f64,
     /// A copied one, then the others in the order drawn. The target tests all of them.
     pub children: Vec<Child>,
+    /// Another child of its parent has a row before it.
+    pub beside: bool,
     /// What the children were drawn from, by candidate. A copied child has none.
     pub odds: [f64; CANDIDATES],
     /// Its place among the candidates of the level before, on which the draft's
@@ -148,7 +153,7 @@ pub struct Node {
 impl Node {
     fn new(token: u32) -> Self {
         Self {
-            token, parent: None, level: 0, chance: 1.0, children: Vec::new(), odds: [0.0; CANDIDATES], place: Some(0), along: true,
+            token, parent: None, level: 0, chance: 1.0, children: Vec::new(), beside: false, odds: [0.0; CANDIDATES], place: Some(0), along: true,
         }
     }
 }
@@ -204,15 +209,18 @@ impl Tree {
             if tree.nodes.len() >= shape.rows.min(ROWS) {
                 break;
             }
-            // The first of the most likely ones.
-            let best = open.iter().enumerate().rev().max_by(|a, b| a.1.chance.total_cmp(&b.1.chance));
+            // The first of those that give the most for their cost.
+            let less = shape.beside[tree.nodes.len()];
+            let worth = |guess: &Open| guess.chance + if tree.nodes[guess.parent].has_row() { less } else { 0.0 };
+            let best = open.iter().enumerate().rev().max_by(|a, b| worth(a.1).total_cmp(&worth(b.1)));
             let Some(taken) = best.map(|(index, _)| index).map(|index| open.remove(index)) else { break };
             let index = tree.nodes.len();
             let parent = &mut tree.nodes[taken.parent];
+            let beside = parent.has_row();
             let child = &mut parent.children[taken.child];
             child.node = Some(index);
             next = Node {
-                parent: Some(taken.parent), level: parent.level + 1, chance: taken.chance, place: child.place,
+                parent: Some(taken.parent), level: parent.level + 1, chance: taken.chance, place: child.place, beside,
                 along: parent.along && child.copied.is_some(), ..Node::new(child.token)
             };
         }
@@ -237,6 +245,11 @@ impl Tree {
 }
 
 impl Node {
+    /// Whether one of its children is a row already.
+    fn has_row(&self) -> bool {
+        self.children.iter().any(|child| child.node.is_some())
+    }
+
     /// Adds the copied token as the first child. It comes from the text, so it is
     /// known before anything is drawn.
     fn copy(&mut self, token: u32, length: usize, guesses: &Lattice, shape: &Shape, chances: &Chances, copies: &Copies) {

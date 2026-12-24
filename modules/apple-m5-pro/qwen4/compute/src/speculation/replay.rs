@@ -69,6 +69,10 @@ pub enum Rows {
 pub struct Table {
     /// Of a pass, by its rows.
     pub pass: [f64; ROWS + 1],
+    /// Milliseconds that a row without a sibling before it, and one with, takes more
+    /// than the row at its place in the timed trees.
+    pub alone: [f64; ROWS],
+    pub beside: [f64; ROWS],
     pub draft: f64,
     /// The rest of a cycle.
     pub rest: f64,
@@ -100,6 +104,8 @@ pub struct Tally {
     pub cycles: u64,
     pub tokens: u64,
     pub rows: u64,
+    /// Those with a sibling before them.
+    pub beside: u64,
     /// Cycles by the rows they checked.
     pub sizes: [u64; ROWS + 1],
     pub drafts: u64,
@@ -270,7 +276,9 @@ pub fn replay(text: &Text, mut draft: impl FnMut(usize, &Tally) -> Run, table: &
         let cut = pace.cut();
         let row = |nodes: &[Node], node: &Node| match &arm.rows {
             _ if nodes.is_empty() => true,
-            Rows::Floors(floors) => node.chance >= floors[nodes.len()],
+            Rows::Floors(floors) => {
+                node.chance >= floors[nodes.len()] - if node.beside { shape.beside[nodes.len()] } else { 0.0 }
+            }
             _ => nodes.len() < size && node.chance >= cut,
         };
         let mut follow = Follow {
@@ -289,7 +297,10 @@ pub fn replay(text: &Text, mut draft: impl FnMut(usize, &Tally) -> Run, table: &
         }
         let rows = tree.rows;
         let drafted = !plain && age == 0;
-        let time = table.pass[if arm.whole { size } else { rows }] + table.rest + if drafted { table.draft } else { 0.0 };
+        let places: f64 = tree.nodes[..rows].iter().enumerate().skip(1)
+            .map(|(row, node)| if node.beside { table.beside[row] } else { table.alone[row] }).sum();
+        tally.beside += tree.nodes[..rows].iter().filter(|node| node.beside).count() as u64;
+        let time = places + table.pass[if arm.whole { size } else { rows }] + table.rest + if drafted { table.draft } else { 0.0 };
         for (&row, &token) in kept.rows.iter().zip(&kept.tokens) {
             let node = &tree.nodes[row];
             tally.guesses.extend(node.children.iter().enumerate().map(|(order, child)| Guess {
