@@ -54,7 +54,7 @@ pub struct Form {
 
 impl Default for Form {
     fn default() -> Self {
-        Self { early: false, patience: recurrent::PATIENCE, host_step: false, apart: false }
+        Self { early: true, patience: recurrent::PATIENCE, host_step: false, apart: false }
     }
 }
 
@@ -366,7 +366,7 @@ impl Engine {
         // SAFETY: every earlier command has ended.
         unsafe { spare.ngram.place(&[None]) };
         let step = spare.tape.pass(&[None]);
-        let plan = Plan { form: Form::default(), settings, session: spare, step: &step, attended: &attended };
+        let plan = Plan { form: Form { early: false, ..Form::default() }, settings, session: spare, step: &step, attended: &attended };
         // SAFETY: the chain before has finished.
         let mut chain = unsafe { experts.begin(Pass { rows: 1, session: 0, token: spare.tokens as usize }, experts.mechanism())? };
         if !replay.waits {
