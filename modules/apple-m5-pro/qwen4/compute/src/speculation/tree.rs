@@ -127,6 +127,7 @@ impl Tree {
         let mut next = (Node { token, parent: None, level: 0, chance: 1.0, children: Vec::new(), odds: [0.0; CANDIDATES] }, 0);
         loop {
             let (mut node, before) = next;
+            draws.enter(&tree.nodes, &node);
             if node.level < shape.levels.min(LEVELS) {
                 node.draw(guesses, before, shape, chances, draws);
             }

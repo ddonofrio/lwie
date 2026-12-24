@@ -1,0 +1,287 @@
+//! The speculation loop over a recorded text, without a device.
+//!
+//! The record has the target's odds along a text that the target sampled, and the
+//! draft's candidates at every position of it. A cycle draws its guesses and tests
+//! them under the condition that its tokens are those of the text, so the cycles
+//! are distributed as those of a request that happened to give this text.
+
+use super::{accept, Chances, Costs, Draws, Lattice, Node, Pace, Seeded, Shape, Share, Tree, CANDIDATES, LEVELS, ROWS};
+use std::collections::VecDeque;
+use std::io;
+
+/// The guesses of a run of the draft, which `Lattice` explains.
+#[derive(Debug, Clone)]
+pub struct Run {
+    pub ids: [[u32; CANDIDATES]; LEVELS],
+    pub scores: Vec<f32>,
+    /// Levels with guesses.
+    pub levels: usize,
+}
+
+impl Run {
+    pub fn lattice(&self) -> Lattice<'_> {
+        Lattice { ids: &self.ids, scores: &self.scores }
+    }
+
+    /// What the run guesses after `kept` more tokens, the last of which is `token`.
+    /// None if the run did not have that token as a candidate, or has no level left.
+    pub fn rest(&self, kept: usize, token: u32) -> Option<Self> {
+        if kept == 0 || kept >= self.levels {
+            return None;
+        }
+        let before = self.ids[kept - 1].iter().position(|&id| id == token)?;
+        const LEVEL: usize = CANDIDATES * CANDIDATES;
+        let mut rest = Self { ids: self.ids, scores: vec![f32::NEG_INFINITY; Lattice::SCORES], levels: self.levels - kept };
+        rest.ids.rotate_left(kept);
+        rest.scores[..rest.levels * LEVEL].copy_from_slice(&self.scores[kept * LEVEL..self.levels * LEVEL]);
+        rest.scores.copy_within(before * CANDIDATES..(before + 1) * CANDIDATES, 0);
+        Some(rest)
+    }
+}
+
+/// A text with the target's odds along it.
+#[derive(Debug, Clone)]
+pub struct Text {
+    pub name: String,
+    pub tokens: Vec<u32>,
+    /// The known tokens of the first cycle and of the last one.
+    pub starts: std::ops::RangeInclusive<usize>,
+    /// By the number of tokens before: the odds of the next one, as the request
+    /// samples it.
+    pub odds: Vec<Vec<Share>>,
+}
+
+/// Which rows a pass checks.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Rows {
+    /// The loop's floor and the size it chose before the draft ran.
+    Sized,
+    /// The loop's floor and any number of rows.
+    Free,
+    /// A fixed floor for each row after the first.
+    Floors([f64; ROWS]),
+}
+
+/// What a cycle takes, in milliseconds.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Table {
+    /// Of a pass, by its rows.
+    pub pass: [f64; ROWS + 1],
+    pub draft: f64,
+    /// The rest of a cycle.
+    pub rest: f64,
+}
+
+/// When a cycle runs the draft.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct Saving {
+    /// Takes what the last run guessed after the kept tokens, if the draft gave its
+    /// best token at least this share.
+    pub leftover: Option<f64>,
+    /// No guesses after a cycle, if the recent cycles kept fewer than this.
+    pub poor: Option<f64>,
+}
+
+#[derive(Debug, Clone)]
+pub struct Arm {
+    pub shape: Shape,
+    pub rows: Rows,
+    /// The pass takes the time of the size chosen, not of the rows in it.
+    pub whole: bool,
+    pub costs: Costs,
+    pub saving: Saving,
+}
+
+/// What the cycles of a replay did.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Tally {
+    pub cycles: u64,
+    pub tokens: u64,
+    pub rows: u64,
+    /// Cycles by the rows they checked.
+    pub sizes: [u64; ROWS + 1],
+    pub drafts: u64,
+    pub milliseconds: f64,
+    /// Tokens and milliseconds of each cycle, at its first known token.
+    pub trace: Vec<(usize, u32, f64)>,
+}
+
+/// Guesses and tests that end in the tokens of the text.
+///
+/// Only the draws that decide a token are conditioned: those of the rows that the
+/// text goes through. A row that gets no pass, or that the text leaves, draws as in
+/// any request, and nothing reads its draws.
+struct Follow<'a, R> {
+    random: &'a mut Seeded,
+    text: &'a Text,
+    /// The known tokens before the cycle.
+    start: usize,
+    run: &'a Run,
+    shape: Shape,
+    /// Whether a node gets a row of the pass, if every node before it did.
+    row: R,
+    closed: bool,
+    /// The last row on the text, if the target kept a guess after it.
+    tip: Option<usize>,
+    /// The index and the level of a row on the text that has drawn nothing yet.
+    pending: Option<(usize, usize)>,
+    draws: VecDeque<usize>,
+    tests: VecDeque<usize>,
+    testing: bool,
+}
+
+/// A row's children and tests, drawn until they give `token`. The rule is that of
+/// `accept`. Returns the places drawn, the picks of the tests, and whether a child
+/// was kept.
+fn conditioned(
+    random: &mut Seeded, odds: &[f64], ids: &[u32; CANDIDATES], children: usize, target: &[Share], token: u32,
+) -> (Vec<usize>, Vec<usize>, bool) {
+    let wanted = target.iter().position(|share| share.0 == token).expect("the target gave the token");
+    let total: f64 = target.iter().map(|share| share.1).sum();
+    loop {
+        let (mut left, mut places) = (odds.to_vec(), Vec::with_capacity(children));
+        while places.len() < children && left.iter().sum::<f64>() > 0.0 {
+            let place = random.pick(&left);
+            left[place] = 0.0;
+            places.push(place);
+        }
+        let mut draft = odds.to_vec();
+        let mut rest: Vec<f64> = target.iter().map(|share| share.1 / total).collect();
+        let mut tests = Vec::with_capacity(children + 1);
+        let mut kept = None;
+        for &place in &places {
+            let sum: f64 = draft.iter().sum();
+            let own = target.iter().position(|share| share.0 == ids[place]);
+            let keep = (own.map_or(0.0, |own| rest[own]) / (draft[place] / sum)).min(1.0);
+            tests.push(random.pick(&[keep, 1.0 - keep]));
+            if tests.last() == Some(&0) {
+                kept = Some(ids[place]);
+                break;
+            }
+            let next: Vec<f64> = rest.iter().zip(target).map(|(&own, share)| {
+                let guessed = ids.iter().position(|&id| id == share.0).map_or(0.0, |place| draft[place] / sum);
+                (own - guessed).max(0.0)
+            }).collect();
+            let sum: f64 = next.iter().sum();
+            if sum <= 0.0 {
+                kept = Some(ids[place]);
+                break;
+            }
+            rest = next.into_iter().map(|share| share / sum).collect();
+            draft[place] = 0.0;
+        }
+        if kept == Some(token) {
+            return (places, tests, true);
+        }
+        if kept.is_none() && random.pick(&rest) == wanted {
+            tests.push(wanted);
+            return (places, tests, false);
+        }
+    }
+}
+
+impl<R: Fn(&[Node], &Node) -> bool> Draws for Follow<'_, R> {
+    fn enter(&mut self, nodes: &[Node], node: &Node) {
+        self.closed = self.closed || !(self.row)(nodes, node);
+        let known = self.start + node.level;
+        let on = node.parent.is_none() || node.parent == self.tip && self.text.tokens[known - 1] == node.token;
+        if self.closed || !on || self.shape.temperature == 0.0 {
+            return;
+        }
+        self.tip = None;
+        if node.level < self.shape.levels {
+            self.pending = Some((nodes.len(), node.level));
+        } else {
+            // Without a guess the row draws the text's token.
+            let token = self.text.tokens[known];
+            self.tests.extend(self.text.odds[known].iter().position(|share| share.0 == token));
+        }
+    }
+
+    fn pick(&mut self, weights: &[f64]) -> usize {
+        if self.testing {
+            return self.tests.pop_front().unwrap_or_else(|| self.random.pick(weights));
+        }
+        if let Some((index, level)) = self.pending.take() {
+            let known = self.start + level;
+            let (places, tests, kept) = conditioned(
+                self.random, weights, &self.run.ids[level], self.shape.children, &self.text.odds[known], self.text.tokens[known],
+            );
+            self.draws.extend(places);
+            self.tests.extend(tests);
+            self.tip = kept.then_some(index);
+        }
+        self.draws.pop_front().unwrap_or_else(|| self.random.pick(weights))
+    }
+}
+
+/// Cycles that the average of the kept guesses goes back over.
+const RECENT: f64 = 8.0;
+
+/// Runs the cycles of a request that gives the text. `draft` gives the run of the
+/// draft after a number of known tokens, and can look at the cycles so far.
+pub fn replay(text: &Text, mut draft: impl FnMut(usize, &Tally) -> Run, table: &Table, arm: &Arm, seed: u64) -> io::Result<Tally> {
+    let mut random = Seeded::new(seed);
+    let mut pace = Pace::new(arm.costs, false);
+    // Leftover guesses are kept less often than those of a new run.
+    let mut chances = [Chances::default(), Chances::default()];
+    let mut tally = Tally::default();
+    let (mut start, last) = (*text.starts.start(), *text.starts.end());
+    let mut old: Option<Run> = None;
+    let mut recent = arm.saving.poor.unwrap_or(0.0) + 1.0;
+    while start <= last {
+        let token = text.tokens[start - 1];
+        let plain = arm.saving.poor.is_some_and(|floor| recent < floor);
+        let run = match old.take() {
+            Some(run) if !plain => (run, 1),
+            _ => (draft(start, &tally), 0),
+        };
+        let (run, age) = run;
+        let shape = Shape { levels: if plain { 0 } else { arm.shape.levels.min(run.levels) }, ..arm.shape };
+        let size = if arm.rows == Rows::Sized { pace.size(shape.rows) } else { shape.rows };
+        let cut = pace.cut();
+        let row = |nodes: &[Node], node: &Node| match &arm.rows {
+            _ if nodes.is_empty() => true,
+            Rows::Floors(floors) => node.chance >= floors[nodes.len()],
+            _ => nodes.len() < size && node.chance >= cut,
+        };
+        let mut follow = Follow {
+            random: &mut random, text, start, run: &run, shape, row, closed: false, tip: None, pending: None,
+            draws: VecDeque::new(), tests: VecDeque::new(), testing: false,
+        };
+        let left = text.tokens.len() - start;
+        let mut tree = Tree::grow(token, &run.lattice(), &shape, &chances[age], left, &[], &mut follow);
+        tree.rows = (0..tree.nodes.len()).take_while(|&index| (follow.row)(&tree.nodes[..index], &tree.nodes[index])).count();
+        follow.testing = true;
+        let kept = accept(&tree, &mut follow, |row| Ok(text.odds[start + tree.nodes[row].level].clone()))?;
+        if kept.tokens != text.tokens[start..start + kept.tokens.len()] {
+            return Err(io::Error::other(format!("{}: a cycle after {start} tokens left the text", text.name)));
+        }
+        let rows = tree.rows;
+        let drafted = !plain && age == 0;
+        let time = table.pass[if arm.whole { size } else { rows }] + table.rest + if drafted { table.draft } else { 0.0 };
+        chances[age].learn(&tree, &kept);
+        pace.observe(&tree, size, kept.tokens.len(), time);
+        recent = if plain { f64::INFINITY } else { recent + (kept.guesses as f64 - recent) / RECENT };
+        if recent.is_infinite() {
+            // A plain step is followed by a cycle with guesses, which judges the text again.
+            recent = arm.saving.poor.unwrap_or(0.0);
+        }
+        tally.cycles += 1;
+        tally.tokens += kept.tokens.len() as u64;
+        tally.rows += rows as u64;
+        tally.sizes[rows] += 1;
+        tally.drafts += u64::from(drafted);
+        tally.milliseconds += time;
+        tally.trace.push((start, kept.tokens.len() as u32, time));
+        start += kept.tokens.len();
+        if let Some(floor) = arm.saving.leftover {
+            old = run.rest(kept.tokens.len(), text.tokens[start - 1]).filter(|_| !plain).filter(|rest| {
+                let scores = &rest.scores[..CANDIDATES];
+                let best = scores.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+                1.0 / scores.iter().map(|&score| f64::from(score - best).exp()).sum::<f64>() >= floor
+            });
+        }
+    }
+    Ok(tally)
+}

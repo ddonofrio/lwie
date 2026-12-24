@@ -12,6 +12,7 @@ mod cycle;
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 mod device;
 mod pace;
+pub mod replay;
 mod tree;
 
 pub use chances::{Chances, Label};
@@ -34,11 +35,19 @@ pub type Share = (u32, f64);
 pub trait Draws {
     /// An index, with odds in proportion to `weights`. Their sum is above zero.
     fn pick(&mut self, weights: &[f64]) -> usize;
+
+    /// Comes before the draws of a row's children. `nodes` are the rows taken so
+    /// far. Only a replay of a recorded text looks at them.
+    fn enter(&mut self, _nodes: &[Node], _node: &Node) {}
 }
 
 impl<D: Draws + ?Sized> Draws for &mut D {
     fn pick(&mut self, weights: &[f64]) -> usize {
         (**self).pick(weights)
+    }
+
+    fn enter(&mut self, nodes: &[Node], node: &Node) {
+        (**self).enter(nodes, node);
     }
 }
 
