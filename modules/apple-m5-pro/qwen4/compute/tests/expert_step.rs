@@ -7,7 +7,7 @@ mod fixture;
 use lwie_qwen4_metal::check::difference;
 use lwie_qwen4_metal::decode::Format;
 use lwie_qwen4_metal::expert::MATRICES;
-use lwie_qwen4_metal::expert_step::{Chain, Conversion, ExpertStep, Finished, Guesses, Matrices, Mechanism, Operands, Options, Pass};
+use lwie_qwen4_metal::expert_step::{Chain, Chaining, Conversion, ExpertStep, Finished, Guesses, Matrices, Mechanism, Operands, Options, Pass};
 use lwie_qwen4_metal::expert_store::{ExpertFiles, Reading, Recent, Slots, ABSENT, STAGED};
 use lwie_qwen4_metal::files::ModelFiles;
 use lwie_qwen4_metal::gguf::{self, Directory, Tensor};
@@ -199,9 +199,13 @@ fn the_step_agrees_with_the_reference_and_survives_a_failed_read() {
     if default.mechanism() == Mechanism::Spin {
         arms.push(Options { mechanism: Some(Mechanism::Spin), ..Options::default() });
     }
-    let (apart, first) = (arms.clone(), arms.clone());
+    let (apart, first, forms) = (arms.clone(), arms.clone(), arms.clone());
     arms.extend(apart.into_iter().map(|options| Options { joined: false, ..options }));
-    arms.extend(first.into_iter().map(|options| Options { conversion: Conversion::First, ..options }));
+    arms.extend(first.into_iter().map(|options| Options { conversion: Conversion::Later, ..options }));
+    for chaining in [Chaining::Never, Chaining::Always] {
+        arms.extend(forms.iter().map(|options| Options { chaining, ..options.clone() }));
+    }
+    arms.push(Options { joined: false, chaining: Chaining::Always, ..Options::default() });
 
     for guesses in [Guesses::SameBlock, Guesses::Both] {
         for options in &arms {
@@ -267,13 +271,14 @@ fn the_step_agrees_with_the_reference_and_survives_a_failed_read() {
         let (_, streams) = bench.run(&mut step, &mut store(), &cases[3], Mechanism::HostStep).unwrap();
         bench.check(&step, &BLOCKS[1..], &cases[3], &streams, "host step");
     }
-    // The host cannot read an expert between two looks, so the pass is lost.
+    // The kernels of one block do not look for its missing experts, so the pass is lost.
     if default.mechanism() == Mechanism::Spin {
-        for lost_at in BLOCKS {
-            let mut step = ExpertStep::new(&device, &Options { loses_at: Some(lost_at), scratches: 40, ..Options::default() }).unwrap();
+        for (lost_at, chaining) in BLOCKS.into_iter().flat_map(|block| [(block, Chaining::Resident), (block, Chaining::Always)]) {
+            let options = Options { loses_at: Some(lost_at), chaining, scratches: 40, ..Options::default() };
+            let mut step = ExpertStep::new(&device, &options).unwrap();
             for case in &cases {
                 let mut store = store();
-                let label = format!("a pass lost at block {lost_at}, {} rows", case.rows);
+                let label = format!("a pass lost at block {lost_at}, {chaining:?}, {} rows", case.rows);
                 let (lost, _) = bench.run(&mut step, &mut store, case, Mechanism::Spin).unwrap();
                 assert!(lost.stalled, "{label}");
                 for mechanism in [Mechanism::HostStep, Mechanism::Spin] {

@@ -87,7 +87,7 @@ The columns are the passes, the bytes stored beside the head, the median, 90th p
 
 ## The head of the engine
 
-[`Head`](compute/src/output.rs) turns the final rows of a pass into the best tokens of each. Journal entry [QWEN4-38](../../../.agents/investigations/qwen4-38.md), [issue #86](https://github.com/ddonofrio/lwie/issues/86). **It is not measured on the Mac yet.**
+[`Head`](compute/src/output.rs) turns the final rows of a pass into the best tokens of each. Journal entry [QWEN4-38](../../../.agents/investigations/qwen4-38.md), [issue #86](https://github.com/ddonofrio/lwie/issues/86).
 
 1. **Scores.** One [dense product](dense-products.md) of all the rows with the whole prepared head.
 2. **Selection on the GPU.** [Two kernels](compute/src/output/select.metal) give the best `keep` tokens of each row with their scores, up to 64, with an optional mask of admitted tokens. The order is the one [above](#what-an-exact-selection-has-to-keep). The selection adds no error: it equals a full sort of the same scores.
@@ -95,9 +95,45 @@ The columns are the passes, the bytes stored beside the head, the median, 90th p
 
 The caller sees the selection only, so another way to find the same tokens can replace the scoring. `Head` holds the scores and keys of 16 rows, 16.4 MB.
 
+### Times
+
+GPU milliseconds that each part adds to a command which first reads 64 MB, on the Mac mini at e5f3fa1, medians of 24 rounds. A second run gave the same within 0.02 ms.
+
+| Rows | Scores | Scores in registers | Best 20 | Scores and best 20 | Reading the head |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 1.395 | 1.386 | 0.036 | 1.426 | 1.398 |
+| 2 | 1.396 | 1.395 | 0.037 | 1.432 | 1.379 |
+| 4 | 1.676 | 1.862 | 0.041 | 1.719 | 1.379 |
+| 8 | 1.788 | 3.686 | 0.057 | 1.845 | 1.379 |
+| 16 | 2.011 | 8.468 | 0.088 | 2.095 | 1.379 |
+
+Splash's head product takes 1.41 ms at one row, by [its profile](splash-profile.md) and not in a run beside this one. The best 64 take 0.075 ms at one row and 0.125 at 16. The sampler takes 2.6 µs for 16 rows on the CPU.
+
+The kernel of the product at 8 and 16 rows was first chosen from times alone in a command, and was about 0.37 ms slower after other work. A screen of 16 choices of the matrix units at 4d729b2, two runs of 24 rounds, gave:
+
+| Rows | Choice | After a read | Alone |
+| ---: | --- | ---: | ---: |
+| 8 | 4 SIMD groups, 2 parts, spread (in use before) | 2.275 · 2.276 | 1.894 · 1.900 |
+| 8 | 4 SIMD groups, 4 parts | 1.782 · 1.767 | 1.937 · 1.934 |
+| 8 | 8 SIMD groups, 8 parts, spread (in use) | 1.798 · 1.793 | 1.958 · 1.963 |
+| 16 | 4 SIMD groups, 2 parts, spread (in use before) | 2.371 · 2.361 | 2.017 · 2.019 |
+| 16 | 4 SIMD groups, 4 parts | 1.914 · 1.917 | 2.076 · 2.066 |
+| 16 | 8 SIMD groups, 8 parts, spread (in use) | 2.022 · 2.021 | 2.166 · 2.166 |
+
+The head now takes 8 SIMD groups with 8 spread parts at both sizes, about 0.48 ms faster at 8 rows and 0.34 at 16. 4 SIMD groups with 4 parts are as fast or faster after a read, but not [behind the real projections in a chain](dense-products.md#the-head), and their gain fell to 0.04 to 0.08 ms in some rounds. At 4 rows the choice stays. The cause of the difference is open.
+
 ### The error of the scores
 
-The selection is exact for the scores that it gets. Those of one and two rows come from registers, with a limit of 1e-5 for their largest error. From three rows the dense product takes the matrix units, which round the rows to BF16 and the weights to FP16, with a limit of 5e-3 for the root mean square. So a row that is checked in a wide pass has other scores than in its plain step, and tokens with nearly equal scores can change places, enter the 20 or change the draw. The error of no other product reaches the tokens so directly. The checks `output` and `output-registers` give the overlap of the odds with the scalar ones for each size of a pass and each unit, and `head_time` gives the time of both. If the matrix units save little here, the head stays in registers.
+The selection is exact for the scores that it gets. Those of one and two rows come from registers, with a limit of 1e-5 for their largest error. From three rows the dense product takes the matrix units, which round the rows to BF16 and the weights to FP16, with a limit of 5e-3 for the root mean square. So a row that is checked in a wide pass has other scores than in its plain step, and tokens with nearly equal scores can change places, enter the 20 or change the draw. The error of no other product reaches the tokens so directly.
+
+The checks `output` and `output-registers` compare both units with the scalar head on 29 rows of a short chat prompt:
+
+| Unit | Mean error | Largest error | Other token among the 20 places | Same first token | Overlap of the odds |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Registers | 1.9e-7 | 2.3e-6 | 0 of 580 | 29 of 29 | 1.000000 |
+| Matrix units | 1.2e-3 | 9.2e-3 | 33 of 580 | 29 of 29 | 0.999216 |
+
+The matrix units save 0.19, 1.9 and 6.5 ms at 4, 8 and 16 rows, so the head takes them there. 29 rows are few, so the fidelity run of the plain engine and of the verify pass has to judge the whole engine at the sizes of pass that it uses.
 
 ### How the selection stays exact
 
@@ -105,4 +141,4 @@ The vocabulary is cut into blocks of 32 tokens, and the blocks into groups of 32
 
 ### The slow path
 
-A request with top_k 0 or above 64 is not selected on the GPU. `Settings::kept` returns `None` for it. The caller then runs `encode_scores` and gives the scores of the row to `best_of` on the CPU, which sorts what the request keeps, up to the whole vocabulary. The result is exact. Its time is not measured yet, and `head_time` prints it. If it is large, the GPU has to select more tokens before a client can meet this path with its default settings. At temperature 0 one token is enough, whatever top_k says.
+A request with top_k 0 or above 64 is not selected on the GPU. `Settings::kept` returns `None` for it. The caller then runs `encode_scores` and gives the scores of the row to `best_of` on the CPU, which sorts what the request keeps, up to the whole vocabulary. The result is exact. It takes 15 ms of the CPU for each row, about as long as a whole plain step of Splash, so the GPU has to select more tokens before a client can meet this path with its default settings. At temperature 0 one token is enough, whatever top_k says.

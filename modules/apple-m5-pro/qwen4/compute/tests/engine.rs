@@ -3,11 +3,20 @@
 #[path = "fixtures/small.rs"]
 mod small;
 
-use lwie_qwen4_metal::reference::KeyValues;
+use lwie_qwen4_metal::reference::{KeyValues, Run};
 use small::{Small, BLOCKS, CAPTURES, VOCABULARY};
 
 /// Some tokens come twice, so that some n-grams and experts do too.
 const TEXT: [u32; 14] = [11, 4095, 11, 4095, 7, 90, 7, 11, 4095, 0, 0, 0, 5, 2048];
+/// The block whose misses lose the pass.
+const LOST_AT: usize = 2;
+
+/// The tokens that need an expert of `block` that no token before them used.
+fn new_experts(run: &Run, block: usize) -> Vec<usize> {
+    let mut seen = std::collections::HashSet::new();
+    let used = run.experts[block].chunks(run.experts[block].len() / TEXT.len());
+    used.enumerate().filter_map(|(token, used)| (used.iter().filter(|&&one| seen.insert(one)).count() > 0).then_some(token)).collect()
+}
 
 /// The model is of use only if its rows neither vanish nor grow, and if its
 /// tokens and its experts differ.
@@ -16,7 +25,7 @@ fn the_small_model_has_rows_of_a_usual_size() {
     let small = Small::new(&TEXT);
     let reference = small.reference();
     assert_eq!((reference.blocks(), reference.vocabulary()), (BLOCKS, VOCABULARY as usize));
-    let run = reference.run(&TEXT[..3], KeyValues::Int8, &CAPTURES).unwrap();
+    let run = reference.run(&TEXT, KeyValues::Int8, &CAPTURES).unwrap();
     for row in run.captures.iter().chain([&run.hidden]) {
         let size = (row.iter().map(|value| value * value).sum::<f32>() / row.len() as f32).sqrt();
         assert!((0.01..100.0).contains(&size), "{size}");
@@ -25,6 +34,9 @@ fn the_small_model_has_rows_of_a_usual_size() {
     experts.sort_unstable();
     experts.dedup();
     assert!(experts.len() > 16, "{experts:?}");
+    // A lost pass is then tried also with several rows on the tape.
+    let late = new_experts(&run, LOST_AT);
+    assert!(late.last().is_some_and(|&token| token >= 3), "{late:?}");
 }
 
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
@@ -39,7 +51,6 @@ mod device {
     use lwie_qwen4_metal::metal::Device;
     use lwie_qwen4_metal::memory::{extent_bytes, Parts, EXPERT_BYTES};
     use lwie_qwen4_metal::output::best_of;
-    use lwie_qwen4_metal::reference::Run;
 
     const WIDTH: usize = 2048;
     /// The experts round their rows to BF16, and the error goes through the
@@ -56,19 +67,21 @@ mod device {
     }
 
     fn read(engine: &mut Engine, text: &[u32]) -> Rows {
-        let (rows, repeated) = read_counting(engine, text);
-        assert_eq!(repeated, 0);
+        let (rows, repeated) = read_noting(engine, text);
+        assert_eq!(repeated, []);
         rows
     }
 
     /// Also gives the steps that lost their pass and ran again.
-    fn read_counting(engine: &mut Engine, text: &[u32]) -> (Rows, usize) {
-        let mut repeated = 0;
+    fn read_noting(engine: &mut Engine, text: &[u32]) -> (Rows, Vec<usize>) {
+        let mut repeated = Vec::new();
         let mut session = engine.session().unwrap();
         let mut rows = Rows { captures: vec![Vec::new(); CAPTURES.len()], ..Rows::default() };
         for (position, &token) in text.iter().enumerate() {
             let stepped = engine.step(&mut session, token).unwrap();
-            repeated += usize::from(stepped.repeated);
+            if stepped.repeated {
+                repeated.push(position);
+            }
             let scores = engine.scores();
             assert_eq!(stepped.best, best_of(&scores, None, 20), "position {position}");
             for (block, all) in rows.captures.iter_mut().enumerate() {
@@ -121,6 +134,7 @@ mod device {
             ("a second reading", Form::default()),
             ("early", Form { early: true, ..Form::default() }),
             ("state written in every step", Form { patience: 0, ..Form::default() }),
+            ("state written after 16 rows", Form { patience: 16, ..Form::default() }),
             ("parts apart", Form { apart: true, ..Form::default() }),
             ("host step", Form { host_step: true, ..Form::default() }),
         ] {
@@ -136,14 +150,15 @@ mod device {
         a_replay_leaves_the_steps_as_they_are(&device, &small, &first.hidden);
     }
 
-    /// The first steps miss experts, and block 2 looks only once for each. Blocks
-    /// after it and the recurrent state must not keep what the lost pass left.
+    /// Block `LOST_AT` looks only once for each expert that it misses. The blocks after it
+    /// and the recurrent state must not keep what the lost pass left, also when
+    /// rows of earlier tokens wait on the tape.
     fn a_lost_pass_runs_again(device: &Device, small: &Small, first: &Rows) {
-        let experts = Options { loses_at: Some(2), ..Options::default() };
+        let experts = Options { loses_at: Some(LOST_AT), ..Options::default() };
         let mut engine = engine(device, small, Settings { experts, ..Settings::default() });
         let waits = engine.experts().mechanism() == Mechanism::Spin;
-        let (rows, repeated) = read_counting(&mut engine, &TEXT);
-        assert!((repeated > 0) == waits, "{repeated} steps ran again");
+        let (rows, repeated) = read_noting(&mut engine, &TEXT);
+        assert_eq!(repeated, if waits { new_experts(&small.reference().run(&TEXT, KeyValues::Int8, &CAPTURES).unwrap(), LOST_AT) } else { Vec::new() });
         assert!(rows == *first, "a pass that ran again differs");
     }
 
