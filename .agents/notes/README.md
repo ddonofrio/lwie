@@ -102,3 +102,5 @@ Add the note and its index entry with the change. Preserve previous decisions an
 - [Freeze the fidelity reference for Qwen4 and make its pass mark relative to Splash](2026-12-24-qwen4-fidelity-reference.md)
 - [Build the engine base of Qwen4](2026-12-24-qwen4-engine-base.md)
 - [Build the n-gram stage of Qwen4](2026-12-24-qwen4-ngram.md)
+- [Measure where a Splash decode cycle spends its time](2026-12-24-splash-decode-profile.md)
+- [Build the engine base of Qwen4 and its stage check](2026-12-24-qwen4-engine-base.md)

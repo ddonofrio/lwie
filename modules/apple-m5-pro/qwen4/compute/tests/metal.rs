@@ -5,7 +5,7 @@
 use lwie_qwen4_metal::check::Report;
 use lwie_qwen4_metal::decode::Format;
 use lwie_qwen4_metal::embedding::{Embedding, ROW_BYTES};
-use lwie_qwen4_metal::metal::{footprint, Device};
+use lwie_qwen4_metal::metal::{footprint, Device, Library};
 
 const Q5_K: &[u8] = include_bytes!("fixtures/decode/q5_k.blocks.bin");
 
@@ -106,4 +106,47 @@ fn the_embedding_equals_the_scalar_decoder_and_zeros_do_not() {
         report.compare("embedding", 0.0, &expected, &found);
         assert_eq!(report.passed(), passes, "{report}");
     }
+}
+
+/// `(x + y) - x` and `x * y - z`, which fast math may turn into `y` and one rounding.
+const ROUNDING: &str = "
+#include <metal_stdlib>
+#if PRAGMA
+#pragma METAL fp math_mode(safe)
+#pragma METAL fp contract(off)
+#endif
+kernel void rounding(device const float *x [[buffer(0)]], device const float *y [[buffer(1)]],
+                     device const float *z [[buffer(2)]], device float *sums [[buffer(3)]],
+                     device float *products [[buffer(4)]], uint i [[thread_position_in_grid]]) {
+    sums[i] = (x[i] + y[i]) - x[i];
+    products[i] = x[i] * y[i] - z[i];
+}";
+
+/// Kernels with a contract of equal bits rely on both ways to ask for safe math.
+#[test]
+fn safe_math_keeps_the_order_of_the_source() {
+    let device = Device::open().unwrap();
+    let x: Vec<f32> = (0..32).map(|i| 1.0 + i as f32 / 3.0).collect();
+    let y: Vec<f32> = (0..32).map(|i| 1e-3 + i as f32 / 7e5).collect();
+    let z: Vec<f32> = x.iter().zip(&y).map(|(x, y)| x * y).collect();
+    let run = |library: Library| {
+        let pipeline = library.pipeline("rounding", 32).unwrap();
+        let inputs = [&x, &y, &z].map(|values| device.buffer_of(values).unwrap().whole());
+        let outputs = [(); 2].map(|()| device.buffer(128).unwrap().whole());
+        let mut command = device.command().unwrap();
+        command.dispatch::<u32>(&pipeline, &[&inputs[0], &inputs[1], &inputs[2], &outputs[0], &outputs[1]], &[], 1);
+        command.commit().wait().unwrap();
+        // SAFETY: the only command that uses the outputs has ended.
+        outputs.map(|output| unsafe { output.read::<f32>(0, 32) })
+    };
+    let sums: Vec<f32> = x.iter().zip(&y).map(|(x, y)| (x + y) - x).collect();
+    assert_ne!(sums, y);
+    let fast = run(device.library(ROUNDING, &[("PRAGMA", 0)]).unwrap());
+    let option = run(device.safe_library(ROUNDING, &[("PRAGMA", 0)]).unwrap());
+    let pragma = run(device.library(ROUNDING, &[("PRAGMA", 1)]).unwrap());
+    println!("fast math keeps the order: {}", fast[0] == sums);
+    println!("the option alone fuses: {}", option[1].iter().any(|value| *value != 0.0));
+    assert_eq!(option[0], sums);
+    assert_eq!(pragma[0], sums);
+    assert_eq!(pragma[1], vec![0.0; 32]);
 }

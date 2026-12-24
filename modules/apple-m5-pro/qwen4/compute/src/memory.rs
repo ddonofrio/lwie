@@ -6,7 +6,9 @@
 use crate::qwen4::{EXPERTS, LAYERS};
 use std::{fmt, io};
 
-/// Process footprint that the engine stays under.
+/// Process footprint that the engine stays under: the peak of Splash's processes
+/// on a request of 100,000 tokens, 19.03 GB in `benchmarks/results/qwen4-splash-baseline`,
+/// plus the 1 GB that the project allows. A new baseline changes it here.
 pub const CEILING: u64 = 20_030_000_000;
 /// Left empty for the image model, as much as Splash holds for it.
 pub const IMAGE_RESERVE: u64 = 901_939_200;
@@ -16,6 +18,9 @@ pub const CONTEXT: u64 = 131_072;
 pub const EXPERT_BYTES: u64 = 1_703_936;
 /// All the routed experts of the trunk.
 pub const ALL_EXPERTS: u64 = LAYERS as u64 * EXPERTS;
+/// The largest store that stayed for ten minutes with swap level on the Mac mini,
+/// beside no keys and values. Swap grew while larger ones were filled (QWEN4-30).
+pub const MOST_SLOTS: u64 = 8866;
 /// A prompt goes through all the experts of a block, so the store never holds fewer.
 pub const FEWEST_SLOTS: u64 = EXPERTS;
 
@@ -30,11 +35,12 @@ pub struct Limits {
     pub image_reserve: u64,
     /// Tokens that the context can reach.
     pub context: u64,
+    pub most_slots: u64,
 }
 
 impl Default for Limits {
     fn default() -> Self {
-        Self { ceiling: CEILING, image_reserve: IMAGE_RESERVE, context: CONTEXT }
+        Self { ceiling: CEILING, image_reserve: IMAGE_RESERVE, context: CONTEXT, most_slots: MOST_SLOTS }
     }
 }
 
@@ -47,7 +53,12 @@ pub struct Parts {
     /// Recurrent state, histories and the rows of a cycle.
     pub state: u64,
     pub ngram_cache: u64,
-    /// Pipelines, command memory and the host process.
+    /// Scores and selection keys of the output head, for passes of up to 16 rows.
+    pub head: u64,
+    /// Scores and lists of the blocks that attention chooses in a long context.
+    pub choice: u64,
+    /// The host process, pipelines, command memory, the tokenizer and memory held
+    /// for a moment, such as experts and n-gram rows on their way from the SSD.
     pub process: u64,
 }
 
@@ -55,15 +66,25 @@ impl Parts {
     /// The design's sizes beside the dense weights of the file. Each ticket that
     /// builds a part replaces its size with the one it measures.
     pub fn planned(dense: u64) -> Self {
-        Self { dense, draft: 406_208_512, state: 169_672_704, ngram_cache: 208_683_008, process: 500_000_000 }
+        Self {
+            dense,
+            draft: 406_208_512,
+            state: 169_672_704,
+            ngram_cache: 208_683_008,
+            head: 16_389_120,
+            choice: 8_455_168,
+            process: 500_000_000,
+        }
     }
 
-    pub fn named(&self) -> [(&'static str, u64); 5] {
+    pub fn named(&self) -> [(&'static str, u64); 7] {
         [
             ("dense", self.dense),
             ("draft", self.draft),
             ("state", self.state),
             ("ngram_cache", self.ngram_cache),
+            ("head", self.head),
+            ("choice", self.choice),
             ("process", self.process),
         ]
     }
@@ -102,7 +123,7 @@ impl Plan {
     /// Expert slots while the context holds `tokens`, at most the planned context.
     pub fn slots(&self, tokens: u64) -> u64 {
         let held = key_value_bytes(tokens.min(self.limits.context)).expect("`new` checked the whole context");
-        ((self.shared - held) / EXPERT_BYTES).min(ALL_EXPERTS)
+        ((self.shared - held) / EXPERT_BYTES).min(self.limits.most_slots).min(ALL_EXPERTS)
     }
 }
 
