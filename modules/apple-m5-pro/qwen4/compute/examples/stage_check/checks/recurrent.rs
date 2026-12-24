@@ -7,8 +7,6 @@ use std::io;
 
 /// The kernel computes in f32 with sums in another order.
 const LIMIT: f64 = 1e-5;
-/// A row that is kept leaves the bits of a plain step.
-const EQUAL: f64 = 0.0;
 /// Rows of the text in a pass, and rows beside them that are refused.
 const DRAFTED: usize = 8;
 
@@ -114,8 +112,8 @@ impl Check for Rows {
         if let Some(step) = tape.settle() {
             passes.run(&step, &[])?;
         }
-        report.compare(format!("block {block}, trees"), EQUAL, &expected, &found);
-        report.compare(format!("block {block}, state"), EQUAL, &plain.state(), &passes.state());
+        report.equal_bits(format!("block {block}, trees"), &expected, &found);
+        report.equal_bits(format!("block {block}, state"), &plain.state(), &passes.state());
         Ok(())
     }
 }

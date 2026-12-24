@@ -7,8 +7,8 @@ using namespace metal;
 //
 // A kept row has to leave the same bits whether it runs alone, in a chain or in
 // a tree, and whether its update is applied now or in a later pass. So every sum
-// has a fixed order and only the written operations are fused.
-#pragma METAL fp math_mode(safe)
+// has a fixed order and only the written operations are fused. The host compiles
+// this source with `safe_library`.
 #pragma METAL fp contract(off)
 
 //   ROWS         the most rows of a pass, 8 or 16

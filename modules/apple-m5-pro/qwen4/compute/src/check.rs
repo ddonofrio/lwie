@@ -34,11 +34,13 @@ struct Row {
     values: usize,
     limit: f64,
     difference: Difference,
+    /// Set when the output has to equal bit for bit.
+    same_bits: Option<bool>,
 }
 
 impl Row {
     fn passed(&self) -> bool {
-        self.values > 0 && self.difference.largest <= self.limit
+        self.values > 0 && self.same_bits != Some(false) && self.difference.largest <= self.limit
     }
 }
 
@@ -51,7 +53,15 @@ impl Report {
     /// and a limit of zero asks for equal values.
     pub fn compare(&mut self, name: impl Into<String>, limit: f64, expected: &[f32], found: &[f32]) {
         let difference = difference(expected, found);
-        self.0.push(Row { name: name.into(), values: expected.len(), limit, difference });
+        self.0.push(Row { name: name.into(), values: expected.len(), limit, difference, same_bits: None });
+    }
+
+    /// Compares one output bit for bit, so zeros of another sign differ too.
+    pub fn equal_bits(&mut self, name: impl Into<String>, expected: &[f32], found: &[f32]) {
+        let same = expected.len() == found.len()
+            && expected.iter().zip(found).all(|(expected, found)| expected.to_bits() == found.to_bits());
+        self.compare(name, 0.0, expected, found);
+        self.0.last_mut().expect("a row was added").same_bits = Some(same);
     }
 
     /// Whether every output is within its limit. A report without outputs fails.
