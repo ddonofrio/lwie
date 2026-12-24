@@ -14,6 +14,7 @@ See [development](DEVELOPMENT.md) for the checks. This private Rust package hold
 - [The comparison](src/check.rs) gives the error of a kernel against the scalar result, for the [stage check](DEVELOPMENT.md#check-a-kernel-on-the-real-model).
 - [The n-gram rows](src/ngram/store.rs) come from the second file through a cache, and [their history](src/ngram/history.rs) places the rows that the convolution reads. The [n-gram note](../ngram.md) explains both.
 - [The head bounds](src/head.rs) are an offline study of [the output head](../head.md): which rows can be among the 20 best tokens.
+- [The sampler](src/output/sampler.rs) draws a token from the best scores of a row, and [the scalar selection](src/output.rs) finds them in the scores of the whole vocabulary.
 
 ## On Apple silicon
 
@@ -23,6 +24,7 @@ See [development](DEVELOPMENT.md) for the checks. This private Rust package hold
 - [The n-gram stage](src/ngram/kernels.rs) adds the gated n-gram rows and their convolution into the streams before block 1.
 - [The dense products](src/dense_product.rs) multiply every other dense matrix by the rows of a pass, in [an order](src/dense_product/arrange.rs) of the same size as the file's. [The note](../dense-products.md) explains their use.
 - [The stream mixes](src/stream_mix.rs) turn the four streams of a row into the one that a mixer, the experts or the head reads, in [two dispatches](../dense-products.md#the-mixes).
+- [The head](src/output.rs) scores the vocabulary for the final rows and [selects](src/output/select.metal) the best tokens of each. [The note](../head.md#the-head-of-the-engine) explains it.
 
 ## Memory plan
 
