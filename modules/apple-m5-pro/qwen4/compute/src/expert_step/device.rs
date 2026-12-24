@@ -656,7 +656,8 @@ impl ExpertStep {
                 // The kernels of the block before have ended.
                 // SAFETY: the caller's promise.
                 pending = unsafe { self.settle(store, pending) };
-                stalled = record.stalled;
+                // Blocks with a scratch of their own do not see that an earlier one stalled.
+                stalled = record.stalled || pending.is_some();
                 if stalled {
                     break;
                 }
