@@ -135,7 +135,7 @@ impl<'a> Bench<'a> {
         let finished = unsafe {
             let mut chain = step.begin(pass, step.mechanism())?;
             for (block, input) in inputs.iter().enumerate() {
-                let operands = Operands { input, stream_weights: &self.stream_weights, streams: &self.streams, counts: None };
+                let operands = Operands { input, stream_weights: &self.stream_weights, streams: &self.streams, counts: None, after: None };
                 match way {
                     Way::Whole => step.encode(&mut chain, store, block, &self.matrices[block], operands)?,
                     Way::PassesAlone => step.encode_again(&mut chain, store, block, &self.matrices[block], operands),

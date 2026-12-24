@@ -243,10 +243,11 @@ pub fn tails(engine: &mut Engine, texts: &[Vec<u32>], arguments: &[String]) -> R
             ("early-state", Form { early_state: true, ..best }),
             ("early-inputs", Form { early_inputs: true, ..best }),
             ("early-output", Form { early_output: true, ..best }),
-            ("same-bits", Form { early_state: true, early_inputs: true, early_output: true, settle_beside: true, ..best }),
+            ("early-route", Form { early_route: true, ..best }),
+            ("same-bits", Form { early_state: true, early_inputs: true, early_output: true, early_route: true, settle_beside: true, ..best }),
             ("both", Form { early_mix: true, early_state: true, ..best }),
             ("settle-beside", Form { settle_beside: true, ..best }),
-            ("all", Form { early_mix: true, early_state: true, early_inputs: true, early_output: true, settle_beside: true, ..best }),
+            ("all", Form { early_mix: true, early_state: true, early_inputs: true, early_output: true, early_route: true, settle_beside: true, ..best }),
         ],
         by_step: true,
     };

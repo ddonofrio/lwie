@@ -388,9 +388,10 @@ mod device {
                     (Form { settle_beside: true, ..plain }, true),
                     (Form { early_inputs: true, ..plain }, true),
                     (Form { early_output: true, ..plain }, true),
-                    (Form { early_state: true, early_inputs: true, early_output: true, settle_beside: true, ..plain }, true),
+                    (Form { early_route: true, ..plain }, true),
+                    (Form { early_state: true, early_inputs: true, early_output: true, early_route: true, settle_beside: true, ..plain }, true),
                     (Form { early_mix: true, ..plain }, false),
-                    (Form { early_mix: true, early_state: true, early_inputs: true, early_output: true, settle_beside: true, ..plain }, false),
+                    (Form { early_mix: true, early_state: true, early_inputs: true, early_output: true, early_route: true, settle_beside: true, ..plain }, false),
                 ] {
                     let (found, found_left) = run(form, rows);
                     if same {

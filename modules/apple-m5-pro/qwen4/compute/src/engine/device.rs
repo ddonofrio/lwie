@@ -112,6 +112,9 @@ pub struct Form {
     /// Starts the output product of a mixer beside the recurrent step or the attention
     /// before it, in the same way.
     pub early_output: bool,
+    /// Starts the route of the experts beside the mix that writes its rows. Each of its
+    /// SIMD groups waits for 512 columns.
+    pub early_route: bool,
     /// In a pass that writes the recurrent state, applies the kept rows and writes
     /// it beside the mix before the step.
     pub settle_beside: bool,
@@ -119,7 +122,7 @@ pub struct Form {
 
 impl Form {
     fn overlaps(&self) -> bool {
-        self.early_mix || self.early_state || self.early_inputs || self.early_output
+        self.early_mix || self.early_state || self.early_inputs || self.early_output || self.early_route
     }
 }
 
@@ -127,7 +130,7 @@ impl Default for Form {
     fn default() -> Self {
         Self {
             early: true, blocks: 0, patience: recurrent::PATIENCE, host_step: false, rounded: Rounded::NEVER, apart: false,
-            early_mix: false, early_state: false, early_inputs: false, early_output: false, settle_beside: false,
+            early_mix: false, early_state: false, early_inputs: false, early_output: false, early_route: false, settle_beside: false,
         }
     }
 }
@@ -462,7 +465,7 @@ impl Engine {
         let (mut stepped, mut stalled) = self.run(session, tree, keeps, mechanism, self.form)?;
         if stalled {
             session.advance(tree, &[]);
-            let form = Form { early_mix: false, early_state: false, early_inputs: false, early_output: false, ..self.form };
+            let form = Form { early_mix: false, early_state: false, early_inputs: false, early_output: false, early_route: false, ..self.form };
             (stepped, stalled) = self.run(session, tree, keeps, Mechanism::HostStep, form)?;
             stepped.repeated = true;
         }
@@ -572,7 +575,7 @@ impl Engine {
             kernels.encode(&mut encoder, experts, store, &plan)?;
         } else {
             for index in 0..blocks {
-                kernels.experts(&mut encoder, experts, store, index, false)?;
+                kernels.experts(&mut encoder, experts, store, index, false, false)?;
             }
         }
         // SAFETY: the chain only reads the store.
@@ -899,10 +902,10 @@ impl Kernels {
             self.mixer(encoder, plan, step, &block.mixer, &before.products, mixed)?;
 
             // The router reads these in f32, and rounds them for the experts itself.
-            self.mix(encoder, &self.exact.mixes, &block.expert_mix, hidden, count, adding, false)?;
+            self.mix(encoder, &self.exact.mixes, &block.expert_mix, hidden, count, adding, plan.form.early_route)?;
             // The n-gram stage reads whole streams.
             adding = plan.form.early_mix && index + 1 != NGRAM_BLOCK;
-            self.experts(encoder, experts, store, index, adding)?;
+            self.experts(encoder, experts, store, index, adding, plan.form.early_route)?;
             if plan.ends_command(index) {
                 encoder.chain.split(encoder.device)?;
             }
@@ -928,10 +931,16 @@ impl Kernels {
     }
 
     /// The expert step of a block, added into the streams. With `early`, the next
-    /// mix starts beside it.
-    fn experts(&self, encoder: &mut Encoder<'_>, experts: &mut ExpertStep, store: &mut Slots, index: usize, early: bool) -> io::Result<()> {
+    /// mix starts beside it. With `follows`, its route starts beside the mix before.
+    fn experts(
+        &self, encoder: &mut Encoder<'_>, experts: &mut ExpertStep, store: &mut Slots, index: usize, early: bool, follows: bool,
+    ) -> io::Result<()> {
         let (work, matrices) = (&self.work, &self.blocks[index].experts);
-        let operands = Operands { input: &work.mixed, stream_weights: &work.scratch.weights, streams: &work.streams, counts: early.then(|| &self.overlap().signals.streams) };
+        let operands = Operands {
+            input: &work.mixed, stream_weights: &work.scratch.weights, streams: &work.streams,
+            counts: early.then(|| &self.overlap().signals.streams),
+            after: follows.then(|| &self.overlap().signals).map(|signals| (&signals.mixed, signals)),
+        };
         let Some(replay) = encoder.replay else {
             // SAFETY: a session steps alone, and the engine changes the store here only.
             unsafe { experts.encode(encoder.chain, store, index, matrices, operands)? };
@@ -949,7 +958,7 @@ impl Kernels {
     }
 
     /// With `adding`, the dispatches before still add into the streams. With `followed`,
-    /// the products of the mixed row start beside the mix.
+    /// what reads the mixed row starts beside the mix.
     #[allow(clippy::too_many_arguments)] // The operands of one mix.
     fn mix(
         &self, encoder: &mut Encoder<'_>, mixes: &StreamMixes, weights: &MixWeights, mixed: Rows<'_>, rows: usize, adding: bool, followed: bool,

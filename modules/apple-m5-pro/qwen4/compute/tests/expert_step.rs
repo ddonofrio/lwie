@@ -43,10 +43,13 @@ impl Numbers {
     /// Stored blocks with any codes and with scales of a usual size.
     fn blocks(&mut self, format: Format, values: usize) -> Vec<u8> {
         let mut bytes = Vec::new();
+        // The scales give every matrix products of the same size. A smaller shared
+        // expert would hide its own mistakes in the sum.
+        let scale = if format == Format::Q8_0 { 0x2400 } else { 0x1000 };
         for _ in 0..values / format.block_values() {
             let start = bytes.len();
             bytes.extend((0..format.block_bytes()).map(|_| (self.next() >> 20) as u8));
-            bytes[start..start + 2].copy_from_slice(&(0x1000 | self.next() as u16 & 0xFFF).to_le_bytes());
+            bytes[start..start + 2].copy_from_slice(&(scale | self.next() as u16 & 0xFFF).to_le_bytes());
             if format == Format::Q4_K {
                 bytes[start + 2..start + 4].copy_from_slice(&(0x2000 | self.next() as u16 & 0xFFF).to_le_bytes());
             }
@@ -116,7 +119,7 @@ impl Bench<'_> {
                 let input = self.device.buffer_of(&case.inputs[index])?.whole();
                 let stream_weights = self.device.buffer_of(&[1.0_f32, 0.5, 0.0, -2.0].repeat(case.rows))?.whole();
                 let output = self.device.buffer(case.rows * 4 * WIDTH * 4)?.whole();
-                let operands = Operands { input: &input, stream_weights: &stream_weights, streams: &output, counts: None };
+                let operands = Operands { input: &input, stream_weights: &stream_weights, streams: &output, counts: None, after: None };
                 if route {
                     step.encode(&mut chain, store, block, &self.matrices[index], operands)?;
                 } else {

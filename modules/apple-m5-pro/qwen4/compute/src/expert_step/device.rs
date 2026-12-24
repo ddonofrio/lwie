@@ -11,7 +11,7 @@ use crate::metal::{Buffer, Command, Device, Event, Library, Pipeline, Running, T
 use crate::qwen4::{Experts, EXPERT_WIDTH, STREAMS, WIDTH};
 use crate::routing::store::Load;
 use crate::routing::{BLOCKS, EXPERTS, USED};
-use crate::signals::{Count, SOURCE as SIGNALS};
+use crate::signals::{Count, SOURCE as SIGNALS, Signals};
 use std::io;
 use std::sync::atomic::Ordering;
 
@@ -190,6 +190,9 @@ pub struct Operands<'a> {
     /// Counts the columns that are added, so that no barrier has to follow. It
     /// needs `Options::counted`.
     pub counts: Option<&'a Count>,
+    /// Starts the route beside the mix that writes `input`, which has these counts. No
+    /// barrier then stands before the step. It needs `Options::counted`.
+    pub after: Option<(&'a Count, &'a Signals)>,
 }
 
 /// What the replacement of experts knows of a pass, and its size.
@@ -261,6 +264,8 @@ struct Products {
 
 struct Kernels {
     route: Vec<Pipeline>,
+    /// Those that start beside the mix.
+    following: Vec<Pipeline>,
     products: Products,
     counted: Option<Products>,
     /// The kernels of their own when the step is not joined.
@@ -305,8 +310,12 @@ struct At<'a> {
 
 impl At<'_> {
     /// `Pass` of the source.
-    fn constants(&self, tiles: Tiles) -> [u32; 6] {
-        [self.ticket, self.rows as u32, (self.block * EXPERTS) as u32, self.polls, tiles as u32, self.matrices.next_router.is_some().into()]
+    fn constants(&self, tiles: Tiles) -> [u32; 7] {
+        let mixed = self.operands.after.map_or(0, |(count, _)| count.wanted());
+        [
+            self.ticket, self.rows as u32, (self.block * EXPERTS) as u32, self.polls, tiles as u32,
+            self.matrices.next_router.is_some().into(), mixed,
+        ]
     }
 }
 
@@ -400,16 +409,21 @@ impl Products {
         Ok(Self { passes: [passes(one)?, passes(more)?], chained })
     }
 
-    fn counted(device: &Device, system: bool, options: &Options) -> io::Result<Self> {
+    /// The kernels that count, and the routes that wait for counts.
+    fn counted(device: &Device, system: bool, options: &Options) -> io::Result<(Self, Vec<Pipeline>)> {
         let chains = options.chaining != Chaining::Never;
         std::thread::scope(|scope| {
             let build = |rows, chained| scope.spawn(move || compile(device, system, options, rows, chained, true));
-            let (one, more, chained) = (build(CLASSES[0], false), build(CLASSES[1], false), chains.then(|| build(MOST_ROWS, true)));
-            let [one, more] = [one, more].map(|one| one.join().expect("compilation does not panic"));
+            let (libraries, chained) = (CLASSES.map(|rows| build(rows, false)), chains.then(|| build(MOST_ROWS, true)));
+            let libraries = libraries.into_iter().map(|one| one.join().expect("compilation does not panic")).collect::<io::Result<Vec<_>>>()?;
             let chained = chained.map(|one| one.join().expect("compilation does not panic")).transpose()?;
-            Self::new(options, [&one?, &more?], chained.as_ref())
+            Ok((Self::new(options, [&libraries[0], &libraries[1]], chained.as_ref())?, routes(&libraries)?))
         })
     }
+}
+
+fn routes(libraries: &[Library]) -> io::Result<Vec<Pipeline>> {
+    libraries.iter().map(|library| library.pipeline("lwie_expert_route", THREADS)).collect()
 }
 
 impl Kernels {
@@ -423,15 +437,15 @@ impl Kernels {
             io::Result::Ok((libraries?, chained.map(|one| one.join().expect("compilation does not panic")).transpose()?))
         })?;
         let products = Products::new(options, [&libraries[0], &libraries[1]], chained.as_ref())?;
-        let counted = options.counted.then(|| Products::counted(device, system, options)).transpose()?;
-        let route = libraries.iter().map(|library| library.pipeline("lwie_expert_route", THREADS)).collect::<io::Result<_>>()?;
+        let (counted, following) = options.counted.then(|| Products::counted(device, system, options)).transpose()?.unzip();
+        let (route, following) = (routes(&libraries)?, following.unwrap_or_default());
         let apart = if options.joined {
             None
         } else {
             let choose = libraries.iter().map(|library| library.pipeline("lwie_expert_choose", THREADS)).collect::<io::Result<_>>()?;
             Some((choose, libraries[0].pipeline("lwie_expert_sum", THREADS)?))
         };
-        let kernels = Self { route, products, counted, apart };
+        let kernels = Self { route, following, products, counted, apart };
         Ok((kernels, libraries.into_iter().next().expect("there are five")))
     }
 
@@ -570,7 +584,14 @@ impl ExpertStep {
             // The last block has no next one, and the kernel then reads none.
             views.extend([&guessed, at.matrices.next_router.as_ref().unwrap_or(&at.matrices.router)]);
         }
-        command.dispatch(&self.kernels.route[class], &views, &constants, ROUTE_GROUPS);
+        let route = match at.operands.after {
+            Some((mixed, signals)) => {
+                views.extend([mixed.view(), signals.whole()]);
+                self.kernels.following.get(class).expect("the options ask for kernels that count")
+            }
+            None => &self.kernels.route[class],
+        };
+        command.dispatch(route, &views, &constants, ROUTE_GROUPS);
         if let Some((choose, _)) = &self.kernels.apart {
             command.barrier();
             command.dispatch(&choose[class], &views, &constants, 1);
@@ -653,7 +674,7 @@ impl ExpertStep {
     }
 
     /// Adds the experts of a block into the streams. The caller puts a barrier
-    /// before it and after it. With `HostStep` this waits for the route. After an
+    /// before it and after it, except as `Operands` says. With `HostStep` this waits for the route. After an
     /// error no command of the chain runs, and the pass is lost.
     ///
     /// # Safety

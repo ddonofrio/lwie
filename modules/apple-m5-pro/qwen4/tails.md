@@ -15,7 +15,7 @@ A barrier waits for the last threadgroup of the dispatch before it, and the othe
 | Recurrent step or attention → output product | Every threadgroup reads the whole row, 64 columns after the other | Yes, each run of columns once it is there: `Form::early_output` |
 | First half of a mix → second half | Every threadgroup reads all 256 values and the weights | No. The first half ends with one small threadgroup |
 | Second half of a mix → input products | The same | Yes, in the same way: `Form::early_inputs` |
-| Mix → route | The same, for 256 scores | It could, in the same way. Not built |
+| Mix → route | The same, for 256 scores | Yes, each SIMD group once its 512 columns are there: `Form::early_route` |
 | Route → expert products | The chosen experts | No |
 | Gate and up → down | The hidden rows of the same expert | [The chained kernel](expert-pass.md) does it already |
 
@@ -39,6 +39,8 @@ The sums of a mix then have another order, so its rows differ by rounding. The o
 ## Products that follow
 
 `early_inputs` and `early_output` start [a dense product](compute/src/dense_product.metal) beside the dispatch that writes its rows. The product goes through its inputs in the usual order. Before it reads 128 columns, a SIMD group looks whether they are counted, and it waits if they are not. The partial sums stay in the matrix units or in registers, so nothing more goes to memory and no sum changes its order. One look takes in the counts of all columns, one to a lane, so a group that starts after the row is complete looks once.
+
+`early_route` does the same for the router of the experts. Its lanes read 512 columns at once, so it wins less of the tail, but 40 blocks have this wait.
 
 The waiting groups hold their cores. That costs nothing while no other work is ready, and the threadgroups of the first dispatch have started before. The idea for the matrix units is Splash's, whose attention adds slices of one product in turn.
 
