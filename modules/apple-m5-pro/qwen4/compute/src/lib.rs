@@ -20,3 +20,4 @@ pub mod model;
 pub mod qwen4;
 pub mod reference;
 pub mod routing;
+pub mod speculation;

@@ -1,0 +1,258 @@
+//! The tree of a cycle and the test of its guesses.
+
+use super::{Chances, Draws, Share, CANDIDATES, LEVELS, ROWS};
+use std::io;
+
+/// Which trees a request may use.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Shape {
+    /// 0 takes the best candidates and the target's best token.
+    pub temperature: f64,
+    /// The share of the draft's odds that children are drawn from, best first.
+    /// 1 keeps all candidates.
+    pub cut: f64,
+    /// Children of a row. 1 makes chains.
+    pub children: usize,
+    pub levels: usize,
+    pub rows: usize,
+}
+
+impl Shape {
+    /// Trees as wide as Splash's, with every candidate of the draft.
+    pub fn new(temperature: f64) -> Self {
+        Self { temperature, cut: 1.0, children: 4, levels: LEVELS, rows: ROWS }
+    }
+}
+
+/// The candidates of a run of the draft.
+#[derive(Debug, Clone, Copy)]
+pub struct Lattice<'a> {
+    /// By level. The candidates of a level are different tokens.
+    pub ids: &'a [[u32; CANDIDATES]; LEVELS],
+    /// [level][candidate of the level before][candidate]: the score after that
+    /// candidate. The first level has place 0 only.
+    pub scores: &'a [f32],
+}
+
+impl Lattice<'_> {
+    /// The odds of a level's candidates after `before`, whole and after the cut.
+    /// A score that is not finite has none.
+    fn odds(&self, level: usize, before: usize, shape: &Shape) -> [[f64; CANDIDATES]; 2] {
+        let start = (level * CANDIDATES + before) * CANDIDATES;
+        let scores = &self.scores[start..start + CANDIDATES];
+        let best = scores.iter().copied().filter(|score| score.is_finite()).fold(f32::NEG_INFINITY, f32::max);
+        let temperature = if shape.temperature == 0.0 { 1.0 } else { shape.temperature };
+        let mut odds: [f64; CANDIDATES] = std::array::from_fn(|place| {
+            let score = scores[place];
+            if score.is_finite() { ((f64::from(score) - f64::from(best)) / temperature).exp() } else { 0.0 }
+        });
+        let total: f64 = odds.iter().sum();
+        if total > 0.0 {
+            odds.iter_mut().for_each(|share| *share /= total);
+        }
+        let mut left = odds;
+        if shape.cut < 1.0 {
+            let mut order: [usize; CANDIDATES] = std::array::from_fn(|place| place);
+            order.sort_by(|&a, &b| odds[b].total_cmp(&odds[a]));
+            let mut sum = 0.0;
+            for place in order {
+                if sum > shape.cut {
+                    left[place] = 0.0;
+                }
+                sum += odds[place];
+            }
+        }
+        [odds, left]
+    }
+}
+
+/// A guess that a row drew.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Child {
+    pub token: u32,
+    /// Its place among the candidates of its level.
+    pub place: usize,
+    /// The draft's odds of it, before the cut.
+    pub odds: f64,
+    /// What the chances of the children drawn before it left of 1.
+    pub cap: f64,
+    /// The node of the tree that it became.
+    pub node: Option<usize>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Node {
+    pub token: u32,
+    /// The node before it, which has a lower index.
+    pub parent: Option<usize>,
+    /// Tokens after the last one of the text.
+    pub level: usize,
+    /// The chance that every guess up to this one is kept. A row adds a token
+    /// with this chance.
+    pub chance: f64,
+    /// In the order drawn. The target tests all of them.
+    pub children: Vec<Child>,
+    /// What the children were drawn from, by candidate.
+    pub odds: [f64; CANDIDATES],
+}
+
+/// The rows of a cycle, the most likely first.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Tree {
+    /// More nodes than the pass has rows show whether a larger one would pay.
+    pub nodes: Vec<Node>,
+    /// The first nodes are the rows of the pass.
+    pub rows: usize,
+    ids: [[u32; CANDIDATES]; LEVELS],
+}
+
+/// A guess that can become a row.
+struct Open {
+    parent: usize,
+    child: usize,
+    chance: f64,
+}
+
+impl Tree {
+    /// Takes the most likely guess after the other, up to the rows of `shape`.
+    ///
+    /// A node has its place before it draws its children. So its own draws never
+    /// decide whether it gets a row, which keeps the text exact.
+    pub fn grow(token: u32, guesses: &Lattice, shape: &Shape, chances: &Chances, left: usize, stops: &[u32],
+                draws: &mut impl Draws) -> Self {
+        let mut tree = Self { nodes: Vec::with_capacity(ROWS), rows: 1, ids: *guesses.ids };
+        let mut open: Vec<Open> = Vec::new();
+        let mut next = (Node { token, parent: None, level: 0, chance: 1.0, children: Vec::new(), odds: [0.0; CANDIDATES] }, 0);
+        loop {
+            let (mut node, before) = next;
+            if node.level < shape.levels.min(LEVELS) {
+                node.draw(guesses, before, shape, chances, draws);
+            }
+            // The row of a guess gives the token after it, if one is wanted.
+            if node.level + 1 < left {
+                let chance = |child: &Child| node.chance * chances.of(node.level, child.odds, child.cap);
+                open.extend(node.children.iter().enumerate().filter(|(_, child)| !stops.contains(&child.token))
+                    .map(|(place, child)| Open { parent: tree.nodes.len(), child: place, chance: chance(child) }));
+            }
+            tree.nodes.push(node);
+            if tree.nodes.len() >= shape.rows.min(ROWS) {
+                break;
+            }
+            // The first of the most likely ones.
+            let best = open.iter().enumerate().rev().max_by(|a, b| a.1.chance.total_cmp(&b.1.chance));
+            let Some(taken) = best.map(|(index, _)| index).map(|index| open.remove(index)) else { break };
+            let index = tree.nodes.len();
+            let parent = &mut tree.nodes[taken.parent];
+            let child = &mut parent.children[taken.child];
+            child.node = Some(index);
+            next = (Node {
+                token: child.token, parent: Some(taken.parent), level: parent.level + 1, chance: taken.chance,
+                children: Vec::new(), odds: [0.0; CANDIDATES],
+            }, child.place);
+        }
+        tree.rows = tree.nodes.len();
+        tree
+    }
+
+    /// Keeps the rows whose chance is at least `floor`, up to `most`.
+    pub fn cut(&mut self, most: usize, floor: f64) {
+        self.rows = 1 + self.nodes[1..].iter().take(most.saturating_sub(1)).take_while(|node| node.chance >= floor).count();
+    }
+
+    /// The token of each row.
+    pub fn tokens(&self) -> Vec<u32> {
+        self.nodes[..self.rows].iter().map(|node| node.token).collect()
+    }
+
+    /// The row before each row, always an earlier one.
+    pub fn parents(&self) -> Vec<Option<usize>> {
+        self.nodes[..self.rows].iter().map(|node| node.parent).collect()
+    }
+}
+
+impl Node {
+    fn draw(&mut self, guesses: &Lattice, before: usize, shape: &Shape, chances: &Chances, draws: &mut impl Draws) {
+        let [whole, odds] = guesses.odds(self.level, before, shape);
+        self.odds = odds;
+        let (mut left, mut cap) = (odds, 1.0);
+        for _ in 0..shape.children {
+            if left.iter().sum::<f64>() <= 0.0 {
+                break;
+            }
+            let place = if shape.temperature == 0.0 {
+                (0..CANDIDATES).rev().max_by(|&a, &b| left[a].total_cmp(&left[b])).expect("a level has candidates")
+            } else {
+                draws.pick(&left)
+            };
+            left[place] = 0.0;
+            self.children.push(Child { token: guesses.ids[self.level][place], place, odds: whole[place], cap, node: None });
+            cap -= chances.of(self.level, whole[place], cap);
+        }
+    }
+}
+
+/// What stays of a pass.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Kept {
+    /// The new tokens. The last one is the known token of the next cycle.
+    pub tokens: Vec<u32>,
+    /// The rows of the pass whose tokens belong to the text, a path from row 0.
+    pub rows: Vec<usize>,
+    /// How many of the new tokens were guesses.
+    pub guesses: usize,
+}
+
+/// Tests the guesses of a pass and draws the token after the last one kept.
+///
+/// A guess is kept with probability min(1, p / q). After a refusal the test goes
+/// on with what is left: the target's max(p - q, 0) and the draft's odds without
+/// that guess. With the target's odds on one token this keeps the best token only.
+pub fn accept(tree: &Tree, draws: &mut impl Draws, mut target: impl FnMut(usize) -> io::Result<Vec<Share>>) -> io::Result<Kept> {
+    let mut kept = Kept { tokens: Vec::new(), rows: vec![0], guesses: 0 };
+    let mut row = 0;
+    loop {
+        let node = &tree.nodes[row];
+        let mut odds = target(row)?;
+        let total: f64 = odds.iter().map(|share| share.1).sum();
+        if !(total > 0.0 && total.is_finite()) {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, format!("row {row} has no odds for the next token")));
+        }
+        odds.iter_mut().for_each(|share| share.1 /= total);
+        let guess = node.children.iter().enumerate()
+            .find(|&(place, child)| keeps(node, place, child, &tree.ids, &mut odds, draws)).map(|(_, child)| child);
+        let Some(guess) = guess else {
+            let weights: Vec<_> = odds.iter().map(|share| share.1).collect();
+            kept.tokens.push(odds[draws.pick(&weights)].0);
+            return Ok(kept);
+        };
+        kept.tokens.push(guess.token);
+        kept.guesses += 1;
+        match guess.node.filter(|&node| node < tree.rows) {
+            Some(next) => row = next,
+            None => return Ok(kept),
+        }
+        kept.rows.push(row);
+    }
+}
+
+/// Whether the target keeps a child. After a refusal `odds` is what is left.
+fn keeps(node: &Node, order: usize, child: &Child, ids: &[[u32; CANDIDATES]; LEVELS], odds: &mut Vec<Share>,
+         draws: &mut impl Draws) -> bool {
+    let mut draft = node.odds;
+    node.children[..order].iter().for_each(|refused| draft[refused.place] = 0.0);
+    let total: f64 = draft.iter().sum();
+    let guessed = |token| ids[node.level].iter().position(|&id| id == token).map_or(0.0, |place| draft[place] / total);
+    let wanted = odds.iter().find(|share| share.0 == child.token).map_or(0.0, |share| share.1);
+    let keep = (wanted / (draft[child.place] / total)).min(1.0);
+    if draws.pick(&[keep, 1.0 - keep]) == 0 {
+        return true;
+    }
+    let rest: Vec<_> = odds.iter().map(|&(token, share)| (token, (share - guessed(token)).max(0.0))).collect();
+    let sum: f64 = rest.iter().map(|share| share.1).sum();
+    // Only rounding refuses a guess and leaves nothing: both sides are equal then.
+    if sum <= 0.0 {
+        return true;
+    }
+    *odds = rest.into_iter().map(|(token, share)| (token, share / sum)).collect();
+    false
+}

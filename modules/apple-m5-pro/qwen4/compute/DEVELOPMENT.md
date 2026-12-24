@@ -17,6 +17,8 @@ cargo test --locked
 
 [The head tests](tests/head.rs) compare every [bound on the output head](../head.md) with full scoring on synthetic blocks, and give each kind of bound the input that reaches it.
 
+[The speculation tests](tests/speculation.rs) run the loop over every draw of small targets and drafts and compare the odds of each text. Keep every random choice of the loop behind `Draws`, or the enumeration misses it.
+
 ## Check the real file
 
 Pass the first file of the model. The example reads the two headers only.

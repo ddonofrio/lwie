@@ -1,0 +1,19 @@
+# Choose and test the guesses of Qwen4's draft on the host
+
+[Issue #90](https://github.com/ddonofrio/lwie/issues/90) asked for the speculation loop. This change adds the part that needs no device: [the tree, the choice of rows, the acceptance and the cost line](../../modules/apple-m5-pro/qwen4/compute/src/speculation.rs). [The note](../../modules/apple-m5-pro/qwen4/speculation.md) explains the rules, and [QWEN4-42](../investigations/qwen4-42.md) holds the hypothesis and the protocol.
+
+## Decisions
+
+- **A guess gets its place before it draws its children.** Issue #90 let the choice of rows read all the drawn candidates. A test shows that a row chosen by its own children's draws changes the odds of the text.
+- **Random choices go through one interface**, so the tests run the engine's own code over every draw.
+- **Random numbers are never reused.** Numbers tied to a position would link the draws of two branches, and one branch can decide the rows of the other.
+- **The host computes the draft's odds from its table of scores.** The chances read the odds before the cut and the draws read them after it, and the device gives only one of the two.
+- **A request with a seed does not learn from the clock.** Otherwise its rows, and then its text, would change between runs.
+
+## Validation
+
+`cargo test --locked` and Clippy 1.101 passed on Linux for the new files. The enumeration gives the target's odds within 1e-12. It failed when the draft kept a refused candidate, when the target kept its odds after a refusal and when children without a row were not tested. Clippy 1.101 rejects one line of `routing/mod.rs`, which another pull request corrects.
+
+## Open work
+
+The costs of a row and of each size of pass, the joined cycle and every measurement on the Mac mini. The number of levels and candidates and the pair of a token with its odds are also defined by the draft and the sampler on their branches. One definition stays when the branches meet.
