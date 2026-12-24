@@ -67,6 +67,10 @@ pub struct Options {
     /// The numbers of rows that have a router kernel. The passes have one for one
     /// row and one for more.
     pub sizes: Sizes,
+    /// Lets a tile hold up to 16 rows in passes of more than 8, so that the shared
+    /// expert is read once there. It needs the matrix units and kernels that round
+    /// alike, and has no effect without them.
+    pub wide_tiles: bool,
     /// Blocks that keep their routes apart. More than one serves measurements only.
     pub scratches: usize,
     /// A block whose kernels never look for a missing expert, so that the pass is
@@ -86,12 +90,17 @@ impl Options {
     fn rounds_alike(&self) -> bool {
         self.chaining == Chaining::Resident && self.conversion == Conversion::First
     }
+
+    /// Whether passes of this many rows have tiles of up to 16.
+    fn wide(&self, device: &Device, rows: usize) -> bool {
+        self.wide_tiles && rows > 8 && self.rounds_alike() && !self.registers && device.name() == HARDWARE
+    }
 }
 
 impl Default for Options {
     fn default() -> Self {
         Self {
-            mechanism: None, joined: true, registers: false, sizes: Sizes::default(), scratches: 1, loses_at: None, guesses: Guesses::Off, conversion: Conversion::First,
+            mechanism: None, joined: true, registers: false, sizes: Sizes::default(), wide_tiles: false, scratches: 1, loses_at: None, guesses: Guesses::Off, conversion: Conversion::First,
             chaining: Chaining::Resident, one_buffer: None,
         }
     }
@@ -203,8 +212,10 @@ struct Chained {
 
 struct Kernels {
     route: Vec<Pipeline>,
-    passes: [Passes; 2],
-    chained: Option<Chained>,
+    /// For one row, for more, and for passes with tiles of 16.
+    passes: Vec<Passes>,
+    /// The same, without one of its own for one row.
+    chained: Vec<Chained>,
     /// The kernels of their own when the step is not joined.
     apart: Option<(Vec<Pipeline>, Pipeline)>,
 }
@@ -286,11 +297,13 @@ pub struct ExpertStep {
     reason: Option<String>,
     chaining: Chaining,
     sizes: Sizes,
+    wide_tiles: bool,
     one_buffer: Option<View>,
 }
 
-/// `chained` gives the library of the chained kernels, for any number of rows.
-fn compile(device: &Device, system: bool, options: &Options, rows: usize, chained: bool) -> io::Result<Library> {
+/// `chained` gives the library of the chained kernels, for any number of rows that
+/// has tiles of the same size.
+fn compile(device: &Device, system: bool, options: &Options, rows: usize, chained: bool, wide: bool) -> io::Result<Library> {
     // Other chips lack the matrix units, and registers then do every product.
     let units = device.name() == HARDWARE && !options.registers;
     // The arithmetic of the chained kernels, whichever way a block takes.
@@ -313,6 +326,7 @@ fn compile(device: &Device, system: bool, options: &Options, rows: usize, chaine
         ("CHAINED", if chained { 2 } else { 0 }),
         ("STAGED", alike.into()),
         ("ROW_ONCE", alike.into()),
+        ("WIDE", wide.into()),
         ("MATRIX_FROM", if units { 3 } else { 9 }),
         ("ONE_FORM", options.registers.into()),
         ("NIBBLE_FROM", if alike { 0 } else if !units { 9 } else if rows == 1 { 2 } else { 1 }),
@@ -323,17 +337,21 @@ fn compile(device: &Device, system: bool, options: &Options, rows: usize, chaine
 impl Kernels {
     /// Also gives the library for the probe.
     fn new(device: &Device, system: bool, options: &Options) -> io::Result<(Self, Library)> {
+        let wide = options.wide(device, MOST_ROWS);
         let (libraries, chained) = std::thread::scope(|scope| {
-            let chained = (options.chaining != Chaining::Never)
-                .then(|| scope.spawn(move || compile(device, system, options, MOST_ROWS, true)));
-            let libraries = options.sizes.all().iter().map(|&rows| scope.spawn(move || compile(device, system, options, if options.registers { MOST_ROWS } else { rows }, false)))
+            let tiles: &[bool] = if options.chaining == Chaining::Never { &[] } else if wide { &[false, true] } else { &[false] };
+            let chained: Vec<_> = tiles.iter()
+                .map(|&wide| scope.spawn(move || compile(device, system, options, MOST_ROWS, true, wide))).collect();
+            let libraries = options.sizes.all().iter().map(|&rows| scope.spawn(move || compile(
+                device, system, options, if options.registers { MOST_ROWS } else { rows }, false, options.wide(device, rows),
+            )))
                 .collect::<Vec<_>>().into_iter().map(|one| one.join().expect("compilation does not panic")).collect::<io::Result<Vec<_>>>();
-            io::Result::Ok((libraries?, chained.map(|one| one.join().expect("compilation does not panic")).transpose()?))
+            io::Result::Ok((libraries?, chained.into_iter().map(|one| one.join().expect("compilation does not panic")).collect::<io::Result<Vec<_>>>()?))
         })?;
-        let chained = chained.map(|library| io::Result::Ok(Chained {
+        let chained = chained.iter().map(|library| io::Result::Ok(Chained {
             resident: library.pipeline("lwie_expert_step_resident", CHAINED_THREADS)?,
             missing: library.pipeline("lwie_expert_step_missing", CHAINED_THREADS)?,
-        })).transpose()?;
+        })).collect::<io::Result<_>>()?;
         let route = libraries.iter().map(|library| library.pipeline("lwie_expert_route", THREADS)).collect::<io::Result<_>>()?;
         let threads = if options.rounds_alike() { CHAINED_THREADS } else { THREADS };
         let passes = |library: &Library| io::Result::Ok(Passes {
@@ -346,7 +364,8 @@ impl Kernels {
             let choose = libraries.iter().map(|library| library.pipeline("lwie_expert_choose", THREADS)).collect::<io::Result<_>>()?;
             Some((choose, libraries[0].pipeline("lwie_expert_sum", THREADS)?))
         };
-        let kernels = Self { route, passes: [passes(&libraries[0])?, passes(&libraries[1])?], chained, apart };
+        let own = [Some(&libraries[0]), Some(&libraries[1]), libraries.last().filter(|_| wide)].into_iter().flatten();
+        let kernels = Self { route, passes: own.into_iter().map(passes).collect::<io::Result<_>>()?, chained, apart };
         Ok((kernels, libraries.into_iter().next().expect("one row has a kernel")))
     }
 
@@ -402,6 +421,7 @@ impl ExpertStep {
             kernels, mechanism, reason,
             chaining: options.chaining,
             sizes: options.sizes,
+            wide_tiles: options.wide(device, MOST_ROWS),
             one_buffer: options.one_buffer.clone(),
             scratches: (0..options.scratches.max(1)).map(|_| Scratch::new(device)).collect::<io::Result<_>>()?,
             pairs: device.buffer_of(&pairs())?,
@@ -481,12 +501,14 @@ impl ExpertStep {
 
     fn encode_products(&self, command: &mut Command, store: &Slots, at: At<'_>, tiles: Tiles) {
         let scratch = self.scratch(at.scratch);
-        let passes = &self.kernels.passes[usize::from(at.rows > 1)];
+        // The route has made tiles of 16 rows where the last kernels expect them.
+        let wide = self.wide_tiles && at.rows > 8;
+        let passes = &self.kernels.passes[if wide { 2 } else { usize::from(at.rows > 1) }];
         let constants = at.constants(tiles);
         let step = scratch.step.whole();
         let experts = &self.one_buffer.clone().unwrap_or_else(|| store.chunks());
         let groups = |tiles, product| step.part(Step::groups(tiles, product), 12).expect("the step has every size");
-        if let Some(chained) = &self.kernels.chained {
+        if let Some(chained) = self.kernels.chained.get(usize::from(wide)) {
             // The two dispatches run beside each other, and beside the next one: the
             // route gives a block either these or the two passes below.
             for (own, pipeline) in [(Tiles::Resident, &chained.resident), (Tiles::Missing, &chained.missing)] {

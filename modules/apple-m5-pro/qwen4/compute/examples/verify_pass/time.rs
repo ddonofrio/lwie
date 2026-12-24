@@ -194,28 +194,33 @@ fn parts(engine: &mut Engine, text: &Text) -> io::Result<()> {
     parts_of(engine, text, &[1, 2, 3, 4, 6, 8, 9, 12, 16])
 }
 
-/// The kernels for the powers of two against those with sizes between them, in turns
-/// on one loaded model: the whole pass, and then its parts.
+/// The kernels for the powers of two against those with sizes between them, and tiles
+/// of 8 rows against tiles of 16, in turns on one loaded model: the whole pass, and
+/// then its parts.
 fn between(engine: &mut Engine, text: &Text) -> io::Result<()> {
-    let turns = [Sizes::Powers, Sizes::Between, Sizes::Between, Sizes::Powers];
-    let compiled = |engine: &mut Engine, sizes| {
+    let arms = [
+        ("powers", Sizes::Powers, false), ("between", Sizes::Between, false),
+        ("wide tiles", Sizes::Powers, true), ("between, wide tiles", Sizes::Between, true),
+    ];
+    let compiled = |engine: &mut Engine, (name, sizes, wide): (&str, Sizes, bool)| {
         let begun = Instant::now();
-        engine.compile(sizes)?;
-        println!("# {sizes:?} compiled in {:.3} s, footprint {} bytes", begun.elapsed().as_secs_f64(), footprint()?);
+        engine.compile(sizes, wide)?;
+        println!("# {name} compiled in {:.3} s, footprint {} bytes", begun.elapsed().as_secs_f64(), footprint()?);
         io::Result::Ok(())
     };
-    println!("sizes\tturn\tkind\trows\t{COLUMNS}");
-    for (turn, sizes) in turns.into_iter().chain(turns).enumerate() {
-        compiled(engine, sizes)?;
+    println!("arm\tturn\tkind\trows\t{COLUMNS}");
+    let turns: Vec<_> = arms.into_iter().chain(arms.into_iter().rev()).collect();
+    for (turn, &arm) in turns.iter().chain(&turns).enumerate() {
+        compiled(engine, arm)?;
         for kind in [Kind::Tree, Kind::Copies] {
-            for rows in [2, 3, 4, 5, 6, 8, 9, 10, 12, 16] {
-                println!("{sizes:?}\t{turn}\t{}\t{rows}\t{}", kind.name(), visit(engine, text, kind, rows, Form::default())?);
+            for rows in [3, 5, 6, 8, 9, 10, 12, 16] {
+                println!("{}\t{turn}\t{}\t{rows}\t{}", arm.0, kind.name(), visit(engine, text, kind, rows, Form::default())?);
             }
         }
     }
-    for sizes in [Sizes::Powers, Sizes::Between] {
-        compiled(engine, sizes)?;
-        parts_of(engine, text, &[3, 5, 6, 9, 12])?;
+    for arm in arms {
+        compiled(engine, arm)?;
+        parts_of(engine, text, &[3, 5, 6, 9, 12, 16])?;
     }
     Ok(())
 }

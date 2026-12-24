@@ -14,11 +14,12 @@
 | Mechanism | The kernels are compiled for 1, 2, 4, 8 and 16 rows. The compiled size sets registers and threadgroup memory, the expert route and the n-gram products compute every row of it, and above 8 rows a product in the matrix units loads the second half of its 16 rows |
 | Competing explanations | At 9 rows the shared expert of each block needs a second tile and is read twice. At 3 rows most dense products leave the registers for the matrix units. Neither depends on the compiled size |
 | Prediction | If the size is the cause, passes of 3, 5, 6, 9, 10 and 12 rows get shorter with kernels compiled for 3, 5, 6 and 12. If a change of form is the cause, they stay as they are |
-| Control | The kernels for the powers of two. Passes of 2, 4, 8 and 16 rows run the same kernels in both sets |
+| Second mechanism | A tile of an expert has at most 8 rows, though its product has room for 16. With tiles of 16 the ninth row reads no expert again |
+| Control | The kernels for the powers of two with tiles of 8. Passes of 8 rows run the same kernels in every arm |
 | Inputs | Those of QWEN4-40: the same text, trees and copies |
 | Invariants | A kernel for a size between keeps the form of the next power of two, so both sets compute the same products with the same rounding rules |
 | Falsifier | No size gains more than two equal arms differ |
-| Measurement | `verify_pass between`: whole pass in eight turns of mirrored order on one loaded model, then the parts, the time to compile and the footprint |
+| Measurement | `verify_pass between`: each change alone and both together, whole pass in sixteen turns of mirrored order on one loaded model, then the parts, the time to compile and the footprint |
 | Decision | A size stays where it shortens the whole pass by more than two equal arms differ. The parts name the piece to change next: 16-row tiles for the experts, or a choice of its own at 3 rows for the dense products and the mixes |
 
 ## Evidence
@@ -40,4 +41,5 @@
 ## History
 
 - 2026-12-24: opened. The kernels for 3, 5, 6 and 12 rows are written behind the switch and wait for the Mac.
-- 2026-12-24: the parts show the experts as half of the ninth row's jump. Tiles of 16 rows follow, behind a switch.
+- 2026-12-24: the parts show the experts as half of the ninth row's jump. Tiles of 16 rows are written behind `Options::wide_tiles`. They change the last bits of a row, not its arithmetic, and agree with the reference in the emulator.
+- 2026-12-24: the device test of the expert step could not see the shared expert, because its random weights were about 30 times smaller than those of the others. A kernel with zeros for half of its rows passed. The weights now have equal sizes, and that kernel fails.

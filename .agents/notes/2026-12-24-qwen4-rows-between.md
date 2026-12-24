@@ -7,7 +7,8 @@
 - **One setting reaches every piece.** `Settings::sizes` names the compiled numbers of rows of the dense products, the mixes, the n-gram products, the recurrent step and the expert route. The attention has one kernel for all sizes and stays out.
 - **A size between keeps the form of the next power of two.** The comparison then changes the compiled size alone. A choice of its own at 3 rows is a separate step, because it changes the rounding.
 - **The engine compiles again on a loaded model.** `Engine::compile` replaces the kernels, so the timing takes turns between both sets with the same weights and the same store.
-- **The powers of two stay the default** until the Mac shows a gain in the whole pass.
+- **Tiles of 16 rows only in passes of more than 8.** `Options::wide_tiles` compiles the expert kernels once more for those passes, so smaller passes keep theirs. Inside, a tile of up to 8 rows also runs as before. It needs the matrix units and the kernels that round alike.
+- **Both stay off** until the Mac shows a gain in the whole pass.
 
 ## Validation and open work
 

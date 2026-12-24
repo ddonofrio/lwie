@@ -290,10 +290,11 @@ impl Engine {
         })
     }
 
-    /// Compiles the kernels again for other numbers of rows, to compare them on one
-    /// loaded model.
-    pub fn compile(&mut self, sizes: Sizes) -> io::Result<()> {
+    /// Compiles the kernels again for other numbers of rows, or with other tiles of
+    /// the experts, to compare them on one loaded model.
+    pub fn compile(&mut self, sizes: Sizes, wide_tiles: bool) -> io::Result<()> {
         self.settings.sizes = sizes;
+        self.settings.experts.wide_tiles = wide_tiles;
         let ByRows { products, mixes, ngram, recurrent } = ByRows::new(&self.device, &self.kernels.shapes, &self.settings)?;
         self.kernels.products = products;
         self.kernels.mixes = mixes;

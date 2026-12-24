@@ -65,7 +65,7 @@ typedef device const packed_uint2 *Staged;
 typedef device const packed_uint4 *StagedVectors;
 #endif
 
-constant constexpr uint EXPERT_COUNT = 256, USED = 8, PLACES = USED + 1, MOST_ROWS = 16, TILE_ROWS = 8;
+constant constexpr uint EXPERT_COUNT = 256, USED = 8, PLACES = USED + 1, MOST_ROWS = 16;
 constant constexpr uint MOST_USED = MOST_ROWS * USED, SCORES = EXPERT_COUNT + 1, STREAMS = 4;
 // Threadgroups of the router product, with 16 outputs each.
 constant constexpr uint ROUTE_GROUPS = 16, ROUTE_OUTPUTS = EXPERT_COUNT / ROUTE_GROUPS, ROUTE_SIMDS = 4;
