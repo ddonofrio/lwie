@@ -16,6 +16,8 @@
 //!     --row MS --rate T  The first cost of a row and the first tokens per millisecond.
 //!     --stops LIST     Tokens that end a reply. None by default.
 //!     --prompts LIST  Tokens of each sequence that are its prompt. All by default.
+//!     --registers      The same arithmetic for every number of rows, without the matrix
+//!                      units. A reply at temperature 0 then has to equal plain steps.
 //!     --check          Compares each reply at temperature 0 with plain steps.
 
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]

@@ -59,16 +59,16 @@ impl Options {
 
     /// Refuses a misspelled option, which would otherwise measure the default.
     fn validate(&self) -> Outcome<()> {
-        const NAMES: [&str; 11] = [
+        const NAMES: [&str; 12] = [
             "--temperature", "--seed", "--arms", "--visits", "--slots", "--image-reserve", "--row", "--rate", "--stops", "--prompts",
-            "--check",
+            "--check", "--registers",
         ];
         let mut place = 0;
         while let Some(name) = self.0.get(place) {
             if !NAMES.contains(&name.as_str()) {
                 return Err(format!("Unknown option {name}").into());
             }
-            place += if name == "--check" { 1 } else { 2 };
+            place += if ["--check", "--registers"].contains(&name.as_str()) { 1 } else { 2 };
         }
         Ok(())
     }
@@ -123,7 +123,8 @@ pub fn main() -> Outcome<()> {
     if setting.count == 0 {
         return Err("A reply needs a token".into());
     }
-    let check = options.0.iter().any(|option| option == "--check");
+    let named = |name: &str| options.0.iter().any(|option| option == name);
+    let (check, registers) = (named("--check"), named("--registers"));
     if check && setting.sampler.temperature != 0.0 {
         return Err("--check needs --temperature 0".into());
     }
@@ -141,7 +142,7 @@ pub fn main() -> Outcome<()> {
         model.add_draft(folder)?;
     }
     let (device, mut draft) = (model.device.clone(), model.draft.take());
-    let mut engine = Engine::load(model, CONTEXT, engine::Settings::default())?;
+    let mut engine = Engine::load(model, CONTEXT, engine::Settings { registers, ..Default::default() })?;
     eprintln!(
         "Loaded in {:.1} s: {} expert slots, {:?}, {} bytes left for images",
         start.elapsed().as_secs_f64(), engine.slots(), engine.experts().mechanism(), plan.limits.image_reserve,
@@ -160,7 +161,7 @@ pub fn main() -> Outcome<()> {
                 };
                 let experts = format!("{before:?} to {:?}", engine.counters());
                 let differing = if check { Some(differing(&mut engine, &done.text, prompt.len())?) } else { None };
-                let own = json!({ "prompt": index, "visit": visit, "seed": seed, "arm": arm.name, "experts": experts, "footprint": footprint()? });
+                let own = json!({ "prompt": index, "visit": visit, "seed": seed, "arm": arm.name, "registers": registers, "experts": experts, "footprint": footprint()? });
                 println!("{}", line(own, &done, prompt.len(), differing));
                 eprintln!(
                     "prompt {index}, visit {visit}, {}: {:.1} tokens/s, {:.2} tokens and {:.2} ms a cycle", arm.name,

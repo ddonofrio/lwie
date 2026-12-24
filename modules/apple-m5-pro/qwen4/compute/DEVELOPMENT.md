@@ -139,10 +139,11 @@ It prints two tables, with every expert in memory and with the misses of two siz
 
 ```sh
 cargo run --release --locked --example speculate -- MODEL-00001-of-00002.gguf DRAFT prompts.txt 1024 --arms 1x4,1x1,0.95x4 --visits 4 > replies.jsonl
+cargo run --release --locked --example speculate -- MODEL-00001-of-00002.gguf DRAFT prompts.txt 1024 --temperature 0 --check --registers > strict.jsonl
 cargo run --release --locked --example speculate -- MODEL-00001-of-00002.gguf DRAFT prompts.txt 1024 --temperature 0 --check > greedy.jsonl
 ```
 
-An arm is the cut of the draft's odds and the children of a row, with an `r` behind for a repeatable choice of rows. The visits go forth and back, so a slow drift of the machine cancels. `--prompts 125,90,120,103` cuts [recorded sequences](../routing.md#input) to their prompts. `--check` reads each reply again by plain steps and lists in `differing` every position where they take another token, with both scores. A difference larger than the rounding of a pass is an error. In each line, `pass_ms` is the time of the target's pass in a cycle and `device_ms` the part of it with work on the device.
+An arm is the cut of the draft's odds and the children of a row, with an `r` behind for a repeatable choice of rows. The visits go forth and back, so a slow drift of the machine cancels. `--prompts 125,90,120,103` cuts [recorded sequences](../routing.md#input) to their prompts. `--check` reads each reply again by plain steps and lists in `differing` every position where they take another token, with both scores. With `--registers` a pass computes the same for every number of rows, so any difference there is an error to find. Without it, one or two rows use f32 and more use BF16, and two tokens that are nearly tied can change places. In each line, `pass_ms` is the time of the target's pass in a cycle and `device_ms` the part of it with work on the device.
 
 ## Check the draft
 
