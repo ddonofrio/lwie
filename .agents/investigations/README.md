@@ -69,7 +69,6 @@ Entries dated before 23 December 2026 were backfilled from the repository at `ea
 | [SPLASH-07](splash-07.md) | Do the attention and recurrent projections read slower than the feed-forward tensors because they keep GGUF order? | Open | Qwen3.5 on Apple M5 Pro, decode |
 | [PREFIX-01](prefix-01.md) | Does resuming after a shared prompt prefix shorten a follow-up request with equal outputs? | Confirmed | Qwen3.5 plugin on Apple M5 Pro, one sequence |
 | [EMBED-01](embed-01.md) | Can one resident model serve embeddings beside generation? | Confirmed | SDK, module interface, daemon |
-| [QWEN4-10](qwen4-10.md) | How fast is Splash with Qwen4-35B-A3B and how much memory does it hold? | Open | Splash 1.9.1 on Apple M5 Pro, launch settings of issue #41 |
 
 ### Qwen3.5 on Apple M5 Pro · generation
 
@@ -103,4 +102,5 @@ Entries dated before 23 December 2026 were backfilled from the repository at `ea
 
 | ID | Question | Status | Scope |
 | --- | --- | --- | --- |
+| [QWEN4-10](qwen4-10.md) | How fast is Splash with Qwen4-35B-A3B and how much memory does it hold? | Confirmed | Splash 1.9.1 on Apple M5 Pro, launch settings of issue #41 |
 | [QWEN4-13](qwen4-13.md) | Which exact token sequence does the Splash launch feed Qwen4 for a chat request? | Confirmed | Qwen4-35B-A3B UD-IQ4_XS, Splash 1.9.1 |

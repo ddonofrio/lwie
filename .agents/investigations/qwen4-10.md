@@ -1,6 +1,6 @@
 # QWEN4-10 · Measure the speed and memory of Splash with Qwen4-35B-A3B
 
-**Status.** Open · **Stage.** Device test · **Scope.** Splash 1.9.1 with the maintainer's launch settings on Apple M5 Pro, 24 GiB · **Opened.** 2026-12-24
+**Status.** Confirmed · **Stage.** Device test · **Scope.** Splash 1.9.1 with the maintainer's launch settings on Apple M5 Pro, 24 GiB · **Opened.** 2026-12-24
 
 ## Reason
 
@@ -24,7 +24,7 @@ This is a baseline measurement. It tests no change to LWIE, so the mechanism fie
 | Noise budget | 0.4 tokens/s, one fifth of the 2 tokens/s that the comparison with LWIE must resolve |
 | Falsifier | A plan or version other than the expected one, or a visit with cached tokens, invalidates the comparison with issue #41 and is reported first |
 | Measurement | Client on a monotonic clock over a kept-open stream. One warm-up visit per process, excluded from the figures and kept in the data. Pilot of 8 visits per prompt in series L and G, in each of two processes. Then n = ceil((2 s / 0.4)²) visits per prompt and series, at least 8, where s is the pilot's standard deviation. Above 64, the instrument is improved first. Series D: 3 visits per length. |
-| Decision | Pending |
+| Decision | Confirmed. The medians of series L lie between 101.7 and 113.1 tokens/s. From a short request to 100,000 tokens the K/V allocation grows by 1.09 GB and the process footprint by 0.92 GB. The noise budget of 0.4 tokens/s was missed, as the amended plan accepted. |
 
 **Rates.** The client rate divides N − 1 by the time between the first and the last emission, as the [research method](../../modules/research.md#5-confirm-the-whole-path) defines it. An emission can hold several tokens, so the server's `predicted_per_second`, which leaves out the whole first emission, stands beside it.
 
@@ -43,14 +43,17 @@ The pilot gave n between 119 and 8,607, above the ticket's limit of 64. The coor
 - Issue: [#42](https://github.com/ddonofrio/lwie/issues/42)
 - Raw data: `.build/qwen4-baseline-evidence` in the maintainer's checkout
 - Client and its test: [splash.py](../../benchmarks/tools/splash.py), [test_splash.py](../../benchmarks/tests/test_splash.py)
-- **Missing.** The main visits and the summary.
+- Report: [Splash baseline](../../benchmarks/results/qwen4-splash-baseline/README.md)
+- **Missing.** Token IDs of the replies, which the stream leaves out, and `request_body` in `verify.jsonl` and `pilot-1.jsonl`.
 
 ## History
 
 - 2026-12-24 · Opened with the record before the first run.
 - 2026-12-24 · The plan at start equals the expected one. Pilot run in two processes: standard deviations from 2.2 to 18.6 tokens/s, no process effect beyond the range inside one process. Series D run in three fresh processes.
 - 2026-12-24 · Plan for the main visits fixed before they ran.
+- 2026-12-24 · Confirmed. All 512 main visits completed with zero cached tokens and the expected plan. The predictions held. The precision reached is stated in the report.
+- 2026-12-24 · The coordinating session relayed how the project counts the 1 GB: option A, 20.03 GB of process footprint provided swap does not grow. Diego was asked, did not pick an option, and answered that the documentation already settles it. Option A is the project's reading of that documentation.
 
 ## Next step
 
-Run the main visits and write the summary.
+Compare LWIE with Splash in interleaved processes once LWIE runs this model. Reopen if the launch changes its Splash version, model files or settings.

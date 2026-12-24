@@ -1,0 +1,11 @@
+# Measure the speed and memory of Splash with Qwen4-35B-A3B
+
+[Issue #42](https://github.com/ddonofrio/lwie/issues/42) asked for the number LWIE has to beat and the memory figures behind its 1 GB allowance. The [report](../../benchmarks/results/qwen4-splash-baseline/README.md) replaces the uncontrolled record of 2026-12-22.
+
+With the launch defaults, Splash 1.9.1 generated a median of 112.2 and 113.1 tokens/s on the two code prompts and 101.7 and 104.3 on the two prose prompts, over 64 visits each in four fresh processes. Its processes peaked at 18.11 GB in a short request and 19.03 GB at 100,000 tokens, with level swap.
+
+The rate follows the accepted tokens, which follow the text. Temperature 0 was no quieter in three of four prompts. The run count stopped at 64 by decision, short of the noise budget of 0.4 tokens/s. A later comparison resolves 2 tokens/s on prose and needs about 2.2 on `code` and 6.5 on `code-new`.
+
+The change adds the [client](../../benchmarks/tools/splash.py) with its [test](../../benchmarks/tests/test_splash.py) and closes [QWEN4-10](../investigations/qwen4-10.md). The engine is unchanged. The version moves to `0.6.5-alpha`.
+
+Validation: the client's Python tests, the script tests and `python3 -B scripts/check_docs.py`. The Cargo steps of `./scripts/check` were skipped, because another measurement was due on the Mac and a build would have disturbed it. Continuous integration runs them.

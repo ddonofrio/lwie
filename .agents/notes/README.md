@@ -92,3 +92,4 @@ Add the note and its index entry with the change. Preserve previous decisions an
 - [Confirm the Qwen4 prompt record against the running Splash](2026-12-24-qwen4-prompt-confirmed.md)
 - [Compare LWIE versions inside the same benchmark rounds](2026-12-24-benchmark-same-rounds.md)
 - [Define what each version stage means and who changes it](2026-12-24-version-stages.md)
+- [Measure the speed and memory of Splash with Qwen4-35B-A3B](2026-12-24-splash-qwen4-baseline.md)
