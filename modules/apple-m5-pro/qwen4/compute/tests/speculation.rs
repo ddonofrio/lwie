@@ -2,14 +2,16 @@
 
 use lwie_qwen4_metal::speculation::{
     accept, Chances, Costs, Cycle, Doing, Draws, Engine, Generation, Guesses, Kept, Label, Lattice, Pace, Recorder, Reply, Seeded, Shape, Share, Speculation,
-    Tree, CANDIDATES, LEVELS,
+    Tree, CANDIDATES, LEVELS, ROWS,
 };
 use std::collections::HashMap;
 use std::io;
 
 /// Tokens of the small target. The draft also has candidates it never guesses.
 const TOKENS: usize = 3;
-const COSTS: Costs = Costs { row: 1.0, rate: 0.1, sizes: [0.0; 5] };
+fn costs() -> Costs {
+    Costs::line(1.0, 0.1)
+}
 
 /// Repeats a run once for every sequence of choices, with its probability.
 struct Script {
@@ -146,7 +148,7 @@ fn text_follows_the_target_under_the_loops_choice_of_rows() {
         for (most, floor, children, cut) in [(4, 0.0, 2, 1.0), (4, 0.3, 2, 1.0), (2, 0.0, 2, 0.7), (3, 0.2, 1, 1.0), (1, 0.0, 2, 1.0)] {
             for by_place in [true, false] {
                 let shape = Shape { children, cut, by_place, ..small() };
-                let found = decode(&models, shape, 3, |tree| tree.cut(most, floor), |_, kept| {
+                let found = decode(&models, shape, 3, |tree| tree.cut(most, &[floor; ROWS]), |_, kept| {
                     without_row += usize::from(kept.guesses == kept.rows.len());
                     kept_rows[kept.rows.len()] += 1;
                 });
@@ -176,7 +178,7 @@ fn a_request_that_learns_from_its_cycles_follows_the_target() {
     let models = Models::new(5);
     let mut sizes = [0; 17];
     let runs = every(|draws| {
-        let costs = Costs { row: 3.0, sizes: [0.0, 3.0, 6.0, 9.0, 12.0], ..COSTS };
+        let costs = Costs { sizes: [0.0, 3.0, 6.0, 9.0, 12.0], ..Costs::line(3.0, 0.1) };
         let mut own = Speculation::new(Shape { children: 1, ..small() }, costs, false, draws);
         let mut text = vec![0];
         while text.len() < 5 {
@@ -331,34 +333,58 @@ fn chances_of_drawn_guesses_follow_their_place() {
 fn cycle(rows: usize) -> Tree {
     let (ids, scores) = favoring(|_| 0);
     let mut tree = Tree::grow(7, &Lattice { ids: &ids, scores: &scores }, &Shape::new(0.0), &Chances::new(0.0), 100, &[], &mut Seeded::new(1));
-    tree.cut(rows, 0.0);
+    tree.cut(rows, &[0.0; ROWS]);
     tree
 }
 
 #[test]
 fn the_cost_line_follows_the_cycles() {
-    let start = Costs { row: 0.86, rate: 0.11, sizes: [0.0; 5] };
+    let start = Costs::line(0.86, 0.11);
     let (mut pace, mut fixed) = (Pace::new(start, false), Pace::new(start, true));
-    assert_eq!(pace.floor(), 0.86 * 0.11);
+    let near = |found: f64, expected: f64| assert!((found - expected).abs() < 1e-9, "{found} and not {expected}");
+    near(pace.floors()[1], 0.86 * 0.11);
     for index in 0..200 {
         let rows = [2, 5, 3, 8][index % 4];
         for pace in [&mut pace, &mut fixed] {
             pace.observe(&cycle(rows), 8, 3, 14.0 + 1.5 * rows as f64);
         }
     }
-    assert!((pace.row() - 1.5).abs() < 0.05, "{}", pace.row());
+    assert!((0.86 * pace.factor() - 1.5).abs() < 0.05, "{}", pace.factor());
     assert!((pace.rate() - 3.0 / 20.75).abs() < 0.01, "{}", pace.rate());
-    assert_eq!(fixed.floor(), 0.86 * 0.11);
+    near(fixed.floors()[15], 0.86 * 0.11);
     // A cycle that the machine holds up counts as twice the line at most.
     pace.observe(&cycle(2), 8, 3, 5000.0);
     assert!(pace.rate() > 0.12, "{}", pace.rate());
 }
 
+/// A dear row stops the tree, whatever the ones after it cost.
+#[test]
+fn each_row_pays_for_what_it_adds() {
+    let mut pass = std::array::from_fn(|row| 10.0 + 0.1 * row as f64);
+    pass[3..].iter_mut().for_each(|time| *time += 9.0);
+    let costs = Costs { pass, ..Costs::line(0.0, 0.1) };
+    let pace = Pace::new(costs, true);
+    let floors = pace.cut();
+    assert!((floors[2] - 0.01).abs() < 1e-9 && (floors[3] - 0.91).abs() < 1e-9 && (floors[4] - 0.01).abs() < 1e-9, "{floors:?}");
+    let mut tree = cycle(8);
+    tree.nodes[1..].iter_mut().for_each(|node| node.chance = 0.5);
+    tree.cut(16, &floors);
+    assert_eq!(tree.rows, 3);
+
+    // Cycles that take twice the table's time for a row double the floors.
+    let mut pace = Pace::new(Costs::MEASURED, false);
+    for index in 0..200 {
+        let rows = [2, 5, 3, 8][index % 4];
+        pace.observe(&cycle(rows), 8, 3, 5.0 + 2.0 * Costs::MEASURED.pass[rows - 1]);
+    }
+    assert!((pace.factor() - 2.0).abs() < 0.05, "{}", pace.factor());
+}
+
 #[test]
 fn equal_cycles_lead_to_one_with_other_rows() {
-    let mut pace = Pace::new(COSTS, false);
+    let mut pace = Pace::new(costs(), false);
     let cuts: Vec<_> = (0..64).map(|_| {
-        let seen = (pace.cut() == 0.0, pace.size(16));
+        let seen = (pace.cut() == [0.0; ROWS], pace.size(16));
         pace.observe(&cycle(8), 8, 3, 20.0);
         seen
     }).collect();
@@ -369,21 +395,21 @@ fn equal_cycles_lead_to_one_with_other_rows() {
 #[test]
 fn a_larger_pass_has_to_pay_for_itself() {
     let sized = |sizes| {
-        let mut pace = Pace::new(Costs { row: 0.1, sizes, ..COSTS }, true);
+        let mut pace = Pace::new(Costs { sizes, ..Costs::line(0.1, 0.1) }, true);
         pace.observe(&cycle(8), 8, 3, 20.0);
         pace.size(16)
     };
     assert_eq!(sized([0.0; 5]), 16);
     assert!(sized([0.0, 0.0, 0.0, 0.0, 100.0]) == 8);
     assert!(sized([0.0, 100.0, 100.0, 100.0, 100.0]) == 1);
-    assert_eq!(Pace::new(COSTS, true).size(4), 4);
+    assert_eq!(Pace::new(costs(), true).size(4), 4);
 }
 
 #[test]
 fn a_seed_repeats_a_reply_whatever_the_clock_says() {
     let models = Models::new(3);
     let reply = |seed, repeatable, clock: f64| {
-        let mut own = Speculation::new(Shape { levels: 3, ..Shape::new(1.0) }, COSTS, repeatable, Seeded::new(seed));
+        let mut own = Speculation::new(Shape { levels: 3, ..Shape::new(1.0) }, costs(), repeatable, Seeded::new(seed));
         let mut text = vec![0_u32];
         while text.len() < 200 {
             let last = *text.last().unwrap();
@@ -477,7 +503,7 @@ impl Engine for Stage<'_> {
 }
 
 fn reply(tokens: usize, stops: &[u32]) -> Reply {
-    Reply { shape: small(), costs: COSTS, repeatable: true, tokens, stops: stops.to_vec() }
+    Reply { shape: small(), costs: costs(), repeatable: true, tokens, stops: stops.to_vec() }
 }
 
 #[test]

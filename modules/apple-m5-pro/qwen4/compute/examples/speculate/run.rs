@@ -8,7 +8,7 @@ use lwie_qwen4_metal::model::Model;
 use lwie_qwen4_metal::output::sampler::Settings;
 use lwie_qwen4_metal::speculation::{
     read_prompt, Costs, Counts, Cycle as Recording, DFlash, Draws, Engine as Cycle, Generation, Guesser, Guesses, Joined, Nothing, Reply, Seeded,
-    Shape, Share, Span, Spent, ROWS, SIZES,
+    Shape, Share, Span, Spent, ROWS,
 };
 use lwie_qwen4_metal::{gguf, qwen4};
 use serde_json::{json, Value};
@@ -19,10 +19,6 @@ type Outcome<T> = Result<T, Box<dyn Error>>;
 
 /// Tokens that the store leaves room for.
 const CONTEXT: u64 = 4096;
-/// Splash's figures for this model until the verify pass has its own: about
-/// 0.86 ms a row, and 2.49 tokens in a cycle of 22.4 ms (`benchmarks/`).
-const ROW: f64 = 0.86;
-const RATE: f64 = 0.111;
 
 /// Cycles at the start of a reply that no figure counts, as in `splash-profile.md`.
 const FIRST: usize = 64;
@@ -206,7 +202,8 @@ pub fn main() -> Outcome<()> {
         seed: options.number("--seed")?.unwrap_or_else(fresh_seed),
         count: count.parse()?,
         costs: Costs {
-            row: options.number("--row")?.unwrap_or(ROW), rate: options.number("--rate")?.unwrap_or(RATE), sizes: [0.0; SIZES.len()],
+            rate: options.number("--rate")?.unwrap_or(Costs::MEASURED.rate),
+            ..options.number("--row")?.map_or(Costs::MEASURED, |row| Costs::line(row, 0.0))
         },
         stops: options.text("--stops")?.map_or(Ok(Vec::new()), |list| list.split(',').map(str::parse).collect())?,
     };
@@ -325,7 +322,7 @@ fn reply(
     let start = Instant::now();
     let shape = Shape { cut: arm.cut, children: arm.children, rows: arm.rows, by_place: !arm.flat, ..Shape::new(setting.sampler.temperature) };
     // Rows that cost nothing are all worth their time.
-    let costs = if arm.wide { Costs { row: 0.0, ..setting.costs } } else { setting.costs };
+    let costs = if arm.wide { Costs::line(0.0, setting.costs.rate) } else { setting.costs };
     let asked = Reply {
         shape, costs, repeatable: arm.repeatable || arm.wide, tokens: setting.count - 1, stops: setting.stops.clone(),
     };
