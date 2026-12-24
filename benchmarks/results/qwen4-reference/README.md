@@ -35,8 +35,20 @@ The rows that the draft reads differ from Splash's by a median of 5% to 7% of th
 
 Changes of rounding size move the model about as far from itself as it is from Splash. Two more signs point the same way:
 
-- The difference is 0.4% to 0.9% at the first token and 2% to 4% over the first 20, and it grows along the text. A large error in a formula would show from the first token.
+- The difference starts small and grows along the text. At the first token, Splash and the variants are equally near to the f32 reference, as the next table shows. A large error in a formula would already separate Splash there.
 - Over the first 20 tokens the int8 mode is nearer to Splash than f32: 1.1% against 2.2% after block 19 of the prose text, and 2.2% against 4.4% after block 35. This is what an int8 Splash should show before the small differences grow.
+
+The distance to the f32 reference at the start of the text, for `g-code` / `g-prose`:
+
+| Against the f32 reference | First token, block 19 | First token, block 35 | Median of the first 20, block 19 | Median of the first 20, block 35 |
+| --- | ---: | ---: | ---: | ---: |
+| int8 keys and values | 0.7% / 0.7% | 0.8% / 0.8% | 1.5% / 1.4% | 2.1% / 1.9% |
+| Splash's epsilon | 0.3% / 0.3% | 0.1% / 0.1% | 0.5% / 0.5% | 1.5% / 1.6% |
+| bf16 rounding | 1.6% / 1.6% | 1.2% / 1.2% | 1.4% / 0.8% | 2.1% / 1.7% |
+| The three together | 0.8% / 0.8% | 0.9% / 0.9% | 4.3% / 4.5% | 6.5% / 4.5% |
+| *Splash `run-1`* | 0.7% / 0.7% | 0.9% / 0.8% | 2.3% / 2.2% | 3.5% / 4.4% |
+
+[variants.jsonl](variants.jsonl) has every figure of this test.
 
 **Limits.** The model amplifies any small change to about the same distance, so the table shows that rounding is sufficient. It does not separate rounding from an error of the same size. The first tokens and [the comparison with llama.cpp on a tiny model](../../../modules/apple-m5-pro/qwen4/compute/REFERENCE.md), equal to about 1e-5, are the evidence against a larger one. No variant comes clearly nearer to Splash over whole texts, so none reproduces its rounding. The variants ran on two of the four texts. Splash's epsilon has no visible effect on the agreement, so the reference keeps the original model's.
 
