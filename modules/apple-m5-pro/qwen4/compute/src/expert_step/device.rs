@@ -189,6 +189,8 @@ impl Scratch {
 #[derive(Clone, Copy)]
 struct At<'a> {
     block: usize,
+    /// Where its route and its rows go.
+    scratch: usize,
     ticket: u32,
     rows: usize,
     matrices: &'a Matrices,
@@ -382,7 +384,7 @@ impl ExpertStep {
     }
 
     fn encode_route(&self, command: &mut Command, store: &Slots, at: At<'_>) {
-        let scratch = self.scratch(at.block);
+        let scratch = self.scratch(at.scratch);
         let class = CLASSES.iter().position(|&class| class == row_class(at.rows)).expect("every class has a kernel");
         let table = store.table().part(at.block * EXPERTS * 4, EXPERTS * 4).expect("the table has every block");
         let constants = at.constants(Tiles::All);
@@ -403,7 +405,7 @@ impl ExpertStep {
     }
 
     fn encode_products(&self, command: &mut Command, store: &Slots, at: At<'_>, tiles: Tiles) {
-        let scratch = self.scratch(at.block);
+        let scratch = self.scratch(at.scratch);
         let passes = &self.kernels.passes[usize::from(at.rows > 1)];
         let constants = at.constants(tiles);
         let step = scratch.step.whole();
@@ -431,7 +433,7 @@ impl ExpertStep {
     /// The sum when it is a dispatch of its own.
     fn encode_sum(&self, command: &mut Command, at: At<'_>) {
         let Some((_, sum)) = &self.kernels.apart else { return };
-        let scratch = self.scratch(at.block);
+        let scratch = self.scratch(at.scratch);
         let (outputs, step) = (scratch.outputs.whole(), scratch.step.whole());
         command.barrier();
         // The kernel has no use for the first three places.
@@ -456,7 +458,7 @@ impl ExpertStep {
         self.ticket += 1;
         let ticket = self.ticket;
         chain.steps.push((block, ticket));
-        let at = At { block, ticket, rows, matrices, operands };
+        let at = At { block, scratch: block, ticket, rows, matrices, operands };
         self.encode_route(&mut chain.command, store, at);
         if chain.mechanism == Mechanism::Spin {
             chain.command.barrier();
@@ -483,9 +485,23 @@ impl ExpertStep {
     /// The passes of a block whose route is still there from an earlier chain and
     /// missed nothing. For measurements.
     pub fn encode_again(&self, chain: &mut Chain, store: &Slots, block: usize, matrices: &Matrices, operands: Operands<'_>) {
-        let at = At { block, ticket: 0, rows: chain.pass.rows, matrices, operands };
+        let at = At { block, scratch: block, ticket: 0, rows: chain.pass.rows, matrices, operands };
         self.encode_products(&mut chain.command, store, at, Tiles::All);
         self.encode_sum(&mut chain.command, at);
+    }
+
+    /// The route of a block over whatever `operands` hold. It goes to `scratch`, so
+    /// that `encode_again` still finds the one of the earlier chain. For measurements.
+    pub fn encode_route_again(
+        &self, chain: &mut Chain, store: &Slots, block: usize, scratch: usize, matrices: &Matrices, operands: Operands<'_>,
+    ) {
+        let at = At { block, scratch, ticket: 0, rows: chain.pass.rows, matrices, operands };
+        self.encode_route(&mut chain.command, store, at);
+    }
+
+    /// Blocks that keep their routes apart.
+    pub fn scratches(&self) -> usize {
+        self.scratches.len()
     }
 
     fn load(pass: Pass, block: usize, record: &Record) -> Load {
