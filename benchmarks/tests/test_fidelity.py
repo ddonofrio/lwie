@@ -265,6 +265,26 @@ class CompareTest(unittest.TestCase):
         self.assertLess(report['overall']['overlap'], 0.98)
         self.assertTrue(report['passes'])
 
+    def test_the_mark_is_relative_to_the_own_agreement(self):
+        candidate = self.rows(5, (4, 0)), self.rows()
+        self.assertFalse(self.compare(*candidate)['passes'])
+        own = {'overall': {'same_top': 0.99, 'overlap': 1.0}}
+        report = fidelity.compare(self.root / 'reference', self.root / 'candidate', 200, own)
+        self.assertAlmostEqual(report['marks']['same_top'], 0.9702)
+        self.assertEqual(report['overall']['same_top'], 0.975)
+        self.assertTrue(report['passes'])
+        for share in (0, 1.5):
+            with self.assertRaises(ValueError):
+                fidelity.marks({'overall': {'same_top': share, 'overlap': 1.0}})
+
+    def test_command_reads_the_own_agreement(self):
+        self.compare(self.rows(5, (4, 0)), self.rows())
+        own = self.root / 'own.json'
+        own.write_text(json.dumps({'overall': {'same_top': 0.99, 'overlap': 0.99}}))
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(fidelity.main(['compare', str(self.root / 'reference'), str(self.root / 'candidate'),
+                                            '--positions', '200', '--own', str(own)]), 0)
+
     def test_too_few_positions_never_pass(self):
         report = self.compare(self.rows(), self.rows(), positions=202)
         self.assertFalse(report['enough_positions'])
