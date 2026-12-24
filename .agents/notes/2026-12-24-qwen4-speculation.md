@@ -10,6 +10,8 @@
 - **The host computes the draft's odds from its table of scores.** The chances read the odds before the cut and the draws read them after it, and the device gives only one of the two.
 - **A request with a seed does not learn from the clock.** Otherwise its rows, and then its text, would change between runs.
 
+- **The device is behind a trait** with the calls of a cycle in their order. The verify pass and the draft can then change without the loop, and the tests run whole replies without a device.
+
 ## Validation
 
 `cargo test --locked` and Clippy 1.101 passed on Linux for the new files. The enumeration gives the target's odds within 1e-12. It failed when the draft kept a refused candidate, when the target kept its odds after a refusal and when children without a row were not tested. Clippy 1.101 rejects one line of `routing/mod.rs`, which another pull request corrects.

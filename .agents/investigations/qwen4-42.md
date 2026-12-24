@@ -31,6 +31,7 @@
 ## History
 
 - 2026-12-24 · Opened with the tree, the choice of rows, the acceptance and their tests. The enumeration confirms the odds of the text on small models. It also shows that the rule in issue #90 is too wide: a row chosen by the draws of its own children changes the text by more than 1e-3.
+- 2026-12-24 · Added the cycle that joins the draft and the pass, tested with small models in place of the device.
 
 ## Next step
 

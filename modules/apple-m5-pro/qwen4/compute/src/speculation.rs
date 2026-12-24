@@ -8,10 +8,12 @@
 //! odds under any choice of rows made here.
 
 mod chances;
+mod cycle;
 mod pace;
 mod tree;
 
 pub use chances::{Chances, Label};
+pub use cycle::{Engine, Generation, Guesses, Reply};
 pub use pace::{Costs, Pace, SIZES};
 pub use tree::{accept, Child, Kept, Lattice, Node, Shape, Tree};
 

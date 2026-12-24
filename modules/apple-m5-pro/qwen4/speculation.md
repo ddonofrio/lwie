@@ -15,6 +15,8 @@ A cycle checks several guesses of the draft in one pass of the target and keeps 
 
 The rows come in the order in which they were chosen, and a row always comes after the one it follows. `Tree::parents` is the list that the attention and the recurrent step take.
 
+[A generation](compute/src/speculation/cycle.rs) joins these calls with the device, which it reaches through the trait `Engine`. It starts the draft of the next cycle before it gives the caller the tokens of the last one, so the device works while the caller sends them. The next pass is encoded while the draft runs. At the end of a reply only the kept rows are committed. The tests use small models in place of the device. The real engine behind the trait is still missing.
+
 ## The text follows the target
 
 - **Children are drawn, then tested.** A row draws up to four different candidates from the draft's odds. The target keeps each one with probability min(1, p/q), in the order drawn. After a refusal the target keeps max(p - q, 0), and the draft loses that candidate. The row that keeps none draws from what is left. At temperature 0 the children are the best candidates, and the same rule keeps the target's first choice.

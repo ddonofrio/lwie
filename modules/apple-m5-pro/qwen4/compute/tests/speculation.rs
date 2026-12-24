@@ -1,9 +1,11 @@
 //! Checks the speculation loop against the odds of small targets, over every draw.
 
 use lwie_qwen4_metal::speculation::{
-    accept, Chances, Costs, Draws, Kept, Label, Lattice, Pace, Seeded, Shape, Share, Speculation, Tree, CANDIDATES, LEVELS,
+    accept, Chances, Costs, Draws, Engine, Generation, Guesses, Kept, Label, Lattice, Pace, Reply, Seeded, Shape, Share, Speculation,
+    Tree, CANDIDATES, LEVELS,
 };
 use std::collections::HashMap;
+use std::io;
 
 /// Tokens of the small target. The draft also has candidates it never guesses.
 const TOKENS: usize = 3;
@@ -353,4 +355,140 @@ fn a_seed_repeats_a_reply_whatever_the_clock_says() {
     };
     assert_eq!(reply(1, true, 1.0), reply(1, true, 50.0));
     assert_ne!(reply(1, true, 1.0), reply(2, true, 1.0));
+}
+
+/// Stands in for the device: small models that follow the text by the rows kept,
+/// and refuse a call out of order.
+struct Stage<'a> {
+    models: &'a Models,
+    /// What the target has read.
+    read: Vec<u32>,
+    pass: Vec<(u32, Option<usize>)>,
+    size: usize,
+    next: &'static str,
+    /// The call that fails, if any.
+    fails: &'static str,
+}
+
+impl<'a> Stage<'a> {
+    fn new(models: &'a Models) -> Self {
+        Self { models, read: Vec::new(), pass: Vec::new(), size: 0, next: "draft", fails: "" }
+    }
+
+    fn call(&mut self, name: &'static str, next: &'static str) -> io::Result<()> {
+        assert_eq!(self.next, name);
+        self.next = next;
+        if self.fails == name { Err(io::Error::other(name)) } else { Ok(()) }
+    }
+
+    fn keep(&mut self, kept: &[usize]) {
+        let mut before = None;
+        for &row in kept {
+            assert_eq!(self.pass[row].1, before, "the kept rows are one path");
+            self.read.push(self.pass[row].0);
+            before = Some(row);
+        }
+    }
+}
+
+impl Engine for Stage<'_> {
+    fn draft(&mut self, text: &[u32], kept: &[usize]) -> io::Result<()> {
+        self.keep(kept);
+        assert_eq!(self.read, text[..text.len() - 1]);
+        self.pass = vec![(text[text.len() - 1], None)];
+        self.call("draft", "prepare")
+    }
+
+    fn prepare(&mut self, size: usize) -> io::Result<()> {
+        self.size = size;
+        self.call("prepare", "guesses")
+    }
+
+    fn guesses(&mut self) -> io::Result<Guesses> {
+        self.call("guesses", "verify")?;
+        let (at, last) = (self.read.len(), self.pass[0].0);
+        Ok(Guesses { ids: self.models.ids, scores: self.models.scores[at % 4][last as usize].clone() })
+    }
+
+    fn verify(&mut self, tokens: &[u32], parents: &[Option<usize>]) -> io::Result<()> {
+        assert!(tokens.len() == parents.len() && (1..=self.size).contains(&tokens.len()));
+        assert_eq!(tokens[0], self.pass[0].0);
+        self.pass = tokens.iter().copied().zip(parents.iter().copied()).collect();
+        self.call("verify", "finish")
+    }
+
+    fn finish(&mut self) -> io::Result<u64> {
+        self.call("finish", "draft").map(|()| 1)
+    }
+
+    fn odds(&mut self, row: usize) -> io::Result<Vec<Share>> {
+        let level = std::iter::successors(self.pass[row].1, |&row| self.pass[row].1).count();
+        Ok((0..).zip(self.models.target[(self.read.len() + level) % 4][self.pass[row].0 as usize]).collect())
+    }
+
+    fn settle(&mut self, kept: &[usize]) -> io::Result<()> {
+        self.keep(kept);
+        self.call("draft", "nothing")
+    }
+}
+
+fn reply(tokens: usize, stops: &[u32]) -> Reply {
+    Reply { shape: small(), costs: COSTS, repeatable: true, tokens, stops: stops.to_vec() }
+}
+
+#[test]
+fn joined_cycles_follow_the_target() {
+    let models = Models::new(2);
+    let mut found = HashMap::new();
+    let mut runs = 0;
+    for (text, odds) in every(|draws| {
+        let mut own = Generation::start(Stage::new(&models), vec![0], reply(3, &[]), draws).unwrap();
+        let mut given = vec![0];
+        while let Some(tokens) = own.next_tokens().unwrap() {
+            given.extend(tokens);
+        }
+        let (stage, text, counts) = own.end().unwrap();
+        assert_eq!((&given, stage.read.as_slice(), counts.tokens), (&text, &text[..3], 3));
+        text[1..].to_vec()
+    }) {
+        runs += 1;
+        *found.entry(text).or_insert(0.0) += odds;
+    }
+    assert!(runs > 1000);
+    assert!(largest_difference(&found, &models.texts(3)) < 1e-12);
+}
+
+#[test]
+fn a_reply_ends_at_a_stop_or_when_the_caller_leaves() {
+    let models = Models::new(2);
+    let start = |tokens, stops: &[u32], seed| Generation::start(Stage::new(&models), vec![0], reply(tokens, stops), Seeded::new(seed)).unwrap();
+    for seed in 0..50 {
+        let mut own = start(1000, &[2], seed);
+        while own.next_tokens().unwrap().is_some() {}
+        let (stage, text, _) = own.end().unwrap();
+        assert_eq!(text.iter().position(|&token| token == 2), Some(text.len() - 1));
+        assert_eq!(stage.read, text[..text.len() - 1]);
+
+        let mut left = start(1000, &[], seed);
+        left.next_tokens().unwrap();
+        let (stage, text, _) = left.end().unwrap();
+        assert_eq!(stage.read, text[..text.len() - 1]);
+    }
+    for (tokens, stops) in [(0, vec![]), (5, vec![0])] {
+        let mut own = start(tokens, &stops, 1);
+        assert_eq!(own.next_tokens().unwrap(), None);
+        assert_eq!(own.end().unwrap().0.next, "draft", "nothing started");
+    }
+}
+
+#[test]
+fn a_failed_call_ends_the_reply() {
+    let models = Models::new(2);
+    assert!(Generation::start(Stage::new(&models), vec![], reply(9, &[]), Seeded::new(1)).is_err());
+    for fails in ["guesses", "verify", "finish"] {
+        let stage = Stage { fails, ..Stage::new(&models) };
+        let mut own = Generation::start(stage, vec![0], reply(9, &[]), Seeded::new(1)).unwrap();
+        assert_eq!(own.next_tokens().unwrap_err().to_string(), fails);
+        assert_eq!(own.next_tokens().unwrap(), None);
+    }
 }
