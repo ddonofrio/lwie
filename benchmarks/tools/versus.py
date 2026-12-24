@@ -316,7 +316,7 @@ def extend(out, plan, make):
 
 
 def wide(widths, most):
-    return [prompt for prompt, width in widths.items() if width is not None and width > most]
+    return [prompt for prompt, width in widths.items() if width is not None and width > most[prompt]]
 
 
 def with_neighbors(cells, prompts):

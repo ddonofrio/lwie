@@ -36,18 +36,18 @@ def visit(engine, process, series="L", prompt="code", rate=100.0, number=0, **ow
     return record | own
 
 
-def session(rates, spread=1.0, visits=16):
-    """The figures of a main stage with these rates, in four processes of each engine."""
+def session(rates, spread=1.0, visits=8):
+    """The figures of a main stage with these rates, in eight processes of each engine."""
     random = np.random.default_rng(1)
     return [
         versus_report.facts(visit(engine, f"main-{engine}-{process}", series, prompt, rate + random.normal(0, spread), number))
-        for engine, rate in rates.items() for process in range(4) for series in "LG" for prompt in versus_report.SHORT for number in range(visits)
+        for engine, rate in rates.items() for process in range(8) for series in "LG" for prompt in versus_report.SHORT for number in range(visits)
     ]
 
 
 def deep(rates):
     return [
-        versus_report.facts(visit(engine, f"depth-{engine}-{process}", "D", prompt, rate + process, stage="depth"))
+        versus_report.facts(visit(engine, f"depth-{engine}-{process}", "D", prompt, rate + process * (1 if engine == "splash" else -1), stage="depth"))
         for engine, rate in rates.items() for process in range(3) for prompt in ("code-32k", "code-100k")
     ]
 
@@ -65,6 +65,10 @@ def fidelity(mix=True, prompt=True):
         {"kind": "plain", "name": "plain steps", "sizes": {}, "report": report(False)},
         {"kind": "prompt", "name": "prompt pass", "sizes": {}, "report": report(prompt)},
     ]}
+
+
+def limits(width):
+    return {name: dict.fromkeys(versus_report.SHORT, value) for name, value in (("half_width_tok_s", width), ("smallest_lead_tok_s", 4))}
 
 
 def decision(block, wide=(), width=2.0):
@@ -91,11 +95,32 @@ class Statistics(unittest.TestCase):
                 called += versus_report.verdict(versus_report.difference(*groups), 1) != "no difference shown"
         self.assertLessEqual(called, 5)
 
+    def test_equal_neighbors_show_no_difference(self):
+        """The same with a trend and a drift from pair to pair, and the interval of the pairs."""
+        random, called = np.random.default_rng(4), 0
+        with mock.patch.object(versus_report, "DRAWS", 1000):
+            for _ in range(100):
+                drift = random.normal(0, 3, 8) - np.arange(8)
+                groups = [[list(100 + shift + random.normal(0, 1) + random.normal(0, 3, 8)) for shift in drift] for _ in range(2)]
+                called += versus_report.verdict(versus_report.difference(*groups, paired=True), 1) != "no difference shown"
+        self.assertLessEqual(called, 5)
+
     def test_a_clear_difference_is_named_for_the_right_engine(self):
         fast, slow = ([[rate + process + shift for shift in range(5)] for process in range(4)] for rate in (120, 100))
         self.assertEqual(versus_report.verdict(versus_report.difference(fast, slow), 1), "LWIE higher")
         self.assertEqual(versus_report.verdict(versus_report.difference(slow, fast), 1), "LWIE lower")
         self.assertEqual(versus_report.verdict(versus_report.difference(slow, fast), -1), "LWIE faster")
+
+    def test_neighbors_are_paired_and_other_sessions_are_not(self):
+        """A drift that moves both processes of a pair leaves the interval of the pairs narrow."""
+        rows = {engine: {f"main-{engine}-{number}{'~2' if number == 3 else ''}": [100 + lead - 5 * number + shift for shift in range(-2, 3)] for number in range(1, 5)} for engine, lead in (("lwie", 3), ("splash", 0))}
+        change = versus_report.contrast(rows["lwie"], rows["splash"])
+        self.assertTrue(change["paired"])
+        self.assertEqual(versus_report.verdict(change, 1), "LWIE higher")
+        other = {f"main-{number}": group for number, group in enumerate(rows["splash"].values())}
+        change = versus_report.contrast(rows["lwie"], other)
+        self.assertFalse(change["paired"])
+        self.assertEqual(versus_report.verdict(change, 1), "no difference shown")
 
     def test_one_process_decides_nothing(self):
         self.assertIsNone(versus_report.difference([[1.0, 2.0]], [[3.0], [4.0]]))
@@ -149,7 +174,7 @@ class Acceptance(unittest.TestCase):
         self.assertIn("no difference shown", versus_report.write(found, "T"))
 
     def test_too_few_visits_decide_nothing(self):
-        self.assertIsNone(judge(session({"splash": 100, "lwie": 120}, visits=8))["goals"]["Speed"][0])
+        self.assertIsNone(judge(session({"splash": 100, "lwie": 120}, visits=4))["goals"]["Speed"][0])
         self.assertIsNone(judge([])["result"])
         self.assertIn("Not measured.", versus_report.write(judge([]), "T"))
 
@@ -166,7 +191,7 @@ class Acceptance(unittest.TestCase):
         moved = [row | {"tok_s": row["tok_s"] - 40} if row["engine"] == "lwie" else row for row in rows]
         for prompt, width in versus_report.half_widths(rows).items():
             self.assertAlmostEqual(width, versus_report.half_widths(moved)[prompt])
-        self.assertEqual(versus.wide({"code": 4.0, "code-new": 4.1, "prose": None}, 4.0), ["code-new"])
+        self.assertEqual(versus.wide({"code": 4.0, "code-new": 4.1, "prose": None}, dict.fromkeys(versus_report.SHORT, 4.0)), ["code-new"])
 
     def test_memory_needs_every_length_and_level_swap(self):
         rows = session({"splash": 100, "lwie": 110})
@@ -274,6 +299,11 @@ class Checks(unittest.TestCase):
             own = PLAN["stages"][stage]
             for engine in ("splash", "lwie"):
                 self.assertEqual(own["processes"].count(engine) * own["rounds"], wanted)
+        for stage in PLAN["stages"].values():  # Processes with one number are neighbors
+            order = stage["processes"]
+            self.assertTrue(all(len(set(order[place:place + 2])) == 2 for place in range(0, len(order), 2)))
+        for block in PLAN["extension"]["blocks"]:
+            self.assertTrue(all(len(set(block[place:place + 2])) == 2 for place in range(0, len(block), 2)))
         places = [sum(place for place, engine in enumerate(PLAN["stages"]["main"]["processes"]) if engine == own) for own in ("splash", "lwie")]
         self.assertEqual(*places)
 
@@ -314,7 +344,7 @@ class Runs(unittest.TestCase):
 
     def test_a_wide_interval_gets_blocks_up_to_the_limit(self):
         rates = {"splash": 4000, "lwie": 1000}
-        rule = {"half_width_tok_s": 0, "blocks": [["splash", "lwie", "lwie", "splash"], ["lwie", "splash", "splash", "lwie"]]}
+        rule = limits(0) | {"blocks": [["splash", "lwie", "lwie", "splash"], ["lwie", "splash", "splash", "lwie"]]}
         plan = SMALL | {"extension": rule, "stages": {"main": SMALL["stages"]["main"]}}
         self.assertEqual(stub_engines.run(self.out, plan, PROMPTS, rates), 0)
         ends = [row["process"] for row in self.rows("processes.jsonl") if row["event"] == "end"]
@@ -330,7 +360,7 @@ class Runs(unittest.TestCase):
         self.assertIn("**It is still too wide at the limit**", versus_report.write(found, "T"))
 
     def test_a_narrow_interval_adds_nothing(self):
-        plan = SMALL | {"extension": {"half_width_tok_s": 1e9, "blocks": [["splash", "lwie"]]}, "stages": {"main": SMALL["stages"]["main"]}}
+        plan = SMALL | {"extension": limits(1e9) | {"blocks": [["splash", "lwie"]]}, "stages": {"main": SMALL["stages"]["main"]}}
         self.assertEqual(stub_engines.run(self.out, plan, PROMPTS, {"splash": 4000, "lwie": 1000}), 0)
         self.assertEqual([row["wide"] for row in self.rows("extension.jsonl")], [[]])
         self.assertEqual(sum(row["event"] == "end" for row in self.rows("processes.jsonl")), 4)

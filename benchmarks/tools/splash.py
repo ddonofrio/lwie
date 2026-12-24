@@ -201,7 +201,7 @@ class Sampler(threading.Thread):
             self.done.wait(0.1)
 
 
-def visit(model, pids, series, name, prompt, limit, sampling=True, splash=True):
+def visit(model, pids, series, name, prompt, limit, sampling=True, splash=True, details=True):
     body = {
         "model": model,
         "messages": [{"role": "user", "content": prompt}],
@@ -212,10 +212,10 @@ def visit(model, pids, series, name, prompt, limit, sampling=True, splash=True):
     }
     if series != "L":
         body["temperature"] = 0
-    if not splash:
+    if not splash and details:
         body["lwie_details"] = True  # Its result then has the seed, the cycles and the passes
     sent = json.dumps(body)
-    record = {"series": series, "prompt": name, "limit": limit, "cache_salt": body["cache_salt"], "request_body": sent, "sampler": sampling, "before": host(pids, splash)}
+    record = {"series": series, "prompt": name, "limit": limit, "cache_salt": body["cache_salt"], "request_body": sent, "sampler": sampling, "details": details, "before": host(pids, splash)}
     request = urllib.request.Request(BASE + "/v1/chat/completions", sent.encode(), {"Content-Type": "application/json"})
     sampler = Sampler(pids, splash) if sampling else None
     if sampler:
@@ -278,11 +278,11 @@ def order(cells, rounds, first=0, rotate=True, warm_up=True):
     return plan
 
 
-def measure(out, plan, prompts, process, pids, tokens, sampler="on", pause=1, splash=True, **own):
+def measure(out, plan, prompts, process, pids, tokens, sampler="on", pause=1, splash=True, details="on", **own):
     """Make the visits of a plan and append each to the open file `out`. Returns them."""
     model, records = call("/v1/models")["data"][0]["id"], []
     for number, series, name in plan:
-        record = visit(model, pids, series, name, prompts[name], tokens, sampled(sampler, number), splash)
+        record = visit(model, pids, series, name, prompts[name], tokens, sampled(sampler, number), splash, sampled(details, number))
         record.update(own, process=process, round=number)
         out.write(json.dumps(record, ensure_ascii=False) + "\n")
         out.flush()
@@ -308,7 +308,7 @@ def run(args):
     cells = [tuple(cell.split(":")) for cell in args.cells.split(",")]
     plan = order(cells, args.rounds, args.first_round, args.rotate, args.warm_up)
     with Path(args.out).open("a", encoding="utf-8") as out:
-        measure(out, plan, prompts, args.process, pids, args.tokens, args.sampler, args.pause, splash)
+        measure(out, plan, prompts, args.process, pids, args.tokens, args.sampler, args.pause, splash, args.details)
 
 
 def summary(args):
@@ -317,14 +317,14 @@ def summary(args):
         for line in Path(path).open(encoding="utf-8"):
             row = json.loads(line)
             if row["round"] != "warm-up" and row.get("tok_s"):
-                cells.setdefault((row["series"], row["prompt"], row.get("sampler", True)), {}).setdefault(row["process"], []).append(row)
-    for (series, name, sampling), processes in sorted(cells.items()):
+                cells.setdefault((row["series"], row["prompt"], row.get("sampler", True), row.get("details", True)), {}).setdefault(row["process"], []).append(row)
+    for (series, name, sampling, details), processes in sorted(cells.items()):
         for process, rows in [*processes.items(), ("all", [r for rows in processes.values() for r in rows])]:
             rates = [row["tok_s"] for row in rows]
             spread = statistics.stdev(rates) if len(rates) > 1 else 0
             shares = [r["timings"]["draft_n_accepted"] / r["timings"]["draft_n"] for r in rows if r["timings"].get("draft_n")]
             print(
-                f"{series} {name:10} {'' if sampling else 'unsampled '}{process:10} visits {len(rates):3}  median {statistics.median(rates):7.2f}",
+                f"{series} {name:10} {'' if sampling else 'unsampled '}{'' if details else 'no details '}{process:10} visits {len(rates):3}  median {statistics.median(rates):7.2f}",
                 f"range {min(rates):7.2f} to {max(rates):7.2f}  sd {spread:5.2f}  n {run_count(spread):5}",
                 f"server {statistics.median(r['timings'].get('predicted_per_second', 0) for r in rows):7.2f}",
                 f"first {statistics.median(r['ttft_s'] for r in rows):7.3f} s  accepted {statistics.median(shares or [0]):.3f}",
@@ -351,6 +351,7 @@ def main():
     one.add_argument("--rotate", action=argparse.BooleanOptionalAction, default=True)
     one.add_argument("--warm-up", action=argparse.BooleanOptionalAction, default=True)
     one.add_argument("--sampler", choices=("on", "off", "alternate"), default="on", help="read footprints and /status during the visit")
+    one.add_argument("--details", choices=("on", "off", "alternate"), default="on", help="ask an lwied for lwie_result")
     one.add_argument("--tokens", type=int, default=1024)
     one.add_argument("--pause", type=float, default=1)
     one.set_defaults(action=run)

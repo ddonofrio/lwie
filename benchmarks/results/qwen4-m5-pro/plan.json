@@ -4,14 +4,23 @@
   "splash_slots": 6614,
   "memory_ceiling_bytes": 20030000000,
   "extension": {
-    "half_width_tok_s": 4.0,
-    "blocks": [["splash", "lwie", "lwie", "splash"], ["lwie", "splash", "splash", "lwie"]]
+    "smallest_lead_tok_s": {"code": 4, "code-new": 6, "prose": 4, "prose-new": 4},
+    "half_width_tok_s": {"code": 2.5, "code-new": 3.5, "prose": 2.5, "prose-new": 2.5},
+    "blocks": [
+      ["splash", "lwie", "lwie", "splash", "lwie", "splash", "splash", "lwie"],
+      ["lwie", "splash", "splash", "lwie", "splash", "lwie", "lwie", "splash"],
+      ["splash", "lwie", "lwie", "splash", "lwie", "splash", "splash", "lwie"],
+      ["lwie", "splash", "splash", "lwie", "splash", "lwie", "lwie", "splash"]
+    ]
   },
   "stages": {
     "main": {
-      "processes": ["splash", "lwie", "lwie", "splash", "lwie", "splash", "splash", "lwie"],
+      "processes": [
+        "splash", "lwie", "lwie", "splash", "lwie", "splash", "splash", "lwie",
+        "lwie", "splash", "splash", "lwie", "splash", "lwie", "lwie", "splash"
+      ],
       "cells": ["L:code", "G:code", "L:prose", "G:prose", "L:code-new", "G:code-new", "L:prose-new", "G:prose-new"],
-      "rounds": 16,
+      "rounds": 8,
       "rotate": true
     },
     "depth": {

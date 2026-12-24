@@ -9,7 +9,7 @@
 - **A difference needs both methods.** Its interval covers that of the bootstrap and that of Student's t. The baseline took the wider one for a single median.
 - **The highest visit decides the memory goal.** The baseline gives medians of three processes.
 - **Splash's seeds cannot be compared.** The issue asks that two visits report different seeds in each engine. Splash draws one for each request and does not report it, so its check compares the texts.
-- **Four replays.** A reply is as long as a reference text, so one replay uses four of the 256 L visits. Four use one from each process for each text.
+- **Four replays.** A reply is as long as a reference text, so one replay uses four of the 256 L visits. Four take their replies from different processes.
 
 ## Validation and open work
 

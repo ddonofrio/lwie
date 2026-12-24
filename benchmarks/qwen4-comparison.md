@@ -8,18 +8,27 @@ This protocol decides whether the first version meets its goal: faster than Spla
 
 | Stage | Processes, one after another | Visits in each |
 | --- | --- | --- |
-| `main` | Splash, LWIE, LWIE, Splash, LWIE, Splash, Splash, LWIE | 16 to each of the four short prompts in series L and in series G |
+| `main` | Splash, LWIE, LWIE, Splash, LWIE, Splash, Splash, LWIE, then the same with the engines exchanged | 8 to each of the four short prompts in series L and in series G |
 | `depth` | Splash, LWIE, LWIE, Splash, Splash, LWIE | One to `code` in series G, one after 32,000 tokens and one after 100,000 |
 
 That gives 64 visits to each short prompt and series, and three to each long prompt, in each engine.
 
-**A prompt of series L gets more visits if its interval is still too wide.** After `main`, the runner takes half the width of the 95% interval of the difference in tokens/s. Over 4 tokens/s, it adds a block of four processes, two of each engine, with 32 more visits to that prompt in each. It looks again after a block and stops after two, so a prompt has 64, 96 or 128 visits. The rule and its limit are in the plan before the series begins. It reads the width alone and never which engine is ahead, each decision is written to `extension.jsonl` before its visits, and the report gives the visits of every prompt with the reason. An added visit follows the same G visit as in `main`, which is kept and not counted.
+**Each process is paired with its neighbor of the other engine.** The order gives eight pairs, and the interval of a difference follows the differences of the pairs. A slow drift of the machine moves both processes of a pair and hardly the difference.
 
-The rule was tried on the baseline's visits to `code-new`, in 400 drawn sessions for each case, with an assumed drift of 1.5 tokens/s between processes. A true gain of 6 tokens/s was shown in 93% of them, against 59% with 64 visits. Two equal engines were told apart in 1% to 2.5%, below the 5% that the interval allows.
+**A prompt of series L gets more visits if its interval is still too wide.** After `main`, the runner takes half the width of the 95% interval of the difference in tokens/s. Over the limit of the prompt, it adds a block of eight processes, four of each engine, with 32 more visits to that prompt in each. It looks again after every block and stops after four, so a prompt has 64 to 192 visits. The limits are in the plan before the series begins and do not change after.
+
+| Prompt | Smallest lead to show, tokens/s | Limit for half the interval |
+| --- | --- | --- |
+| `code`, `prose`, `prose-new` | 4 | 2.5 |
+| `code-new` | 6, because its visits differ about 2.6 to 5 times as much | 3.5 |
+
+The rule reads the width alone and never which engine is ahead. Each decision is written to `extension.jsonl` before its visits, and the report gives the visits of every prompt with the reason. An added visit follows the same G visit as in `main`, which is kept and not counted.
+
+The rule was tried on the baseline's visits, in 400 drawn sessions for each case, with an assumed drift of 0.7 and of 1.5 tokens/s between processes and a trend of −0.5 for each process. The smallest lead was shown in 95% to 100% of the sessions on every prompt. Two equal engines were told apart in at most 2%. A lead under the smallest can be real and stay unseen, and the version then misses the goal.
 
 A reply has 1,024 tokens. Every process starts with a warm-up visit, which is kept and not counted. Series L uses the launch defaults, G sets temperature 0, and D is G after a long prompt.
 
-**Time on the Mac, an estimate: about four and a quarter hours.** The baseline's 512 short visits took about 1 hour and 40 minutes with reloads, so `main` takes about 3 hours and 20 minutes at Splash's speed in both engines. `depth` takes about 30 minutes and the six fidelity dumps about 25. Each added block takes about 25 minutes for one prompt, so `code-new` can add up to 50, and all four prompts at the limit 3 hours and 20 minutes. A slower LWIE adds its share.
+**Time on the Mac, an estimate: about seven hours, and four and a half without added visits.** The baseline's 512 short visits took about 1 hour and 40 minutes with reloads, so `main` takes about 3 hours and 30 minutes at Splash's speed in both engines. `depth` takes about 30 minutes and the six fidelity dumps about 25. A block takes about 25 minutes for each of its prompts and a few for its eight loads. The simulation needs two to three hours of them, most on `code` and `code-new`. With all four prompts at the limit the whole takes about 11 hours and a half. A slower LWIE adds its share.
 
 ## Checks before a series
 
@@ -31,6 +40,14 @@ The run stops with a reason if one of these does not hold.
 - **Two visits of one prompt are independent.** The first process of each engine makes them before its series. The texts have to differ, no prompt token may come from a cache, and no request carries a seed. LWIE also has to report two different seeds and the passes of both replies. Splash draws a random seed for each request (`docs/api.md:82` at `4250b866`) and does not report it, so its check rests on the texts.
 
 A visit that finds cached prompt tokens later is kept and not counted. `lwied` ignores `cache_salt`, so an LWIE that reuses prefixes has to be loaded with `--set prefix_snapshots=0` ([issue #94](https://github.com/ddonofrio/lwie/issues/94)).
+
+**LWIE's visits ask for `lwie_details`**, because the report needs the seed, the cycles and the passes, and Splash gives its counters without being asked. Whether that costs speed has to be checked once on the Mac, before the series. With LWIE loaded as in the series, this alternates visits with and without it, and `summary` prints both:
+
+```sh
+PYTHONPATH=benchmarks python3 -B -m tools.splash run details.jsonl --prompts prompts.json --process details --base http://127.0.0.1:PORT --pid PID \
+  --cells L:prose,G:prose --rounds 16 --details alternate
+PYTHONPATH=benchmarks python3 -B -m tools.splash summary details.jsonl
+```
 
 ## Run it
 
@@ -72,7 +89,7 @@ PYTHONPATH=benchmarks python3 -B -m tools.versus report $OUT --plan benchmarks/r
 | Fidelity | Every replay and the prompt pass reach the mark of [the fidelity protocol](qwen4-fidelity.md#the-rule). Plain steps are reported and decide nothing |
 | Memory | The highest footprint of any LWIE visit is under 20.03 GB at every length, and swap never exceeds its value before the process started |
 
-**The interval of a difference** covers two: a bootstrap over processes and then visits, and Student's t over the medians of the processes, with the degrees of freedom of one engine. The baseline took the wider of the two for a single median. A figure outside the acceptance is read the same way. If zero lies inside the interval the report says "no difference shown", also where the medians favor LWIE.
+**The interval of a difference** covers two: a bootstrap over processes and then visits, and Student's t over the medians of the processes. Both follow the pairs. Where processes have no neighbor, as in the dry run, they take each engine apart, with the degrees of freedom of one engine. The baseline took the wider of the two for a single median. A figure outside the acceptance is read the same way. If zero lies inside the interval the report says "no difference shown", also where the medians favor LWIE.
 
 [bets.json](results/qwen4-m5-pro/bets.json) lists the bets of [issue #54](https://github.com/ddonofrio/lwie/issues/54). To record a result, replace `"measured": null` with `result`, `runs`, `spread` and `evidence`, and set `default`. A bet without them prints as "not measured".
 

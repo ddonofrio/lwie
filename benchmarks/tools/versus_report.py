@@ -11,8 +11,11 @@ from pathlib import Path
 
 import numpy as np
 
-# Student's t, two sides, 95%, for 1 to 10 degrees of freedom.
-T = (12.706, 4.303, 3.182, 2.776, 2.571, 2.447, 2.365, 2.306, 2.262, 2.228)
+# Student's t, two sides, 95%, for 1 to 30 degrees of freedom. More take the last, which is wider than theirs.
+T = (
+    12.706, 4.303, 3.182, 2.776, 2.571, 2.447, 2.365, 2.306, 2.262, 2.228, 2.201, 2.179, 2.160, 2.145, 2.131,
+    2.120, 2.110, 2.101, 2.093, 2.086, 2.080, 2.074, 2.069, 2.064, 2.060, 2.056, 2.052, 2.048, 2.045, 2.042,
+)
 SHORT = ("code", "code-new", "prose", "prose-new")
 DRAWS = 10_000
 UNITS = {"K": 1 << 10, "M": 1 << 20, "G": 1 << 30}
@@ -79,16 +82,39 @@ def by_process(rows, metric):
     for row in rows:
         if row[metric] is not None:
             found.setdefault(row["process"], []).append(row[metric])
-    return list(found.values())
+    return found
 
 
-def medians(groups, random):
+def place(process):
+    """What a process has in common with its neighbor of the other engine: `main-lwie-2~1` and `main-splash-2` are `main-2`.
+
+    A plan alternates the engines, so that the processes with one number run one after the other.
+    A process of another session has no place.
+    """
+    found = re.fullmatch(r"(.+)-(?:lwie|splash)(-\d+)(?:~\d+)?", process)
+    return found and found[1] + found[2]
+
+
+def contrast(ours, theirs):
+    """The difference of two engines from the visits of each process, over neighbors where all processes have one."""
+    one, other = ({place(process): group for process, group in side.items()} for side in (ours, theirs))
+    if None not in one and one.keys() == other.keys():
+        return difference([one[name] for name in one], [other[name] for name in one], paired=True)
+    return difference(list(ours.values()), list(theirs.values()))
+
+
+def draw(count, random):
+    """Which processes each sample of the bootstrap takes."""
+    return random.integers(count, size=(DRAWS, count))
+
+
+def medians(groups, random, chosen=None):
     """Medians of samples drawn from the processes, then from the visits of each."""
     sizes = np.array([len(group) for group in groups])
     values = np.zeros((len(groups), sizes.max()))
     for index, group in enumerate(groups):
         values[index, : len(group)] = group
-    chosen = random.integers(len(groups), size=(DRAWS, len(groups)))
+    chosen = draw(len(groups), random) if chosen is None else chosen
     # A process with fewer visits gives as many draws as the others, so each process weighs the same.
     places = random.random((*chosen.shape, sizes.max())) * sizes[chosen][..., None]
     return np.median(values[chosen[..., None], places.astype(int)].reshape(DRAWS, -1), axis=1)
@@ -110,19 +136,27 @@ def interval(groups):
     return (float(low), float(high)) if high - low > 2 * reach else (center - reach, center + reach)
 
 
-def difference(ours, theirs):
+def difference(ours, theirs, paired=False):
     """LWIE less Splash: the medians' difference and a 95% interval that holds those of both methods.
 
-    Student's t has the degrees of freedom of the engine with fewer processes, which is the careful choice.
+    `paired` says that the processes at one index ran one after the other. Both methods then
+    follow the differences of the pairs, which a slow drift of the machine hardly moves.
+    Otherwise Student's t has the degrees of freedom of the engine with fewer processes,
+    which is the careful choice.
     """
     if min(len(ours), len(theirs)) < 2:
         return None
     middle = [statistics.median(value for group in groups for value in group) for groups in (ours, theirs)]
     random = np.random.default_rng(95)
-    low, high = np.percentile(medians(ours, random) - medians(theirs, random), [2.5, 97.5])
-    (one, own, t), (other, their, u) = spread(ours), spread(theirs)
-    reach = max(t, u) * (own + their) ** 0.5
-    return {"value": middle[0] - middle[1], "share": (middle[0] - middle[1]) / middle[1], "low": min(float(low), one - other - reach), "high": max(float(high), one - other + reach)}
+    pairs = draw(len(ours), random) if paired else None
+    low, high = np.percentile(medians(ours, random, pairs) - medians(theirs, random, pairs), [2.5, 97.5])
+    if paired:
+        center, error, t = spread([[statistics.median(own) - statistics.median(their)] for own, their in zip(ours, theirs, strict=True)])
+        reach = t * error**0.5
+    else:
+        (one, own, t), (other, their, u) = spread(ours), spread(theirs)
+        center, reach = one - other, max(t, u) * (own + their) ** 0.5
+    return {"paired": paired, "value": middle[0] - middle[1], "share": (middle[0] - middle[1]) / middle[1], "low": min(float(low), center - reach), "high": max(float(high), center + reach)}
 
 
 def half_widths(rows):
@@ -130,7 +164,7 @@ def half_widths(rows):
     found = {}
     for prompt in SHORT:
         own = [row for row in rows if (row["series"], row["prompt"]) == ("L", prompt) and counts(row) and length_of(row) == "main"]
-        change = difference(*(by_process([row for row in own if row["engine"] == engine], "tok_s") for engine in NAMES))
+        change = contrast(*(by_process([row for row in own if row["engine"] == engine], "tok_s") for engine in NAMES))
         found[prompt] = (change["high"] - change["low"]) / 2 if change else None
     return found
 
@@ -147,7 +181,8 @@ def compare(rows, metric):
     """One figure of one cell in both engines."""
     sides = {}
     for engine in NAMES:
-        groups = by_process([row for row in rows if row["engine"] == engine], metric)
+        processes = by_process([row for row in rows if row["engine"] == engine], metric)
+        groups = list(processes.values())
         values = [value for group in groups for value in group]
         sides[engine] = {
             "visits": len(values),
@@ -157,8 +192,9 @@ def compare(rows, metric):
             "high": max(values, default=None),
             "interval": interval(groups),
             "process_medians": [statistics.median(group) for group in groups],
-        } | {"groups": groups}
-    change = difference(sides["lwie"].pop("groups"), sides["splash"].pop("groups"))
+            "groups": processes,
+        }
+    change = contrast(sides["lwie"].pop("groups"), sides["splash"].pop("groups"))
     return {**sides, "difference": change, "verdict": verdict(change, METRICS[metric][2])}
 
 
@@ -377,27 +413,35 @@ def noise(cells):
     return table(["Series and prompt", "Engine", "Medians of the processes, in order", "95% interval"], body)
 
 
+def paired_note(found):
+    pairs = {cell["tok_s"]["difference"]["paired"] for part in ("main", "depth") for cell in found[part].values() if cell["tok_s"]["difference"]}
+    if pairs == {True}:
+        return "Each process of LWIE is paired with its neighbor of Splash, and both methods follow the differences of the pairs. "
+    return "The processes are not paired, or not all of them. " if pairs else ""
+
+
 def visits_part(found):
     """How many visits each prompt of series L had, and why."""
     rule, taken = found["plan"].get("extension"), found["extended"]
     if not rule or not taken:
         return []
-    most, limit = rule["half_width_tok_s"], len(rule["blocks"])
+    limit = len(rule["blocks"])
     now = half_widths(found["rows"])
     body = []
     for prompt in SHORT:
         cell = found["main"].get(("L", prompt))
         if not cell or now[prompt] is None:
             continue
+        most = rule["half_width_tok_s"][prompt]
         added = [one for one in taken if prompt in one["wide"]]
         if not added:
             why = f"The planned {found['wanted']}. The interval was narrow enough"
         else:
             before = ", then ".join(f"±{one['half_widths_tok_s'][prompt]:.1f}" for one in added)
-            why = f"The interval was {before} after the visits so far, so {len(added)} of at most {limit} blocks were added. " + ("It is narrow enough now" if now[prompt] <= most else "**It is still too wide at the limit**")
-        body.append([f"L `{prompt}`", *(cell["tok_s"][engine]["visits"] for engine in NAMES), f"±{now[prompt]:.1f}", why])
-    text = table(["Series and prompt", "LWIE", "Splash", "Half the interval now, tokens/s", "Why this number"], body)
-    return ["### Visits for each prompt", "", f"The rule was fixed before the series: a prompt whose interval of the difference is wider than ±{most} tokens/s gets another block of processes, at most {limit}. It reads the width alone and never which engine is ahead.", "", *text, ""]
+            why = f"The interval was {before} after the visits so far, so {len(added)} of at most {limit} blocks were added. " + ("It is narrow enough now" if now[prompt] <= most else "**It is still too wide at the limit**" if len(added) == limit else "**The run stopped before the next decision**")
+        body.append([f"L `{prompt}`", *(cell["tok_s"][engine]["visits"] for engine in NAMES), f"±{now[prompt]:.1f}", f"±{most}", f"{rule['smallest_lead_tok_s'][prompt]}", why])
+    text = table(["Series and prompt", "LWIE", "Splash", "Half the interval now, tokens/s", "Wanted", "Smallest lead to show, tokens/s", "Why this number"], body)
+    return ["### Visits for each prompt", "", f"The rule was fixed before the series: a prompt whose interval of the difference is wider than wanted gets another block of processes, at most {limit}. It reads the width alone and never which engine is ahead. The width is set so that a true lead of the size given is shown at least four times in five. A smaller lead can stay unseen.", "", *text, ""]
 
 
 def gigabytes(values):
@@ -504,7 +548,7 @@ def write(found, title, warning=None):
     text += table(["Goal", "Result", "What decided it"], [[goal, f"**{MARK[mark]}**", "<br>".join(notes)] for goal, (mark, notes) in found["goals"].items()])
     text += ["", "## How to read the figures", "",
              "A cell gives the median over the visits, their range in parentheses and their number. A difference is the median of LWIE less that of Splash, with a 95% interval in parentheses.",
-             "The interval holds that of a bootstrap over processes and then visits, and that of Student's t over the medians of the processes. \"What it shows\" names an engine only if the interval leaves zero out. "
+             "The interval holds that of a bootstrap over processes and then visits, and that of Student's t over the medians of the processes. " + paired_note(found) + "\"What it shows\" names an engine only if the interval leaves zero out. "
              "Everything else is \"no difference shown\", whatever the medians say.",
              "", "## Generation rate", ""]
     text += comparison(main, "tok_s") if main else ["Not measured."]
