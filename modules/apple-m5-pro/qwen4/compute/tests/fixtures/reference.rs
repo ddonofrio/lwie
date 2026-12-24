@@ -2,7 +2,7 @@
 
 use lwie_qwen4_metal::decode::Format;
 use lwie_qwen4_metal::gguf::Tensor;
-use lwie_qwen4_metal::qwen4::{Attention, Experts, Layer, Mix, Mixer, Ngram, Recurrent, Trunk};
+use lwie_qwen4_metal::qwen4::{Attention, Experts, Layer, Mix, Mixer, Ngram, Prediction, Recurrent, Trunk};
 use lwie_qwen4_metal::reference::{Config, Reference};
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -10,6 +10,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 
 pub const BLOCKS: usize = 4;
 pub const ATTENTION_BLOCK: usize = 2;
+const PREDICTION_BLOCK: usize = BLOCKS;
 pub const VOCABULARY: u64 = 64;
 const EXPERTS: u64 = 8;
 const SHARED_WIDTH: u64 = 10;
@@ -91,7 +92,7 @@ impl Tiny {
         let values = size(c.recurrent_head * c.recurrent_value_heads);
         let channels = size(2 * c.recurrent_head * c.recurrent_key_heads) + values;
         let (taps, expert) = (size(c.taps), size(c.expert_width));
-        for block in 0..BLOCKS {
+        for block in 0..=PREDICTION_BLOCK {
             let name = |suffix: &str| format!("blk.{block}.{suffix}");
             let mut matrix = |suffix: &str, dimensions: &[u64]| tiny.matrix(&name(suffix), dimensions, 0.5);
             for part in ["attn", "ffn"] {
@@ -106,7 +107,7 @@ impl Tiny {
             matrix("ffn_gate_shexp.weight", &[width, SHARED_WIDTH]);
             matrix("ffn_up_shexp.weight", &[width, SHARED_WIDTH]);
             matrix("ffn_down_shexp.weight", &[SHARED_WIDTH, width]);
-            if block == ATTENTION_BLOCK {
+            if block == ATTENTION_BLOCK || block == PREDICTION_BLOCK {
                 matrix("attn_q.weight", &[width, query]);
                 matrix("attn_k.weight", &[width, key]);
                 matrix("attn_v.weight", &[width, key]);
@@ -127,6 +128,14 @@ impl Tiny {
                 tiny.add(&name("ssm_a"), &[size(c.recurrent_value_heads)], -1.0, 0.5);
                 tiny.add(&name("ssm_dt.bias"), &[size(c.recurrent_value_heads)], 0.0, 1.0);
                 tiny.norm(&name("ssm_norm.weight"), size(c.recurrent_head));
+            }
+            if block == PREDICTION_BLOCK {
+                tiny.matrix(&name("nextn.eh_proj.weight"), &[2 * width, width], 0.5);
+                tiny.matrix(&name("nextn.hc_head_down.weight"), &[wide, RANK], 0.5);
+                tiny.matrix(&name("nextn.hc_head_up.weight"), &[RANK, wide], 0.5);
+                tiny.norm(&name("nextn.enorm.weight"), width);
+                tiny.norm(&name("nextn.hnorm.weight"), wide);
+                tiny.norm(&name("nextn.hc_head_norm.weight"), wide);
             }
             if block == c.ngram_block {
                 tiny.matrix(&name("ple_key.weight"), &[width, wide], 0.5);
@@ -166,6 +175,14 @@ impl Tiny {
         assert!(self.tensors.insert(name.into(), tensor).is_none(), "{name} is added once");
     }
 
+    /// The f32 values of a tensor.
+    pub fn values(&self, name: &str) -> Vec<f32> {
+        let tensor = &self.tensors[name];
+        let start = tensor.offset as usize;
+        self.data[start..start + tensor.bytes as usize]
+            .as_chunks::<4>().0.iter().map(|bytes| f32::from_le_bytes(*bytes)).collect()
+    }
+
     /// Changes a tensor's stored form in place of its values.
     pub fn replace(&mut self, name: &str, format: Format, bytes: &[u8]) {
         let tensor = self.tensors.get_mut(name).expect(name);
@@ -176,28 +193,61 @@ impl Tiny {
         std::fs::write(&self.path, &self.data).expect("write the tiny model");
     }
 
+    fn mix(&self, block: usize, part: &str) -> Mix<'_> {
+        let get = |suffix: &str| &self.tensors[&format!("blk.{block}.hc_{part}_{suffix}.weight")];
+        Mix { norm: get("norm"), down: get("down_inject"), up: get("up") }
+    }
+
+    fn attention(&self, block: usize) -> Attention<'_> {
+        let get = |suffix: &str| &self.tensors[&format!("blk.{block}.{suffix}.weight")];
+        Attention {
+            q: get("attn_q"),
+            k: get("attn_k"),
+            v: get("attn_v"),
+            output: get("attn_output"),
+            q_norm: get("attn_q_norm"),
+            k_norm: get("attn_k_norm"),
+            indexer_q: get("indexer.q_proj"),
+            indexer_k: get("indexer.k_proj"),
+            indexer_q_norm: get("indexer.q_norm"),
+            indexer_k_norm: get("indexer.k_norm"),
+        }
+    }
+
+    fn experts(&self, block: usize) -> Experts<'_> {
+        let get = |suffix: &str| &self.tensors[&format!("blk.{block}.ffn_{suffix}.weight")];
+        Experts {
+            router: get("gate_inp"),
+            gate: get("gate_exps"),
+            up: get("up_exps"),
+            down: get("down_exps"),
+            shared_router: get("gate_inp_shexp"),
+            shared_gate: get("gate_shexp"),
+            shared_up: get("up_shexp"),
+            shared_down: get("down_shexp"),
+        }
+    }
+
+    pub fn prediction(&self) -> Prediction<'_> {
+        let get = |suffix: &str| &self.tensors[&format!("blk.{PREDICTION_BLOCK}.nextn.{suffix}.weight")];
+        Prediction {
+            projection: get("eh_proj"),
+            embedding_norm: get("enorm"),
+            hidden_norm: get("hnorm"),
+            mixer_mix: self.mix(PREDICTION_BLOCK, "attn"),
+            attention: self.attention(PREDICTION_BLOCK),
+            expert_mix: self.mix(PREDICTION_BLOCK, "ffn"),
+            experts: self.experts(PREDICTION_BLOCK),
+            output_mix: Mix { norm: get("hc_head_norm"), down: get("hc_head_down"), up: get("hc_head_up") },
+        }
+    }
+
     pub fn trunk(&self) -> Trunk<'_> {
         let get = |name: &str| &self.tensors[name];
         let layers = (0..BLOCKS).map(|block| {
             let get = |suffix: &str| &self.tensors[&format!("blk.{block}.{suffix}")];
-            let mix = |part: &str| Mix {
-                norm: get(&format!("hc_{part}_norm.weight")),
-                down: get(&format!("hc_{part}_down_inject.weight")),
-                up: get(&format!("hc_{part}_up.weight")),
-            };
             let mixer = if block == ATTENTION_BLOCK {
-                Mixer::Attention(Attention {
-                    q: get("attn_q.weight"),
-                    k: get("attn_k.weight"),
-                    v: get("attn_v.weight"),
-                    output: get("attn_output.weight"),
-                    q_norm: get("attn_q_norm.weight"),
-                    k_norm: get("attn_k_norm.weight"),
-                    indexer_q: get("indexer.q_proj.weight"),
-                    indexer_k: get("indexer.k_proj.weight"),
-                    indexer_q_norm: get("indexer.q_norm.weight"),
-                    indexer_k_norm: get("indexer.k_norm.weight"),
-                })
+                Mixer::Attention(self.attention(block))
             } else {
                 Mixer::Recurrent(Recurrent {
                     qkv_gate: get("attn_qkv_gate.weight"),
@@ -210,19 +260,10 @@ impl Tiny {
                 })
             };
             Layer {
-                mixer_mix: mix("attn"),
+                mixer_mix: self.mix(block, "attn"),
                 mixer,
-                expert_mix: mix("ffn"),
-                experts: Experts {
-                    router: get("ffn_gate_inp.weight"),
-                    gate: get("ffn_gate_exps.weight"),
-                    up: get("ffn_up_exps.weight"),
-                    down: get("ffn_down_exps.weight"),
-                    shared_router: get("ffn_gate_inp_shexp.weight"),
-                    shared_gate: get("ffn_gate_shexp.weight"),
-                    shared_up: get("ffn_up_shexp.weight"),
-                    shared_down: get("ffn_down_shexp.weight"),
-                },
+                expert_mix: self.mix(block, "ffn"),
+                experts: self.experts(block),
             }
         }).collect();
         Trunk {
@@ -250,6 +291,6 @@ impl Tiny {
     }
 
     pub fn reference(&self) -> Reference<'_> {
-        Reference::new(config(), self.trunk(), &[&self.path]).expect("map the tiny model")
+        Reference::new(config(), self.trunk(), self.prediction(), &[&self.path]).expect("map the tiny model")
     }
 }

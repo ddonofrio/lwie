@@ -1,10 +1,10 @@
 # The scalar reference
 
-[The reference](src/reference/mod.rs) runs the trunk of Qwen4-35B-A3B in f32 on the CPU. It is slow and plain on purpose. Device code is compared with it, and it records what the tickets after [issue #48](https://github.com/ddonofrio/lwie/issues/48) read. It takes one text sequence from its start and includes neither images nor the prediction block.
+[The reference](src/reference/mod.rs) runs the trunk of Qwen4-35B-A3B and the model's own prediction block in f32 on the CPU. It is slow and plain on purpose. Device code is compared with it, and it records what the tickets after [issue #48](https://github.com/ddonofrio/lwie/issues/48) read. It takes one text sequence from its start and no images.
 
 ## Sources
 
-Every formula was read in two places: llama.cpp at `7b923e60af99239b876f33c192b736623ab573cf` and Splash at `4250b8664936b2cfb21d556bea517c9dfe1961a8`. Lines refer to those revisions. Unless another file is named, llama.cpp lines are in [`src/models/qwen4exp.cpp`](https://github.com/ggml-org/llama.cpp/blob/7b923e60af99239b876f33c192b736623ab573cf/src/models/qwen4exp.cpp) and Splash lines are under [`runtime/metal/kernels`](https://github.com/incoai/splash/tree/4250b8664936b2cfb21d556bea517c9dfe1961a8/runtime/metal/kernels).
+Every formula of the trunk was read in two places: llama.cpp at `7b923e60af99239b876f33c192b736623ab573cf` and Splash at `4250b8664936b2cfb21d556bea517c9dfe1961a8`. Lines refer to those revisions. Unless another file is named, llama.cpp lines are in [`src/models/qwen4exp.cpp`](https://github.com/ggml-org/llama.cpp/blob/7b923e60af99239b876f33c192b736623ab573cf/src/models/qwen4exp.cpp) and Splash lines are under [`runtime/metal/kernels`](https://github.com/incoai/splash/tree/4250b8664936b2cfb21d556bea517c9dfe1961a8/runtime/metal/kernels).
 
 | Stage | Formula | llama.cpp | Splash |
 | --- | --- | --- | --- |
@@ -31,6 +31,22 @@ Every formula was read in two places: llama.cpp at `7b923e60af99239b876f33c192b7
 `ε` is 1e-6. The norms of the file already hold one plus the trained weight.
 
 Text gives the three position axes the same value, so the way the axes share the 32 pairs changes nothing.
+
+## The prediction block
+
+Block 40 reads the token that the trunk has just chosen and guesses the one after it. Splash never loads it, so llama.cpp is the only source. Lines without a file are in `src/models/qwen4exp.cpp`, and `common/speculative.cpp` drives the block.
+
+| Stage | Formula | llama.cpp |
+| --- | --- | --- |
+| Pairing | The row at position `p` reads token `p` and the four streams `h` that the trunk gives after its last block at position `p - 1`. The first row reads zeros | `common/speculative.cpp` 2078, 2174-2212 |
+| Input | `x[s] = projection · [embedding normed ; h normed, stream s]`. One root mean square covers the four streams of `h`, unlike the norms of a mix | 333-334, 649-660 |
+| Block | Mix, sparse attention, combine, mix, experts and combine, as a block of the trunk with its own keys and values | 663-671 |
+| Head | The block's own final mix, then the trunk's output matrix | 680-689 |
+| Next step | The same block at the next position, with the block's own streams as `h` | 673-678, `common/speculative.cpp` 2320-2321, 2368, 2424-2425 |
+
+`Reference::draft` runs drafts from every prefix of a text. A draft of the text's prefix of `start` tokens attends to the rows of that prefix, which read the trunk's streams, and to its own rows. Each step reads the token that the text holds, not the one that the block guessed. A guess is only used while every guess before it equals the text, so these rows answer for a greedy draft over greedy text too.
+
+The int8 mode also codes the keys and values of this block. That is LWIE's own choice and has no outside source: Splash does not load the block, and llama.cpp keeps floats. Figures from drafts must name the mode.
 
 ## Order of the sums
 
@@ -60,7 +76,7 @@ Memory grows with the length of the sequence. The largest rows are 12,288 values
 [The example](examples/reference.rs) runs sequences of token IDs and writes a folder.
 
 ```sh
-cargo run --release --locked --example reference -- MODEL-00001-of-00002.gguf sequences.txt FOLDER --key-values int8
+cargo run --release --locked --example reference -- MODEL-00001-of-00002.gguf sequences.txt FOLDER --key-values int8 --draft 7
 ```
 
 | File | Contents |
@@ -68,10 +84,15 @@ cargo run --release --locked --example reference -- MODEL-00001-of-00002.gguf se
 | `sequences.txt`, `records.txt`, `logits.f32` | Each scored prefix and its logits, in the layout of Splash's `dev/benchmarks/logit_compare.py` |
 | `top20.tsv` | Sequence, prefix length and the 20 best `token:logit` pairs |
 | `experts.u16`, `expert-weights.f32` | For each token and block, the 8 experts, best first, and their weights |
+| `next-experts.u16`, `next-scores.f32` | For each token and each block `b` from 0 to 38, the 16 experts that the router of block `b + 1` scores highest for the row that the experts of block `b` read, best first, and their scores before the softmax |
 | `hidden.f32` | For each token, the 2,048 values that the head reads |
 | `residual.f32` | For each token, the 8,192 values of the four streams before the final mix, which the prediction block reads |
 | `block-19.f32` to `block-35.f32` | For each token, the output of blocks 19, 23, 27, 31 and 35 as the DFlash2 draft reads it |
+| `draft-top20.tsv` | With `--draft DEPTH`: sequence, start, depth and the 20 best `token:logit` pairs of the prediction block. The line scores the same token as the line of `top20.tsv` with prefix `start + depth - 1` |
+| `draft-experts.u16` | The 8 experts of each line of `draft-top20.tsv`, best first |
+
+Splash reads experts ahead with the guess in `next-experts.u16` (`runtime/model/ExpertStore.hpp`, read-ahead). It ranks them by the sum of their routing weights over the rows of a pass, and the softmax of a row's first 8 scores gives its weights.
 
 The draft of this model reads the mix that the next block's mixer reads (Splash, `runtime/model/Qwen4Exp.hpp` 166-200 and `Qwen4ExpTarget.cpp` 296-299). The mean of the streams, which llama.cpp gives to drafts, is another quantity.
 
-The scores of a real prefix take about 1 MB. `--shortest N` leaves out prefixes with fewer than `N` tokens.
+The scores of a real prefix take about 1 MB. `--shortest N` leaves out prefixes with fewer than `N` tokens, and drafts that begin before them. `--record compact` leaves out `logits.f32`, `residual.f32` and the block files, and keeps the rest. Each step of `--draft` costs one more block and one more pass of the head for each prefix.

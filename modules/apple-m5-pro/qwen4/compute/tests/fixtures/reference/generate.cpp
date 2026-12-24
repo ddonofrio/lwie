@@ -12,7 +12,8 @@
 //     -lpthread -ldl -o /tmp/generate
 //   /tmp/generate . /tmp/tiny-qwen4.gguf
 //
-// The files hold one row per token, little-endian. A weight is
+// The files hold one row per token, little-endian. `draft_hidden.f32` and
+// `draft_experts.i32` hold DEPTH rows for each start, from 1 known token. A weight is
 // base + scale * r, with r from splitmix64 seeded by the FNV-1a digest of the
 // tensor's name. Every scale is a power of two, so the f32 is the same on any host.
 #include "ggml.h"
@@ -33,6 +34,8 @@ static const int HEADS = 4, KV_HEADS = 2, HEAD = 12, ROPE = 8;
 static const int INDEXER_HEADS = 4, INDEXER_HEAD = 10, POOL = 4, BUDGET = 8;
 static const int STATE = 8, KEY_HEADS = 2, VALUE_HEADS = 4, TAPS = 4;
 static const int TABLE_WIDTH = 4, TABLE_ROWS = 64, TOKENS = 43, END = 5;
+// The prediction block follows the trunk. A chain is one draft of DEPTH steps.
+static const int PREDICTION = BLOCKS, DEPTH = 6;
 
 static std::string folder;
 
@@ -79,7 +82,8 @@ static void write_model(const char * path) {
     gguf_set_val_str(w.file, "general.architecture", "qwen4exp");
     gguf_set_val_str(w.file, "tokenizer.ggml.model", "no_vocab");
     w.integer("vocab_size", VOCAB);
-    w.integer("block_count", BLOCKS);
+    w.integer("block_count", BLOCKS + 1);
+    w.integer("nextn_predict_layers", 1);
     w.integer("context_length", 256);
     w.integer("embedding_length", WIDTH);
     w.integer("attention.head_count", HEADS);
@@ -104,9 +108,9 @@ static void write_model(const char * path) {
     w.real("rope.freq_base", 10000.0f);
     w.integer("rope.dimension_count", ROPE);
     w.array<int32_t>("rope.dimension_sections", GGUF_TYPE_INT32, { 2, 1, 1, 0 });
-    // Block 2 has full attention.
-    w.array<uint8_t>("attention.recurrent_layers", GGUF_TYPE_BOOL, { 1, 1, 0, 1 });
-    w.array<uint32_t>("attention.compress_ratios", GGUF_TYPE_UINT32, { 0, 0, POOL, 0 });
+    // Block 2 and the prediction block have full attention.
+    w.array<uint8_t>("attention.recurrent_layers", GGUF_TYPE_BOOL, { 1, 1, 0, 1, 0 });
+    w.array<uint32_t>("attention.compress_ratios", GGUF_TYPE_UINT32, { 0, 0, POOL, 0, POOL });
     w.array<uint32_t>("ple.layers", GGUF_TYPE_UINT32, { 1 });
     w.integer("ple.ngram_size", 3);
     w.integer("ple.heads_per_ngram", 2);
@@ -124,7 +128,7 @@ static void write_model(const char * path) {
     w.tensor("output_hc_down.weight", { wide, RANK });
     w.tensor("output_hc_up.weight", { RANK, wide });
     w.tensor("per_layer_token_embd.weight", { TABLE_WIDTH, TABLE_ROWS }, 0.0f, 1.0f);
-    for (int block = 0; block < BLOCKS; ++block) {
+    for (int block = 0; block <= PREDICTION; ++block) {
         const std::string p = "blk." + std::to_string(block) + ".";
         for (const char * part : { "attn", "ffn" }) {
             const std::string mix = p + "hc_" + part;
@@ -132,7 +136,7 @@ static void write_model(const char * path) {
             w.tensor(mix + "_down_inject.weight", { wide, RANK + STREAMS });
             w.tensor(mix + "_up.weight", { RANK, wide });
         }
-        if (block == 2) {
+        if (block == 2 || block == PREDICTION) {
             w.tensor(p + "attn_q.weight", { WIDTH, 2 * HEADS * HEAD });
             w.tensor(p + "attn_k.weight", { WIDTH, KV_HEADS * HEAD });
             w.tensor(p + "attn_v.weight", { WIDTH, KV_HEADS * HEAD });
@@ -159,6 +163,14 @@ static void write_model(const char * path) {
             w.norm(p + "ple_norm_conv.weight", wide);
             w.norm(p + "ple_norm_key.weight", wide);
             w.norm(p + "ple_norm_query.weight", wide);
+        }
+        if (block == PREDICTION) {
+            w.tensor(p + "nextn.eh_proj.weight", { 2 * WIDTH, WIDTH });
+            w.norm(p + "nextn.enorm.weight", WIDTH);
+            w.norm(p + "nextn.hnorm.weight", wide);
+            w.norm(p + "nextn.hc_head_norm.weight", wide);
+            w.tensor(p + "nextn.hc_head_down.weight", { wide, RANK });
+            w.tensor(p + "nextn.hc_head_up.weight", { RANK, wide });
         }
         w.tensor(p + "ffn_gate_inp.weight", { WIDTH, EXPERTS });
         w.tensor(p + "ffn_gate_exps.weight", { WIDTH, EXPERT_WIDTH, EXPERTS });
@@ -215,6 +227,64 @@ static void save(const char * name, const Seen & seen, const std::vector<std::st
     save(name, all);
 }
 
+// One step of the prediction block at `position`: its token and the streams it continues.
+static void add(llama_batch_ext * batch, int position, uint8_t token, const float * streams) {
+    const int at = llama_batch_ext_add_token(batch, 0, token);
+    require(at >= 0, "add a token");
+    require(llama_batch_ext_set_pos(batch, at, &position), "set a position");
+    require(llama_batch_ext_set_output_logits(batch, at, true), "ask for logits");
+    require(llama_batch_ext_set_embd_state(batch, at, { streams, 1, WIDTH * STREAMS }), "set the streams");
+}
+
+// Drives the prediction block as common/speculative.cpp does for `draft-mtp`:
+// every token of the text goes in with the trunk's streams of the token before
+// it, zero for the first. A draft then removes the later rows and goes on from
+// its own streams. Here it is fed the text's tokens, not its guesses.
+static void save_draft(llama_model * model, llama_context_params cp, const std::vector<uint8_t> & tokens, const std::vector<uint8_t> & trunk) {
+    Seen seen;
+    cp.ctx_type = LLAMA_CONTEXT_TYPE_MTP;
+    cp.cb_eval_user_data = &seen;
+    llama_context * ctx = llama_init_from_model(model, cp);
+    require(ctx, "create the prediction context");
+    llama_set_embeddings_nextn(ctx, true, true);
+    llama_batch_ext * batch = llama_batch_ext_init(ctx);
+
+    const int wide = WIDTH * STREAMS;
+    std::vector<float> streams(wide * (TOKENS + 1), 0.0f);
+    memcpy(streams.data() + wide, trunk.data(), trunk.size());
+    for (int i = 0; i < TOKENS; ++i) add(batch, i, tokens[i], &streams[i * wide]);
+    seen.clear();
+    require(llama_process(ctx, LLAMA_PROCESS_TYPE_DECODE, batch) == 0, "run the text");
+    const std::string block = "-" + std::to_string(PREDICTION);
+    const size_t row = 4u * TOKENS;
+    save("draft_streams.f32", seen, { "h_nextn" + block }, 0, row * wide);
+    save("draft_logits.f32", seen, { "result_output" }, 0, row * VOCAB);
+
+    std::vector<uint8_t> hidden, experts;
+    for (int start = TOKENS - DEPTH; start >= 1; --start) {
+        require(llama_memory_seq_rm(llama_get_memory(ctx), 0, start - 1, -1), "remove the later rows");
+        std::vector<float> state(&streams[(start - 1) * wide], &streams[start * wide]);
+        std::vector<uint8_t> chain_hidden, chain_experts;
+        for (int step = 0; step < DEPTH; ++step) {
+            llama_batch_ext_clear(batch);
+            add(batch, start - 1 + step, tokens[start - 1 + step], state.data());
+            seen.clear();
+            require(llama_process(ctx, LLAMA_PROCESS_TYPE_DECODE, batch) == 0, "run a step");
+            const std::vector<uint8_t> & last = seen.at("result_norm").at(0), & chosen = seen.at("ffn_moe_topk" + block).at(0);
+            require(last.size() == 4 * WIDTH && chosen.size() == 4 * USED, "size of a step");
+            chain_hidden.insert(chain_hidden.end(), last.begin(), last.end());
+            chain_experts.insert(chain_experts.end(), chosen.begin(), chosen.end());
+            memcpy(state.data(), llama_get_embeddings_nextn_ith(ctx, 0), 4 * wide);
+        }
+        hidden.insert(hidden.begin(), chain_hidden.begin(), chain_hidden.end());
+        experts.insert(experts.begin(), chain_experts.begin(), chain_experts.end());
+    }
+    save("draft_hidden.f32", hidden);
+    save("draft_experts.i32", experts);
+    llama_batch_ext_free(batch);
+    llama_free(ctx);
+}
+
 int main(int argc, char ** argv) {
     require(argc == 3, "usage: generate <folder> <model.gguf>");
     folder = argv[1];
@@ -223,6 +293,7 @@ int main(int argc, char ** argv) {
     llama_backend_init();
     llama_model_params mp = llama_model_default_params();
     mp.n_gpu_layers = 0;
+    mp.load_mtp = true;
     llama_model * model = llama_model_load_from_file(argv[2], mp);
     require(model, "load the model");
 
@@ -293,6 +364,7 @@ int main(int argc, char ** argv) {
             selected.push_back(value == 0.0f);
         }
     save("selected.u8", selected);
+    save_draft(model, cp, tokens, seen["l_last-3"].at(0));
     llama_batch_free(batch);
     llama_free(ctx);
     llama_model_free(model);
