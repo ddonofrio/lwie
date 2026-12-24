@@ -1,6 +1,6 @@
 # QWEN4-33 · Read and write the recurrent state once for all the rows of a tree
 
-**Status.** Open · **Stage.** Prototype · **Scope.** Recurrent blocks of Qwen4-35B-A3B on Apple M5 Pro, isolated kernel, 1 to 16 rows · **Opened.** 2026-12-24
+**Status.** Confirmed · **Stage.** Prototype · **Scope.** Recurrent blocks of Qwen4-35B-A3B on Apple M5 Pro, isolated kernel, 1 to 16 rows · **Opened.** 2026-12-24
 
 ## Reason
 
@@ -47,7 +47,7 @@ GPU milliseconds of 30 dependent dispatches, medians of 100 rounds, each arm sto
 
 The bits on the real model, 29 tokens, all 30 blocks: the state after passes of trees equals the state of plain steps in every bit, in every form. The outputs of the walk do too. The outputs of *read* differ from plain steps by up to 1.1e-5 of the row's root mean square. A pass of 8 rows already differs from one of a single row by more in the dense products, which round their rows to BF16.
 
-**Open.** One row against the reference: the root mean square of the error is 1.5e-7 to 4.2e-7, but single values pass 1e-5 in 13 of the 30 blocks, up to 5.4e-5 in block 17. Against rows computed in f64 from the same products, the reference itself misses by up to 1.0e-5 there. All forms of the kernel miss by about the same, so the error comes from what they share: the inputs or the norm.
+**The first kernel's errors**, explained by the fifth turn below. One row against the reference: the root mean square of the error is 1.5e-7 to 4.2e-7, but single values pass 1e-5 in 13 of the 30 blocks, up to 5.4e-5 in block 17. Against rows computed in f64 from the same products, the reference itself misses by up to 1.0e-5 there. All forms of the kernel miss by about the same, so the error comes from what they share: the inputs or the norm.
 
 - `recurrent-late`, which reads the products of the row before, fails in all 30 blocks, as it has to.
 
@@ -62,7 +62,8 @@ The bits on the real model, 29 tokens, all 30 blocks: the state after passes of 
 - 2026-12-24 · [The design set the limit](https://github.com/ddonofrio/lwie/issues/81#issuecomment-8045529565): 1e-5 for the root mean square, 1e-4 for a single value. It and the review asked for the cause of the single errors.
 - 2026-12-24 · Host runs in f32 against f64, on random rows with uneven channels. With exponents `a` near -0.5, the kernel's formulas and the reference's have the same errors: single values up to 1.3e-4 for both, and a median ratio of 0.98 between them. With `a` from -16 to -1 and `x` near -7, the kernel's are twice the reference's in the median and up to 15 times. The difference is one line. The kernel computed the decay `exp(a log(1 + e^x))` from the sum `1 + e^x`, which rounds the small part away. The reference uses `ln_1p`. At `x = -7` and `a = -16` each decay is wrong by 8e-7 of its value, always to the same side, and it is applied once for every token. After 200 tokens the state is wrong by 1.6e-4 in the root mean square and by up to 3.4e-3 in single values. With a series that keeps the small part the ratio is 1.0 again. A device test now holds the kernel to that, and the old formula fails it when both run as C++ on the CPU.
 - The third hypothesis above looked at the exponential and the root, and the simulation behind it had only seen that some error adds up over the tokens. It took the length of the key for it.
+- 2026-12-24 · Fifth turn, at `d159f7d`, output in `turn5`. **The decay was the cause.** Against the f32 reference the largest single error falls from 5.4e-5 to 1.3e-5, and 3 blocks pass 1e-5 (2, 28 and 32) instead of 12. Against the rows in f64 the kernel's largest error is 1.0e-5 (block 2) and the reference's is 1.4e-5 (block 10). The kernel's root mean square is at or below the reference's in all 30 blocks, at most 2.1e-7. Block 17 went from 5.5e-5 to 8.2e-6. Every error is within 2.2% of the bound of its value. The state still equals plain steps in every bit, and the times did not change. The check passes under the design's limit. Under the ticket's first limit of 1e-5 for the largest error, those three blocks would still fail.
 
 ## Next step
 
-Confirm on the real model that the single errors fall to the size of the reference's. The check now prints three distances from the rows in f64: the kernel's, that of the same operations in f32 on the CPU, and the reference's. Each comes with its share of what the rounding of its own terms can do.
+None for this step. [The fidelity gate of the plain step](https://github.com/ddonofrio/lwie/issues/87) shows the effect on the whole model.
