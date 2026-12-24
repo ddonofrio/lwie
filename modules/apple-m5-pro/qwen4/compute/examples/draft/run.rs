@@ -47,7 +47,7 @@ pub fn main() -> Outcome<()> {
     let (model, folder, texts, captures, output) = match arguments[..] {
         ["record", model, folder, texts, captures, output] => (model, folder, texts, captures, Some((output, Tuning::default()))),
         ["record", model, folder, texts, captures, output, arm] => {
-            let (_, tuning) = arms().into_iter().find(|(name, _)| *name == arm).ok_or("No arm has this name")?;
+            let (_, tuning) = choices().into_iter().find(|(name, _)| *name == arm).ok_or("No arm has this name")?;
             (model, folder, texts, captures, Some((output, tuning)))
         }
         ["time", model, folder, texts, captures] => (model, folder, texts, captures, None),
@@ -187,7 +187,7 @@ fn odds(scores: &[f32; CANDIDATES]) -> [f32; CANDIDATES] {
 }
 
 /// The choices of the kernels that `time` compares with the default.
-fn arms() -> Vec<(&'static str, Tuning)> {
+fn choices() -> Vec<(&'static str, Tuning)> {
     let plain = Tuning::default();
     vec![
         ("again", plain),
@@ -219,7 +219,7 @@ fn time(target: &Target, folder: &Folder, text: &Text) -> Outcome<()> {
     guess(target, &mut first, text, start, JOINED)?;
     println!("# footprint after the first run {} bytes", footprint()? as i64 - held as i64);
     let mut arms = vec![("default", first)];
-    for (name, tuning) in arms() {
+    for (name, tuning) in choices() {
         let mut draft = Draft::load(&target.device, folder, &target.embedding, &target.head, tuning)?;
         fill(target, &mut draft, text, start - 1)?;
         arms.push((name, draft));
