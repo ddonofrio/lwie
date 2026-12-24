@@ -313,6 +313,7 @@ fn compile(device: &Device, system: bool, options: &Options, rows: usize, chaine
         ("STAGED", alike.into()),
         ("ROW_ONCE", alike.into()),
         ("MATRIX_FROM", if units { 3 } else { 9 }),
+        ("ONE_FORM", options.registers.into()),
         ("NIBBLE_FROM", if alike { 0 } else if !units { 9 } else if rows == 1 { 2 } else { 1 }),
     ];
     device.library(&format!("{SLOTS_SOURCE}{PASS_SOURCE}{SOURCE}"), &macros)
