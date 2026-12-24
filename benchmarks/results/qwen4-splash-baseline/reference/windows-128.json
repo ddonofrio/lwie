@@ -1,0 +1,75 @@
+{
+  "overall": {
+    "positions": 4096,
+    "same_top": 0.9580078125,
+    "overlap": 0.9648724083060691,
+    "kl_mean": 0.023060212938212952,
+    "kl_median": 0.00036328066605785753,
+    "kl_max": 3.570289860908241,
+    "reference_top_is_next": 0.9560546875
+  },
+  "kinds": {
+    "code": {
+      "positions": 2048,
+      "same_top": 0.97705078125,
+      "overlap": 0.9831355218267266,
+      "kl_mean": 0.006225776761536713,
+      "kl_median": 1.0270200500729134e-05,
+      "kl_max": 0.550190027106853,
+      "reference_top_is_next": 0.9765625
+    },
+    "prose": {
+      "positions": 2048,
+      "same_top": 0.93896484375,
+      "overlap": 0.9466092947854118,
+      "kl_mean": 0.03989464911488919,
+      "kl_median": 0.003211471250380852,
+      "kl_max": 3.570289860908241,
+      "reference_top_is_next": 0.935546875
+    }
+  },
+  "texts": {
+    "g-code": {
+      "positions": 1024,
+      "same_top": 0.9755859375,
+      "overlap": 0.9800390204486659,
+      "kl_mean": 0.006836208221312182,
+      "kl_median": 0.00011096637163994521,
+      "kl_max": 0.4634010509597801,
+      "reference_top_is_next": 0.9775390625,
+      "first_different_top": 177
+    },
+    "g-code-new": {
+      "positions": 1024,
+      "same_top": 0.978515625,
+      "overlap": 0.9862320232047872,
+      "kl_mean": 0.005615345301761244,
+      "kl_median": 2.895641865953662e-06,
+      "kl_max": 0.550190027106853,
+      "reference_top_is_next": 0.9755859375,
+      "first_different_top": 169
+    },
+    "g-prose": {
+      "positions": 1024,
+      "same_top": 0.9384765625,
+      "overlap": 0.9464860918020346,
+      "kl_mean": 0.034229885809474975,
+      "kl_median": 0.0034660443082603788,
+      "kl_max": 2.1997927142825002,
+      "reference_top_is_next": 0.939453125,
+      "first_different_top": 202
+    },
+    "g-prose-new": {
+      "positions": 1024,
+      "same_top": 0.939453125,
+      "overlap": 0.946732497768789,
+      "kl_mean": 0.04555941242030341,
+      "kl_median": 0.0028504085979371456,
+      "kl_max": 3.570289860908241,
+      "reference_top_is_next": 0.931640625,
+      "first_different_top": 179
+    }
+  },
+  "enough_positions": true,
+  "passes": false
+}

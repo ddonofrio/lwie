@@ -13,6 +13,8 @@ cargo test --locked
 
 [The routing tests](tests/routing.rs) use synthetic routes. The misses of adaptive replacement come from [a program that calls Splash's own recycler](tests/fixtures/routing/generate.cpp), and the optimum is compared with a search over every choice in 400 small cases.
 
+[The head tests](tests/head.rs) compare every [bound on the output head](../head.md) with full scoring on synthetic blocks, and give each kind of bound the input that reaches it.
+
 ## Check the real file
 
 Pass the first file of the model. The example reads the two headers only.

@@ -5,7 +5,9 @@ See the [development guide](DEVELOPMENT.md) for tests and open checks. [Issue #4
 This module is in development and refuses to load a model. It reads the directory of the supported file, checks every tensor and reports a mismatch by name. The supported file is Unsloth's `UD-IQ4_XS` export in two GGUF parts, 912 tensors in total.
 
 - [Compute library](compute/README.md) · Reader, binder, scalar decoders and the [scalar reference](compute/REFERENCE.md) of the trunk and the prediction block
+- [Splash decode profile](splash-profile.md) · Where the reference engine spends a cycle on this Mac, and what is left to gain
 - [Expert routing](routing.md) · How to measure what a store with fewer slots than experts reads
+- [The output head](head.md) · How Splash selects the best tokens, and the bounds under study
 - [Native module](plugin/README.md) · Entry point for the SDK
 - [The prompt Splash feeds the model](prompt.md) · Template, reasoning, stop tokens and tokenizer, with [reference prompts](fixtures/prompts.json)
 - [The prediction block against DFlash2](prediction-block.md) · What a guess of each draft costs. Their acceptance is not measured yet
