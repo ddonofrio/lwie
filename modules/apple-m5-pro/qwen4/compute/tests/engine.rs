@@ -73,11 +73,19 @@ mod device {
     }
 
     fn read(engine: &mut Engine, text: &[u32]) -> Rows {
+        let (rows, repeated) = read_counting(engine, text);
+        assert_eq!(repeated, 0);
+        rows
+    }
+
+    /// Also gives the steps that lost their pass and ran again.
+    fn read_counting(engine: &mut Engine, text: &[u32]) -> (Rows, usize) {
+        let mut repeated = 0;
         let mut session = engine.session().unwrap();
         let mut rows = Rows { captures: vec![Vec::new(); CAPTURES.len()], ..Rows::default() };
         for (position, &token) in text.iter().enumerate() {
             let stepped = engine.step(&mut session, token).unwrap();
-            assert!(!stepped.repeated);
+            repeated += usize::from(stepped.repeated);
             let scores = engine.scores();
             assert_eq!(stepped.best, best_of(&scores, None, 20), "position {position}");
             for (block, all) in rows.captures.iter_mut().enumerate() {
@@ -91,7 +99,7 @@ mod device {
         assert_eq!(session.tokens() as usize, text.len());
         engine.settle(&mut session).unwrap();
         rows.state = (0..3).flat_map(|index| session.state(index)).collect();
-        rows
+        (rows, repeated)
     }
 
     fn compare(expected: &Run, scores: &[f32], found: &Rows) -> Report {
@@ -141,7 +149,18 @@ mod device {
         parts_name_each_command(&mut engine);
         an_unknown_token_leaves_the_session_as_it_was(&mut engine);
         drop(engine);
+        a_lost_pass_runs_again(&device, &small, &first);
         a_replay_leaves_the_steps_as_they_are(&device, &small, &first.hidden);
+    }
+
+    /// The first steps miss experts, and block 2 looks only once for each. Blocks
+    /// after it and the recurrent state must not keep what the lost pass left.
+    fn a_lost_pass_runs_again(device: &Device, small: &Small, first: &Rows) {
+        let mut engine = engine(device, small, Options { loses_at: Some(2), ..Options::default() });
+        let waits = engine.experts().mechanism() == Mechanism::Spin;
+        let (rows, repeated) = read_counting(&mut engine, &TEXT);
+        assert!((repeated > 0) == waits, "{repeated} steps ran again");
+        assert!(rows == *first, "a pass that ran again differs");
     }
 
     /// Run first, while the engine has no other session.

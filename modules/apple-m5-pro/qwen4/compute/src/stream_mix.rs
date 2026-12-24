@@ -25,7 +25,7 @@ pub enum Half {
 impl Half {
     /// How a pass of `rows` rows computes.
     pub fn choice(self, rows: usize) -> Choice {
-        let base = Choice { tiles: true, matrix: false, simds: 8, parts: 32, spread: false, rounded: false, direct: false };
+        let base = Choice::lanes(8, 32);
         match self {
             Self::Down if rows >= 8 => Choice { matrix: true, parts: 8, ..base },
             Self::Down => base,
