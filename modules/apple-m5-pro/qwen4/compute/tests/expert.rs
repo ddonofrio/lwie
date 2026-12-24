@@ -16,7 +16,8 @@ fn address(layout: Layout, rows: usize, blocks: usize, header: usize, row: usize
     let codes = rows * blocks * 128;
     match (layout, at.checked_sub(header)) {
         (Layout::Nibbles, Some(_)) => unreachable!("codes change their bytes"),
-        (Layout::Columns | Layout::Nibbles, None) =>
+        (Layout::Nibbles, None) => row / 32 * 9216 + 8192 + (block * 32 + row % 32) * header + at,
+        (Layout::Columns, None) =>
             codes + ((row / 32 * blocks + block) * 32 + row % 32) * header + at,
         (Layout::File, _) => index * (header + 128) + at,
         (Layout::Planes, None) => codes + index * header + at,
@@ -71,7 +72,7 @@ fn nibbles_keep_a_group_of_down_together() {
             for input in 0..256 {
                 let (group, l) = (input / 32, input % 32);
                 let want = stored[(row * 2 + block) * 144 + 16 + group / 2 * 32 + l] >> (4 * (group % 2)) & 15;
-                let start = ((row / 32 * 16 + block * 8 + group) * 32 + row % 32) * 16;
+                let start = row / 32 * 9216 + ((block * 8 + group) * 32 + row % 32) * 16;
                 assert_eq!(moved[start + l / 2] >> (4 * (l % 2)) & 15, want, "row {row} block {block} input {input}");
             }
         }

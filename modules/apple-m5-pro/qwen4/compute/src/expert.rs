@@ -54,7 +54,8 @@ pub enum Layout {
     Columns,
     /// The file's order for gate and up. In down, 32 rows side by side with the
     /// 32 codes of a group in 16 consecutive bytes, the even input in the low
-    /// half: by row tile, group and row. The headers follow as in `Columns`.
+    /// half: by group and row. The headers of those rows follow, by block and
+    /// row, so each 32 rows fill the bytes that they have in the file.
     Nibbles,
 }
 
@@ -93,32 +94,46 @@ fn arrange_matrix(layout: Layout, matrix: Matrix, source: &[u8], output: &mut [u
     }
     let (blocks, block_bytes) = (matrix.blocks(), matrix.format.block_bytes());
     let header = block_bytes - CODES;
+    if layout == Layout::Nibbles {
+        let tile_bytes = LANES * blocks * block_bytes;
+        for (source, output) in source.chunks_exact(tile_bytes).zip(output.chunks_exact_mut(tile_bytes)) {
+            arrange_nibbles(blocks, header, source, output);
+        }
+        return;
+    }
     let (codes, headers) = output.split_at_mut(matrix.rows * blocks * CODES);
     for (index, stored) in source.chunks_exact(block_bytes).enumerate() {
         let (stored_header, stored_codes) = stored.split_at(header);
         let (row, block) = (index / blocks, index % blocks);
         let header_index = match layout {
-            Layout::Columns | Layout::Nibbles => (row / LANES * blocks + block) * LANES + row % LANES,
+            Layout::Columns => (row / LANES * blocks + block) * LANES + row % LANES,
             _ => index,
         };
         headers[header_index * header..][..header].copy_from_slice(stored_header);
-        if layout == Layout::Nibbles {
-            // Q4_K keeps two groups in 32 bytes, one in the low halves and one in the high ones.
-            for group in 0..8 {
-                let start = (((row / LANES * blocks + block) * 8 + group) * LANES + row % LANES) * RUN / 2;
-                for (pair, out) in codes[start..][..RUN / 2].iter_mut().enumerate() {
-                    let code = |input: usize| stored_codes[group / 2 * RUN + input] >> (4 * (group % 2)) & 15;
-                    *out = code(2 * pair) | code(2 * pair + 1) << 4;
-                }
-            }
-            continue;
-        }
         for (run, bytes) in stored_codes.chunks_exact(RUN).enumerate() {
             let run_index = match layout {
                 Layout::Columns => ((row / LANES * blocks + block) * 4 + run) * LANES + row % LANES,
                 _ => index * 4 + run,
             };
             codes[run_index * RUN..][..RUN].copy_from_slice(bytes);
+        }
+    }
+}
+
+/// Writes 32 rows of Q4_K, which keeps two groups in 32 bytes: one in the low
+/// halves and one in the high ones.
+fn arrange_nibbles(blocks: usize, header: usize, source: &[u8], output: &mut [u8]) {
+    let (codes, headers) = output.split_at_mut(LANES * blocks * CODES);
+    for (index, stored) in source.chunks_exact(header + CODES).enumerate() {
+        let (stored_header, stored_codes) = stored.split_at(header);
+        let (row, block) = (index / blocks, index % blocks);
+        headers[(block * LANES + row) * header..][..header].copy_from_slice(stored_header);
+        for group in 0..8 {
+            let start = ((block * 8 + group) * LANES + row) * RUN / 2;
+            for (pair, out) in codes[start..][..RUN / 2].iter_mut().enumerate() {
+                let code = |input: usize| stored_codes[group / 2 * RUN + input] >> (4 * (group % 2)) & 15;
+                *out = code(2 * pair) | code(2 * pair + 1) << 4;
+            }
         }
     }
 }

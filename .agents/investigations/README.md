@@ -111,3 +111,4 @@ Entries dated before 23 December 2026 were backfilled from the repository at `ea
 | [QWEN4-20](qwen4-20.md) | Do separate planes of codes and scales make an expert pass faster? | Open | Routed experts of Qwen4-35B-A3B, isolated kernels |
 | [QWEN4-21](qwen4-21.md) | Does one dispatch for all experts of a block beat one for each? | Open | Routed experts of Qwen4-35B-A3B, isolated kernels |
 | [QWEN4-22](qwen4-22.md) | Do 4-bit weights read by the matrix units make the down product faster? | Open | Routed experts of Qwen4-35B-A3B, isolated kernels |
+| [QWEN4-23](qwen4-23.md) | Do smaller SIMD groups and the longest experts first shorten the waits of a block? | Open | Routed and shared experts of Qwen4-35B-A3B, isolated kernels |

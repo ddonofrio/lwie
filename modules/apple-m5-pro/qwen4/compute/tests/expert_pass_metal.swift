@@ -2,6 +2,7 @@
 //
 //   expert_pass probe  SOURCE FOLDER
 //   expert_pass check  SOURCE FOLDER
+//   expert_pass convert SOURCE FOLDER [--rounds N]
 //   expert_pass time   SOURCE FOLDER [--rounds N] [--slots N] [--only NAME,...] [--cases NAME,...]
 //
 // FOLDER comes from examples/expert_fixture.rs. Times are GPU milliseconds of
@@ -31,6 +32,9 @@ struct Variant {
     let macros: [String: Int]
     var bf16: Bool { macros["HIDDEN_BF16"] != 0 }
     var simds: Int { macros["SIMDS"] ?? 4 }
+    /// Threadgroups for each tile of gate and up, and of down.
+    var gateUpGroups: Int { inner / 32 * (macros["PIECES"] ?? 1) / simds }
+    var downGroups: Int { width / 32 / simds }
     /// The largest error, over the root mean square of the scalar result.
     var limit: Double {
         guard bf16 else { return 1e-5 }
@@ -52,14 +56,22 @@ func variants() -> [Variant] {
         ]
     }
     // The matrix units read down in 4 bits. Gate and up keep a method above.
-    result += [
-        Variant(name: "nibbles-rows", layout: 3, macros: ["METHOD": 0]),
-        Variant(name: "nibbles-matrix", layout: 3, macros: ["MATRIX_FROM": 1, "SCALE_FIRST": 1]),
-        Variant(name: "nibbles-matrix-late", layout: 3, macros: ["MATRIX_FROM": 1, "SCALE_FIRST": 0]),
-        Variant(name: "nibbles-mixed", layout: 3, macros: ["METHOD": 0, "MATRIX_FROM": 3, "SCALE_FIRST": 1]),
-        Variant(name: "nibbles-mixed-late", layout: 3, macros: ["METHOD": 0, "MATRIX_FROM": 3, "SCALE_FIRST": 0]),
-        Variant(name: "nibbles-mixed-16", layout: 3, macros: ["METHOD": 0, "MATRIX_FROM": 3, "NIBBLE_ROWS": 16]),
+    let nibbles: [(String, [String: Int])] = [
+        ("rows", [:]), ("matrix", ["MATRIX_FROM": 1]), ("mixed", ["MATRIX_FROM": 3]),
+        ("mixed-late", ["MATRIX_FROM": 3, "SCALE_FIRST": 0]), ("mixed-8", ["MATRIX_FROM": 3, "NIBBLE_ROWS": 8]),
+        ("mixed-16", ["MATRIX_FROM": 3, "NIBBLE_ROWS": 16]),
+        ("from2", ["MATRIX_FROM": 3, "NIBBLE_FROM": 2]), ("from3", ["MATRIX_FROM": 3, "NIBBLE_FROM": 3]),
     ]
+    result += nibbles.map { Variant(name: "nibbles-" + $0.0, layout: 3, macros: $0.1) }
+    // The choices that won alone, together. `split` shares 32 outputs of gate
+    // and up among SIMD groups, which leaves shorter waits at a block's end.
+    let joined = ["MATRIX_FROM": 3, "LOCAL_TABLE": 1]
+    for (layout, name) in layouts.enumerated() where name != "planes" {
+        for (suffix, more) in [("-local", [:]), ("-split2", ["PIECES": 2]), ("-split4", ["PIECES": 4]),
+                               ("-split2-simd2", ["PIECES": 2, "SIMDS": 2]), ("-split4-simd8", ["PIECES": 4, "SIMDS": 8])] {
+            result.append(Variant(name: name + suffix, layout: layout, macros: joined.merging(more) { $1 }))
+        }
+    }
     // One choice changed at a time, on the file's order.
     result += [
         Variant(name: "file-rows-f32", layout: 0, macros: ["METHOD": 0, "HIDDEN_BF16": 0]),
@@ -76,6 +88,11 @@ func variants() -> [Variant] {
         Variant(name: "file-walk-shared", layout: 0, macros: ["METHOD": 1, "SHARED": 1]),
         Variant(name: "file-mixed-shared", layout: 0, macros: ["METHOD": 0, "MATRIX_FROM": 3, "SHARED": 1]),
     ]
+    for (suffix, more) in [("split2", ["PIECES": 2]), ("split4", ["PIECES": 4]), ("direct", ["DIRECT": 1]),
+                           ("direct-split2", ["DIRECT": 1, "PIECES": 2]), ("direct-split4", ["DIRECT": 1, "PIECES": 4])] {
+        result.append(Variant(name: "nibbles-\(suffix)-shared", layout: 3,
+                              macros: joined.merging(more) { $1 }.merging(["SHARED": 1]) { $1 }))
+    }
     return result
 }
 
@@ -203,6 +220,7 @@ func block(_ item: Case, _ random: inout Random) -> [[UInt32]] {
 /// The tiles of 40 blocks. No expert repeats within a command.
 struct Step {
     let tiles: MTLBuffer
+    let sorted: MTLBuffer  // each block's tiles, those with the most rows first
     let routes: MTLBuffer
     let expected: [(expert: Int, row: Int)]
     let first: [Int]  // the first tile of each block, then the count
@@ -226,7 +244,10 @@ func step(_ item: Case, _ slots: Int, _ seed: UInt64) throws -> Step {
         if item.shared { add(0, (0..<UInt32(item.rows)).map { $0 }, true) }
         first.append(tiles.count)
     }
-    return Step(tiles: try buffer(tiles), routes: try buffer(routes), expected: expected, first: first)
+    let sorted = zip(first, first.dropFirst()).flatMap { start, end in
+        tiles[start..<end].sorted { ($0.shared, $0.rows) > ($1.shared, $1.rows) }
+    }
+    return Step(tiles: try buffer(tiles), sorted: try buffer(sorted), routes: try buffer(routes), expected: expected, first: first)
 }
 
 struct Inputs {
@@ -242,6 +263,7 @@ struct Inputs {
 enum Grouping {
     case all       // one dispatch for the products of a block's experts
     case each      // one dispatch for each expert, side by side
+    case sorted    // as `all`, with the longest tiles of a block first
     case free      // as `all`, without waiting between blocks: what the waits cost
 }
 
@@ -277,11 +299,11 @@ func pass(_ kernels: Kernels, _ variant: Variant, _ step: Step, _ inputs: Inputs
                 encoder.setBuffer(inputs.hidden, offset: 0, index: 3)
                 encoder.setBuffer(inputs.output, offset: 0, index: 4)
             }
-            let each = (gateUp ? inner : width) / 32 / variant.simds
+            let each = gateUp ? variant.gateUpGroups : variant.downGroups
             let tiles = step.first[block]..<step.first[block + 1]
             let parts = grouping == .each ? tiles.map { $0..<$0 + 1 } : [tiles]
             for part in parts {
-                encoder.setBuffer(step.tiles, offset: part.lowerBound * MemoryLayout<Tile>.stride, index: 2)
+                encoder.setBuffer(grouping == .sorted ? step.sorted : step.tiles, offset: part.lowerBound * MemoryLayout<Tile>.stride, index: 2)
                 encoder.dispatchThreadgroups(MTLSize(width: part.count * each, height: 1, depth: 1), threadsPerThreadgroup: threads)
             }
         }
@@ -385,7 +407,7 @@ func check(_ source: String, _ inputs: Inputs, _ exact: Data, _ rounded: Data, _
             var worst = 0.0, exactError = 0.0
             for item in cases where !item.shared || variant.macros["SHARED"] == 1 {
                 let step = try step(item, slots, 7)
-                for grouping in [Grouping.all, .each, .free] {
+                for grouping in [Grouping.all, .each, .sorted, .free] {
                     memset(inputs.output.contents(), 0xFF, inputs.output.length)
                     _ = try pass(kernels, variant, step, inputs, grouping)
                     worst = max(worst, error(step, inputs, variant.bf16 ? rounded : exact))
@@ -417,7 +439,11 @@ func time(_ source: String, _ inputs: Inputs, _ slots: Int, _ rounds: Int, _ all
         var arms: [Arm] = [Arm(name: "read only") { try readPass(reader, $0, inputs) }]
         for (variant, kernels) in compiled where item.shared == (variant.macros["SHARED"] == 1) {
             arms.append(Arm(name: variant.name) { try pass(kernels, variant, $0, inputs, .all) })
-            if ["file-rows", "file-matrix", "file-mixed", "nibbles-mixed"].contains(variant.name) || item.shared {
+            let split = variant.name.contains("split2") && !variant.name.contains("simd")
+            if split || ["file-rows", "file-mixed", "nibbles-mixed"].contains(variant.name) {
+                arms.append(Arm(name: variant.name + " sorted") { try pass(kernels, variant, $0, inputs, .sorted) })
+            }
+            if split || ["file-rows", "file-matrix", "file-mixed", "nibbles-mixed"].contains(variant.name) || item.shared {
                 arms.append(Arm(name: variant.name + " each") { try pass(kernels, variant, $0, inputs, .each) })
                 arms.append(Arm(name: variant.name + " free") { try pass(kernels, variant, $0, inputs, .free) })
             }
@@ -447,6 +473,40 @@ func time(_ source: String, _ inputs: Inputs, _ slots: Int, _ rounds: Int, _ all
     }
 }
 
+/// Rewrites experts from the file's order to `nibbles` in their slots, checks
+/// the bytes and times a command for the misses of a pass.
+func convert(_ source: String, _ folder: URL, _ rounds: Int) throws {
+    let kernel = try pipeline(library(source, [:]), "lwie_expert_nibbles")
+    let experts = try read(folder, "experts.file"), expected = try read(folder, "experts.nibbles")
+    let slots = 1024, store = try store(experts, slots)
+    var random = Random(state: 0x9e37_79b9_7f4a_7c15)
+    func visit(_ chosen: [UInt32]) throws -> Double {
+        let list = try buffer(chosen)
+        return try run { encoder in
+            encoder.setComputePipelineState(kernel)
+            encoder.setBuffer(store, offset: 0, index: 0)
+            encoder.setBuffer(list, offset: 0, index: 1)
+            encoder.dispatchThreadgroups(MTLSize(width: chosen.count * 64, height: 1, depth: 1),
+                                         threadsPerThreadgroup: MTLSize(width: 128, height: 1, depth: 1))
+        }
+    }
+    // Every other slot changes and the rest must stay as they were.
+    _ = try visit((0..<16).map { UInt32($0 * 3) })
+    for slot in 0..<48 {
+        let wanted = slot % 3 == 0 ? expected : experts, from = slot % routed * expertBytes
+        let same = wanted.withUnsafeBytes { memcmp(store.contents().advanced(by: slot * expertBytes), $0.baseAddress!.advanced(by: from), expertBytes) == 0 }
+        guard same else { throw Failure(details: "Slot \(slot) holds other bytes") }
+    }
+    print("The converted experts hold the bytes of the scalar order")
+    print("| Experts | GPU ms, median | Least | Most |\n| ---: | ---: | ---: | ---: |")
+    for count in [1, 8, 14, 20, 26, 512] {
+        let samples = try (0..<rounds * 3).map { _ in
+            try visit(Array((0..<UInt32(slots)).shuffled(using: &random).prefix(count)))
+        }
+        print("| \(count) | \(text(median(samples))) | \(text(samples.min()!)) | \(text(samples.max()!)) |")
+    }
+}
+
 func main() throws {
     var arguments = Array(CommandLine.arguments.dropFirst())
     func option(_ name: String) -> String? {
@@ -460,11 +520,12 @@ func main() throws {
     let only = option("--only")?.split(separator: ",").map(String.init)
     let wantedCases = option("--cases")?.split(separator: ",").map(String.init)
     guard arguments.count == 3 else {
-        throw Failure(details: "Usage: expert_pass probe|check|time SOURCE FOLDER [--rounds N] [--slots N] [--only NAME,...] [--cases NAME,...]")
+        throw Failure(details: "Usage: expert_pass probe|check|convert|time SOURCE FOLDER [--rounds N] [--slots N] [--only NAME,...] [--cases NAME,...]")
     }
     let source = try String(contentsOf: URL(fileURLWithPath: arguments[1]), encoding: .utf8)
     if arguments[0] == "probe" { return probe(source) }
     let folder = URL(fileURLWithPath: arguments[2])
+    if arguments[0] == "convert" { return try convert(source, folder, rounds) }
     let all = variants().filter { only?.contains($0.name) ?? true }
     guard !all.isEmpty else { throw Failure(details: "No kernel has that name") }
     let values: [Float16] = [-127, -104, -83, -65, -49, -35, -22, -10, 1, 13, 25, 38, 53, 69, 89, 113]
