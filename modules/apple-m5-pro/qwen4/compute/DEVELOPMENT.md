@@ -132,12 +132,12 @@ cargo run --release --locked --example long_context -- MODEL-00001-of-00002.gguf
 
 | Line | Columns |
 | --- | --- |
-| `room` | The tokens of the text when the store changed its size, its slots before and after, the milliseconds of the change, and the missing experts in the 256 tokens before and after it |
+| `room` | The tokens of the text when the store changed its size, its slots before and after, the milliseconds of the change, then the missing experts and the mean milliseconds of a pass of 16 rows, in the 256 tokens before the change and in those after it |
 | `pass` | The tokens before the visit, the visit, the rows, the median milliseconds in all and on the device, and the mean missing experts and waits |
 | `part` | The same visit with every part in its own command. `Choice` is the scores and the choice of blocks, and `Attention` the store and the reads |
 | `memory` | The tokens, the slots and the footprint of the process |
 
-After the last length a new text starts, so the store grows back and its passes are timed again. Every timed pass keeps its rows, so the text needs 2,304 tokens past the last length. [The tests of long texts](tests/long.rs) compare with the scalar reference only in a release build: `cargo test --release --locked --test long -- --ignored`.
+After the last length a new text starts, so the store grows back and its passes are timed again. Every timed pass keeps its rows, so the text needs 2,304 tokens past the last length. [The tests of long texts](tests/long.rs) compare the chosen blocks and the rows with the scalar reference only in a release build: `cargo test --release --locked --test long -- --ignored`.
 
 ## Time the head
 

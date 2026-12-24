@@ -24,6 +24,9 @@ use std::time::{Duration, Instant};
 
 const FLOAT: usize = size_of::<f32>();
 const ROW: usize = WIDTH as usize;
+/// Between the products and the attention, a projected row holds the queries, the
+/// keys, the values and the index queries.
+const _: () = assert!((QUERY_WIDTH + 2 * KEY_WIDTH + INDEX_QUERY_WIDTH) * FLOAT <= Recurrent::PROJECTED_BYTES);
 
 /// What a load fixes.
 #[derive(Debug, Clone)]
@@ -475,6 +478,19 @@ impl Engine {
     pub fn hidden_after(&self, row: usize) -> Vec<f32> {
         // SAFETY: as above.
         unsafe { self.kernels.work.mixed.read(row * ROW, ROW) }
+    }
+
+    /// The complete blocks of four tokens that a row of the last `verify` chose in the
+    /// last attention block, for comparisons. None if every row saw the whole text, or
+    /// after `keep`.
+    pub fn chosen(&self, session: &Session, row: usize) -> Option<Vec<u16>> {
+        let rows = &session.open.as_ref()?.attended;
+        // SAFETY: a pass waits for its commands.
+        chooses(rows).then(|| unsafe { self.kernels.choice.list(Seen::Pass(rows), row) }).map(|mut list| {
+            // The one after the last complete block.
+            list.pop();
+            list
+        })
     }
 
     /// For the commands of `keep`.

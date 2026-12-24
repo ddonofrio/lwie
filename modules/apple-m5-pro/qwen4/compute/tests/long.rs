@@ -11,12 +11,11 @@ use lwie_qwen4_metal::expert_step::Mechanism;
 use lwie_qwen4_metal::expert_store::CHUNK;
 use lwie_qwen4_metal::memory::{extent_bytes, Limits, Parts, Plan, EXPERT_BYTES};
 use lwie_qwen4_metal::metal::Device;
-use lwie_qwen4_metal::reference::KeyValues;
-use small::{engine, Small, CAPTURES, SLOTS, VOCABULARY};
+use lwie_qwen4_metal::reference::{KeyValues, Stage};
+use small::{engine, Small, SLOTS};
 
 const WIDTH: usize = 2048;
 const ROWS: usize = 16;
-const LIMIT: f64 = 1e-2;
 /// Slots that the plan of these tests has beside one extent of keys and values.
 const MOST: usize = SLOTS + 2 * CHUNK;
 
@@ -142,29 +141,92 @@ fn a_choice_adds_three_dispatches_and_one_wait(engine: &mut Engine, text: &[u32]
     }
 }
 
-/// The scalar reference takes a minute in a release build and far longer without.
+/// The rows of tokens whose experts have clear scores in every block, by the
+/// reference. The engine rounds rows to BF16, and where two experts are as good as
+/// equal it can choose the other one. Such a row then differs by far more than the
+/// rounding, and the rows around it do not. Every row that did so in an emulation of
+/// the device had scores closer than this share of the best one.
+const CLEAR: f32 = 0.01;
+
+/// The least share of the blocks that the reference leaves out which the engine leaves
+/// out too. Rounded rows can swap blocks with close scores.
+const SAME: f64 = 0.9;
+
+/// What the reference gives for each token of a text.
+struct Expected {
+    hidden: Vec<f32>,
+    clear: Vec<bool>,
+    /// The positions that the attention block reads.
+    selected: Vec<Vec<usize>>,
+}
+
+fn reference(small: &Small, text: &[u32]) -> Expected {
+    let reference = small.reference();
+    let used = reference.config().experts_used;
+    let mut expected = Expected { hidden: Vec::new(), clear: vec![true; text.len()], selected: Vec::new() };
+    reference.walk(text, KeyValues::Int8Bf16, |stage| {
+        match stage {
+            Stage::MixerMix { block, mixed, .. } => {
+                if let Some(attention) = reference.attention(block, &mixed.output, KeyValues::Int8Bf16)? {
+                    expected.selected = attention.selected;
+                }
+            }
+            Stage::Experts { block, input, .. } => {
+                let (_, scores) = reference.best_experts(block, input, used + 1)?;
+                for (clear, scores) in expected.clear.iter_mut().zip(scores.chunks_exact(used + 1)) {
+                    *clear &= scores[used - 1] - scores[used] > CLEAR * scores[0].abs();
+                }
+            }
+            Stage::OutputMix { hidden, .. } => expected.hidden = hidden.to_vec(),
+            _ => {}
+        }
+        Ok(())
+    }).unwrap();
+    expected
+}
+
+/// The scalar reference takes some minutes in a release build and far longer without.
 #[test]
 #[ignore = "needs a release build"]
-fn a_long_text_gives_the_rows_of_the_reference() {
-    let text = text(2100);
+fn a_long_text_gives_the_choices_and_the_rows_of_the_reference() {
+    // A rounded row goes through four blocks and the final mix.
+    const LIMIT: f64 = 3e-2;
+    let text = text(3000);
     let small = Small::new(&text);
-    let expected = small.reference().run(&text, KeyValues::Int8Bf16, &CAPTURES).unwrap().hidden;
+    let expected = reference(&small, &text);
     let mut engine = engine(&Device::open().unwrap(), &small, Settings::default());
     let mut session = engine.session().unwrap();
-    let found = read(&mut engine, &mut session, &text);
-    let past = 2051 * WIDTH;
+    let mut found = Vec::new();
+    // Blocks that the reference leaves out, those of them that the engine leaves out,
+    // and as many as a choice of the latest blocks would.
+    let (mut left, mut same, mut latest) = (0, 0, 0);
+    for tokens in text.chunks(ROWS) {
+        let first = session.tokens() as usize;
+        engine.verify(&mut session, tokens, &chain(tokens.len())).unwrap();
+        for row in 0..tokens.len() {
+            found.extend(engine.hidden_after(row));
+            let Some(chosen) = engine.chosen(&session, row) else { continue };
+            let complete = (first + row + 1) / 4;
+            assert_eq!(chosen.len(), complete.min(512));
+            let selected = &expected.selected[first + row];
+            for block in (0..complete).filter(|block| selected.binary_search(&(4 * block)).is_err()) {
+                left += 1;
+                same += usize::from(chosen.binary_search(&(block as u16)).is_err());
+                latest += usize::from(block < complete - 512);
+            }
+        }
+        keep(&engine, &mut session, &(0..tokens.len()).collect::<Vec<_>>());
+    }
+    let share = |count: usize| count as f64 / left as f64;
+    println!("The reference leaves out {left} blocks, the engine {:.4} of them, the latest 512 {:.4}", share(same), share(latest));
+    assert!(left > 0 && share(same) > SAME && share(latest) < SAME);
+
+    let rows: Vec<_> = (0..text.len()).filter(|&row| expected.clear[row]).collect();
+    println!("{} of {} rows are clear", rows.len(), text.len());
+    assert!(rows.len() > text.len() / 3);
+    let of = |all: &[f32]| rows.iter().flat_map(|row| &all[row * WIDTH..][..WIDTH]).copied().collect::<Vec<_>>();
     let mut report = Report::default();
-    report.compare_rounded("every token attended", LIMIT, &expected[..past], &found[..past]);
-    report.compare_rounded("512 blocks chosen", LIMIT, &expected[past..], &found[past..]);
+    report.compare_rounded("rows of the head", LIMIT, &of(&expected.hidden), &of(&found));
     println!("{report}");
     assert!(report.passed(), "{report}");
-
-    // The rows after an early token tell another one apart.
-    let mut other = text;
-    other[2050] = (other[2050] + 1) % VOCABULARY;
-    let mut session = engine.session().unwrap();
-    let found = read(&mut engine, &mut session, &other);
-    let mut control = Report::default();
-    control.compare_rounded("another token", LIMIT, &expected[past..], &found[past..]);
-    assert!(!control.passed(), "{control}");
 }

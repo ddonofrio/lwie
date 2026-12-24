@@ -12,7 +12,7 @@ use std::{error::Error, fs, io, path::Path, time::Instant};
 const READ: usize = 16;
 /// Rows of the timed passes, in the order of their visits.
 const VISITS: [usize; 4] = [1, 8, 8, 1];
-/// Tokens whose missing experts are counted on both sides of a change of the store.
+/// Tokens whose passes are counted on both sides of a change of the store.
 const NEAR: usize = 256;
 
 type Verified = Stepped<Vec<Vec<Candidate>>>;
@@ -36,24 +36,29 @@ fn pass(engine: &mut Engine, session: &mut Session, tokens: &[u32]) -> io::Resul
 
 /// Brings the session to `end` tokens, and prints each change of the store.
 fn read(engine: &mut Engine, session: &mut Session, text: &[u32], end: usize) -> io::Result<()> {
-    // The missing experts of each pass, and the passes before which the store changed.
-    let (mut reads, mut changes) = (Vec::new(), Vec::new());
+    // The missing experts and the time of each pass, and the passes before which the
+    // store changed.
+    let (mut passes, mut changes) = (Vec::new(), Vec::new());
     while (session.tokens() as usize) < end {
         let from = session.tokens() as usize;
         let tokens = &text[from..end.min(from + READ)];
         let (slots, start) = (engine.slots(), Instant::now());
         engine.make_room(session, (from + tokens.len()) as u64)?;
         if engine.slots() != slots {
-            changes.push((reads.len(), from, slots, engine.slots(), start.elapsed()));
+            changes.push((passes.len(), from, slots, engine.slots(), start.elapsed()));
         }
-        reads.push(pass(engine, session, tokens)?.reads);
+        let stepped = pass(engine, session, tokens)?;
+        passes.push((stepped.reads, stepped.total.as_secs_f64() * 1e3));
     }
-    let sum = |from: usize, to: usize| reads[from.min(reads.len())..to.min(reads.len())].iter().sum::<usize>();
+    let near = |from: usize, to: usize| {
+        let near = &passes[from.min(passes.len())..to.min(passes.len())];
+        let time = near.iter().map(|(_, time)| time).sum::<f64>() / near.len().max(1) as f64;
+        format!("{}\t{time:.3}", near.iter().map(|(reads, _)| reads).sum::<usize>())
+    };
     for (index, from, before, after, time) in changes {
-        let near = NEAR / READ;
         println!(
             "room\t{from}\t{before}\t{after}\t{:.3}\t{}\t{}", time.as_secs_f64() * 1e3,
-            sum(index.saturating_sub(near), index), sum(index, index + near),
+            near(index.saturating_sub(NEAR / READ), index), near(index, index + NEAR / READ),
         );
     }
     Ok(())
@@ -142,7 +147,7 @@ pub fn main() -> Result<(), Box<dyn Error>> {
     let plan = Plan::new(Limits::default(), Parts::planned(dense))?;
     let mut engine = Engine::load(Model::load(directory, plan)?, 0, Settings::default())?;
     println!("# {:?} {:?}", engine.experts().mechanism(), engine.experts().reason());
-    println!("# room\ttokens\tslots before\tslots after\tms\tmissing in {NEAR} tokens before\tand after");
+    println!("# room\ttokens\tslots before\tslots after\tms\tmissing in {NEAR} tokens before\tms of a pass\tmissing after\tms of a pass");
     println!("# pass\ttokens\tvisit\trows\ttotal\tdevice\tmissing\twaits");
     println!("# part\ttokens\tvisit\trows\tpart\tms");
     println!("# memory\ttokens\tslots\tfootprint");
