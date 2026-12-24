@@ -100,8 +100,9 @@ pub struct Counts {
 
 /// The choices of a request, from its first cycle to its last.
 ///
-/// `read` finds the guesses that the text itself gives. Before the draft runs, `size` gives the pass to encode. Then `grow` picks its
-/// rows, `accept` reads the target's odds, and `finish` learns from the cycle.
+/// `read` finds the guesses that the text itself gives. Before the draft runs, `size`
+/// gives the pass to encode. Then `grow` picks its rows, `accept` reads the target's
+/// odds, and `finish` learns from the cycle.
 #[derive(Debug, Clone)]
 pub struct Speculation<D> {
     shape: Shape,
