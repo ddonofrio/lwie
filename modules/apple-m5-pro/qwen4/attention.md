@@ -103,6 +103,6 @@ Stored codes have to equal the reference's, and they do in every block of the re
 
 The kernel is the closer of the two, and its errors lean to no side. Safe math and the exact exponential change nothing.
 
-**In the matrix units** queries and weights are in BF16. The root mean square of the errors has to stay within 5e-3, and each value within what that rounding can move it. On the real model it is at most 1.7e-3, and no value uses more than 8% of its own bound. A row of a tree in this form can differ from a plain step in registers by as much.
+**In the matrix units** queries and weights are in BF16. The root mean square of the errors has to stay within 5e-3, and each value within what that rounding can move it. On the real model it is at most 1.7e-3, and no value uses more than 8% of its own bound. A row of a tree in this form can differ from a plain step in registers by as much. The sum of the weights, which divides the result, is in f32, while the weights that multiply the values are rounded to BF16. So the two do not match exactly, and the bound allows for it.
 
 **Index keys are rounded.** The design stores them in BF16, and the reference scores blocks with f32 keys. The two can choose different blocks when scores are close. Issue #92 has to allow for it.
