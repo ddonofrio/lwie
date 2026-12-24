@@ -241,9 +241,9 @@ pub fn main() -> Outcome<()> {
                     None => reply(&device, &mut engine, Nothing, prompt, arm, &setting, seed)?,
                 };
                 let experts = format!("{before:?} to {:?}", engine.counters());
-                let differing = if check { Some(differing(&mut engine, &done.text, prompt.len())?) } else { None };
+                let checked = if check { Some(compare(&mut engine, &done.text, prompt.len())?) } else { None };
                 let own = json!({ "prompt": index, "visit": visit, "seed": seed, "arm": arm.name, "registers": registers, "experts": experts, "footprint": footprint()? });
-                println!("{}", line(own, &done, prompt.len(), differing));
+                println!("{}", line(own, &done, prompt.len(), checked));
                 eprintln!(
                     "prompt {index}, visit {visit}, {}: {:.1} tokens/s, {:.2} tokens and {:.2} ms a cycle", arm.name,
                     done.counts.tokens as f64 / done.seconds, per(&done.counts, done.counts.tokens as f64),
@@ -314,24 +314,46 @@ fn reply(
     Ok(Done { text, counts, spent: joined.spent(), passes, prompt: prompted, seconds })
 }
 
-/// The positions where plain steps take another token than the reply, with the
-/// scores of both.
-fn differing(engine: &mut Engine, text: &[u32], prompt: usize) -> Outcome<Vec<Value>> {
+/// The reply beside plain steps that read it. `differing` has the positions where they
+/// take another token, with the scores that they give to both.
+///
+/// A tree sums in another order than plain steps, so its last bits differ and a token
+/// that is nearly tied can change. `control` shows how much that alone does: plain
+/// steps that write the recurrent state after every token sum in a third order.
+fn compare(engine: &mut Engine, text: &[u32], prompt: usize) -> Outcome<Value> {
+    let form = engine.form;
     let mut session = engine.session()?;
-    let mut found = Vec::new();
-    for (position, pair) in text.windows(2).enumerate() {
-        let best = engine.step(&mut session, pair[0])?.best[0];
-        if position + 1 >= prompt && best.id != pair[1] {
-            found.push(json!({
-                "position": position + 1, "plain": best.id, "plain_score": best.score,
+    let (mut plain, mut differing) = (Vec::with_capacity(text.len()), Vec::new());
+    for (position, pair) in (1..).zip(text.windows(2)) {
+        let best = engine.step(&mut session, pair[0])?.best;
+        if position >= prompt && best[0].id != pair[1] {
+            differing.push(json!({
+                "position": position, "plain": best[0].id, "plain_score": best[0].score,
                 "reply": pair[1], "reply_score": engine.scores()[pair[1] as usize],
             }));
         }
+        plain.push(best);
     }
-    Ok(found)
+
+    engine.form.patience = 0;
+    let mut session = engine.session()?;
+    let (mut control, mut shift) = (Vec::new(), 0.0_f32);
+    for (position, (&token, plain)) in (1..).zip(text.iter().zip(&plain)) {
+        let best = engine.step(&mut session, token)?.best[0];
+        if position < prompt {
+            continue;
+        }
+        if best.id != plain[0].id {
+            control.push(position);
+        }
+        let scores = engine.scores();
+        shift = plain.iter().map(|one| (scores[one.id as usize] - one.score).abs()).fold(shift, f32::max);
+    }
+    engine.form = form;
+    Ok(json!({ "differing": differing, "control": { "differing": control, "largest_shift": shift } }))
 }
 
-fn line(mut own: Value, done: &Done, prompt: usize, differing: Option<Vec<Value>>) -> Value {
+fn line(mut own: Value, done: &Done, prompt: usize, checked: Option<Value>) -> Value {
     let Done { counts, spent, .. } = done;
     let more = json!({
         "prompt_tokens": prompt, "prompt_seconds": done.prompt,
@@ -346,7 +368,7 @@ fn line(mut own: Value, done: &Done, prompt: usize, differing: Option<Vec<Value>
             .map(|pass| json!({
                 "parents": pass.parents, "kept": pass.kept, "missing": pass.missing, "size": pass.size, "cycle_ms": pass.milliseconds,
             })).collect::<Vec<_>>(),
-        "reply": done.text[prompt..], "differing": differing,
+        "reply": done.text[prompt..], "check": checked,
     });
     let own_map = own.as_object_mut().expect("an object");
     own_map.extend(more.as_object().expect("an object").clone());
