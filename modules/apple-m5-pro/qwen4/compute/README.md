@@ -5,6 +5,7 @@ See [development](DEVELOPMENT.md) for the checks. This private Rust package hold
 - [The reader](src/gguf.rs) opens both files of the model from the path of the first. It bounds the metadata and every tensor span.
 - [The binder](src/qwen4.rs) matches the metadata and each tensor with the supported file. It returns the trunk and the prediction block as separate groups.
 - [The decoders](src/decode.rs) turn stored blocks into f32. They are the scalar reference for device kernels.
+- [The reference](REFERENCE.md) runs the trunk in f32 on the CPU and records its logits, routing and hidden rows. It is for comparisons, not for serving.
 
 ## Two files
 

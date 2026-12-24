@@ -4,5 +4,5 @@ See the [development guide](DEVELOPMENT.md) for tests and open checks. [Issue #4
 
 This module is in development and refuses to load a model. It reads the directory of the supported file, checks every tensor and reports a mismatch by name. The supported file is Unsloth's `UD-IQ4_XS` export in two GGUF parts, 912 tensors in total.
 
-- [Compute library](compute/README.md) · Reader, binder and scalar decoders
+- [Compute library](compute/README.md) · Reader, binder, scalar decoders and the [scalar reference](compute/REFERENCE.md) of the trunk
 - [Native module](plugin/README.md) · Entry point for the SDK
