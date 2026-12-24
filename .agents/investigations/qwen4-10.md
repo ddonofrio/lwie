@@ -50,6 +50,15 @@ The coordinating session set the count to 64 visits on 2026-12-24.
 - **Every visit counts.** A visit with cached tokens or an error is reported and stops the reading of the check. The published baseline figures stay as they are in every case.
 - **Machine before the start.** Swap in use is 554.50 MB, against 280.69 MB before the main visits, and 11 GB of disk are free, against 18 GB. 84% of memory is free, pressure is normal, and no inference process runs. Chrome Remote Desktop uses about 16% of one core.
 
+### Plan for the repeat of the sampler check, fixed before it runs
+
+The first check ran with 5,637 expert slots. The coordinating session asked on 2026-12-24 for a repeat under the baseline's plan.
+
+- **Same plan.** The comparison, quantities, block interval, rule for a cost and detection sizes are those of the first check: G `code`, one fresh process, one warm-up, 32 visits with the sampler and 32 without, on, off, off, on.
+- **Conditions to start.** The Mac is free of other work, at least 16 GiB of disk are free, and the startup log says 6,614 slots before the first visit. If one is missing, the run stops there and is reported.
+- **Reading.** Both runs are reported in full. The repeat is the one that applies to the baseline, whatever it shows. The two are kept apart and are not pooled.
+- **Published figures.** They stay as measured in every case.
+
 ## Evidence
 
 - Issue: [#42](https://github.com/ddonofrio/lwie/issues/42)
@@ -70,12 +79,10 @@ The coordinating session set the count to 64 visits on 2026-12-24.
 
 ## Next step
 
-**Open: the sampler under the baseline's plan.** The check ran with 5,637 expert slots in place of 6,614, because the disk had 11.0 GiB free. Repeat it with at least 16 GiB free, after confirming 6,614 slots in the startup log. It takes about 11 minutes.
+**Open: the sampler under the baseline's plan.** The first check ran with 5,637 expert slots in place of 6,614, because the disk had 11.0 GiB free. The repeat is planned above and takes about 11 minutes. Its script checks the free disk and the slot count, and writes to `sampler-2.jsonl`.
 
 ```sh
-/Users/diego/code/lwie/.build/qwen4-baseline-evidence/sampler-check.sh
+/Users/diego/code/lwie/.build/qwen4-baseline-evidence/sampler-check-2.sh
 ```
-
-Move the first `sampler.jsonl` and `sampler-1` aside before that run, because the client appends.
 
 Compare LWIE with Splash in interleaved processes once LWIE runs this model, with the same client and 6,614 slots confirmed at every start. Reopen if the launch changes its Splash version, model files or settings.
