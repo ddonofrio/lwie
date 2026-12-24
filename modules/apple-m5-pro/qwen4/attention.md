@@ -58,7 +58,7 @@ The boundaries lie between the three histories that were timed, so they are not 
 2. The weights go to threadgroup memory, already multiplied by the scale of their value.
 3. Each lane sums eight tokens of every page for one dimension.
 
-It needs no dispatch that joins parts, but every group reads the history again. A GPU that refuses 1,024 threads for this kernel, as the virtual one of the CI does with its limit of 896, gets groups of 512 or 256.
+It needs no dispatch that joins parts, but every group reads the history again. A GPU that refuses 1,024 threads for this kernel, as the virtual one of the CI does with its limit of 896, gets groups of 512 or 256. The attention to every token and the one to chosen blocks take the same size, so a GPU that refuses it for either gets the smaller groups in both.
 
 **Matrix units.** A group of eight SIMD groups takes 16 queries of the same key head, from two rows of the pass, so they share one read of the history. It scores 256 tokens at a time straight from the stored int8 keys, keeps a running maximum for the softmax, and multiplies the weights by the int8 values. Several groups share a longer history, each with a part of it, and `lwie_attention_join` adds the parts in a dispatch of its own. There are enough parts for each to read its tokens at once, up to 8, and no more than 16 groups for a key head. That rule gives the fastest number of parts at every length and number of rows that was timed.
 
