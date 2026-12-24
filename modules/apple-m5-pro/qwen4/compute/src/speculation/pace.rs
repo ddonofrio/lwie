@@ -35,6 +35,9 @@ impl Costs {
 
 /// What each cycle weighs against the next one. Splash's, about the last 33 cycles.
 const DECAY: f64 = 0.97;
+/// Rows are worth checking somewhat below the rate of the cycles. In the replay of
+/// issue #121 this share gives as much speed as any, with and without misses.
+const RATE_SHARE: f64 = 0.9;
 /// Cycles that the starting factor is worth, if their passes differ by a millisecond.
 const START: f64 = 10.0;
 /// The most that a cycle counts, as a multiple of what the line expects.
@@ -94,7 +97,7 @@ impl Pace {
 
     /// Tokens per millisecond.
     pub fn rate(&self) -> f64 {
-        if self.repeatable || self.sums.time == 0.0 { self.costs.rate } else { self.sums.tokens / self.sums.time }
+        if self.repeatable || self.sums.time == 0.0 { self.costs.rate } else { RATE_SHARE * self.sums.tokens / self.sums.time }
     }
 
     /// The chance from which each row pays. The first is always there.

@@ -350,11 +350,11 @@ fn the_cost_line_follows_the_cycles() {
         }
     }
     assert!((0.86 * pace.factor() - 1.5).abs() < 0.05, "{}", pace.factor());
-    assert!((pace.rate() - 3.0 / 20.75).abs() < 0.01, "{}", pace.rate());
+    assert!((pace.rate() - 0.9 * 3.0 / 20.75).abs() < 0.01, "{}", pace.rate());
     near(fixed.floors()[15], 0.86 * 0.11);
     // A cycle that the machine holds up counts as twice the line at most.
     pace.observe(&cycle(2), 8, 3, 5000.0);
-    assert!(pace.rate() > 0.12, "{}", pace.rate());
+    assert!(pace.rate() > 0.9 * 0.12, "{}", pace.rate());
 }
 
 /// A dear row stops the tree, whatever the ones after it cost.
