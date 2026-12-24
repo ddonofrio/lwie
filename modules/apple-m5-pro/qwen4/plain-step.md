@@ -42,7 +42,7 @@ The test on the small model holds a token to the reference up to the block where
 - **The last two tokens**, which complete the n-grams, and the history of the n-gram convolution.
 - **The rows of the draft.** The mix that blocks 20, 24, 28, 32 and 36 read, for each of the last 16 tokens. The five rows of a token lie together, at `Session::place`. The mix writes them there, so no dispatch copies them.
 
-The buffers of the engine and of a session take 124,567,328 bytes beside the weights, the experts, the head, and the keys and values. [The plan](compute/README.md#memory-plan) takes that figure from [the engine](compute/src/engine/mod.rs), and a device test compares it with the buffers that it holds. On the M5 Pro, Metal reports 1.9 MB more than they hold. The part of the process covers those.
+The buffers of the engine and of a session take 125,091,616 bytes beside the weights, the experts, the head, and the keys and values. [The plan](compute/README.md#memory-plan) takes that figure from [the engine](compute/src/engine/mod.rs), and a device test compares it with the buffers that it holds. On the M5 Pro, Metal reports 1.9 MB more than they hold. The part of the process covers those.
 
 ## Measurements
 

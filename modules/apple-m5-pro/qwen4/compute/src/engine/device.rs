@@ -60,13 +60,16 @@ pub struct Form {
     pub patience: usize,
     /// Lets the host serve every block, on a device whose kernels could wait.
     pub host_step: bool,
+    /// Lets the next mix add the output of a mixer while it norms the streams, in
+    /// passes where the mixes can. Otherwise the product that ends the mixer adds it.
+    pub joined: bool,
     /// Runs each part in a command of its own, to time it. A step then takes longer.
     pub apart: bool,
 }
 
 impl Default for Form {
     fn default() -> Self {
-        Self { early: true, blocks: 0, patience: recurrent::PATIENCE, host_step: false, apart: false }
+        Self { early: true, blocks: 0, patience: recurrent::PATIENCE, host_step: false, joined: true, apart: false }
     }
 }
 
@@ -638,7 +641,8 @@ impl Kernels {
         for block in &blocks {
             let (apart, added) = block.mixer.matrices();
             shapes.extend(apart.into_iter().map(|matrix| (matrix.shape, false)));
-            shapes.push((added.shape, true));
+            // A plain row, for a mix that adds it.
+            shapes.extend([(added.shape, true), (added.shape, false)]);
         }
         let attention = attention::Kernels::new(device)?;
         let (products, mixes, attention, ngram) = if settings.registers {
@@ -724,10 +728,12 @@ impl Kernels {
                 None => (work.mixed.clone(), ROW),
             };
             let mixed = Rows { view: &mixed.0, stride: mixed.1 };
-            self.mix(encoder, &block.mixer_mix, mixed, count)?;
-            self.mixer(encoder, plan, &block.mixer, mixed)?;
+            self.mix(encoder, &block.mixer_mix, None, mixed, count)?;
+            // The mixer has read its row by the time it writes this one.
+            let branch = (plan.form.joined && self.mixes.adds(count)).then_some(&work.mixed);
+            self.mixer(encoder, plan, &block.mixer, mixed, branch)?;
 
-            self.mix(encoder, &block.expert_mix, hidden, count)?;
+            self.mix(encoder, &block.expert_mix, branch, hidden, count)?;
             self.experts(encoder, experts, store, index)?;
             if plan.ends_command(index) {
                 encoder.chain.split(encoder.device)?;
@@ -739,7 +745,7 @@ impl Kernels {
             self.attention.keep(encoder.command(), &plan.session.cache, plan.attended, 0);
             encoder.beside(Part::Attention)?;
         }
-        self.mix(encoder, &self.output_mix, hidden, count)?;
+        self.mix(encoder, &self.output_mix, None, hidden, count)?;
         self.head.encode(encoder.command(), self.head_product.as_ref().unwrap_or(&self.products), &self.head_matrix, hidden, None, settings.keep, &work.best, count);
         if encoder.apart {
             encoder.parts.push(Part::Head);
@@ -767,16 +773,18 @@ impl Kernels {
         Ok(())
     }
 
-    fn mix(&self, encoder: &mut Encoder<'_>, weights: &MixWeights, mixed: Rows<'_>, rows: usize) -> io::Result<()> {
+    /// A mix, which first adds the output `added` of a mixer into the streams.
+    fn mix(&self, encoder: &mut Encoder<'_>, weights: &MixWeights, added: Option<&View>, mixed: Rows<'_>, rows: usize) -> io::Result<()> {
         let Work { streams, scratch, .. } = &self.work;
-        self.mixes.encode_down(encoder.command(), weights, streams, None, scratch, rows);
+        self.mixes.encode_down(encoder.command(), weights, streams, added, scratch, rows);
         encoder.end(Part::Mixes)?;
         self.mixes.encode_up(encoder.command(), weights, streams, scratch, mixed, rows);
         encoder.end(Part::Mixes)
     }
 
-    /// The recurrent step or the attention of a block, added into the streams.
-    fn mixer(&self, encoder: &mut Encoder<'_>, plan: &Plan<'_>, mixer: &Mix, mixed: Rows<'_>) -> io::Result<()> {
+    /// The recurrent step or the attention of a block, added into the streams, or
+    /// written to `branch`.
+    fn mixer(&self, encoder: &mut Encoder<'_>, plan: &Plan<'_>, mixer: &Mix, mixed: Rows<'_>, branch: Option<&View>) -> io::Result<()> {
         let (work, count) = (&self.work, plan.rows);
         let (products, own, output) = match mixer {
             Mix::Recurrent { index, projection, gates, weights, output } => {
@@ -808,7 +816,10 @@ impl Kernels {
         };
         encoder.end(own)?;
         let input = Rows { view: &work.gated, stride: output.shape.inputs };
-        self.products.encode_add(encoder.command(), output.shape, &output.view, input, &work.streams, &work.scratch.weights, count);
+        match branch {
+            Some(branch) => self.product(encoder, output, input, branch, count),
+            None => self.products.encode_add(encoder.command(), output.shape, &output.view, input, &work.streams, &work.scratch.weights, count),
+        }
         encoder.end(products)
     }
 

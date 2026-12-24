@@ -159,6 +159,7 @@ mod device {
             ("one command", Form { early: false, ..Form::default() }),
             ("parts apart", Form { apart: true, ..Form::default() }),
             ("host step", Form { host_step: true, ..Form::default() }),
+            ("mixers add their output", Form { joined: false, ..Form::default() }),
         ] {
             engine.form = form;
             assert!(read(&mut engine, &TEXT) == resident.rows, "{name} differs");
@@ -204,7 +205,7 @@ mod device {
         assert!(held <= planned && held * 10 >= planned * 9, "{held} bytes are not within 10% below {planned}");
     }
 
-    /// 12 dispatches for a recurrent block, 15 for one with attention, and 12 around them.
+    /// 14 dispatches for a recurrent block, 17 for one with attention, and 13 around them.
     /// One or two of a block's are empty, because the route chooses the form of its passes.
     fn a_step_has_few_dispatches(engine: &mut Engine) {
         engine.form = Form::default();
@@ -212,7 +213,7 @@ mod device {
         let stepped = engine.step(&mut session, TEXT[0]).unwrap();
         if engine.experts().mechanism() == Mechanism::Spin {
             assert_eq!(stepped.times.len(), 2);
-            assert_eq!(stepped.times.iter().map(|times| times.dispatches).sum::<usize>(), 3 * 12 + 15 + 12);
+            assert_eq!(stepped.times.iter().map(|times| times.dispatches).sum::<usize>(), 3 * 14 + 17 + 13);
         }
     }
 
@@ -236,7 +237,7 @@ mod device {
         let whole = Replay { waits: true, passes: true, rest: true };
         // Another device never computes both products of an expert in one dispatch.
         let passes = if device.name() == HARDWARE { 3 * BLOCKS } else { 2 * BLOCKS };
-        let rest = 3 * 12 + 15 + 12 - 3 * BLOCKS;
+        let rest = 3 * 14 + 17 + 13 - 3 * BLOCKS;
         for (position, &token) in TEXT.iter().enumerate() {
             let stepped = engine.step(&mut session, token).unwrap();
             assert!(engine.hidden() == hidden[position * WIDTH..][..WIDTH], "position {position} differs after a replay");
