@@ -165,18 +165,20 @@ fn a_cycle_takes_the_time_of_its_rows_and_its_draft() {
 #[test]
 fn a_row_beside_a_sibling_has_its_own_price() {
     let models = Models::new();
-    let (text, ..) = models.write(Shape::new(1.0), 0.0, 3);
+    // Odds that are not flatter give both kinds of row.
+    let plain = Shape { flat: 1.0, ..Shape::new(1.0) };
+    let (text, ..) = models.write(plain, 0.0, 3);
     let run = |shape: Shape, table: &Table| {
         let draft = |known: usize, _: &Tally| models.run(known, text.tokens[known - 1]);
         replay(&text, draft, table, &arm(shape, 0.2), &mut Copies::new(0.0), 5).unwrap()
     };
     let own = Table { alone: [0.25; ROWS], beside: [-0.5; ROWS], ..table() };
-    let (flat, priced) = (run(Shape::new(1.0), &table()), run(Shape::new(1.0), &own));
+    let (flat, priced) = (run(plain, &table()), run(plain, &own));
     let alone = flat.rows - flat.cycles - flat.beside;
     assert!(alone > 0 && flat.beside > 0 && (flat.rows, flat.beside) == (priced.rows, priced.beside));
     assert!((priced.milliseconds - flat.milliseconds - 0.25 * alone as f64 + 0.5 * flat.beside as f64).abs() < 1e-6);
-    let lower = run(Shape { beside: [0.1; ROWS], ..Shape::new(1.0) }, &table());
+    let lower = run(Shape { beside: [0.1; ROWS], ..plain }, &table());
     assert!(lower.beside * flat.cycles > flat.beside * lower.cycles);
     // One child of a row never stands beside another.
-    assert_eq!(run(Shape { children: 1, ..Shape::new(1.0) }, &table()).beside, 0);
+    assert_eq!(run(Shape { children: 1, ..plain }, &table()).beside, 0);
 }

@@ -59,6 +59,8 @@ The folder `replay/` holds the cost tables, such as [the middle one](replay/cost
 | `rows` | `"sized"` chooses the size before the draft and is the default. `"free"` takes every row that pays. A number is a fixed floor on a row's chance, and a list is one floor for each row |
 | `leftover` | Use the guesses that the last run of the draft left, from this chance on |
 | `poor` | No draft while the recent cycles kept fewer guesses than this |
+| `flat` | What the draft's scores are multiplied by at temperature 1. 1 by default here, 0.75 in the loop |
+| `product` | Exponents of the draft's and the block's odds in the first guess, and the score of a candidate that the block does not list |
 | `block`, `ideal` | The share of the block's odds, or of the target's own, in the first guess. No draft can know the target's odds, so `ideal` is a bound |
 | `trial` | Cycles between two trials of the draft that is not in use |
 | `more` | Milliseconds more for a run of the draft |

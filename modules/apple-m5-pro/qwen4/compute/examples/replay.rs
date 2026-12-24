@@ -113,6 +113,9 @@ struct Plan {
     block: Option<f64>,
     /// The same with the target's own odds, which no draft can know: a bound.
     ideal: Option<f64>,
+    /// Exponents of the draft's and the block's odds in the first guess, and the score
+    /// of a candidate that the block does not list.
+    product: Option<[f64; 3]>,
     /// Cycles between two trials of the draft that is not in use.
     trial: u64,
     /// Milliseconds more of a run of the draft.
@@ -142,7 +145,7 @@ fn plan(arm: &Value, temperature: f64, table: &Table, whole: bool) -> Result<Pla
     Ok(Plan {
         arm: Arm {
             shape: Shape {
-                temperature, cut: number("cut").unwrap_or(1.0), children: count("children", 4), levels: count("levels", LEVELS),
+                temperature, cut: number("cut").unwrap_or(1.0), flat: number("flat").unwrap_or(1.0), children: count("children", 4), levels: count("levels", LEVELS),
                 rows: count("most", ROWS), lookup: arm["lookup"].as_u64().map(|value| value as usize),
                 trust: number("trust").unwrap_or(Shape::new(temperature).trust), by_place: true,
                 beside: places(&arm["beside"]),
@@ -161,6 +164,7 @@ fn plan(arm: &Value, temperature: f64, table: &Table, whole: bool) -> Result<Pla
         },
         block: number("block"),
         ideal: number("ideal"),
+        product: arm["product"].as_array().map(|terms| std::array::from_fn(|term| terms.get(term).and_then(Value::as_f64).unwrap_or(0.0))),
         trial: count("trial", 32) as u64,
         more: number("more").unwrap_or(0.0),
         carry: arm["carry"] == true,
@@ -194,6 +198,15 @@ fn first_by_block(run: &mut Run, block: &[(u32, f64)], share: f64) {
     }
 }
 
+/// The first guess from the product of the draft's odds and the block's.
+fn multiply(run: &mut Run, block: &[(u32, f64)], [own, theirs, missing]: [f64; 3]) {
+    let best = block.iter().map(|entry| entry.1).fold(f64::NEG_INFINITY, f64::max);
+    for (id, score) in run.ids[0].iter().zip(&mut run.scores) {
+        let found = block.iter().find(|entry| entry.0 == *id);
+        *score = (own * f64::from(*score) + found.map_or(missing, |entry| theirs * (entry.1 - best))) as f32;
+    }
+}
+
 fn run(recorded: &Recorded, plan: &Plan, table: &Table, copies: &mut Copies, seed: u64) -> Result<Tally> {
     let first = *recorded.text.starts.start();
     let sets = plan.drafts.iter().map(|name| {
@@ -215,6 +228,9 @@ fn run(recorded: &Recorded, plan: &Plan, table: &Table, copies: &mut Copies, see
         let mut run = sets[used][start - first].clone();
         if let Some(share) = plan.block {
             first_by_block(&mut run, &recorded.block[start - first], share);
+        }
+        if let Some(terms) = plan.product {
+            multiply(&mut run, &recorded.block[start - first], terms);
         }
         if let Some(share) = plan.ideal {
             let target: Vec<_> = recorded.text.odds[start].iter().map(|&(token, odds)| (token, odds.ln())).collect();

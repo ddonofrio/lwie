@@ -14,6 +14,9 @@ pub struct Shape {
     /// The share of the draft's odds that children are drawn from, best first.
     /// 1 keeps all candidates.
     pub cut: f64,
+    /// What the draft's scores are multiplied by at temperature 1. Below 1 the odds are
+    /// flatter. Lower temperatures take it in part, and temperature 0 not at all.
+    pub flat: f64,
     /// Children of a row. 1 makes chains.
     pub children: usize,
     pub levels: usize,
@@ -31,10 +34,13 @@ pub struct Shape {
     pub beside: [f64; ROWS],
 }
 
+/// Issue #140: in the replay of four sampled replies, 0.7 to 0.8 gives the most speed.
+const FLAT: f64 = 0.75;
+
 impl Shape {
     /// Trees as wide as Splash's, with every candidate of the draft.
     pub fn new(temperature: f64) -> Self {
-        Self { temperature, cut: 1.0, children: 4, levels: LEVELS, rows: ROWS, lookup: None, trust: TRUST, by_place: true, beside: [0.0; ROWS] }
+        Self { temperature, cut: 1.0, flat: FLAT, children: 4, levels: LEVELS, rows: ROWS, lookup: None, trust: TRUST, by_place: true, beside: [0.0; ROWS] }
     }
 }
 
@@ -71,7 +77,8 @@ impl Lattice<'_> {
         let start = (level * CANDIDATES + before) * CANDIDATES;
         let scores = &self.scores[start..start + CANDIDATES];
         let best = scores.iter().copied().filter(|score| score.is_finite()).fold(f32::NEG_INFINITY, f32::max);
-        let temperature = if shape.temperature == 0.0 { 1.0 } else { shape.temperature };
+        let heat = shape.temperature;
+        let temperature = if heat == 0.0 { 1.0 } else { heat / (1.0 + (shape.flat - 1.0) * heat.min(1.0)) };
         let mut odds: [f64; CANDIDATES] = std::array::from_fn(|place| {
             let score = scores[place];
             if score.is_finite() { ((f64::from(score) - f64::from(best)) / temperature).exp() } else { 0.0 }

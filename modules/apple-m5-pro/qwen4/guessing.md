@@ -60,6 +60,31 @@ A sibling brings fewer new experts than a deeper row. [Pricing it apart](row-pri
 
 The loop now asks this of each row and learns the rate and one factor on the table from its own cycles. Its learned rate settles near 0.123 when sampling and 0.137 at temperature 0, above the best one. With 0.9 of the learned rate the gains over the old line are +1.3%, +0.9%, +2.5% and +2.2% in the order of the table, against +1.1%, +0.8%, +2.0% and +2.2% with all of it. Part 0.7 gives +1.1%, +0.2%, +1.8% and +0.7%, and a longer memory of 67 or 200 cycles changes nothing clear.
 
+## Better odds for the guesses
+
+[Issue #140](https://github.com/ddonofrio/lwie/issues/140) asks whether other odds on the draft's 16 candidates keep more guesses. **All speeds are modeled** ([QWEN4-61](../../../.agents/investigations/qwen4-61.md)), with the misses and 0.11 tokens a ms.
+
+When sampling, 95.1% of the target's odds fall on the 16 candidates at the first place, and one guess is kept 70.6% of the time. At places 2, 3, 4 and 7 it is 83.6%, 76.9%, 70.1% and 57.3% against 58.8%, 53.4%, 48.8% and 38.9%. Odds fitted on three texts and scored on the fourth close little of the gap. A temperature alone gives 0.4 points at the first place. The spread of the scores, the tokens and pairs of the text so far, the target's odds at the last two places and the draft's last three runs add nothing to that. The model's own block gives 5.1 points.
+
+What is best for one guess is not best for a tree. One guess wants the scores times 1.2 to 1.4, and the tree wants them flatter:
+
+| Scores times | Sampled | | Other arms, sampled | |
+| --- | ---: | --- | --- | ---: |
+| 0.3 | −9.2% | | 0.75 with 1 child | −1.9% |
+| 0.5 | −0.7% | | 0.75 with 3 or 6 children | +0.8%, +0.7% |
+| 0.6 | +0.4% | | 0.75 with a cut at 0.9, 0.95, 0.98 | −0.7%, −0.6%, −0.2% |
+| 0.7 | +0.8% | | 0.75 more for sure rows, or less | +0.7%, +0.6% |
+| **0.75** | **+0.8%** | | 0.8 at the first place, 0.7 later | +0.8% |
+| 0.8 | +0.7% | | RadixArk with 0.75 | +0.4% |
+| 0.9 | +0.3% | | Half block | +2.9% |
+| 1.1 | −0.5% | | Half block with 0.75 | +3.4% |
+| 1.2 | −1.0% | | Product with the block | +2.9% |
+| 1.5 | −2.2% | | Product with the block and 0.75 | +3.9% |
+
+At temperature 0 the odds only order the guesses, and 0.75 loses 0.7%. The loop therefore takes 0.75 at temperature 1, less of it below, and none at 0. The part for temperatures between 0 and 1 is a choice that no record tests.
+
+The block's gain is before its cost. It breaks even at 0.65 ms more a cycle, its run and the experts it displaces together.
+
 ## Copied guesses
 
 A match is a run of at least three last tokens that occurred earlier. These replies have one in 2% to 13% of their cycles. Four sampled replies of 12,000 tokens have one at 9% to 18% of the first 1,024 positions, and at 28% to 45% after 8,192.

@@ -804,3 +804,22 @@ fn a_reply_reads_its_prompt_for_copies() {
     assert!(with.matches > with.cycles / 2 && with.copied[0] > 0);
     assert!(with.copied.iter().zip(&with.kept).all(|(copied, kept)| copied <= kept));
 }
+
+#[test]
+fn the_draft_gets_flatter_odds_only_when_sampling() {
+    let mut scores = vec![f32::NEG_INFINITY; Lattice::SCORES];
+    scores[..2].copy_from_slice(&[1.0, 0.0]);
+    let ids = std::array::from_fn(|level| std::array::from_fn(|place| (100 * level + place) as u32));
+    let share = |temperature: f64, flat: f64| {
+        let shape = Shape { children: 1, levels: 1, rows: 1, flat, ..Shape::new(temperature) };
+        let node = &grow(7, &Lattice { ids: &ids, scores: &scores }, &shape, 9, &[], &mut Seeded::new(1)).nodes[0];
+        node.odds[0] / node.odds[1]
+    };
+    let near = |found: f64, power: f64| assert!((found.ln() - power).abs() < 1e-6, "{found} is not e^{power}");
+    near(share(1.0, 1.0), 1.0);
+    near(share(1.0, 0.75), 0.75);
+    // Half the temperature takes half of it, and a higher one no more.
+    near(share(0.5, 0.75), 2.0 * 0.875);
+    near(share(2.0, 0.75), 0.5 * 0.75);
+    assert!(share(0.0, 0.75).is_infinite() || share(0.0, 0.75) == share(0.0, 1.0));
+}
