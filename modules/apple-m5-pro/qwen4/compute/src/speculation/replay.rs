@@ -118,6 +118,10 @@ pub struct Tally {
 pub struct Guess {
     pub copied: bool,
     pub level: usize,
+    /// Its place among the tests of its row, and the draft's odds of it.
+    pub order: usize,
+    pub odds: f64,
+    pub cap: f64,
     pub chance: f64,
     /// Whether the text went on with it.
     pub taken: bool,
@@ -245,7 +249,7 @@ pub fn replay(text: &Text, mut draft: impl FnMut(usize, &Tally) -> Run, table: &
     let mut random = Seeded::new(seed);
     let mut pace = Pace::new(arm.costs, false);
     // Leftover guesses are kept less often than those of a new run.
-    let mut chances = [Chances::default(), Chances::default()];
+    let mut chances = [Chances::new(arm.shape.temperature), Chances::new(arm.shape.temperature)];
     let mut tally = Tally::default();
     let mut lookup = Lookup::default();
     let (mut start, last) = (*text.starts.start(), *text.starts.end());
@@ -289,8 +293,9 @@ pub fn replay(text: &Text, mut draft: impl FnMut(usize, &Tally) -> Run, table: &
         let time = table.pass[if arm.whole { size } else { rows }] + table.rest + if drafted { table.draft } else { 0.0 };
         for (&row, &token) in kept.rows.iter().zip(&kept.tokens) {
             let node = &tree.nodes[row];
-            tally.guesses.extend(node.children.iter().map(|child| {
-                Guess { copied: child.copied.is_some(), level: node.level, chance: child.chance, taken: child.token == token }
+            tally.guesses.extend(node.children.iter().enumerate().map(|(order, child)| Guess {
+                copied: child.copied.is_some(), level: node.level, order, odds: child.odds, cap: child.cap, chance: child.chance,
+                taken: child.token == token,
             }));
         }
         chances[age].learn(&tree, &kept);

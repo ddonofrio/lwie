@@ -49,7 +49,7 @@ impl Models {
     /// A text that the loop wrote, with its cycles and rows.
     fn write(&self, shape: Shape, floor: f64, seed: u64) -> (Text, u64, u64) {
         let (mut draws, mut tokens, mut cycles, mut rows) = (Seeded::new(seed), vec![0], 0, 0);
-        let (mut chances, mut copies, mut lookup) = (Chances::default(), Copies::default(), Lookup::default());
+        let (mut chances, mut copies, mut lookup) = (Chances::new(shape.temperature), Copies::default(), Lookup::default());
         while tokens.len() < LENGTH {
             let (known, last) = (tokens.len(), *tokens.last().unwrap());
             let run = self.run(known, last);

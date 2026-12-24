@@ -106,6 +106,8 @@ struct Plan {
     drafts: Vec<String>,
     /// Weights of the block's odds and of the draft's own ones in the first guess.
     block: Option<f64>,
+    /// The same with the target's own odds, which no draft can know: a bound.
+    ideal: Option<f64>,
     /// Cycles between two trials of the draft that is not in use.
     trial: u64,
     /// Milliseconds more of a run of the draft.
@@ -151,6 +153,7 @@ fn plan(arm: &Value, temperature: f64, table: &Table, whole: bool) -> Result<Pla
             _ => return Err("an arm has no draft".into()),
         },
         block: number("block"),
+        ideal: number("ideal"),
         trial: count("trial", 32) as u64,
         more: number("more").unwrap_or(0.0),
         carry: arm["carry"] == true,
@@ -205,6 +208,10 @@ fn run(recorded: &Recorded, plan: &Plan, table: &Table, copies: &mut Copies, see
         let mut run = sets[used][start - first].clone();
         if let Some(share) = plan.block {
             first_by_block(&mut run, &recorded.block[start - first], share);
+        }
+        if let Some(share) = plan.ideal {
+            let target: Vec<_> = recorded.text.odds[start].iter().map(|&(token, odds)| (token, odds.ln())).collect();
+            first_by_block(&mut run, &target, share);
         }
         run
     };
