@@ -110,3 +110,4 @@ Add the note and its index entry with the change. Preserve previous decisions an
 - [Turn the final rows of Qwen4 into tokens](2026-12-24-qwen4-head.md)
 - [Report the expert routes of Qwen4: wide use, recency, and 36% fewer reads for one more GiB](2026-12-24-qwen4-routing-results.md)
 - [Build the Qwen4 expert store, with the replacement policies of the offline replay and a fast search for the switching one](2026-12-24-qwen4-expert-store.md)
+- [Write the trial for the fill of the Qwen4 expert store](2026-12-24-qwen4-store-fill.md)
