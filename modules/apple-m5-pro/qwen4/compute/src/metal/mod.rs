@@ -6,6 +6,10 @@
 //! Commands of one device run in the order of their commits, and a command that
 //! uses what an earlier one writes waits for it. So several commands can be
 //! committed in a row, as a chain, before the host waits for the last.
+//!
+//! Metal decides that by whole buffers, not by views. Two commands that touch
+//! different views of one buffer wait for each other when either writes, so
+//! memory that two commands should use at the same time belongs in two buffers.
 
 use std::ffi::{c_char, c_void, CStr};
 use std::marker::PhantomData;
@@ -35,6 +39,7 @@ unsafe extern "C" {
     fn lwie_qwen4_queue(device: Raw) -> Raw;
     fn lwie_qwen4_name(device: Raw, name: *mut c_char, capacity: usize);
     fn lwie_qwen4_allocated(device: Raw) -> u64;
+    fn lwie_qwen4_largest_buffer(device: Raw) -> usize;
     fn lwie_qwen4_residency(device: Raw, queue: Raw) -> Raw;
     fn lwie_qwen4_residency_add(set: Raw, buffer: Raw);
     fn lwie_qwen4_residency_remove(set: Raw, buffer: Raw);
@@ -43,7 +48,7 @@ unsafe extern "C" {
     fn lwie_qwen4_address(buffer: Raw) -> u64;
     fn lwie_qwen4_library(
         device: Raw, source: *const u8, length: usize,
-        names: *const *const u8, lengths: *const usize, values: *const i64, count: usize,
+        names: *const *const u8, lengths: *const usize, values: *const i64, count: usize, safe: bool,
         error: *mut c_char, capacity: usize,
     ) -> Raw;
     fn lwie_qwen4_pipeline(
@@ -149,7 +154,9 @@ impl Device {
 
     /// A buffer of zeros.
     pub fn buffer(&self, length: usize) -> io::Result<Buffer> {
-        let failure = || format!("Metal could not allocate {length} bytes");
+        // SAFETY: the device is live.
+        let largest = unsafe { lwie_qwen4_largest_buffer(self.0.device.0) };
+        let failure = || format!("Metal could not allocate {length} bytes. A buffer holds at most {largest}");
         if length == 0 {
             return Err(io::Error::new(io::ErrorKind::InvalidInput, "A buffer needs at least one byte"));
         }
@@ -177,8 +184,20 @@ impl Device {
         Ok(buffer)
     }
 
-    /// Compiles Metal source with integer macros.
+    /// Compiles Metal source with integer macros, in Metal's fast math: the
+    /// compiler may reorder sums, so two kernels can round the same formula apart.
     pub fn library(&self, source: &str, macros: &[(&str, i64)]) -> io::Result<Library> {
+        self.compile(source, macros, false)
+    }
+
+    /// `library` in safe math: operations keep the order of the source. A kernel
+    /// that has to give the bits of another one needs this. Metal may still fuse
+    /// a product with its sum, which `#pragma METAL fp contract(off)` prevents.
+    pub fn safe_library(&self, source: &str, macros: &[(&str, i64)]) -> io::Result<Library> {
+        self.compile(source, macros, true)
+    }
+
+    fn compile(&self, source: &str, macros: &[(&str, i64)], safe: bool) -> io::Result<Library> {
         let names: Vec<_> = macros.iter().map(|(name, _)| name.as_ptr()).collect();
         let lengths: Vec<_> = macros.iter().map(|(name, _)| name.len()).collect();
         let values: Vec<_> = macros.iter().map(|(_, value)| *value).collect();
@@ -187,7 +206,7 @@ impl Device {
         let raw = unsafe {
             lwie_qwen4_library(
                 self.0.device.0, source.as_ptr(), source.len(),
-                names.as_ptr(), lengths.as_ptr(), values.as_ptr(), macros.len(),
+                names.as_ptr(), lengths.as_ptr(), values.as_ptr(), macros.len(), safe,
                 error.0.as_mut_ptr(), MESSAGE,
             )
         };
