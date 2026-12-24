@@ -73,6 +73,17 @@ impl Default for Form {
     }
 }
 
+/// What of the last step `Engine::replay` runs again.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Replay {
+    /// Whether each dispatch waits for those that it reads from.
+    pub waits: bool,
+    /// The products of the experts.
+    pub passes: bool,
+    /// Everything else.
+    pub rest: bool,
+}
+
 struct Matrix {
     shape: Shape,
     view: View,
@@ -419,7 +430,7 @@ impl Engine {
         };
         // SAFETY: the chain before has finished.
         let mut chain = unsafe { experts.begin(Pass { rows: count, session: 0, token: session.tokens as usize }, mechanism)? };
-        let mut encoder = Encoder { chain: &mut chain, device, parts: Vec::new(), apart: form.apart };
+        let mut encoder = Encoder { chain: &mut chain, device, parts: Vec::new(), apart: form.apart, replay: None };
         // These commit commands on the way.
         let fetched = if form.apart || mechanism == Mechanism::HostStep {
             let fetched = fetch()?;
@@ -443,6 +454,47 @@ impl Engine {
         // SAFETY: the commands of the pass have ended.
         let best = (0..count).map(|row| unsafe { Selection::read(&kernels.work.best, settings.keep, row) }).collect();
         Ok((Stepped { best, total: start.elapsed(), encode, fetch, groups, times, parts, reads, waits, repeated: false }, stalled))
+    }
+
+    /// Runs dispatches of the last step of `last` again and gives their time. The
+    /// experts are those that the step chose, whatever the rows hold now, so
+    /// nothing depends on a barrier but the outputs, which are of no use. They go
+    /// to `spare`. The step must have missed no expert, and the settings need two
+    /// scratches of the expert step for each block.
+    pub fn replay(&mut self, last: &Session, spare: &mut Session, replay: Replay) -> io::Result<Times> {
+        let blocks = self.kernels.blocks.len();
+        if last.tokens == 0 || last.broken || self.experts.scratches() < 2 * blocks {
+            return Err(invalid("A replay needs a finished step and two scratches for each block".into()));
+        }
+        let Self { settings, kernels, experts, store, device, .. } = self;
+        spare.tokens = last.tokens - 1;
+        // No later step may read what this leaves.
+        spare.broken = true;
+        let attended = attention::Rows::chain(spare.tokens, 1);
+        spare.cache.prepare(device, &attended)?;
+        // SAFETY: every earlier command has ended.
+        unsafe { spare.ngram.place(&[None]) };
+        let step = spare.tape.pass(&[None]);
+        let arrived = AtomicBool::new(true);
+        let plan = Plan { form: Form::default(), settings, session: spare, step: &step, attended: &attended, rows: 1, keeps: true, arrived: &arrived };
+        // SAFETY: the chain before has finished.
+        let mut chain = unsafe { experts.begin(Pass { rows: 1, session: 0, token: spare.tokens as usize }, experts.mechanism())? };
+        if !replay.waits {
+            chain.command().without_barriers();
+        }
+        let mut encoder = Encoder { chain: &mut chain, device, parts: Vec::new(), apart: false, replay: Some(replay) };
+        if replay.rest {
+            kernels.encode(&mut encoder, experts, store, &plan)?;
+        } else {
+            for index in 0..blocks {
+                kernels.experts(&mut encoder, experts, store, index)?;
+            }
+        }
+        // SAFETY: the chain only reads the store.
+        let finished = unsafe { experts.finish(chain, store)? };
+        spare.tape.keep(&[0]);
+        spare.ngram.history.keep([0]);
+        Ok(finished.times[0])
     }
 
     /// Writes the recurrent state with every token of the session. A caller that
@@ -580,6 +632,8 @@ struct Encoder<'a> {
     device: &'a Device,
     parts: Vec<Part>,
     apart: bool,
+    /// Takes the experts of the step before.
+    replay: Option<Replay>,
 }
 
 impl Encoder<'_> {
@@ -731,10 +785,7 @@ impl Kernels {
             self.mixer(encoder, plan, &block.mixer, mixed)?;
 
             self.mix(encoder, &block.expert_mix, hidden, count)?;
-            let operands = Operands { input: &work.mixed, stream_weights: &work.scratch.weights, streams: &work.streams };
-            // SAFETY: a session steps alone, and the engine changes the store here only.
-            unsafe { experts.encode(encoder.chain, store, index, &block.experts, operands)? };
-            encoder.end(Part::Experts)?;
+            self.experts(encoder, experts, store, index)?;
             if plan.ends_command(index) {
                 encoder.chain.split(encoder.device)?;
             }
@@ -749,6 +800,26 @@ impl Kernels {
         self.head.encode(encoder.command(), &self.products, &self.head_matrix, hidden, None, settings.keep, &work.best, count);
         if encoder.apart {
             encoder.parts.push(Part::Head);
+        }
+        Ok(())
+    }
+
+    /// The expert step of a block, added into the streams.
+    fn experts(&self, encoder: &mut Encoder<'_>, experts: &mut ExpertStep, store: &mut Slots, index: usize) -> io::Result<()> {
+        let (work, matrices) = (&self.work, &self.blocks[index].experts);
+        let operands = Operands { input: &work.mixed, stream_weights: &work.scratch.weights, streams: &work.streams };
+        let Some(replay) = encoder.replay else {
+            // SAFETY: a session steps alone, and the engine changes the store here only.
+            unsafe { experts.encode(encoder.chain, store, index, matrices, operands)? };
+            return encoder.end(Part::Experts);
+        };
+        if replay.rest {
+            experts.encode_route_again(encoder.chain, store, index, self.blocks.len() + index, matrices, operands);
+            encoder.end(Part::Experts)?;
+        }
+        if replay.passes {
+            experts.encode_again(encoder.chain, store, index, matrices, operands);
+            encoder.end(Part::Experts)?;
         }
         Ok(())
     }

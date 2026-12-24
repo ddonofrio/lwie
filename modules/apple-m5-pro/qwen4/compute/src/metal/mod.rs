@@ -233,7 +233,7 @@ impl Device {
         }
         Ok(Command {
             encoder: Encoder(Object(encoder)), command: Object(command), device: self.0.clone(),
-            dispatches: 0, barriers: 0, thread: PhantomData,
+            dispatches: 0, barriers: 0, waits: true, thread: PhantomData,
         })
     }
 }
@@ -457,6 +457,8 @@ pub struct Command {
     device: Arc<Opened>,
     dispatches: usize,
     barriers: usize,
+    /// Whether `barrier` does anything.
+    waits: bool,
     /// An encoder belongs to one thread at a time.
     thread: PhantomData<Raw>,
 }
@@ -498,9 +500,17 @@ impl Command {
 
     /// Everything after this waits for everything before it.
     pub fn barrier(&mut self) {
+        if !self.waits {
+            return;
+        }
         self.barriers += 1;
         // SAFETY: the encoder is live.
         unsafe { lwie_qwen4_barrier(self.encoder.0.0) }
+    }
+
+    /// Leaves out every later barrier. The outputs are then wrong. For measurements.
+    pub fn without_barriers(&mut self) {
+        self.waits = false;
     }
 
     pub fn commit(self) -> Running {
