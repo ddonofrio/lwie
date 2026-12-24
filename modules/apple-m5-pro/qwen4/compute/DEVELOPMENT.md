@@ -25,6 +25,8 @@ cargo test --locked
 
 [The head tests](tests/head.rs) compare every [bound on the output head](../head.md) with full scoring on synthetic blocks, and give each kind of bound the input that reaches it.
 
+[The n-gram tests](tests/ngram.rs) fill the n-gram tensors of the sparse model with pseudo-random values. The store is compared with the bytes of the file on every machine, and the kernels with the scalar reference on Apple silicon.
+
 ## Check the real file
 
 Pass the first file of the model. The example reads the two headers only.

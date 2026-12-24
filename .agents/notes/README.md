@@ -108,3 +108,4 @@ Add the note and its index entry with the change. Preserve previous decisions an
 - [Build the recurrent step of Qwen4 for the rows of a tree, with bit comparisons across its kernels](2026-12-24-qwen4-recurrent-step.md)
 - [Build the engine base of Qwen4 and its stage check](2026-12-24-qwen4-engine-base.md)
 - [Add the attention of Qwen4 over int8 keys and values](2026-12-24-qwen4-attention.md)
+- [Build the n-gram stage of Qwen4](2026-12-24-qwen4-ngram.md)

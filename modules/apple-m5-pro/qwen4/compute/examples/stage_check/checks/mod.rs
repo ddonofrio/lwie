@@ -3,6 +3,7 @@ mod attention;
 mod embedding;
 mod experts;
 mod recurrent;
+mod ngram;
 
 use lwie_qwen4_metal::check::Report;
 use lwie_qwen4_metal::dense::{Layout, Weights};
@@ -47,6 +48,7 @@ const CHECKS: &[(&str, Build)] = &[
     ("recurrent", |setup| recurrent::check(setup, false)),
     // Reads the products of the row before. This check has to fail.
     ("recurrent-late", |setup| recurrent::check(setup, true)),
+    ("ngram", ngram::check),
 ];
 
 /// "What is the capital of France?" in the chat format of ../../../fixtures/prompts.json.
