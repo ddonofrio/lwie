@@ -141,6 +141,16 @@ The vocabulary is cut into blocks of 32 tokens, and the blocks into groups of 32
 
 ### Requests with a large top_k
 
-The device selects up to 128 tokens, the most that the [SDK](../../../sdk/README.md) accepts for top_k ([issue #126](https://github.com/ddonofrio/lwie/issues/126)). `Settings::kept` gives the number for a request, and at temperature 0 it is one, whatever top_k says. A request without top_k gets the 20 of the profile. The lists of 64 parts fill 24 of the 32 KiB that a threadgroup has, so above 64 the parts take two turns, and a last turn merges the best of both. **The time for 128 is not measured yet.**
+The device selects up to 128 tokens, the most that the [SDK](../../../sdk/README.md) accepts for top_k ([issue #126](https://github.com/ddonofrio/lwie/issues/126)). `Settings::kept` gives the number for a request, and at temperature 0 it is one, whatever top_k says. A request without top_k gets the 20 of the profile. The lists of 64 parts fill 24 of the 32 KiB that a threadgroup has, so above 64 the parts take two turns, and a last turn merges the best of both. The best tokens of a pass take, in GPU milliseconds as [above](#times), at d0f0cc4, medians of 24 rounds and the larger of two runs:
 
-`Settings::kept` returns `None` for top_k 0, which means the whole vocabulary, and above 128. No request reaches either. For them `encode_scores` and `best_of` on the CPU are exact and take 15 ms a row.
+| Rows | Best 20 | Best 64 | Best 65 | Best 128 |
+| ---: | ---: | ---: | ---: | ---: |
+| 1 | 0.038 | 0.073 | 0.079 | 0.143 |
+| 2 | 0.038 | 0.075 | 0.081 | 0.144 |
+| 4 | 0.042 | 0.079 | 0.084 | 0.148 |
+| 8 | 0.058 | 0.094 | 0.100 | 0.163 |
+| 16 | 0.089 | 0.125 | 0.131 | 0.194 |
+
+The two runs differ by at most 0.001 ms. So a request with the largest top_k costs 0.11 ms a pass more than one with 20, and the best 20 keep the time they had before the change.
+
+`Settings::kept` returns `None` for top_k 0, which means the whole vocabulary, and above 128. No request reaches either. For them `encode_scores` and `best_of` on the CPU are exact and take 15 ms a row. Splash takes any top_k on the device, and 0, -1 or a number past the vocabulary as no limit (`docs/api.md:364-369` and `runtime/ops/Sampling.cpp:21-26` at `4250b866`). In LWIE that needs a wider limit in the SDK and a selection of its own.
