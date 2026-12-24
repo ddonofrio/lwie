@@ -12,4 +12,4 @@ The [reference](../../benchmarks/results/qwen4-splash-baseline/reference.md) tha
 
 Two new tests cover the relative mark and the option. The capture, its repeat and the comparisons ran on the Mac.
 
-The review of PR 71 added two limits to the report: the mark is uncertain by about one point, because the texts differ among themselves, and it is stricter than a mark over the positions that can differ. It also offered a hypothesis for the 4%: near ties that any small change flips. The FP32 model of issue #48 then scored about the same against both routes, which fits it. Its captured layers differ from Splash's by an amount still under study.
+The review of PR 71 added two limits to the report: the mark is uncertain by about one point, because the texts differ among themselves, and it is stricter than a mark over the positions that can differ. It also offered a hypothesis for the 4%: near ties that any small change flips. The FP32 model of issue #48 then scored about the same against both routes, which fits it. Changes of rounding size inside that model move it as far as Splash is from it.
