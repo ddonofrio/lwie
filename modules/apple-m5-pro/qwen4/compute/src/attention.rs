@@ -313,7 +313,8 @@ mod device {
         };
         match macros.iter().find(|(name, _)| *name == size) {
             Some((_, simds)) => build(*simds),
-            None => build(32).or_else(|_| build(16)).or_else(|_| build(8)),
+            // The first error says why, also when the source does not compile.
+            None => build(32).or_else(|first| build(16).or_else(|_| build(8)).map_err(|_| first)),
         }
     }
 
@@ -347,6 +348,11 @@ mod device {
                 keep: exact.pipeline("lwie_attention_keep", 32)?,
                 queries: value("QUERIES").unwrap_or(1) as usize,
             })
+        }
+
+        /// Threads in a group of `attend`.
+        pub fn threads(&self) -> usize {
+            self.attend.threads()
         }
 
         /// Stores the keys and values of the rows, and writes `Step::queries`.

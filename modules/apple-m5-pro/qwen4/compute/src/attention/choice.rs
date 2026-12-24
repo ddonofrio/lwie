@@ -114,6 +114,11 @@ impl Choice {
         })
     }
 
+    /// Threads in a group of `select` and in one of `attend`.
+    pub fn threads(&self) -> [usize; 2] {
+        [self.select.threads(), self.attend.threads()]
+    }
+
     /// Makes room for the scores of the rows. It grows by whole extents.
     pub fn prepare(&mut self, device: &Device, seen: Seen<'_>) -> io::Result<()> {
         let extent = EXTENT_TOKENS as usize / POOL as usize;
