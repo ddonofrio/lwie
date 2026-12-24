@@ -69,8 +69,8 @@ mod tests {
 
     #[test]
     fn chunks_are_few_and_even() {
-        assert_eq!(chunks(5, 2048), [0..5]);
-        assert_eq!(chunks(2048, 2048), [0..2048]);
+        assert_eq!(chunks(5, 2048).as_slice(), std::slice::from_ref(&(0..5)));
+        assert_eq!(chunks(2048, 2048).as_slice(), std::slice::from_ref(&(0..2048)));
         // Two chunks of about the same size, and not one row alone.
         assert_eq!(chunks(2049, 2048), [0..1088, 1088..2049]);
         for (rows, width) in [(1, 64), (64, 64), (65, 64), (8191, 2048), (100_000, 2048), (4097, 1024)] {

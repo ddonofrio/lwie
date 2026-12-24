@@ -84,7 +84,7 @@ pub struct Choice {
     scores: Option<Buffer>,
     /// Places for the scores of a row.
     stride: usize,
-    lists: Buffer,
+    lists: View,
 }
 
 impl Choice {
@@ -108,7 +108,7 @@ impl Choice {
             run: 32 * scorers,
             scores: None,
             stride: 0,
-            lists: device.buffer(PROMPT_ROWS * LIST * size_of::<u16>())?,
+            lists: device.buffer(PROMPT_ROWS * LIST * size_of::<u16>())?.whole(),
         })
     }
 
@@ -125,6 +125,16 @@ impl Choice {
         }
         self.stride = stride;
         Ok(())
+    }
+
+    /// Gives the memory of the scores back until the next `prepare`.
+    pub fn release(&mut self) {
+        (self.scores, self.stride) = (None, 0);
+    }
+
+    /// `LIST` places for each row, which `select` fills.
+    pub(crate) fn lists(&self) -> &View {
+        &self.lists
     }
 
     /// Bytes of the scores and the lists.
@@ -165,7 +175,7 @@ impl Choice {
     /// Lists the blocks of each row from its scores.
     pub fn select(&self, command: &mut Command, seen: Seen<'_>) {
         command.dispatch(
-            &self.select, &[&self.scores().whole(), &self.lists.whole()], &self.constants(0, seen), seen.count(),
+            &self.select, &[&self.scores().whole(), &self.lists], &self.constants(0, seen), seen.count(),
         );
     }
 
@@ -179,7 +189,7 @@ impl Choice {
         assert!(products.queries.length() >= count * QUERY_WIDTH * FLOAT);
         command.dispatch(
             &self.attend,
-            &[&cache.addresses.whole(), queries, products.queries, output, &self.lists.whole()],
+            &[&cache.addresses.whole(), queries, products.queries, output, &self.lists],
             &constants(block, rows), count * HEADS as usize / self.queries,
         );
     }
@@ -196,7 +206,7 @@ impl Choice {
         };
         let blocks = ((first + depth + 1) / POOL) as usize;
         // SAFETY: the caller keeps writers away.
-        unsafe { self.lists.whole().read(row * LIST, blocks.min(BUDGET) + 1) }
+        unsafe { self.lists.read(row * LIST, blocks.min(BUDGET) + 1) }
     }
 
     fn scores(&self) -> &Buffer {

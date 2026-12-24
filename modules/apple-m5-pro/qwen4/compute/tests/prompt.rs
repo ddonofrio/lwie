@@ -28,7 +28,7 @@ const LIMIT: f64 = 2e-2;
 const MARGIN: f32 = 0.01;
 /// Chunks of 64 rows in groups of two, so a prompt has three and two groups.
 const OPTIONS: Options =
-    Options { width: 64, group: 2, sets: 4, rooms: 2, ahead_from: 100, borrow: false, window: 100, attend_all: false };
+    Options { width: 64, group: 2, sets: 4, rooms: 2, ahead_from: 100, borrow: false, window: 100 };
 
 fn text() -> Vec<u32> {
     // Some n-grams come twice.
@@ -197,4 +197,37 @@ fn a_prompt_leaves_what_plain_steps_leave() {
     assert!(own.prompt(&mut session, &[VOCABULARY], &OPTIONS).is_err());
     assert!(own.prompt(&mut session, &text, &Options { width: 100, ..OPTIONS }).is_err());
     assert_eq!(session.tokens(), 0);
+}
+
+/// Past 2,051 tokens each row chooses 512 blocks of four. The rows before and after
+/// that point share a chunk, and a second prompt starts among the rows that choose.
+#[test]
+fn rows_past_the_attended_tokens_equal_the_reference() {
+    const TOKENS: usize = 2200;
+    const FIRST: usize = 2060;
+    const FROM: usize = 2000;
+    let device = Device::open().unwrap();
+    if device.name() != HARDWARE {
+        println!("{} has no matrix units, so no prompt pass", device.name());
+        return;
+    }
+    let text: Vec<u32> = (0..TOKENS as u64).map(|i| (i * i * 37 % u64::from(VOCABULARY)) as u32).collect();
+    let small = Small::new(&text);
+    let reference = small.reference();
+    let run = reference.run(&text, KeyValues::Int8Bf16, &CAPTURES).unwrap();
+    let clear = clear(&reference, &text);
+    let mut own = engine(&device, &small);
+    let mut session = own.session().unwrap();
+    let mut found = Vec::new();
+    let wide = Options { width: 512, ..OPTIONS };
+    own.score_prompt(&mut session, &text[..FIRST], &wide, FROM, &mut |_, hidden, _| found.extend_from_slice(hidden)).unwrap();
+    own.score_prompt(&mut session, &text[FIRST..], &OPTIONS, 0, &mut |_, hidden, _| found.extend_from_slice(hidden)).unwrap();
+    let mut report = Report::default();
+    for (name, rows) in [("rows that see every token", FROM..2051), ("rows that choose", 2051..FIRST), ("a second prompt", FIRST..TOKENS)] {
+        let marks = &clear[rows.clone()];
+        let part = &found[(rows.start - FROM) * WIDTH..(rows.end - FROM) * WIDTH];
+        report.compare_rounded(name, LIMIT, &marked(&run.hidden[rows.start * WIDTH..rows.end * WIDTH], marks), &marked(part, marks));
+    }
+    println!("{report}");
+    assert!(report.passed(), "{report}");
 }

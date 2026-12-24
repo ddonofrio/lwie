@@ -88,6 +88,8 @@ enum Mix {
         keys: Matrix,
         values: Matrix,
         index_keys: Matrix,
+        /// With its norm. Only rows that choose among blocks of tokens read them.
+        index_queries: (Matrix, View),
         norms: [View; 3],
         output: Matrix,
     },
@@ -209,7 +211,7 @@ impl Engine {
             arranged.extend([layer.mixer_mix.down, layer.mixer_mix.up, layer.expert_mix.down, layer.expert_mix.up]);
             match &layer.mixer {
                 Mixer::Recurrent(own) => arranged.extend([own.qkv_gate, own.beta_alpha, own.output]),
-                Mixer::Attention(own) => arranged.extend([own.q, own.k, own.v, own.indexer_k, own.output]),
+                Mixer::Attention(own) => arranged.extend([own.q, own.k, own.v, own.indexer_q, own.indexer_k, own.output]),
             }
         }
         arranged.extend([trunk.output_mix.down, trunk.output_mix.up, trunk.output]);
@@ -466,6 +468,7 @@ impl Kernels {
                     keys: matrix(own.k)?,
                     values: matrix(own.v)?,
                     index_keys: matrix(own.indexer_k)?,
+                    index_queries: (matrix(own.indexer_q)?, weights.view(own.indexer_q_norm)?.clone()),
                     norms: [weights.view(own.q_norm)?.clone(), weights.view(own.k_norm)?.clone(), weights.view(own.indexer_k_norm)?.clone()],
                     output: matrix(own.output)?,
                 },
@@ -593,7 +596,7 @@ impl Kernels {
                 self.recurrent(encoder.command(), plan.step, &plan.session.memory, *index, weights);
                 (Part::RecurrentProducts, Part::Recurrent, output)
             }
-            Mix::Attention { index, queries, keys, values, index_keys, norms, output } => {
+            Mix::Attention { index, queries, keys, values, index_keys, norms, output, .. } => {
                 let span = |first: usize, width: usize| work.projected.part(first * FLOAT, width * FLOAT);
                 let rows = [span(0, QUERY_WIDTH)?, span(QUERY_WIDTH, KEY_WIDTH)?, span(QUERY_WIDTH + KEY_WIDTH, KEY_WIDTH)?];
                 let cache = &plan.session.cache;

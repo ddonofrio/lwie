@@ -37,14 +37,11 @@ pub struct Options {
     pub borrow: bool,
     /// Tokens at the end of the prompt whose captured rows `Prompt::window` has.
     pub window: usize,
-    /// Reads past 2,051 tokens and lets each row attend to all of them. The model
-    /// chooses among them there, so this serves measurements only.
-    pub attend_all: bool,
 }
 
 impl Default for Options {
     fn default() -> Self {
-        Self { width: 2048, group: 4, sets: 4, rooms: 3, ahead_from: 512, borrow: true, window: 2048, attend_all: false }
+        Self { width: 2048, group: 4, sets: 4, rooms: 3, ahead_from: 512, borrow: true, window: 2048 }
     }
 }
 
