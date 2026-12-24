@@ -12,12 +12,14 @@ See [development](DEVELOPMENT.md) for the checks. This private Rust package hold
 - [The memory plan](src/memory.rs) divides the [memory ceiling](#memory-plan) among the parts of the engine.
 - [The placement of the dense weights](src/dense.rs) and [the reads of the files](src/files.rs) decide what goes to device memory, and bring it there.
 - [The comparison](src/check.rs) gives the error of a kernel against the scalar result, for the [stage check](DEVELOPMENT.md#check-a-kernel-on-the-real-model).
+- [The draft's folder and weights](src/draft/mod.rs) read a DFlash2 draft and round its matrices to 4 bits. The [draft note](../draft.md) explains it.
 - [The head bounds](src/head.rs) are an offline study of [the output head](../head.md): which rows can be among the 20 best tokens.
 
 ## On Apple silicon
 
 - [The device layer](src/metal/mod.rs) owns the device, its buffers, the compiled kernels and the commands. [The bridge](src/metal/bridge.m) holds its Metal calls.
 - [The model](src/model.rs) loads the dense weights and keeps them with their plan.
+- [The draft](src/draft/run.rs) guesses the next seven tokens and gives the odds of 16 candidates for each.
 - [The embedding](src/embedding.rs) is the first kernel: it copies the row of each token into the four streams.
 
 ## Memory plan
@@ -27,7 +29,7 @@ The plan is a pure function of the ceiling, the reserve for an image model, the 
 | Part | Bytes | Source |
 | --- | ---: | --- |
 | Dense weights, in the formats of the file | 2,463,085,056 | The shapes that the binder checks, plus less than 1 MB of alignment |
-| Draft | 406,208,512 | What Splash plans for its own |
+| Draft | 406,208,512 | What Splash plans for its own. A load of the module takes the size of the folder it finds instead, 439,367,424 bytes for five layers, or none |
 | Recurrent state, histories and the rows of a cycle | 169,672,704 | What Splash plans for one request |
 | N-gram row cache | 208,683,008 | Splash's size |
 | Pipelines, command memory, the host process, and experts and rows on their way from the SSD | 500,000,000 | Placeholder until [QWEN4-30](../../../../.agents/investigations/qwen4-30.md) measures it |

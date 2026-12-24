@@ -7,6 +7,7 @@ This module is in development and generates no text yet. It loads the dense weig
 - [Compute library](compute/README.md) · Reader, binder, memory plan, device layer, scalar decoders and the [scalar reference](compute/REFERENCE.md) of the trunk and the prediction block
 - [Expert routing](routing.md) · How to measure what a store with fewer slots than experts reads
 - [The output head](head.md) · How Splash selects the best tokens, and the bounds under study
+- [The draft](draft.md) · The DFlash2 kernels that guess seven tokens in one run
 - [Native module](plugin/README.md) · Entry point for the SDK
 - [The prompt Splash feeds the model](prompt.md) · Template, reasoning, stop tokens and tokenizer, with [reference prompts](fixtures/prompts.json)
 - [The prediction block against DFlash2](prediction-block.md) · What a guess of each draft costs. Their acceptance is not measured yet
