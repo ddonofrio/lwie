@@ -39,7 +39,7 @@ struct Variant {
     var gateUpGroups: Int { inner / 32 * (macros["PIECES"] ?? 1) / simds }
     var downGroups: Int { width / 32 / simds }
     /// Both products in one dispatch.
-    var chained: Bool { macros["CHAINED"] == 1 }
+    var chained: Bool { (macros["CHAINED"] ?? 0) > 0 }
     /// The largest error, over the root mean square of the scalar result.
     var limit: Double {
         guard bf16 else { return 1e-5 }
@@ -94,6 +94,14 @@ func variants() -> [Variant] {
         for shared in [0, 1] {
             result.append(Variant(name: "\(name)-walk-chained" + (shared == 1 ? "-shared" : ""), layout: layout,
                                   macros: chained.merging(["METHOD": 1, "SHARED": shared]) { $1 }))
+        }
+    }
+    // The same without a copy of the hidden rows, in threadgroups of two or four SIMD groups.
+    for (layout, name) in layouts.enumerated() where name == "columns" || name == "tiles" {
+        for (pieces, from) in [(2, 1), (4, 1), (4, 3)] where name == "tiles" || from == 1 {
+            result.append(Variant(name: "\(name)-walk-chained-loaded-split\(pieces)\(from == 1 ? "" : "-from3")-shared", layout: layout,
+                                  macros: joined.merging(["CHAINED": 2, "PIECES": pieces, "SIMDS": pieces, "METHOD": 1,
+                                                          "SHARED": 1, "NIBBLE_FROM": from]) { $1 }))
         }
     }
     // One choice changed at a time, on the file's order.

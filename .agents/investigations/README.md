@@ -115,7 +115,7 @@ Entries dated before 23 December 2026 were backfilled from the repository at `ea
 | [QWEN4-21](qwen4-21.md) | Does one dispatch for all experts of a block beat one for each? | Confirmed | Routed experts of Qwen4-35B-A3B, isolated kernels |
 | [QWEN4-22](qwen4-22.md) | Do 4-bit weights read by the matrix units make the down product faster? | Confirmed | Routed experts of Qwen4-35B-A3B, isolated kernels |
 | [QWEN4-23](qwen4-23.md) | Do smaller SIMD groups and the longest experts first shorten the waits of a block? | Confirmed | Routed and shared experts of Qwen4-35B-A3B, isolated kernels |
-| [QWEN4-24](qwen4-24.md) | Does one dispatch for both products of an expert remove a wait? | Rejected | Routed and shared experts of Qwen4-35B-A3B, isolated kernels |
+| [QWEN4-24](qwen4-24.md) | Does one dispatch for both products of an expert remove a wait? | Open | Routed and shared experts of Qwen4-35B-A3B, isolated kernels |
 | [QWEN4-25](qwen4-25.md) | What do missing experts cost a step, beside SSD reads? | Confirmed | Routed and shared experts of Qwen4-35B-A3B, isolated kernels |
 | [QWEN4-26](qwen4-26.md) | Is the expert pass faster than Splash's in one program? | Rejected | Routed and shared experts of Qwen4-35B-A3B, isolated kernels |
 | [QWEN4-27](qwen4-27.md) | What do waits between dependent dispatches cost? | Rejected | Routed and shared experts of Qwen4-35B-A3B, isolated kernels |

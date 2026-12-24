@@ -60,6 +60,7 @@ With `nibbles` and `tiles`, every method reads down in another way: the matrix u
 | `walk-split4` | The same, with `walk` in place of `rows` for one and two rows |
 | `from2`, `from3` | Tiles below that many rows compute down with `rows` and not with the matrix units |
 | `chained` | Both products in one dispatch. Down waits for the hidden rows of its own expert only |
+| `chained-loaded` | `chained` without the copy of the hidden rows. The lanes load them, so the matrix units take every weight of down from registers. Not measured yet |
 | `direct` | The matrix units read the int8 codes of the shared expert from the file's blocks |
 | `shared` | With the shared expert. With pieces, `nibbles` and `tiles` then compute down as `from3` does |
 
@@ -240,6 +241,10 @@ swiftc -O tests/expert_pass_metal.swift -o "$OUT/expert_pass"
   --only tiles-walk-split4 --cases same-1,step-8 | tee "$OUT/time-large.txt"
 "$OUT/expert_pass" beside src/expert_pass.metal "$OUT/fixture" "$MODEL" | tee "$OUT/beside.txt"
 "$OUT/expert_pass" compare src/expert_pass.metal "$OUT/fixture" SPLASH/build/splash.metallib | tee "$OUT/compare.txt"
+LOADED=columns-walk-chained-loaded-split2-shared,columns-walk-chained-loaded-split4-shared
+LOADED=$LOADED,tiles-walk-chained-loaded-split2-shared,tiles-walk-chained-loaded-split4-shared
+LOADED=$LOADED,tiles-walk-chained-loaded-split4-from3-shared,tiles-walk-split4-from1-shared,tiles-walk-split4-shared
+"$OUT/expert_pass" compare src/expert_pass.metal "$OUT/fixture" SPLASH/build/splash.metallib --only "$LOADED" | tee "$OUT/compare-loaded.txt"
 ```
 
 Each layout named takes a store of 1,536 experts, 2.6 GB. The last line uses one store of 6,000, 10.2 GB, close to the size that the engine will hold. The raw logs of 2026-12-24 stay on the maintainer's Mac, in `.build/qwen4-expert-evidence`. Swap did not grow in any run.
