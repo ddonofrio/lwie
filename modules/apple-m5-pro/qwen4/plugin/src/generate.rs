@@ -67,7 +67,7 @@ mod device {
     use compute::gguf::Directory;
     use compute::memory::Plan;
     use compute::model::Model;
-    use compute::output::sampler;
+    use compute::output::{sampler, MOST_KEPT};
     use compute::speculation::{read_prompt, DFlash, Draws, Guesser, Joined, Nothing, Seeded};
     use lwie_module_api::Result;
     use serde_json::{json, Value};
@@ -156,6 +156,8 @@ mod device {
             min_p: sampling.min_p,
         };
         settings.validate()?;
+        // A top_k above this reads the scores of the whole vocabulary for each row.
+        engine.set_keep(settings.kept().unwrap_or(MOST_KEPT))?;
         let device = engine.device().clone();
         let start = Instant::now();
         let mut session = engine.session()?;

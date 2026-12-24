@@ -27,4 +27,14 @@ python3 benchmarks/tools/routes.py compare program.jsonl sdk.jsonl http.jsonl
 
 The third line needs a running `lwied` with the model. Only one route can hold the model at a time, so eject it before the next one. `compare` fails at the first token that differs and prints the rates.
 
+## Check that a seed repeats a reply
+
+[The program](../../../../sdk/examples/repeat.rs) states the rule of [issue #93](https://github.com/ddonofrio/lwie/issues/93): a request with a seed gives the same tokens in a fresh process, after a hundred other requests, and after long replies of another kind of text have filled the expert store. It covers code and prose, sampled and at temperature 0. It starts itself once for each fresh process, so it loads the model five times, and ends with an error at the first case that differs.
+
+```sh
+cargo run --release --locked -p lwie --example repeat -- MODEL 256 > repeat.jsonl
+```
+
+The lines hold the experts that the traffic in between had to read. A run in which they are zero has not moved the store and proves less. The last two lines are the control: another seed has to give another sampled reply.
+
 The SDK compares the `hardware` value with the device before it probes a file.
