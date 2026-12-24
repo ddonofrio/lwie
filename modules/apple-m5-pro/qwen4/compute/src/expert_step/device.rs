@@ -44,7 +44,9 @@ pub enum Conversion {
     /// The device multiplies with the bytes as the file has them, and rearranges
     /// them beside the products of down.
     Later,
-    /// The threadgroups that waited for the expert, before their products.
+    /// The threadgroups that waited for the expert, before their products. The
+    /// outputs of a row then have the same bits whether its experts were in the
+    /// store or not.
     First,
     /// The threads that read it. With `Spin` only.
     Host(Convert),
@@ -57,9 +59,7 @@ pub enum Chaining {
     Never,
     /// Those that miss no expert. The route decides.
     Resident,
-    /// All. With `Conversion::First` the outputs of a row have the same bits whether
-    /// its experts were in the store or not. The other pairs of options round them
-    /// in another way when one was missing, except `Never` with `First`.
+    /// All.
     Always,
 }
 
@@ -82,6 +82,13 @@ pub struct Options {
     /// A copy of all slots, one after another, which the passes read in place of
     /// the store. For measurements without misses only.
     pub one_buffer: Option<View>,
+}
+
+impl Options {
+    /// Whether blocks that miss experts take two passes that round as the chained one.
+    fn rounds_alike(&self) -> bool {
+        self.chaining == Chaining::Resident && matches!(self.conversion, Conversion::First)
+    }
 }
 
 impl Default for Options {
@@ -287,6 +294,8 @@ pub struct ExpertStep {
 fn compile(device: &Device, system: bool, options: &Options, rows: usize, chained: bool) -> io::Result<Library> {
     // Other chips lack the matrix units, and registers then do every product.
     let units = device.name() == HARDWARE;
+    // The arithmetic of the chained kernels, whichever way a block takes.
+    let alike = chained || options.rounds_alike();
     let macros = [
         ("ROWS", rows as i64),
         ("SYSTEM", system.into()),
@@ -301,13 +310,13 @@ fn compile(device: &Device, system: bool, options: &Options, rows: usize, chaine
         ("LAYOUT", 4),
         ("METHOD", 1),
         ("LOCAL_TABLE", 1),
-        ("PIECES", if chained { 2 } else { 4 }),
-        ("SIMDS", if chained { 2 } else { 4 }),
+        ("PIECES", if alike { 2 } else { 4 }),
+        ("SIMDS", if alike { 2 } else { 4 }),
         ("CHAINED", if chained { 2 } else { 0 }),
-        ("STAGED", chained.into()),
-        ("ROW_ONCE", chained.into()),
+        ("STAGED", alike.into()),
+        ("ROW_ONCE", alike.into()),
         ("MATRIX_FROM", if units { 3 } else { 9 }),
-        ("NIBBLE_FROM", if chained { 1 } else if !units { 9 } else if rows == 1 { 2 } else { 1 }),
+        ("NIBBLE_FROM", if alike { 0 } else if !units { 9 } else if rows == 1 { 2 } else { 1 }),
     ];
     device.library(&format!("{SLOTS_SOURCE}{PASS_SOURCE}{SOURCE}"), &macros)
 }
@@ -327,9 +336,10 @@ impl Kernels {
             missing: library.pipeline("lwie_expert_step_missing", CHAINED_THREADS)?,
         })).transpose()?;
         let route = libraries.iter().map(|library| library.pipeline("lwie_expert_route", THREADS)).collect::<io::Result<_>>()?;
+        let threads = if options.rounds_alike() { CHAINED_THREADS } else { THREADS };
         let passes = |library: &Library| io::Result::Ok(Passes {
-            gate_up: library.pipeline("lwie_expert_step_in", THREADS)?,
-            down: library.pipeline("lwie_expert_step_out", THREADS)?,
+            gate_up: library.pipeline("lwie_expert_step_in", threads)?,
+            down: library.pipeline("lwie_expert_step_out", threads)?,
         });
         let apart = if options.joined {
             None

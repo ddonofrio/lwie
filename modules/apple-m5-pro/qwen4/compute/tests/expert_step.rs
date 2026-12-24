@@ -268,7 +268,7 @@ fn the_step_agrees_with_the_reference_and_survives_a_failed_read() {
                 let (again, streams) = bench.run(&mut step, &mut store, case, mechanism).unwrap();
                 assert_eq!((again.reads, again.waits), (0, 0), "{label}");
                 bench.check(&step, &BLOCKS, case, &streams, &label);
-                if matches!(options.conversion, Conversion::First) && options.chaining != Chaining::Resident {
+                if matches!(options.conversion, Conversion::First) {
                     assert!(before == bits(case, &streams), "{label}: other bits once the store has the experts");
                 }
                 let (_, streams) = bench.pass(&mut step, &mut store, case, mechanism, false).unwrap();
@@ -297,7 +297,7 @@ fn the_step_agrees_with_the_reference_and_survives_a_failed_read() {
                     bench.check(&step, &BLOCKS, case, &streams, &format!("{label}, again with {mechanism:?}"));
                     // The first of them reads what the lost pass did not keep.
                     let found = bits(case, &streams);
-                    assert!(chaining == Chaining::Resident || *before.get_or_insert(found.clone()) == found, "{label}: other bits");
+                    assert!(*before.get_or_insert(found.clone()) == found, "{label}: other bits");
                 }
             }
         }
