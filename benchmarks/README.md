@@ -2,11 +2,13 @@
 
 Use [the module research method](../modules/research.md) to define a testable hypothesis and its falsifier, and record it in the [investigation journal](../.agents/investigations/README.md) before the first run. The external runner owns ordering, clocks, validation and reporting. An adapter measures the engine. Read the [development guide](DEVELOPMENT.md) before changing the protocol.
 
-## Measured v0.0.1 results
+## Measured results
 
 The [results index](results/README.md) links the measured studies and their evidence.
 
-[OmniCoder-9B Q8_0 on Apple M5 Pro](results/omnicoder-m5-pro-v2/README.md) compares loaded LWIE SDK requests with stock llama.cpp. Read the [report](results/omnicoder-m5-pro-v2/report.md) for individual and capacity-matched parallel measurements, MTP acceptance and revision history. The [method](results/omnicoder-m5-pro-v2/method.md) explains the separate first and reset visits and the interpretation of replicated and single-round values. The [reproduction guide](results/omnicoder-m5-pro-v2/reproduce.md) links the figures to their source records and checksums.
+[OmniCoder-9B Q8_0 on LWIE 0.5.0-alpha](results/omnicoder-m5-pro-v3/README.md) is the current study. Its [report](results/omnicoder-m5-pro-v3/report.md) compares loaded LWIE SDK requests on Apple M5 Pro with the published stock llama.cpp values and with v0.0.1, and states how the machine changed between both studies.
+
+[The v0.0.1 study](results/omnicoder-m5-pro-v2/README.md) measured both engines in the same rounds. Read the [report](results/omnicoder-m5-pro-v2/report.md) for individual and capacity-matched parallel measurements, MTP acceptance and revision history. The [method](results/omnicoder-m5-pro-v2/method.md) explains the separate first and reset visits and the interpretation of replicated and single-round values. The [reproduction guide](results/omnicoder-m5-pro-v2/reproduce.md) links the figures to their source records and checksums.
 
 ## Reproduce the supplied example
 
