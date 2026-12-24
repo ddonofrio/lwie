@@ -23,7 +23,7 @@ fn stored(shape: Shape, rows: usize) -> Vec<Choice> {
         let kinds = [(false, false, rows <= 4), (true, false, rows >= 2), (true, true, rows >= 2)];
         for (matrix, direct, _) in kinds.into_iter().filter(|kind| kind.2) {
             let choice = Choice { matrix, direct, rounded: true, spread, ..Choice::lanes(simds, parts) };
-            if choice.valid(shape) && choice.fits(rows) {
+            if choice.valid(shape) && choice.fits(shape, rows) {
                 all.push(choice);
             }
         }

@@ -5,7 +5,7 @@
 //! output back, and the scale of each stream. `up` gives the mixed row.
 
 use crate::decode::Format;
-use crate::dense_product::{operands, row_class, Choice, Shape, MOST_ROWS, SOURCE as PRODUCTS};
+use crate::dense_product::{operands, row_class, Choice, Decode, Shape, MOST_ROWS, SOURCE as PRODUCTS};
 use crate::qwen4::{MIX_RANK, STREAMS, STREAM_WIDTH};
 
 /// The most memory that the threads of a group share.
@@ -39,7 +39,11 @@ impl Half {
             (Self::Up, 2) => Choice::lanes(8, 1),
             (Self::Up, _) => {
                 let shape = Shape { format: Format::Q6_K, inputs: MIX_RANK as usize, outputs: STREAM_WIDTH as usize };
-                Choice { decode: operands(shape, rows, false).decode, ..Choice::units(8, 2) }
+                // The kernel of a mix multiplies weights and not codes.
+                match operands(shape, rows, false).decode {
+                    Decode::Late => Choice::units(8, 2),
+                    decode => Choice { decode, ..Choice::units(8, 2) },
+                }
             }
         }
     }
@@ -55,7 +59,7 @@ impl Half {
     /// Whether a kernel for up to `rows` rows can compute so. A rounded `Up` stores
     /// the mixed row in BF16.
     pub fn valid(self, choice: Choice, norm: Norm, shape: Shape, rows: usize) -> bool {
-        let common = choice.tiles && !choice.direct && !choice.blocks && choice.ahead <= 1 && matches!(shape.format, Format::Q8_0 | Format::Q6_K)
+        let common = choice.tiles && !choice.direct && !choice.blocks && choice.decode != Decode::Late && choice.ahead <= 1 && matches!(shape.format, Format::Q8_0 | Format::Q6_K)
             && (1..=MOST_ROWS).contains(&rows);
         let float = size_of::<f32>();
         // The sums of the parts, by row.

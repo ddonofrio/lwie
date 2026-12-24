@@ -18,7 +18,7 @@ pub fn run(bench: &mut Bench<'_>, families: Vec<Family>, projections: Vec<usize>
         let mut own = choices(*shape);
         own.retain(|choice| choice.tiles && !choice.rounded);
         own.extend([two, four].into_iter().filter(|choice| !own.contains(choice)).collect::<Vec<_>>());
-        own.retain(|choice| choice.fits(ROWS));
+        own.retain(|choice| choice.fits(*shape, ROWS));
         let mut wanted: Vec<_> = own.iter().map(|&choice| (*shape, choice, ROWS)).collect();
         wanted.push((*shape, four, row_class(ROWS)));
         bench.compile(&wanted)?;
@@ -31,7 +31,7 @@ pub fn run(bench: &mut Bench<'_>, families: Vec<Family>, projections: Vec<usize>
         fastest.sort_by(|a, b| a.0.total_cmp(&b.0));
 
         // New rounds, so that the choice from the screen does not favour its winner.
-        let mut last: Vec<_> = [two, four].into_iter().filter(|choice| choice.fits(ROWS)).collect();
+        let mut last: Vec<_> = [two, four].into_iter().filter(|choice| choice.fits(*shape, ROWS)).collect();
         for matrix in [false, true] {
             last.extend(fastest.iter().map(|(_, choice)| *choice).filter(|choice| choice.matrix == matrix).take(KEPT));
         }

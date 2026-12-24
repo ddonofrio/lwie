@@ -454,12 +454,12 @@ pub fn main() -> Result<(), Box<dyn Error>> {
             let start = Instant::now();
             let wanted: Vec<_> = PASSES.iter()
                 .flat_map(|&rows| choices.iter().map(move |&choice| (*shape, choice, rows)).chain([(*shape, Choice::new(*shape, rows), rows)]))
-                .filter(|(_, choice, rows)| choice.fits(*rows))
+                .filter(|(shape, choice, rows)| choice.fits(*shape, *rows))
                 .collect();
             bench.compile(&wanted)?;
             println!("# {} compiled in {:.1} s", name(*shape), start.elapsed().as_secs_f64());
             for rows in PASSES {
-                let arms: Vec<_> = [Arm::Best, Arm::Again, Arm::Read].into_iter().chain(choices.iter().copied().filter(|choice| choice.fits(rows)).map(Arm::Own)).collect();
+                let arms: Vec<_> = [Arm::Best, Arm::Again, Arm::Read].into_iter().chain(choices.iter().copied().filter(|choice| choice.fits(*shape, rows)).map(Arm::Own)).collect();
                 let times = bench.rounds(set, &arms, rows, chain, rounds.unwrap_or(if chain { 4 } else { 2 }))?;
                 print(&name(*shape), bench.bytes(set), rows, chain, &arms, times);
             }
@@ -493,7 +493,7 @@ pub fn main() -> Result<(), Box<dyn Error>> {
             let own = [(4, 4, false), (8, 8, true), (8, 16, true)]
                 .into_iter()
                 .flat_map(|(simds, parts, spread)| [0, 2].map(|ahead| Choice { ahead, ..lanes(simds, parts, spread) }))
-                .filter(|choice| choice.fits(rows));
+                .filter(|choice| choice.fits(head, rows));
             for choice in own {
                 bench.compile(&[(head, choice, rows)])?;
                 arms.push(Arm::Own(choice));

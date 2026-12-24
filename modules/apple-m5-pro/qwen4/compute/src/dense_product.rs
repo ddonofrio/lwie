@@ -72,7 +72,7 @@ pub struct Choice {
     /// next run while it multiplies this one, 3 four at a time with the rows in
     /// threadgroup memory.
     pub ahead: u8,
-    /// Whether the matrix units multiply tiles of 8 rows. With `direct` only.
+    /// Whether the matrix units multiply tiles of 8 rows. With `direct` or `Decode::Late`.
     pub short: bool,
     /// Whether a part takes 256 inputs at a time.
     pub blocks: bool,
@@ -95,6 +95,9 @@ pub enum Decode {
     Alone,
     /// Multiplies bytes that it does not decode. For measurements only.
     Skipped,
+    /// Multiplies the codes themselves, as int8, and applies the scales to the sums.
+    /// The weights then do not round.
+    Late,
 }
 
 impl Decode {
@@ -107,6 +110,7 @@ impl Decode {
             Self::Half => "-half",
             Self::Alone => "-decode-only",
             Self::Skipped => "-undecoded",
+            Self::Late => "-late",
         }
     }
 }
@@ -116,7 +120,7 @@ impl Decode {
 pub struct Operands {
     pub decode: Decode,
     pub blocks: bool,
-    /// These two only over rows stored in BF16.
+    /// Only over rows stored in BF16.
     pub direct: bool,
     pub short: bool,
 }
@@ -148,16 +152,16 @@ impl Choice {
     /// up to `rows` rows. Registers stay as they are.
     pub fn with(self, operands: Operands, shape: Shape, rows: usize) -> Self {
         let changes: [fn(&mut Self, Operands); 4] = [
-            |choice, to| choice.decode = to.decode,
-            |choice, to| choice.blocks = to.blocks,
             |choice, to| choice.direct = to.direct,
+            |choice, to| choice.blocks = to.blocks,
+            |choice, to| choice.decode = to.decode,
             |choice, to| choice.short = to.short,
         ];
         let mut choice = self;
         for change in changes {
             let mut next = choice;
             change(&mut next, operands);
-            if next.valid(shape) && next.fits(rows) {
+            if next.valid(shape) && next.fits(shape, rows) {
                 choice = next;
             }
         }
@@ -240,11 +244,23 @@ impl Choice {
     }
 
     /// Whether the sums of the parts fit the 32 KiB of a threadgroup.
-    pub fn fits(&self, rows: usize) -> bool {
+    pub fn fits(&self, shape: Shape, rows: usize) -> bool {
         let sums = if self.parts == 1 { 0 } else { self.simds * 32 * rows * size_of::<f32>() };
         // Rows of 2,048 inputs, and the sums of a kernel for Q5_K.
         let held = if self.ahead == 3 { rows * (8 << 10) + rows * 256 } else { 0 };
-        sums + held <= 32 << 10 && (!self.short || rows <= 8)
+        // What `Late` prepares for the units: codes, scales and minimums, and rows. And
+        // the sums of the rows, which a minimum multiplies.
+        let late = if self.decode == Decode::Late {
+            let columns = match shape.format {
+                Format::Q8_0 => 256,
+                _ => 2048 + 512,
+            };
+            let tile = if self.short { 8 } else { MOST_ROWS };
+            self.simds * (columns + if self.direct { 0 } else { tile * 128 }) + if shape.format == Format::Q5_K { rows * 256 } else { 0 }
+        } else {
+            0
+        };
+        sums + held + late <= 32 << 10 && (!self.short || rows <= 8)
     }
 
     /// Outputs that a threadgroup computes.
@@ -258,11 +274,13 @@ impl Choice {
             && shape.inputs.is_multiple_of(256) && self.parts <= shape.inputs / 64
             && (!self.matrix || self.parts <= self.simds)
             && (!self.direct || self.matrix && self.rounded)
-            && (!self.short || self.direct)
+            && (!self.short || self.direct || self.decode == Decode::Late)
             && (!self.blocks || (shape.inputs / 256).is_multiple_of(self.parts))
             && (!self.blocks && self.decode == Decode::Centred
                 || self.matrix && self.tiles && !matches!(shape.format, Format::F32 | Format::BF16))
             && (shape.format != Format::Q8_0 || !matches!(self.decode, Decode::Offset | Decode::Unpacked))
+            // The units read whole tiles of 32 columns.
+            && (self.decode != Decode::Late || shape.outputs.is_multiple_of(32))
             && (self.ahead == 0 || self.ahead <= 3 && (self.ahead < 3 || shape.inputs <= 2048) && self.tiles && !self.matrix && !matches!(shape.format, Format::F32 | Format::BF16))
             && arrange::supported(shape.format)
             && (self.tiles || !matches!(shape.format, Format::Q5_K | Format::Q6_K))
@@ -365,7 +383,7 @@ mod device {
     impl Kernel {
         /// For passes of up to `rows` rows. With `add`, the outputs go into the streams.
         pub fn new(device: &Device, shape: Shape, choice: Choice, rows: usize, add: bool) -> io::Result<Self> {
-            if !choice.valid(shape) || !(1..=MOST_ROWS).contains(&rows) || !choice.fits(rows) {
+            if !choice.valid(shape) || !(1..=MOST_ROWS).contains(&rows) || !choice.fits(shape, rows) {
                 return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("{choice:?} does not multiply {shape:?} by {rows} rows")));
             }
             let library = device.library(SOURCE, &choice.macros(shape.format, rows, add))?;
@@ -387,7 +405,7 @@ mod device {
                 matrix.arranged().is_none_or(|arranged| arranged == self.choice.tiles),
                 "A kernel got a matrix of {shape:?} in an order that it does not read: is `prepare` missing?"
             );
-            let read = if self.choice.short { 8 } else if self.choice.direct { MOST_ROWS } else { rows };
+            let read = if !self.choice.direct { rows } else if self.choice.short { 8 } else { MOST_ROWS };
             input.check(read, shape.inputs, if self.choice.rounded { 2 } else { 4 });
             assert_eq!(self.add, weights.is_some(), "Only a kernel that adds takes stream weights");
             let streams = STREAMS as usize;
