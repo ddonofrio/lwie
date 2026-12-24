@@ -131,4 +131,5 @@ Entries dated before 23 December 2026 were backfilled from the repository at `ea
 | [QWEN4-38](qwen4-38.md) | Do the head, the best 20 and the sampler fit in the time Splash's head takes? | Open | Qwen4-35B-A3B UD-IQ4_XS, isolated kernels |
 | [QWEN4-40](qwen4-40.md) | What does a checked row cost in a pass of Qwen4? | Open | Qwen4-35B-A3B UD-IQ4_XS on Apple M5 Pro, passes of 1 to 16 rows |
 | [QWEN4-39](qwen4-39.md) | Does the plain step give Splash's predictions, and in what time? | Open | Qwen4-35B-A3B UD-IQ4_XS on Apple M5 Pro, one token a pass |
+| [QWEN4-58](qwen4-58.md) | Does the residency set on the queue delay every command? | Open | Qwen4-35B-A3B on Apple M5 Pro, commands of a plain step |
 | [QWEN4-36](qwen4-36.md) | Can the device run the expert step without waiting for the host? | Confirmed | Expert step of Qwen4-35B-A3B, 40 blocks as a chain |

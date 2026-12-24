@@ -151,6 +151,7 @@ cargo run --release --locked --example plain_step -- MODEL-00001-of-00002.gguf s
 cargo run --release --locked --example plain_step -- MODEL-00001-of-00002.gguf generate prompts.txt 200 --seed 1
 cargo run --release --locked --example plain_step -- MODEL-00001-of-00002.gguf time sequences.txt > step.tsv
 cargo run --release --locked --example plain_step -- MODEL-00001-of-00002.gguf waits sequences.txt > waits.tsv
+cargo run --release --locked --example plain_step -- MODEL-00001-of-00002.gguf handoffs sequences.txt > handoffs.tsv
 ```
 
 `score` writes a folder for [the fidelity protocol](../../../../benchmarks/qwen4-fidelity.md). The prompts are those of `texts.json`. With `--against` it compares the captured rows and the row of the head with the folder that [the reference](REFERENCE.md#records) wrote for the same sequences with `--key-values int8`. It prints the median and the largest error of each text, the token of the largest, and the first token above 5%. An error that jumps from one block to the next marks a wrong kernel. Without `--seed`, `generate` takes the best token each time.
@@ -181,6 +182,21 @@ With `--passes` and `--choices`, `score` replays the passes that a generation re
 `one` and `again` are the same form, so their difference is the noise. Judge `early` by `total`, because it moves the wait for the n-gram rows, which `device` does not hold. A line that begins with `#` gives the dispatches of a step, or the time of a part when each runs in a command of its own. The parts add up to more than a step.
 
 `waits` shows what the barriers cost. After each step of the case `repeated` that missed no expert it runs the dispatches of that step again, with the experts that the step chose. `whole` has every barrier, and `whole-free` has none, so its outputs are wrong and only its time counts. The difference is the time in which cores wait for the end of a dispatch. `without-passes` leaves out the products of the experts, and `passes` runs only them. So `whole` less `without-passes` is what they take inside a step, to set beside `passes`. Compare `whole` with the step itself in the first line: they should agree.
+
+`handoffs` shows what passes between two commands. The `host` arms serve every block from the host, and the `usual` ones run the default form. In the `named` arms the queue has no residency set, and every command names the buffers that kernels reach by address. The arms take turns from reading to reading, in both orders. `first` is the first command of a step, `served` those that wait for the host, and `behind` those that the host commits right after another. A line that begins with `#` has the memory after the reading. The other columns are medians in milliseconds, and `total` and `empty` also have their means:
+
+| Column | Content |
+| --- | --- |
+| `of a step` | Commands of this kind in a step |
+| `empty` | The device had no command |
+| `commit` | From the end of the command before until the host committed this one, negative if it was early |
+| `queue`, `schedule` | From the commit until Metal began to schedule it, and that work |
+| `start` | From the later of that and the end of the command before, until the device began |
+| `runs` | On the device |
+
+The arms ending in `8-rows` go on with passes of eight tokens. At the end come the first steps after a pause of 1 second and of `--pause` seconds, 60 by default. Memory that nothing keeps resident would show there.
+
+`--slots` holds fewer experts, for any of these programs.
 
 ## Time the verify pass
 
