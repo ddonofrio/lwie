@@ -1,6 +1,6 @@
 # QWEN4-48 · Store the recurrent state in some passes only
 
-**Status.** Open · **Stage.** Prototype · **Scope.** Recurrent blocks of Qwen4-35B-A3B on Apple M5 Pro, isolated kernel, 1 to 16 rows · **Opened.** 2026-12-24
+**Status.** Confirmed · **Stage.** Prototype · **Scope.** Recurrent blocks of Qwen4-35B-A3B on Apple M5 Pro, isolated kernel, 1 to 16 rows · **Opened.** 2026-12-24
 
 ## Reason
 
@@ -56,7 +56,20 @@ At one row a pass that does not store takes as little as 0.30 ms against 0.53, s
 Going back over the waiting rows ties with the registers at one row and wins at 2, 4 and 8.
 
 The best number rises with the longest path of the pass: 4 at one row, 6 at two, 8 at four, 12 at eight. In each of those the pass stores when more than about four rows wait for it. That is the same rule at every size, so the plan now counts the rows that wait before a pass instead of those that could wait after it.
+- 2026-12-24 · The rule that counts the rows that wait before a pass, at `8f15fa0`. Mean less that of storing in every pass, two runs:
+
+| Rows, kept rows | 2 | 3 | 4 | 5 | 6 | 8 |
+| --- | --- | --- | --- | --- | --- | --- |
+| 1, 1 | -0.063, -0.067 | -0.062, -0.062 | -0.066, -0.069 | -0.055, -0.060 | -0.048, -0.059 | -0.038, -0.043 |
+| 2, 2 | -0.042, -0.042 | -0.042, -0.044 | -0.048, -0.047 | -0.050, -0.047 | -0.032, -0.036 | -0.027, -0.022 |
+| 4, 2 | -0.045, -0.042 | -0.046, -0.040 | -0.051, -0.047 | -0.048, -0.047 | -0.039, -0.033 | -0.024, -0.024 |
+| 8, 3 | -0.001, +0.005 | -0.045, -0.039 | -0.043, -0.042 | -0.046, -0.037 | -0.030, -0.021 | -0.031, -0.031 |
+| 8 in a tree, 3 | -0.001, -0.008 | -0.034, -0.035 | -0.038, -0.041 | -0.039, -0.038 | -0.016, -0.024 | -0.021, -0.021 |
+| 16, 4 | -0.013, +0.007 | +0.003, 0.000 | -0.015, +0.011 | -0.007, 0.000 | -0.005, +0.004 | -0.009, +0.007 |
+| 16 in a tree, 4 | +0.003, -0.001 | +0.005, +0.001 | -0.013, -0.026 | -0.019, -0.024 | -0.018, -0.026 | +0.025, +0.013 |
+
+Four has the lowest mean, or is within 0.007 ms of it, in every shape but the chain of 16, where the arms do not differ by more than the two runs. It is the default. Five is as good within the noise.
 
 ## Next step
 
-Time that rule with 2, 3, 4, 5, 6 and 8 rows against storing in every pass. The number with the lowest mean goes in, one for all sizes unless they differ by more than the two runs do.
+None here. The real mix of rows and kept rows comes with the speculation loop, which can time the default against storing in every pass.

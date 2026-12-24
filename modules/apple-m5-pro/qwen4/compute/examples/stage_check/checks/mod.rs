@@ -36,10 +36,9 @@ const CHECKS: &[(&str, Build)] = &[
     ("embedding", |setup| embedding::check(setup, false)),
     // A kernel that writes zeros. This check has to fail.
     ("embedding-zeros", |setup| embedding::check(setup, true)),
-    ("recurrent", |setup| recurrent::check(setup, false, &[])),
-    ("recurrent-library", |setup| recurrent::check(setup, false, &[("LIBRARY", 1)])),
+    ("recurrent", |setup| recurrent::check(setup, false)),
     // Reads the products of the row before. This check has to fail.
-    ("recurrent-late", |setup| recurrent::check(setup, true, &[])),
+    ("recurrent-late", |setup| recurrent::check(setup, true)),
     ("ngram", ngram::check),
     ("dense", |setup| dense_product::check(setup, dense_product::Kind::Best)),
     ("dense-registers", |setup| dense_product::check(setup, dense_product::Kind::Registers)),

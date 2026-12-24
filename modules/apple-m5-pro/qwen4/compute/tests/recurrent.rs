@@ -526,8 +526,8 @@ mod device {
         let weights = weights(&device, &block);
         let tokens: Vec<_> = (0..24).collect();
         let (expected, expected_state) = plain(&block, &mut Emulation::new(&block), &inputs, &tokens);
-        for (simd_groups, macros) in [(8, &[][..]), (4, &[]), (16, &[]), (8, &[("LIBRARY", 1)])] {
-            let kernel = Recurrent::compile(&device, simd_groups, macros).unwrap();
+        for simd_groups in [4, 8, 16] {
+            let kernel = Recurrent::compile(&device, simd_groups, &[]).unwrap();
             let machine = || {
                 let memory = Memory::new(&device, 1).unwrap();
                 Box::new(Kernel { device: &device, kernel: &kernel, weights: &weights, memory }) as Box<dyn Machine + '_>

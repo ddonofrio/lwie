@@ -115,4 +115,4 @@ Entries dated before 23 December 2026 were backfilled from the repository at `ea
 | [QWEN4-33](qwen4-33.md) | Can one read and one write of the recurrent state serve all the rows of a tree? | Open | Qwen4-35B-A3B, isolated kernel, 1 to 16 rows |
 | [QWEN4-37](qwen4-37.md) | Do the n-gram rows arrive before the pass that needs them, and how large a cache do they need? | Confirmed | Qwen4-35B-A3B UD-IQ4_XS, n-gram stage on Apple M5 Pro |
 | [QWEN4-38](qwen4-38.md) | Do the head, the best 20 and the sampler fit in the time Splash's head takes? | Open | Qwen4-35B-A3B UD-IQ4_XS, isolated kernels |
-| [QWEN4-48](qwen4-48.md) | Does writing the recurrent state in some passes only save time? | Open | Qwen4-35B-A3B, isolated kernel, 1 to 16 rows |
+| [QWEN4-48](qwen4-48.md) | Does writing the recurrent state in some passes only save time? | Confirmed | Qwen4-35B-A3B, isolated kernel, 1 to 16 rows |
