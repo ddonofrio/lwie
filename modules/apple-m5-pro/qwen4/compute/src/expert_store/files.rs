@@ -34,7 +34,7 @@ pub type Place = [usize; 3];
 /// Takes the index of an expert that has arrived.
 pub type Arrived = Box<dyn Fn(usize) + Send + Sync>;
 
-/// How a request is divided. QWEN4-35 compares the defaults with others.
+/// How a request is divided. The defaults won the comparison of QWEN4-35.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Reading {
     /// Threads beside the one that asks.
@@ -44,9 +44,9 @@ pub struct Reading {
 }
 
 impl Default for Reading {
-    /// Pieces of 512 KiB, as Splash reads its experts (`ExpertStore.cpp:44`).
+    /// A piece takes a whole span. More threads gain nothing, and fewer lose from two experts on.
     fn default() -> Self {
-        Self { threads: 8, piece: 512 << 10 }
+        Self { threads: 8, piece: 1024 << 10 }
     }
 }
 

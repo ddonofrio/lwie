@@ -95,7 +95,7 @@ fn reply_of(
     let best = read_prompt(device, engine, &mut session, &mut guesser, prompt).unwrap();
     let text = [prompt, &[first.unwrap_or(best[0].id)]].concat();
     // Rows are cheap, so a cycle takes as many as the tree has.
-    let costs = Costs { row: 1e-6, rate: 0.1, sizes: [0.0; SIZES.len()] };
+    let costs = Costs::line(1e-6, 0.1);
     let reply = Reply { shape, costs, repeatable: true, tokens: COUNT - 1, stops: Vec::new() };
     let mut joined = Joined::new(device, engine, &mut session, guesser, sampler).unwrap();
     joined.record();
