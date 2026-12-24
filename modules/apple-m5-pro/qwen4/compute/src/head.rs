@@ -30,6 +30,8 @@ const CODE_BITS: u32 = 6;
 /// `dot` over 2,048 values rounds a product and at most 144 sums on the way of
 /// each term, so its error is below 145 · 2^-24 of the product of both norms,
 /// 8.7e-6. This margin covers the score, the estimate and the f64 work of a bound.
+/// It belongs to the 16 lanes of `dot`, so another order of sums needs its own. It
+/// is relative, and leaves out products below the normal range of f32.
 const ROUNDING: f64 = 2e-5;
 
 fn invalid(message: &'static str) -> io::Error {
@@ -507,9 +509,11 @@ impl Scores {
 
     /// The rows that can be among the best when the exact scores of `seeds` are
     /// known. The lowest of those scores is the cutoff. A row that reaches it
-    /// stays, because a tie can go to its lower ID. All the seeds stay.
+    /// stays, because a tie can go to its lower ID. All the seeds stay. A repeated
+    /// seed would set the cutoff too high, so it is refused.
     pub fn survivors(&self, scheme: usize, position: usize, seeds: &[u32]) -> Vec<u32> {
         let exact = &self.exact[position];
+        assert!(seeds.iter().enumerate().all(|(at, seed)| !seeds[..at].contains(seed)), "a seed is repeated");
         let cutoff = seeds.iter().map(|&row| exact[row as usize]).fold(f32::INFINITY, f32::min);
         // Fewer seeds than the selection keeps give no cutoff.
         let cutoff = if seeds.len() < BEST.min(exact.len()) { f32::NEG_INFINITY } else { cutoff };

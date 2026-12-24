@@ -42,6 +42,8 @@ Write a weight as `scale · (code - 32)`, with one scale for each 16 weights. Le
 
 The last scheme uses the fact that the hidden rows of a model can share a few strong directions. The bound multiplies norms, so a strong direction in `x` loosens it for every row. A stored product along that direction replaces its part of the bound with its value. The directions come from other text than the measured one. With `k` at 0 this scheme reads no code at all.
 
+The file keeps only the two high bits of a code apart from the others. Every other split needs the head stored in planes when it loads, in place of the file's layout, as Qwen3.5 does with its Q8_0 head.
+
 A row that survives reads the bytes that the first pass left. A split into planes without directions therefore reads at most 1% more than full scoring, even when nothing is pruned. Stored products and norms are extra bytes, so in the worst case the other schemes add them to the whole head.
 
 | Scheme | First pass, bytes for each row | Share of the head | Memory beside the head |
@@ -63,7 +65,7 @@ These are the least that each scheme can read. The rows that survive come on top
 
 The schemes also work one after another. A row that survives two high bits can read a third or a fourth one next, get a tighter bound, and read its last bits only if it survives again. The planes hold each bit once, so a chain repeats no code byte. Each scheme of a chain adds its own stored norms.
 
-[The tool](compute/src/head.rs) computes the bounds in f32 and f64 with a margin for rounding, so they hold for the f32 score of the [scalar reference](compute/REFERENCE.md). [Its tests](compute/tests/head.rs) compare each scheme with full scoring.
+[The tool](compute/src/head.rs) computes the bounds in f32 and f64 with a margin for rounding, so they hold for the f32 score of the [scalar reference](compute/REFERENCE.md). The margin counts the roundings of the reference's 16 partial sums. A kernel with another order of sums needs its own margin, and it has to score the surviving rows with the arithmetic of its full scoring to keep the same f32. [Its tests](compute/tests/head.rs) compare each scheme with full scoring.
 
 ## Measure on the real head
 

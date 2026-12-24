@@ -196,6 +196,46 @@ fn the_scale_bound_is_tight_at_both_ends_of_the_codes() {
     }
 }
 
+/// With every code at the end that its input asks for, the score is the bound of
+/// the scales before rounding. Rounding then puts some scores above the real sum,
+/// and only the margin covers them.
+#[test]
+fn the_margin_covers_scores_that_round_up() {
+    let mut random = Random(17);
+    let mut above = 0;
+    for _ in 0..20 {
+        let hidden: Vec<f32> = (0..2048).map(|_| random.value()).collect();
+        let mut packed = vec![0; 8 * 210];
+        for (block, hidden) in packed.as_chunks_mut::<210>().0.iter_mut().zip(hidden.as_chunks::<256>().0) {
+            for (i, _) in hidden.iter().enumerate().filter(|(_, value)| **value > 0.0) {
+                let (half, run, l) = (i / 128, i / 32 % 4, i % 32);
+                block[64 * half + 32 * (run % 2) + l] |= 15 << (4 * (run / 2));
+                block[128 + 32 * half + l] |= 3 << (2 * run);
+            }
+            block[192..208].iter_mut().for_each(|multiplier| *multiplier = (random.next() % 127 + 1) as u8);
+            block[208..].copy_from_slice(&0x1555_u16.to_le_bytes());
+        }
+        let full = full_score(&decoded(&packed), &hidden);
+        let head = Head::new(packed, 2048).unwrap();
+        let none = Directions::none(2048);
+        let scheme = Prepared::new(&head, Scheme::Scales, &none).unwrap();
+        let scores = Scores::new(&head, &[scheme], &hidden).unwrap();
+        let (exact, upper) = (scores.exact[0][0], scores.bounds[0][0][0].upper);
+        assert!(upper >= exact && f64::from(upper) < full * 1.0001, "{upper} {exact} {full}");
+        above += usize::from(f64::from(exact) > full * (1.0 + 1e-7));
+    }
+    assert!(above > 0, "no score rounds up past the real sum");
+}
+
+#[test]
+#[should_panic(expected = "a seed is repeated")]
+fn a_repeated_seed_is_refused() {
+    let head = Head::new(packed(&mut Random(5)), WIDTH).unwrap();
+    let none = Directions::none(WIDTH);
+    let scheme = Prepared::new(&head, Scheme::Scales, &none).unwrap();
+    Scores::new(&head, &[scheme], &[1.0; WIDTH]).unwrap().survivors(0, 0, &[3; BEST]);
+}
+
 #[test]
 fn direction_products_are_rounded_within_the_bound() {
     let mut random = Random(13);
