@@ -39,7 +39,7 @@ When a load misses an expert, no running command may use the store: neither the 
 
 A read that fails leaves its expert absent, and the next load that uses it reads it again.
 
-**Reads.** An expert is one span in each of three tensors of the first file. Each span is widened to whole pages, because an uncached read goes straight to memory only then. The defaults, 8 threads beside the caller and pieces of 512 KiB, wait for a [paired measurement](../../../.agents/investigations/qwen4-35.md).
+**Reads.** An expert is one span in each of three tensors of the first file. Each span is widened to whole pages, because an uncached read goes straight to memory only then. A piece of 1 MiB takes a whole span, and 8 threads help the caller. That reads 5% to 6% faster than pieces of 512 KiB, which is how Splash divides an expert ([QWEN4-35](../../../.agents/investigations/qwen4-35.md)).
 
 **First fill.** `fill` gives every slot an expert, as many of each block. They leave before any expert that has been used. It takes 2.3 s for 8,866 experts on the Mac mini. It takes 112 MB more while it runs, which the empty [room of the image model](compute/README.md#memory-plan) covers. The staging memory of `serve` stays, 14 MB.
 
