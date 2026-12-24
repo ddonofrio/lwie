@@ -39,6 +39,9 @@ impl Module for TestModel {
         for &id in ids {
             emit.token(id, b"ok");
         }
+        if r["whole"] == true {
+            return Ok(r.clone());
+        }
         Ok(r["generation"].clone())
     }
 }
@@ -215,6 +218,24 @@ fn embeddings_need_a_capable_resident_and_arrive_exact_and_in_order() {
     assert!(e.embed(&request, &[], &mut |_, _| false).is_err());
     // Generation still runs on the same resident afterwards.
     assert!(e.run(&json!({}), &[1], &mut |_, _| true).is_ok());
+}
+
+#[test]
+fn a_module_learns_whether_the_seed_was_chosen() {
+    let mut e = engine();
+    e.load("a.gguf", &json!({})).unwrap();
+    let mut seeded = |overrides: Value| {
+        let request = json!({"whole":true,"seeded":"ignored","overrides":overrides});
+        e.run(&request, &[], &mut |_, _| true).unwrap()["seeded"].clone()
+    };
+    assert_eq!(seeded(json!({})), false);
+    assert_eq!(seeded(json!({"temperature":0.5})), false);
+    // The profile's own value counts when a client asks for it.
+    assert_eq!(seeded(json!({"seed":0})), true);
+    e.set(&json!({"seed":7})).unwrap();
+    let request = json!({"whole":true});
+    let seen = e.run(&request, &[], &mut |_, _| true).unwrap();
+    assert_eq!(seen["seeded"], true);
 }
 
 /// The profile joins the bundled ones when its module generates.

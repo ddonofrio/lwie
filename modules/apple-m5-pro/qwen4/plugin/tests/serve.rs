@@ -146,7 +146,7 @@ fn a_chat_reaches_the_engine_with_the_launch_settings() {
     assert_eq!(result["cached_tokens"], 0);
     assert_eq!(result["speculation"]["passes"], 10);
     assert!(result.get("tool_calls").is_none());
-    let (prompt, sampling, budget) = &bench.engine.seen[0];
+    let (prompt, sampling, _) = &bench.engine.seen[0];
     assert_eq!(prompt.len(), 24);
     let launch = Sampling {
         temperature: 1.0,
@@ -154,8 +154,14 @@ fn a_chat_reaches_the_engine_with_the_launch_settings() {
         top_p: 0.95,
         min_p: 0.0,
         seed: 0,
+        repeatable: false,
     };
     assert_eq!(*sampling, launch);
+    let mut chosen = chat(json!({}));
+    chosen["seeded"] = json!(true);
+    bench.run(&chosen);
+    assert!(bench.engine.seen[1].1.repeatable);
+    let budget = &bench.engine.seen[0].2;
     // Without a limit of its own a reply may use all the context, as in the launch.
     assert_eq!(*budget, 4096 - 24 + 1);
 }

@@ -16,7 +16,11 @@ pub struct Sampling {
     pub top_k: usize,
     pub top_p: f64,
     pub min_p: f64,
+    /// Seeds the draws of every reply.
     pub seed: u64,
+    /// Someone chose the seed, so the same request has to give the same reply. Without
+    /// that the engine may follow its own timings.
+    pub repeatable: bool,
 }
 
 impl Sampling {
@@ -53,6 +57,7 @@ impl Sampling {
             top_p: number("top_p")?,
             min_p: number("min_p")?,
             seed: count("seed")?,
+            repeatable: request["seeded"] == true,
         })
     }
 }

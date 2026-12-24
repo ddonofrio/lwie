@@ -67,6 +67,9 @@ impl Resident {
         req["module"] = select(config, "module");
         req["generation"] = select(config, "profile");
         req["template"] = config["template"].clone();
+        // A module can be faster when a reply need not repeat, so it learns whether
+        // someone chose the seed or it is the profile's.
+        req["seeded"] = json!(config["sources"]["seed"] != "profile");
         self.backend.instance.call(&req, ids, emit)
     }
     fn update(&mut self, candidate: Value) -> Result<Value> {

@@ -8,6 +8,7 @@
 - **Penalties are refused.** The issue offers that or a slow path. The launch uses none.
 - **`max_tokens` is the context.** The launch sets no limit, and with high reasoning the 1,024 tokens of the other profiles would often end inside the reasoning.
 - **The profile stays out of the SDK's list** until the module generates, so that a development build keeps refusing the file instead of replacing a working model.
+- **A chosen seed is told apart from the profile's.** The loop of issue #90 needs a fixed choice of rows to repeat a reply, and expects the free choice to be faster. The SDK now says in each request whether someone chose the seed.
 - **Calls are found by their control token**, so a message that only spells `<tool_call>` is no call.
 
 ## Validation and open work
