@@ -33,6 +33,8 @@ struct Arm {
     cut: f64,
     children: usize,
     repeatable: bool,
+    /// Judges sampled guesses by the chances that fit temperature 0.
+    flat: bool,
     /// Checks every row that a tree has.
     wide: bool,
     profiled: bool,
@@ -40,10 +42,13 @@ struct Arm {
 
 impl Arm {
     fn read(name: &str) -> Outcome<Self> {
-        let plain = name.trim_end_matches(['r', 'w', 'p']);
-        let has = |letter| name[plain.len()..].contains(letter);
+        let plain = name.trim_end_matches(['r', 'z', 'w', 'p']);
+        let has = |mark| name[plain.len()..].contains(mark);
         let (cut, children) = plain.split_once('x').ok_or_else(|| format!("{name} is no arm such as 0.95x4"))?;
-        let arm = Self { name: name.into(), cut: cut.parse()?, children: children.parse()?, repeatable: has('r'), wide: has('w'), profiled: has('p') };
+        let arm = Self {
+            name: name.into(), cut: cut.parse()?, children: children.parse()?,
+            repeatable: has('r'), flat: has('z'), wide: has('w'), profiled: has('p'),
+        };
         if !(arm.cut > 0.0 && arm.cut <= 1.0) || arm.children == 0 {
             return Err(format!("{name} needs a cut above 0 and up to 1, and a child").into());
         }
@@ -304,7 +309,7 @@ fn reply(
     let prompted = start.elapsed().as_secs_f64();
 
     let start = Instant::now();
-    let shape = Shape { cut: arm.cut, children: arm.children, ..Shape::new(setting.sampler.temperature) };
+    let shape = Shape { cut: arm.cut, children: arm.children, by_place: !arm.flat, ..Shape::new(setting.sampler.temperature) };
     // Rows that cost nothing are all worth their time.
     let costs = if arm.wide { Costs { row: 0.0, ..setting.costs } } else { setting.costs };
     let asked = Reply {

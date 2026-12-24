@@ -12,4 +12,4 @@
 
 ## Validation and open work
 
-The tests of the record and of the reader run on every machine, and the code type-checks for Apple silicon. No device has run it.
+The tests of the record and of the reader run on every machine, and the code type-checks for Apple silicon. An emulation of Metal on Linux ran the record and the replay on a small made model. No device has run them.

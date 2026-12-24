@@ -92,3 +92,23 @@ fn equal_bits_tell_the_zeros_apart() {
     assert!(!passes(&[1.0], &[]));
     assert!(!passes(&[], &[]));
 }
+
+#[test]
+fn the_best_values_agree_apart_from_ties() {
+    // Errors of 0.01 on both sides, so values within about 0.085 are ties.
+    let expected: Vec<f32> = (0..1000).map(|at| at as f32 / 10.0).collect();
+    let mut found: Vec<f32> = expected.iter().enumerate().map(|(at, value)| value + if at % 2 == 0 { 0.01 } else { -0.01 }).collect();
+    let share = |expected: &[f32], found: &[f32]| lwie_qwen4_metal::check::best_share(1000, 20, expected, found);
+    assert_eq!(share(&expected, &found), 0.0);
+    // One wrong score enters the best ones. The mean of a wide row hides it.
+    found[500] = 99.0;
+    assert!(share(&expected, &found) > 1.0);
+    // Two values that change places are a tie.
+    let mut near = expected.clone();
+    near[979] = near[980] - 0.001;
+    let mut found: Vec<f32> = near.iter().enumerate().map(|(at, value)| value + if at % 2 == 0 { -0.01 } else { 0.01 }).collect();
+    let tie = share(&near, &found);
+    assert!(tie > 0.0 && tie < 1.0, "{tie}");
+    found[3] = f32::NAN;
+    assert_eq!(share(&near, &found), f64::INFINITY);
+}

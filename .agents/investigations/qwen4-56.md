@@ -31,6 +31,7 @@
 ## History
 
 - 2026-12-24 · Opened with the record, the program and the reader.
+- 2026-12-24 · In the emulation of Metal on Linux, on the small made model, the record is whole, and the passes run again give one set of scores whole, repeated and part by part, for each number of rows. The kernels that wait for the host cannot run there. The loop's own test fails there without this change too: passes of several rows do not have the bits of plain steps after a reply. Its cause is open, and so that test was run without that comparison.
 
 ## Next step
 

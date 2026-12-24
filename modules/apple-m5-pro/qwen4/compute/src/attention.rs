@@ -272,6 +272,7 @@ mod device {
         keep: Pipeline,
         /// Query heads in one group of `attend`.
         queries: usize,
+        simds: i64,
     }
 
     impl Kernels {
@@ -288,18 +289,25 @@ mod device {
                 let mut macros: Vec<_> = macros.iter().copied().filter(|(name, _)| *name != "SIMDS").collect();
                 macros.push(("SIMDS", simds));
                 // Only the outputs of `attend` may add in another order.
-                device.library(SOURCE, &macros)?.pipeline("lwie_attention", 32 * simds as usize)
+                device.library(SOURCE, &macros)?.pipeline("lwie_attention", 32 * simds as usize).map(|kernel| (kernel, simds))
+            };
+            let (attend, simds) = match value("SIMDS") {
+                Some(simds) => attend(simds)?,
+                None => attend(32).or_else(|first| attend(16).or_else(|_| attend(8)).map_err(|_| first))?,
             };
             let exact = device.safe_library(SOURCE, macros)?;
             Ok(Self {
                 store: exact.pipeline("lwie_attention_store", 32)?,
-                attend: match value("SIMDS") {
-                    Some(simds) => attend(simds)?,
-                    None => attend(32).or_else(|_| attend(16)).or_else(|_| attend(8))?,
-                },
+                attend,
                 keep: exact.pipeline("lwie_attention_keep", 32)?,
                 queries: value("QUERIES").unwrap_or(1) as usize,
+                simds,
             })
+        }
+
+        /// SIMD groups in one group of the attention.
+        pub fn simds(&self) -> i64 {
+            self.simds
         }
 
         /// Stores the keys and values of the rows, and writes `Step::queries`.

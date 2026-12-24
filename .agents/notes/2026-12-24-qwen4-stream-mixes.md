@@ -8,11 +8,13 @@
 - **The source follows that of the dense products**, so both use the same code for the stored weights and the matrix units.
 - **Two places for the scales.** Every group of the first kernel can compute them, or a few groups once, with the second kernel applying them. Both are built, and the timing decides.
 - **A quad adds the four streams.** In registers each lane multiplies the gates of one stream, so the second half needs no threadgroup memory.
+- **The choices start from the dense products' table.** A group shares at most 32 KiB, so a kernel that also sums squares gets a smaller group at 8 rows or more.
+- **The mixed row can leave in BF16.** The check then gives each value a bound, since a gate can move by more than its sum's size suggests.
 - **A third cut, as Splash makes it.** Splash adds a block's output in the norm of the next mix, so the arm with separate adds would flatter the fused chain.
 
 ## Validation
 
-Tests on every machine cover the choices. Tests on Apple silicon compare both halves with the formulas in f64, and kernels without the norm have to fail. The sources ran as C++ with stand-ins for Metal in both units, over passes of 1, 3 and 16 rows.
+Tests on every machine cover the choices. Tests on Apple silicon compare both halves with the formulas in f64, and kernels without the norm have to fail. The sources ran as C++ with stand-ins for Metal in both units, over passes of 1 to 16 rows and with groups of 2 to 32 SIMD groups.
 
 ## Open work
 
