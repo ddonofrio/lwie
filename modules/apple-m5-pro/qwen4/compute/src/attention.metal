@@ -14,7 +14,7 @@ using namespace metal;
 //   PRECISE  1 takes the exact exponential in `lwie_attention`, and attention.rs
 //            compiles that kernel in safe math
 //   TILE     queries that one group of `lwie_attention_units` computes, 8 or 16.
-//            The kernels then are those of the matrix units: `lwie_attention_store`
+//            attention.rs takes 16, which is never slower. The kernels then are those of the matrix units: `lwie_attention_store`
 //            writes its queries in BF16, one side after the other
 #ifndef ZEROS
 #define ZEROS 0

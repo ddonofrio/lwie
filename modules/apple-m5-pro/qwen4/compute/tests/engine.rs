@@ -85,7 +85,7 @@ mod device {
 
     fn read(engine: &mut Engine, text: &[u32]) -> Rows {
         let Read { rows, repeated, .. } = read_noting(engine, text);
-        assert_eq!(repeated, []);
+        assert_eq!(repeated, Vec::<usize>::new());
         rows
     }
 
