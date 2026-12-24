@@ -1,11 +1,13 @@
 //! The dense part of the blocks as a chain of dispatches.
 
+use lwie_qwen4_metal::decode::Format;
 use lwie_qwen4_metal::dense::Weights;
-use lwie_qwen4_metal::dense_product::{DenseProducts, Rows, Shape, MOST_ROWS};
+use lwie_qwen4_metal::dense_product::{row_class, DenseProducts, Rows, Shape, MOST_ROWS};
 use lwie_qwen4_metal::gguf::Tensor;
-use lwie_qwen4_metal::metal::{Command, Device, Pipeline, View};
+use lwie_qwen4_metal::metal::{Command, Device, Pipeline, Running, View};
 use lwie_qwen4_metal::qwen4::{Mix, Mixer, Trunk, STREAMS, STREAM_WIDTH, WIDTH};
 use lwie_qwen4_metal::stream_mix::{MixWeights, Norm, Scratch, StreamMixes};
+use lwie_qwen4_metal::whole_mix::{Form, WholeMix};
 use std::io;
 
 const PARTS: &str = include_str!("parts.metal");
@@ -32,6 +34,55 @@ pub enum Cut {
     Given,
     /// Adds, norms, activations, gates and products apart.
     Split,
+    /// A mix in one dispatch.
+    Whole(Whole),
+}
+
+/// The forms of a mix in one dispatch.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Whole {
+    /// The dispatch adds the output of the block before and computes the scales.
+    Given,
+    /// The products add into the streams, and each group of the first half computes the scales.
+    Each,
+    /// `Given`, without the early reads of the weights.
+    NoPreload,
+}
+
+impl Whole {
+    const ALL: [Self; 3] = [Self::Given, Self::Each, Self::NoPreload];
+}
+
+/// What a chain runs of its work. Without a piece the results mean nothing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Work {
+    pub mixes: bool,
+    /// The dispatches between the mixes.
+    pub rest: bool,
+    /// Writes the streams again before every mix, as the end of a block does.
+    pub rewrites: bool,
+}
+
+impl Work {
+    pub const ALL: Self = Self { mixes: true, rest: true, rewrites: false };
+}
+
+/// Commits each half of a mix and each piece between two mixes as a command of its own.
+pub struct Split {
+    device: Device,
+    /// Whether each command holds half a mix.
+    pub running: Vec<(bool, Running)>,
+}
+
+impl Split {
+    pub fn new(device: &Device) -> Self {
+        Self { device: device.clone(), running: Vec::new() }
+    }
+
+    fn end(&mut self, command: &mut Command, mix: bool) {
+        let next = self.device.command().expect("Metal gives another command");
+        self.running.push((mix, std::mem::replace(command, next).commit()));
+    }
 }
 
 /// A matrix of the model, ready to bind.
@@ -84,6 +135,8 @@ pub struct Chain {
     once: StreamMixes,
     given: StreamMixes,
     normed: StreamMixes,
+    /// By form, format of the second half and class of rows.
+    wholes: Vec<(Whole, Format, usize, WholeMix)>,
     parts: Parts,
     memory: Memory,
     /// The streams that each pass starts from.
@@ -101,6 +154,10 @@ struct Pass<'a> {
     links: usize,
     /// An output that the next norm adds.
     branch: bool,
+    work: Work,
+    split: Option<&'a mut Split>,
+    /// The dispatches of the commands before this one.
+    ended: usize,
 }
 
 /// What a pass encoded.
@@ -133,6 +190,7 @@ impl Chain {
             })
         }).collect::<io::Result<Vec<_>>>()?;
 
+        let output_mix = MixWeights::new(weights, &trunk.output_mix)?;
         let mut shapes = Vec::new();
         for (layer, block) in trunk.layers.iter().zip(&blocks) {
             let mixes = [&layer.mixer_mix, &layer.expert_mix].into_iter().flat_map(|mix: &Mix<'_>| [mix.down, mix.up]);
@@ -142,13 +200,25 @@ impl Chain {
         }
         shapes.extend([trunk.output_mix.down, trunk.output_mix.up].map(|tensor| (Shape::of(tensor), false)));
 
+        let mut wholes = Vec::new();
+        for whole in Whole::ALL {
+            for mix in [&blocks[0].mixer_mix, &output_mix] {
+                for rows in [1, 2, 4, 8, 16] {
+                    let form = Form { preload: whole != Whole::NoPreload, ..Form::new(whole != Whole::Each, rows) };
+                    let kernel = WholeMix::new(device, form, mix.down_shape, mix.up_shape, rows)?;
+                    wholes.push((whole, mix.up_shape.format, rows, kernel));
+                }
+            }
+        }
+
         let (plain, adds) = (device.library(PARTS, &[])?, device.library(PARTS, &[("ADDS", 1)])?);
         let rows = |values: usize| io::Result::Ok(device.buffer(MOST_ROWS * values * size_of::<f32>())?.whole());
         let wide = STREAM_WIDTH as usize;
         assert_eq!(start.len(), MOST_ROWS * wide);
         Ok(Self {
             blocks,
-            output_mix: MixWeights::new(weights, &trunk.output_mix)?,
+            output_mix,
+            wholes,
             products: DenseProducts::new(device, &shapes)?,
             // The machine is the one that the choices are for.
             mixes: StreamMixes::with(device, |half, norm, rows| half.choice(norm, rows), |_| Norm::Each)?,
@@ -175,7 +245,12 @@ impl Chain {
     /// Encodes the 40 blocks and the output mix. Without `waits` the dispatches
     /// may run at once, and their results mean nothing.
     pub fn encode(&self, command: &mut Command, cut: Cut, waits: bool, rows: usize) -> Count {
-        let mut pass = Pass { chain: self, command, cut, waits, rows, dispatches: 0, links: 0, branch: false };
+        self.encode_work(command, cut, waits, rows, Work::ALL, None)
+    }
+
+    /// `encode` for some of the work, in many commands if there is a `split`.
+    pub fn encode_work(&self, command: &mut Command, cut: Cut, waits: bool, rows: usize, work: Work, split: Option<&mut Split>) -> Count {
+        let mut pass = Pass { chain: self, command, cut, waits, rows, dispatches: 0, links: 0, branch: false, work, split, ended: 0 };
         for block in &self.blocks {
             pass.block(block);
         }
@@ -213,6 +288,17 @@ impl<'a> Pass<'a> {
         }
     }
 
+    /// Ends a command, if the pass has more than one.
+    fn end(&mut self, mix: bool) {
+        if self.dispatches == self.ended {
+            return;
+        }
+        if let Some(split) = &mut self.split {
+            split.end(self.command, mix);
+            self.ended = self.dispatches;
+        }
+    }
+
     fn part(&mut self, pipeline: &Pipeline, views: &[&View], constants: &[u32], groups: usize) {
         self.command.dispatch(pipeline, views, constants, groups);
         self.dispatches += 1;
@@ -227,13 +313,24 @@ impl<'a> Pass<'a> {
     fn mix(&mut self, mix: &MixWeights) {
         let (chain, rows) = (self.chain, self.rows);
         let Memory { streams, normed, low_product, gates, mixed, branch, scratch, .. } = &chain.memory;
+        if self.work.rewrites {
+            self.link();
+            self.part(&chain.parts.add, &[streams, branch, &scratch.weights], &[], rows * WIDE / THREADS);
+        }
+        if !self.work.mixes {
+            return;
+        }
+        self.end(false);
         self.link();
         if let Cut::Fused | Cut::Once = self.cut {
             let mixes = if self.cut == Cut::Once { &chain.once } else { &chain.mixes };
             mixes.encode_down(self.command, mix, streams, scratch, rows);
-            self.link_after_product();
+            self.dispatches += 1;
+            self.end(true);
+            self.link();
             mixes.encode_up(self.command, mix, streams, scratch, mixed, rows);
             self.dispatches += 1;
+            self.end(true);
             return;
         }
         if self.cut == Cut::Given {
@@ -243,6 +340,14 @@ impl<'a> Pass<'a> {
             chain.given.encode_down(self.command, mix, streams, scratch, rows);
             self.link_after_product();
             chain.given.encode_up(self.command, mix, streams, scratch, mixed, rows);
+            self.dispatches += 1;
+            return;
+        }
+        if let Cut::Whole(whole) = self.cut {
+            let added = std::mem::take(&mut self.branch).then_some(branch);
+            let own = (whole, mix.up_shape.format, row_class(rows));
+            let (.., kernel) = chain.wholes.iter().find(|(form, format, rows, _)| (*form, *format, *rows) == own).expect("every form is compiled");
+            kernel.encode(self.command, mix, [streams, mixed], added, scratch, rows);
             self.dispatches += 1;
             return;
         }
@@ -279,14 +384,14 @@ impl<'a> Pass<'a> {
         let chain = self.chain;
         let Memory { streams, branch, scratch, .. } = &chain.memory;
         self.link();
-        if let Cut::Fused | Cut::Once = self.cut {
+        if let Cut::Fused | Cut::Once | Cut::Whole(Whole::Each) = self.cut {
             let input = Rows { view: input, stride: matrix.shape.inputs };
             chain.products.encode_add(self.command, matrix.shape, &matrix.view, input, streams, &scratch.weights, self.rows);
             self.dispatches += 1;
             return;
         }
         self.product(matrix, input, branch);
-        if let Cut::Splash | Cut::Given = self.cut {
+        if let Cut::Splash | Cut::Given | Cut::Whole(_) = self.cut {
             self.branch = true;
             return;
         }
@@ -309,6 +414,10 @@ impl<'a> Pass<'a> {
         let shared_outputs = [span(shared, 0, &block.shared_in[0]), span(shared, self.rows * 512, &block.shared_in[1])];
 
         self.mix(&block.mixer_mix);
+        if !self.work.rest {
+            self.mix(&block.expert_mix);
+            return;
+        }
         self.link();
         for (matrix, output) in block.mixer_in.iter().zip(&mixer_outputs) {
             self.product(matrix, mixed, output);

@@ -39,6 +39,26 @@ A link is a wait for what came before. Products that do not depend on each other
 
 **The cost of a further row**, which [issue #130](https://github.com/ddonofrio/lwie/issues/130) asks for, has a mode of its own, `rows`: the 80 mixes of the blocks at 1, 2, 4, 8 and 16 rows, all in turn in each round. Read in the code, no group of the mixes works through the rows alone: in both kernels the lanes of every group share the arithmetic of every row. What grows with the rows without need is the reading of the streams for the scales in `each`. `shared` is `once` with the choices of `each`, so the two differ only in where the scales are computed, and their bits have to be equal.
 
+**`whole` is the second round.** One token through the 40 blocks needs 318 MB of the mixes' weights, about 1.0 ms at the memory's stated bandwidth, and the 80 mixes take 1.85 ms. With 159 waits at the average cost of a wait in this chain, 3.8 µs, the waits are about 0.6 ms of the 0.8 between them. *An estimate.* So `whole` runs a mix in [one dispatch](../../modules/apple-m5-pro/qwen4/compute/src/whole_mix.metal), whose groups wait for each other by polling:
+
+| Arm | Stages in the dispatch | Links |
+| --- | --- | ---: |
+| `whole` | The scales with the add of the last output, the first half, the second half | 330 |
+| `whole-each` | The two halves. Every group of the first computes the scales, and the products add into the streams | 330 |
+| `whole-no-preload` | As `whole`, but the groups of the second half wait before they read their weights | 330 |
+
+The prediction: `whole` takes at least 0.2 ms less than the better of `each` and `given` over the 80 mixes at one row. If `whole-no-preload` is level with `whole`, the early reads go. If no form wins at a number of rows, the halves stay there. The mode `whole` compares group sizes, and `chain` puts the three forms beside the others.
+
+**`place` looks for 0.6 ms.** In the pass of [issue #88](https://github.com/ddonofrio/lwie/issues/88), timed by parts, the mixes take 2.43 ms at one row, 2.95 at 4 and 3.12 at 8, 0.6 to 0.7 more than the 80 mixes alone. Three causes are possible:
+
+| Cause | What would show it |
+| --- | --- |
+| The timing. The engine gives each half a command of its own, 162 in all, and 0.6 ms is 3.7 µs for each | The mixes alone take as much more in such commands, and the chain less the same chain without mixes does not |
+| The streams. In a pass the dispatch before has just written them, and alone nothing writes them | The mixes take more after a dispatch that rewrites the streams, beyond the time of that dispatch |
+| The neighbours: caches and page tables that hold their matrices, and their tails | Only the chain less the same without mixes takes more |
+
+The 0.6 ms hardly changes with the rows, which speaks for the first. The sum of all parts of a pass, only 0.2 to 0.3 ms above the whole pass, speaks against it.
+
 **Left out.** The routed experts, the recurrent step, the attention and the index. Copies of the rows that they read and write stand in for the recurrent step and the attention. The activation between the shared expert's products belongs to the kernel of the experts, so no arm runs it.
 
 ## Evidence
@@ -47,7 +67,7 @@ A link is a wait for what came before. Products that do not depend on each other
 - Tests: [the two halves against the formulas](../../modules/apple-m5-pro/qwen4/compute/tests/stream_mix.rs), and [the check on rows of the real model](../../modules/apple-m5-pro/qwen4/compute/examples/stage_check/checks/stream_mix.rs)
 - [The timing program](../../modules/apple-m5-pro/qwen4/compute/examples/block_chain/chain.rs) and [the parts that only the other cuts run](../../modules/apple-m5-pro/qwen4/compute/examples/block_chain/parts.metal)
 - **Checks on the Mac mini.** The device tests and the four modes of the stage check pass on the real model, and the kernels without the norm fail.
-- **Missing.** The arm `given`.
+- **Missing.** The arms `given`, `whole`, `whole-each` and `whole-no-preload`.
 
 ### Times of the mixes
 
@@ -98,7 +118,8 @@ The dense part of the 40 blocks:
 - 2026-12-24 · The test of the matrix units failed in a second emulator, with a largest error of 5.7e-2 of the root mean square against a limit of 5e-2. The limit was wrong, not the kernel. A model in f64 that only rounds the rows to BF16 and the weights to FP16 gives the same 5.6e-2 at 8 rows and 5.7e-2 at 11 and 16. There a gate's sum of 0.88 comes from terms whose sizes add up to 167, so rounding moves it by 0.20. Each value now has its own bound: its gates may move by 1/16, a chosen figure. Rounding alone reaches a third of it. Wrong columns, swapped streams and a lost run still fail. A single wrong gate in a whole pass is seen a little less often than before, 50% against 60%.
 - 2026-12-24 · Added the mode `rows` and the arm `shared`. The second kernel now rounds the activation as the first does, so both places for the scales give the same bits in the emulator. Whether the device's fast math keeps them equal is for its test to show.
 - 2026-12-24 · First runs on the Mac mini. `once` became the default from two rows on. `splash` beat the fused chain, so the arm `given` was added: it adds the output in a small dispatch as `splash` does, but leaves only the scales there and no normed copy of the streams.
+- 2026-12-24 · Added the arms with a mix in one dispatch, before any run. In the emulator they agree with the halves in 6 mixes in a row, also when the groups run from last to first, so that groups leave their parts to others. That emulation found a read of a mark after its next write, now behind a barrier.
 
 ## Next step
 
-Time `given` in the chain. If it or `splash` stays the winner, the last products of the mixers and the experts write a plain row, and the dispatch before the next mix adds it.
+Time `given` and the three forms of `whole` in the chain, and run `place`. If it or `splash` stays the winner, the last products of the mixers and the experts write a plain row, and the dispatch before the next mix adds it.

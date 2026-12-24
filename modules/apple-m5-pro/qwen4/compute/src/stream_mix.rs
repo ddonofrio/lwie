@@ -5,17 +5,18 @@
 //! output back, and the scale of each stream. `up` gives the mixed row.
 
 use crate::decode::Format;
-use crate::dense_product::{row_class, Choice, Shape, MOST_ROWS, SOURCE as PRODUCTS};
+use crate::dense_product::{self, row_class, Choice, Shape, MOST_ROWS};
 use crate::qwen4::{MIX_RANK, STREAMS, STREAM_WIDTH};
 
 /// The most memory that the threads of a group share.
 const GROUP_MEMORY: usize = 32 << 10;
 
-const KERNELS: &str = include_str!("stream_mix.metal");
+/// The functions and the kernels of the halves, which follow those of the products.
+pub const SOURCE: &str = include_str!("stream_mix.metal");
 
 /// The kernels follow the ones of the dense products, whose code they use.
 pub fn source() -> String {
-    format!("{PRODUCTS}\n{KERNELS}")
+    format!("{}\n{SOURCE}", dense_product::SOURCE)
 }
 
 /// The two halves of a mix.

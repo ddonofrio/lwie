@@ -6,6 +6,7 @@ use lwie_qwen4_metal::gguf::Tensor;
 use lwie_qwen4_metal::qwen4::{Mix, Mixer, MIX_RANK, STREAMS, STREAM_WIDTH, WIDTH};
 use lwie_qwen4_metal::reference::{Mixed, Stage};
 use lwie_qwen4_metal::stream_mix::{Half, MixWeights, Norm, Scratch, StreamMixes};
+use lwie_qwen4_metal::whole_mix::{Form, WholeMix};
 use std::collections::BTreeMap;
 use std::io;
 
@@ -34,8 +35,17 @@ pub enum Kind {
     Once,
     /// The choices of the module, with the scales and the add in a dispatch before.
     Given,
+    /// Every mix in one dispatch, with the add as in `Given`.
+    Whole,
     /// Kernels that expect normed streams. This check has to fail.
     Unnormed,
+}
+
+impl Kind {
+    /// Whether a dispatch before the next mix adds the output of a block.
+    fn adds_apart(self) -> bool {
+        matches!(self, Self::Given | Self::Whole)
+    }
 }
 
 /// The comparison with the largest error among the blocks.
@@ -61,6 +71,8 @@ struct Place {
 struct Mixes {
     kind: Kind,
     kernels: StreamMixes,
+    /// For `Kind::Whole`, by the class of the rows. The output mix has its own.
+    wholes: Vec<(usize, bool, WholeMix)>,
     products: DenseProducts,
     scratch: Scratch,
     worst: BTreeMap<(&'static str, usize), Worst>,
@@ -77,15 +89,23 @@ pub fn check(setup: &Setup<'_>, kind: Kind) -> io::Result<Box<dyn Check>> {
         // The choices from four rows on are in the matrix units.
         Kind::Matrix => StreamMixes::with(device, |half, norm, rows| half.choice(norm, rows.max(4)), Norm::of)?,
         Kind::Once => StreamMixes::with(device, |half, norm, rows| half.choice(norm, rows), |_| Norm::Once)?,
-        Kind::Given => StreamMixes::with(device, |half, norm, rows| half.choice(norm, rows), |_| Norm::Given)?,
+        Kind::Given | Kind::Whole => StreamMixes::with(device, |half, norm, rows| half.choice(norm, rows), |_| Norm::Given)?,
         Kind::Unnormed => StreamMixes::with(device, |half, _, _| half.in_registers(), |_| Norm::Before)?,
     };
+    let mut wholes = Vec::new();
+    if kind == Kind::Whole {
+        for (last, mix) in [(false, &trunk.layers[0].mixer_mix), (true, &trunk.output_mix)] {
+            for rows in [1, 2, 4, 8, 16] {
+                wholes.push((rows, last, WholeMix::new(device, Form::new(true, rows), Shape::of(mix.down), Shape::of(mix.up), rows)?));
+            }
+        }
+    }
     let adding: Vec<_> = trunk.layers.iter()
         .flat_map(|layer| [mixer_output(&layer.mixer), layer.experts.shared_down])
-        .map(|tensor| (Shape::of(tensor), kind != Kind::Given))
+        .map(|tensor| (Shape::of(tensor), !kind.adds_apart()))
         .collect();
     let products = DenseProducts::new(device, &adding)?;
-    Ok(Box::new(Mixes { kind, kernels, products, scratch: Scratch::new(device)?, worst: BTreeMap::new(), places: BTreeMap::new() }))
+    Ok(Box::new(Mixes { kind, kernels, wholes, products, scratch: Scratch::new(device)?, worst: BTreeMap::new(), places: BTreeMap::new() }))
 }
 
 fn mixer_output<'a>(mixer: &Mixer<'a>) -> &'a Tensor {
@@ -175,6 +195,7 @@ impl Mixes {
             Kind::Best => uses_units(Norm::of(rows), rows),
             Kind::Once => uses_units(Norm::Once, rows),
             Kind::Given => uses_units(Norm::Given, rows),
+            Kind::Whole => Form::new(true, rows).down.matrix,
         }
     }
 
@@ -203,14 +224,20 @@ impl Mixes {
                 self.kernels.encode_scales(&mut command, &stored, None, &self.scratch, rows);
                 command.barrier();
             }
-            self.kernels.encode_down(&mut command, &weights, &stored, &self.scratch, rows);
-            command.barrier();
-            self.kernels.encode_up(&mut command, &weights, &stored, &self.scratch, &output, rows);
+            if self.kind == Kind::Whole {
+                let own = (row_class(rows), added.is_none());
+                let (.., kernel) = self.wholes.iter().find(|(rows, last, _)| (*rows, *last) == own).expect("every class is compiled");
+                kernel.encode(&mut command, &weights, [&stored, &output], None, &self.scratch, rows);
+            } else {
+                self.kernels.encode_down(&mut command, &weights, &stored, &self.scratch, rows);
+                command.barrier();
+                self.kernels.encode_up(&mut command, &weights, &stored, &self.scratch, &output, rows);
+            }
             if let Some((tensor, shape, input, ..)) = &product {
                 command.barrier();
                 let input = Rows { view: input, stride: shape.inputs };
                 let matrix = setup.weights.view(tensor)?;
-                if self.kind == Kind::Given {
+                if self.kind.adds_apart() {
                     let branch = device.buffer(rows * width * size_of::<f32>())?.whole();
                     self.products.encode(&mut command, *shape, matrix, input, Rows { view: &branch, stride: width }, rows);
                     command.barrier();
