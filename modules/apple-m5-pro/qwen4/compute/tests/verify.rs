@@ -242,7 +242,7 @@ mod device {
 
         // Without the matrix units, the rows beside a path do not change a bit of it.
         bench.engine = engine(&bench.device, &small, Settings { registers: true, ..apart(Options::default()) });
-        // More rows make a pass write the state sooner, so here every pass writes it.
+        // Without the write, more kept rows would wait after the longer passes.
         bench.engine.form.patience = 0;
         longer_chains_begin_alike(&mut bench, &text);
         trees_equal_their_paths(&mut bench);
@@ -354,9 +354,6 @@ mod device {
             (rows, bench.left(&mut session))
         };
         let never = Rounded::NEVER;
-        // The first run reads the experts, and a missing one takes a kernel that rounds
-        // in another place.
-        run(never);
         let (expected, left) = run(never);
         for rounded in [Rounded { mixed: 8, ..never }, Rounded { gated: 8, ..never }, Rounded { head: 8, ..never }, Rounded::from(8)] {
             let (found, found_left) = run(rounded);

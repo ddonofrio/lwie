@@ -98,10 +98,11 @@ cargo run --release --locked --example dense_time -- MODEL-00001-of-00002.gguf p
 
 ```sh
 cargo run --release --locked --example block_chain -- MODEL-00001-of-00002.gguf mixes > mixes.tsv
+cargo run --release --locked --example block_chain -- MODEL-00001-of-00002.gguf rows > rows.tsv
 cargo run --release --locked --example block_chain -- MODEL-00001-of-00002.gguf chain > chain.tsv
 ```
 
-`mixes` runs the choices for each half of a mix over the 80 mixes of the blocks. `chain` runs the dense part of the 40 blocks as [the journal entry](../../../../.agents/investigations/qwen4-32.md) cuts it. It first prints how far the last row of each cut is from that of `fused`. A large difference means that a cut computes something else. The last lines give the time of a wait.
+`mixes` runs the choices for each half of a mix over the 80 mixes of the blocks. `rows` runs the whole mixes at 1, 2, 4, 8 and 16 rows and prints the rise over one row, with the scales computed by every group (`each`) or once (`once`, and `shared` with the choices of `each`). `chain` runs the dense part of the 40 blocks as [the journal entry](../../../../.agents/investigations/qwen4-32.md) cuts it. It first prints how far the last row of each cut is from that of `fused`. A large difference means that a cut computes something else. The last lines give the time of a wait.
 
 ## Time the recurrent step
 

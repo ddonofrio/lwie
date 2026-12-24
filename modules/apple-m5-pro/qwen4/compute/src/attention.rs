@@ -33,11 +33,6 @@ pub const OUTPUT_WIDTH: usize = (HEADS * HEAD) as usize;
 /// Values of a row in the product of `Attention::indexer_k`.
 pub const INDEX_WIDTH: usize = INDEXER_HEAD as usize;
 
-/// Rows times parts that the sums of a history's parts have room for.
-const PARTED: usize = 64;
-/// Bytes of those sums, and of the highest score and the weight of each part.
-pub(crate) const PARTED_BYTES: u64 = PARTED as u64 * HEADS * (HEAD + 2) * 4;
-
 /// The rows of a pass as a tree over the committed tokens.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Rows {
@@ -107,7 +102,7 @@ pub use device::{Cache, Form, Kernels, Norms, Products, Read, Step, SOURCE};
 
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 mod device {
-    use super::{PARTED, PARTED_BYTES, Rows, ATTENDED, BLOCKS, INDEX_WIDTH, KEY_WIDTH, OUTPUT_WIDTH, QUERY_WIDTH, REGION_BYTES, ROWS};
+    use super::{Rows, ATTENDED, BLOCKS, INDEX_WIDTH, KEY_WIDTH, OUTPUT_WIDTH, QUERY_WIDTH, REGION_BYTES, ROWS};
     use crate::memory::{extent_bytes, EXTENT_TOKENS};
     use crate::metal::{Buffer, Command, Device, Pipeline, View, HARDWARE};
     use crate::qwen4::{HEAD, HEADS, KV_HEADS};
@@ -270,6 +265,8 @@ mod device {
     /// `Attention::q_norm`, `Attention::k_norm` and `Attention::indexer_k_norm`.
     pub type Norms<'a> = [&'a View; 3];
 
+    /// Rows times parts that the sums of a history's parts have room for.
+    const PARTED: usize = 64;
     /// The most parts of a history.
     const PARTS: usize = 8;
 
@@ -384,7 +381,7 @@ mod device {
                     store: device.safe_library(SOURCE, &macros)?.pipeline("lwie_attention_store", 32)?,
                     attend: library.pipeline("lwie_attention_units", 256)?,
                     join: library.pipeline("lwie_attention_join", 32)?,
-                    partial: device.buffer(PARTED_BYTES as usize)?,
+                    partial: device.buffer(PARTED * HEADS as usize * (HEAD as usize + 2) * FLOAT)?,
                 })
             } else {
                 None

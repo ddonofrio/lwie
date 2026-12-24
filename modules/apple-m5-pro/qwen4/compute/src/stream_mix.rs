@@ -26,18 +26,17 @@ pub enum Half {
 }
 
 impl Half {
-    /// How a pass of `rows` rows computes. The choices for the products alone, in
-    /// `dense-products.md`, are the model, as far as the memory of a group allows.
+    /// How a pass of `rows` rows computes. These were the fastest in a chain of the
+    /// 80 mixes of the blocks on an Apple M5 Pro.
     pub fn choice(self, norm: Norm, rows: usize) -> Choice {
         match (self, row_class(rows)) {
-            (Self::Down, 1) => Choice::lanes(4, 16),
-            (Self::Down, 2) => Choice::lanes(8, 32).spread(),
+            (Self::Down, 1 | 2) if norm == Norm::Each => Choice::lanes(8, 32).spread(),
+            (Self::Down, 1 | 2) => Choice::lanes(4, 32).spread(),
             (Self::Down, 4) => Choice::units(32, 32).spread(),
-            (Self::Down, 8) if norm != Norm::Each => Choice::units(32, 32).spread(),
             (Self::Down, 16) if norm == Norm::Each => Choice::units(8, 8).spread(),
             (Self::Down, _) => Choice::units(16, 16).spread(),
             (Self::Up, 1) => Choice::lanes(4, 1),
-            (Self::Up, 2) => Choice::lanes(4, 1).ahead(1),
+            (Self::Up, 2) => Choice::lanes(8, 1),
             (Self::Up, _) => {
                 let shape = Shape { format: Format::Q6_K, inputs: MIX_RANK as usize, outputs: STREAM_WIDTH as usize };
                 Choice { decode: operands(shape, rows, false).decode, ..Choice::units(8, 2) }
@@ -94,9 +93,10 @@ pub enum Norm {
 }
 
 impl Norm {
-    /// How a pass of `rows` rows norms.
-    pub const fn of(_rows: usize) -> Self {
-        Self::Each
+    /// How a pass of `rows` rows norms. At one row the second half loses more than
+    /// the first gains by computing the scales once. From two rows on it is faster.
+    pub const fn of(rows: usize) -> Self {
+        if rows == 1 { Self::Each } else { Self::Once }
     }
 }
 
