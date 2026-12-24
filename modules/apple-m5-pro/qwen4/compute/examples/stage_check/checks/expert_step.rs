@@ -103,7 +103,7 @@ impl Steps {
 /// A product of a row in f64 with outputs of a matrix from `first` on, and the most
 /// that rounding can change each. `errors` is what the row itself may be off by.
 fn product(setup: &Setup<'_>, tensor: &Tensor, first: usize, row: &[f64], errors: &[f64]) -> io::Result<Vec<(f64, f64)>> {
-    let outputs = tensor.dimensions[1] as usize;
+    let outputs = tensor.dimensions.get(1).map_or(1, |&outputs| outputs as usize);
     let bytes = tensor.format.row_bytes(row.len() as u64, 0..1)?.end as usize;
     let mut stored = vec![0; outputs * bytes];
     setup.files.read(tensor, (first * outputs * bytes) as u64, &mut stored)?;
