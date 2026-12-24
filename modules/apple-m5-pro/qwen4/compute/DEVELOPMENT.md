@@ -133,6 +133,15 @@ cargo run --release --locked --example expert_step_time -- MODEL-00001-of-00002.
 ```
 
 It prints two tables, with every expert in memory and with the misses of two sizes of store. [QWEN4-36](../../../../.agents/investigations/qwen4-36.md) explains the arms. The first part holds two stores of 3,200 slots, 11 GB. The second fills up to 9,026, 15.4 GB.
+## Check the draft
+
+[The tests](tests/draft.rs) of the reader, the rounding and the sizes run on every machine. [Those of the run](tests/draft_run.rs) need an Apple M5 Pro and pass over any other device, except the one that compiles the kernels. They use random weights, so they compare the kernels with each other and with the host, and the real draft is the check of the formulas:
+
+cargo run --release --locked --example draft -- record MODEL-00001-of-00002.gguf DRAFT TEXTS CAPTURES OUTPUT
+python3 ../../../../benchmarks/compare_drafts.py DFLASH OUTPUT
+cargo run --release --locked --example draft -- time MODEL-00001-of-00002.gguf DRAFT TEXTS CAPTURES
+
+`DFLASH` is the record that [dflash.py](../../../../benchmarks/dflash.py) writes from the same texts and captures. [The example](examples/draft/main.rs) also prints the largest difference between the odds of the device and those of the host. `time` gives the median of 101 runs for each choice of the kernels, and of each dispatch alone. It holds ten copies of the draft, about 4.4 GB.
 
 ## Measure the memory plan
 
