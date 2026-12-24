@@ -1,3 +1,4 @@
+mod decoding;
 mod paired;
 mod splash;
 
@@ -23,6 +24,12 @@ const REPEATS: usize = 3;
 const SCRUB: usize = 64 << 20;
 /// The widest rows in and out of a product other than the head, 16 of them.
 const ROW_BYTES: usize = 16 * 12_288 * 4;
+/// The families that carry most of what further rows add to a pass, the largest first.
+const RISING: [Shape; 3] = [
+    Shape { format: Format::Q5_K, inputs: 2048, outputs: 12_288 },
+    Shape { format: Format::Q8_0, inputs: 4096, outputs: 2048 },
+    Shape { format: Format::Q6_K, inputs: 256, outputs: 8192 },
+];
 /// Dispatches that write apart before a place is used again.
 const PLACES: usize = 32;
 
@@ -115,6 +122,9 @@ impl Arm {
                     name += if on { suffix } else { "" };
                 }
                 name += ["", "-whole", "-ahead", "-held"][choice.ahead as usize];
+                name += if choice.short { "-short" } else { "" };
+                name += if choice.blocks { "-blocks" } else { "" };
+                name += ["", "-offset", "-unpacked", "-half", "-decode-only", "-undecoded"][choice.decode as usize];
                 name
             }
         }
@@ -294,7 +304,7 @@ fn choices(shape: Shape) -> Vec<Choice> {
                 (true, false, false, true), (true, true, false, true), (true, true, true, true), (true, false, false, false),
             ] {
                 for ahead in [0, 1, 2, 3] {
-                    let choice = Choice { tiles, matrix, simds, parts, spread, rounded, direct, ahead };
+                    let choice = Choice { tiles, matrix, simds, parts, spread, rounded, direct, ahead, ..Choice::lanes(simds, parts) };
                     if choice.valid(shape) && !(spread && parts == 1) && (ahead == 0 || !rounded) {
                         all.push(choice);
                     }
@@ -333,10 +343,10 @@ pub fn main() -> Result<(), Box<dyn Error>> {
         [path, mode] => (path, mode.as_str(), None, ""),
         [path, mode, rounds] => (path, mode.as_str(), Some(rounds.parse::<usize>()?), ""),
         [path, mode, rounds, only] => (path, mode.as_str(), Some(rounds.parse::<usize>()?), only.as_str()),
-        _ => return Err("Pass the first file of the model, a mode and optionally the rounds and the start of the names of the matrices. Modes: screen, chain, time, head, head-after, and paired with the path of Splash's library before the rounds".into()),
+        _ => return Err("Pass the first file of the model, a mode and optionally the rounds and the start of the names of the matrices. Modes: screen, chain, time, head, head-after, decode, and paired with the path of Splash's library before the rounds".into()),
     };
-    if !matches!(mode, "screen" | "chain" | "time" | "head" | "head-after" | "paired") || rounds == Some(0) {
-        return Err("The modes are screen, chain, time, head, head-after and paired, with at least one round".into());
+    if !matches!(mode, "screen" | "chain" | "time" | "head" | "head-after" | "decode" | "paired") || rounds == Some(0) {
+        return Err("The modes are screen, chain, time, head, head-after, decode and paired, with at least one round".into());
     }
     let directory = gguf::open(Path::new(path))?;
     let model = qwen4::bind(&directory)?;
@@ -397,8 +407,15 @@ pub fn main() -> Result<(), Box<dyn Error>> {
         .filter(|(_, matrix)| !matches!(matrix.shape.format, Format::F32 | Format::BF16) && matrix.tensor.name.starts_with("blk."))
         .map(|(at, _)| at).collect();
     println!("matrices\trows\torder\tarm\tms\tleast\tmost\tagainst_first\tleast\tmost\tgb_per_s");
-    if mode == "paired" {
-        let families = families.into_iter().map(|(shape, set)| (name(shape), shape, set)).collect();
+    if matches!(mode, "paired" | "decode") {
+        let mut families: Vec<Family> = families.into_iter().map(|(shape, set)| (name(shape), shape, set)).collect();
+        // First those whose time grows most with the rows of a pass.
+        families.sort_by_key(|(_, shape, _)| RISING.iter().position(|rising| rising == shape).unwrap_or(RISING.len()));
+        if mode == "decode" {
+            decoding::run(&mut bench, families, rounds.unwrap_or(12))?;
+            println!("# footprint {}", footprint()?);
+            return Ok(());
+        }
         paired::run(&mut bench, &model.trunk, families, projections, rounds.unwrap_or(12))?;
     } else if matches!(mode, "screen" | "chain") {
         // In a chain only the choices over rows of f32, which the module can take.

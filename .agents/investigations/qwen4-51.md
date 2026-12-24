@@ -41,10 +41,35 @@ The mixes, the recurrent step and the attention can store their rows in BF16, an
 
 In the CPU emulation of Metal each kernel stores the rounded value of what it stores in f32, and the products in the matrix units give the same bits over both. On the small model of the tests, passes of 8 and 9 rows keep every bit of the scores, the captured rows, the recurrent state and the stored keys and values, for each kind of row alone and for all.
 
+## The family that rises most
+
+[Issue #130](https://github.com/ddonofrio/lwie/issues/130) puts half of the rise with the rows of a pass in one family, the recurrent in-projection (Q5_K, 2,048 to 12,288). From 8 rows it runs in the matrix units, where [QWEN4-31](qwen4-31.md) found almost the same time at every number of rows. So the decoding of the codes should bind, which no run has shown yet.
+
+Splash's kernel for the same products differs from LWIE's in two ways that could matter, read in its source and not timed:
+
+- It subtracts the zero point with the minimum in one fused operation (`gguf_staged.h:17`). LWIE takes 16 off each code first.
+- The units read its rows from memory in BF16 (`gguf_matrix_tile.h:57`), as LWIE's `direct` arms do. Its authors measured 10% to 39% more time with the rows loaded into registers and other changes together, on an M6 (`gguf_matrix_tile.h:36`).
+
+The mode `decode` times these arms, each over the rows of f32, of BF16 and of BF16 read directly:
+
+| Arm | What changes | Bits |
+| --- | --- | --- |
+| `offset` | The minimum takes the zero point too, so four subtractions for each four weights go away | Last bit of a weight |
+| `unpacked` | The same, and one operation unpacks and converts four codes | Last bit of a weight |
+| `half` | The weights are computed in FP16. The scale rounds once more, except in Q8_0 | Q8_0 keeps them |
+| `blocks` | A part takes 256 inputs at a time, so that the places of the scales in a header are known when the kernel compiles | Another order of the sums |
+| `short` | Tiles of 8 rows in place of 16, for passes of up to 8 | The same |
+| `decode-only`, `undecoded` | Only the decoding, or only the product. They tell which part binds | No product |
+
+In the emulation all of them stay within the limits of the matrix units, and `half` for Q8_0 and `short` keep every bit.
+
+One idea is not built: another order of the header of Q5_K in the arranged matrix, with the four fields of a run side by side. It needs a run first that shows how much of the time the headers take.
+
 ## History
 
 - 2026-12-24 · Opened with the program. It type-checks, and no device has run it.
 - 2026-12-24 · Added the kernels that write BF16 and the option of the engine, off by default. They ran in the emulation only.
+- 2026-12-24 · Added the arms that decode in other ways, after issue #130. They ran in the emulation only.
 
 ## Next step
 
@@ -52,5 +77,6 @@ On the M5 Pro, in this order:
 
 1. The device tests and the check `dense-bf16`.
 2. The paired mode, twice.
-3. The writers: `block_chain` in the mode `mixes`, `recurrent_step` and `attention_time`.
-4. `verify_pass` in the mode `bf16`, twice, and `plain_step score --rows 8` with and without `--bf16 8`, whose scores have to be equal.
+3. The mode `decode`, first over the recurrent in-projection.
+4. The writers: `block_chain` in the mode `mixes`, `recurrent_step` and `attention_time`.
+5. `verify_pass` in the mode `bf16`, twice, and `plain_step score --rows 8` with and without `--bf16 8`, whose scores have to be equal.

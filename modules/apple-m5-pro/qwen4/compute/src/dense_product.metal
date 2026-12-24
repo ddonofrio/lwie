@@ -18,6 +18,13 @@ using namespace metal;
 //   ROUNDED  1 the rows are stored in BF16, 0 in FP32
 //   DIRECT   1 the matrix units read stored BF16 rows from memory. They read
 //            whole tiles of 16 rows, so that memory has to exist
+//   SHORT    1 multiplies tiles of 8 rows in place of 16. With DIRECT only
+//   BLOCKS   1 gives a part 256 inputs at a time, so that the place of each scale
+//            in a header is known when the kernel compiles
+//   DECODE   how the matrix units get a weight from its code. 0 takes the zero
+//            point off the code, 1 leaves it to the minimum, 2 is 1 with four codes
+//            unpacked at once, 3 is 1 in FP16, which rounds the scale too. Only
+//            measurements use 4, no product, and 5, a product of undecoded bytes
 //   AHEAD    how a lane loads the arranged codes of its run in registers. 0 four
 //            codes at a time, 1 all of them at once, 2 all of the next run while
 //            it multiplies this one, 3 four codes at a time, with the rows in
@@ -51,6 +58,15 @@ using namespace metal;
 #ifndef DIRECT
 #define DIRECT 0
 #endif
+#ifndef SHORT
+#define SHORT 0
+#endif
+#ifndef BLOCKS
+#define BLOCKS 0
+#endif
+#ifndef DECODE
+#define DECODE 0
+#endif
 #ifndef AHEAD
 #define AHEAD 0
 #endif
@@ -67,6 +83,13 @@ using namespace metal;
 #endif
 #if DIRECT && !(ROUNDED && MATRIX)
 #error "Only the matrix units read rows from memory, in BF16"
+#endif
+
+#if SHORT && (!DIRECT || ROWS > 8)
+#error "Tiles of 8 rows read up to 8 rows from memory"
+#endif
+#if (BLOCKS || DECODE) && (!MATRIX || !TILES || FORMAT < 2)
+#error "Only the matrix units over arranged codes decode in another way"
 #endif
 
 constant constexpr uint THREADS = SIMDS * 32, OUTPUTS = THREADS / PARTS;
@@ -217,6 +240,20 @@ inline Scales scales(Place at, uint run) {
     return result;
 }
 
+#if FORMAT > 2
+// Four codes as the file has them, without a sign, in a byte each.
+inline uint raw_code(Place at, uint w) {
+    // A byte holds the low bits of inputs i and i + 32.
+    const uint low = (((device const uint *)at.codes)[w % 8] >> (w / 8 * 4)) & 0x0F0F0F0Fu;
+#if FORMAT == 3
+    const uint high = (((device const uint *)at.extra)[w / 8] >> (w % 8)) & 0x01010101u;
+#else
+    const uint high = (((device const uint *)at.extra)[w / 4] >> (w % 4 * 2)) & 0x03030303u;
+#endif
+    return low | (high << 4);
+}
+#endif
+
 // Four codes of a run, inputs 4 w to 4 w + 3. Each is exact in FP16.
 inline half4 code(Place at, uint w) {
 #if FORMAT == 2
@@ -227,17 +264,34 @@ inline half4 code(Place at, uint w) {
     return half4(as_type<char4>(uint(halves[0]) | (uint(halves[1]) << 16)));
 #endif
 #else
-    // A byte holds the low bits of inputs i and i + 32.
-    const uint low = (((device const uint *)at.codes)[w % 8] >> (w / 8 * 4)) & 0x0F0F0F0Fu;
-#if FORMAT == 3
-    const uint high = (((device const uint *)at.extra)[w / 8] >> (w % 8)) & 0x01010101u;
-    return half4(as_type<uchar4>(low | (high << 4))) - 16.0h;
+    return half4(as_type<uchar4>(raw_code(at, w))) - (FORMAT == 3 ? 16.0h : 32.0h);
+#endif
+}
+
+#if MATRIX
+// Four weights, for an operand of the matrix units.
+inline half4 weights_of(Place at, uint w, thread const Scales &scaled) {
+    const float scale = scaled.scale[w / GROUP], minimum = scaled.minimum[w / GROUP];
+#if DECODE == 5
+    return half4(as_type<char4>(((device const uint *)at.codes)[w % (CODES / 4)]));
+#elif DECODE == 0 || DECODE == 4
+    return half4(float4(code(at, w)) * scale - minimum);
+#elif FORMAT == 2
+    // An FP16 scale and a code of eight bits: the product rounds once either way.
+    return code(at, w) * half(scale);
 #else
-    const uint high = (((device const uint *)at.extra)[w / 4] >> (w % 4 * 2)) & 0x03030303u;
-    return half4(as_type<uchar4>(low | (high << 4))) - 32.0h;
+    // `minimum` counts from the middle of the codes.
+    const float from = minimum + (FORMAT == 3 ? 16.0f : 32.0f) * scale;
+#if DECODE == 1
+    return half4(fma(float4(as_type<uchar4>(raw_code(at, w))), float4(scale), float4(-from)));
+#elif DECODE == 2
+    return half4(fma(unpack_unorm4x8_to_float(raw_code(at, w)), float4(255.0f * scale), float4(-from)));
+#else
+    return fma(half4(as_type<uchar4>(raw_code(at, w))), half4(half(scale)), half4(-half(from)));
 #endif
 #endif
 }
+#endif
 #else
 inline float4 weight(Place at, uint w) {
 #if FORMAT == 0
@@ -420,12 +474,13 @@ using namespace mpp::tensor_ops;
 #error "A SIMD group multiplies 32 outputs"
 #endif
 
-constant constexpr uint TILE_ROWS = 16, STEP = 16, STEPS = RUN / STEP, HELD = 16;
+constant constexpr uint TILE_ROWS = SHORT ? 8 : 16, STEP = 16, STEPS = RUN / STEP, HELD = 16;
 
 // Where matmul2d(16, 32, 16) keeps its operands on the M5, for lane (x, y): left
 // element 4 r + i is input x + i of row y + 8 r, right element 4 j + i is input
 // x + i of column y + 8 j, and sum e is row y + 8 (e / 4 % 2) and column
-// x + 16 (e / 8) + e % 4. The device check compares all of them.
+// x + 16 (e / 8) + e % 4. The device check compares all of them. A tile of 8 rows
+// leaves the sums of the second row of each pair unused.
 inline uint2 matrix_place(uint lane) {
     return uint2(((lane >> 3) & 1) * 8 + (lane & 1) * 4, ((lane >> 4) & 1) * 4 + ((lane >> 1) & 3));
 }
@@ -463,8 +518,13 @@ kernel void lwie_dense(device const uchar *matrix [[buffer(0)]],
 #pragma unroll
     for (uint e = 0; e < HELD; ++e) sums[ushort(e)] = 0.0f;
 
-    const Span runs = runs_of(part, shape.inputs);
-    for (uint run = runs.first; run < runs.last; run += runs.step) {
+    // Runs that follow each other in the part.
+    constexpr uint together = BLOCKS ? 4 : 1;
+    const Span runs = runs_of(part, shape.inputs / together);
+    for (uint start = runs.first; start < runs.last; start += runs.step)
+#pragma unroll
+    for (uint next = 0; next < together; ++next) {
+        const uint run = start * together + next;
         half4 values[STEPS][4];
 #pragma unroll
         for (uint j = 0; j < 4; ++j) {
@@ -479,7 +539,7 @@ kernel void lwie_dense(device const uchar *matrix [[buffer(0)]],
 #if FLOATS
                 values[s][j] = half4(weight(from, w));
 #else
-                values[s][j] = half4(float4(code(from, w)) * scaled.scale[w / GROUP] - scaled.minimum[w / GROUP]);
+                values[s][j] = weights_of(from, w, scaled);
 #endif
             }
         }
@@ -489,6 +549,11 @@ kernel void lwie_dense(device const uchar *matrix [[buffer(0)]],
             for (uint j = 0; j < 4; ++j)
 #pragma unroll
                 for (uint i = 0; i < 4; ++i) right[ushort(4 * j + i)] = values[s][j][i];
+#if DECODE == 4
+#pragma unroll
+            for (uint e = 0; e < HELD; ++e) sums[ushort(e)] += float(right[ushort(e)]);
+            continue;
+#endif
 #if DIRECT
             Left left(rows + run * RUN + s * STEP, extents<int, STEP, TILE_ROWS>(), array<int, 2>{1, int(shape.input_stride)});
 #else
@@ -508,7 +573,7 @@ kernel void lwie_dense(device const uchar *matrix [[buffer(0)]],
 #pragma unroll
     for (uint e = 0; e < HELD; ++e) {
         const uint row = at.y + e / 4 % 2 * 8, column = at.x + e / 8 * 16 + e % 4;
-        if (row >= ROWS) continue;
+        if (row >= min(uint(ROWS), TILE_ROWS)) continue;
         const float sum = float(sums[ushort(e)]);
 #if PARTS > 1
         partial[part][row][first + column] = sum;

@@ -149,7 +149,7 @@ mod device {
     use super::{decode, matrix, FORMATS};
     use lwie_qwen4_metal::check::Report;
     use lwie_qwen4_metal::decode::to_bf16;
-    use lwie_qwen4_metal::dense_product::{arrange::arrange, row_class, Choice, DenseProducts, Kernel, Rows, Shape};
+    use lwie_qwen4_metal::dense_product::{arrange::arrange, row_class, Choice, Decode, DenseProducts, Kernel, Rows, Shape};
     use lwie_qwen4_metal::metal::{Device, View, HARDWARE};
 
     /// Values between -1 and 1.
@@ -246,6 +246,43 @@ mod device {
                     let (expected, found) = run(&device, &kernel, choice, &case, rows);
                     let name = format!("{:?} {} {rows} {rounded} {direct}", case.shape.format, case.shape.inputs);
                     report.compare_rounded(name, 5e-3, &expected, &found);
+                }
+            }
+        }
+        assert!(report.passed(), "{report}");
+    }
+
+    /// Each way to decode a weight gives the same weight but for its last bits, and
+    /// Q8_0 not even those.
+    #[test]
+    fn every_way_to_decode_gives_the_same_products() {
+        let device = Device::open().unwrap();
+        if device.name() != HARDWARE {
+            return;
+        }
+        let mut report = Report::default();
+        for case in cases() {
+            let base = Choice { rounded: true, direct: true, ..Choice::units(4, 4).spread() };
+            for rows in [3, 8, 16] {
+                let output = |choice| {
+                    let kernel = Kernel::new(&device, case.shape, choice, row_class(rows), false).unwrap();
+                    run(&device, &kernel, choice, &case, rows)
+                };
+                let same = output(base).1;
+                for decode in [Decode::Centred, Decode::Offset, Decode::Unpacked, Decode::Half] {
+                    for (short, blocks) in [(false, false), (true, false), (false, true)] {
+                        let parts = if blocks && case.shape.inputs == 256 { 1 } else { base.parts };
+                        let choice = Choice { decode, short, blocks, parts, spread: parts > 1, ..base };
+                        if !choice.valid(case.shape) || !choice.fits(row_class(rows)) {
+                            continue;
+                        }
+                        let (expected, found) = output(choice);
+                        let name = format!("{:?} {} {rows} {decode:?} {short} {blocks}", case.shape.format, case.shape.inputs);
+                        report.compare_rounded(name, 5e-3, &expected, &found);
+                        // Another order of the parts changes the sums.
+                        let exact = case.shape.format == super::Format::Q8_0 || decode == Decode::Centred;
+                        assert!(!exact || blocks || found == same, "{:?} x{rows} {choice:?}", case.shape);
+                    }
                 }
             }
         }
