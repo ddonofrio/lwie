@@ -49,7 +49,7 @@ The run stops with a reason if one of these does not hold.
 - No other `lwied` or `serve-native` runs, and both ports are free. One engine is loaded at a time.
 - **Two visits of one prompt are independent.** The first process of each engine makes them before its series. The texts have to differ, no prompt token may come from a cache, and no request carries a seed. LWIE also has to report two different seeds and the passes of both replies. Splash draws a random seed for each request (`docs/api.md:82` at `4250b866`) and does not report it, so its check rests on the texts.
 
-A visit that finds cached prompt tokens later is kept and not counted. `lwied` ignores `cache_salt`, so an LWIE that reuses prefixes has to be loaded with `--set prefix_snapshots=0` ([issue #94](https://github.com/ddonofrio/lwie/issues/94)).
+A visit that finds cached prompt tokens later is kept and not counted. `lwied` ignores `cache_salt`, so an LWIE that reuses prefixes has to be loaded with `--set prefix_snapshots=0` ([issue #94](https://github.com/ddonofrio/lwie/issues/94)). By default LWIE keeps up to three copies of its state for a prompt of 256 tokens or more. They take 198 MB, the place of 117 experts, so the long prompts of `depth` have more experts in memory here than by default. The short prompts, which decide the speed goal, are under 256 tokens and make no copy.
 
 **LWIE's visits ask for `lwie_details`**, because the report needs the seed, the cycles and the passes, and Splash gives its counters without being asked. Whether that costs speed has to be checked once on the Mac, before the series. With LWIE loaded as in the series, this alternates visits with and without it, and `summary` prints both:
 
