@@ -5,13 +5,14 @@
 //!
 //! 1. The products of queries, keys, values and index keys.
 //! 2. `Kernels::store` norms, rotates and stores them.
-//! 3. `Kernels::attend` gives the rows that the output product reads.
+//! 3. `Kernels::attend` gives the rows that the output product reads. When a row
+//!    sees more than [`ATTENDED`] tokens, `choice` chooses among them instead.
 //!
 //! Once the host knows which rows stay, `Kernels::keep` makes them committed
 //! tokens in all blocks at once. It has to come before the next pass.
 
 use crate::memory::{EXTENT_TOKENS, KEY_VALUE_BYTES};
-use crate::qwen4::{ATTENTION_INTERVAL, HEAD, HEADS, INDEXER_HEAD, KV_HEADS, LAYERS};
+use crate::qwen4::{ATTENTION_INTERVAL, HEAD, HEADS, INDEXER_HEAD, INDEXER_HEADS, KV_HEADS, LAYERS};
 
 /// Blocks with attention in the trunk. Kernels count them from zero.
 pub const BLOCKS: usize = LAYERS / ATTENTION_INTERVAL;
@@ -32,6 +33,8 @@ pub const KEY_WIDTH: usize = (KV_HEADS * HEAD) as usize;
 pub const OUTPUT_WIDTH: usize = (HEADS * HEAD) as usize;
 /// Values of a row in the product of `Attention::indexer_k`.
 pub const INDEX_WIDTH: usize = INDEXER_HEAD as usize;
+/// Values of a row in the product of `Attention::indexer_q`.
+pub const INDEX_QUERY_WIDTH: usize = (INDEXER_HEADS * INDEXER_HEAD) as usize;
 
 /// The rows of a pass as a tree over the committed tokens.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -101,37 +104,48 @@ impl Rows {
 pub use device::{Cache, Kernels, Norms, Products, Read, Step, SOURCE};
 
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+pub mod choice;
+
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 mod device {
     use super::{Rows, ATTENDED, BLOCKS, INDEX_WIDTH, KEY_WIDTH, OUTPUT_WIDTH, QUERY_WIDTH, REGION_BYTES, ROWS};
     use crate::memory::{extent_bytes, EXTENT_TOKENS};
-    use crate::metal::{Buffer, Command, Device, Pipeline, View};
+    use crate::metal::{Buffer, Command, Device, Library, Pipeline, View};
     use crate::qwen4::{HEAD, HEADS, KV_HEADS};
     use std::io;
 
     pub const SOURCE: &str = include_str!("attention.metal");
 
-    const FLOAT: usize = size_of::<f32>();
+    pub(super) const FLOAT: usize = size_of::<f32>();
     /// Tokens in a block of the index.
     const POOL: u32 = 4;
     /// Positions whose rotation the cache holds, more than any pass reaches back.
     const RING: usize = 64;
     /// Rotated pairs of a head. Each has a cosine and a sine.
     const PAIRS: usize = 32;
+    /// Extents that a sequence can have: 262,144 tokens.
+    const EXTENTS: usize = 64;
     const ROPE_BASE: f64 = 1e7;
     /// One block's raw index keys of a pass in f32, and an index key in BF16 for each row.
     const RAW_BYTES: usize = ROWS * INDEX_WIDTH * FLOAT;
     const ROW_BYTES: usize = RAW_BYTES + ROWS * INDEX_WIDTH * size_of::<u16>();
-    const OPEN_BYTES: usize = POOL as usize * INDEX_WIDTH * FLOAT;
+    pub(super) const OPEN_BYTES: usize = POOL as usize * INDEX_WIDTH * FLOAT;
 
     /// The stored keys and values of one sequence, in all attention blocks.
+    ///
+    /// It has to outlive every command that scored or attended through `choice`:
+    /// those kernels reach the extents by address, and a command keeps only the
+    /// buffers that it binds.
     #[derive(Debug)]
     pub struct Cache {
         extents: Vec<Buffer>,
+        /// The address of each extent.
+        pub(super) addresses: Buffer,
         /// What the last pass left for `keep`.
         rows: Buffer,
         /// The raw index keys of the last tokens, by position modulo `POOL`.
-        open: Buffer,
-        rotations: Buffer,
+        pub(super) open: Buffer,
+        pub(super) rotations: Buffer,
         /// The position in each place of `rotations`.
         held: [Option<u32>; RING],
     }
@@ -140,6 +154,7 @@ mod device {
         pub fn new(device: &Device) -> io::Result<Self> {
             Ok(Self {
                 extents: Vec::new(),
+                addresses: device.buffer(EXTENTS * size_of::<u64>())?,
                 rows: device.buffer(BLOCKS * ROW_BYTES)?,
                 open: device.buffer(BLOCKS * OPEN_BYTES)?,
                 rotations: device.buffer(RING * 2 * PAIRS * FLOAT)?,
@@ -155,7 +170,11 @@ mod device {
         pub fn prepare(&mut self, device: &Device, rows: &Rows) -> io::Result<()> {
             let places = u64::from(rows.committed()) + rows.count() as u64;
             while (self.extents.len() as u64) * EXTENT_TOKENS < places {
-                self.extents.push(device.buffer(extent_bytes() as usize)?);
+                let extent = device.buffer(extent_bytes() as usize)?;
+                assert!(self.extents.len() < EXTENTS, "A sequence holds at most {} tokens", EXTENTS as u64 * EXTENT_TOKENS);
+                // SAFETY: no command has read the place of a new extent.
+                unsafe { self.addresses.whole().write(self.extents.len(), &[extent.whole().address()?]) };
+                self.extents.push(extent);
             }
             // A block that ends in this pass rotates by its first position.
             for position in rows.committed().saturating_sub(POOL - 1)..rows.longest() {
@@ -183,15 +202,16 @@ mod device {
         }
 
         /// The raw index keys of a pass, and the place of its index keys.
-        fn index_views(&self, block: usize) -> io::Result<[View; 2]> {
+        pub(super) fn index_views(&self, block: usize) -> io::Result<[View; 2]> {
             Ok([self.index_rows(block)?, self.rows.view(block * ROW_BYTES + RAW_BYTES, ROW_BYTES - RAW_BYTES)?])
         }
 
         /// What a block stores for the first `tokens` tokens, for comparisons.
+        /// `run` is the macro `RUN` of the kernels that stored them, 32 by default.
         ///
         /// # Safety
         /// No command that writes the cache runs during the call.
-        pub unsafe fn read(&self, block: usize, tokens: usize) -> io::Result<Read> {
+        pub unsafe fn read(&self, block: usize, tokens: usize, run: usize) -> io::Result<Read> {
             let mut read = Read::default();
             let (extent, heads) = (EXTENT_TOKENS as usize, KV_HEADS as usize);
             let codes = heads * extent * HEAD as usize;
@@ -212,14 +232,30 @@ mod device {
                         let (place, scale) = (head * extent + token, |part: usize| scales[(part * heads + head) * extent + token]);
                         let key = &keys[place * HEAD as usize..][..HEAD as usize];
                         read.keys.extend(key.iter().map(|&code| f32::from(code) * scale(0)));
-                        // A page holds the 32 tokens of each dimension together.
-                        let page = &values[(head * extent + token / 32 * 32) * HEAD as usize..];
-                        read.values.extend((0..HEAD as usize).map(|i| f32::from(page[i * 32 + token % 32]) * scale(1)));
+                        // The values of `run` tokens lie together for each dimension.
+                        let page = &values[(head * extent + token / run * run) * HEAD as usize..];
+                        read.values.extend((0..HEAD as usize).map(|i| f32::from(page[i * run + token % run]) * scale(1)));
                     }
                 }
                 read.block_keys.extend(index_keys.iter().map(|&bits| f32::from_bits(u32::from(bits) << 16)));
             }
             Ok(read)
+        }
+
+        /// Writes index keys in BF16 from block of tokens `first` on, for tests and
+        /// timings of long histories. `prepare` made room for them.
+        ///
+        /// # Safety
+        /// No command that uses the cache runs during the call.
+        pub unsafe fn write_block_keys(&self, block: usize, first: usize, keys: &[[u16; INDEX_WIDTH]]) -> io::Result<()> {
+            let blocks = (EXTENT_TOKENS / u64::from(POOL)) as usize;
+            let index = REGION_BYTES as usize - blocks * INDEX_WIDTH * size_of::<u16>();
+            for (place, key) in (first..).zip(keys) {
+                let region = self.extents[place / blocks].view(block * REGION_BYTES as usize + index, REGION_BYTES as usize - index)?;
+                // SAFETY: the caller keeps commands away.
+                unsafe { region.write(place % blocks * INDEX_WIDTH, key) };
+            }
+            Ok(())
         }
 
         /// The extent of the committed tokens' end, and the next one if it exists.
@@ -265,6 +301,22 @@ mod device {
     /// `Attention::q_norm`, `Attention::k_norm` and `Attention::indexer_k_norm`.
     pub type Norms<'a> = [&'a View; 3];
 
+    /// The kernel in groups of 32, 16 or 8 SIMD groups, the first that the GPU can
+    /// run. The macro `size` tells the source, and a given one is the only one tried.
+    pub(super) fn in_largest_groups(
+        library: impl Fn(&[(&str, i64)]) -> io::Result<Library>, kernel: &str, size: &str, macros: &[(&str, i64)],
+    ) -> io::Result<Pipeline> {
+        let build = |simds: i64| {
+            let mut macros: Vec<_> = macros.iter().copied().filter(|(name, _)| *name != size).collect();
+            macros.push((size, simds));
+            library(&macros)?.pipeline(kernel, 32 * simds as usize)
+        };
+        match macros.iter().find(|(name, _)| *name == size) {
+            Some((_, simds)) => build(*simds),
+            None => build(32).or_else(|_| build(16)).or_else(|_| build(8)),
+        }
+    }
+
     #[derive(Debug)]
     pub struct Kernels {
         store: Pipeline,
@@ -282,21 +334,16 @@ mod device {
         /// With the macros that the source lists. Without `SIMDS`, the attention takes
         /// the largest group that the GPU can run: 32 SIMD groups on an M5 Pro, fewer
         /// where a thread has fewer registers. A given `SIMDS` is the only one tried.
+        /// `Choice` builds its attention from
+        /// the same source in the same math. A row has equal bits in both only while
+        /// that holds, so change the math of the attention in both places.
         pub fn compile(device: &Device, macros: &[(&str, i64)]) -> io::Result<Self> {
             let value = |name| macros.iter().find(|(known, _)| *known == name).map(|(_, value)| *value);
-            let attend = |simds: i64| {
-                let mut macros: Vec<_> = macros.iter().copied().filter(|(name, _)| *name != "SIMDS").collect();
-                macros.push(("SIMDS", simds));
-                // Only the outputs of `attend` may add in another order.
-                device.library(SOURCE, &macros)?.pipeline("lwie_attention", 32 * simds as usize)
-            };
             let exact = device.safe_library(SOURCE, macros)?;
             Ok(Self {
                 store: exact.pipeline("lwie_attention_store", 32)?,
-                attend: match value("SIMDS") {
-                    Some(simds) => attend(simds)?,
-                    None => attend(32).or_else(|_| attend(16)).or_else(|_| attend(8))?,
-                },
+                // Only the outputs of `attend` may add in another order.
+                attend: in_largest_groups(|macros| device.library(SOURCE, macros), "lwie_attention", "SIMDS", macros)?,
                 keep: exact.pipeline("lwie_attention_keep", 32)?,
                 queries: value("QUERIES").unwrap_or(1) as usize,
             })
@@ -350,7 +397,7 @@ mod device {
         }
     }
 
-    fn constants(block: usize, rows: &Rows) -> Vec<u32> {
+    pub(super) fn constants(block: usize, rows: &Rows) -> Vec<u32> {
         assert!(block < BLOCKS);
         let mut constants = vec![block as u32, rows.committed()];
         for row in 0..rows.count() {

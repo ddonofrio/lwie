@@ -1,0 +1,278 @@
+//! The choice of 512 blocks of tokens on Apple silicon, against a scalar form.
+#![cfg(all(target_os = "macos", target_arch = "aarch64"))]
+
+use lwie_qwen4_metal::attention::choice::{chooses, Choice, Seen};
+use lwie_qwen4_metal::attention::{
+    Cache, Kernels, Products, Rows, Step, INDEX_QUERY_WIDTH, INDEX_WIDTH, KEY_WIDTH, OUTPUT_WIDTH, QUERY_WIDTH, ROWS,
+};
+use lwie_qwen4_metal::metal::{Buffer, Device};
+
+const BLOCK: usize = 7;
+const BUDGET: usize = 512;
+/// Rows of the text stand between wrong guesses.
+const TREE: [Option<usize>; 12] =
+    [None, None, Some(1), Some(1), Some(3), Some(3), Some(5), Some(5), Some(7), Some(7), Some(9), Some(0)];
+
+/// Values around zero, the same ones for the same seed.
+struct Noise(u64);
+
+impl Noise {
+    fn next(&mut self) -> f32 {
+        self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let mixed = (self.0 ^ (self.0 >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        let mixed = (mixed ^ (mixed >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        (mixed >> 40) as f32 / (1 << 23) as f32 - 1.0
+    }
+
+    fn take(&mut self, count: usize) -> Vec<f32> {
+        (0..count).map(|_| self.next()).collect()
+    }
+}
+
+fn bf16(value: f32) -> u16 {
+    let bits = value.to_bits();
+    ((bits + 0x7fff + ((bits >> 16) & 1)) >> 16) as u16
+}
+
+/// A product in the order of sums that the reference states.
+fn dot(a: &[f32], b: &[f32]) -> f32 {
+    let mut lanes = [0.0_f32; 16];
+    a.iter().zip(b).enumerate().for_each(|(i, (a, b))| lanes[i % 16] += a * b);
+    lanes.iter().fold(0.0, |sum, lane| sum + lane)
+}
+
+fn rotation(position: usize) -> [f32; 64] {
+    let mut values = [0.0; 64];
+    for pair in 0..32 {
+        let angle = position as f64 * 1e7_f64.powf(-2.0 * pair as f64 / 64.0);
+        (values[pair], values[32 + pair]) = (angle.cos() as f32, angle.sin() as f32);
+    }
+    values
+}
+
+fn norm_and_rotate(head: &mut [f32], weights: &[f32], position: usize) {
+    let scale = 1.0 / (dot(head, head) / head.len() as f32 + 1e-6).sqrt();
+    head.iter_mut().zip(weights).for_each(|(value, weight)| *value = *value * scale * weight);
+    let turn = rotation(position);
+    for pair in 0..32 {
+        let (x, y) = (head[pair], head[pair + 32]);
+        (head[pair], head[pair + 32]) = (x * turn[pair] - y * turn[32 + pair], x * turn[32 + pair] + y * turn[pair]);
+    }
+}
+
+fn score(queries: &[f32], key: &[u16; INDEX_WIDTH]) -> f32 {
+    let key = key.map(|bits| f32::from_bits(u32::from(bits) << 16));
+    queries.as_chunks::<INDEX_WIDTH>().0.iter().fold(0.0, |sum, query| sum + dot(query, &key).max(0.0)) * (1.0 / 128.0_f32.sqrt())
+}
+
+/// The best blocks in the order of the text, and the block after the last one.
+fn best(scores: &[f32]) -> Vec<u16> {
+    let mut order: Vec<_> = (0..scores.len()).collect();
+    order.sort_by(|&a, &b| scores[b].total_cmp(&scores[a]).then(a.cmp(&b)));
+    order.truncate(BUDGET);
+    order.sort_unstable();
+    order.push(scores.len());
+    order.into_iter().map(|block| block as u16).collect()
+}
+
+/// Stored keys for a history. Every second one is one of a few, so whole groups
+/// of blocks have equal scores, and some group stands across the last place.
+fn history(noise: &mut Noise, blocks: usize) -> Vec<[u16; INDEX_WIDTH]> {
+    let mut key = || std::array::from_fn(|_| bf16(noise.next()));
+    let shared: [[u16; INDEX_WIDTH]; 40] = std::array::from_fn(|_| key());
+    (0..blocks).map(|block| if block % 2 == 0 { shared[block * 7919 % 40] } else { key() }).collect()
+}
+
+/// Scores and lists the blocks of a pass, and of the same rows as a prompt.
+fn agrees_over(tokens: u32, macros: &[(&str, i64)]) {
+    let device = Device::open().unwrap();
+    let mut choice = Choice::compile(&device, macros).unwrap();
+    let mut cache = Cache::new(&device).unwrap();
+    let mut noise = Noise(7);
+    let rows = Rows::new(tokens, &TREE);
+    cache.prepare(&device, &rows).unwrap();
+    let mut keys = history(&mut noise, tokens as usize / 4);
+    let index = noise.take(TREE.len() * INDEX_WIDTH);
+    let raw = noise.take(TREE.len() * INDEX_QUERY_WIDTH);
+    let norms = [(); 2].map(|()| noise.take(INDEX_WIDTH).iter().map(|value| 1.0 + value / 4.0).collect::<Vec<_>>());
+    // SAFETY: no command uses the cache yet.
+    unsafe {
+        cache.write_block_keys(BLOCK, 0, &keys).unwrap();
+        cache.index_rows(BLOCK).unwrap().write(0, &index);
+    }
+    let [query_norm, key_norm] = norms.each_ref().map(|norm| device.buffer_of(norm).unwrap().whole());
+    let run = |choice: &mut Choice, cache: &Cache, seen: Seen<'_>, raw: &[f32]| {
+        choice.prepare(&device, seen).unwrap();
+        let queries = device.buffer_of(raw).unwrap().whole();
+        let mut command = device.command().unwrap();
+        choice.score(&mut command, cache, BLOCK, seen, &queries, [&query_norm, &key_norm]).unwrap();
+        command.barrier();
+        choice.select(&mut command, seen);
+        command.commit().wait().unwrap();
+    };
+    let queries_at = |raw: &[f32], position: usize| {
+        let mut queries = raw.to_vec();
+        queries.as_chunks_mut::<INDEX_WIDTH>().0.iter_mut().for_each(|query| norm_and_rotate(query, &norms[0], position));
+        queries
+    };
+
+    let seen = Seen::Pass(&rows);
+    run(&mut choice, &cache, seen, &raw);
+    let mut cut = 0;
+    for (row, raw) in raw.as_chunks::<INDEX_QUERY_WIDTH>().0.iter().enumerate() {
+        // The blocks that the path completes. The raw keys before the pass are zeros.
+        let mut seen_keys = keys.clone();
+        for depth in (0..rows.path(row).len()).filter(|depth| (tokens as usize + depth) % 4 == 3) {
+            let mut key = vec![0.0; INDEX_WIDTH];
+            for &member in &rows.path(row)[(depth + 1).saturating_sub(4)..=depth] {
+                key.iter_mut().zip(&index[member * INDEX_WIDTH..]).for_each(|(sum, value)| *sum += value);
+            }
+            key.iter_mut().for_each(|value| *value *= 0.25);
+            norm_and_rotate(&mut key, &norms[1], tokens as usize + depth - 3);
+            seen_keys.push(std::array::from_fn(|i| bf16(key[i])));
+        }
+        let queries = queries_at(raw, rows.position(row) as usize);
+        let scores: Vec<_> = seen_keys.iter().map(|key| score(&queries, key)).collect();
+        let expected = best(&scores);
+        // SAFETY: every command has ended.
+        assert_eq!(unsafe { choice.list(seen, row) }, expected, "row {row} after {tokens} tokens");
+        let last = expected[..BUDGET].iter().map(|&block| scores[usize::from(block)]).fold(f32::INFINITY, f32::min);
+        let equal = |blocks: &mut dyn Iterator<Item = usize>| blocks.filter(|&block| scores[block] == last).count();
+        cut += usize::from(equal(&mut (0..scores.len())) > equal(&mut expected[..BUDGET].iter().map(|&block| block.into())));
+    }
+    assert!(cut > 0, "no group of equal scores stands across the last place");
+
+    // Rows of a prompt read all their blocks from the extents.
+    const COUNT: usize = 20;
+    keys.truncate(keys.len() - 3);
+    let first = keys.len() * 4 - COUNT;
+    let raw = noise.take(COUNT * INDEX_QUERY_WIDTH);
+    let turns: Vec<_> = (0..COUNT).flat_map(|row| rotation(first + row)).collect();
+    let turns = device.buffer_of(&turns).unwrap().whole();
+    let seen = Seen::Prompt { first: first as u32, rows: COUNT, rotations: &turns };
+    run(&mut choice, &cache, seen, &raw);
+    for (row, raw) in raw.as_chunks::<INDEX_QUERY_WIDTH>().0.iter().enumerate() {
+        let queries = queries_at(raw, first + row);
+        let scores: Vec<_> = keys[..(first + row + 1) / 4].iter().map(|key| score(&queries, key)).collect();
+        // SAFETY: every command has ended.
+        assert_eq!(unsafe { choice.list(seen, row) }, best(&scores), "prompt row {row} after {first} tokens");
+    }
+}
+
+#[test]
+fn the_chosen_blocks_equal_the_scalar_choice() {
+    for (tokens, macros) in [(2064, &[][..]), (9994, &[]), (9994, &[("SCORERS", 4), ("COUNTERS", 16)]), (9994, &[("COUNTERS", 8)]), (33_001, &[])] {
+        agrees_over(tokens, macros);
+    }
+}
+
+#[test]
+#[ignore = "allocates 1.5 GB of keys and values"]
+fn the_chosen_blocks_equal_the_scalar_choice_in_a_full_context() {
+    agrees_over(131_060, &[]);
+}
+
+struct Bench {
+    device: Device,
+    kernels: Kernels,
+    choice: Choice,
+    norm: Buffer,
+}
+
+impl Bench {
+    fn new(macros: &[(&str, i64)]) -> Self {
+        let device = Device::open().unwrap();
+        let weights: Vec<_> = Noise(3).take(256).iter().map(|value| 1.0 + value / 4.0).collect();
+        Self {
+            kernels: Kernels::compile(&device, macros).unwrap(),
+            choice: Choice::compile(&device, macros).unwrap(),
+            norm: device.buffer_of(&weights).unwrap(),
+            device,
+        }
+    }
+
+    /// Runs a pass whose rows read `read`, keeps the path of the last row and
+    /// gives the rows of the output, from the choice or from the whole history.
+    fn pass(&mut self, cache: &mut Cache, rows: &Rows, read: &[u64], chosen: bool) -> Vec<f32> {
+        let mut joined: [Vec<f32>; 5] = Default::default();
+        for &token in read {
+            let mut noise = Noise(token.wrapping_mul(0x5851_f42d_4c95_7f2d));
+            let widths = [QUERY_WIDTH, KEY_WIDTH, KEY_WIDTH, INDEX_WIDTH, INDEX_QUERY_WIDTH];
+            joined.iter_mut().zip(widths).for_each(|(all, width)| all.extend(noise.take(width)));
+        }
+        let device = &self.device;
+        cache.prepare(device, rows).unwrap();
+        // SAFETY: every earlier command has ended.
+        unsafe { cache.index_rows(BLOCK).unwrap().write(0, &joined[3]) };
+        let [queries_in, keys, values, index_queries] = [0, 1, 2, 4].map(|part| device.buffer_of(&joined[part]).unwrap().whole());
+        let [queries, output] = [(); 2].map(|()| device.buffer(ROWS * OUTPUT_WIDTH * 4).unwrap().whole());
+        let norm = self.norm.whole();
+        let step = Step {
+            cache, block: BLOCK, rows, queries: &queries,
+            products: Products { queries: &queries_in, keys: &keys, values: &values },
+        };
+        let mut command = device.command().unwrap();
+        self.kernels.store(&mut command, &step, [&norm; 3]).unwrap();
+        if chosen {
+            let seen = Seen::Pass(rows);
+            self.choice.prepare(device, seen).unwrap();
+            self.choice.score(&mut command, cache, BLOCK, seen, &index_queries, [&norm; 2]).unwrap();
+            command.barrier();
+            self.choice.select(&mut command, seen);
+            command.barrier();
+            self.choice.attend(&mut command, &step, &output);
+        } else {
+            command.barrier();
+            self.kernels.attend(&mut command, &step, &output);
+        }
+        command.barrier();
+        self.kernels.keep(&mut command, cache, rows, rows.count() - 1);
+        command.commit().wait().unwrap();
+        // SAFETY: the command has ended.
+        unsafe { output.read(0, rows.count() * OUTPUT_WIDTH) }
+    }
+}
+
+#[test]
+fn a_choice_of_every_token_has_the_bits_of_the_whole_history() {
+    for macros in [&[][..], &[("QUERIES", 2)], &[("SIMDS", 16), ("COUNTERS", 16)], &[("RUN", 4), ("COUNTERS", 8)]] {
+        let mut bench = Bench::new(macros);
+        let [mut whole, mut chosen] = [(); 2].map(|()| Cache::new(&bench.device).unwrap());
+        for start in [0, 16, 32] {
+            let rows = Rows::chain(start, 16);
+            assert!(!chooses(&rows));
+            let read: Vec<_> = (start.into()..u64::from(start) + 16).collect();
+            assert!(bench.pass(&mut whole, &rows, &read, false) == bench.pass(&mut chosen, &rows, &read, true), "{macros:?}");
+        }
+        let (rows, read) = (Rows::new(48, &TREE), Vec::from_iter(1000..1012));
+        assert!(bench.pass(&mut whole, &rows, &read, false) == bench.pass(&mut chosen, &rows, &read, true), "{macros:?}");
+    }
+}
+
+#[test]
+fn a_row_of_a_tree_has_the_bits_of_plain_steps_past_the_budget() {
+    let mut bench = Bench::new(&[]);
+    // The rows reach the 513th block, and the second extent.
+    for start in [2046_u32, 4091] {
+        let fill = |bench: &mut Bench| {
+            let mut cache = Cache::new(&bench.device).unwrap();
+            for first in (0..start).step_by(ROWS) {
+                let rows = Rows::chain(first, ROWS.min((start - first) as usize));
+                let read: Vec<_> = (u64::from(first)..).take(rows.count()).collect();
+                bench.pass(&mut cache, &rows, &read, chooses(&rows));
+            }
+            cache
+        };
+        let (rows, read) = (Rows::new(start, &TREE), Vec::from_iter(9000_u64..9012));
+        let mut cache = fill(&mut bench);
+        let tree = bench.pass(&mut cache, &rows, &read, true);
+        for row in [10, 11] {
+            let (mut plain, mut output) = (fill(&mut bench), Vec::new());
+            for (depth, &row) in rows.path(row).iter().enumerate() {
+                let step = Rows::chain(start + depth as u32, 1);
+                output = bench.pass(&mut plain, &step, &read[row..=row], chooses(&step));
+            }
+            assert!(output == tree[row * OUTPUT_WIDTH..][..OUTPUT_WIDTH], "row {row} after {start} tokens");
+        }
+    }
+}

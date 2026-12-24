@@ -144,6 +144,12 @@ fn round_to_int8(row: &mut [f32]) {
     }
 }
 
+/// The nearest BF16 value, the even one from the middle.
+fn round_to_bf16(value: &mut f32) {
+    let bits = value.to_bits();
+    *value = f32::from_bits((bits + 0x7fff + ((bits >> 16) & 1)) & 0xffff_0000);
+}
+
 /// The table rows of the token at `position`: for 2 and then 3 tokens, one row
 /// for each head. The window reads the end token before the start of the
 /// sequence, and from an end token backwards. The current token does not cut its
@@ -411,7 +417,7 @@ impl Reference<'_> {
         let rotations: Vec<_> = (0..end)
             .map(|position| Rotation::new(position, config.rope_dimensions, config.rope_base))
             .collect();
-        let selected = self.select(tensors, stored, input, places, &rotations)?;
+        let selected = self.select(tensors, stored, input, places, &rotations, key_values)?;
 
         let mut queries = self.multiply(tensors.q, input)?;
         let mut keys = self.multiply(tensors.k, input)?;
@@ -430,7 +436,7 @@ impl Reference<'_> {
                 rotation.apply(key);
             }
         }
-        if key_values == KeyValues::Int8 {
+        if key_values != KeyValues::F32 {
             keys.chunks_exact_mut(size).chain(values.chunks_exact_mut(size)).for_each(round_to_int8);
         }
         stored.keys.extend(keys);
@@ -471,6 +477,7 @@ impl Reference<'_> {
         input: &[f32],
         places: &[Place],
         rotations: &[Rotation],
+        key_values: KeyValues,
     ) -> io::Result<Vec<Vec<usize>>> {
         let config = &self.config;
         let (heads, size, pool) = (config.indexer_heads, config.indexer_head, config.pool);
@@ -495,6 +502,9 @@ impl Reference<'_> {
             key.iter_mut().for_each(|value| *value *= 1.0 / pool as f32);
             rms_norm(&mut key, &norm, config.epsilon);
             rotations[block * pool].apply(&mut key);
+            if key_values == KeyValues::Int8Bf16 {
+                key.iter_mut().for_each(round_to_bf16);
+            }
             key
         };
         for place in places.iter().filter(|place| place.drafted.is_empty() && (place.position + 1) % pool == 0) {
