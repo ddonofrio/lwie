@@ -1,5 +1,7 @@
+import io
 import json
 import unittest
+from unittest import mock
 
 from tools import splash
 
@@ -73,6 +75,38 @@ class Reduction(unittest.TestCase):
         rounds = [splash.rotated(cells, number) for number in range(4)]
         for place in range(4):
             self.assertEqual({r[place] for r in rounds}, set(cells))
+
+
+class Sampling(unittest.TestCase):
+    def visit(self, sampler):
+        reply = io.BytesIO(line(delta(content="a")) + line({"choices": [], "usage": {"completion_tokens": 1}}))
+        started = mock.Mock(rows=[[1, 5, 7], [2, 6, 7]], slow=[{"metal": {"current_bytes": 9}}])
+        with (
+            mock.patch.object(splash, "host", return_value={}),
+            mock.patch.object(splash.OPENER, "open", return_value=reply),
+            mock.patch.object(splash, "Sampler", return_value=started) as made,
+        ):
+            return splash.visit("m", [1, 2], "G", "code", "text", 1, sampler), made.call_count
+
+    def test_a_sampled_visit_records_its_peaks(self):
+        record, made = self.visit(True)
+        self.assertEqual((made, record["sampler"]), (1, True))
+        self.assertEqual((record["peak_footprint_bytes"], record["peak_metal_bytes"]), (13, 9))
+
+    def test_an_unsampled_visit_starts_no_sampler_and_has_no_peaks(self):
+        record, made = self.visit(False)
+        self.assertEqual((made, record["sampler"], record["footprints"], record["slow"]), (0, False, [], []))
+        self.assertEqual((record["peak_footprint_bytes"], record["peak_metal_bytes"]), (None, None))
+        self.assertEqual(record["text"], "a")
+
+    def test_alternation_is_balanced_for_order(self):
+        turns = [splash.sampled("alternate", number) for number in range(16)]
+        self.assertEqual(turns[:4], [True, False, False, True])
+        places = {kind: sum(n for n, on in enumerate(turns) if on is kind) for kind in (True, False)}
+        self.assertEqual((sum(turns), places[True]), (8, places[False]))
+        self.assertTrue(splash.sampled("alternate", "warm-up"))
+        self.assertEqual({splash.sampled("off", n) for n in range(4)}, {False})
+        self.assertEqual({splash.sampled("on", n) for n in range(4)}, {True})
 
 
 if __name__ == "__main__":

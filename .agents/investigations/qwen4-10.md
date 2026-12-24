@@ -26,7 +26,7 @@ This is a baseline measurement. It tests no change to LWIE, so the mechanism fie
 | Measurement | Client on a monotonic clock over a kept-open stream. One warm-up visit per process, excluded from the figures and kept in the data. Pilot of 8 visits per prompt in series L and G, in each of two processes. Then n = ceil((2 s / 0.4)²) visits per prompt and series, at least 8, where s is the pilot's standard deviation. Above 64, the instrument is improved first. Series D: 3 visits per length. |
 | Decision | Confirmed. The medians of series L lie between 101.7 and 113.1 tokens/s. From a short request to 100,000 tokens the K/V allocation grows by 1.09 GB and the process footprint by 0.92 GB. The noise budget of 0.4 tokens/s was missed, as the amended plan accepted. |
 
-**Rates.** The client rate divides N − 1 by the time between the first and the last emission, as the [research method](../../modules/research.md#5-confirm-the-whole-path) defines it. An emission can hold several tokens, so the server's `predicted_per_second`, which leaves out the whole first emission, stands beside it.
+**Rates.** The client rate divides N − 1 by the time between the first and the last emission, as the [research method](../../modules/research.md#5-confirm-the-whole-path) defines it. The server's `predicted_per_second` stands beside it. The plan allowed for emissions of several tokens. The recorded visits show one emission per token, and the report states the bound.
 
 ### Plan for the main visits, fixed before they run
 
@@ -53,7 +53,22 @@ The pilot gave n between 119 and 8,607, above the ticket's limit of 64. The coor
 - 2026-12-24 · Plan for the main visits fixed before they ran.
 - 2026-12-24 · Confirmed. All 512 main visits completed with zero cached tokens and the expected plan. The predictions held. The precision reached is stated in the report.
 - 2026-12-24 · The coordinating session relayed how the project counts the 1 GB: option A, 20.03 GB of process footprint provided swap does not grow. Diego was asked, did not pick an option, and answered that the documentation already settles it. Option A is the project's reading of that documentation.
+- 2026-12-24 · Follow-up to the [peer review](https://github.com/ddonofrio/lwie/pull/70). The report states the sampler, the bound on the rate, the detection odds, the source of the ceiling and the time per cycle. The client gained `--sampler`. The figures of the baseline are unchanged.
 
 ## Next step
 
-Compare LWIE with Splash in interleaved processes once LWIE runs this model. Reopen if the launch changes its Splash version, model files or settings.
+**Open: the cost of the sampler.** Every visit so far read footprints and `/status` during the reply. The check runs one fresh process on G `code`: one warm-up, then 8 visits with the sampler and 8 without, in the order on, off, off, on. It is prepared and has not run. It needs the Mac free of other work for about 4 minutes.
+
+```sh
+/Users/diego/code/lwie/.build/qwen4-baseline-evidence/sampler-check.sh
+```
+
+The script starts Splash through its unchanged `serve.sh`, runs the command below from the worktree `.build/qwen4-10`, and stops Splash.
+
+```sh
+PYTHONPATH=benchmarks python3 -B -m tools.splash run $E/sampler.jsonl --prompts $E/prompts.json --process sampler-1 --cells G:code --rounds 16 --sampler alternate
+```
+
+With the spread of the main visits, 8 against 8 detects a cost of about 5.8 tokens/s, or 1.0 ms per cycle (4%), at even odds. A smaller cost stays unresolved. To detect 2% of the time per cycle takes about 64 visits (`--rounds 64`, about 11 minutes).
+
+Then compare LWIE with Splash in interleaved processes once LWIE runs this model. Reopen if the launch changes its Splash version, model files or settings.

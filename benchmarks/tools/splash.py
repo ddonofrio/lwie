@@ -128,6 +128,13 @@ def tree(pid):
     return found
 
 
+def sampled(mode, number):
+    """Whether a round samples inside its visits. Alternation runs on, off, off, on, which balances drift."""
+    if mode == "alternate":
+        return number == "warm-up" or number % 4 in (0, 3)
+    return mode == "on"
+
+
 def shell(command):
     return subprocess.run(command, shell=True, capture_output=True, text=True).stdout.strip()
 
@@ -187,7 +194,7 @@ class Sampler(threading.Thread):
             self.done.wait(0.1)
 
 
-def visit(model, pids, series, name, prompt, limit):
+def visit(model, pids, series, name, prompt, limit, sampling=True):
     body = {
         "model": model,
         "messages": [{"role": "user", "content": prompt}],
@@ -199,10 +206,11 @@ def visit(model, pids, series, name, prompt, limit):
     if series != "L":
         body["temperature"] = 0
     sent = json.dumps(body)
-    record = {"series": series, "prompt": name, "limit": limit, "cache_salt": body["cache_salt"], "request_body": sent, "before": host(pids)}
+    record = {"series": series, "prompt": name, "limit": limit, "cache_salt": body["cache_salt"], "request_body": sent, "sampler": sampling, "before": host(pids)}
     request = urllib.request.Request(BASE + "/v1/chat/completions", sent.encode(), {"Content-Type": "application/json"})
-    sampler = Sampler(pids)
-    sampler.start()
+    sampler = Sampler(pids) if sampling else None
+    if sampler:
+        sampler.start()
     seen = read_stream([], time.monotonic_ns)
     start = time.monotonic_ns()
     try:
@@ -211,16 +219,18 @@ def visit(model, pids, series, name, prompt, limit):
     except OSError as error:
         seen["error"] = repr(error) + (error.read().decode() if hasattr(error, "read") else "")
     end = time.monotonic_ns()
-    sampler.done.set()
-    sampler.join()
-    record.update(seen, start_ns=start, end_ns=end, pids=pids, footprints=sampler.rows, slow=sampler.slow, after=host(pids))
+    if sampler:
+        sampler.done.set()
+        sampler.join()
+    rows, slow = (sampler.rows, sampler.slow) if sampler else ([], [])
+    record.update(seen, start_ns=start, end_ns=end, pids=pids, footprints=rows, slow=slow, after=host(pids))
     record["problems"] = problems(record, limit)
     if seen["emissions"] and not seen["error"]:
         times = [at for at, _ in seen["emissions"]]
         record.update(endpoints(start, times[0], times[-1], end, seen["usage"]["completion_tokens"]))
-    totals = [sum(value or 0 for value in row[1:]) for row in sampler.rows]
-    record["peak_footprint_bytes"] = max(totals)
-    record["peak_metal_bytes"] = max((row["metal"]["current_bytes"] for row in sampler.slow if "metal" in row), default=None)
+    totals = [sum(value or 0 for value in row[1:]) for row in rows]
+    record["peak_footprint_bytes"] = max(totals, default=None)
+    record["peak_metal_bytes"] = max((row["metal"]["current_bytes"] for row in slow if "metal" in row), default=None)
     return record
 
 
@@ -262,7 +272,7 @@ def run(args):
         plan += [(number + args.first_round, *cell) for cell in order]
     with Path(args.out).open("a", encoding="utf-8") as out:
         for number, series, name in plan:
-            record = visit(model, pids, series, name, prompts[name], args.tokens)
+            record = visit(model, pids, series, name, prompts[name], args.tokens, sampled(args.sampler, number))
             record.update(process=args.process, round=number)
             out.write(json.dumps(record, ensure_ascii=False) + "\n")
             out.flush()
@@ -271,7 +281,7 @@ def run(args):
                 args.process, number, series, name,
                 f"{record.get('tok_s') or 0:.2f} tok/s, server {timings.get('predicted_per_second', 0):.2f},",
                 f"first {record.get('ttft_s', 0):.3f} s, draft {timings.get('draft_n_accepted')}/{timings.get('draft_n')},",
-                f"footprint {record['peak_footprint_bytes'] / 1e9:.2f} GB, metal {(record['peak_metal_bytes'] or 0) / 1e9:.2f} GB,",
+                f"sampler {'on' if record['sampler'] else 'off'}, footprint {(record['peak_footprint_bytes'] or 0) / 1e9:.2f} GB, metal {(record['peak_metal_bytes'] or 0) / 1e9:.2f} GB,",
                 record["finish"], *record["problems"], flush=True,
             )
             time.sleep(args.pause)
@@ -283,14 +293,14 @@ def summary(args):
         for line in Path(path).open(encoding="utf-8"):
             row = json.loads(line)
             if row["round"] != "warm-up" and row.get("tok_s"):
-                cells.setdefault((row["series"], row["prompt"]), {}).setdefault(row["process"], []).append(row)
-    for (series, name), processes in sorted(cells.items()):
+                cells.setdefault((row["series"], row["prompt"], row.get("sampler", True)), {}).setdefault(row["process"], []).append(row)
+    for (series, name, sampling), processes in sorted(cells.items()):
         for process, rows in [*processes.items(), ("all", [r for rows in processes.values() for r in rows])]:
             rates = [row["tok_s"] for row in rows]
             spread = statistics.stdev(rates) if len(rates) > 1 else 0
             shares = [r["timings"]["draft_n_accepted"] / r["timings"]["draft_n"] for r in rows if r["timings"].get("draft_n")]
             print(
-                f"{series} {name:10} {process:10} visits {len(rates):3}  median {statistics.median(rates):7.2f}",
+                f"{series} {name:10} {'' if sampling else 'unsampled '}{process:10} visits {len(rates):3}  median {statistics.median(rates):7.2f}",
                 f"range {min(rates):7.2f} to {max(rates):7.2f}  sd {spread:5.2f}  n {run_count(spread):5}",
                 f"server {statistics.median(r['timings']['predicted_per_second'] for r in rows):7.2f}",
                 f"first {statistics.median(r['ttft_s'] for r in rows):7.3f} s  accepted {statistics.median(shares):.3f}",
@@ -314,6 +324,7 @@ def main():
     one.add_argument("--first-round", type=int, default=0)
     one.add_argument("--rotate", action=argparse.BooleanOptionalAction, default=True)
     one.add_argument("--warm-up", action=argparse.BooleanOptionalAction, default=True)
+    one.add_argument("--sampler", choices=("on", "off", "alternate"), default="on", help="read footprints and /status during the visit")
     one.add_argument("--tokens", type=int, default=1024)
     one.add_argument("--pause", type=float, default=1)
     one.set_defaults(action=run)
