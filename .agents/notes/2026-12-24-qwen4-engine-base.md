@@ -20,4 +20,4 @@ The engine base takes 64 MB beside its buffers, where the plan sets 500 MB aside
 
 The tests pass on Linux and on Apple silicon, the device tests on the M5 Pro included. On rows of the real model, the stage check accepts the embedding kernel with no difference and rejects the kernel that writes zeros. One device test asks for safe math in both ways that Metal offers, the compile option and the pragma, because the recurrent step has to give equal bits from different kernels. Fast math does change the order on the M5 Pro, and the option alone still fuses a product with its sum.
 
-The cause of the swap during the fill is open, and so is a load that reads everything from the SSD.
+The cause of the swap during the fill is open. [Issue #108](https://github.com/ddonofrio/lwie/issues/108) holds the work to lift the cap and to size the process. The hold's `--step` option, written for it, has not run on a device yet. A load that reads everything from the SSD is not measured.
