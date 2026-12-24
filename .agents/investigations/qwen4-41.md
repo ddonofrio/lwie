@@ -57,7 +57,11 @@ The ticket asks for the same 16 candidates at every start and 99% of the odds. 1
 | Rows as two BF16 numbers | 138 | 0.0016, 0.0046 |
 | Both | 5 | 0.00009, 0.0006 |
 
-Its own rounding is no cause: in FP64 it gives the same candidates as in FP32 on all rows of the first text. FP64 ran on that text only, because it takes four minutes for each. The last five rows have no named cause.
+Its own rounding is no cause: in FP64 it gives the same candidates as in FP32 on all rows of the first text. FP64 ran on that text only, because it takes four minutes for each. The five rows are near ties too. With the present kernels, at `70744d2f`, `dflash.py` gave both scores of the two candidates that change places in every differing row, 138 of incoai's draft and 162 of RadixArk's:
+
+- The FP16 head alone turns 132 and 160 of them. In the other eight it leaves the two at most 0.00006 apart, less than the 0.00008 of the remaining roundings.
+- In 299 of the 300 the two were apart by at most twice the largest difference of a common candidate of that row. The other one, start 289 of the fourth text, was 0.0029 apart with a limit of 0.0021, and the FP16 head turns it.
+- Two records of incoai's draft are equal byte for byte.
 
 **It costs no guess on these texts.** [`drafts.py`](../../benchmarks/drafts.py) scored the records against the target's own, with the draft's odds cut at 0.9:
 
@@ -65,6 +69,8 @@ Its own rounding is no cause: in FP64 it gives the same candidates as in FP32 on
 | --- | ---: | ---: |
 | `dflash.py` | 2.6273, 2.9242 tokens a pass | 2.3548, 2.5612 |
 | The device | 2.6274, 2.9244 | 2.3548, 2.5612 |
+| `dflash.py`, RadixArk's draft | 2.5753, 2.9218 | 2.3470, 2.5359 |
+| The device, RadixArk's draft | 2.5753, 2.9217 | 2.3484, 2.5375 |
 
 So the kernels stay as they are. Exact weights would need a second product for each step of the head.
 
