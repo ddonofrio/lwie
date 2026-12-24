@@ -7,6 +7,7 @@ mod expert_step;
 mod experts;
 mod ngram;
 mod output;
+mod recurrent_rows;
 
 use lwie_qwen4_metal::check::Report;
 use lwie_qwen4_metal::dense::{Layout, Weights};

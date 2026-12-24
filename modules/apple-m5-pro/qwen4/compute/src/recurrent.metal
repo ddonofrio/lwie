@@ -78,6 +78,17 @@ template <class T, class Integer> inline T exponential_of(T x) {
 inline float exponential(float x) { return exponential_of<float, int>(x); }
 inline float4 exponential(float4 x) { return exponential_of<float4, int4>(x); }
 
+// log(1 + exp(x)). A decay is the exponential of this times up to 16, and it is applied
+// to the state once for every token, so the small values of x need their own digits.
+// `log(1 + e)` would round them away in the sum. The series is that of the inverse
+// hyperbolic tangent.
+inline float softplus(float x) {
+    const float e = exponential(-abs(x)), ratio = e / (2.0f + e), square = ratio * ratio;
+    float sum = 1.0f / 15.0f;
+    for (int i = 13; i > 0; i -= 2) sum = fma(sum, square, 1.0f / float(i));
+    return max(x, 0.0f) + 2.0f * ratio * sum;
+}
+
 inline float4 sigmoid(float4 x) { return 1.0f / (1.0f + exponential(-x)); }
 
 inline float4 load(device const float *values) { return *(device const float4 *)values; }
@@ -173,8 +184,7 @@ kernel void lwie_recurrent_step(device float *states [[buffer(0)]],
         }
         if (lane == 0) {
             const float x = gates[row * 2 * HEADS + HEADS + head] + bias[head];
-            const float softplus = max(x, 0.0f) + precise::log(1.0f + exponential(-abs(x)));
-            const float decay = exponential(softplus * a[head]);
+            const float decay = exponential(softplus(x) * a[head]);
             const float beta = 1.0f / (1.0f + exponential(-gates[row * 2 * HEADS + head]));
             decays[row] = taped_decays[place * HEADS + head] = decay;
             betas[row] = taped_betas[place * HEADS + head] = beta;

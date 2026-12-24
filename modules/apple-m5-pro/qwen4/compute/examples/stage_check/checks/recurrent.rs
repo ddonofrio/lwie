@@ -1,11 +1,13 @@
-use super::{Check, Setup};
+use super::{recurrent_rows, Check, Setup};
 use lwie_qwen4_metal::check::Report;
-use lwie_qwen4_metal::qwen4::{self, Mixer};
+use lwie_qwen4_metal::metal::View;
+use lwie_qwen4_metal::qwen4::Mixer;
 use lwie_qwen4_metal::recurrent::{Memory, Recurrent, Step, Tape, Weights};
 use lwie_qwen4_metal::reference::{RecurrentOutput, Stage};
 use std::io;
 
-/// The kernel computes in f32 with sums in another order.
+/// The root mean square of the errors. No single one may pass ten times that: the
+/// reference in f32 is itself more than this limit away from f64 in single values.
 const LIMIT: f64 = 1e-5;
 /// Rows of the text in a pass, and rows beside them that are refused.
 const DRAFTED: usize = 8;
@@ -58,70 +60,26 @@ impl Sequence<'_> {
     }
 }
 
-/// The gated rows in f64 from the same products. They tell the rounding of the kernel
-/// from that of the reference, which is in f32 too.
-fn exact(setup: &Setup<'_>, tensors: &qwen4::Recurrent<'_>, products: &RecurrentOutput) -> io::Result<Vec<f64>> {
-    const HEAD: usize = qwen4::RECURRENT_HEAD as usize;
-    const HEADS: usize = qwen4::RECURRENT_RANK as usize;
-    const RAW: usize = qwen4::RECURRENT_QKV as usize;
-    const KEYS: usize = RAW / 4;
-    const WIDTH: usize = RAW + HEAD * HEADS;
-    let weights = |tensor| -> io::Result<Vec<f64>> {
-        let view = setup.weights.view(tensor)?;
+/// The tensors that the step reads itself, for the scalar rows.
+fn read(weights: &Weights) -> recurrent_rows::Weights {
+    let values = |view: &View| -> Vec<f32> {
         // SAFETY: no command writes the weights.
-        let values: Vec<f32> = unsafe { view.read(0, view.length() / size_of::<f32>()) };
-        Ok(values.into_iter().map(f64::from).collect())
+        unsafe { view.read(0, view.length() / size_of::<f32>()) }
     };
-    let (taps, a) = (weights(tensors.convolution)?, weights(tensors.a)?);
-    let (bias, norm) = (weights(tensors.dt_bias)?, weights(tensors.norm)?);
-    let sigmoid = |x: f64| 1.0 / (1.0 + (-x).exp());
-    let dot = |a: &[f64], b: &[f64]| a.iter().zip(b).map(|(a, b)| a * b).sum::<f64>();
-
-    let rows = products.projected.len() / WIDTH;
-    let mixed: Vec<f64> = (0..rows * RAW).map(|at| {
-        let (row, channel) = (at / RAW, at % RAW);
-        let sum: f64 = (0..4).filter(|tap| row + tap >= 3)
-            .map(|tap| taps[channel * 4 + tap] * f64::from(products.projected[(row + tap - 3) * WIDTH + channel])).sum();
-        sum * sigmoid(sum)
-    }).collect();
-    let mut output = vec![0.0; rows * HEADS * HEAD];
-    for head in 0..HEADS {
-        let mut state = vec![0.0; HEAD * HEAD];
-        for row in 0..rows {
-            let inputs = &mixed[row * RAW..][..RAW];
-            let unit = |from: usize| {
-                let values = &inputs[from + head * HEAD % KEYS..][..HEAD];
-                let scale = 1.0 / (dot(values, values) + 1e-6).sqrt();
-                values.iter().map(|value| value * scale).collect::<Vec<_>>()
-            };
-            let (query, key) = (unit(0), unit(KEYS));
-            let gates = &products.beta_alpha[row * 2 * HEADS..][..2 * HEADS];
-            let beta = sigmoid(gates[head].into());
-            let decay = ((f64::from(gates[HEADS + head]) + bias[head]).exp().ln_1p() * a[head]).exp();
-            let mut lines = [0.0; HEAD];
-            for (line, state) in state.as_chunks_mut::<HEAD>().0.iter_mut().enumerate() {
-                let change = (inputs[2 * KEYS + head * HEAD + line] - decay * dot(state, &key)) * beta;
-                state.iter_mut().zip(&key).for_each(|(state, key)| *state = *state * decay + change * key);
-                lines[line] = dot(state, &query) / (HEAD as f64).sqrt();
-            }
-            let scale = 1.0 / (dot(&lines, &lines) / HEAD as f64 + 1e-6).sqrt();
-            for line in 0..HEAD {
-                let gate = sigmoid(products.projected[row * WIDTH + RAW + head * HEAD + line].into());
-                output[(row * HEADS + head) * HEAD + line] = lines[line] * scale * norm[line] * gate;
-            }
-        }
+    recurrent_rows::Weights {
+        taps: values(&weights.convolution), a: values(&weights.a), bias: values(&weights.bias), norm: values(&weights.norm),
     }
-    Ok(output)
 }
 
-/// Prints the root mean square and the largest of the errors, over the root mean
-/// square of the expected values.
-fn describe(name: String, exact: &[f64], found: &[f32]) {
-    let errors: Vec<_> = exact.iter().zip(found).map(|(exact, &found)| (exact - f64::from(found)).abs()).collect();
-    let mean = |values: &mut dyn Iterator<Item = f64>| (values.sum::<f64>() / exact.len() as f64).sqrt();
-    let size = mean(&mut exact.iter().map(|value| value * value));
+/// Prints how far rows are from those in f64, over their root mean square, and the
+/// largest error over the bound of its value.
+fn describe(name: String, exact: &recurrent_rows::Rows, found: &[f32]) {
+    let errors: Vec<_> = exact.values.iter().zip(found).map(|(exact, &found)| (exact - f64::from(found)).abs()).collect();
+    let mean = |values: &mut dyn Iterator<Item = f64>| (values.sum::<f64>() / errors.len() as f64).sqrt();
+    let size = mean(&mut exact.values.iter().map(|value| value * value));
+    let share = errors.iter().zip(&exact.bounds).map(|(error, bound)| error / bound).fold(0.0, f64::max);
     println!(
-        "{name:<32} rms {:.1e}  largest {:.1e}",
+        "{name:<32} rms {:.1e}  largest {:.1e}  of its bound {share:.1e}",
         mean(&mut errors.iter().map(|error| error * error)) / size, errors.iter().copied().fold(0.0, f64::max) / size,
     );
 }
@@ -144,10 +102,16 @@ impl Check for Rows {
             expected.extend(plain.run(&tape.pass(&[None]), &[read])?);
             tape.keep(&[0]);
         }
-        report.compare(format!("block {block}, one row"), LIMIT, &products.gated, &expected);
-        let right = exact(setup, tensors, &products)?;
-        describe(format!("block {block}, kernel"), &right, &expected);
-        describe(format!("block {block}, reference"), &right, &products.gated);
+        report.compare_rounded(format!("block {block}, one row"), LIMIT, &products.gated, &expected);
+        let own = read(&weights);
+        let exact = recurrent_rows::exact(&own, &products.projected, &products.beta_alpha);
+        let (values, bounds): (Vec<_>, Vec<_>) =
+            exact.values.iter().zip(&exact.bounds).map(|(&value, &bound)| (value as f32, bound as f32)).unzip();
+        report.compare_bounded(format!("block {block}, f64 rows"), LIMIT, &values, &expected, &bounds);
+        let scalar = recurrent_rows::rounded(&own, &products.projected, &products.beta_alpha);
+        for (name, found) in [("kernel", &expected), ("kernel in scalar f32", &scalar), ("reference", &products.gated)] {
+            describe(format!("block {block}, {name}"), &exact, found);
+        }
         if self.late {
             return Ok(());
         }
@@ -183,7 +147,7 @@ impl Check for Rows {
         if let Some(step) = tape.settle() {
             passes.run(&step, &[])?;
         }
-        report.compare(format!("block {block}, trees"), LIMIT, &expected, &found);
+        report.compare_rounded(format!("block {block}, trees"), LIMIT, &expected, &found);
         report.equal_bits(format!("block {block}, state"), &plain.state(), &passes.state());
         Ok(())
     }
