@@ -265,6 +265,24 @@ fn the_step_agrees_with_the_reference_and_survives_a_failed_read() {
         let (_, streams) = bench.run(&mut step, &mut store(), &cases[3], Mechanism::HostStep).unwrap();
         bench.check(&step, &BLOCKS[1..], &cases[3], &streams, "host step");
     }
+    // The host cannot read an expert between two looks, so the pass is lost.
+    if default.mechanism() == Mechanism::Spin {
+        for lost_at in BLOCKS {
+            let mut step = ExpertStep::new(&device, &Options { loses_at: Some(lost_at), scratches: 40, ..Options::default() }).unwrap();
+            for case in &cases {
+                let mut store = store();
+                let label = format!("a pass lost at block {lost_at}, {} rows", case.rows);
+                let (lost, _) = bench.run(&mut step, &mut store, case, Mechanism::Spin).unwrap();
+                assert!(lost.stalled, "{label}");
+                for mechanism in [Mechanism::HostStep, Mechanism::Spin] {
+                    let (again, streams) = bench.run(&mut step, &mut store, case, mechanism).unwrap();
+                    assert!(!again.stalled, "{label}, {mechanism:?}");
+                    bench.check(&step, &BLOCKS, case, &streams, &label);
+                }
+            }
+        }
+    }
+
     assert!(most > 2 * STAGED, "the widest pass missed only {most} experts");
 
     // The file loses its bytes under a store that is open.
