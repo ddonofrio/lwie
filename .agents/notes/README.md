@@ -122,3 +122,4 @@ Add the note and its index entry with the change. Preserve previous decisions an
 - [Store the rows before the dense products of Qwen4 in BF16](2026-12-24-qwen4-bf16-rows.md)
 - [Start a dispatch inside the end of the one before it](2026-12-24-qwen4-tails.md)
 - [Write forms that may bring the Qwen4 expert products closer to the bandwidth](2026-12-24-qwen4-expert-forms.md)
+- [Weigh the shared expert in the device test of the Qwen4 expert step](2026-12-24-qwen4-expert-step-test.md)
