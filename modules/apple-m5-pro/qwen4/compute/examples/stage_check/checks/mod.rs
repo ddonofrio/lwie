@@ -1,5 +1,6 @@
 mod dense_product;
 mod embedding;
+mod stream_mix;
 
 use lwie_qwen4_metal::check::Report;
 use lwie_qwen4_metal::dense::{Layout, Weights};
@@ -37,6 +38,11 @@ const CHECKS: &[(&str, Build)] = &[
     ("dense-matrix", |setup| dense_product::check(setup, dense_product::Kind::Matrix)),
     // Matrices in the order of the file. This check has to fail.
     ("dense-unprepared", |setup| dense_product::check(setup, dense_product::Kind::Unprepared)),
+    ("mixes", |setup| stream_mix::check(setup, stream_mix::Kind::Best)),
+    ("mixes-registers", |setup| stream_mix::check(setup, stream_mix::Kind::Registers)),
+    ("mixes-matrix", |setup| stream_mix::check(setup, stream_mix::Kind::Matrix)),
+    // Kernels that expect normed streams. This check has to fail.
+    ("mixes-unnormed", |setup| stream_mix::check(setup, stream_mix::Kind::Unnormed)),
 ];
 
 /// "What is the capital of France?" in the chat format of ../../../fixtures/prompts.json.
