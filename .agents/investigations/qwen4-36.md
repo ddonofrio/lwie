@@ -101,6 +101,7 @@ With 8,866 slots `HostStep` took 9.37 and 7.36 ms at 1 row and 14.03 and 14.71 a
 
   Two rows of 163,840 had two experts in each other's place, with scores that differ by at most 1e-6. The sets are the same. On the built-in prompt of 29 tokens `HostStep` and the guesses pass too. `Later` and `Always` ran only in the device test, not on rows of the real model.
 - **Device test**, `Spin` and `HostStep`, all forms, 1 to 16 rows, passes at commit `14b8d30`, also with the Metal debug layer. `HostStep` passes there on 29 rows.
+- **On GitHub's virtual Mac** the device test hung. The arms before passed there, `Spin` and `Resident` among them, and it stopped in the first pass of `Always` with `HostStep`, at 1 row. The engine test of issue #87 ended there with a GPU hang under the default options. Every wait in the kernels has a bound, and the Mac mini never hung. The cause is not known. Other devices than the M5 Pro now take `HostStep` and `Never`, so the job on GitHub does not cover the waiting kernels. The device test on the Mac mini does.
 - **Not repeated at `14b8d30`:** the table with every expert in memory, 6,614 slots, and the guesses, which passed at `18e0188`.
 
 ## History

@@ -48,6 +48,7 @@ pub enum Conversion {
 
 /// Which blocks compute both products of their experts in one dispatch, whose
 /// down starts beside the last threadgroups of gate and up. Others wait between them.
+/// Every other device than `HARDWARE` takes `Never`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Chaining {
     Never,
@@ -381,6 +382,12 @@ fn until<T>(running: &Running, mut read: impl FnMut() -> Option<T>) -> Option<T>
 impl ExpertStep {
     /// An error of `Spin` is one only when the options ask for it.
     pub fn new(device: &Device, options: &Options) -> io::Result<Self> {
+        // No kernel waits for the host or for another threadgroup on a device where
+        // that was not measured. The virtual GPU of GitHub's runners passes the
+        // probe and then hung in chained passes, although every wait has a bound.
+        let known = device.name() == HARDWARE;
+        let alone = Options { chaining: Chaining::Never, ..options.clone() };
+        let options = if known { options } else { &alone };
         let host_step = |reason| {
             let kernels = Kernels::new(device, false, options)?.0;
             io::Result::Ok((kernels, Mechanism::HostStep, reason))
@@ -388,6 +395,7 @@ impl ExpertStep {
         let (kernels, mechanism, reason) = match options.mechanism {
             Some(Mechanism::HostStep) => host_step(None)?,
             Some(Mechanism::Spin) => (Kernels::waiting(device, options)?, Mechanism::Spin, None),
+            None if !known => host_step(Some(format!("kernels that wait run on {HARDWARE} only")))?,
             None => match Kernels::waiting(device, options) {
                 Ok(kernels) => (kernels, Mechanism::Spin, None),
                 Err(error) => host_step(Some(error.to_string()))?,
