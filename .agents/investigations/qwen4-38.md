@@ -18,7 +18,7 @@
 | Inputs | The first file of the model. Rows of random values for the timing, whose work does not depend on them, and rows of the scalar reference for the check |
 | Invariants | The selection equals a full sort of the same scores. The product keeps the limits of [QWEN4-31](qwen4-31.md) |
 | Falsifier | The selection takes more than a tenth of the product at any number of rows |
-| Measurement | GPU time of one command after a read of 64 MB that clears the caches. A visit is one unmeasured command and the median of three. Every arm runs in every round, in mirrored orders, 24 rounds |
+| Measurement | GPU time that an arm adds to a command which first reads 64 MB to clear the caches. [QWEN4-31](qwen4-31.md) found that a head alone in its command takes 0.2 ms more. A visit is one unmeasured command and the median of three. Every arm runs in every round, in mirrored orders, 24 rounds |
 | Decision | The head becomes the engine's if the check passes. From three rows the product takes registers in place of the matrix units unless those save more than five times the noise. If they do, the overlap of the odds in both forms decides with the time, and both are recorded. The division of the first kernel takes the fastest of the three arms if its gain exceeds five times the noise of the repeated arm |
 
 If the read of the scores is a visible part of the time, the next arm writes the best score of each block from the product itself, where the 32 outputs of a tile are already in one SIMD group. That removes the first kernel and its wait. It changes the source of issue #79, so it waits for a measurement that asks for it.
