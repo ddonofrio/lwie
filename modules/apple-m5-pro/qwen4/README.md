@@ -8,7 +8,7 @@ This module is in development and the SDK cannot generate text with it yet. It l
 - [The plain step](plain-step.md) · How one token goes through the whole model
 - [The verify pass](verify-pass.md) · How a pass checks a tree of guesses and commits the ones that stay
 - [The prompt pass](prompt-pass.md) · How many tokens of a prompt go through the model at once. Not timed yet
-- [Attention](attention.md) · How keys and values are stored, and the kernels of the ten attention blocks. Not timed yet
+- [Attention](attention.md) · How keys and values are stored, and the kernels of the ten attention blocks, with their times
 - [The recurrent step](recurrent-step.md) · How the rows of a tree share one read of the recurrent state
 - [Expert routing](routing.md) · How widely the experts are used, and what a store with fewer slots than experts reads
 - [The expert store](expert-store.md) · How the engine holds the experts in memory and reads a missing one

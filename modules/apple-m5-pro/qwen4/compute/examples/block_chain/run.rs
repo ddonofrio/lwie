@@ -161,7 +161,7 @@ fn by_rows(clock: &mut Clock, mixes: &[MixWeights], streams: &[f32], rounds: usi
     let mixed = clock.device.buffer(MOST_ROWS * 2048 * 4)?.whole();
     let each = StreamMixes::with(&clock.device, |half, norm, rows| half.choice(norm, rows), |_| Norm::Each)?;
     let once = StreamMixes::with(&clock.device, |half, norm, rows| half.choice(norm, rows), |_| Norm::Once)?;
-    // Only the place of the scales differs from `each`, so the bits should not.
+    // Only the place of the scales differs from `each`.
     let shared = StreamMixes::with(&clock.device, |half, _, rows| half.choice(Norm::Each, rows), |_| Norm::Once)?;
     let arms = [("each", &each), ("again", &each), ("once", &once), ("shared", &shared)];
     let encode = |command: &mut Command, kernels: &StreamMixes, mix: &MixWeights, rows: usize| {
@@ -294,6 +294,13 @@ pub fn main() -> Result<(), Box<dyn Error>> {
         scrubbed: 0,
         device: device.clone(),
     };
+    // What every time below holds of the read before it. Differences do not hold it.
+    let (read, sums) = (device.library(READ, &[])?.pipeline("read_span", 256)?, clock.sums.whole());
+    let few = clock.span.view(0, READ_BYTES)?;
+    let mut empty = (0..15)
+        .map(|_| clock.command(|command| command.dispatch(&read, &[&few, &sums], &[(READ_BYTES / 16) as u32], 1)))
+        .collect::<io::Result<Vec<_>>>()?;
+    println!("# {:.4} ms for a command that reads 32 KiB", median(&mut empty));
     if mode != "chain" {
         let own: Vec<_> = model.trunk.layers.iter()
             .flat_map(|layer| [&layer.mixer_mix, &layer.expert_mix])

@@ -197,9 +197,13 @@ mod device {
         let store = SLOTS as u64 * EXPERT_BYTES + (STAGED * STAGE_BYTES) as u64;
         // The head of this model has fewer scores, so it takes less than its part.
         let planned = state_bytes(3) + CHOICE_LISTS + Parts::planned(0).head * u64::from(VOCABULARY) / 248_320;
-        let held = device.allocated() - weights - store - extent_bytes();
+        let held = device.buffers() - weights - store - extent_bytes();
         println!("The buffers hold {held} bytes, and the plan {planned}");
-        assert!(held <= planned && held * 20 >= planned * 19, "{held} bytes are not within 5% below {planned}");
+        // Metal rounds them up to pages and also counts the kernels. The plan has these
+        // bytes in the part of the process.
+        println!("Metal allocates {} bytes more", device.allocated() - device.buffers());
+        // Without the matrix units the attention needs 1,056,768 bytes less.
+        assert!(held <= planned && held * 10 >= planned * 9, "{held} bytes are not within 10% below {planned}");
     }
 
     /// 12 dispatches for a recurrent block, 15 for one with attention, and 12 around them.

@@ -13,7 +13,7 @@
 
 use std::ffi::{c_char, c_void, CStr};
 use std::marker::PhantomData;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 use std::{io, mem, ptr, slice};
@@ -153,6 +153,8 @@ struct Opened {
     /// macOS 15 or on a virtual device, every dispatch names those of `addressed`.
     residency: Option<Mutex<Object>>,
     addressed: Mutex<Vec<Addressed>>,
+    /// The lengths of the live buffers.
+    bytes: AtomicU64,
     queue: Object,
     device: Object,
 }
@@ -176,7 +178,7 @@ impl Device {
             let queue = Object::new(lwie_qwen4_queue(device.0), || "Metal gave no command queue".into())?;
             let set = lwie_qwen4_residency(device.0, queue.0);
             let residency = (!set.is_null()).then(|| Mutex::new(Object(set)));
-            Ok(Self(Arc::new(Opened { residency, addressed: Mutex::default(), queue, device })))
+            Ok(Self(Arc::new(Opened { residency, addressed: Mutex::default(), bytes: AtomicU64::new(0), queue, device })))
         }
     }
 
@@ -185,6 +187,11 @@ impl Device {
         // SAFETY: the array takes the name and its end.
         unsafe { lwie_qwen4_name(self.0.device.0, name.0.as_mut_ptr(), MESSAGE) };
         name.text()
+    }
+
+    /// Bytes of the live buffers, without what Metal allocates for itself.
+    pub fn buffers(&self) -> u64 {
+        self.0.bytes.load(Ordering::Relaxed)
     }
 
     /// Bytes of the device's memory that this process has allocated.
@@ -214,6 +221,7 @@ impl Device {
             // SAFETY: both objects are live, and the lock is held.
             unsafe { lwie_qwen4_residency_add(set, object.0) }
         });
+        self.0.bytes.fetch_add(length as u64, Ordering::Relaxed);
         Ok(Buffer(Arc::new(Allocation { object, contents, length, device: self.0.clone() })))
     }
 
@@ -316,6 +324,7 @@ unsafe impl Sync for Allocation {}
 
 impl Drop for Allocation {
     fn drop(&mut self) {
+        self.device.bytes.fetch_sub(self.length as u64, Ordering::Relaxed);
         if self.device.residency.is_none() {
             self.device.addressed().retain(|buffer| buffer.0 != self.object.0);
         }
