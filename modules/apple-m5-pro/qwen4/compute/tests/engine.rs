@@ -70,7 +70,7 @@ mod device {
 
     fn read(engine: &mut Engine, text: &[u32]) -> Rows {
         let (rows, repeated) = read_noting(engine, text);
-        assert_eq!(repeated, []);
+        assert!(repeated.is_empty(), "{repeated:?}");
         rows
     }
 

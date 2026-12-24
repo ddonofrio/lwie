@@ -1,11 +1,13 @@
 //! The cycle on the device: the engine's passes and the DFlash2 draft.
 
 use super::{Engine, Guesses, Lattice, Share, CANDIDATES, LEVELS};
-use crate::draft::{Draft, Request, Vocabulary};
+use crate::dense_product::MOST_ROWS;
+use crate::draft::{self, Draft, Request, Vocabulary};
 use crate::engine::{self, Session};
 use crate::metal::{Command, Device, Running, Times, View};
 use crate::output::sampler::Settings;
 use crate::output::Candidate;
+use crate::prompt::Options;
 use std::io;
 
 /// What gives the guesses of a cycle.
@@ -144,23 +146,43 @@ impl<'a, G: Guesser> Joined<'a, G> {
     }
 }
 
-/// Reads a prompt by plain steps, for the draft too, and gives the best tokens to
-/// follow it. A short prompt does well enough without a route of its own.
+/// Reads a prompt, for the draft too, and gives the best tokens to follow it. With
+/// `options` all but the last token go through the prompt pass, which needs the
+/// matrix units. Without them every token is a plain step, which is slow, and gives
+/// the bits that the checks of an engine with `Settings::registers` need.
 pub fn read_prompt(
     device: &Device, engine: &mut engine::Engine, session: &mut Session, guesser: &mut impl Guesser, prompt: &[u32],
+    options: Option<&Options>,
 ) -> io::Result<Vec<Candidate>> {
-    /// Fewer tokens than the places for captured rows.
-    const PART: usize = 8;
+    let mut read = |rows: &[usize], known: usize, captures: &View| {
+        let mut command = device.command()?;
+        guesser.read(&mut command, known, captures, rows)?;
+        command.commit().wait().map(drop)
+    };
+    let mut steps = prompt;
+    if let (Some(options), Some((last, before @ [_, ..]))) = (options, prompt.split_last()) {
+        let first = session.tokens() as usize;
+        let window = engine.prompt(session, before, options)?.window;
+        let end = session.tokens() as usize;
+        let held = options.window.min(end);
+        if let Some(window) = window {
+            let positions: Vec<_> = (first.max(end - held)..end).collect();
+            for part in positions.chunks(draft::MOST_ROWS) {
+                let rows: Vec<_> = part.iter().map(|position| position % held).collect();
+                read(&rows, part[part.len() - 1] + 1, &window)?;
+            }
+        }
+        steps = std::slice::from_ref(last);
+    }
     let mut best = Vec::new();
-    for part in prompt.chunks(PART) {
-        let mut rows = Vec::with_capacity(PART);
+    // Fewer tokens than the places for captured rows.
+    for part in steps.chunks(MOST_ROWS / 2) {
+        let mut rows = Vec::with_capacity(part.len());
         for &token in part {
             rows.push(Session::place(session.tokens()));
             best = engine.step(session, token)?.best;
         }
-        let mut command = device.command()?;
-        guesser.read(&mut command, session.tokens() as usize, session.captures(), &rows)?;
-        command.commit().wait()?;
+        read(&rows, session.tokens() as usize, session.captures())?;
     }
     Ok(best)
 }

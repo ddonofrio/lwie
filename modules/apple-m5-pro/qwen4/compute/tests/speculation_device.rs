@@ -4,9 +4,10 @@
 #[path = "fixtures/small.rs"]
 mod small;
 
-use lwie_qwen4_metal::engine::Engine;
-use lwie_qwen4_metal::metal::{Command, Device, View};
+use lwie_qwen4_metal::engine::{self, Engine};
+use lwie_qwen4_metal::metal::{Command, Device, View, HARDWARE};
 use lwie_qwen4_metal::output::sampler::Settings;
+use lwie_qwen4_metal::prompt::Options;
 use lwie_qwen4_metal::speculation::{
     read_prompt, Costs, Counts, Generation, Guesser, Guesses, Joined, Lattice, Nothing, Reply, Seeded, Shape, CANDIDATES,
     LEVELS, SIZES,
@@ -81,7 +82,7 @@ fn plain(engine: &mut Engine, count: usize) -> Vec<u32> {
 
 fn reply(device: &Device, engine: &mut Engine, mut guesser: impl Guesser, sampler: Settings, seed: u64) -> (Vec<u32>, Counts) {
     let mut session = engine.session().unwrap();
-    let best = read_prompt(device, engine, &mut session, &mut guesser, &PROMPT).unwrap();
+    let best = read_prompt(device, engine, &mut session, &mut guesser, &PROMPT, None).unwrap();
     let text = [&PROMPT[..], &[best[0].id]].concat();
     // Rows are cheap, so a cycle takes as many as the tree has.
     let costs = Costs { row: 1e-6, rate: 0.1, sizes: [0.0; SIZES.len()] };
@@ -155,4 +156,45 @@ fn replies_follow_the_plain_steps() {
     assert_eq!(sampled[0].0, sampled[1].0);
     assert_eq!(sampled[0].1.rows, sampled[1].1.rows);
     assert_ne!(sampled[0].0, sampled[2].0);
+}
+
+/// The prompt pass gives the draft each row of its window once, and the reply goes on
+/// from what the pass left. In registers every size of a pass gives the same bits.
+#[test]
+fn a_reply_goes_on_from_the_prompt_pass() {
+    const TOKENS: usize = 12;
+    let device = Device::open().unwrap();
+    if device.name() != HARDWARE {
+        println!("{} has no matrix units, so no prompt pass", device.name());
+        return;
+    }
+    let small = Small::new(&PROMPT);
+    let mut engine = small::engine(&device, &small, engine::Settings { registers: true, ..Default::default() });
+    let options = |window| Options { width: 64, group: 1, rooms: 2, borrow: false, window, ..Options::default() };
+
+    let mut session = engine.session().unwrap();
+    let mut best = read_prompt(&device, &mut engine, &mut session, &mut Nothing, &PROMPT, Some(&options(1))).unwrap();
+    let mut expected = PROMPT.to_vec();
+    for _ in 0..TOKENS {
+        expected.push(best[0].id);
+        best = engine.step(&mut session, best[0].id).unwrap().best;
+    }
+
+    // The second window begins after the start of the prompt.
+    for window in [2048, 7] {
+        let mut session = engine.session().unwrap();
+        let mut guesser = Told { read: (PROMPT.len() - 1).saturating_sub(window), ..Told::new(&expected) };
+        let best = read_prompt(&device, &mut engine, &mut session, &mut guesser, &PROMPT, Some(&options(window))).unwrap();
+        assert_eq!((guesser.read, session.tokens() as usize), (PROMPT.len(), PROMPT.len()));
+        let reply = Reply {
+            shape: Shape::new(0.0), costs: Costs { row: 1e-6, rate: 0.1, sizes: [0.0; SIZES.len()] }, repeatable: true,
+            tokens: TOKENS - 1, stops: Vec::new(),
+        };
+        let joined = Joined::new(&device, &mut engine, &mut session, guesser, GREEDY).unwrap();
+        let mut generation = Generation::start(joined, [&PROMPT[..], &[best[0].id]].concat(), reply, Seeded::new(0)).unwrap();
+        while generation.next_tokens().unwrap().is_some() {}
+        let (_, text, counts) = generation.end().unwrap();
+        assert_eq!(text, expected);
+        assert!(counts.tokens >= 3 * counts.cycles, "right guesses stay: {counts:?}");
+    }
 }

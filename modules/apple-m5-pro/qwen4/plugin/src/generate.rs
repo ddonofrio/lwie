@@ -61,13 +61,15 @@ mod device {
     use super::{reply, report};
     use crate::serve::{Engine, Sampling};
     use crate::{report as report_plan, Found};
-    use compute::attention::ATTENDED;
+    use compute::attention::MOST_TOKENS;
+    use compute::dense_product::MOST_ROWS;
     use compute::draft::Draft;
     use compute::engine::{self, Settings};
     use compute::gguf::Directory;
-    use compute::memory::Plan;
+    use compute::memory::{Plan, EXTENT_TOKENS};
     use compute::model::Model;
     use compute::output::sampler;
+    use compute::prompt::Options;
     use compute::speculation::{read_prompt, DFlash, Draws, Guesser, Joined, Nothing, Seeded};
     use lwie_module_api::Result;
     use serde_json::{json, Value};
@@ -93,12 +95,16 @@ mod device {
                 }
                 Err(reason) => json!({"enabled":false,"reason":reason}),
             };
-            // The engine reads no longer text before issue #92. The store takes the slots that
-            // a full context leaves, because it gives none back while one grows.
-            let capacity = plan.limits.context.min(ATTENDED.into());
+            // A pass near the end of a reply needs a place for each of its rows, and the
+            // places come in whole extents.
+            let context = plan.limits.context;
+            let places = context.next_multiple_of(EXTENT_TOKENS).min(MOST_TOKENS);
+            let capacity = context.min(places - MOST_ROWS as u64);
             let draft = model.draft.take();
             // The engine stores the head in the order that the draft reads, so it comes first.
-            let engine = engine::Engine::load(model, capacity, Settings::default())?;
+            // The store starts with the slots of an empty context, and makes room for each text.
+            let mut engine = engine::Engine::load(model, 0, Settings::default())?;
+            engine.prepare_prompt(&Options::default())?;
             Ok(Self {
                 engine,
                 draft,
@@ -160,7 +166,14 @@ mod device {
         let start = Instant::now();
         let mut session = engine.session()?;
         let made = start.elapsed();
-        let best = read_prompt(&device, engine, &mut session, &mut guesser, prompt)?;
+        let best = read_prompt(
+            &device,
+            engine,
+            &mut session,
+            &mut guesser,
+            prompt,
+            Some(&Options::default()),
+        )?;
         let read = start.elapsed() - made;
         let odds = settings.odds_among(&best, || engine.scores())?;
         let weights: Vec<_> = odds.iter().map(|share| share.odds).collect();

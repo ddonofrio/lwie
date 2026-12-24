@@ -9,7 +9,7 @@ use lwie_qwen4_metal::speculation::{
     read_prompt, Costs, Counts, DFlash, Draws, Engine as Cycle, Generation, Guesser, Guesses, Joined, Nothing, Reply, Seeded,
     Shape, Share, Spent, SIZES,
 };
-use lwie_qwen4_metal::{gguf, qwen4};
+use lwie_qwen4_metal::{gguf, prompt, qwen4};
 use serde_json::{json, Value};
 use std::hash::{BuildHasher, Hasher, RandomState};
 use std::{error::Error, fs, io, path::Path, time::Instant};
@@ -141,6 +141,8 @@ struct Setting {
     count: usize,
     costs: Costs,
     stops: Vec<u32>,
+    /// How to read a prompt, or none for plain steps.
+    options: Option<prompt::Options>,
 }
 
 struct Done {
@@ -172,6 +174,8 @@ pub fn main() -> Outcome<()> {
         }
         prompts.iter_mut().zip(lengths).for_each(|(prompt, length)| prompt.truncate(length));
     }
+    let named = |name: &str| options.0.iter().any(|option| option == name);
+    let (check, registers) = (named("--check"), named("--registers"));
     let setting = Setting {
         sampler: Settings { temperature: options.number("--temperature")?.unwrap_or(1.0), ..Settings::LAUNCH },
         seed: options.number("--seed")?.unwrap_or_else(fresh_seed),
@@ -180,12 +184,12 @@ pub fn main() -> Outcome<()> {
             row: options.number("--row")?.unwrap_or(ROW), rate: options.number("--rate")?.unwrap_or(RATE), sizes: [0.0; SIZES.len()],
         },
         stops: options.text("--stops")?.map_or(Ok(Vec::new()), |list| list.split(',').map(str::parse).collect())?,
+        // The prompt pass has only the kernels of the matrix units.
+        options: (!registers).then(prompt::Options::default),
     };
     if setting.count == 0 {
         return Err("A reply needs a token".into());
     }
-    let named = |name: &str| options.0.iter().any(|option| option == name);
-    let (check, registers) = (named("--check"), named("--registers"));
     if check && setting.sampler.temperature != 0.0 {
         return Err("--check needs --temperature 0".into());
     }
@@ -274,7 +278,7 @@ fn reply(
     let mut draws = Seeded::new(seed);
     let start = Instant::now();
     let mut session = engine.session()?;
-    let best = read_prompt(device, engine, &mut session, &mut guesser, prompt)?;
+    let best = read_prompt(device, engine, &mut session, &mut guesser, prompt, setting.options.as_ref())?;
     let odds = setting.sampler.odds(&best)?;
     let first = odds[draws.pick(&odds.iter().map(|share| share.odds).collect::<Vec<_>>())].id;
     let prompted = start.elapsed().as_secs_f64();
