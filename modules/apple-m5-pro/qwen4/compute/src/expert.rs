@@ -52,16 +52,21 @@ pub enum Layout {
     /// 32 rows side by side. Codes are ordered by row tile, block, run of 64
     /// inputs and row. The headers follow, by row tile, block and row.
     Columns,
+    /// The file's order for gate and up. In down, 32 rows side by side with the
+    /// 32 codes of a group in 16 consecutive bytes, the even input in the low
+    /// half: by row tile, group and row. The headers follow as in `Columns`.
+    Nibbles,
 }
 
 impl Layout {
-    pub const ALL: [Self; 3] = [Self::File, Self::Planes, Self::Columns];
+    pub const ALL: [Self; 4] = [Self::File, Self::Planes, Self::Columns, Self::Nibbles];
 
     pub const fn name(self) -> &'static str {
         match self {
             Self::File => "file",
             Self::Planes => "planes",
             Self::Columns => "columns",
+            Self::Nibbles => "nibbles",
         }
     }
 }
@@ -82,7 +87,7 @@ pub fn arrange(layout: Layout, expert: &[u8]) -> io::Result<Vec<u8>> {
 }
 
 fn arrange_matrix(layout: Layout, matrix: Matrix, source: &[u8], output: &mut [u8]) {
-    if layout == Layout::File {
+    if layout == Layout::File || layout == Layout::Nibbles && matrix.format != Format::Q4_K {
         output.copy_from_slice(source);
         return;
     }
@@ -93,10 +98,21 @@ fn arrange_matrix(layout: Layout, matrix: Matrix, source: &[u8], output: &mut [u
         let (stored_header, stored_codes) = stored.split_at(header);
         let (row, block) = (index / blocks, index % blocks);
         let header_index = match layout {
-            Layout::Columns => (row / LANES * blocks + block) * LANES + row % LANES,
+            Layout::Columns | Layout::Nibbles => (row / LANES * blocks + block) * LANES + row % LANES,
             _ => index,
         };
         headers[header_index * header..][..header].copy_from_slice(stored_header);
+        if layout == Layout::Nibbles {
+            // Q4_K keeps two groups in 32 bytes, one in the low halves and one in the high ones.
+            for group in 0..8 {
+                let start = (((row / LANES * blocks + block) * 8 + group) * LANES + row % LANES) * RUN / 2;
+                for (pair, out) in codes[start..][..RUN / 2].iter_mut().enumerate() {
+                    let code = |input: usize| stored_codes[group / 2 * RUN + input] >> (4 * (group % 2)) & 15;
+                    *out = code(2 * pair) | code(2 * pair + 1) << 4;
+                }
+            }
+            continue;
+        }
         for (run, bytes) in stored_codes.chunks_exact(RUN).enumerate() {
             let run_index = match layout {
                 Layout::Columns => ((row / LANES * blocks + block) * 4 + run) * LANES + row % LANES,

@@ -1,4 +1,5 @@
 #include <metal_stdlib>
+#include <metal_tensor>
 #include <MetalPerformancePrimitives/MetalPerformancePrimitives.h>
 using namespace metal;
 using namespace mpp::tensor_ops;
@@ -8,7 +9,9 @@ using namespace mpp::tensor_ops;
 // of each kernel covers every tile, an expert with its rows. The journal
 // entries QWEN4-18 to QWEN4-21 compare the choices below.
 //
-//   LAYOUT       0 file, 1 planes, 2 columns (src/expert.rs)
+//   LAYOUT       0 file, 1 planes, 2 columns, 3 nibbles (src/expert.rs). With
+//                nibbles, the matrix units read the codes of down from memory
+//   NIBBLE_ROWS  rows of that product, 8 or 16
 //   METHOD       0 rows: a SIMD group computes one output at a time, and each
 //                  lane keeps its own 64 inputs for all of them
 //                1 walk: a lane computes one output over all inputs
@@ -23,6 +26,9 @@ using namespace mpp::tensor_ops;
 //   SIMDS        SIMD groups in a threadgroup, 32 outputs each
 #ifndef LAYOUT
 #define LAYOUT 0
+#endif
+#ifndef NIBBLE_ROWS
+#define NIBBLE_ROWS 8
 #endif
 #ifndef METHOD
 #define METHOD 0
@@ -84,6 +90,13 @@ struct Place {
     device const uchar *header;
 };
 
+#if LAYOUT == 3
+// The header of a down row in the `nibbles` layout, whose codes are elsewhere.
+inline Place nibble_header(device const uchar *matrix, uint row, uint run) {
+    return {matrix, matrix + WIDTH * 2 * 128 + ((row / 32 * 2 + run / 4) * 32 + row % 32) * 16};
+}
+#endif
+
 template <uint F>
 inline Place place(device const uchar *matrix, uint rows, uint inputs, uint row, uint run) {
     if (F == Q8_0) {
@@ -92,7 +105,7 @@ inline Place place(device const uchar *matrix, uint rows, uint inputs, uint row,
     }
     const uint header = F == Q4_K ? 16 : 8, blocks = inputs / 256, block = run / 4;
     const uint index = row * blocks + block;
-#if LAYOUT == 0
+#if LAYOUT == 0 || LAYOUT == 3
     device const uchar *start = matrix + index * (header + 128);
     return {start + header + (run % 4) * 32, start};
 #elif LAYOUT == 1
@@ -388,6 +401,30 @@ inline void down_walk(device const uchar *down, HiddenRows source, device float 
 
 // ---- products in the matrix units ----
 
+// The scale and minimum of the eight groups of a block, for the 32 columns of a
+// SIMD group. Each lane decodes those of its own column for the others.
+typedef float2 GroupScales[8][32];
+constant constexpr bool STAGES = LAYOUT == 3 || (MATRIX_FROM <= 8 && !SCALE_FIRST);
+
+template <typename Header>
+inline void stage_scales(Header header, uint block, threadgroup GroupScales &staged, uint lane) {
+    simdgroup_barrier(mem_flags::mem_threadgroup);  // the last block's readers are done
+#pragma unroll
+    for (uint pair = 0; pair < 4; ++pair) {
+        const Scales decoded = header(block * 4 + pair);
+        staged[2 * pair][lane] = float2(decoded.scale[0], decoded.minimum[0]);
+        staged[2 * pair + 1][lane] = float2(decoded.scale[1], decoded.minimum[1]);
+    }
+    simdgroup_barrier(mem_flags::mem_threadgroup);
+}
+
+template <uint F>
+struct Header {
+    device const uchar *matrix;
+    uint rows, inputs, row;
+    Scales operator()(uint run) const thread { return scales<F>(place<F>(matrix, rows, inputs, row, run), run); }
+};
+
 #if MATRIX_FROM <= 8
 #if !HIDDEN_BF16
 #error "The matrix units read 16-bit rows"
@@ -485,14 +522,13 @@ inline uint matrix_element(uint index) { return index / 4 * 8 + index % 4; }
 inline uint matrix_column(uint2 at, uint index) { return at.x + index / 4 * 16 + index % 4; }
 
 // Adds the sums of one group of 32 inputs, times each column's scale.
-template <uint F, typename Sums>
-inline void add_scaled(thread const Sums &part, device const uchar *matrix, uint rows, uint inputs, uint first, uint run,
-                       uint group, uint2 at, float row_sum, thread float (&total)[8]) {
+template <typename Sums>
+inline void add_scaled(thread const Sums &part, threadgroup const GroupScales &staged, uint group, uint2 at, float row_sum,
+                       thread float (&total)[8]) {
 #pragma unroll
     for (uint index = 0; index < 8; ++index) {
-        const Scales scale = scales<F>(place<F>(matrix, rows, inputs, first + matrix_column(at, index), run), run);
-        total[index] += float(part[ushort(matrix_element(index))]) * scale.scale[group];
-        if (F == Q4_K) total[index] -= scale.minimum[group] * row_sum;
+        const float2 scale = staged[group][matrix_column(at, index)];
+        total[index] += float(part[ushort(matrix_element(index))]) * scale.x - scale.y * row_sum;
     }
 }
 
@@ -504,7 +540,7 @@ inline void clear(thread Sums &sums) {
 
 template <uint F>
 inline void gate_up_matrix(device const uchar *gate, device const uchar *up, GateRows source, device Hidden *hidden,
-                           uint first, Pairs pairs, uint lane) {
+                           uint first, Pairs pairs, uint lane, threadgroup GroupScales *staged) {
     matmul2d<MATRIX, execution_simdgroup> op;
     auto left = op.template get_left_input_cooperative_tensor<bfloat, Weight, float>();
     auto right = op.template get_right_input_cooperative_tensor<bfloat, Weight, float>();
@@ -515,6 +551,12 @@ inline void gate_up_matrix(device const uchar *gate, device const uchar *up, Gat
     clear(gate_part);
     clear(up_part);
     for (uint run = 0; run < WIDTH / 64; ++run) {
+#if !SCALE_FIRST
+        if (run % 4 == 0) {
+            stage_scales(Header<F>{gate, INNER, WIDTH, first + lane}, run / 4, staged[0], lane);
+            stage_scales(Header<F>{up, INNER, WIDTH, first + lane}, run / 4, staged[1], lane);
+        }
+#endif
         half4 gate_weights[4][4], up_weights[4][4];
         matrix_weights<F>(gate, INNER, WIDTH, first, run, at, pairs, gate_weights);
         matrix_weights<F>(up, INNER, WIDTH, first, run, at, pairs, up_weights);
@@ -527,8 +569,8 @@ inline void gate_up_matrix(device const uchar *gate, device const uchar *up, Gat
             op.run(left, right, up_part);
 #if !SCALE_FIRST
             if (s % 2 == 1) {
-                add_scaled<F>(gate_part, gate, INNER, WIDTH, first, run, s / 2, at, 0.0f, gate_sum);
-                add_scaled<F>(up_part, up, INNER, WIDTH, first, run, s / 2, at, 0.0f, up_sum);
+                add_scaled(gate_part, staged[0], run % 4 * 2 + s / 2, at, 0.0f, gate_sum);
+                add_scaled(up_part, staged[1], run % 4 * 2 + s / 2, at, 0.0f, up_sum);
                 clear(gate_part);
                 clear(up_part);
             }
@@ -548,7 +590,7 @@ inline void gate_up_matrix(device const uchar *gate, device const uchar *up, Gat
 
 template <uint F>
 inline void down_matrix(device const uchar *down, HiddenRows source, device float *output, uint first, Pairs pairs, uint lane,
-                        threadgroup const RowSums &sums) {
+                        threadgroup const RowSums &sums, threadgroup GroupScales *staged) {
     matmul2d<MATRIX, execution_simdgroup> op;
     auto left = op.template get_left_input_cooperative_tensor<bfloat, Weight, float>();
     auto right = op.template get_right_input_cooperative_tensor<bfloat, Weight, float>();
@@ -557,6 +599,9 @@ inline void down_matrix(device const uchar *down, HiddenRows source, device floa
     float sum[8] = {};
     clear(part);
     for (uint run = 0; run < INNER / 64; ++run) {
+#if !SCALE_FIRST
+        if (run % 4 == 0) stage_scales(Header<F>{down, WIDTH, INNER, first + lane}, run / 4, staged[0], lane);
+#endif
         half4 weights[4][4];
         matrix_weights<F>(down, WIDTH, INNER, first, run, at, pairs, weights);
 #pragma unroll
@@ -567,7 +612,7 @@ inline void down_matrix(device const uchar *down, HiddenRows source, device floa
 #if !SCALE_FIRST
             if (s % 2 == 1) {
                 const float2 row_sums = F == Q4_K ? sums[min(at.y, source.rows - 1)][run] : float2(0.0f);
-                add_scaled<F>(part, down, WIDTH, INNER, first, run, s / 2, at, s == 1 ? row_sums.x : row_sums.y, sum);
+                add_scaled(part, staged[0], run % 4 * 2 + s / 2, at, s == 1 ? row_sums.x : row_sums.y, sum);
                 clear(part);
             }
 #endif
@@ -583,14 +628,62 @@ inline void down_matrix(device const uchar *down, HiddenRows source, device floa
 }
 #endif
 
+// ---- 4-bit weights in the matrix units ----
+
+#if LAYOUT == 3
+#if !HIDDEN_BF16
+#error "The matrix units read 16-bit rows"
+#endif
+
+constant constexpr auto NIBBLES = matmul2d_descriptor(NIBBLE_ROWS, 32, 32, false, true, false, matmul2d_descriptor::mode::multiply);
+
+// Rows past the tile's last belong to other tiles or to the end of `hidden`,
+// which holds 15 rows more than its routes. Their sums are dropped.
+inline void down_nibbles(device const uchar *down, HiddenRows source, device float *output, uint first, uint lane,
+                         threadgroup const RowSums &sums, threadgroup GroupScales *staged) {
+    using Left = tensor<device bfloat, extents<int, 32, NIBBLE_ROWS>, tensor_inline>;
+    using Right = tensor<device uint4b_format, extents<int, 32, 32>, tensor_inline>;
+    matmul2d<NIBBLES, execution_simdgroup> op;
+    auto part = op.template get_destination_cooperative_tensor<Left, Right, float>();
+    constexpr ushort held = NIBBLE_ROWS;  // 32 columns of the rows, over 32 lanes
+    ushort2 place[held];
+    float total[held];
+#pragma unroll
+    for (ushort e = 0; e < held; ++e) {
+        const auto at = part.get_multidimensional_index(e);
+        place[e] = ushort2(ushort(at[0]), ushort(at[1]));
+        total[e] = 0.0f;
+    }
+    device uchar *codes = const_cast<device uchar *>(down) + first / 32 * 16 * 512;
+    device bfloat *rows = const_cast<device bfloat *>(source.hidden);
+    for (uint group = 0; group < INNER / 32; ++group) {
+        if (group % 8 == 0) {
+            stage_scales([&](uint run) { return scales<Q4_K>(nibble_header(down, first + lane, run), run); }, group / 8,
+                         staged[0], lane);
+        }
+        Left left(rows + group * 32, extents<int, 32, NIBBLE_ROWS>(), array<int, 2>{1, int(INNER)});
+        Right right(codes + group * 512, extents<int, 32, 32>(), array<int, 2>{1, 32});
+        op.run(left, right, part);
+#pragma unroll
+        for (ushort e = 0; e < held; ++e) {
+            const float2 scale = staged[0][group % 8][place[e].x], both = sums[min(uint(place[e].y), source.rows - 1)][group / 2];
+            total[e] += float(part[e]) * scale.x - scale.y * (group % 2 == 0 ? both.x : both.y);
+        }
+    }
+#pragma unroll
+    for (ushort e = 0; e < held; ++e)
+        if (place[e].y < source.rows) output[place[e].y * WIDTH + first + place[e].x] = total[e];
+}
+#endif
+
 // ---- kernels ----
 
 template <uint F>
 inline void gate_up_tile(device const uchar *gate, device const uchar *up, GateRows source, device Hidden *hidden,
-                         uint first, Pairs pairs, uint lane) {
+                         uint first, Pairs pairs, uint lane, threadgroup GroupScales *staged) {
 #if MATRIX_FROM <= 8
     if (source.rows >= MATRIX_FROM) {
-        gate_up_matrix<F>(gate, up, source, hidden, first, pairs, lane);
+        gate_up_matrix<F>(gate, up, source, hidden, first, pairs, lane, staged);
         return;
     }
 #endif
@@ -611,12 +704,12 @@ inline void gate_up_tile(device const uchar *gate, device const uchar *up, GateR
 
 template <uint F>
 inline void down_tile(device const uchar *down, HiddenRows source, device float *output, uint first, Pairs pairs, uint lane,
-                      threadgroup RowSums &sums) {
+                      threadgroup RowSums &sums, threadgroup GroupScales *staged) {
     const bool matrix = source.rows >= MATRIX_FROM;
     if (F == Q4_K && (matrix ? !SCALE_FIRST : METHOD == 1)) hidden_sums(source, sums, lane);
 #if MATRIX_FROM <= 8
     if (matrix) {
-        down_matrix<F>(down, source, output, first, pairs, lane, sums);
+        down_matrix<F>(down, source, output, first, pairs, lane, sums, staged);
         return;
     }
 #endif
@@ -662,16 +755,18 @@ kernel void lwie_expert_gate_up(
     const Tile tile = tiles[group / each];
     const uint first = (group % each * SIMDS + simd) * 32;
     TAKE_PAIRS
+    threadgroup GroupScales staged[STAGES ? SIMDS * 2 : 1];
+    threadgroup GroupScales *own = staged + (STAGES ? simd * 2 : 0);
     const GateRows source{input, routes + tile.first_route, tile.rows};
     device Hidden *rows = hidden + tile.first_route * INNER;
 #if SHARED
     if (tile.shared) {
-        gate_up_tile<Q8_0>(shared, shared + SHARED_GATE_BYTES, source, rows, first, table, lane);
+        gate_up_tile<Q8_0>(shared, shared + SHARED_GATE_BYTES, source, rows, first, table, lane, own);
         return;
     }
 #endif
     device const uchar *expert = store + ulong(tile.slot) * EXPERT_BYTES;
-    gate_up_tile<IQ4_XS>(expert, expert + GATE_BYTES, source, rows, first, table, lane);
+    gate_up_tile<IQ4_XS>(expert, expert + GATE_BYTES, source, rows, first, table, lane, own);
 }
 
 // The grid is 2,048 / 32 / SIMDS threadgroups for each tile.
@@ -688,17 +783,24 @@ kernel void lwie_expert_down(
     const Tile tile = tiles[group / each];
     const uint first = (group % each * SIMDS + simd) * 32;
     threadgroup RowSums sums[SIMDS];
+    threadgroup GroupScales staged[STAGES ? SIMDS : 1];
+    threadgroup GroupScales *own = staged + (STAGES ? simd : 0);
     const HiddenRows source{hidden + tile.first_route * INNER, tile.rows};
     device float *rows = output + tile.first_route * WIDTH;
     const Pairs none = nullptr;  // Q4_K and Q8_0 codes are plain integers
 #if SHARED
     if (tile.shared) {
-        down_tile<Q8_0>(shared + 2 * SHARED_GATE_BYTES, source, rows, first, none, lane, sums[simd]);
+        down_tile<Q8_0>(shared + 2 * SHARED_GATE_BYTES, source, rows, first, none, lane, sums[simd], own);
         return;
     }
 #endif
     device const uchar *expert = store + ulong(tile.slot) * EXPERT_BYTES;
-    down_tile<Q4_K>(expert + 2 * GATE_BYTES, source, rows, first, none, lane, sums[simd]);
+#if LAYOUT == 3
+    hidden_sums(source, sums[simd], lane);
+    down_nibbles(expert + 2 * GATE_BYTES, source, rows, first, lane, sums[simd], own);
+#else
+    down_tile<Q4_K>(expert + 2 * GATE_BYTES, source, rows, first, none, lane, sums[simd], own);
+#endif
 }
 
 // Reads every byte of each routed expert and computes nothing else: the least

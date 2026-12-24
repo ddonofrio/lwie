@@ -1,12 +1,13 @@
 # Prepare the measurement of Qwen4's expert pass
 
-[Issue #52](https://github.com/ddonofrio/lwie/issues/52) asks for the fastest layout of a routed expert. This change adds what does not need the Mac: [three layouts](../../modules/apple-m5-pro/qwen4/compute/src/expert.rs), [the kernels](../../modules/apple-m5-pro/qwen4/compute/src/expert_pass.metal), [the program that checks and times them](../../modules/apple-m5-pro/qwen4/compute/tests/expert_pass_metal.swift) and [the protocol](../../modules/apple-m5-pro/qwen4/expert-pass.md). The investigations are [QWEN4-18](../investigations/qwen4-18.md) to [QWEN4-21](../investigations/qwen4-21.md).
+[Issue #52](https://github.com/ddonofrio/lwie/issues/52) asks for the fastest layout of a routed expert. This change adds [four layouts](../../modules/apple-m5-pro/qwen4/compute/src/expert.rs), [the kernels](../../modules/apple-m5-pro/qwen4/compute/src/expert_pass.metal), [the program that checks and times them](../../modules/apple-m5-pro/qwen4/compute/tests/expert_pass_metal.swift) and [the protocol](../../modules/apple-m5-pro/qwen4/expert-pass.md). The investigations are [QWEN4-18](../investigations/qwen4-18.md) to [QWEN4-22](../investigations/qwen4-22.md).
 
 ## Decisions
 
 - **Splash is read, not copied.** Its kernels show which choices it made. LWIE's kernels change three of them: they work on the file's own bytes, apply a scale to a sum of 32 products, and compute gate and up in one SIMD group.
 - **Equal sizes.** All layouts hold the same bytes, so speed alone decides, together with the conversion on a miss.
 - **The layouts share the kernels.** Only the address of a run of 64 inputs changes, so a difference in time belongs to the layout.
+- **4-bit weights in the matrix units.** The device multiplies plain 4-bit integers straight from memory, which Splash does not use for its experts. The `nibbles` layout orders the down codes for it.
 - **The read alone is measured.** It gives the bound of this Mac in place of the stated bandwidth.
 
 ## Validation

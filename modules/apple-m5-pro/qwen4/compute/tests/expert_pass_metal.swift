@@ -23,7 +23,7 @@ struct Tile {
 
 let blocks = 40, routed = 16, inputRows = 8, width = 2048, inner = 512
 let expertBytes = 1_703_936
-let layouts = ["file", "planes", "columns"]
+let layouts = ["file", "planes", "columns", "nibbles"]
 
 struct Variant {
     let name: String
@@ -40,7 +40,7 @@ struct Variant {
 
 func variants() -> [Variant] {
     var result: [Variant] = []
-    for (layout, name) in layouts.enumerated() {
+    for (layout, name) in layouts.enumerated() where name != "nibbles" {
         result += [
             Variant(name: name + "-rows", layout: layout, macros: ["METHOD": 0]),
             Variant(name: name + "-walk", layout: layout, macros: ["METHOD": 1]),
@@ -48,8 +48,18 @@ func variants() -> [Variant] {
             Variant(name: name + "-matrix-late", layout: layout, macros: ["MATRIX_FROM": 1, "SCALE_FIRST": 0]),
             Variant(name: name + "-matrix-int8", layout: layout, macros: ["MATRIX_FROM": 1, "SCALE_FIRST": 0, "INT8_CODES": 1]),
             Variant(name: name + "-mixed", layout: layout, macros: ["METHOD": 0, "MATRIX_FROM": 3, "SCALE_FIRST": 1]),
+            Variant(name: name + "-mixed-late", layout: layout, macros: ["METHOD": 0, "MATRIX_FROM": 3, "SCALE_FIRST": 0]),
         ]
     }
+    // The matrix units read down in 4 bits. Gate and up keep a method above.
+    result += [
+        Variant(name: "nibbles-rows", layout: 3, macros: ["METHOD": 0]),
+        Variant(name: "nibbles-matrix", layout: 3, macros: ["MATRIX_FROM": 1, "SCALE_FIRST": 1]),
+        Variant(name: "nibbles-matrix-late", layout: 3, macros: ["MATRIX_FROM": 1, "SCALE_FIRST": 0]),
+        Variant(name: "nibbles-mixed", layout: 3, macros: ["METHOD": 0, "MATRIX_FROM": 3, "SCALE_FIRST": 1]),
+        Variant(name: "nibbles-mixed-late", layout: 3, macros: ["METHOD": 0, "MATRIX_FROM": 3, "SCALE_FIRST": 0]),
+        Variant(name: "nibbles-mixed-16", layout: 3, macros: ["METHOD": 0, "MATRIX_FROM": 3, "NIBBLE_ROWS": 16]),
+    ]
     // One choice changed at a time, on the file's order.
     result += [
         Variant(name: "file-rows-f32", layout: 0, macros: ["METHOD": 0, "HIDDEN_BF16": 0]),
@@ -407,7 +417,7 @@ func time(_ source: String, _ inputs: Inputs, _ slots: Int, _ rounds: Int, _ all
         var arms: [Arm] = [Arm(name: "read only") { try readPass(reader, $0, inputs) }]
         for (variant, kernels) in compiled where item.shared == (variant.macros["SHARED"] == 1) {
             arms.append(Arm(name: variant.name) { try pass(kernels, variant, $0, inputs, .all) })
-            if ["file-rows", "file-matrix", "file-mixed"].contains(variant.name) || item.shared {
+            if ["file-rows", "file-matrix", "file-mixed", "nibbles-mixed"].contains(variant.name) || item.shared {
                 arms.append(Arm(name: variant.name + " each") { try pass(kernels, variant, $0, inputs, .each) })
                 arms.append(Arm(name: variant.name + " free") { try pass(kernels, variant, $0, inputs, .free) })
             }
@@ -465,8 +475,9 @@ func main() throws {
         shared: try upload(read(folder, "shared.file")),
         input: try upload(read(folder, "input.bf16")),
         pairs: try buffer((0..<256).flatMap { [values[$0 & 15], values[$0 >> 4]] }),
-        // The largest step has 72 routes a block. Hidden rows can be FP32.
-        hidden: try buffer(blocks * 72 * inner * 4),
+        // The largest step has 72 routes a block. Hidden rows can be FP32, and
+        // the 4-bit product reads up to 15 rows past the last.
+        hidden: try buffer((blocks * 72 + 15) * inner * 4),
         output: try buffer(blocks * 72 * width * 4))
     switch arguments[0] {
     case "check": try check(source, inputs, read(folder, "output.f32"), read(folder, "output-bf16.f32"), slots, all)
