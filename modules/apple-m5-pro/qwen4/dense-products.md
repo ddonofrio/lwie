@@ -8,7 +8,7 @@
 
 [`DenseProducts`](compute/src/dense_product.rs) compiles the kernels for a set of shapes and picks one for the rows of each pass.
 
-1. `prepare` rewrites the matrices in the [arranged order](compute/src/dense_product/arrange.rs), once after the load and before any command. It keeps the size of each matrix. A kernel that reads the order of the file, such as an expert pass over the shared expert, must not get a prepared matrix.
+1. `prepare` rewrites the matrices in the [arranged order](compute/src/dense_product/arrange.rs), once after the load and before any command. It keeps the size of each matrix. It also marks their views, so a second call changes nothing and a product refuses a matrix in the wrong order. Other kernels have to ask: one that reads the order of the file, such as an expert pass over the shared expert, checks that `View::arranged` is not `Some(true)`.
 2. `encode` multiplies rows of f32 and writes rows of f32. The outputs have the order of the tensor's rows.
 3. `encode_add` adds each output into the four streams of its row, times the weight of each stream. The output matrices of a block end so.
 
@@ -34,5 +34,9 @@ Rows start at a multiple of 16 bytes, and a view can hold more than the product 
 ## Correctness
 
 Rows that stay in f32 have a limit of 1e-5 for the largest error over the root mean square of the outputs. The matrix units take rows in BF16 and weights in FP16. The root mean square of their error has a limit of 5e-3, the measure and the limit of issue #52, and no error may pass ten times that.
+
+**The values of a row depend on the number of rows in its pass.** One and two rows go through registers, and more rows go through the matrix units with that rounding. So a row of a tree has the bits of its plain step only while both passes use the same choice, even when the kernels after these products keep the bits. Speculation can therefore change a text where two tokens are nearly tied. A fidelity run has to use the mix of passes that the engine runs in service, since plain steps alone never reach the rounded products. The timing decides from how many rows each shape uses the matrix units, and they stay off where they do not win.
+
+On a GPU other than the M5 Pro's, `DenseProducts` keeps every pass in registers, and the test of the matrix units says that it was skipped. No kernel falls back to a smaller group: a GPU that refuses 256 threads gives an error.
 
 Commands are in [the development guide](compute/DEVELOPMENT.md#check-a-kernel-on-the-real-model).

@@ -55,6 +55,14 @@ impl Products {
         let shape = Shape::of(tensor);
         let expected = setup.reference.multiply(tensor, input)?;
         let (stored, matrix) = (setup.device.buffer_of(input)?.whole(), setup.weights.view(tensor)?);
+        // A kernel refuses the marked view, and this check has to reach the comparison.
+        let copy = if self.kind == Kind::Unprepared {
+            // SAFETY: no command writes the weights.
+            Some(setup.device.buffer_of(&unsafe { matrix.read::<u8>(0, matrix.length()) })?.whole())
+        } else {
+            None
+        };
+        let matrix = copy.as_ref().unwrap_or(matrix);
         let held = input.len() / shape.inputs;
         for rows in PASSES.into_iter().filter(|&rows| rows <= held) {
             let class = row_class(rows);
