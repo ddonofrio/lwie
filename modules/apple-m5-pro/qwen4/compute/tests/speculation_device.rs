@@ -55,7 +55,7 @@ impl Guesser for Told {
         for (level, ids) in ids.iter_mut().enumerate() {
             let position = self.known + level;
             let right = self.text.get(position).copied().unwrap_or(0);
-            let place = usize::from(position % 3 == 0);
+            let place = usize::from(position.is_multiple_of(3));
             *ids = std::array::from_fn(|candidate| (right + ((candidate + CANDIDATES - place) % CANDIDATES) as u32) % small::VOCABULARY);
             for (index, score) in scores[level * CANDIDATES * CANDIDATES..][..CANDIDATES * CANDIDATES].iter_mut().enumerate() {
                 *score = -((index % CANDIDATES) as f32);
