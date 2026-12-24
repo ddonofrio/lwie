@@ -43,6 +43,8 @@ pub struct Options {
     /// Whether the choice of the experts and the sum run inside the dispatches
     /// before them.
     pub joined: bool,
+    /// Leaves out the matrix units, so that passes of every size round alike.
+    pub registers: bool,
     /// Blocks that keep their routes apart. More than one serves measurements only.
     pub scratches: usize,
     /// What the route guesses for reading ahead. Nothing reads ahead yet.
@@ -57,7 +59,7 @@ pub struct Options {
 
 impl Default for Options {
     fn default() -> Self {
-        Self { mechanism: None, joined: true, scratches: 1, guesses: Guesses::Off, convert: None, one_buffer: None }
+        Self { mechanism: None, joined: true, registers: false, scratches: 1, guesses: Guesses::Off, convert: None, one_buffer: None }
     }
 }
 
@@ -232,7 +234,7 @@ pub struct ExpertStep {
 
 fn compile(device: &Device, system: bool, options: &Options, rows: usize) -> io::Result<Library> {
     // Other chips lack the matrix units, and registers then do every product.
-    let units = device.name() == HARDWARE;
+    let units = device.name() == HARDWARE && !options.registers;
     let macros = [
         ("ROWS", rows as i64),
         ("SYSTEM", system.into()),

@@ -55,7 +55,7 @@ mod device {
     use super::small::{engine, Small, CAPTURES, VOCABULARY};
     use super::{PARENTS, TOKENS};
     use lwie_qwen4_metal::check::Report;
-    use lwie_qwen4_metal::engine::{Engine, Form, Session};
+    use lwie_qwen4_metal::engine::{Engine, Form, Session, Settings};
     use lwie_qwen4_metal::metal::Device;
     use lwie_qwen4_metal::output::best_of;
 
@@ -68,6 +68,8 @@ mod device {
     struct Bench {
         device: Device,
         engine: Engine,
+        /// How far a row may be from its plain step.
+        limit: f64,
     }
 
     /// What the model says after one token.
@@ -142,18 +144,18 @@ mod device {
         }
     }
 
-    fn compare(report: &mut Report, name: &str, expected: &Row, found: &Row) {
-        report.compare_rounded(format!("{name}, captures"), LIMIT, &expected.captures, &found.captures);
-        report.compare_rounded(format!("{name}, row of the head"), LIMIT, &expected.hidden, &found.hidden);
-        report.compare_rounded(format!("{name}, scores"), LIMIT, &expected.scores, &found.scores);
+    fn compare(report: &mut Report, limit: f64, name: &str, expected: &Row, found: &Row) {
+        report.compare_rounded(format!("{name}, captures"), limit, &expected.captures, &found.captures);
+        report.compare_rounded(format!("{name}, row of the head"), limit, &expected.hidden, &found.hidden);
+        report.compare_rounded(format!("{name}, scores"), limit, &expected.scores, &found.scores);
     }
 
-    fn compare_left(report: &mut Report, name: &str, expected: &Left, found: &Left) {
+    fn compare_left(report: &mut Report, limit: f64, name: &str, expected: &Left, found: &Left) {
         for (part, expected, found) in [
             ("state", &expected.state, &found.state), ("keys", &expected.keys, &found.keys),
             ("values", &expected.values, &found.values), ("block keys", &expected.block_keys, &found.block_keys),
         ] {
-            report.compare_rounded(format!("{name}, {part}"), LIMIT, expected, found);
+            report.compare_rounded(format!("{name}, {part}"), limit, expected, found);
         }
     }
 
@@ -171,7 +173,7 @@ mod device {
         let text: Vec<u32> = TEXT.into_iter().chain(path(8).into_iter().map(|row| TOKENS[row])).chain(TEXT).collect();
         let small = Small::new(&text);
         let device = Device::open().unwrap();
-        let mut bench = Bench { engine: engine(&device, &small), device };
+        let mut bench = Bench { engine: engine(&device, &small, Settings::default()), limit: LIMIT, device };
 
         chains(&mut bench, &text);
         for form in [Form::default(), Form { early: true, ..Form::default() },
@@ -184,6 +186,12 @@ mod device {
         a_pass_of_one_row_is_a_plain_step(&mut bench);
         a_pass_that_keeps_nothing_leaves_no_trace(&mut bench);
         wrong_calls_are_refused(&mut bench);
+
+        // Without the matrix units, the size of a pass does not change a bit.
+        bench.engine = engine(&bench.device, &small, Settings { registers: true, ..Settings::default() });
+        bench.limit = 0.0;
+        chains(&mut bench, &text);
+        trees(&mut bench);
     }
 
     fn chains(bench: &mut Bench, text: &[u32]) {
@@ -199,7 +207,7 @@ mod device {
                 for (row, found) in found.iter().enumerate() {
                     let position = index * rows + row;
                     let expected = &expected[position];
-                    compare(&mut report, &format!("chain of {rows}, token {position}"), expected, found);
+                    compare(&mut report, bench.limit, &format!("chain of {rows}, token {position}"), expected, found);
                     let first = |row: &Row| best_of(&row.scores, None, 1)[0];
                     let (plain, own) = (first(expected), first(found));
                     if plain.id != own.id {
@@ -208,7 +216,7 @@ mod device {
                 }
                 bench.keep(&mut session, &(0..tokens.len()).collect::<Vec<_>>());
             }
-            compare_left(&mut report, &format!("chain of {rows}"), &expected_left, &bench.left(&mut session));
+            compare_left(&mut report, bench.limit, &format!("chain of {rows}"), &expected_left, &bench.left(&mut session));
         }
         assert!(report.passed(), "{report}");
     }
@@ -222,7 +230,7 @@ mod device {
             let (mut plain, expected) = bench.after(&tokens);
             let (mut session, _) = bench.after(&TEXT);
             let found = bench.verify(&mut session, &TOKENS, &PARENTS);
-            compare(&mut report, &format!("{name}, row {row}"), &expected.unwrap(), &found[row]);
+            compare(&mut report, bench.limit, &format!("{name}, row {row}"), &expected.unwrap(), &found[row]);
             // The passes after a commit go on from the kept path, plain or not.
             bench.keep(&mut session, &kept);
             assert_eq!(session.tokens() as usize, tokens.len());
@@ -232,9 +240,9 @@ mod device {
             for (index, found) in after.iter().chain([&last]).enumerate() {
                 let count = [1, 1, TEXT.len() - 2][index];
                 let expected = bench.steps(&mut plain, &TEXT[index..index + count]).unwrap();
-                compare(&mut report, &format!("{name}, {index} after row {row}"), &expected, found);
+                compare(&mut report, bench.limit, &format!("{name}, {index} after row {row}"), &expected, found);
             }
-            compare_left(&mut report, &format!("{name}, after row {row}"), &bench.left(&mut plain), &bench.left(&mut session));
+            compare_left(&mut report, bench.limit, &format!("{name}, after row {row}"), &bench.left(&mut plain), &bench.left(&mut session));
         }
         assert!(report.passed(), "{report}");
 
@@ -243,7 +251,7 @@ mod device {
         let (mut session, _) = bench.after(&TEXT);
         let found = bench.verify(&mut session, &TOKENS, &PARENTS);
         let mut control = Report::default();
-        compare(&mut control, "another path", &expected.unwrap(), &found[2]);
+        compare(&mut control, LIMIT, "another path", &expected.unwrap(), &found[2]);
         assert!(!control.passed(), "{control}");
     }
 

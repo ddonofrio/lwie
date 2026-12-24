@@ -210,7 +210,8 @@ mod device {
     use lwie_qwen4_metal::metal::Device;
     use lwie_qwen4_metal::ngram::store::{Reads, RowStore};
 
-    pub fn engine(device: &Device, small: &Small) -> Engine {
+    /// The captured blocks are `CAPTURES`, whatever `settings` say.
+    pub fn engine(device: &Device, small: &Small, settings: Settings) -> Engine {
         let trunk = small.trunk();
         let files = ModelFiles::open(&small.directory).unwrap();
         let weights = Weights::load(device, &files, &Layout::new(&trunk)).unwrap();
@@ -218,7 +219,7 @@ mod device {
         let experts = ExpertFiles::open(&small.directory, &trunk, Reading::default()).unwrap();
         let store = Slots::new(device, experts, SLOTS, Box::new(Recent::new(SLOTS))).unwrap();
         let rows = RowStore::open(&small.directory, &trunk.ngram, 1 << 20, Reads::default()).unwrap();
-        let settings = Settings { captures: CAPTURES.to_vec(), ..Settings::default() };
+        let settings = Settings { captures: CAPTURES.to_vec(), ..settings };
         // SAFETY: the weights are new and only this engine has them.
         unsafe { Engine::new(device, &weights, &trunk, store, rows, settings).unwrap() }
     }
