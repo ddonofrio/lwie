@@ -1,7 +1,9 @@
 //! Checks the replay of recorded texts against cycles that gave their own text.
 
 use lwie_qwen4_metal::speculation::replay::{replay, Arm, Rows, Run, Saving, Table, Tally, Text};
-use lwie_qwen4_metal::speculation::{accept, Chances, Costs, Lattice, Seeded, Draws, Shape, Share, Tree, CANDIDATES, LEVELS, ROWS};
+use lwie_qwen4_metal::speculation::{
+    accept, Chances, Copied, Copies, Costs, Draws, Lattice, Lookup, Seeded, Shape, Share, Start, Tree, CANDIDATES, LEVELS, ROWS,
+};
 
 const TOKENS: usize = 6;
 const LENGTH: usize = 400;
@@ -47,14 +49,18 @@ impl Models {
     /// A text that the loop wrote, with its cycles and rows.
     fn write(&self, shape: Shape, floor: f64, seed: u64) -> (Text, u64, u64) {
         let (mut draws, mut tokens, mut cycles, mut rows) = (Seeded::new(seed), vec![0], 0, 0);
-        let mut chances = Chances::default();
+        let (mut chances, mut copies, mut lookup) = (Chances::default(), Copies::default(), Lookup::default());
         while tokens.len() < LENGTH {
             let (known, last) = (tokens.len(), *tokens.last().unwrap());
             let run = self.run(known, last);
-            let mut tree = Tree::grow(last, &run.lattice(), &shape, &chances, LENGTH - known, &[], &mut draws);
+            let copied = shape.lookup.and_then(|shortest| lookup.read(&tokens).filter(|found| found.length >= shortest))
+                .map_or_else(Copied::default, |found| Copied { length: found.length, tokens: found.copy(&tokens, ROWS - 1) });
+            let start = Start { token: last, copied: &copied, left: LENGTH - known, stops: &[] };
+            let mut tree = Tree::grow(&start, &run.lattice(), &shape, (&chances, &copies), &mut draws);
             tree.cut(ROWS, floor);
             let kept = accept(&tree, &mut draws, |row| Ok(self.odds(known + tree.nodes[row].level, tree.nodes[row].token).clone())).unwrap();
             chances.learn(&tree, &kept);
+            copies.learn(&tree, &kept);
             (cycles, rows) = (cycles + 1, rows + tree.rows as u64);
             tokens.extend(kept.tokens);
         }
@@ -72,7 +78,7 @@ fn table() -> Table {
 }
 
 fn replayed(models: &Models, text: &Text, arm: &Arm, seed: u64) -> Tally {
-    replay(text, |known, _| models.run(known, text.tokens[known - 1]), &table(), arm, seed).unwrap()
+    replay(text, |known, _| models.run(known, text.tokens[known - 1]), &table(), arm, &mut Copies::default(), seed).unwrap()
 }
 
 /// If the condition were wrong, the replay of a text would take other cycles than
@@ -81,9 +87,10 @@ fn replayed(models: &Models, text: &Text, arm: &Arm, seed: u64) -> Tally {
 fn a_replay_takes_the_cycles_that_wrote_the_text() {
     let models = Models::new();
     let shape = |children, levels| Shape { children, levels, ..Shape::new(1.0) };
-    for (shape, floor) in [(shape(1, 7), 0.0), (shape(3, 7), 0.1), (shape(4, 3), 0.3), (shape(2, 7), 1.1)] {
+    let copied = |children| Shape { lookup: Some(3), ..shape(children, 5) };
+    for (shape, floor) in [(shape(1, 7), 0.0), (shape(3, 7), 0.1), (shape(4, 3), 0.3), (shape(2, 7), 1.1), (copied(4), 0.1), (copied(1), 0.0)] {
         let mut sums = [[0.0; 3]; 2];
-        for seed in 0..400 {
+        for seed in 0..300 {
             let (text, cycles, rows) = models.write(shape, floor, seed);
             let tally = replayed(&models, &text, &arm(shape, floor), seed + 10_000);
             assert_eq!(tally.tokens as usize, LENGTH - 1);

@@ -1,8 +1,8 @@
 //! Checks the speculation loop against the odds of small targets, over every draw.
 
 use lwie_qwen4_metal::speculation::{
-    accept, Chances, Costs, Draws, Engine, Generation, Guesses, Kept, Label, Lattice, Pace, Reply, Seeded, Shape, Share, Speculation,
-    Tree, CANDIDATES, LEVELS,
+    accept, Agreement, Chances, Copied, Copies, Costs, Draws, Engine, Generation, Guesses, Kept, Label, Lattice, Lookup, Match, Pace,
+    Reply, Seeded, Shape, Share, Speculation, Start, Tree, CANDIDATES, LEVELS, LONGEST, SHORTEST,
 };
 use std::collections::HashMap;
 use std::io;
@@ -107,21 +107,41 @@ fn largest_difference(found: &HashMap<Vec<u32>, f64>, wanted: &HashMap<Vec<u32>,
     found.keys().chain(wanted.keys()).map(|text| (odds(found, text) - odds(wanted, text)).abs()).fold(0.0, f64::max)
 }
 
+/// A tree with the starting chances and nothing copied.
+fn grow(token: u32, guesses: &Lattice, shape: &Shape, left: usize, stops: &[u32], draws: &mut impl Draws) -> Tree {
+    grow_beside(&Copied::default(), token, guesses, shape, left, stops, draws)
+}
+
+fn grow_beside(
+    copied: &Copied, token: u32, guesses: &Lattice, shape: &Shape, left: usize, stops: &[u32], draws: &mut impl Draws,
+) -> Tree {
+    Tree::grow(&Start { token, copied, left, stops }, guesses, shape, (&Chances::default(), &Copies::default()), draws)
+}
+
 fn small() -> Shape {
     Shape { children: 2, levels: 2, rows: 4, ..Shape::new(1.0) }
 }
 
 /// The odds of each text of `length` tokens when `choose` picks the rows of every cycle.
-fn decode(models: &Models, shape: Shape, length: usize, choose: impl Fn(&mut Tree), mut see: impl FnMut(&Tree, &Kept)) -> HashMap<Vec<u32>, f64> {
+fn decode(models: &Models, shape: Shape, length: usize, choose: impl Fn(&mut Tree), see: impl FnMut(&Tree, &Kept)) -> HashMap<Vec<u32>, f64> {
+    decode_beside(models, shape, length, |_| Copied::default(), choose, see)
+}
+
+/// `copy` gives the copied guesses after a text.
+fn decode_beside(
+    models: &Models, shape: Shape, length: usize, copy: impl Fn(&[u32]) -> Copied, choose: impl Fn(&mut Tree),
+    mut see: impl FnMut(&Tree, &Kept),
+) -> HashMap<Vec<u32>, f64> {
     let mut open = HashMap::from([(vec![], 1.0)]);
     let mut done = HashMap::new();
     let mut cycles = HashMap::new();
     while let Some(text) = open.keys().min_by_key(|text: &&Vec<u32>| text.len()).cloned() {
         let odds = open.remove(&text).unwrap();
         let (at, last) = (text.len(), text.last().copied().unwrap_or(0));
-        let cycle = cycles.entry((at, last)).or_insert_with(|| every(|draws| {
+        let copied = copy(&text);
+        let cycle = cycles.entry((at, last, copied.tokens.clone())).or_insert_with(|| every(|draws| {
             let guesses = models.lattice(at, last);
-            let mut tree = Tree::grow(last, &guesses, &shape, &Chances::default(), length - at, &[], draws);
+            let mut tree = grow_beside(&copied, last, &guesses, &shape, length - at, &[], draws);
             choose(&mut tree);
             let kept = accept(&tree, draws, |row| Ok(models.odds(&tree, at, row))).unwrap();
             see(&tree, &kept);
@@ -200,7 +220,7 @@ fn a_single_guess_is_kept_as_often_as_the_scoring_tool_says() {
     for last in 0..TOKENS as u32 {
         let shape = Shape { children: 1, levels: 1, rows: 1, ..small() };
         let runs = every(|draws| {
-            let tree = Tree::grow(last, &models.lattice(1, last), &shape, &Chances::default(), 9, &[], draws);
+            let tree = grow(last, &models.lattice(1, last), &shape, 9, &[], draws);
             (tree.nodes[0].odds, accept(&tree, draws, |row| Ok(models.odds(&tree, 1, row))).unwrap().guesses)
         });
         let kept: f64 = runs.iter().map(|((_, guesses), odds)| *guesses as f64 * odds).sum();
@@ -224,7 +244,7 @@ fn temperature_zero_takes_the_best_candidates_and_keeps_the_first_choice() {
     let (ids, scores) = favoring(|level| level + 1);
     let lattice = Lattice { ids: &ids, scores: &scores };
     let mut draws = Seeded::new(1);
-    let tree = Tree::grow(7, &lattice, &Shape::new(0.0), &Chances::default(), 100, &[], &mut draws);
+    let tree = grow(7, &lattice, &Shape::new(0.0), 100, &[], &mut draws);
     assert_eq!(tree.nodes.len(), 16);
     assert_eq!(tree.nodes[0].children.iter().map(|child| child.token).collect::<Vec<_>>(), [1, 0, 2, 3]);
     assert!(tree.nodes.windows(2).all(|pair| pair[0].chance >= pair[1].chance));
@@ -241,11 +261,11 @@ fn temperature_zero_takes_the_best_candidates_and_keeps_the_first_choice() {
 fn wanted_tokens_and_stops_bound_the_rows() {
     let (ids, scores) = favoring(|_| 0);
     let lattice = Lattice { ids: &ids, scores: &scores };
-    let grow = |left, stops: &[u32]| Tree::grow(7, &lattice, &Shape::new(1.0), &Chances::default(), left, stops, &mut Seeded::new(3));
-    assert_eq!(grow(1, &[]).nodes.len(), 1);
-    assert_eq!(grow(1, &[]).nodes[0].children.len(), 4);
-    assert!(grow(3, &[]).nodes.iter().all(|node| node.level < 3));
-    let tree = grow(100, &[0]);
+    let after = |left, stops: &[u32]| grow(7, &lattice, &Shape::new(1.0), left, stops, &mut Seeded::new(3));
+    assert_eq!(after(1, &[]).nodes.len(), 1);
+    assert_eq!(after(1, &[]).nodes[0].children.len(), 4);
+    assert!(after(3, &[]).nodes.iter().all(|node| node.level < 3));
+    let tree = after(100, &[0]);
     assert!(tree.nodes.iter().all(|node| node.token != 0));
     assert!(tree.nodes[0].children.iter().any(|child| child.token == 0));
 }
@@ -256,7 +276,7 @@ fn a_draft_without_finite_scores_leaves_a_plain_step() {
     let scores = vec![f32::NAN; LEVELS * CANDIDATES * CANDIDATES];
     let lattice = Lattice { ids: &ids, scores: &scores };
     let mut draws = Seeded::new(1);
-    let tree = Tree::grow(7, &lattice, &Shape::new(1.0), &Chances::default(), 100, &[], &mut draws);
+    let tree = grow(7, &lattice, &Shape::new(1.0), 100, &[], &mut draws);
     assert_eq!((tree.nodes.len(), tree.nodes[0].children.len()), (1, 0));
     let kept = accept(&tree, &mut draws, |_| Ok(vec![(5, 1.0)])).unwrap();
     assert_eq!(kept, Kept { tokens: vec![5], rows: vec![0], guesses: 0 });
@@ -286,7 +306,7 @@ fn chances_learn_how_the_target_chooses() {
 
 fn cycle(rows: usize) -> Tree {
     let (ids, scores) = favoring(|_| 0);
-    let mut tree = Tree::grow(7, &Lattice { ids: &ids, scores: &scores }, &Shape::new(0.0), &Chances::default(), 100, &[], &mut Seeded::new(1));
+    let mut tree = grow(7, &Lattice { ids: &ids, scores: &scores }, &Shape::new(0.0), 100, &[], &mut Seeded::new(1));
     tree.cut(rows, 0.0);
     tree
 }
@@ -314,7 +334,7 @@ fn the_cost_line_follows_the_cycles() {
 fn equal_cycles_lead_to_one_with_other_rows() {
     let mut pace = Pace::new(COSTS, false);
     let cuts: Vec<_> = (0..64).map(|_| {
-        let seen = (pace.cut() == 0.0, pace.size(16));
+        let seen = (pace.cut() == 0.0, pace.size(16, &[]));
         pace.observe(&cycle(8), 8, 3, 20.0);
         seen
     }).collect();
@@ -327,12 +347,12 @@ fn a_larger_pass_has_to_pay_for_itself() {
     let sized = |sizes| {
         let mut pace = Pace::new(Costs { row: 0.1, sizes, ..COSTS }, true);
         pace.observe(&cycle(8), 8, 3, 20.0);
-        pace.size(16)
+        pace.size(16, &[])
     };
     assert_eq!(sized([0.0; 5]), 16);
     assert!(sized([0.0, 0.0, 0.0, 0.0, 100.0]) == 8);
     assert!(sized([0.0, 100.0, 100.0, 100.0, 100.0]) == 1);
-    assert_eq!(Pace::new(COSTS, true).size(4), 4);
+    assert_eq!(Pace::new(COSTS, true).size(4, &[]), 4);
 }
 
 #[test]
@@ -505,4 +525,185 @@ fn a_failed_call_ends_the_reply() {
         assert_eq!(own.next_tokens().unwrap_err().to_string(), fails);
         assert_eq!(own.next_tokens().unwrap(), None);
     }
+}
+
+/// The longest run of last tokens that ends earlier, by a plain search.
+fn searched(text: &[u32]) -> Option<Match> {
+    let run = |end: usize| (0..LONGEST.min(end + 1)).take_while(|&back| text[end - back] == text[text.len() - 1 - back]).count();
+    (0..text.len().saturating_sub(1)).map(|end| Match { length: run(end), end })
+        .filter(|found| found.length >= SHORTEST).max_by_key(|found| (found.length, found.end))
+}
+
+#[test]
+fn the_index_finds_the_match_of_a_plain_search() {
+    let mut random = Seeded::new(8);
+    // Few tokens repeat by chance. The last text also repeats runs longer than the most compared.
+    for (tokens, copies) in [(1, 0), (2, 0), (3, 0), (12, 0), (50, 12)] {
+        let mut text = Vec::new();
+        let mut lookup = Lookup::default();
+        let mut lengths = [0; LONGEST + 1];
+        while text.len() < 2500 {
+            if copies > 0 && text.len() > 200 && random.pick(&[1.0, 40.0]) == 0 {
+                let start = random.pick(&vec![1.0; text.len() - 150]);
+                text.extend_from_within(start..start + 1 + random.pick(&[1.0; 150]));
+            } else {
+                text.push(random.pick(&vec![1.0; tokens]) as u32);
+            }
+            let found = lookup.read(&text);
+            assert_eq!(found, searched(&text), "after {} of {tokens} tokens", text.len());
+            lengths[found.map_or(0, |found| found.length)] += 1;
+        }
+        assert!(copies == 0 || lengths[LONGEST] > 0 && lengths[8..LONGEST].iter().sum::<i32>() > 0, "{lengths:?}");
+    }
+}
+
+#[test]
+fn a_copy_goes_on_over_its_own_tokens() {
+    let text = [9, 1, 2, 3, 1, 2, 3, 1, 2];
+    let found = Lookup::default().read(&text).unwrap();
+    assert_eq!(found, Match { length: 5, end: 5 });
+    assert_eq!(found.copy(&text, 7), [3, 1, 2, 3, 1, 2, 3]);
+    assert_eq!(Match { length: 3, end: 2 }.copy(&text, 3), [3, 1, 2]);
+    assert_eq!(Lookup::default().read(&[4, 4]), None);
+}
+
+/// Copied tokens beside the draft's children: some are candidates, some are not, and
+/// some are tokens that the target never takes.
+#[test]
+fn text_follows_the_target_with_copied_guesses() {
+    let mut refused = [0; 3];
+    let (mut joined, mut alone, mut whole) = (0, 0, 0);
+    for seed in 1..=4 {
+        let mut models = Models::new(seed);
+        // Token 2 is no candidate of the first and the third level.
+        (models.ids[0][2], models.ids[2][2]) = (20, 20);
+        for (most, floor, children, levels, cut) in [
+            (4, 0.0, 2, 2, 1.0), (4, 0.3, 2, 2, 1.0), (2, 0.0, 1, 3, 0.7), (3, 0.0, 1, 1, 1.0), (1, 0.0, 2, 2, 1.0), (4, 0.0, 0, 0, 1.0),
+        ] {
+            let shape = Shape { children, cut, levels, ..small() };
+            let copy = |text: &[u32]| {
+                let sum = text.iter().sum::<u32>() + seed;
+                Copied { length: 3 + 20 * (text.len() % 2), tokens: (0..3).map(|next| (sum + next * next) % TOKENS as u32).collect() }
+            };
+            let found = decode_beside(&models, shape, 4, copy, |tree| tree.cut(most, floor), |tree, kept| {
+                for (level, (&row, token)) in kept.rows.iter().zip(&kept.tokens).enumerate() {
+                    let Some(child) = tree.nodes[row].children.first().filter(|child| child.copied.is_some()) else { break };
+                    joined += usize::from(child.odds > 0.0);
+                    alone += usize::from(child.place.is_none());
+                    refused[level] += usize::from(child.token != *token);
+                }
+                whole += usize::from(kept.guesses == 3 && kept.rows.len() == 3);
+            });
+            let error = largest_difference(&found, &models.texts(4));
+            assert!(error < 1e-12, "seed {seed}, up to {most} rows from {floor}: {error}");
+        }
+    }
+    assert!(joined > 0 && alone > 0 && whole > 0 && refused.iter().all(|&count| count > 0), "{joined} {alone} {whole} {refused:?}");
+}
+
+#[test]
+fn a_reply_that_copies_from_its_own_text_follows_the_target() {
+    let models = Models::new(6);
+    let prompt = [1, 0, 2, 1, 0, 2, 1, 0];
+    let mut matches = 0;
+    let mut found = HashMap::new();
+    for (text, odds) in every(|draws| {
+        let shape = Shape { children: 1, lookup: Some(3), ..small() };
+        let mut own = Speculation::new(shape, Costs { row: 3.0, ..COSTS }, false, draws);
+        let mut text = prompt.to_vec();
+        while text.len() < prompt.len() + 4 {
+            let (at, last) = (text.len() - prompt.len(), *text.last().unwrap());
+            own.read(&text);
+            let tree = own.grow(last, &models.lattice(at, last), prompt.len() + 4 - text.len(), &[]);
+            let kept = own.accept(&tree, |row| Ok(models.odds(&tree, at, row))).unwrap();
+            own.finish(&tree, &kept, 0, 10.0 + 5.0 * tree.rows as f64);
+            text.extend(&kept.tokens);
+        }
+        matches += own.counts().matches;
+        text.split_off(prompt.len())
+    }) {
+        *found.entry(text).or_insert(0.0) += odds;
+    }
+    assert!(matches > 0);
+    assert!(largest_difference(&found, &models.texts(4)) < 1e-12);
+}
+
+#[test]
+fn copied_guesses_reach_past_the_draft() {
+    let (ids, scores) = favoring(|_| 0);
+    let lattice = Lattice { ids: &ids, scores: &scores };
+    // The draft's second choice, its first, no candidate, then candidates again.
+    let copied = Copied { length: 64, tokens: [1, 100, 7, 300, 400, 500, 600].into_iter().chain(1000..1008).collect() };
+    let mut draws = Seeded::new(1);
+    let tree = grow_beside(&copied, 7, &lattice, &Shape::new(0.0), 100, &[], &mut draws);
+    let chain: Vec<_> = tree.nodes.iter().filter(|node| node.children.first().is_some_and(|child| child.copied.is_some())).collect();
+    let agreements: Vec<_> = chain.iter().map(|node| node.children[0].copied.unwrap()).collect();
+    use Agreement::{Absent, Best, Candidate, Unknown};
+    assert_eq!(agreements[..8], [Candidate, Best, Absent, Best, Best, Best, Best, Unknown]);
+    assert_eq!(chain[0].children.iter().map(|child| child.token).collect::<Vec<_>>(), [1, 0, 2, 3, 4]);
+    // After a token that is no candidate, only the copied one is left.
+    assert_eq!((chain[3].children.len(), chain[4].children.len(), chain[7].children.len()), (1, 5, 1));
+
+    // The target takes the whole copy.
+    let wanted: Vec<_> = copied.tokens.iter().copied().chain([5]).collect();
+    let kept = accept(&tree, &mut draws, |row| Ok(vec![(wanted[tree.nodes[row].level], 1.0)])).unwrap();
+    assert_eq!(kept.tokens, wanted[..kept.tokens.len()]);
+    assert!(kept.guesses > LEVELS, "{}", kept.guesses);
+    // A stop ends the copy.
+    let tree = grow_beside(&copied, 7, &lattice, &Shape::new(0.0), 100, &[7], &mut draws);
+    assert!(tree.nodes[1..].iter().all(|node| node.token != 7));
+}
+
+#[test]
+fn a_known_copy_makes_the_pass_larger() {
+    let mut pace = Pace::new(Costs { row: 1.0, rate: 0.1, sizes: [0.0, 1.0, 2.0, 3.0, 4.0] }, true);
+    assert_eq!(pace.size(16, &[0.9; 15]), 8, "the first cycle has nothing to go by");
+    let nothing = Lattice { ids: &[[0; CANDIDATES]; LEVELS], scores: &vec![f32::NAN; Lattice::SCORES] };
+    pace.observe(&grow(7, &nothing, &Shape::new(0.0), 9, &[], &mut Seeded::new(1)), 1, 1, 20.0);
+    assert_eq!((pace.size(16, &[]), pace.size(16, &[0.9; 3]), pace.size(16, &[0.95; 15])), (1, 4, 16));
+}
+
+#[test]
+fn copies_learn_how_often_the_target_takes_them() {
+    let mut copies = Copies::default();
+    assert!((copies.of(3, 0, Agreement::Absent) - 0.125).abs() < 1e-12);
+    assert!((copies.of(64, 9, Agreement::Unknown) - 0.998).abs() < 1e-12);
+    assert!((copies.of(7, 3, Agreement::Best) - 0.985).abs() < 1e-12);
+    for guess in 0..4000 {
+        copies.observe(5, 0, Agreement::Best, guess % 10 < 6);
+    }
+    assert!((copies.of(4, 0, Agreement::Best) - 0.6).abs() < 0.02);
+    assert!((copies.of(4, 0, Agreement::Unknown) - 0.6).abs() < 0.02);
+    assert!((copies.of(8, 0, Agreement::Best) - 0.981).abs() < 1e-12);
+}
+
+#[test]
+fn a_reply_goes_on_from_the_copies_of_another() {
+    let models = Models::new(2);
+    let start = |repeatable| {
+        let asked = Reply { shape: Shape { lookup: Some(3), ..small() }, repeatable, ..reply(100, &[]) };
+        Generation::start(Stage::new(&models), vec![0], asked, Seeded::new(4)).unwrap()
+    };
+    let mut first = start(false);
+    while first.next_tokens().unwrap().is_some() {}
+    let chance = |copies: &Copies| copies.of(4, 0, Agreement::Unknown);
+    let learned = chance(first.copies());
+    assert_ne!(learned, chance(&Copies::default()));
+    assert_eq!(chance(start(false).learned(first.copies().clone()).copies()), learned);
+    assert_eq!(chance(start(true).learned(first.copies().clone()).copies()), chance(&Copies::default()));
+}
+
+#[test]
+fn a_reply_reads_its_prompt_for_copies() {
+    let models = Models::new(2);
+    let run = |lookup| {
+        let asked = Reply { shape: Shape { lookup, ..small() }, ..reply(400, &[]) };
+        let mut own = Generation::start(Stage::new(&models), vec![0], asked, Seeded::new(4)).unwrap();
+        while own.next_tokens().unwrap().is_some() {}
+        own.end().unwrap().2
+    };
+    let (without, with) = (run(None), run(Some(3)));
+    assert_eq!((without.matches, without.copied), (0, [0; 15]));
+    assert!(with.matches > with.cycles / 2 && with.copied[0] > 0);
+    assert!(with.copied.iter().zip(&with.kept).all(|(copied, kept)| copied <= kept));
 }

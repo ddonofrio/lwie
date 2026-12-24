@@ -27,17 +27,21 @@ def pairs(draft, before, keys, ids):
 
 
 def lattice(draft, rows, ids, scores, tokens, starts):
-    """[start, level, candidate before, candidate], from the scores after the text's tokens.
+    """The candidates in the draft's own order, and [start, level, candidate before, candidate] scores.
 
-    The first level follows the known token, so only its first place has scores.
+    `scores` come after the text's tokens, and `ids` are in their order. The loop gets
+    the candidates in the order of the head's scores alone. The first level follows
+    the known token, so only its first place has scores.
     """
     keys = rows @ draft.matrix('candidate_selector.hidden_projection').T
     before = np.asarray(tokens)[np.asarray(starts)[:, None] - 1 + np.arange(LEVELS)]
     alone = scores - pairs(draft, before[..., None], keys, ids)[:, :, 0]
+    order = np.argsort(-alone, axis=-1, kind='stable')
+    ids, scores, alone = (np.take_along_axis(values, order, -1) for values in (ids, scores, alone))
     found = np.zeros((*ids.shape, ids.shape[-1]), np.float32)
     found[:, 0, 0] = scores[:, 0]
     found[:, 1:] = alone[:, 1:, None] + pairs(draft, ids[:, :-1], keys[:, 1:], ids[:, 1:])
-    return found
+    return ids, found
 
 
 def encode(scores):
@@ -68,7 +72,7 @@ def main(argv=None):
         ids, scores = (np.array([[guesses[start, level][part] for level in range(1, LEVELS + 1)] for start in starts])
                        for part in (0, 1))
         rows = dflash.guess_rows(draft, embed, text.tokens, captures, starts)
-        found = lattice(draft, rows, ids, scores.astype(np.float32), text.tokens, starts)
+        ids, found = lattice(draft, rows, ids, scores.astype(np.float32), text.tokens, starts)
         ids.astype('<u4').tofile(args.out / f'{text.name}.ids.u32')
         encode(found).tofile(args.out / f'{text.name}.scores.u16')
         index.append({'name': text.name, 'kind': text.kind, 'prompt': text.prompt, 'starts': [starts[0], len(starts)]})

@@ -27,13 +27,14 @@ class Lattices(unittest.TestCase):
             # What dflash.py records: best first after the text's own tokens.
             ids, scores = dflash.run(draft, lambda ids: table[ids], lambda ids: head[ids], len(head), tokens,
                                      expected['captures'], starts)
-            found = draft_lattices.lattice(draft, rows, ids, scores, tokens, starts)
+            ids, found = draft_lattices.lattice(draft, rows, ids, scores, tokens, starts)
         candidates = expected['candidates']
         for block in range(len(starts)):
             place = [[np.flatnonzero(candidates[block, level] == token)[0] for token in ids[block, level]]
                      for level in range(7)]
             for level in range(7):
                 before = place[level - 1] if level else [0]
+                self.assertTrue((np.diff(expected['unary'][block, level][place[level]]) <= 2e-4).all())
                 for row, last in enumerate(before):
                     wanted = expected['unary'][block, level] + expected['edges'][block, level, last]
                     np.testing.assert_allclose(found[block, level, row], wanted[place[level]], atol=2e-4)

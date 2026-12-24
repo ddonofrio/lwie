@@ -8,7 +8,7 @@
 //! JSON, for `benchmarks/replay_report.py`.
 
 use lwie_qwen4_metal::speculation::replay::{replay, Arm, Rows, Run, Saving, Table, Tally, Text};
-use lwie_qwen4_metal::speculation::{Costs, Shape, CANDIDATES, LEVELS, ROWS, SIZES};
+use lwie_qwen4_metal::speculation::{Copies, Costs, Shape, CANDIDATES, LEVELS, ROWS, SIZES};
 use serde_json::{json, Value};
 use std::error::Error;
 use std::path::Path;
@@ -110,6 +110,8 @@ struct Plan {
     trial: u64,
     /// Milliseconds more of a run of the draft.
     more: f64,
+    /// Goes on from the copied guesses of the texts before in the record.
+    carry: bool,
 }
 
 fn plan(arm: &Value, temperature: f64, table: &Table, whole: bool) -> Result<Plan> {
@@ -134,7 +136,7 @@ fn plan(arm: &Value, temperature: f64, table: &Table, whole: bool) -> Result<Pla
         arm: Arm {
             shape: Shape {
                 temperature, cut: number("cut").unwrap_or(1.0), children: count("children", 4), levels: count("levels", LEVELS),
-                rows: count("most", ROWS),
+                rows: count("most", ROWS), lookup: arm["lookup"].as_u64().map(|value| value as usize),
             },
             rows, whole,
             costs: Costs {
@@ -151,6 +153,7 @@ fn plan(arm: &Value, temperature: f64, table: &Table, whole: bool) -> Result<Pla
         block: number("block"),
         trial: count("trial", 32) as u64,
         more: number("more").unwrap_or(0.0),
+        carry: arm["carry"] == true,
     })
 }
 
@@ -181,7 +184,7 @@ fn first_by_block(run: &mut Run, block: &[(u32, f64)], share: f64) {
     }
 }
 
-fn run(recorded: &Recorded, plan: &Plan, table: &Table, seed: u64) -> Result<Tally> {
+fn run(recorded: &Recorded, plan: &Plan, table: &Table, copies: &mut Copies, seed: u64) -> Result<Tally> {
     let first = *recorded.text.starts.start();
     let sets = plan.drafts.iter().map(|name| {
         recorded.drafts.iter().find(|entry| entry.0 == *name).map(|entry| &entry.1).ok_or(format!("no draft is named {name}"))
@@ -205,7 +208,7 @@ fn run(recorded: &Recorded, plan: &Plan, table: &Table, seed: u64) -> Result<Tal
         }
         run
     };
-    Ok(replay(&recorded.text, draft, &table, &plan.arm, seed)?)
+    Ok(replay(&recorded.text, draft, &table, &plan.arm, copies, seed)?)
 }
 
 fn main() -> Result<()> {
@@ -234,7 +237,7 @@ fn main() -> Result<()> {
         loop {
             let job = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             let Some(&(arm, text)) = jobs.get(job) else { return Ok(()) };
-            let line = line(&arms[arm], &plans[arm], &texts[text], &table, repeats).map_err(|error| error.to_string())?;
+            let line = line(&arms[arm], &plans[arm], &texts[..=text], &table, repeats).map_err(|error| error.to_string())?;
             done.lock().expect("no thread panics")[job] = line;
         }
     };
@@ -247,13 +250,28 @@ fn main() -> Result<()> {
     Ok(())
 }
 
-fn line(arm: &Value, plan: &Plan, recorded: &Recorded, table: &Table, repeats: u64) -> Result<Value> {
+fn line(arm: &Value, plan: &Plan, texts: &[Recorded], table: &Table, repeats: u64) -> Result<Value> {
+    let (recorded, before) = texts.split_last().ok_or("the record has no text")?;
     let first = *recorded.text.starts.start();
     let mut blocks = vec![[0.0; 3]; recorded.text.starts.clone().count().div_ceil(BLOCK)];
     let (mut rows, mut drafts, mut sizes) = (0, 0, [0; ROWS + 1]);
+    let (mut matches, mut copied) = (0, 0);
+    // By kind, drawn and copied, and level: guesses, taken, expected, and bits of surprise.
+    let mut fit = [[[0.0; 4]; ROWS]; 2];
     for seed in 0..repeats {
         // Seeds far apart: the generator adds a constant for each number.
-        let tally = run(recorded, plan, table, seed.wrapping_mul(0x5851_f42d_4c95_7f2d))?;
+        let seed = seed.wrapping_mul(0x5851_f42d_4c95_7f2d);
+        let mut copies = Copies::default();
+        for earlier in before.iter().filter(|_| plan.carry) {
+            run(earlier, plan, table, &mut copies, seed)?;
+        }
+        let tally = run(recorded, plan, table, &mut copies, seed)?;
+        for guess in &tally.guesses {
+            let odds = if guess.taken { guess.chance } else { 1.0 - guess.chance };
+            let own = [1.0, f64::from(u8::from(guess.taken)), guess.chance, -odds.max(1e-9).log2()];
+            fit[usize::from(guess.copied)][guess.level].iter_mut().zip(own).for_each(|(sum, value)| *sum += value);
+        }
+        (matches, copied) = (matches + tally.matches, copied + tally.copied);
         for (start, tokens, time) in tally.trace {
             let block = &mut blocks[(start - first) / BLOCK];
             *block = [block[0] + f64::from(tokens), block[1] + time, block[2] + 1.0];
@@ -261,5 +279,6 @@ fn line(arm: &Value, plan: &Plan, recorded: &Recorded, table: &Table, repeats: u
         (rows, drafts) = (rows + tally.rows, drafts + tally.drafts);
         sizes.iter_mut().zip(tally.sizes).for_each(|(sum, count)| *sum += count);
     }
-    Ok(json!({"arm": arm, "text": recorded.text.name, "repeats": repeats, "blocks": blocks, "rows": rows, "drafts": drafts, "sizes": sizes}))
+    Ok(json!({"arm": arm, "text": recorded.text.name, "repeats": repeats, "blocks": blocks, "rows": rows, "drafts": drafts, "sizes": sizes,
+             "matches": matches, "copied": copied, "fit": {"drawn": fit[0], "copied": fit[1]}}))
 }

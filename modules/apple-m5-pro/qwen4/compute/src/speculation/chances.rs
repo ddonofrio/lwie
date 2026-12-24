@@ -58,11 +58,11 @@ impl Chances {
         self.free(level, logit(odds)).min(cap)
     }
 
-    /// Learns from every child of the rows that the text went through.
+    /// Learns from every drawn child of the rows that the text went through.
     pub fn learn(&mut self, tree: &Tree, kept: &Kept) {
         for (&row, &token) in kept.rows.iter().zip(&kept.tokens) {
             let node = &tree.nodes[row];
-            for child in &node.children {
+            for child in node.children.iter().filter(|child| child.copied.is_none()) {
                 self.observe(Label { level: node.level, odds: child.odds, cap: child.cap, chosen: child.token == token });
             }
         }

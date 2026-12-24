@@ -1,0 +1,9 @@
+[
+  {"name": "no copies", "draft": "incoai"},
+  {"name": "match of 3", "draft": "incoai", "lookup": 3},
+  {"name": "match of 4", "draft": "incoai", "lookup": 4},
+  {"name": "match of 6", "draft": "incoai", "lookup": 6},
+  {"name": "match of 8", "draft": "incoai", "lookup": 8},
+  {"name": "match of 3, carried", "draft": "incoai", "lookup": 3, "carry": true},
+  {"name": "match of 4, carried", "draft": "incoai", "lookup": 4, "carry": true}
+]
