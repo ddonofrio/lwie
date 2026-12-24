@@ -41,9 +41,9 @@ For seven guesses and one pass over the emitted tokens:
 | 96,064 | 1,590 MB | 315 MB | 5.0 |
 | 16,384 | 653 MB | 181 MB | 3.6 |
 
-A pass of the target over one row reads 1,696 MB of dense weights, 545 MB of experts and 417 MB of head, 2,659 MB in all. Each further checked row can route up to 545 MB of other experts. [Issue #49](https://github.com/ddonofrio/lwie/issues/49) measures how many they share.
+A pass of the target over one row reads 1,696 MB of dense weights, 545 MB of experts and 417 MB of head, 2,659 MB in all before rounding the parts. Each further checked row can route up to 545 MB of other experts. [Issue #49](https://github.com/ddonofrio/lwie/issues/49) measures how many they share.
 
-**What follows.** The head is most of the cost of a guess. With the 96,064 rows, seven chained guesses read 60% of what a pass of the target reads, and DFlash2's read 12%. Three things lower the block's side:
+**What follows.** The head is most of the bytes of a guess. With the 96,064 rows, seven chained guesses read 60% of what a pass of the target reads, and DFlash2's read 12%. Three things lower the block's side:
 
 - Fewer guesses per pass. Three guesses with the 96,064 rows read at least 714 MB.
 - Fewer head rows, or a bound that skips rows ([issue #51](https://github.com/ddonofrio/lwie/issues/51)).
@@ -64,7 +64,7 @@ Kept whole, the block takes 189 MB more. That is about 110 of the trunk's routed
 
 ## A second DFlash2 draft
 
-Splash 1.9.1 no longer names RadixArk's draft for this model. Since 1.8.0 its default is `incoai/Qwen4-35B-A3B-DFlash2`, a fine-tune of it with the same layout ([`families.py`](https://github.com/incoai/splash/blob/4250b8664936b2cfb21d556bea517c9dfe1961a8/install/families.py)). The launch keeps RadixArk's. The tool here can score the other one without changes if its weights are downloaded. Nobody has measured it here.
+Splash 1.9.1 no longer names RadixArk's draft for this model. Since 1.8.0 its default is `incoai/Qwen4-35B-A3B-DFlash2`, a fine-tune of it with the same layout ([`families.py`](https://github.com/incoai/splash/blob/4250b8664936b2cfb21d556bea517c9dfe1961a8/install/families.py)). The launch keeps RadixArk's. The tool here can score the other one without changes if its weights are downloaded. Splash measured it on 49 prompts with another file of the model, UD-Q4_K_M: 4.0% more tokens per pass at temperature 0 and 4.4% more when sampling, with standard errors of 1.5 and 1.4 points ([commit](https://github.com/incoai/splash/commit/ff161839)). Nobody has measured it here.
 
 ## What the result must show
 

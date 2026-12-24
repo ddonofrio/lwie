@@ -18,6 +18,8 @@ The tests run a small speculative decoder over every possible text and get the s
 
 The target can check several candidates for the same position. The tool scores every tree with one to three children per level, never widening, up to 16 checked rows. In a tree each guess gets its own children. In a tree with `leaves`, only the first guess of each level does. Leaves cost the target a row and a chained draft nothing, so they suit the prediction block. For several children the rule is the one Splash uses: test them in the order drawn, and after a refusal continue with what is left of `p` and `q`.
 
+Splash allows up to four children per guess. `--children 4` scores those trees too.
+
 Splash shapes its tree in each cycle by its estimates, and adds guesses copied from earlier text. The tool does neither, so its figure for DFlash2 is not Splash's served rate. The served rate is a check of its size.
 
 ## Records
@@ -51,8 +53,15 @@ python benchmarks/drafts.py score TEXTS TARGET block=BLOCK dflash2=DFLASH2
 
 `best` keeps the 20 best tokens of each row, so the logits can be deleted. Use `--rule greedy` for replies generated at temperature 0 and `--only` to choose texts.
 
+The sampled rule is right for any odds the draft uses, so each draft can have its own cuts. By default the tool cuts them at top_p 0.95, like the target's. Splash does not cut its draft: `q` is the softmax of the 16 candidates at the request's temperature. Compare with its served rate using `--draft-top-p dflash2=1`. To compare the drafts, score each one at several values, such as 0.9, 0.95 and 1, and report each at its best:
+
+```sh
+python benchmarks/drafts.py score TEXTS TARGET block=BLOCK dflash2=DFLASH2 --draft-top-p block=0.95 dflash2=1
+```
+
 | Field | Meaning |
 | --- | --- |
+| `odds` | The cuts applied to the draft's odds |
 | `levels` | For each depth, the share of starts whose guesses are all kept up to there, and the share kept once the one before was |
 | `chain` | Tokens per pass with one guess per level at full depth, with a 95% interval |
 | `groups` | The same for code and prose, reasoning and answer, by where each pass begins |

@@ -8,6 +8,7 @@
 - **Passes along the text.** Most positions never begin a pass, so an average over positions is another quantity. In the test's extreme case it gives 3 tokens per pass where the decoder gets 5.
 - **DFlash2 computed here.** Splash's tool writes its draft's candidates for the first cycle of a window only, and each window reads the whole text again. The FP32 reference gives every start from one capture.
 - **One format for both drafts**, agreed with the work on the scalar reference in issue #48.
+- **Each draft has its own cuts.** The rule holds for any odds the draft uses, and Splash does not cut its draft's at top_p. Each draft is reported at its best cut.
 - **An upper limit for switching.** It chooses the better draft at each start with knowledge of the text to come. A small limit closes the idea without building a rule.
 
 ## Validation

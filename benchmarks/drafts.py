@@ -315,9 +315,13 @@ def describe(tree):
 
 
 def score(texts, target, drafts, depth, rule='sampled', rows=16, children=MOST_CHILDREN, think_end=THINK_END,
-          shape=None):
-    """The report of every draft over the starts that all of them cover."""
-    shape = {'top_k': TOP_K, 'top_p': TOP_P, 'temperature': 1.0, **(shape or {})}
+          shapes=None):
+    """The report of every draft over the starts that all of them cover.
+
+    `shapes` holds the cuts of each draft's odds by name, where they differ from the launch's.
+    """
+    shapes = {name: {'top_k': TOP_K, 'top_p': TOP_P, 'temperature': 1.0, **(shapes or {}).get(name, {})}
+              for name in drafts}
     chain = Tree((1,) * depth)
     kept = {name: [] for name in drafts}
     same = {name: [] for name in drafts}
@@ -330,7 +334,7 @@ def score(texts, target, drafts, depth, rule='sampled', rows=16, children=MOST_C
         close = text.prompt + reply.index(think_end) if think_end in reply else len(text.tokens)
         groups.append(np.array([f"{text.kind}, {'reasoning' if start <= close else 'answer'}" for start in starts]))
         for name, draft in drafts.items():
-            values = measure(text, starts, target, draft, depth, rule, children, shape)
+            values = measure(text, starts, target, draft, depth, rule, children, shapes[name])
             kept[name].append(values[0])
             same[name].append(values[1])
 
@@ -367,6 +371,7 @@ def score(texts, target, drafts, depth, rule='sampled', rows=16, children=MOST_C
                 frontier = [other for other in frontier if other[0].checked < item[0].checked] + [item]
         best[name] = frontier[-1][0]
         report['drafts'][name] = {
+            'odds': shapes[name],
             'levels': [{'level': level + 1, 'reached': float(reach[level]),
                         'kept_once_reached': float(reach[level] / before) if before else None,
                         'same_best': float(np.concatenate(same[name])[:, level].mean())}
@@ -394,6 +399,17 @@ def score(texts, target, drafts, depth, rule='sampled', rows=16, children=MOST_C
                 'most_gain_of_switching': float(switch / max(alone) - 1),
             }
     return report
+
+
+def by_draft(values, names, default):
+    """The value of each draft, from one number for all of them or NAME=NUMBER items."""
+    found = dict.fromkeys(names, default)
+    for value in values:
+        name, separator, number = value.rpartition('=')
+        if separator and name not in found:
+            raise ValueError(f'{value}: no draft has that name')
+        found.update(dict.fromkeys([name] if separator else names, float(number)))
+    return found
 
 
 def write_best(root):
@@ -424,8 +440,9 @@ def main(argv=None):
     run.add_argument('--rows', type=int, default=16, help='most rows the target checks in a pass')
     run.add_argument('--children', type=int, default=MOST_CHILDREN)
     run.add_argument('--think-end', type=int, default=THINK_END, help='ID of the token that closes the reasoning')
-    run.add_argument('--draft-top-p', type=float, default=TOP_P)
-    run.add_argument('--draft-temperature', type=float, default=1.0)
+    run.add_argument('--draft-top-p', nargs='+', default=[], metavar='[NAME=]VALUE',
+                     help='cut of the odds of every draft, or of the one named (default 0.95)')
+    run.add_argument('--draft-temperature', nargs='+', default=[], metavar='[NAME=]VALUE')
     args = parser.parse_args(argv)
     if args.command == 'best':
         write_best(args.target)
@@ -439,8 +456,13 @@ def main(argv=None):
     texts = [text for text in read_texts(args.texts) if not args.only or text.name in args.only]
     if not texts or args.only and len(texts) != len(set(args.only)):
         parser.error('--only names a text that is not in texts.json')
+    try:
+        cuts = by_draft(args.draft_top_p, drafts, TOP_P)
+        heats = by_draft(args.draft_temperature, drafts, 1.0)
+    except ValueError as error:
+        parser.error(str(error))
     report = score(texts, read_target(args.target), drafts, args.depth, args.rule, args.rows, args.children,
-                   args.think_end, {'top_p': args.draft_top_p, 'temperature': args.draft_temperature})
+                   args.think_end, {name: {'top_p': cuts[name], 'temperature': heats[name]} for name in drafts})
     print(json.dumps(report, indent=2))
 
 

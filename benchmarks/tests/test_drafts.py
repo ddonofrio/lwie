@@ -243,6 +243,22 @@ class Records(unittest.TestCase):
         self.assertGreater(side['gain_of_second'], 1)
         self.assertAlmostEqual(side['most_gain_of_switching'], 0)
 
+    def test_each_draft_has_its_own_cuts(self):
+        self.assertEqual(drafts.by_draft(['1', 'own=0.5'], ['block', 'own'], 0.95), {'block': 1, 'own': 0.5})
+        self.assertEqual(drafts.by_draft(['own=1'], ['block', 'own'], 0.95), {'block': 0.95, 'own': 1})
+        with self.assertRaises(ValueError):
+            drafts.by_draft(['other=1'], ['block', 'own'], 0.95)
+        text = drafts.Text('one', 'code', [5, 0, 1, 1, 1], 1)
+        tokens, ids = tuple(text.tokens), np.array([0, 1])
+        target = {tokens: {(prefix,): (ids, np.zeros(2)) for prefix in range(1, 5)}}
+        draft = {tokens: {(start, 1): (ids, np.array([0, np.log(0.25)])) for start in range(2, 5)}}
+        found = drafts.score([text], target, {'cut': draft, 'whole': draft}, 1,
+                             shapes={'cut': {'top_p': 0.5}, 'whole': {'top_p': 1}})['drafts']
+        self.assertEqual([found[name]['odds']['top_p'] for name in ('cut', 'whole')], [0.5, 1])
+        # Token 1 is never a guess of the cut draft. The whole one offers it at 0.2 of the target's 0.5.
+        self.assertAlmostEqual(found['cut']['levels'][0]['reached'], 0)
+        self.assertAlmostEqual(found['whole']['levels'][0]['reached'], 0.4)
+
     def test_counts_tokens_the_target_would_not_emit(self):
         text, target, lines = self.record()
         draft = drafts.read_draft(self.write('draft', text.tokens, lines))
