@@ -16,6 +16,29 @@ The ceiling is 20.03 GB of process footprint while system swap stays level, as r
 
 The room is larger in a short context because the K/V cache is still small. One expert takes 1,703,936 bytes, as much as the K/V of 154 tokens. 1 GB holds 587 experts, 1.92 GB holds 1,127 and 1 GiB holds 630.
 
+## Candidates before the device runs
+
+These are estimates from other records. The runs below replace the first two rows.
+
+| Use | Memory | Expected gain in generation | Evidence |
+| --- | ---: | --- | --- |
+| More resident experts | 1 GB | 0.8 and 1.4 ms per cycle on the two code prompts, 0.4 and 0.5 on prose: about 2 to 7 tokens/s | Misses of the launch's cycles in #44, times the 27% that 1 GB took away at 8 rows, times 0.2 ms per miss |
+| The same at 100,000 tokens | 1 GB | Unknown, no larger store ran there | |
+| The model's own block beside DFlash2 | 0.59 GB | Between -1.5% and +1.9%, by an estimate that favors the block | [Issue #50](https://github.com/ddonofrio/lwie/issues/50). The same memory holds 349 experts |
+| Experts in a faster, larger layout | None | Nothing to buy: every layout of [issue #52](https://github.com/ddonofrio/lwie/issues/52) holds the same bytes | |
+| Copies of the recurrent state for follow-up turns | At most 0.17 GB each | None. It saves prompt time: Splash takes 40.8 s to read 100,000 tokens, and Qwen3.5 resumes a 10,500-token prompt in [25% of the full time](../../../.agents/investigations/prefix-01.md) | The K/V stays in place, so only the state is copied. 0.17 GB is Splash's whole lane state |
+| A larger n-gram row cache | Any | Unknown until the first host step is timed. Splash's documentation sees no more hits from 256 MiB to 2 GiB | `docs/server.md:668-672` |
+| A cache of selected K/V blocks | Any | None in this launch: the plan keeps 139,249 tokens in memory, more than the 131,072 of the context | Issue #41 |
+
+**Memory that Splash holds without using it while it generates.** It is larger than the extra GB and it needs no permission, because the footprint does not grow:
+
+| Part | Bytes | Needed only | Experts it could hold |
+| --- | ---: | --- | ---: |
+| Prompt working memory (prefill arena) | 985,350,144 | While a prompt is read | 578 |
+| Vision tower | 901,939,200 | While an image is read | 529 |
+
+An engine for one request never reads a prompt and generates at once. It can keep experts in both places while it generates, drop them when a prompt or an image arrives, and read them back afterwards. Reading 985 MB takes about 0.1 s at the 9.3 GB/s that Splash's documentation measured on an M5 Pro. With the 1.92 GB of a short context the store would grow by 3.8 GB, to 8,848 of the 10,240 experts. The arm `plus3` measures a step in that direction.
+
 ## Questions for the device
 
 1. **Does a store 1 GB larger make Splash's cycle shorter?** [Issue #44](https://github.com/ddonofrio/lwie/issues/44) saw 0.86 ms of 25.8 in one pair of runs, below its noise rule. In that pair, with 8 checked rows, the missing experts per cycle fell from 21.1 to 15.5, or 27%.
@@ -53,9 +76,10 @@ A wrong guess can therefore slow a needed read by sharing the SSD, and only whil
 | `lead` | 11,718,763,792 | Lead of at least 0.25 |
 | `plus1` | 12,718,763,792 | As Splash |
 | `plus2` | 13,638,763,792 | As Splash |
+| `plus3` | 14,500,000,000 | As Splash |
 | `cache` | 11,718,763,792 | As Splash, with needed reads through the macOS file cache |
 
-The short cases run the first five arms in the order `splash none lead plus1 plus2` and back. `deep` runs `splash plus1 none` and back. `cache` runs twice on `code`. macOS memory pressure is recorded, because Splash uses the file cache only while it is normal.
+The short cases run the first five arms in the order `splash none lead plus1 plus2` and back. `deep` runs `splash plus1 none` and back. `cache` runs twice on `code`. `plus3` runs twice on `code` and on `prose`, last, because Splash itself passes the ceiling with it. It only shows the slope, and the series stops if swap grows by 1 GB. macOS memory pressure is recorded, because Splash uses the file cache only while it is normal.
 
 ## Rules fixed before the run
 
@@ -69,7 +93,7 @@ The short cases run the first five arms in the order `splash none lead plus1 plu
 
 ## Commands
 
-The prompts, the model root, `LAUNCH` and `swap` are those of the [profile's commands](splash-profile.md#commands). At least 16 GiB of disk must be free. Splash's server and `lwied` are stopped.
+The prompts, `MODEL_ROOT`, `LAUNCH`, `swap` and `SWAP` are those of the [profile's commands](splash-profile.md#commands). At least 16 GiB of disk must be free. Splash's server and `lwied` are stopped.
 
 ```sh
 OLD="$HOME/lwie-splash-profile"
@@ -82,7 +106,7 @@ make -C "$COPY" -j10 build/splash.metallib build/host-step.metallib build/engine
 # run CASE ARM REPEAT PROMPT TOKENS ROWS CYCLES
 run() {
   store=11718763792; lead=; cache=
-  case $2 in none) lead=inf;; lead) lead=0.25;; plus1) store=12718763792;; plus2) store=13638763792;; cache) cache=1;; esac
+  case $2 in none) lead=inf;; lead) lead=0.25;; plus1) store=12718763792;; plus2) store=13638763792;; plus3) store=14500000000;; cache) cache=1;; esac
   name="$OUT/$1.$2.$3"
   sysctl -n kern.memorystatus_vm_pressure_level vm.swapusage > "$name.before"
   ( export LWIE_BUFFER_TRACE="$name.trace"
@@ -92,6 +116,7 @@ run() {
       --expert-memory $store --prompt "$OLD/out/$4.ids" --prompt-tokens $5 --step-rows $6 --cycles $7 \
       --answer-tokens 2048 --attribute off --step-log on > "$name.log" 2> "$name.err" ) || { echo "$name failed"; return 1; }
   sysctl -n kern.memorystatus_vm_pressure_level vm.swapusage > "$name.after"
+  [ $(($(swap) - SWAP)) -lt 1000 ] || { echo "swap grew after $name"; return 1; }
 }
 both() { n=1; for order in "$2" "$3"; do for arm in $order; do run $1 $arm $n $4 $5 $6 $7 || return 1; done; n=2; done; }
 UP="splash none lead plus1 plus2"; DOWN="plus2 plus1 lead none splash"
@@ -100,6 +125,8 @@ both code "$UP cache" "cache $DOWN" code 1024 4 512
 both new "$UP" "$DOWN" code-new 1024 4 512
 both prose "$UP" "$DOWN" prose 1024 4 512
 both deep "splash plus1 none" "none plus1 splash" code-100k 101000 4 320
+both code plus3 plus3 code 1024 4 512
+both prose plus3 plus3 prose 1024 4 512
 python3 -B scripts/splash_store.py compare "$OUT"
 swiftc -O modules/apple-m5-pro/qwen4/compute/tests/store_handback.swift -o "$OUT/store_handback" && "$OUT/store_handback"
 ```
