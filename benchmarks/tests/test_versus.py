@@ -1,4 +1,5 @@
 import copy
+import hashlib
 import json
 import tempfile
 import unittest
@@ -301,7 +302,12 @@ class Checks(unittest.TestCase):
             own = PLAN["stages"][stage]
             for engine in ("splash", "lwie"):
                 self.assertEqual(own["processes"].count(engine) * own["rounds"], wanted)
-        for stage in PLAN["stages"].values():  # Processes with one number are neighbors
+        start = PLAN["stages"]["start"]["processes"]
+        trios = [start[place:place + 3] for place in range(0, len(start), 3)]
+        self.assertTrue(all(len(set(trio)) == 3 for trio in trios))
+        for place in range(3):  # Each arm comes first, second and third as often
+            self.assertEqual([sum(trio[place] == arm for trio in trios) for arm in versus_report.ARMS], [4, 4, 4])
+        for stage in (PLAN["stages"][name] for name in ("main", "depth")):  # Processes with one number are neighbors
             order = stage["processes"]
             self.assertTrue(all(len(set(order[place:place + 2])) == 2 for place in range(0, len(order), 2)))
         for block in PLAN["extension"]["blocks"]:
@@ -366,6 +372,65 @@ class Runs(unittest.TestCase):
         self.assertEqual(stub_engines.run(self.out, plan, PROMPTS, {"splash": 4000, "lwie": 1000}), 0)
         self.assertEqual([row["wide"] for row in self.rows("extension.jsonl")], [[]])
         self.assertEqual(sum(row["event"] == "end" for row in self.rows("processes.jsonl")), 4)
+
+    STARTS = SMALL | {
+        "uses_texts": PLAN["uses_texts"],
+        "stages": {"start": {"processes": ["splash", "lwie", "lwie-uses", "lwie-uses", "lwie", "splash"], "cells": ["L:code", "L:prose"], "rounds": 1, "rotate": True, "fresh": True}},
+    }
+
+    def test_only_the_second_figure_loads_the_file_and_nothing_measured_reaches_it(self):
+        rates = {"splash": 4000, "lwie": 1000}
+        prompts = PROMPTS | {"prose": "c"}
+        self.assertEqual(stub_engines.run(self.out, self.STARTS, prompts, rates), 0)
+        frozen = self.out.parent / "stubs/uses"
+        self.assertEqual(frozen.read_text(), "The frozen file")  # The stand-in writes to the file that it is given
+        ends = {row["process"]: row for row in self.rows("processes.jsonl") if row["event"] == "end"}
+        files = {name: versus.uses_in(row["started"]["status"]) for name, row in ends.items() if row["engine"] == "lwie"}
+        self.assertEqual([name for name, file in files.items() if file], ["start-lwie-uses-1", "start-lwie-uses-2"])
+        self.assertEqual(len(set(files.values())), 3)
+        visits = self.rows("visits.jsonl")
+        self.assertEqual([row["prompt"] for row in visits], ["code", "prose"] * 3 + ["prose", "code"] * 3)
+        rows, own = versus_report.read(self.out)
+        found = versus_report.reduce(rows, own, self.STARTS | {"stages": self.STARTS["stages"] | {"main": SMALL["stages"]["main"]}}, None, BETS)
+        self.assertEqual(found["main"], {})  # The figures of the acceptance hold none of these visits
+        self.assertEqual({arm: len(values) for arm, values in found["start"]["first_tok_s"].items()}, {"splash": 2, "lwie": 2, "lwie-uses": 2})
+        text = versus_report.write(found, "T")
+        self.assertIn("**LWIE has two figures.**", text)
+        self.assertIn("| Figure | With the file less without |", text)
+
+    def test_a_file_in_the_main_figure_stops_the_run(self):
+        """Also one that the engine chose by itself, with and without a second figure."""
+        for uses in (True, False):
+            out = self.out / str(uses)
+            self.assertEqual(stub_engines.run(out / "run", SMALL | {"uses_texts": PLAN["uses_texts"]}, PROMPTS, {"splash": 4000, "lwie": 1000}, uses=uses, STUB_USES="/its/own"), 2)
+            self.assertIn("/its/own", versus.lines(out / "run/processes.jsonl")[-1]["reason"])
+
+    def test_the_second_figure_needs_its_file(self):
+        self.assertEqual(stub_engines.run(self.out, self.STARTS, PROMPTS, {"splash": 4000, "lwie": 1000}, uses=False), 2)
+        self.assertEqual(self.rows("processes.jsonl"), [])
+
+    def test_the_file_sees_the_texts_of_the_plan_and_no_other(self):
+        folder = self.out.parent / "records"
+        plan = self.out.parent / "plan.json"
+        lines = {"a": "1 2 3", "b": "4 5 6"}
+        known = {name: {"prompt": len(name), "first_4000_sha256": hashlib.sha256(line.encode()).hexdigest()} for name, line in lines.items()}
+        plan.write_text(json.dumps({"uses_texts": known}))
+        folder.mkdir()
+        program = stub_engines.script(self.out.parent / "expert_store", '#!/bin/sh\n[ "$1" = uses ] && [ "$5" = 1,1 ] && echo made > "$2"\n')
+        file = self.out.parent / "uses"
+        command = ["uses", str(file), "--plan", str(plan), "--program", str(program), "--records", str(folder)]
+        for text in ("1 2 3\n7 8 9\n", "1 2 3\n"):  # A text of its own, and one that is missing
+            (folder / "sequences.txt").write_text(text)
+            self.assertEqual(versus.main(command), 2)
+            self.assertFalse(file.exists())
+        (folder / "sequences.txt").write_text("4 5 6\n1 2 3\n")
+        with mock.patch.object(versus.subprocess, "run", wraps=versus.subprocess.run) as called:
+            self.assertEqual(versus.main(command), 0)
+            self.assertEqual(called.call_args.args[0][-1], "1,1")
+        versus.frozen(file, {"uses_texts": known})
+        file.write_text("changed")
+        with self.assertRaises(versus.Refused):
+            versus.frozen(file, {"uses_texts": known})
 
     def test_a_smaller_store_of_splash_stops_the_run(self):
         self.assertEqual(stub_engines.run(self.out, SMALL, PROMPTS, {"splash": 4000, "lwie": 1000}, STUB_SLOTS="5637"), 2)

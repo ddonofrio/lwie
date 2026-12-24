@@ -63,6 +63,7 @@ def facts(visit):
         **{name: visit.get(name) for name in ("engine", "stage", "process", "round", "series", "prompt", "tok_s", "ttft_s", "request_s", "peak_footprint_bytes", "peak_metal_bytes", "finish")},
         "tokens": count,
         "seed": visit.get("result", {}).get("seed"),
+        "experts_read": (visit.get("result", {}).get("experts") or {}).get("read"),
         "cycles": passes,
         "tokens_per_cycle": (count - 1) / passes if passes and count else None,
         "ms_per_cycle": 1e3 * (count - 1) / rate / passes if passes and rate else None,
@@ -91,7 +92,7 @@ def place(process):
     A plan alternates the engines, so that the processes with one number run one after the other.
     A process of another session has no place.
     """
-    found = re.fullmatch(r"(.+)-(?:lwie|splash)(-\d+)(?:~\d+)?", process)
+    found = re.fullmatch(r"(.+)-(?:lwie-uses|lwie|splash)(-\d+)(?:~\d+)?", process)
     return found and found[1] + found[2]
 
 
@@ -347,21 +348,73 @@ def reduce(rows, processes, plan, fidelity, bets, extended=()):
     counted = [row for row in rows if counts(row)]
     cells = {}
     for row in counted:
+        if length_of(row) == "start":
+            continue  # Its processes are fresh, and one arm has the file of expert uses
         cells.setdefault((row["series"], row["prompt"], length_of(row)), []).append(row)
     # The short visits of the depth stage are fewer and in fresh processes, so they stay apart.
     compared = {key: {metric: compare(own, metric) for metric in METRICS} for key, own in cells.items()}
-    main = {key[:2]: cell for key, cell in compared.items() if key[2] != "depth"}
+    main = {key[:2]: cell for key, cell in compared.items() if key[2] == "main"}
     depth = {key[:2]: cell for key, cell in compared.items() if key[2] == "depth"}
     wanted = plan["stages"]["main"]["rounds"] * plan["stages"]["main"]["processes"].count("lwie")
     planned, waiting = expected(plan, extended, wanted)
     # A visit that only precedes an added one also has to stay under the ceiling.
-    goals = {"Speed": speed(main, planned, waiting), "Fidelity": faithful(fidelity), "Memory": memory([row for row in rows if isinstance(row["round"], int)], processes, plan["memory_ceiling_bytes"])}
+    goals = {"Speed": speed(main, planned, waiting), "Fidelity": faithful(fidelity), "Memory": memory([row for row in rows if isinstance(row["round"], int) and not with_uses(row)], [row for row in processes if not with_uses(row)], plan["memory_ceiling_bytes"])}
     return {"rows": rows, "counted": counted, "processes": processes, "main": main, "depth": depth, "goals": goals,
-            "result": joined([mark for mark, _ in goals.values()]), "fidelity": fidelity, "bets": bets, "plan": plan, "wanted": wanted, "extended": list(extended)}
+            "result": joined([mark for mark, _ in goals.values()]), "fidelity": fidelity, "bets": bets, "plan": plan, "wanted": wanted, "extended": list(extended),
+            "start": starts([row for row in counted if length_of(row) == "start"], processes)}
 
 
 def length_of(row):
-    return "depth" if (row["stage"] or "").startswith("depth") else "main"
+    return next((name for name in ("depth", "start") if (row["stage"] or "").startswith(name)), "main")
+
+
+# The second figure of LWIE
+
+
+ARMS = {"splash": "Splash", "lwie": "LWIE", "lwie-uses": "LWIE with the file"}
+STARTS = {  # The field, its heading, its digits, and whether more (1) or less (-1) is better
+    "first_tok_s": ("First reply, tokens/s", 1, 1),
+    "four_tok_s": ("Mean of the first four replies, tokens/s", 1, 1),
+    "first_request_s": ("First reply, whole request, s", 2, -1),
+    "load_s": ("Load, s", 1, -1),
+    "first_reads": ("Experts read during the first reply", 0, -1),
+    "four_reads": ("Experts read during the first four replies", 0, -1),
+}
+
+
+def arm_of(process):
+    found = re.search(r"-(lwie-uses|lwie|splash)-\d+(?:~\d+)?$", process)
+    return found and found[1]
+
+
+def with_uses(row):
+    return arm_of(row["process"]) == "lwie-uses"
+
+
+def starts(rows, processes):
+    """The first replies of fresh processes: `{field: {arm: {place: value}}}`, with one value for each process."""
+    found = {field: {arm: {} for arm in ARMS} for field in STARTS}
+    visits = {}
+    for row in rows:
+        visits.setdefault(row["process"], []).append(row)
+    loads = {row["process"]: row.get("load_s") for row in processes}
+    for process, own in visits.items():
+        rates, reads = [row["tok_s"] for row in own], [row["experts_read"] for row in own]
+        values = {"first_tok_s": rates[0], "first_request_s": own[0]["request_s"], "load_s": loads.get(process), "first_reads": reads[0],
+                  "four_tok_s": statistics.mean(rates) if None not in rates else None, "four_reads": sum(reads) if None not in reads else None}
+        for field, value in values.items():
+            if value is not None:
+                found[field][arm_of(process)][place(process)] = value
+    return found
+
+
+def paired(ours, theirs):
+    """The mean difference over neighbors, which begin with the same prompt, and its 95% interval by Student's t."""
+    gaps = [ours[name] - theirs[name] for name in ours if name in theirs]
+    if len(gaps) < 2:
+        return None
+    center, error, t = spread([[gap] for gap in gaps])
+    return {"value": center, "low": center - t * error**0.5, "high": center + t * error**0.5, "count": len(gaps)}
 
 
 # Text
@@ -421,6 +474,42 @@ def unseen(plan):
     return ["", f"The series is sized to show a lead of this many tokens/s: {leads}. A smaller true lead can print as \"no difference shown\", which does not mean that LWIE is not faster."]
 
 
+def two_figures(found):
+    if "start" not in found["plan"]["stages"]:
+        return []
+    return ["", "**LWIE has two figures.** This acceptance and the tables of speed, latency and memory take LWIE without the file of expert uses, so its processes start knowing nothing of earlier replies, as Splash's do. "
+            "The second figure is [LWIE with the file](#lwie-with-the-file-of-expert-uses), which Splash has no counterpart for. It decides nothing here."]
+
+
+def start_part(found):
+    """The second figure, beside both engines without the file."""
+    texts = found["plan"].get("uses_texts", {})
+    text = ["LWIE can keep a small file with the experts that earlier replies used, and fill its store by it when it loads. Splash has nothing like it. "
+            f"In this section alone, one arm of LWIE loads such a file. It has seen {len(texts)} recorded sessions ({', '.join(f'`{name}`' for name in texts)}), which answer other prompts than the measured ones, though of the same two kinds, code and prose. "
+            "Text of another kind gains less. Every process loads its own copy of one frozen file, so no measured reply reaches a later process.",
+            "", "Each process is new and makes one reply to each short prompt with the settings of series L, without a warm-up. Three processes, one of each arm, run one after another and begin with the same prompt.", ""]
+    body, gaps = [], []
+    for field, (words, digits, better) in STARTS.items():
+        arms = found["start"][field]
+        if not any(arms.values()):
+            continue
+        shown = lambda values: f"{number(statistics.median(values), digits)} ({number(min(values), digits)}–{number(max(values), digits)}), {len(values)}" if values else "–"  # noqa: E731, B023
+        body.append([words, *(shown(list(arms[arm].values())) for arm in ARMS)])
+        row = [words]
+        for ours, theirs in (("lwie-uses", "lwie"), ("lwie-uses", "splash"), ("lwie", "splash")):
+            change = paired(arms[ours], arms[theirs])
+            word = "" if change is None else ", better" if better * change["low"] > 0 and better * change["high"] > 0 else ", worse" if better * change["low"] < 0 and better * change["high"] < 0 else ", no difference shown"
+            row.append(f"{signed(change, digits)}{word}" if change else "–")
+        gaps.append(row)
+    if not body:
+        return [*text, "Not measured."]
+    text += ["The median over the processes, their range and their number:", "", *table(["Figure", *ARMS.values()], body), "",
+             "The mean difference between neighbors, with its 95% interval by Student's t:", "",
+             *table(["Figure", "With the file less without", "With the file less Splash", "Without the file less Splash"], gaps), "",
+             "The first reply of a process comes to all four prompts in turn, so its range is wide. The file decides which experts are in memory at the start. By design it changes no token."]
+    return text
+
+
 def paired_note(found):
     pairs = {cell["tok_s"]["difference"]["paired"] for part in ("main", "depth") for cell in found[part].values() if cell["tok_s"]["difference"]}
     if pairs == {True}:
@@ -461,7 +550,7 @@ def memory_table(found):
     body = []
     for name, prompts in LENGTHS.items():
         for engine, title in NAMES.items():
-            own = [row for row in found["counted"] if row["engine"] == engine and row["prompt"] in prompts]
+            own = [row for row in found["counted"] if row["engine"] == engine and row["prompt"] in prompts and not with_uses(row)]
             body.append([name, title, gigabytes([row["peak_footprint_bytes"] for row in own])])
     return table(["Request", "Engine", "Peak footprint, GB"], body)
 
@@ -555,6 +644,7 @@ def write(found, title, warning=None):
     text += ["**The acceptance is not decided.**" if found["result"] is None else f"**The version {MARK[found['result']]} the acceptance.**", ""]
     text += table(["Goal", "Result", "What decided it"], [[goal, f"**{MARK[mark]}**", "<br>".join(notes)] for goal, (mark, notes) in found["goals"].items()])
     text += unseen(found["plan"])
+    text += two_figures(found)
     text += ["", "## How to read the figures", "",
              "A cell gives the median over the visits, their range in parentheses and their number. A difference is the median of LWIE less that of Splash, with a 95% interval in parentheses.",
              "The interval holds that of a bootstrap over processes and then visits, and that of Student's t over the medians of the processes. " + paired_note(found) + "\"What it shows\" names an engine only if the interval leaves zero out. "
@@ -575,6 +665,7 @@ def write(found, title, warning=None):
             text += [f"**{METRICS[metric][0]}**", "", *comparison(depth, metric), ""]
     text += ["A long prompt slower than Splash's does not fail the version. The `code` row is the short prompt in the same processes.", "", "## Memory", "", *memory_table(found), "",
              f"The ceiling is {found['plan']['memory_ceiling_bytes'] / 1e9:.2f} GB and holds for the highest visit.", "", "## Fidelity", "", *fidelity_part(found["fidelity"]), "",
+             *(["## LWIE with the file of expert uses", "", *start_part(found), ""] if "start" in found["plan"]["stages"] else []),
              "## The bets of the design", "", *bets_table(found["bets"]), "", "## Conditions", ""]
     text += conditions(found) if any(not row.get("adopted") for row in found["processes"]) else ["Not recorded."]
     text += ["", "No request carried a seed. LWIE reports the one it drew, which [visits.tsv](visits.tsv) lists. Splash draws one for each request and does not report it, so its check compares the texts alone.",
@@ -582,7 +673,7 @@ def write(found, title, warning=None):
     return "\n".join(text)
 
 
-COLUMNS = ("engine", "stage", "process", "round", "series", "prompt", "seed", "tokens", "tok_s", "ttft_s", "request_s", "cycles", "peak_footprint_bytes", "peak_swap_bytes", "finish", "left_out")
+COLUMNS = ("engine", "stage", "process", "round", "series", "prompt", "seed", "tokens", "tok_s", "ttft_s", "request_s", "cycles", "experts_read", "peak_footprint_bytes", "peak_swap_bytes", "finish", "left_out")
 
 
 def tabulated(rows):

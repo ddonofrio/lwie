@@ -4,10 +4,12 @@ One engine is loaded at a time, in alternating processes, and `splash.py` measur
 both with the same client. Every visit is kept. macOS only, but for `report`.
 
   run OUT --plan FILE --prompts FILE ...     the visits of a plan. Run it again to continue
+  uses FILE --plan FILE --program FILE ...   the file of expert uses for the second figure of LWIE
   fidelity OUT --reference DIR ...           the reference texts through the passes of the L visits
   report OUT --plan FILE --bets FILE --to DIR   tables, acceptance and one line per visit
 """
 import argparse
+import hashlib
 import json
 import os
 import re
@@ -24,7 +26,6 @@ import fidelity as protocol
 from tools import splash, versus_report
 
 GIB = 1 << 30
-ENGINES = ("splash", "lwie")
 OVERRIDES = ("VISION", "CONTEXT", "DRAFT", "SPLASH_PORT")  # What serve.sh reads. The launch sets none
 CHECK_TOKENS = 256
 STARTUP = 900  # Seconds. A first load reads the whole model
@@ -110,14 +111,16 @@ class Splash(Engine):
 
 
 class Lwie(Engine):
-    def __init__(self, args, plan):
-        self.args = args
+    """LWIE. `uses` is the frozen file of expert uses that a process of the second figure starts from."""
+
+    def __init__(self, args, plan, uses=None):
+        self.args, self.uses = args, uses
         self.base = f"http://127.0.0.1:{args.port}"
 
     def identity(self):
         args = self.args
         return {"commit": commit(Path(__file__).parent), "lwied_sha256": protocol.digest(args.lwied), "module_sha256": protocol.digest(args.module),
-                "model": str(args.model), "settings": settings(args.set)}
+                "model": str(args.model), "settings": settings(args.set), "uses_sha256": protocol.digest(self.uses) if self.uses else None}
 
     def start(self, log):
         # A short path, because the control socket lies in it.
@@ -127,9 +130,20 @@ class Lwie(Engine):
         env.pop("LWIE_API_KEY", None)
         self.spawn([str(self.args.lwied)], log, cwd=self.home, env=env)
         wait((self.home / "control.sock").exists, self.process, log)
-        loaded = self.control("load", path=str(self.args.model), settings=settings(self.args.set))
+        chosen, own = settings(self.args.set), None
+        if self.args.uses:  # Without the argument the module may be one that knows no such setting
+            chosen["expert_uses"] = "off"
+        if self.uses:
+            # The engine adds every reply to its file. A copy that no other process loads keeps the measured prompts out.
+            own = self.home / "expert-uses"
+            shutil.copyfile(self.uses, own)
+            chosen["expert_uses"] = str(own)
+        loaded = self.control("load", path=str(self.args.model), settings=chosen)
         wait(lambda: serves(self.base), self.process, log)
-        return splash.tree(self.process.pid), {"loaded": loaded, "status": self.report()}
+        status = self.report()
+        if (found := uses_in(status)) != (own and str(own)):
+            raise Refused(f"LWIE reports the file of expert uses {found} and not {own}")
+        return splash.tree(self.process.pid), {"loaded": loaded, "status": status}
 
     def stop(self):
         super().stop()
@@ -157,6 +171,12 @@ def serves(base):
         return bool(splash.call("/v1/models", timeout=5)["data"])
     except (OSError, ValueError, KeyError):
         return False
+
+
+def uses_in(status):
+    """The file of expert uses that LWIE says it reads and writes, or None."""
+    experts = ((status.get("model") or {}).get("device") or {}).get("experts") or {}
+    return experts.get("uses")
 
 
 def slots_in(log):
@@ -227,8 +247,9 @@ def lines(path):
     return list(versus_report.lines(path)) if path.exists() else []
 
 
-def drive(engine, name, stage, chosen, plan, prompts, args, first):
+def drive(arm, name, stage, chosen, plan, prompts, args, first):
     """One process of an engine: its checks, its start, its visits and its end."""
+    engine = "splash" if arm == "splash" else "lwie"
     out, processes = args.out / "visits.jsonl", args.out / "processes.jsonl"
     before = clear(plan, args.out, args.bases)
     tries = sum(row["process"].split("~")[0] == name for row in lines(processes) if row["event"] == "start")
@@ -239,7 +260,7 @@ def drive(engine, name, stage, chosen, plan, prompts, args, first):
         with processes.open("a", encoding="utf-8") as file:
             file.write(json.dumps({"event": event, **row, **more, "wall": time.time()}) + "\n")
 
-    server = args.engines[engine]
+    server = args.engines[arm]
     note("start", identity=server.identity())
     log = args.out / "logs" / f"{process}.log"
     log.parent.mkdir(exist_ok=True)
@@ -256,7 +277,10 @@ def drive(engine, name, stage, chosen, plan, prompts, args, first):
                 found = independent(engine, pair)
                 if found:
                     raise Refused(f"Two visits of one prompt are not independent in {engine}: {'; '.join(found)}")
-            splash.measure(file, splash.order(cells, chosen["rounds"], rotate=chosen["rotate"]), prompts, process, pids, plan["tokens"], **common)
+            fresh = chosen.get("fresh", False)  # The first reply of the process counts, and each process begins with the next prompt
+            turn = int(name.rpartition("-")[2]) - 1 if fresh else 0
+            visits = splash.order(cells, chosen["rounds"], turn, chosen["rotate"], warm_up=not fresh)
+            splash.measure(file, visits, prompts, process, pids, plan["tokens"], **common)
         after = versus_report.swap_bytes(splash.shell("sysctl -n vm.swapusage"))
         note("end", load_s=load, started=state, ended=server.report(), swap_after_bytes=after, checked=found)
     except BaseException as error:
@@ -270,23 +294,34 @@ def run(args):
     plan = json.loads(args.plan.read_text())
     prompts = json.loads(args.prompts.read_text(encoding="utf-8"))
     args.out.mkdir(parents=True, exist_ok=True)
-    args.engines = {"splash": Splash(args, plan), "lwie": Lwie(args, plan)}
-    args.bases = [engine.base for engine in args.engines.values()]
+    stages = args.stages or list(plan["stages"])
+    if "expert_uses" in settings(args.set):
+        raise Refused("Give the file of expert uses with --uses, which keeps it out of the main figure")
+    if args.uses:
+        frozen(args.uses, plan)
+    elif any("lwie-uses" in plan["stages"][stage]["processes"] for stage in stages):
+        raise Refused("The second figure of LWIE needs --uses FILE. Make it with `versus uses`, or name the other stages with --stages")
+    args.engines = {"splash": Splash(args, plan), "lwie": Lwie(args, plan), "lwie-uses": Lwie(args, plan, args.uses)}
+    args.bases = [args.engines[engine].base for engine in ("splash", "lwie")]
     copy = args.out / "plan.json"
     if copy.exists() and json.loads(copy.read_text()) != plan:
         raise Refused(f"{copy} holds another plan. Start a new folder")
     copy.write_text(json.dumps(plan, indent=2) + "\n")
-    done = {row["process"].split("~")[0]: row["engine"] for row in lines(args.out / "processes.jsonl") if row["event"] == "end"}
+    ends = [row for row in lines(args.out / "processes.jsonl") if row["event"] == "end"]
+    done, checked = {row["process"].split("~")[0] for row in ends}, {row["engine"] for row in ends if row["checked"] is not None}
 
     def make(processes, chosen):
         for name, stage, engine in processes:
             if name in done:
                 print(name, "is done", flush=True)
                 continue
-            drive(engine, name, stage, chosen, plan, prompts, args, first=engine not in done.values())
-            done[name] = engine
+            first = engine not in checked and not chosen.get("fresh")
+            drive(engine, name, stage, chosen, plan, prompts, args, first)
+            done.add(name)
+            if first:
+                checked.add(engine)
 
-    for stage in args.stages or plan["stages"]:
+    for stage in stages:
         make(schedule(plan["stages"][stage]["processes"], stage), plan["stages"][stage])
         if stage == "main" and "extension" in plan:
             extend(args.out, plan, make)
@@ -328,6 +363,48 @@ def with_neighbors(cells, prompts):
     return found
 
 
+# The file of expert uses
+
+
+def recorded(folder, plan):
+    """Which of the plan's texts a folder of recorded routes holds, in order. Any other text is refused."""
+    known = {text["first_4000_sha256"]: name for name, text in plan["uses_texts"].items()}
+    found = []
+    for line in (folder / "sequences.txt").read_text().splitlines():
+        name = known.get(hashlib.sha256(" ".join(line.split()[:4000]).encode()).hexdigest())
+        if name is None:
+            raise Refused(f"{folder} holds a text that is not in the plan. The file may see only {', '.join(plan['uses_texts'])}")
+        found.append(name)
+    return found
+
+
+def make_uses(args):
+    """Write the file of expert uses from the plan's texts and no others, with its digest beside it."""
+    plan = json.loads(args.plan.read_text())
+    note = args.file.with_name(args.file.name + ".json")
+    if args.file.exists() or note.exists():
+        raise Refused(f"{args.file} or its note exists. The file is made once")
+    names = [name for folder in args.records for name in recorded(folder, plan)]
+    if sorted(names) != sorted(plan["uses_texts"]):
+        raise Refused(f"The records hold {', '.join(names) or 'no text'}, and the plan wants each of {', '.join(plan['uses_texts'])} once")
+    prompts = ",".join(str(plan["uses_texts"][name]["prompt"]) for name in names)
+    subprocess.run([str(args.program), "uses", str(args.file), *map(str, args.records), "--prompts", prompts], check=True)
+    note.write_text(json.dumps({"texts": names, "sha256": protocol.digest(args.file)}, indent=2) + "\n")
+    return 0
+
+
+def frozen(file, plan):
+    """Refuses a file of expert uses that `make_uses` did not write, or that changed since."""
+    note = file.with_name(file.name + ".json")
+    if not (file.exists() and note.exists()):
+        raise Refused(f"{file} or its note is missing. Make both with `versus uses`")
+    made = json.loads(note.read_text())
+    if sorted(made["texts"]) != sorted(plan["uses_texts"]):
+        raise Refused(f"{file} has seen {', '.join(made['texts'])}, which are not the texts of the plan")
+    if made["sha256"] != protocol.digest(file):
+        raise Refused(f"{file} changed after it was made")
+
+
 # Fidelity
 
 
@@ -364,7 +441,7 @@ def fidelity(args):
     """Score the reference texts through what the engine did, and compare each dump with Splash's."""
     finished = {row["process"] for row in lines(args.out / "processes.jsonl") if row["event"] == "end"}
     visits = [visit for visit in lines(args.out / "visits.jsonl")
-              if visit["engine"] == "lwie" and visit["series"] == "L" and isinstance(visit["round"], int)
+              if visit["engine"] == "lwie" and visit["series"] == "L" and isinstance(visit["round"], int) and visit["stage"] != "start"
               and visit["process"] in finished and not visit["error"] and visit["result"].get("passes")]
     texts = json.loads((args.reference / "texts.json").read_text())
     folder = args.out / "fidelity"
@@ -418,10 +495,17 @@ def main(argv=None):
     one.add_argument("--profiles", type=Path, required=True)
     one.add_argument("--model", type=Path, required=True)
     one.add_argument("--set", action="append", default=[], metavar="KEY=VALUE", help="a load setting of LWIE")
+    one.add_argument("--uses", type=Path, help="the file of expert uses for the second figure of LWIE. The main figure is loaded with it off")
     one.add_argument("--port", type=int, default=8124)
     one.add_argument("--sampler", choices=("on", "off"), default="on")
     one.add_argument("--pause", type=float, default=1)
     one.set_defaults(action=run)
+    one = commands.add_parser("uses")
+    one.add_argument("file", type=Path)
+    one.add_argument("--plan", type=Path, required=True)
+    one.add_argument("--program", type=Path, required=True, help="the built example expert_store")
+    one.add_argument("--records", type=Path, nargs="+", required=True, help="folders of recorded routes")
+    one.set_defaults(action=make_uses)
     one = commands.add_parser("fidelity")
     one.add_argument("out", type=Path, help="folder of a run")
     one.add_argument("--reference", type=Path, required=True, help="dump of Splash, see qwen4-fidelity.md")
@@ -434,7 +518,7 @@ def main(argv=None):
     one.set_defaults(action=fidelity)
     versus_report.options(commands.add_parser("report"))
     args = parser.parse_args(argv)
-    for name in ("out", "splash", "lwied", "module", "profiles", "model", "program"):
+    for name in ("out", "splash", "lwied", "module", "profiles", "model", "program", "file", "uses"):
         if getattr(args, name, None):
             setattr(args, name, Path(os.path.abspath(getattr(args, name))))
     try:

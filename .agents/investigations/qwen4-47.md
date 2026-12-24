@@ -30,6 +30,7 @@ Expected precision, from the baseline: 64 visits show a difference of 2 to 3 tok
 ## History
 
 - 2026-12-24 · Opened with the plan, the runner, the checks and the report, before any run.
+- 2026-12-24 · Added the stage `start` for a second figure of LWIE, with a file of expert uses that Splash has no counterpart for. The coordinating session decided that the figure without the file decides the acceptance, and that the file sees only the long sessions of issue #49.
 
 ## Next step
 

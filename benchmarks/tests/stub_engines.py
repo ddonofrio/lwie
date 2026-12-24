@@ -7,6 +7,7 @@ recorded visits of Splash. It shows that the report comes out whole and that it 
 "fails" when LWIE is slower. No figure of it is a result.
 """
 import argparse
+import hashlib
 import json
 import os
 import random
@@ -76,7 +77,7 @@ class Handler(BaseHTTPRequestHandler):
             last |= {"timings": {"cache_n": 0}, "metrics": {"cache": {"deduplicated_tokens": 0}}}
         elif body.get("lwie_details"):
             seed = 5 if os.environ.get("STUB_SEED") == "fixed" else random.getrandbits(53)
-            last["lwie_result"] = {"seed": seed, "speculation": {"cycles": cycles}, "passes": [PASS] * cycles}
+            last["lwie_result"] = {"seed": seed, "speculation": {"cycles": cycles}, "passes": [PASS] * cycles, "experts": {"read": count}}
         send(last)
         send({"choices": [], "usage": {"completion_tokens": count, "prompt_tokens_details": {"cached_tokens": 0}}})
         self.wfile.write(b"data: [DONE]\n\n")
@@ -90,10 +91,15 @@ def control(path):
         while True:
             link, _ = server.accept()
             with link, link.makefile("rwb") as file:
-                op = json.loads(file.readline())["op"]
+                asked = json.loads(file.readline())
+                op = asked["op"]
                 if op == "load":
+                    uses = asked["settings"].get("expert_uses", "off")
+                    uses = os.environ.get("STUB_USES") or (None if uses == "off" else uses)
+                    if uses and Path(uses).exists():
+                        Path(uses).write_text("It has seen a measured reply")
                     Handler.ready.set()
-                result = {"model": {"device": {"experts": {"slots": 8265}}}} if op == "status" else {"profile": "stub"}
+                result = {"model": {"device": {"experts": {"slots": 8265, "uses": uses}}}} if op == "status" else {"profile": "stub"}
                 file.write(json.dumps({"result": result}).encode() + b"\n")
 
 
@@ -124,7 +130,15 @@ def shell(command):
     return "" if command.startswith("pgrep") else "total = 2048.00M  used = 280.69M  free = 1767.31M"
 
 
-def run(out, plan, prompts, rates, **environment):
+def uses_file(folder, plan):
+    """A file of expert uses with its note, as `versus.py uses` leaves them."""
+    file = script(folder / "uses", "The frozen file")
+    note = {"texts": list(plan["uses_texts"]), "sha256": hashlib.sha256(file.read_bytes()).hexdigest()}
+    script(folder / "uses.json", json.dumps(note))
+    return file
+
+
+def run(out, plan, prompts, rates, uses=True, **environment):
     """`versus.py run` with a stub for each engine, on any system. Returns its exit code."""
     from tools import splash, versus
 
@@ -137,6 +151,8 @@ def run(out, plan, prompts, rates, **environment):
     own = port()
     arguments = ["run", out, "--plan", files / "plan.json", "--prompts", files / "prompts.json", "--splash", files / "splash", "--lwied", daemon, "--module", daemon,
                  "--profiles", files, "--model", files / "model.gguf", "--port", port(), "--pause", 0]
+    if uses and "uses_texts" in plan:
+        arguments += ["--uses", uses_file(files, plan)]
     with (
         mock.patch.object(versus.Splash, "base", f"http://127.0.0.1:{own}"),
         mock.patch.object(splash, "usage", return_value={"phys_footprint": 18_000_000_000}),
@@ -162,7 +178,7 @@ def main():
     plan = json.loads((RESULTS / "qwen4-m5-pro/plan.json").read_text()) | {"tokens": args.tokens, "free_disk_gib": 0}
     del plan["extension"]  # Splash's side is recorded, so no visits can be added to it
     for stage in plan["stages"].values():
-        stage["processes"] = [engine for engine in stage["processes"] if engine == "lwie"]
+        stage["processes"] = [engine for engine in stage["processes"] if engine != "splash"]
     prompts = dict.fromkeys(cell.split(":")[1] for stage in plan["stages"].values() for cell in stage["cells"])
     code = run(args.out / "run", plan, {name: name for name in prompts}, {"splash": 0, "lwie": args.rate})
     if code:

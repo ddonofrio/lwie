@@ -10,6 +10,7 @@ This protocol decides whether the first version meets its goal: faster than Spla
 | --- | --- | --- |
 | `main` | Splash, LWIE, LWIE, Splash, LWIE, Splash, Splash, LWIE, then the same with the engines exchanged | 8 to each of the four short prompts in series L and in series G |
 | `depth` | Splash, LWIE, LWIE, Splash, Splash, LWIE | One to `code` in series G, one after 32,000 tokens and one after 100,000 |
+| `start` | Twelve trios of Splash, LWIE and LWIE with the file of expert uses, in every order twice | One to each short prompt in series L, without a warm-up |
 
 That gives 64 visits to each short prompt and series, and three to each long prompt, in each engine.
 
@@ -28,7 +29,14 @@ The rule was tried on the baseline's visits, in 400 drawn sessions for each case
 
 A reply has 1,024 tokens. Every process starts with a warm-up visit, which is kept and not counted. Series L uses the launch defaults, G sets temperature 0, and D is G after a long prompt.
 
-**Time on the Mac, an estimate: about seven hours, and four and a half without added visits.** The baseline's 512 short visits took about 1 hour and 40 minutes with reloads, so `main` takes about 3 hours and 30 minutes at Splash's speed in both engines. `depth` takes about 30 minutes and the six fidelity dumps about 25. A block takes about 25 minutes for each of its prompts and a few for its eight loads. The simulation needs two to three hours of them, most on `code` and `code-new`. With all four prompts at the limit the whole takes about 11 hours and a half. A slower LWIE adds its share.
+**`start` gives a second figure for LWIE, which decides nothing.** LWIE can keep a small file with the experts that earlier replies used and fill its store by it when it loads ([issue #131](https://github.com/ddonofrio/lwie/issues/131)). Splash has nothing like it, so the main figure, which decides the acceptance, never reads or writes one.
+
+- **Where it can show.** The file only matters until a process has made some replies of its own, and the warm-up of `main` would hide most of it. So every process of `start` is new and its first reply counts. The three processes of a trio begin with the same prompt, and the report gives the first reply, the mean of the first four, the time to load and the experts read.
+- **What the file has seen.** The four long sessions of [issue #49](https://github.com/ddonofrio/lwie/issues/49), which answer other prompts. They are of the same two kinds, code and prose, and the report says so. The texts of issue #43 stay out, because they answer the measured prompts. The plan names the four by a digest of their first 4,000 tokens, and any other text is refused.
+- **What keeps the two apart.** With `--uses`, the main figure is loaded with `expert_uses` set to `off`. After every load the runner asks LWIE which file it uses and stops if it is not the expected one, also if LWIE chose one by itself. Each process of the second figure gets its own copy of the frozen file, whose digest is checked first, so no measured reply reaches a later process.
+- **How exact it is.** From the spread of the baseline's visits, twelve trios give about ±6 tokens/s for the first reply and ±3 for the mean of four, an estimate. The count of experts read is much more exact.
+
+**Time on the Mac, an estimate: about seven and three quarter hours, and a little over five without added visits.** The baseline's 512 short visits took about 1 hour and 40 minutes with reloads, so `main` takes about 3 hours and 30 minutes at Splash's speed in both engines. `depth` takes about 30 minutes, `start` about 40 with an assumed 20 seconds to load and stop an engine, and the six fidelity dumps about 25. A block takes about 25 minutes for each of its prompts and a few for its eight loads. The simulation needs two to three hours of them, most on `code` and `code-new`. With all four prompts at the limit the whole takes about 12 hours and a quarter. A slower LWIE adds its share.
 
 ## Checks before a series
 
@@ -51,16 +59,25 @@ PYTHONPATH=benchmarks python3 -B -m tools.splash summary details.jsonl
 
 ## Run it
 
+First make the file of expert uses, once. `RECORDS` are the folders of the routes that issue #49 recorded.
+
+```sh
+cargo build --release --locked --manifest-path modules/apple-m5-pro/qwen4/compute/Cargo.toml --example expert_store
+PYTHONPATH=benchmarks python3 -B -m tools.versus uses expert-uses --plan benchmarks/results/qwen4-m5-pro/plan.json \
+  --program modules/apple-m5-pro/qwen4/compute/target/release/examples/expert_store --records RECORDS
+```
+
 Stop every other engine and leave the machine idle. `SPLASH` is the folder of `serve.sh`, `OUT` a new folder outside the repository, and `prompts.json` the frozen prompts of the baseline.
 
 ```sh
 ./scripts/build
 cargo build --release --locked -p lwie-module-qwen4
 PYTHONPATH=benchmarks python3 -B -m tools.versus run $OUT --plan benchmarks/results/qwen4-m5-pro/plan.json --prompts prompts.json \
-  --splash $SPLASH --lwied target/release/lwied --module target/release/liblwie_module_qwen4.dylib --profiles profiles --model MODEL-00001-of-00002.gguf
+  --splash $SPLASH --lwied target/release/lwied --module target/release/liblwie_module_qwen4.dylib --profiles profiles --model MODEL-00001-of-00002.gguf \
+  --set prefix_snapshots=0 --uses expert-uses
 ```
 
-`--stages main` or `--stages depth` runs a part. The same command continues a run that stopped: a complete process is not repeated, and an incomplete one starts again under a new name, with its visits kept and not counted. `--set KEY=VALUE` gives LWIE a load setting. The program stops only the engines that it started.
+`--stages main`, `depth` or `start` runs a part. Only `start` needs `--uses`. The same command continues a run that stopped: a complete process is not repeated, and an incomplete one starts again under a new name, with its visits kept and not counted. `--set KEY=VALUE` gives LWIE a load setting. The program stops only the engines that it started.
 
 ## Score the fidelity
 
