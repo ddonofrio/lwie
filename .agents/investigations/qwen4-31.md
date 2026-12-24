@@ -40,7 +40,7 @@ The choices under test:
 
 ## History
 
-- 2026-12-24 · Opened with the kernels, their tests and the protocol. The kernel source ran as C++ on a CPU, with coroutines for the lanes, and matched the scalar decoders. No device has run it.
+- 2026-12-24 · Opened with the kernels, their tests and the protocol. The kernel source ran as C++ on a CPU, with coroutines for the lanes, and matched the scalar decoders in all 1,536 cases. With matrices in the order of the file the same comparison fails. No device has run it.
 
 ## Next step
 
