@@ -1,0 +1,52 @@
+# QWEN4-32 · Does a block run faster as few fused dispatches than as many small ones?
+
+**Status.** Open · **Stage.** Prototype · **Scope.** Qwen4-35B-A3B UD-IQ4_XS on Apple M5 Pro, the dense part of the 40 blocks · **Opened.** 2026-12-24
+
+## Reason
+
+[Issue #80](https://github.com/ddonofrio/lwie/issues/80), bet 4 of the design in [issue #54](https://github.com/ddonofrio/lwie/issues/54): about 10 chained dispatches in a block cost less than the 21 that Splash runs, by about 1 ms in a cycle.
+
+## Explanation
+
+| Field | Record |
+| --- | --- |
+| Observation | Splash's captured cycle takes 1.8 to 2.0 ms more than its kernels back to back, with 853 dispatches in the trunk ([pull request #72](https://github.com/ddonofrio/lwie/pull/72)) |
+| Mechanism | At a wait the cores run dry before the next dispatch starts, and a small dispatch does not fill them again. Work that goes into a large product costs almost nothing: the scale of a stream is one factor for all its values, so the product runs first and takes the scale afterwards, and the trained norm multiplies a weight once for all rows. Competing explanation: a fused kernel holds more state and reads its inputs again in every group, which costs what the wait saves |
+| Prediction | At one row `split` takes at least 0.8 ms more than `fused`, 2.5 µs for each of its 323 further links. `splash` takes 0.2 to 0.6 ms more for 81 links |
+| Limit of the gain | `free`, the fused work without waits |
+| Control | `fused` against its repeat |
+| Inputs | The weights of the real file, random streams, put back before every command |
+| Invariants | The mixes agree with the reference within 1e-5 for rows in f32. In the matrix units the root mean square of the error is within 5e-3. The three cuts give the same last row, up to rounding |
+| Falsifier | `split` is not slower than `fused` |
+| Measurement | GPU time of one command over the 40 blocks and the output mix. A read of 64 MB before each command clears the caches. A visit is one unmeasured command and the median of three. Every arm runs in all 12 rounds, in mirrored orders, at 1, 4 and 8 rows |
+| Decision | A difference counts if its median exceeds five times the median of the repeat's and all rounds agree in its sign. A fusion stays where it wins. `splash` against `fused` decides on the norm inside the first product, and `split` against `splash` on the rest |
+
+The arms:
+
+| Arm | A mix | Output of a mixer or of the experts | Links |
+| --- | --- | --- | ---: |
+| `fused` | `mix_down`, `mix_up` | One product that adds into the streams | 411 |
+| `splash` | A norm that adds the output before it, then the two products with the arithmetic around them | A product | 492 |
+| `split` | Norm, product, activation, product, gates | A product, then an add | 734 |
+| `free`, `split-free` | As `fused` and `split`, without waits | | |
+
+A link is a wait for what came before. Products that do not depend on each other, such as the inputs of a mixer, share one link in every arm.
+
+**`splash` is an arm that the ticket did not ask for.** Splash runs no dispatch that only adds, so `split` cuts finer than Splash ([comment in issue #54](https://github.com/ddonofrio/lwie/issues/54#issuecomment-8039518894)). `splash` cuts the mixes as Splash does, with LWIE's kernels.
+
+**Left out.** The routed experts, the recurrent step, the attention and the index. Copies of the rows that they read and write stand in for the recurrent step and the attention. The activation between the shared expert's products belongs to the kernel of the experts, so no arm runs it.
+
+## Evidence
+
+- Code: [the kernels](../../modules/apple-m5-pro/qwen4/compute/src/stream_mix.metal) and [their Rust side](../../modules/apple-m5-pro/qwen4/compute/src/stream_mix.rs)
+- Tests: [the two halves against the formulas](../../modules/apple-m5-pro/qwen4/compute/tests/stream_mix.rs), and [the check on rows of the real model](../../modules/apple-m5-pro/qwen4/compute/examples/stage_check/checks/stream_mix.rs)
+- [The timing program](../../modules/apple-m5-pro/qwen4/compute/examples/block_chain/chain.rs) and [the parts that only the other cuts run](../../modules/apple-m5-pro/qwen4/compute/examples/block_chain/parts.metal)
+- **Missing.** Every check and measurement on the Mac mini.
+
+## History
+
+- 2026-12-24 · Opened with the kernels, their tests and the protocol. The kernel sources ran as C++ on a CPU, with coroutines for the lanes and a stand-in for the matrix units, and matched the formulas in f64. No device has run them.
+
+## Next step
+
+The check on the real model, then `mixes` to choose the unit and the threads of each half, then `chain`.
