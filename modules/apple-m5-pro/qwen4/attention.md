@@ -51,6 +51,6 @@ Splash computes eight query heads together over a part of the history, and a sec
 
 ## Precision
 
-Stored codes have to equal the reference's. So the store kernel turns off reassociation and fused products, keeps the 16 partial sums of the reference, and uses the correctly rounded division and square root. Attention itself keeps f32 and may add in another order, within 1e-5.
+Stored codes have to equal the reference's. So the store kernel is compiled in safe math without fused products, keeps the 16 partial sums of the reference, and uses the correctly rounded division and square root. Attention itself keeps f32 and may add in another order, within 1e-5.
 
 **Index keys are rounded.** The design stores them in BF16, and the reference scores blocks with f32 keys. The two can choose different blocks when scores are close. Issue #92 has to allow for it.
