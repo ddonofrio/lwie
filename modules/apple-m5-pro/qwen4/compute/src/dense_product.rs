@@ -69,24 +69,68 @@ pub struct Choice {
     /// need room for 16.
     pub direct: bool,
     /// How a lane loads arranged codes: 0 four at a time, 1 a run at once, 2 the
-    /// next run while it multiplies this one.
+    /// next run while it multiplies this one, 3 four at a time with the rows in
+    /// threadgroup memory.
     pub ahead: u8,
 }
 
 impl Choice {
-    /// Registers for passes of one and two rows, matrix units from three.
+    /// In registers, with rows of f32.
+    pub const fn lanes(simds: usize, parts: usize) -> Self {
+        Self { tiles: true, matrix: false, simds, parts, spread: false, rounded: false, direct: false, ahead: 0 }
+    }
+
+    /// In the matrix units, with rows of f32.
+    pub const fn units(simds: usize, parts: usize) -> Self {
+        Self { matrix: true, ..Self::lanes(simds, parts) }
+    }
+
+    pub const fn spread(self) -> Self {
+        Self { spread: true, ..self }
+    }
+
+    pub const fn ahead(self, ahead: u8) -> Self {
+        Self { ahead, ..self }
+    }
+
+    /// The fastest choice for a pass of `rows` rows. For the matrices of the model
+    /// it comes from the timing in `dense-products.md`, where each product waits
+    /// for the one before. Registers win for one and two rows and matrix units from
+    /// eight. A pass of three rows takes the choice
+    /// of four.
     pub fn new(shape: Shape, rows: usize) -> Self {
-        let choice = Self { tiles: true, matrix: false, simds: 8, parts: 8, spread: false, rounded: false, direct: false, ahead: 0 };
-        // The matrix units take no fewer than 32 outputs for each SIMD group, which
-        // leaves cores without work on a matrix of few outputs.
-        let few = shape.outputs <= 512;
-        let floats = matches!(shape.format, Format::F32 | Format::BF16);
-        match shape.inputs {
-            256 => Self { simds: 4, parts: 4, matrix: rows > 2, ..choice },
-            _ if few => Self { parts: 32.min(shape.inputs / 64), ..choice },
-            512 => Self { simds: 4, parts: 4, matrix: rows > 2, ..choice },
-            _ => Self { matrix: rows > 2 && !floats, ..choice },
+        const fn lanes(simds: usize, parts: usize) -> Choice {
+            Choice::lanes(simds, parts)
         }
+        const fn units(simds: usize, parts: usize) -> Choice {
+            Choice::units(simds, parts)
+        }
+        use Format::{BF16, F32, Q5_K, Q6_K, Q8_0};
+        // For 1, 2, 4, 8 and 16 rows.
+        let choices = match (shape.format, shape.inputs, shape.outputs) {
+            (Q8_0, 8192, 260) => [lanes(4, 16), lanes(8, 32).spread(), units(32, 32).spread(), units(32, 32).spread(), units(16, 16).spread()],
+            (Q6_K, 256, 8192) => [lanes(4, 1), lanes(4, 1).ahead(1), units(4, 4).spread(), units(4, 4).spread(), units(4, 4).spread()],
+            (Q5_K, 2048, 12288) => [lanes(4, 16).ahead(2), lanes(4, 8).spread(), lanes(4, 4).spread(), units(8, 8).spread(), units(8, 8).spread()],
+            (Q8_0, 2048, 64) => [lanes(8, 32), lanes(8, 32), lanes(8, 32).spread(), units(32, 32).spread(), units(16, 16).spread()],
+            (Q8_0, 4096, 2048) => [lanes(8, 16).spread(), units(8, 8).spread(), units(8, 8).spread(), units(8, 8).spread(), units(8, 8).spread()],
+            (F32, 2048, 256) => [lanes(4, 16).spread(), lanes(8, 32), units(16, 16).spread(), units(16, 16).spread(), units(16, 16).spread()],
+            (Q8_0, 2048, 512) => [lanes(8, 16).spread(), lanes(4, 16), units(16, 16), units(16, 16), units(16, 16)],
+            (Q8_0, 512, 2048) => [lanes(4, 4).spread(), lanes(8, 4).spread().ahead(3), units(4, 4), units(4, 4), units(4, 4)],
+            (Q8_0, 2048, 8192) => [lanes(4, 16).spread(), lanes(8, 4).spread().ahead(3), units(4, 4).spread(), units(4, 4).spread(), units(4, 4).spread()],
+            (BF16, 2048, 512) => [lanes(8, 16).spread(), lanes(4, 16).spread(), units(16, 16), units(16, 16), units(16, 16)],
+            (BF16, 2048, 128) => [lanes(8, 32).spread(), lanes(8, 32).spread(), units(32, 32).spread(), units(32, 32).spread(), units(16, 16).spread()],
+            (Q8_0, 8192, 256) => [lanes(8, 64).spread(), lanes(32, 64).spread(), lanes(16, 64).spread(), units(32, 32).spread(), units(16, 16).spread()],
+            (Q8_0, 256, 8192) => [lanes(4, 4).spread(), lanes(4, 1).ahead(3), units(4, 4), units(4, 4), units(4, 4)],
+            (Q6_K, 2048, 248_320) => [lanes(8, 16).spread().ahead(2), lanes(8, 16).spread().ahead(2), units(4, 4).spread(), units(4, 2).spread(), units(4, 2).spread()],
+            // No other matrix has a timing: few outputs take many parts.
+            (_, inputs, outputs) => {
+                let few = outputs <= 512;
+                let most = if few { 16 } else { 4 }.min(inputs / 64);
+                let (lanes, units) = (lanes(8, if few { 32.min(inputs / 64) } else { most }), units(most.max(4), most));
+                [lanes, lanes, units, units, units]
+            }
+        };
+        choices[row_class(rows).ilog2() as usize]
     }
 
     /// The same without the matrix units, for devices that lack them. Such a device
@@ -97,7 +141,10 @@ impl Choice {
 
     /// Whether the sums of the parts fit the 32 KiB of a threadgroup.
     pub fn fits(&self, rows: usize) -> bool {
-        self.parts == 1 || self.simds * 32 * rows * size_of::<f32>() <= 32 << 10
+        let sums = if self.parts == 1 { 0 } else { self.simds * 32 * rows * size_of::<f32>() };
+        // Rows of 2,048 inputs, and the sums of a kernel for Q5_K.
+        let held = if self.ahead == 3 { rows * (8 << 10) + rows * 256 } else { 0 };
+        sums + held <= 32 << 10
     }
 
     /// Outputs that a threadgroup computes.
@@ -111,7 +158,7 @@ impl Choice {
             && shape.inputs.is_multiple_of(256) && self.parts <= shape.inputs / 64
             && (!self.matrix || self.parts <= self.simds)
             && (!self.direct || self.matrix && self.rounded)
-            && (self.ahead == 0 || self.ahead <= 2 && self.tiles && !self.matrix && !matches!(shape.format, Format::F32 | Format::BF16))
+            && (self.ahead == 0 || self.ahead <= 3 && (self.ahead < 3 || shape.inputs <= 2048) && self.tiles && !self.matrix && !matches!(shape.format, Format::F32 | Format::BF16))
             && arrange::supported(shape.format)
             && (self.tiles || !matches!(shape.format, Format::Q5_K | Format::Q6_K))
             && (shape.format != Format::Q5_K || shape.inputs <= 2048)

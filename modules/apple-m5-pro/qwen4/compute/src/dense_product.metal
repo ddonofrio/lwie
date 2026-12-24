@@ -20,7 +20,8 @@ using namespace metal;
 //            whole tiles of 16 rows, so that memory has to exist
 //   AHEAD    how a lane loads the arranged codes of its run in registers. 0 four
 //            codes at a time, 1 all of them at once, 2 all of the next run while
-//            it multiplies this one
+//            it multiplies this one, 3 four codes at a time, with the rows in
+//            threadgroup memory
 //   ADD      1 adds each output into the four streams of its row, times the
 //            weight of the stream, 0 stores it
 #ifndef FORMAT
@@ -124,7 +125,7 @@ struct Scales {
     float minimum[GROUPS];
 };
 
-#if AHEAD
+#if AHEAD == 1 || AHEAD == 2
 // The stored bytes of a run. Nothing computes on them here, so a lane does not
 // wait for them until it uses them.
 struct Stored {
@@ -259,6 +260,10 @@ typedef float Value;
 inline float4 row_values(device const Value *row, uint w) { return ((device const float4 *)row)[w]; }
 #endif
 
+#if AHEAD == 3
+inline float4 row_values(threadgroup const float4 *row, uint w) { return row[w]; }
+#endif
+
 inline float across(float4 v) { return v.x + v.y + v.z + v.w; }
 
 inline void store(device float *output, device const float *weights, constant Shape &shape, uint row, uint column, float sum) {
@@ -333,6 +338,14 @@ kernel void lwie_dense(device const uchar *matrix [[buffer(0)]],
     threadgroup RowSums sums;
     sum_rows(input, shape, sums, thread_index);
 #endif
+#if AHEAD == 3
+    threadgroup float4 held[ROWS][512];
+    for (uint i = thread_index; i < shape.rows * (shape.inputs / 4); i += THREADS) {
+        const uint r = i / (shape.inputs / 4), w = i % (shape.inputs / 4);
+        held[r][w] = row_values(input + r * shape.input_stride, w);
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+#endif
     const uint column = group * OUTPUTS + thread_index % OUTPUTS, part = thread_index / OUTPUTS;
     // Past the last output, a lane repeats it and stores nothing.
     const uint stored = min(column, shape.outputs - 1);
@@ -347,7 +360,7 @@ kernel void lwie_dense(device const uchar *matrix [[buffer(0)]],
 #if AHEAD == 2
         const Stored at = next;
         if (run + runs.step < runs.last) next = stored_run(place(matrix, shape, stored, run + runs.step), run + runs.step);
-#elif AHEAD
+#elif AHEAD == 1
         const Stored at = stored_run(place(matrix, shape, stored, run), run);
 #else
         const Place at = place(matrix, shape, stored, run);
@@ -365,7 +378,11 @@ kernel void lwie_dense(device const uchar *matrix [[buffer(0)]],
 #pragma unroll
         for (uint r = 0; r < ROWS; ++r) {
             if (r >= shape.rows) break;
+#if AHEAD == 3
+            threadgroup const float4 *row = held[r] + run * WORDS;
+#else
             device const Value *row = input + r * shape.input_stride + run * RUN;
+#endif
 #pragma unroll
             for (uint g = 0; g < GROUPS; ++g) {
                 float4 sum = 0.0f;

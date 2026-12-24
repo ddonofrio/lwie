@@ -74,6 +74,10 @@ enum Arm {
     Tiles,
     /// The bytes of the head taken for a matrix of another format or size.
     Taken(Choice, Format, usize),
+    /// One part of so many of the outputs of the head.
+    Share(Choice, usize),
+    /// Reads one part of so many of the head.
+    ReadShare(usize),
 }
 
 impl Arm {
@@ -83,6 +87,8 @@ impl Arm {
             Self::Best => "best".into(),
             Self::Again => "again".into(),
             Self::Tiles => "read-tiles".into(),
+            Self::Share(choice, parts) => format!("{}-share-{parts}", Self::Own(choice).name()),
+            Self::ReadShare(parts) => format!("read-share-{parts}"),
             Self::Taken(choice, format, inputs) => format!("{}-of-{format:?}-{inputs}", Self::Own(choice).name()),
             Self::Own(choice) => {
                 let kind = if choice.matrix { "matrix" } else { "lanes" };
@@ -90,7 +96,7 @@ impl Arm {
                 for (on, suffix) in [(choice.spread, "-spread"), (choice.rounded, "-bf16"), (choice.direct, "-direct"), (!choice.tiles, "-file")] {
                     name += if on { suffix } else { "" };
                 }
-                name += ["", "-whole", "-ahead"][choice.ahead as usize];
+                name += ["", "-whole", "-ahead", "-held"][choice.ahead as usize];
                 name
             }
         }
@@ -160,6 +166,20 @@ impl Bench<'_> {
                 }
                 Arm::Tiles => {
                     command.dispatch(&self.read_tiles, &[self.arranged.view(tensor)?, &place], &[0], tensor.bytes as usize / HEAD_TILE);
+                    continue;
+                }
+                Arm::ReadShare(parts) => {
+                    let shape = Shape { outputs: shape.outputs / parts / 32 * 32, ..shape };
+                    let matrix = self.arranged.view(tensor)?.part(0, shape.bytes() / READ_BYTES * READ_BYTES)?;
+                    command.dispatch(&self.read, &[&matrix, &place], &[(matrix.length() / 16) as u32], matrix.length() / READ_BYTES);
+                    continue;
+                }
+                Arm::Share(choice, parts) => {
+                    let shape = Shape { outputs: shape.outputs / parts / 32 * 32, ..shape };
+                    let matrix = self.arranged.view(tensor)?.part(0, shape.bytes())?;
+                    let output = Rows { view: &self.head, stride: shape.outputs };
+                    let input = Rows { view: &self.rows, stride: shape.inputs };
+                    self.kernels[&(choice, shape.format, rows)].encode(&mut command, shape, &matrix, input, output, None, rows);
                     continue;
                 }
                 Arm::Taken(choice, format, inputs) => {
@@ -233,7 +253,7 @@ fn choices(shape: Shape) -> Vec<Choice> {
                 (false, false, false, true), (false, false, false, false), (false, true, false, true),
                 (true, false, false, true), (true, true, false, true), (true, true, true, true), (true, false, false, false),
             ] {
-                for ahead in [0, 1, 2] {
+                for ahead in [0, 1, 2, 3] {
                     let choice = Choice { tiles, matrix, simds, parts, spread, rounded, direct, ahead };
                     if choice.valid(shape) && !(spread && parts == 1) && (ahead == 0 || !rounded) {
                         all.push(choice);
@@ -347,7 +367,7 @@ pub fn main() -> Result<(), Box<dyn Error>> {
         }
     } else if mode == "head" {
         // The head gets less from the same kernel than other matrices.
-        let lanes = |simds, parts, spread| Choice { simds, parts, spread, ..Choice::new(head, 1).in_registers() };
+        let lanes = |simds, parts, spread| Choice { spread, ..Choice::lanes(simds, parts) };
         let set = [bench.all.len() - 1];
         for rows in [1, 2] {
             bench.compile(&[(head, Choice::new(head, rows), rows)])?;
@@ -360,6 +380,9 @@ pub fn main() -> Result<(), Box<dyn Error>> {
                 bench.compile(&[(head, choice, rows)])?;
                 arms.push(Arm::Own(choice));
             }
+            // Tells a time that every dispatch pays from one that each byte costs.
+            let best = Choice::new(head, rows);
+            arms.extend([2, 4, 8, 16].iter().flat_map(|&parts| [Arm::Share(best, parts), Arm::ReadShare(parts)]));
             // Tells what the format costs from what the place of the bytes costs.
             for (format, inputs) in [(Format::Q8_0, 2048), (Format::Q8_0, 4096), (Format::Q5_K, 2048), (Format::Q6_K, 256), (Format::BF16, 2048)] {
                 let choice = lanes(4, 4, false);
