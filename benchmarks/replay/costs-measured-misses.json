@@ -1,0 +1,24 @@
+{
+  "about": "As costs-measured.json, with the experts that a long reply misses: 0.34 a row (the replay of the store at 8,866 slots, mean of both pairs) at 0.5 ms each, between 0.36 in the expert step and 0.62 in the store alone.",
+  "sources": "Pass: Engine::verify at commit b8d6bac, 2026-12-24, host work, encoding, device and the best tokens, mean of the medians of two orders. It leaves out the commit of the kept rows. Draft: between its bytes at full rate and Splash's 1.77 ms. Rest: a guess for the commit and the loop.",
+  "pass": {
+    "1": 13.06,
+    "2": 15.49,
+    "3": 18.16,
+    "4": 19.8,
+    "5": 21.26,
+    "6": 22.3,
+    "7": 23.15,
+    "8": 23.86,
+    "9": 26.43,
+    "10": 27.21,
+    "11": 28.17,
+    "12": 28.76,
+    "13": 29.64,
+    "14": 30.4,
+    "15": 31.04,
+    "16": 31.66
+  },
+  "draft": 1.4,
+  "rest": 0.3
+}

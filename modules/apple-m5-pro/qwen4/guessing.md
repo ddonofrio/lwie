@@ -36,6 +36,26 @@ The loop gives a row to a guess by its chance of staying, and learned that chanc
 
 Fitted on three texts and scored on the fourth, the gain is 4.2% with the first table and 4.5% with the second. With Splash's start values in the new form it is 3.3% and 3.9%, so most of it comes from the form. Temperature 0 does not change.
 
+## With the first measured passes
+
+The [verify pass](verify-pass.md) has now been timed at every size from 1 to 16 rows, on a repeated text with almost no missing expert. [The table](../../../benchmarks/replay/costs-measured.json) takes those times. The draft at 1.4 ms and the commit with the loop's own work at 0.3 ms are still estimates, so **the results below are modeled too**. [A second table](../../../benchmarks/replay/costs-measured-misses.json) adds 0.17 ms a row for the experts that a long reply misses.
+
+The cost of a row is not even: the third row takes 2.5 ms, the eighth 0.5 and the ninth 2.4. A rule that asks of each row what that row adds, times the recent tokens per millisecond, is better than the loop's one line for all rows.
+
+| Rule | Sampled | Sampled, with misses | Temperature 0 | Temperature 0, with misses |
+| --- | ---: | ---: | ---: | ---: |
+| The loop | 8.25 ms | 8.54 ms | 7.45 ms | 7.71 ms |
+| Up to 8 rows | +0.1% | +0.1% | 0.0% | −0.1% |
+| Each row by its cost, 0.09 tokens a ms | +1.3% | +0.3% | +2.7% | +1.4% |
+| 0.10 | +1.5% | +0.8% | +3.4% | +2.4% |
+| 0.11 | +1.6% | +1.2% | +3.2% | +2.5% |
+| 0.12 | +1.4% | +1.2% | +2.3% | +1.9% |
+| 0.13 | +1.2% | +1.2% | +1.6% | +1.4% |
+| 0.14 | +0.9% | +1.1% | +0.8% | +0.8% |
+| 0.12, up to 8 rows | +1.4% | +1.2% | +2.3% | +1.9% |
+| 0.12, 2 children | +1.3% | +1.1% | +2.3% | +1.9% |
+| 0.12, 3 children | +1.4% | +1.3% | +2.5% | +2.1% |
+
 ## Copied guesses
 
 A match is a run of at least three last tokens that occurred earlier. These replies have one in 2% to 13% of their cycles. Four sampled replies of 12,000 tokens have one at 9% to 18% of the first 1,024 positions, and at 28% to 45% after 8,192.
