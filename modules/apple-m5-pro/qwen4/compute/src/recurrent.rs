@@ -57,6 +57,9 @@ pub struct Step {
     pub visits: [Visit; ROWS],
 }
 
+// The size of `Step` in recurrent.metal.
+const _: () = assert!(size_of::<Step>() == 4 + 16 + 16 + 48 + 64);
+
 impl Step {
     /// The states that the walk saves.
     pub fn saved(&self) -> usize {

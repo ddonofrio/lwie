@@ -8,6 +8,8 @@ A row's output needs no updated state, so rows that nothing follows cost two pro
 
 ## Validation and open work
 
+The review of [PR #99](https://github.com/ddonofrio/lwie/pull/99) asked for fixed cases beside the random trees. A test now counts the saved states of every tree of up to eight rows, and the bit comparisons go through each of the four compiled kernels with every way of storing.
+
 The emulated steps equal the reference within 1e-5. Chains and random trees equal plain steps bit for bit, in their outputs and in the state. The kernel source passed the same tests on Linux, compiled as C++ with stand-ins for Metal's functions. That does not replace the device.
 
 [QWEN4-33](../investigations/qwen4-33.md) and [QWEN4-48](../investigations/qwen4-48.md) hold the measurements on the Mac mini.

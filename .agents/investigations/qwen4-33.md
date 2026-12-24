@@ -21,7 +21,7 @@
 | Measurement | GPU time of one command of 30 dependent dispatches at 1, 2, 4, 8 and 16 rows, chains and trees, mirrored orders |
 | Decision | The faster arm stays, by row count if they cross. The copies are the fallback if the walk is not exact |
 
-The arms with 4 and 16 SIMD groups in a group test how the 128 rows of a head's state are best divided.
+The arms with 4 and 16 SIMD groups in a group test how the 128 rows of a head's state are best divided. Two value heads share a key head, and each of their groups computes the normed query and key. One group for both would save that and leave 16 groups for 20 cores. If the time grows with the rows by more than predicted, measure this first.
 
 ## Evidence
 

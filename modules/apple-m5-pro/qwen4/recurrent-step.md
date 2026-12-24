@@ -14,7 +14,7 @@ A group of threads computes one value head.
 
 ## The walk
 
-The update of a row is `S' = d S + β (v - d S k) kᵀ`, and its output is `S' q / sqrt(128)`. That equals `d (S q) + β (v - d S k) (k q)`, so a row's output comes from two products with the state before it. Only a row that another row follows has to update the registers.
+The update of a row is `S' = d S + β (v - d S k) kᵀ`, and its output is `S' q / sqrt(128)`. That equals `d (S q) + β (v - d S k) (k q)`, so a row's output comes from two products with the state before it. The order differs from the reference's, so the two agree within a limit and not in every bit. Only a row that another row follows has to update the registers.
 
 The host orders the rows so that few states wait to be restored. At each node the rows without followers go first. Of the others, the one with the most rows below goes last, because nothing has to come back after it. A chain saves no state, a tree of eight rows at most one, and a tree of 16 at most two.
 

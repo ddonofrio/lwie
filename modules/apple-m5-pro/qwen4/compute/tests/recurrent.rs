@@ -54,6 +54,38 @@ fn chain(rows: usize) -> Parents {
     (0..rows).map(|row| row.checked_sub(1)).collect()
 }
 
+/// The smallest tree that saves one state, and the smallest that saves two.
+fn saves_one() -> Parents {
+    vec![None, Some(0), None, Some(2)]
+}
+
+fn saves_two() -> Parents {
+    // Two branches of five rows: a row that two branches of two rows follow.
+    let branch = |first: usize| [None, Some(first), Some(first + 1), Some(first), Some(first + 3)];
+    [branch(0), branch(5)].concat()
+}
+
+/// One pass for each of the four kernels: up to eight rows or more, with and
+/// without saved states.
+fn one_for_each_kernel() -> [Parents; 4] {
+    [chain(8), saves_one(), chain(ROWS), saves_two()]
+}
+
+#[test]
+fn a_walk_saves_no_more_states_than_its_kernel_holds() {
+    let saved = |parents: &Parents| Tape::default().pass(parents).saved();
+    assert_eq!(one_for_each_kernel().map(|parents| saved(&parents)), [0, 1, 0, SAVED]);
+    // Every tree of up to eight rows: each row follows an earlier one or none.
+    let mut trees = vec![Parents::new()];
+    for row in 0..ROWS / 2 {
+        trees = trees.iter().flat_map(|tree| {
+            (0..=row).map(move |parent| [tree.clone(), vec![parent.checked_sub(1)]].concat())
+        }).collect();
+        assert!(trees.iter().all(|tree| saved(tree) <= 1));
+    }
+    assert_eq!(trees.len(), 40_320);
+}
+
 /// The plan without numbers: a state is the list of the tokens applied to it.
 #[test]
 fn every_row_reads_its_own_ancestors() {
@@ -366,7 +398,12 @@ fn trees_equal_plain_steps<'a>(
         let mut text: Vec<usize> = Vec::new();
         for pass in 0..4 {
             let rows = [ROWS, 8, 1, 5, 11, 2][(round + pass) % 6];
-            let parents = if pass == round % 4 { chain(rows) } else { random.tree(rows) };
+            // The first rounds go through every kernel with each patience.
+            let parents = match one_for_each_kernel().into_iter().nth((round + pass) % 4) {
+                Some(parents) if round < 3 => parents,
+                _ => random.tree(rows),
+            };
+            let rows = parents.len();
             let own: Vec<_> = (0..rows).map(|_| random.below(tokens)).collect();
             let found = passes.run(&tape.pass(&parents), &block.select(inputs, &own));
             for row in 0..rows {
@@ -532,7 +569,7 @@ mod device {
             close(&state, &expected_state);
             // Every form of the kernel gives the same bits.
             assert!(first.get_or_insert_with(|| outputs.clone()) == &outputs, "{simd_groups} SIMD groups, copies {copied}");
-            trees_equal_plain_steps(&block, &inputs, machine, 3);
+            trees_equal_plain_steps(&block, &inputs, machine, 5);
         }
     }
 }
