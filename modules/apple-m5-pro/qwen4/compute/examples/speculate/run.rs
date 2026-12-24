@@ -7,7 +7,7 @@ use lwie_qwen4_metal::model::Model;
 use lwie_qwen4_metal::output::sampler::Settings;
 use lwie_qwen4_metal::speculation::{
     read_prompt, Costs, Counts, DFlash, Draws, Engine as Cycle, Generation, Guesser, Guesses, Joined, Nothing, Reply, Seeded,
-    Shape, Share, Spent, SIZES,
+    Shape, Share, Spent, ROWS, SIZES,
 };
 use lwie_qwen4_metal::{gguf, qwen4};
 use serde_json::{json, Value};
@@ -28,6 +28,8 @@ struct Arm {
     name: String,
     cut: f64,
     children: usize,
+    /// The most rows of a pass.
+    rows: usize,
     repeatable: bool,
     /// Judges sampled guesses by the chances that fit temperature 0.
     flat: bool,
@@ -38,11 +40,13 @@ impl Arm {
         let plain = name.trim_end_matches(['r', 'z']);
         let marks = &name[plain.len()..];
         let (cut, children) = plain.split_once('x').ok_or_else(|| format!("{name} is no arm such as 0.95x4"))?;
+        let (children, rows) = children.split_once('x').map_or((children, None), |(children, rows)| (children, Some(rows)));
         let arm = Self {
-            name: name.into(), cut: cut.parse()?, children: children.parse()?, repeatable: marks.contains('r'), flat: marks.contains('z'),
+            name: name.into(), cut: cut.parse()?, children: children.parse()?, rows: rows.map_or(Ok(ROWS), str::parse)?,
+            repeatable: marks.contains('r'), flat: marks.contains('z'),
         };
-        if !(arm.cut > 0.0 && arm.cut <= 1.0) || arm.children == 0 {
-            return Err(format!("{name} needs a cut above 0 and up to 1, and a child").into());
+        if !(arm.cut > 0.0 && arm.cut <= 1.0) || arm.children == 0 || !(1..=ROWS).contains(&arm.rows) {
+            return Err(format!("{name} needs a cut above 0 and up to 1, a child, and 1 to {ROWS} rows").into());
         }
         Ok(arm)
     }
@@ -87,19 +91,29 @@ struct Pass {
     /// The rows whose tokens joined the text.
     kept: Vec<usize>,
     missing: u64,
+    /// The rows that the pass was encoded for.
+    size: usize,
+    /// The whole cycle, from the start of its draft to the start of the next one.
+    milliseconds: f64,
 }
 
 /// An engine of the loop that notes its passes.
 struct Recorded<E> {
     engine: E,
+    size: usize,
+    began: Instant,
     passes: Vec<Pass>,
 }
 
 impl<E: Cycle> Recorded<E> {
+    /// Ends a cycle.
     fn note(&mut self, kept: &[usize]) {
+        let now = Instant::now();
         if let Some(pass) = self.passes.last_mut() {
             pass.kept = kept.to_vec();
+            pass.milliseconds = (now - self.began).as_secs_f64() * 1e3;
         }
+        self.began = now;
     }
 }
 
@@ -110,6 +124,7 @@ impl<E: Cycle> Cycle for Recorded<E> {
     }
 
     fn prepare(&mut self, size: usize) -> io::Result<()> {
+        self.size = size;
         self.engine.prepare(size)
     }
 
@@ -119,7 +134,7 @@ impl<E: Cycle> Cycle for Recorded<E> {
 
     fn verify(&mut self, tokens: &[u32], parents: &[Option<usize>]) -> io::Result<()> {
         let parents_or_first = parents.iter().map(|parent| parent.map_or(-1, |row| row as i64)).collect();
-        self.passes.push(Pass { parents: parents_or_first, kept: Vec::new(), missing: 0 });
+        self.passes.push(Pass { parents: parents_or_first, kept: Vec::new(), missing: 0, size: self.size, milliseconds: 0.0 });
         self.engine.verify(tokens, parents)
     }
 
@@ -286,16 +301,16 @@ fn reply(
     let prompted = start.elapsed().as_secs_f64();
 
     let start = Instant::now();
-    let shape = Shape { cut: arm.cut, children: arm.children, by_place: !arm.flat, ..Shape::new(setting.sampler.temperature) };
+    let shape = Shape { cut: arm.cut, children: arm.children, rows: arm.rows, by_place: !arm.flat, ..Shape::new(setting.sampler.temperature) };
     let asked = Reply {
         shape, costs: setting.costs, repeatable: arm.repeatable, tokens: setting.count - 1, stops: setting.stops.clone(),
     };
     let joined = Joined::new(device, engine, &mut session, guesser, setting.sampler)?;
-    let joined = Recorded { engine: joined, passes: Vec::with_capacity(setting.count) };
+    let joined = Recorded { engine: joined, size: 0, began: Instant::now(), passes: Vec::with_capacity(setting.count) };
     let mut generation = Generation::start(joined, [prompt, &[first]].concat(), asked, draws)?;
     while generation.next_tokens()?.is_some() {}
     let seconds = start.elapsed().as_secs_f64();
-    let (Recorded { engine: joined, passes }, text, counts) = generation.end()?;
+    let (Recorded { engine: joined, passes, .. }, text, counts) = generation.end()?;
     Ok(Done { text, counts, spent: joined.spent(), passes, prompt: prompted, seconds })
 }
 
@@ -328,7 +343,9 @@ fn line(mut own: Value, done: &Done, prompt: usize, differing: Option<Vec<Value>
         "encode_ms": per(counts, spent.encode * 1e3), "fetch_ms": per(counts, spent.fetch * 1e3),
         "device_ms": per(counts, spent.device * 1e3), "repeated": spent.repeated,
         "passes": done.passes.iter()
-            .map(|pass| json!({ "parents": pass.parents, "kept": pass.kept, "missing": pass.missing })).collect::<Vec<_>>(),
+            .map(|pass| json!({
+                "parents": pass.parents, "kept": pass.kept, "missing": pass.missing, "size": pass.size, "cycle_ms": pass.milliseconds,
+            })).collect::<Vec<_>>(),
         "reply": done.text[prompt..], "differing": differing,
     });
     let own_map = own.as_object_mut().expect("an object");
