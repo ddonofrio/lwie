@@ -39,7 +39,7 @@ pub struct Step {
     later: u32,
     stalled: u32,
     routed: u32,
-    summed: [u32; 32],
+    summed: [[u32; MOST_ROWS]; 32],
     converting: [u32; MOST_USED],
     slot: [u32; MOST_USED],
     tile: [[u32; 4]; MOST_USED + 2],
@@ -166,10 +166,10 @@ mod tests {
 
     #[test]
     fn the_structures_have_the_words_of_the_source() {
-        // 27 + 6 + 32 + 128 words come before the slots of the missing experts.
-        assert_eq!(offset_of!(Step, slot), 193 * 4);
-        assert_eq!(offset_of!(Step, tile), (193 + 128) * 4);
-        assert_eq!(size_of::<Step>(), (193 + 128 + 130 * 4 + 3 * 144 + 128 + 130 * 33) * 4);
+        // 27 + 6 + 32 * 16 + 128 words come before the slots of the missing experts.
+        assert_eq!(offset_of!(Step, slot), 673 * 4);
+        assert_eq!(offset_of!(Step, tile), (673 + 128) * 4);
+        assert_eq!(size_of::<Step>(), (673 + 128 + 130 * 4 + 3 * 144 + 128 + 130 * 33) * 4);
         assert_eq!(Step::groups(Tiles::Missing, Product::Down), 21 * 4);
     }
 

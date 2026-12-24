@@ -187,7 +187,7 @@ With `--passes` and `--choices`, `score` replays the passes that a generation re
 | `total mean` | The mean of `total` |
 | `less total`, `less device` | How much shorter than the first arm of its group, as the median over the tokens of the difference for the same token |
 
-`one` and `again` are the same form, the whole step in one command, so their difference is the noise. `early` is the default form. Judge `early` by `total`, because it moves the wait for the n-gram rows, which `device` does not hold. A line that begins with `#` gives the dispatches of a step, or the time of a part when each runs in a command of its own. The parts add up to more than a step.
+`one` and `again` are the same form, the whole step in one command, so their difference is the noise. `early` is the default form, and `early-added` the same with `joined` off. Judge `early` by `total`, because it moves the wait for the n-gram rows, which `device` does not hold. A line that begins with `#` gives the dispatches of a step, or the time of a part when each runs in a command of its own. The parts add up to more than a step.
 
 `waits` shows what the barriers cost. After each step of the case `repeated` that missed no expert it runs the dispatches of that step again, with the experts that the step chose. `whole` has every barrier, and `whole-free` has none, so its outputs are wrong and only its time counts. The difference is the time in which cores wait for the end of a dispatch. `without-passes` leaves out the products of the experts, and `passes` runs only them. So `whole` less `without-passes` is what they take inside a step, to set beside `passes`. Compare `whole` with the step itself in the first line: they should agree.
 

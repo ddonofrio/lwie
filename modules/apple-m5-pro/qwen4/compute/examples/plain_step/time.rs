@@ -173,6 +173,7 @@ pub fn run(engine: &mut Engine, texts: &[Vec<u32>], arguments: &[String]) -> Res
             ("one", one),
             ("again", one),
             ("early", best),
+            ("early-added", Form { joined: false, ..best }),
             ("host-step", Form { host_step: true, ..one }),
         ],
         by_step: true,

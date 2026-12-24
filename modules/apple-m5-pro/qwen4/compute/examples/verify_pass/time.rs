@@ -246,6 +246,7 @@ fn forms(engine: &mut Engine, text: &Text) -> io::Result<()> {
         ("one", one),
         ("again", one),
         ("early", early),
+        ("early, added", Form { joined: false, ..early }),
         ("early, 16 blocks", Form { blocks: 16, ..early }),
         ("early, 8 blocks", Form { blocks: 8, ..early }),
         ("early, 4 blocks", Form { blocks: 4, ..early }),

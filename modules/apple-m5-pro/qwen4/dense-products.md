@@ -138,6 +138,8 @@ The second waits for the first, so put a barrier between them. All mixes of a pa
 
 A caller that always uses `encode_add` and passes `None` gets the same results up to rounding, without the gain.
 
+**The bits of a mixed row depend on the rows of its pass.** The forms of the norm multiply in another order, and from four rows on the matrix units round the rows. On the Mac mini the last row of the chain differs between `Each`, `Once` and `Before` at one row already, by 6 to 7 parts in 10 million of its size. So the same token in passes of one and of two rows can differ in its last bits.
+
 `Norm::of` holds the choice. The dense part of the 40 blocks took these milliseconds, medians of 12 rounds in each of two runs ([journal](../../../.agents/investigations/qwen4-32.md)):
 
 | Norm | 1 row | 2 rows | 4 rows | 8 rows | 16 rows |

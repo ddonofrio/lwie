@@ -92,6 +92,8 @@ fn summary(times: &[f64], against: &[f64]) -> String {
 
 /// The sizes of a pass that `rows` and `chain` time.
 const BY_ROWS: [usize; 5] = [1, 2, 4, 8, 16];
+/// The chain also runs passes that leave part of a kernel's rows empty.
+const CHAIN_ROWS: [usize; 8] = [1, 2, 3, 4, 5, 6, 8, 16];
 
 /// The choices that `mixes` compares for passes of up to `rows` rows.
 fn choices(half: Half, norm: Norm, shape: Shape, rows: usize) -> Vec<Choice> {
@@ -227,7 +229,7 @@ const SPLIT_FREE: usize = 7;
 
 fn chain(clock: &mut Clock, chain: &Chain, rounds: usize) -> Result<(), Box<dyn Error>> {
     // The cuts compute the same row, up to rounding that 40 blocks pass on.
-    for rows in BY_ROWS {
+    for rows in CHAIN_ROWS {
         let mut found = Vec::new();
         for cut in [Cut::Fused, Cut::Once, Cut::Splash, Cut::Given, Cut::Split] {
             // SAFETY: every earlier command has ended.
@@ -242,7 +244,7 @@ fn chain(clock: &mut Clock, chain: &Chain, rounds: usize) -> Result<(), Box<dyn 
         }
     }
     println!("rows\tarm\tdispatches\tlinks\tms\tleast\tmost\tagainst_fused\tleast\tmost");
-    for rows in BY_ROWS {
+    for rows in CHAIN_ROWS {
         let mut counts = [Count { dispatches: 0, links: 0 }; ARMS.len()];
         let times = clock.rounds(ARMS.len(), rounds, |arm, command| {
             let (_, cut, waits) = ARMS[arm];
