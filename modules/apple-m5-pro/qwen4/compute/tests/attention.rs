@@ -91,6 +91,8 @@ mod device {
     struct Bench {
         device: Device,
         kernels: Kernels,
+        /// Tokens whose values lie together.
+        run: usize,
         norms: [Vec<f32>; 3],
         norm_buffers: [Buffer; 3],
     }
@@ -101,8 +103,9 @@ mod device {
             let kernels = Kernels::compile(&device, macros).unwrap();
             let norms = [(1, HEAD), (2, HEAD), (3, INDEX_WIDTH)]
                 .map(|(seed, count)| noise(900 + seed, count, 0.5).iter().map(|value| 1.0 + value).collect::<Vec<_>>());
+            let run = macros.iter().find(|(name, _)| *name == "RUN").map_or(32, |(_, run)| *run as usize);
             let norm_buffers = norms.each_ref().map(|norm| device.buffer_of(norm).unwrap());
-            Self { device, kernels, norms, norm_buffers }
+            Self { device, kernels, run, norms, norm_buffers }
         }
 
         fn always(self, form: Form) -> Self {
@@ -218,7 +221,7 @@ mod device {
 
         fn compare_stored(&self, cache: &Cache, text: &[u64], report: &mut Report) {
             // SAFETY: every command has ended.
-            let found = unsafe { cache.read(BLOCK, text.len()).unwrap() };
+            let found = unsafe { cache.read(BLOCK, text.len(), self.run).unwrap() };
             let [keys, values, block_keys] = self.stored(text);
             report.compare("keys", 0.0, &keys, &found.keys);
             report.compare("values", 0.0, &values, &found.values);
@@ -254,7 +257,7 @@ mod device {
 
     #[test]
     fn stored_codes_and_outputs_equal_the_scalar_form() {
-        for (macros, heads) in [(&[][..], 1), (&[], 2), (&[("SIMDS", 16)], 1), (&[("SIMDS", 8)], 2)] {
+        for (macros, heads) in [(&[][..], 1), (&[], 2), (&[("SIMDS", 16)], 1), (&[("SIMDS", 8)], 2), (&[("RUN", 4)], 1), (&[("FOURS", 1)], 1)] {
             let report = agrees_with_the_scalar_form(macros, heads);
             assert!(report.passed(), "{macros:?}, {heads} heads\n{report}");
         }
@@ -405,7 +408,7 @@ mod device {
         command.commit().wait().unwrap();
         for block in 0..BLOCKS {
             // SAFETY: every command has ended.
-            let found = unsafe { cache.read(block, 4).unwrap() };
+            let found = unsafe { cache.read(block, 4, 32).unwrap() };
             // The mean of equal values has a norm of one.
             assert!(found.block_keys.iter().all(|&value| value == 1.0), "block {block}: {:?}", &found.block_keys[..4]);
         }

@@ -1,6 +1,10 @@
 use super::{Check, Setup};
-use lwie_qwen4_metal::attention::{Cache, Form, Kernels, Products, Rows, Step, ATTENDED, INDEX_WIDTH, KEY_WIDTH, OUTPUT_WIDTH, QUERY_WIDTH, ROWS};
-use lwie_qwen4_metal::check::Report;
+use lwie_qwen4_metal::attention::choice::{chooses, Choice, Seen};
+use lwie_qwen4_metal::attention::{
+    Cache, Form, Kernels, Products, Rows, Step, ATTENDED, INDEX_QUERY_WIDTH, INDEX_WIDTH, KEY_WIDTH, OUTPUT_WIDTH,
+    QUERY_WIDTH, ROWS,
+};
+use lwie_qwen4_metal::check::{difference, Report};
 use lwie_qwen4_metal::metal::{Buffer, Device, View};
 use lwie_qwen4_metal::qwen4::{self, Attention, Mixer, ATTENTION_INTERVAL, WIDTH};
 use lwie_qwen4_metal::reference::{KeyValues, Stage, Stored};
@@ -45,7 +49,8 @@ const UNITS: [Arm; 2] = [("1 part", &[], Form::Units { parts: 1 }), ("4 parts", 
 
 struct Blocks {
     kind: Kind,
-    kernels: Vec<(&'static str, Kernels)>,
+    arms: Vec<(&'static str, Kernels, Choice)>,
+    index_queries: Buffer,
     queries_in: Buffer,
     keys_in: Buffer,
     values_in: Buffer,
@@ -63,7 +68,10 @@ pub fn check(setup: &Setup<'_>, kind: Kind) -> io::Result<Box<dyn Check>> {
     let rows = |width: usize| setup.device.buffer(ROWS * width * size_of::<f32>());
     Ok(Box::new(Blocks {
         kind,
-        kernels: arms.iter().map(|&(name, macros, form)| Ok((name, Kernels::compile(setup.device, macros)?.always(form)))).collect::<io::Result<_>>()?,
+        arms: arms.iter().map(|&(name, macros, form)| {
+            Ok((name, Kernels::compile(setup.device, macros)?.always(form), Choice::compile(setup.device, macros)?))
+        }).collect::<io::Result<_>>()?,
+        index_queries: rows(INDEX_QUERY_WIDTH)?,
         queries_in: rows(QUERY_WIDTH)?,
         keys_in: rows(KEY_WIDTH)?,
         values_in: rows(KEY_WIDTH)?,
@@ -92,21 +100,25 @@ fn gather(values: &[f32], width: usize, tokens: &[usize]) -> Vec<f32> {
     tokens.iter().flat_map(|token| &values[token * width..][..width]).copied().collect()
 }
 
-/// The BF16 value nearest to an f32, as f32.
-fn bf16(value: f32) -> f32 {
-    let bits = value.to_bits();
-    f32::from_bits((bits + 0x7fff + ((bits >> 16) & 1)) & 0xffff_0000)
+/// What the kernels give for the tokens of a text.
+#[derive(Default)]
+struct Found {
+    /// The gated rows, which the output product takes.
+    gated: Vec<f32>,
+    /// The positions that each token attended to, where a choice was made.
+    selected: Vec<Option<Vec<usize>>>,
 }
 
 impl Blocks {
-    /// Runs the kernels over a text and gives the rows of the output product.
+    /// Runs the kernels over a text. The norms are those of the queries, the keys,
+    /// the index keys and the index queries.
     fn run(
-        &self, kernels: &Kernels, device: &Device, cache: &mut Cache, block: usize, products: [&[f32]; 4],
-        norms: [&View; 3],
-    ) -> io::Result<Vec<f32>> {
-        let [q, k, v, index] = products;
+        &self, (kernels, choice): (&Kernels, &Choice), device: &Device, cache: &mut Cache, block: usize,
+        products: [&[f32]; 5], norms: [&View; 4],
+    ) -> io::Result<Found> {
+        let [q, k, v, index, index_queries] = products;
         let (index_width, tokens) = (INDEX_WIDTH, index.len() / INDEX_WIDTH);
-        let (mut joined, mut committed) = (Vec::new(), 0);
+        let (mut found, mut committed) = (Found::default(), 0);
         for (turn, count) in PASSES.into_iter().cycle().enumerate() {
             if committed == tokens {
                 break;
@@ -120,32 +132,51 @@ impl Blocks {
                 let late: Vec<_> = read.iter().map(|&token| if self.kind == Kind::Late { token.saturating_sub(1) } else { token }).collect();
                 self.values_in.whole().write(0, &gather(v, KEY_WIDTH, &late));
                 cache.index_rows(block)?.write(0, &gather(index, index_width, &read));
+                self.index_queries.whole().write(0, &gather(index_queries, INDEX_QUERY_WIDTH, &read));
             }
             let (raw, queries, output) = (self.queries_in.whole(), self.queries.whole(), self.output.whole());
             let products = Products { queries: &raw, keys: &self.keys_in.whole(), values: &self.values_in.whole() };
             let mut command = device.command()?;
             let step = Step { cache, block, rows: &rows, products, queries: &queries };
-            kernels.store(&mut command, &step, norms)?;
-            command.barrier();
-            kernels.attend(&mut command, &step, &output);
+            kernels.store(&mut command, &step, [norms[0], norms[1], norms[2]])?;
+            let (chosen, seen) = (chooses(&rows), Seen::Pass(&rows));
+            if chosen {
+                choice.score(&mut command, cache, block, seen, &self.index_queries.whole(), [norms[3], norms[2]])?;
+                command.barrier();
+                choice.select(&mut command, seen);
+                command.barrier();
+                choice.attend(kernels, &mut command, &step, &output);
+            } else {
+                command.barrier();
+                kernels.attend(&mut command, &step, &output);
+            }
             command.barrier();
             kernels.keep(&mut command, cache, &rows, last);
             command.commit().wait()?;
             for &row in rows.path(last) {
+                let end = rows.position(row) as usize + 1;
                 // SAFETY: the command has ended.
-                joined.extend(unsafe { output.read::<f32>(row * OUTPUT_WIDTH, OUTPUT_WIDTH) });
+                unsafe {
+                    found.gated.extend(output.read::<f32>(row * OUTPUT_WIDTH, OUTPUT_WIDTH));
+                    found.selected.push(chosen.then(|| {
+                        let list = choice.list(seen, row);
+                        list.into_iter().flat_map(|block| 4 * usize::from(block)..4 * usize::from(block) + 4)
+                            .filter(|&position| position < end).collect()
+                    }));
+                }
             }
             committed += rows.path(last).len();
         }
-        Ok(joined)
+        Ok(found)
     }
 }
 
-/// The gated rows in f64, from the same products and the stored codes, and for each
+/// The gated rows in f64 over the positions that the reference attends to, from the
+/// same products and the stored codes, and for each
 /// value the most that queries and weights in BF16 move it. A rounded query moves
 /// each score by `HALF` of the sizes of its terms, and the weights by twice that,
 /// against the others. A weight rounds as well.
-fn exact(setup: &Setup<'_>, tensors: &Attention<'_>, products: &[f32], stored: &Stored) -> io::Result<(Vec<f64>, Vec<f32>)> {
+fn exact(setup: &Setup<'_>, tensors: &Attention<'_>, products: &[f32], stored: &Stored, selected: &[Vec<usize>]) -> io::Result<(Vec<f64>, Vec<f32>)> {
     let norm = setup.weights.view(tensors.q_norm)?;
     // SAFETY: no command writes the weights.
     let norm: Vec<f32> = unsafe { norm.read(0, HEAD) };
@@ -164,8 +195,8 @@ fn exact(setup: &Setup<'_>, tensors: &Attention<'_>, products: &[f32], stored: &
             let side = |values: &'_ [f32], at: usize| -> [f32; HEAD] {
                 values[at * KEY_WIDTH + head / (OUTPUT_WIDTH / KEY_WIDTH) * HEAD..][..HEAD].try_into().expect("a head")
             };
-            let (mut scores, mut moved) = (Vec::with_capacity(token + 1), 0.0_f64);
-            for at in 0..=token {
+            let (mut scores, mut moved) = (Vec::with_capacity(selected[token].len()), 0.0_f64);
+            for &at in &selected[token] {
                 let (mut sum, mut size) = (0.0, 0.0);
                 for (query, key) in query.iter().zip(side(&stored.keys, at)) {
                     let term = query * f64::from(key);
@@ -178,7 +209,7 @@ fn exact(setup: &Setup<'_>, tensors: &Attention<'_>, products: &[f32], stored: &
             let highest = scores.iter().copied().fold(f64::NEG_INFINITY, f64::max);
             let total: f64 = scores.iter().map(|score| (score - highest).exp()).sum();
             let (mut sums, mut sizes) = ([0.0_f64; HEAD], [0.0_f64; HEAD]);
-            for (at, score) in scores.iter().enumerate() {
+            for (&at, score) in selected[token].iter().zip(&scores) {
                 let weight = (score - highest).exp() / total;
                 for (place, value) in side(&stored.values, at).into_iter().enumerate() {
                     let term = weight * f64::from(value);
@@ -230,40 +261,65 @@ fn describe(name: String, exact: &[f64], found: &[f32]) {
 
 impl Check for Blocks {
     fn stage(&mut self, setup: &Setup<'_>, stage: Stage<'_>, report: &mut Report) -> io::Result<()> {
-        let Stage::Mixer { block, input, output } = stage else { return Ok(()) };
+        let Stage::Mixer { block, input, .. } = stage else { return Ok(()) };
         let Mixer::Attention(tensors) = &setup.model.trunk.layers[block].mixer else { return Ok(()) };
         let tokens = input.len() / WIDTH as usize;
-        if tokens > ATTENDED as usize {
-            return Err(io::Error::other(format!("This check takes at most {ATTENDED} tokens")));
-        }
         let multiply = |tensor| setup.reference.multiply(tensor, input);
-        let (q, k, v, index_keys) = (multiply(tensors.q)?, multiply(tensors.k)?, multiply(tensors.v)?, multiply(tensors.indexer_k)?);
+        let (q, k, v) = (multiply(tensors.q)?, multiply(tensors.k)?, multiply(tensors.v)?);
+        let (index_keys, index_queries) = (multiply(tensors.indexer_k)?, multiply(tensors.indexer_q)?);
         let norms = [
-            setup.weights.view(tensors.q_norm)?, setup.weights.view(tensors.k_norm)?, setup.weights.view(tensors.indexer_k_norm)?,
+            setup.weights.view(tensors.q_norm)?, setup.weights.view(tensors.k_norm)?,
+            setup.weights.view(tensors.indexer_k_norm)?, setup.weights.view(tensors.indexer_q_norm)?,
         ];
         let place = block / ATTENTION_INTERVAL;
-        let (reference, stored) = setup.reference.attention_with_stored(block, input, KeyValues::Int8)?
-            .ok_or_else(|| io::Error::other(format!("Block {block} has no attention in the reference")))?;
-        let (right, bounds) = exact(setup, tensors, &q, &stored)?;
+        let missing = || io::Error::other(format!("Block {block} has no attention in the reference"));
+        let (reference, stored) = setup.reference.attention_with_stored(block, input, KeyValues::Int8Bf16)?.ok_or_else(missing)?;
+        let (right, bounds) = exact(setup, tensors, &q, &stored, &reference.selected)?;
         describe(format!("block {block}, reference"), &right, &reference.gated);
-        for (name, kernels) in &self.kernels {
+        let chosen: Vec<_> = (0..tokens).filter(|&token| token >= ATTENDED as usize).collect();
+        if !chosen.is_empty() {
+            // What rounding the index keys does to the choice and to the output.
+            let whole = setup.reference.attention(block, input, KeyValues::Int8)?.ok_or_else(missing)?;
+            let moved: Vec<_> = chosen.iter().map(|&token| {
+                whole.selected[token].iter().filter(|position| reference.selected[token].binary_search(position).is_err()).count() / 4
+            }).collect();
+            let error = difference(&whole.output, &reference.output);
+            println!(
+                "block {block}: with BF16 index keys {} of {} rows choose other blocks, {} blocks in all and at most {}. \
+                 The output moves by {:.1e} rms and {:.1e} at most",
+                moved.iter().filter(|&&count| count > 0).count(), chosen.len(),
+                moved.iter().sum::<usize>(), moved.iter().max().unwrap_or(&0), error.mean, error.largest,
+            );
+        }
+        // Room for the longest pass, with its wrong guesses.
+        let longest = Rows::chain(tokens as u32, ROWS);
+        for (_, _, choice) in &mut self.arms {
+            choice.prepare(setup.device, Seen::Pass(&longest))?;
+        }
+        for (name, kernels, choice) in &self.arms {
             let mut cache = Cache::new(setup.device)?;
-            let gated = self.run(kernels, setup.device, &mut cache, place, [&q, &k, &v, &index_keys], norms)?;
+            let found = self.run((kernels, choice), setup.device, &mut cache, place, [&q, &k, &v, &index_keys, &index_queries], norms)?;
             if self.kind == Kind::Units {
                 let expected: Vec<_> = right.iter().map(|&value| value as f32).collect();
-                report.compare_bounded(format!("block {block} units {name}"), ROUNDED, &expected, &gated, &bounds);
+                report.compare_bounded(format!("block {block} units {name}"), ROUNDED, &expected, &found.gated, &bounds);
             } else {
-                describe(format!("block {block}, {name}"), &right, &gated);
-                report.compare_rounded(format!("block {block} output, {name}"), LIMIT, output, &setup.reference.multiply(tensors.output, &gated)?);
+                describe(format!("block {block}, {name}"), &right, &found.gated);
+                let output = setup.reference.multiply(tensors.output, &found.gated)?;
+                report.compare_rounded(format!("block {block} output, {name}"), LIMIT, &reference.output, &output);
+            }
+            if !chosen.is_empty() {
+                // One for each token that attends to other positions than the reference.
+                let wrong = |&token: &usize| f32::from(u8::from(found.selected[token].as_ref() != Some(&reference.selected[token])));
+                let wrong: Vec<f32> = chosen.iter().map(wrong).collect();
+                report.compare(format!("block {block} choice, {name}"), 0.0, &vec![0.0; wrong.len()], &wrong);
             }
 
             // SAFETY: every command has ended.
-            let found = unsafe { cache.read(place, tokens)? };
+            let found = unsafe { cache.read(place, tokens, 32)? };
             report.compare(format!("block {block} keys"), 0.0, &stored.keys, &found.keys);
             report.compare(format!("block {block} values"), 0.0, &stored.values, &found.values);
             if tokens >= 4 {
-                let expected: Vec<_> = stored.block_keys.iter().map(|&value| bf16(value)).collect();
-                report.compare(format!("block {block} index keys"), 0.0, &expected, &found.block_keys);
+                report.compare(format!("block {block} index keys"), 0.0, &stored.block_keys, &found.block_keys);
             }
         }
         Ok(())
