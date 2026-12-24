@@ -92,4 +92,4 @@ Add the note and its index entry with the change. Preserve previous decisions an
 - [Confirm the Qwen4 prompt record against the running Splash](2026-12-24-qwen4-prompt-confirmed.md)
 - [Compare LWIE versions inside the same benchmark rounds](2026-12-24-benchmark-same-rounds.md)
 - [Add the scalar reference of the Qwen4 trunk, checked against llama.cpp on a tiny model](2026-12-24-qwen4-reference.md)
-- [Bound the rows of the Qwen4 head offline and record how Splash selects tokens](2026-12-24-qwen4-head-bounds.md)
+- [Bound the rows of the Qwen4 head offline, with tests against full scoring, and record how Splash selects tokens](2026-12-24-qwen4-head-bounds.md)

@@ -13,6 +13,8 @@
 
 [The tests](../../modules/apple-m5-pro/qwen4/compute/tests/head.rs) check every bound against the f32 and the f64 score of each row, and the selection against a full sort, with repeated rows that tie. Two more tests give the bounds the inputs that reach them, so a bound that is slightly too small or needlessly loose fails. Eight deliberate errors were tried in the code. The first tests missed five. New tests now catch four of those. The fifth is the margin for f32 rounding, which rests on the derivation beside the constant.
 
+CI's first run failed: its Clippy 1.100 refuses `chunks_exact` with a constant size, and the local 1.97 accepted it. The code now uses `as_chunks` there and passes both versions.
+
 The program also ran on a synthetic head of the real size. It took 85 seconds to prepare 12 schemes and 37 seconds for 32 tokens on four cores, and no scheme lost a token. The counts of that run describe random weights, so they are not reported.
 
 ## Open work
