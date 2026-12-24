@@ -90,7 +90,7 @@ impl Arm {
                 for (on, suffix) in [(choice.spread, "-spread"), (choice.rounded, "-bf16"), (choice.direct, "-direct"), (!choice.tiles, "-file")] {
                     name += if on { suffix } else { "" };
                 }
-                name += ["", "-whole", "-ahead"][choice.ahead as usize];
+                name += ["", "-whole", "-ahead", "-held"][choice.ahead as usize];
                 name
             }
         }
@@ -233,7 +233,7 @@ fn choices(shape: Shape) -> Vec<Choice> {
                 (false, false, false, true), (false, false, false, false), (false, true, false, true),
                 (true, false, false, true), (true, true, false, true), (true, true, true, true), (true, false, false, false),
             ] {
-                for ahead in [0, 1, 2] {
+                for ahead in [0, 2, 3] {
                     let choice = Choice { tiles, matrix, simds, parts, spread, rounded, direct, ahead };
                     if choice.valid(shape) && !(spread && parts == 1) && (ahead == 0 || !rounded) {
                         all.push(choice);
@@ -345,8 +345,10 @@ pub fn main() -> Result<(), Box<dyn Error>> {
         for rows in [1, 2] {
             bench.compile(&[(head, Choice::new(head, rows), rows)])?;
             let mut arms = vec![Arm::Best, Arm::Again, Arm::Read, Arm::Tiles];
-            let own = [(4, 4, false), (8, 8, true), (8, 16, false), (16, 16, true), (32, 32, false), (32, 32, true), (32, 16, true)]
-                .map(|(simds, parts, spread)| lanes(simds, parts, spread));
+            let own = [(4, 4, false), (8, 8, true), (8, 16, false), (8, 16, true), (32, 16, true)]
+                .into_iter()
+                .flat_map(|(simds, parts, spread)| [0, 2, 3].map(|ahead| Choice { ahead, ..lanes(simds, parts, spread) }))
+                .filter(|choice| choice.fits(rows));
             for choice in own {
                 bench.compile(&[(head, choice, rows)])?;
                 arms.push(Arm::Own(choice));
