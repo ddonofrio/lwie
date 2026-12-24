@@ -117,6 +117,9 @@ Entries dated before 23 December 2026 were backfilled from the repository at `ea
 | [QWEN4-22](qwen4-22.md) | Do 4-bit weights read by the matrix units make the down product faster? | Confirmed | Routed experts of Qwen4-35B-A3B, isolated kernels |
 | [QWEN4-23](qwen4-23.md) | Do smaller SIMD groups and the longest experts first shorten the waits of a block? | Confirmed | Routed and shared experts of Qwen4-35B-A3B, isolated kernels |
 | [QWEN4-24](qwen4-24.md) | Does one dispatch for both products of an expert remove a wait? | Rejected | Routed and shared experts of Qwen4-35B-A3B, isolated kernels |
+| [QWEN4-25](qwen4-25.md) | What do missing experts cost a step, beside SSD reads? | Open | Routed and shared experts of Qwen4-35B-A3B, isolated kernels |
+| [QWEN4-26](qwen4-26.md) | Is the expert pass faster than Splash's in one program? | Open | Routed and shared experts of Qwen4-35B-A3B, isolated kernels |
+| [QWEN4-27](qwen4-27.md) | What do waits between dependent dispatches cost? | Open | Routed and shared experts of Qwen4-35B-A3B, isolated kernels |
 | [QWEN4-30](qwen4-30.md) | Is the memory plan of the first Qwen4 version livable? | Open | Qwen4-35B-A3B UD-IQ4_XS, resident memory without inference |
 | [QWEN4-31](qwen4-31.md) | Do LWIE's dense products reach Splash's bandwidth from 1 to 16 rows? | Open | Qwen4-35B-A3B UD-IQ4_XS, isolated kernels |
 | [QWEN4-35](qwen4-35.md) | How long does a missing expert take from the SSD to its slot? | Open | Routed experts of Qwen4-35B-A3B, the store alone |
