@@ -56,7 +56,8 @@ mod device {
     use super::{PARENTS, TOKENS};
     use lwie_qwen4_metal::check::{difference, Report};
     use lwie_qwen4_metal::engine::{Engine, Form, Session, Settings};
-    use lwie_qwen4_metal::expert_step::{Mechanism, Options};
+    use lwie_qwen4_metal::expert_step::{Guesses, Mechanism, Options};
+    use lwie_qwen4_metal::expert_store::AheadCounters;
     use lwie_qwen4_metal::recurrent::ROWS;
     use lwie_qwen4_metal::metal::Device;
     use lwie_qwen4_metal::output::best_of;
@@ -190,6 +191,7 @@ mod device {
         a_pass_that_keeps_nothing_leaves_no_trace(&mut bench);
         wrong_calls_are_refused(&mut bench);
         a_lost_pass_leaves_no_trace(&mut bench, &small);
+        reading_ahead_changes_nothing(&bench, &small);
 
         // Without the matrix units, the size of a pass does not change a bit.
         bench.engine = engine(&bench.device, &small, Settings { registers: true, ..Settings::default() });
@@ -344,6 +346,46 @@ mod device {
             }
         }
         bench.engine.form = Form::default();
+    }
+
+    /// The replacement of experts does not know of guesses, so every pass misses the
+    /// same ones and runs the same kernels.
+    fn reading_ahead_changes_nothing(bench: &Bench, small: &Small) {
+        if bench.engine.experts().mechanism() != Mechanism::Spin {
+            return;
+        }
+        let run = |rule: Option<&str>| {
+            // The store of a new engine is empty.
+            let experts = Options { guesses: Guesses::Both, ..Options::default() };
+            let new = engine(&bench.device, small, Settings { experts, ahead: 32, ..Settings::default() });
+            let mut own = Bench { device: bench.device.clone(), engine: new, limit: 0.0 };
+            own.engine.read_ahead(rule.map(|rule| rule.parse().unwrap())).unwrap();
+            own.engine.record_guesses(rule.is_none());
+            let mut session = own.engine.session().unwrap();
+            let mut rows = Vec::new();
+            for token in TEXT {
+                rows.extend(own.steps(&mut session, &[token]));
+                own.engine.chances(&[1.0, 0.5, 0.25]);
+                rows.extend(own.verify(&mut session, &TOKENS, &PARENTS));
+                own.keep(&mut session, &path(4));
+            }
+            let trace = own.engine.record_guesses(false);
+            (rows, own.left(&mut session), own.engine.counters().read, own.engine.ahead(), trace)
+        };
+        let (rows, left, read, ahead, trace) = run(None);
+        assert!(read > 0 && ahead == AheadCounters::default());
+        let passes = trace.unwrap().passes().unwrap();
+        assert_eq!(passes.len(), 2 * TEXT.len());
+        assert_eq!(passes.iter().flat_map(|(_, blocks)| blocks).map(|block| block.missing.len() as u64).sum::<u64>(), read);
+        let mut used = 0;
+        for rule in ["next-block", "next-block:most=4:likely", "same-block:most=2", "agreed", "same-block:misses=1000"] {
+            let (own_rows, own_left, own_read, ahead, _) = run(Some(rule));
+            println!("{rule}: {ahead:?} for {own_read} missing experts");
+            assert!(own_rows == rows && own_left == left && own_read == read, "{rule}");
+            assert!(ahead.started > 0 || rule == "agreed", "{rule}");
+            used += ahead.used;
+        }
+        assert!(used > 0);
     }
 
     fn wrong_calls_are_refused(bench: &mut Bench) {

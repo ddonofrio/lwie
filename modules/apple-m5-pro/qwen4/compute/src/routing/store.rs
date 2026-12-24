@@ -249,11 +249,11 @@ pub fn run(replay: &Replay, sessions: &[Session], policy: &Policy, slots: usize)
     outcome
 }
 
-/// The experts that the block before predicts for this load, the likeliest
+/// The experts that the block before predicts for this load, by key, the likeliest
 /// first: the routing weights of each row's best 8, added over the rows, as
-/// Splash ranks them (`ExpertStore.cpp`, `predictedExperts`). Each comes with
-/// the most that its score leads the ninth of a row.
-fn ranking(session: &Session, load: &Load) -> Vec<(u32, f32)> {
+/// Splash ranks them (`ExpertStore.cpp`, `predictedExperts`), the lower key first
+/// among equals. Each comes with the most that its score leads the ninth of a row.
+pub fn ranking(session: &Session, load: &Load) -> Vec<(u32, f32)> {
     let mut sums = Vec::<(u32, f32, f32)>::new();
     for token in load.token..load.token + load.rows {
         let Some((experts, scores)) = session.predicted(token, load.block - 1) else { continue };
@@ -268,7 +268,7 @@ fn ranking(session: &Session, load: &Load) -> Vec<(u32, f32)> {
             }
         }
     }
-    sums.sort_by(|a, b| b.1.total_cmp(&a.1));
+    sums.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
     sums.into_iter().map(|(key, _, lead)| (key, lead)).collect()
 }
 

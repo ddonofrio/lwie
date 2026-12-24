@@ -24,6 +24,9 @@ pub trait Engine {
     fn prepare(&mut self, size: usize) -> io::Result<()>;
     /// Waits for the draft.
     fn guesses(&mut self) -> io::Result<Guesses>;
+    /// Tells the chance of each row of the next pass to stay in the text, for an
+    /// engine that has a use for it. It changes no result.
+    fn chances(&mut self, _: &[f32]) {}
     /// Starts the pass that `prepare` encoded. It may leave rows empty.
     fn verify(&mut self, tokens: &[u32], parents: &[Option<usize>]) -> io::Result<()>;
     /// Waits for the pass and gives the experts it missed.
@@ -91,6 +94,7 @@ impl<E: Engine, D: Draws> Generation<E, D> {
         let lattice = Lattice { ids: &guesses.ids, scores: &guesses.scores };
         let last = *self.text.last().expect("a reply has a known token");
         let tree = self.choices.grow(last, &lattice, self.left, &self.stops);
+        self.engine.chances(&tree.nodes[..tree.rows].iter().map(|node| node.chance as f32).collect::<Vec<_>>());
         self.engine.verify(&tree.tokens(), &tree.parents())?;
         let missing = self.engine.finish()?;
         let kept = self.choices.accept(&tree, |row| self.engine.odds(row))?;

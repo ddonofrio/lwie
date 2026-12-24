@@ -11,6 +11,7 @@ This module is in development and the SDK cannot generate text with it yet. It l
 - [The recurrent step](recurrent-step.md) · How the rows of a tree share one read of the recurrent state
 - [Expert routing](routing.md) · How widely the experts are used, and what a store with fewer slots than experts reads
 - [The expert store](expert-store.md) · How the engine holds the experts in memory and reads a missing one
+- [Reading experts ahead](read-ahead.md) · How the engine guesses the next missing experts. Off until it is measured
 - [The speculation loop](speculation.md) · Which guesses the target checks and why the text stays exact
 - [The draft](draft.md) · The DFlash2 kernels that guess seven tokens in one run
 - [The dense products](dense-products.md) · The matrices of a pass, the kernels that multiply them and the mixes of the streams

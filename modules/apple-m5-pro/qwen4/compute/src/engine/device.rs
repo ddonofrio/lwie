@@ -4,8 +4,9 @@ use crate::attention::{self, Cache, KEY_WIDTH, OUTPUT_WIDTH, QUERY_WIDTH};
 use crate::dense::Weights;
 use crate::dense_product::{prepare, DenseProducts, Rows, Shape, MOST_ROWS};
 use crate::embedding::{Embedding, ROW_BYTES};
-use crate::expert_step::{Chain, ExpertStep, Finished, Matrices, Mechanism, Operands, Options, Pass};
-use crate::expert_store::{Counters, ExpertFiles, Reading, Recent, Slots};
+use crate::expert_step::{Chain, ExpertStep, Finished, Guesses, Matrices, Mechanism, Operands, Options, Pass, ReadAhead, Trace};
+use crate::expert_store::{AheadCounters, Counters, ExpertFiles, Reading, Recent, Slots, STAGE_BYTES};
+use crate::memory::EXPERT_BYTES;
 use crate::gguf::Tensor;
 use crate::metal::{Command, Device, Times, View};
 use crate::ngram::kernels::{Kernels as NgramKernels, State as NgramState, Tensors as NgramTensors};
@@ -34,12 +35,16 @@ pub struct Settings {
     /// every size of a pass. The number of rows then no longer chooses the
     /// arithmetic, which checks for equal results need. It is slower.
     pub registers: bool,
+    /// What the routes of `experts` can guess limits the rules of [`Engine::read_ahead`].
     pub experts: Options,
+    /// Experts read ahead that can wait for their blocks at once. [`Engine::load`]
+    /// takes their memory from the slots of the store.
+    pub ahead: usize,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { keep: 20, captures: DRAFT_BLOCKS.to_vec(), registers: false, experts: Options::default() }
+        Self { keep: 20, captures: DRAFT_BLOCKS.to_vec(), registers: false, experts: Options::default(), ahead: 0 }
     }
 }
 
@@ -220,7 +225,7 @@ impl Engine {
     /// # Safety
     /// The weights have the order of the file, and nothing else uses them.
     pub unsafe fn new(
-        device: &Device, weights: &Weights, trunk: &Trunk<'_>, store: Slots, rows: RowStore, settings: Settings,
+        device: &Device, weights: &Weights, trunk: &Trunk<'_>, mut store: Slots, rows: RowStore, settings: Settings,
     ) -> io::Result<Self> {
         if trunk.layers.len() <= NGRAM_BLOCK || settings.captures.iter().any(|&block| block + 1 >= trunk.layers.len()) {
             return Err(invalid("The model has too few blocks for the n-gram rows or the captured blocks".into()));
@@ -237,7 +242,8 @@ impl Engine {
         // SAFETY: the caller's promise, and no tensor is named twice.
         unsafe { prepare(weights, &arranged)? };
         let experts = Options { registers: settings.registers || settings.experts.registers, ..settings.experts.clone() };
-
+        // SAFETY: the store comes from its owner, and no pass of this engine has begun.
+        unsafe { store.reserve(settings.ahead)? };
         Ok(Self {
             kernels: Kernels::new(device, weights, trunk, &settings)?,
             experts: ExpertStep::new(device, &experts)?,
@@ -252,7 +258,8 @@ impl Engine {
     pub fn load(model: Model, tokens: u64, settings: Settings) -> io::Result<Self> {
         let Model { plan, dense, directory, device, .. } = model;
         let trunk = bind(&directory).map_err(io::Error::other)?.trunk;
-        let slots = plan.slots(tokens) as usize;
+        let ahead = (settings.ahead * STAGE_BYTES).div_ceil(EXPERT_BYTES as usize);
+        let slots = (plan.slots(tokens) as usize).saturating_sub(ahead);
         let files = ExpertFiles::open(&directory, &trunk, Reading::default())?;
         let mut store = Slots::new(&device, files, slots, Box::new(Recent::new(slots)))?;
         store.fill()?;
@@ -282,6 +289,7 @@ impl Engine {
     /// session cannot go on.
     pub fn step(&mut self, session: &mut Session, token: u32) -> io::Result<Stepped> {
         let tree = self.tree(session, &[token], &[None])?;
+        self.experts.chances(&[1.0]);
         let Stepped { mut best, total, encode, fetch, groups, times, parts, reads, waits, repeated } = self.pass(session, &tree, true)?;
         session.advance(&tree, &[0]);
         let best = best.pop().expect("a pass has a row");
@@ -371,8 +379,11 @@ impl Engine {
         let plan = Plan { form: *form, settings, session, step: &step, attended: &tree.attended, rows: count, keeps, arrived: &arrived };
 
         let packed = session.ngram.packed.part(0, count * TOKEN_BYTES)?;
+        let gate = store.gate();
         let mut fetch = || {
             let start = Instant::now();
+            // No expert that is only guessed slows these reads.
+            let _closed = gate.close();
             // SAFETY: no command that reads the rows is committed before this ends.
             let fetched = rows.fetch(&tree.windows, unsafe { packed.bytes_mut() });
             fetched.map(|fetched| {
@@ -484,6 +495,26 @@ impl Engine {
         unsafe { self.kernels.work.mixed.read(row * ROW, ROW) }
     }
 
+    /// Reads experts ahead by a rule from the next pass on, or no longer. The
+    /// tokens stay the same.
+    pub fn read_ahead(&mut self, rule: Option<ReadAhead>) -> io::Result<()> {
+        if rule.is_some() && self.settings.ahead == 0 {
+            return Err(invalid("The engine has no rooms for experts that are read ahead".into()));
+        }
+        self.experts.read_ahead(rule)
+    }
+
+    /// The chance of each row of the next pass to stay in the text, for the rules
+    /// of read-ahead that use it.
+    pub fn chances(&mut self, chances: &[f32]) {
+        self.experts.chances(chances);
+    }
+
+    /// See [`ExpertStep::record_guesses`].
+    pub fn record_guesses(&mut self, records: bool) -> Option<Trace> {
+        self.experts.record_guesses(records)
+    }
+
     /// For the commands of `keep`.
     pub fn device(&self) -> &Device {
         &self.device
@@ -495,6 +526,11 @@ impl Engine {
 
     pub fn counters(&self) -> Counters {
         self.store.counters()
+    }
+
+    /// What read-ahead did.
+    pub fn ahead(&self) -> AheadCounters {
+        self.store.ahead()
     }
 
     pub fn experts(&self) -> &ExpertStep {
@@ -605,7 +641,8 @@ impl Kernels {
         let matrix = |tensor| Matrix::new(weights, tensor);
         let (mut recurrent, mut attention) = (0.., 0..);
         let next = |counter: &mut std::ops::RangeFrom<usize>| counter.next().expect("a range without end");
-        let blocks = trunk.layers.iter().map(|layer| Ok(Block {
+        let guesses_next = settings.experts.guesses == Guesses::Both;
+        let blocks = trunk.layers.iter().enumerate().map(|(index, layer)| Ok(Block {
             mixer_mix: MixWeights::new(weights, &layer.mixer_mix)?,
             mixer: match &layer.mixer {
                 Mixer::Recurrent(own) => Mix::Recurrent {
@@ -626,7 +663,10 @@ impl Kernels {
                 },
             },
             expert_mix: MixWeights::new(weights, &layer.expert_mix)?,
-            experts: Matrices::new(weights, &layer.experts)?,
+            experts: match trunk.layers.get(index + 1).filter(|_| guesses_next) {
+                Some(next) => Matrices::new(weights, &layer.experts)?.with_next(weights, &next.experts)?,
+                None => Matrices::new(weights, &layer.experts)?,
+            },
         })).collect::<io::Result<Vec<_>>>()?;
 
         let head = Shape::of(trunk.output);

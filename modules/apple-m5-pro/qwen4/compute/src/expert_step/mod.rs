@@ -1,8 +1,10 @@
 //! The expert step of a block: routing on the device, the wait for a missing
 //! expert, and the two passes. `../expert_step.metal` explains the dispatches.
 
+pub mod ahead;
 pub mod shared;
 
+pub use ahead::{Planner, ReadAhead, Source, Trace};
 pub use shared::{Guess, Guesses};
 
 /// The kernels. They follow the sources of the expert store and of the expert pass.
@@ -24,4 +26,4 @@ mod device;
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 mod probe;
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-pub use device::{Chain, Conversion, Convert, ExpertStep, Finished, Matrices, Operands, Options, Pass};
+pub use device::{Chain, Chaining, Conversion, ExpertStep, Finished, Matrices, Operands, Options, Pass};

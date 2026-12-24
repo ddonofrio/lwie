@@ -19,7 +19,6 @@ use lwie_qwen4_metal::gguf::{self, Directory};
 use std::{error::Error, fs, io, path::Path};
 
 /// What a check can use. The reference gives scalar results that no stage shows.
-#[allow(dead_code)] // No check reads the files yet.
 pub struct Setup<'a> {
     pub device: &'a Device,
     pub directory: &'a Directory,
@@ -47,6 +46,7 @@ const CHECKS: &[(&str, Build)] = &[
     ("expert-step", |setup| expert_step::check(setup, Mechanism::Spin, Guesses::Off)),
     ("expert-guesses", |setup| expert_step::check(setup, Mechanism::Spin, Guesses::Both)),
     ("expert-host-step", |setup| expert_step::check(setup, Mechanism::HostStep, Guesses::Off)),
+    ("ngram", ngram::check),
     ("dense", |setup| dense_product::check(setup, dense_product::Kind::Best)),
     ("dense-registers", |setup| dense_product::check(setup, dense_product::Kind::Registers)),
     ("dense-matrix", |setup| dense_product::check(setup, dense_product::Kind::Matrix)),
@@ -61,7 +61,6 @@ const CHECKS: &[(&str, Build)] = &[
     ("recurrent", |setup| recurrent::check(setup, false)),
     // Reads the products of the row before. This check has to fail.
     ("recurrent-late", |setup| recurrent::check(setup, true)),
-    ("ngram", ngram::check),
     ("output", |setup| output::check(setup, output::Kind::Best)),
     ("output-registers", |setup| output::check(setup, output::Kind::Registers)),
     // The head in the order of the file. This check has to fail.
