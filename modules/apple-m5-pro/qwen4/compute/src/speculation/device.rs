@@ -192,6 +192,10 @@ impl<G: Guesser> Engine for Joined<'_, G> {
         self.guesser.guesses()
     }
 
+    fn chances(&mut self, chances: &[f32]) {
+        self.engine.chances(chances);
+    }
+
     fn verify(&mut self, tokens: &[u32], parents: &[Option<usize>]) -> io::Result<()> {
         self.rows = (tokens.to_vec(), parents.to_vec());
         Ok(())

@@ -274,8 +274,14 @@ impl At<'_> {
 /// Experts that a waiting kernel converts. They count as stored once it has.
 struct Pending {
     ticket: u32,
-    /// Each with its number among the missing experts of the block.
+    /// Each with its place among the experts that the load misses.
     reads: Vec<(usize, Placed)>,
+}
+
+impl Pending {
+    fn experts(&self) -> Vec<Placed> {
+        self.reads.iter().map(|(_, one)| *one).collect()
+    }
 }
 
 /// Where a missing expert is announced.
@@ -791,7 +797,7 @@ impl ExpertStep {
         // SAFETY: as above, and no command runs.
         unsafe {
             if let Some(lost) = self.settle(store, pending) {
-                let lost: Vec<_> = lost.reads.into_iter().map(|(_, one)| one).collect();
+                let lost = lost.experts();
                 store.leave(&lost);
                 store.withdraw(&lost);
                 stalled = true;
@@ -816,8 +822,9 @@ impl ExpertStep {
         let Pending { ticket, reads } = pending?;
         let view = self.freed.whole();
         let freed = view.words();
-        let (done, lost): (Vec<_>, Vec<_>) = reads.into_iter().partition(|(index, _)| freed[*index].load(Ordering::Acquire) == ticket);
-        let done: Vec<_> = done.into_iter().map(|(_, one)| one).collect();
+        let (done, lost): (Vec<_>, Vec<_>) = reads.into_iter()
+            .partition(|(index, _)| freed[*index].load(Ordering::Acquire) == ticket);
+        let done = Pending { ticket, reads: done }.experts();
         store.leave(&done);
         // SAFETY: the caller's promise. The table already has what this writes.
         unsafe { store.name(&done) };
