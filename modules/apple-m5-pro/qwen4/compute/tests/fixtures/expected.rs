@@ -18,6 +18,8 @@ const ROW: usize = WIDTH as usize;
 pub struct Expected<'a> {
     pub reference: Reference<'a>,
     pub run: Run,
+    /// The root mean square that the errors of an output may have.
+    pub limit: f64,
     captures: Vec<usize>,
     scores: Vec<f32>,
     /// For each block, the rows that its router reads.
@@ -46,7 +48,7 @@ impl<'a> Expected<'a> {
             Ok(())
         };
         reference.walk(text, KeyValues::Int8, keep).unwrap();
-        Self { reference, run, captures: captures.to_vec(), scores, inputs }
+        Self { reference, run, limit: LIMIT, captures: captures.to_vec(), scores, inputs }
     }
 
     fn tokens(&self) -> usize {
@@ -85,7 +87,7 @@ impl<'a> Expected<'a> {
         let mut report = Report::default();
         let mut compare = |name: String, blocks, expected: &[f32], found: &[f32]| {
             assert_eq!(expected.len(), found.len(), "{name}");
-            report.compare_rounded(name, LIMIT, &kept(blocks, expected), &kept(blocks, found));
+            report.compare_rounded(name, self.limit, &kept(blocks, expected), &kept(blocks, found));
         };
         for ((block, expected), found) in self.captures.iter().zip(&self.run.captures).zip(found.captures) {
             compare(format!("rows after block {block}"), block + 1, expected, found);

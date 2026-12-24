@@ -6,10 +6,12 @@ mod expected;
 mod small;
 
 use lwie_qwen4_metal::reference::KeyValues;
-use small::{Small, BLOCKS, CAPTURES, VOCABULARY};
+use small::{Small, BLOCKS, VOCABULARY};
 
 /// Some tokens come twice, so that some n-grams and experts do too.
 const TEXT: [u32; 14] = [11, 4095, 11, 4095, 7, 90, 7, 11, 4095, 0, 0, 0, 5, 2048];
+/// The blocks whose rows are captured, in place of those that the draft reads.
+const CAPTURES: [usize; 2] = [0, 2];
 /// The block whose misses lose the pass.
 const LOST_AT: usize = 2;
 
@@ -46,8 +48,8 @@ fn the_small_model_has_rows_of_a_usual_size() {
 mod device {
     use super::*;
     use expected::{Expected, Found};
+    use small::{CAPTURES, SLOTS};
     use lwie_qwen4_metal::dense::Layout;
-    use small::{engine, SLOTS};
     use lwie_qwen4_metal::engine::{state_bytes, Engine, Form, Part, Replay, Session, Settings};
     use lwie_qwen4_metal::expert_step::{Mechanism, Options};
     use lwie_qwen4_metal::expert_store::{STAGED, STAGE_BYTES};
@@ -60,6 +62,10 @@ mod device {
     const CHOICE_LISTS: u64 = 66_560;
     /// The most tokens of the text that may have a swap of two experts. The Linux emulation has 2.
     const SWAPS: usize = 3;
+
+    fn engine(device: &Device, small: &Small, experts: Options) -> Engine {
+        small::engine(device, small, Settings { experts, ..Settings::default() })
+    }
 
     /// What a step gives, for each token of a text.
     #[derive(Default, PartialEq)]
@@ -126,7 +132,7 @@ mod device {
         };
         let device = Device::open().unwrap();
         the_plan_has_room_for_the_buffers(&device, &small);
-        let mut engine = engine(&device, &small, Settings { experts: Options { scratches: BLOCKS, ..Options::default() }, ..Settings::default() });
+        let mut engine = engine(&device, &small, Options { scratches: BLOCKS, ..Options::default() });
         let missing = read_noting(&mut engine, &TEXT);
         assert!(agrees(&missing));
         let reads = engine.counters().read;
@@ -147,7 +153,7 @@ mod device {
         drop(engine);
 
         // With the default options the blocks share a scratch.
-        let mut engine = self::engine(&device, &small, Settings::default());
+        let mut engine = self::engine(&device, &small, Options::default());
         println!("{:?}, {:?}", engine.experts().mechanism(), engine.experts().reason());
         assert!(read(&mut engine, &TEXT) == missing.rows, "blocks that share a scratch differ");
         for (name, form) in [
@@ -176,7 +182,7 @@ mod device {
     /// and the recurrent state must not keep what the lost pass left, also when
     /// rows of earlier tokens wait on the tape.
     fn a_lost_pass_runs_again(device: &Device, small: &Small, first: &Read) {
-        let mut engine = engine(device, small, Settings { experts: Options { loses_at: Some(LOST_AT), ..Options::default() }, ..Settings::default() });
+        let mut engine = engine(device, small, Options { loses_at: Some(LOST_AT), ..Options::default() });
         let Read { rows, repeated, .. } = read_noting(&mut engine, &TEXT);
         assert_eq!(repeated, new_experts(&first.experts[LOST_AT]));
         assert!(rows == first.rows, "a pass that ran again differs");
@@ -184,7 +190,7 @@ mod device {
 
     /// Run first, while the device holds nothing else.
     fn the_plan_has_room_for_the_buffers(device: &Device, small: &Small) {
-        let mut engine = engine(device, small, Settings::default());
+        let mut engine = engine(device, small, Options::default());
         let mut session = engine.session().unwrap();
         engine.step(&mut session, TEXT[0]).unwrap();
         let weights = Layout::new(&small.trunk()).total();
@@ -196,14 +202,13 @@ mod device {
         assert!(held <= planned && held * 20 >= planned * 19, "{held} bytes are not within 5% below {planned}");
     }
 
-    /// 12 dispatches for a recurrent block, 15 for one with attention, and 12 around them.
-    /// One or two of a block's are empty, because the route chooses the form of its passes.
+    /// 11 dispatches for a recurrent block, 14 for one with attention, and 12 around them.
     fn a_step_has_few_dispatches(engine: &mut Engine) {
         engine.form = Form::default();
         let mut session = engine.session().unwrap();
         let stepped = engine.step(&mut session, TEXT[0]).unwrap();
         if engine.experts().mechanism() == Mechanism::Spin {
-            assert_eq!(stepped.times.iter().map(|times| times.dispatches).collect::<Vec<_>>(), [3 * 12 + 15 + 12]);
+            assert_eq!(stepped.times.iter().map(|times| times.dispatches).collect::<Vec<_>>(), [3 * 11 + 14 + 12]);
         }
     }
 
@@ -221,7 +226,7 @@ mod device {
     /// Its own outputs are of no use, so this only holds it to its dispatches.
     fn a_replay_leaves_the_steps_as_they_are(device: &Device, small: &Small, hidden: &[f32]) {
         let options = Options { scratches: 2 * BLOCKS, ..Options::default() };
-        let mut engine = engine(device, small, Settings { experts: options, ..Settings::default() });
+        let mut engine = engine(device, small, options);
         read(&mut engine, &TEXT);
         let (mut session, mut spare) = (engine.session().unwrap(), engine.session().unwrap());
         let whole = Replay { waits: true, passes: true, rest: true };
@@ -235,10 +240,10 @@ mod device {
                 let times = engine.replay(&session, &mut spare, replay).unwrap();
                 (times.dispatches, times.barriers > 0)
             };
-            assert_eq!(count(whole), (63, true));
-            assert_eq!(count(Replay { waits: false, ..whole }), (63, false));
-            assert_eq!(count(Replay { passes: false, ..whole }), (63 - 3 * BLOCKS, true));
-            assert_eq!(count(Replay { rest: false, ..whole }), (3 * BLOCKS, true));
+            assert_eq!(count(whole), (59, true));
+            assert_eq!(count(Replay { waits: false, ..whole }), (59, false));
+            assert_eq!(count(Replay { passes: false, ..whole }), (59 - 2 * BLOCKS, true));
+            assert_eq!(count(Replay { rest: false, ..whole }), (2 * BLOCKS, true));
         }
     }
 
