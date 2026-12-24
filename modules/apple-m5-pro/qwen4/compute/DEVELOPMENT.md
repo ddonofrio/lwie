@@ -9,6 +9,8 @@ cargo test --locked
 
 [The contributor checks](../../../../scripts/README.md) run both on macOS and Linux. [The model tests](tests/qwen4.rs) write the two headers of the supported file and leave the weights as a hole, so each model reports 32 GB and occupies less than one megabyte. Use a temporary folder on a file system with sparse files, such as APFS or ext4. [The fixture](tests/fixtures/qwen4.rs) repeats the tensor table of [issue #46](https://github.com/ddonofrio/lwie/issues/46) on its own, so an error in the binder's table fails the tests. An error in both passes them, and the real file is the check for that.
 
+[The routing tests](tests/routing.rs) use synthetic routes. The misses of adaptive replacement come from [a program that calls Splash's own recycler](tests/fixtures/routing/generate.cpp), and the optimum is compared with a search over every choice in 400 small cases.
+
 ## Check the real file
 
 Pass the first file of the model. The example reads the two headers only.

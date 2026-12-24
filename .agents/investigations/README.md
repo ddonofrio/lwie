@@ -103,3 +103,4 @@ Entries dated before 23 December 2026 were backfilled from the repository at `ea
 | ID | Question | Status | Scope |
 | --- | --- | --- | --- |
 | [QWEN4-13](qwen4-13.md) | Which exact token sequence does the Splash launch feed Qwen4 for a chat request? | Confirmed | Qwen4-35B-A3B UD-IQ4_XS, Splash 1.9.1 |
+| [QWEN4-15](qwen4-15.md) | How concentrated is expert routing, and how many uses miss at a given number of resident experts? | Open | Qwen4-35B-A3B UD-IQ4_XS, offline replay |
