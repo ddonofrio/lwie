@@ -35,6 +35,8 @@ struct Variant {
     /// Threadgroups for each tile of gate and up, and of down.
     var gateUpGroups: Int { inner / 32 * (macros["PIECES"] ?? 1) / simds }
     var downGroups: Int { width / 32 / simds }
+    /// Both products in one dispatch.
+    var chained: Bool { macros["CHAINED"] == 1 }
     /// The largest error, over the root mean square of the scalar result.
     var limit: Double {
         guard bf16 else { return 1e-5 }
@@ -83,6 +85,14 @@ func variants() -> [Variant] {
             }
         }
     }
+    // Both products in one dispatch.
+    let chained = joined.merging(["CHAINED": 1, "PIECES": 4]) { $1 }
+    for (layout, name) in layouts.enumerated() where name != "planes" {
+        for shared in [0, 1] {
+            result.append(Variant(name: "\(name)-walk-chained" + (shared == 1 ? "-shared" : ""), layout: layout,
+                                  macros: chained.merging(["METHOD": 1, "SHARED": shared]) { $1 }))
+        }
+    }
     // One choice changed at a time, on the file's order.
     result += [
         Variant(name: "file-rows-f32", layout: 0, macros: ["METHOD": 0, "HIDDEN_BF16": 0]),
@@ -111,6 +121,7 @@ func variants() -> [Variant] {
     return result
 }
 
+/// `gateUp` holds the whole pass of a chained variant.
 struct Kernels {
     let gateUp: MTLComputePipelineState
     let down: MTLComputePipelineState
@@ -138,6 +149,13 @@ func kernels(_ source: String, _ variant: Variant) throws -> Kernels {
     var macros = variant.macros
     macros["LAYOUT"] = variant.layout
     let library = try library(source, macros)
+    if variant.chained {
+        let whole = try pipeline(library, "lwie_expert_pass")
+        guard whole.maxTotalThreadsPerThreadgroup >= variant.simds * 32 else {
+            throw Failure(details: "The pipeline allows only \(whole.maxTotalThreadsPerThreadgroup) threads")
+        }
+        return Kernels(gateUp: whole, down: whole)
+    }
     let result = Kernels(gateUp: try pipeline(library, "lwie_expert_gate_up"), down: try pipeline(library, "lwie_expert_down"))
     guard min(result.gateUp.maxTotalThreadsPerThreadgroup, result.down.maxTotalThreadsPerThreadgroup) >= variant.simds * 32 else {
         throw Failure(details: "Pipelines allow only \(result.gateUp.maxTotalThreadsPerThreadgroup) and \(result.down.maxTotalThreadsPerThreadgroup) threads")
@@ -271,6 +289,7 @@ struct Inputs {
     let input: MTLBuffer
     let pairs: MTLBuffer
     let hidden: MTLBuffer
+    let states: MTLBuffer  // of chained passes
     let output: MTLBuffer
 }
 
@@ -300,6 +319,27 @@ func run(_ encode: (MTLComputeCommandEncoder) -> Void) throws -> Double {
 func pass(_ kernels: Kernels, _ variant: Variant, _ step: Step, _ inputs: Inputs, _ grouping: Grouping) throws -> Double {
     let store = inputs.stores[variant.layout]!
     let threads = MTLSize(width: variant.simds * 32, height: 1, depth: 1)
+    if variant.chained {
+        let words = 1 + variant.downGroups
+        memset(inputs.states.contents(), 0, step.first[blocks] * words * 4)
+        return try run { encoder in
+            encoder.setComputePipelineState(kernels.gateUp)
+            for (index, item) in [store, inputs.shared, step.tiles, step.routes, inputs.input, inputs.hidden, inputs.pairs,
+                                  inputs.output, inputs.states].enumerated() {
+                encoder.setBuffer(item, offset: 0, index: index)
+            }
+            for block in 0..<blocks {
+                let first = step.first[block]
+                var count = UInt32(step.first[block + 1] - first)
+                encoder.setBuffer(grouping == .sorted ? step.sorted : step.tiles, offset: first * MemoryLayout<Tile>.stride, index: 2)
+                encoder.setBuffer(inputs.states, offset: first * words * 4, index: 8)
+                encoder.setBytes(&count, length: 4, index: 9)
+                encoder.dispatchThreadgroups(MTLSize(width: Int(count) * (variant.gateUpGroups + variant.downGroups), height: 1, depth: 1),
+                                             threadsPerThreadgroup: threads)
+                if grouping != .free { encoder.memoryBarrier(scope: .buffers) }
+            }
+        }
+    }
     return try run { encoder in
         func dispatch(_ gateUp: Bool, _ block: Int) {
             encoder.setComputePipelineState(gateUp ? kernels.gateUp : kernels.down)
@@ -454,7 +494,7 @@ func time(_ source: String, _ inputs: Inputs, _ slots: Int, _ rounds: Int, _ all
         var arms: [Arm] = [Arm(name: "read only") { try readPass(reader, $0, inputs) }]
         for (variant, kernels) in compiled where item.shared == (variant.macros["SHARED"] == 1) {
             arms.append(Arm(name: variant.name) { try pass(kernels, variant, $0, inputs, .all) })
-            let split = ["split4", "split4-shared"].contains { variant.name.hasSuffix($0) }
+            let split = ["split4", "split4-shared", "chained", "chained-shared"].contains { variant.name.hasSuffix($0) }
             if split || ["file-rows", "file-mixed", "nibbles-mixed"].contains(variant.name) {
                 arms.append(Arm(name: variant.name + " sorted") { try pass(kernels, variant, $0, inputs, .sorted) })
             }
@@ -567,6 +607,7 @@ func main() throws {
         // The largest step has 72 routes a block. Hidden rows can be FP32, and
         // the 4-bit product reads up to 15 rows past the last.
         hidden: try buffer((blocks * 72 + 15) * inner * 4),
+        states: try buffer(blocks * 72 * 65 * 4),
         output: try buffer(blocks * 72 * width * 4))
     switch arguments[0] {
     case "check": try check(source, inputs, read(folder, "output.f32"), read(folder, "output-bf16.f32"), slots, all)

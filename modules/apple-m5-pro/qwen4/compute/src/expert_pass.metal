@@ -26,6 +26,7 @@ using namespace mpp::tensor_ops;
 //   HOLD         rows method: up to this many rows keep their inputs in registers
 //   LOCAL_TABLE  1 copies the code pairs to threadgroup memory
 //   HIDDEN_BF16  1 stores hidden rows in BF16, which the matrix units need
+//   CHAINED      1 builds lwie_expert_pass, both products in one dispatch
 //   SHARED       1 also accepts the Q8_0 shared expert, in the file's order
 //   SIMDS        SIMD groups in a threadgroup, 32 outputs each
 #ifndef LAYOUT
@@ -36,6 +37,9 @@ using namespace mpp::tensor_ops;
 #endif
 #ifndef NIBBLE_FROM
 #define NIBBLE_FROM 1
+#endif
+#ifndef CHAINED
+#define CHAINED 0
 #endif
 #ifndef PIECES
 #define PIECES 1
@@ -78,6 +82,16 @@ using namespace mpp::tensor_ops;
 typedef bfloat Hidden;
 #else
 typedef float Hidden;
+#endif
+
+// In a chained pass, other threadgroups of the dispatch write the hidden rows,
+// and down copies them to its own memory before it computes.
+#if CHAINED
+#define HIDDEN_SPACE threadgroup
+typedef device coherent(device) Hidden *HiddenOut;
+#else
+#define HIDDEN_SPACE device
+typedef device Hidden *HiddenOut;
 #endif
 
 #if LOCAL_TABLE
@@ -251,10 +265,19 @@ struct HeldInputs {
     float4 at(uint w) const thread { return float4(v[w]); }
 };
 
-template <typename T>
-struct DeviceInputs {
-    device const T *start;
-    float4 at(uint w) const thread { return float4(((device const vec<T, 4> *)start)[w]); }
+// Inputs that stay in memory: those of gate and up, and the hidden rows.
+struct GateInputs {
+    typedef bfloat Value;
+    device const bfloat *start;
+    bfloat4 stored(uint w) const thread { return ((device const bfloat4 *)start)[w]; }
+    float4 at(uint w) const thread { return float4(stored(w)); }
+};
+
+struct DownInputs {
+    typedef Hidden Value;
+    HIDDEN_SPACE const Hidden *start;
+    vec<Hidden, 4> stored(uint w) const thread { return ((HIDDEN_SPACE const vec<Hidden, 4> *)start)[w]; }
+    float4 at(uint w) const thread { return float4(stored(w)); }
 };
 
 inline float across(float4 v) { return v.x + v.y + v.z + v.w; }
@@ -293,43 +316,45 @@ struct GateRows {
     device const uint *routes;
     uint rows;
     device const bfloat *at(uint r) const thread { return input + routes[min(r, rows - 1)] * WIDTH; }
+    bfloat4 four(uint r, uint x) const thread { return ((device const bfloat4 *)(at(r) + x))[0]; }
 };
 
 struct HiddenRows {
-    device const Hidden *hidden;
+    HIDDEN_SPACE const Hidden *hidden;
     uint rows;
-    device const Hidden *at(uint r) const thread { return hidden + min(r, rows - 1) * INNER; }
+    HIDDEN_SPACE const Hidden *at(uint r) const thread { return hidden + min(r, rows - 1) * INNER; }
+    bfloat4 four(uint r, uint x) const thread { return ((HIDDEN_SPACE const bfloat4 *)(at(r) + x))[0]; }
 };
 
-template <typename T, uint R>
+template <typename Inputs, uint R>
 struct Rows {
-    HeldInputs<T> held[R <= HOLD ? R : 1];
-    DeviceInputs<T> direct[R];
+    HeldInputs<typename Inputs::Value> held[R <= HOLD ? R : 1];
+    Inputs direct[R];
 };
 
-template <typename T, uint R, typename Source>
-inline void take(Source source, uint run, thread Rows<T, R> &rows) {
+template <typename Inputs, uint R, typename Source>
+inline void take(Source source, uint run, thread Rows<Inputs, R> &rows) {
 #pragma unroll
     for (uint r = 0; r < R; ++r) {
         rows.direct[r].start = source.at(r) + run * 64;
         if (R <= HOLD) {
 #pragma unroll
-            for (uint w = 0; w < 16; ++w) rows.held[r <= HOLD - 1 ? r : 0].v[w] = ((device const vec<T, 4> *)rows.direct[r].start)[w];
+            for (uint w = 0; w < 16; ++w) rows.held[r <= HOLD - 1 ? r : 0].v[w] = rows.direct[r].stored(w);
         }
     }
 }
 
-template <uint F, uint R, typename T>
-inline float row_product(thread const Codes &codes, thread const Scales &scales, thread const Rows<T, R> &rows, uint r, float2 sums) {
+template <uint F, uint R, typename Inputs>
+inline float row_product(thread const Codes &codes, thread const Scales &scales, thread const Rows<Inputs, R> &rows, uint r, float2 sums) {
     if (R <= HOLD) return product<F>(codes, scales, rows.held[r], sums);
     return product<F>(codes, scales, rows.direct[r], sums);
 }
 
 template <uint F, uint R>
-inline void gate_up_rows(device const uchar *gate, device const uchar *up, GateRows source, device Hidden *hidden,
+inline void gate_up_rows(device const uchar *gate, device const uchar *up, GateRows source, HiddenOut hidden,
                          uint first, Pairs pairs, uint lane) {
-    Rows<bfloat, R> rows;
-    take<bfloat, R>(source, lane, rows);
+    Rows<GateInputs, R> rows;
+    take<GateInputs, R>(source, lane, rows);
     for (uint c = 0; c < 32 / PIECES; ++c) {
         const Place g = place<F>(gate, INNER, WIDTH, first + c, lane), u = place<F>(up, INNER, WIDTH, first + c, lane);
         const Codes gate_codes = codes<F>(g, pairs), up_codes = codes<F>(u, pairs);
@@ -347,8 +372,8 @@ inline void gate_up_rows(device const uchar *gate, device const uchar *up, GateR
 template <uint F, uint R>
 inline void down_rows(device const uchar *down, HiddenRows source, device float *output, uint first, Pairs pairs, uint lane) {
     const uint run = lane % 8, quarter = lane / 8;
-    Rows<Hidden, R> rows;
-    take<Hidden, R>(source, run, rows);
+    Rows<DownInputs, R> rows;
+    take<DownInputs, R>(source, run, rows);
     float2 sums[R];
 #pragma unroll
     for (uint r = 0; r < R; ++r) sums[r] = F != Q4_K ? float2(0.0f) : R <= HOLD ? input_sums(rows.held[R <= HOLD ? r : 0]) : input_sums(rows.direct[r]);
@@ -369,7 +394,7 @@ inline void down_rows(device const uchar *down, HiddenRows source, device float 
 }
 
 template <uint F, uint R>
-inline void gate_up_walk(device const uchar *gate, device const uchar *up, GateRows source, device Hidden *hidden,
+inline void gate_up_walk(device const uchar *gate, device const uchar *up, GateRows source, HiddenOut hidden,
                          uint n, Pairs pairs) {
     float gate_sum[R], up_sum[R];
     device const bfloat *start[R];
@@ -402,7 +427,7 @@ typedef float2 RowSums[8][INNER / 64];
 inline void hidden_sums(HiddenRows source, threadgroup RowSums &sums, uint lane) {
     for (uint index = lane; index < source.rows * (INNER / 64); index += 32) {
         const uint r = index / (INNER / 64), run = index % (INNER / 64);
-        DeviceInputs<Hidden> x;
+        DownInputs x;
         x.start = source.at(r) + run * 64;
         sums[r][run] = input_sums(x);
     }
@@ -413,7 +438,7 @@ template <uint F, uint R>
 inline void down_walk(device const uchar *down, HiddenRows source, device float *output, uint n, Pairs pairs,
                       threadgroup const RowSums &sums) {
     float sum[R];
-    device const Hidden *start[R];
+    HIDDEN_SPACE const Hidden *start[R];
 #pragma unroll
     for (uint r = 0; r < R; ++r) {
         sum[r] = 0.0f;
@@ -425,7 +450,7 @@ inline void down_walk(device const uchar *down, HiddenRows source, device float 
         const Scales down_scales = scales<F>(d, run);
 #pragma unroll
         for (uint r = 0; r < R; ++r) {
-            DeviceInputs<Hidden> x;
+            DownInputs x;
             x.start = start[r] + run * 64;
             const float2 row_sums = F == Q4_K ? sums[min(r, source.rows - 1)][run] : float2(0.0f);
             sum[r] += product<F>(down_codes, down_scales, x, row_sums);
@@ -469,7 +494,7 @@ struct Header {
 #if PIECES > 1
 // Ends an output of gate and up from the sums of the SIMD groups that share it.
 // Even pieces hold gate and odd ones up, each over its part of the inputs.
-inline void join_pieces(uint rows, device Hidden *hidden, uint first, uint piece, uint lane, threadgroup Exchange *exchange) {
+inline void join_pieces(uint rows, HiddenOut hidden, uint first, uint piece, uint lane, threadgroup Exchange *exchange) {
     threadgroup_barrier(mem_flags::mem_threadgroup);
     const uint row = lane / 4;
     if (row >= rows) return;
@@ -486,7 +511,7 @@ inline void join_pieces(uint rows, device Hidden *hidden, uint first, uint piece
 
 // As `gate_up_walk`, with gate and up in separate SIMD groups.
 template <uint F, uint R>
-inline void gate_up_walk_pieces(device const uchar *gate, device const uchar *up, GateRows source, device Hidden *hidden,
+inline void gate_up_walk_pieces(device const uchar *gate, device const uchar *up, GateRows source, HiddenOut hidden,
                                 uint first, uint piece, Pairs pairs, uint lane, threadgroup Exchange *exchange) {
     device const uchar *matrix = piece % 2 == 0 ? gate : up;
     constexpr uint runs = WIDTH / 64 / (PIECES / 2);
@@ -503,7 +528,7 @@ inline void gate_up_walk_pieces(device const uchar *gate, device const uchar *up
         const Scales run_scales = scales<F>(at, run);
 #pragma unroll
         for (uint r = 0; r < R; ++r) {
-            DeviceInputs<bfloat> x;
+            GateInputs x;
             x.start = start[r] + run * 64;
             sum[r] += product<F>(run_codes, run_scales, x, float2(0.0f));
         }
@@ -598,7 +623,7 @@ inline void set_right(thread Right &right, thread const half4 (&weights)[4]) {
 
 template <typename Left, typename Source>
 inline void set_left(thread Left &left, Source source, uint2 at, uint input) {
-    const bfloat4 low = ((device const bfloat4 *)(source.at(at.y) + input + at.x))[0];
+    const bfloat4 low = source.four(at.y, input + at.x);
 #pragma unroll
     for (uint i = 0; i < 4; ++i) {
         left[ushort(i)] = low[i];
@@ -628,7 +653,7 @@ inline void clear(thread Sums &sums) {
 }
 
 template <uint F>
-inline void gate_up_matrix(device const uchar *gate, device const uchar *up, GateRows source, device Hidden *hidden,
+inline void gate_up_matrix(device const uchar *gate, device const uchar *up, GateRows source, HiddenOut hidden,
                            uint first, Pairs pairs, uint lane, threadgroup GroupScales *staged) {
     matmul2d<MATRIX, execution_simdgroup> op;
     auto left = op.template get_left_input_cooperative_tensor<bfloat, Weight, float>();
@@ -684,7 +709,7 @@ inline void gate_up_matrix(device const uchar *gate, device const uchar *up, Gat
 // One SIMD group multiplies gate and another up. With four pieces, each takes
 // half of the inputs.
 template <uint F>
-inline void gate_up_pieces(device const uchar *gate, device const uchar *up, GateRows source, device Hidden *hidden,
+inline void gate_up_pieces(device const uchar *gate, device const uchar *up, GateRows source, HiddenOut hidden,
                            uint first, uint piece, Pairs pairs, uint lane, threadgroup Exchange *exchange) {
     matmul2d<MATRIX, execution_simdgroup> op;
     auto left = op.template get_left_input_cooperative_tensor<bfloat, Weight, float>();
@@ -780,9 +805,9 @@ struct CodeBytes<uint4b_format> {
 // and their sums are dropped. `sums` holds the sums of each row for a minimum.
 template <typename Code, uint N, uint C, bool MINIMUM, typename Header>
 inline void direct_product(device const uchar *codes, uint group_bytes, int stride, uint inputs, Header header,
-                           device const bfloat *input, uint rows, threadgroup const RowSums *sums,
+                           HIDDEN_SPACE const bfloat *input, uint rows, threadgroup const RowSums *sums,
                            threadgroup GroupScales *staged, uint lane, thread Held &held) {
-    using Left = tensor<device bfloat, extents<int, 32, N>, tensor_inline>;
+    using Left = tensor<HIDDEN_SPACE bfloat, extents<int, 32, N>, tensor_inline>;
     using Right = tensor<device Code, extents<int, 32, C>, tensor_inline>;
     matmul2d<matmul2d_descriptor(N, 32, C, false, true, false, matmul2d_descriptor::mode::multiply), execution_simdgroup> op;
     auto part = op.template get_destination_cooperative_tensor<Left, Right, float>();
@@ -798,7 +823,7 @@ inline void direct_product(device const uchar *codes, uint group_bytes, int stri
         }
     }
     device typename CodeBytes<Code>::type *first = (device typename CodeBytes<Code>::type *)const_cast<device uchar *>(codes);
-    device bfloat *left_rows = const_cast<device bfloat *>(input);
+    HIDDEN_SPACE bfloat *left_rows = const_cast<HIDDEN_SPACE bfloat *>(input);
     for (uint group = 0; group < inputs / 32; ++group) {
         if (group % 8 == 0) stage_scales(header, group / 8, staged[0], lane);
         Left left(left_rows + group * 32, extents<int, 32, N>(), array<int, 2>{1, int(inputs)});
@@ -830,12 +855,15 @@ inline void down_nibbles(device const uchar *down, HiddenRows source, device flo
 #endif
 
 #if DIRECT
+#if CHAINED
+#error "A chained pass keeps its hidden rows in threadgroup memory"
+#endif
 #if PIECES > 1
 #error "Products of 8 rows and 16 columns gave wrong sums on the device"
 #endif
 // The shared expert takes every row of a step, so its rows are consecutive.
 template <uint N>
-inline void shared_gate_up(device const uchar *gate, device const uchar *up, GateRows source, device Hidden *hidden,
+inline void shared_gate_up(device const uchar *gate, device const uchar *up, GateRows source, HiddenOut hidden,
                            uint first, uint lane, threadgroup GroupScales *staged) {
     constexpr uint C = 32 / PIECES, row_bytes = WIDTH / 32 * 34;
     Held gate_held, up_held;
@@ -869,7 +897,7 @@ inline void shared_down(device const uchar *down, HiddenRows source, device floa
 // ---- kernels ----
 
 template <uint F>
-inline void gate_up_tile(device const uchar *gate, device const uchar *up, GateRows source, device Hidden *hidden,
+inline void gate_up_tile(device const uchar *gate, device const uchar *up, GateRows source, HiddenOut hidden,
                          uint simd_group, Pairs pairs, uint lane, threadgroup GroupScales *staged,
                          threadgroup Exchange *exchange) {
     const uint first = simd_group * (32 / PIECES);
@@ -943,28 +971,13 @@ inline void down_tile(device const uchar *down, HiddenRows source, device float 
 #define TAKE_PAIRS const Pairs table = pairs;
 #endif
 
-// The grid is 512 / 32 * PIECES / SIMDS threadgroups for each tile. `routes` names each
-// route's row of `input`.
-kernel void lwie_expert_gate_up(
-    device const uchar *store [[buffer(0)]],
-    device const uchar *shared [[buffer(1)]],
-    device const Tile *tiles [[buffer(2)]],
-    device const uint *routes [[buffer(3)]],
-    device const bfloat *input [[buffer(4)]],
-    device Hidden *hidden [[buffer(5)]],
-    constant half2 *pairs [[buffer(6)]],
-    uint group [[threadgroup_position_in_grid]],
-    uint simd [[simdgroup_index_in_threadgroup]],
-    uint lane [[thread_index_in_simdgroup]]) {
-    constexpr uint each = INNER / 32 * PIECES / SIMDS;
-    const Tile tile = tiles[group / each];
-    const uint simd_group = group % each * SIMDS + simd;
-    TAKE_PAIRS
-    threadgroup GroupScales staged[STAGES ? SIMDS * 2 : 1];
-    threadgroup GroupScales *own = staged + (STAGES ? simd * 2 : 0);
-    threadgroup Exchange exchange[PIECES > 1 ? SIMDS : 1];
-    const GateRows source{input, routes + tile.first_route, tile.rows};
-    device Hidden *rows = hidden + tile.first_route * INNER;
+constant constexpr uint GATE_UP_GROUPS = INNER / 32 * PIECES / SIMDS, DOWN_GROUPS = WIDTH / 32 / SIMDS;
+
+// One threadgroup's part of gate and up of a tile. `rows` holds its hidden rows.
+inline void gate_up_part(device const uchar *store, device const uchar *shared, Tile tile, uint part, GateRows source,
+                         HiddenOut rows, Pairs table, uint simd, uint lane, threadgroup GroupScales *own,
+                         threadgroup Exchange *exchange) {
+    const uint simd_group = part * SIMDS + simd;
 #if SHARED
     if (tile.shared) {
 #if DIRECT
@@ -979,31 +992,17 @@ kernel void lwie_expert_gate_up(
     gate_up_tile<IQ4_XS>(expert, expert + GATE_BYTES, source, rows, simd_group, table, lane, own, exchange);
 }
 
-// The grid is 2,048 / 32 / SIMDS threadgroups for each tile.
-kernel void lwie_expert_down(
-    device const uchar *store [[buffer(0)]],
-    device const uchar *shared [[buffer(1)]],
-    device const Tile *tiles [[buffer(2)]],
-    device const Hidden *hidden [[buffer(3)]],
-    device float *output [[buffer(4)]],
-    uint group [[threadgroup_position_in_grid]],
-    uint simd [[simdgroup_index_in_threadgroup]],
-    uint lane [[thread_index_in_simdgroup]]) {
-    constexpr uint each = WIDTH / 32 / SIMDS;
-    const Tile tile = tiles[group / each];
-    const uint first = (group % each * SIMDS + simd) * 32;
-    threadgroup RowSums sums[SIMDS];
-    threadgroup GroupScales staged[STAGES ? SIMDS : 1];
-    threadgroup GroupScales *own = staged + (STAGES ? simd : 0);
-    const HiddenRows source{hidden + tile.first_route * INNER, tile.rows};
-    device float *rows = output + tile.first_route * WIDTH;
+// One threadgroup's part of down.
+inline void down_part(device const uchar *store, device const uchar *shared, Tile tile, uint part, HiddenRows source,
+                      device float *rows, uint simd, uint lane, threadgroup RowSums &sums, threadgroup GroupScales *own) {
+    const uint first = (part * SIMDS + simd) * 32;
     const Pairs none = nullptr;  // Q4_K and Q8_0 codes are plain integers
 #if SHARED
     if (tile.shared) {
 #if DIRECT
         shared_down<8>(shared + 2 * SHARED_GATE_BYTES, source, rows, first, lane, own);
 #else
-        down_tile<Q8_0>(shared + 2 * SHARED_GATE_BYTES, source, rows, first, none, lane, sums[simd], own);
+        down_tile<Q8_0>(shared + 2 * SHARED_GATE_BYTES, source, rows, first, none, lane, sums, own);
 #endif
         return;
     }
@@ -1016,12 +1015,148 @@ kernel void lwie_expert_down(
         else down_rows<Q4_K, 2>(down, source, rows, first, none, lane);
         return;
     }
-    hidden_sums(source, sums[simd], lane);
-    down_nibbles<NIBBLE_ROWS>(down, source, rows, first, lane, sums[simd], own);
+    hidden_sums(source, sums, lane);
+    down_nibbles<NIBBLE_ROWS>(down, source, rows, first, lane, sums, own);
 #else
-    down_tile<Q4_K>(expert + 2 * GATE_BYTES, source, rows, first, none, lane, sums[simd], own);
+    down_tile<Q4_K>(expert + 2 * GATE_BYTES, source, rows, first, none, lane, sums, own);
 #endif
 }
+
+#if !CHAINED
+// The grid is GATE_UP_GROUPS threadgroups for each tile. `routes` names each
+// route's row of `input`.
+kernel void lwie_expert_gate_up(
+    device const uchar *store [[buffer(0)]],
+    device const uchar *shared [[buffer(1)]],
+    device const Tile *tiles [[buffer(2)]],
+    device const uint *routes [[buffer(3)]],
+    device const bfloat *input [[buffer(4)]],
+    device Hidden *hidden [[buffer(5)]],
+    constant half2 *pairs [[buffer(6)]],
+    uint group [[threadgroup_position_in_grid]],
+    uint simd [[simdgroup_index_in_threadgroup]],
+    uint lane [[thread_index_in_simdgroup]]) {
+    const Tile tile = tiles[group / GATE_UP_GROUPS];
+    TAKE_PAIRS
+    threadgroup GroupScales staged[STAGES ? SIMDS * 2 : 1];
+    threadgroup Exchange exchange[PIECES > 1 ? SIMDS : 1];
+    const GateRows source{input, routes + tile.first_route, tile.rows};
+    gate_up_part(store, shared, tile, group % GATE_UP_GROUPS, source, hidden + tile.first_route * INNER, table, simd, lane,
+                 staged + (STAGES ? simd * 2 : 0), exchange);
+}
+
+// The grid is DOWN_GROUPS threadgroups for each tile.
+kernel void lwie_expert_down(
+    device const uchar *store [[buffer(0)]],
+    device const uchar *shared [[buffer(1)]],
+    device const Tile *tiles [[buffer(2)]],
+    device const Hidden *hidden [[buffer(3)]],
+    device float *output [[buffer(4)]],
+    uint group [[threadgroup_position_in_grid]],
+    uint simd [[simdgroup_index_in_threadgroup]],
+    uint lane [[thread_index_in_simdgroup]]) {
+    const Tile tile = tiles[group / DOWN_GROUPS];
+    threadgroup RowSums sums[SIMDS];
+    threadgroup GroupScales staged[STAGES ? SIMDS : 1];
+    const HiddenRows source{hidden + tile.first_route * INNER, tile.rows};
+    down_part(store, shared, tile, group % DOWN_GROUPS, source, output + tile.first_route * WIDTH, simd, lane, sums[simd],
+              staged + (STAGES ? simd : 0));
+}
+#else
+#if !HIDDEN_BF16 || (!SCALE_FIRST && MATRIX_FROM <= 8)
+#error "A chained pass has no memory for these choices"
+#endif
+
+// What a threadgroup of down keeps. A product of 16 rows also reads the memory
+// after the hidden rows, and its sums are dropped.
+struct DownMemory {
+    Hidden hidden[8 * INNER];
+    GroupScales staged[SIMDS];
+    RowSums sums[SIMDS];
+};
+
+constant constexpr uint READY = 1, LEFT = 2, POLLS = 4096;
+
+// Both products of every tile in one dispatch, so down starts beside the last
+// threadgroups of gate and up. The idea is Splash's. The grid is GATE_UP_GROUPS
+// threadgroups for each tile, and then DOWN_GROUPS for each. `states` starts at
+// zero and holds, for each tile, the parts of gate and up that ended and then a
+// mark for each part of down. A part of down polls its mark a bounded number of
+// times. If it is not READY, the part leaves its work to the threadgroup that
+// ends gate and up, which sees LEFT when it sets the mark.
+kernel void lwie_expert_pass(
+    device const uchar *store [[buffer(0)]],
+    device const uchar *shared [[buffer(1)]],
+    device const Tile *tiles [[buffer(2)]],
+    device const uint *routes [[buffer(3)]],
+    device const bfloat *input [[buffer(4)]],
+    device coherent(device) Hidden *hidden [[buffer(5)]],
+    constant half2 *pairs [[buffer(6)]],
+    device float *output [[buffer(7)]],
+    device atomic_uint *states [[buffer(8)]],
+    constant uint &count [[buffer(9)]],
+    uint group [[threadgroup_position_in_grid]],
+    uint simd [[simdgroup_index_in_threadgroup]],
+    uint lane [[thread_index_in_simdgroup]]) {
+    const bool begins = group < count * GATE_UP_GROUPS;
+    const uint index = begins ? group / GATE_UP_GROUPS : (group - count * GATE_UP_GROUPS) / DOWN_GROUPS;
+    const Tile tile = tiles[index];
+    device atomic_uint *state = states + index * (1 + DOWN_GROUPS);
+    const HiddenOut stored = hidden + tile.first_route * INNER;
+    const uint thread_index = simd * 32 + lane;
+    threadgroup DownMemory memory;
+    threadgroup uint marks[DOWN_GROUPS];
+    uint part = (group - count * GATE_UP_GROUPS) % DOWN_GROUPS, end = part + 1;
+    threadgroup Exchange exchange[PIECES > 1 ? SIMDS : 1];
+#if LOCAL_TABLE
+    threadgroup half2 local_pairs[256];
+#endif
+    if (begins) {
+#if LOCAL_TABLE
+        for (uint i = thread_index; i < 256; i += SIMDS * 32) local_pairs[i] = pairs[i];
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+        const Pairs table = local_pairs;
+#else
+        const Pairs table = pairs;
+#endif
+        const GateRows source{input, routes + tile.first_route, tile.rows};
+        gate_up_part(store, shared, tile, group % GATE_UP_GROUPS, source, stored, table, simd, lane, memory.staged, exchange);
+        atomic_thread_fence(mem_flags::mem_device, memory_order_seq_cst, thread_scope_device);
+        threadgroup_barrier(mem_flags::mem_device | mem_flags::mem_threadgroup);
+        if (thread_index == 0) marks[0] = atomic_fetch_add_explicit(state, 1u, memory_order_relaxed);
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+        if (marks[0] != GATE_UP_GROUPS - 1) return;
+        atomic_thread_fence(mem_flags::mem_device, memory_order_seq_cst, thread_scope_device);
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+        if (thread_index < DOWN_GROUPS)
+            marks[thread_index] = atomic_exchange_explicit(state + 1 + thread_index, READY, memory_order_relaxed);
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+        part = 0;
+        end = DOWN_GROUPS;
+    } else {
+        if (thread_index == 0) {
+            uint mark = 0;
+            for (uint poll = 0; poll < POLLS && mark != READY; ++poll)
+                mark = atomic_load_explicit(state + 1 + part, memory_order_relaxed);
+            if (mark != READY) mark = atomic_exchange_explicit(state + 1 + part, LEFT, memory_order_relaxed);
+            marks[part] = mark == READY ? LEFT : 0;  // LEFT: this threadgroup computes the part
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+        if (marks[part] != LEFT) return;
+        atomic_thread_fence(mem_flags::mem_device, memory_order_seq_cst, thread_scope_device);
+    }
+    device coherent(device) const bfloat4 *from = (device coherent(device) const bfloat4 *)stored;
+    for (uint at = thread_index; at < tile.rows * INNER / 4; at += SIMDS * 32)
+        ((threadgroup bfloat4 *)memory.hidden)[at] = from[at];
+    const HiddenRows source{memory.hidden, tile.rows};
+    for (; part < end; ++part) {
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+        if (marks[part] != LEFT) continue;
+        down_part(store, shared, tile, part, source, output + tile.first_route * WIDTH, simd, lane, memory.sums[simd],
+                  memory.staged + simd);
+    }
+}
+#endif
 
 // Rewrites down from the file's order to that of `nibbles` and `tiles`. Expert e
 // comes from slot sources[e] of `source` and goes to slot slots[e] of `store`,
