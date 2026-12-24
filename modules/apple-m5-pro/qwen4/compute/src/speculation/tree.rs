@@ -104,7 +104,8 @@ pub struct Child {
     pub place: Option<usize>,
     /// Set for a token copied from the text. The others are drawn from the draft.
     pub copied: Option<Agreement>,
-    /// The draft's odds of it, before the cut.
+    /// The draft's odds of it: before the cut at temperature 0, else among those
+    /// left to draw.
     pub odds: f64,
     /// The chance that the text goes on with it after its row.
     pub chance: f64,
@@ -235,7 +236,7 @@ impl Node {
         let mut odds = 0.0;
         if let (Some(before), Some(place)) = (self.place, place) {
             odds = guesses.odds(self.level, before, shape)[0][place];
-            chance = chance.max(chances.of(self.level, odds, 1.0));
+            chance = chance.max(chances.of(self.level, 0, odds, 1.0));
         }
         self.children.push(Child { token, place, copied: Some(agreement), odds, chance, cap: 1.0, node: None });
     }
@@ -251,8 +252,9 @@ impl Node {
         }
         self.odds = odds;
         let mut left = odds;
-        for _ in 0..shape.children {
-            if left.iter().sum::<f64>() <= 0.0 {
+        for order in 0..shape.children {
+            let total: f64 = left.iter().sum();
+            if total <= 0.0 {
                 break;
             }
             let place = if shape.temperature == 0.0 {
@@ -260,10 +262,12 @@ impl Node {
             } else {
                 draws.pick(&left)
             };
+            // The odds that the test compares with the target's.
+            let odds = if shape.temperature == 0.0 { whole[place] } else { left[place] / total };
             left[place] = 0.0;
-            let chance = chances.of(self.level, whole[place], cap);
+            let chance = chances.of(self.level, order, odds, cap);
             self.children.push(Child {
-                token: guesses.ids[self.level][place], place: Some(place), copied: None, odds: whole[place], chance, cap, node: None,
+                token: guesses.ids[self.level][place], place: Some(place), copied: None, odds, chance, cap, node: None,
             });
             cap -= chance;
         }
