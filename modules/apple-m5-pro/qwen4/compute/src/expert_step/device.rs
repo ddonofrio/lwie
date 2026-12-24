@@ -64,7 +64,8 @@ pub struct Options {
     /// Whether the choice of the experts and the sum run inside the dispatches
     /// before them.
     pub joined: bool,
-    /// Leaves out the matrix units, so that passes of every size round alike.
+    /// Leaves out the matrix units and takes the same kernels for passes of every
+    /// size, which then have the same bits.
     pub registers: bool,
     /// Blocks that keep their routes apart. More than one serves measurements only.
     pub scratches: usize,
@@ -323,7 +324,7 @@ impl Kernels {
         let (libraries, chained) = std::thread::scope(|scope| {
             let chained = (options.chaining != Chaining::Never)
                 .then(|| scope.spawn(move || compile(device, system, options, MOST_ROWS, true)));
-            let libraries = CLASSES.map(|rows| scope.spawn(move || compile(device, system, options, rows, false)))
+            let libraries = CLASSES.map(|rows| scope.spawn(move || compile(device, system, options, if options.registers { MOST_ROWS } else { rows }, false)))
                 .into_iter().map(|one| one.join().expect("compilation does not panic")).collect::<io::Result<Vec<_>>>();
             io::Result::Ok((libraries?, chained.map(|one| one.join().expect("compilation does not panic")).transpose()?))
         })?;
