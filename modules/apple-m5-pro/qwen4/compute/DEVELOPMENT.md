@@ -234,7 +234,7 @@ cargo run --release --locked --example plain_step -- MODEL-00001-of-00002.gguf r
 
 `score --chunks` writes the same folder as `score`, so [the fidelity protocol](../../../../benchmarks/qwen4-fidelity.md) can compare the two routes. `prompt` prints a line for each prompt and arm. `span` goes from the first command to the end of the last, `busy` is the part of it with a command, and `waiting` is the time in which the host had nothing to encode until experts, routes or n-gram rows came. `GB read` counts experts and n-gram blocks.
 
-`prime` compares how many of the last tokens leave their experts in the store. Every arm goes on over the text itself, so all of them run the same tokens.
+`prime` compares how many of the last tokens leave their experts in the store. `64-apart` reads them after the prompt instead of taking them from the pass. Every arm goes on over the text itself, so all of them run the same tokens.
 
 The arm `steps` of `prompt` reads the prompt by plain steps, and `no-borrow` leaves the store its slots. The second is for short prompts, because its memory has to fit beside the plan.
 

@@ -1090,7 +1090,7 @@ impl Pass<'_> {
                 let _ = links.freed.send(commands.split_off(first));
                 break;
             }
-            let claims = last && self.tail.is_some() && block + 1 < blocks;
+            let claims = last && self.options.hand_over && self.tail.is_some() && block + 1 < blocks;
             if ahead {
                 if claims {
                     let start = Instant::now();

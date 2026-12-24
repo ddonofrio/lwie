@@ -24,7 +24,7 @@ const LIMIT: f64 = 2e-2;
 const MARGIN: f32 = 0.02;
 /// Chunks of 64 rows in groups of two, so a prompt has three and two groups.
 const OPTIONS: Options =
-    Options { width: 64, group: 2, sets: 4, rooms: 2, ahead_from: 100, borrow: false, window: 100, prime: 0 };
+    Options { width: 64, group: 2, sets: 4, rooms: 2, ahead_from: 100, borrow: false, window: 100, prime: 0, hand_over: true };
 
 fn text() -> Vec<u32> {
     // Some n-grams come twice.
@@ -256,14 +256,15 @@ fn the_experts_of_the_last_rows_stay_without_another_read() {
             (left, read, own.counters().read - before)
         })
     };
-    for ahead_from in [100, 1000] {
-        let options = Options { ahead_from, ..OPTIONS };
-        let (without, with) = (run(options), run(Options { prime: 12, ..options }));
+    let without = run(OPTIONS);
+    // The last 60 rows use more experts than the store has slots.
+    for (prime, ahead_from) in [(12, 100), (12, 1000), (60, 100)] {
+        let with = run(Options { prime, ahead_from, ..OPTIONS });
         for ((left, _, reads), (own, read, own_reads)) in without.iter().zip(&with) {
-            println!("ahead from {ahead_from} rows: {} experts stay, {} of them read apart, then {own_reads} reads against {reads}",
+            println!("{prime} rows, ahead from {ahead_from}: {} experts stay, {} of them read apart, then {own_reads} reads against {reads}",
                 read.primed, read.primed_apart);
-            assert!(read.primed > 2 * read.primed_apart && own_reads < reads);
             assert!(own.hidden == left.hidden && own.captures == left.captures && own.state == left.state);
+            assert!(prime > 12 || read.primed > 2 * read.primed_apart && own_reads < reads);
         }
     }
 }
