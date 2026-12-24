@@ -5,6 +5,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include <string.h>
+#include <time.h>
 
 typedef struct {
     const void *buffer;
@@ -232,6 +233,11 @@ bool lwie_qwen4_wait(const void *raw_command, double *start, double *end, char *
         write_text(error, capacity, command.error.localizedDescription);
         return false;
     }
+}
+
+// Seconds on the clock of the times above, which does not run while the machine sleeps.
+double lwie_qwen4_now(void) {
+    return clock_gettime_nsec_np(CLOCK_UPTIME_RAW) * 1e-9;
 }
 
 // Zero when the system does not answer.

@@ -9,7 +9,10 @@
 //!     --temperature T  1, the launch's, by default. 0 takes the best token.
 //!     --seed N         That of the first visit, a fresh one by default. Each visit adds
 //!                      one. It does not make a run repeatable: that takes an `r` arm.
-//!     --arms LIST      CUTxCHILDREN, with an `r` behind for `repeatable`. `1x4` by default.
+//!     --arms LIST      CUTxCHILDREN, `1x4` by default. Letters behind it add: `r` for
+//!                      `repeatable`, `w` for a pass of 16 rows where the tree has
+//!                      them, `p` for a profile of the cycles.
+//!     --replays N      Cycles that a profile runs again, 128 by default.
 //!     --visits N       Visits of each arm to a prompt, in the order ABBA. 1 by default.
 //!     --slots N        Expert slots in place of the plan's.
 //!     --image-reserve B  Bytes left for the image model, in place of the plan's.
@@ -20,6 +23,8 @@
 //!                      units. A reply at temperature 0 then has to equal plain steps.
 //!     --check          Compares each reply at temperature 0 with plain steps.
 
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+mod profile;
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 mod run;
 

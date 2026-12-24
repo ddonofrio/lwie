@@ -6,7 +6,7 @@ use crate::decode::IQ4_VALUES;
 use crate::dense::Weights;
 use crate::dense_product::{row_class, MOST_ROWS};
 use crate::expert_store::{Place, Placed, Slots, SLOTS_SOURCE, STAGED, STAGE_BYTES};
-use crate::metal::{Buffer, Command, Device, Event, Library, Pipeline, Running, Times, View, HARDWARE};
+use crate::metal::{now, Buffer, Command, Device, Event, Library, Pipeline, Running, Times, View, HARDWARE};
 use crate::qwen4::{Experts, EXPERT_WIDTH, STREAMS, WIDTH};
 use crate::routing::store::Load;
 use crate::routing::{BLOCKS, EXPERTS, USED};
@@ -139,9 +139,16 @@ pub struct Chain {
     steps: Vec<(usize, u32)>,
     reads: usize,
     waits: usize,
+    /// When the host served each block that missed an expert, once asked for.
+    served: Option<Vec<(f64, f64)>>,
 }
 
 impl Chain {
+    /// Has the chain note when the host serves missing experts.
+    pub fn note(&mut self) {
+        self.served = Some(Vec::new());
+    }
+
     /// Where the caller encodes the rest of the pass.
     pub fn command(&mut self) -> &mut Command {
         &mut self.command
@@ -162,6 +169,9 @@ pub struct Finished {
     /// Experts read, and the blocks that waited for them.
     pub reads: usize,
     pub waits: usize,
+    /// After `Chain::note`, from when the host saw the route of each of these
+    /// blocks to when its experts were there, on the clock of `times`.
+    pub served: Vec<(f64, f64)>,
     /// Whether an expert came too late. The caller then runs the pass again with
     /// `Mechanism::HostStep`. Every other kernel of the chain has run, on wrong
     /// rows, so what they wrote is wrong too: the caller starts from the state
@@ -392,7 +402,7 @@ impl ExpertStep {
                 unsafe { scratch.step.whole().bytes_mut().fill(0) };
             }
         }
-        Ok(Chain { command: self.device.command()?, running: Vec::new(), pass, mechanism, steps: Vec::new(), reads: 0, waits: 0 })
+        Ok(Chain { command: self.device.command()?, running: Vec::new(), pass, mechanism, steps: Vec::new(), reads: 0, waits: 0, served: None })
     }
 
     fn scratch(&self, block: usize) -> &Scratch {
@@ -555,6 +565,7 @@ impl ExpertStep {
         until(route, || (self.routed.value() >= ticket.into()).then_some(()));
         let record = Record::read(self.record(block).words(), ticket)
             .ok_or_else(|| io::Error::other(format!("The device did not route block {block}")))?;
+        let began = chain.served.is_some().then(now);
         // SAFETY: the caller's promise.
         let change = unsafe { store.begin(&Self::load(chain.pass, block, &record), &record.uses) };
         if change.reads.len() != record.missing {
@@ -585,6 +596,9 @@ impl ExpertStep {
         }
         // SAFETY: the next command converts them, and every reader comes after it.
         unsafe { store.publish(&change.reads) };
+        if let (Some(served), Some(began)) = (&mut chain.served, began) {
+            served.push((began, now()));
+        }
         Ok(true)
     }
 
@@ -594,17 +608,17 @@ impl ExpertStep {
     /// # Safety
     /// As for `encode`.
     pub unsafe fn finish(&mut self, chain: Chain, store: &mut Slots) -> io::Result<Finished> {
-        let Chain { command, mut running, pass, mechanism, steps, mut reads, mut waits } = chain;
+        let Chain { command, mut running, pass, mechanism, steps, mut reads, mut waits, mut served } = chain;
         running.push(command.commit());
         let mut pending = None;
         let mut stalled = false;
-        let mut served = Ok(());
+        let mut outcome = Ok(());
         if mechanism == Mechanism::Spin {
             for (block, ticket) in steps {
                 let last = running.last().expect("the last command is there");
                 let record = self.record(block);
                 let Some(record) = until(last, || Record::read(record.words(), ticket)) else {
-                    served = Err(io::Error::other(format!("The device did not route block {block}")));
+                    outcome = Err(io::Error::other(format!("The device did not route block {block}")));
                     break;
                 };
                 // The kernels of the block before have ended.
@@ -616,10 +630,14 @@ impl ExpertStep {
                 }
                 reads += record.missing;
                 waits += usize::from(record.missing > 0);
+                let began = (record.missing > 0 && served.is_some()).then(now);
                 // SAFETY: the caller's promise. The device waits for this load.
-                served = unsafe { self.serve(store, last, Self::load(pass, block, &record), &record, ticket, &mut pending) };
-                if served.is_err() {
+                outcome = unsafe { self.serve(store, last, Self::load(pass, block, &record), &record, ticket, &mut pending) };
+                if outcome.is_err() {
                     break;
+                }
+                if let (Some(served), Some(began)) = (&mut served, began) {
+                    served.push((began, now()));
                 }
             }
         }
@@ -634,9 +652,9 @@ impl ExpertStep {
         }
         // An error of the device explains one of the wait.
         let times = times.into_iter().collect::<io::Result<_>>()?;
-        served?;
+        outcome?;
         self.unfinished = stalled;
-        Ok(Finished { times, reads, waits, stalled })
+        Ok(Finished { times, reads, waits, served: served.unwrap_or_default(), stalled })
     }
 
     /// Counts the experts that the device has converted as stored, and returns

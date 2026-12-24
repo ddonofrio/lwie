@@ -12,6 +12,7 @@ mod cycle;
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 mod device;
 mod pace;
+mod record;
 mod tree;
 
 pub use chances::{Chances, Label};
@@ -19,6 +20,7 @@ pub use cycle::{Engine, Generation, Guesses, Reply};
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 pub use device::{read_prompt, DFlash, Guesser, Joined, Nothing, Spent};
 pub use pace::{Costs, Pace, SIZES};
+pub use record::{Cycle, Doing, Recorder, Span};
 pub use tree::{accept, Child, Kept, Lattice, Node, Shape, Tree};
 
 use std::io;
