@@ -320,14 +320,6 @@ mod device {
         }
     }
 
-    /// The attention in registers. Only its outputs may add in another order.
-    /// `Choice` takes it from here too, because a row has equal bits in both only
-    /// while both compile it in the same math.
-    pub(super) fn in_registers(device: &Device, macros: &[(&str, i64)], threads: usize) -> io::Result<Pipeline> {
-        let library = if macros.contains(&("PRECISE", 1)) { Device::safe_library } else { Device::library };
-        library(device, SOURCE, macros)?.pipeline("lwie_attention", threads)
-    }
-
     /// Rows times parts that the sums of a history's parts have room for.
     const PARTED: usize = 64;
     /// The most parts of a history.
@@ -420,6 +412,8 @@ mod device {
         store: Pipeline,
         /// For groups of one and of two query heads.
         attend: [Pipeline; 2],
+        /// The same over the blocks that `Choice` lists.
+        chosen: [Pipeline; 2],
         /// Only where the GPU has the matrix units.
         units: Option<Units>,
         form: Option<Form>,
@@ -434,11 +428,17 @@ mod device {
         /// With the macros that the source lists. Without `SIMDS`, the attention takes
         /// the largest group that the GPU can run: 32 SIMD groups on an M5 Pro, fewer
         /// where a thread has fewer registers. A given `SIMDS` is the only one tried.
+        /// The attention to every token and the one to chosen blocks take the same size,
+        /// because the size changes the order of the sums and so the bits of a row.
         pub fn compile(device: &Device, macros: &[(&str, i64)]) -> io::Result<Self> {
             let value = |name| macros.iter().find(|(known, _)| *known == name).map(|(_, value)| *value);
-            let attend = in_largest_groups("SIMDS", macros, |macros, threads| {
-                let heads = |count| in_registers(device, &[macros, &[("QUERIES", count)]].concat(), threads);
-                Ok([heads(1)?, heads(2)?])
+            // Only the outputs of `attend` and `chosen` may add in another order.
+            let library = if value("PRECISE") == Some(1) { Device::safe_library } else { Device::library };
+            let [attend, chosen] = in_largest_groups("SIMDS", macros, |macros, threads| {
+                let build = |heads, chosen| {
+                    library(device, SOURCE, &[macros, &[("QUERIES", heads), ("CHOSEN", chosen)]].concat())?.pipeline("lwie_attention", threads)
+                };
+                Ok([[build(1, 0)?, build(2, 0)?], [build(1, 1)?, build(2, 1)?]])
             })?;
             let exact = device.safe_library(SOURCE, macros)?;
             // The matrix units read values in pages.
@@ -460,6 +460,7 @@ mod device {
             Ok(Self {
                 store: exact.pipeline("lwie_attention_store", 32)?,
                 attend,
+                chosen,
                 units,
                 form: None,
                 keep: exact.pipeline("lwie_attention_keep", 32)?,
@@ -472,16 +473,6 @@ mod device {
         pub fn always(self, form: Form) -> Self {
             assert!(matches!(form, Form::Registers { .. }) || self.units.is_some(), "This GPU has no matrix units");
             Self { form: Some(form), ..self }
-        }
-
-        /// Attends in the matrix units to the blocks of `lists`, if that is the form of
-        /// the pass, and says whether it did.
-        pub(super) fn attend_chosen(&self, command: &mut Command, step: &Step<'_>, lists: &View, output: &View) -> bool {
-            let (Form::Units { parts }, Some(units)) = (self.choose(step.rows), &self.units) else {
-                return false;
-            };
-            units.attend(command, step, Some(lists), output, parts);
-            true
         }
 
         /// The form of a pass. A GPU without the matrix units takes registers. `store`
@@ -523,21 +514,29 @@ mod device {
         /// `output` takes `OUTPUT_WIDTH` values for each row. A form with parts has a
         /// barrier inside.
         pub fn attend(&self, command: &mut Command, step: &Step<'_>, output: &View) {
+            assert!(step.rows.longest() <= ATTENDED, "A row that sees {} tokens has to choose among them", step.rows.longest());
+            self.attend_to(command, step, None, output);
+        }
+
+        /// Attends to the blocks of `lists`, or to every token without them.
+        pub(super) fn attend_to(&self, command: &mut Command, step: &Step<'_>, lists: Option<&View>, output: &View) {
             let Step { cache, block, rows, products, queries } = *step;
             let count = rows.count();
-            assert!(rows.longest() <= ATTENDED, "A row that sees {} tokens has to choose among them", rows.longest());
             assert!(queries.length().min(output.length()) >= count * OUTPUT_WIDTH * FLOAT);
             assert!(products.queries.length() >= count * QUERY_WIDTH * FLOAT);
-            let extent = cache.extents[0].whole();
             let heads = match (self.choose(rows), &self.units) {
-                (Form::Units { parts }, Some(units)) => return units.attend(command, step, None, output, parts),
+                (Form::Units { parts }, Some(units)) => return units.attend(command, step, lists, output, parts),
                 (Form::Registers { heads }, _) => heads,
                 _ => unreachable!("The units were asked of a GPU that has none"),
             };
-            command.dispatch(
-                &self.attend[heads - 1], &[&extent, queries, products.queries, output], &constants(block, rows),
-                count * HEADS as usize / heads,
-            );
+            let (constants, groups) = (constants(block, rows), count * HEADS as usize / heads);
+            if let Some(lists) = lists {
+                let views = [&cache.addresses.whole(), queries, products.queries, output, lists];
+                command.dispatch(&self.chosen[heads - 1], &views, &constants, groups);
+            } else {
+                let views = [&cache.extents[0].whole(), queries, products.queries, output];
+                command.dispatch(&self.attend[heads - 1], &views, &constants, groups);
+            }
         }
 
         /// Makes `last` and its ancestors committed tokens in every block. The other
