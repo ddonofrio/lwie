@@ -36,7 +36,8 @@
 - 2026-12-24 · First turn on the Mac mini. Every stored code of the ten blocks is right. The largest error of the output passed 1e-5 (7.6e-5 at 2,040 tokens), and each further row cost far more than in Splash. The absolute times were wrong, because they included the end of the read before each command.
 - 2026-12-24 · Second turn, with a form in the matrix units and rows in f64. One row takes 0.25 ms at 1,000 tokens, under the 0.28 of the prediction. Two heads in a group do win at many rows, 1.56 ms against 2.62 at 16, but the matrix units take 0.35. They also win at one row from about 1,100 tokens.
 - 2026-12-24 · The error was the reference's own. Over 2,040 tokens the kernel is two to five times closer to f64 than the f32 reference, without a lean to one side. A defect was looked for because the error grew with the text: safe math and the exact exponential give the same errors.
+- 2026-12-25 · The sweep of eleven histories ran twice and moves the limits of `Form::new`. One row takes registers up to 950 tokens and not 1,024. Two, 3 and 4 rows take them up to 790, 340 and 300, not 512 and 128. Twelve rows take 4 parts and not 2. The gain at the lengths that change is 0.002 to 0.04 ms a pass. [The table](../../modules/apple-m5-pro/qwen4/attention.md#where-the-forms-cross) has the differences.
 
 ## Next step
 
-Time the lengths between the three histories, to place the boundaries of the forms.
+None for the short form. [QWEN4-44](qwen4-44.md) covers the lengths past 2,051 tokens.
