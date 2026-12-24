@@ -170,15 +170,23 @@ bool lwie_qwen4_begin(const void *queue, const void **command, const void **enco
     }
 }
 
+// The number of groups comes from `groups`, or without a buffer there is its offset.
 void lwie_qwen4_dispatch(const void *raw_encoder, const void *pipeline, const Binding *bindings, size_t count,
-                         const uint8_t *constants, size_t length, size_t groups, size_t threads) {
+                         const uint8_t *constants, size_t length, Binding groups, size_t threads) {
     id<MTLComputeCommandEncoder> encoder = (__bridge id<MTLComputeCommandEncoder>)raw_encoder;
     [encoder setComputePipelineState:(__bridge id<MTLComputePipelineState>)pipeline];
     for (size_t i = 0; i < count; ++i) {
         [encoder setBuffer:(__bridge id<MTLBuffer>)bindings[i].buffer offset:bindings[i].offset atIndex:i];
     }
     if (length) [encoder setBytes:constants length:length atIndex:count];
-    [encoder dispatchThreadgroups:MTLSizeMake(groups, 1, 1) threadsPerThreadgroup:MTLSizeMake(threads, 1, 1)];
+    MTLSize size = MTLSizeMake(threads, 1, 1);
+    if (groups.buffer) {
+        [encoder dispatchThreadgroupsWithIndirectBuffer:(__bridge id<MTLBuffer>)groups.buffer
+                                   indirectBufferOffset:groups.offset
+                                  threadsPerThreadgroup:size];
+    } else {
+        [encoder dispatchThreadgroups:MTLSizeMake(groups.offset, 1, 1) threadsPerThreadgroup:size];
+    }
 }
 
 // Makes the dispatches that follow find the buffer through its address.
@@ -199,6 +207,26 @@ void lwie_qwen4_commit(const void *command) {
     @autoreleasepool {
         [(__bridge id<MTLCommandBuffer>)command commit];
     }
+}
+
+// Whether the command has ended, with or without an error.
+bool lwie_qwen4_ended(const void *command) {
+    return ((__bridge id<MTLCommandBuffer>)command).status >= MTLCommandBufferStatusCompleted;
+}
+
+const void *lwie_qwen4_event(const void *device) {
+    @autoreleasepool {
+        return (__bridge_retained const void *)[(__bridge id<MTLDevice>)device newSharedEvent];
+    }
+}
+
+uint64_t lwie_qwen4_event_value(const void *event) {
+    return ((__bridge id<MTLSharedEvent>)event).signaledValue;
+}
+
+// After the encoder has ended and before the commit.
+void lwie_qwen4_signal(const void *command, const void *event, uint64_t value) {
+    [(__bridge id<MTLCommandBuffer>)command encodeSignalEvent:(__bridge id<MTLSharedEvent>)event value:value];
 }
 
 bool lwie_qwen4_wait(const void *raw_command, double *start, double *end, char *error, size_t capacity) {
