@@ -122,7 +122,7 @@ impl Choice {
             (BF16, 2048, 128) => [lanes(8, 32).spread(), lanes(8, 32).spread(), units(32, 32).spread(), units(32, 32).spread(), units(16, 16).spread()],
             (Q8_0, 8192, 256) => [lanes(8, 64).spread(), lanes(32, 64).spread(), lanes(16, 64).spread(), units(32, 32).spread(), units(16, 16).spread()],
             (Q8_0, 256, 8192) => [lanes(4, 4).spread(), lanes(4, 1).ahead(3), units(4, 4), units(4, 4), units(4, 4)],
-            (Q6_K, 2048, 248_320) => [lanes(8, 16).spread().ahead(2), lanes(8, 16).spread().ahead(2), units(4, 4).spread(), units(4, 2).spread(), units(4, 2).spread()],
+            (Q6_K, 2048, 248_320) => [lanes(8, 16).spread().ahead(2), lanes(8, 16).spread().ahead(2), units(4, 4).spread(), units(4, 4), units(4, 4)],
             // No other matrix has a timing: few outputs take many parts.
             (_, inputs, outputs) => {
                 let few = outputs <= 512;
