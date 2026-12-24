@@ -12,7 +12,9 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 /// Takes the room of an expert once its bytes are there, or none if its read
 /// failed. It runs on the thread that ended the read, or on the one that asks.
-/// It must not call the [`Ahead`] that it came from.
+/// It must not call the [`Ahead`] that it came from, and it holds back every other
+/// call meanwhile. That is short, except where it converts an expert, and only
+/// `Conversion::Host` does. A pass with it reads nothing ahead.
 pub type Answer = Box<dyn FnOnce(Option<usize>) + Send>;
 
 /// What the guesses did since the rooms were made.
@@ -99,6 +101,8 @@ impl Ahead {
     ///
     /// # Safety
     /// `memory` starts on a page and has every room, and only these rooms use it.
+    /// One thread makes the calls of `guess` and [`ask`](Self::ask). An `ask` in
+    /// the middle of a `guess` would not find the read that it has to hurry.
     pub unsafe fn guess(&self, files: &ExpertFiles, key: u32, memory: *mut u8, owner: Box<dyn Send + Sync>) {
         let mut all = lock(&self.0);
         if let Some(room) = all.of(key) {

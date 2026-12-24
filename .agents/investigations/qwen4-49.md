@@ -36,7 +36,8 @@
    - each of them with `likely`, which weighs a row by the chance that its token stays
    - thresholds on the weight, `least=0.05`, `0.1`, `0.2` and `0.4` for `next-block`, and `0.5`, `0.8` and `1.5` for `same-block`
    - thresholds on the recent misses, `misses=2`, `4` and `8`
-3. **The choice.** A rule that avoids fewer than one missing expert in ten on every prompt is not timed. Of the others, the rule of each source with the most right guesses for its bytes is timed, and the plain rule of that source beside it.
+   The record says how many experts a rule could serve. The slots that its rooms take add misses, about one slot for each room. The records with 8,866 and 8,265 slots give the misses that a lost slot adds, and the gain of a rule is counted after that loss.
+3. **The choice.** A rule that avoids fewer than one missing expert in ten on every prompt, after the loss of its rooms, is not timed. Of the others, the rule of each source with the most right guesses for its bytes is timed, and the plain rule of that source beside it.
 4. **The time**, each an ABBA comparison with a repeated arm for the noise:
    - without read-ahead against `next-block`
    - without read-ahead against `same-block`
@@ -44,6 +45,7 @@
    - the better one with the threshold on misses that the count favors
    - the better one with 6,614 slots
    - no rooms against rooms without guesses, in processes that alternate
+   Each arm also gives what guesses cost the needed reads: the mean time of a needed read, which is `read_time` over the experts in `bytes`, with and without guesses, and the share of used guesses that were late.
 5. An arm wins when it is faster on the median of the four prompts and slower on none beyond the noise.
 
 ## History
