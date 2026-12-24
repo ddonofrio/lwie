@@ -33,15 +33,6 @@ Rows start at a multiple of 16 bytes, and a view can hold more than the product 
 | Output mix, down and up | Q8_0 | 8,192 to 256, 256 to 8,192 | 1 each |
 | Head | Q6_K | 2,048 to 248,320 | 1 |
 
-## The mixes
-
-[`StreamMixes`](compute/src/stream_mix.rs) runs a mix in two dispatches, [designed in issue #80](https://github.com/ddonofrio/lwie/issues/80) and not measured yet either ([QWEN4-32](../../../.agents/investigations/qwen4-32.md)).
-
-1. `encode_down` reads the four streams of each row. It leaves the low-rank rows, the stream weights and the scale of each stream in a `Scratch`.
-2. `encode_up` reads the scratch and the same streams, and writes the mixed row of 2,048 values.
-
-The second waits for the first, so put a barrier between them. The product that ends the block takes the stream weights with `encode_add`. All mixes of a pass can share one scratch, because the add runs before the next mix. The output mix writes no weights.
-
 ## Times
 
 M5 Pro, GPU time, medians of 12 rounds. Each family is every matrix of that shape in a pass, and each cell gives milliseconds and GB/s. In `free` the products run at once. In `chain` each waits for the one before. *Read* is the rate, at one row, of a kernel that only reads the same bytes. The stated bandwidth is 307 GB/s.
@@ -72,7 +63,7 @@ M5 Pro, GPU time, medians of 12 rounds. Each family is every matrix of that shap
 | BF16 2,048 to 128 | chain | 0.043 · 120 | 0.050 · 105 | 0.060 · 87 | 0.061 · 86 | 0.068 · 77 | 137 |
 | Q8_0 8,192 to 256 | alone | 0.011 · 198 | 0.014 · 154 | 0.019 · 117 | 0.019 · 118 | 0.025 · 88 | 232 |
 | Q8_0 256 to 8,192 | alone | 0.010 · 218 | 0.012 · 180 | 0.014 · 160 | 0.014 · 162 | 0.016 · 143 | 232 |
-| Q6_K 2,048 to 248,320 | alone | 1.603 · 260 | 1.628 · 256 | 1.843 · 226 | 1.895 · 220 | 2.011 · 207 | 302 |
+| Q6_K 2,048 to 248,320 | alone | 1.603 · 260 | 1.628 · 256 | 1.843 · 226 | 1.953 · 214 | 2.159 · 193 | 302 |
 
 Sums over the pass, in milliseconds. The bound reads the same bytes once at 307 GB/s. Splash's figures are for one row, from [its profile](splash-profile.md#headroom).
 
@@ -80,8 +71,8 @@ Sums over the pass, in milliseconds. The bound reads the same bytes once at 307 
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | Projections | free | 5.16 | 5.67 | 6.59 | 7.06 | 7.82 | 5.07 | 5.0 | 5.5 |
 | Projections | chain | 6.53 | 7.69 | 9.23 | 9.46 | 10.41 | 5.87 | 5.0 | |
-| Every dense product | free | 6.92 | 7.48 | 8.63 | 9.63 | 10.50 | 6.82 | 6.7 | |
-| Every dense product | chain | 8.48 | 9.72 | 11.59 | 12.34 | 13.54 | 7.75 | 6.7 | |
+| Every dense product | free | 6.92 | 7.48 | 8.63 | 9.26 | 10.21 | 6.82 | 6.7 | |
+| Every dense product | chain | 8.48 | 9.72 | 11.59 | 12.03 | 13.27 | 7.75 | 6.7 | |
 
 Splash's 5.5 ms come from the dispatches of one kernel back to back in a command. The closest order here is `free`. A real pass lies between the two orders: some of its products wait for others and some do not.
 
@@ -98,6 +89,27 @@ Splash's 5.5 ms come from the dispatches of one kernel back to back in a command
 
 The loss column is the median of the differences round by round. A command with the head alone pays about 0.22 ms once, whatever share of the head it computes down to an eighth. After other products the head adds 1.39 to 1.42 ms at one and two rows, free or chained, which is about what reading it takes. The cause of the cost alone is unknown.
 
+**At 4, 8 and 16 rows the place of the head decides its kernel.** Each kernel below ran in 24 rounds in each of two runs, and the cells give both medians. *After a read* is the added time behind a barrier after a read of 64 MB, from the head's own thread ([issue #86](https://github.com/ddonofrio/lwie/issues/86)), and the other columns are whole commands. A kernel is its SIMD groups, its parts and `s` for spread.
+
+| Rows | Kernel | The head alone | After a read | Projections and head, free | Projections and head, chain |
+| ---: | --- | ---: | ---: | ---: | ---: |
+| 4 | 4-4s, in use | 1.839, 1.840 | | 8.23, 8.27 | 10.87, 10.95 |
+| 4 | 4-4 | 1.860, 1.868 | | 8.28, 8.28 | 10.90, 10.99 |
+| 4 | 8-8s | 1.896, 1.900 | | 8.30, 8.33 | 10.93, 11.00 |
+| 4 | 4-2s | 1.854, 1.855 | | 8.75, 8.76 | 11.38, 11.44 |
+| 8 | 8-8s, in use | 1.952, 1.954 | 1.798, 1.793 | 8.83, 9.00 | 11.21, 11.22 |
+| 8 | 4-4s | 1.885, 1.893 | 2.109, 2.139 | 8.75, 8.95 | 11.55, 11.52 |
+| 8 | 4-4 | 1.921, 1.925 | 1.782, 1.767 | 8.81, 8.99 | 11.56, 11.56 |
+| 8 | 4-2s | 1.896, 1.896 | 2.275, 2.276 | 9.25, 9.37 | 11.63, 11.69 |
+| 16 | 8-8s, in use | 2.158, 2.193 | 2.022, 2.021 | 9.72, 10.01 | 12.40, 12.37 |
+| 16 | 4-4s | 2.018, 2.039 | 2.328, 2.348 | 9.59, 9.91 | 12.33, 12.34 |
+| 16 | 4-4 | 2.060, 2.093 | 1.914, 1.917 | 9.62, 9.97 | 12.69, 12.65 |
+| 16 | 4-2s | 2.013, 2.036 | 2.371, 2.361 | 10.03, 10.19 | 12.70, 12.81 |
+
+In a pass the head waits for the output mix, so the two columns with a wait count most. At 8 and 16 rows 8-8s is the only kernel that is fast in both. It costs up to 0.14 ms where the head runs alone, which the engine should not do. The other kernels fall into two groups of times about 0.35 ms apart from one visit to the next, whose cause is unknown.
+
+With 4-2s, the first choice, every dense product took 9.63 and 10.50 ms at 8 and 16 rows at once, and 12.34 and 13.54 in a chain. The tables above have the times with 8-8s.
+
 ### Open
 
 - **Rates below 85% of the best family's, at one row and free (256 of 301 GB/s):** Q8_0 2,048 to 64, BF16 2,048 to 128 and the two output mixes. They take 0.06 ms together, and even reading them alone stays below that rate. The head alone, at 260, is just above it.
@@ -107,6 +119,17 @@ The loss column is the median of the differences round by round. A command with 
 - Q8_0 4,096 to 2,048 at two rows uses the kernel that is 3% faster in a chain and 10% slower at once with others.
 
 The [screen](dense-products-screen.md) has the fastest arm of every kind, and the [journal](../../../.agents/investigations/qwen4-31.md) what each idea gave.
+
+## The mixes
+
+[`StreamMixes`](compute/src/stream_mix.rs) runs a mix in two dispatches, [designed in issue #80](https://github.com/ddonofrio/lwie/issues/80) and not measured yet ([QWEN4-32](../../../.agents/investigations/qwen4-32.md)).
+
+1. `encode_down` reads the four streams of each row. It leaves the low-rank rows, the stream weights and the scale of each stream in a `Scratch`.
+2. `encode_up` reads the scratch and the same streams, and writes the mixed row of 2,048 values.
+
+The second waits for the first, so put a barrier between them. The product that ends the block takes the stream weights with `encode_add`. All mixes of a pass can share one scratch, because the add runs before the next mix. The output mix writes no weights.
+
+`Half::choice` starts from the fastest choices of the products alone, as far as the 32 KiB that the threads of a group share allow, because the sums of the squares need some of it. `encode_up` can store the mixed row in BF16, for the products after it that round their rows anyway. No choice of the module does so yet.
 
 ## Correctness
 

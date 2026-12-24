@@ -1,5 +1,5 @@
 use super::{Check, Setup};
-use lwie_qwen4_metal::check::{difference, largest_share, Report};
+use lwie_qwen4_metal::check::{best_share, difference, largest_share, Report};
 use lwie_qwen4_metal::dense_product::{matrices, prepare, row_class, Choice, Kernel, Rows, Shape, MOST_ROWS};
 use lwie_qwen4_metal::gguf::Tensor;
 use lwie_qwen4_metal::qwen4::{Mix, Mixer, WIDTH};
@@ -14,7 +14,9 @@ const EXACT: f64 = 1e-5;
 /// The root mean square of the errors when the rows round to BF16.
 const ROUNDED: f64 = 5e-3;
 /// The most that rounding a row to BF16 and a weight to FP16 changes one term.
-/// The error of a sum is within this part of the sizes of its terms.
+/// The error of a sum is within this part of the sizes of its terms. It leaves out
+/// the additions in f32. At most 512 follow one another, 8,192 inputs by 16, and each
+/// moves a sum by 2^-24 of the sizes, so together they stay under 1% of this.
 const TERM: f64 = 1.0 / 256.0 + 1.0 / 2048.0;
 
 #[derive(Clone, Copy, PartialEq)]
@@ -55,10 +57,15 @@ struct Place {
     kernel: f64,
 }
 
+/// The tokens whose scores the head has to put first.
+const BEST: usize = 20;
+
 struct Products {
     kind: Kind,
     kernels: HashMap<(Choice, Shape, usize), Kernel>,
     worst: BTreeMap<(String, usize), Worst>,
+    /// The scores of the head whose first tokens differ most, for each size of a pass.
+    scores: BTreeMap<usize, (f64, Vec<f32>, Vec<f32>)>,
 }
 
 pub fn check(setup: &Setup<'_>, kind: Kind) -> io::Result<Box<dyn Check>> {
@@ -66,7 +73,7 @@ pub fn check(setup: &Setup<'_>, kind: Kind) -> io::Result<Box<dyn Check>> {
         // SAFETY: no command uses the weights yet.
         unsafe { prepare(setup.weights, &matrices(&setup.model.trunk))? };
     }
-    Ok(Box::new(Products { kind, kernels: HashMap::new(), worst: BTreeMap::new() }))
+    Ok(Box::new(Products { kind, kernels: HashMap::new(), worst: BTreeMap::new(), scores: BTreeMap::new() }))
 }
 
 impl Products {
@@ -110,6 +117,12 @@ impl Products {
             let mut expected = exact[..rows * shape.outputs].to_vec();
             let mut bounds: Vec<f32> = terms[..rows * shape.outputs].iter().map(|terms| (terms * TERM) as f32).collect();
             by_row(&mut expected, &mut found, &mut bounds, shape.outputs);
+            if tensor.name == setup.model.trunk.output.name {
+                let share = best_share(shape.outputs, BEST, &expected, &found);
+                if self.scores.get(&rows).is_none_or(|(worst, ..)| share > *worst) {
+                    self.scores.insert(rows, (share, expected.clone(), found.clone()));
+                }
+            }
             let (error, rounded) = (difference(&expected, &found), choice.matrix || choice.rounded);
             let error = if rounded {
                 (error.mean / ROUNDED).max(largest_share(&expected, &found, &bounds))
@@ -243,6 +256,10 @@ impl Check for Products {
             Stage::OutputMix { streams, hidden } => {
                 self.mix(setup, &trunk.output_mix, streams)?;
                 self.product(setup, trunk.output, last_rows(hidden, width))?;
+                let scores = setup.model.trunk.output.dimensions[1] as usize;
+                for (rows, (_, expected, found)) in std::mem::take(&mut self.scores) {
+                    report.compare_best(format!("first {BEST} tokens x{rows}"), scores, BEST, &expected, &found);
+                }
                 println!("# Largest errors: matrix, rows, row, output, value, sum of term sizes, error of the scalar product, of the kernel");
                 for ((name, rows), worst) in std::mem::take(&mut self.worst) {
                     let Place { tensor, row, output, value, terms, scalar, kernel } = worst.place;

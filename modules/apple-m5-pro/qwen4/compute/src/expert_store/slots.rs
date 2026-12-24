@@ -82,6 +82,8 @@ pub struct Served {
 pub struct Filled {
     pub experts: usize,
     pub total: Duration,
+    /// On the device, beside the reads of the next experts.
+    pub convert: Duration,
 }
 
 /// The routed experts in device memory, in the `tiles` layout.
@@ -168,11 +170,12 @@ impl Slots {
         let [first, second] = rooms;
         let rooms = [first?, second?];
         // While the device converts one room, the threads fill the other.
+        let mut convert = Duration::ZERO;
         let mut converting: [Option<(Running, &[Placed])>; 2] = [None, None];
         for (turn, part) in placed.chunks(FILL_STAGED).enumerate() {
             let at = turn % 2;
             if let Some((running, earlier)) = converting[at].take() {
-                running.wait()?;
+                convert += running.wait()?.length();
                 // SAFETY: no command reads the table before the first fill ends.
                 unsafe { self.name(earlier) };
             }
@@ -183,11 +186,11 @@ impl Slots {
             converting[at] = Some((command.commit(), part));
         }
         for (running, part) in converting.into_iter().flatten() {
-            running.wait()?;
+            convert += running.wait()?.length();
             // SAFETY: as above.
             unsafe { self.name(part) };
         }
-        Ok(Filled { experts: placed.len(), total: start.elapsed() })
+        Ok(Filled { experts: placed.len(), total: start.elapsed(), convert })
     }
 
     /// Brings every expert that a block uses into the store, and returns when
@@ -210,8 +213,7 @@ impl Slots {
             served.each.extend(each);
             let mut command = self.device.command()?;
             self.encode(&mut command, part, &self.staging)?;
-            let times = command.commit().wait()?;
-            served.convert += Duration::from_secs_f64((times.end - times.start).max(0.0));
+            served.convert += command.commit().wait()?.length();
             // SAFETY: the caller's promise.
             unsafe { self.name(part) };
         }
