@@ -287,7 +287,7 @@ fn the_supported_machine_gets_the_largest_groups() {
 #[test]
 fn a_choice_of_every_token_has_the_bits_of_the_whole_history() {
     for (macros, heads) in [
-        (&[][..], 1), (&[], 2), (&[("SIMDS", 16), ("COUNTERS", 16)], 1), (&[("RUN", 4), ("COUNTERS", 8)], 1),
+        (&[][..], 1), (&[], 2), (&[("SIMDS", 16), ("COUNTERS", 16)], 1), (&[("COUNTERS", 8)], 1),
     ] {
         let mut bench = Bench::new(macros);
         bench.kernels = bench.kernels.always(Form::Registers { heads });
@@ -308,12 +308,10 @@ fn a_row_of_a_tree_has_the_bits_of_plain_steps_past_the_budget() {
     for form in [Form::Registers { heads: 1 }, Form::Units { parts: 4 }] {
         let mut bench = Bench::new(&[]);
         let units = form != Form::Registers { heads: 1 };
-        if units {
-            if bench.device.name() != HARDWARE {
-                return;
-            }
-            bench.kernels = bench.kernels.always(form);
+        if units && bench.device.name() != HARDWARE {
+            return;
         }
+        bench.kernels = bench.kernels.always(form);
         // The rows reach the 513th block, and the second extent.
         for start in [2046_u32, 4091] {
             let (rows, read) = (Rows::new(start, &TREE), Vec::from_iter(9000_u64..9012));
