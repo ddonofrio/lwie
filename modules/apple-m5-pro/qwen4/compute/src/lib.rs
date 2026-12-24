@@ -1,11 +1,23 @@
-//! Qwen4-35B-A3B on Apple M5 Pro: the file reader, the binder, the scalar
-//! decoders, the scalar reference, the replay of expert routes and the bounds on
-//! the output head. No kernel exists yet.
+//! Qwen4-35B-A3B on Apple M5 Pro.
+//!
+//! Every machine builds the file reader, the binder, the scalar decoders and
+//! reference, the memory plan, and the offline studies of routing and of the
+//! output head. The device layer and what runs on it build on Apple silicon only.
 
+pub mod check;
 pub mod decode;
+pub mod dense;
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+pub mod embedding;
 pub mod expert;
+pub mod files;
 pub mod gguf;
 pub mod head;
+pub mod memory;
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+pub mod metal;
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+pub mod model;
 pub mod qwen4;
 pub mod reference;
 pub mod routing;

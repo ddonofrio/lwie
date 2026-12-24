@@ -1,0 +1,474 @@
+//! The device, its memory, compiled kernels and commands.
+//!
+//! Every buffer is shared with the host, and its device keeps it resident until
+//! the last view of it drops. Host threads may allocate, write and commit at once.
+//!
+//! Commands of one device run in the order of their commits, and a command that
+//! uses what an earlier one writes waits for it. So several commands can be
+//! committed in a row, as a chain, before the host waits for the last.
+//!
+//! Metal decides that by whole buffers, not by views. Two commands that touch
+//! different views of one buffer wait for each other when either writes, so
+//! memory that two commands should use at the same time belongs in two buffers.
+
+use std::ffi::{c_char, c_void, CStr};
+use std::marker::PhantomData;
+use std::sync::{Arc, Mutex};
+use std::{io, mem, ptr, slice};
+
+/// The only device that this module supports.
+pub const HARDWARE: &str = "Apple M5 Pro";
+
+/// The most bytes that a dispatch passes as constants.
+const MAX_CONSTANTS: usize = 4096;
+/// The most views that a dispatch binds. Metal has 31 places, and constants take one.
+const MAX_VIEWS: usize = 30;
+const MESSAGE: usize = 4096;
+
+type Raw = *const c_void;
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct Binding {
+    buffer: Raw,
+    offset: usize,
+}
+
+unsafe extern "C" {
+    fn lwie_qwen4_device() -> Raw;
+    fn lwie_qwen4_queue(device: Raw) -> Raw;
+    fn lwie_qwen4_name(device: Raw, name: *mut c_char, capacity: usize);
+    fn lwie_qwen4_allocated(device: Raw) -> u64;
+    fn lwie_qwen4_largest_buffer(device: Raw) -> usize;
+    fn lwie_qwen4_residency(device: Raw, queue: Raw) -> Raw;
+    fn lwie_qwen4_residency_add(set: Raw, buffer: Raw);
+    fn lwie_qwen4_residency_remove(set: Raw, buffer: Raw);
+    fn lwie_qwen4_buffer(device: Raw, length: usize) -> Raw;
+    fn lwie_qwen4_contents(buffer: Raw) -> *mut u8;
+    fn lwie_qwen4_library(
+        device: Raw, source: *const u8, length: usize,
+        names: *const *const u8, lengths: *const usize, values: *const i64, count: usize, safe: bool,
+        error: *mut c_char, capacity: usize,
+    ) -> Raw;
+    fn lwie_qwen4_pipeline(
+        device: Raw, library: Raw, name: *const u8, length: usize, threads: usize,
+        error: *mut c_char, capacity: usize,
+    ) -> Raw;
+    fn lwie_qwen4_begin(queue: Raw, command: *mut Raw, encoder: *mut Raw) -> bool;
+    fn lwie_qwen4_dispatch(
+        encoder: Raw, pipeline: Raw, bindings: *const Binding, count: usize,
+        constants: *const u8, length: usize, groups: usize, threads: usize,
+    );
+    fn lwie_qwen4_barrier(encoder: Raw);
+    fn lwie_qwen4_end(encoder: Raw);
+    fn lwie_qwen4_commit(command: Raw);
+    fn lwie_qwen4_wait(command: Raw, start: *mut f64, end: *mut f64, error: *mut c_char, capacity: usize) -> bool;
+    fn lwie_qwen4_footprint() -> u64;
+    fn lwie_qwen4_release(object: Raw);
+}
+
+/// Bytes that the process holds, as the system counts them for its memory limit.
+pub fn footprint() -> io::Result<u64> {
+    // SAFETY: the call reads the counters of this process.
+    match unsafe { lwie_qwen4_footprint() } {
+        0 => Err(io::Error::other("The system does not report the footprint of the process")),
+        bytes => Ok(bytes),
+    }
+}
+
+/// One owned reference to an Objective-C object.
+#[derive(Debug)]
+struct Object(Raw);
+
+// SAFETY: devices, queues, buffers, libraries, pipelines and committed commands
+// may be used and released from any thread. `Residency` guards the set, and an
+// open `Command` stays on its thread.
+unsafe impl Send for Object {}
+// SAFETY: as above.
+unsafe impl Sync for Object {}
+
+impl Object {
+    fn new(raw: Raw, failure: impl FnOnce() -> String) -> io::Result<Self> {
+        if raw.is_null() { Err(io::Error::other(failure())) } else { Ok(Self(raw)) }
+    }
+}
+
+impl Drop for Object {
+    fn drop(&mut self) {
+        // SAFETY: the bridge gave this reference to the one owner.
+        unsafe { lwie_qwen4_release(self.0) }
+    }
+}
+
+/// Space for the message of a failed call.
+struct Message([c_char; MESSAGE]);
+
+impl Message {
+    fn new() -> Self {
+        Self([0; MESSAGE])
+    }
+
+    fn text(&self) -> String {
+        // SAFETY: the bridge ends every message inside the array.
+        unsafe { CStr::from_ptr(self.0.as_ptr()) }.to_string_lossy().into_owned()
+    }
+}
+
+#[derive(Debug)]
+struct Opened {
+    /// The buffers that stay resident, or none before macOS 15.
+    residency: Mutex<Option<Object>>,
+    queue: Object,
+    device: Object,
+}
+
+/// The device with its one queue. Clones share both.
+#[derive(Debug, Clone)]
+pub struct Device(Arc<Opened>);
+
+impl Device {
+    pub fn open() -> io::Result<Self> {
+        // SAFETY: each call returns an owned object or null, and takes live objects.
+        unsafe {
+            let device = Object::new(lwie_qwen4_device(), || "This machine has no Metal device".into())?;
+            let queue = Object::new(lwie_qwen4_queue(device.0), || "Metal gave no command queue".into())?;
+            let set = lwie_qwen4_residency(device.0, queue.0);
+            let residency = Mutex::new((!set.is_null()).then_some(Object(set)));
+            Ok(Self(Arc::new(Opened { residency, queue, device })))
+        }
+    }
+
+    pub fn name(&self) -> String {
+        let mut name = Message::new();
+        // SAFETY: the array takes the name and its end.
+        unsafe { lwie_qwen4_name(self.0.device.0, name.0.as_mut_ptr(), MESSAGE) };
+        name.text()
+    }
+
+    /// Bytes of the device's memory that this process has allocated.
+    pub fn allocated(&self) -> u64 {
+        // SAFETY: the device is live.
+        unsafe { lwie_qwen4_allocated(self.0.device.0) }
+    }
+
+    /// A buffer of zeros.
+    pub fn buffer(&self, length: usize) -> io::Result<Buffer> {
+        // SAFETY: the device is live.
+        let largest = unsafe { lwie_qwen4_largest_buffer(self.0.device.0) };
+        let failure = || format!("Metal could not allocate {length} bytes. A buffer holds at most {largest}");
+        if length == 0 {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "A buffer needs at least one byte"));
+        }
+        // SAFETY: the device is live, and the new buffer owns its contents.
+        let (object, contents) = unsafe {
+            let object = Object::new(lwie_qwen4_buffer(self.0.device.0, length), failure)?;
+            let contents = lwie_qwen4_contents(object.0);
+            (object, contents)
+        };
+        if contents.is_null() {
+            return Err(io::Error::other(failure()));
+        }
+        self.0.with_residency(|set| {
+            // SAFETY: both objects are live, and the lock is held.
+            unsafe { lwie_qwen4_residency_add(set, object.0) }
+        });
+        Ok(Buffer(Arc::new(Allocation { object, contents, length, device: self.0.clone() })))
+    }
+
+    /// A buffer that holds `values`.
+    pub fn buffer_of<T: Plain>(&self, values: &[T]) -> io::Result<Buffer> {
+        let buffer = self.buffer(mem::size_of_val(values))?;
+        // SAFETY: nothing else has the new buffer.
+        unsafe { buffer.whole().write(0, values) };
+        Ok(buffer)
+    }
+
+    /// Compiles Metal source with integer macros, in Metal's fast math: the
+    /// compiler may reorder sums, so two kernels can round the same formula apart.
+    pub fn library(&self, source: &str, macros: &[(&str, i64)]) -> io::Result<Library> {
+        self.compile(source, macros, false)
+    }
+
+    /// `library` in safe math: operations keep the order of the source. A kernel
+    /// that has to give the bits of another one needs this. Metal may still fuse
+    /// a product with its sum, which `#pragma METAL fp contract(off)` prevents.
+    pub fn safe_library(&self, source: &str, macros: &[(&str, i64)]) -> io::Result<Library> {
+        self.compile(source, macros, true)
+    }
+
+    fn compile(&self, source: &str, macros: &[(&str, i64)], safe: bool) -> io::Result<Library> {
+        let names: Vec<_> = macros.iter().map(|(name, _)| name.as_ptr()).collect();
+        let lengths: Vec<_> = macros.iter().map(|(name, _)| name.len()).collect();
+        let values: Vec<_> = macros.iter().map(|(_, value)| *value).collect();
+        let mut error = Message::new();
+        // SAFETY: the arrays have `macros.len()` items and outlive the call.
+        let raw = unsafe {
+            lwie_qwen4_library(
+                self.0.device.0, source.as_ptr(), source.len(),
+                names.as_ptr(), lengths.as_ptr(), values.as_ptr(), macros.len(), safe,
+                error.0.as_mut_ptr(), MESSAGE,
+            )
+        };
+        let object = Object::new(raw, || format!("Metal source does not compile: {}", error.text()))?;
+        Ok(Library { object, device: self.0.clone() })
+    }
+
+    pub fn command(&self) -> io::Result<Command> {
+        let (mut command, mut encoder) = (ptr::null(), ptr::null());
+        // SAFETY: the queue is live. On success both places hold owned objects.
+        if !unsafe { lwie_qwen4_begin(self.0.queue.0, &mut command, &mut encoder) } {
+            return Err(io::Error::other("Metal gave no command"));
+        }
+        Ok(Command {
+            encoder: Encoder(Object(encoder)), command: Object(command), device: self.0.clone(), thread: PhantomData,
+        })
+    }
+}
+
+impl Opened {
+    fn with_residency(&self, change: impl FnOnce(Raw)) {
+        let set = self.residency.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(set) = &*set {
+            change(set.0);
+        }
+    }
+}
+
+/// Values that have the same bytes in Rust and in a kernel.
+///
+/// # Safety
+/// The type has no padding, and every pattern of its bytes is a value.
+pub unsafe trait Plain: Copy + 'static {}
+
+macro_rules! plain {
+    ($($type:ty),*) => {
+        // SAFETY: numbers have no padding and no invalid pattern.
+        $(unsafe impl Plain for $type {})*
+    };
+}
+plain!(u8, i8, u16, i16, u32, i32, u64, i64, f32);
+
+#[derive(Debug)]
+struct Allocation {
+    object: Object,
+    contents: *mut u8,
+    length: usize,
+    device: Arc<Opened>,
+}
+
+// SAFETY: `contents` belongs to `object`. Every access through it is unsafe and
+// states who else may use the bytes.
+unsafe impl Send for Allocation {}
+// SAFETY: as above.
+unsafe impl Sync for Allocation {}
+
+impl Drop for Allocation {
+    fn drop(&mut self) {
+        self.device.with_residency(|set| {
+            // SAFETY: both objects are live, and the lock is held. A running
+            // command holds its own reference to the buffer.
+            unsafe { lwie_qwen4_residency_remove(set, self.object.0) }
+        });
+    }
+}
+
+/// Memory that the host and the device share. Clones are the same memory, which
+/// goes back to the system with the last clone or view.
+#[derive(Debug, Clone)]
+pub struct Buffer(Arc<Allocation>);
+
+impl Buffer {
+    pub fn length(&self) -> usize {
+        self.0.length
+    }
+
+    pub fn whole(&self) -> View {
+        View { buffer: self.clone(), offset: 0, length: self.0.length }
+    }
+
+    pub fn view(&self, offset: usize, length: usize) -> io::Result<View> {
+        self.whole().part(offset, length)
+    }
+}
+
+/// A span of a buffer. A dispatch binds views.
+#[derive(Debug, Clone)]
+pub struct View {
+    buffer: Buffer,
+    offset: usize,
+    length: usize,
+}
+
+impl View {
+    pub fn length(&self) -> usize {
+        self.length
+    }
+
+    /// A span inside this one.
+    pub fn part(&self, offset: usize, length: usize) -> io::Result<Self> {
+        if length == 0 || offset.checked_add(length).is_none_or(|end| end > self.length) {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, format!(
+                "{length} bytes from byte {offset} are not in a view of {} bytes", self.length
+            )));
+        }
+        Ok(Self { buffer: self.buffer.clone(), offset: self.offset + offset, length })
+    }
+
+    fn contents(&self) -> *mut u8 {
+        // SAFETY: `part` keeps the offset inside the allocation.
+        unsafe { self.buffer.0.contents.add(self.offset) }
+    }
+
+    /// # Safety
+    /// While the result lives, no command and no other reference uses these bytes.
+    #[allow(clippy::mut_from_ref)]
+    pub unsafe fn bytes_mut(&self) -> &mut [u8] {
+        // SAFETY: the span is inside the allocation, and the caller has it alone.
+        unsafe { slice::from_raw_parts_mut(self.contents(), self.length) }
+    }
+
+    /// Writes `values` from the place of value `first` on. Panics past the end.
+    ///
+    /// # Safety
+    /// No command and no other thread uses the written bytes during the call.
+    pub unsafe fn write<T: Plain>(&self, first: usize, values: &[T]) {
+        let start = self.span::<T>(first, values.len());
+        // SAFETY: `span` checked the range, and `Plain` allows a copy by bytes.
+        unsafe { ptr::copy_nonoverlapping(values.as_ptr().cast(), self.contents().add(start), mem::size_of_val(values)) }
+    }
+
+    /// Reads `count` values from value `first` on. Panics past the end.
+    ///
+    /// # Safety
+    /// No command and no other thread writes the bytes during the call.
+    pub unsafe fn read<T: Plain>(&self, first: usize, count: usize) -> Vec<T> {
+        let start = self.span::<T>(first, count);
+        let mut values = Vec::<T>::with_capacity(count);
+        // SAFETY: `span` checked the range, the vector has room for it, and any
+        // bytes are a value of a `Plain` type.
+        unsafe {
+            ptr::copy_nonoverlapping(self.contents().add(start), values.as_mut_ptr().cast::<u8>(), count * size_of::<T>());
+            values.set_len(count);
+        }
+        values
+    }
+
+    /// The first byte of `count` values.
+    fn span<T>(&self, first: usize, count: usize) -> usize {
+        let inside = first.checked_add(count).and_then(|end| end.checked_mul(size_of::<T>()))
+            .is_some_and(|end| end <= self.length);
+        assert!(inside, "{count} values from value {first} are not in a view of {} bytes", self.length);
+        first * size_of::<T>()
+    }
+}
+
+#[derive(Debug)]
+pub struct Library {
+    object: Object,
+    device: Arc<Opened>,
+}
+
+impl Library {
+    /// A kernel that runs in groups of `threads`, 32 to a SIMD group.
+    pub fn pipeline(&self, name: &str, threads: usize) -> io::Result<Pipeline> {
+        let mut error = Message::new();
+        // SAFETY: both objects are live, and the name and the message outlive the call.
+        let raw = unsafe {
+            lwie_qwen4_pipeline(
+                self.device.device.0, self.object.0, name.as_ptr(), name.len(), threads,
+                error.0.as_mut_ptr(), MESSAGE,
+            )
+        };
+        Ok(Pipeline { object: Object::new(raw, || format!("Kernel {name}: {}", error.text()))?, threads })
+    }
+}
+
+#[derive(Debug)]
+pub struct Pipeline {
+    object: Object,
+    threads: usize,
+}
+
+/// An encoder has to end before it goes away.
+#[derive(Debug)]
+struct Encoder(Object);
+
+impl Drop for Encoder {
+    fn drop(&mut self) {
+        // SAFETY: the encoder is live and has not ended.
+        unsafe { lwie_qwen4_end(self.0.0) }
+    }
+}
+
+/// Dispatches that go to the device together. Without a barrier between them
+/// they may run at the same time. A command that is dropped does not run.
+#[derive(Debug)]
+pub struct Command {
+    encoder: Encoder,
+    command: Object,
+    device: Arc<Opened>,
+    /// An encoder belongs to one thread at a time.
+    thread: PhantomData<Raw>,
+}
+
+impl Command {
+    /// Runs `groups` groups of the kernel. The views take the kernel's buffer
+    /// places from 0 on, and `constants` the place after them if there are any.
+    /// Panics on more views or constants than Metal takes.
+    pub fn dispatch<T: Plain>(&mut self, pipeline: &Pipeline, views: &[&View], constants: &[T], groups: usize) {
+        let length = mem::size_of_val(constants);
+        assert!(views.len() <= MAX_VIEWS && length <= MAX_CONSTANTS && groups > 0, "Metal does not take this dispatch");
+        let mut bindings = [Binding { buffer: ptr::null(), offset: 0 }; MAX_VIEWS];
+        for (binding, view) in bindings.iter_mut().zip(views) {
+            *binding = Binding { buffer: view.buffer.0.object.0, offset: view.offset };
+        }
+        // SAFETY: every object is live and each offset is inside its buffer. The
+        // command keeps its own references, and Metal copies the constants.
+        unsafe {
+            lwie_qwen4_dispatch(
+                self.encoder.0.0, pipeline.object.0, bindings.as_ptr(), views.len(),
+                constants.as_ptr().cast(), length, groups, pipeline.threads,
+            );
+        }
+    }
+
+    /// Everything after this waits for everything before it.
+    pub fn barrier(&mut self) {
+        // SAFETY: the encoder is live.
+        unsafe { lwie_qwen4_barrier(self.encoder.0.0) }
+    }
+
+    pub fn commit(self) -> Running {
+        let Self { encoder, command, device, .. } = self;
+        drop(encoder);
+        // SAFETY: the encoder has ended, and this is the only commit.
+        unsafe { lwie_qwen4_commit(command.0) };
+        Running { command, _device: device }
+    }
+}
+
+/// When a command ran on the device, in seconds of the host's clock.
+#[derive(Debug, Clone, Copy)]
+pub struct Times {
+    pub start: f64,
+    pub end: f64,
+}
+
+/// A committed command. It runs to its end even if nobody waits for it.
+#[derive(Debug)]
+pub struct Running {
+    command: Object,
+    _device: Arc<Opened>,
+}
+
+impl Running {
+    pub fn wait(self) -> io::Result<Times> {
+        let mut times = Times { start: 0.0, end: 0.0 };
+        let mut error = Message::new();
+        // SAFETY: the command is committed, and the places outlive the call.
+        let completed = unsafe {
+            lwie_qwen4_wait(self.command.0, &mut times.start, &mut times.end, error.0.as_mut_ptr(), MESSAGE)
+        };
+        if completed { Ok(times) } else { Err(io::Error::other(format!("Metal command failed: {}", error.text()))) }
+    }
+}

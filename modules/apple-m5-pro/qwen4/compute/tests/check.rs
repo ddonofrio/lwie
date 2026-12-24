@@ -1,0 +1,66 @@
+use lwie_qwen4_metal::check::{difference, Report};
+
+#[test]
+fn errors_are_over_the_size_of_the_expected_values() {
+    let found = difference(&[3.0, -4.0, 0.0, 0.0], &[3.0, -4.0, 0.0, 1.0]);
+    assert!((found.mean - 0.2).abs() < 1e-12 && (found.largest - 0.4).abs() < 1e-12, "{found:?}");
+}
+
+fn passes(limit: f64, expected: &[f32], found: &[f32]) -> bool {
+    let mut report = Report::default();
+    report.compare("output", limit, expected, found);
+    report.passed()
+}
+
+#[test]
+fn a_kernel_that_returns_zeros_fails() {
+    let expected = [0.5, -1.0, 2.0];
+    assert!(passes(1e-5, &expected, &expected));
+    assert!(!passes(1e-5, &expected, &[0.0; 3]));
+    // The largest value of a row can hide among small errors in the mean.
+    assert!(!passes(5e-3, &[1.0; 10_000], &std::array::from_fn::<_, 10_000, _>(|i| if i == 7 { 1.01 } else { 1.0 })));
+}
+
+#[test]
+fn a_limit_of_zero_asks_for_equal_values() {
+    assert!(passes(0.0, &[1.0, 0.0], &[1.0, -0.0]));
+    assert!(!passes(0.0, &[1.0], &[1.0 + f32::EPSILON]));
+}
+
+#[test]
+fn what_cannot_be_compared_fails() {
+    let limit = f64::MAX;
+    assert!(!passes(limit, &[1.0, 2.0], &[1.0]));
+    assert!(!passes(limit, &[1.0], &[f32::NAN]));
+    assert!(!passes(limit, &[f32::INFINITY], &[f32::INFINITY]));
+    assert!(!passes(limit, &[0.0], &[1e-9]));
+    assert!(!passes(limit, &[], &[]));
+    assert!(passes(limit, &[0.0], &[0.0]));
+    assert!(!Report::default().passed());
+}
+
+#[test]
+fn one_output_over_its_limit_fails_the_report() {
+    let mut report = Report::default();
+    report.compare("good", 1e-5, &[1.0], &[1.0]);
+    report.compare("bad", 1e-5, &[1.0], &[2.0]);
+    assert!(!report.passed());
+    let text = report.to_string();
+    let failed: Vec<_> = text.lines().filter(|line| line.contains("FAILED")).collect();
+    assert_eq!(failed.len(), 1);
+    assert!(failed[0].starts_with("bad"));
+}
+
+#[test]
+fn equal_bits_tell_the_zeros_apart() {
+    let passes = |expected: &[f32], found: &[f32]| {
+        let mut report = Report::default();
+        report.equal_bits("output", expected, found);
+        report.passed()
+    };
+    assert!(passes(&[1.0, -0.0], &[1.0, -0.0]));
+    assert!(!passes(&[1.0, 0.0], &[1.0, -0.0]));
+    assert!(!passes(&[1.0], &[1.0 + f32::EPSILON]));
+    assert!(!passes(&[1.0], &[]));
+    assert!(!passes(&[], &[]));
+}
