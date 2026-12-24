@@ -60,6 +60,21 @@ A sibling brings fewer new experts than a deeper row. [Pricing it apart](row-pri
 
 The loop now asks this of each row and learns the rate and one factor on the table from its own cycles. Its learned rate settles near 0.123 when sampling and 0.137 at temperature 0, above the best one. With 0.9 of the learned rate the gains over the old line are +1.3%, +0.9%, +2.5% and +2.2% in the order of the table, against +1.1%, +0.8%, +2.0% and +2.2% with all of it. Part 0.7 gives +1.1%, +0.2%, +1.8% and +0.7%, and a longer memory of 67 or 200 cycles changes nothing clear.
 
+## Against the first run on the Mac
+
+The loop ran on the Mac mini on 2026-12-24 (commit b67ee5a5, launch sampling, two visits a prompt). With [its cycle times](../../../benchmarks/replay/costs-cycle.json) and its rule for rows, the replay of our recorded replies to the same prompts gives:
+
+| Prompt | Tokens a cycle, replay | Mac | Tokens/s, replay | Mac |
+| --- | ---: | ---: | ---: | ---: |
+| code | 2.74 | 2.78 | 129.0 | 128.2 |
+| code-new | 2.64 | 2.99 | 125.2 | 139.0 |
+| prose | 2.16 | 2.11 | 108.6 | 104.8 |
+| prose-new | 2.39 | 2.42 | 116.2 | 116.1 |
+
+Three of four are within 4%. The replies are not the same ones, and code-new differs in tokens a cycle, not in time. The replay's cycles are 1% to 2% shorter, because medians leave out the slow ones.
+
+**The rate of a row, modeled.** A learned rate with a share of 0.8 to 1 and a fixed rate of 0.10 to 0.12 tokens a ms all lie within 0.3% when sampling. At cycles 10 ms longer the fixed 0.11 loses 1.5%, and at cycles 3 ms shorter 0.2%. So a fixed rate costs a seeded request nothing today, and the learned one is the safer default.
+
 ## Better odds for the guesses
 
 [Issue #140](https://github.com/ddonofrio/lwie/issues/140) asks whether other odds on the draft's 16 candidates keep more guesses. **All speeds are modeled** ([QWEN4-61](../../../.agents/investigations/qwen4-61.md)), with the misses and 0.11 tokens a ms.
