@@ -89,7 +89,7 @@ inline void store_split(device uchar *split, uint inputs, uint row, uint run, ui
     device bfloat2 *at = (device bfloat2 *)split + (row * inputs + run * 64) / 2 + lane;
     const bfloat2 high = bfloat2(value);
     at[0] = high;
-    at[BLOCK * inputs / 2] = REMAINDER ? bfloat2(value - float2(high)) : bfloat2(0.0f);
+    at[BLOCK * inputs / 2] = REMAINDER ? bfloat2(value - float2(high)) : bfloat2(float2(0.0f));
     const float sum = simd_sum(value.x + value.y);
     if (lane == 0) run_sums(split, inputs)[run * BLOCK + row] = sum;
 }
