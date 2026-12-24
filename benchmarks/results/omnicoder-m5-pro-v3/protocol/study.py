@@ -26,6 +26,10 @@ STUDIES = {
     "pair": f"{ID}-parallel-{PAIR.capacity}",
     "scale": f"{ID}-scaling-{SCALE.capacity}",
 }
+# The same machine conditions for every engine: stock and v0.0.1 run again, with the current
+# version at the control points.
+AGAIN = "-again"
+REPEATED = {k + AGAIN: STUDIES[k].replace(ID, ID + AGAIN) for k in ("individual", "pair", "scale")}
 STOCK = "llama"
 CANDIDATE = "lwie"
 PAST = "lwie-v001"
@@ -40,6 +44,7 @@ CONTROLS = {
 }
 CONTROL_LIMITS = {False: 0.03, True: 0.05}
 ROUNDS = 2
+REPEATED_ROUNDS = 1
 SPARES = 2
 VISITS = ("first", "reset")
 REST_S = 5
@@ -47,6 +52,8 @@ REST_S = 5
 
 def cases(study):
     """Case skeletons with the arms of this study and empty lanes."""
+    again = study.endswith(AGAIN)
+    name, study = {**STUDIES, **REPEATED}[study], study.removesuffix(AGAIN)
     if study in ("pair", "scale"):
         rows = cases_for(PAIR if study == "pair" else SCALE)
     else:
@@ -55,14 +62,15 @@ def cases(study):
         rows = [c for c in rows if "sweep" in c["subsets"]]
     out = []
     for row in rows:
-        arms = [CANDIDATE, CANDIDATE + "-mtp"]
+        arms = [STOCK, PAST, STOCK + "-mtp", PAST + "-mtp"] if again else [CANDIDATE, CANDIDATE + "-mtp"]
         if row["content_class"] != "code":
-            arms = arms[1:]
+            arms = [arm for arm in arms if arm.endswith("-mtp")]
         elif study == "served":
             arms = [SERVED]
         elif row["case_id"] in CONTROLS[study]:
-            arms = [CANDIDATE, PAST, CANDIDATE + "-mtp", PAST + "-mtp"]
-        out.append(dict(row, arms=list(arms), lanes=[], comparison_group=STUDIES[study]))
+            bases = (STOCK, CANDIDATE, PAST) if again else PLAIN
+            arms = [arm + mode for mode in ("", "-mtp") for arm in bases]
+        out.append(dict(row, arms=list(arms), lanes=[], comparison_group=name))
     return out
 
 
@@ -79,9 +87,13 @@ def group(study, case):
     return members
 
 
-def groups():
+def groups(again=False):
     return [(study, case["case_id"], group(study, case))
-            for study in ("individual", "pair", "scale") for case in cases(study)]
+            for study in (REPEATED if again else ("individual", "pair", "scale")) for case in cases(study)]
+
+
+def rounds_of(again):
+    return REPEATED_ROUNDS if again else ROUNDS
 
 
 def event(study, case_id, arm, iteration, order):
@@ -91,18 +103,19 @@ def event(study, case_id, arm, iteration, order):
                 engine=arm, trial_id=f"{pair}-{order}", pair_id=pair, warmup=False)
 
 
-def round_events(iteration, only=None):
+def round_events(iteration, only=None, again=False):
     """One complete round. `only` limits a replacement round to the named cases."""
-    for study, case_id, members in groups():
+    for index, (study, case_id, members) in enumerate(groups(again)):
         if only is not None and (study, case_id) not in only:
             continue
-        for order, (owner, arm) in enumerate(rotation(members, iteration), 1):
+        for order, (owner, arm) in enumerate(rotation(members, iteration + again * index), 1):
             yield owner, event(owner, case_id, arm, iteration, order)
 
 
 def study_events(study):
-    return {e["trial_id"]: e for i in range(1, ROUNDS + SPARES + 1)
-            for owner, e in round_events(i) if owner == study}
+    again = study in REPEATED
+    return {e["trial_id"]: e for i in range(1, rounds_of(again) + SPARES + 1)
+            for owner, e in round_events(i, again=again) if owner == study}
 
 
 class Study(Bundle):
@@ -110,7 +123,7 @@ class Study(Bundle):
 
     def __init__(self, root):
         super().__init__(root)
-        names = {v: k for k, v in STUDIES.items()}
+        names = {v: k for k, v in {**STUDIES, **REPEATED}.items()}
         require(self.m["experiment_id"] in names, "Experiment of this study")
         self.key = names[self.m["experiment_id"]]
         plan = [(c["case_id"], c["arms"]) for c in cases(self.key)]
@@ -168,5 +181,33 @@ def manifest(study, base, builds, lanes, hardware, created_at):
     return m
 
 
-def process_count():
-    return sum(1 for _ in round_events(1))
+def repeated(study, base, builds, lanes, created_at):
+    """The manifest of a repeated study. Stock keeps the binaries and options of the v0.0.1 study."""
+    m = manifest(study.removesuffix(AGAIN), base, builds, lanes, {}, created_at)
+    lane = {l["fixture_id"]: l for c in m["cases"] for l in c["lanes"]}
+    rows = cases(study)
+    for row in rows:
+        row["lanes"] = [lane[f"{row['content_class']}-{row['input_tokens']}-lane{i + 1}"]
+                        for i in range(row["concurrency"])]
+    stock = {k: dict(base["engines"][k], unsupported={}) for k in (STOCK, STOCK + "-mtp")}
+    require({e["commit"] for e in stock.values()} == {STOCK_REV}, "Pinned stock builds")
+    m.update(experiment_id=REPEATED[study], parent=STUDIES[study.removesuffix(AGAIN)], cases=rows,
+             engines={**stock, **{k: m["engines"][k] for k in PLAIN + MTP}},
+             objective="Measure stock llama.cpp and v0.0.1 again under the machine conditions of the current study")
+    m["protocol"].update(
+        repetitions=REPEATED_ROUNDS,
+        stopping_rule=f"Run {REPEATED_ROUNDS} complete round. Repeat a whole case, with all its arms, when a host rule excludes one of its processes or one ends without output, up to {SPARES} times. A divergent output completes its round and stays out of the performance values.",
+        declared_differences=[
+            "Stock runs the binaries, libraries and options of the v0.0.1 study.",
+            "The current version runs at the four control points. They check these conditions against its own rounds.",
+            "The fixed-depth arms propose four tokens per full step.",
+            "Every arm processes the whole prompt in both visits.",
+            "Consecutive cases run their arms in opposite orders.",
+            "The schema minima name one A/A block and one warm-up. The schedule launches measured processes only.",
+        ])
+    m["validation"]["thresholds"] = f"Descriptive values from {REPEATED_ROUNDS} round."
+    return m
+
+
+def process_count(again=False):
+    return sum(1 for _ in round_events(1, again=again))

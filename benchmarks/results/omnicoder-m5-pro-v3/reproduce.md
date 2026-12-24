@@ -27,7 +27,7 @@ Start once the Qwen3.5 changes are in `main` and the machine is free. `CURRENT` 
 The parallel instrument patches the sources of the version it measures. The [installer](parallel/install.py) applies the published v0.0.1 driver with the few lines that later versions need, and stops when a source line that it edits has changed. Run the study tests on the revision under test first. They apply the installer to it.
 
 ```sh
-export WORK=$(mktemp -d /private/tmp/lwie.XXXXXXXX)
+export WORK=$(mktemp -d /private/var/tmp/lwie.XXXXXXXX)
 export LOCK="/private/tmp/lwie-native-$UID.lock"
 export CURRENT=$(git rev-parse origin/main)
 export LC_ALL=C
@@ -39,6 +39,8 @@ alone "$BENCHPY" -B "$PROTO/run.py" "$WORK" measure
 ```
 
 The [build](protocol/build.sh) makes both versions with the same compiler and records every hash. The pilot runs each build once at 10K, and the ordinary load at 110K, checks the outputs and records the effective settings and the Metal allocation. The long run is the first device check of eight shared prompt blocks as served. `prepare` freezes the manifests. `measure` continues after the last finished process when it starts again.
+
+`run.py "$WORK" measure --again` runs llama.cpp and v0.0.1 again in the same work folder. It uses the stock binaries of the v0.0.1 study, at the paths and with the hashes that the published manifests name. [When it is needed](method.md#repeated-values)
 
 ## Publish
 

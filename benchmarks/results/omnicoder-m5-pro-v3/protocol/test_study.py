@@ -3,6 +3,7 @@
 import contextlib
 import importlib.util
 import io
+import shutil
 import subprocess
 import tarfile
 import tempfile
@@ -15,11 +16,11 @@ from unittest.mock import patch
 import run
 from analyze import Index, summarize_all
 from publish import replace_section
-from rehearse import FASTER, build
-from study import (CANDIDATE, CONTROLS, PAST, ROUNDS, SERVED, SPARES, STOCK, STUDIES, Study, groups, process_count,
-                   round_events)
+from rehearse import FASTER, SOURCES, build
+from study import (CANDIDATE, CONTROLS, PAST, REPEATED, ROUNDS, SERVED, SPARES, STOCK, STUDIES, Study, groups,
+                   process_count, repeated, round_events)
 from tools.metrics import require
-from tools.validate import HOME, read
+from tools.validate import HOME, read, write
 
 SHORT = "code-10000-1024-x1"
 ROOT = Path(__file__).resolve().parents[4]
@@ -46,6 +47,16 @@ class Schedule(unittest.TestCase):
             orders.append(found)
         self.assertEqual(orders[0], {k: v[::-1] for k, v in orders[1].items()})
 
+    def test_repeated_round_covers_every_compared_point(self):
+        seen = {(o.removesuffix("-again"), e["case_id"], e["engine"]) for o, e in round_events(1, again=True)}
+        plain = {(o, e["case_id"], e["engine"]) for o, e in round_events(1) if o != "served"}
+        for old in (STOCK, PAST):
+            self.assertEqual({(o, c, a.replace(CANDIDATE, old)) for o, c, a in plain if not a.startswith(PAST)},
+                             {x for x in seen if x[2].removesuffix("-mtp") == old})
+        self.assertEqual({(o, c) for o, c, a in seen if a.removesuffix("-mtp") == CANDIDATE},
+                         {(k, case) for k, names in CONTROLS.items() for case in names})
+        self.assertEqual(process_count(again=True), len(seen))
+
     def test_trials_are_unique(self):
         ids = Counter((o, e["trial_id"]) for i in range(1, ROUNDS + SPARES + 1) for o, e in round_events(i))
         self.assertEqual(set(ids.values()), {1})
@@ -55,7 +66,7 @@ class Host:
     """Stand in for the ledgers and the launcher. `fate` names the outcome of each process."""
 
     def __init__(self, fate=lambda owner, ev: "completed"):
-        self.fate, self.rows, self.launched = fate, {k: [] for k in STUDIES}, []
+        self.fate, self.rows, self.launched = fate, {k: [] for k in (*STUDIES, *REPEATED)}, []
 
     def ledger(self, bundle):
         host = self
@@ -86,25 +97,25 @@ class Host:
         self.rows[bundle.key] += [dict(r, excluded=self.excluded) for r in pair]
         return pair
 
-    def execute(self):
+    def execute(self, again=False):
         with tempfile.TemporaryDirectory() as tmp, contextlib.redirect_stdout(io.StringIO()):
             root = Path(tmp)
             (root / "experiments").mkdir()
             bundles = {}
-            for k in STUDIES:
+            for k in REPEATED if again else STUDIES:
                 (root / k).mkdir()
                 (root / k / "runs.jsonl").write_text("")
                 for name in ("host.json", "after.json"):
                     (root / k / name).write_text("{}")
                 bundles[k] = SimpleNamespace(key=k, sha=k, root=root / k, p=dict(rest_s=0, exclusion_rules=dict(noise="")),
-                                             cases={c: dict(concurrency=1) for _, c, _ in groups()},
+                                             cases={c: dict(concurrency=1) for _, c, _ in groups(again)},
                                              directory=lambda row, k=k: root / k)
-            with (patch.object(run, "prepare", lambda work: bundles), patch.object(run, "Ledger", self.ledger),
+            with (patch.object(run, "prepare", lambda *a: bundles), patch.object(run, "Ledger", self.ledger),
                   patch.object(run, "validate", lambda b: list(self.rows[b.key])), patch.object(run, "pins", lambda b: {}),
                   patch.object(run, "room", lambda *a: None), patch.object(run, "launch", self.launch),
                   patch.object(run, "exclusion", lambda a, b: "noise" if self.excluded else None)):
-                run.execute(root)
-            return (root / "complete.json").exists()
+                run.execute(root, again)
+            return (root / f"complete{'-again' if again else ''}.json").exists()
 
 
 class Execution(unittest.TestCase):
@@ -120,6 +131,14 @@ class Execution(unittest.TestCase):
         extra = host.launched[ROUNDS * process_count():]
         self.assertEqual({(c, i) for _, c, _, i in extra}, {(SHORT, 3)})
         self.assertEqual({a for _, _, a, _ in extra}, {CANDIDATE, CANDIDATE + "-mtp", PAST, PAST + "-mtp", SERVED})
+
+    def test_repeated_run_needs_one_round_and_replaces_a_noisy_case(self):
+        host = Host(lambda o, e: "noisy" if (o, e["case_id"], e["engine"], e["iteration"]) ==
+                    ("individual-again", SHORT, STOCK, 1) else "completed")
+        self.assertTrue(host.execute(again=True))
+        extra = host.launched[process_count(again=True):]
+        self.assertEqual({(c, i) for _, c, _, i in extra}, {(SHORT, 2)})
+        self.assertEqual({a.removesuffix("-mtp") for _, _, a, _ in extra}, {STOCK, CANDIDATE, PAST})
 
     def test_divergent_output_completes_its_round(self):
         host = Host(lambda o, e: "mismatch" if e["case_id"] == SHORT else "completed")
@@ -169,6 +188,26 @@ class Values(unittest.TestCase):
         rows = [r for r in self.summary["results"] if r["diagnostic"]]
         self.assertTrue(rows)
         self.assertTrue(all(not r["stats"] for r in rows))
+
+    def test_repeated_manifests_freeze(self):
+        """The published binaries of stock and the pinned LWIE builds form valid experiments."""
+        root = Path(self.folder.name)
+        for study, name in REPEATED.items():
+            plain = study.removesuffix("-again")
+            source = root / "source" / plain
+            package, folder = SOURCES[plain]
+            base = read(HOME / "results/omnicoder-m5-pro-v2" / package / "evidence" / folder / "experiment.json")
+            first = self.bundles[plain].m
+            lanes = {(plain, l["fixture_id"]): l for c in first["cases"] for l in c["lanes"]}
+            m = repeated(study, base, first["engines"], lanes, "2026-12-24T12:00:00Z")
+            path = root / "again" / plain
+            path.mkdir(parents=True)
+            (path / "figures-v1.json").write_bytes((HOME / "schemas/figures-v1.json").read_bytes())
+            write(path / "experiment.json", m)
+            shutil.copytree(source / "inputs", path / "inputs")
+            bundle = run.freeze(path / "experiment.json", root / "again-experiments")
+            self.assertEqual(Study(bundle.root).key, study)
+            self.assertEqual(m["experiment_id"], name)
 
     def test_frozen_manifests_follow_the_schedule(self):
         for key, bundle in self.bundles.items():

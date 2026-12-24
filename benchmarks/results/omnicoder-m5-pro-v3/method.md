@@ -29,6 +29,10 @@ The published llama.cpp values stay valid because the engine revision, the model
 
 A control point passes within 3% of its published value with MTP off and 5% with MTP on. The wider MTP limit is a planning choice for its larger spread. When a point fails, the report says so in its opening, and the README keeps its current values. The next step is then to find the cause or to measure the reused arms again.
 
+## Repeated values
+
+The control points of the measured rounds failed, so the published values cannot carry the comparisons of prompt and request time. The [schedule](protocol/study.py) holds a second set of experiments for this case. One round runs stock llama.cpp and v0.0.1 at every compared point, with and without MTP, in 80 processes. The current version runs at the same four control points, under the same limits. These points check the conditions of the repeated round against its own measured rounds. Consecutive cases run their arms in opposite orders. This round has not run.
+
 ## Schedule
 
 One round launches 55 processes. Each process loads the model once and serves the first visit and the reset visit. Round 2 runs each case in the reverse order of round 1. A host rule can exclude a process for thermal, memory, power or clock reasons, as in the v0.0.1 study. The whole case then repeats with all its arms, up to twice. The report uses the first two complete rounds of each case. An output that differs from the stock reference completes its round, stays out of the performance values and is listed.

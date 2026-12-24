@@ -7,7 +7,8 @@ import tarfile
 import time
 from pathlib import Path
 
-from study import (BASE, CANDIDATE, MTP, PAST, PLAIN, REST_S, ROUNDS, SERVED, SPARES, STUDIES, Study, cases, groups, manifest, round_events)
+from study import (AGAIN, BASE, CANDIDATE, MTP, PAST, PLAIN, REPEATED, REST_S, SERVED, SPARES, STUDIES, Study, cases,
+                   groups, manifest, repeated, round_events, rounds_of)
 from archive import member_name
 from measure import exclusion
 from preflight import CONFIG, GEN, capabilities
@@ -44,7 +45,7 @@ def folders(shape):
 
 
 def shape_of(study):
-    return "parallel" if study in ("pair", "scale") else "served" if study == "served" else "single"
+    return "parallel" if study.removesuffix(AGAIN) in ("pair", "scale") else "served" if study == "served" else "single"
 
 
 def pin(work):
@@ -173,25 +174,30 @@ def pilot(work):
 
 # Schedule -------------------------------------------------------------------
 
-def prepare(work):
+def prepare(work, again=False):
     lanes = inputs(work)
     require(read(work / "pilot.json")["builds_sha256"] == digest(work / "builds.json"), "Builds checked by the pilot")
     builds = read(work / "builds.json")
     facts = read(work / "revisions.json")
     out = {}
-    for study, name in STUDIES.items():
+    for study, name in (REPEATED if again else STUDIES).items():
+        plain = study.removesuffix(AGAIN)
         shape = shape_of(study)
         base = read(BASE / ("data/evidence/m5-omnicoder-v2" if shape != "parallel" else
-                            f"parallel-data/evidence/m5-omnicoder-v2-{'parallel-51200' if study == 'pair' else 'scaling-12288'}")
+                            f"parallel-data/evidence/m5-omnicoder-v2-{'parallel-51200' if plain == 'pair' else 'scaling-12288'}")
                     / "experiment.json")
         base["model"]["gguf"] = builds["models"]["served" if study == "served" else "plain"]
         base["environment"].update(facts["environment"])
         base["environment"]["tools"].update(facts["tools"])
         path = work / "source" / study / "experiment.json"
-        chosen = {k[1]: v for k, v in lanes.items() if k[0] == study}
+        chosen = {k: v for k, v in lanes.items() if k[0] == plain}
         created = read(path)["created_at"] if path.exists() else utc()
-        m = manifest(study, base, builds["engines"][shape],
-                     {(study, k): v for k, v in chosen.items()}, {}, created)
+        if again:
+            if not path.exists():
+                shutil.copytree(work / "source" / plain / "inputs", path.parent / "inputs", dirs_exist_ok=True)
+            m = repeated(study, base, builds["engines"][shape], chosen, created)
+        else:
+            m = manifest(study, base, builds["engines"][shape], chosen, {}, created)
         if path.exists():
             require(read(path) == m, "Frozen manifest " + name)
         else:
@@ -222,20 +228,21 @@ def spoiled(rows):
             if row["excluded"] or row["status"] not in ("completed", "mismatch")}
 
 
-def replacements(events, records):
+def replacements(events, records, again=False):
     """Name the cases that still lack complete rounds after the given iterations."""
     short = set()
-    for study, case_id, members in groups():
+    for study, case_id, members in groups(again):
         owners = {owner for owner, _ in members}
         bad = set().union(*(spoiled(records[o]) for o in owners))
         done = {e["iteration"] for o, e in events if o in owners and e["case_id"] == case_id}
-        if sum((case_id, i) not in bad for i in done) < ROUNDS:
+        if sum((case_id, i) not in bad for i in done) < rounds_of(again):
             short.add((study, case_id))
     return short
 
 
-def execute(work):
-    bundles = prepare(work)
+def execute(work, again=False):
+    bundles = prepare(work, again)
+    rounds = rounds_of(again)
     root = work / "experiments"
     with (root / ".machine.lock").open("a") as machine:
         fcntl.flock(machine, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -248,11 +255,11 @@ def execute(work):
             base = clock(), time.time_ns()
             past = []
             failures = 0
-            for iteration in range(1, ROUNDS + SPARES + 1):
-                only = None if iteration <= ROUNDS else replacements(past, records)
+            for iteration in range(1, rounds + SPARES + 1):
+                only = None if iteration <= rounds else replacements(past, records, again)
                 if only is not None and not only:
                     break
-                for owner, ev in round_events(iteration, only):
+                for owner, ev in round_events(iteration, only, again):
                     past.append((owner, ev))
                     b, ledger = bundles[owner], ledgers[owner]
                     if (ev["trial_id"], "first") in ledger.started:
@@ -275,7 +282,7 @@ def execute(work):
         finally:
             for ledger in ledgers.values():
                 ledger.__exit__(None, None, None)
-    write(work / "complete.json", dict(at=utc(), studies={
+    write(work / f"complete{AGAIN if again else ''}.json", dict(at=utc(), studies={
         k: dict(manifest=b.sha, ledger_sha256=digest(b.root / "runs.jsonl"), visits=len(validate(b)))
         for k, b in bundles.items()}))
 
@@ -284,5 +291,10 @@ if __name__ == "__main__":
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("work", type=Path)
     cli.add_argument("action", choices=("pin", "pilot", "prepare", "measure"))
+    cli.add_argument("--again", action="store_true", help="prepare or measure stock and v0.0.1 again")
     args = cli.parse_args()
-    dict(pin=pin, pilot=pilot, prepare=prepare, measure=execute)[args.action](args.work.resolve())
+    work = args.work.resolve()
+    if args.action in ("pin", "pilot"):
+        dict(pin=pin, pilot=pilot)[args.action](work)
+    else:
+        dict(prepare=prepare, measure=execute)[args.action](work, args.again)

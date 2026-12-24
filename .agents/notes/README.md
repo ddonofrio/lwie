@@ -85,4 +85,4 @@ Add the note and its index entry with the change. Preserve previous decisions an
 - [Serve multi-token prediction in the standard build](2026-12-23-serve-mtp.md)
 - [Run prompts and short outputs as plain steps with a head loaded](2026-12-23-mtp-review.md)
 - [State the block counts and memory conditions of the second benchmark study](2026-12-24-benchmark-study-conditions.md)
-- [Record the second benchmark run and its failed control points](2026-12-24-benchmark-control-points.md)
+- [Record the second benchmark run, its failed control points and the repeat schedule](2026-12-24-benchmark-control-points.md)
