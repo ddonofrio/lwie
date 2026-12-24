@@ -99,7 +99,7 @@ pub fn read(folder: &Path) -> io::Result<Vec<Session>> {
         check(&path, &experts, PREDICTED)?;
         let path = folder.join("next-scores.f32");
         let scores = values(&path, tokens, (BLOCKS - 1) * PREDICTED, f32::from_le_bytes)?;
-        if scores.chunks_exact(PREDICTED).any(|row| !row.is_sorted_by(|a, b| a >= b)) {
+        if scores.as_chunks::<PREDICTED>().0.iter().any(|row| !row.is_sorted_by(|a, b| a >= b)) {
             return Err(invalid(format!("{}: a row is not sorted from the best", path.display())));
         }
         Some(Predictions { experts, scores })

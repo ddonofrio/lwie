@@ -263,7 +263,7 @@ fn reading_ahead_takes_the_likeliest_absent_experts() {
     // Two rows predict experts 0 to 7 and 7 to 14 with equal weights. The sum puts expert 7, the only
     // one that the next blocks use, before the others.
     let mut sessions = [session(2, 0, |_, block| if block == 0 { 0 } else { 100 })];
-    for row in sessions[0].experts.chunks_exact_mut(USED).filter(|row| row[0] == 100) {
+    for row in sessions[0].experts.as_chunks_mut::<USED>().0.iter_mut().filter(|row| row[0] == 100) {
         row[0] = 7;
     }
     predict(&mut sessions[0], |token, _| token * 7, 0.0);
