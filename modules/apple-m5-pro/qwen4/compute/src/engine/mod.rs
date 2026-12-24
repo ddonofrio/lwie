@@ -38,7 +38,10 @@ pub enum Part {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Wait {
     MixDown,
+    /// A mix before the products of a mixer, or before the head.
     MixUp,
+    /// A mix before the route of the experts.
+    ExpertMix,
     /// The products of a mixer's input.
     Inputs,
     /// The recurrent step.
@@ -56,9 +59,9 @@ pub enum Wait {
 }
 
 impl Wait {
-    pub const ALL: [Self; 10] = [
-        Self::MixDown, Self::MixUp, Self::Inputs, Self::Recurrent, Self::Store, Self::Attention, Self::Output, Self::Route,
-        Self::Experts, Self::Ngram,
+    pub const ALL: [Self; 11] = [
+        Self::MixDown, Self::MixUp, Self::ExpertMix, Self::Inputs, Self::Recurrent, Self::Store, Self::Attention, Self::Output,
+        Self::Route, Self::Experts, Self::Ngram,
     ];
 }
 

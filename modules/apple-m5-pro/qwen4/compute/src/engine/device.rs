@@ -897,12 +897,12 @@ impl Kernels {
                 encoder.beside(Part::Recurrent)?;
             }
             let step = settled.as_ref().map_or(plan.step, |(_, step)| step);
-            self.mix(encoder, &before.mixes, &block.mixer_mix, mixed, count, adding, plan.form.early_inputs)?;
+            self.mix(encoder, &before.mixes, &block.mixer_mix, mixed, count, adding, plan.form.early_inputs, Wait::MixUp)?;
             adding = plan.form.early_mix;
             self.mixer(encoder, plan, step, &block.mixer, &before.products, mixed)?;
 
             // The router reads these in f32, and rounds them for the experts itself.
-            self.mix(encoder, &self.exact.mixes, &block.expert_mix, hidden, count, adding, plan.form.early_route)?;
+            self.mix(encoder, &self.exact.mixes, &block.expert_mix, hidden, count, adding, plan.form.early_route, Wait::ExpertMix)?;
             // The n-gram stage reads whole streams.
             adding = plan.form.early_mix && index + 1 != NGRAM_BLOCK;
             self.experts(encoder, experts, store, index, adding, plan.form.early_route)?;
@@ -917,7 +917,7 @@ impl Kernels {
             encoder.beside(Part::Attention)?;
         }
         let last = self.pieces(rounded.head, count);
-        self.mix(encoder, &last.mixes, &self.output_mix, hidden, count, adding, false)?;
+        self.mix(encoder, &last.mixes, &self.output_mix, hidden, count, adding, false, Wait::MixUp)?;
         self.head.encode(encoder.command(), self.head_product.as_ref().unwrap_or(&last.products), &self.head_matrix, hidden, None, settings.keep, &work.best, count);
         if encoder.apart {
             encoder.parts.push(Part::Head);
@@ -958,10 +958,11 @@ impl Kernels {
     }
 
     /// With `adding`, the dispatches before still add into the streams. With `followed`,
-    /// what reads the mixed row starts beside the mix.
+    /// what reads the mixed row starts beside the mix, and otherwise after `wait`.
     #[allow(clippy::too_many_arguments)] // The operands of one mix.
     fn mix(
         &self, encoder: &mut Encoder<'_>, mixes: &StreamMixes, weights: &MixWeights, mixed: Rows<'_>, rows: usize, adding: bool, followed: bool,
+        wait: Wait,
     ) -> io::Result<()> {
         let Work { streams, scratch, .. } = &self.work;
         if adding {
@@ -978,7 +979,7 @@ impl Kernels {
             return encoder.beside(Part::Mixes);
         }
         mixes.encode_up(encoder.command(), weights, streams, scratch, mixed, rows);
-        encoder.end(Part::Mixes, Wait::MixUp)
+        encoder.end(Part::Mixes, wait)
     }
 
     /// The pieces for rows that are in BF16 `from` some size of a pass on.
