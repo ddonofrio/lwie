@@ -1,6 +1,6 @@
 # QWEN4-36 · Can the device run the expert step without waiting for the host?
 
-**Status.** Open · **Stage.** Prototype · **Scope.** Expert step of Qwen4-35B-A3B UD-IQ4_XS on Apple M5 Pro with 24 GiB, 40 blocks as a chain without the rest of the model · **Opened.** 2026-12-24
+**Status.** Confirmed · **Stage.** Prototype · **Scope.** Expert step of Qwen4-35B-A3B UD-IQ4_XS on Apple M5 Pro with 24 GiB, 40 blocks as a chain without the rest of the model · **Opened.** 2026-12-24
 
 ## Reason
 
@@ -28,13 +28,52 @@ The arms beside the two mechanisms:
 | --- | --- |
 | Choice and sum apart | Does it pay to run the choice of the experts and the sum inside the dispatches before them? |
 | The passes over one buffer | What does the store's address for each 32 slots cost? The expert pass was timed over one buffer |
-| Converts later | Is it faster when the threadgroups of a missing expert multiply with the bytes as the file has them, and others rearrange it beside down? By default they rearrange it before their products |
-| The host converts | Is a missing expert ready earlier when the threads that read it also rearrange it? Refused with `Spin`, see the history |
+| One scratch | Does it help when all blocks share the memory between their dispatches? The passes alone need one for each block |
 | Two passes | What does one dispatch for both products gain inside the step? [Issue #52](https://github.com/ddonofrio/lwie/issues/52) measured 0.1 to 0.3 ms for it alone, with every expert in memory |
 | Always chained | Does it also gain in a block that misses experts? By default only blocks without misses take it |
-| Nothing converts | How much can any other conversion gain? Its outputs are wrong, so it is a limit and no candidate. Refused with `Spin` for the same reason |
+| Converts later | Is it faster when the threadgroups of a missing expert multiply with the bytes as the file has them, and others rearrange it beside down? Alone on the device it was the cheapest way ([QWEN4-25](qwen4-25.md)). By default they rearrange it before their products |
 
-Alone on the device, the order of the file with the conversion beside down was the cheapest way to handle a miss ([QWEN4-25](qwen4-25.md)). This chain has to show whether that holds when the bytes arrive while the kernel runs.
+## Results
+
+On 2026-12-24, milliseconds of 40 blocks on the Mac mini with macOS 27.2.1, Splash and `lwied` stopped.
+
+**The device can do it.** `Spin` was faster than `HostStep` in every case, and the device was never without a command. The choice is `Spin`.
+
+Every expert in memory, medians of 8 rounds, commit `e9c28b0`:
+
+| Rows | Routed experts in a block | `Spin` | Passes alone | `HostStep` | Two passes | Always chained | One scratch |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 8.0 | 3.48 | 2.80 | 9.48 | 3.73 | 3.45 | 3.43 |
+| 2 | 14.5 | 5.28 | 4.45 | 7.98 | 5.56 | 5.24 | 5.31 |
+| 4 | 21.9 | 7.33 | 6.51 | 10.33 | 7.72 | 7.31 | 7.31 |
+| 8 | 34.1 | 11.00 | 9.87 | 15.84 | 11.55 | 11.06 | 10.99 |
+
+The repeated arm differs by at most 0.05 ms in the median. `HostStep` varies much more between rounds, by up to 117 ms. One buffer, the choice and sum apart, always chaining and one scratch made no difference that counts.
+
+Experts missing, medians of the two visits of each arm. The first three lines are of commit `18e0188`, with 160 tokens, before the shorter choice of the experts below. The last two are of `57b08fd`, with 240 tokens, where always chaining used the file's order.
+
+| Slots | Rows | Reads in a pass | `Spin` | Always chained | Two passes | `HostStep` |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 8,866 | 1 | 1.4 | 4.09 / 4.12 | 4.16 / 4.17 | 4.33 / 4.32 | |
+| 8,866 | 4 | 5.8 | 9.82 / 9.85 | 10.19 / 10.15 | 9.94 / 10.03 | |
+| 8,866 | 8 | 11.6 | 16.43 / 16.29 | 16.09 / 15.93 | 16.39 / 16.53 | |
+| 6,614 | 4 | 22.3 | 14.49 / 14.51 | 15.22 / 15.39 | 14.76 / 15.08 | 23.28 / 22.53 |
+| 6,614 | 8 | 44.3 | 23.58 / 24.04 | 25.63 / 25.77 | 23.76 / 23.91 | 33.78 / 39.80 |
+
+With 8,866 slots `HostStep` took 9.37 and 7.36 ms at 1 row and 14.03 and 14.71 at 4, where `Spin` took 4.12 and 4.09, and 9.46 and 9.58, at `23a603a`. At `e9c28b0`, `Spin` takes 4.01 and 3.99 ms at 1 row and 9.44 and 9.45 at 4.
+
+- **Chaining pays only without misses.** With 6,614 slots, always chaining and converting first cost 1.2 ms at 4 rows and 2.9 at 8 in the means of `18e0188`. It led by 0.1 ms in one case, 8,866 slots at 8 rows.
+- **Converting later gains nothing here.** It stayed within the difference between the two visits of an arm.
+- **The choice of the experts was the largest cost around the passes.** Running it twice added 0.44 ms at 1 row and 0.97 at 8. It now chooses for up to four rows in each step and places the experts of all rows at once. The route went from 0.84, 1.04, 1.23 and 1.82 ms to 0.67, 0.79, 0.92 and 1.19 at 1, 2, 4 and 8 rows.
+- **The sum into the streams** costs 0.06 ms at 1 row and 0.63 at 8.
+
+**Against the predictions.** `Spin` is not within 10% of the passes alone: the route adds 12% to 24%. `HostStep` adds at least 4 ms at 1 and 8 rows, and 2.5 to 2.8 at 2 and 4.
+
+**Against the kernels alone.** Issue #52 measured 2.33, 3.83, 5.60 and 8.13 ms, and the passes here take 2.80, 4.45, 6.51 and 9.87. Those runs had 13, 19 and 28 routed experts at 2, 4 and 8 rows. Scaled to the experts here, their times would be about 4.2, 6.4 and 9.8 ms, so little is left to explain from 2 rows. At one row the experts are as many, and about 0.4 ms has no explanation.
+
+**Against Splash.** Its profile gives 4.3 ms for the expert passes of a plain cycle and 11.9 for one of 8 rows. The step takes 3.48 and 11.00 ms with every expert in memory. The two come from different programs and routes, so this is no paired comparison.
+
+**A row has the same bits whether its experts were in memory or not.** This holds with `Conversion::First` in every form. The first kernels did not do that: the chained and the two-pass kernels summed in another order, and so did the products over the file's order. A seeded request depends on it, because the store differs from run to run.
 
 ## Evidence
 
@@ -50,7 +89,8 @@ Alone on the device, the order of the file with the conversion beside down was t
 | Output of the experts | 2.7e-3, block 36 | 5e-3 | 9.5e-2, block 6, within what rounding can do to its terms |
 
   Two rows of 163,840 had two experts in each other's place, with scores that differ by at most 1e-6. The sets are the same. On the built-in prompt of 29 tokens `HostStep` and the guesses pass too. `Later` and `Always` ran only in the device test, not on rows of the real model.
-- **Missing.** Every time.
+- **Device test**, `Spin` and `HostStep`, all forms, 1 to 16 rows, passes at commit `e9c28b0`. The run with the Metal debug layer passed at `18e0188`.
+- **Missing.** The check on 4,096 rows for the kernels after `e2a38f7`. On 29 rows they pass, with an output error of 2.9e-3.
 
 ## History
 
@@ -62,6 +102,9 @@ Alone on the device, the order of the file with the conversion beside down was t
 - 2026-12-24 · First runs on the Mac mini. `coherent(system)` compiles only if `#pragma METAL internals : enable` stands after the includes of the tensor headers. The load test then found that a running kernel sees the cell and still reads old bytes through a plain pointer: 98.6% to 99.99% of the vectors were wrong. Through the memory scope of the cell all were right. So every read of the staging memory takes that scope, and the host cannot convert into slots under `Spin`.
 - 2026-12-24 · `Spin` passes its load test, and every arm that it allows agrees with the reference at 1 to 16 rows on blocks 0 and 39. The test also found that a pass lost in an early block went unnoticed when each block has its own scratch. The host now looks at the reads of the block before.
 
+- 2026-12-24 · Timed. Always chaining was tried as the default and lost with many misses. A pass over the file's order was the default before and changed the bits of a row, so it stays an option.
+- 2026-12-24 · The host as converter is removed. The slots would need the slower memory scope in every kernel that reads them. A conversion on the device takes about 13 µs an expert in QWEN4-25's runs, against 0.6 ms for the read, so little could be won.
+
 ## Next step
 
-The device tests, the check on 4,096 rows of the real model, and then the timing.
+Repeat the check on 4,096 rows. [Issue #87](https://github.com/ddonofrio/lwie/issues/87) times the step inside a whole pass, and [issue #116](https://github.com/ddonofrio/lwie/issues/116) looks at the waits that remain.

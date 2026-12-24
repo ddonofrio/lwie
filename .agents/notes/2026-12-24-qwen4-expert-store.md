@@ -18,4 +18,4 @@ The account of the store, its reads and its device memory are apart, so the firs
 
 ## Validation and open work
 
-The tests of the account and of the reads pass on Linux. The device test, with the growth of the store, passes on the CI's Mac at `ebc1140`: a kernel finds every expert through the table, with the bytes of the scalar arrangement. [QWEN4-35](../investigations/qwen4-35.md) holds the measurements on the Mac mini.
+The tests of the account and of the reads pass on Linux. The device test, with the growth of the store, passes on the CI's Mac at `ebc1140`: a kernel finds every expert through the table, with the bytes of the scalar arrangement. On the Mac mini the stage check finds no wrong byte in 40 blocks of the real model, and the store reads what the replay counts on recorded routes. The first comparison of the read settings was void, because each arm read other experts. [QWEN4-35](../investigations/qwen4-35.md) holds the results and the paired comparison that is still to run.

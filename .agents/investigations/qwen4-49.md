@@ -31,12 +31,13 @@
 ## Plan of the runs, fixed before the first
 
 1. **Tests on the device.** `expert_step` and `verify`. Nothing is timed before both pass.
-2. **The count.** `speculate --guesses` records the scores and the missing experts of one reply for each prompt, at launch sampling, with 8,866 slots, with the 8,265 that the plan leaves at the full context, and with 6,614. No guess is read. `read_ahead` then counts every rule below over the same records:
+   Then the resident part of `expert_step_time` at 1, 4 and 8 rows gives what the routes take to write the guesses of the same block and of both blocks. The host reads nothing ahead there. If that is a visible part of what a rule gains, the next step is a kernel that reduces several rows at once, as the choice of the experts does.
+2. **The count.** `speculate --guesses` records the scores and the missing experts of one reply for each prompt, at launch sampling, with 8,866 slots, with the 8,292 that the plan leaves at the full context, and with 6,614. No guess is read. `read_ahead` then counts every rule below over the same records:
    - `next-block` and `same-block`, each with one and with two guesses a block, and `agreed`
    - each of them with `likely`, which weighs a row by the chance that its token stays
    - thresholds on the weight, `least=0.05`, `0.1`, `0.2` and `0.4` for `next-block`, and `0.5`, `0.8` and `1.5` for `same-block`
    - thresholds on the recent misses, `misses=2`, `4` and `8`
-   The record says how many experts a rule could serve. The slots that its rooms take add misses, about one slot for each room. The records with 8,866 and 8,265 slots give the misses that a lost slot adds, and the gain of a rule is counted after that loss.
+   The record says how many experts a rule could serve. The slots that its rooms take add misses, about one slot for each room. The records with 8,866 and 8,292 slots give the misses that a lost slot adds, and the gain of a rule is counted after that loss.
 3. **The choice.** A rule that avoids fewer than one missing expert in ten on every prompt, after the loss of its rooms, is not timed. Of the others, the rule of each source with the most right guesses for its bytes is timed, and the plain rule of that source beside it.
 4. **The time**, each an ABBA comparison with a repeated arm for the noise:
    - without read-ahead against `next-block`

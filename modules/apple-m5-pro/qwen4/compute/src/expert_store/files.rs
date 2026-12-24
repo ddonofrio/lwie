@@ -43,7 +43,7 @@ const GUESSING: usize = 4;
 /// Takes the result of a guess, on the thread that ends it.
 pub type Ended = Box<dyn FnOnce(io::Result<()>) + Send>;
 
-/// How a request is divided. The defaults have not been measured yet.
+/// How a request is divided. QWEN4-35 compares the defaults with others.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Reading {
     /// Threads beside the one that asks.

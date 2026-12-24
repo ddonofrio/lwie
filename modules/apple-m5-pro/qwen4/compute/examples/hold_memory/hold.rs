@@ -1,7 +1,7 @@
 use lwie_qwen4_metal::dense::{Layout, Part};
 use lwie_qwen4_metal::gguf;
 use lwie_qwen4_metal::memory::{extent_bytes, Limits, Parts, Plan, ALL_EXPERTS, EXPERT_BYTES, EXTENT_TOKENS};
-use lwie_qwen4_metal::metal::{footprint, Buffer, Pipeline};
+use lwie_qwen4_metal::metal::{footprint, memory_use, Buffer, Pipeline};
 use lwie_qwen4_metal::model::Model;
 use lwie_qwen4_metal::qwen4::{self, EXPERTS, LAYERS};
 use std::error::Error;
@@ -15,6 +15,7 @@ use std::time::{Duration, Instant};
 const CHUNK: usize = 32;
 const SLOT: usize = EXPERT_BYTES as usize;
 const READERS: usize = 16;
+const LONGEST_WAIT: Duration = Duration::from_secs(30);
 
 /// Each group sums 1 MiB. Without the sum the compiler could leave out the reads.
 const READ: &str = "
@@ -32,14 +33,16 @@ const READ_THREADS: usize = 256;
 pub fn main() -> Result<(), Box<dyn Error>> {
     let mut arguments = std::env::args().skip(1);
     let path = arguments.next().ok_or("Pass the first file of the model")?;
-    let (mut context, mut slots, mut seconds, mut step) = (0_u64, None, 600, None);
+    let (mut context, mut slots, mut seconds) = (0_u64, None, 600);
+    let mut fill = Fill::default();
     while let Some(option) = arguments.next() {
         let value: u64 = arguments.next().ok_or_else(|| format!("{option} needs a number"))?.parse()?;
         match option.as_str() {
             "--context" => context = value,
             "--slots" => slots = Some(value),
             "--seconds" => seconds = value,
-            "--step" => step = Some(value.max(1) as usize),
+            "--step" => fill.step = Some(value.max(1) as usize),
+            "--free" => fill.free = Some(value * 1_000_000),
             _ => return Err(format!("Unknown option {option}").into()),
         }
     }
@@ -74,20 +77,22 @@ pub fn main() -> Result<(), Box<dyn Error>> {
     let read = model.device.library(READ, &[])?.pipeline("read_all", READ_THREADS)?;
     let filled = Instant::now();
     let done = AtomicBool::new(false);
-    println!("fill_ms\tpressure\tswap");
+    println!("fill_ms\tpressure\tswap\town_compressed\tfree\tfiles\tcompressor\tswapped_out");
     let store = std::thread::scope(|scope| {
         scope.spawn(|| {
             while !done.load(Ordering::Relaxed) {
-                if let (Ok(pressure), Ok(swap)) = (pressure(), swap_used()) {
-                    println!("{}\t{pressure}\t{swap}", filled.elapsed().as_millis());
+                if let (Ok(pressure), Ok(swap), Ok(now)) = (pressure(), swap_used(), memory_use()) {
+                    println!("{}\t{pressure}\t{swap}\t{}\t{}\t{}\t{}\t{}", filled.elapsed().as_millis(),
+                        now.compressed, now.free, now.files, now.compressor, now.swapped_out);
                 }
                 std::thread::sleep(Duration::from_millis(100));
             }
         });
-        let store = store(&model, slots, step, &read);
+        let store = store(&model, slots, &fill, &read);
         done.store(true, Ordering::Relaxed);
         store
     })?;
+    println!("# after the fill: {:?}", memory_use()?);
     println!("# store {slots} slots in {:.2} s", filled.elapsed().as_secs_f64());
     held.bytes += (slots * SLOT) as u64;
     held.report("store", &model)?;
@@ -101,14 +106,39 @@ pub fn main() -> Result<(), Box<dyn Error>> {
         let (footprint, now) = (footprint()?, swap_used()?);
         println!("{second}\t{footprint}\t{}\t{}\t{now}\t{busy:.1}\t{wall:.1}", model.device.allocated(), pressure()?);
         if now > swap {
+            println!("# at the failure: {:?}", memory_use()?);
             return Err(format!("Swap grew from {swap} to {now} bytes").into());
         }
         if footprint > limit {
             return Err(format!("The footprint of {footprint} bytes passes {limit}").into());
         }
     }
+    println!("# at the end: {:?}", memory_use()?);
     println!("# held {slots} slots at {context} tokens for {seconds} s");
     Ok(())
+}
+
+/// How the store is filled. Without options, all at once and as fast as the SSD gives it.
+#[derive(Default)]
+struct Fill {
+    /// Buffers that the device reads before the next are allocated.
+    step: Option<usize>,
+    /// The readers wait while fewer bytes are free or the pressure is not normal.
+    free: Option<u64>,
+}
+
+impl Fill {
+    fn wait(&self) -> io::Result<()> {
+        let Some(free) = self.free else { return Ok(()) };
+        let start = Instant::now();
+        while pressure()? > 1 || memory_use()?.free < free {
+            if start.elapsed() > LONGEST_WAIT {
+                return Err(io::Error::other(format!("{free} bytes were not free within {LONGEST_WAIT:?}")));
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        Ok(())
+    }
 }
 
 struct Held {
@@ -143,22 +173,23 @@ impl Held {
 }
 
 /// Buffers of up to `CHUNK` slots, filled with as many experts of each block.
-/// With a step, the device reads that many buffers before the next are allocated.
-fn store(model: &Model, slots: usize, step: Option<usize>, read: &Pipeline) -> Result<Vec<Buffer>, Box<dyn Error>> {
+fn store(model: &Model, slots: usize, fill: &Fill, read: &Pipeline) -> Result<Vec<Buffer>, Box<dyn Error>> {
     let layout = qwen4::bind(&model.directory)?;
     let mut store = Vec::new();
+    let step = fill.step;
     for first in (0..slots).step_by(step.map_or(slots, |step| step * CHUNK)) {
         let end = step.map_or(slots, |step| slots.min(first + step * CHUNK));
         let chunks = (first..end).step_by(CHUNK)
             .map(|first| model.device.buffer(CHUNK.min(end - first) * SLOT))
             .collect::<io::Result<Vec<_>>>()?;
         let next = AtomicUsize::new(first);
-        let fill = || {
+        let read_slots = || {
             loop {
                 let slot = next.fetch_add(1, Ordering::Relaxed);
                 if slot >= end {
                     return io::Result::Ok(());
                 }
+                fill.wait()?;
                 let experts = &layout.trunk.layers[slot % LAYERS].experts;
                 let expert = (slot / LAYERS) as u64;
                 let mut start = slot % CHUNK * SLOT;
@@ -172,7 +203,7 @@ fn store(model: &Model, slots: usize, step: Option<usize>, read: &Pipeline) -> R
             }
         };
         std::thread::scope(|scope| {
-            let readers: Vec<_> = (0..READERS).map(|_| scope.spawn(fill)).collect();
+            let readers: Vec<_> = (0..READERS).map(|_| scope.spawn(read_slots)).collect();
             readers.into_iter().try_for_each(|reader| reader.join().expect("a reader does not panic"))
         })?;
         if step.is_some() {

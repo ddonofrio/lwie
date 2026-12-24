@@ -6,7 +6,7 @@ use super::{probe, Mechanism, SOURCE};
 use crate::decode::IQ4_VALUES;
 use crate::dense::Weights;
 use crate::dense_product::{row_class, MOST_ROWS};
-use crate::expert_store::{Place, Placed, Slots, SLOTS_SOURCE, STAGED, STAGE_BYTES};
+use crate::expert_store::{Placed, Slots, SLOTS_SOURCE, STAGED, STAGE_BYTES};
 use crate::metal::{Buffer, Command, Device, Event, Library, Pipeline, Running, Times, View, HARDWARE};
 use crate::qwen4::{Experts, EXPERT_WIDTH, STREAMS, WIDTH};
 use crate::routing::store::Load;
@@ -34,21 +34,17 @@ const SPARE_ROWS: usize = 15;
 const INNER: usize = EXPERT_WIDTH as usize;
 const ROW: usize = WIDTH as usize;
 
-/// Writes an expert into its slot in the order `tiles`: the room that has its
-/// three matrices, where they start in it, and the slot.
-pub type Convert = fn(&[u8], Place, &mut [u8]);
-
-/// Who rearranges a missing expert, and when. A block that misses more experts
-/// than `STAGED` has the device do it first, unless the host does it.
-#[derive(Debug, Clone, Copy)]
+/// When the device rearranges a missing expert. Two passes that miss more experts
+/// than `STAGED` always do it first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Conversion {
     /// The device multiplies with the bytes as the file has them, and rearranges
     /// them beside the products of down.
     Later,
-    /// The threadgroups that waited for the expert, before their products.
+    /// The threadgroups that waited for the expert, before their products. The
+    /// outputs of a row then have the same bits whether its experts were in the
+    /// store or not.
     First,
-    /// The threads that read it. With `Spin` only.
-    Host(Convert),
 }
 
 /// Which blocks compute both products of their experts in one dispatch, whose
@@ -58,8 +54,7 @@ pub enum Chaining {
     Never,
     /// Those that miss no expert. The route decides.
     Resident,
-    /// All. A missing expert runs in the order of the file, as with
-    /// `Conversion::Later`, unless the host converts it.
+    /// All.
     Always,
 }
 
@@ -85,6 +80,13 @@ pub struct Options {
     /// A copy of all slots, one after another, which the passes read in place of
     /// the store. For measurements without misses only.
     pub one_buffer: Option<View>,
+}
+
+impl Options {
+    /// Whether blocks that miss experts take two passes that round as the chained one.
+    fn rounds_alike(&self) -> bool {
+        self.chaining == Chaining::Resident && self.conversion == Conversion::First
+    }
 }
 
 impl Default for Options {
@@ -205,14 +207,18 @@ struct Chained {
 struct Routes {
     route: Vec<Pipeline>,
     /// The choice of the experts when the step is not joined.
-    choose: Option<Pipeline>,
+    choose: Option<Vec<Pipeline>>,
 }
 
 impl Routes {
     fn new(libraries: &[Library], joined: bool) -> io::Result<Self> {
         Ok(Self {
             route: libraries.iter().map(|library| library.pipeline("lwie_expert_route", THREADS)).collect::<io::Result<_>>()?,
-            choose: if joined { None } else { Some(libraries[0].pipeline("lwie_expert_choose", THREADS)?) },
+            choose: if joined {
+                None
+            } else {
+                Some(libraries.iter().map(|library| library.pipeline("lwie_expert_choose", THREADS)).collect::<io::Result<_>>()?)
+            },
         })
     }
 }
@@ -285,33 +291,6 @@ impl Pending {
     }
 }
 
-/// Where a missing expert is announced.
-struct Expected {
-    view: View,
-    ticket: u32,
-    arrival: Arrival,
-    place: Place,
-    staging: View,
-    slot: View,
-    convert: Option<Convert>,
-}
-
-impl Expected {
-    /// Its bytes are in the room that starts there in the staging memory.
-    fn arrive(&self, room: usize) {
-        let mut arrival = self.arrival;
-        if let Some(convert) = self.convert {
-            let room = self.staging.part(room, STAGE_BYTES).expect("the staging memory has the room");
-            // SAFETY: the reads of this room have ended, and no kernel uses the slot
-            // before the arrival.
-            unsafe { convert(room.bytes_mut(), self.place, self.slot.bytes_mut()) };
-        } else {
-            arrival.staged = Some((room, self.place));
-        }
-        arrival.write(self.view.words(), self.ticket);
-    }
-}
-
 pub struct ExpertStep {
     device: Device,
     kernels: Kernels,
@@ -337,7 +316,6 @@ pub struct ExpertStep {
     unfinished: bool,
     mechanism: Mechanism,
     reason: Option<String>,
-    convert: Option<Convert>,
     chaining: Chaining,
     one_buffer: Option<View>,
 }
@@ -346,12 +324,13 @@ pub struct ExpertStep {
 fn compile(device: &Device, system: bool, options: &Options, guesses: Guesses, rows: usize, chained: bool) -> io::Result<Library> {
     // Other chips lack the matrix units, and registers then do every product.
     let units = device.name() == HARDWARE && !options.registers;
+    // The arithmetic of the chained kernels, whichever way a block takes.
+    let alike = chained || options.rounds_alike();
     let macros = [
         ("ROWS", rows as i64),
         ("SYSTEM", system.into()),
         ("JOINED", options.joined.into()),
-        ("LATER", (chained || matches!(options.conversion, Conversion::Later)).into()),
-        ("PLAIN", matches!(options.conversion, Conversion::Host(_)).into()),
+        ("LATER", (options.conversion == Conversion::Later).into()),
         ("FORMS", options.chaining as i64),
         ("GUESSES", guesses as i64),
         ("ONE_BUFFER", options.one_buffer.is_some().into()),
@@ -360,13 +339,13 @@ fn compile(device: &Device, system: bool, options: &Options, guesses: Guesses, r
         ("LAYOUT", 4),
         ("METHOD", 1),
         ("LOCAL_TABLE", 1),
-        ("PIECES", if chained { 2 } else { 4 }),
-        ("SIMDS", if chained { 2 } else { 4 }),
+        ("PIECES", if alike { 2 } else { 4 }),
+        ("SIMDS", if alike { 2 } else { 4 }),
         ("CHAINED", if chained { 2 } else { 0 }),
-        ("STAGED", chained.into()),
-        ("ROW_ONCE", chained.into()),
+        ("STAGED", alike.into()),
+        ("ROW_ONCE", alike.into()),
         ("MATRIX_FROM", if units { 3 } else { 9 }),
-        ("NIBBLE_FROM", if chained { 1 } else if !units { 9 } else if rows == 1 { 2 } else { 1 }),
+        ("NIBBLE_FROM", if alike { 0 } else if !units { 9 } else if rows == 1 { 2 } else { 1 }),
     ];
     device.library(&format!("{SLOTS_SOURCE}{PASS_SOURCE}{SOURCE}"), &macros)
 }
@@ -388,9 +367,10 @@ impl Kernels {
             resident: library.pipeline("lwie_expert_step_resident", CHAINED_THREADS)?,
             missing: library.pipeline("lwie_expert_step_missing", CHAINED_THREADS)?,
         })).transpose()?;
+        let threads = if options.rounds_alike() { CHAINED_THREADS } else { THREADS };
         let passes = |library: &Library| io::Result::Ok(Passes {
-            gate_up: library.pipeline("lwie_expert_step_in", THREADS)?,
-            down: library.pipeline("lwie_expert_step_out", THREADS)?,
+            gate_up: library.pipeline("lwie_expert_step_in", threads)?,
+            down: library.pipeline("lwie_expert_step_out", threads)?,
         });
         let kernels = Self {
             routes: Routes::new(&libraries, options.joined)?,
@@ -450,12 +430,8 @@ impl ExpertStep {
                 Err(error) => host_step(Some(error.to_string()))?,
             },
         };
-        if matches!(options.conversion, Conversion::Host(_)) && mechanism != Mechanism::Spin {
-            return Err(io::Error::new(io::ErrorKind::Unsupported, "Only a step that waits lets the host convert"));
-        }
         Ok(Self {
             kernels, mechanism, reason,
-            convert: if let Conversion::Host(convert) = options.conversion { Some(convert) } else { None },
             chaining: options.chaining,
             one_buffer: options.one_buffer.clone(),
             scratches: (0..options.scratches.max(1)).map(|_| Scratch::new(device)).collect::<io::Result<_>>()?,
@@ -561,7 +537,7 @@ impl ExpertStep {
         command.dispatch(&routes.route[class], &views, &constants, ROUTE_GROUPS);
         if let Some(choose) = &routes.choose {
             command.barrier();
-            command.dispatch(choose, &views, &constants, 1);
+            command.dispatch(&choose[class], &views, &constants, 1);
         }
     }
 
@@ -902,30 +878,26 @@ impl ExpertStep {
                 }
             }
             // Those that nobody guessed go to the first rooms, one after another.
-            let (mut reads, mut expected) = (Vec::new(), Vec::new());
+            let (mut reads, mut arrivals) = (Vec::new(), Vec::new());
             for (index, one) in part.iter().enumerate() {
-                let expert = Expected {
-                    view: self.arrival(first + index),
-                    ticket,
-                    arrival: Arrival { key: one.key, slot: one.slot, evicted: change.evicted.get(first + index).copied(), staged: None },
-                    place: store.place(one.key),
-                    staging: store.staging(),
-                    slot: store.slot(one.slot),
-                    convert: self.convert,
-                };
+                let (view, place) = (self.arrival(first + index), store.place(one.key));
+                let arrival = Arrival { key: one.key, slot: one.slot, evicted: change.evicted.get(first + index).copied(), staged: None };
                 if !store.guessed(one.key) {
+                    arrivals.push((view, Arrival { staged: Some((reads.len() * STAGE_BYTES, place)), ..arrival }));
                     reads.push(*one);
-                    expected.push(expert);
                     continue;
                 }
                 let answer = move |room: Option<usize>| match room {
-                    Some(room) => expert.arrive(room),
+                    Some(room) => Arrival { staged: Some((room, place)), ..arrival }.write(view.words(), ticket),
                     // The pass is lost, and the next one reads the expert itself.
-                    None => Arrival::refuse(expert.view.words(), expert.ticket),
+                    None => Arrival::refuse(view.words(), ticket),
                 };
                 assert!(store.ask(one.key, Box::new(answer)).is_ok(), "only this thread takes a guess away");
             }
-            let arrived = Box::new(move |index: usize| expected[index].arrive(index * STAGE_BYTES));
+            let arrived = Box::new(move |index: usize| {
+                let (view, arrival) = &arrivals[index];
+                arrival.write(view.words(), ticket);
+            });
             // SAFETY: the rooms are free, and the kernels wait for `arrived`.
             if let Err(error) = unsafe { store.read_staged_each(&reads, arrived) } {
                 refuse();
