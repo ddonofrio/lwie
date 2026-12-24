@@ -102,7 +102,7 @@ kernel void lwie_prompt_product(device const uchar *matrix [[buffer(0)]],
 #pragma unroll
                 for (uint half_set = 0; half_set < 2; ++half_set) {
                     const uint r = at.y + 8 * half_set;
-                    bfloat4 row = bfloat4(0.0f);
+                    bfloat4 row = bfloat4(float4(0.0f));
                     if (first_row + t * SET + r < shape.rows)
                         row = ((device const bfloat4 *)(set + r * shape.input_stride))[s * 4 + at.x / 4];
 #pragma unroll

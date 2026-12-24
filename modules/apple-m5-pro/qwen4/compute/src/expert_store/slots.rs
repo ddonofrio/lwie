@@ -142,8 +142,18 @@ impl Slots {
         self.residency.counters()
     }
 
+    /// The reader of the experts, for one that keeps them outside the store.
+    pub(crate) fn files(&self) -> &ExpertFiles {
+        &self.files
+    }
+
     pub fn set_reading(&mut self, reading: Reading) -> io::Result<()> {
         self.files.set_reading(reading)
+    }
+
+    /// The slot of an expert, if it is in the store.
+    pub fn slot_of(&self, key: u32) -> Option<u32> {
+        self.residency.slot(key)
     }
 
     /// The bytes of an expert, if it is in the store.

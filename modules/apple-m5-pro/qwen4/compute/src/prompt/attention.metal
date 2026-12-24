@@ -161,13 +161,6 @@ kernel void lwie_prompt_attend(device const Extent *extents_in [[buffer(0)]],
     }
 }
 
-// Rotated queries in BF16, for the matrix units.
-kernel void lwie_prompt_round(device const float4 *input [[buffer(0)]],
-                              device bfloat4 *output [[buffer(1)]],
-                              uint index [[thread_position_in_grid]]) {
-    output[index] = bfloat4(input[index]);
-}
-
 // Keeps the raw index keys of the last tokens, by position modulo four.
 struct Open {
     uint first;

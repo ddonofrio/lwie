@@ -281,7 +281,7 @@ impl Kernels {
 }
 
 /// The two code values of each byte of IQ4_XS, in FP16.
-fn pairs() -> Vec<u16> {
+pub(crate) fn pairs() -> Vec<u16> {
     let half = |value: i8| {
         let size = u16::from(value.unsigned_abs());
         let top = size.ilog2() as u16; // No value is zero.

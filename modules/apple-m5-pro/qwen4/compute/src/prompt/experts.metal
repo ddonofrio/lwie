@@ -19,10 +19,11 @@ constant constexpr uint ROOM = 32;                       // experts of a staging
 constant constexpr uint IN_BLOCKS = 4, OUT_BLOCKS = 8;   // threadgroups of a tile for each product
 constant constexpr uint NOT_NOW = 0xFFFFFFFFu, IN_ROOM = 0x80000000u;
 
-// ../prompt/experts.rs repeats the structures below.
+// plan.rs has the numbers of a part in the same order.
 struct Part {
     uint rows;
     uint first;                // whether no part of the block ran before
+    uint most;                 // tiles that the memory holds
     uint sources[EXPERT_COUNT];  // a slot, a place in the room with IN_ROOM, or NOT_NOW
     uint places[ROOM][3];      // where gate, up and down start in the room
 };
@@ -61,12 +62,10 @@ kernel void lwie_prompt_sort(device const ushort *chosen [[buffer(0)]],
         if (chosen[i] == expert) routes[at++] = ushort(i);
 }
 
-// Lists the tiles of a part, for the products of slots and of the room. `most` is
-// the number of tiles that the memory holds.
+// Lists the tiles of a part, for the products of slots and of the room.
 kernel void lwie_prompt_tiles(device const uint *firsts [[buffer(0)]],
                               device Work *work [[buffer(1)]],
                               constant Part &part [[buffer(2)]],
-                              constant uint &most [[buffer(3)]],
                               uint expert [[thread_index_in_threadgroup]]) {
     threadgroup uint counts[EXPERT_COUNT];
     const uint source = part.sources[expert], first = firsts[expert], rows = firsts[expert + 1] - first;
@@ -81,7 +80,7 @@ kernel void lwie_prompt_tiles(device const uint *firsts [[buffer(0)]],
     }
     const uint at = staged ? before >> 16 : before & 0xFFFFu;
     for (uint t = 0; t < own; ++t) {
-        device PromptTile &tile = work->tiles[staged ? most - 1 - (at + t) : at + t];
+        device PromptTile &tile = work->tiles[staged ? part.most - 1 - (at + t) : at + t];
         tile.source = source;
         tile.first = first + t * TILE;
         tile.rows = min(rows - t * TILE, TILE);
@@ -155,7 +154,6 @@ kernel void lwie_prompt_experts_in(device const LwieChunk *chunks [[buffer(0)]],
                                    device bfloat *hidden [[buffer(5)]],
                                    constant half2 *pairs [[buffer(6)]],
                                    constant Part &part [[buffer(7)]],
-                                   constant uint &most [[buffer(8)]],
                                    uint group [[threadgroup_position_in_grid]],
                                    uint simd [[simdgroup_index_in_threadgroup]],
                                    uint lane [[thread_index_in_simdgroup]]) {
@@ -164,7 +162,7 @@ kernel void lwie_prompt_experts_in(device const LwieChunk *chunks [[buffer(0)]],
     threadgroup half gates[HALF][TILE][32];
     threadgroup half2 local_pairs[256];
     const uint thread_index = simd * LANES + lane;
-    const PromptTile tile = tile_at(work, most, group / IN_BLOCKS);
+    const PromptTile tile = tile_at(work, part.most, group / IN_BLOCKS);
     const uint first = group % IN_BLOCKS * (HALF * 32) + simd % HALF * 32, sets = (tile.rows + SET - 1) / SET;
     const Matrices own = matrices(chunks, room, part, tile.source);
     device const uchar *matrix = simd < HALF ? own.gate : own.up;
@@ -238,11 +236,10 @@ kernel void lwie_prompt_experts_out(device const LwieChunk *chunks [[buffer(0)]]
                                     device const Work *work [[buffer(4)]],
                                     device float *outputs [[buffer(5)]],
                                     constant Part &part [[buffer(6)]],
-                                    constant uint &most [[buffer(7)]],
                                     uint group [[threadgroup_position_in_grid]],
                                     uint simd [[simdgroup_index_in_threadgroup]],
                                     uint lane [[thread_index_in_simdgroup]]) {
-    const PromptTile tile = tile_at(work, most, group / OUT_BLOCKS);
+    const PromptTile tile = tile_at(work, part.most, group / OUT_BLOCKS);
     const uint first = (group % OUT_BLOCKS * GROUP_SIMDS + simd) * 32, sets = (tile.rows + SET - 1) / SET;
     const Matrices own = matrices(chunks, room, part, tile.source);
     Multiply op;

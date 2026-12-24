@@ -25,6 +25,7 @@ pub mod metal;
 pub mod model;
 pub mod ngram;
 pub mod output;
+pub mod prompt;
 pub mod qwen4;
 pub mod recurrent;
 pub mod reference;

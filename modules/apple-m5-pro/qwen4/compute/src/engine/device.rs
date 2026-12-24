@@ -18,6 +18,9 @@ use crate::stream_mix::{MixWeights, Scratch, StreamMixes};
 use std::io;
 use std::time::{Duration, Instant};
 
+mod prompt;
+pub use prompt::Prompt;
+
 const FLOAT: usize = size_of::<f32>();
 const ROW: usize = WIDTH as usize;
 
@@ -146,6 +149,8 @@ pub struct Engine {
     experts: ExpertStep,
     store: Slots,
     rows: RowStore,
+    /// What reads prompts, from the first one on.
+    reader: Option<prompt::Reader>,
     device: Device,
 }
 
@@ -216,6 +221,7 @@ impl Engine {
             experts: ExpertStep::new(device, &settings.experts)?,
             form: Form::default(),
             settings, store, rows,
+            reader: None,
             device: device.clone(),
         })
     }
@@ -283,7 +289,7 @@ impl Engine {
     /// wrong. The session is then as before, and the pass can run again.
     fn run(&mut self, session: &mut Session, token: u32, mechanism: Mechanism) -> io::Result<(Stepped, bool)> {
         let start = Instant::now();
-        let Self { form, settings, kernels, experts, store, rows, device } = self;
+        let Self { form, settings, kernels, experts, store, rows, device, .. } = self;
         let attended = attention::Rows::chain(session.tokens, 1);
         session.cache.prepare(device, &attended)?;
         // SAFETY: every earlier step has waited for its commands.

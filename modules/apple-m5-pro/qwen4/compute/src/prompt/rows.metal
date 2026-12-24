@@ -62,15 +62,17 @@ kernel void lwie_prompt_norm(device float4 *streams [[buffer(0)]],
 }
 
 // Ends the first half of a mix: the low-rank row, and the weight of each stream
-// for the output of the block. One group a row.
+// for the output of the block. The mix of the head has no such weights, and then
+// `outputs` has no more than the low-rank row. One group a row.
 kernel void lwie_prompt_low(device const float *down [[buffer(0)]],
                             device bfloat *low [[buffer(1)]],
                             device float *weights [[buffer(2)]],
+                            constant uint &outputs [[buffer(3)]],
                             uint row [[threadgroup_position_in_grid]],
                             uint thread_index [[thread_index_in_threadgroup]]) {
-    constexpr uint THREADS = 64, OUTPUTS = RANK + STREAMS;
-    for (uint i = thread_index; i < OUTPUTS; i += THREADS) {
-        const float sum = down[row * OUTPUTS + i] / STREAMS, gate = sigmoid(sum);
+    constexpr uint THREADS = 64;
+    for (uint i = thread_index; i < outputs; i += THREADS) {
+        const float sum = down[row * outputs + i] / STREAMS, gate = sigmoid(sum);
         if (i < RANK) {
             low[row * RANK + i] = bfloat(sum * gate);
         } else {
@@ -186,4 +188,49 @@ kernel void lwie_prompt_activate(device const float4 *gate [[buffer(0)]],
                                  uint thread_index [[thread_index_in_threadgroup]]) {
     const uint i = row * (INNER / 4) + thread_index;
     hidden[i] = bfloat4(gate[i] * sigmoid(gate[i]) * up[i]);
+}
+
+// Rows in BF16, for the matrix units.
+kernel void lwie_prompt_round(device const float4 *input [[buffer(0)]],
+                              device bfloat4 *output [[buffer(1)]],
+                              uint index [[thread_position_in_grid]]) {
+    output[index] = bfloat4(input[index]);
+}
+
+struct Capture {
+    uint first;     // position of the first row
+    uint skipped;   // rows of the chunk that are not kept
+    uint captures;  // captured blocks, whose rows of a token lie together
+    uint capture;   // the one of these rows
+    uint places;    // tokens that the memory holds
+};
+
+// Keeps the rows that the draft reads, by position. One group a row.
+kernel void lwie_prompt_capture(device const float4 *exact [[buffer(0)]],
+                                device float4 *kept [[buffer(1)]],
+                                constant Capture &pass [[buffer(2)]],
+                                uint group [[threadgroup_position_in_grid]],
+                                uint thread_index [[thread_index_in_threadgroup]]) {
+    constexpr uint THREADS = 128;
+    const uint row = pass.skipped + group, place = (pass.first + row) % pass.places * pass.captures + pass.capture;
+    for (uint i = thread_index; i < WIDTH / 4; i += THREADS) kept[place * (WIDTH / 4) + i] = exact[row * (WIDTH / 4) + i];
+}
+
+// Moves the last nine value rows of the n-gram stage and their factors before the
+// first, where the next chunk looks for them. Each thread moves a channel of all,
+// and the threads past the channels move the factors.
+kernel void lwie_prompt_ngram_keep(device float4 *values [[buffer(0)]],
+                                   device float4 *factors [[buffer(1)]],
+                                   constant uint &rows [[buffer(2)]],
+                                   uint index [[thread_position_in_grid]]) {
+    constexpr uint REACH = 9, VECTORS = WIDTH / 4, FACTORS = 2 * STREAMS / 4;
+    const bool own = index < VECTORS;
+    if (index >= VECTORS + FACTORS) return;
+    const uint stride = own ? VECTORS : FACTORS, at = own ? index : index - VECTORS;
+    device float4 *all = own ? values : factors;
+    float4 kept[REACH];
+#pragma unroll
+    for (uint i = 0; i < REACH; ++i) kept[i] = all[(rows + i) * stride + at];
+#pragma unroll
+    for (uint i = 0; i < REACH; ++i) all[i * stride + at] = kept[i];
 }

@@ -164,6 +164,22 @@ impl Tape {
         (!self.waiting.is_empty()).then(|| self.step(true))
     }
 
+    /// Where the raw inputs of the last three tokens are, the oldest first, 255 for
+    /// none, and whether the state is still the empty one. The state is up to date.
+    #[cfg_attr(not(all(target_os = "macos", target_arch = "aarch64")), allow(dead_code))]
+    pub(crate) fn last(&self) -> ([u8; BEFORE], bool) {
+        assert!(self.pass.is_empty() && self.waiting.is_empty(), "Kept rows still wait for the state");
+        (self.last, self.empty)
+    }
+
+    /// A prompt has brought the state up to date, and left the raw inputs of the
+    /// last three tokens in the first places.
+    #[cfg_attr(not(all(target_os = "macos", target_arch = "aarch64")), allow(dead_code))]
+    pub(crate) fn restart(&mut self) {
+        self.last();
+        (self.last, self.empty) = ([0, 1, 2], false);
+    }
+
     /// The part of a pass that brings the state up to date.
     fn step(&mut self, store: bool) -> Step {
         let store = store && !self.waiting.is_empty();
@@ -236,18 +252,19 @@ fn walk(parents: &[Option<usize>], visits: &mut [Visit; ROWS]) {
     }
 }
 
+pub const SOURCE: &str = include_str!("recurrent.metal");
+
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 pub use device::{Memory, Recurrent, Weights};
 
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 mod device {
-    use super::{Step, PLACES, ROWS, SAVED};
+    use super::{Step, PLACES, ROWS, SAVED, SOURCE};
     use crate::metal::{Buffer, Command, Device, Pipeline, View};
     use crate::qwen4::{self, RECURRENT_HEAD, RECURRENT_QKV, RECURRENT_RANK, RECURRENT_VALUES};
     use crate::dense;
     use std::io;
 
-    pub const SOURCE: &str = include_str!("recurrent.metal");
 
     const VALUE: usize = size_of::<f32>();
     /// The queries, keys, values and output gates of a row.
@@ -279,7 +296,7 @@ mod device {
             self.0[index].view(0, STATE).expect("the buffer starts with the state")
         }
 
-        fn tape(&self, index: usize) -> View {
+        pub(crate) fn tape(&self, index: usize) -> View {
             self.0[index].view(STATE, TAPE).expect("the tape follows the state")
         }
     }

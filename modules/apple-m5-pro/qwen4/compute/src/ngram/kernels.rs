@@ -1,7 +1,7 @@
 //! The stage on the device: the gated n-gram rows and their convolution, added
 //! into the streams.
 
-use super::history::{History, Slots, TAPS};
+use super::history::{History, Slots, REACH, TAPS};
 use super::store::TOKEN_BYTES;
 use crate::dense::Weights;
 use crate::metal::{Command, Device, Pipeline, View};
@@ -14,7 +14,7 @@ const FLOAT: usize = size_of::<f32>();
 const ROW: usize = WIDTH as usize;
 const WIDE: usize = STREAM_WIDTH as usize;
 /// The gate and the scale of each stream.
-const FACTORS: usize = 2 * STREAMS as usize;
+pub(crate) const FACTORS: usize = 2 * STREAMS as usize;
 /// Rows that one product takes at once. The matrix is read once for each such part of a pass.
 const PRODUCT_ROWS: [usize; 5] = [1, 2, 4, 8, 16];
 /// Matrix rows of one group of `lwie_ngram_product`.
@@ -78,6 +78,38 @@ impl State {
             factors: buffer(held * FACTORS * FLOAT)?,
             rows,
         })
+    }
+
+    /// The value row and the factors of each of the last committed tokens, the oldest first.
+    ///
+    /// # Safety
+    /// No committed command that uses this state is still running.
+    pub(crate) unsafe fn committed(&self) -> [Vec<f32>; 2] {
+        // SAFETY: the caller has the memory alone.
+        [(&self.values, ROW), (&self.factors, FACTORS)].map(|(view, width)| unsafe {
+            self.history.committed().iter().flat_map(|&slot| view.read(slot as usize * width, width)).collect()
+        })
+    }
+
+    /// Goes on from the rows that `committed` of another state gave.
+    ///
+    /// # Safety
+    /// No committed command that uses this state is still running.
+    pub(crate) unsafe fn restart(&mut self, [values, factors]: &[Vec<f32>; 2]) {
+        assert!(values.len() == REACH * ROW && factors.len() == REACH * FACTORS);
+        self.history.restart();
+        // SAFETY: the caller has the memory alone. Slot 0 keeps its zeros.
+        unsafe {
+            self.values.write(ROW, values);
+            self.factors.write(FACTORS, factors);
+        }
+    }
+
+    /// The memory for a chunk of a prompt, whose rows follow each other. The value
+    /// rows and the factors of the `REACH` tokens before the chunk come before its own.
+    pub(crate) fn chunk([packed, slots, embedded, keys, values, factors]: [&View; 6], rows: usize) -> Self {
+        let [packed, slots, embedded, keys, values, factors] = [packed, slots, embedded, keys, values, factors].map(View::clone);
+        Self { history: History::new(rows), packed, slots, embedded, keys, values, factors, rows }
     }
 
     /// Places the rows of a pass, as `History::place` does. The commands of the
