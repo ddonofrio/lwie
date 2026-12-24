@@ -32,16 +32,16 @@ mod timing {
 
     type Arm = (&'static str, &'static [(&'static str, i64)]);
     const ARMS: [Arm; 8] = [
-        ("one head, 32 groups", &[]),
-        ("one head, 32 groups, again", &[]),
-        ("two heads, 32 groups", &[("QUERIES", 2)]),
+        ("one head, 32 groups", &[("SIMDS", 32)]),
+        ("one head, 32 groups, again", &[("SIMDS", 32)]),
+        ("two heads, 32 groups", &[("QUERIES", 2), ("SIMDS", 32)]),
         ("one head, 16 groups", &[("SIMDS", 16)]),
         ("two heads, 16 groups", &[("QUERIES", 2), ("SIMDS", 16)]),
-        ("values stored in fours", &[("RUN", 4)]),
-        ("values read in fours", &[("FOURS", 1)]),
-        ("half a run of blocks", &[("SCORERS", 4)]),
+        ("values stored in fours", &[("RUN", 4), ("SIMDS", 32)]),
+        ("values read in fours", &[("FOURS", 1), ("SIMDS", 32)]),
+        ("half a run of blocks", &[("SCORERS", 4), ("SIMDS", 32)]),
     ];
-    const HISTORIES: [u32; 2] = [1000, 2000];
+    const HISTORIES: [u32; 3] = [100, 1000, 2000];
     const COUNTS: [usize; 5] = [1, 2, 4, 8, 16];
 
     /// What a command runs in each block.
@@ -201,7 +201,7 @@ kernel void flush(device const uint4 *input [[buffer(0)]], device uint *output [
                 }
                 let choosing = chooses(&rows);
                 for part in PARTS.into_iter().filter(|part| choosing || !matches!(part, Part::Score | Part::Select)) {
-                    let differs = |macros: &[(&str, i64)]| macros.iter().all(|(name, _)| match part {
+                    let differs = |macros: &[(&str, i64)]| macros.iter().filter(|given| **given != ("SIMDS", 32)).all(|(name, _)| match part {
                         // A choice always reads in fours, and only a choice scores.
                         Part::Both => *name != if choosing { "FOURS" } else { "SCORERS" },
                         Part::Attend => *name != "SCORERS" && !(choosing && *name == "FOURS"),

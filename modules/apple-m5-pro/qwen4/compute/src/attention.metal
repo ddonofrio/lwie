@@ -39,9 +39,10 @@ using namespace metal;
 #define RUN 32
 #endif
 
-// Stored codes have to equal those of the scalar reference, so sums keep its
-// order and every product is rounded before it is added.
-#pragma clang fp reassociate(off) contract(off)
+// Stored codes have to equal those of the scalar reference. So attention.rs
+// compiles the kernels that store and keep them in safe math, which leaves sums in
+// the order of the source, and every product is rounded before it is added.
+#pragma METAL fp contract(off)
 
 constant constexpr uint LANES = 32;
 constant constexpr uint HEADS = 16, KV_HEADS = 2, HEAD = 256, INDEX_HEAD = 128, PAIRS = 32, POOL = 4;

@@ -161,7 +161,7 @@ fn agrees_over(tokens: u32, macros: &[(&str, i64)]) {
 
 #[test]
 fn the_chosen_blocks_equal_the_scalar_choice() {
-    for (tokens, macros) in [(2064, &[][..]), (9994, &[]), (9994, &[("SCORERS", 4)]), (33_001, &[])] {
+    for (tokens, macros) in [(2064, &[][..]), (9994, &[]), (9994, &[("SCORERS", 4), ("COUNTERS", 16)]), (9994, &[("COUNTERS", 8)]), (33_001, &[])] {
         agrees_over(tokens, macros);
     }
 }
@@ -235,7 +235,7 @@ impl Bench {
 
 #[test]
 fn a_choice_of_every_token_has_the_bits_of_the_whole_history() {
-    for macros in [&[][..], &[("QUERIES", 2)], &[("SIMDS", 16)], &[("RUN", 4)]] {
+    for macros in [&[][..], &[("QUERIES", 2)], &[("SIMDS", 16), ("COUNTERS", 16)], &[("RUN", 4), ("COUNTERS", 8)]] {
         let mut bench = Bench::new(macros);
         let [mut whole, mut chosen] = [(); 2].map(|()| Cache::new(&bench.device).unwrap());
         for start in [0, 16, 32] {

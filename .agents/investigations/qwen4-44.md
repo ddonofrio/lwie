@@ -35,6 +35,7 @@
 - 2026-12-24 · Opened. The kernel sources ran in an emulation of the lanes on the CPU. Against the scalar reference with the real shapes of heads and random weights, all checked rows at 2,040 to 2,060, 2,300 to 2,310 and 4,085 to 4,110 tokens chose the same positions, as rows of a chain, of a tree and of a prompt, and the largest error of an output was 4.3e-6 of its root mean square. Over 32,768 blocks with many equal keys, ten rows had the bits of the scalar scores and the same lists, and in nine of them equal scores stood across the last place. 63 more shapes of scores gave the scalar choice. Nothing was timed.
 
 - 2026-12-24 · Reviewed by reading, before any run on a Mac. The short form got its read of whole pages back, with the read in fours as an arm.
+- 2026-12-24 · Took in the attention of QWEN4-34 as it runs on the CI, whose GPU refuses groups of 1,024 threads for it. The long form and the choice now fall back to 512 and 256 threads. The emulation chooses exactly in each size. The timing fixes 1,024 for the attention.
 
 ## Next step
 

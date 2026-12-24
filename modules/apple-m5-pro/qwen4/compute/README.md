@@ -43,10 +43,11 @@ The plan is a pure function of the ceiling, the reserve for an image model, the 
 | Recurrent state, histories, captured rows and the rows between dispatches | 123,510,560 | [The engine](src/engine/mod.rs), compared with its buffers by a test |
 | N-gram row cache | 208,683,008 | Splash's size |
 | Scores and selection keys of the output head, for 16 rows | 16,389,120 | The buffers of the head in [issue #86](https://github.com/ddonofrio/lwie/issues/86) |
-| Pipelines, command memory, the host process, and experts and rows on their way from the SSD | 500,000,000 | Placeholder until [QWEN4-30](../../../../.agents/investigations/qwen4-30.md) measures it |
+| Scores and lists of the blocks that attention chooses in a long context | 8,455,168 | The buffers of [issue #92](https://github.com/ddonofrio/lwie/issues/92) |
+| Host process, pipelines, command memory, tokenizer, and experts and rows on their way from the SSD | 500,000,000 | The base alone takes 64 MB in [QWEN4-30](../../../../.agents/investigations/qwen4-30.md). The rest stays free until a larger store holds |
 | Room of the image model, left empty | 901,939,200 | [The decision](https://github.com/ddonofrio/lwie/issues/78) |
 
-Under the ceiling of 20,030,000,000 bytes this leaves 9,043 expert slots at an empty context and 8,194 at 131,072 tokens. The store never has fewer than 256 slots, the experts of one block, because a prompt goes through all of them.
+Under the ceiling of 20,030,000,000 bytes this leaves room for 9,038 expert slots at an empty context and 8,189 at 131,072 tokens. The store stops at 8,866 slots, the most that held on the Mac mini with swap level. The store never has fewer than 256 slots, the experts of one block, because a prompt goes through all of them.
 
 ## Two files
 

@@ -112,7 +112,7 @@ pub mod choice;
 mod device {
     use super::{Rows, ATTENDED, BLOCKS, INDEX_WIDTH, KEY_WIDTH, OUTPUT_WIDTH, QUERY_WIDTH, REGION_BYTES, ROWS};
     use crate::memory::{extent_bytes, EXTENT_TOKENS};
-    use crate::metal::{Buffer, Command, Device, Pipeline, View};
+    use crate::metal::{Buffer, Command, Device, Library, Pipeline, View};
     use crate::qwen4::{HEAD, HEADS, KV_HEADS};
     use std::io;
     use std::sync::LazyLock;
@@ -180,7 +180,7 @@ mod device {
         /// after the committed tokens, and the rotations of their positions.
         ///
         /// Commands of the last two passes may still run. An older one has to have
-        /// ended.
+        /// ended, and all of them before the committed tokens go back.
         pub fn prepare(&mut self, device: &Device, rows: &Rows) -> io::Result<()> {
             let places = u64::from(rows.committed()) + rows.count() as u64;
             self.reserve(device, places)?;
@@ -190,8 +190,9 @@ mod device {
                 if self.held[place] == Some(position) {
                     continue;
                 }
-                // SAFETY: the place held a position at least `RING` tokens away. The
-                // commands that can still run read at most three passes back, 51 tokens.
+                // SAFETY: the new position is at most 15 past the committed tokens, so
+                // the place held one at least 49 before them. The commands that can
+                // still run are two passes back at most, and read from 35 before them.
                 unsafe { self.rotations.whole().write(place * 2 * PAIRS, &rotation(position)) };
                 self.held[place] = Some(position);
             }
@@ -320,6 +321,22 @@ mod device {
     /// `Attention::q_norm`, `Attention::k_norm` and `Attention::indexer_k_norm`.
     pub type Norms<'a> = [&'a View; 3];
 
+    /// The kernel in groups of 32, 16 or 8 SIMD groups, the first that the GPU can
+    /// run. The macro `size` tells the source, and a given one is the only one tried.
+    pub(super) fn in_largest_groups(
+        library: impl Fn(&[(&str, i64)]) -> io::Result<Library>, kernel: &str, size: &str, macros: &[(&str, i64)],
+    ) -> io::Result<Pipeline> {
+        let build = |simds: i64| {
+            let mut macros: Vec<_> = macros.iter().copied().filter(|(name, _)| *name != size).collect();
+            macros.push((size, simds));
+            library(&macros)?.pipeline(kernel, 32 * simds as usize)
+        };
+        match macros.iter().find(|(name, _)| *name == size) {
+            Some((_, simds)) => build(*simds),
+            None => build(32).or_else(|_| build(16)).or_else(|_| build(8)),
+        }
+    }
+
     #[derive(Debug)]
     pub struct Kernels {
         store: Pipeline,
@@ -334,17 +351,21 @@ mod device {
             Self::compile(device, &[])
         }
 
-        /// With the macros that the source lists. `Choice` builds its attention from
+        /// With the macros that the source lists. Without `SIMDS`, the attention takes
+        /// the largest group that the GPU can run: 32 SIMD groups on an M5 Pro, fewer
+        /// where a thread has fewer registers. A given `SIMDS` is the only one tried.
+        /// `Choice` builds its attention from
         /// the same source in the same math. A row has equal bits in both only while
         /// that holds, so change the math of the attention in both places.
         pub fn compile(device: &Device, macros: &[(&str, i64)]) -> io::Result<Self> {
-            let value = |name, default| macros.iter().find(|(known, _)| *known == name).map_or(default, |(_, value)| *value);
-            let library = device.library(SOURCE, macros)?;
+            let value = |name| macros.iter().find(|(known, _)| *known == name).map(|(_, value)| *value);
+            let exact = device.safe_library(SOURCE, macros)?;
             Ok(Self {
-                store: library.pipeline("lwie_attention_store", 32)?,
-                attend: library.pipeline("lwie_attention", 32 * value("SIMDS", 32) as usize)?,
-                keep: library.pipeline("lwie_attention_keep", 32)?,
-                queries: value("QUERIES", 1) as usize,
+                store: exact.pipeline("lwie_attention_store", 32)?,
+                // Only the outputs of `attend` may add in another order.
+                attend: in_largest_groups(|macros| device.library(SOURCE, macros), "lwie_attention", "SIMDS", macros)?,
+                keep: exact.pipeline("lwie_attention_keep", 32)?,
+                queries: value("QUERIES").unwrap_or(1) as usize,
             })
         }
 

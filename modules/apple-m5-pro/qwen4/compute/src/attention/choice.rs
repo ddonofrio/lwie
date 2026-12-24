@@ -12,7 +12,7 @@
 //! The rows of the pass that see fewer tokens take the same way and give the same
 //! bits as `Kernels::attend`.
 
-use super::device::{constants, Cache, Step, FLOAT, OPEN_BYTES, SOURCE as ATTENTION};
+use super::device::{constants, in_largest_groups, Cache, Step, FLOAT, OPEN_BYTES, SOURCE as ATTENTION};
 use super::{Rows, ATTENDED, BLOCKS, INDEX_QUERY_WIDTH, OUTPUT_WIDTH, QUERY_WIDTH, ROWS};
 use crate::memory::EXTENT_TOKENS;
 use crate::metal::{Buffer, Command, Device, Pipeline, View};
@@ -92,18 +92,20 @@ impl Choice {
         Self::compile(device, &[])
     }
 
-    /// With the macros that the two sources list.
+    /// With the macros that the two sources list. A GPU that refuses groups of
+    /// 1,024 threads gets smaller ones, as in `Kernels::compile`.
     pub fn compile(device: &Device, macros: &[(&str, i64)]) -> io::Result<Self> {
         let value = |name, default| macros.iter().find(|(known, _)| *known == name).map_or(default, |(_, value)| *value) as usize;
         let scorers = value("SCORERS", 8);
+        let source = format!("{ATTENTION}\n{SOURCE}");
         // Equal scores have to be equal bits, and the reference states their sums.
-        let choice = device.safe_library(&format!("{ATTENTION}\n{SOURCE}"), macros)?;
+        let choice = device.safe_library(&source, macros)?;
         // As `Kernels::compile` builds its attention: a row has to have the same bits in both.
         let chosen = [macros, &[("CHOSEN", 1)]].concat();
         Ok(Self {
             score: choice.pipeline("lwie_choice_score", 32 * scorers)?,
-            select: choice.pipeline("lwie_choice_select", 1024)?,
-            attend: device.library(ATTENTION, &chosen)?.pipeline("lwie_attention", 32 * value("SIMDS", 32))?,
+            select: in_largest_groups(|macros| device.safe_library(&source, macros), "lwie_choice_select", "COUNTERS", macros)?,
+            attend: in_largest_groups(|macros| device.library(ATTENTION, macros), "lwie_attention", "SIMDS", &chosen)?,
             queries: value("QUERIES", 1),
             run: 32 * scorers,
             scores: None,
