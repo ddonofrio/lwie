@@ -36,7 +36,8 @@ fn options() -> Value {
         "memory_ceiling":{"default":memory::CEILING,"minimum":1,"maximum":LARGEST,"scope":"load","help":"Bytes that the process stays under. Experts take what the other parts leave"},
         "image_reserve":{"default":memory::IMAGE_RESERVE,"minimum":0,"maximum":LARGEST,"scope":"load","help":"Bytes left empty for an image model"},
         "draft":{"default":"auto","choices":["auto","off","PATH"],"scope":"load","help":"Draft model: auto (the folder dflash2 beside the model), off, or a folder"},
-        "prefix_snapshots":{"default":prefix::COPIES,"minimum":0,"maximum":prefix::MOST_COPIES,"scope":"load","help":"Copies of the recurrent state (66 MB each) that let a prompt start after the part it shares with the last one: 0 to 8. 0 reads every prompt from its start"}
+        "prefix_snapshots":{"default":prefix::COPIES,"minimum":0,"maximum":prefix::MOST_COPIES,"scope":"load","help":"Copies of the recurrent state (66 MB each) that let a prompt start after the part it shares with the last one: 0 to 8. 0 reads every prompt from its start"},
+        "expert_uses":{"default":"off","choices":["off","PATH"],"scope":"load","help":"File that remembers which experts earlier replies used, to load those first: off, or a path"}
     })
 }
 
@@ -48,6 +49,7 @@ struct Settings {
     image_reserve: u64,
     draft: String,
     prefix_snapshots: usize,
+    expert_uses: String,
 }
 
 impl Default for Settings {
@@ -58,6 +60,7 @@ impl Default for Settings {
             image_reserve: memory::IMAGE_RESERVE,
             draft: "auto".into(),
             prefix_snapshots: prefix::COPIES,
+            expert_uses: "off".into(),
         }
     }
 }
@@ -91,7 +94,16 @@ impl Settings {
         if read.draft.is_empty() {
             return Err("Use auto, off or a folder for draft".into());
         }
+        if read.expert_uses.is_empty() {
+            return Err("Use off or a file for expert_uses".into());
+        }
         Ok(read)
+    }
+
+    /// The file that keeps the uses of experts, if the load has one.
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    fn uses(&self) -> Option<PathBuf> {
+        (self.expert_uses != "off").then(|| PathBuf::from(&self.expert_uses))
     }
 
     fn limits(&self) -> Limits {
@@ -210,7 +222,13 @@ impl Module for Qwen4 {
         {
             let load = || {
                 let tokenizer = Tokenizer::load(&directory)?;
-                let engine = Loaded::load(directory, plan, found, settings.prefix_snapshots)?;
+                let engine = Loaded::load(
+                    directory,
+                    plan,
+                    found,
+                    settings.prefix_snapshots,
+                    settings.uses(),
+                )?;
                 io::Result::Ok(Self { engine, tokenizer })
             };
             load().map_err(|e| e.to_string())
