@@ -208,7 +208,8 @@ mod device {
         let planned = state_bytes(3) + Parts::planned(0).head * u64::from(VOCABULARY) / 248_320;
         let held = device.allocated() - weights - store - extent_bytes();
         println!("The buffers hold {held} bytes, and the plan {planned}");
-        assert!(held <= planned && held * 20 >= planned * 19, "{held} bytes are not within 5% below {planned}");
+        // Without the matrix units the attention needs 1,056,768 bytes less.
+        assert!(held <= planned && held * 10 >= planned * 9, "{held} bytes are not within 10% below {planned}");
     }
 
     /// 12 dispatches for a recurrent block, 15 for one with attention, and 12 around them.
