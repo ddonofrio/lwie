@@ -1,8 +1,8 @@
 //! Checks the speculation loop against the odds of small targets, over every draw.
 
 use lwie_qwen4_metal::speculation::{
-    accept, Agreement, Chances, Copied, Copier, Copies, Costs, Draws, Engine, Generation, Guesses, Kept, Label, Lattice, Lookup, Match, Pace,
-    Reply, Seeded, Shape, Share, Speculation, Start, Tree, CANDIDATES, LEVELS, LONGEST, SHORTEST,
+    accept, Agreement, Chances, Copied, Copier, Copies, Costs, Cycle, Doing, Draws, Engine, Generation, Guesses, Kept, Label, Lattice, Lookup,
+    Match, Pace, Recorder, Reply, Seeded, Shape, Share, Speculation, Start, Tree, CANDIDATES, LEVELS, LONGEST, SHORTEST,
 };
 use std::collections::HashMap;
 use std::io;
@@ -803,4 +803,24 @@ fn a_reply_reads_its_prompt_for_copies() {
     assert_eq!((without.matches, without.copied), (0, [0; 15]));
     assert!(with.matches > with.cycles / 2 && with.copied[0] > 0);
     assert!(with.copied.iter().zip(&with.kept).all(|(copied, kept)| copied <= kept));
+}
+
+#[test]
+fn a_record_fills_each_cycle_with_the_parts_of_the_host() {
+    let mut record = Recorder::default();
+    record.mark(Doing::Learn, 0.5); // No cycle runs yet.
+    record.end(&[], 1.0);
+    record.start(1.0);
+    record.mark(Doing::Commit, 1.5);
+    record.mark(Doing::Lost, 1.25); // It is earlier than the last mark.
+    record.running().unwrap().tokens = vec![7, 8];
+    record.end(&[0, 1], 2.0);
+    record.start(2.0);
+    record.mark(Doing::Commit, 2.25);
+    // The second cycle has not ended.
+    let expected = Cycle {
+        span: (1.0, 2.0), tokens: vec![7, 8], kept: vec![0, 1],
+        host: vec![(Doing::Commit, (1.0, 1.5)), (Doing::Test, (1.5, 2.0))], ..Cycle::default()
+    };
+    assert_eq!(record.cycles(), [expected]);
 }

@@ -14,6 +14,7 @@ mod cycle;
 mod device;
 mod lookup;
 mod pace;
+mod record;
 mod tree;
 
 pub use chances::{Chances, Label};
@@ -23,6 +24,7 @@ pub use cycle::{Engine, Generation, Guesses, Reply};
 pub use device::{read_prompt, DFlash, Guesser, Joined, Nothing, Spent};
 pub use lookup::{Lookup, Match, LONGEST, SHORTEST};
 pub use pace::{Costs, Pace, SIZES};
+pub use record::{Cycle, Doing, Recorder, Span};
 pub use tree::{accept, Child, Kept, Lattice, Node, Shape, Start, Tree};
 
 use std::io;
