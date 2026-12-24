@@ -69,6 +69,7 @@ The mixes have four in the same way: `mixes`, `mixes-registers`, `mixes-matrix`,
 `output` runs the head and its selection over every row, in passes of the same sizes. The selection has to equal a full sort of the kernel's own scores. The program prints each place where it differs from the scalar scores, with both scores, because tokens closer than the error of the product can swap. It also prints the overlap of the odds. `output-unprepared` has to fail.
 
 `attention` runs a text through passes of 1 to 16 rows, some of them trees with wrong guesses. It takes at most 2,051 tokens in a sequence.
+
 The expert step has two checks, `expert-step` with the kernels that wait and `expert-host-step`. Both use a store of few slots, so that most passes miss experts. They list every row whose experts differ, with both scores, and fail if those do not tie.
 
 To add a check, write a module in [the folder of the checks](examples/stage_check/checks/mod.rs) and list it in `CHECKS`.
@@ -120,11 +121,14 @@ cargo run --release --locked --example head_time -- MODEL-00001-of-00002.gguf > 
 ```
 
 `Head` is the product with its selection and `Again` repeats it, so their difference is the noise. `Scores` is the product alone, `Select(keep, simds)` the selection alone, with the tokens it keeps and the SIMD groups of its first kernel, and `Read` only reads the bytes. The columns are the median, least and most milliseconds and the same for the difference with `Head`, round by round. The last lines give the time of the sampler and of the slow path on the CPU.
+
 ## Time the expert step
 
 [The program](examples/expert_step_time/main.rs) runs the 40 blocks as a chain over [recorded routes](../routing.md#input). Stop Splash and `lwied` first, and leave the machine idle.
 
+```sh
 cargo run --release --locked --example expert_step_time -- MODEL-00001-of-00002.gguf CODE-1 PROSE-1 CODE-2 PROSE-2 --prompts 125,90,120,103
+```
 
 It prints two tables, with every expert in memory and with the misses of two sizes of store. [QWEN4-36](../../../../.agents/investigations/qwen4-36.md) explains the arms. The first part holds two stores of 3,200 slots, 11 GB. The second fills up to 9,026, 15.4 GB.
 

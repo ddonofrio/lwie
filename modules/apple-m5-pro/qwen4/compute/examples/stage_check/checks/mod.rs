@@ -59,7 +59,6 @@ const CHECKS: &[(&str, Build)] = &[
     ("recurrent", |setup| recurrent::check(setup, false)),
     // Reads the products of the row before. This check has to fail.
     ("recurrent-late", |setup| recurrent::check(setup, true)),
-    ("expert-store", experts::check),
     ("ngram", ngram::check),
     ("output", |setup| output::check(setup, true)),
     // The head in the order of the file. This check has to fail.
