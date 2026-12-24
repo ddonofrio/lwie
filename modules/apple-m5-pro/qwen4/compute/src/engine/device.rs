@@ -5,7 +5,7 @@ use crate::attention::{self, Cache, INDEX_QUERY_WIDTH, KEY_WIDTH, OUTPUT_WIDTH, 
 use crate::dense::Weights;
 use crate::dense_product::{prepare, DenseProducts, Rows, Shape, MOST_ROWS};
 use crate::embedding::{Embedding, ROW_BYTES};
-use crate::expert_step::{Chain, ExpertStep, Finished, Matrices, Mechanism, Operands, Options, Pass};
+use crate::expert_step::{Chain, Conversion, ExpertStep, Finished, Matrices, Mechanism, Operands, Options, Pass};
 use crate::expert_store::{Counters, ExpertFiles, Reading, Recent, Slots, CHUNK};
 use crate::gguf::Tensor;
 use crate::memory;
@@ -251,7 +251,12 @@ impl Engine {
         arranged.extend([trunk.output_mix.down, trunk.output_mix.up, trunk.output]);
         // SAFETY: the caller's promise, and no tensor is named twice.
         unsafe { prepare(weights, &arranged)? };
-        let experts = Options { registers: settings.registers || settings.experts.registers, ..settings.experts.clone() };
+        let mut experts = settings.experts.clone();
+        if settings.registers {
+            // An expert in the order of the file adds up in another order, so the
+            // bits of a row would depend on which experts it misses.
+            (experts.registers, experts.conversion) = (true, Conversion::First);
+        }
 
         Ok(Self {
             kernels: Kernels::new(device, weights, trunk, &settings)?,
