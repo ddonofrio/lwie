@@ -28,10 +28,10 @@ using namespace mpp::tensor_ops;
 #define CACHE_BITS 32
 #endif
 #ifndef STEP_COLUMNS
-#define STEP_COLUMNS 64
+#define STEP_COLUMNS 32
 #endif
 #ifndef PIECES
-#define PIECES 2
+#define PIECES 4
 #endif
 #ifndef HEAD_PIECES
 #define HEAD_PIECES 4

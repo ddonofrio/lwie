@@ -193,13 +193,13 @@ fn choices() -> Vec<(&'static str, Tuning)> {
         ("again", plain),
         ("cache-16", Tuning { cache_bits: 16, ..plain }),
         ("pieces-1", Tuning { pieces: 1, ..plain }),
-        ("pieces-4", Tuning { pieces: 4, ..plain }),
+        ("pieces-2", Tuning { pieces: 2, ..plain }),
         ("head-1", Tuning { head_pieces: 1, ..plain }),
         ("head-2", Tuning { head_pieces: 2, ..plain }),
         ("head-8", Tuning { head_pieces: 8, ..plain }),
-        ("step-32", Tuning { step_columns: 32, ..plain }),
+        ("step-64", Tuning { step_columns: 64, ..plain }),
         ("no-remainder", Tuning { remainder: false, ..plain }),
-        ("pieces-4-step-32", Tuning { pieces: 4, step_columns: 32, ..plain }),
+        ("pieces-2-step-64", Tuning { pieces: 2, step_columns: 64, ..plain }),
     ]
 }
 
