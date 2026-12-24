@@ -8,4 +8,4 @@ When the head and three copies are loaded, the automatic count now selects three
 
 A first version ended the range of three at 12,288 tokens and also covered shorter prompts. At 12,500 tokens the peak passed the limit again, and at 7,500 three blocks took 92 ms longer than four. That cost remains from 7,169 to 8,224 tokens.
 
-Results are in [PREFIX-01](../investigations/prefix-01.md).
+The device then measured 0.90 to 0.99 GB with the final counts. Prefix reuse is confirmed and on by default. Results are in [PREFIX-01](../investigations/prefix-01.md).

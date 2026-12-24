@@ -67,7 +67,7 @@ Add the note and its index entry with the change. Preserve previous decisions an
 - [Resume a prompt after the prefix it shares with the previous one](2026-12-23-prefix-reuse.md)
 - [Copy recurrent state per layer and keep the memory of dropped prefix copies](2026-12-23-prefix-copy-memory.md)
 - [Check prefix reuse around an embedding and beside the short prompt routes](2026-12-23-prefix-embedding-check.md)
-- [Share between fewer blocks when prefix copies fill the memory allowance](2026-12-24-prefix-shared-blocks.md)
+- [Share between fewer blocks when prefix copies fill the memory allowance, with the device results](2026-12-24-prefix-shared-blocks.md)
 - [Resume prompts without a copy of the prediction head](2026-12-23-prefix-empty-head.md)
 - [Share one FP16 weight expansion between neighbouring prompt blocks, counted by prompt length to respect the memory allowance](2026-12-23-packed-prompt-operands.md)
 - [Divide agent development by role](2026-12-23-agent-roles.md)
