@@ -14,6 +14,7 @@ See [development](DEVELOPMENT.md) for the checks. This private Rust package hold
 - [The placement of the dense weights](src/dense.rs) and [the reads of the files](src/files.rs) decide what goes to device memory, and bring it there.
 - [The comparison](src/check.rs) gives the error of a kernel against the scalar result, for the [stage check](DEVELOPMENT.md#check-a-kernel-on-the-real-model).
 - [The expert store](src/expert_store/mod.rs) keeps the account of the resident experts and reads the missing ones. Its device part needs Apple silicon. [Its guide](../expert-store.md) explains both.
+- [The n-gram rows](src/ngram/store.rs) come from the second file through a cache, and [their history](src/ngram/history.rs) places the rows that the convolution reads. The [n-gram note](../ngram.md) explains both.
 - [The head bounds](src/head.rs) are an offline study of [the output head](../head.md): which rows can be among the 20 best tokens.
 
 ## On Apple silicon
@@ -25,6 +26,7 @@ See [development](DEVELOPMENT.md) for the checks. This private Rust package hold
 - [The stream mixes](src/stream_mix.rs) turn the four streams of a row into the one that a mixer, the experts or the head reads, in [two dispatches](../dense-products.md#the-mixes).
 - [The recurrent step](src/recurrent.rs) plans the rows of a pass on every machine and runs them on the device. [Its note](../recurrent-step.md) explains it.
 - [The attention](src/attention.rs) stores int8 keys and values and attends to them, for the rows of a tree. [Its note](../attention.md) holds the layout.
+- [The n-gram stage](src/ngram/kernels.rs) adds the gated n-gram rows and their convolution into the streams before block 1.
 
 ## Memory plan
 

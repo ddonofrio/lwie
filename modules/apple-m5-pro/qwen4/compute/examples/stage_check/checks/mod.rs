@@ -4,6 +4,7 @@ mod embedding;
 mod stream_mix;
 mod recurrent;
 mod experts;
+mod ngram;
 
 use lwie_qwen4_metal::check::Report;
 use lwie_qwen4_metal::dense::{Layout, Weights};
@@ -53,6 +54,7 @@ const CHECKS: &[(&str, Build)] = &[
     // Reads the products of the row before. This check has to fail.
     ("recurrent-late", |setup| recurrent::check(setup, true)),
     ("expert-store", experts::check),
+    ("ngram", ngram::check),
 ];
 
 /// "What is the capital of France?" in the chat format of ../../../fixtures/prompts.json.

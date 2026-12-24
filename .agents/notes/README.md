@@ -108,3 +108,4 @@ Add the note and its index entry with the change. Preserve previous decisions an
 - [Add the attention of Qwen4 over int8 keys and values](2026-12-24-qwen4-attention.md)
 - [Report the expert routes of Qwen4: wide use, recency, and 36% fewer reads for one more GiB](2026-12-24-qwen4-routing-results.md)
 - [Build the Qwen4 expert store, with the replacement policies of the offline replay](2026-12-24-qwen4-expert-store.md)
+- [Build the n-gram stage of Qwen4](2026-12-24-qwen4-ngram.md)
