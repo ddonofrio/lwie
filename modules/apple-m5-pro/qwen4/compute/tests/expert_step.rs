@@ -207,10 +207,10 @@ fn the_step_agrees_with_the_reference_and_survives_a_failed_read() {
     let (apart, first, forms) = (arms.clone(), arms.clone(), arms.clone());
     arms.extend(apart.into_iter().map(|options| Options { joined: false, ..options }));
     arms.extend(first.into_iter().map(|options| Options { conversion: Conversion::Later, ..options }));
-    for chaining in [Chaining::Never, Chaining::Resident] {
+    for chaining in [Chaining::Never, Chaining::Always] {
         arms.extend(forms.iter().map(|options| Options { chaining, ..options.clone() }));
     }
-    arms.push(Options { joined: false, chaining: Chaining::Resident, ..Options::default() });
+    arms.push(Options { joined: false, chaining: Chaining::Always, ..Options::default() });
 
     for guesses in [Guesses::SameBlock, Guesses::Both] {
         for options in &arms {

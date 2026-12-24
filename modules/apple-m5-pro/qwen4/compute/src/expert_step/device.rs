@@ -95,7 +95,7 @@ impl Default for Options {
     fn default() -> Self {
         Self {
             mechanism: None, joined: true, scratches: 1, loses_at: None, guesses: Guesses::Off, conversion: Conversion::First,
-            chaining: Chaining::Always, one_buffer: None,
+            chaining: Chaining::Resident, one_buffer: None,
         }
     }
 }
@@ -209,7 +209,7 @@ struct Kernels {
     passes: [Passes; 2],
     chained: Option<Chained>,
     /// The kernels of their own when the step is not joined.
-    apart: Option<(Pipeline, Pipeline)>,
+    apart: Option<(Vec<Pipeline>, Pipeline)>,
 }
 
 struct Scratch {
@@ -344,7 +344,8 @@ impl Kernels {
         let apart = if options.joined {
             None
         } else {
-            Some((libraries[0].pipeline("lwie_expert_choose", THREADS)?, libraries[0].pipeline("lwie_expert_sum", THREADS)?))
+            let choose = libraries.iter().map(|library| library.pipeline("lwie_expert_choose", THREADS)).collect::<io::Result<_>>()?;
+            Some((choose, libraries[0].pipeline("lwie_expert_sum", THREADS)?))
         };
         let kernels = Self { route, passes: [passes(&libraries[0])?, passes(&libraries[1])?], chained, apart };
         Ok((kernels, libraries.into_iter().next().expect("there are five")))
@@ -478,7 +479,7 @@ impl ExpertStep {
         command.dispatch(&self.kernels.route[class], &views, &constants, ROUTE_GROUPS);
         if let Some((choose, _)) = &self.kernels.apart {
             command.barrier();
-            command.dispatch(choose, &views, &constants, 1);
+            command.dispatch(&choose[class], &views, &constants, 1);
         }
     }
 
