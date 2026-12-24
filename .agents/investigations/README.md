@@ -106,10 +106,10 @@ Entries dated before 23 December 2026 were backfilled from the repository at `ea
 | [QWEN4-11](qwen4-11.md) | Do Splash's teacher-forced logits give a stable reference for the 98% fidelity? | Confirmed | Qwen4-35B-A3B UD-IQ4_XS, Splash 1.9.1 |
 | [QWEN4-12](qwen4-12.md) | Where does a Splash decode cycle spend its time on this Mac? | Confirmed | Qwen4-35B-A3B UD-IQ4_XS, Splash 1.9.1, decode of code prompts. Prose and 8 rows on a short prompt stay open |
 | [QWEN4-13](qwen4-13.md) | Which exact token sequence does the Splash launch feed Qwen4 for a chat request? | Confirmed | Qwen4-35B-A3B UD-IQ4_XS, Splash 1.9.1 |
-| [QWEN4-14](qwen4-14.md) | Does LWIE's own scalar pass agree with Splash at 98% of the positions? | Open | Qwen4-35B-A3B, CPU, one text sequence |
+| [QWEN4-14](qwen4-14.md) | Does LWIE's own scalar pass agree with Splash at 98% of the positions? | Confirmed | Qwen4-35B-A3B, CPU, one text sequence |
 | [QWEN4-15](qwen4-15.md) | How concentrated is expert routing, and how many uses miss at a given number of resident experts? | Open | Qwen4-35B-A3B UD-IQ4_XS, offline replay |
 | [QWEN4-16](qwen4-16.md) | Does the model's own prediction block draft better than DFlash2? | Open | Qwen4-35B-A3B UD-IQ4_XS, one sequence |
 | [QWEN4-17](qwen4-17.md) | Can the top 20 be selected exactly without scoring the whole Q6_K head? | Open | Qwen4-35B-A3B, offline count of bytes |
 | [QWEN4-30](qwen4-30.md) | Is the memory plan of the first Qwen4 version livable? | Open | Qwen4-35B-A3B UD-IQ4_XS, resident memory without inference |
-| [QWEN4-31](qwen4-31.md) | Do LWIE's dense products reach Splash's bandwidth from 1 to 16 rows? | Open | Qwen4-35B-A3B UD-IQ4_XS, isolated kernels |
+| [QWEN4-31](qwen4-31.md) | Do LWIE's dense products reach Splash's bandwidth from 1 to 16 rows? | Confirmed | Qwen4-35B-A3B UD-IQ4_XS, isolated kernels |
 | [QWEN4-32](qwen4-32.md) | Does a block run faster as few fused dispatches than as many small ones? | Open | Qwen4-35B-A3B UD-IQ4_XS, the dense part of the 40 blocks |

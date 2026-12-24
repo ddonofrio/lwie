@@ -19,7 +19,7 @@
 | Invariants | The mixes agree with the reference within 1e-5 for rows in f32. In the matrix units the root mean square of the error is within 5e-3. The three cuts give the same last row, up to rounding |
 | Falsifier | `split` is not slower than `fused` |
 | Measurement | GPU time of one command over the 40 blocks and the output mix. A read of 64 MB before each command clears the caches. A visit is one unmeasured command and the median of three. Every arm runs in all 12 rounds, in mirrored orders, at 1, 4, 8 and 16 rows |
-| Decision | A difference counts if its median exceeds five times the median of the repeat's and all rounds agree in its sign. A fusion stays where it wins. `splash` against `fused` decides on the norm inside the first product, and `split` against `splash` on the rest. The gain reported against Splash is `splash` less the better of `fused` and `once`. `once` becomes the default at the numbers of rows where it wins. The run of `mixes` sets from how many rows each half uses the matrix units |
+| Decision | A difference counts if its median exceeds five times the median of the repeat's and all rounds agree in its sign. A fusion stays where it wins. `splash` against `fused` decides on the norm inside the first product, and `split` against `splash` on the rest. The gain reported against Splash is `splash` less the better of `fused` and `once`. `once` becomes the default at the numbers of rows where it wins. The run of `mixes` sets the unit, the threads and the order of the runs for each half. It also times the second half when it stores the mixed row in BF16, a cost that [QWEN4-31](qwen4-31.md) leaves open |
 
 The arms:
 
@@ -50,6 +50,7 @@ A link is a wait for what came before. Products that do not depend on each other
 
 - 2026-12-24 · Opened with the kernels, their tests and the protocol. The kernel sources ran as C++ on a CPU, with coroutines for the lanes and a stand-in for the matrix units, and matched the formulas in f64. No device has run them.
 - 2026-12-24 · Added the arm `once` and 16 rows after the review, before any run. Both forms matched the formulas in the same emulation.
+- 2026-12-24 · Took the larger groups, the spread runs and the loads of a run at a time from the dense products (QWEN4-31), and an output in BF16, before any run. 26 combinations matched the formulas in the emulation.
 
 ## Next step
 

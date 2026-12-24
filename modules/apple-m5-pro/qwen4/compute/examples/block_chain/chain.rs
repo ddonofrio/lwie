@@ -147,9 +147,9 @@ impl Chain {
             output_mix: MixWeights::new(weights, &trunk.output_mix)?,
             products: DenseProducts::new(device, &shapes)?,
             // The machine is the one that the choices are for.
-            mixes: StreamMixes::with(device, |half, rows| half.choice(rows), |_| Norm::Each)?,
-            once: StreamMixes::with(device, |half, rows| half.choice(rows), |_| Norm::Once)?,
-            normed: StreamMixes::with(device, |half, rows| half.choice(rows), |_| Norm::Before)?,
+            mixes: StreamMixes::with(device, |half, norm, rows| half.choice(norm, rows), |_| Norm::Each)?,
+            once: StreamMixes::with(device, |half, norm, rows| half.choice(norm, rows), |_| Norm::Once)?,
+            normed: StreamMixes::with(device, |half, norm, rows| half.choice(norm, rows), |_| Norm::Before)?,
             parts: Parts {
                 norm: plain.pipeline("part_norm", THREADS)?,
                 add_norm: adds.pipeline("part_norm", THREADS)?,

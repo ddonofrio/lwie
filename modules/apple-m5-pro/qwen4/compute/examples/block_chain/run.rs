@@ -90,36 +90,45 @@ fn summary(times: &[f64], against: &[f64]) -> String {
     format!("{time:.4}\t{:.4}\t{:.4}\t{difference:+.4}\t{:+.4}\t{:+.4}", times[0], times[last], differences[0], differences[last])
 }
 
-/// The choices that `mixes` compares.
-fn choices(half: Half) -> Vec<Choice> {
-    let choice = |matrix, simds, parts| Choice { matrix, simds, parts, ..half.in_registers() };
-    match half {
-        Half::Down => vec![
-            choice(false, 4, 16), choice(false, 4, 32), choice(false, 8, 16), choice(false, 8, 32), choice(false, 8, 64),
-            choice(true, 4, 4), choice(true, 8, 4), choice(true, 8, 8),
-        ],
-        Half::Up => vec![choice(false, 1, 1), choice(false, 2, 1), choice(false, 4, 1), choice(false, 8, 1), choice(true, 4, 1)],
-    }
+/// The choices that `mixes` compares for passes of up to `rows` rows.
+fn choices(half: Half, norm: Norm, shape: Shape, rows: usize) -> Vec<Choice> {
+    let (lanes, units) = (Choice::lanes, Choice::units);
+    let all = match half {
+        Half::Down => {
+            let sizes = [lanes(4, 16), lanes(4, 32), lanes(8, 16), lanes(8, 32), lanes(8, 64), units(4, 4), units(8, 8), units(16, 16), units(32, 32)];
+            sizes.into_iter().flat_map(|choice| [choice, choice.spread()]).collect()
+        }
+        Half::Up => {
+            let plain = [lanes(1, 1), lanes(2, 1), lanes(4, 1), lanes(4, 1).ahead(1), lanes(8, 1), units(4, 1), units(8, 2), units(16, 4)];
+            // The best choice again, with the mixed row stored in BF16.
+            plain.into_iter().chain([Choice { rounded: true, ..half.choice(norm, rows) }]).collect::<Vec<_>>()
+        }
+    };
+    all.into_iter().filter(|choice| half.valid(*choice, norm, shape, rows)).collect()
 }
 
 fn name(choice: Choice) -> String {
-    format!("{}-{}-{}", if choice.matrix { "matrix" } else { "lanes" }, choice.simds, choice.parts)
+    let mut name = format!("{}-{}-{}", if choice.matrix { "matrix" } else { "lanes" }, choice.simds, choice.parts);
+    for (on, suffix) in [(choice.spread, "-spread"), (choice.ahead == 1, "-run"), (choice.rounded, "-bf16")] {
+        name += if on { suffix } else { "" };
+    }
+    name
 }
 
 /// Every choice for each half of the 80 mixes of the blocks. In `chain` each
 /// dispatch waits for the one before, as in a pass.
 fn mixes(clock: &mut Clock, mixes: &[MixWeights], streams: &[f32], rounds: usize) -> Result<(), Box<dyn Error>> {
-    println!("half\trows\torder\tarm\tms\tleast\tmost\tagainst_first\tleast\tmost");
+    println!("half\tnorm\trows\torder\tarm\tms\tleast\tmost\tagainst_first\tleast\tmost");
     let (scratch, streams) = (Scratch::new(&clock.device)?, clock.device.buffer_of(streams)?.whole());
     let mixed = clock.device.buffer(MOST_ROWS * 2048 * 4)?.whole();
     for half in [Half::Down, Half::Up] {
-        for rows in [1, 2, 4, 8, 16] {
-            let best = half.choice(rows);
+        for (norm, rows) in [Norm::Each, Norm::Once].into_iter().flat_map(|norm| [1, 2, 4, 8, 16].map(|rows| (norm, rows))) {
+            let best = half.choice(norm, rows);
             // The second arm repeats the first, for the noise.
-            let arms: Vec<_> = [best, best].into_iter().chain(choices(half).into_iter().filter(|choice| *choice != best)).collect();
-            let shape = |mix: &MixWeights| -> Shape { if half == Half::Down { mix.down_shape } else { mix.up_shape } };
+            let shape = if half == Half::Down { mixes[0].down_shape } else { mixes[0].up_shape };
+            let arms: Vec<_> = [best, best].into_iter().chain(choices(half, norm, shape, rows).into_iter().filter(|choice| *choice != best)).collect();
             let kernels = arms.iter()
-                .map(|&choice| Kernel::new(&clock.device, half, shape(&mixes[0]), choice, rows, Norm::Each))
+                .map(|&choice| Kernel::new(&clock.device, half, shape, choice, rows, norm))
                 .collect::<io::Result<Vec<_>>>()?;
             for chain in [true, false] {
                 let times = clock.rounds(arms.len(), rounds, |arm, command| {
@@ -135,7 +144,7 @@ fn mixes(clock: &mut Clock, mixes: &[MixWeights], streams: &[f32], rounds: usize
                 })?;
                 for (arm, own) in times.iter().enumerate() {
                     let label = match arm { 0 => format!("{}, best", name(best)), 1 => "again".into(), _ => name(arms[arm]) };
-                    println!("{half:?}\t{rows}\t{}\t{label}\t{}", if chain { "chain" } else { "free" }, summary(own, &times[0]));
+                    println!("{half:?}\t{norm:?}\t{rows}\t{}\t{label}\t{}", if chain { "chain" } else { "free" }, summary(own, &times[0]));
                 }
             }
         }

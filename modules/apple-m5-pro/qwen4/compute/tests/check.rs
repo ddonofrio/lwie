@@ -35,6 +35,21 @@ fn rounded_rows_have_a_limit_of_the_mean() {
 }
 
 #[test]
+fn an_error_has_the_bound_of_its_value() {
+    let passes = |found: &[f32], bounds: &[f32]| {
+        let mut report = Report::default();
+        report.compare_bounded("output", 5e-1, &[1.0, 20.0], found, bounds);
+        report.passed()
+    };
+    assert!(passes(&[1.0, 21.0], &[0.01, 1.5]));
+    assert!(!passes(&[1.1, 20.0], &[0.01, 1.5]));
+    assert!(!passes(&[1.0, 21.0], &[0.01, 0.5]));
+    assert!(passes(&[1.0, 20.0], &[0.0, 0.0]));
+    assert!(!passes(&[1.0, f32::NAN], &[0.01, 1.5]));
+    assert!(!passes(&[1.0, 20.0], &[0.01]));
+}
+
+#[test]
 fn a_limit_of_zero_asks_for_equal_values() {
     assert!(passes(0.0, &[1.0, 0.0], &[1.0, -0.0]));
     assert!(!passes(0.0, &[1.0], &[1.0 + f32::EPSILON]));
@@ -62,4 +77,18 @@ fn one_output_over_its_limit_fails_the_report() {
     let failed: Vec<_> = text.lines().filter(|line| line.contains("FAILED")).collect();
     assert_eq!(failed.len(), 1);
     assert!(failed[0].starts_with("bad"));
+}
+
+#[test]
+fn equal_bits_tell_the_zeros_apart() {
+    let passes = |expected: &[f32], found: &[f32]| {
+        let mut report = Report::default();
+        report.equal_bits("output", expected, found);
+        report.passed()
+    };
+    assert!(passes(&[1.0, -0.0], &[1.0, -0.0]));
+    assert!(!passes(&[1.0, 0.0], &[1.0, -0.0]));
+    assert!(!passes(&[1.0], &[1.0 + f32::EPSILON]));
+    assert!(!passes(&[1.0], &[]));
+    assert!(!passes(&[], &[]));
 }
