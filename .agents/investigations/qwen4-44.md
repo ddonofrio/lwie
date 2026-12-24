@@ -43,6 +43,7 @@
 - 2026-12-25 · First runs on the M5 Pro. Its compiler refused the long form in the matrix units, because a product of 8 queries by 8 tokens has neither 16 rows nor 16 columns. The CI's GPU has no matrix units and could not show it. The kernel now scores 16 tokens by half of the dimensions at a time. With that, the tests of the attention and of the choice pass there.
 - 2026-12-25 · Timed on the M5 Pro at 4,000 and 32,000 tokens. The [fastest forms](../../modules/apple-m5-pro/qwen4/attention.md#past-2051-tokens) are the same at both lengths, and `Form::new` takes them. Values stored in runs of four lost at 1 to 4 rows and did not pay at more, against the prediction, so that order is out of the code. Most of the time at 32,000 tokens is the choice, 3.35 ms of 4.55 at 8 rows with the store. The limit of 1.3 ms at 100,000 tokens is not timed yet, but at 32,000 the added time is already above it.
 - 2026-12-25 · The short form lost 2% of the attention alone at 1 and 2 rows, because each read computed its address. It takes main's address lines again.
+- 2026-12-25 · First times of the choice on the Mac mini. At 32,000 tokens the scores take 0.46 ms at 1 row and 3.08 at 8, more than all the rest of the attention. [QWEN4-64](qwen4-64.md) takes over their cost.
 
 ## Next step
 
