@@ -261,10 +261,10 @@ pub fn main() -> Result<(), Box<dyn Error>> {
     let (path, mode, rounds) = match arguments.as_slice() {
         [path, mode] => (path, mode.as_str(), None),
         [path, mode, rounds] => (path, mode.as_str(), Some(rounds.parse::<usize>()?)),
-        _ => return Err("Pass the first file of the model, a mode and optionally the rounds. Modes: screen, time, head".into()),
+        _ => return Err("Pass the first file of the model, a mode and optionally the rounds. Modes: screen, chain, time, head".into()),
     };
-    if !matches!(mode, "screen" | "time" | "head") || rounds == Some(0) {
-        return Err("The modes are screen, time and head, with at least one round".into());
+    if !matches!(mode, "screen" | "chain" | "time" | "head") || rounds == Some(0) {
+        return Err("The modes are screen, chain, time and head, with at least one round".into());
     }
     let directory = gguf::open(Path::new(path))?;
     let model = qwen4::bind(&directory)?;
@@ -311,9 +311,14 @@ pub fn main() -> Result<(), Box<dyn Error>> {
     }
     let name = |shape: Shape| format!("{:?}-{}-{}", shape.format, shape.inputs, shape.outputs);
     println!("matrices\trows\torder\tarm\tms\tleast\tmost\tagainst_first\tleast\tmost\tgb_per_s");
-    if mode == "screen" {
+    if matches!(mode, "screen" | "chain") {
+        // In a chain only the choices over rows of f32, which the module can take.
+        let chain = mode == "chain";
         for (shape, set) in &families {
-            let choices = choices(*shape);
+            let mut choices = choices(*shape);
+            if chain {
+                choices.retain(|choice| choice.tiles && !choice.rounded);
+            }
             let start = Instant::now();
             let wanted: Vec<_> = PASSES.iter()
                 .flat_map(|&rows| choices.iter().map(move |&choice| (*shape, choice, rows)).chain([(*shape, Choice::new(*shape, rows), rows)]))
@@ -322,8 +327,8 @@ pub fn main() -> Result<(), Box<dyn Error>> {
             println!("# {} compiled in {:.1} s", name(*shape), start.elapsed().as_secs_f64());
             for rows in PASSES {
                 let arms: Vec<_> = [Arm::Best, Arm::Again, Arm::Read].into_iter().chain(choices.iter().copied().map(Arm::Own)).collect();
-                let times = bench.rounds(set, &arms, rows, false, rounds.unwrap_or(2))?;
-                print(&name(*shape), bench.bytes(set), rows, false, &arms, times);
+                let times = bench.rounds(set, &arms, rows, chain, rounds.unwrap_or(if chain { 4 } else { 2 }))?;
+                print(&name(*shape), bench.bytes(set), rows, chain, &arms, times);
             }
             bench.kernels.clear();
         }
