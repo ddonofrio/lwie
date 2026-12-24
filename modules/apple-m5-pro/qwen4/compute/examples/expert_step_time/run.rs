@@ -1,4 +1,4 @@
-use lwie_qwen4_metal::expert_step::{Chaining, Conversion, ExpertStep, Finished, Matrices, Mechanism, Operands, Options, Pass, Sharing};
+use lwie_qwen4_metal::expert_step::{Chaining, Conversion, ExpertStep, Finished, Matrices, Mechanism, Operands, Options, Output, Pass, Sharing};
 use lwie_qwen4_metal::expert_store::{ExpertFiles, Reading, Recent, Slots};
 use lwie_qwen4_metal::files::ModelFiles;
 use lwie_qwen4_metal::gguf::{self, Directory, Tensor};
@@ -7,6 +7,7 @@ use lwie_qwen4_metal::metal::{footprint, Device, View};
 use lwie_qwen4_metal::qwen4::{self, ModelLayout, STREAMS, WIDTH};
 use lwie_qwen4_metal::routing::store::Replay;
 use lwie_qwen4_metal::routing::{read, Session, BLOCKS, EXPERTS, USED};
+use lwie_qwen4_metal::stream_mix::{Scratch, StreamMixes};
 use std::collections::{HashMap, HashSet};
 use std::error::Error;
 use std::io;
@@ -55,6 +56,8 @@ impl Arguments {
 #[derive(Clone, Copy, PartialEq)]
 enum Way {
     Whole,
+    /// With the scales of the next mix after each block. They add a plain output first.
+    Scaled,
     /// Without the route, which the arm before has left.
     PassesAlone,
 }
@@ -85,6 +88,10 @@ struct Bench<'a> {
     matrices: Vec<Matrices>,
     stream_weights: View,
     streams: View,
+    /// Where a step with `Output::Row` writes.
+    row: View,
+    mixes: StreamMixes,
+    scratch: Scratch,
 }
 
 impl<'a> Bench<'a> {
@@ -110,10 +117,16 @@ impl<'a> Bench<'a> {
                 next_router: None,
             })
         }).collect::<io::Result<_>>()?;
+        let scratch = Scratch::new(device)?;
+        // SAFETY: no command uses it yet.
+        unsafe { scratch.weights.write(0, &[1e-3_f32; 64]) };
         Ok(Self {
             device, matrices,
             stream_weights: device.buffer_of(&[1e-3_f32; 64])?.whole(),
             streams: device.buffer(16 * STREAMS as usize * ROW * 4)?.whole(),
+            row: device.buffer(16 * ROW * 4)?.whole(),
+            mixes: StreamMixes::new(device)?,
+            scratch,
         })
     }
 
@@ -136,12 +149,18 @@ impl<'a> Bench<'a> {
         let finished = unsafe {
             let mut chain = step.begin(pass, step.mechanism())?;
             for (block, input) in inputs.iter().enumerate() {
-                let operands = Operands { input, stream_weights: &self.stream_weights, streams: &self.streams };
+                let plain = step.output() == Output::Row;
+                let streams = if plain { &self.row } else { &self.streams };
+                let operands = Operands { input, stream_weights: &self.stream_weights, streams };
                 match way {
-                    Way::Whole => step.encode(&mut chain, store, block, &self.matrices[block], operands)?,
+                    Way::Whole | Way::Scaled => step.encode(&mut chain, store, block, &self.matrices[block], operands)?,
                     Way::PassesAlone => step.encode_again(&mut chain, store, block, &self.matrices[block], operands),
                 }
                 chain.command().barrier();
+                if way == Way::Scaled {
+                    self.mixes.encode_scales(chain.command(), &self.streams, plain.then_some(&self.row), &self.scratch, pass.rows);
+                    chain.command().barrier();
+                }
             }
             step.finish(chain, store)?
         };
@@ -216,6 +235,7 @@ fn resident(setup: &Setup<'_>, bench: &Bench<'_>, session: &Session, all_rows: &
         Options { chaining: Chaining::Always, ..options(Mechanism::Spin) },
         Options { scratches: 1, ..options(Mechanism::Spin) },
         shared(true, false, false), shared(false, true, false), shared(false, false, true), shared(true, true, false), shared(true, true, true),
+        Options { output: Output::Row, ..shared(false, false, false) }, Options { output: Output::Row, ..shared(true, false, false) },
     ];
     let arms = [
         ("spin", 0, Way::Whole), ("the passes alone", 0, Way::PassesAlone), ("spin, choice and sum apart", 1, Way::Whole),
@@ -226,6 +246,9 @@ fn resident(setup: &Setup<'_>, bench: &Bench<'_>, session: &Session, all_rows: &
         (EACH_ROW, 7, Way::Whole), ("spin, lanes added for four rows at once", 8, Way::Whole),
         ("spin, router in slices of four rows", 9, Way::Whole), ("spin, each row and four at once", 10, Way::Whole),
         ("spin, all three", 11, Way::Whole),
+        ("with the scales", 0, Way::Scaled), ("with the scales, each row added alone", 7, Way::Scaled),
+        ("with the scales, which add a plain row", 12, Way::Scaled), ("with the scales, which add plain rows written alone", 13, Way::Scaled),
+        ("with the scales again", 0, Way::Scaled),
     ];
     if chosen.iter().any(|&arm| arm >= arms.len()) {
         return Err("There is no such arm".into());

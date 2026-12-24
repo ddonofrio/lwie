@@ -35,7 +35,7 @@ The choice of the experts is left out. QWEN4-36 already shares it among the SIMD
 
 ## Evidence
 
-- Code: [the kernels](../../modules/apple-m5-pro/qwen4/compute/src/expert_step.metal), [the options](../../modules/apple-m5-pro/qwen4/compute/src/expert_step/device.rs), [the timing program](../../modules/apple-m5-pro/qwen4/compute/examples/expert_step_time/run.rs), arms 0, 4 and 11 to 15. The arms with the mixes are 16 to 20 on their branch
+- Code: [the kernels](../../modules/apple-m5-pro/qwen4/compute/src/expert_step.metal), [the options](../../modules/apple-m5-pro/qwen4/compute/src/expert_step/device.rs), [the timing program](../../modules/apple-m5-pro/qwen4/compute/examples/expert_step_time/run.rs), arms 0, 4 and 11 to 15. The arms with the scales of the next mix are 16 to 20
 - [The device test](../../modules/apple-m5-pro/qwen4/compute/tests/expert_step.rs) compares the bits of every form. It has not run on a device.
 - The kernels ran as C++ on a CPU, one block at 1 to 16 rows, with and without misses, threadgroups in three orders at 8 rows and in one at the others. The streams have the bits of the present form in every case that ran both. That run says nothing about time.
 
