@@ -9,15 +9,14 @@
 // have both products in one dispatch instead, see FORMS.
 //
 //   ROWS    the most rows of a pass: 1, 2, 4, 8 or 16
-//   SYSTEM  1 lets a running kernel see what the host writes. It needs a memory
-//           scope that Metal's public headers leave out. With 0 the host has to
-//           write before the command starts
+//   SYSTEM  1 lets a running kernel see what the host writes, as in the expert
+//           pass. With 0 the host has to write before the command starts
 //   LATER   1 computes a missing expert in the order of the file, from where the
 //           host read it, and converts it beside the products of down. With 0,
 //           and in a block that misses more than the staging memory holds, its
 //           threadgroups of gate and up convert it first
-//   PLAIN   1 lets the probe read as the products do, for a step whose products
-//           read what the host writes
+//   PLAIN   1 lets the probe read without the memory scope of the system, as
+//           products read a slot that the host has converted
 //   JOINED  1 as in the title. 0 gives the choice of the experts and the sum
 //           dispatches of their own
 //   GUESSES 1 also writes, for each row, the best expert of the block that is
@@ -44,13 +43,8 @@
 #ifndef GUESSES
 #define GUESSES 0
 #endif
-#ifndef SYSTEM
-#define SYSTEM 0
-#endif
 
 #if SYSTEM
-// The headers of the matrix units turn the qualifier below off again.
-#pragma METAL internals : enable
 constant constexpr thread_scope WITH_HOST = static_cast<thread_scope>(3);
 typedef volatile coherent(system) device uint *HostWords;
 typedef volatile coherent(system) device const uint *FromHost;
@@ -525,9 +519,11 @@ inline uint store_part(FromHost arrival, device const uchar *staging, HostWords 
 }
 
 #if LATER
+typedef Bytes<STORED> FromStaging;
+
 // The products of an expert in the order of the file. Below MATRIX_FROM rows the
 // lanes share an output there, because its bytes are consecutive.
-inline void stored_gate_up(device const uchar *gate, device const uchar *up, GateRows source, HiddenOut hidden, uint simd_group,
+inline void stored_gate_up(FromStaging gate, FromStaging up, GateRows source, HiddenOut hidden, uint simd_group,
                            Pairs pairs, uint lane, threadgroup Exchange *exchange) {
     constexpr uint F = IQ4_XS | STORED;
 #if MATRIX_FROM <= 8
@@ -545,7 +541,7 @@ inline void stored_gate_up(device const uchar *gate, device const uchar *up, Gat
 #endif
 }
 
-inline void stored_down(device const uchar *down, HiddenRows source, OutputRows output, uint first, uint lane,
+inline void stored_down(FromStaging down, HiddenRows source, OutputRows output, uint first, uint lane,
                         threadgroup RowSums &sums, threadgroup GroupScales *staged) {
     constexpr uint F = Q4_K | STORED;
 #if MATRIX_FROM <= 8
@@ -622,7 +618,8 @@ kernel void lwie_expert_step_in(
     }
 #if LATER
     if (later) {
-        stored_gate_up(staging + arrival[ARRIVAL_GATE], staging + arrival[ARRIVAL_UP], source, rows, simd_group, local_pairs, lane, exchange);
+        stored_gate_up((FromStaging)(staging + arrival[ARRIVAL_GATE]), (FromStaging)(staging + arrival[ARRIVAL_UP]),
+                       source, rows, simd_group, local_pairs, lane, exchange);
         return;
     }
 #endif
@@ -675,7 +672,7 @@ kernel void lwie_expert_step_out(
         fence_with_host();
         const FromHost arrival = arrivals + (tile.slot & ~WAITING) * ARRIVAL_WORDS;
         if (!atomic_load_explicit(&step->stalled, memory_order_relaxed))
-            stored_down(staging + arrival[ARRIVAL_DOWN], source, rows, first, lane, sums[simd], own);
+            stored_down((FromStaging)(staging + arrival[ARRIVAL_DOWN]), source, rows, first, lane, sums[simd], own);
 #endif
     } else {
         // A stalled pass has no slot here, and its outputs do not count.
@@ -739,7 +736,8 @@ struct Chained {
             device const uchar *expert = lwie_slot(chunks, slot);
             gate_up_tile<IQ4_XS>(expert, expert + GATE_BYTES, source, rows, simd_group, pairs, lane, nullptr, exchange);
         } else {
-            stored_gate_up(staging + arrival[ARRIVAL_GATE], staging + arrival[ARRIVAL_UP], source, rows, simd_group, pairs, lane, exchange);
+            stored_gate_up((FromStaging)(staging + arrival[ARRIVAL_GATE]), (FromStaging)(staging + arrival[ARRIVAL_UP]),
+                       source, rows, simd_group, pairs, lane, exchange);
         }
     }
 
@@ -759,7 +757,7 @@ struct Chained {
         else if (found && in_store<Missing>(tile, arrival, slot))
             down_tile<Q4_K>(lwie_slot(chunks, slot) + 2 * GATE_BYTES, source, rows, first, nullptr, lane, sums, staged);
         else if (found)
-            stored_down(staging + arrival[ARRIVAL_DOWN], source, rows, first, lane, sums, staged);
+            stored_down((FromStaging)(staging + arrival[ARRIVAL_DOWN]), source, rows, first, lane, sums, staged);
         if (Missing && found) {
             threadgroup_barrier(mem_flags::mem_threadgroup);
             if (thread_index == 0) leave_room(freed, step, *pass, tile.slot & ~WAITING);

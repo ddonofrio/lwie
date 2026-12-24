@@ -73,8 +73,8 @@ pub struct Options {
     pub registers: bool,
     /// Blocks that keep their routes apart. More than one serves measurements only.
     pub scratches: usize,
-    /// A block whose kernels look for a missing expert only once, so that the
-    /// pass is lost there if the block misses one. For tests only.
+    /// A block whose kernels never look for a missing expert, so that the pass is
+    /// lost there if the block misses one. For tests only.
     pub loses_at: Option<usize>,
     /// What the route guesses for reading ahead. Nothing reads ahead yet.
     pub guesses: Guesses,
@@ -88,7 +88,7 @@ pub struct Options {
 impl Default for Options {
     fn default() -> Self {
         Self {
-            mechanism: None, joined: true, registers: false, scratches: 1, loses_at: None, guesses: Guesses::Off, conversion: Conversion::Later,
+            mechanism: None, joined: true, registers: false, scratches: 1, loses_at: None, guesses: Guesses::Off, conversion: Conversion::First,
             chaining: Chaining::Resident, one_buffer: None,
         }
     }
@@ -243,7 +243,7 @@ struct At<'a> {
 impl At<'_> {
     /// `Pass` of the source.
     fn constants(&self, loses_at: Option<usize>, tiles: Tiles) -> [u32; 6] {
-        let polls = if loses_at == Some(self.block) { 1 } else { POLLS };
+        let polls = if loses_at == Some(self.block) { 0 } else { POLLS };
         [self.ticket, self.rows as u32, (self.block * EXPERTS) as u32, polls, tiles as u32, self.matrices.next_router.is_some().into()]
     }
 }
@@ -287,7 +287,7 @@ fn compile(device: &Device, system: bool, options: &Options, rows: usize, chaine
         ("SYSTEM", system.into()),
         ("JOINED", options.joined.into()),
         ("LATER", (chained || matches!(options.conversion, Conversion::Later)).into()),
-        ("PLAIN", (options.chaining == Chaining::Always || !matches!(options.conversion, Conversion::First)).into()),
+        ("PLAIN", matches!(options.conversion, Conversion::Host(_)).into()),
         ("FORMS", options.chaining as i64),
         ("GUESSES", options.guesses as i64),
         ("ONE_BUFFER", options.one_buffer.is_some().into()),
@@ -674,7 +674,8 @@ impl ExpertStep {
                 // The kernels of the block before have ended.
                 // SAFETY: the caller's promise.
                 pending = unsafe { self.settle(store, pending) };
-                stalled = record.stalled;
+                // Blocks with a scratch of their own do not see that an earlier one stalled.
+                stalled = record.stalled || pending.is_some();
                 if stalled {
                     break;
                 }
