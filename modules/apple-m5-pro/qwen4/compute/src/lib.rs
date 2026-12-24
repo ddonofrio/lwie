@@ -10,6 +10,8 @@ pub mod dense;
 pub mod dense_product;
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 pub mod embedding;
+pub mod expert;
+pub mod expert_store;
 pub mod files;
 pub mod gguf;
 pub mod head;
@@ -18,6 +20,8 @@ pub mod memory;
 pub mod metal;
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 pub mod model;
+pub mod ngram;
+pub mod output;
 pub mod qwen4;
 pub mod reference;
 pub mod routing;
