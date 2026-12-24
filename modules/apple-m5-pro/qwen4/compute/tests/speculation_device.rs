@@ -39,13 +39,13 @@ impl Told {
 
 impl Guesser for Told {
     fn encode(&mut self, command: &mut Command, text: &[u32], captures: &View, rows: &[usize]) -> io::Result<()> {
-        self.read(command, text, captures, rows)
+        self.known = text.len();
+        self.read(command, text.len() - 1, captures, rows)
     }
 
-    fn read(&mut self, _: &mut Command, text: &[u32], _: &View, rows: &[usize]) -> io::Result<()> {
+    fn read(&mut self, _: &mut Command, known: usize, _: &View, rows: &[usize]) -> io::Result<()> {
         self.read += rows.len();
-        self.known = text.len();
-        assert_eq!(self.read + 1, self.known, "every row before the last token comes once");
+        assert_eq!(self.read, known, "every row comes once");
         Ok(())
     }
 
