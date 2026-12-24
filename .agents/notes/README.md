@@ -114,6 +114,7 @@ Add the note and its index entry with the change. Preserve previous decisions an
 - [Choose 512 blocks of tokens in long Qwen4 contexts](2026-12-24-qwen4-block-choice.md)
 - [Report the expert routes of Qwen4: wide use, recency, and 36% fewer reads for one more GiB](2026-12-24-qwen4-routing-results.md)
 - [Build the n-gram stage of Qwen4](2026-12-24-qwen4-ngram.md)
+- [Norm the streams of Qwen4 before a mix where it is faster](2026-12-24-qwen4-norm-before-mix.md)
 - [Build the Qwen4 expert store](2026-12-24-qwen4-expert-store.md)
 - [Multiply the dense matrices of Qwen4](2026-12-24-qwen4-dense-products.md)
 - [Build the Qwen4 expert step](2026-12-24-qwen4-expert-step.md)

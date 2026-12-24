@@ -1,8 +1,8 @@
 //! The mix of the four streams into the row that a mixer, the experts or the head reads.
 //!
-//! Two dispatches, the second after the first. `down` norms the streams as it
-//! multiplies them, and gives the low-rank rows, the weights that add the block's
-//! output back, and the scale of each stream. `up` gives the mixed row.
+//! Two halves, the second after the first. `down` gives the low-rank rows and the
+//! weights that add the block's output back. `up` gives the mixed row. The halves norm
+//! the streams as they multiply them, or a dispatch before them does (`Norm`).
 
 use crate::decode::Format;
 use crate::dense_product::{row_class, Choice, Shape, MOST_ROWS, SOURCE as PRODUCTS};
@@ -85,18 +85,23 @@ pub enum Norm {
     Each,
     /// The first half computes them once, and the second applies them.
     Once,
-    /// `StreamMixes::encode_scales` has left them in a dispatch before the first half,
-    /// which can also add the output of the last block into the streams.
+    /// A dispatch before the first half leaves the scales. It can also add the output
+    /// of the last block into the streams.
     Given,
-    /// Another kernel has normed the streams already.
+    /// As `Given`, but the dispatch leaves a normed copy of the streams.
     Before,
 }
 
 impl Norm {
-    /// How a pass of `rows` rows norms. At one row the second half loses more than
-    /// the first gains by computing the scales once. From two rows on it is faster.
+    /// How a pass of `rows` rows norms. These were the fastest in a chain of the
+    /// dense part of the 40 blocks on an Apple M5 Pro.
     pub const fn of(rows: usize) -> Self {
-        if rows == 1 { Self::Each } else { Self::Once }
+        if rows > 1 && rows <= 4 { Self::Once } else { Self::Before }
+    }
+
+    /// Whether the mix can add the output of the block before.
+    pub const fn adds(self) -> bool {
+        matches!(self, Self::Given | Self::Before)
     }
 }
 
@@ -153,12 +158,14 @@ mod device {
         pub weights: View,
         /// The factor that norms each stream of a row.
         pub scales: View,
+        /// The normed streams, for `Norm::Before`.
+        pub normed: View,
     }
 
     impl Scratch {
         pub fn new(device: &Device) -> io::Result<Self> {
             let rows = |values: u64| Ok::<_, io::Error>(device.buffer(MOST_ROWS * values as usize * FLOAT)?.whole());
-            Ok(Self { low: rows(MIX_RANK)?, sums: rows(STREAMS * (MIX_RANK + STREAMS))?, weights: rows(STREAMS)?, scales: rows(STREAMS)? })
+            Ok(Self { low: rows(MIX_RANK)?, sums: rows(STREAMS * (MIX_RANK + STREAMS))?, weights: rows(STREAMS)?, scales: rows(STREAMS)?, normed: rows(STREAM_WIDTH)? })
         }
     }
 
@@ -234,8 +241,9 @@ mod device {
         kernels: HashMap<(Half, Format, usize), Kernel>,
         /// One kernel for passes of every size.
         alike: bool,
-        scales: Pipeline,
-        adding: Pipeline,
+        /// The dispatches of `Norm::Given` and `Norm::Before`, without and with the add.
+        scales: [Pipeline; 2],
+        norms: [Pipeline; 2],
     }
 
     impl StreamMixes {
@@ -273,39 +281,62 @@ mod device {
                 }).collect();
                 compiling.into_iter().map(|one| one.join().expect("compilation does not panic")).collect::<io::Result<_>>()
             })?;
-            let scales = |adds| {
+            let library = |adds| {
                 let mut macros = SCALES.macros(Format::Q8_0, 1, false).to_vec();
                 macros.extend([("MIX_SCALE", 1), ("ADDS", adds)]);
-                device.library(&source(), &macros)?.pipeline("lwie_mix_scale", SCALES.simds * 32)
+                device.library(&source(), &macros)
             };
-            Ok(Self { kernels, alike, scales: scales(0)?, adding: scales(1)? })
+            let (plain, adding) = (library(0)?, library(1)?);
+            let both = |name| io::Result::Ok([plain.pipeline(name, SCALES.simds * 32)?, adding.pipeline(name, SCALES.simds * 32)?]);
+            Ok(Self { kernels, alike, scales: both("lwie_mix_scale")?, norms: both("lwie_mix_norm")? })
         }
 
-        /// The scales of the streams, for the kernels of `Norm::Given`, which wait for
-        /// them. It first adds the output of the block before, `added`, with the stream
-        /// weights that its mix left in `scratch`.
-        pub fn encode_scales(&self, command: &mut Command, streams: &View, added: Option<&View>, scratch: &Scratch, rows: usize) {
+        /// Whether `encode_down` takes the output of the block before in a pass of
+        /// `rows` rows. If not, the product that ends the block adds it.
+        pub fn adds(&self, rows: usize) -> bool {
+            self.kernels[&(Half::Down, Format::Q8_0, self.class(rows))].norm.adds()
+        }
+
+        /// The first half, after the dispatch that norms if there is one. The second
+        /// half waits for it. If `adds` says so, `added` can hold the output of the
+        /// block before, 2,048 values for each row. The mix adds it into the streams
+        /// first, with the weights that the last mix left in `scratch`.
+        #[allow(clippy::too_many_arguments)]
+        pub fn encode_down(&self, command: &mut Command, mix: &MixWeights, streams: &View, added: Option<&View>, scratch: &Scratch, rows: usize) {
+            let kernel = self.kernel(Half::Down, mix.down_shape, rows);
             let (count, row) = (rows * STREAMS as usize, WIDTH as usize * FLOAT);
-            assert!((1..=MOST_ROWS).contains(&rows) && count * row <= streams.length());
-            assert!(added.is_none_or(|added| rows * row <= added.length()));
-            let pipeline = if added.is_some() { &self.adding } else { &self.scales };
-            command.dispatch(pipeline, &[streams, added.unwrap_or(streams), &scratch.weights, &scratch.scales], &[] as &[u32], count);
-        }
-
-        /// The first half. The second waits for it.
-        pub fn encode_down(&self, command: &mut Command, mix: &MixWeights, streams: &View, scratch: &Scratch, rows: usize) {
-            self.kernel(Half::Down, mix.down_shape, rows).encode_down(command, mix, streams, scratch, rows);
+            assert!(count * row <= streams.length() && added.is_none_or(|added| rows * row <= added.length()));
+            assert!(added.is_none() || kernel.norm.adds(), "The product that ends a block adds its output in a pass of {rows} rows");
+            let (before, own) = match kernel.norm {
+                Norm::Each | Norm::Once => return kernel.encode_down(command, mix, streams, scratch, rows),
+                Norm::Given => (&self.scales, vec![&scratch.scales]),
+                Norm::Before => (&self.norms, vec![&mix.norm, &scratch.normed]),
+            };
+            let views = [vec![streams, added.unwrap_or(streams), &scratch.weights], own].concat();
+            command.dispatch(&before[usize::from(added.is_some())], &views, &[] as &[u32], count);
+            command.barrier();
+            kernel.encode_down(command, mix, Self::read(kernel, streams, scratch), scratch, rows);
         }
 
         /// The second half, over the same streams. `mixed` takes 2,048 values of
         /// f32 for each row.
         pub fn encode_up(&self, command: &mut Command, mix: &MixWeights, streams: &View, scratch: &Scratch, mixed: Rows<'_>, rows: usize) {
-            self.kernel(Half::Up, mix.up_shape, rows).encode_up(command, mix, streams, scratch, mixed, rows);
+            let kernel = self.kernel(Half::Up, mix.up_shape, rows);
+            kernel.encode_up(command, mix, Self::read(kernel, streams, scratch), scratch, mixed, rows);
         }
 
-        fn kernel(&self, half: Half, shape: Shape, rows: usize) -> &Kernel {
-            let class = if self.alike { MOST_ROWS } else { row_class(rows) };
-            self.kernels.get(&(half, shape.format, class)).unwrap_or_else(|| panic!("No mix has {shape:?}"))
+        /// The streams that a kernel reads.
+        fn read<'a>(kernel: &Kernel, streams: &'a View, scratch: &'a Scratch) -> &'a View {
+            if kernel.norm == Norm::Before { &scratch.normed } else { streams }
+        }
+
+        fn class(&self, rows: usize) -> usize {
+            if self.alike { MOST_ROWS } else { row_class(rows) }
+        }
+
+        /// The kernel for matrices of a shape in passes of `rows` rows.
+        pub fn kernel(&self, half: Half, shape: Shape, rows: usize) -> &Kernel {
+            self.kernels.get(&(half, shape.format, self.class(rows))).unwrap_or_else(|| panic!("No mix has {shape:?}"))
         }
     }
 }

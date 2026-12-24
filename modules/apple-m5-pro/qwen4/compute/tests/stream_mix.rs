@@ -32,6 +32,12 @@ fn a_part_that_spans_two_streams_is_refused() {
 }
 
 #[test]
+fn a_dispatch_before_the_halves_norms_where_it_was_faster() {
+    let ahead: Vec<_> = (1..=16).filter(|&rows| Norm::of(rows).adds()).collect();
+    assert_eq!(ahead, [1, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]);
+}
+
+#[test]
 fn a_group_shares_no_more_than_32_kib() {
     // The sums of the parts fill the memory, and the squares of the streams need more.
     let choice = Choice::units(32, 32);
@@ -52,6 +58,7 @@ mod device {
     /// What a gate may move when its product rounds. Rounding alone, computed in f64,
     /// moves a value of these rows by up to a third of what this allows.
     const GATE: f64 = 1.0 / 16.0;
+    const NORMS: [Norm; 4] = [Norm::Each, Norm::Once, Norm::Given, Norm::Before];
 
     /// Values between -1 and 1.
     fn values(seed: u64, count: usize) -> Vec<f32> {
@@ -112,8 +119,8 @@ mod device {
     }
 
     /// Compares passes of several sizes and reports the kernels in registers or
-    /// in the matrix units.
-    fn run(kernels: &StreamMixes, norm: Norm, device: &Device, passes: &[usize], rounded: bool) -> Report {
+    /// in the matrix units. If not `normed`, the halves read the streams as they are.
+    fn run(kernels: &StreamMixes, normed: bool, device: &Device, passes: &[usize], rounded: bool) -> Report {
         let mut report = Report::default();
         for (down_shape, up_shape) in [(DOWN, UP), (Shape { outputs: 256, ..DOWN }, Shape { format: Format::Q8_0, ..UP })] {
             let ((down, down_weights), (up, up_weights)) = (matrix(down_shape), matrix(up_shape));
@@ -136,13 +143,15 @@ mod device {
             for &rows in passes {
                 let (scratch, output) = (Scratch::new(device).unwrap(), device.buffer(16 * 2048 * 4).unwrap().whole());
                 let mut command = device.command().unwrap();
-                if norm == Norm::Given {
-                    kernels.encode_scales(&mut command, &stored, None, &scratch, rows);
+                if normed {
+                    kernels.encode_down(&mut command, &mix, &stored, None, &scratch, rows);
                     command.barrier();
+                    kernels.encode_up(&mut command, &mix, &stored, &scratch, Rows { view: &output, stride: 2048 }, rows);
+                } else {
+                    kernels.kernel(Half::Down, down_shape, rows).encode_down(&mut command, &mix, &stored, &scratch, rows);
+                    command.barrier();
+                    kernels.kernel(Half::Up, up_shape, rows).encode_up(&mut command, &mix, &stored, &scratch, Rows { view: &output, stride: 2048 }, rows);
                 }
-                kernels.encode_down(&mut command, &mix, &stored, &scratch, rows);
-                command.barrier();
-                kernels.encode_up(&mut command, &mix, &stored, &scratch, Rows { view: &output, stride: 2048 }, rows);
                 command.commit().wait().unwrap();
                 // SAFETY: the only command that uses the buffers has ended.
                 let (found, inject): (Vec<f32>, Vec<f32>) = unsafe { (output.read(0, 16 * 2048), scratch.weights.read(0, 64)) };
@@ -169,39 +178,53 @@ mod device {
     #[test]
     fn mixes_in_registers_equal_the_scalar_ones_and_kernels_without_the_norm_do_not() {
         let device = Device::open().unwrap();
-        for norm in [Norm::Each, Norm::Once, Norm::Given] {
-            let report = run(&StreamMixes::with(&device, |half, _, _| half.in_registers(), |_| norm).unwrap(), norm, &device, &[1, 2, 3, 16], false);
+        for norm in NORMS {
+            let report = run(&StreamMixes::with(&device, |half, _, _| half.in_registers(), |_| norm).unwrap(), true, &device, &[1, 2, 3, 16], false);
             assert!(report.passed(), "{norm:?}\n{report}");
         }
-        let report = run(&StreamMixes::with(&device, |half, _, _| half.in_registers(), |_| Norm::Before).unwrap(), Norm::Before, &device, &[1], false);
+        let report = run(&StreamMixes::with(&device, |half, _, _| half.in_registers(), |_| Norm::Before).unwrap(), false, &device, &[1], false);
         assert!(!report.passed(), "{report}");
     }
 
     #[test]
-    fn the_scales_follow_the_added_output() {
+    fn the_norm_follows_the_added_output() {
         let device = Device::open().unwrap();
-        let kernels = StreamMixes::new(&device).unwrap();
-        let (streams, added, weights) = (values(5, 16 * 8192), values(11, 16 * 2048), values(13, 64));
-        for rows in [1, 3, 16] {
-            let (stored, scratch) = (device.buffer_of(&streams).unwrap().whole(), Scratch::new(&device).unwrap());
-            // SAFETY: no command uses the weights yet.
-            unsafe { scratch.weights.write(0, &weights) };
-            let mut command = device.command().unwrap();
-            kernels.encode_scales(&mut command, &stored, Some(&device.buffer_of(&added).unwrap().whole()), &scratch, rows);
-            command.commit().wait().unwrap();
-            // SAFETY: the only command that uses the buffers has ended.
-            let (after, scales): (Vec<f32>, Vec<f32>) = unsafe { (stored.read(0, streams.len()), scratch.scales.read(0, 64)) };
-            let mut expected = streams.clone();
-            for (at, value) in expected.iter_mut().take(rows * 8192).enumerate() {
-                *value = (f64::from(*value) + f64::from(added[at / 8192 * 2048 + at % 2048]) * f64::from(weights[at / 2048])) as f32;
+        let (streams, added, weights, trained) = (values(5, 16 * 8192), values(11, 16 * 2048), values(13, 64), values(3, 8192));
+        let whole = |values: &[f32]| device.buffer_of(values).unwrap().whole();
+        let mix = MixWeights {
+            norm: whole(&trained), down: device.buffer_of(&matrix(DOWN).0).unwrap().whole(), down_shape: DOWN,
+            up: device.buffer_of(&matrix(UP).0).unwrap().whole(), up_shape: UP,
+        };
+        for norm in [Norm::Given, Norm::Before] {
+            let kernels = StreamMixes::with(&device, |half, _, _| half.in_registers(), |_| norm).unwrap();
+            for rows in [1, 3, 16] {
+                let (stored, scratch) = (whole(&streams), Scratch::new(&device).unwrap());
+                // SAFETY: no command uses the weights yet.
+                unsafe { scratch.weights.write(0, &weights) };
+                let mut command = device.command().unwrap();
+                assert!(kernels.adds(rows));
+                kernels.encode_down(&mut command, &mix, &stored, Some(&whole(&added)), &scratch, rows);
+                command.commit().wait().unwrap();
+                let mut expected = streams.clone();
+                for (at, value) in expected.iter_mut().take(rows * 8192).enumerate() {
+                    *value = (f64::from(*value) + f64::from(added[at / 8192 * 2048 + at % 2048]) * f64::from(weights[at / 2048])) as f32;
+                }
+                let scales: Vec<f64> = expected.as_chunks::<2048>().0.iter().take(rows * 4)
+                    .map(|stream| (stream.iter().map(|x| f64::from(*x).powi(2)).sum::<f64>() / 2048.0 + 1e-6).sqrt().recip())
+                    .collect();
+                let (view, left): (_, Vec<f32>) = if norm == Norm::Given {
+                    (&scratch.scales, scales.iter().map(|scale| *scale as f32).collect())
+                } else {
+                    let normed = |at: usize| (f64::from(expected[at]) * scales[at / 2048] * f64::from(trained[at % 8192])) as f32;
+                    (&scratch.normed, (0..rows * 8192).map(normed).collect())
+                };
+                // SAFETY: the only command that uses the buffers has ended.
+                let (after, found): (Vec<f32>, Vec<f32>) = unsafe { (stored.read(0, streams.len()), view.read(0, 16 * left.len() / rows)) };
+                let mut report = Report::default();
+                report.compare("streams", 1e-6, &expected, &after);
+                report.compare("norm", 1e-6, &left, &found[..left.len()]);
+                assert!(report.passed() && found[left.len()..].iter().all(|value| *value == 0.0), "{norm:?} {rows} rows\n{report}");
             }
-            let expected_scales: Vec<f32> = expected.as_chunks::<2048>().0.iter().take(rows * 4)
-                .map(|stream| (stream.iter().map(|x| f64::from(*x).powi(2)).sum::<f64>() / 2048.0 + 1e-6).sqrt().recip() as f32)
-                .collect();
-            let mut report = Report::default();
-            report.compare("streams", 1e-6, &expected, &after);
-            report.compare("scales", 1e-6, &expected_scales, &scales[..rows * 4]);
-            assert!(report.passed() && scales[rows * 4..].iter().all(|scale| *scale == 0.0), "{rows} rows\n{report}");
         }
     }
 
@@ -211,8 +234,8 @@ mod device {
         if device.name() != HARDWARE {
             return;
         }
-        for norm in [Norm::Each, Norm::Once, Norm::Given] {
-            let report = run(&StreamMixes::with(&device, units, |_| norm).unwrap(), norm, &device, &[1, 3, 8, 11, 16], true);
+        for norm in NORMS {
+            let report = run(&StreamMixes::with(&device, units, |_| norm).unwrap(), true, &device, &[1, 3, 8, 11, 16], true);
             assert!(report.passed(), "{norm:?}\n{report}");
         }
     }
