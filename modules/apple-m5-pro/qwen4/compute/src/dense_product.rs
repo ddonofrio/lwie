@@ -145,8 +145,9 @@ impl Choice {
     pub fn over_bf16(shape: Shape, rows: usize) -> Self {
         // The units already win for this matrix at four rows once they have nothing to
         // round, by 3% in `dense-products-screen.md`.
-        let sooner = shape.format == Format::Q5_K && row_class(rows) == 4;
-        if sooner { Self::units(4, 4).spread() } else { Self::new(shape, rows) }.rounded()
+        let new = Self::new(shape, rows);
+        let sooner = shape.format == Format::Q5_K && row_class(rows) == 4 && !new.matrix;
+        if sooner { Self::units(4, 4).spread() } else { new }.rounded()
     }
 
     /// The same without the matrix units, for devices that lack them. Such a device

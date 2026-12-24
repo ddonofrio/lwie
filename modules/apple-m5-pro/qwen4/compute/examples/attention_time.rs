@@ -27,9 +27,10 @@ mod timing {
     use std::{error::Error, io};
 
     type Arm = (&'static str, &'static [(&'static str, i64)]);
-    const ARMS: [Arm; 5] = [
+    const ARMS: [Arm; 6] = [
         ("one head, 32 groups", &[("SIMDS", 32)]),
         ("one head, 32 groups, again", &[("SIMDS", 32)]),
+        ("one head, 32 groups, BF16 rows", &[("SIMDS", 32), ("ROUNDED", 1)]),
         ("two heads, 32 groups", &[("QUERIES", 2), ("SIMDS", 32)]),
         ("one head, 16 groups", &[("SIMDS", 16)]),
         ("two heads, 16 groups", &[("QUERIES", 2), ("SIMDS", 16)]),

@@ -17,7 +17,7 @@ const FIRST: usize = 8;
 
 type Verified = Stepped<Vec<Vec<Candidate>>>;
 
-struct Text {
+pub struct Text {
     tokens: Vec<u32>,
     /// For each token, the best ones to follow it.
     best: Vec<Vec<u32>>,
@@ -26,10 +26,10 @@ struct Text {
 }
 
 /// The figures of a visit: medians in milliseconds, and means of the counts.
-struct Visit {
-    total: f64,
+pub struct Visit {
+    pub total: f64,
     mean: f64,
-    device: f64,
+    pub device: f64,
     empty: f64,
     encode: f64,
     fetch: f64,
@@ -42,7 +42,7 @@ struct Visit {
     repeated: usize,
 }
 
-const COLUMNS: &str = "total\ttotal mean\tdevice\tempty\tencode\tfetch\texperts\tmissing\twaits\tn-gram reads\trepeated";
+pub const COLUMNS: &str = "total\ttotal mean\tdevice\tempty\tencode\tfetch\texperts\tmissing\twaits\tn-gram reads\trepeated";
 
 impl std::fmt::Display for Visit {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -57,7 +57,7 @@ fn number(arguments: &[String], name: &str, default: usize) -> Result<usize, Box
     Ok(arguments.get(at + 1).ok_or_else(|| format!("{name} needs a value"))?.parse()?)
 }
 
-fn median(mut values: Vec<f64>) -> f64 {
+pub fn median(mut values: Vec<f64>) -> f64 {
     values.sort_unstable_by(f64::total_cmp);
     let middle = values.len() / 2;
     if values.len() % 2 == 1 { values[middle] } else { (values[middle - 1] + values[middle]) / 2.0 }
@@ -82,7 +82,7 @@ fn read(engine: &mut Engine, session: &mut Session, tokens: &[u32]) -> io::Resul
     Ok(best)
 }
 
-fn visit(engine: &mut Engine, text: &Text, kind: Kind, rows: usize, form: Form) -> io::Result<Visit> {
+pub fn visit(engine: &mut Engine, text: &Text, kind: Kind, rows: usize, form: Form) -> io::Result<Visit> {
     // The tape takes its patience when the session starts.
     engine.form = form;
     let mut session = engine.session()?;
@@ -123,7 +123,7 @@ fn visit(engine: &mut Engine, text: &Text, kind: Kind, rows: usize, form: Form) 
 pub fn main() -> Result<(), Box<dyn Error>> {
     let arguments: Vec<_> = std::env::args().skip(1).collect();
     let [path, mode, sequences, rest @ ..] = arguments.as_slice() else {
-        return Err("Pass the first file of the model, `rows` or `forms`, and a file of sequences".into());
+        return Err("Pass the first file of the model, `rows`, `forms` or `bf16`, and a file of sequences".into());
     };
     let index = number(rest, "--line", 0)?;
     let tokens = fs::read_to_string(sequences)?.lines().nth(index).ok_or_else(|| format!("There is no line {index}"))?
@@ -137,7 +137,7 @@ pub fn main() -> Result<(), Box<dyn Error>> {
     let directory = gguf::open(Path::new(path))?;
     let dense = Layout::new(&qwen4::bind(&directory)?.trunk).total();
     let plan = Plan::new(Limits::default(), Parts::planned(dense))?;
-    let mut engine = Engine::load(Model::load(directory, plan)?, CONTEXT, Settings::default())?;
+    let mut engine = Engine::load(Model::load(directory, plan)?, CONTEXT, Settings { rounded: mode == "bf16", ..Settings::default() })?;
     println!("# {} expert slots, {:?} {:?}", engine.slots(), engine.experts().mechanism(), engine.experts().reason());
     let mut session = engine.session()?;
     let best = read(&mut engine, &mut session, &tokens)?;
@@ -146,6 +146,7 @@ pub fn main() -> Result<(), Box<dyn Error>> {
     match mode.as_str() {
         "rows" => sizes(&mut engine, &text)?,
         "forms" => forms(&mut engine, &text)?,
+        "bf16" => super::bf16::run(&mut engine, &text)?,
         _ => return Err(format!("Unknown mode {mode}").into()),
     }
     println!("# Footprint {} bytes. {:?}", footprint()?, engine.counters());

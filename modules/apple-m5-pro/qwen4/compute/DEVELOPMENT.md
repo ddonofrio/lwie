@@ -155,6 +155,8 @@ cargo run --release --locked --example plain_step -- MODEL-00001-of-00002.gguf w
 
 With `--rows 8`, `score` reads each text in chains of 8 tokens a pass, for the gate of [the verify pass](../verify-pass.md). `fidelity.py compare --base` compares two sizes.
 
+With `--bf16 8`, passes of 8 rows or more store the rows of the dense products in BF16. `logits.f32` and the captured blocks then have to equal those of a run without it, bit by bit, and `residual.f32` holds the rounded rows.
+
 With `--passes` and `--choices`, `score` replays the passes that a generation recorded. The kept rows have the tokens of the text. The refused ones have the likeliest tokens of the reference that the text does not have at their place. `fidelity.py choices` writes those. Each line of the file of passes is a reply in JSON:
 
 ```json
@@ -187,9 +189,10 @@ With `--passes` and `--choices`, `score` replays the passes that a generation re
 ```sh
 cargo run --release --locked --example verify_pass -- MODEL-00001-of-00002.gguf rows sequences.txt > rows.tsv
 cargo run --release --locked --example verify_pass -- MODEL-00001-of-00002.gguf forms sequences.txt > forms.tsv
+cargo run --release --locked --example verify_pass -- MODEL-00001-of-00002.gguf bf16 sequences.txt > bf16.tsv
 ```
 
-`rows` times 1 to 16 rows upward and then downward, first in trees and then with copies of one token, and fits a line to the medians. A tree keeps three tokens of the text. Its other rows are tokens that the model finds likely and the text does not have, so they bring the experts of refused guesses. `forms` times the ways to run a pass at five sizes, in two rounds of mirrored order.
+`rows` times 1 to 16 rows upward and then downward, first in trees and then with copies of one token, and fits a line to the medians. A tree keeps three tokens of the text. Its other rows are tokens that the model finds likely and the text does not have, so they bring the experts of refused guesses. `forms` times the ways to run a pass at five sizes, in two rounds of mirrored order. `bf16` times trees at six sizes with [the rows of the dense products in BF16](../dense-products.md#rows-in-bf16), each kind of row alone and all together. Its last lines for a size say how much less than `f32` each arm takes, as the median of four rounds, and whether the rounds agree in the sign.
 
 The times are medians in milliseconds with the columns of the plain step. The commit runs between two passes and no figure includes it. `experts` is the mean of the different experts of a block, `missing` those read from the SSD in a pass, and `n-gram reads` the reads of its fetch.
 

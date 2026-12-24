@@ -1,6 +1,7 @@
 use super::pass::{invalid, Tree};
 use super::Part;
 use crate::attention::{self, Cache, KEY_WIDTH, OUTPUT_WIDTH, QUERY_WIDTH};
+use crate::decode::from_bf16;
 use crate::dense::Weights;
 use crate::dense_product::{prepare, DenseProducts, Rows, Shape, MOST_ROWS};
 use crate::embedding::{Embedding, ROW_BYTES};
@@ -403,7 +404,7 @@ impl Engine {
         &mut self, session: &mut Session, tree: &Tree, keeps: bool, mechanism: Mechanism,
     ) -> io::Result<(Stepped<Vec<Vec<Candidate>>>, bool)> {
         let start = Instant::now();
-        let Self { form, settings, kernels, experts, store, rows, device } = self;
+        let Self { form, settings, kernels, experts, store, rows, device, head_rounded: _ } = self;
         let count = tree.rows();
         session.cache.prepare(device, &tree.attended)?;
         // SAFETY: every earlier pass has waited for its commands, and the one of
@@ -464,7 +465,8 @@ impl Engine {
         if last.tokens == 0 || last.broken || self.experts.scratches() < 2 * blocks {
             return Err(invalid("A replay needs a finished step and two scratches for each block".into()));
         }
-        let Self { settings, kernels, experts, store, device, .. } = self;
+        let Self { settings, kernels, experts, store, device, head_rounded, .. } = self;
+        *head_rounded &= !replay.rest;
         spare.tokens = last.tokens - 1;
         // No later step may read what this leaves.
         spare.broken = true;
@@ -530,7 +532,7 @@ impl Engine {
         if self.head_rounded {
             // SAFETY: as above.
             let values: Vec<u16> = unsafe { mixed.read(row * ROW, ROW) };
-            return values.into_iter().map(|value| f32::from_bits(u32::from(value) << 16)).collect();
+            return values.into_iter().map(from_bf16).collect();
         }
         // SAFETY: as above.
         unsafe { mixed.read(row * ROW, ROW) }

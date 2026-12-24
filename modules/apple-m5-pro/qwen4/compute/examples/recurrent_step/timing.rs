@@ -32,6 +32,7 @@ const fn arm(name: &'static str, patience: usize) -> Arm {
 /// The first arm is the control of the others: it stores the state in every pass.
 const ARMS: &[Arm] = &[
     arm("store", 0),
+    Arm { name: "bf16 rows", simd_groups: 8, macros: &[("ROUNDED", 1)], patience: 0 },
     Arm { name: "library", simd_groups: 8, macros: &[("LIBRARY", 1)], patience: 0 },
     Arm { name: "apply-4", simd_groups: 8, macros: &[("APPLY", 1)], patience: 4 },
     Arm { name: "apply-8", simd_groups: 8, macros: &[("APPLY", 1)], patience: 8 },

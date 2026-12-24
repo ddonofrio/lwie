@@ -2,14 +2,18 @@
 //!
 //!     cargo run --release --example verify_pass -- MODEL rows SEQUENCES [--line 0] [--from 800] [--passes 64]
 //!     cargo run --release --example verify_pass -- MODEL forms SEQUENCES [--line 0] [--from 800] [--passes 64]
+//!     cargo run --release --example verify_pass -- MODEL bf16 SEQUENCES [--line 0] [--from 800] [--passes 64]
 //!
 //! MODEL is the first file of the model, and SEQUENCES has a line of token IDs for
 //! each text. `rows` times every size upward and then downward, and fits a line.
-//! `forms` times the ways to run a pass. `../../DEVELOPMENT.md` explains both.
+//! `forms` times the ways to run a pass, and `bf16` the rows of the dense products in
+//! both forms. `../../DEVELOPMENT.md` explains both.
 
 #[cfg_attr(not(all(target_os = "macos", target_arch = "aarch64")), allow(dead_code))]
 mod trees;
 
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+mod bf16;
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 mod time;
 

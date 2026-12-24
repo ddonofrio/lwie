@@ -249,6 +249,11 @@ mod device {
             Self::compile(device, 8, &[])
         }
 
+        /// The same with the output rows stored in BF16.
+        pub fn into_bf16(device: &Device) -> io::Result<Self> {
+            Self::compile(device, 8, &[("ROUNDED", 1)])
+        }
+
         /// With `simd_groups` in each group, 4, 8 or 16, and the macros that the source lists.
         pub fn compile(device: &Device, simd_groups: usize, macros: &[(&str, i64)]) -> io::Result<Self> {
             let build = |rows: usize| {
@@ -260,7 +265,8 @@ mod device {
         }
 
         /// Runs `step` in the recurrent block `index` of `memory`. `projected` and
-        /// `gates` hold one row for each row of the step, and so does `output`.
+        /// `gates` hold one row for each row of the step, and so does `output`,
+        /// with room for f32 in either form.
         #[allow(clippy::too_many_arguments)]
         pub fn encode(
             &self, command: &mut Command, step: &Step, memory: &Memory, index: usize, weights: &Weights,

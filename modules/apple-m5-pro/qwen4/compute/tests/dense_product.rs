@@ -135,6 +135,10 @@ fn every_matrix_of_a_pass_has_a_valid_choice() {
             let choice = Choice::new(shape, row_class(rows));
             assert!(choice.valid(shape) && choice.fits(row_class(rows)) && choice.in_registers().valid(shape), "{shape:?} {rows} {choice:?}");
             let alike = Choice::alike(shape);
+            let stored = Choice::over_bf16(shape, row_class(rows));
+            assert!(stored.rounded && stored.valid(shape) && stored.fits(row_class(rows)) && stored.in_registers().valid(shape), "{shape:?} {rows} {stored:?}");
+            // From eight rows on the size of a pass alone decides that rows lose nothing.
+            assert!(rows <= 4 || stored == choice.rounded() && choice.matrix, "{shape:?} {rows}");
             assert!(!alike.matrix && alike.valid(shape) && alike.fits(row_class(rows)), "{shape:?} {rows} {alike:?}");
         }
     }
@@ -144,6 +148,7 @@ fn every_matrix_of_a_pass_has_a_valid_choice() {
 mod device {
     use super::{decode, matrix, FORMATS};
     use lwie_qwen4_metal::check::Report;
+    use lwie_qwen4_metal::decode::to_bf16;
     use lwie_qwen4_metal::dense_product::{arrange::arrange, row_class, Choice, DenseProducts, Kernel, Rows, Shape};
     use lwie_qwen4_metal::metal::{Device, View, HARDWARE};
 
@@ -188,7 +193,7 @@ mod device {
         let input = values(16 * stride);
         let expected = products(shape, &case.weights, &input, stride, rows).iter().map(|value| *value as f32).collect();
         let stored = if choice.rounded {
-            let halves: Vec<u16> = input.iter().map(|value| ((value.to_bits() + 0x7fff + (value.to_bits() >> 16 & 1)) >> 16) as u16).collect();
+            let halves: Vec<u16> = input.iter().copied().map(to_bf16).collect();
             device.buffer_of(&halves)
         } else {
             device.buffer_of(&input)
@@ -245,6 +250,35 @@ mod device {
             }
         }
         assert!(report.passed(), "{report}");
+    }
+
+    /// The matrix units round rows of f32 as `to_bf16` does.
+    #[test]
+    fn rows_stored_in_bf16_change_no_bit_in_the_matrix_units() {
+        let device = Device::open().unwrap();
+        if device.name() != HARDWARE {
+            return;
+        }
+        for case in cases() {
+            for rows in [2, 4, 8, 11, 16] {
+                let (class, new) = (row_class(rows), Choice::new(case.shape, row_class(rows)));
+                let mut choices = vec![Choice::units(4, 4)];
+                if new.matrix {
+                    assert_eq!(Choice::over_bf16(case.shape, class), new.rounded());
+                    choices.push(new);
+                }
+                for choice in choices {
+                    let output = |choice| {
+                        let kernel = Kernel::new(&device, case.shape, choice, class, false).unwrap();
+                        run(&device, &kernel, choice, &case, rows).1.into_iter().map(f32::to_bits).collect::<Vec<_>>()
+                    };
+                    let exact = output(choice);
+                    for stored in [choice.rounded(), Choice { direct: true, ..choice.rounded() }] {
+                        assert!(output(stored) == exact, "{:?} x{rows} {stored:?}", case.shape);
+                    }
+                }
+            }
+        }
     }
 
     #[test]

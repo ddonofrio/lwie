@@ -32,10 +32,25 @@ What the comparison leaves out:
 - [The paired mode](../../modules/apple-m5-pro/qwen4/compute/examples/dense_time/run/paired.rs) and [Splash's side of it](../../modules/apple-m5-pro/qwen4/compute/examples/dense_time/run/splash.rs)
 - [Commands](../../modules/apple-m5-pro/qwen4/compute/DEVELOPMENT.md#time-the-dense-products)
 
+- [The rows and the kernels that write and read them](../../modules/apple-m5-pro/qwen4/dense-products.md#rows-in-bf16), step 2 of the issue
+- [The timing of whole passes](../../modules/apple-m5-pro/qwen4/compute/examples/verify_pass/bf16.rs), step 4. For step 3, `block_chain` in the mode `mixes`, `recurrent_step` and `attention_time` have an arm that writes BF16
+
+## The kernels before the products
+
+The mixes, the recurrent step and the attention can store their rows in BF16, and the expert step needs no change: no dense product reads its row, and its router already rounds a copy for the experts. A form that writes both f32 and BF16 would serve only the five blocks whose mixed row the draft reads, so it is not built.
+
+In the CPU emulation of Metal each kernel stores the rounded value of what it stores in f32, and the products in the matrix units give the same bits over both. On the small model of the tests, passes of 8 and 9 rows keep every bit of the scores, the captured rows, the recurrent state and the stored keys and values, for each kind of row alone and for all.
+
 ## History
 
 - 2026-12-24 · Opened with the program. It type-checks, and no device has run it.
+- 2026-12-24 · Added the kernels that write BF16 and the option of the engine, off by default. They ran in the emulation only.
 
 ## Next step
 
-Run the paired mode twice on the M5 Pro.
+On the M5 Pro, in this order:
+
+1. The device tests and the check `dense-bf16`.
+2. The paired mode, twice.
+3. The writers: `block_chain` in the mode `mixes`, `recurrent_step` and `attention_time`.
+4. `verify_pass` in the mode `bf16`, twice, and `plain_step score --rows 8` with and without `--bf16 8`, whose scores have to be equal.

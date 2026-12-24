@@ -55,10 +55,11 @@ mod device {
     use super::small::{engine, Small, BLOCKS, CAPTURES, VOCABULARY};
     use super::{PARENTS, TOKENS};
     use lwie_qwen4_metal::check::{difference, Report};
-    use lwie_qwen4_metal::engine::{Engine, Form, Session, Settings};
+    use lwie_qwen4_metal::engine::{Engine, Form, Rounded, Session, Settings};
     use lwie_qwen4_metal::expert_step::{Mechanism, Options};
     use lwie_qwen4_metal::recurrent::ROWS;
-    use lwie_qwen4_metal::metal::Device;
+    use lwie_qwen4_metal::decode::{from_bf16, to_bf16};
+    use lwie_qwen4_metal::metal::{Device, HARDWARE};
     use lwie_qwen4_metal::output::best_of;
 
     const TEXT: [u32; 6] = [11, 4095, 11, 4095, 7, 90];
@@ -200,6 +201,13 @@ mod device {
         wrong_calls_are_refused(&mut bench);
         a_lost_pass_leaves_no_trace(&mut bench, &small);
 
+        bench.engine.form.rounded = Rounded::from(2);
+        assert!(bench.engine.verify(&mut bench.engine.session().unwrap(), &[5, 7], &[None, None]).is_err(), "no kernels for BF16");
+        bench.engine = engine(&bench.device, &small, Settings { rounded: true, ..Settings::default() });
+        rows_in_bf16_change_no_bit_from_eight_rows_on(&mut bench);
+        rows_in_bf16_stay_near_in_small_passes(&mut bench);
+        bench.engine.form = Form::default();
+
         // Without the matrix units, the size of a pass does not change a bit.
         bench.engine = engine(&bench.device, &small, Settings { registers: true, ..Settings::default() });
         bench.limit = 0.0;
@@ -280,6 +288,58 @@ mod device {
         let mut control = Report::default();
         compare(&mut control, LIMIT, "another path", &expected.unwrap(), &found[2]);
         assert!(!control.passed(), "{control}");
+    }
+
+    /// The products of such a pass are all in the matrix units, which round their rows.
+    fn rows_in_bf16_change_no_bit_from_eight_rows_on(bench: &mut Bench) {
+        if bench.device.name() != HARDWARE {
+            return;
+        }
+        let mut run = |rounded| {
+            bench.engine.form = Form { rounded, ..Form::default() };
+            let (mut session, _) = bench.after(&TEXT);
+            let chain: Vec<_> = (0..8).map(|row: usize| row.checked_sub(1)).collect();
+            let mut rows = bench.verify(&mut session, &TOKENS[..8], &chain);
+            bench.keep(&mut session, &[0, 1, 2]);
+            rows.extend(bench.verify(&mut session, &TOKENS, &PARENTS));
+            bench.keep(&mut session, &path(8));
+            (rows, bench.left(&mut session))
+        };
+        let never = Rounded::NEVER;
+        // The first run reads the experts, and a missing one takes a kernel that rounds
+        // in another place.
+        run(never);
+        let (expected, left) = run(never);
+        for rounded in [Rounded { mixed: 8, ..never }, Rounded { gated: 8, ..never }, Rounded { head: 8, ..never }, Rounded::from(8)] {
+            let (found, found_left) = run(rounded);
+            assert!(found_left == left, "{rounded:?}");
+            for (row, (found, expected)) in found.iter().zip(&expected).enumerate() {
+                assert!(found.captures == expected.captures && found.scores == expected.scores, "{rounded:?}, row {row}");
+                // The row of the head comes back as it was stored.
+                let stored = |value: &f32| if rounded.head == 8 { from_bf16(to_bf16(*value)) } else { *value };
+                assert!(expected.hidden.iter().map(stored).eq(found.hidden.iter().copied()), "{rounded:?}, row {row}");
+            }
+        }
+    }
+
+    /// Smaller passes have products in registers, which round nothing by themselves. In
+    /// this model of made weights a pass of another size in f32 moves a row by up to
+    /// 3e-2 too, so the limit only finds wrong rows. The passes start a text, before a
+    /// near tie between two experts can turn a rounding into another choice.
+    fn rows_in_bf16_stay_near_in_small_passes(bench: &mut Bench) {
+        let mut report = Report::default();
+        for rows in [1, 2, 4] {
+            let [expected, found] = [Rounded::NEVER, Rounded::from(1)].map(|rounded| {
+                bench.engine.form = Form { rounded, ..Form::default() };
+                let mut session = bench.engine.session().unwrap();
+                bench.verify(&mut session, &TOKENS[..rows], &vec![None; rows])
+            });
+            for (row, (expected, found)) in expected.iter().zip(&found).enumerate() {
+                assert!(expected != found, "{rows} rows in BF16 change nothing");
+                compare(&mut report, 5e-2, &format!("{rows} rows, row {row}"), expected, found);
+            }
+        }
+        bench.judge(&report);
     }
 
     fn a_pass_of_one_row_is_a_plain_step(bench: &mut Bench) {

@@ -49,6 +49,7 @@ const CHECKS: &[(&str, Build)] = &[
     ("expert-host-step", |setup| expert_step::check(setup, Mechanism::HostStep, Guesses::Off)),
     ("dense", |setup| dense_product::check(setup, dense_product::Kind::Best)),
     ("dense-registers", |setup| dense_product::check(setup, dense_product::Kind::Registers)),
+    ("dense-bf16", |setup| dense_product::check(setup, dense_product::Kind::Stored)),
     ("dense-matrix", |setup| dense_product::check(setup, dense_product::Kind::Matrix)),
     // Matrices in the order of the file. This check has to fail.
     ("dense-unprepared", |setup| dense_product::check(setup, dense_product::Kind::Unprepared)),
@@ -58,9 +59,10 @@ const CHECKS: &[(&str, Build)] = &[
     ("mixes-once", |setup| stream_mix::check(setup, stream_mix::Kind::Once)),
     // Kernels that expect normed streams. This check has to fail.
     ("mixes-unnormed", |setup| stream_mix::check(setup, stream_mix::Kind::Unnormed)),
-    ("recurrent", |setup| recurrent::check(setup, false)),
+    ("recurrent", |setup| recurrent::check(setup, false, &[])),
+    ("recurrent-library", |setup| recurrent::check(setup, false, &[("LIBRARY", 1)])),
     // Reads the products of the row before. This check has to fail.
-    ("recurrent-late", |setup| recurrent::check(setup, true)),
+    ("recurrent-late", |setup| recurrent::check(setup, true, &[])),
     ("ngram", ngram::check),
     ("output", |setup| output::check(setup, output::Kind::Best)),
     ("output-registers", |setup| output::check(setup, output::Kind::Registers)),
