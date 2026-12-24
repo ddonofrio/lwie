@@ -4,4 +4,5 @@
 - [Second OmniCoder study](omnicoder-m5-pro-v3/README.md) measures LWIE 0.5.0-alpha with the same workloads and compares it with the published llama.cpp and v0.0.1 values.
 - [Paired generation qualification](paired-0.0.1/report.md) records output verification, timing resolution and the decision about the two defaults.
 - [SDK and service overhead](sdk-2026-12-20.md) compares the standalone Metal path, embedded SDK and HTTP delivery.
+- [Splash's predictions on Qwen4](qwen4-splash-baseline/reference.md) are the reference for LWIE's fidelity, with the noise of Splash against itself and the pass mark.
 - [OmniCoder MTP weight identity](omnicoder-mtp-identity.json) records the tensor and tokenizer checks behind the [MTP protocol](../omnicoder-mtp.md).
