@@ -140,6 +140,8 @@ Each median has two 95% intervals that respect the four processes: a bootstrap o
 
 **Longer replies, inferred from the recorded data.** Consecutive replies of the same process and prompt were joined into 32 replies of about 2,048 tokens, which take the same time to measure. Their standard deviation is 0.58 to 0.81 of the single one, near the 0.71 of independent halves. The 95% half-width grows in five of eight cells, stays in one (L `prose-new`) and shrinks in two (G `code-new` from 3.3 to 2.4 and G `prose-new` from 2.8 to 2.4). Joining shows no consistent gain. It joins separate replies, so it cannot show how a single longer reply behaves.
 
+**Pilot.** Two processes of 8 visits per prompt and series ran before the plan was fixed. Seven of its eight medians lie below those of the main visits, by 0.6 to 3.4 tokens/s. Three pilot medians fall outside the intervals above: L `code` at 108.8, L `prose-new` at 106.1 and G `prose` at 113.3. Conditions between sessions can therefore move a median by more than its interval, which is a further reason to interleave.
+
 ### Second target: time per cycle
 
 The rate is tokens per cycle over time per cycle. The second factor stands beside the rate as its own target, because it separates a faster cycle from a better draft. These figures come from the same recorded visits, with the intervals and the simulation above.
@@ -217,8 +219,6 @@ The 977 missing slots of 1,703,936 bytes are exactly the difference in `target_w
 **The repeat tested the explanation.** The rule read from the source predicted that the same launch with room on the disk would plan 6,614 slots again. It did, before the first visit. G `code` then ran at 123.2 tokens/s in place of 104.9, sampler on in both. That is one process per state, two hours apart, so the size of the slowdown is indicative.
 
 By the source, the least free disk for this launch is 10 GiB + 4 × 1,115,160,576 = 15,198,060,544 bytes, or 14.15 GiB. This is a derivation, and no run at that limit has tested it.
-
-**Pilot.** Two processes of 8 visits per prompt and series ran before the plan was fixed. Seven of its eight medians lie below those of the main visits, by 0.6 to 3.4 tokens/s. Three pilot medians fall outside the intervals above: L `code` at 108.8, L `prose-new` at 106.1 and G `prose` at 113.3. Conditions between sessions can therefore move a median by more than its interval, which is a further reason to interleave.
 
 ## Evidence
 
