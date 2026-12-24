@@ -1,0 +1,75 @@
+{
+  "overall": {
+    "positions": 4096,
+    "same_top": 0.964111328125,
+    "overlap": 0.9661452467156202,
+    "kl_mean": 0.01902749907588705,
+    "kl_median": 0.00033356719348723806,
+    "kl_max": 1.4851931387441835,
+    "reference_top_is_next": 0.9599609375
+  },
+  "kinds": {
+    "code": {
+      "positions": 2048,
+      "same_top": 0.98095703125,
+      "overlap": 0.9825981889745075,
+      "kl_mean": 0.0066798366098279344,
+      "kl_median": 1.126902952946895e-05,
+      "kl_max": 0.4610100128583181,
+      "reference_top_is_next": 0.9814453125
+    },
+    "prose": {
+      "positions": 2048,
+      "same_top": 0.947265625,
+      "overlap": 0.9496923044567329,
+      "kl_mean": 0.03137516154194617,
+      "kl_median": 0.0026706357454877013,
+      "kl_max": 1.4851931387441835,
+      "reference_top_is_next": 0.9384765625
+    }
+  },
+  "texts": {
+    "g-code": {
+      "positions": 1024,
+      "same_top": 0.9765625,
+      "overlap": 0.9788957169256487,
+      "kl_mean": 0.007669433503834775,
+      "kl_median": 0.00011971343077610878,
+      "kl_max": 0.4610100128583181,
+      "reference_top_is_next": 0.9794921875,
+      "first_different_top": 255
+    },
+    "g-code-new": {
+      "positions": 1024,
+      "same_top": 0.9853515625,
+      "overlap": 0.9863006610233662,
+      "kl_mean": 0.005690239715821095,
+      "kl_median": 2.5413009811214922e-06,
+      "kl_max": 0.3088964549783827,
+      "reference_top_is_next": 0.9833984375,
+      "first_different_top": 169
+    },
+    "g-prose": {
+      "positions": 1024,
+      "same_top": 0.9482421875,
+      "overlap": 0.9488196476543787,
+      "kl_mean": 0.027780909363736325,
+      "kl_median": 0.0032345377382054794,
+      "kl_max": 1.206678475440311,
+      "reference_top_is_next": 0.939453125,
+      "first_different_top": 190
+    },
+    "g-prose-new": {
+      "positions": 1024,
+      "same_top": 0.9462890625,
+      "overlap": 0.9505649612590872,
+      "kl_mean": 0.03496941372015601,
+      "kl_median": 0.001898907737439231,
+      "kl_max": 1.4851931387441835,
+      "reference_top_is_next": 0.9375,
+      "first_different_top": 184
+    }
+  },
+  "enough_positions": true,
+  "passes": false
+}

@@ -4,7 +4,7 @@ LWIE has to reproduce Splash with 98% fidelity on Qwen4-35B-A3B. Splash's server
 
 ## The rule
 
-[fidelity.py](fidelity.py) reports two counts for every comparison. LWIE passes when **either** reaches 98% over at least 4,096 positions, half code and half prose.
+[fidelity.py](fidelity.py) reports two counts for every comparison. LWIE passes when **either** reaches its mark over at least 4,096 positions, half code and half prose. The mark is 98% of Splash's agreement with itself: 94.5% for `same_top` and 95.1% for `overlap`. Splash agrees with itself on 96.4% and 97.0% when it reads the same text by another route, so a plain 98% would reject Splash. The [reference report](results/qwen4-splash-baseline/reference.md) holds the evidence, and [own.json](results/qwen4-splash-baseline/reference/own.json) the exact figures.
 
 | Count | What it measures |
 | --- | --- |
@@ -13,7 +13,7 @@ LWIE has to reproduce Splash with 98% fidelity on Qwen4-35B-A3B. Splash's server
 
 The tool sums the odds in FP64 and Splash's sampler in FP32, so a token exactly at the 0.95 limit can fall on either side. That touches single positions and leaves the mean as it is.
 
-The maintainer asked for the most lenient way of counting. Which count is looser on this model is unknown, so reading that answer as "either one" is the project's interpretation. The report also gives the KL divergence of the candidate from the reference, each kind and text apart, and the first position where the first choice differs.
+The maintainer asked for the most lenient way of counting, and approved the relative mark on 24 December 2026. That either count is enough is the project's reading of that request. The report also gives the KL divergence of the candidate from the reference, each kind and text apart, and the first position where the first choice differs.
 
 ## Write a dump that the tool accepts
 
@@ -28,10 +28,13 @@ Both tools read the layout of Splash's [`logit_compare.py`](https://github.com/i
 A prefix of length `p` predicts the ID at index `p`. Run the engine on `sequences.txt` of the prepared texts and score every prefix from the prompt's length on. The candidate can hold more prefixes, in any order. Write one dump with every sequence, or one folder per text named as in `texts.json`.
 
 ```sh
-python benchmarks/fidelity.py compare REFERENCE CANDIDATE
+python benchmarks/fidelity.py compare REFERENCE CANDIDATE \
+  --own benchmarks/results/qwen4-splash-baseline/reference/own.json
 ```
 
-The command prints JSON and returns 0 when the candidate passes and 1 when it fails.
+The command prints JSON with the plain figures and the marks. It returns 0 when the candidate passes and 1 when it fails. Without `--own` the mark is a plain 98%.
+
+Read the text as the reference does: prefill the prompt and decode the reply.
 
 ## Capture the reference
 
@@ -51,17 +54,21 @@ This needs the Mac that holds the model. Use the Python environment of the Splas
 
    Splash's own code renders and encodes each prompt, and the step stops if the count differs from the server's. If the replies hold fewer than 2,048 tokens of a kind, add another recorded reply of that kind.
 
-3. Run the capture.
+3. Capture the reference. Splash prefills the prompt and decodes the whole reply, as it does when it serves.
 
    ```sh
-   python benchmarks/fidelity.py capture TEXTS RUN_1 --captures \
+   python benchmarks/fidelity.py capture TEXTS REFERENCE \
      --binary "$SPLASH/src/build/engine-tests/teacher-logits" \
      --metallib "$SPLASH/src/build/splash.metallib" --model-root "$MODEL_ROOT"
    ```
 
    One run of 4,096 positions takes 4.1 GB, and 1.1 GB more while it works. The command refuses to start if the disk would keep less than 3 GB free. `--captures` accepts texts of at most 2,057 tokens, because Splash's tool captures only a prefill that fits one command.
 
-Each text is read in windows of 256 positions, so the tool holds about 250 MB of logits in memory. A window starts with a prefill of all the text before it. The runtime options are fixed in the script and equal the launch's: int8 K/V, FP32 states, BF16 activations and original weights. Each text's folder keeps the exact command, the log and the digests in `capture.json`.
+4. Capture the hidden rows and Splash's other route in one more run: the same command with another folder and `--window-rows 256 --captures`.
+
+5. Compare the second run with the reference, without `--own`, and keep the report as `own.json`.
+
+A window of 1,024 positions holds about 1 GB of logits in memory. With `--window-rows 256` it takes 250 MB, and every window starts with a new prefill of all the text before it. The runtime options are fixed in the script and equal the launch's: int8 K/V, FP32 states, BF16 activations and original weights. Each text's folder keeps the exact command, the log and the digests in `capture.json`.
 
 `captures.f32` holds the hidden rows that the draft reads, after layers 19, 23, 27, 31 and 35: for each position, five rows of 2,048 FP32 values in that order. They cover every position of the text except the last ten. For this model a row is the mix that the next block reads, as [`Qwen4Exp.hpp`](https://github.com/incoai/splash/blob/4250b8664936b2cfb21d556bea517c9dfe1961a8/runtime/model/Qwen4Exp.hpp) describes.
 
@@ -69,9 +76,9 @@ Each text is read in windows of 256 positions, so the tool holds about 250 MB of
 
 Repeat the capture into other folders and compare each with the first.
 
-- **Repeat.** The same command again. It shows whether Splash repeats itself.
-- **Other windows.** `--window-rows 128`. More of the text passes through the prompt path, so it shows how much Splash's two paths differ.
+- **Repeat.** The same command again. Splash 1.9.1 repeats itself bit for bit.
+- **Other windows.** `--window-rows 256` or `128`. More of the text passes through the prompt path, so it shows how much Splash's two paths differ.
 
 The first window row and the last row of the window before predict the same token through both paths. `joins` in `capture.json` compares them. The report's `reference_top_is_next` is the share of positions where the text continues with Splash's most likely token.
 
-If Splash agrees with itself on fewer than 99.5% of the positions, state it at the top of the result: the 98% then has less room than it seems. To save disk space, delete the logits of a repeat after its comparison and keep its report and digests.
+To save disk space, delete the logits of a repeat after its comparison and keep its report and digests.
