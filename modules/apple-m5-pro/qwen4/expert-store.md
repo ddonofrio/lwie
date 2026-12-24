@@ -2,7 +2,7 @@
 
 [Back to the module](README.md) · Journal entry [QWEN4-35](../../../.agents/investigations/qwen4-35.md) · [Issue #83](https://github.com/ddonofrio/lwie/issues/83)
 
-The model has 10,240 routed experts of 1,703,936 bytes, and the [memory plan](compute/README.md#memory-plan) sets how many of them fit. The store keeps them in device memory, tells kernels where each one is, and brings a missing one from the SSD. Nothing here has been timed yet.
+The model has 10,240 routed experts of 1,703,936 bytes, and the [memory plan](compute/README.md#memory-plan) sets how many of them fit. The store keeps them in device memory, tells kernels where each one is, and brings a missing one from the SSD. [QWEN4-35](../../../.agents/investigations/qwen4-35.md) holds the measurements.
 
 ## Parts
 
@@ -39,9 +39,9 @@ When a load misses an expert, no running command may use the store: neither the 
 
 A read that fails leaves its expert absent, and the next load that uses it reads it again.
 
-**Reads.** An expert is one span in each of three tensors of the first file. Each span is widened to whole pages, because an uncached read goes straight to memory only then. The defaults, 8 threads beside the caller and pieces of 512 KiB, wait for a measurement.
+**Reads.** An expert is one span in each of three tensors of the first file. Each span is widened to whole pages, because an uncached read goes straight to memory only then. The defaults, 8 threads beside the caller and pieces of 512 KiB, wait for a [paired measurement](../../../.agents/investigations/qwen4-35.md).
 
-**First fill.** `fill` gives every slot an expert, as many of each block. They leave before any expert that has been used. It takes 112 MB more while it runs, which the empty [room of the image model](compute/README.md#memory-plan) covers. The staging memory of `serve` stays, 14 MB.
+**First fill.** `fill` gives every slot an expert, as many of each block. They leave before any expert that has been used. It takes 2.3 s for 8,866 experts on the Mac mini. It takes 112 MB more while it runs, which the empty [room of the image model](compute/README.md#memory-plan) covers. The staging memory of `serve` stays, 14 MB.
 
 ## Replacement
 
@@ -72,10 +72,12 @@ A missing expert is handled in one of two ways:
 
 | Mechanism | What happens |
 | --- | --- |
-| `Spin` | The threadgroups of a missing expert wait in `step_in` for a memory cell while the others compute. The host follows the records, reads the expert into the staging memory and writes the cell. The threadgroups multiply with the bytes as the file has them. `step_out` has more threadgroups that convert the expert into its slot and name it in the table. A block that misses nothing never waits for the host |
+| `Spin` | The threadgroups of a missing expert wait in `step_in` for a memory cell while the others compute. The host follows the records, reads the expert into the staging memory and writes the cell. The threadgroups convert the expert into its slot, name it in the table and multiply. A block that misses nothing never waits for the host |
 | `HostStep` | The host waits for each route. The resident experts run meanwhile, and the missing ones in a command that the host commits after the read |
 
-Both ways take `Options::conversion`. `Later` is the default and does what the table says. With `First`, and in a block that misses more experts than the 8 rooms of the staging memory, the threadgroups of gate and up convert the expert before their products.
+Both ways take `Options::conversion`. `First` is the default and does what the table says. With `Later`, the threadgroups multiply with the bytes as the file has them, and more threadgroups convert the expert beside down. A block that misses more experts than the 8 rooms of the staging memory always converts first. `Host` lets the threads that read an expert convert it too, and works only with `HostStep`.
+
+While a kernel runs, a plain pointer can read old bytes after the host has rewritten them. On the M5 Pro that happened in more than 98% of the vectors of the load test. So the kernels read the staging memory only through the same memory scope as the cell. `Host` would need plain reads of the slots, which every other kernel uses, and so the load test refuses it with `Spin`.
 
 `Spin` needs a memory scope that Metal's public headers leave out. So a new step first checks that a running kernel sees what the host writes, and takes `HostStep` if it does not. `mechanism` and `reason` tell which one and why. A wait that reaches its bound loses the whole pass. `Finished::stalled` says so, and the caller runs the pass again with `HostStep`, from the state and the streams of before the pass: the kernels of the other stages have run on wrong rows.
 
@@ -105,7 +107,8 @@ From the [compute library](compute/README.md):
 ```sh
 cargo run --release --locked --example expert_store -- replay CODE-1 PROSE-1 CODE-2 PROSE-2 --prompts 125,90,120,103 --earlier 2
 cargo run --release --locked --example expert_store -- time MODEL-00001-of-00002.gguf
+cargo run --release --locked --example expert_store -- reads MODEL-00001-of-00002.gguf
 cargo run --release --locked --example stage_check -- MODEL-00001-of-00002.gguf expert-store
 ```
 
-`replay` takes [recorded routes](routing.md#input) and fails if the store reads another number of experts than the replay counts. It runs on any machine. `time` fills the store and times loads that miss 1, 2, 4 and 8 experts, on an idle Mac with Splash and `lwied` stopped. The stage check brings the experts of a real prompt into a store of 1,024 slots and compares every slot with the scalar arrangement.
+`replay` takes [recorded routes](routing.md#input) and fails if the store reads another number of experts than the replay counts. It runs on any machine. `time` fills the store and times loads that miss 1, 2, 4 and 8 experts, on an idle Mac with Splash and `lwied` stopped. `reads` compares ways to divide a request, each on the same experts. The stage check brings the experts of a real prompt into a store of 1,024 slots and compares every slot with the scalar arrangement.

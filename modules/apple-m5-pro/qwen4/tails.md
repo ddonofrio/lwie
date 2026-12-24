@@ -39,4 +39,4 @@ The sums of a mix then have another order, so its rows differ by rounding. The o
 ## Limits
 
 - The products that count their columns have no form for [rows in BF16](dense-products.md#rows-in-bf16). Nor do they round alike at every size of a pass, as `Settings::registers` asks. The engine refuses both combinations.
-- With the chained expert kernel, the blocks that miss no expert run it after the barrier that the missing ones need, because the next mix starts beside the last dispatch.
+- With `Chaining::Resident`, the blocks that miss no expert run the chained kernel after the barrier that the missing ones need, because the next mix starts beside the last dispatch.

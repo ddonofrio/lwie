@@ -1,13 +1,15 @@
+mod decoding;
 mod paired;
 mod splash;
 
 use lwie_qwen4_metal::decode::Format;
 use lwie_qwen4_metal::dense::{Layout, Part, Weights};
-use lwie_qwen4_metal::dense_product::{arrange, matrices, prepare, Choice, Kernel, Rows, Shape, MOST_ROWS};
+use lwie_qwen4_metal::dense_product::{arrange, matrices, prepare, Choice, Kernel, Operands, Rows, Shape, MOST_ROWS};
 use lwie_qwen4_metal::files::ModelFiles;
 use lwie_qwen4_metal::gguf::{self, Tensor};
 use lwie_qwen4_metal::metal::{footprint, Buffer, Device, Pipeline, View, HARDWARE};
 use lwie_qwen4_metal::qwen4;
+use std::cmp::Reverse;
 use std::collections::{BTreeMap, HashMap};
 use std::error::Error;
 use std::io;
@@ -23,6 +25,12 @@ const REPEATS: usize = 3;
 const SCRUB: usize = 64 << 20;
 /// The widest rows in and out of a product other than the head, 16 of them.
 const ROW_BYTES: usize = 16 * 12_288 * 4;
+/// The families that carry most of what further rows add to a pass, the largest first.
+const RISING: [Shape; 3] = [
+    Shape { format: Format::Q5_K, inputs: 2048, outputs: 12_288 },
+    Shape { format: Format::Q8_0, inputs: 4096, outputs: 2048 },
+    Shape { format: Format::Q6_K, inputs: 256, outputs: 8192 },
+];
 /// Dispatches that write apart before a place is used again.
 const PLACES: usize = 32;
 
@@ -85,6 +93,8 @@ enum Arm {
     Splash,
     /// The fastest choice over rows of BF16, from the screen of the paired mode.
     Stored,
+    /// The choices of the module with these operands, and whether over rows of BF16.
+    With(Operands, bool),
     /// Reads the head in the order of its product.
     Tiles,
     /// The bytes of the head taken for a matrix of another format or size.
@@ -104,6 +114,13 @@ impl Arm {
             Self::Last(choice) => format!("last-{}", Self::Own(choice).name()),
             Self::Splash => "splash".into(),
             Self::Stored => "bf16-rows".into(),
+            Self::With(operands, rounded) => {
+                let mut name = String::from("all");
+                for (on, suffix) in [(rounded, "-bf16"), (operands.direct, "-direct"), (operands.short, "-short"), (operands.blocks, "-blocks")] {
+                    name += if on { suffix } else { "" };
+                }
+                name + operands.decode.suffix()
+            }
             Self::Tiles => "read-tiles".into(),
             Self::Share(choice, parts) => format!("{}-share-{parts}", Self::Own(choice).name()),
             Self::ReadShare(parts) => format!("read-share-{parts}"),
@@ -115,6 +132,9 @@ impl Arm {
                     name += if on { suffix } else { "" };
                 }
                 name += ["", "-whole", "-ahead", "-held"][choice.ahead as usize];
+                name += if choice.short { "-short" } else { "" };
+                name += if choice.blocks { "-blocks" } else { "" };
+                name += choice.decode.suffix();
                 name
             }
         }
@@ -232,6 +252,7 @@ impl Bench<'_> {
                 Arm::Last(choice) if index + 1 == set.len() => choice,
                 Arm::Last(_) => Choice::new(whole, rows),
                 Arm::Stored => self.stored[&(whole, rows, chain)],
+                Arm::With(operands, rounded) => with(whole, rows, operands, rounded),
                 Arm::Own(choice) => choice,
             };
             let kernel = &self.kernels[&(choice, shape.format, rows)];
@@ -294,7 +315,7 @@ fn choices(shape: Shape) -> Vec<Choice> {
                 (true, false, false, true), (true, true, false, true), (true, true, true, true), (true, false, false, false),
             ] {
                 for ahead in [0, 1, 2, 3] {
-                    let choice = Choice { tiles, matrix, simds, parts, spread, rounded, direct, ahead };
+                    let choice = Choice { tiles, matrix, simds, parts, spread, rounded, direct, ahead, ..Choice::lanes(simds, parts) };
                     if choice.valid(shape) && !(spread && parts == 1) && (ahead == 0 || !rounded) {
                         all.push(choice);
                     }
@@ -303,6 +324,12 @@ fn choices(shape: Shape) -> Vec<Choice> {
         }
     }
     all
+}
+
+/// The choice of the module with other operands.
+fn with(shape: Shape, rows: usize, operands: Operands, rounded: bool) -> Choice {
+    let choice = if rounded { Choice::over_bf16(shape, rows) } else { Choice::new(shape, rows) };
+    choice.with(operands, shape, rows)
 }
 
 /// The largest matrix of whole tiles in the bytes of another.
@@ -333,10 +360,10 @@ pub fn main() -> Result<(), Box<dyn Error>> {
         [path, mode] => (path, mode.as_str(), None, ""),
         [path, mode, rounds] => (path, mode.as_str(), Some(rounds.parse::<usize>()?), ""),
         [path, mode, rounds, only] => (path, mode.as_str(), Some(rounds.parse::<usize>()?), only.as_str()),
-        _ => return Err("Pass the first file of the model, a mode and optionally the rounds and the start of the names of the matrices. Modes: screen, chain, time, head, head-after, and paired with the path of Splash's library before the rounds".into()),
+        _ => return Err("Pass the first file of the model, a mode and optionally the rounds and the start of the names of the matrices. Modes: screen, chain, time, head, head-after, decode, and paired with the path of Splash's library before the rounds".into()),
     };
-    if !matches!(mode, "screen" | "chain" | "time" | "head" | "head-after" | "paired") || rounds == Some(0) {
-        return Err("The modes are screen, chain, time, head, head-after and paired, with at least one round".into());
+    if !matches!(mode, "screen" | "chain" | "time" | "head" | "head-after" | "decode" | "paired") || rounds == Some(0) {
+        return Err("The modes are screen, chain, time, head, head-after, decode and paired, with at least one round".into());
     }
     let directory = gguf::open(Path::new(path))?;
     let model = qwen4::bind(&directory)?;
@@ -397,8 +424,17 @@ pub fn main() -> Result<(), Box<dyn Error>> {
         .filter(|(_, matrix)| !matches!(matrix.shape.format, Format::F32 | Format::BF16) && matrix.tensor.name.starts_with("blk."))
         .map(|(at, _)| at).collect();
     println!("matrices\trows\torder\tarm\tms\tleast\tmost\tagainst_first\tleast\tmost\tgb_per_s");
-    if mode == "paired" {
-        let families = families.into_iter().map(|(shape, set)| (name(shape), shape, set)).collect();
+    if matches!(mode, "paired" | "decode") {
+        let mut families: Vec<Family> = families.into_iter().map(|(shape, set)| (name(shape), shape, set)).collect();
+        // First those whose time grows most with the rows of a pass.
+        // Then the most bytes.
+        families.sort_by_key(|(_, shape, set)| (RISING.iter().position(|rising| rising == shape).unwrap_or(RISING.len()), Reverse(set.len() * shape.bytes())));
+        if mode == "decode" {
+            families.retain(|(name, _, _)| name.starts_with(only));
+            decoding::run(&mut bench, families, projections, rounds.unwrap_or(12))?;
+            println!("# footprint {}", footprint()?);
+            return Ok(());
+        }
         paired::run(&mut bench, &model.trunk, families, projections, rounds.unwrap_or(12))?;
     } else if matches!(mode, "screen" | "chain") {
         // In a chain only the choices over rows of f32, which the module can take.

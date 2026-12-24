@@ -4,7 +4,7 @@
 mod fixture;
 
 use lwie_qwen4_metal::decode::Format;
-use lwie_qwen4_metal::dense_product::{arrange::arrange, matrices, row_class, Choice, Shape};
+use lwie_qwen4_metal::dense_product::{arrange::arrange, matrices, row_class, Choice, Decode, Operands, Shape};
 use lwie_qwen4_metal::{gguf, qwen4};
 
 /// Valid blocks of random bits, in the order of the file.
@@ -90,6 +90,13 @@ fn arranged_weight(shape: Shape, bytes: &[u8], output: usize, input: usize) -> f
     }
 }
 
+/// All that a winner of the mode `decode` of `dense_time` could switch on.
+const OPERANDS: [Operands; 3] = [
+    Operands { decode: Decode::Offset, blocks: false, direct: true, short: true },
+    Operands { decode: Decode::Unpacked, blocks: true, direct: true, short: false },
+    Operands { decode: Decode::Half, blocks: true, direct: false, short: false },
+];
+
 const FORMATS: [Format; 5] = [Format::F32, Format::BF16, Format::Q8_0, Format::Q5_K, Format::Q6_K];
 
 #[test]
@@ -138,7 +145,15 @@ fn every_matrix_of_a_pass_has_a_valid_choice() {
             let stored = Choice::over_bf16(shape, row_class(rows));
             assert!(stored.rounded && stored.valid(shape) && stored.fits(row_class(rows)) && stored.in_registers().valid(shape), "{shape:?} {rows} {stored:?}");
             // From eight rows on the size of a pass alone decides that rows lose nothing.
-            assert!(rows <= 4 || stored == choice.rounded() && choice.matrix, "{shape:?} {rows}");
+            let plain = Choice { direct: false, short: false, ..stored };
+            assert!(rows <= 4 || plain == choice.rounded() && choice.matrix, "{shape:?} {rows}");
+            for operands in OPERANDS {
+                for choice in [choice, stored] {
+                    let with = choice.with(operands, shape, row_class(rows));
+                    assert!(with.valid(shape) && with.fits(row_class(rows)), "{shape:?} {rows} {with:?}");
+                    assert!(choice.matrix || with == choice, "{shape:?} {rows} {with:?}");
+                }
+            }
             assert!(!alike.matrix && alike.valid(shape) && alike.fits(row_class(rows)), "{shape:?} {rows} {alike:?}");
         }
     }
@@ -146,7 +161,7 @@ fn every_matrix_of_a_pass_has_a_valid_choice() {
 
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 mod device {
-    use super::{decode, matrix, FORMATS};
+    use super::{decode, matrix, Decode, FORMATS};
     use lwie_qwen4_metal::check::Report;
     use lwie_qwen4_metal::decode::to_bf16;
     use lwie_qwen4_metal::dense_product::{arrange::arrange, row_class, Choice, DenseProducts, Kernel, Rows, Shape};
@@ -252,6 +267,43 @@ mod device {
         assert!(report.passed(), "{report}");
     }
 
+    /// Each way to decode a weight gives the same weight but for its last bits, and
+    /// Q8_0 not even those.
+    #[test]
+    fn every_way_to_decode_gives_the_same_products() {
+        let device = Device::open().unwrap();
+        if device.name() != HARDWARE {
+            return;
+        }
+        let mut report = Report::default();
+        for case in cases() {
+            let base = Choice { rounded: true, direct: true, ..Choice::units(4, 4).spread() };
+            for rows in [3, 8, 16] {
+                let output = |choice| {
+                    let kernel = Kernel::new(&device, case.shape, choice, row_class(rows), false).unwrap();
+                    run(&device, &kernel, choice, &case, rows)
+                };
+                let same = output(base).1;
+                for decode in [Decode::Centred, Decode::Offset, Decode::Unpacked, Decode::Half] {
+                    for (short, blocks) in [(false, false), (true, false), (false, true)] {
+                        let parts = if blocks && case.shape.inputs == 256 { 1 } else { base.parts };
+                        let choice = Choice { decode, short, blocks, parts, spread: parts > 1, ..base };
+                        if !choice.valid(case.shape) || !choice.fits(row_class(rows)) {
+                            continue;
+                        }
+                        let (expected, found) = output(choice);
+                        let name = format!("{:?} {} {rows} {decode:?} {short} {blocks}", case.shape.format, case.shape.inputs);
+                        report.compare_rounded(name, 5e-3, &expected, &found);
+                        // Another order of the parts changes the sums.
+                        let exact = case.shape.format == super::Format::Q8_0 || decode == Decode::Centred;
+                        assert!(!exact || blocks || found == same, "{:?} x{rows} {choice:?}", case.shape);
+                    }
+                }
+            }
+        }
+        assert!(report.passed(), "{report}");
+    }
+
     /// The matrix units round rows of f32 as `to_bf16` does.
     #[test]
     fn rows_stored_in_bf16_change_no_bit_in_the_matrix_units() {
@@ -264,7 +316,8 @@ mod device {
                 let (class, new) = (row_class(rows), Choice::new(case.shape, row_class(rows)));
                 let mut choices = vec![Choice::units(4, 4)];
                 if new.matrix {
-                    assert_eq!(Choice::over_bf16(case.shape, class), new.rounded());
+                    let over = Choice::over_bf16(case.shape, class);
+                    assert_eq!(Choice { direct: false, short: false, ..over }, new.rounded());
                     choices.push(new);
                 }
                 for choice in choices {

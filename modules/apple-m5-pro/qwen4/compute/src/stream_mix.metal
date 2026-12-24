@@ -61,9 +61,11 @@ inline void multiply(device const uchar *matrix, Rows input, device const float 
 #pragma unroll
             for (uint s = 0; s < STEPS; ++s) {
                 const uint w = s * 4 + at.x / 4;
-                float4 weight = float4(code(from, w)) * scaled.scale[w / GROUP];
-                if (WITH_NORM) weight *= ((device const float4 *)norm)[run * WORDS + w];
-                values[s][j] = half4(weight);
+                if (WITH_NORM) {
+                    values[s][j] = half4(float4(code(from, w)) * scaled.scale[w / GROUP] * ((device const float4 *)norm)[run * WORDS + w]);
+                } else {
+                    values[s][j] = weights_of(from, w, scaled);
+                }
             }
         }
 #pragma unroll

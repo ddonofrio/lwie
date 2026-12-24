@@ -153,6 +153,11 @@ impl Bench<'_> {
     }
 }
 
+fn bits(case: &Case, streams: &[View]) -> Vec<Vec<u32>> {
+    // SAFETY: every command has ended.
+    streams.iter().map(|streams| unsafe { streams.read(0, case.rows * 4 * WIDTH) }).collect()
+}
+
 #[test]
 fn the_step_agrees_with_the_reference_and_survives_a_failed_read() {
     let files = fixture::Files::new(&fixture::model());
@@ -201,11 +206,11 @@ fn the_step_agrees_with_the_reference_and_survives_a_failed_read() {
     }
     let (apart, first, forms) = (arms.clone(), arms.clone(), arms.clone());
     arms.extend(apart.into_iter().map(|options| Options { joined: false, ..options }));
-    arms.extend(first.into_iter().map(|options| Options { conversion: Conversion::First, ..options }));
-    for chaining in [Chaining::Never, Chaining::Always] {
+    arms.extend(first.into_iter().map(|options| Options { conversion: Conversion::Later, ..options }));
+    for chaining in [Chaining::Never, Chaining::Resident] {
         arms.extend(forms.iter().map(|options| Options { chaining, ..options.clone() }));
     }
-    arms.push(Options { joined: false, chaining: Chaining::Always, ..Options::default() });
+    arms.push(Options { joined: false, chaining: Chaining::Resident, ..Options::default() });
 
     for guesses in [Guesses::SameBlock, Guesses::Both] {
         for options in &arms {
@@ -253,15 +258,19 @@ fn the_step_agrees_with_the_reference_and_survives_a_failed_read() {
             for index in order {
                 let case = &cases[index];
                 let label = format!("{options:?}, {} rows", case.rows);
-                let before = store.counters().read;
+                let read = store.counters().read;
                 let (finished, streams) = bench.run(&mut step, &mut store, case, mechanism).unwrap();
                 assert!(!finished.stalled, "{label}");
-                assert_eq!(store.counters().read - before, finished.reads as u64, "{label}");
+                assert_eq!(store.counters().read - read, finished.reads as u64, "{label}");
                 most = most.max(finished.reads);
                 bench.check(&step, &BLOCKS, case, &streams, &label);
+                let before = bits(case, &streams);
                 let (again, streams) = bench.run(&mut step, &mut store, case, mechanism).unwrap();
                 assert_eq!((again.reads, again.waits), (0, 0), "{label}");
                 bench.check(&step, &BLOCKS, case, &streams, &label);
+                if matches!(options.conversion, Conversion::First) {
+                    assert!(before == bits(case, &streams), "{label}: other bits once the store has the experts");
+                }
                 let (_, streams) = bench.pass(&mut step, &mut store, case, mechanism, false).unwrap();
                 bench.check(&step, &BLOCKS, case, &streams, &format!("{label}, the passes alone"));
             }
@@ -271,7 +280,7 @@ fn the_step_agrees_with_the_reference_and_survives_a_failed_read() {
         let (_, streams) = bench.run(&mut step, &mut store(), &cases[3], Mechanism::HostStep).unwrap();
         bench.check(&step, &BLOCKS[1..], &cases[3], &streams, "host step");
     }
-    // The host cannot read an expert between two looks, so the pass is lost.
+    // The kernels of one block do not look for its missing experts, so the pass is lost.
     if default.mechanism() == Mechanism::Spin {
         for (lost_at, chaining) in BLOCKS.into_iter().flat_map(|block| [(block, Chaining::Resident), (block, Chaining::Always)]) {
             let options = Options { loses_at: Some(lost_at), chaining, scratches: 40, ..Options::default() };
@@ -281,10 +290,14 @@ fn the_step_agrees_with_the_reference_and_survives_a_failed_read() {
                 let label = format!("a pass lost at block {lost_at}, {chaining:?}, {} rows", case.rows);
                 let (lost, _) = bench.run(&mut step, &mut store, case, Mechanism::Spin).unwrap();
                 assert!(lost.stalled, "{label}");
+                let mut before = None;
                 for mechanism in [Mechanism::HostStep, Mechanism::Spin] {
                     let (again, streams) = bench.run(&mut step, &mut store, case, mechanism).unwrap();
                     assert!(!again.stalled, "{label}, {mechanism:?}");
-                    bench.check(&step, &BLOCKS, case, &streams, &label);
+                    bench.check(&step, &BLOCKS, case, &streams, &format!("{label}, again with {mechanism:?}"));
+                    // The first of them reads what the lost pass did not keep.
+                    let found = bits(case, &streams);
+                    assert!(*before.get_or_insert(found.clone()) == found, "{label}: other bits");
                 }
             }
         }

@@ -1,0 +1,107 @@
+//! What a weight costs on its way from the file's bits into the matrix units, for
+//! each family of coded weights, and what one way gives when all of them take it.
+
+use super::{median, print, with, Arm, Bench, Family};
+use lwie_qwen4_metal::decode::Format;
+use lwie_qwen4_metal::dense_product::{Choice, Decode, Operands, Shape};
+use std::error::Error;
+
+const ROWS: [usize; 3] = [4, 8, 16];
+/// Arms of the screen that new rounds time again.
+const KEPT: usize = 4;
+
+/// Every way to decode, over rows of f32, over rows of BF16 and over rows of BF16
+/// that the units read themselves.
+fn choices(shape: Shape, rows: usize) -> Vec<Choice> {
+    let new = Choice::new(shape, rows);
+    let mut groups = vec![(4, 4, true), (8, 4, true), (8, 8, false), (8, 8, true)];
+    if new.matrix {
+        groups.push((new.simds, new.parts, new.spread));
+    }
+    groups.sort_unstable();
+    groups.dedup();
+    let mut all = Vec::new();
+    for (simds, parts, spread) in groups {
+        for (rounded, direct, short) in [(false, false, false), (true, false, false), (true, true, false), (true, true, true)] {
+            for blocks in [false, true] {
+                for decode in [Decode::Centred, Decode::Offset, Decode::Unpacked, Decode::Half, Decode::Alone, Decode::Skipped] {
+                    let choice = Choice { spread, rounded, direct, short, blocks, decode, ..Choice::units(simds, parts) };
+                    // The two parts of the time need no arm for each way to load a row.
+                    let part = matches!(decode, Decode::Alone | Decode::Skipped);
+                    if choice.valid(shape) && choice.fits(rows) && !(part && (blocks || !direct)) {
+                        all.push(choice);
+                    }
+                }
+            }
+        }
+    }
+    all
+}
+
+pub fn run(bench: &mut Bench<'_>, families: Vec<Family>, projections: Vec<usize>, rounds: usize) -> Result<(), Box<dyn Error>> {
+    for (name, shape, set) in families.iter().filter(|(_, shape, _)| !matches!(shape.format, Format::F32 | Format::BF16)) {
+        for rows in ROWS {
+            let mut wanted: Vec<_> = choices(*shape, rows).into_iter().map(|choice| (*shape, choice, rows)).collect();
+            wanted.push((*shape, Choice::new(*shape, rows), rows));
+            bench.compile(&wanted)?;
+            for chain in [false, true] {
+                let mut arms = vec![Arm::Best, Arm::Again, Arm::Read];
+                arms.extend(choices(*shape, rows).into_iter().map(Arm::Own));
+                let times = bench.rounds(set, &arms, rows, chain, 4)?;
+                print(&format!("screen {name}"), bench.bytes(set), rows, chain, &arms, times.clone());
+                // New rounds, so that the choice from the screen does not favour its winner.
+                let mut fastest: Vec<_> = arms.iter().zip(times).filter_map(|(arm, mut times)| match arm {
+                    Arm::Own(choice) if !matches!(choice.decode, Decode::Alone | Decode::Skipped) => Some((median(&mut times), *arm)),
+                    _ => None,
+                }).collect();
+                fastest.sort_by(|a, b| a.0.total_cmp(&b.0));
+                arms.truncate(3);
+                arms.extend(fastest.iter().take(KEPT).map(|(_, arm)| *arm));
+                // Rows of f32 stay an option if the kernels before pay too much for BF16.
+                let exact = fastest.iter().map(|(_, arm)| *arm).find(|arm| matches!(arm, Arm::Own(choice) if !choice.rounded));
+                if let Some(arm) = exact.filter(|arm| !arms.contains(arm)) {
+                    arms.push(arm);
+                }
+                let times = bench.rounds(set, &arms, rows, chain, rounds)?;
+                print(name, bench.bytes(set), rows, chain, &arms, times);
+            }
+        }
+        bench.kernels.clear();
+    }
+    together(bench, projections, rounds)
+}
+
+/// Each way for all the matrices of a set at once, over the choices of the module.
+fn together(bench: &mut Bench<'_>, projections: Vec<usize>, rounds: usize) -> Result<(), Box<dyn Error>> {
+    let mut ways = Vec::new();
+    for (rounded, direct, short) in [(false, false, false), (true, false, false), (true, true, false), (true, true, true)] {
+        for decode in [Decode::Centred, Decode::Offset, Decode::Unpacked, Decode::Half] {
+            ways.extend([false, true].map(|blocks| Arm::With(Operands { decode, blocks, direct, short }, rounded)));
+        }
+    }
+    for (name, set) in [("projections", projections), ("pass", (0..bench.all.len()).collect())] {
+        for rows in ROWS {
+            let shapes: Vec<_> = set.iter().map(|&at| bench.all[at].shape).collect();
+            let mut wanted: Vec<_> = shapes.iter().map(|&shape| (shape, Choice::new(shape, rows), rows)).collect();
+            for arm in &ways {
+                if let Arm::With(operands, rounded) = *arm {
+                    wanted.extend(shapes.iter().map(|&shape| (shape, with(shape, rows, operands, rounded), rows)));
+                }
+            }
+            bench.compile(&wanted)?;
+            for chain in [false, true] {
+                let mut arms = vec![Arm::Best, Arm::Again, Arm::Read];
+                arms.extend(ways.iter().copied().filter(|arm| rows <= 8 || !matches!(arm, Arm::With(operands, _) if operands.short)));
+                let times = bench.rounds(&set, &arms, rows, chain, 2)?;
+                print(&format!("screen {name}"), bench.bytes(&set), rows, chain, &arms, times.clone());
+                let mut fastest: Vec<_> = arms.iter().zip(times).skip(3).map(|(arm, mut times)| (median(&mut times), *arm)).collect();
+                fastest.sort_by(|a, b| a.0.total_cmp(&b.0));
+                arms.truncate(3);
+                arms.extend(fastest.iter().take(KEPT).map(|(_, arm)| *arm));
+                let times = bench.rounds(&set, &arms, rows, chain, rounds)?;
+                print(name, bench.bytes(&set), rows, chain, &arms, times);
+            }
+        }
+    }
+    Ok(())
+}

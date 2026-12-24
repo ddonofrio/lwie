@@ -72,12 +72,66 @@ pub struct Choice {
     /// next run while it multiplies this one, 3 four at a time with the rows in
     /// threadgroup memory.
     pub ahead: u8,
+    /// Whether the matrix units multiply tiles of 8 rows. With `direct` only.
+    pub short: bool,
+    /// Whether a part takes 256 inputs at a time.
+    pub blocks: bool,
+    pub decode: Decode,
+}
+
+/// How the matrix units get their weights from the codes of Q8_0, Q5_K or Q6_K.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum Decode {
+    /// Takes the zero point off the code before the scale.
+    #[default]
+    Centred,
+    /// Leaves the zero point to the minimum.
+    Offset,
+    /// The same, with four codes unpacked at once.
+    Unpacked,
+    /// In FP16. Q8_0 keeps its bits, and the others round their scale once more.
+    Half,
+    /// Decodes and multiplies nothing. For measurements only.
+    Alone,
+    /// Multiplies bytes that it does not decode. For measurements only.
+    Skipped,
+}
+
+impl Decode {
+    /// What the timing programs add to the name of a choice.
+    pub const fn suffix(self) -> &'static str {
+        match self {
+            Self::Centred => "",
+            Self::Offset => "-offset",
+            Self::Unpacked => "-unpacked",
+            Self::Half => "-half",
+            Self::Alone => "-decode-only",
+            Self::Skipped => "-undecoded",
+        }
+    }
+}
+
+/// What a choice of the matrix units can change without another split of the work.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub struct Operands {
+    pub decode: Decode,
+    pub blocks: bool,
+    /// These two only over rows stored in BF16.
+    pub direct: bool,
+    pub short: bool,
+}
+
+/// The operands that the module uses for a matrix in a pass of `rows` rows, `rounded`
+/// if they are stored in BF16. None but the first ones has been timed: the mode
+/// `decode` of `dense_time` decides, and a winner is one line here.
+pub(crate) const fn operands(_shape: Shape, _rows: usize, _rounded: bool) -> Operands {
+    Operands { decode: Decode::Centred, blocks: false, direct: false, short: false }
 }
 
 impl Choice {
     /// In registers, with rows of f32.
     pub const fn lanes(simds: usize, parts: usize) -> Self {
-        Self { tiles: true, matrix: false, simds, parts, spread: false, rounded: false, direct: false, ahead: 0 }
+        Self { tiles: true, matrix: false, simds, parts, spread: false, rounded: false, direct: false, ahead: 0, short: false, blocks: false, decode: Decode::Centred }
     }
 
     /// In the matrix units, with rows of f32.
@@ -88,6 +142,26 @@ impl Choice {
     /// Over rows stored in BF16.
     pub const fn rounded(self) -> Self {
         Self { rounded: true, ..self }
+    }
+
+    /// With each of `operands` that the choice allows for the matrix and for passes of
+    /// up to `rows` rows. Registers stay as they are.
+    pub fn with(self, operands: Operands, shape: Shape, rows: usize) -> Self {
+        let changes: [fn(&mut Self, Operands); 4] = [
+            |choice, to| choice.decode = to.decode,
+            |choice, to| choice.blocks = to.blocks,
+            |choice, to| choice.direct = to.direct,
+            |choice, to| choice.short = to.short,
+        ];
+        let mut choice = self;
+        for change in changes {
+            let mut next = choice;
+            change(&mut next, operands);
+            if next.valid(shape) && next.fits(rows) {
+                choice = next;
+            }
+        }
+        choice
     }
 
     pub const fn spread(self) -> Self {
@@ -136,7 +210,8 @@ impl Choice {
                 [lanes, lanes, units, units, units]
             }
         };
-        choices[row_class(rows).ilog2() as usize]
+        let rows = row_class(rows);
+        choices[rows.ilog2() as usize].with(operands(shape, rows, false), shape, rows)
     }
 
     /// The choice over rows stored in BF16. Where `new` takes the matrix units, which
@@ -147,13 +222,14 @@ impl Choice {
         // round, by 3% in `dense-products-screen.md`.
         let new = Self::new(shape, rows);
         let sooner = shape.format == Format::Q5_K && row_class(rows) == 4 && !new.matrix;
-        if sooner { Self::units(4, 4).spread() } else { new }.rounded()
+        let rows = row_class(rows);
+        if sooner { Self::units(4, 4).spread() } else { new }.rounded().with(operands(shape, rows, true), shape, rows)
     }
 
     /// The same without the matrix units, for devices that lack them. Such a device
     /// can also refuse groups of more than 256 threads.
     pub fn in_registers(self) -> Self {
-        Self { matrix: false, direct: false, simds: self.simds.min(8), ..self }
+        Self { matrix: false, direct: false, short: false, blocks: false, decode: Decode::Centred, simds: self.simds.min(8), ..self }
     }
 
     /// One choice for passes of every size, in registers. The size then changes
@@ -168,7 +244,7 @@ impl Choice {
         let sums = if self.parts == 1 { 0 } else { self.simds * 32 * rows * size_of::<f32>() };
         // Rows of 2,048 inputs, and the sums of a kernel for Q5_K.
         let held = if self.ahead == 3 { rows * (8 << 10) + rows * 256 } else { 0 };
-        sums + held <= 32 << 10
+        sums + held <= 32 << 10 && (!self.short || rows <= 8)
     }
 
     /// Outputs that a threadgroup computes.
@@ -182,6 +258,11 @@ impl Choice {
             && shape.inputs.is_multiple_of(256) && self.parts <= shape.inputs / 64
             && (!self.matrix || self.parts <= self.simds)
             && (!self.direct || self.matrix && self.rounded)
+            && (!self.short || self.direct)
+            && (!self.blocks || (shape.inputs / 256).is_multiple_of(self.parts))
+            && (!self.blocks && self.decode == Decode::Centred
+                || self.matrix && self.tiles && !matches!(shape.format, Format::F32 | Format::BF16))
+            && (shape.format != Format::Q8_0 || !matches!(self.decode, Decode::Offset | Decode::Unpacked))
             && (self.ahead == 0 || self.ahead <= 3 && (self.ahead < 3 || shape.inputs <= 2048) && self.tiles && !self.matrix && !matches!(shape.format, Format::F32 | Format::BF16))
             && arrange::supported(shape.format)
             && (self.tiles || !matches!(shape.format, Format::Q5_K | Format::Q6_K))
@@ -189,7 +270,7 @@ impl Choice {
     }
 
     /// The macros of the source for passes of up to `rows` rows.
-    pub fn macros(&self, format: Format, rows: usize, add: bool) -> [(&'static str, i64); 11] {
+    pub fn macros(&self, format: Format, rows: usize, add: bool) -> [(&'static str, i64); 14] {
         let format = match format {
             Format::F32 => 0,
             Format::BF16 => 1,
@@ -209,6 +290,9 @@ impl Choice {
             ("ROUNDED", self.rounded.into()),
             ("DIRECT", self.direct.into()),
             ("AHEAD", self.ahead.into()),
+            ("SHORT", self.short.into()),
+            ("BLOCKS", self.blocks.into()),
+            ("DECODE", self.decode as i64),
             ("ADD", add.into()),
         ]
     }
@@ -321,7 +405,7 @@ mod device {
                 matrix.arranged().is_none_or(|arranged| arranged == self.choice.tiles),
                 "A kernel got a matrix of {shape:?} in an order that it does not read: is `prepare` missing?"
             );
-            let read = if self.choice.direct { MOST_ROWS } else { rows };
+            let read = if self.choice.short { 8 } else if self.choice.direct { MOST_ROWS } else { rows };
             input.check(read, shape.inputs, if self.choice.rounded { 2 } else { 4 });
             assert_eq!(self.add, weights.is_some(), "Only a kernel that adds takes stream weights");
             let streams = STREAMS as usize;
@@ -388,7 +472,8 @@ mod device {
                 let compiling: Vec<_> = wanted.into_iter().map(|key| scope.spawn(move || {
                     let (choice, format, rows, add) = key;
                     // The inputs only bound the choice, which has fitted a shape above.
-                    let shape = Shape { format, inputs: 64 * choice.parts.max(4), outputs: 32 };
+                    let inputs = if choice.blocks { 256 * choice.parts } else { 64 * choice.parts.max(4) };
+                    let shape = Shape { format, inputs, outputs: 32 };
                     Kernel::compile(device, shape, choice, rows, add, counted).map(|kernel| (key, kernel))
                 })).collect();
                 compiling.into_iter().map(|one| one.join().expect("compilation does not panic")).collect::<io::Result<_>>()

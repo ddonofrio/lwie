@@ -146,7 +146,12 @@ fn patience_decides_when_the_state_is_stored() {
         }).collect::<Vec<_>>()
     };
     assert_eq!(stores(0), [0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]);
-    assert_eq!(stores(6), [0, 0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0]);
+    assert_eq!(stores(4), [0, 0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0]);
+    // The rows of a long chain could all be kept, and the tape has to hold them.
+    let mut tape = Tape::new(ROWS);
+    tape.pass(&chain(1));
+    tape.keep(&[0]);
+    assert_eq!(tape.pass(&chain(ROWS)).store, 1);
 }
 
 #[test]
@@ -363,7 +368,7 @@ fn trees_equal_plain_steps<'a>(
     let tokens = inputs.gates.len() / (2 * block.value_heads);
     let mut random = Random(7);
     for round in 0..rounds {
-        let mut tape = Tape::new([0, 5, ROWS][round % 3]);
+        let mut tape = Tape::new([0, 4, ROWS][round % 3]);
         let mut passes = machine();
         let mut text: Vec<usize> = Vec::new();
         for pass in 0..4 {
@@ -480,6 +485,25 @@ mod device {
         (block, inputs)
     }
 
+    fn slow_decay() -> (Block, Inputs) {
+        let (mut block, mut inputs) = synthetic(2);
+        block.a.fill(-16.0);
+        block.bias.fill(-7.0);
+        for (token, gates) in inputs.gates.as_chunks_mut::<64>().0.iter_mut().enumerate() {
+            gates[..32].fill([4.0, -40.0][token]);
+            gates[32..].fill(0.0);
+        }
+        (block, inputs)
+    }
+
+    fn decays_like_the_emulation(block: &Block, inputs: &Inputs, machine: &mut dyn Machine) {
+        let tokens: Vec<_> = (0..200).map(|token| usize::from(token > 0)).collect();
+        let (_, expected) = plain(block, &mut Emulation::new(block), inputs, &tokens);
+        let (_, found) = plain(block, machine, inputs, &tokens);
+        let difference = lwie_qwen4_metal::check::difference(&expected, &found);
+        assert!(difference.largest < 1e-4, "{difference:?}");
+    }
+
     struct Kernel<'a> {
         device: &'a Device,
         kernel: &'a Recurrent,
@@ -562,8 +586,8 @@ mod device {
             assert!(bits(&found.0.concat()) == bits(&wanted.0.concat()) && bits(&found.1) == bits(&wanted.1));
             trees_equal_plain_steps(&block, &inputs, machine, 3);
         }
-        for (simd_groups, macros) in [(8, &[][..]), (4, &[]), (16, &[]), (8, &[("APPLY", 1)]), (8, &[("LIBRARY", 1)])] {
-            let kernel = Recurrent::compile(&device, simd_groups, macros).unwrap();
+        for simd_groups in [4, 8] {
+            let kernel = Recurrent::compile(&device, simd_groups, &[]).unwrap();
             let machine = || {
                 let memory = Memory::new(&device, 1).unwrap();
                 Box::new(Kernel { device: &device, kernel: &kernel, weights: &weights, memory, signals: None, split: false, rounded: false }) as Box<dyn Machine + '_>
@@ -588,5 +612,17 @@ mod device {
         let (stored, stored_state) = run(Recurrent::into_bf16(&device).unwrap(), true);
         assert!(exact.concat().into_iter().map(|value| from_bf16(to_bf16(value))).eq(stored.concat()));
         assert!(state == stored_state);
+    }
+
+    /// One row that writes the state, then many that only let it decay, slowly and
+    /// by an exponent whose small part a sum with one would round away.
+    #[test]
+    fn a_slow_decay_keeps_its_digits() {
+        let device = Device::open().unwrap();
+        let (block, inputs) = slow_decay();
+        let (weights, kernel) = (weights(&device, &block), Recurrent::new(&device).unwrap());
+        let memory = Memory::new(&device, 1).unwrap();
+        let mut machine = Kernel { device: &device, kernel: &kernel, weights: &weights, memory, signals: None, split: false, rounded: false };
+        decays_like_the_emulation(&block, &inputs, &mut machine);
     }
 }

@@ -15,6 +15,8 @@ pub const ROWS: usize = 16;
 pub const PLACES: usize = 2 * ROWS;
 /// Tokens before a row that its taps read.
 pub const BEFORE: usize = 3;
+/// Rows that wait at most by default. QWEN4-48 measured it.
+pub const PATIENCE: usize = 4;
 
 /// A tap before the first token, which reads zeros.
 const NOTHING: u8 = u8::MAX;
@@ -71,7 +73,7 @@ pub struct Tape {
     empty: bool,
     /// The rows of the pass that was planned last, until `keep`.
     pass: Vec<Row>,
-    /// Kept rows that may wait before a pass stores the state.
+    /// The most kept rows that wait through a pass without its storing the state.
     patience: usize,
 }
 
@@ -83,13 +85,14 @@ struct Row {
 
 impl Default for Tape {
     fn default() -> Self {
-        Self::new(ROWS)
+        Self::new(PATIENCE)
     }
 }
 
 impl Tape {
     /// A sequence without tokens. A pass stores the state when more than `patience`
-    /// kept rows could wait after it. Zero stores in every pass that has some.
+    /// kept rows wait, or when its own could leave too many. Zero stores in every
+    /// pass that some wait for.
     pub fn new(patience: usize) -> Self {
         assert!(patience <= ROWS, "At most {ROWS} rows wait");
         Self { waiting: Vec::with_capacity(ROWS), last: [NOTHING; BEFORE], empty: true, pass: Vec::new(), patience }
@@ -111,7 +114,7 @@ impl Tape {
             depths[row] = 1 + parent.map_or(0, |parent| depths[parent]);
         }
         let longest = depths.into_iter().max().unwrap_or(0);
-        let mut step = self.step(self.waiting.len() + longest > self.patience);
+        let mut step = self.step(self.waiting.len() > self.patience || self.waiting.len() + longest > ROWS);
         step.rows = parents.len() as u8;
         for (row, own) in self.pass.iter().enumerate() {
             step.places[row] = own.place;
@@ -274,7 +277,7 @@ mod device {
             Self::compile(device, 8, &[("ROUNDED", 1)])
         }
 
-        /// With `simd_groups` in each group, 4, 8 or 16, and the macros that the source lists.
+        /// With `simd_groups` in each group, 4 or 8, and the macros that the source lists.
         pub fn compile(device: &Device, simd_groups: usize, macros: &[(&str, i64)]) -> io::Result<Self> {
             Self::build(device, simd_groups, macros, false)
         }
