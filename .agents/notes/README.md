@@ -116,3 +116,4 @@ Add the note and its index entry with the change. Preserve previous decisions an
 - [Build the Qwen4 expert store, with the replacement policies of the offline replay and a fast search for the switching one](2026-12-24-qwen4-expert-store.md)
 - [Build the Qwen4 expert step](2026-12-24-qwen4-expert-step.md)
 - [Run the DFlash2 draft of Qwen4 on the device and compile it in the CI](2026-12-24-qwen4-draft.md)
+- [Write faster forms of the Qwen4 draft's attention and products](2026-12-25-qwen4-draft-forms.md)

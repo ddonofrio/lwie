@@ -27,10 +27,18 @@ These are the reasons for the design. Each one that has an alternative is an arm
 
 - **Fewer dispatches.** A run of five layers has 62 dispatches in 54 steps that wait for each other. The norm before a part, the convolution after it and the sum with the stream are inside the product between them.
 - **4-bit matrices beside the matrix units.** Weights keep the rounding of Splash ([`GgufPreparation.cpp:254`](https://github.com/incoai/splash/blob/4250b8664936b2cfb21d556bea517c9dfe1961a8/runtime/model/GgufPreparation.cpp#L254)). A tile holds the codes of 32 outputs and 64 inputs, then their factors and offsets, so one product reads one span.
-- **Two BF16 rows for each FP32 row.** The matrix units take BF16 rows, and a run has eight rows where they take 16. The second eight carry what the first lost in the rounding. They take no time, and without them 9% of the rows of guesses have other candidates.
+- **Two BF16 rows for each FP32 row.** The matrix units take BF16 rows, and a run has eight rows where they take 16. The second eight carry what the first lost in the rounding. Zeros in their place save no time and give 9% of the rows of guesses other candidates. A product that leaves them out is [still to be timed](#forms-still-to-be-timed).
 - **Four SIMD groups for 32 outputs, and 32 inputs a step.** Each shortens the run by 10%, and both by 14%.
 - **One copy of the head.** The draft reads it in the [order of the dense products](dense-products.md), as the target does. The embedding keeps the order of the file.
 - **The best 16 without a sort.** Each group of 32 tokens keeps its best score. The 16 groups with the best ones hold the best 16 tokens.
+
+## Forms still to be timed
+
+[Issue #149](https://github.com/ddonofrio/lwie/issues/149) looks for the time that the run spends beyond its reads and outside the head. These forms are in the kernels and **off**. No device has run them yet ([QWEN4-65](../../../.agents/investigations/qwen4-65.md)).
+
+- **The window in the matrix units** (`Window::Int8`, `Window::Bf16`). Eight query heads share a key head, so two rows of the block are one product of 16 queries. The keys lie by slot, the values by dimension within pages of 32 slots, and a head's window is divided into parts that threadgroups take. The block's own keys and values take the slots of its positions. So in a full window its rows leave out the oldest seven tokens, and one mask serves the whole window.
+- **Eight SIMD groups for 32 outputs** (`pieces`), except for gate and up, which already take the time of their bytes. A lane adds the two halves of a sum before it leaves the registers, which halves the memory of a threadgroup and keeps every bit.
+- **One BF16 number for each value** (`remainder: false`). The product then has 8 rows and not 16.
 
 ## Memory
 
@@ -40,9 +48,9 @@ These are the reasons for the design. Each one that has an alternative is an arm
 | The two tables that link guesses, in BF16 | 254,279,680 |
 | Norms and convolutions | 422,912 |
 | Window of keys and values, in FP32 | 20,971,520 |
-| Rows between kernels | 12,993,280 |
-| All | 439,367,424 |
+| Rows between kernels | 13,026,048 |
+| All | 439,400,192 |
 
-The device holds 439,386,112 bytes of them after a load.
+The device held 18,688 bytes more than the plan after a load.
 
 Splash plans 406,208,512 bytes, which is close to the first three rows. The memory plan of a load takes the exact figure. The window in FP16 would take 10,485,760 bytes less. It saves no time and changes some of the last candidates, so it stays in FP32.

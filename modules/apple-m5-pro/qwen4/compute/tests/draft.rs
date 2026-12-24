@@ -5,7 +5,7 @@ mod fixture;
 
 use fixture::draft;
 use lwie_qwen4_metal::draft::pack::{pack_tile, packed_bytes, round_bf16, widen, Rounded, GROUP, GROUP_BYTES, TILE};
-use lwie_qwen4_metal::draft::{Folder, Sizes, Vocabulary};
+use lwie_qwen4_metal::draft::{Folder, Sizes, Vocabulary, Window};
 use serde_json::{json, Value};
 use std::fs;
 
@@ -168,13 +168,15 @@ fn guesses_stay_in_the_vocabulary_of_the_last_tokens() {
 #[test]
 fn the_memory_of_a_draft_is_known_from_its_folder() {
     let folder = open(&draft(5)).unwrap();
-    let (wide, narrow) = (Sizes::new(&folder, 32), Sizes::new(&folder, 16));
+    let (wide, narrow) = (Sizes::new(&folder, Window::Fp32), Sizes::new(&folder, Window::Int8));
     assert_eq!(wide.books, 254_279_680);
-    assert_eq!(wide.cache, 2 * narrow.cache);
+    assert_eq!(Sizes::new(&folder, Window::Bf16).cache, wide.cache / 2);
+    // A scale of four bytes for each 128 values.
+    assert_eq!(narrow.cache, wide.cache / 4 / 32 * 33);
     assert_eq!(wide.cache, 20_971_520);
     // 4.5 bits for each weight of the matrices.
     let weights = 2048 * 10_240 + 256 * 2048 + 5 * (2048 * (2 * 512 + 2560 + 2048) + 3 * 2048 * 6144);
     assert_eq!(wide.matrices, weights / 16 * 9);
     assert_eq!(Sizes::planned(&folder), wide);
-    assert_eq!(wide.total(), 439_367_424);
+    assert_eq!(wide.total(), 439_400_192);
 }

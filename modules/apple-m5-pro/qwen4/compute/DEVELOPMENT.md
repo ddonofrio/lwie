@@ -150,7 +150,7 @@ python3 ../../../../benchmarks/compare_drafts.py DFLASH OUTPUT
 cargo run --release --locked --example draft -- time MODEL-00001-of-00002.gguf DRAFT TEXTS CAPTURES
 ```
 
-`DFLASH` is the record that [dflash.py](../../../../benchmarks/dflash.py) writes from the same texts and captures. [The example](examples/draft/main.rs) also prints the largest difference between the odds of the device and those of the host. `time` gives the median of 101 runs for each choice of the kernels, and of each dispatch alone, with the guesses that each choice shares with the default. It holds eleven copies of the draft, and its process reached 5.34 GB with ten of them. `record` takes the name of one of these choices after its output.
+`DFLASH` is the record that [dflash.py](../../../../benchmarks/dflash.py) writes from the same texts and captures. [The example](examples/draft/main.rs) also prints the largest difference between the odds of the device and those of the host. `time` gives the median of 101 runs for each choice of the kernels, with the guesses that each choice shares with the default, and then each dispatch alone for every choice. It holds twelve copies of the draft, and its process reached 5.34 GB with ten of them. `record` takes the name of one of these choices after its output.
 
 ## Measure the memory plan
 
