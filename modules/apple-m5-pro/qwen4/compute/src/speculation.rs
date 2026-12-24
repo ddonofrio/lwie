@@ -9,20 +9,21 @@
 
 mod chances;
 mod cycle;
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+mod device;
 mod pace;
 mod tree;
 
 pub use chances::{Chances, Label};
 pub use cycle::{Engine, Generation, Guesses, Reply};
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+pub use device::{read_prompt, DFlash, Guesser, Joined, Nothing, Spent};
 pub use pace::{Costs, Pace, SIZES};
 pub use tree::{accept, Child, Kept, Lattice, Node, Shape, Tree};
 
 use std::io;
 
-/// Guesses of a run of the draft, one after the other.
-pub const LEVELS: usize = 7;
-/// Candidates of each guess.
-pub const CANDIDATES: usize = 16;
+pub use crate::draft::{CANDIDATES, LEVELS};
 /// The most rows of a pass.
 pub const ROWS: usize = 16;
 

@@ -35,6 +35,8 @@ pub struct Lattice<'a> {
 }
 
 impl Lattice<'_> {
+    pub const SCORES: usize = LEVELS * CANDIDATES * CANDIDATES;
+
     /// The odds of a level's candidates after `before`, whole and after the cut.
     /// A score that is not finite has none.
     fn odds(&self, level: usize, before: usize, shape: &Shape) -> [[f64; CANDIDATES]; 2] {
