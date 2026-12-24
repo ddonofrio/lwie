@@ -36,10 +36,11 @@
 ## History
 
 - 2026-12-24 · Opened with the kernels, the forms and the programs. They passed their tests in the CPU emulation, which does not overlap dispatches. No device has run them.
+- 2026-12-24 · [Issue #87](https://github.com/ddonofrio/lwie/issues/87) ran the whole step on the M5 Pro. The device takes 12.51 ms at one row and 10.10 ms without any barrier, so all waits together cost at most 2.4 ms there. That is eight times the limit under which this work would stop, though the limit was set for 4 rows. The expert passes take 3.05 ms inside the step and 2.77 ms alone, so the rest of the time goes to other waits. Which ones is not known yet.
 
 ## Next step
 
-On the M5 Pro, after the plain step and the verify pass agree with the reference:
+The plain step agrees with Splash on the M5 Pro. A short run comes first: steps 2 and 3 below and `plain_step tails`, to choose the next form. Then the whole list, once the verify pass agrees with the reference too:
 
 1. The device tests `stream_mix`, `recurrent`, `dense_product`, `engine` and `verify`. They tell whether a dispatch without a barrier sees the counts of the one before it.
 2. `plain_step waits`, for the size of the pool and of each kind of wait at one row. `block_chain chain` has the dense part at 4 and 8 rows. If the pool is under 0.3 ms at 4 rows, stop.
