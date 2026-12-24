@@ -1,6 +1,6 @@
 # QWEN4-25 · Run a step that misses experts beside SSD reads
 
-**Status.** Open · **Stage.** Prototype · **Scope.** Routed and shared experts of Qwen4-35B-A3B UD-IQ4_XS on Apple M5 Pro, isolated kernels · **Opened.** 2026-12-24
+**Status.** Confirmed · **Stage.** Device test · **Scope.** Routed and shared experts of Qwen4-35B-A3B UD-IQ4_XS on Apple M5 Pro, isolated kernels · **Opened.** 2026-12-24
 
 ## Reason
 
@@ -18,18 +18,19 @@
 | Inputs | Steps of 1, 4 and 8 rows with the shared expert, and 14 or 26 misses in 40 blocks at random. Three loads: no reads, up to 2 GB/s and as fast as the SSD gives them |
 | Invariants | The outputs stay within the limits of the protocol, and each converted slot holds the bytes of the scalar order |
 | Falsifier | The file's order is as fast as the best form of `tiles` at 8 rows with 26 misses |
-| Measurement | The [protocol](../../modules/apple-m5-pro/qwen4/expert-pass.md#next-measurements) |
+| Measurement | The [protocol](../../modules/apple-m5-pro/qwen4/expert-pass.md#steps-that-miss-experts) |
 | Decision | The layout and the place of the conversion go to [#54](https://github.com/ddonofrio/lwie/issues/54) |
 
 ## Evidence
 
 - [Device program](../../modules/apple-m5-pro/qwen4/compute/tests/expert_pass_metal.swift), mode `beside`
-- **Missing.** The run on the M5 Pro
+- [Results](../../modules/apple-m5-pro/qwen4/expert-pass.md#steps-that-miss-experts), two runs of 12 rounds. Raw logs stay on the maintainer's Mac, in `.build/qwen4-expert-evidence`
 
 ## History
 
 - 2026-12-24 · Opened with the record written before the run.
+- 2026-12-24 · Confirmed for the layout, at 4 and 8 rows. With 26 misses at 8 rows, `tiles` converted before the block costs 0.38 to 0.43 ms and the file's order 0.70 to 0.72. Reads at 2 GB/s add at most 1.5%. One prediction failed: converting beside the resident experts costs more than before the block, 0.53 against 0.38 to 0.43. The form that the review proposed, a missing expert run in the file's order and converted beside down, is the cheapest, 0.25 to 0.28. At one row the file's order costs least.
 
 ## Next step
 
-Run `beside` on the M5 Pro.
+Repeat it in the engine, where the SSD and not the CPU writes the missing experts. Reopen if a step then misses more than 26 experts.

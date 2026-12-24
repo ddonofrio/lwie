@@ -30,7 +30,8 @@
 
 - 2026-12-24 · Opened after the runs of QWEN4-23, with the record written before the run.
 - 2026-12-24 · Rejected. One dispatch is 7% to 13% slower on `tiles` and level on `columns`. The kernel copies the hidden rows to threadgroup memory, since the matrix units cannot read coherent memory, and that copy or the size of the joint kernel costs more than the wait.
+- 2026-12-24 · Splash's chained kernel ran in one program with ours, in [QWEN4-26](qwen4-26.md). It beats our two dispatches from two rows, by 0.6 ms at 8, and our chained kernels stay slower from three rows. So chaining pays, and our form of it does not.
 
 ## Next step
 
-Reopen with a form that needs no copy of the hidden rows, or after a run beside Splash's chained kernel in one program.
+Reopen with a form that needs no copy of the hidden rows: threadgroups of two SIMD groups whose lanes load the hidden rows from coherent memory, as Splash does.

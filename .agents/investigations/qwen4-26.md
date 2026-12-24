@@ -1,6 +1,6 @@
 # QWEN4-26 · Compare the expert pass with Splash's in one program
 
-**Status.** Open · **Stage.** Prototype · **Scope.** Routed and shared experts of Qwen4-35B-A3B UD-IQ4_XS on Apple M5 Pro, isolated kernels · **Opened.** 2026-12-24
+**Status.** Rejected · **Stage.** Device test · **Scope.** Routed and shared experts of Qwen4-35B-A3B UD-IQ4_XS on Apple M5 Pro, isolated kernels · **Opened.** 2026-12-24
 
 ## Reason
 
@@ -18,18 +18,20 @@
 | Inputs | 1, 2, 3, 4, 5, 6 and 8 rows with the shared expert, over 8, 13, 16, 19, 22, 24 and 28 routed experts in a block |
 | Invariants | Splash's output matches the scalar decoders within 5e-3, so its arguments and its repack are right |
 | Falsifier | Splash's pass is faster at 4 or more rows by more than the noise |
-| Measurement | The [protocol](../../modules/apple-m5-pro/qwen4/expert-pass.md#next-measurements) |
+| Measurement | The [protocol](../../modules/apple-m5-pro/qwen4/expert-pass.md#against-splash) |
 | Decision | The faster kernel at each row count. If Splash's wins at some, find which of its choices does it |
 
 ## Evidence
 
 - [Device program](../../modules/apple-m5-pro/qwen4/compute/tests/expert_pass_metal.swift), mode `compare`
-- **Missing.** The run on the M5 Pro
+- [Results](../../modules/apple-m5-pro/qwen4/expert-pass.md#against-splash), two runs of 12 rounds. Raw logs stay on the maintainer's Mac, in `.build/qwen4-expert-evidence`
 
 ## History
 
 - 2026-12-24 · Opened with the record written before the run.
+- 2026-12-24 · Splash's output first failed the check at 5.8e-3, because our reference rounded only the hidden rows and Splash also rounds gate, up and the output. The limit stayed and the reference now rounds the same. The error is at most 3.9e-3.
+- 2026-12-24 · Rejected. Splash's chained pass is faster from two rows, by 0.30 to 0.31 ms at 4 rows and 0.58 to 0.63 at 8, where the noise is below 0.1. At one row ours is faster by 0.05 to 0.12 ms. Without waits both take the same time at 8 rows, so chaining is the choice that wins. Against the two dispatches that Splash uses while experts stream from the SSD, ours is 1% to 7% faster up to 6 rows and level at 8.
 
 ## Next step
 
-Run `compare` on the M5 Pro.
+Chain both products without the copy of the hidden rows, as [QWEN4-24](qwen4-24.md) says.
