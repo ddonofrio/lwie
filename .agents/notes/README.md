@@ -99,3 +99,4 @@ Add the note and its index entry with the change. Preserve previous decisions an
 - [Add the prediction block and the routing guess to the Qwen4 reference](2026-12-24-qwen4-prediction-block.md)
 - [Add the replay of Qwen4 expert routes, with Splash's own recycler as the control](2026-12-24-qwen4-routing.md)
 - [Bound the rows of the Qwen4 head offline, with tests against full scoring, and record how Splash selects tokens](2026-12-24-qwen4-head-bounds.md)
+- [Report the expert routes of Qwen4: wide use, recency, and 36% fewer reads for one more GiB](2026-12-24-qwen4-routing-results.md)
