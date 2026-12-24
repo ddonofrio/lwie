@@ -1,6 +1,6 @@
 # QWEN4-39 · Does the plain step give Splash's predictions, and in what time?
 
-**Status.** Open · **Stage.** Prototype · **Scope.** Qwen4-35B-A3B UD-IQ4_XS on Apple M5 Pro with 24 GiB, one token a pass, up to 1,250 tokens · **Opened.** 2026-12-24
+**Status.** Confirmed · **Stage.** Prototype · **Scope.** Qwen4-35B-A3B UD-IQ4_XS on Apple M5 Pro with 24 GiB, one token a pass, up to 1,250 tokens · **Opened.** 2026-12-24
 
 ## Reason
 
@@ -40,13 +40,17 @@ Splash's times come from its own profile, with its own store and text. So this c
 - Tests: [the step on a small made model](../../modules/apple-m5-pro/qwen4/compute/tests/engine.rs)
 - Guide: [the plain step](../../modules/apple-m5-pro/qwen4/plain-step.md)
 - Emulation on Linux, not a device: the small model agrees with the reference with and without missing experts, in every form that needs no waiting kernel
-- **Missing.** Every run on a device.
+- Report: [the first plain step](../../benchmarks/results/qwen4-plain-step/README.md), with its tables
+- Raw output on the Mac mini: `~/lwie-plain-step-results`
+- **Missing.** A run beside Splash, which belongs to issue #95, and the cause of the slow step with the host.
 
 ## History
 
 - 2026-12-24 · Opened with the engine, its test and the program. The code type-checks for Apple silicon. No device has run it.
 - 2026-12-24 · The test ran in the Linux emulation and first failed. Two of 14 tokens had one expert swapped at router scores 0.0017 and 0.0006 apart. The test now allows such a near-tie and still fails for a text with another token. It also showed that a chained pass gave other bits than the two passes of a block with misses. Issue #84 has since made both round alike, and the test asks for equal bits again.
 
+- 2026-12-24 · Confirmed on the M5 Pro. Both counts pass: 95.83% of the first choices and 96.21% of the odds. The device takes 12.5 ms, below the 13.73 ms of the falsifier and at the slow end of the prediction. The early start won by 0.25 to 0.35 ms in every round, slightly more than the 0.3 ms predicted as its limit, and became the default. Four waiting rows beat 0 and 16. All waits take 2.4 ms, so the competing explanation holds in part: the step still waits for a fifth of its time.
+
 ## Next step
 
-The test on the small model, then the stage checks of the pieces, the fidelity gate and the times.
+[Issue #116](https://github.com/ddonofrio/lwie/issues/116) works on the 2.4 ms of waits. Reopen this question if a kernel of the step changes its rounding, or if the comparison of issue #95 contradicts these times.
