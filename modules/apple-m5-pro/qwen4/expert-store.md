@@ -2,7 +2,7 @@
 
 [Back to the module](README.md) · Journal entry [QWEN4-35](../../../.agents/investigations/qwen4-35.md) · [Issue #83](https://github.com/ddonofrio/lwie/issues/83)
 
-The model has 10,240 routed experts of 1,703,936 bytes, and the [memory plan](compute/README.md#memory-plan) holds 8,189 to 8,866 of them. The store keeps them in device memory, tells kernels where each one is, and brings a missing one from the SSD. Nothing here has been timed yet.
+The model has 10,240 routed experts of 1,703,936 bytes, and the [memory plan](compute/README.md#memory-plan) sets how many of them fit. The store keeps them in device memory, tells kernels where each one is, and brings a missing one from the SSD. Nothing here has been timed yet.
 
 ## Parts
 
@@ -49,19 +49,24 @@ The default is `Recent`: the expert used longest ago leaves. A policy is a [`Rep
 
 ## Giving memory back and taking it again
 
-`release_chunk` frees the last chunk. The experts that replacement would take first leave, the others of that chunk move to their slots, and the memory returns to the system. No command may use the store meanwhile. A view that `expert()` gave keeps its chunk alive. The store keeps at least 256 slots.
+`release_chunk` frees the last chunk. The experts that replacement would take first leave, the others of that chunk move to their slots, and the memory returns to the system. A view that `expert()` gave keeps its chunk alive. The store keeps at least 256 slots.
 
-`grow(slots)` takes memory until the store has that many slots, 10,240 at most, and returns the bytes added. No command may use the store meanwhile. The new slots are empty: nothing reads experts into them, the next ones that miss take them, and no expert leaves while a slot is free. A slot's number gives its chunk, so a last chunk with fewer than 32 slots is copied to a larger buffer before another follows it. Both exist for a moment, 53 MB at most, and a view of that chunk that `expert()` gave earlier keeps the old memory. The copy happens only when the store has a partial last chunk, so shrinking first by that chunk and growing back copies nothing. The buffers of `table()` and `chunks()` stay the same.
+`grow(slots)` takes memory until the store has that many slots, 10,240 at most, and returns the bytes added. The new slots are empty: nothing reads experts into them, the next ones that miss take them, and no expert leaves while a slot is free. A slot's number gives its chunk, so a last chunk with fewer than 32 slots is copied to a larger buffer before another follows it. Both exist for a moment, 53 MB at most, which the caller counts against the memory ceiling. A view of that chunk that `expert()` gave earlier keeps the old memory. The copy happens only when the store has a partial last chunk, so shrinking first by that chunk and growing back copies nothing. The buffers of `table()` and `chunks()` stay the same.
+
+**When the size can change.** Every command that names the store has ended, none is being encoded, and no earlier view from `expert()` is used again. Otherwise a conversion could end in a chunk that the store no longer has. Both calls fail between `encode_staged` and `publish`. `grow` may come between `begin` and `encode_staged`, because slot numbers stay. `release_chunk` may not, because it moves experts.
 
 With `Recent`, a store that shrank and grew reads what a store of its final size reads, from the load that fills its last slot on.
 
 ## The expert step
 
-[`ExpertStep`](compute/src/expert_step/device.rs) takes the mixed rows of a block and adds the outputs of its experts into the streams. Journal entry [QWEN4-36](../../../.agents/investigations/qwen4-36.md). It has not run on a Mac yet. The device runs three dispatches, encoded before the routes are known:
+[`ExpertStep`](compute/src/expert_step/device.rs) takes the mixed rows of a block and adds the outputs of its experts into the streams. Journal entry [QWEN4-36](../../../.agents/investigations/qwen4-36.md). It has not run on a Mac yet. The device runs up to four dispatches, encoded before the routes are known:
 
 1. `route` multiplies the router, chooses the best 8 experts of each row, the lower number first among equals, and looks their slots up in the table. It writes the size of the next two dispatches and a record for the host.
 2. `step_in` multiplies gate and up of every expert, the shared one too.
 3. `step_out` multiplies down and adds the rows, best expert first and the shared one last.
+4. `step_resident` does the work of 2 and 3 in one dispatch, without the wait between them. The route decides: a block that misses no expert takes this one, and the other two then have no threadgroups.
+
+`Options::chaining` sets which blocks take the single dispatch. `Resident` is the default, because the [chained pass](expert-pass.md) was faster only in a timing with every expert in memory. `Always` also runs the missing experts that way, in a dispatch beside that of the resident ones. `Never` keeps the two passes.
 
 A missing expert is handled in one of two ways:
 

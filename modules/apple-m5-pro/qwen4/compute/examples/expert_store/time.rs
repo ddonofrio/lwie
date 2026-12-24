@@ -55,7 +55,7 @@ fn milliseconds(times: impl Iterator<Item = Duration>) -> String {
 
 pub fn main(arguments: impl Iterator<Item = String>) -> Result<(), Box<dyn Error>> {
     let arguments = Arguments::parse(arguments, &["--slots", "--rounds", "--threads", "--pieces"])?;
-    let slots = arguments.get("--slots", &[9026])[0];
+    let slots = arguments.get("--slots", &[8866])[0];
     let rounds = arguments.get("--rounds", &[24])[0];
     let mut arms = Vec::new();
     for threads in arguments.get("--threads", &[4, 8, 16]) {
@@ -78,6 +78,8 @@ pub fn main(arguments: impl Iterator<Item = String>) -> Result<(), Box<dyn Error
     let filled = store.fill()?;
     let (seconds, bytes) = (filled.total.as_secs_f64(), filled.experts as u64 * EXPERT_BYTES);
     println!("First fill: {} experts, {bytes} bytes in {seconds:.2} s, {:.2} GB/s", filled.experts, bytes as f64 / seconds / 1e9);
+    println!("Conversion on the device: {:.3} ms for each expert, 32 to a command, beside the reads",
+        filled.convert.as_secs_f64() * 1000.0 / filled.experts as f64);
     let after = footprint()?;
     println!("Footprint: {before} bytes before the store and {after} with it full, {} more than its slots",
         after as i64 - before as i64 - bytes as i64);
