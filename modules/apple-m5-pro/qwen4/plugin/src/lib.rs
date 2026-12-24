@@ -3,18 +3,28 @@ use compute::{
     gguf::{self, Directory, ARCHITECTURE},
     memory::{self, Limits, Parts, Plan},
     qwen4,
+    tokenizer::Tokenizer,
 };
 use lwie_module_api::{Emit, Module, Result};
 use serde::Deserialize;
 use serde_json::{json, Value};
+use serve::{Engine, Sampling};
 use sha2::{Digest, Sha256};
 use std::fs::File;
 use std::io::{self, Read};
 use std::ops::RangeInclusive;
 use std::path::Path;
 
+mod calls;
+pub mod delivery;
+pub mod prompt;
+pub mod serve;
+
 /// The answer of a request that needs an execution path.
 pub const UNAVAILABLE: &str = "Qwen4 execution is not available in this version";
+
+/// The only conversation format of the module (`../../prompt.md`).
+const TEMPLATE: &str = "qwen4";
 
 const CONTEXT: RangeInclusive<u64> = 2..=1_048_576;
 /// No Mac has more memory than this, and no sum of the plan's sizes overflows.
@@ -145,8 +155,31 @@ fn inspect(path: &str) -> io::Result<Value> {
     }))
 }
 
+/// Stands where the engine of issue #90 will. A request reaches it once its settings and
+/// its prompt are accepted.
+struct Pending {
+    capacity: usize,
+}
+
+impl Engine for Pending {
+    fn capacity(&self) -> usize {
+        self.capacity
+    }
+    fn generate(
+        &mut self,
+        _prompt: &[u32],
+        _sampling: &Sampling,
+        _budget: usize,
+        _deliver: &mut dyn FnMut(u32) -> bool,
+    ) -> Result<Value> {
+        Err(UNAVAILABLE.into())
+    }
+}
+
 /// The resident model. Only Apple silicon can hold one.
 struct Qwen4 {
+    engine: Pending,
+    tokenizer: Tokenizer,
     #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
     model: compute::model::Model,
 }
@@ -159,16 +192,26 @@ impl Module for Qwen4 {
     fn probe(path: &str) -> Result<Value> {
         inspect(path).map_err(|e| e.to_string())
     }
-    fn validate(settings: &Value, _template: &str) -> Result<()> {
+    fn validate(settings: &Value, template: &str) -> Result<()> {
+        if template != TEMPLATE {
+            return Err(format!("Select the chat template {TEMPLATE}"));
+        }
         Settings::read(settings).map(drop)
     }
     fn load(path: &str, settings: &Value) -> Result<Self> {
         let settings = Settings::read(settings)?;
         let (directory, plan) = prepare(path, &settings).map_err(|e| e.to_string())?;
         #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-        return compute::model::Model::load(directory, plan)
-            .map(|model| Self { model })
-            .map_err(|e| e.to_string());
+        {
+            let tokenizer = Tokenizer::load(&directory).map_err(|e| e.to_string())?;
+            let capacity = plan.limits.context as usize;
+            let model = compute::model::Model::load(directory, plan).map_err(|e| e.to_string())?;
+            Ok(Self {
+                engine: Pending { capacity },
+                tokenizer,
+                model,
+            })
+        }
         #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
         {
             drop((directory, plan));
@@ -178,14 +221,17 @@ impl Module for Qwen4 {
     #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
     fn status(&self) -> Value {
         json!({"context":self.model.plan.limits.context,"metal_bytes":self.model.device.allocated(),
+            "tokenizer_bytes":self.tokenizer.resident_bytes(),
             "plan":report(&self.model.plan)})
     }
-    /// The host validates its settings through this call after a load.
-    fn run(&mut self, request: &Value, _ids: &[u32], _emit: &mut Emit<'_>) -> Result<Value> {
-        if request["validate"] == true {
-            return Ok(Value::Null);
-        }
-        Err(UNAVAILABLE.into())
+    fn run(&mut self, request: &Value, ids: &[u32], emit: &mut Emit<'_>) -> Result<Value> {
+        serve::run(
+            &mut self.engine,
+            &self.tokenizer,
+            request,
+            ids,
+            &mut |id, bytes| emit.token(id, bytes),
+        )
     }
 }
 lwie_module_api::export_module!(Qwen4);

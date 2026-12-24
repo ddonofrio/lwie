@@ -28,6 +28,10 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
+## Qwen tokenizer
+
+[The tokenizer fixture](../fixtures/tokenizer.json) holds a part of the vocabulary and merges of the Qwen tokenizer, taken from the npm package `@cyberlangke/tokkit-qwen` 1.11.0. Both are distributed under the Apache License 2.0, whose text is [in this folder](licenses/splash-apache-2.0.txt).
+
 ## Splash
 
 [The expert store](src/routing/store.rs) rewrites in Rust the replacement rules of `runtime/model/SlotRecycler.cpp` from [Splash](https://github.com/incoai/splash/tree/4250b8664936b2cfb21d556bea517c9dfe1961a8) at `4250b8664936b2cfb21d556bea517c9dfe1961a8`. It also uses its rules for wide loads and for ranking predicted experts, from `runtime/model/ExpertStore.cpp`. The Rust version keeps its lists over expert numbers instead of slots and leaves out resizing. [The fixture generator](tests/fixtures/routing/generate.cpp) calls the original recycler. Splash is distributed under the [Apache License 2.0](licenses/splash-apache-2.0.txt).

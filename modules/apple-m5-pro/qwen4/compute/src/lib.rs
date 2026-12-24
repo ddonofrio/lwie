@@ -1,7 +1,7 @@
 //! Qwen4-35B-A3B on Apple M5 Pro.
 //!
 //! Every machine builds the file reader, the binder, the scalar decoders and
-//! reference, the memory plan, and the offline studies of routing and of the
+//! reference, the memory plan, the tokenizer, and the offline studies of routing and of the
 //! output head. The device layer and what runs on it build on Apple silicon only.
 
 pub mod check;
@@ -20,3 +20,4 @@ pub mod model;
 pub mod qwen4;
 pub mod reference;
 pub mod routing;
+pub mod tokenizer;

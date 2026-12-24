@@ -110,3 +110,4 @@ Entries dated before 23 December 2026 were backfilled from the repository at `ea
 | [QWEN4-16](qwen4-16.md) | Does the model's own prediction block draft better than DFlash2? | Open | Qwen4-35B-A3B UD-IQ4_XS, one sequence |
 | [QWEN4-17](qwen4-17.md) | Can the top 20 be selected exactly without scoring the whole Q6_K head? | Open | Qwen4-35B-A3B, offline count of bytes |
 | [QWEN4-30](qwen4-30.md) | Is the memory plan of the first Qwen4 version livable? | Open | Qwen4-35B-A3B UD-IQ4_XS, resident memory without inference |
+| [QWEN4-45](qwen4-45.md) | What does serving a Qwen4 request through the SDK and HTTP cost over the engine alone? | Open | Qwen4-35B-A3B UD-IQ4_XS on Apple M5 Pro |

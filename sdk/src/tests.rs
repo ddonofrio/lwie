@@ -217,6 +217,29 @@ fn embeddings_need_a_capable_resident_and_arrive_exact_and_in_order() {
     assert!(e.run(&json!({}), &[1], &mut |_, _| true).is_ok());
 }
 
+/// The profile joins the bundled ones when its module generates.
+#[test]
+fn the_qwen4_profile_holds_the_launch_settings() {
+    let profile: Profile =
+        serde_json::from_str(include_str!("../../profiles/qwen4-35b-a3b.json")).unwrap();
+    assert!(profiles().iter().all(|bundled| bundled.id != profile.id));
+    let manifest =
+        json!({"id":"apple-m5-pro/qwen4","options":{"context":{"scope":"load","default":131072}}});
+    let config = configuration(&manifest, &profile).unwrap();
+    assert_eq!(config["template"], "qwen4");
+    let settings = &config["settings"];
+    for (name, value) in [
+        ("temperature", json!(1.0)),
+        ("top_p", json!(0.95)),
+        ("top_k", json!(20)),
+        ("min_p", json!(0.0)),
+        ("max_tokens", json!(131072)),
+        ("enable_thinking", json!(true)),
+    ] {
+        assert_eq!(settings[name], value);
+    }
+}
+
 #[test]
 fn normalization_gives_unit_length_and_keeps_zero() {
     let mut v = [3.0_f32, 4.0, 0.0];
