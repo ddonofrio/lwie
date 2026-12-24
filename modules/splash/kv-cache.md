@@ -2,7 +2,7 @@
 
 [Back to the Splash study](README.md)
 
-**Verdict: postpone.** The gain is bounded at about 15% of generation time at 110K and 1.5% at 10K, and it changes attention scores. Reopen it for memory, when several long sequences must share 24 GiB, or with a Qwen4 module, whose keys and values were trained for a 4-bit cache.
+**Verdict: open for long contexts.** Reading the cache takes 4.4% of a plain step at 10K, 18.1% at 50K and 30.6% at 100K ([measured](baseline.md#results-on-the-m5-pro)), and int8 can return at most half of it. It changes attention scores, so equal output decides. The memory it saves also matters when several long sequences must share 24 GiB, or with a Qwen4 module, whose keys and values were trained for a 4-bit cache.
 
 ## What Splash does
 
@@ -30,6 +30,8 @@ Memory at 110K falls from 3.6 GB to 1.8 GB, plus 8 scale bytes per position and 
 
 Under MTP a verification pass reads the cache once for up to eight positions, so the cache share of an MTP token is smaller than of a plain token. That lowers the ceiling further on the path that matters most.
 
+The [measurement](baseline.md#results-on-the-m5-pro) confirms the size: 1.38 ms at 10K, 6.59 ms at 50K and 13.14 ms at 100K, at 238 to 249 GB/s.
+
 ## Hypothesis record
 
 | Field | Content |
@@ -41,9 +43,9 @@ Under MTP a verification pass reads the cache once for up to eight positions, so
 | Control | Same revision with `kv-fp16`, same prompts. |
 | Inputs | 10K, 50K and 100K code prompts, greedy and the profile sampler, 1,024 output tokens. |
 | Invariants | Attention scores change in value. Required by the [research rule](../research.md): token IDs and delivered bytes equal to the FP16 cache on every fixture, greedy and sampled with a fixed seed. The layout enters only for the cases where that holds. Weights and recurrent state stay exact. |
-| Falsifier | `LWIE_STEP_PROFILE=stages` at 100K shows attention stages under 10% of a token, or a synthetic int8 score kernel reads no faster than the FP16 one. |
+| Falsifier | `LWIE_STEP_PROFILE=stages` at 100K shows attention stages under 10% of a token, which refutes the gain for plain steps up to that length only, or a synthetic int8 score kernel reads no faster than the FP16 one. |
 | Measurement | Stage shares at 100K first. Then eight matched rounds at 100K. |
-| Decision | Analysis stage. Postponed. The stage share costs minutes and can be taken with the first measurements. |
+| Decision | Analysis stage. The share passes 10% from about 25,000 tokens, by interpolation, so the first falsifier fails there. Next, time a synthetic int8 score kernel against the FP16 one and measure the share in passes that draft. |
 
 ## Implementation notes for a later change
 

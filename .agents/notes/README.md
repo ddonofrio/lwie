@@ -72,6 +72,8 @@ Add the note and its index entry with the change. Preserve previous decisions an
 - [Share one FP16 weight expansion between neighbouring prompt blocks, counted by prompt length to respect the memory allowance](2026-12-23-packed-prompt-operands.md)
 - [Divide agent development by role](2026-12-23-agent-roles.md)
 - [Prepare the benchmark report that follows v0.0.1](2026-12-23-second-benchmark-study.md)
+- [Add scalar decoders for the Qwen4 tensor formats](2026-12-23-qwen4-decoders.md)
+- [Measure the stages of the Splash baseline and record what they decide and leave open](2026-12-23-stage-profile-protocol.md)
 - [Return embeddings from the Qwen3.5 module](2026-12-23-qwen-embeddings.md)
 - [Fix the tolerance and compare embeddings one engine at a time](2026-12-23-embeddings-tolerance.md)
 - [Shorten the time of short prompts](2026-12-23-short-prompts.md)
@@ -83,3 +85,4 @@ Add the note and its index entry with the change. Preserve previous decisions an
 - [Serve multi-token prediction in the standard build](2026-12-23-serve-mtp.md)
 - [Run prompts and short outputs as plain steps with a head loaded](2026-12-23-mtp-review.md)
 - [State the block counts and memory conditions of the second benchmark study](2026-12-24-benchmark-study-conditions.md)
+- [Record the second benchmark run and its failed control points](2026-12-24-benchmark-control-points.md)
