@@ -1,14 +1,14 @@
 use crate::trees::{line, pass, Kind};
 use lwie_qwen4_metal::dense::Layout;
 use lwie_qwen4_metal::dense_product::MOST_ROWS;
-use lwie_qwen4_metal::engine::{Engine, Form, Session, Settings, Stepped};
+use lwie_qwen4_metal::engine::{Engine, Form, Part, Session, Settings, Stepped};
 use lwie_qwen4_metal::memory::{Limits, Parts, Plan};
 use lwie_qwen4_metal::metal::footprint;
 use lwie_qwen4_metal::model::Model;
 use lwie_qwen4_metal::output::Candidate;
 use lwie_qwen4_metal::qwen4::{self, LAYERS};
 use lwie_qwen4_metal::gguf;
-use std::{error::Error, fs, io, path::Path};
+use std::{collections::BTreeMap, error::Error, fs, io, path::Path, time::Instant};
 
 /// Tokens that the store leaves room for.
 const CONTEXT: u64 = 4096;
@@ -40,15 +40,17 @@ struct Visit {
     /// Reads of n-gram rows from the SSD.
     groups: f64,
     repeated: usize,
+    /// The commit of the kept rows, as a command of its own that the host waits for.
+    commit: f64,
 }
 
-const COLUMNS: &str = "total\ttotal mean\tdevice\tempty\tencode\tfetch\texperts\tmissing\twaits\tn-gram reads\trepeated";
+const COLUMNS: &str = "total\ttotal mean\tdevice\tempty\tencode\tfetch\texperts\tmissing\twaits\tn-gram reads\trepeated\tcommit";
 
 impl std::fmt::Display for Visit {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let Self { total, mean, device, empty, encode, fetch, experts, reads, waits, groups, repeated } = self;
+        let Self { total, mean, device, empty, encode, fetch, experts, reads, waits, groups, repeated, commit } = self;
         write!(f, "{total:.3}\t{mean:.3}\t{device:.3}\t{empty:.3}\t{encode:.3}\t{fetch:.3}\t")?;
-        write!(f, "{experts:.2}\t{reads:.2}\t{waits:.2}\t{groups:.1}\t{repeated}")
+        write!(f, "{experts:.2}\t{reads:.2}\t{waits:.2}\t{groups:.1}\t{repeated}\t{commit:.3}")
     }
 }
 
@@ -83,12 +85,17 @@ fn read(engine: &mut Engine, session: &mut Session, tokens: &[u32]) -> io::Resul
 }
 
 fn visit(engine: &mut Engine, text: &Text, kind: Kind, rows: usize, form: Form) -> io::Result<Visit> {
+    run(engine, text, kind, rows, form).map(|(visit, _)| visit)
+}
+
+fn run(engine: &mut Engine, text: &Text, kind: Kind, rows: usize, form: Form) -> io::Result<(Visit, Vec<Verified>)> {
     // The tape takes its patience when the session starts.
     engine.form = form;
     let mut session = engine.session()?;
     // This brings the store to the same state in every visit.
     read(engine, &mut session, &text.tokens[..text.from])?;
     let mut passes: Vec<Verified> = Vec::with_capacity(text.passes);
+    let mut commits = Vec::with_capacity(text.passes);
     let mut before = engine.counters().routed;
     for index in 0..FIRST + text.passes {
         if index == FIRST {
@@ -96,8 +103,10 @@ fn visit(engine: &mut Engine, text: &Text, kind: Kind, rows: usize, form: Form) 
         }
         let own = pass(kind, &text.tokens, &text.best, session.tokens() as usize, rows);
         let stepped = engine.verify(&mut session, &own.tokens, &own.parents)?;
+        let start = Instant::now();
         keep(engine, &mut session, &own.kept)?;
         if index >= FIRST {
+            commits.push(start.elapsed().as_secs_f64());
             passes.push(stepped);
         }
     }
@@ -105,7 +114,8 @@ fn visit(engine: &mut Engine, text: &Text, kind: Kind, rows: usize, form: Form) 
     let of = |part: fn(&Verified) -> f64| passes.iter().map(part).collect::<Vec<_>>();
     let mean = |part: fn(&Verified) -> f64| of(part).iter().sum::<f64>() / passes.len() as f64;
     let milliseconds = |part: fn(&Verified) -> f64| 1e3 * median(of(part));
-    Ok(Visit {
+    let visit = Visit {
+        commit: 1e3 * median(commits),
         total: milliseconds(|one| one.total.as_secs_f64()),
         mean: 1e3 * mean(|one| one.total.as_secs_f64()),
         device: milliseconds(|one| one.times[one.times.len() - 1].end - one.times[0].start),
@@ -117,13 +127,14 @@ fn visit(engine: &mut Engine, text: &Text, kind: Kind, rows: usize, form: Form) 
         waits: mean(|one| one.waits as f64),
         groups: mean(|one| one.groups as f64),
         repeated: passes.iter().filter(|one| one.repeated).count(),
-    })
+    };
+    Ok((visit, passes))
 }
 
 pub fn main() -> Result<(), Box<dyn Error>> {
     let arguments: Vec<_> = std::env::args().skip(1).collect();
     let [path, mode, sequences, rest @ ..] = arguments.as_slice() else {
-        return Err("Pass the first file of the model, `rows` or `forms`, and a file of sequences".into());
+        return Err("Pass the first file of the model, `rows`, `forms` or `parts`, and a file of sequences".into());
     };
     let index = number(rest, "--line", 0)?;
     let tokens = fs::read_to_string(sequences)?.lines().nth(index).ok_or_else(|| format!("There is no line {index}"))?
@@ -146,6 +157,7 @@ pub fn main() -> Result<(), Box<dyn Error>> {
     match mode.as_str() {
         "rows" => sizes(&mut engine, &text)?,
         "forms" => forms(&mut engine, &text)?,
+        "parts" => parts(&mut engine, &text)?,
         _ => return Err(format!("Unknown mode {mode}").into()),
     }
     println!("# Footprint {} bytes. {:?}", footprint()?, engine.counters());
@@ -172,6 +184,49 @@ fn sizes(engine: &mut Engine, text: &Text) -> io::Result<()> {
             println!("# {}, {what}\t{start:.3} + {slope:.3} * rows ms, at most {worst:.3} ms off", kind.name());
         }
     }
+    Ok(())
+}
+
+/// The time of each part of a pass, whose commands run one after another. Their sum is
+/// more than a pass takes, but it shows which part grows from one size to the next.
+fn parts(engine: &mut Engine, text: &Text) -> io::Result<()> {
+    println!("kind\trows\tround\tpart\tcommands\tms");
+    for round in 0..2 {
+        let mut sizes = vec![1, 2, 3, 4, 6, 8, 9, 12, 16];
+        if round == 1 {
+            sizes.reverse();
+        }
+        for kind in [Kind::Tree, Kind::Copies] {
+            for &rows in &sizes {
+                let (_, passes) = run(engine, text, kind, rows, Form { apart: true, ..Form::default() })?;
+                let mut sums: BTreeMap<Part, (usize, Vec<f64>)> = BTreeMap::new();
+                for pass in &passes {
+                    if pass.times.len() != pass.parts.len() {
+                        return Err(io::Error::other("The parts have times only where the kernels wait for the experts"));
+                    }
+                    let mut own: BTreeMap<Part, (usize, f64)> = BTreeMap::new();
+                    for (part, times) in pass.parts.iter().zip(&pass.times) {
+                        let (count, sum) = own.entry(*part).or_default();
+                        *count += 1;
+                        *sum += (times.end - times.start) * 1e3;
+                    }
+                    for (part, (count, sum)) in own {
+                        let entry = sums.entry(part).or_default();
+                        entry.0 = count;
+                        entry.1.push(sum);
+                    }
+                }
+                let mut all = 0.0;
+                for (part, (count, times)) in sums {
+                    let time = median(times);
+                    all += time;
+                    println!("{}\t{rows}\t{round}\t{part:?}\t{count}\t{time:.3}", kind.name());
+                }
+                println!("{}\t{rows}\t{round}\tall\t\t{all:.3}", kind.name());
+            }
+        }
+    }
+    engine.form = Form::default();
     Ok(())
 }
 
