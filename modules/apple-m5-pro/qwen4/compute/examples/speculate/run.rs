@@ -38,17 +38,19 @@ struct Arm {
     /// Checks every row that a tree has.
     wide: bool,
     profiled: bool,
+    /// The draft guesses from Splash's ranges of the head, without a list.
+    ranges: bool,
 }
 
 impl Arm {
     fn read(name: &str) -> Outcome<Self> {
-        let plain = name.trim_end_matches(['r', 'z', 's', 'w', 'p']);
+        let plain = name.trim_end_matches(['r', 'z', 's', 'w', 'p', 'l']);
         let has = |mark| name[plain.len()..].contains(mark);
         let (cut, children) = plain.split_once('x').ok_or_else(|| format!("{name} is no arm such as 0.95x4"))?;
         let (children, rows) = children.split_once('x').map_or((children, None), |(children, rows)| (children, Some(rows)));
         let arm = Self {
             name: name.into(), cut: cut.parse()?, children: children.parse()?, rows: rows.map_or(Ok(ROWS), str::parse)?,
-            repeatable: has('r'), unplaced: has('z'), sharp: has('s'), wide: has('w'), profiled: has('p'),
+            repeatable: has('r'), unplaced: has('z'), sharp: has('s'), wide: has('w'), profiled: has('p'), ranges: has('l'),
         };
         if !(arm.cut > 0.0 && arm.cut <= 1.0) || arm.children == 0 || !(1..=ROWS).contains(&arm.rows) {
             return Err(format!("{name} needs a cut above 0 and up to 1, a child, and 1 to {ROWS} rows").into());
@@ -247,7 +249,7 @@ pub fn main() -> Outcome<()> {
             for arm in order {
                 let before = engine.counters();
                 let done = match &mut draft {
-                    Some(draft) => reply(&device, &mut engine, DFlash { draft }, prompt, arm, &setting, seed)?,
+                    Some(draft) => reply(&device, &mut engine, guesser(draft, arm), prompt, arm, &setting, seed)?,
                     None => reply(&device, &mut engine, Nothing, prompt, arm, &setting, seed)?,
                 };
                 let experts = format!("{before:?} to {:?}", engine.counters());
@@ -267,7 +269,7 @@ pub fn main() -> Outcome<()> {
         // They bring experts of this text into memory, so they come after every reply.
         for (visit, arm, cycles) in profiles {
             let replayed = match &mut draft {
-                Some(draft) => profile::replay(&device, &mut engine, DFlash { draft }, prompt, &cycles, measured.clone(), arm.wide)?,
+                Some(draft) => profile::replay(&device, &mut engine, guesser(draft, arm), prompt, &cycles, measured.clone(), arm.wide)?,
                 None => profile::replay(&device, &mut engine, Nothing, prompt, &cycles, measured.clone(), arm.wide)?,
             };
             println!("{}", json!({ "prompt": index, "visit": visit, "arm": arm.name, "replays": replayed }));
@@ -308,6 +310,10 @@ fn plan(parts: Parts, reserve: Option<u64>, slots: Option<u64>) -> Outcome<Plan>
         return Err(format!("The plan gives {} slots in place of {slots}", found.slots(CONTEXT)).into());
     }
     Ok(found)
+}
+
+fn guesser<'a>(draft: &'a mut Draft, arm: &Arm) -> DFlash<'a> {
+    if arm.ranges { DFlash::without_list(draft) } else { DFlash::new(draft) }
 }
 
 fn reply(

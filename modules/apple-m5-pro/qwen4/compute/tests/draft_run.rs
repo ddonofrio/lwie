@@ -7,6 +7,7 @@ mod fixture;
 
 use lwie_qwen4_metal::decode::Format;
 use lwie_qwen4_metal::dense_product::arrange::arrange;
+use lwie_qwen4_metal::draft::list::Span;
 use lwie_qwen4_metal::draft::pack::round_bf16;
 use lwie_qwen4_metal::draft::{Draft, Folder, Guesses, Request, Sizes, Tuning, Vocabulary, CANDIDATES, LEVELS, MOST_ROWS, SOURCE};
 use lwie_qwen4_metal::metal::{Device, View, HARDWARE};
@@ -97,7 +98,8 @@ impl Setup {
     }
 
     /// The guesses after `rows` rows, which join the window `share` at a time.
-    fn guesses(&self, draft: &mut Draft, rows: usize, share: usize, vocabulary: Vocabulary) -> Guesses {
+    fn guesses(&self, draft: &mut Draft, rows: usize, share: usize, span: impl Into<Span>) -> Guesses {
+        let span = span.into();
         let rows: Vec<u32> = (0..rows as u32).collect();
         let shares: Vec<_> = rows.chunks(share).collect();
         for (index, share) in shares.iter().enumerate() {
@@ -109,8 +111,10 @@ impl Setup {
             if index + 1 < shares.len() {
                 draft.encode_window(&mut command, &self.captures, share.len());
             } else {
+                // SAFETY: as above.
+                unsafe { draft.prepare_list() };
                 // Room for more rows than the request names.
-                draft.encode(&mut command, &self.captures, share.len().next_multiple_of(16), vocabulary);
+                draft.encode(&mut command, &self.captures, share.len().next_multiple_of(16), span);
             }
             command.commit().wait().unwrap();
         }
@@ -221,13 +225,13 @@ fn the_odds_are_those_of_the_scores() {
     let mut draft = setup.load(Tuning::default());
     let held = setup.device.allocated() - before;
     let planned = Sizes::new(&setup.folder, Tuning::default().cache_bits).total() as u64;
-    // Each of the five buffers may round up to a page.
-    assert!((planned..planned + 5 * 16_384 + (1 << 20)).contains(&held), "{held} of {planned}");
+    // Each of the six buffers may round up to a page.
+    assert!((planned..planned + 6 * 16_384 + (1 << 20)).contains(&held), "{held} of {planned}");
 
     // Ten for each layer, four for the rows that join, one of them for each
-    // layer, and four at the end.
+    // layer, four at the end, and one for the new rows of the list.
     let plan = draft.dispatches(&setup.captures, 1, Vocabulary::Narrow);
-    assert_eq!((plan.len(), plan.iter().map(Vec::len).sum::<usize>()), (14, 18));
+    assert_eq!((plan.len(), plan.iter().map(Vec::len).sum::<usize>()), (14, 19));
 
     let found = setup.guesses(&mut draft, ROWS, 5, Vocabulary::Middle);
     for level in 0..LEVELS {
@@ -243,6 +247,65 @@ fn the_odds_are_those_of_the_scores() {
             }
         }
     }
+}
+
+/// The candidates of a run over the whole head that `allowed` admits, with their
+/// scores, and those of a run with a list.
+fn assert_listed(found: &Guesses, whole: &Guesses, allowed: impl Fn(u32) -> bool, name: &str) {
+    for level in 0..LEVELS {
+        let ids = &found.ids[level];
+        assert!(ids.iter().all(|&id| allowed(id)), "{name}, level {level}: {ids:?}");
+        assert!((1..CANDIDATES).all(|place| !ids[..place].contains(&ids[place])), "{name}, level {level}: a token twice");
+        assert!(found.scores[level].is_sorted_by(|a, b| a >= b));
+        // The best ones that are admitted come first, with the same bits.
+        let best: Vec<_> = (0..CANDIDATES).filter(|&place| allowed(whole.ids[level][place])).collect();
+        for (place, &own) in best.iter().enumerate() {
+            assert_eq!(ids[place], whole.ids[level][own], "{name}, level {level}, place {place}");
+            assert_eq!(found.scores[level][place].to_bits(), whole.scores[level][own].to_bits(), "{name}, level {level}");
+        }
+    }
+}
+
+#[test]
+fn a_list_gives_the_scores_of_the_whole_head() {
+    let Some(setup) = setup() else { return };
+    // Another scale for each token of a tile and each of its eight blocks.
+    // SAFETY: no command uses the head yet.
+    for (block, bytes) in unsafe { setup.head.bytes_mut() }.chunks_exact_mut(32 * 210).enumerate() {
+        for (lane, scale) in bytes[32 * 208..].as_chunks_mut::<2>().0.iter_mut().enumerate() {
+            *scale = (0x0600 + ((block * 32 + lane) * 7 % 200) as u16).to_le_bytes();
+        }
+    }
+    let mut draft = setup.load(Tuning::default());
+    let whole = setup.guesses(&mut draft, ROWS, MOST_ROWS, Vocabulary::Whole);
+    // Every second of the best tokens, behind others that move them between lanes.
+    let offered: Vec<u32> = (0..45).map(|n| 150_000 + 7 * n)
+        .chain(whole.ids.as_flattened().iter().copied().step_by(2)).collect();
+    for range in [Vocabulary::Listed, Vocabulary::Narrow] {
+        // The second time, the rows are in the table already.
+        draft.list().start(&offered);
+        for name in ["new rows", "old rows"] {
+            let span = Span { range, ..draft.list().span() };
+            let found = setup.guesses(&mut draft, ROWS, MOST_ROWS, span);
+            assert_listed(&found, &whole, |id| range.contains(id) || offered.contains(&id), name);
+        }
+    }
+    // The rows of a text before are still in the table and do not count.
+    draft.list().start(&[]);
+    let span = draft.list().span();
+    assert!(span.tiles > 0);
+    let found = setup.guesses(&mut draft, ROWS, MOST_ROWS, span);
+    assert_listed(&found, &whole, |id| Vocabulary::Listed.contains(id), "another text");
+    // A list that lost its oldest rows has the new ones in their place.
+    draft.list().offer((0..5000).map(|n| 100_000 + n));
+    let last = &whole.ids.as_flattened()[..CANDIDATES];
+    draft.list().offer(last.iter().copied());
+    let list = draft.list().clone();
+    let span = list.span();
+    assert_eq!(span, Span { range: Vocabulary::Listed, tiles: 128 });
+    let found = setup.guesses(&mut draft, ROWS, MOST_ROWS, span);
+    assert_listed(&found, &whole, |id| Vocabulary::Listed.contains(id) || list.contains(id), "a full table");
+    assert_eq!(found.ids[0], whole.ids[0]);
 }
 
 /// `benchmarks/drafts.py`, `odds`.

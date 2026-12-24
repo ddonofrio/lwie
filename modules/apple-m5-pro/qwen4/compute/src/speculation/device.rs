@@ -10,6 +10,9 @@ use std::io;
 
 /// What gives the guesses of a cycle.
 pub trait Guesser {
+    /// Takes the text before a run, and the target's best tokens after each row of
+    /// the pass before it. Those may come soon, also after a refused guess.
+    fn follow(&mut self, _text: &[u32], _best: &[Vec<Candidate>]) {}
     /// Adds a run to `command`, after the last token of `text`. `captures` has the
     /// target's rows of the tokens before it that no run has read, at the places
     /// `rows` and in the order of the text. Without a barrier, the run starts
@@ -42,10 +45,23 @@ impl Guesser for Nothing {
 /// A draft as one request uses it.
 #[derive(Debug)]
 pub struct DFlash<'a> {
-    pub draft: &'a mut Draft,
+    draft: &'a mut Draft,
+    /// Tokens of the text that the list has, or none without a list.
+    followed: Option<usize>,
 }
 
-impl DFlash<'_> {
+impl<'a> DFlash<'a> {
+    /// Guesses from the most frequent tokens and those that the request suggests.
+    pub fn new(draft: &'a mut Draft) -> Self {
+        Self { draft, followed: Some(0) }
+    }
+
+    /// Guesses from the ranges of Splash.
+    pub fn without_list(draft: &'a mut Draft) -> Self {
+        draft.list().start(&[]);
+        Self { draft, followed: None }
+    }
+
     fn prepare(&mut self, token: u32, known: usize, rows: &[usize]) -> io::Result<()> {
         let rows: Vec<_> = rows.iter().map(|&row| row as u32).collect();
         // The loop computes the odds itself, from the scores.
@@ -56,12 +72,27 @@ impl DFlash<'_> {
 }
 
 impl Guesser for DFlash<'_> {
+    fn follow(&mut self, text: &[u32], best: &[Vec<Candidate>]) {
+        let Some(followed) = &mut self.followed else { return };
+        let list = self.draft.list();
+        if *followed == 0 {
+            list.start(text);
+        } else {
+            list.follow(&text[*followed..]);
+        }
+        *followed = text.len();
+        list.offer(best.iter().flatten().map(|candidate| candidate.id));
+    }
+
     fn encode(&mut self, command: &mut Command, text: &[u32], captures: &View, rows: &[usize]) -> io::Result<()> {
         let Some((&token, before)) = text.split_last() else {
             return Err(io::Error::new(io::ErrorKind::InvalidInput, "the draft needs a known token"));
         };
         self.prepare(token, before.len(), rows)?;
-        self.draft.encode(command, captures, rows.len(), Vocabulary::of(text));
+        let span = if self.followed.is_some() { self.draft.list().span() } else { Vocabulary::of(text).into() };
+        // SAFETY: as in `prepare`.
+        unsafe { self.draft.prepare_list() };
+        self.draft.encode(command, captures, rows.len(), span);
         Ok(())
     }
 
@@ -190,6 +221,7 @@ impl<G: Guesser> Engine for Joined<'_, G> {
             record.end(kept, at);
             record.start(at);
         }
+        self.guesser.follow(text, &self.best);
         let running = self.keep(kept, |own, command| {
             let read = own.session.tokens() as usize;
             if read + 1 != text.len() {

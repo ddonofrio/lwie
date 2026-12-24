@@ -1,5 +1,6 @@
 //! The run of the draft on the device.
 
+use super::list::{List, Span, LISTED, NOBODY};
 use super::pack::{pack_tile, packed_bytes, round_bf16, widen, GROUP, TILE};
 use super::sizes::{split_bytes, Work, ALIGNMENT, CACHE_BITS, ROPE_ROWS, STEP_WORDS, TILES};
 use super::{
@@ -67,6 +68,7 @@ enum Kernel {
     Rows,
     GateUp,
     Gather,
+    List,
     Context,
     Store,
     Attention,
@@ -140,6 +142,7 @@ pub struct Draft {
     work: Vec<View>,
     books: Buffer,
     embedding: View,
+    list: List,
     /// The weights of the first norm.
     first_norm: Vec<f32>,
     /// The position that each row of the rotation table holds.
@@ -156,7 +159,7 @@ impl Draft {
     pub fn load(device: &Device, folder: &Folder, embedding: &View, head: &View, tuning: Tuning) -> io::Result<Self> {
         let sizes = Sizes::new(folder, tuning.cache_bits);
         let weights = Weights::load(device, folder, &sizes)?;
-        let (books, cache) = (device.buffer(sizes.books)?, device.buffer(sizes.cache)?);
+        let (books, cache, listed) = (device.buffer(sizes.books)?, device.buffer(sizes.cache)?, device.buffer(sizes.listed)?);
         let half = sizes.books / 2;
         for (index, name) in ["predecessor_codebook", "successor_codebook"].iter().enumerate() {
             let view = books.view(index * half, half)?;
@@ -178,6 +181,7 @@ impl Draft {
             work,
             books,
             embedding: embedding.clone(),
+            list: List::default(),
             first_norm: weights.first_norm.clone(),
             turned: [None; ROPE_ROWS],
             frequencies: std::array::from_fn(|i| {
@@ -187,12 +191,14 @@ impl Draft {
             epsilon: folder.epsilon,
             targets: folder.targets.len(),
         };
-        draft.plan = draft.plan(folder.layers, &weights, head, &cache)?;
+        draft.plan = draft.plan(folder.layers, &weights, head, &listed.whole(), &cache)?;
         // The rows of the guesses begin with the same token in every run.
         for row in 1..BLOCK {
             // SAFETY: no command uses the new buffers yet.
             unsafe { draft.open_row(row, folder.mask)? };
         }
+        // SAFETY: as above.
+        unsafe { draft.write_list() };
         Ok(draft)
     }
 
@@ -200,7 +206,7 @@ impl Draft {
         self.work[part as usize].clone()
     }
 
-    fn plan(&self, layers: usize, weights: &Weights, head: &View, cache: &Buffer) -> io::Result<Vec<Vec<Planned>>> {
+    fn plan(&self, layers: usize, weights: &Weights, head: &View, listed: &View, cache: &Buffer) -> io::Result<Vec<Vec<Planned>>> {
         let one = |name, kernel, views: Vec<View>, constants: Vec<u32>, groups| Planned { name, kernel, views, constants, groups };
         let rows = |name, matrix: &View, split: View, output: View, outputs: usize, context: bool| {
             let groups = outputs / PART;
@@ -274,16 +280,18 @@ impl Draft {
         for (level, dispatches) in beside.into_iter().enumerate() {
             plan[level].extend(dispatches);
         }
+        plan[0].push(one("listed rows", Kernel::List, vec![head.clone(), listed.clone(), self.at(Work::Changed)], vec![], Groups::Fixed(LISTED / TILE)));
 
         let half = self.books.length() / 2;
         plan.push(vec![
             rows("selector keys", &weights.keys, input.clone(), self.at(Work::Keys), RANK, false),
             one("head", Kernel::Head, vec![
                 head.clone(), input.clone(), self.at(Work::Logits), self.at(Work::TileBests), step.clone(),
+                listed.clone(), self.at(Work::Listed),
             ], vec![], Groups::HeadTile),
         ]);
         plan.push(vec![one("best tokens", Kernel::Select, vec![
-            self.at(Work::Logits), self.at(Work::TileBests), self.at(Work::Ids), self.at(Work::Scores),
+            self.at(Work::Logits), self.at(Work::TileBests), self.at(Work::Ids), self.at(Work::Scores), self.at(Work::Listed),
         ], vec![], Groups::Fixed(LEVELS))]);
         plan.push(vec![one("odds", Kernel::Follow, vec![
             self.at(Work::Ids), self.at(Work::Scores), self.at(Work::Keys), input, self.books.view(0, half)?,
@@ -296,10 +304,12 @@ impl Draft {
     /// the window. `captures` holds rows in f32, the target's blocks one after
     /// the other. The dispatches of an inner list may run at the same time, and
     /// each list waits for the one before.
-    pub fn dispatches<'a>(&'a self, captures: &'a View, most_rows: usize, vocabulary: Vocabulary) -> Vec<Vec<Dispatch<'a>>> {
+    pub fn dispatches<'a>(&'a self, captures: &'a View, most_rows: usize, span: impl Into<Span>) -> Vec<Vec<Dispatch<'a>>> {
         assert!(most_rows <= MOST_ROWS && most_rows * self.targets * WIDTH * F32 <= captures.length());
-        let leading = vocabulary.limit() / TILE as u32;
-        let tiles = vocabulary.rows() / TILE;
+        let Span { range, tiles: listed } = span.into();
+        assert!(listed <= LISTED / TILE);
+        let leading = range.limit() / TILE as u32;
+        let tiles = range.rows() / TILE + listed;
         self.plan.iter().map(|level| {
             level.iter().map(|own| {
                 let groups = match own.groups {
@@ -315,7 +325,7 @@ impl Draft {
                     views: &own.views,
                     captures: matches!(own.kernel, Kernel::Gather).then_some(captures),
                     constants: match own.kernel {
-                        Kernel::Head | Kernel::Select => vec![tiles as u32, leading, Vocabulary::SPECIAL].into(),
+                        Kernel::Head | Kernel::Select => vec![tiles as u32, leading, listed as u32, Vocabulary::SPECIAL].into(),
                         _ => own.constants.as_slice().into(),
                     },
                     groups,
@@ -327,9 +337,9 @@ impl Draft {
     /// Adds a run to `command`. The first dispatches may run beside those already
     /// in it, and the run has its own barriers after them. `most_rows` is the most
     /// rows that the request can name, so a run can be encoded before they are
-    /// known. The vocabulary is the one of the request's text.
-    pub fn encode(&self, command: &mut Command, captures: &View, most_rows: usize, vocabulary: Vocabulary) {
-        encode(command, &self.dispatches(captures, most_rows, vocabulary));
+    /// known. `span` is that of the list, or the range of the request's text alone.
+    pub fn encode(&self, command: &mut Command, captures: &View, most_rows: usize, span: impl Into<Span>) {
+        encode(command, &self.dispatches(captures, most_rows, span));
     }
 
     /// As `encode`, but only adds the rows to the window and guesses nothing. A
@@ -339,6 +349,35 @@ impl Draft {
         plan.iter_mut().for_each(|level| level.retain(|dispatch| dispatch.window));
         plan.retain(|level| !level.is_empty());
         encode(command, &plan);
+    }
+
+    /// The tokens that a run guesses from beside a range. The next `prepare_list`
+    /// takes their rows.
+    pub fn list(&mut self) -> &mut List {
+        &mut self.list
+    }
+
+    /// Writes the list for the next run, which copies the new rows of the head.
+    /// Call it before every run that `encode` adds, or a run copies the rows of the
+    /// one before again. `encode_window` copies none.
+    ///
+    /// # Safety
+    /// No committed command of this draft is still running.
+    pub unsafe fn prepare_list(&mut self) {
+        // SAFETY: the caller has the buffers alone.
+        unsafe { self.write_list() };
+    }
+
+    unsafe fn write_list(&mut self) {
+        let mut changed = vec![NOBODY; LISTED];
+        for row in self.list.changes().into_iter().map(usize::from) {
+            changed[row] = self.list.ids()[row];
+        }
+        // SAFETY: the caller has the buffers alone.
+        unsafe {
+            self.work[Work::Changed as usize].write(0, &changed);
+            self.work[Work::Listed as usize].write(0, self.list.ids());
+        }
     }
 
     /// Writes what the next run reads.
@@ -492,6 +531,7 @@ fn pipelines(device: &Device, folder: &Folder, tuning: Tuning) -> io::Result<Vec
         ("lwie_draft_rows", pair),
         ("lwie_draft_gate_up", 2 * pair),
         ("lwie_draft_gather", 256),
+        ("lwie_draft_list", 32),
         ("lwie_draft_context", pair),
         ("lwie_draft_store", 32 * KV_HEADS * folder.layers),
         ("lwie_draft_attention", 256),
