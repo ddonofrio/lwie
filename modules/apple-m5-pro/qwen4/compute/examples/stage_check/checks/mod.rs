@@ -1,4 +1,7 @@
+mod dense_product;
 mod embedding;
+mod ngram;
+mod output;
 mod recurrent;
 
 use lwie_qwen4_metal::check::Report;
@@ -7,13 +10,14 @@ use lwie_qwen4_metal::files::ModelFiles;
 use lwie_qwen4_metal::metal::Device;
 use lwie_qwen4_metal::qwen4::{self, ModelLayout};
 use lwie_qwen4_metal::reference::{Config, KeyValues, Reference, Stage};
-use lwie_qwen4_metal::gguf;
+use lwie_qwen4_metal::gguf::{self, Directory};
 use std::{error::Error, fs, io, path::Path};
 
 /// What a check can use. The reference gives scalar results that no stage shows.
 #[allow(dead_code)] // No check reads the files yet.
 pub struct Setup<'a> {
     pub device: &'a Device,
+    pub directory: &'a Directory,
     pub model: &'a ModelLayout<'a>,
     pub weights: &'a Weights,
     pub files: &'a ModelFiles,
@@ -36,6 +40,16 @@ const CHECKS: &[(&str, Build)] = &[
     ("recurrent-library", |setup| recurrent::check(setup, false, &[("LIBRARY", 1)])),
     // Reads the products of the row before. This check has to fail.
     ("recurrent-late", |setup| recurrent::check(setup, true, &[])),
+    ("ngram", ngram::check),
+    ("dense", |setup| dense_product::check(setup, dense_product::Kind::Best)),
+    ("dense-registers", |setup| dense_product::check(setup, dense_product::Kind::Registers)),
+    ("dense-matrix", |setup| dense_product::check(setup, dense_product::Kind::Matrix)),
+    // Matrices in the order of the file. This check has to fail.
+    ("dense-unprepared", |setup| dense_product::check(setup, dense_product::Kind::Unprepared)),
+    ("output", |setup| output::check(setup, output::Kind::Best)),
+    ("output-registers", |setup| output::check(setup, output::Kind::Registers)),
+    // The head in the order of the file. This check has to fail.
+    ("output-unprepared", |setup| output::check(setup, output::Kind::Unprepared)),
 ];
 
 /// "What is the capital of France?" in the chat format of ../../../fixtures/prompts.json.
@@ -67,7 +81,7 @@ pub fn main() -> Result<(), Box<dyn Error>> {
     let reference = Reference::new(Config::supported(&directory)?, own.trunk, own.prediction, &paths)?;
     let (device, files) = (Device::open()?, ModelFiles::open(&directory)?);
     let weights = Weights::load(&device, &files, &Layout::new(&model.trunk))?;
-    let setup = Setup { device: &device, model: &model, weights: &weights, files: &files, reference: &reference };
+    let setup = Setup { device: &device, directory: &directory, model: &model, weights: &weights, files: &files, reference: &reference };
 
     let mut check = build(&setup)?;
     let mut report = Report::default();

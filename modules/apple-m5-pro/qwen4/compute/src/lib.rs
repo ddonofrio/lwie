@@ -7,6 +7,7 @@
 pub mod check;
 pub mod decode;
 pub mod dense;
+pub mod dense_product;
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 pub mod embedding;
 pub mod files;
@@ -17,6 +18,8 @@ pub mod memory;
 pub mod metal;
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 pub mod model;
+pub mod ngram;
+pub mod output;
 pub mod qwen4;
 pub mod recurrent;
 pub mod reference;
