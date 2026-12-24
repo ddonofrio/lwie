@@ -46,10 +46,11 @@ pub fn reply<E: Engine, D: Draws>(
     generation.end()
 }
 
-/// What a result says about the cycles of its reply.
+/// What a result says about the cycles of its reply, and the costs that the first one used.
 pub fn report(counts: &Counts) -> Value {
     json!({"cycles":counts.cycles,"tokens":counts.tokens,"rows":counts.rows,"pass_rows":counts.pass_rows,
-        "kept":counts.kept,"missing_experts":counts.missing_experts,"milliseconds":counts.milliseconds})
+        "kept":counts.kept,"missing_experts":counts.missing_experts,"milliseconds":counts.milliseconds,
+        "start_costs":{"row_ms":COSTS.row,"tokens_per_ms":COSTS.rate}})
 }
 
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
@@ -70,7 +71,7 @@ mod device {
     use compute::speculation::{read_prompt, DFlash, Draws, Guesser, Joined, Nothing, Seeded};
     use lwie_module_api::Result;
     use serde_json::{json, Value};
-    use std::io;
+    use std::{io, time::Instant};
 
     /// The engine and the draft of a loaded model.
     pub struct Loaded {
@@ -156,15 +157,19 @@ mod device {
         };
         settings.validate()?;
         let device = engine.device().clone();
+        let start = Instant::now();
         let mut session = engine.session()?;
+        let made = start.elapsed();
         let best = read_prompt(&device, engine, &mut session, &mut guesser, prompt)?;
+        let read = start.elapsed() - made;
         let odds = settings.odds_among(&best, || engine.scores())?;
         let weights: Vec<_> = odds.iter().map(|share| share.odds).collect();
         let mut draws = Seeded::new(sampling.seed);
         let first = odds[draws.pick(&weights)].id;
         let joined = Joined::new(&device, engine, &mut session, guesser, settings)?;
         let (_, _, counts) = reply(joined, prompt, first, sampling, budget, draws, deliver)?;
-        Ok(json!({"speculation":report(&counts)}))
+        let ms = |time: std::time::Duration| time.as_secs_f64() * 1e3;
+        Ok(json!({"speculation":report(&counts),"session_ms":ms(made),"prompt_ms":ms(read)}))
     }
 }
 

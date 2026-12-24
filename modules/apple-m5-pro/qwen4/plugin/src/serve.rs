@@ -66,13 +66,17 @@ impl Sampling {
     }
 }
 
-/// 64 bits from the random source of the system.
+/// The bits of a drawn seed. A client that keeps numbers as doubles, as JavaScript does,
+/// returns such a seed unchanged.
+const SEED_BITS: u32 = 53;
+
+/// A seed from the random source of the system.
 fn fresh_seed() -> Result<u64> {
     let mut bytes = [0; 8];
     File::open("/dev/urandom")
         .and_then(|mut source| source.read_exact(&mut bytes))
         .map_err(|e| format!("Random seed: {e}"))?;
-    Ok(u64::from_le_bytes(bytes))
+    Ok(u64::from_le_bytes(bytes) >> (u64::BITS - SEED_BITS))
 }
 
 /// What generates tokens after a prompt.
@@ -143,4 +147,16 @@ pub fn run(
         }
     }
     Ok(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_drawn_seed_survives_a_client_that_keeps_doubles() {
+        let largest = u64::MAX >> (u64::BITS - SEED_BITS);
+        assert_eq!(largest as f64 as u64, largest);
+        assert!((0..1000).all(|_| fresh_seed().unwrap() <= largest));
+    }
 }
