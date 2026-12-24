@@ -12,7 +12,7 @@
 | --- | --- |
 | Observation | Splash's cycle takes 18.10 + 0.86·R ms for R rows and gives 2.08 to 2.76 tokens (PR #72 and PR #74). The best tree of 16 rows gives 3.00 tokens per pass with incoai's draft when sampling (PR #75) |
 | Mechanism | A row is checked when its chance of a token is worth its time. Every child drawn is tested, so the choice of rows changes the speed and not the odds of the text. Competing explanation for a slow result: the chances or the line are wrong, and rows are bought that do not pay |
-| Prediction | The emitted tokens follow the target's odds exactly for every choice of rows that the loop makes. At temperature 0 the tokens equal those of plain steps, except where two scores are within rounding. The rate passes Splash's 101.7 to 113.1 tokens/s on the four prompts of issue #42 |
+| Prediction | The emitted tokens follow the target's odds exactly for every choice of rows that the loop makes. At temperature 0 and with one arithmetic for every number of rows (`registers`), the tokens equal those of plain steps. With the engine's own mix some differ, because passes of three rows or more round their rows to BF16, and the replay over the reference texts passes the fidelity gate of `fidelity.py compare --own`. The rate passes Splash's 101.7 to 113.1 tokens/s on the four prompts of issue #42 |
 | Limit of the gain | Tokens per pass cannot exceed one more than the levels of the draft, eight |
 | Control | Splash in alternating runs, and plain steps with the same expert store |
 | Inputs | The four prompts of issue #42, 1,024 tokens, launch sampling and temperature 0 |
@@ -41,9 +41,12 @@ All runs use the prompts of issue #42 (49, 38, 42 and 43 tokens), 1,024 tokens, 
 
 1. `speculation_device`, then the four prompts at temperature 0 with `--check`, twice. The dense products use f32 for one or two rows and BF16 from three, so two tokens that are nearly tied can change places without an error in the loop. The first run therefore forces registers for every number of rows (`--registers`), and a different token there is an error to find before anything is timed. The second uses the engine's own mix and reports how many tokens differ, with both scores.
 2. The same seed twice with an `r` arm. The replies are equal.
-3. Launch sampling, visits in ABBA: `1x4`, `1x1`, `0.95x4`, `0.9x4` and `1x4r` in one process, then processes with the plan's slots, 6,614, and 587 fewer than the plan's. `--image-reserve 0` joins them only if the plan stops below its limit of 8,866 slots, the most that held on the Mac mini, because otherwise the store does not grow.
+3. Launch sampling, visits in ABBA: `1x4`, `1x2`, `1x1`, `0.95x4`, `0.9x4` and `1x4r` in one process, then processes with the plan's slots, 6,614, and 587 fewer than the plan's. `--image-reserve 0` joins them only if the plan stops below its limit of 8,866 slots, the most that held on the Mac mini, because otherwise the store does not grow.
 4. Fidelity over the real mix. The passes that the code and prose visits recorded are replayed over the reference texts of issue #43 with `plain_step score --passes`, and `fidelity.py compare --own` has to pass. The report has the plain figures and the share of positions at each size of pass.
-5. Splash through its client, in processes that alternate with LWIE's. LWIE has no server in this branch, so its rate comes from the program, with the same definition: tokens after the first over the time after the first. The comparison with one client for both is that of issue #95.
+5. After the first runs, `Costs` takes the row and the rate of LWIE's own line, and `1x4r` runs again beside `1x4`. If the fixed floor still loses speed, learn the figures across requests, which reads no clock inside a reply.
+6. Splash through its client, in processes that alternate with LWIE's. LWIE has no server in this branch, so its rate comes from the program, with the same definition: tokens after the first over the time after the first. The comparison with one client for both is that of issue #95.
+
+The record gives tokens and rows per cycle for one, two and four children side by side.
 
 An arm wins when it is faster on the median of the four prompts and slower on none beyond the noise. If the winner changes with the kind of text, look for a rule that switches it.
 

@@ -59,6 +59,9 @@ pub struct Generation<E, D> {
     stops: Vec<u32>,
     /// When the running cycle began. None once the reply has ended.
     began: Option<Instant>,
+    /// When the caller got control. Its time is not the cycle's, or a slow reader
+    /// would make every row look expensive.
+    given: Instant,
 }
 
 impl<E: Engine, D: Draws> Generation<E, D> {
@@ -74,7 +77,7 @@ impl<E: Engine, D: Draws> Generation<E, D> {
             engine.draft(&text, &[])?;
             engine.prepare(choices.size())?;
         }
-        Ok(Self { engine, choices, text, left: reply.tokens, stops: reply.stops, began: (!ends).then_some(began) })
+        Ok(Self { engine, choices, text, left: reply.tokens, stops: reply.stops, began: (!ends).then_some(began), given: Instant::now() })
     }
 
     /// The tokens of the next cycle, or none after the end. An error ends the
@@ -82,6 +85,8 @@ impl<E: Engine, D: Draws> Generation<E, D> {
     pub fn next_tokens(&mut self) -> io::Result<Option<Vec<u32>>> {
         // A failure below leaves no cycle running.
         let Some(began) = self.began.take() else { return Ok(None) };
+        // The draft can run in that time, so a slow caller hides a part of it.
+        let held = self.given.elapsed();
         let guesses = self.engine.guesses()?;
         let lattice = Lattice { ids: &guesses.ids, scores: &guesses.scores };
         let last = *self.text.last().expect("a reply has a known token");
@@ -98,11 +103,12 @@ impl<E: Engine, D: Draws> Generation<E, D> {
         } else {
             self.engine.draft(&self.text, &kept.rows)?;
         }
-        self.choices.finish(&tree, &kept, missing, (now - began).as_secs_f64() * 1e3);
+        self.choices.finish(&tree, &kept, missing, (now - began).saturating_sub(held).as_secs_f64() * 1e3);
         if !ends {
             self.engine.prepare(self.choices.size())?;
             self.began = Some(now);
         }
+        self.given = Instant::now();
         Ok(Some(kept.tokens))
     }
 

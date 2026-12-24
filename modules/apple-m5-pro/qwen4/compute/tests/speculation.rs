@@ -482,6 +482,20 @@ fn a_reply_ends_at_a_stop_or_when_the_caller_leaves() {
 }
 
 #[test]
+fn a_slow_caller_does_not_count_as_the_time_of_a_cycle() {
+    let models = Models::new(2);
+    let mut own = Generation::start(Stage::new(&models), vec![0], reply(40, &[]), Seeded::new(1)).unwrap();
+    let pause = std::time::Duration::from_millis(20);
+    let mut slept = 0.0;
+    while own.next_tokens().unwrap().is_some() {
+        std::thread::sleep(pause);
+        slept += 20.0;
+    }
+    let counts = own.counts();
+    assert!(counts.cycles > 4 && counts.milliseconds < slept / 2.0, "{counts:?}");
+}
+
+#[test]
 fn a_failed_call_ends_the_reply() {
     let models = Models::new(2);
     assert!(Generation::start(Stage::new(&models), vec![], reply(9, &[]), Seeded::new(1)).is_err());
