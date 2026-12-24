@@ -33,12 +33,18 @@ struct Row {
     name: String,
     values: usize,
     limit: f64,
+    /// What the largest error may be, when the limit is one of the mean.
+    most: Option<f64>,
     difference: Difference,
 }
 
 impl Row {
     fn passed(&self) -> bool {
-        self.values > 0 && self.difference.largest <= self.limit
+        let Difference { mean, largest } = self.difference;
+        self.values > 0 && match self.most {
+            None => largest <= self.limit,
+            Some(most) => mean <= self.limit && largest <= most,
+        }
     }
 }
 
@@ -51,7 +57,15 @@ impl Report {
     /// and a limit of zero asks for equal values.
     pub fn compare(&mut self, name: impl Into<String>, limit: f64, expected: &[f32], found: &[f32]) {
         let difference = difference(expected, found);
-        self.0.push(Row { name: name.into(), values: expected.len(), limit, difference });
+        self.0.push(Row { name: name.into(), values: expected.len(), limit, most: None, difference });
+    }
+
+    /// Compares an output of a kernel that rounds its input. It passes when the
+    /// root mean square of its errors is within `limit` and none is above ten
+    /// times that, which a value from a wrong place is.
+    pub fn compare_rounded(&mut self, name: impl Into<String>, limit: f64, expected: &[f32], found: &[f32]) {
+        let difference = difference(expected, found);
+        self.0.push(Row { name: name.into(), values: expected.len(), limit, most: Some(10.0 * limit), difference });
     }
 
     /// Whether every output is within its limit. A report without outputs fails.

@@ -1,0 +1,295 @@
+//! Products of a stored dense matrix with the 1 to 16 rows of a pass.
+
+pub mod arrange;
+
+use crate::decode::Format;
+use crate::gguf::Tensor;
+use crate::qwen4::{Mix, Mixer, Trunk};
+
+/// The most rows of a pass.
+pub const MOST_ROWS: usize = 16;
+
+pub const SOURCE: &str = include_str!("dense_product.metal");
+
+/// The dense matrices that a pass multiplies, in its order. The n-gram embedding
+/// has its own.
+pub fn matrices<'a>(trunk: &Trunk<'a>) -> Vec<&'a Tensor> {
+    let mix = |mix: &Mix<'a>| [mix.down, mix.up];
+    let mut all = Vec::new();
+    for layer in &trunk.layers {
+        all.extend(mix(&layer.mixer_mix));
+        match &layer.mixer {
+            Mixer::Recurrent(own) => all.extend([own.qkv_gate, own.beta_alpha, own.output]),
+            Mixer::Attention(own) => all.extend([own.q, own.k, own.v, own.indexer_q, own.indexer_k, own.output]),
+        }
+        all.extend(mix(&layer.expert_mix));
+        let experts = &layer.experts;
+        all.extend([experts.router, experts.shared_gate, experts.shared_up, experts.shared_down]);
+    }
+    all.extend(mix(&trunk.output_mix));
+    all.push(trunk.output);
+    all
+}
+
+/// The format and the size of a matrix.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Shape {
+    pub format: Format,
+    pub inputs: usize,
+    pub outputs: usize,
+}
+
+impl Shape {
+    /// Panics on a tensor that is not a matrix.
+    pub fn of(tensor: &Tensor) -> Self {
+        let &[inputs, outputs] = tensor.dimensions.as_slice() else {
+            panic!("Tensor {} is not a matrix", tensor.name)
+        };
+        Self { format: tensor.format, inputs: inputs as usize, outputs: outputs as usize }
+    }
+
+    pub const fn bytes(&self) -> usize {
+        self.outputs * self.inputs / self.format.block_values() * self.format.block_bytes()
+    }
+}
+
+/// How a kernel computes. The source explains each choice.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Choice {
+    /// Whether the matrix has the order of `arrange`.
+    pub tiles: bool,
+    /// In the matrix units of the M5, with rows rounded to BF16.
+    pub matrix: bool,
+    pub simds: usize,
+    pub parts: usize,
+    pub spread: bool,
+    /// Whether the rows are stored in BF16.
+    pub rounded: bool,
+    /// Whether the matrix units read the stored rows from memory. The rows then
+    /// need room for 16.
+    pub direct: bool,
+}
+
+impl Choice {
+    /// Registers for passes of one and two rows, matrix units from three.
+    pub fn new(shape: Shape, rows: usize) -> Self {
+        let choice = Self { tiles: true, matrix: false, simds: 8, parts: 8, spread: false, rounded: false, direct: false };
+        // The matrix units take no fewer than 32 outputs for each SIMD group, which
+        // leaves cores without work on a matrix of few outputs.
+        let few = shape.outputs <= 512;
+        let floats = matches!(shape.format, Format::F32 | Format::BF16);
+        match shape.inputs {
+            256 => Self { simds: 4, parts: 4, matrix: rows > 2, ..choice },
+            _ if few => Self { parts: 32.min(shape.inputs / 64), ..choice },
+            512 => Self { simds: 4, parts: 4, matrix: rows > 2, ..choice },
+            _ => Self { matrix: rows > 2 && !floats, ..choice },
+        }
+    }
+
+    /// The same without the matrix units, for devices that lack them.
+    pub fn in_registers(self) -> Self {
+        Self { matrix: false, direct: false, ..self }
+    }
+
+    /// Outputs that a threadgroup computes.
+    pub const fn outputs(&self) -> usize {
+        self.simds * 32 / self.parts
+    }
+
+    pub fn valid(&self, shape: Shape) -> bool {
+        let threads = self.simds * 32;
+        self.simds.is_power_of_two() && self.simds <= 8 && self.parts.is_power_of_two() && self.parts <= threads
+            && shape.inputs.is_multiple_of(256) && self.parts <= shape.inputs / 64
+            && (!self.matrix || self.parts <= self.simds)
+            && (!self.direct || self.matrix && self.rounded)
+            && arrange::supported(shape.format)
+            && (self.tiles || !matches!(shape.format, Format::Q5_K | Format::Q6_K))
+            && (shape.format != Format::Q5_K || shape.inputs <= 2048)
+    }
+
+    /// The macros of the source for passes of up to `rows` rows.
+    pub fn macros(&self, format: Format, rows: usize, add: bool) -> [(&'static str, i64); 10] {
+        let format = match format {
+            Format::F32 => 0,
+            Format::BF16 => 1,
+            Format::Q8_0 => 2,
+            Format::Q5_K => 3,
+            Format::Q6_K => 4,
+            _ => panic!("No dense product reads {format:?}"),
+        };
+        [
+            ("FORMAT", format),
+            ("TILES", self.tiles.into()),
+            ("ROWS", rows as i64),
+            ("SIMDS", self.simds as i64),
+            ("PARTS", self.parts as i64),
+            ("SPREAD", self.spread.into()),
+            ("MATRIX", self.matrix.into()),
+            ("ROUNDED", self.rounded.into()),
+            ("DIRECT", self.direct.into()),
+            ("ADD", add.into()),
+        ]
+    }
+}
+
+/// The rows that the kernel for a pass of `rows` is compiled for.
+pub fn row_class(rows: usize) -> usize {
+    assert!((1..=MOST_ROWS).contains(&rows), "A pass has 1 to {MOST_ROWS} rows, and this one {rows}");
+    rows.next_power_of_two()
+}
+
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+pub use device::{prepare, DenseProducts, Kernel, Rows};
+
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+mod device {
+    use super::{arrange, row_class, Choice, Shape, MOST_ROWS, SOURCE};
+    use crate::dense::Weights;
+    use crate::gguf::Tensor;
+    use crate::metal::{Command, Device, Pipeline, View, HARDWARE};
+    use crate::qwen4::STREAMS;
+    use std::collections::{HashMap, HashSet};
+    use std::io;
+
+    /// Rewrites matrices in the order that the products read.
+    ///
+    /// # Safety
+    /// No command and no other thread uses the matrices during the call, and each
+    /// has the order of the file.
+    pub unsafe fn prepare(weights: &Weights, matrices: &[&Tensor]) -> io::Result<()> {
+        let threads = std::thread::available_parallelism().map_or(1, usize::from);
+        for tensor in matrices {
+            // SAFETY: the caller leaves the matrix to this call.
+            let bytes = unsafe { weights.view(tensor)?.bytes_mut() };
+            arrange::arrange(tensor.format, Shape::of(tensor).inputs, bytes, threads)?;
+        }
+        Ok(())
+    }
+
+    /// Consecutive rows in a view, with `stride` values from one to the next.
+    /// Rows start at a multiple of 16 bytes.
+    #[derive(Debug, Clone, Copy)]
+    pub struct Rows<'a> {
+        pub view: &'a View,
+        pub stride: usize,
+    }
+
+    impl Rows<'_> {
+        /// Panics when `rows` of `width` values are not in the view.
+        fn check(&self, rows: usize, width: usize, bytes: usize) {
+            assert!(self.stride >= width && self.stride.is_multiple_of(4), "Rows of {width} values have a stride of {}", self.stride);
+            assert!(((rows - 1) * self.stride + width) * bytes <= self.view.length(), "{rows} rows are not in their view");
+        }
+    }
+
+    /// One compiled choice for matrices of one format.
+    #[derive(Debug)]
+    pub struct Kernel {
+        pipeline: Pipeline,
+        choice: Choice,
+        rows: usize,
+        add: bool,
+    }
+
+    impl Kernel {
+        /// For passes of up to `rows` rows. With `add`, the outputs go into the streams.
+        pub fn new(device: &Device, shape: Shape, choice: Choice, rows: usize, add: bool) -> io::Result<Self> {
+            if !choice.valid(shape) || !(1..=MOST_ROWS).contains(&rows) {
+                return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("{choice:?} does not multiply {shape:?} by {rows} rows")));
+            }
+            let library = device.library(SOURCE, &choice.macros(shape.format, rows, add))?;
+            let pipeline = library.pipeline("lwie_dense", choice.simds * 32)?;
+            Ok(Self { pipeline, choice, rows, add })
+        }
+
+        /// `output` takes `rows` rows of the outputs of `matrix`. A kernel that adds
+        /// takes the streams there, and in `weights` the four of each row. The rest
+        /// is as in `DenseProducts::encode`.
+        #[allow(clippy::too_many_arguments)] // The operands of one product.
+        pub fn encode(
+            &self, command: &mut Command, shape: Shape, matrix: &View,
+            input: Rows<'_>, output: Rows<'_>, weights: Option<&View>, rows: usize,
+        ) {
+            assert!(rows > 0 && rows <= self.rows && self.choice.valid(shape) && matrix.length() == shape.bytes());
+            let read = if self.choice.direct { MOST_ROWS } else { rows };
+            input.check(read, shape.inputs, if self.choice.rounded { 2 } else { 4 });
+            assert_eq!(self.add, weights.is_some(), "Only a kernel that adds takes stream weights");
+            let streams = STREAMS as usize;
+            match weights {
+                Some(weights) => {
+                    assert!(output.stride == shape.outputs && rows * streams * size_of::<f32>() <= weights.length());
+                    output.check(rows * streams, shape.outputs, size_of::<f32>());
+                }
+                None => output.check(rows, shape.outputs, size_of::<f32>()),
+            }
+            let constants = [shape.inputs, shape.outputs, rows, input.stride, output.stride].map(|value| value as u32);
+            command.dispatch(
+                &self.pipeline,
+                // The place of the weights is never empty.
+                &[matrix, input.view, output.view, weights.unwrap_or(output.view)],
+                &constants,
+                shape.outputs.div_ceil(self.choice.outputs()),
+            );
+        }
+    }
+
+    /// The kernels for a set of matrices, each with the fastest choice for its
+    /// shape and the rows of the pass.
+    #[derive(Debug)]
+    pub struct DenseProducts {
+        kernels: HashMap<(Choice, crate::decode::Format, usize, bool), Kernel>,
+        units: bool,
+    }
+
+    impl DenseProducts {
+        /// Compiles for matrices that `prepare` has arranged. `add` marks those
+        /// whose outputs go into the streams.
+        pub fn new(device: &Device, matrices: &[(Shape, bool)]) -> io::Result<Self> {
+            let units = device.name() == HARDWARE;
+            let mut wanted = HashSet::new();
+            for &(shape, add) in matrices {
+                for rows in [1, 2, 4, 8, 16] {
+                    wanted.insert((choose(units, shape, rows), shape.format, rows, add));
+                    // Three rows share the kernel class of four, whose choice is the same.
+                }
+            }
+            let kernels = std::thread::scope(|scope| {
+                let compiling: Vec<_> = wanted.into_iter().map(|key| scope.spawn(move || {
+                    let (choice, format, rows, add) = key;
+                    // The inputs only bound the choice, which has fitted a shape above.
+                    let shape = Shape { format, inputs: 64 * choice.parts.max(4), outputs: 32 };
+                    Kernel::new(device, shape, choice, rows, add).map(|kernel| (key, kernel))
+                })).collect();
+                compiling.into_iter().map(|one| one.join().expect("compilation does not panic")).collect::<io::Result<_>>()
+            })?;
+            Ok(Self { kernels, units })
+        }
+
+        /// Multiplies `rows` rows of f32. `matrix` has the arranged order, and
+        /// `shape` is one of those given to `new`.
+        pub fn encode(&self, command: &mut Command, shape: Shape, matrix: &View, input: Rows<'_>, output: Rows<'_>, rows: usize) {
+            self.kernel(shape, rows, false).encode(command, shape, matrix, input, output, None, rows);
+        }
+
+        /// As `encode`, and adds each output into the four streams of its row,
+        /// times the weight of the stream.
+        #[allow(clippy::too_many_arguments)] // The operands of one product.
+        pub fn encode_add(
+            &self, command: &mut Command, shape: Shape, matrix: &View, input: Rows<'_>, streams: &View, weights: &View, rows: usize,
+        ) {
+            let streams = Rows { view: streams, stride: shape.outputs };
+            self.kernel(shape, rows, true).encode(command, shape, matrix, input, streams, Some(weights), rows);
+        }
+
+        fn kernel(&self, shape: Shape, rows: usize, add: bool) -> &Kernel {
+            let class = row_class(rows);
+            self.kernels.get(&(choose(self.units, shape, class), shape.format, class, add))
+                .unwrap_or_else(|| panic!("No kernel was compiled for {shape:?}"))
+        }
+    }
+
+    fn choose(units: bool, shape: Shape, rows: usize) -> Choice {
+        let choice = Choice::new(shape, rows);
+        if units { choice } else { choice.in_registers() }
+    }
+}

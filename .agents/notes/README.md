@@ -101,3 +101,4 @@ Add the note and its index entry with the change. Preserve previous decisions an
 - [Bound the rows of the Qwen4 head offline, with tests against full scoring, and record how Splash selects tokens](2026-12-24-qwen4-head-bounds.md)
 - [Freeze the fidelity reference for Qwen4 and make its pass mark relative to Splash](2026-12-24-qwen4-fidelity-reference.md)
 - [Build the engine base of Qwen4](2026-12-24-qwen4-engine-base.md)
+- [Multiply the dense matrices of Qwen4](2026-12-24-qwen4-dense-products.md)
