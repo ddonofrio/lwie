@@ -116,7 +116,8 @@ impl Choice {
             (F32, 2048, 256) => [lanes(4, 16).spread(), lanes(8, 32), units(16, 16).spread(), units(16, 16).spread(), units(16, 16).spread()],
             (Q8_0, 2048, 512) => [lanes(8, 16).spread(), lanes(4, 16), units(16, 16), units(16, 16), units(16, 16)],
             (Q8_0, 512, 2048) => [lanes(4, 4).spread(), lanes(8, 4).spread().ahead(3), units(4, 4), units(4, 4), units(4, 4)],
-            (Q8_0, 2048, 8192) => [lanes(4, 16).spread(), lanes(8, 4).spread().ahead(3), units(4, 4).spread(), units(4, 4).spread(), units(4, 4).spread()],
+            // Units of (4, 4) are up to 3% faster in a chain and 20% slower at once with others.
+            (Q8_0, 2048, 8192) => [lanes(4, 16).spread(), lanes(8, 4).spread().ahead(3), units(8, 8).spread(), units(8, 8).spread(), units(8, 8).spread()],
             (BF16, 2048, 512) => [lanes(8, 16).spread(), lanes(4, 16).spread(), units(16, 16), units(16, 16), units(16, 16)],
             (BF16, 2048, 128) => [lanes(8, 32).spread(), lanes(8, 32).spread(), units(32, 32).spread(), units(32, 32).spread(), units(16, 16).spread()],
             (Q8_0, 8192, 256) => [lanes(8, 64).spread(), lanes(32, 64).spread(), lanes(16, 64).spread(), units(32, 32).spread(), units(16, 16).spread()],
