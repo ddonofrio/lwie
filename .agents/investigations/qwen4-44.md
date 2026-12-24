@@ -37,6 +37,7 @@
 - 2026-12-24 · Reviewed by reading, before any run on a Mac. The short form got its read of whole pages back, with the read in fours as an arm.
 - 2026-12-24 · Took in the attention of QWEN4-34 as it runs on the CI, whose GPU refuses groups of 1,024 threads for it. The long form and the choice now fall back to 512 and 256 threads. The emulation chooses exactly in each size. The timing fixes 1,024 for the attention.
 - 2026-12-24 · The device code and [its tests](../../modules/apple-m5-pro/qwen4/compute/tests/choice.rs) ran on Linux, over an emulation of the device that compiles the kernels as C++. The four tests that need no full context pass. It accepts source that Metal refuses and says nothing about speed.
+- 2026-12-24 · Took in the matrix units of QWEN4-34 for the short form. The long form stays in registers. In the matrix units two rows share one read of the history, and here each row has its own blocks, so whether they pay is open.
 
 ## Next step
 
