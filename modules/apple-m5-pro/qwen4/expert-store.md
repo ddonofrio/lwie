@@ -72,10 +72,12 @@ A missing expert is handled in one of two ways:
 
 | Mechanism | What happens |
 | --- | --- |
-| `Spin` | The threadgroups of a missing expert wait in `step_in` for a memory cell while the others compute. The host follows the records, reads the expert into the staging memory and writes the cell. The threadgroups multiply with the bytes as the file has them. `step_out` has more threadgroups that convert the expert into its slot and name it in the table. A block that misses nothing never waits for the host |
+| `Spin` | The threadgroups of a missing expert wait in `step_in` for a memory cell while the others compute. The host follows the records, reads the expert into the staging memory and writes the cell. The threadgroups convert the expert into its slot, name it in the table and multiply. A block that misses nothing never waits for the host |
 | `HostStep` | The host waits for each route. The resident experts run meanwhile, and the missing ones in a command that the host commits after the read |
 
-Both ways take `Options::conversion`. `Later` is the default and does what the table says. With `First`, and in a block that misses more experts than the 8 rooms of the staging memory, the threadgroups of gate and up convert the expert before their products.
+Both ways take `Options::conversion`. `First` is the default and does what the table says. With `Later`, the threadgroups multiply with the bytes as the file has them, and more threadgroups convert the expert beside down. A block that misses more experts than the 8 rooms of the staging memory always converts first. `Host` lets the threads that read an expert convert it too, and works only with `HostStep`.
+
+While a kernel runs, a plain pointer can read old bytes after the host has rewritten them. On the M5 Pro that happened in more than 98% of the vectors of the load test. So the kernels read the staging memory only through the same memory scope as the cell. `Host` would need plain reads of the slots, which every other kernel uses, and so the load test refuses it with `Spin`.
 
 `Spin` needs a memory scope that Metal's public headers leave out. So a new step first checks that a running kernel sees what the host writes, and takes `HostStep` if it does not. `mechanism` and `reason` tell which one and why. A wait that reaches its bound loses the whole pass. `Finished::stalled` says so, and the caller runs the pass again with `HostStep`, from the state and the streams of before the pass: the kernels of the other stages have run on wrong rows.
 
