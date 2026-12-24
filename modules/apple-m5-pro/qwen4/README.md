@@ -5,6 +5,7 @@ See the [development guide](DEVELOPMENT.md) for tests and open checks. [Issue #4
 This module is in development and generates no text yet. It loads the dense weights of the supported file into device memory and reports its [memory plan](compute/README.md#memory-plan). It checks every tensor and reports a mismatch by name. The supported file is Unsloth's `UD-IQ4_XS` export in two GGUF parts, 912 tensors in total.
 
 - [Compute library](compute/README.md) · Reader, binder, memory plan, device layer, scalar decoders and the [scalar reference](compute/REFERENCE.md) of the trunk and the prediction block
+- [Splash decode profile](splash-profile.md) · Where the reference engine spends a cycle on this Mac, and what is left to gain
 - [Expert routing](routing.md) · How to measure what a store with fewer slots than experts reads
 - [The recurrent step](recurrent-step.md) · How the rows of a tree share one read of the recurrent state
 - [The output head](head.md) · How Splash selects the best tokens, and the bounds under study
