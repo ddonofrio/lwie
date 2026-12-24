@@ -59,9 +59,15 @@ The mode `decode` times these arms, each over the rows of f32, of BF16 and of BF
 | `half` | The weights are computed in FP16. The scale rounds once more, except in Q8_0 | Q8_0 keeps them |
 | `blocks` | A part takes 256 inputs at a time, so that the places of the scales in a header are known when the kernel compiles | Another order of the sums |
 | `short` | Tiles of 8 rows in place of 16, for passes of up to 8 | The same |
+| `late` | The units multiply the codes as int8, and the scales go to the sums | Other bits: the weights no longer round to FP16 |
+| `late-held` | The same with the codes in registers, so nothing is copied | The same |
 | `decode-only`, `undecoded` | Only the decoding, or only the product. They tell which part binds | No product |
 
 In the emulation all of them stay within the limits of the matrix units, and `half` for Q8_0 and `short` keep every bit.
+
+`late` is the one that takes the work away and not only makes it cheaper. A scale and a minimum serve 32 inputs of a column, or 16 in Q6_K. So a lane applies them to at most 16 sums and not to 32 weights, and nothing converts the codes to floats. They read their values of a product where Splash found them on this chip, because asking the library for each place cost Splash up to 25% more time (`gguf_prefill_int8_tile.h:73-75`). The lanes only put the bits of a Q5_K or Q6_K code together in a byte, 16 codes at a time. The codes of Q8_0 are the operand as they lie in memory. The attention multiplies rows in BF16 by int8 the same way, which ran on the device. Splash decodes these three formats to FP16 when it generates (`gguf_matrix_tile.h:23-31`). It multiplies int8 codes of Q8_0 only when it reads a prompt, with rows in int8 too (`gguf_prefill_int8_tile.h:2-6`). In the emulation the products of `late` stay within the limits, and rows of f32, of BF16 and of BF16 read directly give the same bits.
+
+**Target**, from issue #120: the 30 in-projections within 0.3 ms of their read at 3 and 4 rows. They take 2.6 to 2.8 ms against 1.75 in [QWEN4-31](qwen4-31.md).
 
 The arms run for every family of coded weights, and then for all the matrices of a pass at once, so that a way that wins for one matrix and loses for others shows it. `operands` in `src/dense_product.rs` switches a winner on, by matrix, number of rows and kind of row. The second half of a mix takes the decoding too, and `block_chain` in the mode `mixes` times it there. The first half multiplies each weight by the norm, so it stays as it is.
 
@@ -74,6 +80,7 @@ One idea is not built: another order of the header of Q5_K in the arranged matri
 - 2026-12-24 · Opened with the program. It type-checks, and no device has run it.
 - 2026-12-24 · Added the kernels that write BF16 and the option of the engine, off by default. They ran in the emulation only.
 - 2026-12-24 · Added the arms that decode in other ways, after issue #130. They ran in the emulation only.
+- 2026-12-24 · Added the arms `late` and `late-held`, which decode nothing. They ran in the emulation only.
 
 ## Next step
 

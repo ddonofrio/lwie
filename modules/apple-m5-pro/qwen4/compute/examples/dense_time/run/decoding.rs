@@ -31,7 +31,7 @@ fn choices(shape: Shape, rows: usize) -> Vec<Choice> {
     };
     let decodings = groups.iter().flat_map(|&group| every.iter().map(move |&decode| (group, decode)));
     // The codes as they are cost the lanes other work, so other groups can suit them.
-    let late = [(4, 1, false), (4, 2, true), (8, 2, true), (16, 4, true), (16, 16, true)].iter().chain(&groups).map(|&group| (group, Decode::Late));
+    let late = [(4, 1, false), (4, 2, true), (8, 2, true), (16, 4, true), (16, 16, true)].iter().chain(&groups).flat_map(|&group| [Decode::Late, Decode::LateHeld].map(|decode| (group, decode)));
     let mut all = Vec::new();
     for ((simds, parts, spread), decode) in decodings.chain(late) {
         for (rounded, direct) in [(false, false), (true, false), (true, true)] {
@@ -70,7 +70,7 @@ pub fn run(bench: &mut Bench<'_>, families: Vec<Family>, projections: Vec<usize>
             // Rows of f32 stay an option if the kernels before pay too much for BF16,
             // and weights in FP16 show what the codes as they are gain.
             let kinds: [fn(&Choice) -> bool; 3] = [
-                |choice| !choice.rounded, |choice| choice.decode == Decode::Late, |choice| choice.decode != Decode::Late,
+                |choice| !choice.rounded, |choice| choice.decode.late(), |choice| !choice.decode.late(),
             ];
             for kind in kinds {
                 if let Some((_, arm, _)) = fastest.iter().find(|(_, arm, choice)| kind(choice) && !arms.contains(arm)) {
@@ -89,9 +89,9 @@ pub fn run(bench: &mut Bench<'_>, families: Vec<Family>, projections: Vec<usize>
 fn together(bench: &mut Bench<'_>, projections: Vec<usize>, rounds: usize) -> Result<(), Box<dyn Error>> {
     let mut ways = Vec::new();
     for (rounded, direct, short) in [(false, false, false), (false, false, true), (true, false, false), (true, true, false), (true, true, true)] {
-        for decode in [Decode::Centred, Decode::Offset, Decode::Unpacked, Decode::Half, Decode::Late] {
+        for decode in [Decode::Centred, Decode::Offset, Decode::Unpacked, Decode::Half, Decode::Late, Decode::LateHeld] {
             // Only the codes as they are allow short tiles without rows in memory.
-            if short && !direct && decode != Decode::Late {
+            if short && !direct && !decode.late() {
                 continue;
             }
             ways.extend([false, true].map(|blocks| Arm::With(Operands { decode, blocks, direct, short }, rounded)));

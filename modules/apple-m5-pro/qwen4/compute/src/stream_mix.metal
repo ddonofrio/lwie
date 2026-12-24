@@ -12,6 +12,7 @@
 //   SPREAD  1 gives a part every n-th run of its stream, 0 consecutive runs
 //   ROUNDED 1 the second kernel stores the mixed row in BF16. All other rows stay in f32
 //   NORMED  1 reads rows that a kernel has normed already, for a comparison
+//   GIVEN   1 lwie_mix_scale has left the scales, and the first kernel applies them
 //   LATE    0 every group of the first kernel sums the squares of all the streams
 //             and applies the scales
 //           1 further groups of the first kernel sum the squares once. It leaves
@@ -20,6 +21,9 @@
 //             them writes the weights
 #ifndef NORMED
 #define NORMED 0
+#endif
+#ifndef GIVEN
+#define GIVEN 0
 #endif
 #ifndef LATE
 #define LATE 0
@@ -30,8 +34,8 @@
 #if AHEAD > 1
 #error "A mix loads four codes or a run at a time"
 #endif
-#if LATE && NORMED
-#error "Normed rows have no scale"
+#if LATE + NORMED + GIVEN > 1
+#error "The scales come from one place"
 #endif
 
 constant constexpr uint WIDTH = 2048, RANK = 256, INJECT = RANK + STREAMS;
@@ -96,11 +100,6 @@ inline uint2 sum_place(uint2 at, uint e) {
 }
 #endif
 
-#ifdef MIX_DOWN
-#if PARTS % 4 != 0
-#error "A part takes the inputs of one stream"
-#endif
-
 // What a thread adds to the sum of the squares of a stream.
 inline float squares_of(device const float *stream, uint thread_index) {
     device const float4 *values = (device const float4 *)stream;
@@ -110,6 +109,46 @@ inline float squares_of(device const float *stream, uint thread_index) {
 }
 
 inline float scale_of(float squares) { return rsqrt(squares / WIDTH + EPSILON); }
+
+#ifdef MIX_SCALE
+// The scale of each stream, one group for each. With ADDS it first adds the output
+// of a block into the streams, with the stream weights that the last mix left.
+kernel void lwie_mix_scale(device float *streams [[buffer(0)]],
+                           device const float *branch [[buffer(1)]],
+                           device const float *weights [[buffer(2)]],
+                           device float *scales_out [[buffer(3)]],
+                           uint group [[threadgroup_position_in_grid]],
+                           uint simd [[simdgroup_index_in_threadgroup]],
+                           uint lane [[thread_index_in_simdgroup]]) {
+    threadgroup float squares[SIMDS];
+    const uint thread_index = simd * 32 + lane;
+#if ADDS
+    device float4 *values = (device float4 *)(streams + group * WIDTH);
+    device const float4 *added = (device const float4 *)(branch + group / STREAMS * WIDTH);
+    float sum = 0.0f;
+    for (uint i = thread_index; i < WIDTH / 4; i += THREADS) {
+        const float4 value = values[i] + added[i] * weights[group];
+        values[i] = value;
+        sum += dot(value, value);
+    }
+#else
+    float sum = squares_of(streams + group * WIDTH, thread_index);
+#endif
+    sum = simd_sum(sum);
+    if (lane == 0) squares[simd] = sum;
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    if (thread_index > 0) return;
+    float total = 0.0f;
+#pragma unroll
+    for (uint i = 0; i < SIMDS; ++i) total += squares[i];
+    scales_out[group] = scale_of(total);
+}
+#endif
+
+#ifdef MIX_DOWN
+#if PARTS % 4 != 0
+#error "A part takes the inputs of one stream"
+#endif
 
 // The runs of a part, all of one stream.
 inline Span stream_runs(uint part) {
@@ -122,7 +161,7 @@ inline Span stream_runs(uint part) {
 #endif
 }
 
-#if !LATE && !NORMED
+#if !LATE && !NORMED && !GIVEN
 // The sum of the squares of each stream, by SIMD group.
 typedef float Squares[ROWS][STREAMS][SIMDS];
 
@@ -165,7 +204,7 @@ kernel void lwie_mix_down(device const uchar *matrix [[buffer(0)]],
         scales_out[stream] = scale_of(total);
         return;
     }
-#elif !NORMED
+#elif !NORMED && !GIVEN
     threadgroup Squares squares;
     for (uint row = 0; row < shape.rows; ++row) {
 #pragma unroll
@@ -242,6 +281,8 @@ kernel void lwie_mix_down(device const uchar *matrix [[buffer(0)]],
             low[(row * STREAMS + stream) * shape.outputs + output] = own;
 #elif NORMED
             sum += own;
+#elif GIVEN
+            sum += own * scales_out[row * STREAMS + stream];
 #else
             sum += own * stream_scale(squares, row, stream);
 #endif
@@ -255,7 +296,7 @@ kernel void lwie_mix_down(device const uchar *matrix [[buffer(0)]],
         }
 #endif
     }
-#if !LATE && !NORMED
+#if !LATE && !NORMED && !GIVEN
     if (group == 0 && thread_index < shape.rows * STREAMS)
         scales_out[thread_index] = stream_scale(squares, thread_index / STREAMS, thread_index % STREAMS);
 #endif

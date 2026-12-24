@@ -58,6 +58,7 @@ mod device {
     use super::expected::{Expected, Found};
     use super::small::{engine, Small, BLOCKS, CAPTURES, VOCABULARY};
     use super::{PARENTS, TOKENS};
+    use lwie_qwen4_metal::check::difference;
     use lwie_qwen4_metal::engine::{Engine, Form, Rounded, Session, Settings};
     use lwie_qwen4_metal::expert_step::{Mechanism, Options};
     use lwie_qwen4_metal::recurrent::ROWS;
@@ -87,6 +88,15 @@ mod device {
         scores: Vec<f32>,
         /// For each block. Empty if the blocks share a scratch.
         experts: Vec<Vec<u32>>,
+    }
+
+    impl Row {
+        /// Where two rows differ, and by how much, from the first captured block to the head.
+        fn apart(&self, other: &Self) -> String {
+            let blocks = self.captures.chunks(WIDTH).zip(other.captures.chunks(WIDTH));
+            let parts = blocks.chain([(&self.hidden[..], &other.hidden[..]), (&self.scores[..], &other.scores[..])]);
+            parts.map(|(one, other)| format!("{:.1e}", difference(one, other).mean)).collect::<Vec<_>>().join(" ")
+        }
     }
 
     /// The rows of a text, one after another.
@@ -213,7 +223,7 @@ mod device {
             TEXT.into_iter().chain(path(row).into_iter().map(|row| TOKENS[row])).chain(TEXT).collect()
         }).collect();
         let expected: Vec<_> = texts.iter().map(|text| expected(text)).collect();
-        for form in [Form::default(), Form { early: true, ..Form::default() },
+        for form in [Form::default(), Form { early: false, ..Form::default() },
                      Form { early: true, blocks: 1, ..Form::default() }, Form { patience: 0, ..Form::default() },
                      Form { host_step: true, ..Form::default() }, Form { apart: true, ..Form::default() }] {
             bench.engine.form = form;
@@ -294,17 +304,21 @@ mod device {
             bench.verify(&mut session, &text[..rows], &chain(rows))
         };
         let longest = first(16);
-        for rows in 1..16 {
-            for (row, found) in first(rows).iter().enumerate() {
-                assert!(*found == longest[row], "row {row} of a chain of {rows}");
+        // The first of these passes read experts, and the second finds them in memory.
+        let mut different = Vec::new();
+        for rows in (1..=16).rev() {
+            for (row, found) in first(rows).iter().enumerate().filter(|(row, found)| **found != longest[*row]) {
+                different.push(format!("row {row} of a chain of {rows}, {}", found.apart(&longest[row])));
             }
         }
+        assert!(different.is_empty(), "{different:#?}");
     }
 
     /// The rows of a path come first in the tree, because the recurrent step adds the rows
     /// before an output in an order that follows their places. The path alone goes through
     /// one pass too: plain steps group the rows in another way, which changes the last bits.
     fn trees_equal_their_paths(bench: &mut Bench) {
+        let mut different = Vec::new();
         for row in 0..TOKENS.len() {
             let kept = path(row);
             let order: Vec<_> = kept.iter().copied().chain((0..TOKENS.len()).filter(|row| !kept.contains(row))).collect();
@@ -322,8 +336,12 @@ mod device {
                 read.extend(bench.steps(&mut session, &TEXT[2..]));
                 (read, bench.left(&mut session))
             });
-            assert!(ends[0] == ends[1], "the path of row {row}");
+            let apart: Vec<_> = ends[0].0.iter().zip(&ends[1].0).map(|(alone, beside)| alone.apart(beside)).collect();
+            if ends[0] != ends[1] {
+                different.push(format!("the path of row {row}, {apart:?}"));
+            }
         }
+        assert!(different.is_empty(), "{different:#?}");
     }
 
     /// As with the default options, where a block's routes take the place of the last one's.

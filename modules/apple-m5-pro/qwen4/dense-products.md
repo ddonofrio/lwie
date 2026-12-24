@@ -140,14 +140,23 @@ From eight rows on every product takes the matrix units, which round rows of f32
 
 ## The mixes
 
-[`StreamMixes`](compute/src/stream_mix.rs) runs a mix in two dispatches, [designed in issue #80](https://github.com/ddonofrio/lwie/issues/80) and not measured yet ([QWEN4-32](../../../.agents/investigations/qwen4-32.md)).
+[`StreamMixes`](compute/src/stream_mix.rs) runs a mix in two dispatches, [designed in issue #80](https://github.com/ddonofrio/lwie/issues/80).
 
-1. `encode_down` reads the four streams of each row. It leaves the low-rank rows, the stream weights and the scale of each stream in a `Scratch`.
+1. `encode_down` reads the four streams of each row. It leaves the low-rank rows, the stream weights and what the norm needs in a `Scratch`.
 2. `encode_up` reads the scratch and the same streams, and writes the mixed row of 2,048 values.
 
 The second waits for the first, so put a barrier between them. The product that ends the block takes the stream weights with `encode_add`. All mixes of a pass can share one scratch, because the add runs before the next mix. The output mix writes no weights.
 
-`Half::choice` starts from the fastest choices of the products alone, as far as the 32 KiB that the threads of a group share allow, because the sums of the squares need some of it. `encode_up` can store the mixed row in BF16, for the products after it that round their rows anyway. `StreamMixes::into_bf16` holds those kernels.
+At one row every group of the first half computes the scales of the streams. From two rows on a few groups compute them once and the second half applies them (`Norm::of`). The 80 mixes of the blocks, each half waiting for the one before, took these milliseconds in two runs of 12 rounds:
+
+| Scales | 1 row | 2 rows | 4 rows | 8 rows | 16 rows |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| In every group | 1.844, 1.866 | 2.211, 2.216 | 2.466, 2.455 | 2.739, 2.742 | 4.490, 4.484 |
+| Once | 1.887, 1.882 | 2.096, 2.102 | 2.321, 2.318 | 2.394, 2.389 | 2.649, 2.658 |
+
+`encode_up` can store the mixed row in BF16, for products that round their rows anyway. Over the 80 mixes that changed its time by at most 0.01 ms. `StreamMixes::into_bf16` holds those kernels, which the engine takes for [rows in BF16](#rows-in-bf16).
+
+**Two dispatches do not beat Splash's three.** With LWIE's kernels in both, the dense part of the 40 blocks is 0.17 ms faster at one row when a small dispatch norms the streams and adds the output of the block before. From two to eight rows the two are within 0.06 ms, and at 16 rows Splash's cut is 0.25 ms faster. [The journal](../../../.agents/investigations/qwen4-32.md) has every arm. `Norm::Given` with `encode_scales` is a third form, which adds the output and computes only the scales in that dispatch. It has no timing yet.
 
 ## Correctness
 

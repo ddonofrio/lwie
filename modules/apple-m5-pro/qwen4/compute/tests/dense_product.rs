@@ -91,11 +91,12 @@ fn arranged_weight(shape: Shape, bytes: &[u8], output: usize, input: usize) -> f
 }
 
 /// All that a winner of the mode `decode` of `dense_time` could switch on.
-const OPERANDS: [Operands; 4] = [
+const OPERANDS: [Operands; 5] = [
     Operands { decode: Decode::Offset, blocks: false, direct: true, short: true },
     Operands { decode: Decode::Unpacked, blocks: true, direct: true, short: false },
     Operands { decode: Decode::Half, blocks: true, direct: false, short: false },
     Operands { decode: Decode::Late, blocks: true, direct: true, short: true },
+    Operands { decode: Decode::LateHeld, blocks: false, direct: true, short: false },
 ];
 
 const FORMATS: [Format; 5] = [Format::F32, Format::BF16, Format::Q8_0, Format::Q5_K, Format::Q6_K];
@@ -285,7 +286,7 @@ mod device {
                     run(&device, &kernel, choice, &case, rows)
                 };
                 let same = output(base).1;
-                for decode in [Decode::Centred, Decode::Offset, Decode::Unpacked, Decode::Half, Decode::Late] {
+                for decode in [Decode::Centred, Decode::Offset, Decode::Unpacked, Decode::Half, Decode::Late, Decode::LateHeld] {
                     for (short, blocks) in [(false, false), (true, false), (false, true)] {
                         let parts = if blocks && case.shape.inputs == 256 { 1 } else { base.parts };
                         let choice = Choice { decode, short, blocks, parts, spread: parts > 1, ..base };
@@ -296,7 +297,7 @@ mod device {
                         let name = format!("{:?} {} {rows} {decode:?} {short} {blocks}", case.shape.format, case.shape.inputs);
                         report.compare_rounded(name, 5e-3, &expected, &found);
                         // Another order of the parts changes the sums.
-                        let exact = decode == Decode::Centred || case.shape.format == super::Format::Q8_0 && decode != Decode::Late;
+                        let exact = decode == Decode::Centred || case.shape.format == super::Format::Q8_0 && !decode.late();
                         assert!(!exact || blocks || found == same, "{:?} x{rows} {choice:?}", case.shape);
                     }
                 }
@@ -314,9 +315,9 @@ mod device {
         }
         let mut report = Report::default();
         for case in cases().into_iter().filter(|case| case.shape.outputs.is_multiple_of(32)) {
-            for rows in [1, 3, 8, 11] {
+            for (rows, decode) in [1, 3, 8, 11].into_iter().flat_map(|rows| [(rows, Decode::Late), (rows, Decode::LateHeld)]) {
                 let class = row_class(rows);
-                let late = Choice { decode: Decode::Late, short: class <= 8, ..Choice::units(4, 4).spread() };
+                let late = Choice { decode, short: class <= 8, ..Choice::units(4, 4).spread() };
                 if !late.valid(case.shape) {
                     continue;
                 }
@@ -325,7 +326,7 @@ mod device {
                     run(&device, &kernel, choice, &case, rows)
                 };
                 let (expected, found) = output(late);
-                report.compare_rounded(format!("{:?} {} {rows}", case.shape.format, case.shape.inputs), 5e-3, &expected, &found);
+                report.compare_rounded(format!("{:?} {} {rows} {decode:?}", case.shape.format, case.shape.inputs), 5e-3, &expected, &found);
                 for stored in [late.rounded(), Choice { direct: true, ..late.rounded() }] {
                     assert!(output(stored).1 == found, "{:?} x{rows} {stored:?}", case.shape);
                 }
