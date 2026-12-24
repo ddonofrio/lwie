@@ -5,7 +5,8 @@ use std::fs::File;
 use std::io;
 use std::os::unix::fs::FileExt;
 
-/// Both files, open for reads that go around the system's file cache on macOS.
+/// Both files, open for reads that stay out of the system's file cache on macOS.
+/// Pages that another reader left in the cache are still taken from there.
 /// The weights end in device memory, and a second copy would take room from it.
 #[derive(Debug)]
 pub struct ModelFiles(Vec<File>);
