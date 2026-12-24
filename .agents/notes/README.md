@@ -71,6 +71,7 @@ Add the note and its index entry with the change. Preserve previous decisions an
 - [Resume prompts without a copy of the prediction head](2026-12-23-prefix-empty-head.md)
 - [Share one FP16 weight expansion between neighbouring prompt blocks, counted by prompt length to respect the memory allowance](2026-12-23-packed-prompt-operands.md)
 - [Divide agent development by role](2026-12-23-agent-roles.md)
+- [Measure the stages of the Splash baseline and record what they decide and leave open](2026-12-23-stage-profile-protocol.md)
 - [Return embeddings from the Qwen3.5 module](2026-12-23-qwen-embeddings.md)
 - [Fix the tolerance and compare embeddings one engine at a time](2026-12-23-embeddings-tolerance.md)
 - [Shorten the time of short prompts](2026-12-23-short-prompts.md)
