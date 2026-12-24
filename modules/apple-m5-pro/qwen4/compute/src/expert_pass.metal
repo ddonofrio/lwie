@@ -1217,6 +1217,8 @@ inline void shared_down(device const uchar *down, HiddenRows source, OutputRows 
 
 // ---- kernels ----
 
+static_assert(!ONE_FORM || (MATRIX_FROM > 8 && (NIBBLE_FROM == 0 || NIBBLE_FROM > 8)), "tiles of any size need the form for 8 rows");
+
 // The rows that choose the form of a product in registers.
 inline uint form_rows(uint rows) { return ONE_FORM ? 8 : rows; }
 
@@ -1337,10 +1339,11 @@ inline void down_part(device const uchar *store, device const uchar *shared, Til
 #if NIBBLES
     device const uchar *down = expert + 2 * GATE_BYTES;
     if (tile.rows < NIBBLE_FROM) {
-        if (tile.rows == 1) down_rows<Q4_K, 1>(down, source, rows, first, none, lane);
-        else if (tile.rows == 2) down_rows<Q4_K, 2>(down, source, rows, first, none, lane);
+        const uint form = form_rows(tile.rows);
+        if (form == 1) down_rows<Q4_K, 1>(down, source, rows, first, none, lane);
+        else if (form == 2) down_rows<Q4_K, 2>(down, source, rows, first, none, lane);
 #if NIBBLE_FROM > 3
-        else if (tile.rows <= 4) down_rows<Q4_K, 4>(down, source, rows, first, none, lane);
+        else if (form <= 4) down_rows<Q4_K, 4>(down, source, rows, first, none, lane);
         else down_rows<Q4_K, 8>(down, source, rows, first, none, lane);
 #endif
         return;
