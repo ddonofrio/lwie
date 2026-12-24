@@ -60,7 +60,7 @@ The exponential, the logarithm and the trigonometric functions come from the hos
 
 ## Known differences from Splash
 
-These are choices of Splash that the reference does not repeat. The comparison on the real file shows what they cost.
+These are choices of Splash that the reference does not repeat. [The comparison on the real file](../../../../benchmarks/results/qwen4-reference/README.md) shows that each one changes the model's choices by about as much as the whole distance to Splash. Repeating them did not bring the reference clearly closer to Splash.
 
 - Splash rounds many intermediate rows to bf16. The reference keeps f32. Its int8 mode codes the f32 rows, where Splash codes bf16 rows.
 - Splash divides a recurrent query or key by `sqrt(mean(x²) + ε)` and then by `sqrt(128)`. That makes its `ε` 128 times larger than the one of llama.cpp and of the original model. The reference follows those two. The difference matters only for rows close to zero.

@@ -12,6 +12,12 @@
 //           scope that Metal's public headers leave out, so the source has to
 //           start with `#pragma METAL internals : enable`. With 0 the host has
 //           to write before the command starts
+//   LATER   1 computes a missing expert in the order of the file, from where the
+//           host read it, and converts it beside the products of down. With 0,
+//           and in a block that misses more than the staging memory holds, its
+//           threadgroups of gate and up convert it first
+//   PLAIN   1 lets the probe read as the products do, for a step whose products
+//           read what the host writes
 //   JOINED  1 as in the title. 0 gives the choice of the experts and the sum
 //           dispatches of their own
 //   GUESSES 1 also writes, for each row, the best expert of the block that is
@@ -20,6 +26,12 @@
 //           from them. 0 leaves both out
 #ifndef ROWS
 #define ROWS 16
+#endif
+#ifndef LATER
+#define LATER 0
+#endif
+#ifndef PLAIN
+#define PLAIN 0
 #endif
 #ifndef GUESSES
 #define GUESSES 0
@@ -48,6 +60,8 @@ constant constexpr uint MOST_USED = MOST_ROWS * USED, SCORES = EXPERT_COUNT + 1,
 constant constexpr uint ROUTE_GROUPS = 16, ROUTE_OUTPUTS = EXPERT_COUNT / ROUTE_GROUPS, ROUTE_SIMDS = 4;
 // In place of its slot, a missing expert has this bit and its number among the missing.
 constant constexpr uint WAITING = 0x80000000u;
+// Experts that the staging memory holds.
+constant constexpr uint ROOMS = 8;
 
 // ../src/expert_step/shared.rs repeats the three structures below.
 struct Pass {
@@ -64,6 +78,7 @@ struct Step {
     uint groups[3][2][3];      // threadgroups of gate and up, and of down, for each choice of tiles
     uint tiles;                // those of resident experts first
     uint resident;
+    uint later;                // missing experts that the dispatch of down converts
     atomic_uint stalled;       // 1 once an expert did not come. Later steps then do nothing
     atomic_uint routed;        // router parts that ended
     atomic_uint summed[16];    // tiles that ended, for each part of the outputs
@@ -253,10 +268,11 @@ inline void guess(device coherent(device) const float *scores, device const uint
 }
 #endif
 
-inline void set_groups(device Step *step, uint choice, uint tiles) {
+// The dispatch of down also has the groups that convert `later` experts.
+inline void set_groups(device Step *step, uint choice, uint tiles, uint later) {
 #pragma unroll
     for (uint product = 0; product < 2; ++product) {
-        step->groups[choice][product][0] = tiles * (product == 0 ? GATE_UP_GROUPS : DOWN_GROUPS);
+        step->groups[choice][product][0] = product == 0 ? tiles * GATE_UP_GROUPS : (tiles + later) * DOWN_GROUPS;
         step->groups[choice][product][1] = step->groups[choice][product][2] = 1;
     }
 }
@@ -321,11 +337,10 @@ inline void choose(device coherent(device) const float *scores, device const uin
     const uint2 all_used = simd_sum(used);
     uint4 next = simd_prefix_exclusive_sum(own);
     uint2 next_used = simd_prefix_exclusive_sum(used);
-    // The shared expert goes first in a step of one row, where that is faster
-    // (issue 52), and otherwise after the other resident ones.
+    const uint later = LATER && all_used.y <= ROOMS ? all_used.y : 0;
+    // The shared expert goes first, which is faster at any number of rows (issue 52).
     const uint shared_tiles = (rows + TILE_ROWS - 1) / TILE_ROWS;
-    const uint2 shared_first = rows == 1 ? uint2(0) : uint2(total.x, total.y);
-    next += uint4(rows == 1 ? shared_tiles : 0, rows == 1 ? rows : 0, total.x + shared_tiles, total.y + rows);
+    next += uint4(shared_tiles, rows, total.x + shared_tiles, total.y + rows);
     for (uint i = 0; i < 8; ++i) {
         const uint count = popcount(own_rows[i]);
         if (count == 0) continue;
@@ -335,7 +350,7 @@ inline void choose(device coherent(device) const float *scores, device const uin
         const uint slot = missing ? WAITING | next_used.y : own_slot[i], tiles = (count + TILE_ROWS - 1) / TILE_ROWS;
         record[next_used.x] = (pass.key + expert) | count << 16;
         if (missing) {
-            atomic_store_explicit(&step->converting[next_used.y], tiles * GATE_UP_GROUPS, memory_order_relaxed);
+            atomic_store_explicit(&step->converting[next_used.y], later > 0 ? DOWN_GROUPS : tiles * GATE_UP_GROUPS, memory_order_relaxed);
             step->slot[next_used.y] = LWIE_ABSENT;
         }
         for (uint t = 0; t < tiles; ++t) step->tile[tile + t] = Tile{slot, route + t * TILE_ROWS, min(count - t * TILE_ROWS, TILE_ROWS), 0};
@@ -351,11 +366,11 @@ inline void choose(device coherent(device) const float *scores, device const uin
         next_used += uint2(1, missing ? 1 : 0);
     }
     if (lane < rows) {
-        step->routes[shared_first.y + lane] = lane;
-        step->place[lane * PLACES + USED] = shared_first.y + lane;
+        step->routes[lane] = lane;
+        step->place[lane * PLACES + USED] = lane;
     }
     if (lane < shared_tiles)
-        step->tile[shared_first.x + lane] = Tile{0, shared_first.y + lane * TILE_ROWS, min(rows - lane * TILE_ROWS, TILE_ROWS), 1};
+        step->tile[lane] = Tile{0, lane * TILE_ROWS, min(rows - lane * TILE_ROWS, TILE_ROWS), 1};
     fence_with_host();
     simdgroup_barrier(mem_flags::mem_device);
     if (lane != 0) return;
@@ -363,9 +378,10 @@ inline void choose(device coherent(device) const float *scores, device const uin
     const uint resident = total.x + shared_tiles, tiles = resident + total.z;
     step->tiles = tiles;
     step->resident = resident;
-    set_groups(step, 0, stalled ? 0 : tiles);
-    set_groups(step, RESIDENT, stalled ? 0 : resident);
-    set_groups(step, MISSING, stalled ? 0 : total.z);
+    step->later = later;
+    set_groups(step, 0, stalled ? 0 : tiles, stalled ? 0 : later);
+    set_groups(step, RESIDENT, stalled ? 0 : resident, 0);
+    set_groups(step, MISSING, stalled ? 0 : total.z, stalled ? 0 : later);
     record[RECORD_USED] = all_used.x;
     record[RECORD_MISSING] = all_used.y;
     record[RECORD_STALLED] = stalled;
@@ -427,21 +443,23 @@ kernel void lwie_expert_choose(
 
 // ---- the passes ----
 
-// Waits for the expert of a tile and writes this threadgroup's part of it, 32
-// rows of gate and of up and 128 of down, into its slot. Returns the slot, or
-// `LWIE_ABSENT` if the expert did not come. The last threadgroup that reads the
-// expert's room tells the host.
-inline uint receive(FromHost arrivals, device const uchar *staging, HostWords freed, device const LwieChunk *chunks,
-                    device uint *table, device Step *step, constant Pass &pass, uint missing, uint part, uint thread_index,
-                    threadgroup uint &found, threadgroup uint4 *copy) {
-    const FromHost arrival = arrivals + missing * ARRIVAL_WORDS;
+// Waits for a missing expert. False if it does not come.
+inline bool arrives(FromHost arrival, device Step *step, constant Pass &pass, uint thread_index, threadgroup uint &found) {
     if (thread_index == 0) {
         found = wait_for(arrival, pass.ticket, pass.polls, step->stalled) < pass.polls && arrival[ARRIVAL_SLOT] != LWIE_ABSENT;
         if (!found) atomic_store_explicit(&step->stalled, 1u, memory_order_relaxed);
     }
     threadgroup_barrier(mem_flags::mem_threadgroup);
-    if (!found) return LWIE_ABSENT;
     fence_with_host();
+    return found;
+}
+
+// Writes one of 16 parts of an expert that has arrived, 32 rows of gate and of
+// up and 128 of down, into its slot, and returns the slot. The last threadgroup
+// that reads the expert's room tells the host.
+inline uint store_part(FromHost arrival, device const uchar *staging, HostWords freed, device const LwieChunk *chunks,
+                       device uint *table, device Step *step, constant Pass &pass, uint missing, uint part, uint thread_index,
+                       threadgroup uint4 *copy) {
     const uint slot = arrival[ARRIVAL_SLOT], key = arrival[ARRIVAL_KEY], evicted = arrival[ARRIVAL_EVICTED];
     device uchar *expert = const_cast<device uchar *>(lwie_slot(chunks, slot));
     if (!arrival[ARRIVAL_CONVERTED]) {
@@ -475,6 +493,45 @@ inline uint receive(FromHost arrivals, device const uchar *staging, HostWords fr
     return slot;
 }
 
+#if LATER
+// The products of an expert in the order of the file. Below MATRIX_FROM rows the
+// lanes share an output there, because its bytes are consecutive.
+inline void stored_gate_up(device const uchar *gate, device const uchar *up, GateRows source, HiddenOut hidden, uint simd_group,
+                           Pairs pairs, uint lane, threadgroup Exchange *exchange) {
+    constexpr uint F = IQ4_XS | STORED;
+#if MATRIX_FROM <= 8
+    if (source.rows >= MATRIX_FROM) {
+        gate_up_tile<F>(gate, up, source, hidden, simd_group, pairs, lane, nullptr, exchange);
+        return;
+    }
+#endif
+    const uint first = simd_group * (32 / PIECES);
+    if (source.rows == 1) gate_up_rows<F, 1>(gate, up, source, hidden, first, pairs, lane);
+    else if (source.rows == 2) gate_up_rows<F, 2>(gate, up, source, hidden, first, pairs, lane);
+#if MATRIX_FROM > 3
+    else if (source.rows <= 4) gate_up_rows<F, 4>(gate, up, source, hidden, first, pairs, lane);
+    else gate_up_rows<F, 8>(gate, up, source, hidden, first, pairs, lane);
+#endif
+}
+
+inline void stored_down(device const uchar *down, HiddenRows source, OutputRows output, uint first, uint lane,
+                        threadgroup RowSums &sums, threadgroup GroupScales *staged) {
+    constexpr uint F = Q4_K | STORED;
+#if MATRIX_FROM <= 8
+    if (source.rows >= MATRIX_FROM) {
+        down_tile<F>(down, source, output, first, nullptr, lane, sums, staged);
+        return;
+    }
+#endif
+    if (source.rows == 1) down_rows<F, 1>(down, source, output, first, nullptr, lane);
+    else if (source.rows == 2) down_rows<F, 2>(down, source, output, first, nullptr, lane);
+#if MATRIX_FROM > 3
+    else if (source.rows <= 4) down_rows<F, 4>(down, source, output, first, nullptr, lane);
+    else down_rows<F, 8>(down, source, output, first, nullptr, lane);
+#endif
+}
+#endif
+
 // The grid is GATE_UP_GROUPS threadgroups for each tile.
 kernel void lwie_expert_step_in(
     device const LwieChunk *chunks [[buffer(0)]],
@@ -497,9 +554,12 @@ kernel void lwie_expert_step_in(
     threadgroup uint found;
     threadgroup uint4 copy[DOWN_VECTORS];
     // The tile keeps its bit, because each threadgroup has a part to convert.
-    if (tile.slot & WAITING) {
-        tile.slot = receive(arrivals, staging, freed, chunks, table, step, pass, tile.slot & ~WAITING, part, simd * 32 + lane, found, copy);
-        if (tile.slot == LWIE_ABSENT) return;
+    const bool missing = tile.slot & WAITING, later = LATER && missing && step->later > 0;
+    const FromHost arrival = arrivals + (missing ? tile.slot & ~WAITING : 0) * ARRIVAL_WORDS;
+    if (missing) {
+        if (!arrives(arrival, step, pass, simd * 32 + lane, found)) return;
+        if (!later)
+            tile.slot = store_part(arrival, staging, freed, chunks, table, step, pass, tile.slot & ~WAITING, part, simd * 32 + lane, copy);
     }
     threadgroup half2 local_pairs[256];
     for (uint i = simd * 32 + lane; i < 256; i += SIMDS * 32) local_pairs[i] = pairs[i];
@@ -512,6 +572,12 @@ kernel void lwie_expert_step_in(
         gate_up_tile<Q8_0>(shared_gate, shared_up, source, rows, simd_group, local_pairs, lane, nullptr, exchange);
         return;
     }
+#if LATER
+    if (later) {
+        stored_gate_up(staging + arrival[ARRIVAL_GATE], staging + arrival[ARRIVAL_UP], source, rows, simd_group, local_pairs, lane, exchange);
+        return;
+    }
+#endif
     device const uchar *expert = lwie_slot(chunks, tile.slot);
     gate_up_tile<IQ4_XS>(expert, expert + GATE_BYTES, source, rows, simd_group, local_pairs, lane, nullptr, exchange);
 }
@@ -531,7 +597,8 @@ inline void add_outputs(device const Step *step, device coherent(device) const f
 }
 
 // The grid is DOWN_GROUPS threadgroups for each tile. The last one of all tiles
-// for its 128 outputs adds them into the streams.
+// for its 128 outputs adds them into the streams. DOWN_GROUPS more follow for
+// each expert that is converted here.
 kernel void lwie_expert_step_out(
     device const LwieChunk *chunks [[buffer(0)]],
     device const uchar *shared_down [[buffer(1)]],
@@ -540,12 +607,29 @@ kernel void lwie_expert_step_out(
     device Step *step [[buffer(4)]],
     device const float *stream_weights [[buffer(5)]],
     device float *streams [[buffer(6)]],
-    constant Pass &pass [[buffer(7)]],
+    device uint *table [[buffer(7)]],
+    FromHost arrivals [[buffer(8)]],
+    device const uchar *staging [[buffer(9)]],
+    HostWords freed [[buffer(10)]],
+    constant Pass &pass [[buffer(11)]],
     uint group [[threadgroup_position_in_grid]],
     uint simd [[simdgroup_index_in_threadgroup]],
     uint lane [[thread_index_in_simdgroup]]) {
-    const Tile tile = step->tile[(pass.tiles == MISSING ? step->resident : 0) + group / DOWN_GROUPS];
-    const uint part = group % DOWN_GROUPS, first = (part * SIMDS + simd) * 32;
+    const uint index = (pass.tiles == MISSING ? step->resident : 0) + group / DOWN_GROUPS;
+    const uint part = group % DOWN_GROUPS;
+#if LATER
+    static_assert(DOWN_GROUPS == GATE_UP_GROUPS, "an expert is converted in as many parts");
+    threadgroup uint4 copy[DOWN_VECTORS];
+    if (pass.tiles != RESIDENT && index >= step->tiles) {
+        const uint missing = index - step->tiles;
+        if (atomic_load_explicit(&step->stalled, memory_order_relaxed)) return;
+        fence_with_host();
+        store_part(arrivals + missing * ARRIVAL_WORDS, staging, freed, chunks, table, step, pass, missing, part, simd * 32 + lane, copy);
+        return;
+    }
+#endif
+    const Tile tile = step->tile[index];
+    const uint first = (part * SIMDS + simd) * 32;
     threadgroup RowSums sums[SIMDS];
     threadgroup GroupScales staged[STAGES ? SIMDS : 1];
     threadgroup GroupScales *own = staged + (STAGES ? simd : 0);
@@ -553,6 +637,13 @@ kernel void lwie_expert_step_out(
     const OutputRows rows = (OutputRows)(outputs + tile.first_route * WIDTH);
     if (tile.shared) {
         down_tile<Q8_0>(shared_down, source, rows, first, nullptr, lane, sums[simd], own);
+    } else if (LATER && tile.slot & WAITING && step->later > 0) {
+#if LATER
+        fence_with_host();
+        const FromHost arrival = arrivals + (tile.slot & ~WAITING) * ARRIVAL_WORDS;
+        if (!atomic_load_explicit(&step->stalled, memory_order_relaxed))
+            stored_down(staging + arrival[ARRIVAL_DOWN], source, rows, first, lane, sums[simd], own);
+#endif
     } else {
         // A stalled pass has no slot here, and its outputs do not count.
         const uint slot = tile.slot & WAITING ? step->slot[tile.slot & ~WAITING] : tile.slot;
@@ -610,7 +701,11 @@ kernel void lwie_expert_probe(
         threadgroup_barrier(mem_flags::mem_threadgroup);
         fence_with_host();
     }
+#if PLAIN
+    device const packed_uint4 *stored = (device const packed_uint4 *)staging;
+#else
     const StagedVectors stored = (StagedVectors)staging;
+#endif
     for (uint at = group * 128 + thread_index; at < round.vectors; at += 64 * 128) found[at] = packed_uint4(stored[at]);
 }
 #endif
