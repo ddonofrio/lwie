@@ -122,7 +122,7 @@ mod resident {
         pub fn load(device: &Device, files: &ModelFiles, layout: &Layout<'_>) -> io::Result<Self> {
             let buffers = layout.bytes.iter().map(|&bytes| device.buffer(bytes as usize)).collect::<io::Result<Vec<_>>>()?;
             let views = layout.placements.iter().map(|place| {
-                let view = buffers[place.part as usize].view(place.offset as usize, place.tensor.bytes as usize)?;
+                let view = buffers[place.part as usize].view(place.offset as usize, place.tensor.bytes as usize)?.in_file_order();
                 Ok((place.tensor.name.clone(), view))
             }).collect::<io::Result<HashMap<_, _>>>()?;
 

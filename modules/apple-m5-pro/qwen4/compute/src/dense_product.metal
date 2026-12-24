@@ -1,0 +1,523 @@
+#include <metal_stdlib>
+using namespace metal;
+
+// Multiplies a stored matrix by 1 to 16 rows. output[r][c] is the sum over i of
+// weight[c][i] * input[r][i]. The journal entry QWEN4-31 compares the choices.
+//
+//   FORMAT   0 F32, 1 BF16, 2 Q8_0, 3 Q5_K, 4 Q6_K
+//   TILES    1 reads the order of src/dense_product/arrange.rs, 0 that of the
+//            file, for formats 0 to 2
+//   ROWS     the most rows of a dispatch
+//   SIMDS    SIMD groups in a threadgroup
+//   PARTS    parts of the inputs that the threads of a group share. The group
+//            computes SIMDS * 32 / PARTS outputs
+//   SPREAD   1 gives a part every PARTS-th run of 64 inputs, 0 consecutive runs
+//   MATRIX   0 a lane multiplies one output in registers
+//            1 a SIMD group multiplies 32 outputs in the matrix units of the M5.
+//              Rows round to BF16 and weights to FP16
+//   ROUNDED  1 the rows are stored in BF16, 0 in FP32
+//   DIRECT   1 the matrix units read stored BF16 rows from memory. They read
+//            whole tiles of 16 rows, so that memory has to exist
+//   AHEAD    how a lane loads the arranged codes of its run in registers. 0 four
+//            codes at a time, 1 all of them at once, 2 all of the next run while
+//            it multiplies this one, 3 four codes at a time, with the rows in
+//            threadgroup memory
+//   ADD      1 adds each output into the four streams of its row, times the
+//            weight of the stream, 0 stores it
+#ifndef FORMAT
+#define FORMAT 2
+#endif
+#ifndef TILES
+#define TILES 1
+#endif
+#ifndef ROWS
+#define ROWS 1
+#endif
+#ifndef SIMDS
+#define SIMDS 4
+#endif
+#ifndef PARTS
+#define PARTS 4
+#endif
+#ifndef SPREAD
+#define SPREAD 0
+#endif
+#ifndef MATRIX
+#define MATRIX 0
+#endif
+#ifndef ROUNDED
+#define ROUNDED 0
+#endif
+#ifndef DIRECT
+#define DIRECT 0
+#endif
+#ifndef AHEAD
+#define AHEAD 0
+#endif
+#ifndef ADD
+#define ADD 0
+#endif
+
+#define FLOATS (FORMAT <= 1)
+#if !TILES && FORMAT > 2
+#error "Q5_K and Q6_K need the arranged order"
+#endif
+#if AHEAD && (!TILES || MATRIX || FORMAT < 2)
+#error "Only lanes over arranged codes load a run at once"
+#endif
+#if DIRECT && !(ROUNDED && MATRIX)
+#error "Only the matrix units read rows from memory, in BF16"
+#endif
+
+constant constexpr uint THREADS = SIMDS * 32, OUTPUTS = THREADS / PARTS;
+constant constexpr uint RUN = 64, WORDS = RUN / 4;  // inputs of a run, and vectors of four
+constant constexpr uint STREAMS = 4;
+
+struct Shape {
+    uint inputs, outputs, rows;
+    uint input_stride, output_stride;  // values between two rows
+};
+
+// ---- weights ----
+
+// Bytes of a run of 64 inputs, for each output. Four runs share a header.
+#if FORMAT == 0
+constant constexpr uint CODES = 256, EXTRA = 0, HEADER = 0;
+#elif FORMAT == 1
+constant constexpr uint CODES = 128, EXTRA = 0, HEADER = 0;
+#elif FORMAT == 2
+constant constexpr uint CODES = 64, EXTRA = 0, HEADER = 16;
+#elif FORMAT == 3
+constant constexpr uint CODES = 32, EXTRA = 8, HEADER = 16;
+#else
+constant constexpr uint CODES = 32, EXTRA = 16, HEADER = 18;
+#endif
+constant constexpr uint BLOCK = 4 * (CODES + EXTRA) + HEADER;
+
+// Vectors of four inputs that share a scale.
+constant constexpr uint GROUP = FORMAT == 4 ? 4 : 8, GROUPS = WORDS / GROUP;
+
+struct Place {
+    device const uchar *codes, *extra, *header, *scale;
+};
+
+inline Place place(device const uchar *matrix, constant Shape &shape, uint output, uint run) {
+#if TILES
+    // 32 outputs side by side, fewer in the last tile.
+    const uint tile = output / 32, lane = output % 32, lanes = min(32u, shape.outputs - tile * 32);
+    device const uchar *block = matrix + tile * 32 * (shape.inputs / 256) * BLOCK + run / 4 * lanes * BLOCK;
+    const uint at = run % 4 * lanes + lane;
+    device const uchar *extra = block + lanes * 4 * CODES, *header = extra + lanes * 4 * EXTRA;
+    return {block + at * CODES, extra + at * EXTRA, header + lane * 16, header + lanes * 16 + lane * 2};
+#else
+    constexpr uint bytes = FORMAT == 2 ? 68 : CODES;
+    device const uchar *codes = matrix + (output * (shape.inputs / RUN) + run) * bytes;
+    return {codes, codes, codes, codes};
+#endif
+}
+
+inline float half_at(device const uchar *from) { return float(*(device const half *)from); }
+
+#if !FLOATS
+// A weight is scale * code - minimum. Codes are signed.
+struct Scales {
+    float scale[GROUPS];
+    float minimum[GROUPS];
+};
+
+#if AHEAD == 1 || AHEAD == 2
+// The stored bytes of a run. Nothing computes on them here, so a lane does not
+// wait for them until it uses them.
+struct Stored {
+    uint4 codes[CODES / 16];
+    uint4 extra;
+    uint4 header;
+    ushort scale;
+};
+
+inline Stored stored_run(Place at, uint run) {
+    Stored result;
+#pragma unroll
+    for (uint i = 0; i < CODES / 16; ++i) result.codes[i] = ((device const uint4 *)at.codes)[i];
+#if FORMAT == 3
+    const uint2 extra = *(device const uint2 *)at.extra;
+    result.extra.x = extra.x;
+    result.extra.y = extra.y;
+    result.header = *(device const uint4 *)at.header;
+#else
+#if FORMAT == 4
+    result.extra = *(device const uint4 *)at.extra;
+    result.scale = *(device const ushort *)at.scale;
+#endif
+    result.header.x = ((device const uint *)at.header)[run % 4];
+#endif
+    return result;
+}
+
+inline Scales scales(thread const Stored &from, uint run) {
+    Scales result;
+#pragma unroll
+    for (uint g = 0; g < GROUPS; ++g) {
+        result.minimum[g] = 0.0f;
+#if FORMAT == 2
+        result.scale[g] = float(as_type<half>(ushort(from.header.x >> (16 * g))));
+#elif FORMAT == 3
+        const uint group = run % 4 * 2 + g, shift = 8 * (group % 4);
+        const uint high = group < 4 ? 0u : from.header.w >> shift;
+        const uint scale = group < 4 ? (from.header.y >> shift) & 63u : (high & 15u) | (((from.header.y >> (shift + 6)) & 3u) << 4);
+        const uint minimum = group < 4 ? (from.header.z >> shift) & 63u : ((high >> 4) & 15u) | (((from.header.z >> (shift + 6)) & 3u) << 4);
+        result.scale[g] = float(as_type<half>(ushort(from.header.x & 0xFFFFu))) * float(scale);
+        result.minimum[g] = float(as_type<half>(ushort(from.header.x >> 16))) * float(minimum) - 16.0f * result.scale[g];
+#else
+        result.scale[g] = float(as_type<half>(from.scale)) * float(as_type<char>(uchar((from.header.x >> (8 * g)) & 0xFFu)));
+#endif
+    }
+    return result;
+}
+
+inline half4 code(thread const Stored &from, uint w) {
+#if FORMAT == 2
+    return half4(as_type<char4>(from.codes[w / 4][w % 4]));
+#else
+    const uint low = (from.codes[w % 8 / 4][w % 4] >> (w / 8 * 4)) & 0x0F0F0F0Fu;
+#if FORMAT == 3
+    return half4(as_type<uchar4>(low | (((from.extra[w / 8] >> (w % 8)) & 0x01010101u) << 4))) - 16.0h;
+#else
+    return half4(as_type<uchar4>(low | (((from.extra[w / 4] >> (w % 4 * 2)) & 0x03030303u) << 4))) - 32.0h;
+#endif
+#endif
+}
+#endif
+
+inline Scales scales(Place at, uint run) {
+    Scales result;
+#pragma unroll
+    for (uint g = 0; g < GROUPS; ++g) {
+        result.minimum[g] = 0.0f;
+#if FORMAT == 2
+        result.scale[g] = half_at(TILES ? at.header + (run % 4 * 2 + g) * 2 : at.codes + g * 34);
+#elif FORMAT == 3
+        const uint4 header = *(device const uint4 *)at.header;
+        const uint group = run % 4 * 2 + g, shift = 8 * (group % 4);
+        uint scale, minimum;
+        if (group < 4) {
+            scale = (header.y >> shift) & 63u;
+            minimum = (header.z >> shift) & 63u;
+        } else {
+            scale = ((header.w >> shift) & 15u) | (((header.y >> (shift + 6)) & 3u) << 4);
+            minimum = ((header.w >> (shift + 4)) & 15u) | (((header.z >> (shift + 6)) & 3u) << 4);
+        }
+        result.scale[g] = float(as_type<half>(ushort(header.x & 0xFFFFu))) * float(scale);
+        // The stored codes go from 0 to 31, and `code` takes 16 off.
+        result.minimum[g] = float(as_type<half>(ushort(header.x >> 16))) * float(minimum) - 16.0f * result.scale[g];
+#else
+        result.scale[g] = half_at(at.scale) * float(((device const char *)at.header)[run % 4 * 4 + g]);
+#endif
+    }
+    return result;
+}
+
+// Four codes of a run, inputs 4 w to 4 w + 3. Each is exact in FP16.
+inline half4 code(Place at, uint w) {
+#if FORMAT == 2
+#if TILES
+    return half4(as_type<char4>(((device const uint *)at.codes)[w]));
+#else
+    device const ushort *halves = (device const ushort *)(at.codes + w / 8 * 34 + 2 + w % 8 * 4);
+    return half4(as_type<char4>(uint(halves[0]) | (uint(halves[1]) << 16)));
+#endif
+#else
+    // A byte holds the low bits of inputs i and i + 32.
+    const uint low = (((device const uint *)at.codes)[w % 8] >> (w / 8 * 4)) & 0x0F0F0F0Fu;
+#if FORMAT == 3
+    const uint high = (((device const uint *)at.extra)[w / 8] >> (w % 8)) & 0x01010101u;
+    return half4(as_type<uchar4>(low | (high << 4))) - 16.0h;
+#else
+    const uint high = (((device const uint *)at.extra)[w / 4] >> (w % 4 * 2)) & 0x03030303u;
+    return half4(as_type<uchar4>(low | (high << 4))) - 32.0h;
+#endif
+#endif
+}
+#else
+inline float4 weight(Place at, uint w) {
+#if FORMAT == 0
+    return ((device const float4 *)at.codes)[w];
+#else
+    return as_type<float4>(uint4(((device const ushort4 *)at.codes)[w]) << 16);
+#endif
+}
+#endif
+
+// ---- rows ----
+
+#if ROUNDED
+typedef ushort Value;
+inline float4 row_values(device const Value *row, uint w) {
+    return as_type<float4>(uint4(((device const ushort4 *)row)[w]) << 16);
+}
+#else
+typedef float Value;
+inline float4 row_values(device const Value *row, uint w) { return ((device const float4 *)row)[w]; }
+#endif
+
+#if AHEAD == 3
+inline float4 row_values(threadgroup const float4 *row, uint w) { return row[w]; }
+#endif
+
+inline float across(float4 v) { return v.x + v.y + v.z + v.w; }
+
+inline void store(device float *output, device const float *weights, constant Shape &shape, uint row, uint column, float sum) {
+    if (row >= shape.rows || column >= shape.outputs) return;
+#if ADD
+#pragma unroll
+    for (uint stream = 0; stream < STREAMS; ++stream)
+        output[(row * STREAMS + stream) * shape.outputs + column] += sum * weights[row * STREAMS + stream];
+#else
+    output[row * shape.output_stride + column] = sum;
+#endif
+}
+
+// What a part of the inputs adds to each output of the group.
+typedef float Partial[ROWS][OUTPUTS];
+
+inline void fold(threadgroup const Partial *partial, device float *output, device const float *weights,
+                 constant Shape &shape, uint group, uint thread_index) {
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    for (uint i = thread_index; i < shape.rows * OUTPUTS; i += THREADS) {
+        const uint row = i / OUTPUTS, column = i % OUTPUTS;
+        float sum = 0.0f;
+#pragma unroll
+        for (uint part = 0; part < PARTS; ++part) sum += partial[part][row][column];
+        store(output, weights, shape, row, group * OUTPUTS + column, sum);
+    }
+}
+
+struct Span {
+    uint first, last, step;
+};
+
+inline Span runs_of(uint part, uint inputs) {
+    const uint runs = inputs / RUN;
+#if SPREAD
+    return {part, runs, PARTS};
+#else
+    return {part * runs / PARTS, (part + 1) * runs / PARTS, 1};
+#endif
+}
+
+#if !MATRIX
+// ---- products in registers ----
+
+// The sum of each group of 32 inputs of a row, which a minimum multiplies.
+constant constexpr uint MOST_GROUPS = 64;
+typedef float RowSums[ROWS][MOST_GROUPS];
+
+inline void sum_rows(device const Value *input, constant Shape &shape, threadgroup RowSums &sums, uint thread_index) {
+    const uint groups = shape.inputs / 32;
+    for (uint i = thread_index; i < shape.rows * groups; i += THREADS) {
+        device const Value *values = input + i / groups * shape.input_stride + i % groups * 32;
+        float4 sum = 0.0f;
+#pragma unroll
+        for (uint w = 0; w < 8; ++w) sum += row_values(values, w);
+        sums[i / groups][i % groups] = across(sum);
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+}
+
+kernel void lwie_dense(device const uchar *matrix [[buffer(0)]],
+                       device const Value *input [[buffer(1)]],
+                       device float *output [[buffer(2)]],
+                       device const float *weights [[buffer(3)]],
+                       constant Shape &shape [[buffer(4)]],
+                       uint group [[threadgroup_position_in_grid]],
+                       uint thread_index [[thread_index_in_threadgroup]]) {
+#if PARTS > 1
+    threadgroup Partial partial[PARTS];
+#endif
+#if FORMAT == 3
+    threadgroup RowSums sums;
+    sum_rows(input, shape, sums, thread_index);
+#endif
+#if AHEAD == 3
+    threadgroup float4 held[ROWS][512];
+    for (uint i = thread_index; i < shape.rows * (shape.inputs / 4); i += THREADS) {
+        const uint r = i / (shape.inputs / 4), w = i % (shape.inputs / 4);
+        held[r][w] = row_values(input + r * shape.input_stride, w);
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+#endif
+    const uint column = group * OUTPUTS + thread_index % OUTPUTS, part = thread_index / OUTPUTS;
+    // Past the last output, a lane repeats it and stores nothing.
+    const uint stored = min(column, shape.outputs - 1);
+    const Span runs = runs_of(part, shape.inputs);
+    float total[ROWS];
+#pragma unroll
+    for (uint r = 0; r < ROWS; ++r) total[r] = 0.0f;
+#if AHEAD == 2
+    Stored next = stored_run(place(matrix, shape, stored, runs.first), runs.first);
+#endif
+    for (uint run = runs.first; run < runs.last; run += runs.step) {
+#if AHEAD == 2
+        const Stored at = next;
+        if (run + runs.step < runs.last) next = stored_run(place(matrix, shape, stored, run + runs.step), run + runs.step);
+#elif AHEAD == 1
+        const Stored at = stored_run(place(matrix, shape, stored, run), run);
+#else
+        const Place at = place(matrix, shape, stored, run);
+#endif
+#if FLOATS
+        float4 values[WORDS];
+#pragma unroll
+        for (uint w = 0; w < WORDS; ++w) values[w] = weight(at, w);
+#else
+        const Scales scaled = scales(at, run);
+        half4 values[WORDS];
+#pragma unroll
+        for (uint w = 0; w < WORDS; ++w) values[w] = code(at, w);
+#endif
+#pragma unroll
+        for (uint r = 0; r < ROWS; ++r) {
+            if (r >= shape.rows) break;
+#if AHEAD == 3
+            threadgroup const float4 *row = held[r] + run * WORDS;
+#else
+            device const Value *row = input + r * shape.input_stride + run * RUN;
+#endif
+#pragma unroll
+            for (uint g = 0; g < GROUPS; ++g) {
+                float4 sum = 0.0f;
+#pragma unroll
+                for (uint w = g * GROUP; w < (g + 1) * GROUP; ++w)
+                    sum = fma(float4(values[w]), row_values(row, w), sum);
+#if FLOATS
+                total[r] += across(sum);
+#else
+                total[r] += across(sum) * scaled.scale[g];
+#endif
+#if FORMAT == 3
+                total[r] -= scaled.minimum[g] * sums[r][run * 2 + g];
+#endif
+            }
+        }
+    }
+#if PARTS > 1
+#pragma unroll
+    for (uint r = 0; r < ROWS; ++r) partial[part][r][thread_index % OUTPUTS] = total[r];
+    fold(partial, output, weights, shape, group, thread_index);
+#else
+#pragma unroll
+    for (uint r = 0; r < ROWS; ++r) store(output, weights, shape, r, column, total[r]);
+#endif
+}
+
+#else
+// ---- products in the matrix units ----
+#include <metal_tensor>
+#include <MetalPerformancePrimitives/MetalPerformancePrimitives.h>
+using namespace mpp::tensor_ops;
+
+#if PARTS > SIMDS
+#error "A SIMD group multiplies 32 outputs"
+#endif
+
+constant constexpr uint TILE_ROWS = 16, STEP = 16, STEPS = RUN / STEP, HELD = 16;
+
+// Where matmul2d(16, 32, 16) keeps its operands on the M5, for lane (x, y): left
+// element 4 r + i is input x + i of row y + 8 r, right element 4 j + i is input
+// x + i of column y + 8 j, and sum e is row y + 8 (e / 4 % 2) and column
+// x + 16 (e / 8) + e % 4. The device check compares all of them.
+inline uint2 matrix_place(uint lane) {
+    return uint2(((lane >> 3) & 1) * 8 + (lane & 1) * 4, ((lane >> 4) & 1) * 4 + ((lane >> 1) & 3));
+}
+
+// `decltype` keeps the operand's address space, which matmul2d refuses.
+template <typename T>
+using Operand = remove_addrspace_t<T>;
+
+constant constexpr auto MATMUL =
+    matmul2d_descriptor(TILE_ROWS, 32, STEP, false, true, false, matmul2d_descriptor::mode::multiply_accumulate);
+
+kernel void lwie_dense(device const uchar *matrix [[buffer(0)]],
+                       device const Value *input [[buffer(1)]],
+                       device float *output [[buffer(2)]],
+                       device const float *weights [[buffer(3)]],
+                       constant Shape &shape [[buffer(4)]],
+                       uint group [[threadgroup_position_in_grid]],
+                       uint simd [[simdgroup_index_in_threadgroup]],
+                       uint lane [[thread_index_in_simdgroup]]) {
+#if PARTS > 1
+    threadgroup Partial partial[PARTS];
+#endif
+    const uint part = simd * 32 / OUTPUTS, first = simd * 32 % OUTPUTS;
+    const uint2 at = matrix_place(lane);
+    matmul2d<MATMUL, execution_simdgroup> op;
+    auto right = op.template get_right_input_cooperative_tensor<bfloat, half, float>();
+#if DIRECT
+    typedef tensor<device bfloat, extents<int, STEP, TILE_ROWS>, tensor_inline> Left;
+    device bfloat *rows = (device bfloat *)const_cast<device Value *>(input);
+    auto sums = op.template get_destination_cooperative_tensor<Left, Operand<decltype(right)>, float>();
+#else
+    auto left = op.template get_left_input_cooperative_tensor<bfloat, half, float>();
+    auto sums = op.template get_destination_cooperative_tensor<Operand<decltype(left)>, Operand<decltype(right)>, float>();
+#endif
+#pragma unroll
+    for (uint e = 0; e < HELD; ++e) sums[ushort(e)] = 0.0f;
+
+    const Span runs = runs_of(part, shape.inputs);
+    for (uint run = runs.first; run < runs.last; run += runs.step) {
+        half4 values[STEPS][4];
+#pragma unroll
+        for (uint j = 0; j < 4; ++j) {
+            const uint column = min(group * OUTPUTS + first + at.y + 8 * j, shape.outputs - 1);
+            const Place from = place(matrix, shape, column, run);
+#if !FLOATS
+            const Scales scaled = scales(from, run);
+#endif
+#pragma unroll
+            for (uint s = 0; s < STEPS; ++s) {
+                const uint w = s * 4 + at.x / 4;
+#if FLOATS
+                values[s][j] = half4(weight(from, w));
+#else
+                values[s][j] = half4(float4(code(from, w)) * scaled.scale[w / GROUP] - scaled.minimum[w / GROUP]);
+#endif
+            }
+        }
+#pragma unroll
+        for (uint s = 0; s < STEPS; ++s) {
+#pragma unroll
+            for (uint j = 0; j < 4; ++j)
+#pragma unroll
+                for (uint i = 0; i < 4; ++i) right[ushort(4 * j + i)] = values[s][j][i];
+#if DIRECT
+            Left left(rows + run * RUN + s * STEP, extents<int, STEP, TILE_ROWS>(), array<int, 2>{1, int(shape.input_stride)});
+#else
+#pragma unroll
+            for (uint t = 0; t < 2; ++t) {
+                const uint r = at.y + 8 * t;
+                float4 row = 0.0f;
+                if (r < min(uint(ROWS), shape.rows))
+                    row = row_values(input + r * shape.input_stride + run * RUN, s * 4 + at.x / 4);
+#pragma unroll
+                for (uint i = 0; i < 4; ++i) left[ushort(4 * t + i)] = bfloat(row[i]);
+            }
+#endif
+            op.run(left, right, sums);
+        }
+    }
+#pragma unroll
+    for (uint e = 0; e < HELD; ++e) {
+        const uint row = at.y + e / 4 % 2 * 8, column = at.x + e / 8 * 16 + e % 4;
+        if (row >= ROWS) continue;
+        const float sum = float(sums[ushort(e)]);
+#if PARTS > 1
+        partial[part][row][first + column] = sum;
+#else
+        store(output, weights, shape, row, group * OUTPUTS + first + column, sum);
+#endif
+    }
+#if PARTS > 1
+    fold(partial, output, weights, shape, group, simd * 32 + lane);
+#endif
+}
+#endif

@@ -9,6 +9,7 @@ This module is in development and generates no text yet. It loads the dense weig
 - [Expert routing](routing.md) · How widely the experts are used, and what a store with fewer slots than experts reads
 - [The expert store](expert-store.md) · How the engine holds the experts in memory and reads a missing one
 - [The output head](head.md) · How Splash selects the best tokens, and the bounds under study
+- [The dense products](dense-products.md) · The matrices of a pass and the kernels that multiply them
 - [Native module](plugin/README.md) · Entry point for the SDK
 - [The prompt Splash feeds the model](prompt.md) · Template, reasoning, stop tokens and tokenizer, with [reference prompts](fixtures/prompts.json)
 - [The fastest way to run a routed expert](expert-pass.md) · Layouts, kernels, their times and what they cost to prepare

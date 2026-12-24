@@ -1,3 +1,4 @@
+mod dense_product;
 mod embedding;
 mod experts;
 
@@ -11,7 +12,6 @@ use lwie_qwen4_metal::gguf::{self, Directory};
 use std::{error::Error, fs, io, path::Path};
 
 /// What a check can use. The reference gives scalar results that no stage shows.
-#[allow(dead_code)] // No check reads the files or the reference yet.
 pub struct Setup<'a> {
     pub device: &'a Device,
     pub directory: &'a Directory,
@@ -34,6 +34,11 @@ const CHECKS: &[(&str, Build)] = &[
     // A kernel that writes zeros. This check has to fail.
     ("embedding-zeros", |setup| embedding::check(setup, true)),
     ("expert-store", experts::check),
+    ("dense", |setup| dense_product::check(setup, dense_product::Kind::Best)),
+    ("dense-registers", |setup| dense_product::check(setup, dense_product::Kind::Registers)),
+    ("dense-matrix", |setup| dense_product::check(setup, dense_product::Kind::Matrix)),
+    // Matrices in the order of the file. This check has to fail.
+    ("dense-unprepared", |setup| dense_product::check(setup, dense_product::Kind::Unprepared)),
 ];
 
 /// "What is the capital of France?" in the chat format of ../../../fixtures/prompts.json.
