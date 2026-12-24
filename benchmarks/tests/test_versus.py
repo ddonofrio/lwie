@@ -1,0 +1,386 @@
+import copy
+import json
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+import numpy as np
+
+from tests import stub_engines
+from tools import versus, versus_report
+
+ROOT = Path(__file__).resolve().parents[1]
+FOLDER = ROOT / "results/qwen4-m5-pro"
+PLAN = json.loads((FOLDER / "plan.json").read_text())
+BETS = json.loads((FOLDER / "bets.json").read_text())
+SMALL = {
+    "tokens": 16, "free_disk_gib": 0, "splash_slots": 6614, "memory_ceiling_bytes": 20_030_000_000,
+    "stages": {
+        "main": {"processes": ["splash", "lwie", "lwie", "splash"], "cells": ["L:code", "G:code"], "rounds": 2, "rotate": True},
+        "depth": {"processes": ["splash", "lwie"], "cells": ["D:code-32k"], "rounds": 1, "rotate": False},
+    },
+}
+PROMPTS = {"code": "a", "code-32k": "b"}
+
+
+def visit(engine, process, series="L", prompt="code", rate=100.0, number=0, **own):
+    """A record as the client writes it, of 1,024 tokens in 512 cycles."""
+    status = lambda batches: {"status": {"scheduler": {"decode_batches": batches}} if engine == "splash" else None, "swapusage": "used = 280.00M"}  # noqa: E731
+    record = {
+        "engine": engine, "stage": "main", "process": process, "round": number, "series": series, "prompt": prompt, "limit": 1024, "request_body": "{}",
+        "before": status(7), "after": status(519), "slow": [], "text": f"{number}", "reasoning": "x" if engine == "splash" else "", "usage": {"completion_tokens": 1024},
+        "result": {"seed": number, "speculation": {"cycles": 512}, "passes": [stub_engines.PASS]} if engine == "lwie" else {}, "finish": "length", "error": None, "problems": [],
+        "tok_s": rate, "ttft_s": 0.5, "request_s": 10.0, "peak_footprint_bytes": 18_000_000_000, "peak_metal_bytes": None,
+    }
+    return record | own
+
+
+def session(rates, spread=1.0, visits=8):
+    """The figures of a main stage with these rates, in eight processes of each engine."""
+    random = np.random.default_rng(1)
+    return [
+        versus_report.facts(visit(engine, f"main-{engine}-{process}", series, prompt, rate + random.normal(0, spread), number))
+        for engine, rate in rates.items() for process in range(8) for series in "LG" for prompt in versus_report.SHORT for number in range(visits)
+    ]
+
+
+def deep(rates):
+    return [
+        versus_report.facts(visit(engine, f"depth-{engine}-{process}", "D", prompt, rate + process * (1 if engine == "splash" else -1), stage="depth"))
+        for engine, rate in rates.items() for process in range(3) for prompt in ("code-32k", "code-100k")
+    ]
+
+
+def processes(rows, growth=0):
+    names = dict.fromkeys((row["process"], row["engine"], row["stage"]) for row in rows)
+    return [{"process": name, "engine": engine, "stage": stage, "finished": True, "failure": None, "checked": [], "free_disk_bytes": 20 << 30, "load_s": 5.0, "slots": 1, "swap_growth_bytes": growth} for name, engine, stage in names]
+
+
+def fidelity(mix=True, prompt=True):
+    count = {"same_top": 0.95, "overlap": 0.96, "positions": 4096}
+    report = lambda passes: {"overall": count, "kinds": {"code": count, "prose": count}, "passes": passes}  # noqa: E731
+    return {"own": {"same_top": 0.9644, "overlap": 0.9701}, "routes": [
+        {"kind": "mix", "name": "replay 1", "sizes": {"1": 10, "2": 20, "16": 70}, "report": report(mix)},
+        {"kind": "plain", "name": "plain steps", "sizes": {}, "report": report(False)},
+        {"kind": "prompt", "name": "prompt pass", "sizes": {}, "report": report(prompt)},
+    ]}
+
+
+def limits(width):
+    return {name: dict.fromkeys(versus_report.SHORT, value) for name, value in (("half_width_tok_s", width), ("smallest_lead_tok_s", 4))}
+
+
+def decision(block, wide=(), width=2.0):
+    return {"block": block, "half_widths_tok_s": dict.fromkeys(versus_report.SHORT, width), "wide": list(wide)}
+
+
+def judge(rows, own=None, growth=0, record=None, extended=(decision(1),)):
+    return versus_report.reduce(rows, own or processes(rows, growth), PLAN, record, BETS, extended)
+
+
+class Statistics(unittest.TestCase):
+    def test_the_interval_is_that_of_the_baseline(self):
+        # L code of issue #42: medians 111.5, 112.8, 110.5 and 112.2 give 110.2 to 113.3.
+        low, high = versus_report.interval([[111.5], [112.8], [110.5], [112.2]])
+        self.assertAlmostEqual(low, 110.2, delta=0.05)
+        self.assertAlmostEqual(high, 113.3, delta=0.05)
+
+    def test_equal_engines_show_no_difference(self):
+        """Two engines with the same rates and drifting processes are told apart in few sessions."""
+        random, called = np.random.default_rng(3), 0
+        with mock.patch.object(versus_report, "DRAWS", 1000):
+            for _ in range(100):
+                groups = [[list(100 + random.normal(0, 1) + random.normal(0, 3, 16)) for _ in range(4)] for _ in range(2)]
+                called += versus_report.verdict(versus_report.difference(*groups), 1) != "no difference shown"
+        self.assertLessEqual(called, 5)
+
+    def test_equal_neighbors_show_no_difference(self):
+        """The same with a trend and a drift from pair to pair, and the interval of the pairs."""
+        random, called = np.random.default_rng(4), 0
+        with mock.patch.object(versus_report, "DRAWS", 1000):
+            for _ in range(100):
+                drift = random.normal(0, 3, 8) - np.arange(8)
+                groups = [[list(100 + shift + random.normal(0, 1) + random.normal(0, 3, 8)) for shift in drift] for _ in range(2)]
+                called += versus_report.verdict(versus_report.difference(*groups, paired=True), 1) != "no difference shown"
+        self.assertLessEqual(called, 5)
+
+    def test_a_clear_difference_is_named_for_the_right_engine(self):
+        fast, slow = ([[rate + process + shift for shift in range(5)] for process in range(4)] for rate in (120, 100))
+        self.assertEqual(versus_report.verdict(versus_report.difference(fast, slow), 1), "LWIE higher")
+        self.assertEqual(versus_report.verdict(versus_report.difference(slow, fast), 1), "LWIE lower")
+        self.assertEqual(versus_report.verdict(versus_report.difference(slow, fast), -1), "LWIE faster")
+
+    def test_neighbors_are_paired_and_other_sessions_are_not(self):
+        """A drift that moves both processes of a pair leaves the interval of the pairs narrow."""
+        rows = {engine: {f"main-{engine}-{number}{'~2' if number == 3 else ''}": [100 + lead - 5 * number + shift for shift in range(-2, 3)] for number in range(1, 5)} for engine, lead in (("lwie", 3), ("splash", 0))}
+        change = versus_report.contrast(rows["lwie"], rows["splash"])
+        self.assertTrue(change["paired"])
+        self.assertEqual(versus_report.verdict(change, 1), "LWIE higher")
+        other = {f"main-{number}": group for number, group in enumerate(rows["splash"].values())}
+        change = versus_report.contrast(rows["lwie"], other)
+        self.assertFalse(change["paired"])
+        self.assertEqual(versus_report.verdict(change, 1), "no difference shown")
+
+    def test_one_process_decides_nothing(self):
+        self.assertIsNone(versus_report.difference([[1.0, 2.0]], [[3.0], [4.0]]))
+        self.assertIsNone(versus_report.interval([[1.0, 2.0]]))
+
+
+class Records(unittest.TestCase):
+    def test_all_cycles_count_in_both_engines(self):
+        for engine in ("splash", "lwie"):
+            row = versus_report.facts(visit(engine, "p"))
+            self.assertEqual(row["cycles"], 512)
+            self.assertAlmostEqual(row["tokens_per_cycle"], 1023 / 512)
+            self.assertAlmostEqual(row["ms_per_cycle"], 1023 / 512 / 100 * 1e3)
+
+    def test_swap_is_read_in_bytes(self):
+        self.assertEqual(versus_report.swap_bytes("total = 2048.00M  used = 1.50M  free = 1.00M"), 3 << 19)
+        self.assertEqual(versus_report.swap_bytes("used = 2.00G"), 2 << 30)
+        self.assertIsNone(versus_report.swap_bytes(""))
+
+    def test_a_short_reply_counts_and_a_cached_one_does_not(self):
+        short = versus_report.facts(visit("lwie", "p", usage={"completion_tokens": 900}, problems=["900 output tokens"]))
+        self.assertEqual((short["short"], short["left_out"]), (True, ""))
+        self.assertEqual(versus_report.facts(visit("lwie", "p", problems=["cached prompt tokens"]))["left_out"], "cached prompt tokens")
+
+    def test_reasoning_is_found_where_each_engine_puts_it(self):
+        self.assertFalse(versus_report.facts(visit("splash", "p", reasoning=""))["reasoning"])
+        self.assertFalse(versus_report.facts(visit("lwie", "p", text="</think>\n\nHi"))["reasoning"])
+        self.assertTrue(versus_report.facts(visit("lwie", "p", text="Cut before its end"))["reasoning"])
+
+
+@mock.patch.object(versus_report, "DRAWS", 1000)
+class Acceptance(unittest.TestCase):
+    def test_a_faster_engine_passes(self):
+        found = judge(session({"splash": 100, "lwie": 110}) + deep({"splash": 100, "lwie": 90}), record=fidelity())
+        self.assertEqual([mark for mark, _ in found["goals"].values()], [True, True, True])
+        self.assertTrue(found["result"])
+        text = versus_report.write(found, "T")
+        self.assertIn("passes the acceptance", text)
+        self.assertIn("`code-32k`, generation rate: **LWIE is slower**", text)
+        close = judge(session({"splash": 100, "lwie": 110}) + deep({"splash": 100, "lwie": 99.9}))
+        self.assertIn("generation rate: LWIE's median is worse, and the visits show no difference", versus_report.write(close, "T"))
+
+    def test_a_slower_engine_fails(self):
+        found = judge(session({"splash": 110, "lwie": 100}))
+        self.assertIs(found["goals"]["Speed"][0], False)
+        self.assertIn("The version fails", versus_report.write(found, "T"))
+
+    def test_a_gain_inside_the_noise_fails(self):
+        found = judge(session({"splash": 100.0, "lwie": 100.3}, spread=6))
+        self.assertIs(found["goals"]["Speed"][0], False)
+        text = versus_report.write(found, "T")
+        self.assertIn("no difference shown", text)
+        self.assertIn("6 on `code-new`", text.partition("## ")[0])
+
+    def test_too_few_visits_decide_nothing(self):
+        self.assertIsNone(judge(session({"splash": 100, "lwie": 120}, visits=4))["goals"]["Speed"][0])
+        self.assertIsNone(judge([])["result"])
+        self.assertIn("Not measured.", versus_report.write(judge([]), "T"))
+
+    def test_an_added_block_that_is_missing_leaves_the_speed_open(self):
+        rows = session({"splash": 100, "lwie": 120})
+        self.assertTrue(judge(rows)["goals"]["Speed"][0])
+        self.assertIsNone(judge(rows, extended=())["goals"]["Speed"][0])
+        found = judge(rows, extended=[decision(1, ["code-new"], 5.0)])
+        self.assertIsNone(found["goals"]["Speed"][0])
+        self.assertIn("`code-new`: 64 of 96 visits in one engine", found["goals"]["Speed"][1])
+
+    def test_the_width_says_nothing_about_who_is_ahead(self):
+        rows = session({"splash": 100, "lwie": 110}, spread=3)
+        moved = [row | {"tok_s": row["tok_s"] - 40} if row["engine"] == "lwie" else row for row in rows]
+        for prompt, width in versus_report.half_widths(rows).items():
+            self.assertAlmostEqual(width, versus_report.half_widths(moved)[prompt])
+        self.assertEqual(versus.wide({"code": 4.0, "code-new": 4.1, "prose": None}, dict.fromkeys(versus_report.SHORT, 4.0)), ["code-new"])
+
+    def test_memory_needs_every_length_and_level_swap(self):
+        rows = session({"splash": 100, "lwie": 110})
+        self.assertIsNone(judge(rows)["goals"]["Memory"][0])
+        rows += deep({"splash": 100, "lwie": 100})
+        self.assertTrue(judge(rows)["goals"]["Memory"][0])
+        self.assertIs(judge(rows, growth=1)["goals"]["Memory"][0], False)
+        high = copy.deepcopy(rows)
+        high[-1]["peak_footprint_bytes"] = PLAN["memory_ceiling_bytes"]
+        self.assertIs(judge(high)["goals"]["Memory"][0], False)
+
+    def test_fidelity_needs_both_routes(self):
+        self.assertTrue(versus_report.faithful(fidelity())[0])
+        self.assertIs(versus_report.faithful(fidelity(prompt=False))[0], False)
+        self.assertIsNone(versus_report.faithful(None)[0])
+        self.assertIsNone(versus_report.faithful({"routes": fidelity()["routes"][:2]})[0])
+
+    def test_every_bet_has_a_row_and_no_estimate_becomes_a_result(self):
+        text = versus_report.bets_table(BETS)
+        self.assertEqual(len(text), len(BETS) + 2)
+        for bet, line in zip(BETS, text[2:]):
+            self.assertEqual("not measured" in line, bet["measured"] is None)
+            if bet["measured"]:
+                self.assertLessEqual({"result", "runs", "spread", "evidence"}, set(bet["measured"]))
+
+
+class Fidelity(unittest.TestCase):
+    TEXTS = [{"name": "g-code", "kind": "code", "prompt": 2, "reply": 4}, {"name": "g-prose", "kind": "prose", "prompt": 2, "reply": 4}]
+
+    def test_replays_take_each_process_in_turn(self):
+        visits = [visit("lwie", process, "L", prompt, number=number) for process in ("a", "b") for number in range(2) for prompt in ("code", "prose")]
+        taken = [[(index, own["process"], own["round"]) for index, own in chosen] for chosen in versus.replays(visits, self.TEXTS, 3)]
+        self.assertEqual(taken, [[(0, "a", 0), (1, "a", 0)], [(0, "b", 0), (1, "b", 0)], [(0, "a", 1), (1, "a", 1)]])
+        with self.assertRaises(versus.Refused):
+            versus.replays(visits, self.TEXTS, 5)
+
+    def test_the_command_goes_from_visits_to_the_comparison(self):
+        """A program that copies the reference agrees with it, and one that changes a row is seen."""
+        with tempfile.TemporaryDirectory() as folder:
+            out, reference = Path(folder) / "out", Path(folder) / "reference"
+            out.mkdir()
+            rows = np.random.default_rng(0).normal(size=(4, 32)).astype("<f4")
+            for text in self.TEXTS:
+                own = reference / text["name"]
+                own.mkdir(parents=True)
+                (own / "sequences.txt").write_text(f"{len(text['name'])} 2 3 4 5 6\n")
+                (own / "records.txt").write_text("".join(f"0 {prefix}\n" for prefix in range(2, 6)))
+                rows.tofile(own / "logits.f32")
+            (reference / "texts.json").write_text(json.dumps(self.TEXTS))
+            (out / "processes.jsonl").write_text("".join(json.dumps({"process": "a", "event": event}) + "\n" for event in ("start", "end")))
+            (out / "visits.jsonl").write_text("".join(json.dumps(visit("lwie", process, "L", prompt)) + "\n" for process in ("unfinished", "a") for prompt in ("code", "prose")))
+            program = stub_engines.script(Path(folder) / "plain_step", f"""#!/usr/bin/env python3
+import json, pathlib, shutil, sys
+model, mode, sequences, dump = sys.argv[1:5]
+dump = pathlib.Path(dump)
+dump.mkdir()
+rows = pathlib.Path({str(reference)!r}, "g-code", "logits.f32").read_bytes()
+shutil.copy(sequences, dump / "sequences.txt")
+(dump / "records.txt").write_text("".join(f"{{text}} {{prefix}}\\n" for text in range(2) for prefix in range(2, 6)))
+(dump / "logits.f32").write_bytes(2 * (rows[::-1] if "--chunks" in sys.argv else rows))
+if "--passes" in sys.argv:
+    replies = [json.loads(line) for line in open(sys.argv[sys.argv.index("--passes") + 1])]
+    assert [reply["prompt"] for reply in replies] == [0, 1] and replies[0]["passes"][0]["parents"] == [-1, 0, 0]
+    assert len(open(sys.argv[sys.argv.index("--choices") + 1]).readlines()) == 8
+assert sys.argv[sys.argv.index("--prompts") + 1] == "2,2"
+print("0 passes ran twice\\nrows of the pass\\tscored positions\\n1\\t3\\n4\\t5\\nrows\\ttext")
+""")
+            own = ROOT / "results/qwen4-splash-baseline/reference/own.json"
+            compare = versus.protocol.compare
+            with mock.patch.object(versus.protocol, "compare", side_effect=lambda *given, **more: compare(*given, positions=8, **more)):
+                code = versus.main(["fidelity", str(out), "--reference", str(reference), "--own", str(own), "--program", str(program), "--model", "m", "--replays", "1", "--reserve", "0"])
+            self.assertEqual(code, 1)
+            record = json.loads((out / "fidelity.json").read_text())
+            self.assertEqual([(route["kind"], route["report"]["passes"]) for route in record["routes"]], [("mix", True), ("plain", True), ("prompt", False)])
+            self.assertEqual(record["routes"][0]["sizes"], {"1": 3, "4": 5})
+            self.assertEqual({source["process"] for source in record["routes"][0]["visits"]}, {"a"})
+            self.assertFalse((out / "fidelity/dump").exists())
+            self.assertIs(versus_report.faithful(record)[0], False)
+
+
+class Checks(unittest.TestCase):
+    def pair(self, **other):
+        return [visit("lwie", "p", number=1), visit("lwie", "p", number=2, **other)]
+
+    def test_two_replies_of_one_prompt_are_independent(self):
+        self.assertEqual(versus.independent("lwie", self.pair()), [])
+
+    def test_what_makes_them_dependent_is_named(self):
+        cases = [
+            ({"text": "1"}, "same text"), ({"result": {"seed": 1, "passes": [1]}}, "the seed 1"), ({"result": {"passes": [1]}}, "no seed"),
+            ({"result": {"seed": 9}}, "passes"), ({"problems": ["cached prompt tokens"]}, "cached"), ({"request_body": '{"seed": 1}'}, "carries a seed"),
+        ]
+        for change, words in cases:
+            self.assertIn(words, "; ".join(versus.independent("lwie", self.pair(**change))))
+
+    def test_little_disk_refuses(self):
+        with mock.patch.object(versus.shutil, "disk_usage", return_value=mock.Mock(free=15 << 30)), self.assertRaises(versus.Refused):
+            versus.clear(PLAN, Path("."), [])
+
+    def test_the_log_names_the_slots(self):
+        self.assertEqual(versus.slots_in("1 of 2 chunks hold 6,614 slots.\nresident 5637 slots"), {6614, 5637})
+
+    def test_the_plan_alternates_and_has_the_visits_of_the_ticket(self):
+        for stage, wanted in (("main", 64), ("depth", 3)):
+            own = PLAN["stages"][stage]
+            for engine in ("splash", "lwie"):
+                self.assertEqual(own["processes"].count(engine) * own["rounds"], wanted)
+        for stage in PLAN["stages"].values():  # Processes with one number are neighbors
+            order = stage["processes"]
+            self.assertTrue(all(len(set(order[place:place + 2])) == 2 for place in range(0, len(order), 2)))
+        for block in PLAN["extension"]["blocks"]:
+            self.assertTrue(all(len(set(block[place:place + 2])) == 2 for place in range(0, len(block), 2)))
+        places = [sum(place for place, engine in enumerate(PLAN["stages"]["main"]["processes"]) if engine == own) for own in ("splash", "lwie")]
+        self.assertEqual(*places)
+
+
+class Runs(unittest.TestCase):
+    """The runner against stand-ins that listen on real sockets."""
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.out = Path(folder.name) / "run"
+
+    def rows(self, name):
+        return versus.lines(self.out / name)
+
+    def test_both_engines_run_in_turn_and_the_report_comes_out_whole(self):
+        rates = {"splash": 4000, "lwie": 1000}
+        self.assertEqual(stub_engines.run(self.out, SMALL, PROMPTS, rates), 0)
+        ends = [row for row in self.rows("processes.jsonl") if row["event"] == "end"]
+        self.assertEqual([row["engine"] for row in ends], ["splash", "lwie", "lwie", "splash", "splash", "lwie"])
+        self.assertEqual([row["checked"] for row in ends], [[], [], None, None, None, None])
+        visits = self.rows("visits.jsonl")
+        # Two checks for each engine, a warm-up for each process, and the plan.
+        self.assertEqual(len(visits), 4 + 6 + 4 * 4 + 2)
+        self.assertTrue(all("seed" not in json.loads(row["request_body"]) for row in visits))
+        self.assertTrue(all(row["result"]["seed"] for row in visits if row["engine"] == "lwie"))
+        # A second call finds everything done.
+        self.assertEqual(stub_engines.run(self.out, SMALL, PROMPTS, rates), 0)
+        self.assertEqual(len(self.rows("visits.jsonl")), len(visits))
+        to = self.out.parent / "report"
+        plan = self.out / "plan.json"
+        code = versus.main(["report", str(self.out), "--plan", str(plan), "--bets", str(FOLDER / "bets.json"), "--to", str(to)])
+        self.assertEqual(code, 1)  # The stand-in for LWIE is the slower one
+        text = (to / "README.md").read_text()
+        self.assertIn("| depth-lwie-1 | LWIE |", text)
+        self.assertIn("| 8265 |", text)
+        self.assertEqual(len((to / "visits.tsv").read_text().splitlines()), len(visits) + 1)
+
+    def test_a_wide_interval_gets_blocks_up_to_the_limit(self):
+        rates = {"splash": 4000, "lwie": 1000}
+        rule = limits(0) | {"blocks": [["splash", "lwie", "lwie", "splash"], ["lwie", "splash", "splash", "lwie"]]}
+        plan = SMALL | {"extension": rule, "stages": {"main": SMALL["stages"]["main"]}}
+        self.assertEqual(stub_engines.run(self.out, plan, PROMPTS, rates), 0)
+        ends = [row["process"] for row in self.rows("processes.jsonl") if row["event"] == "end"]
+        self.assertEqual(ends[4:], ["extra1-splash-1", "extra1-lwie-1", "extra1-lwie-2", "extra1-splash-2", "extra2-lwie-1", "extra2-splash-1", "extra2-splash-2", "extra2-lwie-2"])
+        self.assertEqual([row["wide"] for row in self.rows("extension.jsonl")], [["code"], ["code"]])
+        count = len(self.rows("visits.jsonl"))
+        self.assertEqual(stub_engines.run(self.out, plan, PROMPTS, rates), 0)
+        self.assertEqual((len(self.rows("visits.jsonl")), len(self.rows("extension.jsonl"))), (count, 2))
+        rows, own = versus_report.read(self.out)
+        found = versus_report.reduce(rows, own, plan, None, BETS, versus_report.extension(self.out))
+        self.assertEqual(found["main"]["L", "code"]["tok_s"]["lwie"]["visits"], 12)
+        self.assertEqual(found["main"]["G", "code"]["tok_s"]["lwie"]["visits"], 4)
+        self.assertIn("**It is still too wide at the limit**", versus_report.write(found, "T"))
+
+    def test_a_narrow_interval_adds_nothing(self):
+        plan = SMALL | {"extension": limits(1e9) | {"blocks": [["splash", "lwie"]]}, "stages": {"main": SMALL["stages"]["main"]}}
+        self.assertEqual(stub_engines.run(self.out, plan, PROMPTS, {"splash": 4000, "lwie": 1000}), 0)
+        self.assertEqual([row["wide"] for row in self.rows("extension.jsonl")], [[]])
+        self.assertEqual(sum(row["event"] == "end" for row in self.rows("processes.jsonl")), 4)
+
+    def test_a_smaller_store_of_splash_stops_the_run(self):
+        self.assertEqual(stub_engines.run(self.out, SMALL, PROMPTS, {"splash": 4000, "lwie": 1000}, STUB_SLOTS="5637"), 2)
+        self.assertIn("5637", self.rows("processes.jsonl")[-1]["reason"])
+        self.assertEqual(self.rows("visits.jsonl"), [])
+
+    def test_a_fixed_seed_stops_the_run_and_a_new_call_continues_it(self):
+        rates = {"splash": 4000, "lwie": 1000}
+        self.assertEqual(stub_engines.run(self.out, SMALL, PROMPTS, rates, STUB_SEED="fixed"), 2)
+        self.assertEqual([row["event"] for row in self.rows("processes.jsonl")], ["start", "end", "start", "failed"])
+        self.assertEqual(stub_engines.run(self.out, SMALL, PROMPTS, rates), 0)
+        rows, own = versus_report.read(self.out)
+        self.assertIn("main-lwie-1~2", {row["process"] for row in own})
+        self.assertEqual({row["left_out"] for row in rows if row["process"] == "main-lwie-1"}, {"unfinished process"})
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -22,6 +22,8 @@ pub struct Sampling {
     /// Someone chose the seed, so the same request has to give the same reply. Without
     /// that the engine may follow its own timings.
     pub repeatable: bool,
+    /// Adds every pass of the reply to the result, for a replay over another text.
+    pub passes: bool,
 }
 
 impl Sampling {
@@ -62,6 +64,7 @@ impl Sampling {
                 _ => count("seed")?,
             },
             repeatable: request["seeded"] == true,
+            passes: request["details"] == true,
         })
     }
 }

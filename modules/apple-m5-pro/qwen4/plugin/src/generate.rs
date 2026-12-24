@@ -71,7 +71,7 @@ mod device {
     use compute::output::{sampler, MOST_KEPT};
     use compute::prompt::Options;
     use compute::speculation::conversation::{Conversation, Prompt};
-    use compute::speculation::{DFlash, Draws, Guesser, Joined, Nothing, Seeded};
+    use compute::speculation::{DFlash, Draws, Guesser, Joined, Nothing, Pass, Recorded, Seeded};
     use lwie_module_api::Result;
     use serde_json::{json, Value};
     use std::{io, time::Instant};
@@ -216,6 +216,7 @@ mod device {
         let first = odds[draws.pick(&weights)].id;
         let session = conversation.session().expect("the prompt left it");
         let joined = Joined::new(&device, engine, session, guesser, settings)?;
+        let joined = Recorded::new(joined, sampling.passes);
         let (joined, text, counts) = reply(
             joined,
             prompt.tokens,
@@ -225,17 +226,24 @@ mod device {
             draws,
             deliver,
         )?;
+        let passes = joined
+            .passes
+            .as_ref()
+            .map(|passes| passes.iter().map(Pass::json).collect::<Value>());
         drop(joined);
         conversation.end(text);
         let ms = |time: std::time::Duration| time.as_secs_f64() * 1e3;
         let now = engine.counters();
-        Ok(
+        let mut result =
             json!({"cached_tokens":read.reused,"speculation":report(&counts),
             "session_ms":ms(read.before),"prompt_ms":ms(reading),
             "experts":{"slots":engine.slots(),"routed":now.routed - used.routed,
                 "read":now.read - used.read,"read_bytes":now.bytes - used.bytes,
-                "waits":now.waits - used.waits}}),
-        )
+                "waits":now.waits - used.waits}});
+        if let Some(passes) = passes {
+            result["passes"] = passes;
+        }
+        Ok(result)
     }
 }
 

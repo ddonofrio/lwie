@@ -6,13 +6,13 @@ use lwie_qwen4_metal::metal::{footprint, Device};
 use lwie_qwen4_metal::model::Model;
 use lwie_qwen4_metal::output::sampler::Settings;
 use lwie_qwen4_metal::speculation::{
-    read_prompt, Costs, Counts, DFlash, Draws, Engine as Cycle, Generation, Guesser, Guesses, Joined, Nothing, Reply, Seeded,
-    Shape, Share, Spent, ROWS, SIZES,
+    read_prompt, Costs, Counts, DFlash, Draws, Generation, Guesser, Joined, Nothing, Pass, Recorded, Reply, Seeded, Shape, Spent, ROWS,
+    SIZES,
 };
 use lwie_qwen4_metal::{gguf, prompt, qwen4};
 use serde_json::{json, Value};
 use std::hash::{BuildHasher, Hasher, RandomState};
-use std::{error::Error, fs, io, path::Path, time::Instant};
+use std::{error::Error, fs, path::Path, time::Instant};
 
 type Outcome<T> = Result<T, Box<dyn Error>>;
 
@@ -81,76 +81,6 @@ impl Options {
             place += if ["--check", "--registers"].contains(&name.as_str()) { 1 } else { 2 };
         }
         Ok(())
-    }
-}
-
-/// A pass that the loop chose. `plain_step score` can replay it over another text.
-struct Pass {
-    /// For each row the one it follows, or -1 for the first.
-    parents: Vec<i64>,
-    /// The rows whose tokens joined the text.
-    kept: Vec<usize>,
-    missing: u64,
-    /// The rows that the pass was encoded for.
-    size: usize,
-    /// The whole cycle, from the start of its draft to the start of the next one.
-    milliseconds: f64,
-}
-
-/// An engine of the loop that notes its passes.
-struct Recorded<E> {
-    engine: E,
-    size: usize,
-    began: Instant,
-    passes: Vec<Pass>,
-}
-
-impl<E: Cycle> Recorded<E> {
-    /// Ends a cycle.
-    fn note(&mut self, kept: &[usize]) {
-        let now = Instant::now();
-        if let Some(pass) = self.passes.last_mut() {
-            pass.kept = kept.to_vec();
-            pass.milliseconds = (now - self.began).as_secs_f64() * 1e3;
-        }
-        self.began = now;
-    }
-}
-
-impl<E: Cycle> Cycle for Recorded<E> {
-    fn draft(&mut self, text: &[u32], kept: &[usize]) -> io::Result<()> {
-        self.note(kept);
-        self.engine.draft(text, kept)
-    }
-
-    fn prepare(&mut self, size: usize) -> io::Result<()> {
-        self.size = size;
-        self.engine.prepare(size)
-    }
-
-    fn guesses(&mut self) -> io::Result<Guesses> {
-        self.engine.guesses()
-    }
-
-    fn verify(&mut self, tokens: &[u32], parents: &[Option<usize>]) -> io::Result<()> {
-        let parents_or_first = parents.iter().map(|parent| parent.map_or(-1, |row| row as i64)).collect();
-        self.passes.push(Pass { parents: parents_or_first, kept: Vec::new(), missing: 0, size: self.size, milliseconds: 0.0 });
-        self.engine.verify(tokens, parents)
-    }
-
-    fn finish(&mut self) -> io::Result<u64> {
-        let missing = self.engine.finish()?;
-        self.passes.last_mut().expect("a pass was started").missing = missing;
-        Ok(missing)
-    }
-
-    fn odds(&mut self, row: usize) -> io::Result<Vec<Share>> {
-        self.engine.odds(row)
-    }
-
-    fn settle(&mut self, kept: &[usize]) -> io::Result<()> {
-        self.note(kept);
-        self.engine.settle(kept)
     }
 }
 
@@ -310,12 +240,12 @@ fn reply(
         shape, costs: setting.costs, repeatable: arm.repeatable, tokens: setting.count - 1, stops: setting.stops.clone(),
     };
     let joined = Joined::new(device, engine, &mut session, guesser, setting.sampler)?;
-    let joined = Recorded { engine: joined, size: 0, began: Instant::now(), passes: Vec::with_capacity(setting.count) };
+    let joined = Recorded::new(joined, true);
     let mut generation = Generation::start(joined, [prompt, &[first]].concat(), asked, draws)?;
     while generation.next_tokens()?.is_some() {}
     let seconds = start.elapsed().as_secs_f64();
     let (Recorded { engine: joined, passes, .. }, text, counts) = generation.end()?;
-    Ok(Done { text, counts, spent: joined.spent(), passes, prompt: prompted, seconds })
+    Ok(Done { text, counts, spent: joined.spent(), passes: passes.unwrap_or_default(), prompt: prompted, seconds })
 }
 
 /// The reply beside plain steps that read it. `differing` has the positions where they
