@@ -27,7 +27,7 @@
 - Tests: [every draw of small models](../../modules/apple-m5-pro/qwen4/compute/tests/speculation.rs)
 - Device: [the join with the engine and the draft](../../modules/apple-m5-pro/qwen4/compute/src/speculation/device.rs), [its test](../../modules/apple-m5-pro/qwen4/compute/tests/speculation_device.rs) and [the program that measures](../../modules/apple-m5-pro/qwen4/compute/examples/speculate/main.rs)
 - [The note on the loop](../../modules/apple-m5-pro/qwen4/speculation.md)
-- **Missing.** Every run on a device.
+- **Missing.** The comparisons, and Splash beside LWIE.
 
 ## History
 
@@ -38,6 +38,10 @@
 - 2026-12-24 · The device test ran in the Linux emulator and showed that passes of several rows do not have the bits of plain steps even with `--registers`. Without the products of the recurrent state, every captured row of passes of 1 to 9 rows had equal bits, so the order of the sums in that step is the only cause. After the first block the error is about 2e-7 of the largest value, and it grew to 1e-3 to 8e-3 at some tokens, where it can swap two experts. The strict check now allows for that, with a control. The test passes in the emulator.
 - 2026-12-24 · Took the [profile of the cycle](../../modules/apple-m5-pro/qwen4/cycle-profile.md) of issue #128 into the loop. An arm without `p` runs without it. The device test passes in the emulator with it, with the final expert step and with the attention of several rows in the matrix units.
 
+- 2026-12-24 · First run on the Mac mini, at b67ee5a5, with 8,866 slots, 18.54 GB at most and swap flat. Launch sampling, 1,024 tokens, two visits a prompt in ABBA: `1x4` gives 128.2, 139.0, 104.8 and 116.1 tokens/s on code, code-new, prose and prose-new, and `1x4r` 136.0, 146.6, 106.1 and 112.8. Splash's 112.2, 113.1, 101.7 and 104.3 are from another session, so this is no comparison yet. Median cycles take 15.2, 17.3, 19.8, 21.2 and 25.5 ms for 1, 2, 3, 4 and 8 rows.
+- 2026-12-24 · Strict check on the same commit: 124 of 4,092 tokens differ from plain steps, and 99 of the control. The limit fixed before the run, twice the largest shift, came out at 7.7 to 13.0 and none passes it. It is so wide that it proves nothing. What speaks for the loop: the first token of a pass differs in 44 of 1,490 cases (3.0%) and the later ones in 80 of 2,602 (3.1%), so the rows of a tree add no error of their own. Half of the gaps are below 0.26 and five of them above 2. The control now records its gaps too, and the next run compares the two.
+- 2026-12-24 · The device test failed first on the Mac and passes at 08d10a2c. It counted right guesses over the whole reply, and the reply of the small model left the text of the plain steps after 49 of 59 tokens, at two tokens that are nearly tied.
+
 ## Plan of the runs, fixed before the first
 
 All runs use the prompts of issue #42 (49, 38, 42 and 43 tokens), 1,024 tokens, the stop tokens 248044 and 248046, and no read-ahead.
@@ -47,7 +51,7 @@ All runs use the prompts of issue #42 (49, 38, 42 and 43 tokens), 1,024 tokens, 
 3. Launch sampling, visits in ABBA: `1x4`, `1x2`, `1x1`, `0.95x4`, `0.9x4`, `1x4r`, `1x4z` and `1x4x8` in one process, then processes with the plan's slots, 6,614, and 587 fewer than the plan's. `--image-reserve 0` joins them only if the plan stops below its limit of 8,866 slots, the most that held on the Mac mini, because otherwise the store does not grow.
 4. Fidelity over the real mix. The passes that the code and prose visits recorded are replayed over the reference texts of issue #43 with `plain_step score --passes`, and `fidelity.py compare --own` has to pass. The report has the plain figures and the share of positions at each size of pass.
 5. Each pass has its rows and the time of its cycle, so the time of a cycle by size goes to the replay of issue #121, which chooses the rows again with it. A floor fixed at 0.3 (`--row 1 --rate 0.3` with `1x4r`) runs once, because the replay puts it 0.3% to 1.0% ahead.
-6. `Costs` already has the table of the verify pass. By the replay (64 repeats, modeled), it gives 1.2% more speed than the line when sampling (0.6% to 1.8%) and 1.9% at temperature 0 (0.5% to 3.3%). A limit of 8 rows changes nothing with it. One run with `--row 0.86` checks the gain on the Mac. After the first runs, `Costs` takes the rate of LWIE's own cycles, and `1x4r` runs again beside `1x4`. If the fixed floor still loses speed, look for better start values, by the kind of text or by the size of the pass. They cannot come from earlier requests, because a seed has to repeat a reply in a fresh process too.
+6. `Costs` already has the table of the verify pass. By the replay (64 repeats, modeled), it gives 1.2% more speed than the line when sampling (0.6% to 1.8%) and 1.9% at temperature 0 (0.5% to 3.3%). A limit of 8 rows changes nothing with it. One run with `--row 0.86` checks the gain on the Mac. By the same replay (128 repeats, modeled), a rate that stays at 0.11 takes 0.5% and 0.4% less time per token than the learned one when sampling, without and with misses, and 0.9% less and 0.2% more at temperature 0. The learned rate settles near 0.123 and 0.137, above the best one, so the loop now uses 0.9 of it. `1x4r` may still beat `1x4`. If it does on the Mac, every request keeps the first rate. After the first runs, `Costs` takes the rate that is best on the Mac, and `1x4r` runs again beside `1x4`. If the fixed floor still loses speed, look for better start values, by the kind of text or by the size of the pass. They cannot come from earlier requests, because a seed has to repeat a reply in a fresh process too. Last comes `1x4s` beside `1x4`, for the flatter odds of the draft (issue #140, modeled 0.8%). The runs may not tell so small a gain from chance.
 7. Splash through its client, in processes that alternate with LWIE's. LWIE has no server in this branch, so its rate comes from the program, with the same definition: tokens after the first over the time after the first. The comparison with one client for both is that of issue #95.
 
 The record gives tokens and rows per cycle for one, two and four children side by side.
@@ -56,4 +60,4 @@ An arm wins when it is faster on the median of the four prompts and slower on no
 
 ## Next step
 
-Run the device test, then the program on the Mac mini. The verify pass of issue #88 gives the cost of a row and of each size of pass, and until then the start values are Splash's. Read-ahead stays off in these figures, because it is the question of issue 107. The check of PR 105 with 587 slots fewer joins the comparisons. One more compares `repeatable` with the free choice of rows.
+Run the strict check again with the gaps of the control, then the comparisons. Read-ahead stays off in these figures, because it is the question of issue 107. The check of PR 105 with 587 slots fewer joins the comparisons. One more compares `repeatable` with the free choice of rows.

@@ -16,6 +16,12 @@
 
 Tests on every machine cover the choices. Tests on Apple silicon compare both halves with the formulas in f64, and kernels without the norm have to fail. The sources ran as C++ with stand-ins for Metal in both units, over passes of 1 to 16 rows and with groups of 2 to 32 SIMD groups.
 
+On the Mac mini the device tests and the stage check pass. [The journal](../investigations/qwen4-32.md) names the cause of each check that failed at first, against sums in f64.
+
+## Result
+
+Computing the scales once is faster from two rows on. Two dispatches for a mix do not beat Splash's three, which also add the output of the block before.
+
 ## Open work
 
-The device check and every measurement on the Mac mini.
+The timing of the third form, `Norm::Given`, and the change of the last products if a form with that add wins.

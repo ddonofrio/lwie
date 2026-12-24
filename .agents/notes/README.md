@@ -102,6 +102,7 @@ Add the note and its index entry with the change. Preserve previous decisions an
 - [Measure the layouts and kernels of Qwen4's expert pass, time them beside SSD reads and Splash's kernels, and choose one that runs both products in one dispatch](2026-12-24-qwen4-expert-pass.md)
 - [Add the replay of Qwen4 expert routes, with Splash's own recycler as the control](2026-12-24-qwen4-routing.md)
 - [Bound the rows of the Qwen4 head offline, with tests against full scoring, and record how Splash selects tokens](2026-12-24-qwen4-head-bounds.md)
+- [Check the cost of the sampler in the Splash baseline, correct its per-cycle figures, and tie its expert store to free disk](2026-12-24-splash-sampler-check.md)
 - [Freeze the fidelity reference for Qwen4 and make its pass mark relative to Splash](2026-12-24-qwen4-fidelity-reference.md)
 - [Record where a cycle of Qwen4 spends its time](2026-12-24-qwen4-cycle-profile.md)
 - [Choose and test the guesses of the Qwen4 draft, and join them to the engine](2026-12-24-qwen4-speculation.md)
