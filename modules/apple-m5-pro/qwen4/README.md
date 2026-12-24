@@ -7,7 +7,7 @@ This module is in development. The SDK can reach its engine, which **no device h
 - [Compute library](compute/README.md) · Reader, binder, memory plan, device layer, scalar decoders and the [scalar reference](compute/REFERENCE.md) of the trunk and the prediction block
 - [The plain step](plain-step.md) · How one token goes through the whole model
 - [The verify pass](verify-pass.md) · How a pass checks a tree of guesses and commits the ones that stay
-- [Attention](attention.md) · How keys and values are stored, and the kernels of the ten attention blocks. Not timed yet
+- [Attention](attention.md) · How keys and values are stored, and the kernels of the ten attention blocks, with their times
 - [The recurrent step](recurrent-step.md) · How the rows of a tree share one read of the recurrent state
 - [Expert routing](routing.md) · How widely the experts are used, and what a store with fewer slots than experts reads
 - [The expert store](expert-store.md) · How the engine holds the experts in memory and reads a missing one
@@ -17,6 +17,7 @@ This module is in development. The SDK can reach its engine, which **no device h
 - [The n-gram embedding](ngram.md) · Its rows on the SSD, their cache and the kernels
 - [The output head](head.md) · How Splash selects the best tokens, the head and the sampler of the engine, and the bounds under study
 - [Splash decode profile](splash-profile.md) · Where the reference engine spends a cycle on this Mac, and what is left to gain
+- [LWIE's cycle profile](cycle-profile.md) · The same for this engine, stage by stage beside Splash
 - [Native module](plugin/README.md) · Entry point for the SDK
 - [The prompt Splash feeds the model](prompt.md) · Template, reasoning, stop tokens and tokenizer, with [reference prompts](fixtures/prompts.json)
 - [The fastest way to run a routed expert](expert-pass.md) · Layouts, kernels, their times and what they cost to prepare

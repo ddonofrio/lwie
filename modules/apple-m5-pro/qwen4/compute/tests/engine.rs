@@ -195,18 +195,23 @@ mod device {
         let store = SLOTS as u64 * EXPERT_BYTES + (STAGED * STAGE_BYTES) as u64;
         // The head of this model has fewer scores, so it takes less than its part.
         let planned = state_bytes(3) + Parts::planned(0).head * u64::from(VOCABULARY) / 248_320;
-        let held = device.allocated() - weights - store - extent_bytes();
+        let held = device.buffers() - weights - store - extent_bytes();
         println!("The buffers hold {held} bytes, and the plan {planned}");
-        assert!(held <= planned && held * 20 >= planned * 19, "{held} bytes are not within 5% below {planned}");
+        // Metal rounds them up to pages and also counts the kernels. The plan has these
+        // bytes in the part of the process.
+        println!("Metal allocates {} bytes more", device.allocated() - device.buffers());
+        // Without the matrix units the attention needs 1,056,768 bytes less.
+        assert!(held <= planned && held * 10 >= planned * 9, "{held} bytes are not within 10% below {planned}");
     }
 
-    /// 11 dispatches for a recurrent block, 14 for one with attention, and 12 around them.
+    /// 12 dispatches for a recurrent block, 15 for one with attention, and 12 around them.
+    /// One or two of a block's are empty, because the route chooses the form of its passes.
     fn a_step_has_few_dispatches(engine: &mut Engine) {
         engine.form = Form::default();
         let mut session = engine.session().unwrap();
         let stepped = engine.step(&mut session, TEXT[0]).unwrap();
         if engine.experts().mechanism() == Mechanism::Spin {
-            assert_eq!(stepped.times.iter().map(|times| times.dispatches).collect::<Vec<_>>(), [3 * 11 + 14 + 12]);
+            assert_eq!(stepped.times.iter().map(|times| times.dispatches).collect::<Vec<_>>(), [3 * 12 + 15 + 12]);
         }
     }
 
@@ -238,10 +243,10 @@ mod device {
                 let times = engine.replay(&session, &mut spare, replay).unwrap();
                 (times.dispatches, times.barriers > 0)
             };
-            assert_eq!(count(whole), (59, true));
-            assert_eq!(count(Replay { waits: false, ..whole }), (59, false));
-            assert_eq!(count(Replay { passes: false, ..whole }), (59 - 2 * BLOCKS, true));
-            assert_eq!(count(Replay { rest: false, ..whole }), (2 * BLOCKS, true));
+            assert_eq!(count(whole), (63, true));
+            assert_eq!(count(Replay { waits: false, ..whole }), (63, false));
+            assert_eq!(count(Replay { passes: false, ..whole }), (63 - 3 * BLOCKS, true));
+            assert_eq!(count(Replay { rest: false, ..whole }), (3 * BLOCKS, true));
         }
     }
 

@@ -1,18 +1,10 @@
 //! Joins a request to the speculation loop of the compute library.
 
 use crate::serve::Sampling;
-use compute::speculation::{Costs, Counts, Draws, Engine, Generation, Reply, Shape, SIZES};
+use compute::speculation::{Costs, Counts, Draws, Engine, Generation, Reply, Shape};
 use compute::tokenizer::{END_OF_TEXT, IM_END};
 use serde_json::{json, Value};
 use std::io;
-
-/// Splash's figures for this model until the runs of issues #88 and #90 give LWIE's: about
-/// 0.86 ms a row, and 2.49 tokens in a cycle of 22.4 ms (`../../speculation.md`).
-const COSTS: Costs = Costs {
-    row: 0.86,
-    rate: 0.111,
-    sizes: [0.0; SIZES.len()],
-};
 
 /// Gives `first` and the tokens after it to `deliver`, up to `budget` of them or until
 /// `deliver` returns false. The prompt's last row gave `first`, and no pass has read it.
@@ -31,7 +23,7 @@ pub fn reply<E: Engine, D: Draws>(
     let mut more = deliver(first);
     let asked = Reply {
         shape: Shape::new(sampling.temperature),
-        costs: COSTS,
+        costs: Costs::MEASURED,
         repeatable: sampling.repeatable,
         tokens: if more { budget - 1 } else { 0 },
         stops: vec![END_OF_TEXT, IM_END],
@@ -50,7 +42,7 @@ pub fn reply<E: Engine, D: Draws>(
 pub fn report(counts: &Counts) -> Value {
     json!({"cycles":counts.cycles,"tokens":counts.tokens,"rows":counts.rows,"pass_rows":counts.pass_rows,
         "kept":counts.kept,"missing_experts":counts.missing_experts,"milliseconds":counts.milliseconds,
-        "start_costs":{"row_ms":COSTS.row,"tokens_per_ms":COSTS.rate}})
+        "start_costs":{"pass_ms":Costs::MEASURED.pass,"tokens_per_ms":Costs::MEASURED.rate}})
 }
 
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]

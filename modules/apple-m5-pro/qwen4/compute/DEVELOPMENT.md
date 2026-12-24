@@ -70,7 +70,9 @@ The mixes have five in the same way: `mixes`, `mixes-registers`, `mixes-matrix`,
 
 `output` runs the head and its selection over every row, in passes of the same sizes. The selection has to equal a full sort of the kernel's own scores. The program prints each place where it differs from the scalar scores, with both scores, because tokens closer than the error of the product can swap. It also prints the overlap of the odds. `output-registers` does the same with the product in registers for every size, which shows what the matrix units cost in fidelity. `output-unprepared` has to fail.
 
-`attention` runs a text through passes of 1 to 16 rows, some of them trees with wrong guesses. It takes at most 2,051 tokens in a sequence.
+`attention` runs a text through passes of 1 to 16 rows, some of them trees with wrong guesses. It takes at most 2,051 tokens in a sequence. It also computes the rows in f64 and prints how far the kernel, the same kernel in safe math and the f32 reference are from them. The slant it prints is the part of an error that follows the values: rounding leaves none, and a defect that always errs to one side does.
+
+`attention-units` does the same with the forms in the matrix units, which round queries and weights to BF16, and gives each value a bound of its own. `attention-zeros` and `attention-late`, where a row stores the values of the token before its own, have to fail.
 
 The expert step has three checks: `expert-step` with the kernels that wait, `expert-guesses` with the guesses for reading ahead as well, and `expert-host-step`. All use a store of few slots, so that most passes miss experts. They list every row whose experts differ, with both scores, and fail if those do not tie.
 
@@ -96,14 +98,15 @@ cargo run --release --locked --example dense_time -- MODEL-00001-of-00002.gguf h
 
 ```sh
 cargo run --release --locked --example block_chain -- MODEL-00001-of-00002.gguf mixes > mixes.tsv
+cargo run --release --locked --example block_chain -- MODEL-00001-of-00002.gguf rows > rows.tsv
 cargo run --release --locked --example block_chain -- MODEL-00001-of-00002.gguf chain > chain.tsv
 ```
 
-`mixes` runs the choices for each half of a mix over the 80 mixes of the blocks. `chain` runs the dense part of the 40 blocks as [the journal entry](../../../../.agents/investigations/qwen4-32.md) cuts it. It first prints how far the last row of each cut is from that of `fused`. A large difference means that a cut computes something else. The last lines give the time of a wait.
+`mixes` runs the choices for each half of a mix over the 80 mixes of the blocks. `rows` runs the whole mixes at 1, 2, 4, 8 and 16 rows and prints the rise over one row, with the scales computed by every group (`each`) or once (`once`, and `shared` with the choices of `each`). `chain` runs the dense part of the 40 blocks as [the journal entry](../../../../.agents/investigations/qwen4-32.md) cuts it. It first prints how far the last row of each cut is from that of `fused`. A large difference means that a cut computes something else. The last lines give the time of a wait.
 
 ## Time the recurrent step
 
-[The timing](examples/recurrent_step/timing.rs) runs the 30 recurrent blocks on synthetic rows, in several forms of the kernel and for several trees. Run it alone on the machine.
+[The timing](examples/recurrent_step/timing.rs) runs the 30 recurrent blocks on synthetic rows, for several trees and several numbers of kept rows that wait. Run it alone on the machine.
 
 ```sh
 cargo run --release --locked --example recurrent_step -- 100
@@ -111,7 +114,7 @@ cargo run --release --locked --example recurrent_step -- 100
 
 ## Time the attention
 
-[The timing](examples/attention_time.rs) fills a synthetic history and needs no model. It prints one line for each history, number of rows, part and form of the kernel.
+[The timing](examples/attention_time.rs) fills a synthetic history and needs no model. It prints one line for each history, number of rows, part and form of the kernel. The part `Empty` is a command that does nothing, and shows what a command costs by itself.
 
 ```sh
 cargo run --release --locked --example attention_time -- 6
@@ -149,7 +152,7 @@ cargo run --release --locked --example speculate -- MODEL-00001-of-00002.gguf DR
 cargo run --release --locked --example speculate -- MODEL-00001-of-00002.gguf DRAFT prompts.txt 1024 --temperature 0 --check > greedy.jsonl
 ```
 
-An arm is the cut of the draft's odds and the children of a row, and the most rows of a pass if there is a third number. An `r` behind makes the choice of rows repeatable, and a `z` judges sampled guesses as at temperature 0. With `r`, the smallest chance that gets a row is `--row` times `--rate`, so `--row 1 --rate 0.3` fixes it at 0.3. The visits go forth and back, so a slow drift of the machine cancels. `--prompts 49,38,42,43` cuts the reference sequences of issue #43 to their prompts. `--check` reads each reply again by plain steps and lists in `check.differing` every position where they take another token, with both scores. The rows of a tree never have all the bits of plain steps, because the [recurrent step](../recurrent-step.md#the-walk) sums them in another order, and two tokens that are nearly tied can change places. `check.control` shows what such an order does by itself: plain steps that write the state after every token against the usual ones, with the largest shift of a score. With `--registers`, a differing token whose scores are further apart than twice that shift is an error to find. Without it, one or two rows use f32 and more use BF16, so more tokens can change. `passes` has every pass of the reply: for each row the one it follows, or -1, the rows that stayed the experts that were missing, the rows it was encoded for, and in `cycle_ms` the whole cycle with its draft. In each line, `pass_ms` is the time of the target's pass in a cycle and `device_ms` the part of it with work on the device.
+An arm is the cut of the draft's odds and the children of a row, and the most rows of a pass if there is a third number. An `r` behind makes the choice of rows repeatable, and a `z` judges sampled guesses as at temperature 0. With `r`, the smallest chance that gets a row is the time that it adds times `--rate`. `--row` gives every row the same time, so `--row 1 --rate 0.3` fixes it at 0.3. The visits go forth and back, so a slow drift of the machine cancels. `--prompts 49,38,42,43` cuts the reference sequences of issue #43 to their prompts. `--check` reads each reply again by plain steps and lists in `check.differing` every position where they take another token, with both scores. The rows of a tree never have all the bits of plain steps, because the [recurrent step](../recurrent-step.md#outputs-from-the-state-before-the-pass) sums them in another order, and two tokens that are nearly tied can change places. `check.control` shows what such an order does by itself: plain steps that write the state after every token against the usual ones, with the largest shift of a score. With `--registers`, a differing token whose scores are further apart than twice that shift is an error to find. Without it, one or two rows use f32 and more use BF16, so more tokens can change. `passes` has every pass of the reply: for each row the one it follows, or -1, the rows that stayed, the experts that were missing, the rows it was encoded for, and in `cycle_ms` the whole cycle with its draft. A `p` behind an arm adds [the profile of its cycles](../cycle-profile.md), and a `w` checks every row that the tree has. In each line, `pass_ms` is the time of the target's pass in a cycle and `device_ms` the part of it with work on the device.
 
 ## Check the draft
 
@@ -207,16 +210,17 @@ With `--passes` and `--choices`, `score` replays the passes that a generation re
 
 ## Time the verify pass
 
-[The tests](tests/verify.rs) compare every row of chains and trees with plain steps, on the same small model. They also compare what the commit leaves, and the passes after it. [The program](examples/verify_pass/main.rs) times passes on the real model. Stop Splash and `lwied` first.
+[The tests](tests/verify.rs) compare every row of chains and trees with the scalar reference, on the same small model. They also compare the passes after the commit. [The program](examples/verify_pass/main.rs) times passes on the real model. Stop Splash and `lwied` first.
 
 ```sh
 cargo run --release --locked --example verify_pass -- MODEL-00001-of-00002.gguf rows sequences.txt > rows.tsv
 cargo run --release --locked --example verify_pass -- MODEL-00001-of-00002.gguf forms sequences.txt > forms.tsv
+cargo run --release --locked --example verify_pass -- MODEL-00001-of-00002.gguf parts sequences.txt > parts.tsv
 ```
 
-`rows` times 1 to 16 rows upward and then downward, first in trees and then with copies of one token, and fits a line to the medians. A tree keeps three tokens of the text. Its other rows are tokens that the model finds likely and the text does not have, so they bring the experts of refused guesses. `forms` times the ways to run a pass at five sizes, in two rounds of mirrored order.
+`rows` times 1 to 16 rows upward and then downward, first in trees and then with copies of one token, and fits a line to the medians. A tree keeps three tokens of the text. Its other rows are tokens that the model finds likely and the text does not have, so they bring the experts of refused guesses. `forms` times the ways to run a pass at five sizes, in two rounds of mirrored order. `parts` gives each part of a pass commands of its own, at nine sizes. The parts add up to more than a pass, but they show which one grows from a size to the next.
 
-The times are medians in milliseconds with the columns of the plain step. The commit runs between two passes and no figure includes it. `experts` is the mean of the different experts of a block, `missing` those read from the SSD in a pass, and `n-gram reads` the reads of its fetch.
+The times are medians in milliseconds with the columns of the plain step. The commit runs between two passes. `commit` is the time that the host waits for it as a command of its own, and no other figure includes it. `experts` is the mean of the different experts of a block, `missing` those read from the SSD in a pass, and `n-gram reads` the reads of its fetch.
 
 ## Measure the memory plan
 

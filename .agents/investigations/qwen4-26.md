@@ -34,4 +34,4 @@
 
 ## Next step
 
-Chain both products without the copy of the hidden rows, as [QWEN4-24](qwen4-24.md) says.
+[QWEN4-24](qwen4-24.md) chains both products without the copy. It is faster than Splash's two dispatches by 4% to 12% and stays 2% to 5% behind its chained pass from three rows.

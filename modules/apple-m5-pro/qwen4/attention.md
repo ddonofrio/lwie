@@ -2,7 +2,7 @@
 
 [Back to the module](README.md) · [QWEN4-34](../../../.agents/investigations/qwen4-34.md) · [Issue #82](https://github.com/ddonofrio/lwie/issues/82)
 
-Every fourth block of the trunk has full attention, ten in all. This note covers how their keys and values are stored and the kernels that read them while a row attends to every token, up to 2,051 of them: 512 complete blocks of four tokens and the three after them. **Nothing here has been timed yet.**
+Every fourth block of the trunk has full attention, ten in all. This note covers how their keys and values are stored and the kernels that read them while a row attends to every token, up to 2,051 of them: 512 complete blocks of four tokens and the three after them. At 1,000 tokens the ten blocks take 0.25 ms at 1 to 4 rows and 0.28 ms at 8 ([times](#times)).
 
 ## A pass
 
@@ -10,7 +10,7 @@ Every fourth block of the trunk has full attention, ten in all. This note covers
 | --- | --- | --- | --- |
 | Products of queries with gates, keys, values and index keys | Issue #79 | The mixed row | Raw rows in f32 |
 | Store | `lwie_attention_store` | The raw rows | Rotated queries, int8 keys and values, the index key of a block of four that a row completes |
-| Attend | `lwie_attention` | The queries and the history | The gated rows of the 16 heads |
+| Attend | `lwie_attention`, or `lwie_attention_units` with `lwie_attention_join` | The queries and the history | The gated rows of the 16 heads |
 | Output product, added into the streams | Issue #79 | The gated rows | The streams |
 
 The product of the index queries is needed only past 2,051 tokens, by issue #92.
@@ -37,20 +37,72 @@ Beside the extents, a sequence holds 160 KB: the raw index keys and index keys o
 
 The rows of a pass store their keys and values after the committed tokens, in the order of the rows. A row carries its path, four bits for the row at each depth. A token at or past the committed ones is looked up in the path, and the others are read in place.
 
-A step divides its work by the position of a token and never by the shape of the pass. So a row of a tree does the same operations in the same order as a plain step at its place, and gives the same bits.
+A step divides its work by the position of a token and never by the shape of the pass. So a row of a tree gives the same bits as a plain step at its place, as long as both run in the same form. The forms in registers for one and for two heads give the same bits too.
 
-## One group for one query head
+## Three forms
 
-A group of 1,024 threads computes one query head from the scores to the gated row, in three phases:
+`Form::new` chooses by the number of rows and the longest path:
+
+| Rows | Tokens | Form |
+| --- | --- | --- |
+| 1 | Up to 1,024 | Registers, one query head for each group |
+| 2 | Up to 512 | Registers, two query heads for each group |
+| 3, 4 | Up to 128 | Registers, two query heads for each group |
+| The others | | Matrix units |
+
+The boundaries lie between the three histories that were timed, so they are not exact. Close to them the forms differ by a few hundredths of a millisecond.
+
+**Registers.** A group of 1,024 threads computes one or two query heads from the scores to the gated row, in three phases:
 
 1. Each SIMD group scores whole pages, one token for each lane. The highest score of all is subtracted before the exponential, as in the reference.
 2. The weights go to threadgroup memory, already multiplied by the scale of their value.
 3. Each lane sums eight tokens of every page for one dimension.
 
-Splash computes eight query heads together over a part of the history, and a second dispatch joins the parts (`runtime/metal/kernels/common/paged_attention_tile.h` 24-28 at [`4250b866`](https://github.com/incoai/splash/tree/4250b8664936b2cfb21d556bea517c9dfe1961a8)). It reads the history fewer times and needs one more dispatch and one more wait in each block. The source can also put two heads in a group and use smaller groups. A GPU that refuses 1,024 threads for this kernel, as the virtual one of the CI does with its limit of 896, gets groups of 512 or 256. The [timing](compute/DEVELOPMENT.md#time-the-attention) compares the forms.
+It needs no dispatch that joins parts, but every group reads the history again. A GPU that refuses 1,024 threads for this kernel, as the virtual one of the CI does with its limit of 896, gets groups of 512 or 256.
+
+**Matrix units.** A group of eight SIMD groups takes 16 queries of the same key head, from two rows of the pass, so they share one read of the history. It scores 256 tokens at a time straight from the stored int8 keys, keeps a running maximum for the softmax, and multiplies the weights by the int8 values. Several groups share a longer history, each with a part of it, and `lwie_attention_join` adds the parts in a dispatch of its own. There are enough parts for each to read its tokens at once, up to 8, and no more than 16 groups for a key head. That rule gives the fastest number of parts at every length and number of rows that was timed.
+
+Splash also computes parts of the history and joins them. Its groups always hold 32 query heads (`runtime/metal/kernels/common/paged_attention_tile.h` 24-28 at [`4250b866`](https://github.com/incoai/splash/tree/4250b8664936b2cfb21d556bea517c9dfe1961a8)).
+
+## Times
+
+GPU time of the ten blocks in ms, store and attention in a chain, on Apple M5 Pro. Medians of 12 visits, history not in the caches. **Bold** is the form that `Form::new` takes.
+
+| Tokens | Rows | Registers, 1 head | Registers, 2 heads | Units, 1 part | 2 parts | 4 parts | 8 parts |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 100 | 1 | **0.119** | 0.131 | 0.158 | 0.189 | 0.203 | 0.236 |
+| 100 | 2 | 0.134 | **0.134** | 0.169 | 0.196 | 0.211 | 0.244 |
+| 100 | 4 | 0.190 | **0.151** | 0.171 | 0.199 | 0.212 | 0.251 |
+| 100 | 8 | 0.310 | 0.239 | **0.184** | 0.210 | 0.230 | 0.271 |
+| 100 | 16 | 0.526 | 0.387 | **0.188** | 0.223 | 0.267 | - |
+| 1,000 | 1 | **0.249** | 0.283 | 0.419 | 0.304 | 0.246 | 0.261 |
+| 1,000 | 2 | 0.408 | 0.284 | 0.432 | 0.311 | **0.252** | 0.269 |
+| 1,000 | 4 | 0.714 | 0.485 | 0.432 | 0.313 | **0.253** | 0.278 |
+| 1,000 | 8 | 1.358 | 0.856 | 0.445 | 0.324 | **0.279** | 0.335 |
+| 1,000 | 16 | 2.624 | 1.560 | 0.447 | **0.352** | 0.372 | - |
+| 2,000 | 1 | 0.413 | 0.477 | 0.741 | 0.467 | 0.332 | **0.296** |
+| 2,000 | 2 | 0.717 | 0.476 | 0.751 | 0.472 | 0.338 | **0.304** |
+| 2,000 | 4 | 1.284 | 0.861 | 0.744 | 0.472 | 0.338 | **0.315** |
+| 2,000 | 8 | 2.398 | 1.540 | 0.756 | 0.482 | **0.374** | 0.427 |
+| 2,000 | 16 | 4.591 | 2.867 | 0.759 | **0.533** | 0.555 | - |
+
+The store alone is 0.036 ms at 1 to 3 rows, 0.054 at 8 and 0.059 at 16. `lwie_attention_keep` takes 0.005 ms at one row, 0.018 at 8 and 0.031 at 16. An empty command takes 0.002.
+
+Splash's attention took 0.28 ms at one row and 0.31 at 8 ([PR #72](https://github.com/ddonofrio/lwie/pull/72)), at about 1,000 tokens, with each dispatch by itself. The two were not timed side by side.
 
 ## Precision
 
-Stored codes have to equal the reference's. So the store kernel is compiled in safe math without fused products, keeps the 16 partial sums of the reference, and uses the correctly rounded division and square root. Attention itself keeps f32 and may add in another order, within 1e-5.
+Stored codes have to equal the reference's, and they do in every block of the real model. So the store kernel is compiled in safe math without fused products, keeps the 16 partial sums of the reference, and uses the correctly rounded division and square root.
+
+**In registers** the attention keeps f32 and may add in another order. The limit is 1e-5 for the root mean square of the errors and 1e-4 for the largest one, because the f32 reference has errors of its own. Against rows computed in f64, over 2,040 tokens of the real model:
+
+| Over the root mean square of the row, ten blocks | Kernel | f32 reference |
+| --- | ---: | ---: |
+| Root mean square of the errors | 1.5e-7 to 3.2e-7 | 5.0e-7 to 7.3e-7 |
+| Largest error | 4.2e-5 | 1.2e-4 |
+
+The kernel is the closer of the two, and its errors lean to no side. Safe math and the exact exponential change nothing.
+
+**In the matrix units** queries and weights are in BF16. The root mean square of the errors has to stay within 5e-3, and each value within what that rounding can move it. On the real model it is at most 1.7e-3, and no value uses more than 8% of its own bound. A row of a tree in this form can differ from a plain step in registers by as much.
 
 **Index keys are rounded.** The design stores them in BF16, and the reference scores blocks with f32 keys. The two can choose different blocks when scores are close. Issue #92 has to allow for it.

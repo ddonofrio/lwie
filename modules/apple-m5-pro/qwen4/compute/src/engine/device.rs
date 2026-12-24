@@ -7,7 +7,7 @@ use crate::embedding::{Embedding, ROW_BYTES};
 use crate::expert_step::{Chain, ExpertStep, Finished, Matrices, Mechanism, Operands, Options, Pass};
 use crate::expert_store::{Counters, ExpertFiles, Reading, Recent, Slots};
 use crate::gguf::Tensor;
-use crate::metal::{Command, Device, Times, View};
+use crate::metal::{now, Command, Device, Times, View};
 use crate::ngram::kernels::{Kernels as NgramKernels, State as NgramState, Tensors as NgramTensors};
 use crate::model::Model;
 use crate::ngram::store::{Reads, RowStore, Window, TOKEN_BYTES};
@@ -15,7 +15,7 @@ use crate::output::{Candidate, Head, Selection, MOST_KEPT};
 use crate::qwen4::{bind, Mixer, Trunk, NGRAM_BLOCK, WIDTH};
 use crate::recurrent::{self, Memory, Recurrent, Step, Tape};
 use crate::reference::DRAFT_BLOCKS;
-use crate::stream_mix::{MixWeights, Norm, Scratch, StreamMixes};
+use crate::stream_mix::{MixWeights, Scratch, StreamMixes};
 use std::io;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
@@ -55,18 +55,20 @@ pub struct Form {
     /// the first ones while the host encodes the others. Such a command is
     /// committed only once the n-gram rows are there. Zero leaves the rest in one.
     pub blocks: usize,
-    /// Kept rows that may wait before the recurrent state is written, at most
-    /// `recurrent::ROWS`. A session has the value of its start.
+    /// The most kept rows that wait through a step without its writing the
+    /// recurrent state, up to `recurrent::ROWS`. A session has the value of its start.
     pub patience: usize,
     /// Lets the host serve every block, on a device whose kernels could wait.
     pub host_step: bool,
     /// Runs each part in a command of its own, to time it. A step then takes longer.
     pub apart: bool,
+    /// Notes when the host does its parts, in `Stepped::clock`.
+    pub clocked: bool,
 }
 
 impl Default for Form {
     fn default() -> Self {
-        Self { early: false, blocks: 0, patience: 4, host_step: false, apart: false }
+        Self { early: false, blocks: 0, patience: recurrent::PATIENCE, host_step: false, apart: false, clocked: false }
     }
 }
 
@@ -191,6 +193,19 @@ pub struct Session {
     broken: bool,
 }
 
+/// When the host did its parts of a pass, on the clock of `Stepped::times`.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Clock {
+    pub began: f64,
+    /// Every dispatch was encoded.
+    pub encoded: f64,
+    /// The n-gram rows were there too.
+    pub ready: f64,
+    /// For each block that missed an expert, from when the host saw its route to
+    /// when the experts were there.
+    pub served: Vec<(f64, f64)>,
+}
+
 /// What a pass gives, and where its time went.
 #[derive(Debug)]
 pub struct Stepped<Best = Vec<Candidate>> {
@@ -215,6 +230,8 @@ pub struct Stepped<Best = Vec<Candidate>> {
     /// Whether an expert came too late and the step ran twice. The times are
     /// those of the second run.
     pub repeated: bool,
+    /// With `Form::clocked`.
+    pub clock: Option<Clock>,
 }
 
 impl Engine {
@@ -286,10 +303,10 @@ impl Engine {
     /// session cannot go on.
     pub fn step(&mut self, session: &mut Session, token: u32) -> io::Result<Stepped> {
         let tree = self.tree(session, &[token], &[None])?;
-        let Stepped { mut best, total, encode, fetch, groups, times, parts, reads, waits, repeated } = self.pass(session, &tree, true)?;
+        let Stepped { mut best, total, encode, fetch, groups, times, parts, reads, waits, repeated, clock } = self.pass(session, &tree, true)?;
         session.advance(&tree, &[0]);
         let best = best.pop().expect("a pass has a row");
-        Ok(Stepped { best, total, encode, fetch, groups, times, parts, reads, waits, repeated })
+        Ok(Stepped { best, total, encode, fetch, groups, times, parts, reads, waits, repeated, clock })
     }
 
     /// Reads up to `MOST_ROWS` tokens in one pass and gives the best ones to follow
@@ -361,6 +378,7 @@ impl Engine {
         &mut self, session: &mut Session, tree: &Tree, keeps: bool, mechanism: Mechanism,
     ) -> io::Result<(Stepped<Vec<Vec<Candidate>>>, bool)> {
         let start = Instant::now();
+        let began = self.form.clocked.then(now);
         let Self { form, settings, kernels, experts, store, rows, device } = self;
         let count = tree.rows();
         session.cache.prepare(device, &tree.attended)?;
@@ -386,30 +404,38 @@ impl Engine {
         };
         // SAFETY: the chain before has finished.
         let mut chain = unsafe { experts.begin(Pass { rows: count, session: 0, token: session.tokens as usize }, mechanism)? };
+        if form.clocked {
+            chain.note();
+        }
         let mut encoder = Encoder { chain: &mut chain, device, parts: Vec::new(), apart: form.apart, replay: None };
         // These commit commands on the way.
+        let mut encoded_at = None;
         let fetched = if form.apart || mechanism == Mechanism::HostStep {
             let fetched = fetch()?;
             kernels.encode(&mut encoder, experts, store, &plan)?;
+            encoded_at = form.clocked.then(now);
             Ok(fetched)
         } else {
             std::thread::scope(|scope| {
                 let fetching = scope.spawn(fetch);
                 let encoded = kernels.encode(&mut encoder, experts, store, &plan);
+                encoded_at = form.clocked.then(now);
                 let fetched = fetching.join().expect("the fetch does not panic");
                 encoded.and(Ok(fetched))
             })?
         };
         let parts = encoder.parts;
         let encode = start.elapsed();
+        let ready = form.clocked.then(now);
         // The first command can already run, so the chain also ends when the fetch failed.
         // SAFETY: the chain is of this pass, and only it uses the store.
         let finished = unsafe { experts.finish(chain, store) };
         let (fetch, groups) = fetched?;
-        let Finished { times, reads, waits, stalled } = finished?;
+        let Finished { times, reads, waits, served, stalled } = finished?;
+        let clock = began.zip(encoded_at).zip(ready).map(|((began, encoded), ready)| Clock { began, encoded, ready, served });
         // SAFETY: the commands of the pass have ended.
         let best = (0..count).map(|row| unsafe { Selection::read(&kernels.work.best, settings.keep, row) }).collect();
-        Ok((Stepped { best, total: start.elapsed(), encode, fetch, groups, times, parts, reads, waits, repeated: false }, stalled))
+        Ok((Stepped { best, total: start.elapsed(), encode, fetch, groups, times, parts, reads, waits, repeated: false, clock }, stalled))
     }
 
     /// Runs dispatches of the last step of `last` again and gives their time. The
@@ -649,10 +675,12 @@ impl Kernels {
             shapes.extend(apart.into_iter().map(|matrix| (matrix.shape, false)));
             shapes.push((added.shape, true));
         }
-        let (products, mixes) = if settings.registers {
-            (DenseProducts::alike(device, &shapes)?, StreamMixes::with(device, |half, _, _| half.in_registers(), |_| Norm::of(1))?)
+        let attention = attention::Kernels::new(device)?;
+        let (products, mixes, attention, ngram) = if settings.registers {
+            let attention = attention.always(attention::Form::Registers { heads: 1 });
+            (DenseProducts::alike(device, &shapes)?, StreamMixes::alike(device)?, attention, NgramKernels::alike(device)?)
         } else {
-            (DenseProducts::new(device, &shapes)?, StreamMixes::new(device)?)
+            (DenseProducts::new(device, &shapes)?, StreamMixes::new(device)?, attention, NgramKernels::new(device)?)
         };
         let rows = |bytes: usize| io::Result::Ok(device.buffer(MOST_ROWS * bytes)?.whole());
         Ok(Self {
@@ -662,8 +690,8 @@ impl Kernels {
             products,
             mixes,
             recurrent: Recurrent::new(device)?,
-            attention: attention::Kernels::new(device)?,
-            ngram: NgramKernels::new(device)?,
+            attention,
+            ngram,
             ngram_tensors: NgramTensors::new(weights, &trunk.ngram)?,
             blocks,
             output_mix: MixWeights::new(weights, &trunk.output_mix)?,

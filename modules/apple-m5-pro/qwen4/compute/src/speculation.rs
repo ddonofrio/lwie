@@ -12,6 +12,7 @@ mod cycle;
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 mod device;
 mod pace;
+mod record;
 mod tree;
 
 pub use chances::{Chances, Label};
@@ -19,6 +20,7 @@ pub use cycle::{Engine, Generation, Guesses, Reply};
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 pub use device::{read_prompt, DFlash, Guesser, Joined, Nothing, Spent};
 pub use pace::{Costs, Pace, SIZES};
+pub use record::{Cycle, Doing, Recorder, Span};
 pub use tree::{accept, Child, Kept, Lattice, Node, Shape, Tree};
 
 use std::io;
@@ -118,7 +120,7 @@ impl<D: Draws> Speculation<D> {
     /// still wanted, and none after one of `stops`.
     pub fn grow(&mut self, token: u32, guesses: &Lattice, left: usize, stops: &[u32]) -> Tree {
         let mut tree = Tree::grow(token, guesses, &self.shape, &self.chances, left, stops, &mut self.draws);
-        tree.cut(self.size(), self.pace.cut());
+        tree.cut(self.size(), &self.pace.cut());
         tree
     }
 

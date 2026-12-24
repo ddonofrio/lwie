@@ -9,8 +9,6 @@
 //! that miss experts; the first sequences fill the store and the last one is timed.
 
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-mod convert;
-#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 mod run;
 
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
