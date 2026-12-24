@@ -345,7 +345,7 @@ mod device {
             let build = |rows: usize, saved: usize| {
                 let mut all = vec![("ROWS", rows as i64), ("SAVED", saved as i64), ("SIMD_GROUPS", simd_groups as i64)];
                 all.extend_from_slice(macros);
-                device.library(SOURCE, &all)?.pipeline("lwie_recurrent_step", 32 * simd_groups)
+                device.safe_library(SOURCE, &all)?.pipeline("lwie_recurrent_step", 32 * simd_groups)
             };
             // Up to eight rows never need a second saved state.
             Ok(Self([[build(FEW, 0)?, build(FEW, 1)?], [build(ROWS, 0)?, build(ROWS, SAVED)?]]))

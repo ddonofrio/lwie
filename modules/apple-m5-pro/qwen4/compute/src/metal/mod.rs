@@ -13,7 +13,7 @@
 
 use std::ffi::{c_char, c_void, CStr};
 use std::marker::PhantomData;
-use std::sync::atomic::AtomicU32;
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::{io, mem, ptr, slice};
 
@@ -243,7 +243,7 @@ impl Device {
         }
         Ok(Command {
             encoder: Encoder(Object(encoder)), command: Object(command), device: self.0.clone(),
-            dispatches: 0, barriers: 0, thread: PhantomData,
+            dispatches: 0, barriers: 0, waits: true, thread: PhantomData,
         })
     }
 }
@@ -312,7 +312,7 @@ impl Buffer {
     }
 
     pub fn whole(&self) -> View {
-        View { buffer: self.clone(), offset: 0, length: self.0.length }
+        View { buffer: self.clone(), offset: 0, length: self.0.length, arranged: None }
     }
 
     pub fn view(&self, offset: usize, length: usize) -> io::Result<View> {
@@ -326,9 +326,30 @@ pub struct View {
     buffer: Buffer,
     offset: usize,
     length: usize,
+    /// Whether a stored matrix has left the order of the file. Clones and parts share it.
+    arranged: Option<Arc<AtomicBool>>,
 }
 
 impl View {
+    /// Marks the bytes as a matrix in the order of the file, so that a kernel for
+    /// another order can refuse it.
+    pub fn in_file_order(self) -> Self {
+        Self { arranged: Some(Arc::new(AtomicBool::new(false))), ..self }
+    }
+
+    /// Whether the matrix has the arranged order of the dense products. A view
+    /// that never got a mark cannot tell.
+    pub fn arranged(&self) -> Option<bool> {
+        self.arranged.as_ref().map(|mark| mark.load(Ordering::Relaxed))
+    }
+
+    /// Records that the bytes now have the arranged order.
+    pub fn mark_arranged(&self) {
+        if let Some(mark) = &self.arranged {
+            mark.store(true, Ordering::Relaxed);
+        }
+    }
+
     pub fn length(&self) -> usize {
         self.length
     }
@@ -340,7 +361,7 @@ impl View {
                 "{length} bytes from byte {offset} are not in a view of {} bytes", self.length
             )));
         }
-        Ok(Self { buffer: self.buffer.clone(), offset: self.offset + offset, length })
+        Ok(Self { buffer: self.buffer.clone(), offset: self.offset + offset, length, arranged: self.arranged.clone() })
     }
 
     fn contents(&self) -> *mut u8 {
@@ -478,6 +499,8 @@ pub struct Command {
     device: Arc<Opened>,
     dispatches: usize,
     barriers: usize,
+    /// Whether `barrier` does anything.
+    waits: bool,
     /// An encoder belongs to one thread at a time.
     thread: PhantomData<Raw>,
 }
@@ -526,9 +549,17 @@ impl Command {
 
     /// Everything after this waits for everything before it.
     pub fn barrier(&mut self) {
+        if !self.waits {
+            return;
+        }
         self.barriers += 1;
         // SAFETY: the encoder is live.
         unsafe { lwie_qwen4_barrier(self.encoder.0.0) }
+    }
+
+    /// Leaves out every later barrier. The outputs are then wrong. For measurements.
+    pub fn without_barriers(&mut self) {
+        self.waits = false;
     }
 
     pub fn commit(self) -> Running {

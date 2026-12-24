@@ -26,7 +26,10 @@ using namespace mpp::tensor_ops;
 //   HOLD         rows method: up to this many rows keep their inputs in registers
 //   LOCAL_TABLE  1 copies the code pairs to threadgroup memory
 //   HIDDEN_BF16  1 stores hidden rows in BF16, which the matrix units need
-//   CHAINED      1 builds lwie_expert_pass, both products in one dispatch
+//   CHAINED      1 builds lwie_expert_pass, both products in one dispatch. Down
+//                copies its hidden rows to threadgroup memory
+//                2 is the same without the copy: the lanes load the hidden
+//                rows, so the matrix units take every weight from registers
 //   SHARED       1 also accepts the Q8_0 shared expert, in the file's order
 //   SIMDS        SIMD groups in a threadgroup, 32 outputs each
 //   JOINED       1 lets other threadgroups of the dispatch read the output rows
@@ -82,7 +85,8 @@ using namespace mpp::tensor_ops;
 
 #define COLUMNS (LAYOUT == 2 || LAYOUT == 4)
 #define NIBBLES (LAYOUT == 3 || LAYOUT == 4)
-#define NIBBLE_UNITS (NIBBLES && NIBBLE_FROM <= 8)
+// matmul2d reads operands from memory only where that memory is not coherent.
+#define DOWN_FROM_MEMORY (NIBBLES && CHAINED != 2 && NIBBLE_FROM <= 8)
 
 #if HIDDEN_BF16
 typedef bfloat Hidden;
@@ -90,10 +94,12 @@ typedef bfloat Hidden;
 typedef float Hidden;
 #endif
 
-// In a chained pass, other threadgroups of the dispatch write the hidden rows,
-// and down copies them to its own memory before it computes.
-#if CHAINED
+// In a chained pass, other threadgroups of the dispatch write the hidden rows.
+#if CHAINED == 1
 #define HIDDEN_SPACE threadgroup
+typedef device coherent(device) Hidden *HiddenOut;
+#elif CHAINED == 2
+#define HIDDEN_SPACE device coherent(device)
 typedef device coherent(device) Hidden *HiddenOut;
 #else
 #define HIDDEN_SPACE device
@@ -114,6 +120,8 @@ typedef constant half2 *Pairs;
 
 constant constexpr uint WIDTH = 2048, INNER = 512;
 constant constexpr uint IQ4_XS = 0, Q4_K = 1, Q8_0 = 2;
+// Added to a format, a matrix in the order of the file whatever LAYOUT says.
+constant constexpr uint STORED = 4;
 constant constexpr uint GATE_BYTES = 557056, EXPERT_BYTES = 1703936, SHARED_GATE_BYTES = 1114112;
 
 struct Tile {
@@ -138,14 +146,18 @@ constant constexpr uint DOWN_TILE = 9216, DOWN_CODES = 8192;
 
 template <uint F>
 inline Place place(device const uchar *matrix, uint rows, uint inputs, uint row, uint run) {
-    if (F == Q8_0) {
+    if ((F & 3) == Q8_0) {
         device const uchar *codes = matrix + (row * (inputs / 64) + run) * 68;
         return {codes, codes};
     }
-    const uint header = F == Q4_K ? 16 : 8, blocks = inputs / 256, block = run / 4;
+    const uint header = (F & 3) == Q4_K ? 16 : 8, blocks = inputs / 256, block = run / 4;
     const uint index = row * blocks + block;
+    if (F & STORED) {
+        device const uchar *start = matrix + index * (header + 128);
+        return {start + header + (run % 4) * 32, start};
+    }
 #if NIBBLES
-    if (F == Q4_K) {
+    if ((F & 3) == Q4_K) {
         device const uchar *tile = matrix + row / 32 * DOWN_TILE;
         return {tile + (run * 64 + row % 32) * 16, tile + DOWN_CODES + (block * 32 + row % 32) * 16};
     }
@@ -171,14 +183,14 @@ struct Scales {
 template <uint F>
 inline Scales scales(Place at, uint run) {
     Scales result;
-    if (F == Q8_0) {
+    if ((F & 3) == Q8_0) {
         result.scale[0] = float(as_type<half>(*(device const ushort *)at.header));
         result.scale[1] = float(as_type<half>(*(device const ushort *)(at.header + 34)));
         result.minimum[0] = result.minimum[1] = 0.0f;
         return result;
     }
     const uint first = (run % 4) * 2;
-    if (F == IQ4_XS) {
+    if ((F & 3) == IQ4_XS) {
         const uint2 h = uint2(*(device const packed_uint2 *)at.header);
         const float scale = float(as_type<half>(ushort(h.x & 0xFFFFu)));
         for (uint j = 0; j < 2; ++j) {
@@ -236,7 +248,7 @@ struct Codes {
 template <uint F>
 inline Codes codes(Place at, Pairs pairs) {
     Codes result;
-    if (F == Q8_0) {
+    if ((F & 3) == Q8_0) {
 #pragma unroll
         for (uint w = 0; w < 16; ++w) result.v[w] = signed_codes(q8_word(at.codes + w / 8 * 34 + 2 + w % 8 * 4));
         return result;
@@ -256,7 +268,7 @@ inline Codes codes(Place at, Pairs pairs) {
     const uint4 b = uint4(*(device const packed_uint4 *)(at.codes + 16));
 #pragma unroll
     for (uint w = 0; w < 4; ++w) {
-        if (F == IQ4_XS) {
+        if ((F & 3) == IQ4_XS) {
             iq4_pairs(a[w], pairs, result.v[w], result.v[4 + w]);
             iq4_pairs(b[w], pairs, result.v[8 + w], result.v[12 + w]);
         } else {
@@ -305,7 +317,7 @@ inline float product(thread const Codes &codes, thread const Scales &scales, thr
         second = fma(float4(codes.v[8 + w]), inputs.at(8 + w), second);
     }
     float result = across(first) * scales.scale[0] + across(second) * scales.scale[1];
-    if (F == Q4_K) result -= scales.minimum[0] * sums.x + scales.minimum[1] * sums.y;
+    if ((F & 3) == Q4_K) result -= scales.minimum[0] * sums.x + scales.minimum[1] * sums.y;
     return result;
 }
 
@@ -388,7 +400,7 @@ inline void down_rows(device const uchar *down, HiddenRows source, OutputRows ou
     take<DownInputs, R>(source, run, rows);
     float2 sums[R];
 #pragma unroll
-    for (uint r = 0; r < R; ++r) sums[r] = F != Q4_K ? float2(0.0f) : R <= HOLD ? input_sums(rows.held[R <= HOLD ? r : 0]) : input_sums(rows.direct[r]);
+    for (uint r = 0; r < R; ++r) sums[r] = (F & 3) != Q4_K ? float2(0.0f) : R <= HOLD ? input_sums(rows.held[R <= HOLD ? r : 0]) : input_sums(rows.direct[r]);
     for (uint c = 0; c < 8; ++c) {
         const uint n = first + c * 4 + quarter;
         const Place d = place<F>(down, WIDTH, INNER, n, run);
@@ -464,7 +476,7 @@ inline void down_walk(device const uchar *down, HiddenRows source, OutputRows ou
         for (uint r = 0; r < R; ++r) {
             DownInputs x;
             x.start = start[r] + run * 64;
-            const float2 row_sums = F == Q4_K ? sums[min(r, source.rows - 1)][run] : float2(0.0f);
+            const float2 row_sums = (F & 3) == Q4_K ? sums[min(r, source.rows - 1)][run] : float2(0.0f);
             sum[r] += product<F>(down_codes, down_scales, x, row_sums);
         }
     }
@@ -478,7 +490,7 @@ inline void down_walk(device const uchar *down, HiddenRows source, OutputRows ou
 // The scale and minimum of the eight groups of a block, for the 32 columns of a
 // SIMD group. Each lane decodes those of its own column for the others.
 typedef float2 GroupScales[8][32];
-constant constexpr bool STAGES = NIBBLES || DIRECT || (MATRIX_FROM <= 8 && !SCALE_FIRST);
+constant constexpr bool STAGES = DOWN_FROM_MEMORY || DIRECT || (MATRIX_FROM <= 8 && !SCALE_FIRST);
 
 // The sums of a SIMD group, by row and column, for the others that share its
 // outputs.
@@ -587,13 +599,23 @@ struct Steps {
 template <uint F>
 inline Steps steps(Place at, uint x, Pairs pairs) {
     Steps result;
-    if (F == Q8_0) {
+    if ((F & 3) == Q8_0) {
 #pragma unroll
         for (uint s = 0; s < 4; ++s) result.v[s] = signed_codes(q8_word(at.codes + s / 2 * 34 + 2 + s % 2 * 16 + x));
         return result;
     }
+#if NIBBLES
+    if (F == Q4_K) {
+#pragma unroll
+        for (uint s = 0; s < 4; ++s) {
+            const uint two = *(device const ushort *)(at.codes + s / 2 * 512 + s % 2 * 8 + x / 2);
+            result.v[s] = half4(half(two & 15u), half((two >> 4) & 15u), half((two >> 8) & 15u), half(two >> 12));
+        }
+        return result;
+    }
+#endif
     const uint a = *(device const uint *)(at.codes + x), b = *(device const uint *)(at.codes + 16 + x);
-    if (F == IQ4_XS) {
+    if ((F & 3) == IQ4_XS) {
         iq4_pairs(a, pairs, result.v[0], result.v[1]);
         iq4_pairs(b, pairs, result.v[2], result.v[3]);
     } else {
@@ -771,7 +793,7 @@ inline void down_matrix(device const uchar *down, HiddenRows source, OutputRows 
             op.run(left, right, part);
 #if !SCALE_FIRST
             if (s % 2 == 1) {
-                const float2 row_sums = F == Q4_K ? sums[min(at.y, source.rows - 1)][run] : float2(0.0f);
+                const float2 row_sums = (F & 3) == Q4_K ? sums[min(at.y, source.rows - 1)][run] : float2(0.0f);
                 add_scaled(part, staged[0], run % 4 * 2 + s / 2, at, s == 1 ? row_sums.x : row_sums.y, sum);
                 clear(part);
             }
@@ -790,7 +812,7 @@ inline void down_matrix(device const uchar *down, HiddenRows source, OutputRows 
 
 // ---- codes that the matrix units read from memory ----
 
-#if NIBBLE_UNITS || DIRECT
+#if DOWN_FROM_MEMORY || DIRECT
 #if !HIDDEN_BF16
 #error "The matrix units read 16-bit rows"
 #endif
@@ -821,7 +843,7 @@ inline void direct_product(device const uchar *codes, uint group_bytes, int stri
                            threadgroup GroupScales *staged, uint lane, thread Held &held) {
     using Left = tensor<HIDDEN_SPACE bfloat, extents<int, 32, N>, tensor_inline>;
     using Right = tensor<device Code, extents<int, 32, C>, tensor_inline>;
-    matmul2d<matmul2d_descriptor(N, 32, C, false, true, false, matmul2d_descriptor::mode::multiply), execution_simdgroup> op;
+    matmul2d<matmul2d_descriptor(N, C, 32, false, true, false, matmul2d_descriptor::mode::multiply), execution_simdgroup> op;
     auto part = op.template get_destination_cooperative_tensor<Left, Right, float>();
 #pragma unroll
     for (ushort e = 0; e < MOST_HELD; ++e) {
@@ -870,8 +892,8 @@ inline void down_nibbles(device const uchar *down, HiddenRows source, OutputRows
 #if CHAINED
 #error "A chained pass keeps its hidden rows in threadgroup memory"
 #endif
-#if PIECES > 1
-#error "Products of 8 rows and 16 columns gave wrong sums on the device"
+#if PIECES > 2
+#error "matmul2d needs 16 columns or more"
 #endif
 // The shared expert takes every row of a step, so its rows are consecutive.
 template <uint N>
@@ -951,7 +973,7 @@ template <uint F>
 inline void down_tile(device const uchar *down, HiddenRows source, OutputRows output, uint first, Pairs pairs, uint lane,
                       threadgroup RowSums &sums, threadgroup GroupScales *staged) {
     const bool matrix = source.rows >= MATRIX_FROM;
-    if (F == Q4_K && (matrix ? !SCALE_FIRST : METHOD == 1)) hidden_sums(source, sums, lane);
+    if ((F & 3) == Q4_K && (matrix ? !SCALE_FIRST : METHOD == 1)) hidden_sums(source, sums, lane);
 #if MATRIX_FROM <= 8
     if (matrix) {
         down_matrix<F>(down, source, output, first, pairs, lane, sums, staged);
@@ -1031,10 +1053,10 @@ inline void down_part(device const uchar *store, device const uchar *shared, Til
 #endif
         return;
     }
-#if NIBBLE_UNITS
+#endif
+#if DOWN_FROM_MEMORY
     hidden_sums(source, sums, lane);
     down_nibbles<NIBBLE_ROWS>(down, source, rows, first, lane, sums, own);
-#endif
 #else
     down_tile<Q4_K>(expert + 2 * GATE_BYTES, source, rows, first, none, lane, sums, own);
 #endif
@@ -1088,8 +1110,10 @@ kernel void lwie_expert_down(
 // What a threadgroup of down keeps. A product of 16 rows also reads the memory
 // after the hidden rows, and its sums are dropped.
 struct DownMemory {
+#if CHAINED == 1
     Hidden hidden[8 * INNER];
-    GroupScales staged[SIMDS];
+#endif
+    GroupScales staged[STAGES ? SIMDS : 1];
     RowSums sums[SIMDS];
 };
 
@@ -1163,15 +1187,19 @@ kernel void lwie_expert_pass(
         if (marks[part] != LEFT) return;
         atomic_thread_fence(mem_flags::mem_device, memory_order_seq_cst, thread_scope_device);
     }
+#if CHAINED == 1
     device coherent(device) const bfloat4 *from = (device coherent(device) const bfloat4 *)stored;
     for (uint at = thread_index; at < tile.rows * INNER / 4; at += SIMDS * 32)
         ((threadgroup bfloat4 *)memory.hidden)[at] = from[at];
     const HiddenRows source{memory.hidden, tile.rows};
+#else
+    const HiddenRows source{stored, tile.rows};
+#endif
     for (; part < end; ++part) {
         threadgroup_barrier(mem_flags::mem_threadgroup);
         if (marks[part] != LEFT) continue;
         down_part(store, shared, tile, part, source, output + tile.first_route * WIDTH, simd, lane, memory.sums[simd],
-                  memory.staged + simd);
+                  memory.staged + (STAGES ? simd : 0));
     }
 }
 #endif

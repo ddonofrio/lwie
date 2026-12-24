@@ -1,5 +1,5 @@
 use super::run::number;
-use lwie_qwen4_metal::engine::{Engine, Form, Part, Stepped};
+use lwie_qwen4_metal::engine::{Engine, Form, Part, Replay, Stepped};
 use lwie_qwen4_metal::metal::Times;
 use std::collections::BTreeMap;
 use std::error::Error;
@@ -66,17 +66,73 @@ fn visit(engine: &mut Engine, form: Form, text: &[u32], steps: usize) -> io::Res
     Ok(measured)
 }
 
-pub fn run(engine: &mut Engine, texts: &[Vec<u32>], arguments: &[String]) -> Result<(), Box<dyn Error>> {
+/// The two texts, which end with the steps to time.
+struct Cases {
+    steps: usize,
+    text: Vec<u32>,
+    repeated: Vec<u32>,
+}
+
+fn cases(texts: &[Vec<u32>], arguments: &[String]) -> Result<Cases, Box<dyn Error>> {
     let (line, from) = (number(arguments, "--line", 0)?, number(arguments, "--from", 850)?);
-    let (steps, visits) = (number(arguments, "--steps", 200)?, number(arguments, "--visits", 2)?);
+    let steps = number(arguments, "--steps", 200)?;
     let text = texts.get(line).ok_or_else(|| format!("There is no line {line}"))?;
-    if from < CYCLE || steps == 0 || visits == 0 || from + steps > text.len() {
+    if from < CYCLE || steps == 0 || from + steps > text.len() {
         return Err(format!("{steps} steps from token {from} do not fit a text of {} tokens", text.len()).into());
     }
-    let code = text[..from + steps].to_vec();
     // The first cycles bring the experts of the repeated tokens into the store.
     let cycle = text[from - CYCLE..from].iter().copied();
-    let repeated: Vec<_> = text[..from].iter().copied().chain(cycle.cycle().take(2 * steps)).collect();
+    let repeated = text[..from].iter().copied().chain(cycle.cycle().take(2 * steps)).collect();
+    Ok(Cases { steps, text: text[..from + steps].to_vec(), repeated })
+}
+
+/// Runs the dispatches of a step again with and without the barriers between
+/// them, after every step that missed no expert.
+pub fn waits(engine: &mut Engine, texts: &[Vec<u32>], arguments: &[String]) -> Result<(), Box<dyn Error>> {
+    let Cases { steps, repeated: text, .. } = cases(texts, arguments)?;
+    let whole = Replay { waits: true, passes: true, rest: true };
+    let arms = [
+        ("whole", whole),
+        ("again", whole),
+        ("whole-free", Replay { waits: false, ..whole }),
+        ("without-passes", Replay { passes: false, ..whole }),
+        ("passes", Replay { rest: false, ..whole }),
+        ("passes-free", Replay { waits: false, rest: false, ..whole }),
+    ];
+    let (mut session, mut spare) = (engine.session()?, engine.session()?);
+    let (mut own, mut times, mut counts) = (Vec::new(), vec![Vec::new(); arms.len()], [(0, 0); 6]);
+    for (index, &token) in text.iter().enumerate() {
+        let stepped = engine.step(&mut session, token)?;
+        if index + steps < text.len() || stepped.reads > 0 || stepped.times.len() != 1 {
+            continue;
+        }
+        own.push((stepped.times[0].end - stepped.times[0].start) * 1e3);
+        for place in 0..arms.len() {
+            let arm = (index + place) % arms.len();
+            let ran = engine.replay(&session, &mut spare, arms[arm].1)?;
+            times[arm].push((ran.end - ran.start) * 1e3);
+            counts[arm] = (ran.dispatches, ran.barriers);
+        }
+    }
+    if own.is_empty() {
+        return Err("No step ran as one command without missing an expert".into());
+    }
+    println!("# {} of {steps} steps missed no expert. The step itself: {:.3} ms", own.len(), median(own.clone()));
+    println!("arm\tdispatches\tbarriers\tmedian\tleast\tmost\tless than whole");
+    for (((name, _), own), (dispatches, barriers)) in arms.iter().zip(&times).zip(counts) {
+        let saved = times[0].iter().zip(own).map(|(whole, own)| whole - own).collect();
+        let (least, most) = own.iter().fold((f64::MAX, 0.0_f64), |(least, most), &time| (least.min(time), most.max(time)));
+        println!("{name}\t{dispatches}\t{barriers}\t{:.3}\t{least:.3}\t{most:.3}\t{:.3}", median(own.clone()), median(saved));
+    }
+    Ok(())
+}
+
+pub fn run(engine: &mut Engine, texts: &[Vec<u32>], arguments: &[String]) -> Result<(), Box<dyn Error>> {
+    let visits = number(arguments, "--visits", 2)?;
+    if visits == 0 {
+        return Err("Every arm needs a visit".into());
+    }
+    let Cases { steps, text, repeated } = cases(texts, arguments)?;
 
     let best = Form::default();
     let arms = [
@@ -87,7 +143,7 @@ pub fn run(engine: &mut Engine, texts: &[Vec<u32>], arguments: &[String]) -> Res
         ("host-step", Form { host_step: true, ..best }),
     ];
     println!("case\tvisit\tarm\ttotal\tdevice\tempty\tencode\tfetch\treads\twaits\ttotal mean");
-    for (case, text) in [("repeated", &repeated), ("text", &code)] {
+    for (case, text) in [("repeated", &repeated), ("text", &text)] {
         // Brings the store to the state that every visit starts from.
         let last = visit(engine, best, text, steps)?.pop().expect("a visit has a step");
         let count = |part: fn(&Times) -> usize| last.times.iter().map(part).sum::<usize>();

@@ -36,6 +36,19 @@ const ROW: usize = WIDTH as usize;
 /// three matrices, where they start in it, and the slot.
 pub type Convert = fn(&[u8], Place, &mut [u8]);
 
+/// Who rearranges a missing expert, and when. A block that misses more experts
+/// than `STAGED` has the device do it first, unless the host does it.
+#[derive(Debug, Clone, Copy)]
+pub enum Conversion {
+    /// The device multiplies with the bytes as the file has them, and rearranges
+    /// them beside the products of down.
+    Later,
+    /// The threadgroups that waited for the expert, before their products.
+    First,
+    /// The threads that read it. With `Spin` only.
+    Host(Convert),
+}
+
 #[derive(Debug, Clone)]
 pub struct Options {
     /// `None` takes `Spin` where it works.
@@ -52,9 +65,7 @@ pub struct Options {
     pub loses_at: Option<usize>,
     /// What the route guesses for reading ahead. Nothing reads ahead yet.
     pub guesses: Guesses,
-    /// Converts missing experts on the threads that read them, in place of the
-    /// kernel. With `Spin` only.
-    pub convert: Option<Convert>,
+    pub conversion: Conversion,
     /// A copy of all slots, one after another, which the passes read in place of
     /// the store. For measurements without misses only.
     pub one_buffer: Option<View>,
@@ -62,7 +73,7 @@ pub struct Options {
 
 impl Default for Options {
     fn default() -> Self {
-        Self { mechanism: None, joined: true, registers: false, scratches: 1, loses_at: None, guesses: Guesses::Off, convert: None, one_buffer: None }
+        Self { mechanism: None, joined: true, registers: false, scratches: 1, loses_at: None, guesses: Guesses::Off, conversion: Conversion::Later, one_buffer: None }
     }
 }
 
@@ -197,6 +208,8 @@ impl Scratch {
 #[derive(Clone, Copy)]
 struct At<'a> {
     block: usize,
+    /// Where its route and its rows go.
+    scratch: usize,
     ticket: u32,
     rows: usize,
     matrices: &'a Matrices,
@@ -247,6 +260,8 @@ fn compile(device: &Device, system: bool, options: &Options, rows: usize) -> io:
         ("ROWS", rows as i64),
         ("SYSTEM", system.into()),
         ("JOINED", options.joined.into()),
+        ("LATER", matches!(options.conversion, Conversion::Later).into()),
+        ("PLAIN", (!matches!(options.conversion, Conversion::First)).into()),
         ("GUESSES", options.guesses as i64),
         ("ONE_BUFFER", options.one_buffer.is_some().into()),
         // `tiles-walk-split4` of ../../expert-pass.md, and its form for one row.
@@ -330,12 +345,12 @@ impl ExpertStep {
                 Err(error) => host_step(Some(error.to_string()))?,
             },
         };
-        if options.convert.is_some() && mechanism != Mechanism::Spin {
+        if matches!(options.conversion, Conversion::Host(_)) && mechanism != Mechanism::Spin {
             return Err(io::Error::new(io::ErrorKind::Unsupported, "Only a step that waits lets the host convert"));
         }
         Ok(Self {
             kernels, mechanism, reason,
-            convert: options.convert,
+            convert: if let Conversion::Host(convert) = options.conversion { Some(convert) } else { None },
             one_buffer: options.one_buffer.clone(),
             scratches: (0..options.scratches.max(1)).map(|_| Scratch::new(device)).collect::<io::Result<_>>()?,
             pairs: device.buffer_of(&pairs())?,
@@ -393,7 +408,7 @@ impl ExpertStep {
     }
 
     fn encode_route(&self, command: &mut Command, store: &Slots, at: At<'_>) {
-        let scratch = self.scratch(at.block);
+        let scratch = self.scratch(at.scratch);
         let class = CLASSES.iter().position(|&class| class == row_class(at.rows)).expect("every class has a kernel");
         let table = store.table().part(at.block * EXPERTS * 4, EXPERTS * 4).expect("the table has every block");
         let constants = at.constants(self.loses_at, Tiles::All);
@@ -414,7 +429,7 @@ impl ExpertStep {
     }
 
     fn encode_products(&self, command: &mut Command, store: &Slots, at: At<'_>, tiles: Tiles) {
-        let scratch = self.scratch(at.block);
+        let scratch = self.scratch(at.scratch);
         let passes = &self.kernels.passes[usize::from(at.rows > 1)];
         let constants = at.constants(self.loses_at, tiles);
         let step = scratch.step.whole();
@@ -433,7 +448,8 @@ impl ExpertStep {
             &passes.down,
             &[
                 experts, &at.matrices.shared_down, &scratch.hidden.whole(), &scratch.outputs.whole(), &step,
-                at.operands.stream_weights, at.operands.streams,
+                at.operands.stream_weights, at.operands.streams, &store.table(), &self.arrivals.whole(), &store.staging(),
+                &self.freed.whole(),
             ],
             &constants, &groups(Product::Down),
         );
@@ -442,7 +458,7 @@ impl ExpertStep {
     /// The sum when it is a dispatch of its own.
     fn encode_sum(&self, command: &mut Command, at: At<'_>) {
         let Some((_, sum)) = &self.kernels.apart else { return };
-        let scratch = self.scratch(at.block);
+        let scratch = self.scratch(at.scratch);
         let (outputs, step) = (scratch.outputs.whole(), scratch.step.whole());
         command.barrier();
         // The kernel has no use for the first three places.
@@ -464,10 +480,15 @@ impl ExpertStep {
         let streams = STREAMS as usize;
         assert!(rows * ROW * 4 <= operands.input.length() && rows * streams * 4 <= operands.stream_weights.length());
         assert!(rows * streams * ROW * 4 <= operands.streams.length());
+        let own = [&matrices.router, &matrices.shared_router, &matrices.shared_gate, &matrices.shared_up, &matrices.shared_down];
+        assert!(
+            own.into_iter().chain(&matrices.next_router).all(|matrix| matrix.arranged() != Some(true)),
+            "The expert step reads the matrices of block {block} in the order of the file",
+        );
         self.ticket += 1;
         let ticket = self.ticket;
         chain.steps.push((block, ticket));
-        let at = At { block, ticket, rows, matrices, operands };
+        let at = At { block, scratch: block, ticket, rows, matrices, operands };
         self.encode_route(&mut chain.command, store, at);
         if chain.mechanism == Mechanism::Spin {
             chain.command.barrier();
@@ -494,9 +515,23 @@ impl ExpertStep {
     /// The passes of a block whose route is still there from an earlier chain and
     /// missed nothing. For measurements.
     pub fn encode_again(&self, chain: &mut Chain, store: &Slots, block: usize, matrices: &Matrices, operands: Operands<'_>) {
-        let at = At { block, ticket: 0, rows: chain.pass.rows, matrices, operands };
+        let at = At { block, scratch: block, ticket: 0, rows: chain.pass.rows, matrices, operands };
         self.encode_products(&mut chain.command, store, at, Tiles::All);
         self.encode_sum(&mut chain.command, at);
+    }
+
+    /// The route of a block over whatever `operands` hold. It goes to `scratch`, so
+    /// that `encode_again` still finds the one of the earlier chain. For measurements.
+    pub fn encode_route_again(
+        &self, chain: &mut Chain, store: &Slots, block: usize, scratch: usize, matrices: &Matrices, operands: Operands<'_>,
+    ) {
+        let at = At { block, scratch, ticket: 0, rows: chain.pass.rows, matrices, operands };
+        self.encode_route(&mut chain.command, store, at);
+    }
+
+    /// Blocks that keep their routes apart.
+    pub fn scratches(&self) -> usize {
+        self.scratches.len()
     }
 
     fn load(pass: Pass, block: usize, record: &Record) -> Load {

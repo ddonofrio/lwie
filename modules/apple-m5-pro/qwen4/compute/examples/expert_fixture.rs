@@ -97,19 +97,42 @@ fn multiply(matrix: Matrix, bytes: &[u8], input: &[f32]) -> Result<Vec<f32>, Box
     Ok(output)
 }
 
-/// The expert's output for each input row. `rounded` stores the hidden rows in BF16.
-fn pass(matrices: &[Matrix; 3], bytes: &[u8], input: &[f32], rounded: bool) -> Result<Vec<f32>, Box<dyn Error>> {
+/// What a kernel stores in BF16.
+#[derive(Clone, Copy, PartialEq)]
+enum Rounded {
+    Nothing,
+    Hidden,
+    /// Splash rounds gate, up, the hidden rows and the output.
+    Everything,
+}
+
+fn round(values: &mut [f32]) {
+    for value in values {
+        *value = from_bf16(bf16(*value));
+    }
+}
+
+/// The expert's output for each input row.
+fn pass(matrices: &[Matrix; 3], bytes: &[u8], input: &[f32], rounded: Rounded) -> Result<Vec<f32>, Box<dyn Error>> {
     let (gate, rest) = bytes.split_at(matrices[0].bytes());
     let (up, down) = rest.split_at(matrices[1].bytes());
     let mut hidden = multiply(matrices[0], gate, input)?;
-    let up = multiply(matrices[1], up, input)?;
+    let mut up = multiply(matrices[1], up, input)?;
+    if rounded == Rounded::Everything {
+        round(&mut hidden);
+        round(&mut up);
+    }
     for (gate, up) in hidden.iter_mut().zip(up) {
         *gate = *gate / (1.0 + (-*gate).exp()) * up;
-        if rounded {
-            *gate = from_bf16(bf16(*gate));
-        }
     }
-    multiply(matrices[2], down, &hidden)
+    if rounded != Rounded::Nothing {
+        round(&mut hidden);
+    }
+    let mut output = multiply(matrices[2], down, &hidden)?;
+    if rounded == Rounded::Everything {
+        round(&mut output);
+    }
+    Ok(output)
 }
 
 fn floats(values: &[f32]) -> Vec<u8> {
@@ -148,7 +171,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         fs::write(folder.join(format!("experts.{}", layout.name())), bytes)?;
     }
     fs::write(folder.join("shared.file"), &shared)?;
-    for (name, rounded) in [("output.f32", false), ("output-bf16.f32", true)] {
+    for (name, rounded) in [("output.f32", Rounded::Nothing), ("output-bf16.f32", Rounded::Hidden), ("output-splash.f32", Rounded::Everything)] {
         let mut output = Vec::new();
         for expert in &experts {
             output.extend(floats(&pass(&MATRICES, expert, &rows, rounded)?));

@@ -7,6 +7,7 @@
 //!     cargo run --release --example plain_step -- MODEL prime SEQUENCES [--from 1000] [--steps 256] [--visits 2]
 //!     cargo run --release --example plain_step -- MODEL repeat SEQUENCES [--tokens 8192] [--visits 20]
 //!     cargo run --release --example plain_step -- MODEL time SEQUENCES [--line 0] [--from 850] [--steps 200] [--visits 2]
+//!     cargo run --release --example plain_step -- MODEL waits SEQUENCES [--line 0] [--from 850] [--steps 200]
 //!
 //! MODEL is the first file of the model, and SEQUENCES has a line of token IDs for
 //! each text. `score` writes a new folder that `benchmarks/fidelity.py` reads, and
@@ -17,7 +18,8 @@
 //! seed. `score --chunks` reads the texts by the prompt pass. `prompt` times that
 //! pass and the first token after it, and `prime` the steps after it for several
 //! numbers of tokens whose experts enter the store. `repeat` checks that the pass
-//! gives the same bits each time. `time` prints a table. `../../DEVELOPMENT.md` explains its columns.
+//! gives the same bits each time. `time` and `waits` print a table.
+//! `../../DEVELOPMENT.md` explains its columns.
 
 #[cfg(any(test, all(target_os = "macos", target_arch = "aarch64")))]
 mod replay;
@@ -47,6 +49,7 @@ mod run {
     use lwie_qwen4_metal::metal::footprint;
     use lwie_qwen4_metal::model::Model;
     use lwie_qwen4_metal::output::sampler::{draw, Settings as Sampler, Uniforms};
+    use lwie_qwen4_metal::qwen4::LAYERS;
     use lwie_qwen4_metal::{gguf, qwen4};
     use std::{error::Error, fs, path::Path, time::Instant};
 
@@ -67,7 +70,7 @@ mod run {
     pub fn main() -> Result<(), Box<dyn Error>> {
         let arguments: Vec<_> = std::env::args().skip(1).collect();
         let [path, mode, sequences, rest @ ..] = arguments.as_slice() else {
-            return Err("Pass the first file of the model, `score`, `generate`, `prompt`, `prime`, `repeat` or `time`, and a file of sequences".into());
+            return Err("Pass the first file of the model, `score`, `generate`, `prompt`, `prime`, `repeat`, `time` or `waits`, and a file of sequences".into());
         };
         let texts = fs::read_to_string(sequences)?.lines()
             .map(|line| line.split_whitespace().map(str::parse).collect())
@@ -81,7 +84,11 @@ mod run {
         let dense = Layout::new(&qwen4::bind(&directory)?.trunk).total();
         let plan = Plan::new(Limits::default(), Parts::planned(dense))?;
         let context = number(rest, "--context", CONTEXT)? as u64;
-        let mut engine = Engine::load(Model::load(directory, plan)?, context, Settings::default())?;
+        let mut settings = Settings::default();
+        if mode == "waits" {
+            settings.experts.scratches = 2 * LAYERS;
+        }
+        let mut engine = Engine::load(Model::load(directory, plan)?, context, settings)?;
         eprintln!(
             "Loaded in {:.1} s: {} expert slots, {:?}{}", start.elapsed().as_secs_f64(), engine.slots(), engine.experts().mechanism(),
             engine.experts().reason().map_or(String::new(), |reason| format!(" ({reason})")),
@@ -93,6 +100,7 @@ mod run {
             "prime" => prompt::prime(&mut engine, &texts, rest)?,
             "repeat" => prompt::repeat(&mut engine, &texts, rest)?,
             "time" => time::run(&mut engine, &texts, rest)?,
+            "waits" => time::waits(&mut engine, &texts, rest)?,
             _ => return Err(format!("Unknown mode {mode}").into()),
         }
         eprintln!("Footprint {} bytes. {:?}", footprint()?, engine.counters());

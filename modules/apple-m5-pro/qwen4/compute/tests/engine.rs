@@ -33,8 +33,8 @@ mod device {
     use lwie_qwen4_metal::check::Report;
     use small::{engine, SLOTS};
     use lwie_qwen4_metal::dense::Layout;
-    use lwie_qwen4_metal::engine::{state_bytes, Engine, Form, Part, Session, Settings};
-    use lwie_qwen4_metal::expert_step::Mechanism;
+    use lwie_qwen4_metal::engine::{state_bytes, Engine, Form, Part, Replay, Session, Settings};
+    use lwie_qwen4_metal::expert_step::{Mechanism, Options};
     use lwie_qwen4_metal::expert_store::{STAGED, STAGE_BYTES};
     use lwie_qwen4_metal::metal::Device;
     use lwie_qwen4_metal::memory::{extent_bytes, Parts, EXPERT_BYTES};
@@ -58,11 +58,19 @@ mod device {
     }
 
     fn read(engine: &mut Engine, text: &[u32]) -> Rows {
+        let (rows, repeated) = read_counting(engine, text);
+        assert_eq!(repeated, 0);
+        rows
+    }
+
+    /// Also gives the steps that lost their pass and ran again.
+    fn read_counting(engine: &mut Engine, text: &[u32]) -> (Rows, usize) {
+        let mut repeated = 0;
         let mut session = engine.session().unwrap();
         let mut rows = Rows { captures: vec![Vec::new(); CAPTURES.len()], ..Rows::default() };
         for (position, &token) in text.iter().enumerate() {
             let stepped = engine.step(&mut session, token).unwrap();
-            assert!(!stepped.repeated);
+            repeated += usize::from(stepped.repeated);
             let scores = engine.scores();
             assert_eq!(stepped.best, best_of(&scores, None, 20), "position {position}");
             for (block, all) in rows.captures.iter_mut().enumerate() {
@@ -76,7 +84,7 @@ mod device {
         assert_eq!(session.tokens() as usize, text.len());
         engine.settle(&mut session).unwrap();
         rows.state = (0..3).flat_map(|index| session.state(index)).collect();
-        rows
+        (rows, repeated)
     }
 
     fn compare(expected: &Run, scores: &[f32], found: &Rows) -> Report {
@@ -125,6 +133,20 @@ mod device {
         a_step_has_few_dispatches(&mut engine);
         parts_name_each_command(&mut engine);
         an_unknown_token_leaves_the_session_as_it_was(&mut engine);
+        drop(engine);
+        a_lost_pass_runs_again(&device, &small, &first);
+        a_replay_leaves_the_steps_as_they_are(&device, &small, &first.hidden);
+    }
+
+    /// The first steps miss experts, and block 2 looks only once for each. Blocks
+    /// after it and the recurrent state must not keep what the lost pass left.
+    fn a_lost_pass_runs_again(device: &Device, small: &Small, first: &Rows) {
+        let experts = Options { loses_at: Some(2), ..Options::default() };
+        let mut engine = engine(device, small, Settings { experts, ..Settings::default() });
+        let waits = engine.experts().mechanism() == Mechanism::Spin;
+        let (rows, repeated) = read_counting(&mut engine, &TEXT);
+        assert!((repeated > 0) == waits, "{repeated} steps ran again");
+        assert!(rows == *first, "a pass that ran again differs");
     }
 
     /// Run first, while the engine has no other session.
@@ -158,6 +180,30 @@ mod device {
         assert_eq!((count(Part::Mixes), count(Part::Experts), count(Part::Recurrent)), (18, 4, 3));
         if engine.experts().mechanism() == Mechanism::Spin {
             assert_eq!(stepped.times.len(), stepped.parts.len());
+        }
+    }
+
+    /// Its own outputs are of no use, so this only holds it to its dispatches.
+    fn a_replay_leaves_the_steps_as_they_are(device: &Device, small: &Small, hidden: &[f32]) {
+        let options = Options { scratches: 2 * BLOCKS, ..Options::default() };
+        let mut engine = engine(device, small, Settings { experts: options, ..Settings::default() });
+        read(&mut engine, &TEXT);
+        let (mut session, mut spare) = (engine.session().unwrap(), engine.session().unwrap());
+        let whole = Replay { waits: true, passes: true, rest: true };
+        for (position, &token) in TEXT.iter().enumerate() {
+            let stepped = engine.step(&mut session, token).unwrap();
+            assert!(engine.hidden() == hidden[position * WIDTH..][..WIDTH], "position {position} differs after a replay");
+            if stepped.reads > 0 {
+                continue;
+            }
+            let mut count = |replay| {
+                let times = engine.replay(&session, &mut spare, replay).unwrap();
+                (times.dispatches, times.barriers > 0)
+            };
+            assert_eq!(count(whole), (59, true));
+            assert_eq!(count(Replay { waits: false, ..whole }), (59, false));
+            assert_eq!(count(Replay { passes: false, ..whole }), (59 - 2 * BLOCKS, true));
+            assert_eq!(count(Replay { rest: false, ..whole }), (2 * BLOCKS, true));
         }
     }
 

@@ -119,7 +119,7 @@ impl Products {
     }
 
     fn library(device: &Device, sets: usize, (format, tiles, simds, stored): Key) -> io::Result<Library> {
-        let choice = Choice { tiles, matrix: true, simds, parts: 1, spread: false, rounded: true, direct: false };
+        let choice = Choice { tiles, matrix: true, simds, parts: 1, spread: false, rounded: true, direct: false, ahead: 0 };
         let mut macros = choice.macros(format, MOST_ROWS, false).to_vec();
         macros.extend([("SETS", sets as i64), ("RESULT", stored as i64)]);
         device.library(&format!("{}\n{}", dense_product::SOURCE, prompt::PRODUCT_SOURCE), &macros)
