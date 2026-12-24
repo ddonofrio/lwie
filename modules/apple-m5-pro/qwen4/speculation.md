@@ -46,7 +46,7 @@ These points differ from Splash. None is measured.
 
 ## Repeat a reply
 
-The time of a cycle changes between runs, and it decides rows, which decide what is drawn. A request with a seed sets `repeatable`. Its floor then stays at the start values and no choice reads the clock. This costs speed when those values are not right, so requests without a seed do not use it.
+The time of a cycle changes between runs, and it decides rows, which decide what is drawn. A request whose client chose a seed sets `repeatable`. The default seed of a profile only starts the random numbers. Its floor then stays at the start values and no choice reads the clock. This costs speed when those values are not right, so other requests do not use it. How much it costs is not measured yet.
 
 ## Cost on the host
 

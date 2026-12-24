@@ -35,4 +35,4 @@
 
 ## Next step
 
-The verify pass of issue #88 gives the cost of a row and of each size of pass. Then the cycle is joined and measured. Read-ahead stays off in these figures, because it is the question of issue 107. The check of PR 105 with 587 slots fewer joins the comparisons.
+The verify pass of issue #88 gives the cost of a row and of each size of pass. Then the cycle is joined and measured. Read-ahead stays off in these figures, because it is the question of issue 107. The check of PR 105 with 587 slots fewer joins the comparisons. One more compares `repeatable` with the free choice of rows.
