@@ -127,7 +127,7 @@ Entries dated before 23 December 2026 were backfilled from the repository at `ea
 | [QWEN4-48](qwen4-48.md) | Does writing the recurrent state in some passes only save time? | Open | Qwen4-35B-A3B, isolated kernel, 1 to 16 rows |
 | [QWEN4-34](qwen4-34.md) | How fast can the rows of a pass attend over int8 keys and values without a step that joins partial sums? | Open | Qwen4-35B-A3B on Apple M5 Pro, up to 2,051 tokens |
 | [QWEN4-35](qwen4-35.md) | How long does a missing expert take from the SSD to its slot? | Open | Routed experts of Qwen4-35B-A3B, the store alone |
-| [QWEN4-37](qwen4-37.md) | Do the n-gram rows arrive before the pass that needs them, and how large a cache do they need? | Open | Qwen4-35B-A3B UD-IQ4_XS, n-gram stage on Apple M5 Pro |
+| [QWEN4-37](qwen4-37.md) | Do the n-gram rows arrive before the pass that needs them, and how large a cache do they need? | Confirmed | Qwen4-35B-A3B UD-IQ4_XS, n-gram stage on Apple M5 Pro |
 | [QWEN4-38](qwen4-38.md) | Do the head, the best 20 and the sampler fit in the time Splash's head takes? | Open | Qwen4-35B-A3B UD-IQ4_XS, isolated kernels |
 | [QWEN4-39](qwen4-39.md) | Does the plain step give Splash's predictions, and in what time? | Open | Qwen4-35B-A3B UD-IQ4_XS on Apple M5 Pro, one token a pass |
 | [QWEN4-36](qwen4-36.md) | Can the device run the expert step without waiting for the host? | Open | Expert step of Qwen4-35B-A3B, 40 blocks as a chain |

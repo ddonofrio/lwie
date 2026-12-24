@@ -20,13 +20,9 @@ fn timed(store: &mut RowStore, windows: &[Window], output: &mut [u8]) -> io::Res
 /// Times fetches of tokens that no arm has read before, and then the same ones
 /// again. The arms take turns, in an order that turns around each round.
 pub fn reads(directory: &Directory, ngram: &Ngram<'_>) -> Result<(), Box<dyn Error>> {
-    let mut arms = Vec::new();
-    for readers in [8, 16, 32] {
-        for block in [1, 4096, 16_384] {
-            arms.push(Reads { readers, block, file_cache: false });
-        }
-        arms.push(Reads { readers, block: 1, file_cache: true });
-    }
+    let mut arms: Vec<_> = [8, 16, 32, 48, 64].map(|readers| Reads { readers, block: 4096, file_cache: false }).into();
+    arms.extend([1, 16_384].map(|block| Reads { readers: 32, block, file_cache: false }));
+    arms.push(Reads { readers: 32, block: 1, file_cache: true });
     // Random tokens from the clock, so that a second run reads other rows.
     let mut state = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_nanos() as u64 | 1;
     let mut token = || {
