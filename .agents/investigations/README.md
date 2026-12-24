@@ -111,5 +111,5 @@ Entries dated before 23 December 2026 were backfilled from the repository at `ea
 | [QWEN4-16](qwen4-16.md) | Does the model's own prediction block draft better than DFlash2? | Open | Qwen4-35B-A3B UD-IQ4_XS, one sequence |
 | [QWEN4-17](qwen4-17.md) | Can the top 20 be selected exactly without scoring the whole Q6_K head? | Open | Qwen4-35B-A3B, offline count of bytes |
 | [QWEN4-30](qwen4-30.md) | Is the memory plan of the first Qwen4 version livable? | Open | Qwen4-35B-A3B UD-IQ4_XS, resident memory without inference |
-| [QWEN4-31](qwen4-31.md) | Do LWIE's dense products reach Splash's bandwidth from 1 to 16 rows? | Open | Qwen4-35B-A3B UD-IQ4_XS, isolated kernels |
+| [QWEN4-31](qwen4-31.md) | Do LWIE's dense products reach Splash's bandwidth from 1 to 16 rows? | Confirmed | Qwen4-35B-A3B UD-IQ4_XS, isolated kernels |
 | [QWEN4-41](qwen4-41.md) | Does LWIE's DFlash2 run guess as the scalar reference, and in less time than Splash's? | Open | DFlash2 for Qwen4-35B-A3B, eight rows, one sequence |
