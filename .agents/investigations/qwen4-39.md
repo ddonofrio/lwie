@@ -29,6 +29,8 @@ The arms:
 | State written in every step | What does it save to keep rows on the tape? [QWEN4-48](qwen4-48.md) asks the same for the kernel alone |
 | Host step | What does the wait inside the pass save against Splash's way? [QWEN4-36](qwen4-36.md) asks it for the experts alone |
 | Parts apart | Where does the time go? |
+| Without barriers | How long do cores stand idle at the end of the heavy dispatches? The outputs are wrong, so it is a diagnostic for [issue #116](https://github.com/ddonofrio/lwie/issues/116) and no candidate. Isolated waits cost 6 to 16 µs after an expert dispatch at 1 to 8 rows and about 1 µs after a small one |
+| Without the expert passes, and those passes alone | Do the passes take longer inside a step than their 2.4 ms alone, as Splash's seem to? |
 
 Splash's times come from its own profile, with its own store and text. So this comparison of the two is a first bearing. [Issue #95](https://github.com/ddonofrio/lwie/issues/95) holds the one that counts.
 
