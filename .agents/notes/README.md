@@ -91,4 +91,4 @@ Add the note and its index entry with the change. Preserve previous decisions an
 - [Create the Qwen4 module with its reader and binder, which match all 912 tensors of the real file](2026-12-24-qwen4-module-base.md)
 - [Confirm the Qwen4 prompt record against the running Splash](2026-12-24-qwen4-prompt-confirmed.md)
 - [Compare LWIE versions inside the same benchmark rounds](2026-12-24-benchmark-same-rounds.md)
-- [Add the replay of Qwen4 expert routes](2026-12-24-qwen4-routing.md)
+- [Add the replay of Qwen4 expert routes, with Splash's own recycler as the control](2026-12-24-qwen4-routing.md)

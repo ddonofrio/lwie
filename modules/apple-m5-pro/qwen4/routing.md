@@ -41,18 +41,21 @@ The tool checks the size of each file, and that no row repeats an expert.
 - The prompt is read in passes of 2,048 tokens, as Splash does, and the reply in passes of `--rows` tokens. Every proposed token counts as accepted, so real passes, which also carry rejected rows, read more.
 - The store keeps its content between sessions. The `--earlier` sessions fill it and are not counted.
 - A miss is one expert read of 1,703,936 bytes. A block waits once however many experts it misses, so the report counts the waiting blocks too.
-- Read-ahead is an upper bound: it counts every right guess as if it arrived in time.
+- Read-ahead is an upper bound: it counts every right guess as if it arrived in time, and a wrong one takes no slot and evicts nothing.
+- One store serves all 10,240 experts. Splash has one recycler for each expert size, and every routed expert of this file has the same size.
 - Splash visits the experts of a block in the order of its tiles, and the replay in the order of their numbers. This can change which of two equally old experts leaves.
 
 ## Policies
 
 | Policy | Rule |
 | --- | --- |
-| Optimum | Evicts the expert whose next counted use is furthest away. It knows the future, and no policy has fewer counted misses in total |
+| Optimum | Evicts the expert whose next use is furthest away. If that use is not counted, or never comes, the expert goes first, because reading it again costs nothing here. It knows the future, and no policy has fewer counted misses in total |
 | Adaptive, as Splash | [Splash's recycler](https://github.com/incoai/splash/blob/4250b8664936b2cfb21d556bea517c9dfe1961a8/runtime/model/SlotRecycler.hpp), adaptive replacement with protection from long prompts |
 | Least recently used | Evicts the expert used longest ago |
 | Frequency | Evicts the expert with the fewest uses, where a use loses half its value every so many tokens. It remembers experts that are not in memory. A lasting preference for some experts would favor it |
 | Fixed | The experts most used in the earlier sessions stay for good |
+
+The optimum is a limit for counted misses only. Another policy may have fewer waiting blocks, and the reads of prompts are free to the optimum. The column of other reads shows a policy that saves misses in the reply by reading more in the prompt.
 
 ## How to read the result
 

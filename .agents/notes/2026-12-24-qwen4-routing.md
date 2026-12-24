@@ -15,4 +15,6 @@ Without the module the tests do not compile: ``cannot find `routing` in `lwie_qw
 
 On synthetic routes of the planned size, two sessions of 8,000 tokens, the whole report takes 17 seconds on four cores. Those routes say nothing about the model.
 
+The [peer review](https://github.com/ddonofrio/lwie/pull/67) rebuilt the expected misses from Splash's code, byte for byte. It asked the routing note to state what the optimum bounds and that a wrong read-ahead evicts nothing in the replay.
+
 The real routes, the comparison with Splash's counters and the rows of rejected proposals wait for the Mac mini.

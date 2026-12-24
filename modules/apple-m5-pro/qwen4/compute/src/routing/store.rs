@@ -117,8 +117,9 @@ pub enum Policy {
     Frequent(f64),
     /// These experts stay for good, and any other is read at every load.
     Fixed(Vec<usize>),
-    /// The expert whose next counted use is furthest away leaves. It knows the
-    /// future, and no policy misses less.
+    /// The expert whose next use is furthest away leaves, and one whose next
+    /// use is not counted or never comes leaves first. It knows the future, and
+    /// no policy has fewer counted misses.
     Optimum,
 }
 
