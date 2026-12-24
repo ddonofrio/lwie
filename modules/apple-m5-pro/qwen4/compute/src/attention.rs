@@ -208,11 +208,11 @@ mod device {
         }
 
         /// What a block stores for the first `tokens` tokens, for comparisons.
-        /// `run` is the macro `RUN` of the kernels that stored them, 32 by default.
         ///
         /// # Safety
         /// No command that writes the cache runs during the call.
-        pub unsafe fn read(&self, block: usize, tokens: usize, run: usize) -> io::Result<Read> {
+        pub unsafe fn read(&self, block: usize, tokens: usize) -> io::Result<Read> {
+            const PAGE: usize = 32;
             let mut read = Read::default();
             let (extent, heads) = (EXTENT_TOKENS as usize, KV_HEADS as usize);
             let codes = heads * extent * HEAD as usize;
@@ -233,9 +233,9 @@ mod device {
                         let (place, scale) = (head * extent + token, |part: usize| scales[(part * heads + head) * extent + token]);
                         let key = &keys[place * HEAD as usize..][..HEAD as usize];
                         read.keys.extend(key.iter().map(|&code| f32::from(code) * scale(0)));
-                        // The values of `run` tokens lie together for each dimension.
-                        let page = &values[(head * extent + token / run * run) * HEAD as usize..];
-                        read.values.extend((0..HEAD as usize).map(|i| f32::from(page[i * run + token % run]) * scale(1)));
+                        // The values of a page's tokens lie together for each dimension.
+                        let page = &values[(head * extent + token / PAGE * PAGE) * HEAD as usize..];
+                        read.values.extend((0..HEAD as usize).map(|i| f32::from(page[i * PAGE + token % PAGE]) * scale(1)));
                     }
                 }
                 read.block_keys.extend(index_keys.iter().map(|&bits| f32::from_bits(u32::from(bits) << 16)));
@@ -344,26 +344,38 @@ mod device {
 
     impl Form {
         /// The form that takes the least time for the rows of a pass on an M5 Pro
-        /// (QWEN4-34).
+        /// (QWEN4-34, and QWEN4-44 for the choice of blocks).
         pub fn new(rows: &Rows) -> Self {
             let (count, tokens) = (rows.count(), rows.longest());
-            // The units are not timed over a choice of blocks yet.
+            // Each row has its own 512 blocks, whatever the length of the history.
             if tokens > ATTENDED {
-                return Self::Registers { heads: 1 };
+                return match count {
+                    1 | 2 => Self::Registers { heads: count },
+                    3 | 4 => Self::Units { parts: 8 },
+                    5..=8 => Self::Units { parts: 4 },
+                    _ => Self::Units { parts: 2 },
+                };
             }
             let (heads, longest) = match count {
-                1 => (1, 1024),
-                2 => (2, 512),
-                3 | 4 => (2, 128),
+                1 => (1, 950),
+                2 if tokens <= 95 => (1, 95),
+                2 => (2, 790),
+                3 => (2, 340),
+                4 => (2, 300),
                 _ => (2, 0),
             };
             if tokens <= longest {
                 return Self::Registers { heads };
             }
-            // Enough parts for each to read its tokens at once, and no more than 16
-            // groups for a key head.
-            let parts = (tokens as usize).div_ceil(TURN).next_power_of_two().min(PARTS);
-            Self::Units { parts: parts.min(2 * TILE / count.next_power_of_two()) }
+            // Enough parts for each to read its tokens at once. More rows leave fewer
+            // groups for the parts: 8 take the least time up to 4 rows, 4 up to 12.
+            let most = match count {
+                0..=4 => 8,
+                5..=12 => 4,
+                _ => 2,
+            };
+            let parts = (tokens as usize).div_ceil(TURN).next_power_of_two().min(most);
+            Self::Units { parts }
         }
     }
 
@@ -441,8 +453,7 @@ mod device {
                 Ok([[build(1, 0)?, build(2, 0)?], [build(1, 1)?, build(2, 1)?]])
             })?;
             let exact = device.safe_library(SOURCE, macros)?;
-            // The matrix units read values in pages.
-            let units = if device.name() == HARDWARE && value("RUN").unwrap_or(32) == 32 {
+            let units = if device.name() == HARDWARE {
                 let macros: Vec<_> = macros.iter().copied().chain([("TILE", TILE as i64)]).collect();
                 let library = device.library(SOURCE, &macros)?;
                 // One row has eight queries for each key head.

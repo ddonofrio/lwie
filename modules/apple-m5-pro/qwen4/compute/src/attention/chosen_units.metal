@@ -7,11 +7,16 @@
 #endif
 
 constant constexpr uint HELD = STEP * POOL, SIMDS_PER_GROUP = 8, THREADS = SIMDS_PER_GROUP * LANES;
-typedef tensor<threadgroup int8_t, extents<int, HEAD, HELD / SIMDS_PER_GROUP>, tensor_inline> HeldKeys;
+// The matrix units need 16 rows or columns in a product. So a SIMD group scores a
+// quarter of the tokens by one half of the dimensions.
+constant constexpr uint HALF = HEAD / 2, SCORED = 2 * HELD / SIMDS_PER_GROUP;
+static_assert(SCORED % 16 == 0, "the matrix units need a multiple of 16 tokens for eight queries");
+typedef tensor<device bfloat, extents<int, HALF, TILE>, tensor_inline> HalfQueries;
+typedef tensor<threadgroup int8_t, extents<int, HALF, SCORED>, tensor_inline> HeldKeys;
 typedef tensor<threadgroup int8_t, extents<int, HELD, LANES>, tensor_inline> HeldValues;
 typedef tensor<threadgroup bfloat, extents<int, HELD, TILE>, tensor_inline> HeldWeights;
 constant constexpr auto SCORE_HELD =
-    matmul2d_descriptor(TILE, HELD / SIMDS_PER_GROUP, HEAD, false, true, false, matmul2d_descriptor::mode::multiply);
+    matmul2d_descriptor(TILE, SCORED, HALF, false, true, false, matmul2d_descriptor::mode::multiply);
 constant constexpr auto ADD_HELD =
     matmul2d_descriptor(TILE, LANES, HELD, false, true, false, matmul2d_descriptor::mode::multiply_accumulate);
 
@@ -34,7 +39,7 @@ kernel void lwie_attention_chosen(device const Extent *kept [[buffer(0)]],
                                   uint simd [[simdgroup_index_in_threadgroup]],
                                   uint lane [[thread_index_in_simdgroup]]) {
     threadgroup uint4 held[HELD * HEAD / 16];
-    threadgroup float2 scores[TILE * HELD / 2];
+    threadgroup float2 scores[2][TILE * HELD / 2];
     threadgroup bfloat2 weights[TILE * HELD / 2];
     threadgroup float factors[TILE];
 
@@ -58,9 +63,11 @@ kernel void lwie_attention_chosen(device const Extent *kept [[buffer(0)]],
     for (ushort e = 0; e < sums.get_capacity(); ++e) {
         sums[e] = 0.0f;
     }
-    Queries left(queries + query_at(rows, row, side * SHARED), extents<int, HEAD, TILE>(), array<int, 2>{1, int(HEAD)});
-    HeldKeys own_keys((threadgroup int8_t *)held + simd * (HELD / SIMDS_PER_GROUP) * HEAD,
-                      extents<int, HEAD, HELD / SIMDS_PER_GROUP>(), array<int, 2>{1, int(HEAD)});
+    const uint part_of_head = simd / (SIMDS_PER_GROUP / 2), scored = simd % (SIMDS_PER_GROUP / 2) * SCORED;
+    HalfQueries left(queries + query_at(rows, row, side * SHARED) + part_of_head * HALF, extents<int, HALF, TILE>(),
+                     array<int, 2>{1, int(HEAD)});
+    HeldKeys own_keys((threadgroup int8_t *)held + scored * HEAD + part_of_head * HALF,
+                      extents<int, HALF, SCORED>(), array<int, 2>{1, int(HEAD)});
     HeldValues own_values((threadgroup int8_t *)held + simd * LANES * HELD, extents<int, HELD, LANES>(), array<int, 2>{1, int(HELD)});
     HeldWeights own_weights((threadgroup bfloat *)weights, extents<int, HELD, TILE>(), array<int, 2>{1, int(HELD)});
 
@@ -78,14 +85,14 @@ kernel void lwie_attention_chosen(device const Extent *kept [[buffer(0)]],
         }
         threadgroup_barrier(mem_flags::mem_threadgroup);
 
-        // Each SIMD group scores its tokens.
-        auto found = score.template get_destination_cooperative_tensor<Queries, HeldKeys, float>();
+        // Each SIMD group scores its tokens by its half.
+        auto found = score.template get_destination_cooperative_tensor<HalfQueries, HeldKeys, float>();
         score.run(left, own_keys, found);
 #pragma unroll
         for (ushort e = 0; e < found.get_capacity(); ++e) {
             if (found.is_valid_element(e)) {
                 const auto at = found.get_multidimensional_index(e);
-                ((threadgroup float *)scores)[at[1] * HELD + simd * (HELD / SIMDS_PER_GROUP) + at[0]] = found[e];
+                ((threadgroup float *)scores[part_of_head])[at[1] * HELD + scored + at[0]] = found[e];
             }
         }
         threadgroup_barrier(mem_flags::mem_threadgroup);
@@ -111,13 +118,15 @@ kernel void lwie_attention_chosen(device const Extent *kept [[buffer(0)]],
 
         // Each SIMD group weighs the tokens of one query, two for each lane.
         const uint token = first + 2 * lane;
+        const uint pair = simd * (HELD / 2) + lane;
+        const float2 whole = scores[0][pair] + scores[1][pair];
         float2 value_scale = 0, own = -MAXFLOAT;
         const bool2 used = {token < limit, token + 1 < limit};
         for (uint j = 0; j < 2; ++j) {
             if (used[j]) {
                 const uint slot = slot_of(place, committed, uint(list[(token + j) / POOL]) * POOL + (token + j) % POOL);
                 device const uchar *extent = kept[slot / EXTENT].bytes;
-                own[j] = scores[simd * (HELD / 2) + lane][j] * ((device const float *)(extent + key_scales))[slot % EXTENT] * 0.0625f;
+                own[j] = whole[j] * ((device const float *)(extent + key_scales))[slot % EXTENT] * 0.0625f;
                 value_scale[j] = ((device const float *)(extent + value_scales))[slot % EXTENT];
             }
         }
