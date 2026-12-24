@@ -3,6 +3,7 @@ mod embedding;
 mod ngram;
 mod output;
 mod recurrent;
+mod recurrent_rows;
 
 use lwie_qwen4_metal::check::Report;
 use lwie_qwen4_metal::dense::{Layout, Weights};
