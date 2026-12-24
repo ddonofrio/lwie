@@ -124,14 +124,18 @@ fn cases(texts: &[Vec<u32>], line: usize, arguments: &[String]) -> Result<Cases,
 }
 
 /// Runs the dispatches of a step again with and without the barriers between
-/// them, after every step that missed no expert.
+/// them, after every step that missed no expert. With `--rows`, the steps are
+/// passes that check so many tokens of the text.
 pub fn waits(engine: &mut Engine, texts: &[Vec<u32>], arguments: &[String]) -> Result<(), Box<dyn Error>> {
     let Cases { steps, repeated: text, .. } = cases(texts, number(arguments, "--line", 0)?, arguments)?;
-    let whole = Replay { waits: true, without: None, passes: true, rest: true };
+    let rows = number(arguments, "--rows", 1)?;
+    let parents: Vec<_> = (0..rows).map(|row| row.checked_sub(1)).collect();
+    let whole = Replay { waits: true, without: None, listed: false, passes: true, rest: true };
     let mut arms = vec![
         ("whole".to_owned(), whole),
         ("again".to_owned(), whole),
         ("whole-free".to_owned(), Replay { waits: false, ..whole }),
+        ("whole-listed".to_owned(), Replay { listed: true, ..whole }),
         ("without-passes".to_owned(), Replay { passes: false, ..whole }),
         ("passes".to_owned(), Replay { rest: false, ..whole }),
         ("passes-free".to_owned(), Replay { waits: false, rest: false, ..whole }),
@@ -140,23 +144,36 @@ pub fn waits(engine: &mut Engine, texts: &[Vec<u32>], arguments: &[String]) -> R
     arms.extend(Wait::ALL.map(|wait| (format!("without-{wait:?}"), Replay { without: Some(wait), ..whole })));
     let (mut session, mut spare) = (engine.session()?, engine.session()?);
     let (mut own, mut times, mut counts) = (Vec::new(), vec![Vec::new(); arms.len()], vec![(0, 0); arms.len()]);
-    for (index, &token) in text.iter().enumerate() {
-        let stepped = engine.step(&mut session, token)?;
-        if index + steps < text.len() || stepped.reads > 0 || stepped.times.len() != 1 {
-            continue;
+    let timed = text.len() - steps;
+    for (index, tokens) in text.chunks_exact(rows).enumerate() {
+        let (reads, passes) = if rows == 1 {
+            let stepped = engine.step(&mut session, tokens[0])?;
+            (stepped.reads, stepped.times)
+        } else {
+            let stepped = engine.verify(&mut session, tokens, &parents)?;
+            (stepped.reads, stepped.times)
+        };
+        let times_it = index * rows >= timed && reads == 0 && passes.len() == 1;
+        if times_it {
+            own.push((passes[0].end - passes[0].start) * 1e3);
         }
-        own.push((stepped.times[0].end - stepped.times[0].start) * 1e3);
-        for place in 0..arms.len() {
+        for place in 0..if times_it { arms.len() } else { 0 } {
             let arm = (index + place) % arms.len();
             let ran = engine.replay(&session, &mut spare, arms[arm].1)?;
             times[arm].push((ran.end - ran.start) * 1e3);
             counts[arm] = (ran.dispatches, ran.barriers);
         }
+        if rows > 1 {
+            let mut command = engine.device().command()?;
+            // SAFETY: the command ends before the next pass.
+            unsafe { engine.keep(&mut command, &mut session, &(0..rows).collect::<Vec<_>>())? };
+            command.commit().wait()?;
+        }
     }
     if own.is_empty() {
         return Err("No step ran as one command without missing an expert".into());
     }
-    println!("# {} of {steps} steps missed no expert. The step itself: {:.3} ms", own.len(), median(own.clone()));
+    println!("# {} of {} passes missed no expert. The step itself: {:.3} ms", own.len(), steps / rows, median(own.clone()));
     println!("arm\tdispatches\tbarriers\tmedian\tleast\tmost\tless than whole");
     for (((name, _), own), (dispatches, barriers)) in arms.iter().zip(&times).zip(counts) {
         let saved = times[0].iter().zip(own).map(|(whole, own)| whole - own).collect();

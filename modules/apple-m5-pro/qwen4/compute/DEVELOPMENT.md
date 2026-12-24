@@ -203,11 +203,12 @@ The times are medians in milliseconds with the columns of the plain step. The co
 
 ```sh
 cargo run --release --locked --example plain_step -- MODEL-00001-of-00002.gguf waits sequences.txt > waits.tsv
+cargo run --release --locked --example plain_step -- MODEL-00001-of-00002.gguf waits sequences.txt --rows 4 > waits-4.tsv
 cargo run --release --locked --example block_chain -- MODEL-00001-of-00002.gguf early > early.tsv
 cargo run --release --locked --example verify_pass -- MODEL-00001-of-00002.gguf tails sequences.txt > tails.tsv
 ```
 
-`waits` leaves out one kind of barrier at a time in [the replay of a step](#run-the-plain-step), and names each arm after it. Its outputs are wrong, so only the time counts. The arms need not add up to `whole-free`, because a dispatch can pass its delay on to the next wait.
+`waits` leaves out one kind of barrier at a time in [the replay of a step](#run-the-plain-step), and names each arm after it. Its outputs are wrong, so only the time counts. The arms need not add up to `whole-free`, because a dispatch can pass its delay on to the next wait. `whole-listed` keeps every barrier, but each one names the buffers of the dispatches before it instead of all buffers. With `--rows 4`, the steps are passes that check 4 tokens of the text.
 
 `early` runs the dense chain of `chain` with the early mix in six cuts. An arm that ends in `beside` starts the mix without a barrier, and one that ends in `after` keeps it. So `after` less `fused` is the price of the cut, and `after` less `beside` what the overlap wins. The last line counts the passes that gave up a wait, whose times say nothing.
 

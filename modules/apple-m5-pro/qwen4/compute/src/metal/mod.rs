@@ -25,6 +25,9 @@ pub const HARDWARE: &str = "Apple M5 Pro";
 const MAX_CONSTANTS: usize = 4096;
 /// The most views that a dispatch binds. Metal has 31 places, and constants take one.
 const MAX_VIEWS: usize = 30;
+/// What a barrier that names its buffers takes at most, and the largest buffer of rows.
+const MOST_LISTED: usize = 64;
+const LISTED_BYTES: usize = 64 << 20;
 const MESSAGE: usize = 4096;
 
 type Raw = *const c_void;
@@ -67,6 +70,7 @@ unsafe extern "C" {
     );
     fn lwie_qwen4_use(encoder: Raw, buffer: Raw);
     fn lwie_qwen4_barrier(encoder: Raw);
+    fn lwie_qwen4_barrier_for(encoder: Raw, buffers: *const Raw, count: usize);
     fn lwie_qwen4_end(encoder: Raw);
     fn lwie_qwen4_commit(command: Raw);
     fn lwie_qwen4_ended(command: Raw) -> bool;
@@ -283,7 +287,7 @@ impl Device {
         }
         Ok(Command {
             encoder: Encoder(Object(encoder)), command: Object(command), device: self.0.clone(),
-            dispatches: 0, barriers: 0, waits: true, thread: PhantomData,
+            dispatches: 0, barriers: 0, waits: true, listed: None, thread: PhantomData,
         })
     }
 }
@@ -539,6 +543,8 @@ pub struct Command {
     barriers: usize,
     /// Whether `barrier` does anything.
     waits: bool,
+    /// The buffers since the last barrier, when each barrier names its own.
+    listed: Option<Vec<Raw>>,
     /// An encoder belongs to one thread at a time.
     thread: PhantomData<Raw>,
 }
@@ -573,6 +579,14 @@ impl Command {
             *binding = Binding { buffer: view.buffer.0.object.0, offset: view.offset };
         }
         self.dispatches += 1;
+        if let Some(listed) = &mut self.listed {
+            for view in views.iter().filter(|view| view.buffer.length() <= LISTED_BYTES) {
+                let buffer = view.buffer.0.object.0;
+                if !listed.contains(&buffer) {
+                    listed.push(buffer);
+                }
+            }
+        }
         if self.device.residency.is_none() {
             for buffer in &*self.device.addressed() {
                 // SAFETY: a buffer leaves the list before it goes away, the lock
@@ -596,8 +610,27 @@ impl Command {
             return;
         }
         self.barriers += 1;
+        if let Some(mut listed) = self.listed.take() {
+            if (1..=MOST_LISTED).contains(&listed.len()) {
+                // SAFETY: the encoder is live, and the command keeps the buffers of its dispatches.
+                unsafe { lwie_qwen4_barrier_for(self.encoder.0.0, listed.as_ptr(), listed.len()) }
+                listed.clear();
+                self.listed = Some(listed);
+                return;
+            }
+            listed.clear();
+            self.listed = Some(listed);
+        }
         // SAFETY: the encoder is live.
         unsafe { lwie_qwen4_barrier(self.encoder.0.0) }
+    }
+
+    /// Makes every later barrier name the buffers of the dispatches since the one
+    /// before, without the large ones: those hold weights, which no kernel writes.
+    /// A converted expert is written there too, so this is for passes without
+    /// misses. For measurements.
+    pub fn list_barriers(&mut self) {
+        self.listed = Some(Vec::new());
     }
 
     /// Leaves out every later barrier. The outputs are then wrong. For measurements.

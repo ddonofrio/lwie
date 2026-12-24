@@ -261,7 +261,7 @@ mod device {
         let mut engine = engine(device, small, options);
         read(&mut engine, &TEXT);
         let (mut session, mut spare) = (engine.session().unwrap(), engine.session().unwrap());
-        let whole = Replay { waits: true, without: None, passes: true, rest: true };
+        let whole = Replay { waits: true, without: None, listed: false, passes: true, rest: true };
         for (position, &token) in TEXT.iter().enumerate() {
             let stepped = engine.step(&mut session, token).unwrap();
             assert!(engine.hidden() == hidden[position * WIDTH..][..WIDTH], "position {position} differs after a replay");
@@ -273,10 +273,15 @@ mod device {
                 (times.dispatches, times.barriers > 0)
             };
             assert_eq!(count(whole), (59, true));
+            assert_eq!(count(Replay { listed: true, ..whole }), (59, true));
             assert_eq!(count(Replay { waits: false, ..whole }), (59, false));
             assert_eq!(count(Replay { passes: false, ..whole }), (59 - 2 * BLOCKS, true));
             assert_eq!(count(Replay { rest: false, ..whole }), (2 * BLOCKS, true));
         }
+        // A pass of several rows has no dispatch that keeps the index row.
+        engine.verify(&mut session, &TEXT[..4], &[None, Some(0), Some(1), Some(2)]).unwrap();
+        let times = engine.replay(&session, &mut spare, whole).unwrap();
+        assert_eq!((times.dispatches, times.barriers > 0), (58, true));
     }
 
     fn an_unknown_token_leaves_the_session_as_it_was(engine: &mut Engine) {

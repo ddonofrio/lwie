@@ -37,12 +37,13 @@
 
 - 2026-12-24 · Opened with the kernels, the forms and the programs. They passed their tests in the CPU emulation, which does not overlap dispatches. No device has run them.
 - 2026-12-24 · [Issue #87](https://github.com/ddonofrio/lwie/issues/87) ran the whole step on the M5 Pro. The device takes 12.51 ms at one row and 10.10 ms without any barrier, so all waits together cost at most 2.4 ms there. That is eight times the limit under which this work would stop, though the limit was set for 4 rows. The expert passes take 3.05 ms inside the step and 2.77 ms alone, so the rest of the time goes to other waits. Which ones is not known yet.
+- 2026-12-24 · [The design's comment](https://github.com/ddonofrio/lwie/issues/116#issuecomment-8046988919) adds four hypotheses: grids of whole waves of threadgroups, a second half of a mix that adds its inputs in order while it polls, barriers for listed buffers, and group sizes chosen in the chain of a block. The replay now runs passes of several rows and has an arm with listed buffers. The thread of [issue #80](https://github.com/ddonofrio/lwie/issues/80) writes the waits inside a mix.
 
 ## Next step
 
 The plain step agrees with Splash on the M5 Pro. A short run comes first: steps 2 and 3 below and `plain_step tails`, to choose the next form. Then the whole list, once the verify pass agrees with the reference too:
 
 1. The device tests `stream_mix`, `recurrent`, `dense_product`, `engine` and `verify`. They tell whether a dispatch without a barrier sees the counts of the one before it.
-2. `plain_step waits`, for the size of the pool and of each kind of wait at one row. `block_chain chain` has the dense part at 4 and 8 rows. If the pool is under 0.3 ms at 4 rows, stop.
+2. `plain_step waits`, for the size of the pool and of each kind of wait at one row, and with `--rows 4` at four. If the pool is under 0.3 ms at 4 rows, stop.
 3. `block_chain early`, for the best cut of the early mix at each size of a pass.
 4. `verify_pass tails` at 1, 2, 4 and 8 rows, twice.

@@ -220,6 +220,15 @@ void lwie_qwen4_barrier(const void *encoder) {
     [(__bridge id<MTLComputeCommandEncoder>)encoder memoryBarrierWithScope:MTLBarrierScopeBuffers];
 }
 
+enum { MOST_LISTED = 64 };  // as in mod.rs
+
+// The same for `count` buffers alone.
+void lwie_qwen4_barrier_for(const void *encoder, const void *const *buffers, size_t count) {
+    id<MTLResource> resources[MOST_LISTED];
+    for (size_t i = 0; i < count; ++i) resources[i] = (__bridge id<MTLBuffer>)buffers[i];
+    [(__bridge id<MTLComputeCommandEncoder>)encoder memoryBarrierWithResources:resources count:count];
+}
+
 void lwie_qwen4_end(const void *encoder) {
     [(__bridge id<MTLComputeCommandEncoder>)encoder endEncoding];
 }

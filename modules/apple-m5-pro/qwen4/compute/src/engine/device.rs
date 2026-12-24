@@ -133,6 +133,8 @@ pub struct Replay {
     pub waits: bool,
     /// The only wait to leave out.
     pub without: Option<Wait>,
+    /// Whether each barrier names its buffers.
+    pub listed: bool,
     /// The products of the experts.
     pub passes: bool,
     /// Everything else.
@@ -513,32 +515,39 @@ impl Engine {
         Ok((Stepped { best, total: start.elapsed(), encode, fetch, groups, times, parts, reads, waits, repeated: false }, stalled))
     }
 
-    /// Runs dispatches of the last step of `last` again and gives their time. The
+    /// Runs dispatches of the last step of `last` again and gives their time, or those
+    /// of a pass that waits for `keep`. The
     /// experts are those that the step chose, whatever the rows hold now, so
     /// nothing depends on a barrier but the outputs, which are of no use. They go
     /// to `spare`. The step must have missed no expert, and the settings need two
     /// scratches of the expert step for each block.
     pub fn replay(&mut self, last: &Session, spare: &mut Session, replay: Replay) -> io::Result<Times> {
         let blocks = self.kernels.blocks.len();
-        if last.tokens == 0 || last.broken || self.experts.scratches() < 2 * blocks {
+        let open = last.open.as_ref();
+        if open.is_none() && last.tokens == 0 || last.broken || self.experts.scratches() < 2 * blocks {
             return Err(invalid("A replay needs a finished step and two scratches for each block".into()));
         }
         let Self { settings, kernels, experts, store, device, head_rounded, .. } = self;
         *head_rounded &= !replay.rest;
-        spare.tokens = last.tokens - 1;
+        spare.tokens = if open.is_some() { last.tokens } else { last.tokens - 1 };
         // No later step may read what this leaves.
         spare.broken = true;
-        let attended = attention::Rows::chain(spare.tokens, 1);
+        let parents = open.map_or(&[None][..], |tree| &tree.parents);
+        let rows = parents.len();
+        let attended = attention::Rows::new(spare.tokens, parents);
         spare.cache.prepare(device, &attended)?;
         // SAFETY: every earlier command has ended.
-        unsafe { spare.ngram.place(&[None]) };
-        let step = spare.tape.pass(&[None]);
+        unsafe { spare.ngram.place(parents) };
+        let step = spare.tape.pass(parents);
         let arrived = AtomicBool::new(true);
-        let plan = Plan { form: Form::default(), settings, session: spare, step: &step, attended: &attended, rows: 1, keeps: true, arrived: &arrived };
+        let plan = Plan { form: Form::default(), settings, session: spare, step: &step, attended: &attended, rows, keeps: open.is_none(), arrived: &arrived };
         // SAFETY: the chain before has finished.
-        let mut chain = unsafe { experts.begin(Pass { rows: 1, session: 0, token: spare.tokens as usize }, experts.mechanism())? };
+        let mut chain = unsafe { experts.begin(Pass { rows, session: 0, token: spare.tokens as usize }, experts.mechanism())? };
         if !replay.waits {
             chain.command().without_barriers();
+        }
+        if replay.listed {
+            chain.command().list_barriers();
         }
         let mut encoder = Encoder { chain: &mut chain, device, parts: Vec::new(), apart: false, replay: Some(replay) };
         if replay.rest {
@@ -550,8 +559,11 @@ impl Engine {
         }
         // SAFETY: the chain only reads the store.
         let finished = unsafe { experts.finish(chain, store)? };
-        spare.tape.keep(&[0]);
-        spare.ngram.history.keep([0]);
+        // The path of the last row, as if its tokens belonged to the text.
+        let mut kept: Vec<_> = std::iter::successors(Some(rows - 1), |&row| parents[row]).collect();
+        kept.reverse();
+        spare.tape.keep(&kept);
+        spare.ngram.history.keep(kept);
         Ok(finished.times[0])
     }
 
