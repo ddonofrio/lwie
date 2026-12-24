@@ -204,12 +204,13 @@ fn by_rows(clock: &mut Clock, mixes: &[MixWeights], streams: &[f32], rounds: usi
 }
 
 /// The arms of `chain`, with whether a dispatch waits for the one before.
-const ARMS: [(&str, Cut, bool); 7] = [
+const ARMS: [(&str, Cut, bool); 8] = [
     ("fused", Cut::Fused, true),
     // Repeats the first arm, for the noise.
     ("again", Cut::Fused, true),
     ("once", Cut::Once, true),
     ("splash", Cut::Splash, true),
+    ("given", Cut::Given, true),
     ("split", Cut::Split, true),
     ("free", Cut::Fused, false),
     ("split-free", Cut::Split, false),
@@ -217,22 +218,22 @@ const ARMS: [(&str, Cut, bool); 7] = [
 
 /// Places in `ARMS`.
 const FUSED: usize = 0;
-const SPLIT: usize = 4;
-const FREE: usize = 5;
-const SPLIT_FREE: usize = 6;
+const SPLIT: usize = 5;
+const FREE: usize = 6;
+const SPLIT_FREE: usize = 7;
 
 fn chain(clock: &mut Clock, chain: &Chain, rounds: usize) -> Result<(), Box<dyn Error>> {
     // The cuts compute the same row, up to rounding that 40 blocks pass on.
     for rows in BY_ROWS {
         let mut found = Vec::new();
-        for cut in [Cut::Fused, Cut::Once, Cut::Splash, Cut::Split] {
+        for cut in [Cut::Fused, Cut::Once, Cut::Splash, Cut::Given, Cut::Split] {
             // SAFETY: every earlier command has ended.
             unsafe { chain.reset() };
             clock.command(|command| { chain.encode(command, cut, true, rows); })?;
             // SAFETY: as above.
             found.push(unsafe { chain.mixed(rows) });
         }
-        for (cut, own) in ["once", "splash", "split"].iter().zip(&found[1..]) {
+        for (cut, own) in ["once", "splash", "given", "split"].iter().zip(&found[1..]) {
             let error = difference(&found[0], own);
             println!("# {rows} rows, {cut} against fused: rms {:.1e}, largest {:.1e}", error.mean, error.largest);
         }
