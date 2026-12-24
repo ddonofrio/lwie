@@ -4,11 +4,12 @@ mod splash;
 
 use lwie_qwen4_metal::decode::Format;
 use lwie_qwen4_metal::dense::{Layout, Part, Weights};
-use lwie_qwen4_metal::dense_product::{arrange, matrices, prepare, Choice, Kernel, Rows, Shape, MOST_ROWS};
+use lwie_qwen4_metal::dense_product::{arrange, matrices, prepare, Choice, Kernel, Operands, Rows, Shape, MOST_ROWS};
 use lwie_qwen4_metal::files::ModelFiles;
 use lwie_qwen4_metal::gguf::{self, Tensor};
 use lwie_qwen4_metal::metal::{footprint, Buffer, Device, Pipeline, View, HARDWARE};
 use lwie_qwen4_metal::qwen4;
+use std::cmp::Reverse;
 use std::collections::{BTreeMap, HashMap};
 use std::error::Error;
 use std::io;
@@ -92,6 +93,8 @@ enum Arm {
     Splash,
     /// The fastest choice over rows of BF16, from the screen of the paired mode.
     Stored,
+    /// The choices of the module with these operands, and whether over rows of BF16.
+    With(Operands, bool),
     /// Reads the head in the order of its product.
     Tiles,
     /// The bytes of the head taken for a matrix of another format or size.
@@ -111,6 +114,13 @@ impl Arm {
             Self::Last(choice) => format!("last-{}", Self::Own(choice).name()),
             Self::Splash => "splash".into(),
             Self::Stored => "bf16-rows".into(),
+            Self::With(operands, rounded) => {
+                let mut name = String::from("all");
+                for (on, suffix) in [(rounded, "-bf16"), (operands.direct, "-direct"), (operands.short, "-short"), (operands.blocks, "-blocks")] {
+                    name += if on { suffix } else { "" };
+                }
+                name + operands.decode.suffix()
+            }
             Self::Tiles => "read-tiles".into(),
             Self::Share(choice, parts) => format!("{}-share-{parts}", Self::Own(choice).name()),
             Self::ReadShare(parts) => format!("read-share-{parts}"),
@@ -124,7 +134,7 @@ impl Arm {
                 name += ["", "-whole", "-ahead", "-held"][choice.ahead as usize];
                 name += if choice.short { "-short" } else { "" };
                 name += if choice.blocks { "-blocks" } else { "" };
-                name += ["", "-offset", "-unpacked", "-half", "-decode-only", "-undecoded"][choice.decode as usize];
+                name += choice.decode.suffix();
                 name
             }
         }
@@ -242,6 +252,7 @@ impl Bench<'_> {
                 Arm::Last(choice) if index + 1 == set.len() => choice,
                 Arm::Last(_) => Choice::new(whole, rows),
                 Arm::Stored => self.stored[&(whole, rows, chain)],
+                Arm::With(operands, rounded) => with(whole, rows, operands, rounded),
                 Arm::Own(choice) => choice,
             };
             let kernel = &self.kernels[&(choice, shape.format, rows)];
@@ -313,6 +324,12 @@ fn choices(shape: Shape) -> Vec<Choice> {
         }
     }
     all
+}
+
+/// The choice of the module with other operands.
+fn with(shape: Shape, rows: usize, operands: Operands, rounded: bool) -> Choice {
+    let choice = if rounded { Choice::over_bf16(shape, rows) } else { Choice::new(shape, rows) };
+    choice.with(operands, shape, rows)
 }
 
 /// The largest matrix of whole tiles in the bytes of another.
@@ -410,9 +427,11 @@ pub fn main() -> Result<(), Box<dyn Error>> {
     if matches!(mode, "paired" | "decode") {
         let mut families: Vec<Family> = families.into_iter().map(|(shape, set)| (name(shape), shape, set)).collect();
         // First those whose time grows most with the rows of a pass.
-        families.sort_by_key(|(_, shape, _)| RISING.iter().position(|rising| rising == shape).unwrap_or(RISING.len()));
+        // Then the most bytes.
+        families.sort_by_key(|(_, shape, set)| (RISING.iter().position(|rising| rising == shape).unwrap_or(RISING.len()), Reverse(set.len() * shape.bytes())));
         if mode == "decode" {
-            decoding::run(&mut bench, families, rounds.unwrap_or(12))?;
+            families.retain(|(name, _, _)| name.starts_with(only));
+            decoding::run(&mut bench, families, projections, rounds.unwrap_or(12))?;
             println!("# footprint {}", footprint()?);
             return Ok(());
         }

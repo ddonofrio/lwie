@@ -1,8 +1,9 @@
 //! What a weight costs on its way from the file's bits into the matrix units, for
-//! the families whose time grows most with the rows of a pass.
+//! each family of coded weights, and what one way gives when all of them take it.
 
-use super::{median, print, Arm, Bench, Family, RISING};
-use lwie_qwen4_metal::dense_product::{Choice, Decode, Shape};
+use super::{median, print, with, Arm, Bench, Family};
+use lwie_qwen4_metal::decode::Format;
+use lwie_qwen4_metal::dense_product::{Choice, Decode, Operands, Shape};
 use std::error::Error;
 
 const ROWS: [usize; 3] = [4, 8, 16];
@@ -37,8 +38,8 @@ fn choices(shape: Shape, rows: usize) -> Vec<Choice> {
     all
 }
 
-pub fn run(bench: &mut Bench<'_>, families: Vec<Family>, rounds: usize) -> Result<(), Box<dyn Error>> {
-    for (name, shape, set) in families.iter().filter(|(_, shape, _)| RISING.contains(shape)) {
+pub fn run(bench: &mut Bench<'_>, families: Vec<Family>, projections: Vec<usize>, rounds: usize) -> Result<(), Box<dyn Error>> {
+    for (name, shape, set) in families.iter().filter(|(_, shape, _)| !matches!(shape.format, Format::F32 | Format::BF16)) {
         for rows in ROWS {
             let mut wanted: Vec<_> = choices(*shape, rows).into_iter().map(|choice| (*shape, choice, rows)).collect();
             wanted.push((*shape, Choice::new(*shape, rows), rows));
@@ -66,6 +67,41 @@ pub fn run(bench: &mut Bench<'_>, families: Vec<Family>, rounds: usize) -> Resul
             }
         }
         bench.kernels.clear();
+    }
+    together(bench, projections, rounds)
+}
+
+/// Each way for all the matrices of a set at once, over the choices of the module.
+fn together(bench: &mut Bench<'_>, projections: Vec<usize>, rounds: usize) -> Result<(), Box<dyn Error>> {
+    let mut ways = Vec::new();
+    for (rounded, direct, short) in [(false, false, false), (true, false, false), (true, true, false), (true, true, true)] {
+        for decode in [Decode::Centred, Decode::Offset, Decode::Unpacked, Decode::Half] {
+            ways.extend([false, true].map(|blocks| Arm::With(Operands { decode, blocks, direct, short }, rounded)));
+        }
+    }
+    for (name, set) in [("projections", projections), ("pass", (0..bench.all.len()).collect())] {
+        for rows in ROWS {
+            let shapes: Vec<_> = set.iter().map(|&at| bench.all[at].shape).collect();
+            let mut wanted: Vec<_> = shapes.iter().map(|&shape| (shape, Choice::new(shape, rows), rows)).collect();
+            for arm in &ways {
+                if let Arm::With(operands, rounded) = *arm {
+                    wanted.extend(shapes.iter().map(|&shape| (shape, with(shape, rows, operands, rounded), rows)));
+                }
+            }
+            bench.compile(&wanted)?;
+            for chain in [false, true] {
+                let mut arms = vec![Arm::Best, Arm::Again, Arm::Read];
+                arms.extend(ways.iter().copied().filter(|arm| rows <= 8 || !matches!(arm, Arm::With(operands, _) if operands.short)));
+                let times = bench.rounds(&set, &arms, rows, chain, 2)?;
+                print(&format!("screen {name}"), bench.bytes(&set), rows, chain, &arms, times.clone());
+                let mut fastest: Vec<_> = arms.iter().zip(times).skip(3).map(|(arm, mut times)| (median(&mut times), *arm)).collect();
+                fastest.sort_by(|a, b| a.0.total_cmp(&b.0));
+                arms.truncate(3);
+                arms.extend(fastest.iter().take(KEPT).map(|(_, arm)| *arm));
+                let times = bench.rounds(&set, &arms, rows, chain, rounds)?;
+                print(name, bench.bytes(&set), rows, chain, &arms, times);
+            }
+        }
     }
     Ok(())
 }

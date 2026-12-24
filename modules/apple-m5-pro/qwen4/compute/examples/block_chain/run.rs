@@ -2,7 +2,7 @@ use crate::chain::{Chain, Count, Cut};
 use lwie_qwen4_metal::check::difference;
 use lwie_qwen4_metal::decode::Format;
 use lwie_qwen4_metal::dense::{Layout, Part, Weights};
-use lwie_qwen4_metal::dense_product::{matrices, prepare, Choice, Rows, Shape, MOST_ROWS};
+use lwie_qwen4_metal::dense_product::{matrices, prepare, Choice, Decode, Rows, Shape, MOST_ROWS};
 use lwie_qwen4_metal::files::ModelFiles;
 use lwie_qwen4_metal::gguf;
 use lwie_qwen4_metal::metal::{footprint, Buffer, Command, Device, Pipeline, HARDWARE};
@@ -101,7 +101,9 @@ fn choices(half: Half, norm: Norm, shape: Shape, rows: usize) -> Vec<Choice> {
         Half::Up => {
             let plain = [lanes(1, 1), lanes(2, 1), lanes(4, 1), lanes(4, 1).ahead(1), lanes(8, 1), units(4, 1), units(8, 2), units(16, 4)];
             // The best choice again, with the mixed row stored in BF16.
-            plain.into_iter().chain([Choice { rounded: true, ..half.choice(norm, rows) }]).collect::<Vec<_>>()
+            let best = half.choice(norm, rows);
+            let decoded = [Decode::Offset, Decode::Unpacked, Decode::Half].map(|decode| Choice { decode, ..best });
+            plain.into_iter().chain([Choice { rounded: true, ..best }]).chain(decoded.into_iter().filter(|_| best.matrix)).collect::<Vec<_>>()
         }
     };
     all.into_iter().filter(|choice| half.valid(*choice, norm, shape, rows)).collect()
@@ -112,7 +114,7 @@ fn name(choice: Choice) -> String {
     for (on, suffix) in [(choice.spread, "-spread"), (choice.ahead == 1, "-run"), (choice.rounded, "-bf16")] {
         name += if on { suffix } else { "" };
     }
-    name
+    name + choice.decode.suffix()
 }
 
 /// Every choice for each half of the 80 mixes of the blocks. In `chain` each
