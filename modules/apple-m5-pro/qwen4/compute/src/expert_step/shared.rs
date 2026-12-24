@@ -25,18 +25,21 @@ pub enum Tiles {
 pub enum Product {
     GateUp,
     Down,
+    /// Both in one dispatch.
+    Chained,
 }
 
 /// What the route of a block leaves for its passes.
 #[repr(C)]
 pub struct Step {
-    groups: [[[u32; 3]; 2]; 3],
+    groups: [[[u32; 3]; 3]; 3],
     tiles: u32,
     resident: u32,
+    missing: u32,
     later: u32,
     stalled: u32,
     routed: u32,
-    summed: [u32; 16],
+    summed: [u32; 32],
     converting: [u32; MOST_USED],
     slot: [u32; MOST_USED],
     tile: [[u32; 4]; MOST_USED + 2],
@@ -44,12 +47,13 @@ pub struct Step {
     place: [u32; MOST_ROWS * PLACES],
     weights: [f32; MOST_ROWS * PLACES],
     chosen: [u32; MOST_USED],
+    states: [u32; (MOST_USED + 2) * 33],
 }
 
 impl Step {
     /// Where a dispatch finds its number of threadgroups.
     pub const fn groups(tiles: Tiles, product: Product) -> usize {
-        offset_of!(Self, groups) + (tiles as usize * 2 + product as usize) * 12
+        offset_of!(Self, groups) + (tiles as usize * 3 + product as usize) * 12
     }
 
     /// Where the experts of the rows are, best first, eight u32 for each.
@@ -162,11 +166,11 @@ mod tests {
 
     #[test]
     fn the_structures_have_the_words_of_the_source() {
-        // 18 + 5 + 16 + 128 words come before the slots of the missing experts.
-        assert_eq!(offset_of!(Step, slot), 167 * 4);
-        assert_eq!(offset_of!(Step, tile), (167 + 128) * 4);
-        assert_eq!(size_of::<Step>(), (167 + 128 + 130 * 4 + 3 * 144 + 128) * 4);
-        assert_eq!(Step::groups(Tiles::Missing, Product::Down), 15 * 4);
+        // 27 + 6 + 32 + 128 words come before the slots of the missing experts.
+        assert_eq!(offset_of!(Step, slot), 193 * 4);
+        assert_eq!(offset_of!(Step, tile), (193 + 128) * 4);
+        assert_eq!(size_of::<Step>(), (193 + 128 + 130 * 4 + 3 * 144 + 128 + 130 * 33) * 4);
+        assert_eq!(Step::groups(Tiles::Missing, Product::Down), 21 * 4);
     }
 
     #[test]

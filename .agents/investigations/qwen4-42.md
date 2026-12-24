@@ -34,6 +34,7 @@
 - 2026-12-24 · Opened with the tree, the choice of rows, the acceptance and their tests. The enumeration confirms the odds of the text on small models. It also shows that the rule in issue #90 is too wide: a row chosen by the draws of its own children changes the text by more than 1e-3.
 - 2026-12-24 · Added the cycle that joins the draft and the pass, tested with small models in place of the device.
 - 2026-12-24 · Joined the cycle to the verify pass and the draft. It is type-checked for Apple silicon and has not run. Reading the two showed that the draft read the output head in the order of the file, after the engine had arranged it for the dense products. The draft now reads the arranged order.
+- 2026-12-24 · Issue #121 replayed recorded texts and found that the loop judged sampled guesses as if the temperature were 0: first children stayed more often than expected and later ones less often. The chance of a sampled guess now goes by its place. The model gives 5.3% less time per token (4.6% to 6.3% on each of four texts). The Mac decides: `1x4z` keeps the old form.
 
 ## Plan of the runs, fixed before the first
 
@@ -41,9 +42,9 @@ All runs use the prompts of issue #42 (49, 38, 42 and 43 tokens), 1,024 tokens, 
 
 1. `speculation_device`, then the four prompts at temperature 0 with `--check`, twice. The dense products use f32 for one or two rows and BF16 from three, so two tokens that are nearly tied can change places without an error in the loop. The first run therefore forces registers for every number of rows (`--registers`), and a different token there is an error to find before anything is timed. The second uses the engine's own mix and reports how many tokens differ, with both scores.
 2. The same seed twice with an `r` arm. The replies are equal.
-3. Launch sampling, visits in ABBA: `1x4`, `1x2`, `1x1`, `0.95x4`, `0.9x4` and `1x4r` in one process, then processes with the plan's slots, 6,614, and 587 fewer than the plan's. `--image-reserve 0` joins them only if the plan stops below its limit of 8,866 slots, the most that held on the Mac mini, because otherwise the store does not grow.
+3. Launch sampling, visits in ABBA: `1x4`, `1x2`, `1x1`, `0.95x4`, `0.9x4`, `1x4r` and `1x4z` in one process, then processes with the plan's slots, 6,614, and 587 fewer than the plan's. `--image-reserve 0` joins them only if the plan stops below its limit of 8,866 slots, the most that held on the Mac mini, because otherwise the store does not grow.
 4. Fidelity over the real mix. The passes that the code and prose visits recorded are replayed over the reference texts of issue #43 with `plain_step score --passes`, and `fidelity.py compare --own` has to pass. The report has the plain figures and the share of positions at each size of pass.
-5. After the first runs, `Costs` takes the row and the rate of LWIE's own line, and `1x4r` runs again beside `1x4`. If the fixed floor still loses speed, learn the figures across requests, which reads no clock inside a reply.
+5. After the first runs, `Costs` takes the row and the rate of LWIE's own line, and `1x4r` runs again beside `1x4`. If the fixed floor still loses speed, look for better start values, by the kind of text or by the size of the pass. They cannot come from earlier requests, because a seed has to repeat a reply in a fresh process too.
 6. Splash through its client, in processes that alternate with LWIE's. LWIE has no server in this branch, so its rate comes from the program, with the same definition: tokens after the first over the time after the first. The comparison with one client for both is that of issue #95.
 
 The record gives tokens and rows per cycle for one, two and four children side by side.

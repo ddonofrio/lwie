@@ -55,7 +55,9 @@ These points differ from Splash. None is measured.
 
 ## Which guesses get a row
 
-A row adds one token if every guess up to it stays. Its chance is the product of the chances along its path. The chance of a guess is a logistic function of the draft's odds, with one constant for each level, and is at most what the guesses before it left. The start values are Splash's for two other models ([`VerifyBudget.hpp`](https://github.com/incoai/splash/blob/4250b8664936b2cfb21d556bea517c9dfe1961a8/runtime/model/VerifyBudget.hpp#L46-L53)). They are corrected after every cycle.
+A row adds one token if every guess up to it stays. Its chance is the product of the chances along its path. The chance of a guess is a logistic function of the draft's odds, with one constant for each level, and is at most what the guesses before it left. At temperature 0 the start values are Splash's for two other models ([`VerifyBudget.hpp`](https://github.com/incoai/splash/blob/4250b8664936b2cfb21d556bea517c9dfe1961a8/runtime/model/VerifyBudget.hpp#L46-L53)). They are corrected after every cycle.
+
+When sampling, a guess is drawn first and then kept with min(1, p / q). So the first child of a row stays more often than its odds say, and a later one is tested only after every child before it was refused. The chance is therefore that of the guess's own test, from its odds among the candidates left to draw, with one slope for the first child, another for the later ones, and a constant for each place. The start values are fitted on four recorded sampled replies of this model. By the model of issue #121, this takes about 5% less time per token on those texts. That is not measured on the Mac. `Shape::by_place` turns it off.
 
 A row is checked when its chance is at least the time of a row multiplied by the recent tokens per millisecond. The time of a row is the slope of a line fitted to the recent cycles. The rule is Splash's for experts that stream from the SSD ([`models.md`](https://github.com/incoai/splash/blob/4250b8664936b2cfb21d556bea517c9dfe1961a8/docs/models.md?plain=1#L1297-L1312)).
 
@@ -67,6 +69,7 @@ These points differ from Splash. None is measured.
 | A stop token, when sampling | Can get a row | Gets none, because no token is wanted after it |
 | Size of the pass | The class that holds the chances of the last tree above the floor | The size whose rows gave the most over the recent cycles, less what that size costs by itself |
 | Cycles that only keep the line honest | Every 32nd | Every 32nd, and only if the recent cycles had almost equal rows |
+| The chance of a drawn guess, when sampling | From the draft's odds before any draw | From its place among the children and the odds left to draw |
 | Learning the chances | A fit every 64 cycles | A small step after every guess |
 
 The time of a cycle leaves out the time in which the caller has the tokens, so a slow reader does not make rows look expensive.
@@ -75,7 +78,7 @@ The time of a cycle leaves out the time in which the caller has the tokens, so a
 
 ## Repeat a reply
 
-The time of a cycle changes between runs, and it decides rows, which decide what is drawn. A request whose client chose a seed sets `repeatable`. The loop takes the two apart: a request without a seed draws a fresh one, which only starts the random numbers. The floor of a repeatable request stays at the start values and no choice reads the clock. This costs speed when those values are not right, so other requests do not use it. How much it costs is not measured yet.
+The time of a cycle changes between runs, and it decides rows, which decide what is drawn. A request whose client chose a seed sets `repeatable`. The loop takes the two apart: a request without a seed draws a fresh one, which only starts the random numbers. The floor of a repeatable request stays at the start values and no choice reads the clock. The chances of the guesses start from their start values in every request and learn from its own cycles, so nothing comes from earlier requests, and a pass that the engine gives up runs the same tree again. This costs speed when those values are not right, so other requests do not use it. How much it costs is not measured yet.
 
 ## Cost on the host
 

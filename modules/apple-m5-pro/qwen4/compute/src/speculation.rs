@@ -115,8 +115,9 @@ pub struct Speculation<D> {
 impl<D: Draws> Speculation<D> {
     /// With `repeatable` no choice reads a clock, so a seed gives the same rows.
     pub fn new(shape: Shape, costs: Costs, repeatable: bool, draws: D) -> Self {
+        let chances = Chances::new(if shape.by_place { shape.temperature } else { 0.0 });
         Self {
-            shape, chances: Chances::default(), lookup: Lookup::default(), copied: Copied::default(), copies: Copies::default(),
+            shape, chances, lookup: Lookup::default(), copied: Copied::default(), copies: Copies::default(),
             pace: Pace::new(costs, repeatable), draws, counts: Counts::default(),
         }
     }

@@ -5,7 +5,7 @@
 mod fixtures;
 
 use fixtures::{config, Tiny, ATTENTION_BLOCK, BLOCKS};
-use lwie_qwen4_metal::recurrent::{Step, Tape, BEFORE, PLACES, ROWS, SAVED};
+use lwie_qwen4_metal::recurrent::{Step, Tape, BEFORE, PLACES, ROWS};
 
 type Parents = Vec<Option<usize>>;
 
@@ -54,43 +54,17 @@ fn chain(rows: usize) -> Parents {
     (0..rows).map(|row| row.checked_sub(1)).collect()
 }
 
-/// The smallest tree that saves one state, and the smallest that saves two.
-fn saves_one() -> Parents {
-    vec![None, Some(0), None, Some(2)]
-}
-
-fn saves_two() -> Parents {
+/// Chains and trees for both kernels, up to eight rows and more.
+fn for_each_kernel() -> [Parents; 4] {
     // Two branches of five rows: a row that two branches of two rows follow.
     let branch = |first: usize| [None, Some(first), Some(first + 1), Some(first), Some(first + 3)];
-    [branch(0), branch(5)].concat()
-}
-
-/// One pass for each of the four kernels: up to eight rows or more, with and
-/// without saved states.
-fn one_for_each_kernel() -> [Parents; 4] {
-    [chain(8), saves_one(), chain(ROWS), saves_two()]
-}
-
-#[test]
-fn a_walk_saves_no_more_states_than_its_kernel_holds() {
-    let saved = |parents: &Parents| Tape::default().pass(parents).saved();
-    assert_eq!(one_for_each_kernel().map(|parents| saved(&parents)), [0, 1, 0, SAVED]);
-    // Every tree of up to eight rows: each row follows an earlier one or none.
-    let mut trees = vec![Parents::new()];
-    for row in 0..ROWS / 2 {
-        trees = trees.iter().flat_map(|tree| {
-            (0..=row).map(move |parent| [tree.clone(), vec![parent.checked_sub(1)]].concat())
-        }).collect();
-        assert!(trees.iter().all(|tree| saved(tree) <= 1));
-    }
-    assert_eq!(trees.len(), 40_320);
+    [chain(8), vec![None, Some(0), None, Some(2)], chain(ROWS), [branch(0), branch(5)].concat()]
 }
 
 /// The plan without numbers: a state is the list of the tokens applied to it.
 #[test]
 fn every_row_reads_its_own_ancestors() {
     let mut random = Random(1);
-    let mut most_saved = 0;
     for round in 0..3000 {
         let mut tape = Tape::new(random.below(ROWS + 1));
         let (mut places, mut stored) = ([None; PLACES], vec![99]);
@@ -102,8 +76,6 @@ fn every_row_reads_its_own_ancestors() {
             let state = apply(&step, &places, &mut stored);
             assert_eq!(state, text, "the state with the waiting rows is the text");
             assert_eq!(usize::from(step.rows), rows);
-            most_saved = most_saved.max(step.saved());
-            assert!(step.saved() <= if rows > ROWS / 2 { SAVED } else { 1 });
 
             let expected: Vec<Vec<i32>> = (0..rows).map(|row| {
                 let mut line = vec![token + row as i32];
@@ -127,21 +99,14 @@ fn every_row_reads_its_own_ancestors() {
                 });
                 assert_eq!(found, wanted);
             }
-            let (mut state, mut saved, mut seen) = (state, [const { Vec::new() }; SAVED], [false; ROWS]);
-            for visit in &step.visits[..rows] {
-                let row = usize::from(visit.row);
-                if visit.restore > 0 {
-                    state = saved[usize::from(visit.restore) - 1].clone();
+            // The kernel goes back over a row's own rows by its last tap.
+            for (row, line) in expected.iter().enumerate() {
+                let (mut own, mut at) = (vec![token + row as i32], row);
+                while let Some(parent) = usize::from(step.before[at][BEFORE - 1]).checked_sub(PLACES).filter(|&row| row < ROWS) {
+                    own.insert(0, token + parent as i32);
+                    at = parent;
                 }
-                assert!(!std::mem::replace(&mut seen[row], true));
-                let updated = [state.clone(), vec![token + row as i32]].concat();
-                assert_eq!(updated, expected[row]);
-                if visit.save > 0 {
-                    saved[usize::from(visit.save) - 1] = state.clone();
-                }
-                if visit.advance > 0 {
-                    state = updated;
-                }
+                assert_eq!([state.clone(), own].concat(), *line);
             }
             for row in 0..rows {
                 places[usize::from(step.places[row])] = Some(token + row as i32);
@@ -158,7 +123,6 @@ fn every_row_reads_its_own_ancestors() {
         assert!(text.is_empty() || stored == text);
         assert!(tape.settle().is_none());
     }
-    assert_eq!(most_saved, SAVED);
 }
 
 fn apply(step: &Step, places: &[Option<i32>; PLACES], stored: &mut Vec<i32>) -> Vec<i32> {
@@ -312,38 +276,43 @@ impl Machine for Emulation<'_> {
             }
         }).collect();
 
+        let waiting: Vec<_> = step.waiting_places[..step.waiting.into()].iter().map(|&place| &self.tape[usize::from(place)]).collect();
+        // The state takes the rows that wait when it is stored. Otherwise the queries go back over them.
+        let (applied, carried) = waiting.split_at(if step.store > 0 { waiting.len() } else { 0 });
         let mut output = vec![0.0; rows.len() * block.values()];
-        for line in 0..block.values() {
-            let head = line / size;
+        for head in 0..block.value_heads {
             let at = head % block.key_heads * size;
-            let stored = &mut self.state[line * size..][..size];
-            let mut state = if step.empty > 0 { vec![0.0; size] } else { stored.to_vec() };
-            for &place in &step.waiting_places[..step.waiting.into()] {
-                let row = &self.tape[usize::from(place)];
-                let (key, decay) = (&row.keys[at..][..size], row.decays[head]);
-                let delta = (-decay).mul_add(dot(&state, key), row.values[line]) * row.betas[head];
-                advance(&mut state, key, decay, delta);
-            }
-            if step.store > 0 {
-                stored.copy_from_slice(&state);
-            }
-            let mut saved = vec![Vec::new(); SAVED];
-            for visit in &step.visits[..rows.len()] {
-                if visit.restore > 0 {
-                    state.clone_from(&saved[usize::from(visit.restore) - 1]);
+            let mut state = vec![0.0; size * size];
+            for (line, state) in state.chunks_exact_mut(size).enumerate() {
+                let stored = &mut self.state[(head * size + line) * size..][..size];
+                if step.empty == 0 {
+                    state.copy_from_slice(stored);
                 }
-                let index = usize::from(visit.row);
-                let row = &rows[index];
-                let (key, query) = (&row.keys[at..][..size], &queries[index][at..][..size]);
-                let decay = row.decays[head];
-                let delta = (-decay).mul_add(dot(&state, key), row.values[line]) * row.betas[head];
-                output[index * block.values() + line] =
-                    decay.mul_add(dot(&state, query), delta * dot(query, key)) / (size as f32).sqrt();
-                if visit.save > 0 {
-                    saved[usize::from(visit.save) - 1].clone_from(&state);
+                for row in applied {
+                    let (key, decay) = (&row.keys[at..][..size], row.decays[head]);
+                    let delta = (-decay).mul_add(dot(state, key), row.values[head * size + line]) * row.betas[head];
+                    advance(state, key, decay, delta);
                 }
-                if visit.advance > 0 {
-                    advance(&mut state, key, decay, delta);
+                if step.store > 0 {
+                    stored.copy_from_slice(state);
+                }
+            }
+            for (index, query) in queries.iter().enumerate() {
+                let above = std::iter::successors(Some(index), |&row| {
+                    usize::from(step.before[row][BEFORE - 1]).checked_sub(PLACES).filter(|&row| row < ROWS)
+                });
+                let mut query = query[at..][..size].to_vec();
+                let mut takes = Vec::new();
+                for row in above.map(|row| &rows[row]).chain(carried.iter().rev().copied()) {
+                    let key = &row.keys[at..][..size];
+                    let take = row.betas[head] * dot(key, &query);
+                    query.iter_mut().zip(key).for_each(|(query, key)| *query = row.decays[head] * (-take).mul_add(*key, *query));
+                    takes.push((take, &row.values[head * size..][..size]));
+                }
+                let output = &mut output[index * block.values() + head * size..][..size];
+                for (line, output) in output.iter_mut().enumerate() {
+                    let sum = dot(&state[line * size..][..size], &query);
+                    *output = takes.iter().fold(sum, |sum, (take, values)| take.mul_add(values[line], sum)) / (size as f32).sqrt();
                 }
             }
         }
@@ -386,7 +355,8 @@ fn plain(block: &Block, machine: &mut dyn Machine, inputs: &Inputs, tokens: &[us
 }
 
 /// Runs trees and chains over random tokens and compares every row, and the state
-/// at the end, with plain steps over that row's own text. Every bit is equal.
+/// at the end, with plain steps over that row's own text. The rows agree within the
+/// limit, and the state in every bit.
 fn trees_equal_plain_steps<'a>(
     block: &Block, inputs: &Inputs, mut machine: impl FnMut() -> Box<dyn Machine + 'a>, rounds: usize,
 ) {
@@ -399,7 +369,7 @@ fn trees_equal_plain_steps<'a>(
         for pass in 0..4 {
             let rows = [ROWS, 8, 1, 5, 11, 2][(round + pass) % 6];
             // The first rounds go through every kernel with each patience.
-            let parents = match one_for_each_kernel().into_iter().nth((round + pass) % 4) {
+            let parents = match for_each_kernel().into_iter().nth((round + pass) % 4) {
                 Some(parents) if round < 3 => parents,
                 _ => random.tree(rows),
             };
@@ -416,7 +386,7 @@ fn trees_equal_plain_steps<'a>(
                 let line = [text.clone(), line].concat();
                 let (outputs, _) = plain(block, &mut *machine(), inputs, &line);
                 let found = &found[row * block.values()..][..block.values()];
-                assert!(bits(found) == bits(&outputs[line.len() - 1]), "round {round}, pass {pass}, row {row}");
+                close(found, &outputs[line.len() - 1]);
             }
             let kept = random.path(&parents);
             text.extend(kept.iter().map(|&row| own[row]));
@@ -486,7 +456,7 @@ fn emulated_trees_equal_plain_steps() {
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 mod device {
     use super::*;
-    use lwie_qwen4_metal::metal::{Buffer, Device};
+    use lwie_qwen4_metal::metal::Device;
     use lwie_qwen4_metal::recurrent::{Memory, Recurrent, Weights};
 
     /// Random weights and rows of the sizes of the model.
@@ -513,7 +483,6 @@ mod device {
         kernel: &'a Recurrent,
         weights: &'a Weights,
         memory: Memory,
-        copies: Option<&'a Buffer>,
     }
 
     impl Machine for Kernel<'_> {
@@ -523,11 +492,9 @@ mod device {
             let of = |values: &[f32]| self.device.buffer_of(if values.is_empty() { &[0.0_f32] } else { values }).unwrap();
             let (projected, gates) = (of(&inputs.projected), of(&inputs.gates));
             let output = self.device.buffer(rows.max(1) * Recurrent::OUTPUT_BYTES).unwrap();
-            let copies: Vec<_> = self.copies.iter().map(|copies| copies.whole()).collect();
             let mut command = self.device.command().unwrap();
-            self.kernel.encode_with(
-                &mut command, step, &self.memory, 0, self.weights,
-                [&projected.whole(), &gates.whole(), &output.whole()], &copies.iter().collect::<Vec<_>>(),
+            self.kernel.encode(
+                &mut command, step, &self.memory, 0, self.weights, &projected.whole(), &gates.whole(), &output.whole(),
             );
             command.commit().wait().unwrap();
             // SAFETY: the only command that uses the output has ended.
@@ -554,21 +521,15 @@ mod device {
         let weights = weights(&device, &block);
         let tokens: Vec<_> = (0..24).collect();
         let (expected, expected_state) = plain(&block, &mut Emulation::new(&block), &inputs, &tokens);
-        let copies = device.buffer(ROWS * Recurrent::STATE_BYTES).unwrap();
-        let mut first: Option<Vec<Vec<f32>>> = None;
-        for (simd_groups, copied) in [(8, false), (4, false), (16, false), (8, true)] {
-            let macros: &[_] = if copied { &[("COPIES", 1)] } else { &[] };
+        for (simd_groups, macros) in [(8, &[][..]), (4, &[]), (16, &[]), (8, &[("APPLY", 1)]), (8, &[("LIBRARY", 1)])] {
             let kernel = Recurrent::compile(&device, simd_groups, macros).unwrap();
             let machine = || {
                 let memory = Memory::new(&device, 1).unwrap();
-                let copies = copied.then_some(&copies);
-                Box::new(Kernel { device: &device, kernel: &kernel, weights: &weights, memory, copies }) as Box<dyn Machine + '_>
+                Box::new(Kernel { device: &device, kernel: &kernel, weights: &weights, memory }) as Box<dyn Machine + '_>
             };
             let (outputs, state) = plain(&block, &mut *machine(), &inputs, &tokens);
             close(&outputs.concat(), &expected.concat());
             close(&state, &expected_state);
-            // Every form of the kernel gives the same bits.
-            assert!(first.get_or_insert_with(|| outputs.clone()) == &outputs, "{simd_groups} SIMD groups, copies {copied}");
             trees_equal_plain_steps(&block, &inputs, machine, 5);
         }
     }

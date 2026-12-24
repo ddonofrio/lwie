@@ -27,12 +27,35 @@ The arms with 4 and 16 SIMD groups in a group test how the 128 rows of a head's 
 
 - [The note](../../modules/apple-m5-pro/qwen4/recurrent-step.md), [the plan of a pass](../../modules/apple-m5-pro/qwen4/compute/src/recurrent.rs), [the kernel](../../modules/apple-m5-pro/qwen4/compute/src/recurrent.metal) and [the tests](../../modules/apple-m5-pro/qwen4/compute/tests/recurrent.rs)
 - [The timing](../../modules/apple-m5-pro/qwen4/compute/examples/recurrent_step/timing.rs)
-- **Missing.** Every measurement on the Mac mini, and the check on the real file.
+- Mac mini, M5 Pro, macOS 27.2.1, swap flat, at `9ce40bf` and `f0b0646`. Raw output in `~/lwie-recurrent-results`. State and tape take 118,210,560 bytes.
+
+GPU milliseconds of 30 dependent dispatches, medians of 100 rounds, each arm storing the state in every pass. A second run differs by at most 0.005 from the figures of every arm but the copies. Splash's own dispatches took 0.60 ms at one row and 0.68 at 8, each alone, so they are no paired control.
+
+| Rows | Walk | Copies | Read | Wide | Read, wide | Walk, 4 groups | Walk, 16 groups | Inputs only |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 1 | 0.534 | 0.678 | 0.531 | 0.536 | 0.533 | 0.535 | 0.561 | 0.120 |
+| 2 | 0.601 | 0.879 | 0.583 | 0.615 | 0.593 | 0.617 | 0.642 | 0.120 |
+| 4 | 0.682 | 1.291 | 0.617 | 0.715 | 0.667 | 0.712 | 0.729 | 0.122 |
+| 8 | 0.871 | 2.143 | 0.743 | 0.936 | 0.890 | 1.020 | 0.949 | 0.140 |
+| 8, tree | 0.984 | 1.976 | 0.731 | 0.971 | 0.880 | 1.211 | 1.105 | 0.143 |
+| 16 | 1.238 | 3.950 | 1.044 | 1.376 | 1.526 | 1.546 | 1.388 | 0.186 |
+| 16, tree | 1.796 | 3.859 | 1.007 | 1.770 | 1.490 | 2.613 | 1.921 | 0.185 |
+
+- *Read* gives the outputs from the state before the pass. Each query first goes back over the rows before it, as in Splash's `gdn_decode_transform`. It wins from 2 rows on and ties at one.
+- *Wide* spreads a state row over the 32 lanes of a SIMD group instead of four.
+- *Inputs only* leaves the state out. Two value heads share a key head and each computes its normed rows, so sharing them could save at most half of this column.
+
+The bits on the real model, 29 tokens, all 30 blocks: the state after passes of trees equals the state of plain steps in every bit, in every form. The outputs of the walk do too. The outputs of *read* differ from plain steps by up to 1.1e-5 of the row's root mean square. A pass of 8 rows already differs from one of a single row by more in the dense products, which round their rows to BF16.
+
+**Open.** One row against the reference: the root mean square of the error is 1.5e-7 to 4.2e-7, but single values pass 1e-5 in 13 of the 30 blocks, up to 5.4e-5 in block 17. Against rows computed in f64 from the same products, the reference itself misses by up to 1.0e-5 there. All forms of the kernel miss by about the same, so the error comes from what they share: the inputs or the norm.
+
+- `recurrent-late`, which reads the products of the row before, fails in all 30 blocks, as it has to.
 
 ## History
 
 - 2026-12-24 · Opened from issue #81 with the emulation in scalar code, which passes the three checks.
+- 2026-12-24 · Two turns on the Mac mini. *Read* is the only form from here on. The code of the others is in `f0b0646`. The coordinator of the project accepts outputs that equal plain steps within rounding, on condition that the state stays equal in every bit.
 
 ## Next step
 
-Run the tests, the stage check and the timing on the Mac mini.
+Find the source of the single errors above 1e-5. Hypothesis: the exponential of the Metal library may miss by four units in the last place, five times the error of the reference's, and it enters every query, key, value and decay. The kernel now has its own, which misses by about one (measured on a CPU over the whole range). The stage check compares both, and also rows in f64 whose inputs are computed in f32. If the largest error falls to that of the reference, the hypothesis holds. If it does not fall, the exponential of the library stays unless the other is as fast.

@@ -124,7 +124,7 @@ fn the_store_reads_what_the_replay_counts() {
 
 #[test]
 fn the_first_fill_takes_every_block_alike_and_leaves_first() {
-    for slots in [256, 6614, 9026, KEYS] {
+    for slots in [256, 6614, 8866, KEYS] {
         let placed = first_fill(slots);
         let mut blocks = [0; BLOCKS];
         placed.iter().for_each(|one| blocks[one.key as usize / EXPERTS] += 1);

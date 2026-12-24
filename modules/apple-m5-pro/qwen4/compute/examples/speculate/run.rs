@@ -30,16 +30,19 @@ struct Arm {
     children: usize,
     lookup: Option<usize>,
     repeatable: bool,
+    /// Judges sampled guesses by the chances that fit temperature 0.
+    flat: bool,
 }
 
 impl Arm {
     fn read(name: &str) -> Outcome<Self> {
-        let plain = name.strip_suffix('r').unwrap_or(name);
+        let plain = name.trim_end_matches(['r', 'z']);
+        let marks = &name[plain.len()..];
         let (drawn, lookup) = plain.split_once('+').map_or((plain, None), |(drawn, lookup)| (drawn, Some(lookup)));
         let (cut, children) = drawn.split_once('x').ok_or_else(|| format!("{name} is no arm such as 0.95x4+3"))?;
         let arm = Self {
             name: name.into(), cut: cut.parse()?, children: children.parse()?, lookup: lookup.map(str::parse).transpose()?,
-            repeatable: plain != name,
+            repeatable: marks.contains('r'), flat: marks.contains('z'),
         };
         if !(arm.cut > 0.0 && arm.cut <= 1.0) || arm.children == 0 {
             return Err(format!("{name} needs a cut above 0 and up to 1, and a child").into());
@@ -245,8 +248,9 @@ pub fn main() -> Outcome<()> {
 }
 
 /// A number that no other run has: the standard library keys each hasher at random.
+/// 53 bits, so that a program that keeps numbers as doubles gives the same seed back.
 fn fresh_seed() -> u64 {
-    RandomState::new().build_hasher().finish()
+    RandomState::new().build_hasher().finish() >> 11
 }
 
 fn per(counts: &Counts, value: f64) -> f64 {
@@ -288,7 +292,9 @@ fn reply(
     let prompted = start.elapsed().as_secs_f64();
 
     let start = Instant::now();
-    let shape = Shape { cut: arm.cut, children: arm.children, lookup: arm.lookup, ..Shape::new(setting.sampler.temperature) };
+    let shape = Shape {
+        cut: arm.cut, children: arm.children, lookup: arm.lookup, by_place: !arm.flat, ..Shape::new(setting.sampler.temperature)
+    };
     let asked = Reply {
         shape, costs: setting.costs, repeatable: arm.repeatable, tokens: setting.count - 1, stops: setting.stops.clone(),
     };
