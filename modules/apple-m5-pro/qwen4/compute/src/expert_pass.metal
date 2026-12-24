@@ -29,6 +29,7 @@ using namespace mpp::tensor_ops;
 //   CHAINED      1 builds lwie_expert_pass, both products in one dispatch
 //   SHARED       1 also accepts the Q8_0 shared expert, in the file's order
 //   SIMDS        SIMD groups in a threadgroup, 32 outputs each
+//   JOINED       1 lets other threadgroups of the dispatch read the output rows
 #ifndef LAYOUT
 #define LAYOUT 0
 #endif
@@ -75,8 +76,13 @@ using namespace mpp::tensor_ops;
 #define SIMDS 4
 #endif
 
+#ifndef JOINED
+#define JOINED 0
+#endif
+
 #define COLUMNS (LAYOUT == 2 || LAYOUT == 4)
 #define NIBBLES (LAYOUT == 3 || LAYOUT == 4)
+#define NIBBLE_UNITS (NIBBLES && NIBBLE_FROM <= 8)
 
 #if HIDDEN_BF16
 typedef bfloat Hidden;
@@ -92,6 +98,12 @@ typedef device coherent(device) Hidden *HiddenOut;
 #else
 #define HIDDEN_SPACE device
 typedef device Hidden *HiddenOut;
+#endif
+
+#if JOINED
+typedef device coherent(device) float *OutputRows;
+#else
+typedef device float *OutputRows;
 #endif
 
 #if LOCAL_TABLE
@@ -370,7 +382,7 @@ inline void gate_up_rows(device const uchar *gate, device const uchar *up, GateR
 
 // 512 inputs are 8 runs, so a SIMD group computes four outputs at a time.
 template <uint F, uint R>
-inline void down_rows(device const uchar *down, HiddenRows source, device float *output, uint first, Pairs pairs, uint lane) {
+inline void down_rows(device const uchar *down, HiddenRows source, OutputRows output, uint first, Pairs pairs, uint lane) {
     const uint run = lane % 8, quarter = lane / 8;
     Rows<DownInputs, R> rows;
     take<DownInputs, R>(source, run, rows);
@@ -435,7 +447,7 @@ inline void hidden_sums(HiddenRows source, threadgroup RowSums &sums, uint lane)
 }
 
 template <uint F, uint R>
-inline void down_walk(device const uchar *down, HiddenRows source, device float *output, uint n, Pairs pairs,
+inline void down_walk(device const uchar *down, HiddenRows source, OutputRows output, uint n, Pairs pairs,
                       threadgroup const RowSums &sums) {
     float sum[R];
     HIDDEN_SPACE const Hidden *start[R];
@@ -737,7 +749,7 @@ inline void gate_up_pieces(device const uchar *gate, device const uchar *up, Gat
 #endif
 
 template <uint F>
-inline void down_matrix(device const uchar *down, HiddenRows source, device float *output, uint first, Pairs pairs, uint lane,
+inline void down_matrix(device const uchar *down, HiddenRows source, OutputRows output, uint first, Pairs pairs, uint lane,
                         threadgroup const RowSums &sums, threadgroup GroupScales *staged) {
     matmul2d<MATRIX, execution_simdgroup> op;
     auto left = op.template get_left_input_cooperative_tensor<bfloat, Weight, float>();
@@ -778,7 +790,7 @@ inline void down_matrix(device const uchar *down, HiddenRows source, device floa
 
 // ---- codes that the matrix units read from memory ----
 
-#if NIBBLES || DIRECT
+#if NIBBLE_UNITS || DIRECT
 #if !HIDDEN_BF16
 #error "The matrix units read 16-bit rows"
 #endif
@@ -842,7 +854,7 @@ inline void direct_product(device const uchar *codes, uint group_bytes, int stri
 }
 
 template <uint N>
-inline void down_nibbles(device const uchar *down, HiddenRows source, device float *output, uint first, uint lane,
+inline void down_nibbles(device const uchar *down, HiddenRows source, OutputRows output, uint first, uint lane,
                          threadgroup const RowSums &sums, threadgroup GroupScales *staged) {
     Held held;
     direct_product<uint4b_format, N, 32, true>(down + first / 32 * DOWN_TILE, 512, 32, INNER,
@@ -881,7 +893,7 @@ inline void shared_gate_up(device const uchar *gate, device const uchar *up, Gat
 }
 
 template <uint N>
-inline void shared_down(device const uchar *down, HiddenRows source, device float *output, uint first, uint lane,
+inline void shared_down(device const uchar *down, HiddenRows source, OutputRows output, uint first, uint lane,
                         threadgroup GroupScales *staged) {
     constexpr uint row_bytes = INNER / 32 * 34;
     Held held;
@@ -936,7 +948,7 @@ inline void gate_up_tile(device const uchar *gate, device const uchar *up, GateR
 }
 
 template <uint F>
-inline void down_tile(device const uchar *down, HiddenRows source, device float *output, uint first, Pairs pairs, uint lane,
+inline void down_tile(device const uchar *down, HiddenRows source, OutputRows output, uint first, Pairs pairs, uint lane,
                       threadgroup RowSums &sums, threadgroup GroupScales *staged) {
     const bool matrix = source.rows >= MATRIX_FROM;
     if (F == Q4_K && (matrix ? !SCALE_FIRST : METHOD == 1)) hidden_sums(source, sums, lane);
@@ -994,7 +1006,7 @@ inline void gate_up_part(device const uchar *store, device const uchar *shared, 
 
 // One threadgroup's part of down.
 inline void down_part(device const uchar *store, device const uchar *shared, Tile tile, uint part, HiddenRows source,
-                      device float *rows, uint simd, uint lane, threadgroup RowSums &sums, threadgroup GroupScales *own) {
+                      OutputRows rows, uint simd, uint lane, threadgroup RowSums &sums, threadgroup GroupScales *own) {
     const uint first = (part * SIMDS + simd) * 32;
     const Pairs none = nullptr;  // Q4_K and Q8_0 codes are plain integers
 #if SHARED
@@ -1012,11 +1024,17 @@ inline void down_part(device const uchar *store, device const uchar *shared, Til
     device const uchar *down = expert + 2 * GATE_BYTES;
     if (tile.rows < NIBBLE_FROM) {
         if (tile.rows == 1) down_rows<Q4_K, 1>(down, source, rows, first, none, lane);
-        else down_rows<Q4_K, 2>(down, source, rows, first, none, lane);
+        else if (tile.rows == 2) down_rows<Q4_K, 2>(down, source, rows, first, none, lane);
+#if NIBBLE_FROM > 3
+        else if (tile.rows <= 4) down_rows<Q4_K, 4>(down, source, rows, first, none, lane);
+        else down_rows<Q4_K, 8>(down, source, rows, first, none, lane);
+#endif
         return;
     }
+#if NIBBLE_UNITS
     hidden_sums(source, sums, lane);
     down_nibbles<NIBBLE_ROWS>(down, source, rows, first, lane, sums, own);
+#endif
 #else
     down_tile<Q4_K>(expert + 2 * GATE_BYTES, source, rows, first, none, lane, sums, own);
 #endif
@@ -1051,7 +1069,7 @@ kernel void lwie_expert_down(
     device const uchar *shared [[buffer(1)]],
     device const Tile *tiles [[buffer(2)]],
     device const Hidden *hidden [[buffer(3)]],
-    device float *output [[buffer(4)]],
+    OutputRows output [[buffer(4)]],
     uint group [[threadgroup_position_in_grid]],
     uint simd [[simdgroup_index_in_threadgroup]],
     uint lane [[thread_index_in_simdgroup]]) {
@@ -1092,7 +1110,7 @@ kernel void lwie_expert_pass(
     device const bfloat *input [[buffer(4)]],
     device coherent(device) Hidden *hidden [[buffer(5)]],
     constant half2 *pairs [[buffer(6)]],
-    device float *output [[buffer(7)]],
+    OutputRows output [[buffer(7)]],
     device atomic_uint *states [[buffer(8)]],
     constant uint &count [[buffer(9)]],
     uint group [[threadgroup_position_in_grid]],
@@ -1158,25 +1176,16 @@ kernel void lwie_expert_pass(
 }
 #endif
 
-// Rewrites down from the file's order to that of `nibbles` and `tiles`. Expert e
-// comes from slot sources[e] of `source` and goes to slot slots[e] of `store`,
-// which can be the same bytes, so a read from the SSD can land in the expert's
-// slot. The grid is 64 threadgroups of 128 threads an expert, 32 rows each.
-kernel void lwie_expert_convert_down(
-    device uchar *store [[buffer(0)]],
-    device const uint *slots [[buffer(1)]],
-    device const uchar *source [[buffer(2)]],
-    device const uint *sources [[buffer(3)]],
-    uint group [[threadgroup_position_in_grid]],
-    uint thread_index [[thread_index_in_threadgroup]]) {
-    constexpr uint vectors = DOWN_TILE / 16, block = 144 / 16;
-    const uint base = 2 * GATE_BYTES + group % 64 * DOWN_TILE;
-    device const packed_uint4 *stored_tile = (device const packed_uint4 *)(source + ulong(sources[group / 64]) * EXPERT_BYTES + base);
-    device packed_uint4 *tile = (device packed_uint4 *)(store + ulong(slots[group / 64]) * EXPERT_BYTES + base);
-    threadgroup uint4 copy[vectors];
-    for (uint at = thread_index; at < vectors; at += 128) copy[at] = uint4(stored_tile[at]);
+constant constexpr uint DOWN_VECTORS = DOWN_TILE / 16;
+
+// Rewrites 32 rows of down from the file's order to that of `nibbles` and
+// `tiles`, which can be the same bytes. 128 threads share the work and `copy`.
+template <typename Stored>
+inline void convert_down_rows(Stored stored_tile, device packed_uint4 *tile, threadgroup uint4 *copy, uint thread_index) {
+    constexpr uint block = 144 / 16;
+    for (uint at = thread_index; at < DOWN_VECTORS; at += 128) copy[at] = uint4(stored_tile[at]);
     threadgroup_barrier(mem_flags::mem_threadgroup);
-    for (uint at = thread_index; at < vectors; at += 128) {
+    for (uint at = thread_index; at < DOWN_VECTORS; at += 128) {
         if (at >= DOWN_CODES / 16) {
             const uint header = at - DOWN_CODES / 16;
             tile[at] = packed_uint4(copy[(header % 32 * 2 + header / 32) * block]);
@@ -1196,9 +1205,40 @@ kernel void lwie_expert_convert_down(
     }
 }
 
-// Rewrites gate and up from the file's order to that of `columns` and `tiles`,
-// from other bytes: 32 rows exceed the memory of a threadgroup. The grid is 32
-// threadgroups of 128 threads an expert, 32 rows of one matrix each.
+// Rewrites 32 rows of gate or up from the file's order to that of `columns` and
+// `tiles`, from other bytes: 32 rows exceed the memory of a threadgroup. `from`
+// is the first of the rows, and `to` the matrix. 128 threads share the work.
+template <typename Stored>
+inline void convert_gate_up_rows(Stored from, device uchar *to, uint tile, uint thread_index) {
+    constexpr uint blocks = WIDTH / 256, codes = INNER * blocks * 128;
+    const uint row = thread_index % 32;
+    for (uint item = thread_index / 32; item < blocks * 4; item += 4) {
+        const uint block = item / 4, run = item % 4;
+        const Stored stored = from + (row * blocks + block) * (136 / 8);
+        device packed_uint2 *out = (device packed_uint2 *)(to + (((tile * blocks + block) * 4 + run) * 32 + row) * 32);
+#pragma unroll
+        for (uint part = 0; part < 4; ++part) out[part] = stored[1 + run * 4 + part];
+        if (run == 0) *(device packed_uint2 *)(to + codes + ((tile * blocks + block) * 32 + row) * 8) = stored[0];
+    }
+}
+
+// Expert e comes from slot sources[e] of `source` and goes to slot slots[e] of
+// `store`, which can be the same bytes, so a read from the SSD can land in the
+// expert's slot. The grid is 64 threadgroups of 128 threads an expert, 32 rows each.
+kernel void lwie_expert_convert_down(
+    device uchar *store [[buffer(0)]],
+    device const uint *slots [[buffer(1)]],
+    device const uchar *source [[buffer(2)]],
+    device const uint *sources [[buffer(3)]],
+    uint group [[threadgroup_position_in_grid]],
+    uint thread_index [[thread_index_in_threadgroup]]) {
+    const uint base = 2 * GATE_BYTES + group % 64 * DOWN_TILE;
+    threadgroup uint4 copy[DOWN_VECTORS];
+    convert_down_rows((device const packed_uint4 *)(source + ulong(sources[group / 64]) * EXPERT_BYTES + base),
+                      (device packed_uint4 *)(store + ulong(slots[group / 64]) * EXPERT_BYTES + base), copy, thread_index);
+}
+
+// The grid is 32 threadgroups of 128 threads an expert, 32 rows of one matrix each.
 kernel void lwie_expert_convert_gate_up(
     device uchar *store [[buffer(0)]],
     device const uint *slots [[buffer(1)]],
@@ -1206,19 +1246,9 @@ kernel void lwie_expert_convert_gate_up(
     device const uint *sources [[buffer(3)]],
     uint group [[threadgroup_position_in_grid]],
     uint thread_index [[thread_index_in_threadgroup]]) {
-    constexpr uint blocks = WIDTH / 256, codes = INNER * blocks * 128;
     const uint matrix = group % 32 / 16 * GATE_BYTES, tile = group % 16;
-    device const uchar *from = source + ulong(sources[group / 32]) * EXPERT_BYTES + matrix + tile * 32 * blocks * 136;
-    device uchar *to = store + ulong(slots[group / 32]) * EXPERT_BYTES + matrix;
-    const uint row = thread_index % 32;
-    for (uint item = thread_index / 32; item < blocks * 4; item += 4) {
-        const uint block = item / 4, run = item % 4;
-        device const packed_uint2 *stored = (device const packed_uint2 *)(from + (row * blocks + block) * 136);
-        device packed_uint2 *out = (device packed_uint2 *)(to + (((tile * blocks + block) * 4 + run) * 32 + row) * 32);
-#pragma unroll
-        for (uint part = 0; part < 4; ++part) out[part] = stored[1 + run * 4 + part];
-        if (run == 0) *(device packed_uint2 *)(to + codes + ((tile * blocks + block) * 32 + row) * 8) = stored[0];
-    }
+    convert_gate_up_rows((device const packed_uint2 *)(source + ulong(sources[group / 32]) * EXPERT_BYTES + matrix + tile * GATE_BYTES / 16),
+                         store + ulong(slots[group / 32]) * EXPERT_BYTES + matrix, tile, thread_index);
 }
 
 // Reads every byte of each routed expert and computes nothing else: the least

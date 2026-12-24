@@ -9,6 +9,11 @@ struct LwieChunk {
     device const uchar *slots;
 };
 
+// ONE_BUFFER 1 takes `chunks` as the slots themselves, one after another. For
+// measurements only.
 inline device const uchar *lwie_slot(device const LwieChunk *chunks, uint slot) {
+#if ONE_BUFFER
+    return (device const uchar *)chunks + ulong(slot) * LWIE_SLOT_BYTES;
+#endif
     return chunks[slot / LWIE_CHUNK_SLOTS].slots + slot % LWIE_CHUNK_SLOTS * LWIE_SLOT_BYTES;
 }
