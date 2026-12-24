@@ -14,7 +14,7 @@ The account of the store, its reads and its device memory are apart, so the firs
 - **Errors.** A task of the reader threads that panics becomes an error of its read. The review found that the caller would have waited for ever.
 - **Residency.** A buffer gives its address only when its queue keeps buffers resident, because nothing else makes them so for a kernel that reads an address.
 
-- **Growth.** The design asked for a store that also takes memory again, because prompt processing ([issue #91](https://github.com/ddonofrio/lwie/issues/91)) borrows slots and long contexts ([issue #92](https://github.com/ddonofrio/lwie/issues/92)) return them. `grow` takes the final number of slots, not a number of chunks, so the store can return to a plan whose last chunk is partial. It fills no slot, because the caller knows better which experts come next.
+- **Growth.** The design asked for a store that also takes memory again, because prompt processing ([issue #91](https://github.com/ddonofrio/lwie/issues/91)) borrows slots and long contexts ([issue #92](https://github.com/ddonofrio/lwie/issues/92)) return them. `grow` takes the final number of slots, not a number of chunks, so the store can return to a plan whose last chunk is partial. It fills no slot, because the caller knows better which experts come next. The review found that a conversion encoded before the store changes its size would end in memory that the store no longer has. Both calls now fail until such experts are published.
 
 ## Validation and open work
 
