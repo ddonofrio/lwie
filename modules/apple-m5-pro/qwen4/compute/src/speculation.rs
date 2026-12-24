@@ -11,6 +11,8 @@ mod chances;
 mod cycle;
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 mod device;
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+pub mod conversation;
 mod pace;
 mod tree;
 

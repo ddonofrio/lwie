@@ -22,7 +22,9 @@ use std::io;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
+mod copy;
 mod prompt;
+pub use copy::Copy;
 pub use prompt::Prompt;
 
 const FLOAT: usize = size_of::<f32>();

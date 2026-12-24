@@ -24,7 +24,7 @@ fn the_module_describes_itself() {
     assert_eq!(found["hardware"], "Apple M5 Pro");
     assert_eq!(found["architecture"], "qwen4exp");
     assert_eq!(found["version"], env!("CARGO_PKG_VERSION"));
-    assert_eq!(found["options"].as_object().unwrap().len(), 4);
+    assert_eq!(found["options"].as_object().unwrap().len(), 5);
     let context = &found["options"]["context"];
     assert_eq!(context["default"], 131072);
     assert_eq!(context["minimum"], 2);
@@ -34,6 +34,7 @@ fn the_module_describes_itself() {
         ("memory_ceiling", json!(20_030_000_000_u64)),
         ("image_reserve", json!(901_939_200)),
         ("draft", json!("auto")),
+        ("prefix_snapshots", json!(3)),
     ];
     for (name, value) in defaults {
         assert_eq!(found["options"][name]["default"], value);
@@ -97,6 +98,7 @@ fn a_model_that_does_not_fit_is_refused_before_its_weights() {
             "1048576 tokens",
         ),
         (json!({"memory_ceiling":1}), "does not hold the fixed parts"),
+        (json!({"prefix_snapshots":9}), "0 to 8"),
     ] {
         let request = json!({"op":"load","path":files.first(),"settings":settings});
         let error = call(request).unwrap_err();

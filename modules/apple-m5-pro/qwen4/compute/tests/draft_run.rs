@@ -214,6 +214,45 @@ fn the_window_does_not_depend_on_how_its_rows_arrive() {
     }
 }
 
+/// A text that goes back and takes another way guesses from the rows that are left:
+/// as a window that never had the others.
+#[test]
+fn a_text_that_goes_back_leaves_no_row_behind() {
+    let Some(setup) = setup() else { return };
+    let run = |draft: &mut Draft, rows: std::ops::Range<u32>| {
+        let rows: Vec<_> = rows.collect();
+        for share in rows.chunks(MOST_ROWS) {
+            let known = share[share.len() - 1] as usize + 1;
+            // SAFETY: each command has ended before the next request.
+            unsafe { draft.prepare(&Request { token: 77, known, rows: share, temperature: 0.8, cut: 0.9 }).unwrap() };
+            let mut command = setup.device.command().unwrap();
+            draft.encode(&mut command, &setup.captures, share.len(), Vocabulary::Narrow);
+            command.commit().wait().unwrap();
+        }
+        // SAFETY: the last command has ended.
+        let found = unsafe { draft.guesses() };
+        (found.ids, found.scores, found.table)
+    };
+    let mut plain = setup.load(Tuning::default());
+    let expected = run(&mut plain, 0..80);
+    let mut draft = setup.load(Tuning::default());
+    run(&mut draft, 0..150);
+    assert_eq!(draft.held(), 0..150);
+    draft.keep(60);
+    assert_eq!((run(&mut draft, 60..80), draft.held()), (expected, 0..80));
+
+    // The rows from 2,048 on took the places of the first ones.
+    run(&mut draft, 80..LONG as u32);
+    assert_eq!(draft.held(), LONG - 2048..LONG);
+    draft.keep(1000);
+    let found = run(&mut draft, 1000..1010);
+    assert_eq!(draft.held(), LONG - 2048..1010);
+    let mut late = setup.load(Tuning::default());
+    assert_eq!(run(&mut late, (LONG - 2048) as u32..1010), found);
+    draft.keep(0);
+    assert_eq!((run(&mut draft, 0..80), draft.held()), (run(&mut plain, 0..80), 0..80));
+}
+
 #[test]
 fn the_odds_are_those_of_the_scores() {
     let Some(setup) = setup() else { return };

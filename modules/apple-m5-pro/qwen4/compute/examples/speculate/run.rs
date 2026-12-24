@@ -278,7 +278,7 @@ fn reply(
     let mut draws = Seeded::new(seed);
     let start = Instant::now();
     let mut session = engine.session()?;
-    let best = read_prompt(device, engine, &mut session, &mut guesser, prompt, setting.options.as_ref())?;
+    let best = read_prompt(device, engine, &mut session, &mut guesser, prompt, setting.options.as_ref(), &[])?;
     let odds = setting.sampler.odds(&best)?;
     let first = odds[draws.pick(&odds.iter().map(|share| share.odds).collect::<Vec<_>>())].id;
     let prompted = start.elapsed().as_secs_f64();

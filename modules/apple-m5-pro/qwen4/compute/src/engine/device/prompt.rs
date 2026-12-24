@@ -5,7 +5,7 @@
 //! next blocks into rooms. The caller's encodes, and waits only for those two.
 //! `../../../../prompt-pass.md` lists the commands of a block.
 
-use super::{invalid, Engine, Matrix, Mix, Session, FLOAT, ROW};
+use super::{invalid, Copy, Engine, Matrix, Mix, Session, FLOAT, ROW};
 use crate::attention::choice::{Choice as BlockChoice, Seen, PROMPT_ROWS};
 use crate::attention::{
     self, Cache, ATTENDED, BLOCKS as ATTENTION_BLOCKS, INDEX_QUERY_WIDTH, INDEX_WIDTH, KEY_WIDTH, OUTPUT_WIDTH, QUERY_WIDTH,
@@ -20,6 +20,7 @@ use crate::metal::{Buffer, Command, Device, Library, Pipeline, Running, Times, V
 use crate::ngram::history::REACH;
 use crate::ngram::kernels::{State as NgramState, FACTORS};
 use crate::ngram::store::{Window, TOKEN_BYTES};
+use crate::prefix;
 use crate::prompt::{self, chunks, places, Options, Part, ATTENTION_BATCH, ROOM, TILE_SETS};
 use crate::qwen4::{EXPERTS, EXPERT_WIDTH, HEADS, KV_HEADS, MIX_RANK, NGRAM_BLOCK, STREAMS};
 use crate::recurrent::{self, Recurrent};
@@ -51,6 +52,9 @@ const SCORES: usize = EXPERTS as usize + 1;
 const TILE_COUNTS: usize = 12;
 /// Host memory sets. While the device reads one, the host fills the other.
 const SETS: usize = 2;
+
+/// Bytes that a threadgroup of `lwie_prompt_copy` copies.
+pub(super) const COPIED: usize = 4096;
 
 /// What reading a prompt took.
 #[derive(Debug, Default, Clone)]
@@ -172,7 +176,7 @@ struct Attention {
     ring: usize,
 }
 
-struct Kernels {
+pub(super) struct Kernels {
     products: Products,
     norm: Pipeline,
     low: Pipeline,
@@ -183,6 +187,7 @@ struct Kernels {
     round: Pipeline,
     capture: Pipeline,
     ngram_keep: Pipeline,
+    pub(super) copy: Pipeline,
     tail: Pipeline,
     recurrent: [Pipeline; 4],
     sort: Pipeline,
@@ -197,7 +202,7 @@ struct Kernels {
 /// The kernels of a prompt, for one width of the chunks.
 pub(super) struct Reader {
     width: usize,
-    kernels: Kernels,
+    pub(super) kernels: Kernels,
 }
 
 /// Positions whose rotations a chunk of up to `width` rows needs.
@@ -344,6 +349,7 @@ impl Reader {
             round: rows.pipeline("lwie_prompt_round", 256)?,
             capture: rows.pipeline("lwie_prompt_capture", 128)?,
             ngram_keep: rows.pipeline("lwie_prompt_ngram_keep", 32)?,
+            copy: rows.pipeline("lwie_prompt_copy", COPIED / 16)?,
             tail: rows.pipeline("lwie_prompt_tail", 32)?,
             recurrent: [
                 recurrent.pipeline("lwie_prompt_recurrent_inputs", 32)?,
@@ -659,18 +665,27 @@ impl Engine {
     /// Reads tokens as if each had been a step, without the scores of any. The
     /// session goes on with a step or with another prompt.
     pub fn prompt(&mut self, session: &mut Session, tokens: &[u32], options: &Options) -> io::Result<Prompt> {
-        self.read_prompt(session, tokens, options, None)
+        self.read_prompt(session, tokens, options, &[], None)
+    }
+
+    /// As `prompt`, and fills `copies` with the state at their positions, which are
+    /// ascending, within these tokens and multiples of four. The rows of a chunk
+    /// keep the bits that they have without copies.
+    pub fn prompt_with_copies(
+        &mut self, session: &mut Session, tokens: &[u32], options: &Options, copies: &[Copy],
+    ) -> io::Result<Prompt> {
+        self.read_prompt(session, tokens, options, copies, None)
     }
 
     /// As `prompt`, and shows the scores after each row from `first` on.
     pub fn score_prompt(
         &mut self, session: &mut Session, tokens: &[u32], options: &Options, first: usize, see: &mut See<'_>,
     ) -> io::Result<Prompt> {
-        self.read_prompt(session, tokens, options, Some((first, see)))
+        self.read_prompt(session, tokens, options, &[], Some((first, see)))
     }
 
     fn read_prompt(
-        &mut self, session: &mut Session, tokens: &[u32], options: &Options, see: Option<(usize, &mut See<'_>)>,
+        &mut self, session: &mut Session, tokens: &[u32], options: &Options, copies: &[Copy], see: Option<(usize, &mut See<'_>)>,
     ) -> io::Result<Prompt> {
         let start = Instant::now();
         if session.broken || session.open.is_some() {
@@ -680,6 +695,13 @@ impl Engine {
             return Err(invalid("A prompt has at least one token, and each is in the vocabulary".into()));
         }
         let end = session.tokens as usize + tokens.len();
+        let mut before = session.tokens as usize;
+        for copy in copies {
+            if copy.position <= before || copy.position > end || !copy.position.is_multiple_of(prefix::BLOCK) {
+                return Err(invalid(format!("A prompt up to token {end} has no copy at {} after {before}", copy.position)));
+            }
+            before = copy.position;
+        }
         self.prepare_prompt(options)?;
         self.make_room(session, end as u64)?;
         self.settle(session)?;
@@ -697,7 +719,7 @@ impl Engine {
         };
         let read = borrowed.and_then(|()| {
             session.broken = true;
-            self.read_groups(session, tokens, options, &spans, rows, count, see)
+            self.read_groups(session, tokens, options, copies, &spans, rows, count, see)
         });
         // The caller has the window until the next pass, whose `make_room` takes
         // these slots back. A store without a plan does not wait for that.
@@ -753,8 +775,8 @@ impl Engine {
 
     #[allow(clippy::too_many_arguments)] // One call, apart so that its memory goes back before the store grows.
     fn read_groups(
-        &mut self, session: &mut Session, tokens: &[u32], options: &Options, spans: &[Span], rows: usize, count: usize,
-        see: Option<(usize, &mut See<'_>)>,
+        &mut self, session: &mut Session, tokens: &[u32], options: &Options, copies: &[Copy], spans: &[Span], rows: usize,
+        count: usize, see: Option<(usize, &mut See<'_>)>,
     ) -> io::Result<(Prompt, Vec<Vec<u16>>)> {
         let end = session.tokens as usize + tokens.len();
         let work = Work::new(&self.device, options, rows, count)?;
@@ -784,7 +806,7 @@ impl Engine {
         let groups: Vec<_> = spans.chunks(count).collect();
         let pass = Pass {
             own, kernels: &reader.kernels, store, device, settings, session,
-            options, work: &work, addresses: device.buffer_of(&addresses)?.whole(), extents, end,
+            options, copies, work: &work, addresses: device.buffer_of(&addresses)?.whole(), extents, end,
             kept: kept.as_ref().map(|view| (view, window)), tail: tail.as_ref().map(|view| (view, prime)),
         };
 
@@ -1002,6 +1024,7 @@ struct Pass<'a> {
     settings: &'a super::Settings,
     session: &'a Session,
     options: &'a Options,
+    copies: &'a [Copy],
     work: &'a Work,
     /// Where each extent of keys and values lies.
     addresses: View,
@@ -1257,7 +1280,7 @@ impl Pass<'_> {
         if block == NGRAM_BLOCK {
             self.norm(command, None, chunk, Some((&chunk.output, &chunk.weights)), rows);
             waiting = false;
-            self.ngram(command, chunk, host, rows)?;
+            self.ngram(command, chunk, host, span)?;
         }
 
         let added = waiting.then_some((&chunk.output, &chunk.weights));
@@ -1270,7 +1293,7 @@ impl Pass<'_> {
                 self.product(command, projection.into(), &scratch.mixed, &scratch.projected, rows);
                 self.product(command, gates.into(), &scratch.mixed, &scratch.state_gates, rows);
                 command.barrier();
-                self.recurrent(command, *index, weights, span);
+                self.recurrent(command, *index, weights, span)?;
                 self.product(command, output.into(), &scratch.state_output, &scratch.added, rows);
             }
             Mix::Attention { index, queries, keys, values, index_keys, index_queries, norms, index_query_norm, output } => {
@@ -1354,7 +1377,8 @@ impl Pass<'_> {
         }
     }
 
-    fn ngram(&self, command: &mut Command, chunk: &Chunk, host: &HostRows, rows: usize) -> io::Result<()> {
+    fn ngram(&self, command: &mut Command, chunk: &Chunk, host: &HostRows, span: &Span) -> io::Result<()> {
+        let rows = span.rows.len();
         let Work { scratch, ngram_values, ngram_factors, ngram_slots, .. } = self.work;
         let (stage, tensors) = (&self.own.ngram, &self.own.ngram_tensors);
         let state = NgramState::chunk(
@@ -1376,13 +1400,28 @@ impl Pass<'_> {
         command.barrier();
         stage.add(command, tensors, &state, &chunk.streams, rows);
         command.barrier();
-        // A thread for each four channels, and one for each four factors.
-        let threads = ROW / 4 + FACTORS / 4;
-        command.dispatch(&self.kernels.ngram_keep, &[ngram_values, ngram_factors], &[rows as u32], threads.div_ceil(32));
+        let mut keep = |to: [&View; 2], rows: usize| {
+            // A thread for each four channels, and one for each four factors.
+            let threads = ROW / 4 + FACTORS / 4;
+            let views = [ngram_values, ngram_factors, to[0], to[1]];
+            command.dispatch(&self.kernels.ngram_keep, &views, &[rows as u32], threads.div_ceil(32));
+            command.barrier();
+        };
+        for (row, copy) in self.cuts(span) {
+            keep([&copy.ngram[0], &copy.ngram[1]], row);
+        }
+        keep([ngram_values, ngram_factors], rows);
         Ok(())
     }
 
-    fn recurrent(&self, command: &mut Command, index: usize, weights: &recurrent::Weights, span: &Span) {
+    /// The copies that end in a chunk, each with the rows before it.
+    fn cuts(&self, span: &Span) -> impl Iterator<Item = (usize, &Copy)> {
+        let (first, rows) = (span.position, span.rows.len());
+        self.copies.iter().filter(move |copy| (first + 1..=first + rows).contains(&copy.position))
+            .map(move |copy| (copy.position - first, copy))
+    }
+
+    fn recurrent(&self, command: &mut Command, index: usize, weights: &recurrent::Weights, span: &Span) -> io::Result<()> {
         let scratch = &self.work.scratch;
         let memory = &self.session.memory;
         let (state, tape) = (memory.state(index), memory.tape(index));
@@ -1397,11 +1436,41 @@ impl Pass<'_> {
             state_queries, state_keys, state_values, state_factors,
         ], &constants, rows * 16);
         command.barrier();
-        command.dispatch(scan, &[&state, state_queries, state_keys, state_values, state_factors], &constants, 32);
-        command.dispatch(keep, &[&tape, projected], &constants, 8);
+        // The walk stops at each copy and goes on from the state that it wrote.
+        let walk = |command: &mut Command, part: Range<usize>| {
+            let from = |view: &View, width: usize| {
+                let skipped = part.start * width * FLOAT;
+                view.part(skipped, view.length() - skipped)
+            };
+            let views = [
+                &state, &from(state_queries, STATE_KEYS)?, &from(state_keys, STATE_KEYS)?, &from(state_values, STATE_VALUES)?,
+                &from(state_factors, STATE_FACTORS)?,
+            ];
+            let mut constants = constants;
+            (constants[0], constants[1]) = (part.len() as u32, u32::from(empty && part.start == 0));
+            command.dispatch(scan, &views, &constants, 32);
+            io::Result::Ok(())
+        };
+        let mut walked = 0;
+        for (row, copy) in self.cuts(span) {
+            walk(command, walked..row)?;
+            command.barrier();
+            let [copied, raw] = copy.block(index)?;
+            command.dispatch::<u32>(&self.kernels.copy, &[&state, &copied], &[], state.length() / COPIED);
+            let mut constants = constants;
+            constants[0] = row as u32;
+            command.dispatch(keep, &[&tape, projected, &raw], &constants, 8);
+            command.barrier();
+            walked = row;
+        }
+        if walked < rows {
+            walk(command, walked..rows)?;
+        }
+        command.dispatch(keep, &[&tape, projected, &tape], &constants, 8);
         command.barrier();
         command.dispatch::<u32>(outputs, &[state_values, projected, &weights.norm, state_output], &[], rows * 32);
         command.barrier();
+        Ok(())
     }
 
     /// Chooses the experts of each row, sorts them, and runs the shared expert.

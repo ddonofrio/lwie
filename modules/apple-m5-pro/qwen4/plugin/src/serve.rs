@@ -87,10 +87,12 @@ pub trait Engine {
     /// Reads `prompt` and gives the tokens of the reply to `deliver` in order, the first
     /// one as soon as it is known, until `deliver` returns false. That happens at `budget`
     /// tokens at the latest. Returns the fields that the engine adds to the result, such as
-    /// `speculation`.
+    /// `speculation` or `cached_tokens`. `stable` has the positions up to which later prompts
+    /// probably repeat this one, the most probable first.
     fn generate(
         &mut self,
         prompt: &[u32],
+        stable: &[usize],
         sampling: &Sampling,
         budget: usize,
         deliver: &mut dyn FnMut(u32) -> bool,
@@ -115,14 +117,14 @@ pub fn run(
         .filter(|&most| most > 0);
     let requested = requested.ok_or("Set max_tokens to a positive integer")?;
 
-    let mut encoded = Vec::new();
+    let (mut encoded, mut stable) = (Vec::new(), Vec::new());
     let mut schema = None;
     let mut thinking = false;
     if ids.is_empty() {
         if let Some(text) = request["prompt"].as_str() {
             tokenizer.encode(text, &mut encoded);
         } else {
-            encoded = Prompt::render(request)?.encode(tokenizer);
+            (encoded, stable) = Prompt::render(request)?.encode(tokenizer);
             schema = Schema::new(&request["tools"]);
             thinking = Effort::read(request)? != Effort::Off;
         }
@@ -136,7 +138,9 @@ pub fn run(
 
     let budget = output_budget(engine.capacity(), prompt.len(), requested as usize)?;
     let mut delivery = Delivery::new(tokenizer, budget, schema, thinking, sink);
-    let report = engine.generate(prompt, &sampling, budget, &mut |id| delivery.token(id))?;
+    let report = engine.generate(prompt, &stable, &sampling, budget, &mut |id| {
+        delivery.token(id)
+    })?;
     let mut result = delivery.finish()?;
     result["prompt_tokens"] = json!(prompt.len());
     result["cached_tokens"] = json!(0);

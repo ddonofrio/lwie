@@ -82,7 +82,7 @@ fn plain(engine: &mut Engine, count: usize) -> Vec<u32> {
 
 fn reply(device: &Device, engine: &mut Engine, mut guesser: impl Guesser, sampler: Settings, seed: u64) -> (Vec<u32>, Counts) {
     let mut session = engine.session().unwrap();
-    let best = read_prompt(device, engine, &mut session, &mut guesser, &PROMPT, None).unwrap();
+    let best = read_prompt(device, engine, &mut session, &mut guesser, &PROMPT, None, &[]).unwrap();
     let text = [&PROMPT[..], &[best[0].id]].concat();
     // Rows are cheap, so a cycle takes as many as the tree has.
     let costs = Costs { row: 1e-6, rate: 0.1, sizes: [0.0; SIZES.len()] };
@@ -173,7 +173,7 @@ fn a_reply_goes_on_from_the_prompt_pass() {
     let options = |window| Options { width: 64, group: 1, rooms: 2, borrow: false, window, ..Options::default() };
 
     let mut session = engine.session().unwrap();
-    let mut best = read_prompt(&device, &mut engine, &mut session, &mut Nothing, &PROMPT, Some(&options(1))).unwrap();
+    let mut best = read_prompt(&device, &mut engine, &mut session, &mut Nothing, &PROMPT, Some(&options(1)), &[]).unwrap();
     let mut expected = PROMPT.to_vec();
     for _ in 0..TOKENS {
         expected.push(best[0].id);
@@ -184,7 +184,7 @@ fn a_reply_goes_on_from_the_prompt_pass() {
     for window in [2048, 7] {
         let mut session = engine.session().unwrap();
         let mut guesser = Told { read: (PROMPT.len() - 1).saturating_sub(window), ..Told::new(&expected) };
-        let best = read_prompt(&device, &mut engine, &mut session, &mut guesser, &PROMPT, Some(&options(window))).unwrap();
+        let best = read_prompt(&device, &mut engine, &mut session, &mut guesser, &PROMPT, Some(&options(window)), &[]).unwrap();
         assert_eq!((guesser.read, session.tokens() as usize), (PROMPT.len(), PROMPT.len()));
         let reply = Reply {
             shape: Shape::new(0.0), costs: Costs { row: 1e-6, rate: 0.1, sizes: [0.0; SIZES.len()] }, repeatable: true,

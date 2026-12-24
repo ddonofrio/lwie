@@ -213,6 +213,12 @@ mod device {
             Ok(self.extents.iter().map(Buffer::whole).collect())
         }
 
+        /// Gives back the memory past `tokens` tokens. Every command that uses the
+        /// cache has ended, and no token past them is committed.
+        pub(crate) fn release(&mut self, tokens: u64) {
+            self.extents.truncate(tokens.div_ceil(EXTENT_TOKENS) as usize);
+        }
+
         /// The raw index keys of a block's last tokens, by position modulo four.
         pub(crate) fn open(&self, block: usize) -> io::Result<View> {
             self.open.view(block * OPEN_BYTES, OPEN_BYTES)

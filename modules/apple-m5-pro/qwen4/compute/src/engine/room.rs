@@ -6,7 +6,7 @@
 
 use super::pass::unsupported;
 use crate::expert_store::CHUNK;
-use crate::memory::{Plan, EXTENT_TOKENS};
+use crate::memory::{Plan, EXTENT_TOKENS, FEWEST_SLOTS};
 use std::io;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
@@ -17,6 +17,21 @@ pub struct Room {
     plan: Plan,
     /// Extents that the texts hold.
     held: Arc<AtomicU64>,
+    /// Bytes that copies of the recurrent state hold.
+    aside: Arc<AtomicU64>,
+}
+
+/// Bytes beside the texts and the store. They go back when it is dropped.
+#[derive(Debug)]
+pub struct Aside {
+    aside: Arc<AtomicU64>,
+    bytes: u64,
+}
+
+impl Drop for Aside {
+    fn drop(&mut self) {
+        self.aside.fetch_sub(self.bytes, Ordering::Relaxed);
+    }
 }
 
 /// The extents of one text. They go back when it is dropped.
@@ -28,11 +43,22 @@ pub struct Share {
 
 impl Room {
     pub fn new(plan: Plan) -> Self {
-        Self { plan, held: Arc::default() }
+        Self { plan, held: Arc::default(), aside: Arc::default() }
     }
 
     pub fn share(&self) -> Share {
         Share { held: self.held.clone(), extents: 0 }
+    }
+
+    /// Counts `bytes` as held from now on, before the store makes room for them. Gives
+    /// none when the full context would leave the store too few slots beside them.
+    pub fn aside(&self, bytes: u64) -> Option<Aside> {
+        let all = self.aside.load(Ordering::Relaxed) + bytes;
+        if self.plan.slots_beside(self.plan.limits.context, all) < FEWEST_SLOTS {
+            return None;
+        }
+        self.aside.store(all, Ordering::Relaxed);
+        Some(Aside { aside: self.aside.clone(), bytes })
     }
 
     /// The slots that a store of `slots` should have before the text of `share`
@@ -47,7 +73,7 @@ impl Room {
         if held > context.div_ceil(EXTENT_TOKENS) {
             return Err(unsupported(format!("The texts in memory have room for {context} tokens together")));
         }
-        let planned = self.plan.slots(held * EXTENT_TOKENS) as usize;
+        let planned = self.plan.slots_beside(held * EXTENT_TOKENS, self.aside.load(Ordering::Relaxed)) as usize;
         Ok(if planned < slots || planned >= slots + CHUNK { planned } else { slots })
     }
 }
@@ -62,6 +88,13 @@ impl Share {
         let more = self.more(tokens);
         self.held.fetch_add(more, Ordering::Relaxed);
         self.extents += more;
+    }
+
+    /// Gives back what the text holds past `tokens` tokens. Its memory has gone before.
+    pub fn give(&mut self, tokens: u64) {
+        let less = self.extents.saturating_sub(tokens.div_ceil(EXTENT_TOKENS));
+        self.held.fetch_sub(less, Ordering::Relaxed);
+        self.extents -= less;
     }
 }
 

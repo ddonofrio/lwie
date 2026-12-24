@@ -1,0 +1,248 @@
+//! Prompts that start inside the text before them, against the same prompts read from
+//! their first token, on the small made model. The bits have to be equal, whatever the
+//! rows of the first pass are. The prompt pass needs the matrix units of the M5.
+#![cfg(all(target_os = "macos", target_arch = "aarch64"))]
+
+#[path = "fixtures/small.rs"]
+mod small;
+
+use lwie_qwen4_metal::engine::{Engine, Session, Settings};
+use lwie_qwen4_metal::metal::{Device, HARDWARE};
+use lwie_qwen4_metal::output::sampler;
+use lwie_qwen4_metal::prompt::Options;
+use lwie_qwen4_metal::speculation::conversation::{Conversation, Prompt};
+use lwie_qwen4_metal::speculation::{Costs, Generation, Joined, Nothing, Reply, Seeded, Shape, SIZES};
+use small::{engine, Small, VOCABULARY};
+
+/// Chunks of 64 rows in groups of two.
+const OPTIONS: Options =
+    Options { width: 64, group: 2, sets: 4, rooms: 2, ahead_from: 100, borrow: false, window: 100, prime: 0 };
+
+fn text(tokens: u32) -> Vec<u32> {
+    // Some n-grams come twice.
+    (0..tokens).map(|i| if i % 5 == 0 { 11 } else { i * i * 37 % VOCABULARY }).collect()
+}
+
+fn device() -> Option<Device> {
+    let device = Device::open().unwrap();
+    if device.name() != HARDWARE {
+        println!("{} has no matrix units, so no prompt pass", device.name());
+        return None;
+    }
+    Some(device)
+}
+
+fn bits(values: &[f32]) -> Vec<u32> {
+    values.iter().map(|value| value.to_bits()).collect()
+}
+
+/// Everything that a session has of its text, and what the last step gave.
+#[derive(PartialEq)]
+struct Left {
+    keys: Vec<u32>,
+    values: Vec<u32>,
+    block_keys: Vec<u32>,
+    state: Vec<u32>,
+    scores: Vec<u32>,
+}
+
+fn left(engine: &mut Engine, session: &mut Session) -> Left {
+    let scores = bits(&engine.scores());
+    engine.settle(session).unwrap();
+    let stored = session.stored(0).unwrap();
+    Left {
+        keys: bits(&stored.keys), values: bits(&stored.values), block_keys: bits(&stored.block_keys),
+        state: (0..3).flat_map(|index| bits(&session.state(index))).collect(), scores,
+    }
+}
+
+fn assert_same(name: &str, expected: &Left, found: &Left) {
+    let parts = [
+        ("keys", &expected.keys, &found.keys), ("values", &expected.values, &found.values),
+        ("block keys", &expected.block_keys, &found.block_keys), ("state", &expected.state, &found.state),
+        ("scores", &expected.scores, &found.scores),
+    ];
+    for (part, expected, found) in parts {
+        let changed = expected.iter().zip(found).filter(|(a, b)| a != b).count();
+        assert!(expected.len() == found.len() && changed == 0, "{name}: {changed} of {} {part} differ", expected.len());
+    }
+}
+
+/// Reads all but the last two tokens of `tokens` in a prompt, and those in steps. The
+/// second step reads what the first one left in every history.
+fn finish(engine: &mut Engine, session: &mut Session, tokens: &[u32]) -> [Left; 2] {
+    let (steps, before) = tokens.split_last_chunk::<2>().map(|(before, steps)| (steps, before)).unwrap();
+    if !before.is_empty() {
+        engine.prompt(session, before, &OPTIONS).unwrap();
+    }
+    steps.map(|token| {
+        engine.step(session, token).unwrap();
+        left(engine, session)
+    })
+}
+
+const TOKENS: usize = 200;
+/// Copies before, at and after the end of a chunk, and two in one chunk.
+const POSITIONS: [usize; 5] = [60, 120, 124, 128, 180];
+
+/// Goes back to copies, given by their index, and reads some rows before the last two.
+fn resumes(cases: &[(usize, usize)]) {
+    let Some(device) = device() else { return };
+    let text = text(TOKENS as u32);
+    let small = Small::new(&text);
+    let mut engine = engine(&device, &small, Settings::default());
+    let mut session = engine.session().unwrap();
+    let mut copies = engine.copies(&mut session, POSITIONS.len(), TOKENS as u64).unwrap();
+    copies.iter_mut().zip(POSITIONS).for_each(|(copy, position)| copy.position = position);
+    engine.prompt_with_copies(&mut session, &text, &OPTIONS, &copies).unwrap();
+    let mut plain = engine.session().unwrap();
+    for &(copy, rows) in cases {
+        let (position, end) = (POSITIONS[copy], POSITIONS[copy] + rows + 2);
+        engine.restart(&mut plain, 0);
+        let expected = finish(&mut engine, &mut plain, &text[..end]);
+        engine.resume(&mut session, &copies[copy], &text[..position], end as u64).unwrap();
+        let found = finish(&mut engine, &mut session, &text[position..end]);
+        for step in 0..2 {
+            assert_same(&format!("{rows} rows from {position}, step {step}"), &expected[step], &found[step]);
+        }
+        // The next copy can lie past this text.
+        if end < TOKENS {
+            engine.restart(&mut session, 0);
+            engine.prompt(&mut session, &text, &OPTIONS).unwrap();
+        }
+    }
+}
+
+/// The first pass after a copy ends 1, 2, 4, 5 or 8 rows later.
+#[test]
+fn a_resumed_prompt_of_a_few_rows_leaves_what_the_whole_prompt_leaves() {
+    resumes(&[(3, 1), (3, 2), (3, 4), (2, 5), (1, 8)]);
+}
+
+/// It has parts of three chunks, two chunks, a part of one, or no row.
+#[test]
+fn a_resumed_prompt_of_many_rows_leaves_what_the_whole_prompt_leaves() {
+    resumes(&[(0, 138), (3, 70), (4, 18), (3, 0)]);
+}
+
+#[test]
+fn copies_change_nothing_and_have_their_places() {
+    let Some(device) = device() else { return };
+    let text = text(TOKENS as u32);
+    let small = Small::new(&text);
+    let mut engine = engine(&device, &small, Settings::default());
+    let mut session = engine.session().unwrap();
+    let mut copies = engine.copies(&mut session, POSITIONS.len(), TOKENS as u64).unwrap();
+    copies.iter_mut().zip(POSITIONS).for_each(|(copy, position)| copy.position = position);
+    let mut plain = engine.session().unwrap();
+    let expected = finish(&mut engine, &mut plain, &text);
+    engine.prompt_with_copies(&mut session, &text[..TOKENS - 2], &OPTIONS, &copies).unwrap();
+    let found = finish(&mut engine, &mut session, &text[TOKENS - 2..]);
+    (0..2).for_each(|step| assert_same("with copies", &expected[step], &found[step]));
+
+    // A copy is taken at a multiple of four, within the prompt, and in order.
+    for wrong in [[30, 64], [64, 60], [0, 64], [64, TOKENS + 4]] {
+        engine.restart(&mut session, 0);
+        copies.iter_mut().zip(wrong).for_each(|(copy, position)| copy.position = position);
+        assert!(engine.prompt_with_copies(&mut session, &text, &OPTIONS, &copies[..2]).is_err());
+        assert_eq!(session.tokens(), 0);
+    }
+}
+
+struct Bench {
+    device: Device,
+    engine: Engine,
+}
+
+impl Bench {
+    /// Reads a prompt and gives a reply of some tokens. Returns the tokens that were
+    /// reused, what the prompt left, and the text.
+    fn turn(&mut self, conversation: &mut Conversation, prompt: Prompt<'_>, reply: usize) -> (usize, Left, Vec<u32>) {
+        let read = conversation.read(&self.device, &mut self.engine, &mut Nothing, prompt, &OPTIONS).unwrap();
+        let left = left(&mut self.engine, conversation.session().unwrap());
+        let text = [prompt.tokens, &[read.best[0].id]].concat();
+        let settings = sampler::Settings { temperature: 0.0, ..sampler::Settings::LAUNCH };
+        let session = conversation.session().unwrap();
+        let joined = Joined::new(&self.device, &mut self.engine, session, Nothing, settings).unwrap();
+        let asked = Reply {
+            shape: Shape::new(0.0), costs: Costs { row: 1.0, rate: 0.1, sizes: [0.0; SIZES.len()] }, repeatable: true,
+            tokens: reply - 1, stops: Vec::new(),
+        };
+        let mut generation = Generation::start(joined, text, asked, Seeded::new(0)).unwrap();
+        while generation.next_tokens().unwrap().is_some() {}
+        let (joined, text, _) = generation.end().unwrap();
+        drop(joined);
+        conversation.end(text.clone());
+        (read.reused, left, text)
+    }
+}
+
+/// A text of 660 tokens and an engine for it.
+fn bench() -> Option<(Bench, Vec<u32>)> {
+    let device = device()?;
+    let text = text(660);
+    let engine = engine(&device, &Small::new(&text), Settings::default());
+    Some((Bench { device, engine }, text))
+}
+
+fn ask(tokens: &[u32], exact: bool) -> Prompt<'_> {
+    Prompt { tokens, stable: &[300], exact }
+}
+
+#[test]
+fn a_conversation_goes_on_from_its_text() {
+    let Some((mut bench, text)) = bench() else { return };
+    let mut own = Conversation::new(3);
+    let (reused, _, replied) = bench.turn(&mut own, ask(&text[..310], false), 6);
+    assert_eq!((reused, replied.len(), own.copies().collect::<Vec<_>>()), (0, 316, vec![300]));
+
+    // The next turn repeats the reply. All of it but its last token was read already.
+    let next = [&replied[..], &text[320..400]].concat();
+    let (reused, live, _) = bench.turn(&mut own, ask(&next, false), 3);
+    assert_eq!(reused, 315);
+    let mut control = bench.engine.session().unwrap();
+    bench.engine.prompt(&mut control, &replied[..309], &OPTIONS).unwrap();
+    for &token in &replied[309..315] {
+        bench.engine.step(&mut control, token).unwrap();
+    }
+    bench.engine.prompt(&mut control, &next[315..next.len() - 1], &OPTIONS).unwrap();
+    bench.engine.step(&mut control, next[next.len() - 1]).unwrap();
+    assert_same("a live text", &left(&mut bench.engine, &mut control), &live);
+
+    // An exact request goes back to what the first prompt left, before the replies.
+    let (reused, exact, warm) = bench.turn(&mut own, ask(&next, true), 4);
+    assert_eq!(reused, 300);
+    let (reused, cold, fresh) = bench.turn(&mut Conversation::new(3), ask(&next, true), 4);
+    assert_eq!((reused, &warm), (0, &fresh));
+    assert_same("an exact request", &cold, &exact);
+}
+
+#[test]
+fn a_conversation_goes_back_to_a_copy_or_starts_anew() {
+    let Some((mut bench, text)) = bench() else { return };
+    let mut own = Conversation::new(3);
+    let (reused, first, _) = bench.turn(&mut own, ask(&text[..310], false), 6);
+    assert_eq!(reused, 0);
+
+    // Another end, and then the first prompt once more.
+    let other = [&text[..305], &text[400..460]].concat();
+    let (reused, found, _) = bench.turn(&mut own, ask(&other, false), 2);
+    let mut plain = Conversation::new(0);
+    let (none, expected, _) = bench.turn(&mut plain, ask(&other, false), 2);
+    assert_eq!((reused, none), (300, 0));
+    assert_same("another end", &expected, &found);
+    let (reused, again, _) = bench.turn(&mut own, ask(&text[..310], false), 2);
+    assert_eq!(reused, 300);
+    assert_same("the first prompt again", &first, &again);
+
+    // Without copies the same text is read again, in the memory of the session.
+    let (none, found, _) = bench.turn(&mut plain, ask(&other, false), 2);
+    assert_eq!(none, 0);
+    assert_same("no reuse", &expected, &found);
+
+    // A reply that has not ended leaves nothing to go on from.
+    own.read(&bench.device, &mut bench.engine, &mut Nothing, ask(&text[..310], false), &OPTIONS).unwrap();
+    let (reused, found, _) = bench.turn(&mut own, ask(&text[..310], false), 2);
+    assert_eq!(reused, 0);
+    assert_same("after an error", &first, &found);
+}

@@ -59,7 +59,12 @@ enum Piece {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct Prompt(Vec<Piece>);
+pub struct Prompt {
+    pieces: Vec<Piece>,
+    /// Pieces up to the end of the last user query and of the system instructions.
+    /// Later prompts of the conversation probably repeat them.
+    stable: Vec<usize>,
+}
 
 /// Python's `str.isspace`, which the template's `trim` strips.
 fn python_space(c: char) -> bool {
@@ -199,15 +204,15 @@ impl Prompt {
     fn push(&mut self, text: &str) {
         // Splash replaces the null character everywhere in a request.
         let text = text.replace('\0', "\u{fffd}");
-        match self.0.last_mut() {
+        match self.pieces.last_mut() {
             Some(Piece::Text(last)) => last.push_str(&text),
             _ if text.is_empty() => (),
-            _ => self.0.push(Piece::Text(text)),
+            _ => self.pieces.push(Piece::Text(text)),
         }
     }
 
     fn control(&mut self, id: u32) {
-        self.0.push(Piece::Control(id));
+        self.pieces.push(Piece::Control(id));
     }
 
     fn open(&mut self, role: &str) {
@@ -219,6 +224,12 @@ impl Prompt {
     fn close(&mut self) {
         self.control(IM_END);
         self.push("\n");
+    }
+
+    /// Pieces up to the control token that ended the last turn. The line break after it
+    /// joins no text.
+    fn closed(&self) -> usize {
+        self.pieces.len() - 1
     }
 
     fn turn(&mut self, role: &str, text: &str) {
@@ -321,6 +332,7 @@ impl Prompt {
         if !leading.is_empty() {
             prompt.turn("system", &leading.join("\n\n"));
         }
+        let instructions = prompt.closed();
 
         let last_user = messages
             .iter()
@@ -332,7 +344,12 @@ impl Prompt {
             let text = content(message)?;
             match role(message).as_deref() {
                 Some("system" | "developer") => prompt.turn("system", &text),
-                Some("user") => prompt.turn("user", &text),
+                Some("user") => {
+                    prompt.turn("user", &text);
+                    if last_user == Some(at) {
+                        prompt.stable.push(prompt.closed());
+                    }
+                }
                 Some("assistant") => {
                     let (thought, text) = reasoning(message, text)?;
                     let kept = preserve || last_user.is_none_or(|last| at > last);
@@ -396,6 +413,7 @@ impl Prompt {
         if effort == Effort::Off {
             prompt.control(THINK_END);
         }
+        prompt.stable.push(instructions);
         Ok(prompt)
     }
 
@@ -407,7 +425,7 @@ impl Prompt {
                 .find(|(control, _)| *control == id);
             named.expect("a control token of the template").1
         };
-        self.0
+        self.pieces
             .iter()
             .map(|piece| match piece {
                 Piece::Text(text) => text,
@@ -416,15 +434,23 @@ impl Prompt {
             .collect()
     }
 
-    pub fn encode(&self, tokenizer: &Tokenizer) -> Vec<u32> {
+    /// The tokens, and the positions after which other prompts can differ, the last user
+    /// query first.
+    pub fn encode(&self, tokenizer: &Tokenizer) -> (Vec<u32>, Vec<usize>) {
         let mut ids = Vec::new();
-        for piece in &self.0 {
+        let mut stable = vec![0; self.stable.len()];
+        for (index, piece) in self.pieces.iter().enumerate() {
             match piece {
                 Piece::Text(text) => tokenizer.encode(text, &mut ids),
                 Piece::Control(id) => ids.push(*id),
             }
+            for (position, &end) in stable.iter_mut().zip(&self.stable) {
+                if index + 1 == end {
+                    *position = ids.len();
+                }
+            }
         }
-        ids
+        (ids, stable)
     }
 }
 

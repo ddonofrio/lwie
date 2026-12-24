@@ -3,12 +3,13 @@
 use super::{Engine, Guesses, Lattice, Share, CANDIDATES, LEVELS};
 use crate::dense_product::MOST_ROWS;
 use crate::draft::{self, Draft, Request, Vocabulary};
-use crate::engine::{self, Session};
+use crate::engine::{self, Copy, Session};
 use crate::metal::{Command, Device, Running, Times, View};
 use crate::output::sampler::Settings;
 use crate::output::Candidate;
 use crate::prompt::Options;
 use std::io;
+use std::ops::Range;
 
 /// What gives the guesses of a cycle.
 pub trait Guesser {
@@ -21,6 +22,12 @@ pub trait Guesser {
     fn read(&mut self, command: &mut Command, known: usize, captures: &View, rows: &[usize]) -> io::Result<()>;
     /// The guesses of the last run, whose command has ended.
     fn guesses(&mut self) -> io::Result<Guesses>;
+    /// The positions whose rows it still has.
+    fn held(&self) -> Range<usize> {
+        0..usize::MAX
+    }
+    /// The text goes back to its first `tokens` tokens. None are left of another text.
+    fn keep(&mut self, _tokens: usize) {}
 }
 
 /// No draft: every cycle is a plain step.
@@ -78,6 +85,14 @@ impl Guesser for DFlash<'_> {
         // SAFETY: the caller has waited for the run.
         let found = unsafe { self.draft.guesses() };
         Ok(Guesses { ids: found.ids, scores: found.table })
+    }
+
+    fn held(&self) -> Range<usize> {
+        self.draft.held()
+    }
+
+    fn keep(&mut self, tokens: usize) {
+        self.draft.keep(tokens);
     }
 }
 
@@ -148,12 +163,14 @@ impl<'a, G: Guesser> Joined<'a, G> {
 
 /// Reads a prompt, for the draft too, and gives the best tokens to follow it. With
 /// `options` all but the last token go through the prompt pass, which needs the
-/// matrix units. Without them every token is a plain step, which is slow, and gives
+/// matrix units, and it fills `copies`, as `Engine::prompt_with_copies` does.
+/// Without them every token is a plain step, which is slow, and gives
 /// the bits that the checks of an engine with `Settings::registers` need.
 pub fn read_prompt(
     device: &Device, engine: &mut engine::Engine, session: &mut Session, guesser: &mut impl Guesser, prompt: &[u32],
-    options: Option<&Options>,
+    options: Option<&Options>, copies: &[Copy],
 ) -> io::Result<Vec<Candidate>> {
+    guesser.keep(session.tokens() as usize);
     let mut read = |rows: &[usize], known: usize, captures: &View| {
         let mut command = device.command()?;
         guesser.read(&mut command, known, captures, rows)?;
@@ -162,7 +179,7 @@ pub fn read_prompt(
     let mut steps = prompt;
     if let (Some(options), Some((last, before @ [_, ..]))) = (options, prompt.split_last()) {
         let first = session.tokens() as usize;
-        let window = engine.prompt(session, before, options)?.window;
+        let window = engine.prompt_with_copies(session, before, options, copies)?.window;
         let end = session.tokens() as usize;
         let held = options.window.min(end);
         if let Some(window) = window {
@@ -238,7 +255,11 @@ impl<G: Guesser> Engine for Joined<'_, G> {
     }
 
     fn settle(&mut self, kept: &[usize]) -> io::Result<()> {
-        self.keep(kept, |_, _| Ok(()))?.wait().map(|_| ())
+        // The next prompt of the text needs the last rows too.
+        self.keep(kept, |own, command| match kept {
+            [] => Ok(()),
+            _ => own.guesser.read(command, own.session.tokens() as usize, own.session.captures(), kept),
+        })?.wait().map(drop)
     }
 }
 

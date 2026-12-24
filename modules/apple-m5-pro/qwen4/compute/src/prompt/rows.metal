@@ -225,20 +225,31 @@ kernel void lwie_prompt_tail(device const ushort *chosen [[buffer(0)]],
 }
 
 // Moves the last nine value rows of the n-gram stage and their factors before the
-// first, where the next chunk looks for them. Each thread moves a channel of all,
-// and the threads past the channels move the factors.
-kernel void lwie_prompt_ngram_keep(device float4 *values [[buffer(0)]],
-                                   device float4 *factors [[buffer(1)]],
-                                   constant uint &rows [[buffer(2)]],
+// first, where the next chunk looks for them, or into a copy that is taken after
+// `rows` rows. Each thread moves a channel of all, and the threads past the
+// channels move the factors.
+kernel void lwie_prompt_ngram_keep(device const float4 *values [[buffer(0)]],
+                                   device const float4 *factors [[buffer(1)]],
+                                   device float4 *to_values [[buffer(2)]],
+                                   device float4 *to_factors [[buffer(3)]],
+                                   constant uint &rows [[buffer(4)]],
                                    uint index [[thread_position_in_grid]]) {
     constexpr uint REACH = 9, VECTORS = WIDTH / 4, FACTORS = 2 * STREAMS / 4;
     const bool own = index < VECTORS;
     if (index >= VECTORS + FACTORS) return;
     const uint stride = own ? VECTORS : FACTORS, at = own ? index : index - VECTORS;
-    device float4 *all = own ? values : factors;
+    device const float4 *all = own ? values : factors;
+    device float4 *to = own ? to_values : to_factors;
     float4 kept[REACH];
 #pragma unroll
     for (uint i = 0; i < REACH; ++i) kept[i] = all[(rows + i) * stride + at];
 #pragma unroll
-    for (uint i = 0; i < REACH; ++i) all[i * stride + at] = kept[i];
+    for (uint i = 0; i < REACH; ++i) to[i * stride + at] = kept[i];
+}
+
+// Copies the recurrent state of a block.
+kernel void lwie_prompt_copy(device const uint4 *from [[buffer(0)]],
+                             device uint4 *to [[buffer(1)]],
+                             uint index [[thread_position_in_grid]]) {
+    to[index] = from[index];
 }

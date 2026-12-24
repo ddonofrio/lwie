@@ -6,7 +6,7 @@
 mod pass;
 mod room;
 pub use pass::Tree;
-pub use room::{Room, Share};
+pub use room::{Aside, Room, Share};
 
 /// Bytes of the state and the tape of a recurrent block.
 const RECURRENT_BYTES: u64 = 3_940_352;
@@ -41,4 +41,4 @@ pub enum Part {
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 mod device;
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-pub use device::{Engine, Form, Prompt, Replay, Session, Settings, Stepped};
+pub use device::{Copy, Engine, Form, Prompt, Replay, Session, Settings, Stepped};
