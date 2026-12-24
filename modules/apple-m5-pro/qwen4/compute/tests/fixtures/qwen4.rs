@@ -265,13 +265,15 @@ pub const CHECKED: [(&str, u32); 30] = [
 
 /// Rows of the n-gram table that each hash head uses.
 const HEAD_SIZES: [u64; 16] = [
-    10000019, 10000079, 10000103, 10000121, 10000139, 10000141, 10000169, 10000189,
-    10000223, 10000229, 10000247, 10000253, 10000261, 10000271, 10000303, 10000339,
+    10000019, 10000079, 10000103, 10000121, 10000139, 10000141, 10000169, 10000189, 10000223,
+    10000229, 10000247, 10000253, 10000261, 10000271, 10000303, 10000339,
 ];
 
 /// The two files of the supported model.
 pub fn model() -> [Contents; 2] {
-    let offsets = (0..16).map(|head| HEAD_SIZES[..head].iter().sum::<u64>()).collect();
+    let offsets: Vec<_> = (0..16)
+        .map(|head| HEAD_SIZES[..head].iter().sum::<u64>())
+        .collect();
     let split = |part| {
         [
             ("split.no".to_owned(), Meta::U16(part)),
@@ -288,19 +290,13 @@ pub fn model() -> [Contents; 2] {
     metadata.extend([
         (own("rope.freq_base"), Meta::F32(10_000_000.0)),
         (own("ple.layers"), Meta::I32s(vec![1])),
-        // The element types are those of llama.cpp's writer. The items are synthetic.
+        // The element types and items are those of the real file.
         (
             own("ple.layer_multipliers"),
-            Meta::U64s(vec![1, 24_000_000_000_001, 3]),
+            Meta::U64s(vec![23703573157769, 20109073645365, 8052911324071]),
         ),
-        (
-            own("ple.head_offsets"),
-            Meta::U64s((0..16).map(|head| head * 10_000_000).collect()),
-        ),
-        (
-            own("ple.head_vocab_sizes"),
-            Meta::U64s(vec![10_000_000; 16]),
-        ),
+        (own("ple.head_offsets"), Meta::U64s(offsets)),
+        (own("ple.head_vocab_sizes"), Meta::U64s(HEAD_SIZES.into())),
         (
             own("attention.recurrent_layers"),
             Meta::Bools((0..41).map(|i| i < 40 && i % 4 != 3).collect()),
