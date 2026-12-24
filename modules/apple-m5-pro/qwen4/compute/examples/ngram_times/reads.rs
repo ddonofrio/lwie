@@ -160,7 +160,7 @@ pub fn texts(directory: &Directory, ngram: &Ngram<'_>, texts: &[(&Path, usize)])
     println!("median, 95th percentile and largest.\n");
     println!("{:>11} {:>5} {:>7} {:>7}   {:<29}  text", "cache", "pass", "prompt", "reply", "fetch");
     let mut output = vec![0; 2048 * TOKEN_BYTES];
-    for cache in [2 << 20, 8 << 20, 32 << 20, 208_683_008] {
+    for cache in [2 << 20, 8 << 20, 16 << 20, 24 << 20, 32 << 20, 208_683_008] {
         for pass in [1, 4, 8] {
             let mut store = RowStore::open(directory, ngram, cache, Reads::default())?;
             for (name, tokens, prompt) in &texts {
