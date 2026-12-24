@@ -22,6 +22,7 @@ A test whose expected values come from the same author as the code can repeat an
 
 - 2026-12-24 · Opened with the code and its synthetic tests. Computed from llama.cpp's inputs, each stage of the tiny model differs from llama.cpp by at most 1.7e-6 of the root mean square of its output. The logits of the whole pass differ by 1.1e-5. The chosen experts and the attended tokens are equal at every position.
 - 2026-12-24 · Splash's recurrent norm uses an epsilon 128 times larger than llama.cpp and the original model. Its effect on real text is unknown.
+- 2026-12-24 · The running Splash of the launch reports int8 keys and values with one f32 scale for each 256 values, which is the reference's int8 mode. Its size of 1,040 bytes for each token and attention block agrees.
 
 ## Next step
 

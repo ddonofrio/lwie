@@ -102,4 +102,5 @@ Entries dated before 23 December 2026 were backfilled from the repository at `ea
 
 | ID | Question | Status | Scope |
 | --- | --- | --- | --- |
+| [QWEN4-13](qwen4-13.md) | Which exact token sequence does the Splash launch feed Qwen4 for a chat request? | Confirmed | Qwen4-35B-A3B UD-IQ4_XS, Splash 1.9.1 |
 | [QWEN4-14](qwen4-14.md) | Does LWIE's own scalar pass agree with Splash at 98% of the positions? | Open | Qwen4-35B-A3B, CPU, one text sequence |

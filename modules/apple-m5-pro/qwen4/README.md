@@ -6,3 +6,4 @@ This module is in development and refuses to load a model. It reads the director
 
 - [Compute library](compute/README.md) · Reader, binder, scalar decoders and the [scalar reference](compute/REFERENCE.md) of the trunk
 - [Native module](plugin/README.md) · Entry point for the SDK
+- [The prompt Splash feeds the model](prompt.md) · Template, reasoning, stop tokens and tokenizer, with [reference prompts](fixtures/prompts.json)
