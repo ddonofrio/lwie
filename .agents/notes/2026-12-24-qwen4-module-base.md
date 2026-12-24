@@ -22,7 +22,11 @@ The tensors of the first file take 20,505,275,904 bytes and leave 11.0 MB of the
 
 The tests write synthetic headers and pass on Linux. The pull request records the macOS run.
 
-The real file is on the Mac mini, which was running the final benchmark. The issue asks for a dump of its directory before the binder, and this change was written without it. [One command](../../modules/apple-m5-pro/qwen4/compute/DEVELOPMENT.md#check-the-real-file) prints the dump and binds the file. Record its digest here when it runs.
+## The real file corrected the type codes
+
+The first version gave Q5_K and Q6_K the codes 14 and 15. The fixture repeated the mistake, so every synthetic test passed. [The header check](../../modules/apple-m5-pro/qwen4/compute/DEVELOPMENT.md#check-the-real-file) on the Mac mini found it at once: the real file stores 13 and 14, as `enum ggml_type` in llama.cpp says. A test now fixes the nine codes, and the fixture holds the arrays of the real file.
+
+The header also settled two questions of the review. The indexer projections of block 40 are BF16, as the table says. The n-gram multipliers are unsigned 64-bit integers and the compress ratios are signed 32-bit integers, none of them negative.
 
 The decoders report a non-finite block scale without the tensor's name. The code that reads weights in [issue #48](https://github.com/ddonofrio/lwie/issues/48) adds it.
 

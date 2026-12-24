@@ -49,6 +49,7 @@ fn inspect(path: &str) -> io::Result<Value> {
         "header_sha256":format!("{:x}", hash.finalize()),
         "tensor_count":directory.tensors.len(),
         "bytes":directory.parts.iter().map(|part| part.bytes).sum::<u64>(),
+        // The binder accepts this export and no other.
         "quantization":"UD-IQ4_XS"
     }))
 }

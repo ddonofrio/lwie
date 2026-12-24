@@ -38,7 +38,8 @@ pub struct Contents {
     pub cut: u64,
 }
 
-/// Code, values per block and bytes per block.
+/// Code in `enum ggml_type`, values per block and bytes per block. The real file
+/// stores these codes.
 fn layout(kind: &str) -> (u32, u64, u64) {
     match kind {
         "F32" => (0, 1, 4),
@@ -46,8 +47,8 @@ fn layout(kind: &str) -> (u32, u64, u64) {
         "Q4_0" => (2, 32, 18),
         "Q8_0" => (8, 32, 34),
         "Q4_K" => (12, 256, 144),
-        "Q5_K" => (14, 256, 176),
-        "Q6_K" => (15, 256, 210),
+        "Q5_K" => (13, 256, 176),
+        "Q6_K" => (14, 256, 210),
         "IQ4_NL" => (20, 32, 18),
         "IQ4_XS" => (23, 256, 136),
         "BF16" => (30, 1, 2),
@@ -262,8 +263,15 @@ pub const CHECKED: [(&str, u32); 30] = [
     ("embedding_length_per_layer_input", 128),
 ];
 
+/// Rows of the n-gram table that each hash head uses.
+const HEAD_SIZES: [u64; 16] = [
+    10000019, 10000079, 10000103, 10000121, 10000139, 10000141, 10000169, 10000189,
+    10000223, 10000229, 10000247, 10000253, 10000261, 10000271, 10000303, 10000339,
+];
+
 /// The two files of the supported model.
 pub fn model() -> [Contents; 2] {
+    let offsets = (0..16).map(|head| HEAD_SIZES[..head].iter().sum::<u64>()).collect();
     let split = |part| {
         [
             ("split.no".to_owned(), Meta::U16(part)),
@@ -301,7 +309,7 @@ pub fn model() -> [Contents; 2] {
             own("attention.compress_ratios"),
             Meta::I32s(
                 (0..41)
-                    .map(|i| if i == 40 || i % 4 == 3 { 64 } else { 0 })
+                    .map(|i| if i == 40 || i % 4 == 3 { 4 } else { 0 })
                     .collect(),
             ),
         ),

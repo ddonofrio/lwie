@@ -41,10 +41,24 @@ fn the_supported_model_binds_from_two_files() {
         assert_eq!(matches!(layer.mixer, Mixer::Attention(_)), index % 4 == 3);
     }
     assert_eq!(layout.trunk.ngram.table.part, 1);
-    assert_eq!(layout.trunk.ngram.layer_multipliers, [1, 24_000_000_000_001, 3]);
+    assert_eq!(layout.trunk.ngram.layer_multipliers, [23703573157769, 20109073645365, 8052911324071]);
+    assert_eq!(layout.trunk.ngram.head_offsets[15], 150002747);
     assert_eq!(layout.recurrent_layers.iter().sum::<u64>(), 30);
-    assert_eq!(layout.compress_ratios[39..], [64, 64]);
+    assert_eq!(layout.compress_ratios[39..], [4, 4]);
     assert_eq!(layout.prediction.experts.gate.format, Format::Q5_K);
+}
+
+/// `enum ggml_type` stores each format under this code, as the real file does.
+#[test]
+fn the_type_codes_are_those_of_ggml() {
+    for (code, format) in [
+        (0, Format::F32), (1, Format::F16), (8, Format::Q8_0), (12, Format::Q4_K), (13, Format::Q5_K),
+        (14, Format::Q6_K), (20, Format::IQ4_NL), (23, Format::IQ4_XS), (30, Format::BF16),
+    ] {
+        assert_eq!(gguf::format(code), Some(format));
+    }
+    // Q8_K, which the file does not use.
+    assert_eq!(gguf::format(15), None);
 }
 
 /// Sizes that issue #41 took from the real files.

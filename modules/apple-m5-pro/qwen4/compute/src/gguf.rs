@@ -170,14 +170,15 @@ impl<R: Read + Seek> Header<R> {
     }
 }
 
-fn format(code: u32) -> Option<Format> {
+/// The codes of `enum ggml_type` in llama.cpp's `ggml.h`.
+pub fn format(code: u32) -> Option<Format> {
     Some(match code {
         0 => Format::F32,
         1 => Format::F16,
         8 => Format::Q8_0,
         12 => Format::Q4_K,
-        14 => Format::Q5_K,
-        15 => Format::Q6_K,
+        13 => Format::Q5_K,
+        14 => Format::Q6_K,
         20 => Format::IQ4_NL,
         23 => Format::IQ4_XS,
         30 => Format::BF16,
