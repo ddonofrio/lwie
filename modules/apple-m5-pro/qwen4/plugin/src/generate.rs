@@ -234,8 +234,7 @@ mod device {
         conversation.end(text);
         let ms = |time: std::time::Duration| time.as_secs_f64() * 1e3;
         let now = engine.counters();
-        let mut result =
-            json!({"cached_tokens":read.reused,"speculation":report(&counts),
+        let mut result = json!({"cached_tokens":read.reused,"speculation":report(&counts),
             "session_ms":ms(read.before),"prompt_ms":ms(reading),
             "experts":{"slots":engine.slots(),"routed":now.routed - used.routed,
                 "read":now.read - used.read,"read_bytes":now.bytes - used.bytes,
