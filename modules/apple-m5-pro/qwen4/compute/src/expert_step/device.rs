@@ -180,6 +180,31 @@ impl Chain {
         self.running.push(command.commit());
         Ok(())
     }
+
+    /// Commits the last command.
+    pub fn commit(self) -> Committed {
+        let Self { command, mut running, pass, mechanism, steps, reads, waits, served } = self;
+        running.push(command.commit());
+        Committed { running, pass, mechanism, steps, reads, waits, served }
+    }
+}
+
+/// A chain that the device has. With `Mechanism::Spin` it needs `ExpertStep::finish_when`
+/// to go on.
+pub struct Committed {
+    running: Vec<Running>,
+    pass: Pass,
+    mechanism: Mechanism,
+    steps: Vec<(usize, u32)>,
+    reads: usize,
+    waits: usize,
+    served: Option<Vec<(f64, f64)>>,
+}
+
+impl Committed {
+    pub fn last(&self) -> &Running {
+        self.running.last().expect("the last command is there")
+    }
 }
 
 #[derive(Debug)]
@@ -684,14 +709,31 @@ impl ExpertStep {
     /// # Safety
     /// As for `encode`.
     pub unsafe fn finish(&mut self, chain: Chain, store: &mut Slots) -> io::Result<Finished> {
-        let Chain { command, mut running, pass, mechanism, steps, mut reads, mut waits, mut served } = chain;
-        running.push(command.commit());
+        // SAFETY: the caller's promise.
+        unsafe { self.finish_when(chain.commit(), store, || false, |_| false) }.map(|(finished, _)| finished)
+    }
+
+    /// As `finish`, for a chain that is committed. `done` tells that the device has
+    /// run every kernel of the pass, or false if it never will. If it does, this
+    /// returns without waiting for the commands and gives them back. Their times
+    /// are then missing, and they have to end before the next chain begins.
+    ///
+    /// Once `lost` holds, the device computes for nothing. It gets no more experts,
+    /// and the store does not count the ones that it asks for. The chain then ends
+    /// like one that has stalled.
+    ///
+    /// # Safety
+    /// As for `encode`.
+    pub unsafe fn finish_when(
+        &mut self, chain: Committed, store: &mut Slots, lost: impl Fn() -> bool, done: impl FnOnce(&Running) -> bool,
+    ) -> io::Result<(Finished, Vec<Running>)> {
+        let Committed { running, pass, mechanism, steps, mut reads, mut waits, mut served } = chain;
+        let last = running.last().expect("the last command is there");
         let mut pending = None;
         let mut stalled = false;
         let mut outcome = Ok(());
         if mechanism == Mechanism::Spin {
             for (block, ticket) in steps {
-                let last = running.last().expect("the last command is there");
                 let record = self.record(block);
                 let Some(record) = until(last, || Record::read(record.words(), ticket)) else {
                     outcome = Err(io::Error::other(format!("The device did not route block {block}")));
@@ -704,6 +746,12 @@ impl ExpertStep {
                 stalled = record.stalled || pending.is_some();
                 if stalled {
                     break;
+                }
+                if lost() {
+                    // Kernels that miss nothing go on to the next route.
+                    stalled = record.missing > 0;
+                    self.refuse(record.missing, ticket);
+                    if stalled { break } else { continue }
                 }
                 reads += record.missing;
                 waits += usize::from(record.missing > 0);
@@ -719,8 +767,13 @@ impl ExpertStep {
             }
         }
         // Every command ends, because a kernel that waits gives up at last.
-        let times: Vec<_> = running.into_iter().map(Running::wait).collect();
-        // SAFETY: as above, and no command runs.
+        let (left, times) = if outcome.is_ok() && !stalled && done(last) {
+            (running, Ok(Vec::new()))
+        } else {
+            let times: Vec<_> = running.into_iter().map(Running::wait).collect();
+            (Vec::new(), times.into_iter().collect::<io::Result<_>>())
+        };
+        // SAFETY: as above, and no kernel of the pass runs.
         unsafe {
             if let Some(lost) = self.settle(store, pending) {
                 store.withdraw(&lost.experts());
@@ -728,15 +781,15 @@ impl ExpertStep {
             }
         }
         // An error of the device explains one of the wait.
-        let times = times.into_iter().collect::<io::Result<_>>()?;
+        let times = times?;
         outcome?;
-        // SAFETY: no command runs.
+        // SAFETY: every kernel of the pass has run.
         let gave_up = |scratch: &Scratch| unsafe { scratch.step.whole().read::<u32>(Step::STALLED / 4, 1) }[0] != 0;
         if !stalled && self.scratches.iter().any(gave_up) {
             return Err(io::Error::other("A kernel of the expert step did not find an expert that the host had read"));
         }
         self.unfinished = stalled;
-        Ok(Finished { times, reads, waits, served: served.unwrap_or_default(), stalled })
+        Ok((Finished { times, reads, waits, served: served.unwrap_or_default(), stalled }, left))
     }
 
     /// Counts the experts that the device has converted as stored, and returns
@@ -755,6 +808,16 @@ impl ExpertStep {
         (!lost.is_empty()).then_some(Pending { ticket, reads: lost })
     }
 
+    /// Tells the device that no more of these experts come.
+    fn refuse(&self, missing: usize, ticket: u32) {
+        for missing in 0..missing {
+            let view = self.arrival(missing);
+            if view.words()[0].load(Ordering::Acquire) != ticket {
+                Arrival::refuse(view.words(), ticket);
+            }
+        }
+    }
+
     /// Gives the store the load of a block, and reads what it misses while the
     /// device waits. On an error the device gives up at once.
     ///
@@ -765,14 +828,8 @@ impl ExpertStep {
     ) -> io::Result<()> {
         // SAFETY: the caller's promise.
         let change = unsafe { store.begin(&load, &record.uses) };
-        let refuse = || for missing in 0..record.missing {
-            let view = self.arrival(missing);
-            if view.words()[0].load(Ordering::Acquire) != ticket {
-                Arrival::refuse(view.words(), ticket);
-            }
-        };
         if change.reads.len() != record.missing {
-            refuse();
+            self.refuse(record.missing, ticket);
             return Err(disagree(load.block, change.reads.len(), record.missing));
         }
         if change.reads.is_empty() {
@@ -806,7 +863,7 @@ impl ExpertStep {
             });
             // SAFETY: the rooms are free, and the kernels wait for `arrived`.
             if let Err(error) = unsafe { store.read_staged_each(part, arrived) } {
-                refuse();
+                self.refuse(record.missing, ticket);
                 return Err(error);
             }
         }

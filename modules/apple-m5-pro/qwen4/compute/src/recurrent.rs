@@ -91,6 +91,18 @@ impl Tape {
     /// Plans a pass. `parents` gives for each row the row before it in its own
     /// branch, or none after the last kept token. A parent has a lower index.
     pub fn pass(&mut self, parents: &[Option<usize>]) -> Step {
+        let mut depths = [0; ROWS];
+        for (row, parent) in parents.iter().enumerate().take(ROWS) {
+            depths[row] = 1 + parent.map_or(0, |parent| depths.get(parent).copied().unwrap_or(0));
+        }
+        self.pass_within(parents, depths.into_iter().max().unwrap_or(0))
+    }
+
+    /// The same for a tree whose longest path has at most `longest` rows. The tree
+    /// changes only what the step does with its rows: the kept rows that it applies,
+    /// and whether it stores the state, follow from `longest`. So a pass whose tree
+    /// is not known yet leaves the same state as the one with it.
+    pub fn pass_within(&mut self, parents: &[Option<usize>], longest: usize) -> Step {
         assert!(self.pass.is_empty(), "The pass before has to say which rows it keeps");
         assert!((1..=ROWS).contains(&parents.len()), "A pass has 1 to {ROWS} rows");
         assert!(parents.iter().enumerate().all(|(row, parent)| parent.is_none_or(|parent| parent < row)));
@@ -99,11 +111,6 @@ impl Tape {
             parent, place: free.next().expect("the waiting rows leave enough places"),
         }).collect();
 
-        let mut depths = [0; ROWS];
-        for (row, parent) in parents.iter().enumerate() {
-            depths[row] = 1 + parent.map_or(0, |parent| depths[parent]);
-        }
-        let longest = depths.into_iter().max().unwrap_or(0);
         let mut step = self.step(self.waiting.len() > self.patience || self.waiting.len() + longest > ROWS);
         step.rows = parents.len() as u8;
         for (row, own) in self.pass.iter().enumerate() {
@@ -269,7 +276,25 @@ mod device {
             &self, command: &mut Command, step: &Step, memory: &Memory, index: usize, weights: &Weights,
             projected: &View, gates: &View, output: &View,
         ) {
-            let rows = usize::from(step.rows);
+            self.dispatch(command, step.rows.into(), memory, index, weights, [projected, gates, output], None, step.bytes());
+        }
+
+        /// As `encode`, for `rows` rows of a step whose bytes `step` holds when the
+        /// device comes to it.
+        #[allow(clippy::too_many_arguments)]
+        pub fn encode_later(
+            &self, command: &mut Command, rows: usize, step: &View, memory: &Memory, index: usize, weights: &Weights,
+            projected: &View, gates: &View, output: &View,
+        ) {
+            assert!(size_of::<Step>() <= step.length());
+            self.dispatch(command, rows, memory, index, weights, [projected, gates, output], Some(step), &[]);
+        }
+
+        #[allow(clippy::too_many_arguments)]
+        fn dispatch(
+            &self, command: &mut Command, rows: usize, memory: &Memory, index: usize, weights: &Weights,
+            [projected, gates, output]: [&View; 3], later: Option<&View>, constants: &[u8],
+        ) {
             assert!(
                 rows * Self::PROJECTED_BYTES <= projected.length() && rows * Self::GATE_BYTES <= gates.length()
                     && rows * Self::OUTPUT_BYTES <= output.length()
@@ -279,7 +304,8 @@ mod device {
             let views = [
                 &state, &tape, projected, gates, &weights.convolution, &weights.a, &weights.bias, &weights.norm, output,
             ];
-            command.dispatch(pipeline, &views, step.bytes(), RECURRENT_RANK as usize);
+            let views: Vec<_> = views.into_iter().chain(later).collect();
+            command.dispatch(pipeline, &views, constants, RECURRENT_RANK as usize);
         }
     }
 }

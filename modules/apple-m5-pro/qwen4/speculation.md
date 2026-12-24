@@ -1,6 +1,6 @@
 # The speculation loop
 
-[Back to the module](README.md) · Investigations [QWEN4-42](../../../.agents/investigations/qwen4-42.md) and [QWEN4-53](../../../.agents/investigations/qwen4-53.md) · [What each draft costs](prediction-block.md) · [Tests](compute/DEVELOPMENT.md)
+[Back to the module](README.md) · Investigations [QWEN4-42](../../../.agents/investigations/qwen4-42.md), [QWEN4-53](../../../.agents/investigations/qwen4-53.md) and [QWEN4-54](../../../.agents/investigations/qwen4-54.md) · [What each draft costs](prediction-block.md) · [Tests](compute/DEVELOPMENT.md)
 
 A cycle checks several guesses of the draft in one pass of the target and keeps those that agree. [The host's part](compute/src/speculation.rs) decides which guesses get a row, which ones stay and how large the next pass is. It runs on every machine. [The device's part](compute/src/speculation/device.rs) joins it to the engine and the draft and needs Apple silicon. **No device has run it yet**, and nothing here is measured with the model.
 
@@ -80,6 +80,25 @@ These points differ from Splash. None is measured.
 The time of a cycle leaves out the time in which the caller has the tokens, so a slow reader does not make rows look expensive.
 
 `Costs` holds the table, the first rate and an extra cost for each size of pass. It also says how much more or less a row costs with and without a sibling before it: a second child of a row brings 16% to 37% fewer new experts than a deeper row at the same place (counted for issue #138). The modeled gain is 0.2% to 0.4% when sampling, and it is not measured. The table is of whole passes over a code text with almost no missing expert (issue #88). The first rate comes from the replay, until this loop has run on the Mac.
+
+## Commands before their turn
+
+Between two commands the device waits for the host: for its hearing of the end, its work, and the commit. `Joined::ahead` takes the commit and the hearing out. **It is off by default until a measurement supports it.**
+
+- **[A gate](compute/src/handoff.rs) starts each command.** Its kernel polls a cell in shared memory until the host opens it. It then copies the words that the host left, which say what the command is for. After about a quarter of a second it gives up and copies words for an idle run in their place. The kernel alone decides, so a late host changes nothing.
+- **A bell ends each command.** Its kernel copies the results and stores a number that the host polls. The host sleeps for most of the usual time first.
+
+| While this runs | The host prepares |
+| --- | --- |
+| The draft | The pass, encoded with all the rows of its size. It commits the pass once the draft has passed its gate, and opens it when it has the tree |
+| The pass | The next draft, committed behind its gate. The kept rows and the known token open it |
+
+- **A pass has all the rows of its size**, because it is encoded before the tree. Unused ones repeat the first row, and nothing keeps them. The loop therefore counts the cost of a row over the size, and a size has to be worth all of its rows (`Pace::whole`). `Joined::whole` makes the same choices without the gates, so that the two can be compared with the same trees.
+- **A gate that gave up changes no token.** The pass is not committed before the draft has passed its gate, so the rows that the draft commits are still there, and both commands run again. A lost pass runs again with all the rows of its size, because the number of rows picks the kernels and their rounding. The experts that it asked for behind a closed gate are neither read nor counted.
+- **A session is refused after an error that could lose kept rows.** That is one between the choice of the kept rows and the command that brings them to the device.
+- **Nothing polls while the caller has the tokens.** Then the draft runs, and the pass after it is encoded but not committed.
+- **Every way out opens the gates**: the last token, a stop token, an error, `end` and dropping `Joined`. The session keeps the rows that the loop kept.
+- **The device decides at the start whether this works.** `Kernels::new` runs a gate that the host opens late, and reads plain host writes behind it. Without an answer, `ahead` returns `Unsupported`, and the caller uses the loop as it was.
 
 ## Repeat a reply
 

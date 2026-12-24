@@ -194,18 +194,27 @@ fn a_row_chosen_by_its_own_draws_would_change_the_text() {
 
 #[test]
 fn a_request_that_learns_from_its_cycles_follows_the_target() {
+    for whole in [false, true] {
+        learns_and_follows(whole);
+    }
+}
+
+/// `whole` is for a target whose passes run all the rows of their size.
+fn learns_and_follows(whole: bool) {
     let models = Models::new(5);
     let mut sizes = [0; 17];
     let runs = every(|draws| {
         let costs = Costs { sizes: [0.0, 3.0, 6.0, 9.0, 12.0], ..Costs::line(3.0, 0.1) };
-        let mut own = Speculation::new(Shape { children: 1, ..small() }, costs, false, draws);
+        let mut own = Speculation::new(Shape { children: 1, ..small() }, costs, false, draws).whole(whole);
         let mut text = vec![0];
         while text.len() < 5 {
             let (at, last) = (text.len() - 1, *text.last().unwrap());
             sizes[own.size()] += 1;
             let tree = own.grow(last, &models.lattice(at, last), 5 - text.len(), &[]);
             let kept = own.accept(&tree, |row| Ok(models.odds(&tree, at, row))).unwrap();
-            own.finish(&tree, &kept, 0, 10.0 + 5.0 * tree.rows as f64);
+            assert!(!whole || tree.rows == tree.nodes.len().min(own.size()), "paid rows are used");
+            let rows = if whole { own.size() } else { tree.rows };
+            own.finish(&tree, &kept, 0, 10.0 + 5.0 * rows as f64);
             text.extend(&kept.tokens);
         }
         text.split_off(1)
@@ -444,6 +453,39 @@ fn equal_cycles_lead_to_one_with_other_rows() {
     assert_eq!(cuts[31].1, 4);
 }
 
+/// A pass that runs all its rows costs the same however many the tree has, so the
+/// line follows the size, and a size has to be worth all of its rows.
+#[test]
+fn a_whole_pass_is_paid_by_its_size() {
+    let mut pace = Pace::new(Costs::line(0.75, 0.11), false).whole(true);
+    for index in 0..200 {
+        let size = [2, 4, 8, 16][index % 4];
+        assert_eq!(pace.cut(), [0.0; ROWS]);
+        pace.observe(&cycle(2), size, 3, 14.0 + 1.5 * size as f64);
+    }
+    assert!((pace.factor() - 2.0).abs() < 0.05, "{}", pace.factor());
+
+    // The chances of the tree fall from row to row, so dear rows ask for few of them.
+    let sized = |row| {
+        let mut pace = Pace::new(Costs::line(row, 1.0), true).whole(true);
+        pace.observe(&cycle(16), 8, 3, 20.0);
+        pace.size(16, &[])
+    };
+    let sizes = [1e-9, 0.1, 0.2, 0.4, 1.0].map(sized);
+    assert!(sizes.is_sorted_by(|a, b| a >= b) && sizes[0] == 16 && sizes[4] == 1, "{sizes:?}");
+}
+
+#[test]
+fn equal_sizes_of_whole_passes_lead_to_another_size() {
+    let mut pace = Pace::new(costs(), false).whole(true);
+    let sizes: Vec<_> = (0..64).map(|_| {
+        let size = pace.size(16, &[]);
+        pace.observe(&cycle(16), 8, 3, 20.0);
+        size
+    }).collect();
+    assert_eq!((sizes[31], sizes[63]), (4, 4));
+}
+
 #[test]
 fn a_larger_pass_has_to_pay_for_itself() {
     let sized = |sizes| {
@@ -487,6 +529,7 @@ struct Stage<'a> {
     read: Vec<u32>,
     pass: Vec<(u32, Option<usize>)>,
     size: usize,
+    whole: bool,
     next: &'static str,
     /// The call that fails, if any.
     fails: &'static str,
@@ -494,7 +537,7 @@ struct Stage<'a> {
 
 impl<'a> Stage<'a> {
     fn new(models: &'a Models) -> Self {
-        Self { models, read: Vec::new(), pass: Vec::new(), size: 0, next: "draft", fails: "" }
+        Self { models, read: Vec::new(), pass: Vec::new(), size: 0, whole: false, next: "draft", fails: "" }
     }
 
     fn call(&mut self, name: &'static str, next: &'static str) -> io::Result<()> {
@@ -552,6 +595,10 @@ impl Engine for Stage<'_> {
         self.keep(kept);
         self.call("draft", "nothing")
     }
+
+    fn whole(&self) -> bool {
+        self.whole
+    }
 }
 
 fn reply(tokens: usize, stops: &[u32]) -> Reply {
@@ -560,17 +607,17 @@ fn reply(tokens: usize, stops: &[u32]) -> Reply {
 
 #[test]
 fn joined_cycles_follow_the_target() {
-    for by_place in [true, false] {
-        joined_cycles_follow(&Models::new(2), by_place);
+    for (whole, by_place) in [(false, true), (true, true), (false, false)] {
+        joined_cycles_follow(&Models::new(2), whole, by_place);
     }
 }
 
-fn joined_cycles_follow(models: &Models, by_place: bool) {
+fn joined_cycles_follow(models: &Models, whole: bool, by_place: bool) {
     let asked = || Reply { shape: Shape { by_place, ..small() }, ..reply(3, &[]) };
     let mut found = HashMap::new();
     let mut runs = 0;
     for (text, odds) in every(|draws| {
-        let mut own = Generation::start(Stage::new(models), vec![0], asked(), draws).unwrap();
+        let mut own = Generation::start(Stage { whole, ..Stage::new(models) }, vec![0], asked(), draws).unwrap();
         let mut given = vec![0];
         while let Some(tokens) = own.next_tokens().unwrap() {
             given.extend(tokens);
