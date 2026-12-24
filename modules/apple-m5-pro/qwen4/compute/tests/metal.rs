@@ -5,7 +5,7 @@
 use lwie_qwen4_metal::check::Report;
 use lwie_qwen4_metal::decode::Format;
 use lwie_qwen4_metal::embedding::{Embedding, ROW_BYTES};
-use lwie_qwen4_metal::metal::{footprint, Device, Library};
+use lwie_qwen4_metal::metal::{footprint, memory_use, Device, Library};
 
 const Q5_K: &[u8] = include_bytes!("fixtures/decode/q5_k.blocks.bin");
 
@@ -48,6 +48,7 @@ fn memory_goes_back_when_its_last_view_drops() {
     let view = device.buffer(64 << 20).unwrap().view(5, 10).unwrap();
     assert!(device.allocated() >= before + (64 << 20));
     assert!(footprint().unwrap() > 0);
+    assert!(memory_use().unwrap().free > 0);
     drop(view);
     assert!(device.allocated() < before + (64 << 20));
 }

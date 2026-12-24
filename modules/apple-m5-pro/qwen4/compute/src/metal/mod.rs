@@ -64,6 +64,7 @@ unsafe extern "C" {
     fn lwie_qwen4_commit(command: Raw);
     fn lwie_qwen4_wait(command: Raw, start: *mut f64, end: *mut f64, error: *mut c_char, capacity: usize) -> bool;
     fn lwie_qwen4_footprint() -> u64;
+    fn lwie_qwen4_memory_use(values: *mut u64) -> bool;
     fn lwie_qwen4_release(object: Raw);
 }
 
@@ -74,6 +75,30 @@ pub fn footprint() -> io::Result<u64> {
         0 => Err(io::Error::other("The system does not report the footprint of the process")),
         bytes => Ok(bytes),
     }
+}
+
+/// Where memory is at one moment, in bytes.
+#[derive(Debug, Clone, Copy)]
+pub struct MemoryUse {
+    /// Of this process, compressed in memory or swapped out.
+    pub compressed: u64,
+    pub free: u64,
+    /// Pages of files that the system keeps in memory.
+    pub files: u64,
+    /// What the compressor takes for all the processes.
+    pub compressor: u64,
+    /// Swapped out since the system started.
+    pub swapped_out: u64,
+}
+
+pub fn memory_use() -> io::Result<MemoryUse> {
+    let mut values = [0; 5];
+    // SAFETY: the call writes five values.
+    if !unsafe { lwie_qwen4_memory_use(values.as_mut_ptr()) } {
+        return Err(io::Error::other("The system does not report its memory"));
+    }
+    let [compressed, free, files, compressor, swapped_out] = values;
+    Ok(MemoryUse { compressed, free, files, compressor, swapped_out })
 }
 
 /// One owned reference to an Objective-C object.
