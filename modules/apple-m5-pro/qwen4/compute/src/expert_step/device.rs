@@ -36,6 +36,19 @@ const ROW: usize = WIDTH as usize;
 /// three matrices, where they start in it, and the slot.
 pub type Convert = fn(&[u8], Place, &mut [u8]);
 
+/// Who rearranges a missing expert, and when. A block that misses more experts
+/// than `STAGED` has the device do it first, unless the host does it.
+#[derive(Debug, Clone, Copy)]
+pub enum Conversion {
+    /// The device multiplies with the bytes as the file has them, and rearranges
+    /// them beside the products of down.
+    Later,
+    /// The threadgroups that waited for the expert, before their products.
+    First,
+    /// The threads that read it. With `Spin` only.
+    Host(Convert),
+}
+
 #[derive(Debug, Clone)]
 pub struct Options {
     /// `None` takes `Spin` where it works.
@@ -45,11 +58,12 @@ pub struct Options {
     pub joined: bool,
     /// Blocks that keep their routes apart. More than one serves measurements only.
     pub scratches: usize,
+    /// A block whose kernels look for a missing expert only once, so that the
+    /// pass is lost there if the block misses one. For tests only.
+    pub loses_at: Option<usize>,
     /// What the route guesses for reading ahead. Nothing reads ahead yet.
     pub guesses: Guesses,
-    /// Converts missing experts on the threads that read them, in place of the
-    /// kernel. With `Spin` only.
-    pub convert: Option<Convert>,
+    pub conversion: Conversion,
     /// A copy of all slots, one after another, which the passes read in place of
     /// the store. For measurements without misses only.
     pub one_buffer: Option<View>,
@@ -57,7 +71,7 @@ pub struct Options {
 
 impl Default for Options {
     fn default() -> Self {
-        Self { mechanism: None, joined: true, scratches: 1, guesses: Guesses::Off, convert: None, one_buffer: None }
+        Self { mechanism: None, joined: true, scratches: 1, loses_at: None, guesses: Guesses::Off, conversion: Conversion::Later, one_buffer: None }
     }
 }
 
@@ -146,8 +160,11 @@ pub struct Finished {
     /// Experts read, and the blocks that waited for them.
     pub reads: usize,
     pub waits: usize,
-    /// Whether an expert came too late. The outputs of the pass are then wrong,
-    /// and the caller runs it again with `Mechanism::HostStep`.
+    /// Whether an expert came too late. The caller then runs the pass again with
+    /// `Mechanism::HostStep`. Every other kernel of the chain has run, on wrong
+    /// rows, so what they wrote is wrong too: the caller starts from the state
+    /// and the streams of before the pass. The store is whole. It has counted
+    /// the uses of the blocks before the wait, and counts them again.
     pub stalled: bool,
 }
 
@@ -199,8 +216,9 @@ struct At<'a> {
 
 impl At<'_> {
     /// `Pass` of the source.
-    fn constants(&self, tiles: Tiles) -> [u32; 6] {
-        [self.ticket, self.rows as u32, (self.block * EXPERTS) as u32, POLLS, tiles as u32, self.matrices.next_router.is_some().into()]
+    fn constants(&self, loses_at: Option<usize>, tiles: Tiles) -> [u32; 6] {
+        let polls = if loses_at == Some(self.block) { 1 } else { POLLS };
+        [self.ticket, self.rows as u32, (self.block * EXPERTS) as u32, polls, tiles as u32, self.matrices.next_router.is_some().into()]
     }
 }
 
@@ -219,6 +237,7 @@ pub struct ExpertStep {
     arrivals: Buffer,
     guessed: Buffer,
     guesses: Guesses,
+    loses_at: Option<usize>,
     /// For each missing expert, the ticket once its room is free again.
     freed: Buffer,
     /// Rises with the tickets of the routes that wait for a host step.
@@ -239,6 +258,8 @@ fn compile(device: &Device, system: bool, options: &Options, rows: usize) -> io:
         ("ROWS", rows as i64),
         ("SYSTEM", system.into()),
         ("JOINED", options.joined.into()),
+        ("LATER", matches!(options.conversion, Conversion::Later).into()),
+        ("PLAIN", (!matches!(options.conversion, Conversion::First)).into()),
         ("GUESSES", options.guesses as i64),
         ("ONE_BUFFER", options.one_buffer.is_some().into()),
         // `tiles-walk-split4` of ../../expert-pass.md, and its form for one row.
@@ -322,12 +343,12 @@ impl ExpertStep {
                 Err(error) => host_step(Some(error.to_string()))?,
             },
         };
-        if options.convert.is_some() && mechanism != Mechanism::Spin {
+        if matches!(options.conversion, Conversion::Host(_)) && mechanism != Mechanism::Spin {
             return Err(io::Error::new(io::ErrorKind::Unsupported, "Only a step that waits lets the host convert"));
         }
         Ok(Self {
             kernels, mechanism, reason,
-            convert: options.convert,
+            convert: if let Conversion::Host(convert) = options.conversion { Some(convert) } else { None },
             one_buffer: options.one_buffer.clone(),
             scratches: (0..options.scratches.max(1)).map(|_| Scratch::new(device)).collect::<io::Result<_>>()?,
             pairs: device.buffer_of(&pairs())?,
@@ -335,6 +356,7 @@ impl ExpertStep {
             arrivals: device.buffer(MOST_USED * Arrival::WORDS * 4)?,
             guessed: device.buffer(BLOCKS * GUESS_STRIDE)?,
             guesses: options.guesses,
+            loses_at: options.loses_at,
             freed: device.buffer(MOST_USED * 4)?,
             routed: device.event()?,
             ticket: 0,
@@ -387,7 +409,7 @@ impl ExpertStep {
         let scratch = self.scratch(at.scratch);
         let class = CLASSES.iter().position(|&class| class == row_class(at.rows)).expect("every class has a kernel");
         let table = store.table().part(at.block * EXPERTS * 4, EXPERTS * 4).expect("the table has every block");
-        let constants = at.constants(Tiles::All);
+        let constants = at.constants(self.loses_at, Tiles::All);
         let (rounded, scores, step) = (scratch.rounded.whole(), scratch.scores.whole(), scratch.step.whole());
         let (record, guessed) = (self.record(at.block), self.guessed(at.block));
         let mut views = vec![
@@ -407,7 +429,7 @@ impl ExpertStep {
     fn encode_products(&self, command: &mut Command, store: &Slots, at: At<'_>, tiles: Tiles) {
         let scratch = self.scratch(at.scratch);
         let passes = &self.kernels.passes[usize::from(at.rows > 1)];
-        let constants = at.constants(tiles);
+        let constants = at.constants(self.loses_at, tiles);
         let step = scratch.step.whole();
         let experts = &self.one_buffer.clone().unwrap_or_else(|| store.chunks());
         let groups = |product| step.part(Step::groups(tiles, product), 12).expect("the step has every size");
@@ -424,7 +446,8 @@ impl ExpertStep {
             &passes.down,
             &[
                 experts, &at.matrices.shared_down, &scratch.hidden.whole(), &scratch.outputs.whole(), &step,
-                at.operands.stream_weights, at.operands.streams,
+                at.operands.stream_weights, at.operands.streams, &store.table(), &self.arrivals.whole(), &store.staging(),
+                &self.freed.whole(),
             ],
             &constants, &groups(Product::Down),
         );
@@ -438,7 +461,7 @@ impl ExpertStep {
         command.barrier();
         // The kernel has no use for the first three places.
         let views = [&outputs, &outputs, &outputs, &outputs, &step, at.operands.stream_weights, at.operands.streams];
-        command.dispatch(sum, &views, &at.constants(Tiles::All), SUM_GROUPS);
+        command.dispatch(sum, &views, &at.constants(self.loses_at, Tiles::All), SUM_GROUPS);
     }
 
     /// Adds the experts of a block into the streams. The caller puts a barrier
@@ -455,6 +478,11 @@ impl ExpertStep {
         let streams = STREAMS as usize;
         assert!(rows * ROW * 4 <= operands.input.length() && rows * streams * 4 <= operands.stream_weights.length());
         assert!(rows * streams * ROW * 4 <= operands.streams.length());
+        let own = [&matrices.router, &matrices.shared_router, &matrices.shared_gate, &matrices.shared_up, &matrices.shared_down];
+        assert!(
+            own.into_iter().chain(&matrices.next_router).all(|matrix| matrix.arranged() != Some(true)),
+            "The expert step reads the matrices of block {block} in the order of the file",
+        );
         self.ticket += 1;
         let ticket = self.ticket;
         chain.steps.push((block, ticket));

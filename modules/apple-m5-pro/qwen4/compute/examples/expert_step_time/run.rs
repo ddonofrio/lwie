@@ -1,5 +1,5 @@
 use super::convert;
-use lwie_qwen4_metal::expert_step::{Convert, ExpertStep, Finished, Matrices, Mechanism, Operands, Options, Pass};
+use lwie_qwen4_metal::expert_step::{Conversion, ExpertStep, Finished, Matrices, Mechanism, Operands, Options, Pass};
 use lwie_qwen4_metal::expert_store::{ExpertFiles, Reading, Recent, Slots};
 use lwie_qwen4_metal::files::ModelFiles;
 use lwie_qwen4_metal::gguf::{self, Directory, Tensor};
@@ -262,22 +262,23 @@ fn resident(setup: &Setup<'_>, bench: &Bench<'_>, session: &Session, all_rows: &
 /// Each arm starts from the same store and runs the same passes of the last sequence.
 fn missing(setup: &Setup<'_>, bench: &Bench<'_>, sessions: &[Session], all_rows: &[usize], slots: usize, tokens: usize) -> Result<(), Box<dyn Error>> {
     let (last, session) = (sessions.len() - 1, sessions.last().expect("there is a sequence"));
-    let arms: [(&str, Mechanism, Option<Convert>); 4] = [
-        ("spin", Mechanism::Spin, None),
-        ("host step", Mechanism::HostStep, None),
-        ("spin, the host converts", Mechanism::Spin, Some(convert::on_the_host)),
-        ("spin, nothing converts", Mechanism::Spin, Some(convert::never)),
+    let arms: [(&str, Mechanism, Conversion); 5] = [
+        ("spin", Mechanism::Spin, Conversion::Later),
+        ("host step", Mechanism::HostStep, Conversion::Later),
+        ("spin, converts first", Mechanism::Spin, Conversion::First),
+        ("spin, the host converts", Mechanism::Spin, Conversion::Host(convert::on_the_host)),
+        ("spin, nothing converts", Mechanism::Spin, Conversion::Host(convert::never)),
     ];
     for &rows in all_rows {
         let replay = Replay::new(sessions, last, rows, 2048);
-        for turn in [0, 1, 2, 3, 3, 2, 1, 0] {
-            let (name, mechanism, convert) = arms[turn];
+        for turn in [0, 1, 2, 3, 4, 4, 3, 2, 1, 0] {
+            let (name, mechanism, conversion) = arms[turn];
             let mut store = setup.store(slots)?;
             for load in replay.loads.iter().filter(|load| !load.counted) {
                 // SAFETY: no command uses the store.
                 unsafe { store.serve(load, &replay.uses[load.uses.clone()])? };
             }
-            let mut step = ExpertStep::new(setup.device, &Options { mechanism: Some(mechanism), convert, ..Options::default() })?;
+            let mut step = ExpertStep::new(setup.device, &Options { mechanism: Some(mechanism), conversion, ..Options::default() })?;
             let (mut spans, mut reads, mut waits) = (Vec::new(), 0, 0);
             let end = session.tokens.len().min(session.prompt + tokens);
             for token in (session.prompt..=end - rows).step_by(rows) {
