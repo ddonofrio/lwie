@@ -54,6 +54,19 @@ The designer of a change is its Git author. Use the person's configured name and
 
 ## Releases
 
-LWIE has one version across its components, currently `0.6.2-alpha`. Increment it in every change merged to `main`: raise minor for a feature and patch for a fix, documentation or maintenance. Keep the `-alpha` suffix until the maintainer chooses another stage. Update the workspace and compute manifests, every lock file, the [README](README.md) and the [installation guide](docs/install.md) together. Before stability, implement the current contract directly and reset saved development data when formats change.
+LWIE has one version across its components, currently `0.6.4-alpha`. Increment it in every change merged to `main`: raise minor for a feature and patch for a fix, documentation or maintenance. Keep the current [stage suffix](#version-stages) in every increment. Update the workspace and compute manifests, every lock file, the [README](README.md) and the [installation guide](docs/install.md) together. Before stability, implement the current contract directly and reset saved development data when formats change.
+
+### Version stages
+
+The suffix of the version states what a user can expect from it. Only the maintainer changes the stage. Agents and other contributors keep the current one.
+
+| Suffix | Stage | Meaning |
+| --- | --- | --- |
+| `-alpha` | Alpha | It already gives results. Some features are still in development, and it is not ready for use. |
+| `-beta` | Beta | Every feature is usable. It has not been tested enough. |
+| `-rc` | Release candidate | It is a candidate for the stable release. |
+| None | Stable | It is the stable release. |
+
+### Publication
 
 Published versions follow [Semantic Versioning](https://semver.org/). A maintainer can choose a release candidate or proceed directly to `1.0.0`. Pin the source, fixtures, features and supported combinations. Confirm the public contract and run correctness, device, integration, documentation and performance acceptance. On explicit release approval, update version metadata, create an annotated `v<version>` tag and publish matching GitHub release notes with evidence and limitations. Protect published tags. From the stable API onward, increment patch for compatible fixes, minor for compatible features and major for breaking changes.
