@@ -1,4 +1,4 @@
-use lwie_qwen4_metal::expert_step::{Chaining, Conversion, ExpertStep, Finished, Matrices, Mechanism, Operands, Options, Pass};
+use lwie_qwen4_metal::expert_step::{Chaining, Conversion, ExpertStep, Finished, Matrices, Mechanism, Operands, Options, Pass, Sharing};
 use lwie_qwen4_metal::expert_store::{ExpertFiles, Reading, Recent, Slots};
 use lwie_qwen4_metal::files::ModelFiles;
 use lwie_qwen4_metal::gguf::{self, Directory, Tensor};
@@ -14,6 +14,7 @@ use std::path::Path;
 
 const ROW: usize = WIDTH as usize;
 /// The step whose passes read one buffer.
+const EACH_ROW: &str = "spin, each row added alone";
 const ONE_BUFFER: usize = 3;
 /// Commands before the timed ones of a visit, and those.
 const VISIT: (usize, usize) = (1, 3);
@@ -25,8 +26,8 @@ struct Arguments {
 
 impl Arguments {
     fn parse() -> Result<Self, Box<dyn Error>> {
-        const KNOWN: [&str; 8] =
-            ["--prompts", "--rows", "--rounds", "--resident-slots", "--slots", "--miss-rows", "--miss-arms", "--tokens"];
+        const KNOWN: [&str; 9] =
+            ["--prompts", "--rows", "--rounds", "--resident-slots", "--arms", "--slots", "--miss-rows", "--miss-arms", "--tokens"];
         let (mut paths, mut options, mut arguments) = (Vec::new(), HashMap::new(), std::env::args().skip(1));
         while let Some(argument) = arguments.next() {
             if !argument.starts_with("--") {
@@ -201,11 +202,12 @@ fn copy_used(store: &Slots, session: &Session, pass: Pass, one_buffer: &View) ->
 }
 
 /// Every arm of a round runs the same pass, whose experts are all in the store.
-fn resident(setup: &Setup<'_>, bench: &Bench<'_>, session: &Session, all_rows: &[usize], rounds: usize, slots: usize) -> Result<(), Box<dyn Error>> {
+fn resident(setup: &Setup<'_>, bench: &Bench<'_>, session: &Session, all_rows: &[usize], rounds: usize, slots: usize, chosen: &[usize]) -> Result<(), Box<dyn Error>> {
     let mut store = setup.store(slots)?;
     let one_buffer = setup.device.buffer(slots * EXPERT_BYTES as usize)?.whole();
     let options = |mechanism| Options { mechanism: Some(mechanism), scratches: BLOCKS, ..Options::default() };
-    let mut steps = [
+    let shared = |each_row, packed, sliced| Options { sharing: Sharing { each_row, sliced, packed }, ..options(Mechanism::Spin) };
+    let forms = [
         options(Mechanism::Spin),
         Options { joined: false, ..options(Mechanism::Spin) },
         options(Mechanism::HostStep),
@@ -213,14 +215,27 @@ fn resident(setup: &Setup<'_>, bench: &Bench<'_>, session: &Session, all_rows: &
         Options { chaining: Chaining::Never, ..options(Mechanism::Spin) },
         Options { chaining: Chaining::Always, ..options(Mechanism::Spin) },
         Options { scratches: 1, ..options(Mechanism::Spin) },
-    ].iter().map(|options| ExpertStep::new(setup.device, options)).collect::<io::Result<Vec<_>>>()?;
+        shared(true, false, false), shared(false, true, false), shared(false, false, true), shared(true, true, false), shared(true, true, true),
+    ];
     let arms = [
         ("spin", 0, Way::Whole), ("the passes alone", 0, Way::PassesAlone), ("spin, choice and sum apart", 1, Way::Whole),
         ("host step", 2, Way::Whole), ("spin again", 0, Way::Whole),
         ("the passes alone over one buffer", ONE_BUFFER, Way::PassesAlone), ("the passes alone again", 0, Way::PassesAlone),
         ("spin, two passes", 4, Way::Whole), ("the two passes alone", 4, Way::PassesAlone), ("spin, always chained", 5, Way::Whole),
         ("spin, one scratch", 6, Way::Whole),
+        (EACH_ROW, 7, Way::Whole), ("spin, lanes added for four rows at once", 8, Way::Whole),
+        ("spin, router in slices of four rows", 9, Way::Whole), ("spin, each row and four at once", 10, Way::Whole),
+        ("spin, all three", 11, Way::Whole),
     ];
+    if chosen.iter().any(|&arm| arm >= arms.len()) {
+        return Err("There is no such arm".into());
+    }
+    let chosen: Vec<_> = if chosen.is_empty() { (0..arms.len()).collect() } else { chosen.to_vec() };
+    // The first one also brings the experts.
+    let mut steps = forms.iter().enumerate().map(|(index, options)| {
+        let used = index == 0 || chosen.iter().any(|&arm| arms[arm].1 == index);
+        used.then(|| ExpertStep::new(setup.device, options)).transpose()
+    }).collect::<io::Result<Vec<_>>>()?;
     println!("\n## Every expert in memory\n\nMilliseconds of 40 blocks: medians of {rounds} rounds, and the least and most of the paired difference.\n");
     println!("| Rows | Arm | Time | Without work | Against the first | Least | Most |\n| ---: | --- | ---: | ---: | ---: | ---: | ---: |");
     for &rows in all_rows {
@@ -234,12 +249,13 @@ fn resident(setup: &Setup<'_>, bench: &Bench<'_>, session: &Session, all_rows: &
                 (pass.token..pass.token + rows).flat_map(|token| session.chosen(token, block)).collect::<HashSet<_>>().len() as f64
             }));
             // This brings the experts, and leaves the routes for `PassesAlone`.
-            bench.pass(&mut steps[0], &mut store, &inputs, pass, Way::Whole)?;
-            bench.pass(&mut steps[0], &mut store, &inputs, pass, Way::Whole)?;
-            copy_used(&store, session, pass, &one_buffer)?;
-            bench.pass(&mut steps[4], &mut store, &inputs, pass, Way::Whole)?;
-            bench.pass(&mut steps[ONE_BUFFER], &mut store, &inputs, pass, Way::Whole)?;
-            let mut order: Vec<_> = (0..arms.len()).collect();
+            for (index, step) in steps.iter_mut().enumerate().filter_map(|(index, step)| Some((index, step.as_mut()?))) {
+                if index == ONE_BUFFER {
+                    copy_used(&store, session, pass, &one_buffer)?;
+                }
+                bench.pass(step, &mut store, &inputs, pass, Way::Whole)?;
+            }
+            let mut order = chosen.clone();
             if round % 2 == 1 {
                 order.reverse();
             }
@@ -247,7 +263,7 @@ fn resident(setup: &Setup<'_>, bench: &Bench<'_>, session: &Session, all_rows: &
                 let (_, step, way) = arms[arm];
                 let mut seen = Vec::new();
                 for index in 0..VISIT.0 + VISIT.1 {
-                    let finished = bench.pass(&mut steps[step], &mut store, &inputs, pass, way)?;
+                    let finished = bench.pass(steps[step].as_mut().expect("it has an arm"), &mut store, &inputs, pass, way)?;
                     if finished.reads != 0 {
                         return Err("A pass of the resident case missed an expert".into());
                     }
@@ -260,8 +276,9 @@ fn resident(setup: &Setup<'_>, bench: &Bench<'_>, session: &Session, all_rows: &
             }
         }
         println!("| {rows} | *{:.1} routed experts in a block* | | | | | |", mean(used.into_iter()));
-        for ((name, ..), own) in arms.iter().zip(&spans) {
-            let paired = sorted(own.iter().zip(&spans[0]).map(|(a, b)| a.whole - b.whole).collect());
+        for &arm in &chosen {
+            let ((name, ..), own) = (arms[arm], &spans[arm]);
+            let paired = sorted(own.iter().zip(&spans[chosen[0]]).map(|(a, b)| a.whole - b.whole).collect());
             println!("| {rows} | {name} | {:.3} | {:.3} | {:+.3} | {:+.3} | {:+.3} |",
                 median(own.iter().map(|span| span.whole).collect()), median(own.iter().map(|span| span.idle).collect()),
                 median(paired.clone()), paired[0], paired[paired.len() - 1]);
@@ -288,13 +305,15 @@ fn missing(setup: &Setup<'_>, bench: &Bench<'_>, sessions: &[Session], slots: us
         ("host step", Mechanism::HostStep, Conversion::First, Chaining::Resident),
         ("spin, always chained", Mechanism::Spin, Conversion::First, Chaining::Always),
         ("spin, always chained, converts later", Mechanism::Spin, Conversion::Later, Chaining::Always),
+        (EACH_ROW, Mechanism::Spin, Conversion::First, Chaining::Resident),
     ];
     let chosen = if misses.arms.is_empty() { (0..arms.len()).collect() } else { misses.arms.clone() };
     for &rows in &misses.rows {
         let replay = Replay::new(sessions, last, rows, 2048);
         for turn in chosen.iter().chain(chosen.iter().rev()) {
             let (name, mechanism, conversion, chaining) = *arms.get(*turn).ok_or("There is no such arm")?;
-            let options = Options { mechanism: Some(mechanism), conversion, chaining, ..Options::default() };
+            let sharing = Sharing { each_row: name == EACH_ROW, ..Sharing::default() };
+            let options = Options { mechanism: Some(mechanism), conversion, chaining, sharing, ..Options::default() };
             let mut step = ExpertStep::new(setup.device, &options)?;
             let mut store = setup.store(slots)?;
             for load in replay.loads.iter().filter(|load| !load.counted) {
@@ -345,7 +364,7 @@ pub fn main() -> Result<(), Box<dyn Error>> {
     let slots = arguments.get("--slots", &[6614, 8866]);
     println!("{}, {} sequences", device.name(), sessions.len());
     if rounds > 0 {
-        resident(&setup, &bench, sessions.last().expect("there is a sequence"), &all_rows[0], rounds, arguments.get("--resident-slots", &[3200])[0])?;
+        resident(&setup, &bench, sessions.last().expect("there is a sequence"), &all_rows[0], rounds, arguments.get("--resident-slots", &[3200])[0], &arguments.get("--arms", &[]))?;
     }
     println!("\n## Experts that the routes miss\n\nMilliseconds of 40 blocks. Every arm twice, in mirrored order.\n");
     println!("| Slots | Rows | Arm | Passes | Median | Mean | Without a command | Read in a pass | Waits in a pass | Time of a read |");
