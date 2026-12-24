@@ -11,3 +11,5 @@ The [reference](../../benchmarks/results/qwen4-splash-baseline/reference.md) tha
 ## Validation
 
 Two new tests cover the relative mark and the option. The capture, its repeat and the comparisons ran on the Mac.
+
+The review of PR 71 added two limits to the report: the mark is uncertain by about one point, because the texts differ among themselves, and it is stricter than a mark over the positions that can differ. It also offered a hypothesis for the 4%: near ties that any small change flips.

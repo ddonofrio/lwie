@@ -54,11 +54,14 @@ All rows compare Splash with Splash over the same 4,096 positions.
 - **Most changes are near ties.** Where the first choice changes, the median gap between Splash's two best tokens is 0.22, against 3.74 over the same 3,072 positions. The largest gap that changed is 2.71.
 - **The difference persists.** It shows no steady fall or rise with the distance from the new prefill.
 - **Int8 K/V is not the main cause.** With BF16 K/V the two routes differ by about as much. The cause was not isolated.
+- **Three different changes cost about the same.** A new prefill, another K/V format, and a new prefill in BF16 each change about 4% of the first choices. This suggests that many positions are so close to a tie that any small change flips them. It is a hypothesis: comparing the hidden rows of both routes, and scoring the exact model of issue #48 against each, would test it.
 - **The served reply agrees with its own reference at 95.6%.** That is the share of positions where the text's next token is Splash's first choice. The server had written these texts at temperature 0.
 
 ## What this limits
 
 - The mark comes from one pair of routes on four texts. Another pair moves it by up to about 0.6 points, as the table shows.
+- The four texts agree with themselves on between 93.7% and 98.8% of the first choices. With that spread, the mark is uncertain by about one point, more than 4,096 independent positions would suggest.
+- The mark counts the identical first quarter of each reply. That makes it stricter than one taken over the other 3,072 positions, which would be 93.35% of the first choices.
 - LWIE errors of the size of Splash's own noise pass unseen. The hidden rows and the exact model of [issue #48](https://github.com/ddonofrio/lwie/issues/48) look for wrong formulas.
 - The texts have about 1,070 tokens. The sparse selection of attention blocks starts beyond 2,048, so this reference does not exercise it.
 
