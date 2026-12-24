@@ -7,7 +7,7 @@ This module is in development and generates no text yet. It loads the dense weig
 - [Compute library](compute/README.md) · Reader, binder, memory plan, device layer, scalar decoders and the [scalar reference](compute/REFERENCE.md) of the trunk and the prediction block
 - [Splash decode profile](splash-profile.md) · Where the reference engine spends a cycle on this Mac, and what is left to gain
 - [Expert routing](routing.md) · How to measure what a store with fewer slots than experts reads
-- [The output head](head.md) · How Splash selects the best tokens, and the bounds under study
+- [The output head](head.md) · How Splash selects the best tokens, the head and the sampler of the engine, and the bounds under study
 - [The n-gram embedding](ngram.md) · Its rows on the SSD, their cache and the kernels
 - [The dense products](dense-products.md) · The matrices of a pass and the kernels that multiply them
 - [Native module](plugin/README.md) · Entry point for the SDK
