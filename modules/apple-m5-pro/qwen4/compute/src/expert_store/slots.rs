@@ -294,9 +294,12 @@ impl Slots {
         unsafe { self.name(experts) };
     }
 
+    /// As `publish`, for experts that a kernel of the caller converts instead of
+    /// `encode_staged`.
+    ///
     /// # Safety
     /// As for `publish`.
-    unsafe fn name(&mut self, experts: &[Placed]) {
+    pub unsafe fn name(&mut self, experts: &[Placed]) {
         self.residency.publish(experts);
         for one in experts {
             // SAFETY: the caller's promise.
