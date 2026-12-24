@@ -45,12 +45,16 @@ A step divides its work by the position of a token and never by the shape of the
 
 | Rows | Tokens | Form |
 | --- | --- | --- |
-| 1 | Up to 1,024 | Registers, one query head for each group |
-| 2 | Up to 512 | Registers, two query heads for each group |
-| 3, 4 | Up to 128 | Registers, two query heads for each group |
+| 1 | Up to 950 | Registers, one query head for each group |
+| 2 | Up to 95 | Registers, one query head for each group |
+| 2 | Up to 790 | Registers, two query heads for each group |
+| 3 | Up to 340 | Registers, two query heads for each group |
+| 4 | Up to 300 | Registers, two query heads for each group |
 | The others | | Matrix units |
 
-The boundaries lie between the three histories that were timed, so they are not exact. Close to them the forms differ by a few hundredths of a millisecond.
+The matrix units take one part for each 256 tokens, rounded up to a power of two. Up to 4 rows take at most 8 parts, 5 to 12 at most 4, and more rows at most 2.
+
+[The sweep](#where-the-forms-cross) of eleven histories gives these limits. Between two histories they are read from a straight line.
 
 **Registers.** A group of 1,024 threads computes one or two query heads from the scores to the gated row, in three phases:
 
@@ -85,6 +89,19 @@ GPU time of the ten blocks in ms, store and attention in a chain, on Apple M5 Pr
 | 2,000 | 4 | 1.284 | 0.861 | 0.744 | 0.472 | 0.338 | **0.315** |
 | 2,000 | 8 | 2.398 | 1.540 | 0.756 | 0.482 | **0.374** | 0.427 |
 | 2,000 | 16 | 4.591 | 2.867 | 0.759 | **0.533** | 0.555 | - |
+
+### Where the forms cross
+
+Two runs of 6 rounds each on 25 December 2026, 11 histories from 64 to 2,000 tokens. The runs agree within 0.004 ms on every difference here, and so do the two copies of the first arm. Each cell is registers minus the best form in the matrix units, so a positive one means that the units win.
+
+| Rows | 192 | 256 | 384 | 512 | 768 | 1,000 | 1,280 |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | -0.042 | -0.063 | -0.058 | -0.051 | -0.021 | +0.006 | +0.022 |
+| 2 | -0.039 | -0.054 | -0.048 | -0.039 | -0.004 | +0.034 | +0.053 |
+| 3 | -0.014 | -0.015 | +0.008 | +0.047 | +0.128 | +0.222 | +0.288 |
+| 4 | -0.007 | -0.011 | +0.016 | +0.049 | +0.137 | +0.227 | +0.297 |
+
+At 2 rows and 64 tokens one head for each group beats two by 0.003 ms, and at 128 tokens two win by 0.002. From 6 rows on the units win at every history. With 12 rows, 4 parts win over 2 from 512 tokens on, by 0.016 ms there and by 0.042 at 2,000. With 16 rows 2 parts win at every history from 256 tokens on. With 6 rows 8 parts win over 4 only at 1,280 tokens, by 0.004 ms, and lose 0.018 at 2,000, so 4 stay.
 
 The store alone is 0.036 ms at 1 to 3 rows, 0.054 at 8 and 0.059 at 16. `lwie_attention_keep` takes 0.005 ms at one row, 0.018 at 8 and 0.031 at 16. An empty command takes 0.002.
 
@@ -138,7 +155,7 @@ So a block has one more wait than in a short context. The scores need no step be
 
 **The short form keeps its own read.** It reads whole pages of committed values, and the long form reads four tokens at a time. The macro `FOURS` gives the short form the other read, for the timing.
 
-**In registers, for now.** The matrix units win from about 1,100 tokens in the short form, so they may win here too. There two rows share one read of the history, and here each row has blocks of its own.
+**In registers, for now.** The matrix units win from about 950 tokens in the short form, so they may win here too. There two rows share one read of the history, and here each row has blocks of its own.
 
 ### A conversation that starts again
 

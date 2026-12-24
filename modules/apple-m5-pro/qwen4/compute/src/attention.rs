@@ -352,18 +352,25 @@ mod device {
                 return Self::Registers { heads: 1 };
             }
             let (heads, longest) = match count {
-                1 => (1, 1024),
-                2 => (2, 512),
-                3 | 4 => (2, 128),
+                1 => (1, 950),
+                2 if tokens <= 95 => (1, 95),
+                2 => (2, 790),
+                3 => (2, 340),
+                4 => (2, 300),
                 _ => (2, 0),
             };
             if tokens <= longest {
                 return Self::Registers { heads };
             }
-            // Enough parts for each to read its tokens at once, and no more than 16
-            // groups for a key head.
-            let parts = (tokens as usize).div_ceil(TURN).next_power_of_two().min(PARTS);
-            Self::Units { parts: parts.min(2 * TILE / count.next_power_of_two()) }
+            // Enough parts for each to read its tokens at once. More rows leave fewer
+            // groups for the parts: 8 take the least time up to 4 rows, 4 up to 12.
+            let most = match count {
+                0..=4 => 8,
+                5..=12 => 4,
+                _ => 2,
+            };
+            let parts = (tokens as usize).div_ceil(TURN).next_power_of_two().min(most);
+            Self::Units { parts }
         }
     }
 
