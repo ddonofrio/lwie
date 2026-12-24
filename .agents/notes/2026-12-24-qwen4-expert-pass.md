@@ -13,4 +13,4 @@
 
 `cargo test` covers the layouts against the addresses that the kernels use. The first version of the size table counted Q8_0 blocks as 256 values, and the fixture's own decoder refused it.
 
-No Metal compiler exists on the cloud machine. The kernel source was compiled as C++ with small stand-ins for Metal's types, and its 32 lanes ran as coroutines. Twelve combinations of layout and method matched the scalar decoders for tiles of 1, 2, 3, 6 and 8 rows. The Swift program was type-checked against stand-ins for Metal. The device check is still required.
+No Metal compiler exists on the cloud machine. The kernel source was compiled as C++ with small stand-ins for Metal's types, and its 32 lanes ran as coroutines. Twelve combinations of layout and method matched the scalar decoders for tiles of 1, 2, 3, 6 and 8 rows. The Swift program was type-checked against stand-ins for Metal. On the M5 Pro the matrix kernels first failed to compile, because `decltype` of an operand keeps its address space there. With that type corrected, all 28 kernels matched the scalar decoders over real experts. Nothing is timed yet.

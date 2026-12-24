@@ -46,6 +46,7 @@ func variants() -> [Variant] {
             Variant(name: name + "-walk", layout: layout, macros: ["METHOD": 1]),
             Variant(name: name + "-matrix", layout: layout, macros: ["MATRIX_FROM": 1, "SCALE_FIRST": 1]),
             Variant(name: name + "-matrix-late", layout: layout, macros: ["MATRIX_FROM": 1, "SCALE_FIRST": 0]),
+            Variant(name: name + "-matrix-int8", layout: layout, macros: ["MATRIX_FROM": 1, "SCALE_FIRST": 0, "INT8_CODES": 1]),
             Variant(name: name + "-mixed", layout: layout, macros: ["METHOD": 0, "MATRIX_FROM": 3, "SCALE_FIRST": 1]),
         ]
     }
@@ -349,7 +350,7 @@ func probe(_ source: String) {
                 matmul2d<matmul2d_descriptor(16, 32, 16, false, true, false), execution_simdgroup> op;
                 auto l = op.get_left_input_cooperative_tensor<\(left), \(right), float>();
                 auto r = op.get_right_input_cooperative_tensor<\(left), \(right), float>();
-                auto d = op.get_destination_cooperative_tensor<decltype(l), decltype(r), float>();
+                auto d = op.get_destination_cooperative_tensor<remove_addrspace_t<decltype(l)>, remove_addrspace_t<decltype(r)>, float>();
                 op.run(l, r, d);
                 out[lane] = d[0];
             }

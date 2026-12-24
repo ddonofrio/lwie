@@ -7,5 +7,5 @@ This module is in development and refuses to load a model. It reads the director
 - [Compute library](compute/README.md) · Reader, binder, scalar decoders and the [scalar reference](compute/REFERENCE.md) of the trunk and the prediction block
 - [Native module](plugin/README.md) · Entry point for the SDK
 - [The prompt Splash feeds the model](prompt.md) · Template, reasoning, stop tokens and tokenizer, with [reference prompts](fixtures/prompts.json)
-- [The fastest way to run a routed expert](expert-pass.md) · Layouts, kernels and protocol. Not measured on the device yet
+- [The fastest way to run a routed expert](expert-pass.md) · Layouts, kernels and protocol. Correct on the device, not timed yet
 - [The prediction block against DFlash2](prediction-block.md) · What a guess of each draft costs. Their acceptance is not measured yet

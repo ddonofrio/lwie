@@ -2,7 +2,7 @@
 
 [Back to the module](README.md) · Journal entries [QWEN4-18](../../../.agents/investigations/qwen4-18.md), [19](../../../.agents/investigations/qwen4-19.md), [20](../../../.agents/investigations/qwen4-20.md) and [21](../../../.agents/investigations/qwen4-21.md) · [Issue #52](https://github.com/ddonofrio/lwie/issues/52)
 
-This page holds the protocol. Nothing is measured on the device yet. Every result here will be about isolated kernels, not about an engine.
+The kernels match the scalar decoders on the M5 Pro. Their times are not measured yet. Every result here is about isolated kernels, not about an engine.
 
 ## The work
 
@@ -32,6 +32,7 @@ In both formats, 64 consecutive inputs of a row lie in 32 consecutive bytes of c
 | `walk` | A lane computes one output over all inputs, as Splash does at one and two rows |
 | `matrix` | The M5's matrix units multiply 16 rows by 32 columns. A lane decodes and scales the weights first, as Splash does from three rows |
 | `matrix-late` | The same, with the scale applied to each sum of 32 products. The codes stay exact |
+| `matrix-int8` | `matrix-late` with the codes as int8, which the matrix units also accept against BF16 rows |
 | `mixed` | `rows` for tiles of one and two rows, `matrix` from three |
 
 Against Splash, all of them compute gate and up in the same SIMD group, which reads the input once for both and needs no barrier between them. `rows` and `walk` apply each scale once for 32 products.
@@ -46,7 +47,11 @@ Against Splash, all of them compute gate and up in the same SIMD group, which re
 | Hidden rows in BF16, exact codes | 1e-3 | A sum near a tie can round to the other BF16 value |
 | Hidden rows in BF16, weights scaled in FP16 | 5e-3 | Each weight is rounded once more, which moves more ties |
 
-Before the device, the kernel source ran in an emulation of the 32 lanes on the CPU, over random blocks. The largest errors were 3.6e-7, 1.3e-4 and 2.2e-3 in the order of the table. The emulation takes the operand places of the matrix units from Splash's documentation, so the device check has to confirm them.
+Before the device, the kernel source ran in an emulation of the 32 lanes on the CPU, over random blocks. The largest errors were 3.6e-7, 1.3e-4 and 2.2e-3 in the order of the table. The emulation takes the operand places of the matrix units from Splash's documentation, which the device then confirmed.
+
+**On the device**, on 2026-12-24 with macOS 27.2.1, all 28 kernels passed over real experts. The largest errors were 7.6e-7, 1.0e-4 and 3.3e-3. Against hidden rows that are not rounded, BF16 costs 2.2e-3 with exact codes and 2.3e-3 with scaled weights, so the rounding of the hidden rows dominates and the one of the weights adds little. `matrix-int8` was added afterwards and waits for its check.
+
+The matrix units take FP16, int8 and uint8 weights from registers. They refuse 4-bit weights there.
 
 ## Measurement
 

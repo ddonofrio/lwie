@@ -24,11 +24,12 @@
 ## Evidence
 
 - [Protocol](../../modules/apple-m5-pro/qwen4/expert-pass.md), [layouts](../../modules/apple-m5-pro/qwen4/compute/src/expert.rs) and their [test](../../modules/apple-m5-pro/qwen4/compute/tests/expert.rs)
-- **Missing.** The device check and every time.
+- **Missing.** Every time.
 
 ## History
 
 - 2026-12-24 · Opened from issue #52, with the record written before the kernel.
+- 2026-12-24 · The kernels match the scalar decoders on the M5 Pro over 16 real experts, for tiles of 1 to 8 rows.
 
 ## Next step
 

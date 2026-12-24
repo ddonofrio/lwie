@@ -15,6 +15,7 @@ using namespace mpp::tensor_ops;
 //   MATRIX_FROM  tiles of this many rows or more use the matrix units; 9 is never
 //   SCALE_FIRST  matrix units: 1 scales every weight before the product, 0
 //                scales the sum of 32 products
+//   INT8_CODES   matrix units, with SCALE_FIRST 0: 1 passes the codes as int8
 //   HOLD         rows method: up to this many rows keep their inputs in registers
 //   LOCAL_TABLE  1 copies the code pairs to threadgroup memory
 //   HIDDEN_BF16  1 stores hidden rows in BF16, which the matrix units need
@@ -31,6 +32,9 @@ using namespace mpp::tensor_ops;
 #endif
 #ifndef SCALE_FIRST
 #define SCALE_FIRST 1
+#endif
+#ifndef INT8_CODES
+#define INT8_CODES 0
 #endif
 #ifndef HOLD
 #define HOLD 2
@@ -397,7 +401,20 @@ inline uint2 matrix_place(uint lane) {
     return uint2(((lane >> 3) & 1) * 8 + (lane & 1) * 4, ((lane >> 4) & 1) * 4 + ((lane >> 1) & 3));
 }
 
+// `decltype` keeps the operand's address space, which matmul2d refuses.
+template <typename T>
+using Operand = remove_addrspace_t<T>;
+
 constant constexpr auto MATRIX = matmul2d_descriptor(16, 32, 16, false, true, false, matmul2d_descriptor::mode::multiply_accumulate);
+
+#if INT8_CODES
+#if SCALE_FIRST
+#error "A scaled weight is no int8 code"
+#endif
+typedef int8_t Weight;
+#else
+typedef half Weight;
+#endif
 
 // The codes of inputs x to x + 3 of a run's four steps of 16 inputs.
 struct Steps {
@@ -450,7 +467,7 @@ inline void set_right(thread Right &right, thread const half4 (&weights)[4]) {
 #pragma unroll
     for (uint j = 0; j < 4; ++j)
 #pragma unroll
-        for (uint i = 0; i < 4; ++i) right[ushort(4 * j + i)] = weights[j][i];
+        for (uint i = 0; i < 4; ++i) right[ushort(4 * j + i)] = Weight(weights[j][i]);
 }
 
 template <typename Left, typename Source>
@@ -489,10 +506,10 @@ template <uint F>
 inline void gate_up_matrix(device const uchar *gate, device const uchar *up, GateRows source, device Hidden *hidden,
                            uint first, Pairs pairs, uint lane) {
     matmul2d<MATRIX, execution_simdgroup> op;
-    auto left = op.template get_left_input_cooperative_tensor<bfloat, half, float>();
-    auto right = op.template get_right_input_cooperative_tensor<bfloat, half, float>();
-    auto gate_part = op.template get_destination_cooperative_tensor<decltype(left), decltype(right), float>();
-    auto up_part = op.template get_destination_cooperative_tensor<decltype(left), decltype(right), float>();
+    auto left = op.template get_left_input_cooperative_tensor<bfloat, Weight, float>();
+    auto right = op.template get_right_input_cooperative_tensor<bfloat, Weight, float>();
+    auto gate_part = op.template get_destination_cooperative_tensor<Operand<decltype(left)>, Operand<decltype(right)>, float>();
+    auto up_part = op.template get_destination_cooperative_tensor<Operand<decltype(left)>, Operand<decltype(right)>, float>();
     const uint2 at = matrix_place(lane);
     float gate_sum[8] = {}, up_sum[8] = {};
     clear(gate_part);
@@ -533,9 +550,9 @@ template <uint F>
 inline void down_matrix(device const uchar *down, HiddenRows source, device float *output, uint first, Pairs pairs, uint lane,
                         threadgroup const RowSums &sums) {
     matmul2d<MATRIX, execution_simdgroup> op;
-    auto left = op.template get_left_input_cooperative_tensor<bfloat, half, float>();
-    auto right = op.template get_right_input_cooperative_tensor<bfloat, half, float>();
-    auto part = op.template get_destination_cooperative_tensor<decltype(left), decltype(right), float>();
+    auto left = op.template get_left_input_cooperative_tensor<bfloat, Weight, float>();
+    auto right = op.template get_right_input_cooperative_tensor<bfloat, Weight, float>();
+    auto part = op.template get_destination_cooperative_tensor<Operand<decltype(left)>, Operand<decltype(right)>, float>();
     const uint2 at = matrix_place(lane);
     float sum[8] = {};
     clear(part);
