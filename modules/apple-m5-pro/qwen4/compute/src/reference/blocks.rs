@@ -66,6 +66,18 @@ pub struct AttentionOutput {
     pub selected: Vec<Vec<usize>>,
 }
 
+/// The recurrent mixer of a block, with the values around its state.
+#[derive(Debug)]
+pub struct RecurrentOutput {
+    /// Raw queries, keys and values, then the output gate, before its sigmoid.
+    pub projected: Vec<f32>,
+    /// The raw gates of the state: `b` of each value head, then `α`.
+    pub beta_alpha: Vec<f32>,
+    /// The gated rows that the output matrix reads.
+    pub gated: Vec<f32>,
+    pub output: Vec<f32>,
+}
+
 fn sigmoid(x: f32) -> f32 {
     1.0 / (1.0 + (-x).exp())
 }
@@ -274,7 +286,7 @@ impl Reference<'_> {
     /// The recurrent mixer or the attention of a block.
     pub fn mixer(&self, block: usize, input: &[f32], key_values: KeyValues) -> io::Result<Vec<f32>> {
         match &self.trunk.layers[block].mixer {
-            Mixer::Recurrent(tensors) => self.recurrent(tensors, input),
+            Mixer::Recurrent(tensors) => Ok(self.recur(tensors, input)?.output),
             Mixer::Attention(tensors) => Ok(self.attend_text(tensors, input, key_values)?.output),
         }
     }
@@ -287,7 +299,16 @@ impl Reference<'_> {
         }
     }
 
-    fn recurrent(&self, tensors: &Recurrent, input: &[f32]) -> io::Result<Vec<f32>> {
+    /// The recurrent mixer of a block with the values around its state, or none in
+    /// an attention block.
+    pub fn recurrent(&self, block: usize, input: &[f32]) -> io::Result<Option<RecurrentOutput>> {
+        match &self.trunk.layers[block].mixer {
+            Mixer::Recurrent(tensors) => self.recur(tensors, input).map(Some),
+            Mixer::Attention(_) => Ok(None),
+        }
+    }
+
+    fn recur(&self, tensors: &Recurrent, input: &[f32]) -> io::Result<RecurrentOutput> {
         let config = &self.config;
         let (size, heads) = (config.recurrent_head, config.recurrent_value_heads);
         let (keys_width, values_width) = (size * config.recurrent_key_heads, size * heads);
@@ -338,13 +359,14 @@ impl Reference<'_> {
             }
             Ok(())
         })?;
-        let mut joined = Vec::with_capacity(lines.len());
+        let mut gated = Vec::with_capacity(lines.len());
         for token in 0..tokens {
             for line in lines.chunks_exact(tokens * size) {
-                joined.extend_from_slice(&line[token * size..][..size]);
+                gated.extend_from_slice(&line[token * size..][..size]);
             }
         }
-        self.multiply(tensors.output, &joined)
+        let output = self.multiply(tensors.output, &gated)?;
+        Ok(RecurrentOutput { projected, beta_alpha, gated, output })
     }
 
     /// The attention over a sequence from its start.

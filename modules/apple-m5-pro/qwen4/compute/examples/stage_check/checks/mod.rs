@@ -1,4 +1,5 @@
 mod embedding;
+mod recurrent;
 
 use lwie_qwen4_metal::check::Report;
 use lwie_qwen4_metal::dense::{Layout, Weights};
@@ -10,7 +11,7 @@ use lwie_qwen4_metal::gguf;
 use std::{error::Error, fs, io, path::Path};
 
 /// What a check can use. The reference gives scalar results that no stage shows.
-#[allow(dead_code)] // No check reads the files or the reference yet.
+#[allow(dead_code)] // No check reads the files yet.
 pub struct Setup<'a> {
     pub device: &'a Device,
     pub model: &'a ModelLayout<'a>,
@@ -31,6 +32,9 @@ const CHECKS: &[(&str, Build)] = &[
     ("embedding", |setup| embedding::check(setup, false)),
     // A kernel that writes zeros. This check has to fail.
     ("embedding-zeros", |setup| embedding::check(setup, true)),
+    ("recurrent", |setup| recurrent::check(setup, false)),
+    // Reads the products of the row before. This check has to fail.
+    ("recurrent-late", |setup| recurrent::check(setup, true)),
 ];
 
 /// "What is the capital of France?" in the chat format of ../../../fixtures/prompts.json.
