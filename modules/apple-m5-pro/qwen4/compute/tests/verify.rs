@@ -218,7 +218,7 @@ mod device {
             expected
         };
         chains(&mut bench, &expected(&text), &text);
-        let between = Settings { sizes: Sizes::Between, ..apart(Options { wide_tiles: true, ..Options::default() }) };
+        let between = Settings { sizes: Sizes::BetweenAndThird, ..apart(Options { wide_tiles: true, ..Options::default() }) };
         let default = std::mem::replace(&mut bench.engine, engine(&bench.device, &small, between));
         chains(&mut bench, &expected(&text), &text);
         bench.engine = default;

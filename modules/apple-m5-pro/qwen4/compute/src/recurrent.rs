@@ -194,7 +194,7 @@ mod device {
     const fn compiled(sizes: Sizes) -> &'static [usize] {
         match sizes {
             Sizes::Powers => &[8, ROWS],
-            Sizes::Between => &[4, 8, 12, ROWS],
+            Sizes::Between | Sizes::BetweenAndThird => &[4, 8, 12, ROWS],
         }
     }
 

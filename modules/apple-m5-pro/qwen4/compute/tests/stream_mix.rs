@@ -16,8 +16,9 @@ fn every_mix_of_the_trunk_has_a_valid_choice() {
         ] {
             for norm in [Norm::Each, Norm::Once, Norm::Given, Norm::Before] {
                 let class = row_class(rows);
-                for compiled in [class, Sizes::Between.of(rows)] {
-                    assert!(half.valid(half.choice(norm, class), norm, shape, compiled), "{half:?} {norm:?} {shape:?} {rows}");
+                for sizes in [Sizes::Powers, Sizes::Between, Sizes::BetweenAndThird] {
+                    let compiled = sizes.of(rows);
+                    assert!(half.valid(half.choice(norm, sizes.form(compiled)), norm, shape, compiled), "{half:?} {norm:?} {shape:?} {rows}");
                 }
                 assert!(half.valid(half.in_registers(), norm, shape, class) && !half.in_registers().matrix);
             }

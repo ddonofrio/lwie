@@ -207,14 +207,22 @@ pub enum Sizes {
     /// Sizes between them too, which leave less threadgroup memory unused and, in
     /// the kernels that compute every row of their size, fewer absent rows.
     Between,
+    /// The same, and the dense products and the mixes of a pass of three rows have the
+    /// form for two, which is mostly in registers.
+    BetweenAndThird,
 }
 
 impl Sizes {
     pub const fn all(self) -> &'static [usize] {
         match self {
             Self::Powers => &[1, 2, 4, 8, 16],
-            Self::Between => &[1, 2, 3, 4, 5, 6, 8, 12, 16],
+            Self::Between | Self::BetweenAndThird => &[1, 2, 3, 4, 5, 6, 8, 12, 16],
         }
+    }
+
+    /// The rows whose form a kernel compiled for `rows` has.
+    pub fn form(self, rows: usize) -> usize {
+        if self == Self::BetweenAndThird && rows == 3 { 2 } else { row_class(rows) }
     }
 
     /// The rows that the kernel for a pass of `rows` is compiled for.
@@ -422,8 +430,8 @@ mod device {
 
         fn choice(self, shape: Shape, rows: usize) -> Choice {
             match self {
-                Self::Fastest(_) => Choice::new(shape, rows),
-                Self::Registers(_) => Choice::new(shape, rows).in_registers(),
+                Self::Fastest(sizes) => Choice::new(shape, sizes.form(rows)),
+                Self::Registers(sizes) => Choice::new(shape, sizes.form(rows)).in_registers(),
                 Self::Alike => Choice::alike(shape),
             }
         }

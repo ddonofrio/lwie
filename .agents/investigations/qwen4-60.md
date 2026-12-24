@@ -19,7 +19,7 @@
 | Inputs | Those of QWEN4-40: the same text, trees and copies |
 | Invariants | A kernel for a size between keeps the form of the next power of two, so both sets compute the same products with the same rounding rules |
 | Falsifier | No size gains more than two equal arms differ |
-| Measurement | `verify_pass between`: each change alone and both together, whole pass in sixteen turns of mirrored order on one loaded model, then the parts, the time to compile and the footprint |
+| Measurement | `verify_pass between`: each change alone, both together, and the forms for 2 rows in a pass of 3 for the dense products and the mixes, whole pass in twenty turns of mirrored order on one loaded model, then the parts, the time to compile and the footprint |
 | Decision | A size stays where it shortens the whole pass by more than two equal arms differ. The parts name the piece to change next: 16-row tiles for the experts, or a choice of its own at 3 rows for the dense products and the mixes |
 
 ## Evidence

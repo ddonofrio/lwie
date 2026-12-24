@@ -246,7 +246,7 @@ mod device {
         /// The same with kernels for these numbers of rows.
         pub fn with_sizes(device: &Device, sizes: Sizes) -> io::Result<Self> {
             let units = device.name() == HARDWARE;
-            let choose = |half: Half, norm, rows| if units { half.choice(norm, rows) } else { half.in_registers() };
+            let choose = |half: Half, norm, rows| if units { half.choice(norm, sizes.form(rows)) } else { half.in_registers() };
             Self::build(device, choose, Norm::of, Some(sizes))
         }
 

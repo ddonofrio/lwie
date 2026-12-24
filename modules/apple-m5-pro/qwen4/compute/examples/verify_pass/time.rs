@@ -201,6 +201,7 @@ fn between(engine: &mut Engine, text: &Text) -> io::Result<()> {
     let arms = [
         ("powers", Sizes::Powers, false), ("between", Sizes::Between, false),
         ("wide tiles", Sizes::Powers, true), ("between, wide tiles", Sizes::Between, true),
+        ("between, third", Sizes::BetweenAndThird, false),
     ];
     let compiled = |engine: &mut Engine, (name, sizes, wide): (&str, Sizes, bool)| {
         let begun = Instant::now();
