@@ -122,23 +122,36 @@ The [screen](dense-products-screen.md) has the fastest arm of every kind, and th
 
 ## The mixes
 
-[`StreamMixes`](compute/src/stream_mix.rs) runs a mix in two dispatches, [designed in issue #80](https://github.com/ddonofrio/lwie/issues/80).
+[`StreamMixes`](compute/src/stream_mix.rs) runs a mix in two halves, [designed in issue #80](https://github.com/ddonofrio/lwie/issues/80).
 
-1. `encode_down` reads the four streams of each row. It leaves the low-rank rows, the stream weights and what the norm needs in a `Scratch`.
+1. `encode_down` reads the four streams of each row. It leaves the low-rank rows, the stream weights and what the norm needs in a `Scratch`. At one row and from five rows on, it first runs a small dispatch that norms the streams.
 2. `encode_up` reads the scratch and the same streams, and writes the mixed row of 2,048 values.
 
-The second waits for the first, so put a barrier between them. The product that ends the block takes the stream weights with `encode_add`. All mixes of a pass can share one scratch, because the add runs before the next mix. The output mix writes no weights.
+The second waits for the first, so put a barrier between them. All mixes of a pass can share one scratch. The output mix writes no weights.
 
-At one row every group of the first half computes the scales of the streams. From two rows on a few groups compute them once and the second half applies them (`Norm::of`). The 80 mixes of the blocks, each half waiting for the one before, took these milliseconds in two runs of 12 rounds:
+**Who adds the output of a block** depends on the rows of the pass:
 
-| Scales | 1 row | 2 rows | 4 rows | 8 rows | 16 rows |
+| `StreamMixes::adds(rows)` | The product that ends the block | The next `encode_down` |
+| --- | --- | --- |
+| `false`, at two to four rows | Adds into the streams with `encode_add` and the stream weights | Takes `None` |
+| `true`, at any other number | Writes a plain row with `encode` | Takes that row as `added` and adds it before it norms |
+
+A caller that always uses `encode_add` and passes `None` gets the same results up to rounding, without the gain.
+
+**The bits of a mixed row depend on the rows of its pass.** The forms of the norm multiply in another order, and from four rows on the matrix units round the rows. On the Mac mini the last row of the chain differs between `Each`, `Once` and `Before` at one row already, by 6 to 7 parts in 10 million of its size. So the same token in passes of one and of two rows can differ in its last bits.
+
+`Norm::of` holds the choice. The dense part of the 40 blocks took these milliseconds, medians of 12 rounds in each of two runs ([journal](../../../.agents/investigations/qwen4-32.md)):
+
+| Norm | 1 row | 2 rows | 4 rows | 8 rows | 16 rows |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| In every group | 1.844, 1.866 | 2.211, 2.216 | 2.466, 2.455 | 2.739, 2.742 | 4.490, 4.484 |
-| Once | 1.887, 1.882 | 2.096, 2.102 | 2.321, 2.318 | 2.394, 2.389 | 2.649, 2.658 |
+| `Each`: every group of the first half | 7.31, 7.34 | 8.43, 8.44 | 9.69, 9.63 | 10.18, 10.18 | 12.93, 12.95 |
+| `Once`: a few groups of the first half, applied in the second | 7.25, 7.30 | **8.18, 8.21** | **9.55, 9.57** | 9.91, 9.91 | 10.92, 10.97 |
+| `Given`: a dispatch before leaves the scales | 7.27, 7.32 | 8.32, 8.34 | 9.56, 9.58 | 9.91, 9.85 | 10.71, 10.64 |
+| `Before`: it leaves normed streams, as in Splash | **7.17, 7.19** | 8.26, 8.26 | 9.69, 9.58 | **9.86, 9.83** | **10.72, 10.68** |
+
+A mix in one dispatch, whose groups wait by polling, lost to these at every number of rows.
 
 `encode_up` can store the mixed row in BF16, for products that round their rows anyway. Over the 80 mixes that changed its time by at most 0.01 ms. No choice of the module does so yet.
-
-**Two dispatches do not beat Splash's three.** With LWIE's kernels in both, the dense part of the 40 blocks is 0.17 ms faster at one row when a small dispatch norms the streams and adds the output of the block before. From two to eight rows the two are within 0.06 ms, and at 16 rows Splash's cut is 0.25 ms faster. [The journal](../../../.agents/investigations/qwen4-32.md) has every arm. `Norm::Given` with `encode_scales` is a third form, which adds the output and computes only the scales in that dispatch. It has no timing yet.
 
 ## Correctness
 
