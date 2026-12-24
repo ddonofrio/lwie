@@ -6,6 +6,7 @@ use crate::prompt::{Effort, Prompt};
 use compute::tokenizer::Tokenizer;
 use lwie_module_api::{output_budget, Result};
 use serde_json::{json, Value};
+use std::{fs::File, io::Read};
 
 /// How the tokens of a reply are chosen. The head applies the temperature, min_p, top_k
 /// and top_p in that order (`../../head.md`).
@@ -16,7 +17,7 @@ pub struct Sampling {
     pub top_k: usize,
     pub top_p: f64,
     pub min_p: f64,
-    /// Seeds the draws of every reply.
+    /// Seeds the draws of the reply. A request without a seed gets a random one.
     pub seed: u64,
     /// Someone chose the seed, so the same request has to give the same reply. Without
     /// that the engine may follow its own timings.
@@ -56,10 +57,22 @@ impl Sampling {
             top_k: count("top_k")? as usize,
             top_p: number("top_p")?,
             min_p: number("min_p")?,
-            seed: count("seed")?,
+            seed: match &settings["seed"] {
+                Value::Null => fresh_seed()?,
+                _ => count("seed")?,
+            },
             repeatable: request["seeded"] == true,
         })
     }
+}
+
+/// 64 bits from the random source of the system.
+fn fresh_seed() -> Result<u64> {
+    let mut bytes = [0; 8];
+    File::open("/dev/urandom")
+        .and_then(|mut source| source.read_exact(&mut bytes))
+        .map_err(|e| format!("Random seed: {e}"))?;
+    Ok(u64::from_le_bytes(bytes))
 }
 
 /// What generates tokens after a prompt.
@@ -123,6 +136,7 @@ pub fn run(
     let mut result = delivery.finish()?;
     result["prompt_tokens"] = json!(prompt.len());
     result["cached_tokens"] = json!(0);
+    result["seed"] = json!(sampling.seed);
     if let Value::Object(fields) = report {
         for (name, value) in fields {
             result[name] = value;

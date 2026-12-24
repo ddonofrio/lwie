@@ -32,7 +32,8 @@
 
 - 2026-12-24 · Opened with the host part: prompt, profile, delivery and their tests. The engine is a stand-in.
 - 2026-12-24 · Connected the speculation loop of issue #90, type-checked for Apple silicon. Added the tools for the three routes.
+- 2026-12-24 · A request without a seed now draws a random one, so visits to a prompt are independent, as in Splash.
 
 ## Next step
 
-On the Mac, [run the three routes](../../modules/apple-m5-pro/qwen4/plugin/DEVELOPMENT.md#compare-the-routes), check their token IDs, and measure them. For the comparison of issue #95, note that every request without a seed starts from the profile's seed 0. Its visits to a prompt then share their first draws and differ only through timings, so their spread says less than that of independent replies.
+On the Mac, [run the three routes](../../modules/apple-m5-pro/qwen4/plugin/DEVELOPMENT.md#compare-the-routes), check their token IDs, and measure them.

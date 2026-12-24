@@ -14,7 +14,7 @@ import urllib.request
 from pathlib import Path
 
 OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-STOPS = (248044, 248046)  # A program can give the stop token, a server does not
+STOPS = (248044, 248046)  # Not every route has to give the stop token
 
 
 def read_stream(lines, clock):

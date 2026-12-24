@@ -238,6 +238,33 @@ fn a_module_learns_whether_the_seed_was_chosen() {
     assert_eq!(seen["seeded"], true);
 }
 
+#[test]
+fn a_profile_can_leave_the_seed_open() {
+    let mut e = engine();
+    e.profiles[0]
+        .settings
+        .as_object_mut()
+        .unwrap()
+        .remove("seed");
+    let info = e.load("first.gguf", &json!({})).unwrap();
+    assert!(info["settings"]["seed"].is_null() && info["options"]["seed"]["default"].is_null());
+    let mut seen = |overrides: Value| {
+        let request = json!({"whole":true,"overrides":overrides});
+        let seen = e.run(&request, &[], &mut |_, _| true)?;
+        Ok::<_, String>((seen["generation"]["seed"].clone(), seen["seeded"].clone()))
+    };
+    assert_eq!(seen(json!({})), Ok((Value::Null, json!(false))));
+    assert_eq!(seen(json!({"seed":0})), Ok((json!(0), json!(true))));
+    assert_eq!(seen(json!({"seed":null})), Ok((Value::Null, json!(false))));
+    assert!(seen(json!({"seed":-1})).is_err());
+    e.set(&json!({"seed":7})).unwrap();
+    assert_eq!(e.info().unwrap()["settings"]["seed"], 7);
+    // A profile with a seed keeps it.
+    let info = e.load("second.gguf", &json!({})).unwrap();
+    assert_eq!(info["settings"]["seed"], 0);
+    assert!(e.set(&json!({"seed":null})).is_err());
+}
+
 /// The profile joins the bundled ones when its module generates.
 #[test]
 fn the_qwen4_profile_holds_the_launch_settings() {
@@ -255,6 +282,7 @@ fn the_qwen4_profile_holds_the_launch_settings() {
         ("top_k", json!(20)),
         ("min_p", json!(0.0)),
         ("max_tokens", json!(131072)),
+        ("seed", Value::Null),
         ("enable_thinking", json!(true)),
     ] {
         assert_eq!(settings[name], value);

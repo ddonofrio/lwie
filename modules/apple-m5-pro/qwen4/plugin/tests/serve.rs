@@ -148,31 +148,49 @@ fn a_chat_reaches_the_engine_with_the_launch_settings() {
     assert!(result.get("tool_calls").is_none());
     let (prompt, sampling, _) = &bench.engine.seen[0];
     assert_eq!(prompt.len(), 24);
+    assert_eq!(result["seed"], sampling.seed);
     let launch = Sampling {
         temperature: 1.0,
         top_k: 20,
         top_p: 0.95,
         min_p: 0.0,
-        seed: 0,
+        seed: sampling.seed,
         repeatable: false,
     };
     assert_eq!(*sampling, launch);
-    let mut chosen = chat(json!({}));
-    chosen["seeded"] = json!(true);
-    bench.run(&chosen);
-    assert!(bench.engine.seen[1].1.repeatable);
     let budget = &bench.engine.seen[0].2;
     // Without a limit of its own a reply may use all the context, as in the launch.
     assert_eq!(*budget, 4096 - 24 + 1);
 }
 
 #[test]
+fn a_request_without_a_seed_draws_one_and_reports_it() {
+    let mut bench = Bench::new("a<|im_end|>");
+    let mut seed = |request: &Value| {
+        let reported = bench.run(request).1["seed"].clone();
+        let sampling = bench.engine.seen.last().unwrap().1;
+        assert_eq!(reported, sampling.seed);
+        (sampling.seed, sampling.repeatable)
+    };
+    let (open, mut chosen) = (chat(json!({})), chat(json!({"seed":u64::MAX})));
+    let (one, other) = (seed(&open), seed(&open));
+    assert_ne!(one.0, other.0);
+    assert!(!one.1 && !other.1);
+    chosen["seeded"] = json!(true);
+    assert_eq!(seed(&chosen), (u64::MAX, true));
+    assert_eq!(seed(&chosen), (u64::MAX, true));
+    // A profile's own seed starts the draws, and does not make the reply repeat.
+    chosen["seeded"] = json!(false);
+    assert_eq!(seed(&chosen), (u64::MAX, false));
+}
+
+#[test]
 fn text_and_ids_are_prompts_too() {
     let mut bench = Bench::new("a<|im_end|>");
-    let text = json!({"generation":generation(json!({})),"prompt":"Hi."});
+    let text = json!({"generation":generation(json!({"seed":3})),"prompt":"Hi."});
     let from_text = bench.run(&text).1;
     let ids = bench.engine.seen[0].0.clone();
-    let settings = json!({"generation":generation(json!({}))});
+    let settings = json!({"generation":generation(json!({"seed":3}))});
     let (_, from_ids) = bench.run_until(&settings, &ids, 0);
     assert_eq!(from_ids.unwrap(), from_text);
     assert_eq!(bench.engine.seen[1].0, ids);
@@ -193,7 +211,7 @@ fn every_pass_width_gives_the_same_reply() {
             (4000, 30),
             (12, 12),
         ] {
-            let request = request(json!({"max_tokens":most}));
+            let request = request(json!({"max_tokens":most,"seed":3}));
             let mut bench = Bench::new(&script);
             let (plain, result) = bench.run_until(&request, &[], cancel);
             let mut result = result.unwrap();
