@@ -93,6 +93,21 @@ struct Case {
     expected: Vec<ExpertsOutput>,
 }
 
+/// TEMPORARY: where the run on GitHub's virtual Mac stops.
+fn note(text: &str) {
+    use std::io::Write;
+    static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    let start = START.get_or_init(|| {
+        std::thread::spawn(|| {
+            std::thread::sleep(std::time::Duration::from_secs(300));
+            note("time is up");
+            std::process::exit(9);
+        });
+        std::time::Instant::now()
+    });
+    let _ = std::io::stderr().write_all(format!("@ {:.2} {text}\n", start.elapsed().as_secs_f64()).as_bytes());
+}
+
 struct Bench<'a> {
     device: &'a Device,
     matrices: Vec<Matrices>,
@@ -108,6 +123,7 @@ impl Bench<'_> {
     fn pass(
         &self, step: &mut ExpertStep, store: &mut Slots, case: &Case, mechanism: Mechanism, route: bool,
     ) -> io::Result<(Finished, Vec<View>)> {
+        note(&format!("pass of {} rows, {mechanism:?}", case.rows));
         let mut streams = Vec::new();
         // SAFETY: every chain ends in this call, and nothing else uses the store.
         unsafe {
@@ -119,6 +135,7 @@ impl Bench<'_> {
                 let operands = Operands { input: &input, stream_weights: &stream_weights, streams: &output };
                 if route {
                     step.encode(&mut chain, store, block, &self.matrices[index], operands)?;
+                    note("encoded");
                 } else {
                     step.encode_again(&mut chain, store, block, &self.matrices[index], operands);
                 }
@@ -197,8 +214,10 @@ fn the_step_agrees_with_the_reference_and_survives_a_failed_read() {
         store
     };
 
+    note("start");
     let mut arms = vec![Options { mechanism: Some(Mechanism::HostStep), ..Options::default() }];
     let default = ExpertStep::new(&device, &Options::default()).unwrap();
+    note(&format!("{}: {:?} {}", device.name(), default.mechanism(), default.reason().unwrap_or("works")));
     println!("{}: {:?} {}", device.name(), default.mechanism(), default.reason().unwrap_or("works"));
     assert!(device.name() != HARDWARE || default.mechanism() == Mechanism::Spin, "{:?}", default.reason());
     if default.mechanism() == Mechanism::Spin {
@@ -216,6 +235,7 @@ fn the_step_agrees_with_the_reference_and_survives_a_failed_read() {
         for options in &arms {
             let options = Options { guesses, scratches: 40, ..options.clone() };
             let mut step = ExpertStep::new(&device, &options).unwrap();
+            note("built");
             for case in &cases {
                 let label = format!("{options:?}, {} rows", case.rows);
                 let mut store = store();
@@ -251,6 +271,7 @@ fn the_step_agrees_with_the_reference_and_survives_a_failed_read() {
     let mut most = 0;
     for options in &arms {
         let mut step = ExpertStep::new(&device, &Options { scratches: 40, ..options.clone() }).unwrap();
+        note("built");
         let mechanism = step.mechanism();
         // The widest pass comes first in one order, and misses more than one turn reads.
         for order in [[0, 1, 2, 3, 4], [4, 3, 2, 1, 0]] {
@@ -277,6 +298,7 @@ fn the_step_agrees_with_the_reference_and_survives_a_failed_read() {
         }
         // A step that waits can also run a pass with host steps, and one scratch serves every block.
         let mut step = ExpertStep::new(&device, options).unwrap();
+        note("built");
         let (_, streams) = bench.run(&mut step, &mut store(), &cases[3], Mechanism::HostStep).unwrap();
         bench.check(&step, &BLOCKS[1..], &cases[3], &streams, "host step");
     }
@@ -285,6 +307,7 @@ fn the_step_agrees_with_the_reference_and_survives_a_failed_read() {
         for (lost_at, chaining) in BLOCKS.into_iter().flat_map(|block| [(block, Chaining::Resident), (block, Chaining::Always)]) {
             let options = Options { loses_at: Some(lost_at), chaining, scratches: 40, ..Options::default() };
             let mut step = ExpertStep::new(&device, &options).unwrap();
+            note("built");
             for case in &cases {
                 let mut store = store();
                 let label = format!("a pass lost at block {lost_at}, {chaining:?}, {} rows", case.rows);
@@ -318,6 +341,7 @@ fn the_step_agrees_with_the_reference_and_survives_a_failed_read() {
     OpenOptions::new().write(true).open(files.first()).unwrap().set_len(0).unwrap();
     for (options, store) in arms.iter().zip(&mut stores) {
         let mut step = ExpertStep::new(&device, options).unwrap();
+        note("built");
         let mechanism = step.mechanism();
         assert!(bench.run(&mut step, store, &cases[3], mechanism).is_err(), "{options:?}");
         // Nothing names an expert whose bytes never came.
