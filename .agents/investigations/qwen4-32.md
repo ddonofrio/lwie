@@ -19,7 +19,7 @@
 | Invariants | The mixes agree with the reference within 1e-5 for rows in f32. In the matrix units the root mean square of the error is within 5e-3. The three cuts give the same last row, up to rounding |
 | Falsifier | `split` is not slower than `fused` |
 | Measurement | GPU time of one command over the 40 blocks and the output mix. A read of 64 MB before each command clears the caches. A visit is one unmeasured command and the median of three. Every arm runs in all 12 rounds, in mirrored orders, at 1, 4 and 8 rows |
-| Decision | A difference counts if its median exceeds five times the median of the repeat's and all rounds agree in its sign. A fusion stays where it wins. `splash` against `fused` decides on the norm inside the first product, and `split` against `splash` on the rest |
+| Decision | A difference counts if its median exceeds five times the median of the repeat's and all rounds agree in its sign. A fusion stays where it wins. `splash` against `fused` decides on the norm inside the first product, and `split` against `splash` on the rest. The gain reported against Splash is `splash` less `fused` |
 
 The arms:
 
