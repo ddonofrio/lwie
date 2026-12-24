@@ -15,11 +15,11 @@
 | Prediction | Store, scores, choice and attention of the ten blocks at 100,000 tokens and 8 rows take less than 1.3 ms more than at 2,000 tokens. Values stored in runs of four tokens beat runs of 32 once the chosen blocks lie apart, because a chosen block then reads 1 KB of values for a key head and not up to 8 |
 | Limit of the gain | Splash's 1.3 ms at 8 rows and 100,000 tokens |
 | Control | The first arm, run twice in every round. Splash's figure is an outside reference and not a paired control |
-| Inputs | A synthetic history of 4,000, 32,000, 100,000 and 131,000 tokens. The spread of the chosen blocks is synthetic too, and it sets how far apart the attention reads |
+| Inputs | A synthetic history of 1,000 and 2,000 tokens for the short form, and of 4,000, 8,000, 32,000, 100,000 and 131,000 for the choice. The spread of the chosen blocks is synthetic too, and it sets how far apart the attention reads |
 | Invariants | The chosen blocks equal those of the reference with BF16 index keys exactly. Outputs within 1e-5 of it. A row of a tree has the bits of the plain step for its path |
 | Falsifier | 1.3 ms or more on top of the short context |
 | Measurement | [The timing](../../modules/apple-m5-pro/qwen4/compute/examples/attention_time.rs) with histories as arguments: all parts in a chain, and each part alone |
-| Decision | The form that wins at each number of rows is used there, if the difference passes five times the noise and all rounds agree. The layout of the values has to win or tie at every history, because it is one for a sequence |
+| Decision | The form that wins at each number of rows is used there, if the difference passes five times the noise and all rounds agree. The layout of the values has to win or tie at every history, because it is one for a sequence. The short form reads values in fours only if that does not lose to its reads of whole pages |
 
 **If the scores cost most of it.** The matrix units can score with rounded queries, and the exact kernel then scores again only the blocks whose place the rounding leaves open. That keeps the exact choice. It is the next arm, and also the first one for prompts, where every row of a chunk scores the whole history.
 
@@ -33,6 +33,8 @@
 ## History
 
 - 2026-12-24 · Opened. The kernel sources ran in an emulation of the lanes on the CPU. Against the scalar reference with the real shapes of heads and random weights, all checked rows at 2,040 to 2,060, 2,300 to 2,310 and 4,085 to 4,110 tokens chose the same positions, as rows of a chain, of a tree and of a prompt, and the largest error of an output was 4.3e-6 of its root mean square. Over 32,768 blocks with many equal keys, ten rows had the bits of the scalar scores and the same lists, and in nine of them equal scores stood across the last place. 63 more shapes of scores gave the scalar choice. Nothing was timed.
+
+- 2026-12-24 · Reviewed by reading, before any run on a Mac. The short form got its read of whole pages back, with the read in fours as an arm.
 
 ## Next step
 

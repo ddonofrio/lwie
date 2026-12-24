@@ -65,7 +65,7 @@ cargo run --release --locked --example attention_time -- 6
 Lengths after the rounds replace the two short histories. Past 2,051 tokens it times the scores and the choice of blocks too.
 
 ```sh
-cargo run --release --locked --example attention_time -- 6 2000 4000 32000 100000 131000
+cargo run --release --locked --example attention_time -- 6 1000 2000 4000 8000 32000 100000 131000
 ```
 
 [The tests of the choice](tests/choice.rs) leave out a full context, which allocates 1.5 GB. Run it on the Mac mini with `cargo test --release --locked --test choice -- --ignored`.

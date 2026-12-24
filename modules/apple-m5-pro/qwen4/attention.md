@@ -76,11 +76,13 @@ So a block has one more wait than in a short context. The scores need no step be
 
 **The attention counts places in the list, not positions.** So a row whose list holds every block gives the bits of the short form, and a row of a tree gives those of its plain step.
 
-**Extents by address.** A full context has 32 extents, more than a kernel can bind. The kernels of this way read their addresses from a list. Metal does not see such reads. The store and the scores bind the raw index keys that `lwie_attention_keep` writes, so their command waits for the one before.
+**Extents by address.** A full context has 32 extents, more than a kernel can bind. The kernels of this way read their addresses from a list. Metal does not see such reads. The store and the scores bind the raw index keys that `lwie_attention_keep` writes, so their command waits for the one before. What stores a prompt's keys has to write them too. A command does not keep those extents alive either, so the cache has to outlive it.
 
 **Room.** The scores take 64 bytes for each block of four tokens, 2.1 MB at 131,072 tokens, and the lists 67 KB. All ten blocks share them. A prompt takes up to 64 rows at a time and four times the room for scores. The memory plan has no line for them yet.
 
-**The order of the values.** A page of 32 tokens holds the values of one dimension together. That suits a row that reads every token. A chosen block is four tokens of a page, and its values lie in every eighth part of the page's lines. With `RUN` at 4 they lie together. The timing compares both, and one order has to serve short and long contexts.
+**The order of the values.** A page of 32 tokens holds the values of one dimension together. That suits a row that reads every token. A chosen block is four tokens of a page, and its values lie in every eighth part of the page's lines. With `RUN` at 4 they lie together. The timing compares both. The order is that of the stored bytes, so one has to serve short and long contexts.
+
+**The short form keeps its own read.** It reads whole pages of committed values, and the long form reads four tokens at a time. The macro `FOURS` gives the short form the other read, for the timing.
 
 ### A conversation that starts again
 

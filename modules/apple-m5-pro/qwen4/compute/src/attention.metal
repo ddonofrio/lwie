@@ -8,6 +8,7 @@ using namespace metal;
 //   QUERIES  query heads that one group of `lwie_attention` computes, 1 or 2
 //   SIMDS    SIMD groups in such a group, 8, 16 or 32
 //   CHOSEN   1 attends to the blocks of tokens that choice.metal lists for a row
+//   FOURS    1 reads the values in fours, as `CHOSEN` has to, and not by whole pages
 //   RUN      tokens whose values lie together for each dimension, 32 or 4
 #ifndef ZEROS
 #define ZEROS 0
@@ -20,6 +21,9 @@ using namespace metal;
 #endif
 #ifndef CHOSEN
 #define CHOSEN 0
+#endif
+#ifndef FOURS
+#define FOURS CHOSEN
 #endif
 #ifndef RUN
 #define RUN 32
@@ -359,6 +363,13 @@ kernel void lwie_attention(
     for (uint page = 0; page < pages; ++page) {
         const uint first = page * PAGE + part * SHARE;
         char4 codes[SHARE / 4];
+#if !FOURS
+        if ((page + 1) * PAGE <= committed) {
+            for (uint i = 0; i < SHARE / 4; ++i) {
+                codes[i] = *(device const char4 *)(extent + constants[0] * REGION + values + value_at(first + 4 * i, dimension));
+            }
+        } else
+#endif
         for (uint i = 0; i < SHARE / 4; ++i) {
             // Four tokens that follow each other. The committed ones lie together.
             const uint four = first + 4 * i, token = four < tokens ? TOKEN(four) : 0;

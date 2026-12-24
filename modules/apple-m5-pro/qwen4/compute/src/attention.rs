@@ -132,6 +132,10 @@ mod device {
     pub(super) const OPEN_BYTES: usize = POOL as usize * INDEX_WIDTH * FLOAT;
 
     /// The stored keys and values of one sequence, in all attention blocks.
+    ///
+    /// It has to outlive every command that scored or attended through `choice`:
+    /// those kernels reach the extents by address, and a command keeps only the
+    /// buffers that it binds.
     #[derive(Debug)]
     pub struct Cache {
         extents: Vec<Buffer>,
@@ -202,10 +206,11 @@ mod device {
         }
 
         /// What a block stores for the first `tokens` tokens, for comparisons.
+        /// `run` is the macro `RUN` of the kernels that stored them, 32 by default.
         ///
         /// # Safety
         /// No command that writes the cache runs during the call.
-        pub unsafe fn read(&self, block: usize, tokens: usize) -> io::Result<Read> {
+        pub unsafe fn read(&self, block: usize, tokens: usize, run: usize) -> io::Result<Read> {
             let mut read = Read::default();
             let (extent, heads) = (EXTENT_TOKENS as usize, KV_HEADS as usize);
             let codes = heads * extent * HEAD as usize;
@@ -226,9 +231,9 @@ mod device {
                         let (place, scale) = (head * extent + token, |part: usize| scales[(part * heads + head) * extent + token]);
                         let key = &keys[place * HEAD as usize..][..HEAD as usize];
                         read.keys.extend(key.iter().map(|&code| f32::from(code) * scale(0)));
-                        // A page holds the 32 tokens of each dimension together.
-                        let page = &values[(head * extent + token / 32 * 32) * HEAD as usize..];
-                        read.values.extend((0..HEAD as usize).map(|i| f32::from(page[i * 32 + token % 32]) * scale(1)));
+                        // The values of `run` tokens lie together for each dimension.
+                        let page = &values[(head * extent + token / run * run) * HEAD as usize..];
+                        read.values.extend((0..HEAD as usize).map(|i| f32::from(page[i * run + token % run]) * scale(1)));
                     }
                 }
                 read.block_keys.extend(index_keys.iter().map(|&bits| f32::from_bits(u32::from(bits) << 16)));
@@ -309,7 +314,9 @@ mod device {
             Self::compile(device, &[])
         }
 
-        /// With the macros that the source lists.
+        /// With the macros that the source lists. `Choice` builds its attention from
+        /// the same source in the same math. A row has equal bits in both only while
+        /// that holds, so change the math of the attention in both places.
         pub fn compile(device: &Device, macros: &[(&str, i64)]) -> io::Result<Self> {
             let value = |name, default| macros.iter().find(|(known, _)| *known == name).map_or(default, |(_, value)| *value);
             let library = device.library(SOURCE, macros)?;

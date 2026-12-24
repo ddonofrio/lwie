@@ -31,13 +31,14 @@ mod timing {
     use std::{error::Error, io};
 
     type Arm = (&'static str, &'static [(&'static str, i64)]);
-    const ARMS: [Arm; 7] = [
+    const ARMS: [Arm; 8] = [
         ("one head, 32 groups", &[]),
         ("one head, 32 groups, again", &[]),
         ("two heads, 32 groups", &[("QUERIES", 2)]),
         ("one head, 16 groups", &[("SIMDS", 16)]),
         ("two heads, 16 groups", &[("QUERIES", 2), ("SIMDS", 16)]),
-        ("values in fours", &[("RUN", 4)]),
+        ("values stored in fours", &[("RUN", 4)]),
+        ("values read in fours", &[("FOURS", 1)]),
         ("half a run of blocks", &[("SCORERS", 4)]),
     ];
     const HISTORIES: [u32; 2] = [1000, 2000];
@@ -201,8 +202,9 @@ kernel void flush(device const uint4 *input [[buffer(0)]], device uint *output [
                 let choosing = chooses(&rows);
                 for part in PARTS.into_iter().filter(|part| choosing || !matches!(part, Part::Score | Part::Select)) {
                     let differs = |macros: &[(&str, i64)]| macros.iter().all(|(name, _)| match part {
-                        Part::Both => choosing || *name != "SCORERS",
-                        Part::Attend => *name != "SCORERS",
+                        // A choice always reads in fours, and only a choice scores.
+                        Part::Both => *name != if choosing { "FOURS" } else { "SCORERS" },
+                        Part::Attend => *name != "SCORERS" && !(choosing && *name == "FOURS"),
                         Part::Store => *name == "RUN",
                         Part::Score => *name == "SCORERS",
                         Part::Select | Part::Keep => false,

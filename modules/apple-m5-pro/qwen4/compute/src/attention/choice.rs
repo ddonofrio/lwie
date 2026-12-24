@@ -39,7 +39,10 @@ pub enum Seen<'a> {
     Pass(&'a Rows),
     /// Rows of a prompt that follow each other from `first` on, at most
     /// `PROMPT_ROWS`. The extents hold the index keys of all the blocks that end
-    /// in them. `rotations` has 32 cosines and then 32 sines for each row.
+    /// in them. Scoring waits only for commands that write what it binds, so what
+    /// stores a prompt's index keys has to write the raw keys of the open block of
+    /// four too, as `Kernels::keep` does. In one command, a barrier is enough.
+    /// `rotations` has 32 cosines and then 32 sines for each row.
     Prompt { first: u32, rows: usize, rotations: &'a View },
 }
 
@@ -95,6 +98,7 @@ impl Choice {
         let scorers = value("SCORERS", 8);
         // Equal scores have to be equal bits, and the reference states their sums.
         let choice = device.safe_library(&format!("{ATTENTION}\n{SOURCE}"), macros)?;
+        // As `Kernels::compile` builds its attention: a row has to have the same bits in both.
         let chosen = [macros, &[("CHOSEN", 1)]].concat();
         Ok(Self {
             score: choice.pipeline("lwie_choice_score", 32 * scorers)?,
