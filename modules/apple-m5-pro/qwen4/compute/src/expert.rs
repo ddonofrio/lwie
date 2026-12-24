@@ -146,3 +146,26 @@ fn arrange_nibbles(blocks: usize, header: usize, source: &[u8], output: &mut [u8
         }
     }
 }
+
+/// Writes a matrix of the shared expert, in Q8_0, with 32 rows side by side. Codes
+/// are ordered by row tile, group of 32 inputs and row, and in a group inputs
+/// 4 c to 4 c + 3 stand before 16 + 4 c to 19 + 4 c, as the matrix units take them.
+/// The scales follow all codes in the same order. The size stays that of the file.
+pub fn arrange_shared(matrix: Matrix, source: &[u8]) -> io::Result<Vec<u8>> {
+    if matrix.format != Format::Q8_0 || !matrix.rows.is_multiple_of(LANES) || source.len() != matrix.bytes() {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "Not a matrix of the shared expert"));
+    }
+    let (groups, block_bytes) = (matrix.blocks(), matrix.format.block_bytes());
+    let mut output = vec![0; source.len()];
+    let (codes, scales) = output.split_at_mut(matrix.rows * groups * LANES);
+    for (index, stored) in source.chunks_exact(block_bytes).enumerate() {
+        let (row, group) = (index / groups, index % groups);
+        let at = (row / LANES * groups + group) * LANES + row % LANES;
+        let (scale, values) = stored.split_at(2);
+        scales[at * 2..][..2].copy_from_slice(scale);
+        for (word, bytes) in codes[at * LANES..][..LANES].as_chunks_mut::<4>().0.iter_mut().enumerate() {
+            bytes.copy_from_slice(&values[word % 2 * 16 + word / 2 * 4..][..4]);
+        }
+    }
+    Ok(output)
+}
