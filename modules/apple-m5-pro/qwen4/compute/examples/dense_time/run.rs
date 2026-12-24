@@ -70,6 +70,8 @@ enum Arm {
     /// Repeats the first arm, for the noise.
     Again,
     Own(Choice),
+    /// The best kernels, with this one for the last matrix.
+    Last(Choice),
     /// Reads the head in the order of its product.
     Tiles,
     /// The bytes of the head taken for a matrix of another format or size.
@@ -86,6 +88,7 @@ impl Arm {
             Self::Read => "read".into(),
             Self::Best => "best".into(),
             Self::Again => "again".into(),
+            Self::Last(choice) => format!("last-{}", Self::Own(choice).name()),
             Self::Tiles => "read-tiles".into(),
             Self::Share(choice, parts) => format!("{}-share-{parts}", Self::Own(choice).name()),
             Self::ReadShare(parts) => format!("read-share-{parts}"),
@@ -191,6 +194,8 @@ impl Bench<'_> {
                     continue;
                 }
                 Arm::Best | Arm::Again => Choice::new(shape, rows),
+                Arm::Last(choice) if index + 1 == set.len() => choice,
+                Arm::Last(_) => Choice::new(shape, rows),
                 Arm::Own(choice) => choice,
             };
             let kernel = &self.kernels[&(choice, shape.format, rows)];
@@ -291,10 +296,10 @@ pub fn main() -> Result<(), Box<dyn Error>> {
         [path, mode] => (path, mode.as_str(), None, ""),
         [path, mode, rounds] => (path, mode.as_str(), Some(rounds.parse::<usize>()?), ""),
         [path, mode, rounds, only] => (path, mode.as_str(), Some(rounds.parse::<usize>()?), only.as_str()),
-        _ => return Err("Pass the first file of the model, a mode and optionally the rounds and the start of the names of the matrices. Modes: screen, chain, time, head".into()),
+        _ => return Err("Pass the first file of the model, a mode and optionally the rounds and the start of the names of the matrices. Modes: screen, chain, time, head, head-after".into()),
     };
-    if !matches!(mode, "screen" | "chain" | "time" | "head") || rounds == Some(0) {
-        return Err("The modes are screen, chain, time and head, with at least one round".into());
+    if !matches!(mode, "screen" | "chain" | "time" | "head" | "head-after") || rounds == Some(0) {
+        return Err("The modes are screen, chain, time, head and head-after, with at least one round".into());
     }
     let directory = gguf::open(Path::new(path))?;
     let model = qwen4::bind(&directory)?;
@@ -369,6 +374,24 @@ pub fn main() -> Result<(), Box<dyn Error>> {
                 print(&name(*shape), bench.bytes(set), rows, chain, &arms, times);
             }
             bench.kernels.clear();
+        }
+    } else if mode == "head-after" {
+        // The head's kernels where a pass runs them: behind other products.
+        let last = bench.all.len() - 1;
+        let after = [projections.as_slice(), &[last]].concat();
+        let units = Choice::units;
+        for rows in [4, 8, 16] {
+            let choices = [units(4, 4), units(4, 4).spread(), units(8, 8).spread(), units(4, 2).spread()];
+            let mut wanted: Vec<_> = families.iter().map(|(shape, _)| (*shape, Choice::new(*shape, rows), rows)).collect();
+            wanted.extend(choices.map(|choice| (head, choice, rows)));
+            bench.compile(&wanted)?;
+            let arms: Vec<_> = [Arm::Best, Arm::Again].into_iter().chain(choices.map(Arm::Last)).chain([Arm::Read]).collect();
+            for (name, set) in [("head", &[last][..]), ("projections-head", &after)] {
+                for chain in [false, true] {
+                    let times = bench.rounds(set, &arms, rows, chain, rounds.unwrap_or(24))?;
+                    print(name, bench.bytes(set), rows, chain, &arms, times);
+                }
+            }
         }
     } else if mode == "head" {
         // The head gets less from the same kernel than other matrices.
