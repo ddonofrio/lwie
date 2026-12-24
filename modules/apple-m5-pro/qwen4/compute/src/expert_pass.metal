@@ -1222,7 +1222,7 @@ kernel void lwie_expert_down(
               staged + (STAGES ? simd : 0));
 }
 #else
-#if !HIDDEN_BF16 || (!SCALE_FIRST && MATRIX_FROM <= 8)
+#if MATRIX_FROM <= 8 && !(HIDDEN_BF16 && SCALE_FIRST)
 #error "A chained pass has no memory for these choices"
 #endif
 

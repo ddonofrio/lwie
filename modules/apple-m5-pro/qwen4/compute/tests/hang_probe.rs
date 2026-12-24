@@ -172,8 +172,80 @@ fn counts(views: &[View]) -> String {
     views.iter().map(|view| format!("{:?}", view.words().iter().map(|word| word.load(Ordering::Relaxed)).collect::<Vec<_>>())).collect::<Vec<_>>().join("\n       ")
 }
 
+const SOURCE: &str = r#"
+#include <metal_stdlib>
+using namespace metal;
+// Each thread writes its own item of 16 bits, and neighbours write the same word.
+kernel void put_items(device COHERENT TYPE *out [[buffer(0)]], uint at [[thread_position_in_grid]]) {
+    for (uint i = 0; i < 16; ++i) out[(at / 32 * 16 + i) * 32 + at % 32] = TYPE((at + i) % 97);
+}
+kernel void get_items(device COHERENT const FOUR *in [[buffer(0)]], device float *out [[buffer(1)]], uint at [[thread_position_in_grid]]) {
+    float sum = 0.0f;
+    for (uint i = 0; i < 16; ++i) { const VALUE four = LOAD(in[(at * 16 + i) % 4096]); sum += float(four.x) + 2.0f * float(four.y) + 3.0f * float(four.z) + 4.0f * float(four.w); }
+    out[at] = sum;
+}
+"#;
+
+/// The smallest kernels that write or read values of 16 bits in memory shared between threadgroups.
+fn micro(name: &str) {
+    let parts: Vec<_> = name.split(' ').collect();
+    let (what, value, coherent) = (parts[0], parts[1], parts[2]);
+    let device = (0..60).find_map(|_| Device::open().ok().or_else(|| { std::thread::sleep(Duration::from_secs(1)); None })).unwrap();
+    let source = SOURCE.replace("COHERENT", if coherent == "coherent" { "coherent(device)" } else { "" }).replace("TYPE", value)
+        .replace("FOUR", &if what == "words" { "uint2".into() } else { format!("{value}4") }).replace("VALUE", &format!("{value}4"))
+        .replace("LOAD", &if what == "words" { format!("as_type<{value}4>") } else { String::new() });
+    let library = device.library(&source, &[]).unwrap();
+    // 1.0, 2.0 and so on in the format, or the integer.
+    let of = |number: usize| -> u16 {
+        let size = (number as f32).to_bits();
+        match value {
+            "bfloat" => ((size + if size >> 16 & 1 == 1 { 0x8000 } else { 0x7FFF }) >> 16) as u16,
+            "half" => if number == 0 { 0 } else { ((size >> 23) as u16 - 112) << 10 | (size >> 13 & 0x3FF) as u16 },
+            _ => number as u16,
+        }
+    };
+    let threads = 64 * 64;
+    let (memory, sums) = (device.buffer(threads * 16 * 2).unwrap(), device.buffer(threads * 4).unwrap());
+    let pipeline = library.pipeline(if what == "write" { "put_items" } else { "get_items" }, 64).unwrap();
+    if what != "write" {
+        let values: Vec<u16> = (0..threads * 16).map(|at| of(at % 97)).collect();
+        // SAFETY: no command runs.
+        unsafe { memory.whole().write(0, &values) };
+    }
+    let mut command = device.command().unwrap();
+    let views = [memory.whole(), sums.whole()];
+    let bound: Vec<_> = views.iter().take(if what == "write" { 1 } else { 2 }).collect();
+    command.dispatch::<u32>(&pipeline, &bound, &[], 64);
+    say("built");
+    let start = Instant::now();
+    let running = command.commit();
+    while !running.ended() {
+        if start.elapsed() > Duration::from_secs(5) {
+            say("HANGS");
+            std::process::exit(9);
+        }
+        std::thread::sleep(Duration::from_micros(100));
+    }
+    let time = start.elapsed().as_secs_f64() * 1e3;
+    let ended = running.wait().map(|_| ()).map_err(|error| error.to_string());
+    let wrong = if what == "write" {
+        // SAFETY: the command has ended.
+        let found = unsafe { memory.whole().read::<u16>(0, threads * 16) };
+        (0..threads * 16).filter(|&place| found[place] != of((place / 512 * 32 + place % 32 + place / 32 % 16) % 97)).count()
+    } else {
+        // SAFETY: the command has ended.
+        let found = unsafe { sums.whole().read::<f32>(0, threads) };
+        (0..threads).filter(|&at| found[at] != (0..64).map(|i| ((at * 64 + i) % 16384 % 97 * (i % 4 + 1)) as f32).sum::<f32>()).count()
+    };
+    say(&format!("RESULT {time:.1} ms, {ended:?}, {wrong} wrong"));
+    std::process::exit(0);
+}
+
 /// ARM is a mechanism, a chaining and the rows. Every arm runs the pass with misses and again without.
 fn child(arm: &str) {
+    if let Some(name) = arm.strip_prefix("micro ") {
+        return micro(name);
+    }
     let parts: Vec<_> = arm.split(' ').collect();
     let mechanism = if parts[0] == "spin" { Mechanism::Spin } else { Mechanism::HostStep };
     let chaining = match parts[1] { "always" => Chaining::Always, "resident" => Chaining::Resident, _ => Chaining::Never };
@@ -209,6 +281,12 @@ fn child(arm: &str) {
     say(&format!("{}, built", device.name()));
     let crumbs = BLOCKS.map(|block| step.crumbs(block)).to_vec();
     let seen = crumbs.clone();
+    let mut plain = ExpertStep::new(&device, &Options { mechanism: Some(Mechanism::HostStep), chaining: Chaining::Never, scratches: 40, ..Options::default() }).unwrap();
+    let mut own = Slots::new(&device, ExpertFiles::open(&directory, &model.trunk, Reading::default()).unwrap(), SLOTS, Box::new(Recent::new(SLOTS))).unwrap();
+    let (_, expected) = bench.run(&mut plain, &mut own, &case, Mechanism::HostStep).unwrap();
+    // SAFETY: every command has ended.
+    let values = |views: &[View]| -> Vec<f32> { views.iter().flat_map(|view| unsafe { view.read::<f32>(0, rows * 4 * WIDTH) }).collect() };
+    let expected = values(&expected);
     let start = Instant::now();
     std::thread::spawn(move || {
         for after in [500, 3000] {
@@ -222,7 +300,8 @@ fn child(arm: &str) {
         let begin = Instant::now();
         let (finished, streams) = bench.run(&mut step, &mut store, &case, mechanism).unwrap();
         let sum = bits(&case, &streams).iter().flatten().fold(0_u32, |sum, one| sum.rotate_left(5) ^ one);
-        say(&format!("{turn}: {:.1} ms, {} reads, {} waits, bits {sum:08x}\n       {}", begin.elapsed().as_secs_f64() * 1e3, finished.reads, finished.waits, counts(&crumbs)));
+        let error = difference(&expected, &values(&streams));
+        say(&format!("{turn}: {:.1} ms, {} reads, {} waits, error {:.1e} mean {:.1e} largest, bits {sum:08x}\n       {}", begin.elapsed().as_secs_f64() * 1e3, finished.reads, finished.waits, error.mean, error.largest, counts(&crumbs)));
     }
     std::process::exit(0);
 }
@@ -233,8 +312,11 @@ fn hang_probe() {
         return child(&arm);
     }
     for (arm, set) in [
-        ("host always 1", "V_READY=0"), ("host always 1", "V_PLAIN=1"), ("host always 1", "V_LOAD=2"), ("host always 1", "V_BARRIER=1"),
-        ("host always 1", "V_BARRIER=2"), ("host always 1", "V_LEFT=0"), ("host always 1", ""),
+        ("host resident 1", ""), ("host always 1", ""), ("host always 16", ""), ("spin resident 1", ""), ("spin always 4", ""),
+        ("micro write bfloat plain", ""), ("micro read bfloat plain", ""), ("micro words bfloat coherent", ""),
+        ("micro write ushort coherent", ""), ("micro write half coherent", ""), ("micro write bfloat coherent", ""),
+        ("micro read ushort coherent", ""), ("micro read half coherent", ""), ("micro read bfloat coherent", ""),
+        ("host always 1", "V_H16=1"),
     ] {
         say(&format!("==== {arm} {set}"));
         let mut command = std::process::Command::new(std::env::current_exe().unwrap());
