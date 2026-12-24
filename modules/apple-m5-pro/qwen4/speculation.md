@@ -52,7 +52,7 @@ These points differ from Splash. None is measured.
 
 The time of a cycle leaves out the time in which the caller has the tokens, so a slow reader does not make rows look expensive.
 
-`Costs` holds the table, the first rate and an extra cost for each size of pass. The table is of whole passes over a code text with almost no missing expert (issue #88). The first rate comes from the replay, until this loop has run on the Mac.
+`Costs` holds the table, the first rate and an extra cost for each size of pass. It also says how much more or less a row costs with and without a sibling before it: a second child of a row brings 16% to 37% fewer new experts than a deeper row at the same place (counted for issue #138). The modeled gain is 0.2% to 0.4% when sampling, and it is not measured. The table is of whole passes over a code text with almost no missing expert (issue #88). The first rate comes from the replay, until this loop has run on the Mac.
 
 ## Repeat a reply
 

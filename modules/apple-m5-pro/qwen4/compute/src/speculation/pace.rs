@@ -10,6 +10,11 @@ pub const SIZES: [usize; 5] = [1, 2, 4, 8, 16];
 pub struct Costs {
     /// Milliseconds of a pass, by its rows less one. Only the differences count.
     pub pass: [f64; ROWS],
+    /// Milliseconds that a row takes more than `pass` says, without a sibling before
+    /// it and with one. A second child of a row shares more experts with the rows
+    /// before it than a deeper row does.
+    pub alone: [f64; ROWS],
+    pub beside: [f64; ROWS],
     /// Tokens per millisecond.
     pub rate: f64,
     /// Milliseconds that a pass of each of `SIZES` takes more than the smallest
@@ -20,16 +25,29 @@ pub struct Costs {
 impl Costs {
     /// Trees over a code text on the Mac mini, with almost every expert in memory
     /// (`.agents/investigations/qwen4-40.md`), and the rate that the replay of issue
-    /// #121 gives with them.
+    /// #121 gives with them. The timed trees keep their time: their rows 2, 3 and 6
+    /// have no sibling before them, and the others have one.
     pub const MEASURED: Self = Self {
         pass: [12.9, 15.1, 17.7, 19.1, 20.4, 21.3, 22.0, 22.5, 24.9, 25.5, 26.3, 26.7, 27.4, 28.0, 28.5, 28.9],
+        alone: [0.0, 0.0, 0.0, 0.169, 0.169, 0.0, 0.203, 0.204, 0.204, 0.204, 0.204, 0.204, 0.204, 0.204, 0.204, 0.204],
+        beside: [0.0, 0.0, -0.137, 0.0, 0.0, -0.2, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
         rate: 0.11,
         sizes: [0.0; SIZES.len()],
     };
 
     /// Every row takes the same time.
     pub fn line(row: f64, rate: f64) -> Self {
-        Self { pass: std::array::from_fn(|index| row * index as f64), rate, sizes: [0.0; SIZES.len()] }
+        Self {
+            pass: std::array::from_fn(|index| row * index as f64), alone: [0.0; ROWS], beside: [0.0; ROWS], rate,
+            sizes: [0.0; SIZES.len()],
+        }
+    }
+
+    /// Milliseconds of the pass of a tree.
+    pub fn of(&self, tree: &Tree) -> f64 {
+        let own = tree.nodes[..tree.rows].iter().enumerate().skip(1)
+            .map(|(row, node)| if node.beside { self.beside[row] } else { self.alone[row] });
+        self.pass[tree.rows - 1] + own.sum::<f64>()
     }
 }
 
@@ -100,10 +118,22 @@ impl Pace {
         if self.repeatable || self.sums.time == 0.0 { self.costs.rate } else { RATE_SHARE * self.sums.tokens / self.sums.time }
     }
 
-    /// The chance from which each row pays. The first is always there.
+    /// The tokens that a millisecond of a row has to give.
+    fn value(&self) -> f64 {
+        self.factor() * self.rate()
+    }
+
+    /// The chance from which each row pays if no sibling stands before it. The first
+    /// is always there.
     pub fn floors(&self) -> [f64; ROWS] {
-        let (pass, value) = (&self.costs.pass, self.factor() * self.rate());
-        std::array::from_fn(|row| if row == 0 { 0.0 } else { value * (pass[row] - pass[row - 1]) })
+        let (Costs { pass, alone, .. }, value) = (&self.costs, self.value());
+        std::array::from_fn(|row| if row == 0 { 0.0 } else { value * (pass[row] - pass[row - 1] + alone[row]) })
+    }
+
+    /// How much lower the floor of each row lies if a sibling stands before it.
+    pub fn less(&self) -> [f64; ROWS] {
+        let (Costs { alone, beside, .. }, value) = (&self.costs, self.value());
+        std::array::from_fn(|row| value * (alone[row] - beside[row]))
     }
 
     /// Without different numbers of rows, the fit has no factor of its own.
@@ -135,15 +165,14 @@ impl Pace {
         let floors = self.floors();
         let old = if self.cycles == 0 { 0.0 } else { DECAY };
         for (gain, size) in self.gains.iter_mut().zip(SIZES) {
-            let found: f64 = tree.nodes.iter().zip(&floors).take(size).skip(1)
-                .map(|(node, floor)| node.chance - floor).take_while(|&gain| gain >= 0.0).sum();
+            let found: f64 = tree.gains(&floors).take(size).skip(1).take_while(|&gain| gain >= 0.0).sum();
             *gain = old * *gain + (1.0 - old) * found;
         }
         self.cycles += 1;
         if self.repeatable || !(milliseconds > 0.0 && milliseconds.is_finite()) {
             return;
         }
-        let pass = self.costs.pass[tree.rows - 1];
+        let pass = self.costs.of(tree);
         let own = SIZES.iter().position(|&own| own == size).map_or(0.0, |index| self.costs.sizes[index]);
         let mut time = (milliseconds - own).max(0.0);
         if self.sums.cycles > 0.0 {
