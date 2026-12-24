@@ -30,8 +30,11 @@
       "rotate": true
     },
     "depth": {
-      "processes": ["splash", "lwie", "lwie", "splash", "splash", "lwie"],
-      "cells": ["G:code", "D:code-32k", "D:code-100k"],
+      "processes": [
+        "splash", "lwie", "lwie", "splash", "lwie", "splash", "splash", "lwie",
+        "lwie", "splash", "splash", "lwie", "splash", "lwie", "lwie", "splash"
+      ],
+      "cells": ["G:code", "D:code-4k", "D:code-32k", "D:code-100k", "D:code-129k"],
       "rounds": 1,
       "rotate": false
     },

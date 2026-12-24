@@ -282,7 +282,9 @@ def joined(marks):
     return False if False in marks else None if None in marks or not marks else True
 
 
-LENGTHS = {"Short": SHORT, "32,000 tokens": ("code-32k",), "100,000 tokens": ("code-100k",)}
+# The long prompts, by thousands of input tokens. The last one and its reply take all 32 extents of LWIE's keys and values.
+LONG = {4: "code-4k", 32: "code-32k", 100: "code-100k", 129: "code-129k"}
+LENGTHS = {"Short": SHORT, **{f"{count},000 tokens": (prompt,) for count, prompt in LONG.items()}}
 
 
 # Records
@@ -465,7 +467,7 @@ def table(head, body, right=()):
 
 
 def ordered(cells):
-    order = [(series, prompt) for series in "LG" for prompt in SHORT] + [("D", "code-32k"), ("D", "code-100k")]
+    order = [(series, prompt) for series in "LG" for prompt in SHORT] + [("D", prompt) for prompt in LONG.values()]
     return [(key, cells[key]) for key in order if key in cells]
 
 

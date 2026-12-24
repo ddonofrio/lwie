@@ -9,10 +9,14 @@ This protocol decides whether the first version meets its goal: faster than Spla
 | Stage | Processes, one after another | Visits in each |
 | --- | --- | --- |
 | `main` | Splash, LWIE, LWIE, Splash, LWIE, Splash, Splash, LWIE, then the same with the engines exchanged | 8 to each of the four short prompts in series L and in series G |
-| `depth` | Splash, LWIE, LWIE, Splash, Splash, LWIE | One to `code` in series G, one after 32,000 tokens and one after 100,000 |
+| `depth` | The order of `main` | One to `code` in series G, and one after 4,000, 32,000, 100,000 and 129,000 tokens |
 | `start` | Twelve trios of Splash, LWIE and LWIE with the file of expert uses, in every order twice | One to each short prompt in series L, without a warm-up |
 
-That gives 64 visits to each short prompt and series, and three to each long prompt, in each engine.
+That gives 64 visits to each short prompt and series, and eight to each long prompt, in each engine.
+
+**The four lengths cover what LWIE does differently.** Past 2,051 tokens each row attends to 512 chosen blocks, so 4,000 tokens show that step while the choice is still small. At 32,000 and 100,000 the choice reads more. 129,000 tokens and their reply reach the last of the 32 extents of keys and values, where the expert store is smallest and the memory ceiling is tested. The context of both engines holds 131,072 tokens. All four are the same code cut at four places, so between them only the depth and the cut change. No prose is measured at length.
+
+**Eight visits, because three show little.** The baseline's three visits for each length span 3.3 to 6.7 tokens/s. With three pairs of processes the interval of a difference would reach about 7 to 14 tokens/s to each side, and with eight about 2 to 5. This is an estimate from that spread.
 
 **Each process is paired with its neighbor of the other engine.** The order gives eight pairs, and the interval of a difference follows the differences of the pairs. A slow drift of the machine moves both processes of a pair and hardly the difference.
 
@@ -38,7 +42,7 @@ A reply has 1,024 tokens. Every process starts with a warm-up visit, which is ke
 - **The load holds the fill.** LWIE fills its store before it takes requests, so `Load` includes it. Whether Splash has filled its own when it first answers is not checked.
 - **`off` hides one cost.** The engine counts the uses in every case, also without a file, so `off` leaves out only the write, which comes after the last token. Issue #131 measures it. If it is not negligible, the main figure has to start with an empty file, because users would pay for it.
 
-**Time on the Mac, an estimate: about seven and three quarter hours, and a little over five without added visits.** The baseline's 512 short visits took about 1 hour and 40 minutes with reloads, so `main` takes about 3 hours and 30 minutes at Splash's speed in both engines. `depth` takes about 30 minutes, `start` about 40 with an assumed 20 seconds to load and stop an engine, and the six fidelity dumps about 25. A block takes about 25 minutes for each of its prompts and a few for its eight loads. The simulation needs two to three hours of them, most on `code` and `code-new`. With all four prompts at the limit the whole takes about 12 hours and a quarter. A slower LWIE adds its share.
+**Time on the Mac, an estimate: about eight and a quarter hours, and about five and a half without added visits.** The baseline's 512 short visits took about 1 hour and 40 minutes with reloads, so `main` takes about 3 hours and 30 minutes at Splash's speed in both engines. `depth` takes about 55 minutes, `start` about 40 with an assumed 20 seconds to load and stop an engine, and the six fidelity dumps about 25. A block takes about 25 minutes for each of its prompts and a few for its eight loads. The simulation needs two to three hours of them, most on `code` and `code-new`. With all four prompts at the limit the whole takes about 12 hours and three quarters. A slower LWIE adds its share.
 
 ## Checks before a series
 
@@ -69,7 +73,13 @@ PYTHONPATH=benchmarks python3 -B -m tools.versus uses expert-uses --plan benchma
   --program modules/apple-m5-pro/qwen4/compute/target/release/examples/expert_store --records RECORDS
 ```
 
-Stop every other engine and leave the machine idle. `SPLASH` is the folder of `serve.sh`, `OUT` a new folder outside the repository, and `prompts.json` the frozen prompts of the baseline.
+The baseline's prompts have 32,000 and 100,000 tokens. Add the other two lengths once, with Splash running, from the same source folders. The command changes no prompt that exists, and stops if the source is another one.
+
+```sh
+PYTHONPATH=benchmarks python3 -B -m tools.splash prompts prompts.json --keep BASELINE-PROMPTS.json --lengths 4000 129000 --source DIR [DIR ...]
+```
+
+Stop every other engine and leave the machine idle. `SPLASH` is the folder of `serve.sh`, `OUT` a new folder outside the repository, and `prompts.json` the prompts with the four lengths.
 
 ```sh
 ./scripts/build

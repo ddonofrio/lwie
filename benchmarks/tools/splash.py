@@ -6,6 +6,7 @@ marked too. Every visit is kept as one JSON line, a failed one included. macOS
 only: footprints come from proc_pid_rusage.
 
   prompts OUT --source DIR [DIR ...]      write the frozen prompts
+      --lengths N [N ...] --keep FILE     add lengths to the prompts of FILE
   run OUT --prompts FILE --process NAME   measure and append visits
       --base URL --pid PID                of an lwied, which has no /status
   summary FILE [FILE ...]                 medians, spread and run count
@@ -255,8 +256,13 @@ def write_prompts(args):
         body = {"model": model, "messages": [{"role": "user", "content": code[:cut] + TASK}]}
         return call("/v1/chat/completions/count_tokens", body)["input_tokens"]
 
-    prompts = dict(SHORT)
-    for target in (32_000, 100_000):
+    prompts = json.loads(Path(args.keep).read_text(encoding="utf-8")) if args.keep else dict(SHORT)
+    for name, prompt in prompts.items():
+        if prompt.endswith(TASK) and not code.startswith(prompt.removesuffix(TASK)):
+            raise SystemExit(f"{name} comes from another source, so the lengths would not hold the same text")
+    for target in args.lengths:
+        if f"code-{target // 1000}k" in prompts:
+            raise SystemExit(f"{args.keep} already has {target} tokens")
         low, high = 0, len(code)
         if count(high) < target:
             raise SystemExit(f"the source holds {count(high)} tokens, under {target}")
@@ -338,6 +344,8 @@ def main():
     one = commands.add_parser("prompts")
     one.add_argument("out")
     one.add_argument("--source", nargs="+", required=True)
+    one.add_argument("--lengths", type=int, nargs="+", default=[32_000, 100_000], help="input tokens of the long prompts, in thousands")
+    one.add_argument("--keep", help="frozen prompts that stay as they are")
     one.set_defaults(action=write_prompts)
     one = commands.add_parser("run")
     one.add_argument("out")

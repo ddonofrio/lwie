@@ -49,7 +49,7 @@ def session(rates, spread=1.0, visits=8):
 def deep(rates):
     return [
         versus_report.facts(visit(engine, f"depth-{engine}-{process}", "D", prompt, rate + process * (1 if engine == "splash" else -1), stage="depth"))
-        for engine, rate in rates.items() for process in range(3) for prompt in ("code-32k", "code-100k")
+        for engine, rate in rates.items() for process in range(3) for prompt in versus_report.LONG.values()
     ]
 
 
@@ -305,10 +305,11 @@ class Checks(unittest.TestCase):
         self.assertEqual(versus.slots_in("1 of 2 chunks hold 6,614 slots.\nresident 5637 slots"), {6614, 5637})
 
     def test_the_plan_alternates_and_has_the_visits_of_the_ticket(self):
-        for stage, wanted in (("main", 64), ("depth", 3)):
+        for stage, wanted in (("main", 64), ("depth", 8)):
             own = PLAN["stages"][stage]
             for engine in ("splash", "lwie"):
                 self.assertEqual(own["processes"].count(engine) * own["rounds"], wanted)
+        self.assertEqual(PLAN["stages"]["depth"]["cells"], ["G:code", *(f"D:{prompt}" for prompt in versus_report.LONG.values())])
         start = PLAN["stages"]["start"]["processes"]
         trios = [start[place:place + 3] for place in range(0, len(start), 3)]
         self.assertTrue(all(len(set(trio)) == 3 for trio in trios))

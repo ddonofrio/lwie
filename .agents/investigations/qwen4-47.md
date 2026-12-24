@@ -17,7 +17,7 @@
 | Inputs | The prompts of QWEN4-10, 1,024 output tokens, no seed |
 | Invariants | Fidelity at the mark of [QWEN4-11](qwen4-11.md) through the passes of the L visits and through the prompt pass. Footprint under 20.03 GB. Swap does not grow |
 | Falsifier | One prompt of series L whose 95% interval of the difference reaches zero or lies below it |
-| Measurement | [The protocol](../../benchmarks/qwen4-comparison.md): 64 visits for each prompt and engine in eight processes each, paired with neighbors, and up to 192 to a prompt of series L whose interval is too wide. Three visits for each long prompt |
+| Measurement | [The protocol](../../benchmarks/qwen4-comparison.md): 64 visits for each prompt and engine in eight processes each, paired with neighbors, and up to 192 to a prompt of series L whose interval is too wide. Eight visits for each long prompt, at 4,000, 32,000, 100,000 and 129,000 tokens |
 | Decision | All three goals pass: publish. One fails: publish nothing as a default, and report the prompt or rule and the split of a cycle in #54 |
 
 Expected precision, from the baseline: 64 visits show a difference of 2 to 3 tokens/s four times in five on `code`, `prose` and `prose-new`, and 8.5 on `code-new`. A smaller gain on `code-new` can therefore miss the acceptance although it exists. The plan therefore names the smallest lead that it has to show, 6 tokens/s on `code-new` and 4 on the others, and adds up to four blocks of 32 visits while the interval is too wide for that. Eight processes of eight visits replace four of sixteen, and each is paired with its neighbor of the other engine. In a simulation that draws visits from the baseline, with a drift between processes of 0.7 or 1.5 tokens/s and a trend of −0.5 for each process, 400 sessions for each case, this shows those leads in 95% to 100% of the sessions and tells equal engines apart in at most 2%. The pairs matter most with a trend: a lead of 3 on `prose` in eight processes is shown in 67% to 91% with them, and in 27% to 35% without. The peer review asked for the smallest lead and for the pairs, after its own simulation. The simulation was a throwaway script and is not kept. The rule of the report is stricter than the baseline's, because its interval has to satisfy two methods.
@@ -31,6 +31,7 @@ Expected precision, from the baseline: 64 visits show a difference of 2 to 3 tok
 
 - 2026-12-24 · Opened with the plan, the runner, the checks and the report, before any run.
 - 2026-12-24 · Added the stage `start` for a second figure of LWIE, with a file of expert uses that Splash has no counterpart for. The coordinating session decided that the figure without the file decides the acceptance, and that the file sees only the long sessions of issue #49.
+- 2026-12-25 · The stage `depth` got the lengths 4,000 and 129,000, and eight processes of each engine in place of three. Before, nothing between 49 and 32,000 tokens was compared, although LWIE changes its attention at 2,051, and nothing reached the full context, where the memory ceiling is tested.
 
 ## Next step
 
