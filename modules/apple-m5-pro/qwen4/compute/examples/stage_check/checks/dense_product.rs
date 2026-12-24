@@ -93,8 +93,7 @@ impl Products {
             let choice = Choice::new(shape, class);
             let choice = match self.kind {
                 Kind::Registers => choice.in_registers(),
-                // A shape whose best choice needs more parts takes this one.
-                Kind::Matrix => Choice { matrix: true, simds: 4, parts: 4, ..choice },
+                Kind::Matrix => Choice::units(4, 4),
                 _ => choice,
             };
             let kernel = match self.kernels.entry((choice, shape, class)) {

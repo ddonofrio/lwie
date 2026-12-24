@@ -210,10 +210,14 @@ mod device {
         let mut report = Report::default();
         for case in cases() {
             for rows in [1, 2, 3, 16] {
-                let choice = Choice::new(case.shape, row_class(rows)).in_registers();
-                let kernel = Kernel::new(&device, case.shape, choice, row_class(rows), false).unwrap();
-                let (expected, found) = run(&device, &kernel, choice, &case, rows);
-                report.compare(format!("{:?} {} {rows}", case.shape.format, case.shape.inputs), 1e-5, &expected, &found);
+                let best = Choice::new(case.shape, row_class(rows)).in_registers();
+                let every_load = (0..=3).map(|ahead| Choice::lanes(8, 4).ahead(ahead));
+                for choice in every_load.chain([best]).filter(|choice| choice.valid(case.shape) && choice.fits(row_class(rows))) {
+                    let kernel = Kernel::new(&device, case.shape, choice, row_class(rows), false).unwrap();
+                    let (expected, found) = run(&device, &kernel, choice, &case, rows);
+                    let name = format!("{:?} {} {rows} {}", case.shape.format, case.shape.inputs, choice.ahead);
+                    report.compare(name, 1e-5, &expected, &found);
+                }
             }
         }
         assert!(report.passed(), "{report}");
@@ -230,7 +234,7 @@ mod device {
         for case in cases() {
             for (rounded, direct) in [(false, false), (true, false), (true, true)] {
                 for rows in [3, 8, 11, 16] {
-                    let choice = Choice { matrix: true, simds: 4, parts: 4, rounded, direct, ..Choice::new(case.shape, 1) };
+                    let choice = Choice { rounded, direct, ..Choice::units(4, 4) };
                     let kernel = Kernel::new(&device, case.shape, choice, row_class(rows), false).unwrap();
                     let (expected, found) = run(&device, &kernel, choice, &case, rows);
                     let name = format!("{:?} {} {rows} {rounded} {direct}", case.shape.format, case.shape.inputs);
