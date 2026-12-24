@@ -189,13 +189,17 @@ fn plan(parts: Parts, reserve: Option<u64>, slots: Option<u64>) -> Outcome<Plan>
     limits.image_reserve = reserve.unwrap_or(limits.image_reserve);
     let first = Plan::new(limits, parts)?;
     let Some(slots) = slots else { return Ok(first) };
-    let own = first.slots(CONTEXT);
-    limits.image_reserve = if slots <= own {
-        limits.image_reserve + (own - slots) * EXPERT_BYTES
-    } else {
-        limits.image_reserve.checked_sub((slots - own) * EXPERT_BYTES).ok_or("The memory ceiling does not hold these slots")?
-    };
-    let found = Plan::new(limits, parts)?;
+    let mut found = first;
+    // The plan can stop at fewer slots than there is room for, so one move is not always enough.
+    for _ in 0..2 {
+        let own = found.slots(CONTEXT);
+        limits.image_reserve = if slots <= own {
+            limits.image_reserve + (own - slots) * EXPERT_BYTES
+        } else {
+            limits.image_reserve.checked_sub((slots - own) * EXPERT_BYTES).ok_or("The memory ceiling does not hold these slots")?
+        };
+        found = Plan::new(limits, parts)?;
+    }
     if found.slots(CONTEXT) != slots {
         return Err(format!("The plan gives {} slots in place of {slots}", found.slots(CONTEXT)).into());
     }
