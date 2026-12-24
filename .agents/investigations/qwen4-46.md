@@ -15,11 +15,11 @@
 | Prediction | The first token of a second turn takes the time of a prompt with the new tokens only, whatever the shared part is. At contexts under about 24,000 tokens three copies take no slot, because the plan has room beyond the 8,866 slots at which the store stops. Past that they take 116 to 117 slots, and the rate changes by less than the noise |
 | Limit of the gain | The time of the shared tokens in a whole prompt |
 | Control | The same second turn after an unrelated request, which reads it whole, and replies with `prefix_snapshots` at 0 |
-| Inputs | The prompt of 32,000 tokens of [issue #42](https://github.com/ddonofrio/lwie/issues/42) and its first part of about 8,000 tokens, and the short prompts of that issue |
+| Inputs | The prompt of 32,000 tokens of [issue #42](https://github.com/ddonofrio/lwie/issues/42) and its first part of about 8,000 tokens. Its short prompts make no copy |
 | Invariants | A request with a seed gives the reply of a fresh process. The footprint stays under 20.03 GB and swap does not grow |
 | Falsifier | Generation with three copies is slower than without by more than the spread of the visits, or a resumed prompt changes a bit of a whole one |
-| Measurement | Host time to the first token of the second turn, `cached_tokens`, rate of replies of 1,024 tokens in the order 3, 0, 0, 3 copies, slots, footprint and swap |
-| Decision | Copies stay on by default if generation does not lose measurably. If it does, a copy is allocated later, when a second prompt first needs it, and the runs repeat |
+| Measurement | Host time to the first token of the second turn, `cached_tokens`, rate of replies of 1,024 tokens with 3, 2, 1, 0, 0, 1, 2 and 3 copies, slots, footprint and swap. The time of a copy and of a return, against the time of the tokens that it saves, sets the distance between copies |
+| Decision | The default number is the largest that costs generation nothing measurable, weighed against what each copy saves a second turn. If one copy already costs, a copy is allocated later, when a second prompt first needs it, and the runs repeat |
 
 ## Evidence
 

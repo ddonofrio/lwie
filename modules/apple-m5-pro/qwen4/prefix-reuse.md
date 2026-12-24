@@ -32,7 +32,7 @@ Copies go to the end of the prompt, the end of the last user query and the end o
 
 A reply with a seed repeats on a fresh engine, so its prompt has to leave the same bits. A verify pass rounds differently from the prompt pass, and the text of a reply was read by verify passes. A request with a seed therefore starts only from copies that prompt passes alone led to. It also needs the draft's window as its own prompt would leave it: if a longer text has written over rows that the prompt would read, an earlier copy serves, or none.
 
-The prompt pass gives a row the same bits wherever the chunk around it starts. [The test](compute/tests/prefix.rs) compares keys, values, index keys, the recurrent state and the scores of two steps with a whole prompt, bit for bit, for parts of 0 to 138 rows after a copy.
+The prompt pass gives a row the same bits wherever the chunk around it starts. [The test](compute/tests/prefix.rs) compares keys, values, index keys, the recurrent state and the scores of two steps with a whole prompt, bit for bit, for parts of 0 to 138 rows after a copy and for last chunks of one and two rows. [Another](compute/tests/draft_run.rs) shows that the guesses of the draft do not depend on the groups in which its rows arrive.
 
 ## Memory
 
@@ -42,4 +42,4 @@ A session keeps the memory of its text between requests. A prompt that starts an
 
 ## What a caller sees
 
-The result has `cached_tokens`. `session_ms` covers what comes before the first new token is read: the session, the return to a copy and the room of new copies. An error or a lost pass drops the session, and the next request starts from nothing. As on Qwen3.5, when several clients share one daemon, the count and the latency reveal how much of a prompt matched the previous request, whoever sent it.
+The result has `cached_tokens`. `session_ms` covers what comes before the first new token is read: the session, the return to a copy and the room of new copies. A request at temperature 0 without a seed can go on from what verify passes left, so where two tokens are almost equal it can choose another one than a whole prompt would. An error or a lost pass drops the session, and the next request starts from nothing. As on Qwen3.5, when several clients share one daemon, the count and the latency reveal how much of a prompt matched the previous request, whoever sent it.

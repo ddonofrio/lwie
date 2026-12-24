@@ -3,7 +3,8 @@
 //! token of a second turn that goes on from the first one, of one whose first reply was
 //! edited, and of the same turn read from its start.
 //! `turns MODEL.gguf PROMPTS.json CELLS ROUNDS generate [SETTINGS.json]` compares the
-//! rate of replies with and without copies of the state, in the order 3, 0, 0, 3.
+//! rate of replies with 0 to 3 copies of the state, forth and back. Its prompts are long,
+//! because one of fewer than 256 tokens makes no copy.
 //!
 //! PROMPTS.json is an object of texts by name. CELLS is a list of names with commas.
 //! `NAME:COUNT` takes the first COUNT characters of a text. Both print JSON lines.
@@ -84,6 +85,21 @@ fn turns(engine: &mut Engine, cells: &[(String, String)], rounds: usize) -> Resu
     Ok(())
 }
 
+/// The text as instructions, a query and the result of a call, so that a prompt has all
+/// three places for a copy.
+fn parts(text: &str) -> [Value; 4] {
+    let characters: Vec<_> = text.chars().collect();
+    let part = |range: std::ops::Range<usize>| characters[range].iter().collect::<String>();
+    let third = characters.len() / 3;
+    let call = json!({"id":"1","type":"function","function":{"name":"read","arguments":"{}"}});
+    [
+        json!({"role":"system","content":part(0..third)}),
+        user(&part(third..2 * third)),
+        json!({"role":"assistant","content":"","tool_calls":[call]}),
+        json!({"role":"tool","tool_call_id":"1","content":part(2 * third..characters.len())}),
+    ]
+}
+
 fn generate(
     engine: &mut Engine,
     cells: &[(String, String)],
@@ -91,9 +107,9 @@ fn generate(
     copies: u64,
 ) -> Result<()> {
     for (name, text) in cells {
-        // Both arms read the whole prompt, so the store has the same past.
+        // Every arm reads the whole prompt, so the store has the same past.
         ask(engine, &[user(OTHER)], 8)?;
-        let reply = ask(engine, &[user(text)], LONG)?;
+        let reply = ask(engine, &parts(text), LONG)?;
         print(reply.line, name, round, json!(copies));
     }
     Ok(())
@@ -138,7 +154,7 @@ fn main() -> Result<()> {
         }
         "generate" => {
             for round in 0..rounds {
-                for copies in [3, 0, 0, 3] {
+                for copies in [3, 2, 1, 0, 0, 1, 2, 3] {
                     // One model at a time fits in memory.
                     engine.eject();
                     settings["prefix_snapshots"] = json!(copies);

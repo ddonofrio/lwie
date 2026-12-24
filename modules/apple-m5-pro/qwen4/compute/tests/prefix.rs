@@ -125,6 +125,14 @@ fn a_resumed_prompt_of_many_rows_leaves_what_the_whole_prompt_leaves() {
     resumes(&[(0, 138), (3, 70), (4, 18), (3, 0)]);
 }
 
+/// The whole prompt has its last chunk of one and two rows, which other kernels could
+/// take, and the resumed one reads those rows in a longer chunk. In the last two
+/// cases the resumed prompt has the short chunk.
+#[test]
+fn a_short_last_chunk_leaves_what_a_long_one_leaves() {
+    resumes(&[(1, 9), (1, 10), (0, 5), (0, 6), (2, 65), (2, 66)]);
+}
+
 #[test]
 fn copies_change_nothing_and_have_their_places() {
     let Some(device) = device() else { return };

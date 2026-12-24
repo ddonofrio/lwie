@@ -214,6 +214,33 @@ fn the_window_does_not_depend_on_how_its_rows_arrive() {
     }
 }
 
+/// A resumed prompt gives the rows after its copy in other groups than a whole one, and
+/// a request with a seed needs the same guesses from both.
+#[test]
+fn the_groups_of_the_rows_change_no_bit() {
+    let Some(setup) = setup() else { return };
+    let run = |cuts: &[usize]| {
+        let mut draft = setup.load(Tuning::default());
+        for (&first, &known) in cuts.iter().zip(&cuts[1..]) {
+            let rows: Vec<_> = (first as u32..known as u32).collect();
+            // SAFETY: each command has ended before the next request.
+            unsafe { draft.prepare(&Request { token: 77, known, rows: &rows, temperature: 0.8, cut: 0.9 }).unwrap() };
+            let mut command = setup.device.command().unwrap();
+            draft.encode(&mut command, &setup.captures, rows.len(), Vocabulary::Narrow);
+            command.commit().wait().unwrap();
+        }
+        // SAFETY: the last command has ended.
+        let found = unsafe { draft.guesses() };
+        let bits = |values: &[f32]| values.iter().map(|value| value.to_bits()).collect::<Vec<_>>();
+        (found.ids, bits(found.scores.as_flattened()), bits(&found.table), bits(&found.odds))
+    };
+    let whole = run(&[0, 64, 128, ROWS]);
+    // Copies after 60 and 124 tokens, and rows one and two at a time.
+    for cuts in [&[0, 60, 124, ROWS][..], &[0, 60, 61, 63, 127, ROWS], &[0, 64, 124, 148, 149, ROWS]] {
+        assert!(run(cuts) == whole, "{cuts:?}");
+    }
+}
+
 /// A text that goes back and takes another way guesses from the rows that are left:
 /// as a window that never had the others.
 #[test]

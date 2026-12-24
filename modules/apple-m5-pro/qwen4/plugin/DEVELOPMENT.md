@@ -39,11 +39,11 @@ The lines hold the experts that the traffic in between had to read. A run in whi
 
 ## Time a second turn
 
-[The program](../../../../sdk/examples/turns.rs) takes the frozen prompts of issue #42. `turn` prints the time to the first token of a second turn that goes on, of one with an edited reply, and of the same turn read whole. `generate` compares the rate of replies with three copies of the state and with none. `NAME:COUNT` takes the first characters of a text.
+[The program](../../../../sdk/examples/turns.rs) takes the frozen prompts of issue #42. `turn` prints the time to the first token of a second turn that goes on, of one with an edited reply, and of the same turn read whole. `generate` compares the rate of replies with 0 to 3 copies of the state, on prompts with instructions, a query and the result of a call, so that each has its place. `NAME:COUNT` takes the first characters of a text.
 
 ```sh
 cargo run --release --locked -p lwie --example turns -- MODEL prompts.json code-32k:32000,code-32k 3 turn > turns.jsonl
-cargo run --release --locked -p lwie --example turns -- MODEL prompts.json code,prose,code-32k 2 generate > copies.jsonl
+cargo run --release --locked -p lwie --example turns -- MODEL prompts.json code-32k 2 generate > copies.jsonl
 ```
 
 The first reply is sent back without its reasoning field, so its text also shows whether the template gives back the tokens that the model wrote: `cached_tokens` then counts nearly the whole first turn.
