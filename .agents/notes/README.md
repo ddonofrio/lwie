@@ -115,3 +115,4 @@ Add the note and its index entry with the change. Preserve previous decisions an
 - [Run one token of Qwen4 through the whole model](2026-12-24-qwen4-plain-step.md)
 - [Build the prompt pass of Qwen4](2026-12-24-qwen4-prompt-pass.md)
 - [Choose 512 blocks of tokens in long Qwen4 contexts](2026-12-24-qwen4-block-choice.md)
+- [Check each pull request once and cancel its older runs](2026-12-24-ci-single-run.md)
