@@ -13,7 +13,7 @@ use crate::metal::{Command, Device, Times, View};
 use crate::ngram::kernels::{Kernels as NgramKernels, State as NgramState, Tensors as NgramTensors};
 use crate::model::Model;
 use crate::ngram::store::{Reads, RowStore, Window, TOKEN_BYTES};
-use crate::output::{Candidate, Head, Selection};
+use crate::output::{Candidate, Head, Selection, MOST_KEPT};
 use crate::qwen4::{bind, Mixer, Trunk, NGRAM_BLOCK, WIDTH};
 use crate::recurrent::{self, Memory, Recurrent, Step, Tape};
 use crate::reference::DRAFT_BLOCKS;
@@ -540,6 +540,15 @@ impl Engine {
         &self.device
     }
 
+    /// Changes how many of the best tokens the next passes give, from 1 to `MOST_KEPT`.
+    pub fn set_keep(&mut self, keep: usize) -> io::Result<()> {
+        if !(1..=MOST_KEPT).contains(&keep) {
+            return Err(invalid(format!("A pass gives 1 to {MOST_KEPT} tokens, not {keep}")));
+        }
+        self.settings.keep = keep;
+        Ok(())
+    }
+
     pub fn slots(&self) -> usize {
         self.store.slots()
     }
@@ -719,7 +728,7 @@ impl Kernels {
                 queries: rows(OUTPUT_WIDTH * FLOAT)?,
                 gated: rows(OUTPUT_WIDTH * FLOAT)?,
                 scratch: Scratch::new(device)?,
-                best: rows(Selection::bytes(settings.keep, 1))?,
+                best: rows(Selection::bytes(MOST_KEPT, 1))?,
             },
         })
     }
