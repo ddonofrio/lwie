@@ -47,6 +47,20 @@
 #ifndef SYSTEM
 #define SYSTEM 0
 #endif
+// signals.metal defines it, and comes first. The columns that a step adds into the
+// streams are then counted for a mix that starts beside it.
+#ifndef SIGNALS
+#define SIGNALS 0
+#define COHERENT
+#endif
+#if SIGNALS && !JOINED
+#error "Only a joined step counts its outputs"
+#endif
+#if SIGNALS
+#define DOWN_PASS_BUFFER 12
+#else
+#define DOWN_PASS_BUFFER 11
+#endif
 
 #if SYSTEM
 // The headers of the matrix units turn the qualifier below off again.
@@ -566,7 +580,7 @@ inline void stored_down(device const uchar *down, HiddenRows source, OutputRows 
 // Adds an output of every row into its streams, each expert times its weight:
 // the best one first and the shared one last.
 inline void add_outputs(device const Step *step, device coherent(device) const float *outputs, device const float *stream_weights,
-                        device float *streams, uint rows, uint column) {
+                        device COHERENT float *streams, uint rows, uint column) {
     for (uint r = 0; r < rows; ++r) {
         float sum = 0.0f;
 #pragma unroll
@@ -640,12 +654,15 @@ kernel void lwie_expert_step_out(
     device coherent(device) float *outputs [[buffer(3)]],
     device Step *step [[buffer(4)]],
     device const float *stream_weights [[buffer(5)]],
-    device float *streams [[buffer(6)]],
+    device COHERENT float *streams [[buffer(6)]],
     device uint *table [[buffer(7)]],
     FromHost arrivals [[buffer(8)]],
     device const uchar *staging [[buffer(9)]],
     HostWords freed [[buffer(10)]],
-    constant Pass &pass [[buffer(11)]],
+#if SIGNALS
+    device atomic_uint *counts [[buffer(11)]],
+#endif
+    constant Pass &pass [[buffer(DOWN_PASS_BUFFER)]],
     uint group [[threadgroup_position_in_grid]],
     uint simd [[simdgroup_index_in_threadgroup]],
     uint lane [[thread_index_in_simdgroup]]) {
@@ -686,8 +703,12 @@ kernel void lwie_expert_step_out(
 #if JOINED
     threadgroup uint before;
     const uint thread_index = simd * 32 + lane;
-    if (ends(step->summed[part], step->tiles, thread_index, before))
+    if (ends(step->summed[part], step->tiles, thread_index, before)) {
         add_outputs(step, outputs, stream_weights, streams, pass.rows, part * SIMDS * 32 + thread_index);
+#if SIGNALS
+        finish(counts[part * SIMDS * 32 / COUNTED], SIMDS * 32, thread_index);
+#endif
+    }
 #endif
 }
 #else
@@ -707,7 +728,10 @@ struct Chained {
     device coherent(device) float *outputs;
     device Step *step;
     device const float *stream_weights;
-    device float *streams;
+    device COHERENT float *streams;
+#if SIGNALS
+    device atomic_uint *counts;
+#endif
     FromHost arrivals;
     device const uchar *staging;
     HostWords freed;
@@ -765,8 +789,12 @@ struct Chained {
             if (thread_index == 0) leave_room(freed, step, *pass, tile.slot & ~WAITING);
         }
 #if JOINED
-        if (ends(step->summed[part], step->tiles, thread_index, before))
+        if (ends(step->summed[part], step->tiles, thread_index, before)) {
             add_outputs(step, outputs, stream_weights, streams, pass->rows, part * SIMDS * 32 + thread_index);
+#if SIGNALS
+            finish(counts[part * SIMDS * 32 / COUNTED], SIMDS * 32, thread_index);
+#endif
+        }
 #endif
     }
 };
@@ -830,6 +858,15 @@ inline void chained_down(Chained at, Tile tile, uint part, device atomic_uint *s
     at.down<Missing>(tile, part, memory.found, memory.down, memory.before);
 }
 
+#if SIGNALS
+#define CHAINED_COUNTS device atomic_uint *counts [[buffer(15)]],
+#define CHAINED_COUNT_VALUES counts,
+#define CHAINED_PASS_BUFFER 16
+#else
+#define CHAINED_COUNTS
+#define CHAINED_COUNT_VALUES
+#define CHAINED_PASS_BUFFER 15
+#endif
 #define CHAINED_ARGUMENTS                                       \
     device const LwieChunk *chunks [[buffer(0)]],               \
     device const uchar *shared_gate [[buffer(1)]],              \
@@ -841,18 +878,19 @@ inline void chained_down(Chained at, Tile tile, uint part, device atomic_uint *s
     constant half2 *pairs [[buffer(7)]],                        \
     device Step *step [[buffer(8)]],                            \
     device const float *stream_weights [[buffer(9)]],           \
-    device float *streams [[buffer(10)]],                       \
+    device COHERENT float *streams [[buffer(10)]],              \
     device uint *table [[buffer(11)]],                          \
     FromHost arrivals [[buffer(12)]],                           \
     device const uchar *staging [[buffer(13)]],                 \
     HostWords freed [[buffer(14)]],                             \
-    constant Pass &pass [[buffer(15)]],                         \
+    CHAINED_COUNTS                                              \
+    constant Pass &pass [[buffer(CHAINED_PASS_BUFFER)]],        \
     uint group [[threadgroup_position_in_grid]],                \
     uint simd [[simdgroup_index_in_threadgroup]],               \
     uint lane [[thread_index_in_simdgroup]]
 #define CHAINED_VALUES                                                                                                     \
     const Chained at{chunks, Dense{shared_gate, shared_up, shared_down}, input, hidden, outputs, step, stream_weights,      \
-                     streams, arrivals, staging, freed, &pass, simd, lane}
+                     streams, CHAINED_COUNT_VALUES arrivals, staging, freed, &pass, simd, lane}
 
 // The resident experts of a block, first the threadgroups of gate and up of every
 // tile and then those of down. The idea is Splash's.

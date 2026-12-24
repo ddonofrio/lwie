@@ -207,6 +207,7 @@ mod device {
     use crate::gguf::Tensor;
     use crate::metal::{Command, Device, Pipeline, View, HARDWARE};
     use crate::qwen4::STREAMS;
+    use crate::signals::{COUNTED, SOURCE as SIGNALS};
     use std::collections::{HashMap, HashSet};
     use std::io;
 
@@ -253,17 +254,25 @@ mod device {
         choice: Choice,
         rows: usize,
         add: bool,
+        counted: bool,
     }
 
     impl Kernel {
         /// For passes of up to `rows` rows. With `add`, the outputs go into the streams.
         pub fn new(device: &Device, shape: Shape, choice: Choice, rows: usize, add: bool) -> io::Result<Self> {
+            Self::compile(device, shape, choice, rows, add, false)
+        }
+
+        /// As `new`. With `counted`, the kernel counts its outputs in `signals::Signals`.
+        pub fn compile(device: &Device, shape: Shape, choice: Choice, rows: usize, add: bool, counted: bool) -> io::Result<Self> {
             if !choice.valid(shape) || !(1..=MOST_ROWS).contains(&rows) || !choice.fits(rows) {
                 return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("{choice:?} does not multiply {shape:?} by {rows} rows")));
             }
-            let library = device.library(SOURCE, &choice.macros(shape.format, rows, add))?;
+            assert!(!counted || COUNTED.is_multiple_of(choice.outputs()), "The outputs of a group of {choice:?} belong to several counts");
+            let source = if counted { &format!("{SIGNALS}{SOURCE}") } else { SOURCE };
+            let library = device.library(source, &choice.macros(shape.format, rows, add))?;
             let pipeline = library.pipeline("lwie_dense", choice.simds * 32)?;
-            Ok(Self { pipeline, choice, rows, add })
+            Ok(Self { pipeline, choice, rows, add, counted })
         }
 
         /// `output` takes `rows` rows of the outputs of `matrix`. A kernel that adds
@@ -274,6 +283,15 @@ mod device {
         pub fn encode(
             &self, command: &mut Command, shape: Shape, matrix: &View,
             input: Rows<'_>, output: Rows<'_>, weights: Option<&View>, rows: usize,
+        ) {
+            self.encode_counted(command, shape, matrix, input, output, weights, None, rows);
+        }
+
+        /// As `encode`. A kernel that counts takes the counts of its outputs.
+        #[allow(clippy::too_many_arguments)] // The operands of one product.
+        pub fn encode_counted(
+            &self, command: &mut Command, shape: Shape, matrix: &View,
+            input: Rows<'_>, output: Rows<'_>, weights: Option<&View>, counts: Option<&View>, rows: usize,
         ) {
             assert!(rows > 0 && rows <= self.rows && self.choice.valid(shape) && matrix.length() == shape.bytes());
             assert!(
@@ -291,11 +309,14 @@ mod device {
                 }
                 None => output.check(rows, shape.outputs, size_of::<f32>()),
             }
+            assert_eq!(self.counted, counts.is_some(), "Only a kernel that counts takes counts");
+            assert!(counts.is_none_or(|counts| shape.outputs.div_ceil(COUNTED) * size_of::<u32>() <= counts.length()));
             let constants = [shape.inputs, shape.outputs, rows, input.stride, output.stride].map(|value| value as u32);
+            // The place of the weights is never empty.
+            let views: Vec<_> = [matrix, input.view, output.view, weights.unwrap_or(output.view)].into_iter().chain(counts).collect();
             command.dispatch(
                 &self.pipeline,
-                // The place of the weights is never empty.
-                &[matrix, input.view, output.view, weights.unwrap_or(output.view)],
+                &views,
                 &constants,
                 shape.outputs.div_ceil(self.choice.outputs()),
             );
@@ -314,6 +335,15 @@ mod device {
         /// Compiles for matrices that `prepare` has arranged. `add` marks those
         /// whose outputs go into the streams.
         pub fn new(device: &Device, matrices: &[(Shape, bool)]) -> io::Result<Self> {
+            Self::compile(device, matrices, false)
+        }
+
+        /// As `new`, for products that count their outputs.
+        pub fn counted(device: &Device, matrices: &[(Shape, bool)]) -> io::Result<Self> {
+            Self::compile(device, matrices, true)
+        }
+
+        fn compile(device: &Device, matrices: &[(Shape, bool)], counted: bool) -> io::Result<Self> {
             let units = device.name() == HARDWARE;
             let mut wanted = HashSet::new();
             for &(shape, add) in matrices {
@@ -327,7 +357,7 @@ mod device {
                     let (choice, format, rows, add) = key;
                     // The inputs only bound the choice, which has fitted a shape above.
                     let shape = Shape { format, inputs: 64 * choice.parts.max(4), outputs: 32 };
-                    Kernel::new(device, shape, choice, rows, add).map(|kernel| (key, kernel))
+                    Kernel::compile(device, shape, choice, rows, add, counted).map(|kernel| (key, kernel))
                 })).collect();
                 compiling.into_iter().map(|one| one.join().expect("compilation does not panic")).collect::<io::Result<_>>()
             })?;
@@ -348,6 +378,24 @@ mod device {
         ) {
             let streams = Rows { view: streams, stride: shape.outputs };
             self.kernel(shape, rows, true).encode(command, shape, matrix, input, streams, Some(weights), rows);
+        }
+
+        /// `encode` of a set from `counted`.
+        #[allow(clippy::too_many_arguments)] // The operands of one product.
+        pub fn encode_counted(
+            &self, command: &mut Command, shape: Shape, matrix: &View, input: Rows<'_>, output: Rows<'_>, counts: &View, rows: usize,
+        ) {
+            self.kernel(shape, rows, false).encode_counted(command, shape, matrix, input, output, None, Some(counts), rows);
+        }
+
+        /// `encode_add` of a set from `counted`.
+        #[allow(clippy::too_many_arguments)] // The operands of one product.
+        pub fn encode_add_counted(
+            &self, command: &mut Command, shape: Shape, matrix: &View, input: Rows<'_>, streams: &View, weights: &View,
+            counts: &View, rows: usize,
+        ) {
+            let streams = Rows { view: streams, stride: shape.outputs };
+            self.kernel(shape, rows, true).encode_counted(command, shape, matrix, input, streams, Some(weights), Some(counts), rows);
         }
 
         fn kernel(&self, shape: Shape, rows: usize, add: bool) -> &Kernel {

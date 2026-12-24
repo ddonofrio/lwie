@@ -10,6 +10,7 @@ use crate::metal::{Buffer, Command, Device, Event, Library, Pipeline, Running, T
 use crate::qwen4::{Experts, EXPERT_WIDTH, STREAMS, WIDTH};
 use crate::routing::store::Load;
 use crate::routing::{BLOCKS, EXPERTS, USED};
+use crate::signals::{Count, SOURCE as SIGNALS};
 use std::io;
 use std::sync::atomic::Ordering;
 
@@ -81,13 +82,16 @@ pub struct Options {
     /// A copy of all slots, one after another, which the passes read in place of
     /// the store. For measurements without misses only.
     pub one_buffer: Option<View>,
+    /// Also compiles the passes that count what they add into the streams, for a
+    /// mix that starts beside them.
+    pub counted: bool,
 }
 
 impl Default for Options {
     fn default() -> Self {
         Self {
             mechanism: None, joined: true, scratches: 1, loses_at: None, guesses: Guesses::Off, conversion: Conversion::Later,
-            chaining: Chaining::Resident, one_buffer: None,
+            chaining: Chaining::Resident, one_buffer: None, counted: false,
         }
     }
 }
@@ -133,6 +137,9 @@ pub struct Operands<'a> {
     pub stream_weights: &'a View,
     /// Four streams of 2,048 values for each row. The step adds to them.
     pub streams: &'a View,
+    /// Counts the columns that are added, so that no barrier has to follow. It
+    /// needs `Options::counted`.
+    pub counts: Option<&'a Count>,
 }
 
 /// What the replacement of experts knows of a pass, and its size.
@@ -196,10 +203,16 @@ struct Chained {
     missing: Pipeline,
 }
 
-struct Kernels {
-    route: Vec<Pipeline>,
+/// The passes for one row and for more, and the chained ones for any rows.
+struct Products {
     passes: [Passes; 2],
     chained: Option<Chained>,
+}
+
+struct Kernels {
+    route: Vec<Pipeline>,
+    products: Products,
+    counted: Option<Products>,
     /// The kernels of their own when the step is not joined.
     apart: Option<(Pipeline, Pipeline)>,
 }
@@ -277,7 +290,7 @@ pub struct ExpertStep {
 }
 
 /// `chained` gives the library of the chained kernels, for any number of rows.
-fn compile(device: &Device, system: bool, options: &Options, rows: usize, chained: bool) -> io::Result<Library> {
+fn compile(device: &Device, system: bool, options: &Options, rows: usize, chained: bool, counted: bool) -> io::Result<Library> {
     // Other chips lack the matrix units, and registers then do every product.
     let units = device.name() == HARDWARE;
     let macros = [
@@ -302,7 +315,33 @@ fn compile(device: &Device, system: bool, options: &Options, rows: usize, chaine
         ("MATRIX_FROM", if units { 3 } else { 9 }),
         ("NIBBLE_FROM", if chained { 1 } else if !units { 9 } else if rows == 1 { 2 } else { 1 }),
     ];
-    device.library(&format!("{SLOTS_SOURCE}{PASS_SOURCE}{SOURCE}"), &macros)
+    let signals = if counted { SIGNALS } else { "" };
+    device.library(&format!("{signals}{SLOTS_SOURCE}{PASS_SOURCE}{SOURCE}"), &macros)
+}
+
+impl Products {
+    fn new([one, more]: [&Library; 2], chained: Option<&Library>) -> io::Result<Self> {
+        let passes = |library: &Library| io::Result::Ok(Passes {
+            gate_up: library.pipeline("lwie_expert_step_in", THREADS)?,
+            down: library.pipeline("lwie_expert_step_out", THREADS)?,
+        });
+        let chained = chained.map(|library| io::Result::Ok(Chained {
+            resident: library.pipeline("lwie_expert_step_resident", CHAINED_THREADS)?,
+            missing: library.pipeline("lwie_expert_step_missing", CHAINED_THREADS)?,
+        })).transpose()?;
+        Ok(Self { passes: [passes(one)?, passes(more)?], chained })
+    }
+
+    fn counted(device: &Device, system: bool, options: &Options) -> io::Result<Self> {
+        let chains = options.chaining != Chaining::Never;
+        std::thread::scope(|scope| {
+            let build = |rows, chained| scope.spawn(move || compile(device, system, options, rows, chained, true));
+            let (one, more, chained) = (build(CLASSES[0], false), build(CLASSES[1], false), chains.then(|| build(MOST_ROWS, true)));
+            let [one, more] = [one, more].map(|one| one.join().expect("compilation does not panic"));
+            let chained = chained.map(|one| one.join().expect("compilation does not panic")).transpose()?;
+            Self::new([&one?, &more?], chained.as_ref())
+        })
+    }
 }
 
 impl Kernels {
@@ -310,26 +349,20 @@ impl Kernels {
     fn new(device: &Device, system: bool, options: &Options) -> io::Result<(Self, Library)> {
         let (libraries, chained) = std::thread::scope(|scope| {
             let chained = (options.chaining != Chaining::Never)
-                .then(|| scope.spawn(move || compile(device, system, options, MOST_ROWS, true)));
-            let libraries = CLASSES.map(|rows| scope.spawn(move || compile(device, system, options, rows, false)))
+                .then(|| scope.spawn(move || compile(device, system, options, MOST_ROWS, true, false)));
+            let libraries = CLASSES.map(|rows| scope.spawn(move || compile(device, system, options, rows, false, false)))
                 .into_iter().map(|one| one.join().expect("compilation does not panic")).collect::<io::Result<Vec<_>>>();
             io::Result::Ok((libraries?, chained.map(|one| one.join().expect("compilation does not panic")).transpose()?))
         })?;
-        let chained = chained.map(|library| io::Result::Ok(Chained {
-            resident: library.pipeline("lwie_expert_step_resident", CHAINED_THREADS)?,
-            missing: library.pipeline("lwie_expert_step_missing", CHAINED_THREADS)?,
-        })).transpose()?;
+        let products = Products::new([&libraries[0], &libraries[1]], chained.as_ref())?;
+        let counted = options.counted.then(|| Products::counted(device, system, options)).transpose()?;
         let route = libraries.iter().map(|library| library.pipeline("lwie_expert_route", THREADS)).collect::<io::Result<_>>()?;
-        let passes = |library: &Library| io::Result::Ok(Passes {
-            gate_up: library.pipeline("lwie_expert_step_in", THREADS)?,
-            down: library.pipeline("lwie_expert_step_out", THREADS)?,
-        });
         let apart = if options.joined {
             None
         } else {
             Some((libraries[0].pipeline("lwie_expert_choose", THREADS)?, libraries[0].pipeline("lwie_expert_sum", THREADS)?))
         };
-        let kernels = Self { route, passes: [passes(&libraries[0])?, passes(&libraries[1])?], chained, apart };
+        let kernels = Self { route, products, counted, apart };
         Ok((kernels, libraries.into_iter().next().expect("there are five")))
     }
 
@@ -339,6 +372,12 @@ impl Kernels {
         probe::host_writes_reach_a_running_kernel(device, &library, POLLS)?;
         Ok(kernels)
     }
+}
+
+/// The counts come last, in the kernels that count.
+fn with_counts<'a>(mut views: Vec<&'a View>, counts: Option<&'a View>) -> Vec<&'a View> {
+    views.extend(counts);
+    views
 }
 
 /// The two code values of each byte of IQ4_XS, in FP16.
@@ -467,12 +506,18 @@ impl ExpertStep {
 
     fn encode_products(&self, command: &mut Command, store: &Slots, at: At<'_>, tiles: Tiles) {
         let scratch = self.scratch(at.scratch);
-        let passes = &self.kernels.passes[usize::from(at.rows > 1)];
+        let kernels = match at.operands.counts {
+            Some(_) => self.kernels.counted.as_ref().expect("the options ask for kernels that count"),
+            None => &self.kernels.products,
+        };
+        let passes = &kernels.passes[usize::from(at.rows > 1)];
         let constants = at.constants(self.loses_at, tiles);
         let step = scratch.step.whole();
         let experts = &self.one_buffer.clone().unwrap_or_else(|| store.chunks());
         let groups = |tiles, product| step.part(Step::groups(tiles, product), 12).expect("the step has every size");
-        if let Some(chained) = &self.kernels.chained {
+        let counts = at.operands.counts.map(Count::view);
+        let chain = |command: &mut Command| {
+            let Some(chained) = &kernels.chained else { return };
             // The two dispatches run beside each other, and beside the next one: the
             // route gives a block either these or the two passes below.
             for (own, pipeline) in [(Tiles::Resident, &chained.resident), (Tiles::Missing, &chained.missing)] {
@@ -482,17 +527,23 @@ impl ExpertStep {
                 }
                 command.dispatch_indirect(
                     pipeline,
-                    &[
+                    &with_counts(vec![
                         experts, &at.matrices.shared_gate, &at.matrices.shared_up, &at.matrices.shared_down, &scratch.rounded.whole(),
                         &scratch.hidden.whole(), &scratch.outputs.whole(), &self.pairs.whole(), &step, at.operands.stream_weights,
                         at.operands.streams, &store.table(), &self.arrivals.whole(), &store.staging(), &self.freed.whole(),
-                    ],
+                    ], counts),
                     &at.constants(self.loses_at, own), &groups(own, Product::Chained),
                 );
             }
-            if self.chaining == Chaining::Always {
-                return;
-            }
+        };
+        // What follows a counted step starts beside its last dispatches. So the
+        // chained one then goes after the barrier below, not before.
+        let last = at.operands.counts.is_some();
+        if !last || self.chaining == Chaining::Always {
+            chain(command);
+        }
+        if self.chaining == Chaining::Always {
+            return;
         }
         command.dispatch_indirect(
             &passes.gate_up,
@@ -503,13 +554,16 @@ impl ExpertStep {
             &constants, &groups(tiles, Product::GateUp),
         );
         command.barrier();
+        if last {
+            chain(command);
+        }
         command.dispatch_indirect(
             &passes.down,
-            &[
+            &with_counts(vec![
                 experts, &at.matrices.shared_down, &scratch.hidden.whole(), &scratch.outputs.whole(), &step,
                 at.operands.stream_weights, at.operands.streams, &store.table(), &self.arrivals.whole(), &store.staging(),
                 &self.freed.whole(),
-            ],
+            ], counts),
             &constants, &groups(tiles, Product::Down),
         );
     }
@@ -548,6 +602,9 @@ impl ExpertStep {
         let ticket = self.ticket;
         chain.steps.push((block, ticket));
         let at = At { block, scratch: block, ticket, rows, matrices, operands };
+        if let Some(counts) = operands.counts {
+            counts.expect(ROW);
+        }
         self.encode_route(&mut chain.command, store, at);
         if chain.mechanism == Mechanism::Spin {
             chain.command.barrier();
@@ -575,6 +632,9 @@ impl ExpertStep {
     /// missed nothing. For measurements.
     pub fn encode_again(&self, chain: &mut Chain, store: &Slots, block: usize, matrices: &Matrices, operands: Operands<'_>) {
         let at = At { block, scratch: block, ticket: 0, rows: chain.pass.rows, matrices, operands };
+        if let Some(counts) = operands.counts {
+            counts.expect(ROW);
+        }
         self.encode_products(&mut chain.command, store, at, Tiles::All);
         self.encode_sum(&mut chain.command, at);
     }

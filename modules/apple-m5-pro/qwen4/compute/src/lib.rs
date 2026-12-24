@@ -10,6 +10,7 @@ pub mod decode;
 pub mod dense;
 pub mod dense_product;
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+pub mod early_mix;
 pub mod embedding;
 pub mod engine;
 pub mod expert;
@@ -29,4 +30,5 @@ pub mod qwen4;
 pub mod recurrent;
 pub mod reference;
 pub mod routing;
+pub mod signals;
 pub mod stream_mix;

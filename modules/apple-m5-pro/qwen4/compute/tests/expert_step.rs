@@ -116,7 +116,7 @@ impl Bench<'_> {
                 let input = self.device.buffer_of(&case.inputs[index])?.whole();
                 let stream_weights = self.device.buffer_of(&[1.0_f32, 0.5, 0.0, -2.0].repeat(case.rows))?.whole();
                 let output = self.device.buffer(case.rows * 4 * WIDTH * 4)?.whole();
-                let operands = Operands { input: &input, stream_weights: &stream_weights, streams: &output };
+                let operands = Operands { input: &input, stream_weights: &stream_weights, streams: &output, counts: None };
                 if route {
                     step.encode(&mut chain, store, block, &self.matrices[index], operands)?;
                 } else {

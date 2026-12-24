@@ -24,6 +24,8 @@ using namespace metal;
 //            threadgroup memory
 //   ADD      1 adds each output into the four streams of its row, times the
 //            weight of the stream, 0 stores it
+//   SIGNALS  1 counts the finished outputs for a dispatch that starts beside this
+//            one. signals.metal defines it and comes first
 #ifndef FORMAT
 #define FORMAT 2
 #endif
@@ -56,6 +58,15 @@ using namespace metal;
 #endif
 #ifndef ADD
 #define ADD 0
+#endif
+#ifndef SIGNALS
+#define SIGNALS 0
+#define COHERENT
+#endif
+#if SIGNALS
+#define SHAPE_BUFFER 5
+#else
+#define SHAPE_BUFFER 4
 #endif
 
 #define FLOATS (FORMAT <= 1)
@@ -266,7 +277,7 @@ inline float4 row_values(threadgroup const float4 *row, uint w) { return row[w];
 
 inline float across(float4 v) { return v.x + v.y + v.z + v.w; }
 
-inline void store(device float *output, device const float *weights, constant Shape &shape, uint row, uint column, float sum) {
+inline void store(device COHERENT float *output, device const float *weights, constant Shape &shape, uint row, uint column, float sum) {
     if (row >= shape.rows || column >= shape.outputs) return;
 #if ADD
 #pragma unroll
@@ -280,7 +291,7 @@ inline void store(device float *output, device const float *weights, constant Sh
 // What a part of the inputs adds to each output of the group.
 typedef float Partial[ROWS][OUTPUTS];
 
-inline void fold(threadgroup const Partial *partial, device float *output, device const float *weights,
+inline void fold(threadgroup const Partial *partial, device COHERENT float *output, device const float *weights,
                  constant Shape &shape, uint group, uint thread_index) {
     threadgroup_barrier(mem_flags::mem_threadgroup);
     for (uint i = thread_index; i < shape.rows * OUTPUTS; i += THREADS) {
@@ -291,6 +302,14 @@ inline void fold(threadgroup const Partial *partial, device float *output, devic
         store(output, weights, shape, row, group * OUTPUTS + column, sum);
     }
 }
+
+#if SIGNALS
+// The host checks that the outputs of a group share a count.
+inline void count_outputs(device atomic_uint *counts, constant Shape &shape, uint group, uint thread_index) {
+    const uint first = group * OUTPUTS;
+    finish(counts[first / COUNTED], min(OUTPUTS, shape.outputs - first), thread_index);
+}
+#endif
 
 struct Span {
     uint first, last, step;
@@ -326,9 +345,12 @@ inline void sum_rows(device const Value *input, constant Shape &shape, threadgro
 
 kernel void lwie_dense(device const uchar *matrix [[buffer(0)]],
                        device const Value *input [[buffer(1)]],
-                       device float *output [[buffer(2)]],
+                       device COHERENT float *output [[buffer(2)]],
                        device const float *weights [[buffer(3)]],
-                       constant Shape &shape [[buffer(4)]],
+#if SIGNALS
+                       device atomic_uint *counts [[buffer(4)]],
+#endif
+                       constant Shape &shape [[buffer(SHAPE_BUFFER)]],
                        uint group [[threadgroup_position_in_grid]],
                        uint thread_index [[thread_index_in_threadgroup]]) {
 #if PARTS > 1
@@ -408,6 +430,9 @@ kernel void lwie_dense(device const uchar *matrix [[buffer(0)]],
 #pragma unroll
     for (uint r = 0; r < ROWS; ++r) store(output, weights, shape, r, column, total[r]);
 #endif
+#if SIGNALS
+    count_outputs(counts, shape, group, thread_index);
+#endif
 }
 
 #else
@@ -439,9 +464,12 @@ constant constexpr auto MATMUL =
 
 kernel void lwie_dense(device const uchar *matrix [[buffer(0)]],
                        device const Value *input [[buffer(1)]],
-                       device float *output [[buffer(2)]],
+                       device COHERENT float *output [[buffer(2)]],
                        device const float *weights [[buffer(3)]],
-                       constant Shape &shape [[buffer(4)]],
+#if SIGNALS
+                       device atomic_uint *counts [[buffer(4)]],
+#endif
+                       constant Shape &shape [[buffer(SHAPE_BUFFER)]],
                        uint group [[threadgroup_position_in_grid]],
                        uint simd [[simdgroup_index_in_threadgroup]],
                        uint lane [[thread_index_in_simdgroup]]) {
@@ -518,6 +546,9 @@ kernel void lwie_dense(device const uchar *matrix [[buffer(0)]],
     }
 #if PARTS > 1
     fold(partial, output, weights, shape, group, simd * 32 + lane);
+#endif
+#if SIGNALS
+    count_outputs(counts, shape, group, simd * 32 + lane);
 #endif
 }
 #endif

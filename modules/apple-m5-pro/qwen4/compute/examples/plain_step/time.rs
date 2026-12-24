@@ -121,7 +121,7 @@ fn cases(texts: &[Vec<u32>], line: usize, arguments: &[String]) -> Result<Cases,
 /// them, after every step that missed no expert.
 pub fn waits(engine: &mut Engine, texts: &[Vec<u32>], arguments: &[String]) -> Result<(), Box<dyn Error>> {
     let Cases { steps, repeated: text, .. } = cases(texts, number(arguments, "--line", 0)?, arguments)?;
-    let whole = Replay { waits: true, passes: true, rest: true };
+    let whole = Replay { waits: true, without: None, passes: true, rest: true };
     let arms = [
         ("whole", whole),
         ("again", whole),

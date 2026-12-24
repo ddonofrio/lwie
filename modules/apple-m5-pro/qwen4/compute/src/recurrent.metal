@@ -17,11 +17,17 @@ using namespace metal;
 //                store the state too. Only the measurement uses it
 //   LIBRARY      1 takes the exponentials of the Metal library. Only the
 //                measurement uses it
+//   SIGNALS      1 starts a head once its own inputs are there, beside the products
+//                that give them. signals.metal defines it and comes first
 #ifndef APPLY
 #define APPLY 0
 #endif
 #ifndef LIBRARY
 #define LIBRARY 0
+#endif
+#ifndef SIGNALS
+#define SIGNALS 0
+#define COHERENT
 #endif
 
 constant constexpr uint HEAD = 128, HEADS = 32, KEY_HEADS = 16, WAITING = 16, PLACES = 32;
@@ -36,6 +42,17 @@ struct Step {
     uchar places[16];
     uchar before[16][3];
 };
+
+#if SIGNALS
+// A step beside its products, with the columns of each count to wait for.
+struct Beside {
+    Step step;
+    uint inputs, gates, polls;
+};
+#endif
+
+// Reads what the products of this pass wrote.
+inline float4 load_input(device COHERENT const float *values) { return *(device COHERENT const float4 *)values; }
 
 // Each lane holds 32 columns of a state row, so four lanes hold a row and a SIMD
 // group eight rows. Vector `j` of a lane starts at column `16 j + 4 (lane % 4)`.
@@ -96,12 +113,12 @@ inline void keep(device float *values, float4 x) { *(device float4 *)values = x;
 
 // Four taps over four channels of the raw rows, the oldest first, and silu.
 struct Taps {
-    device const float *source[4];
+    device COHERENT const float *source[4];
     bool none[4];
 
     float4 at(uint channel, device const float4 *weights) const {
         float4 rows[4], sum = 0.0f;
-        for (uint tap = 0; tap < 4; ++tap) rows[tap] = none[tap] ? 0.0f : load(source[tap] + channel);
+        for (uint tap = 0; tap < 4; ++tap) rows[tap] = none[tap] ? 0.0f : load_input(source[tap] + channel);
         for (uint tap = 0; tap < 4; ++tap) {
             const float4 weight(weights[channel][tap], weights[channel + 1][tap],
                                 weights[channel + 2][tap], weights[channel + 3][tap]);
@@ -113,14 +130,19 @@ struct Taps {
 
 kernel void lwie_recurrent_step(device float *states [[buffer(0)]],
                                 device float *tape [[buffer(1)]],
-                                device const float *projected [[buffer(2)]],
-                                device const float *gates [[buffer(3)]],
+                                device COHERENT const float *projected [[buffer(2)]],
+                                device COHERENT const float *gates [[buffer(3)]],
                                 device const float4 *convolution [[buffer(4)]],
                                 device const float *a [[buffer(5)]],
                                 device const float *bias [[buffer(6)]],
                                 device const float *norm [[buffer(7)]],
                                 device float *output [[buffer(8)]],
+#if SIGNALS
+                                device Counts &counts [[buffer(9)]],
+                                constant Beside &beside [[buffer(10)]],
+#else
                                 constant Step &step [[buffer(9)]],
+#endif
                                 uint head [[threadgroup_position_in_grid]],
                                 uint lane [[thread_index_in_simdgroup]],
                                 uint simd [[simdgroup_index_in_threadgroup]]) {
@@ -140,18 +162,28 @@ kernel void lwie_recurrent_step(device float *states [[buffer(0)]],
     // Two value heads share a key head, and the first of them tapes it.
     const uint key_head = head % KEY_HEADS;
     const bool tapes_keys = head < KEY_HEADS;
+#if SIGNALS
+    constant Step &step = beside.step;
+    if (simd == 0 && lane == 0) {
+        // The query, the key, the value and the output gate.
+        const uint4 of = uint4(key_head, KEY_HEADS + key_head, 2 * KEY_HEADS + head, 2 * KEY_HEADS + HEADS + head);
+        for (uint i = 0; i < 4; ++i) poll(counts.inputs[of[i]], beside.inputs, beside.polls, counts);
+        poll(counts.gates, beside.gates, beside.polls, counts);
+    }
+    see();
+#endif
     const uint rows = step.rows;
 
     // 1. The inputs of each row: a row to a SIMD group, four channels to a lane.
     for (uint row = simd; row < rows; row += SIMD_GROUPS) {
         const uint place = step.places[row], channel = 4 * lane;
-        device const float *own = projected + row * PROJECTED;
+        device COHERENT const float *own = projected + row * PROJECTED;
         Taps taps;
         for (uint tap = 0; tap < 3; ++tap) {
             const uint from = step.before[row][tap];
             taps.none[tap] = from == NOTHING;
             taps.source[tap] = from < PLACES || from == NOTHING
-                ? (device const float *)tape + (from % PLACES) * RAW : projected + (from - PLACES) * PROJECTED;
+                ? (device COHERENT const float *)tape + (from % PLACES) * RAW : projected + (from - PLACES) * PROJECTED;
         }
         taps.none[3] = false;
         taps.source[3] = own;
@@ -167,11 +199,11 @@ kernel void lwie_recurrent_step(device float *states [[buffer(0)]],
         keys[row * HEAD / 4 + lane] = key;
         for (uint i = 0; i < 4; ++i) lines[row * HEAD + channel + i] = value[i];
         device float *raw = tape + place * RAW;
-        keep(raw + value_at, load(own + value_at));
+        keep(raw + value_at, load_input(own + value_at));
         keep(taped_values + place * VALUES + head * HEAD + channel, value);
         if (tapes_keys) {
-            keep(raw + query_at, load(own + query_at));
-            keep(raw + key_at, load(own + key_at));
+            keep(raw + query_at, load_input(own + query_at));
+            keep(raw + key_at, load_input(own + key_at));
             keep(taped_keys + place * KEYS + query_at, key);
         }
         if (lane == 0) {
@@ -273,7 +305,7 @@ kernel void lwie_recurrent_step(device float *states [[buffer(0)]],
         threadgroup const float *line = lines + row * HEAD + at;
         const float4 x = float4(line[0], line[1], line[2], line[3]) * ROOT;
         const float scale = precise::rsqrt(simd_sum(dot(x, x)) / float(HEAD) + EPSILON);
-        const float4 gate = sigmoid(load(projected + row * PROJECTED + RAW + head * HEAD + at));
+        const float4 gate = sigmoid(load_input(projected + row * PROJECTED + RAW + head * HEAD + at));
         keep(output + row * VALUES + head * HEAD + at, x * scale * load(norm + at) * gate);
     }
 }

@@ -31,6 +31,34 @@ pub enum Part {
     Head,
 }
 
+/// A wait of a step for the end of every dispatch before it, by what ends there.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Wait {
+    MixDown,
+    MixUp,
+    /// The products of a mixer's input.
+    Inputs,
+    /// The recurrent step.
+    Recurrent,
+    /// The store of keys and values.
+    Store,
+    Attention,
+    /// The product of a mixer's output.
+    Output,
+    Route,
+    /// All the products of the experts. The wait inside them stays.
+    Experts,
+    /// The embedding and the n-gram stage.
+    Ngram,
+}
+
+impl Wait {
+    pub const ALL: [Self; 10] = [
+        Self::MixDown, Self::MixUp, Self::Inputs, Self::Recurrent, Self::Store, Self::Attention, Self::Output, Self::Route,
+        Self::Experts, Self::Ngram,
+    ];
+}
+
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 mod device;
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]

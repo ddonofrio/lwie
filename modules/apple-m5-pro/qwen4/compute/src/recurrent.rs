@@ -45,6 +45,16 @@ pub struct Step {
 const _: () = assert!(size_of::<Step>() == 4 + 16 + 16 + 48);
 
 impl Step {
+    /// Cuts a pass that stores the state in two: a step without rows that applies
+    /// and stores the kept rows, and one that reads the state it leaves. The first
+    /// reads nothing of this pass.
+    pub fn split(&self) -> Option<(Self, Self)> {
+        (self.store == 1).then(|| (
+            Self { rows: 0, ..*self },
+            Self { waiting: 0, store: 0, empty: 0, ..*self },
+        ))
+    }
+
     pub fn bytes(&self) -> &[u8] {
         // SAFETY: every field is made of bytes, so the struct has no padding.
         unsafe { std::slice::from_raw_parts((&raw const *self).cast(), size_of::<Self>()) }
@@ -173,6 +183,7 @@ mod device {
     use crate::metal::{Buffer, Command, Device, Pipeline, View};
     use crate::qwen4::{self, RECURRENT_HEAD, RECURRENT_QKV, RECURRENT_RANK, RECURRENT_VALUES};
     use crate::dense;
+    use crate::signals::{Signals, POLLS, SOURCE as SIGNALS};
     use std::io;
 
     pub const SOURCE: &str = include_str!("recurrent.metal");
@@ -235,7 +246,11 @@ mod device {
 
     /// Kernels for up to `FEW` and up to `ROWS` rows.
     #[derive(Debug)]
-    pub struct Recurrent([Pipeline; 2]);
+    pub struct Recurrent {
+        kernels: [Pipeline; 2],
+        /// Whether a head waits for its own inputs only.
+        beside: bool,
+    }
 
     impl Recurrent {
         /// The bytes of the rows of the products of `attn_qkv_gate` and `ssm_beta_alpha`,
@@ -249,14 +264,24 @@ mod device {
             Self::compile(device, 8, &[])
         }
 
+        /// For steps that run beside the products of their inputs, which count them.
+        pub fn beside(device: &Device) -> io::Result<Self> {
+            Self::build(device, 8, &[], true)
+        }
+
         /// With `simd_groups` in each group, 4, 8 or 16, and the macros that the source lists.
         pub fn compile(device: &Device, simd_groups: usize, macros: &[(&str, i64)]) -> io::Result<Self> {
+            Self::build(device, simd_groups, macros, false)
+        }
+
+        fn build(device: &Device, simd_groups: usize, macros: &[(&str, i64)], beside: bool) -> io::Result<Self> {
+            let source = if beside { &format!("{SIGNALS}{SOURCE}") } else { SOURCE };
             let build = |rows: usize| {
                 let mut all = vec![("ROWS", rows as i64), ("SIMD_GROUPS", simd_groups as i64)];
                 all.extend_from_slice(macros);
-                device.safe_library(SOURCE, &all)?.pipeline("lwie_recurrent_step", 32 * simd_groups)
+                device.safe_library(source, &all)?.pipeline("lwie_recurrent_step", 32 * simd_groups)
             };
-            Ok(Self([build(FEW)?, build(ROWS)?]))
+            Ok(Self { kernels: [build(FEW)?, build(ROWS)?], beside })
         }
 
         /// Runs `step` in the recurrent block `index` of `memory`. `projected` and
@@ -266,17 +291,44 @@ mod device {
             &self, command: &mut Command, step: &Step, memory: &Memory, index: usize, weights: &Weights,
             projected: &View, gates: &View, output: &View,
         ) {
+            assert!(!self.beside, "A step beside its products needs their counts");
+            self.dispatch(command, step, memory, index, weights, [projected, gates, output], None);
+        }
+
+        /// As `encode`, for kernels from `beside`. No barrier has to stand between
+        /// this and the products that `signals` counts.
+        #[allow(clippy::too_many_arguments)]
+        pub fn encode_beside(
+            &self, command: &mut Command, step: &Step, memory: &Memory, index: usize, weights: &Weights,
+            rows: [&View; 3], signals: &Signals,
+        ) {
+            assert!(self.beside);
+            self.dispatch(command, step, memory, index, weights, rows, Some(signals));
+        }
+
+        #[allow(clippy::too_many_arguments)]
+        fn dispatch(
+            &self, command: &mut Command, step: &Step, memory: &Memory, index: usize, weights: &Weights,
+            [projected, gates, output]: [&View; 3], signals: Option<&Signals>,
+        ) {
             let rows = usize::from(step.rows);
             assert!(
                 rows * Self::PROJECTED_BYTES <= projected.length() && rows * Self::GATE_BYTES <= gates.length()
                     && rows * Self::OUTPUT_BYTES <= output.length()
             );
-            let pipeline = &self.0[usize::from(rows > FEW)];
+            let pipeline = &self.kernels[usize::from(rows > FEW)];
             let (state, tape) = (memory.state(index), memory.tape(index));
-            let views = [
+            let mut views = vec![
                 &state, &tape, projected, gates, &weights.convolution, &weights.a, &weights.bias, &weights.norm, output,
             ];
-            command.dispatch(pipeline, &views, step.bytes(), RECURRENT_RANK as usize);
+            let Some(signals) = signals else {
+                return command.dispatch(pipeline, &views, step.bytes(), RECURRENT_RANK as usize);
+            };
+            // `Beside` of the source.
+            let waits = [signals.inputs.wanted(), signals.gates.wanted(), POLLS];
+            let constants: Vec<u8> = step.bytes().iter().copied().chain(waits.into_iter().flat_map(u32::to_ne_bytes)).collect();
+            views.push(signals.whole());
+            command.dispatch(pipeline, &views, &constants, RECURRENT_RANK as usize);
         }
     }
 }
