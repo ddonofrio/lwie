@@ -15,6 +15,7 @@ The four texts hold 4,096 scored positions, half code and half prose. Splash was
 
 - **The reference passes the mark.** The maintainer set it on 24 December 2026 at 98% of Splash's agreement with itself: 94.51% of the first choices or 95.07% of the odds. Splash's two captures agree with each other at 96.4% and 97.0%.
 - **A plain 98% is not reached**, on either measure.
+- **Prose alone falls below the mark.** Its first choices agree at 93.6% to 94.4% and its odds at 94.3% to 94.4%. The rule counts all positions together, so a comparison on prose only would look like a failure.
 - **Neither capture is nearer to the exact calculation.** The figures for both differ by at most 0.4 points.
 - **The int8 mode is not nearer to Splash** than f32 over whole texts, although the launch uses int8. This rejects the second half of the prediction in QWEN4-14.
 
@@ -34,10 +35,10 @@ The rows that the draft reads differ from Splash's by a median of 5% to 7% of th
 
 Changes of rounding size move the model about as far from itself as it is from Splash. Two more signs point the same way:
 
-- The difference is 0.4% to 0.9% at the first token and 2% to 4% over the first 20, and it grows along the text. A wrong formula would show from the first token.
+- The difference is 0.4% to 0.9% at the first token and 2% to 4% over the first 20, and it grows along the text. A large error in a formula would show from the first token.
 - Over the first 20 tokens the int8 mode is nearer to Splash than f32: 1.1% against 2.2% after block 19 of the prose text, and 2.2% against 4.4% after block 35. This is what an int8 Splash should show before the small differences grow.
 
-**Limits.** This does not exclude an error as small as the rounding itself. No variant comes clearly nearer to Splash over whole texts, so none reproduces its rounding. The variants ran on two of the four texts. Splash's epsilon has no visible effect on the agreement, so the reference keeps the original model's.
+**Limits.** The model amplifies any small change to about the same distance, so the table shows that rounding is sufficient. It does not separate rounding from an error of the same size. The first tokens and [the comparison with llama.cpp on a tiny model](../../../modules/apple-m5-pro/qwen4/compute/REFERENCE.md), equal to about 1e-5, are the evidence against a larger one. No variant comes clearly nearer to Splash over whole texts, so none reproduces its rounding. The variants ran on two of the four texts. Splash's epsilon has no visible effect on the agreement, so the reference keeps the original model's.
 
 ## Speed and memory
 

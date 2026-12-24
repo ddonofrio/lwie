@@ -8,7 +8,7 @@
 
 ## Explanation
 
-The question is whether LWIE's own reading of the model agrees with Splash at 98% of the positions or more, by the rule of [issue #43](https://github.com/ddonofrio/lwie/issues/43). The prediction is that it does in both modes for keys and values, with the int8 mode closer to Splash.
+The question is whether LWIE's own reading of the model agrees with Splash at 98% of the positions or more, by the rule of [issue #43](https://github.com/ddonofrio/lwie/issues/43). The prediction is that it does in both modes for keys and values, with the int8 mode closer to Splash. On the same day the maintainer made the mark relative: 98% of Splash's agreement with itself, which is 94.51% of the first choices or 95.07% of the odds. Confirmed means that the reference passes this mark, not the plain 98%.
 
 A test whose expected values come from the same author as the code can repeat an error, as the type codes of [the module base](../notes/2026-12-24-qwen4-module-base.md#the-real-file-corrected-the-type-codes) showed. The expected values here come from llama.cpp, which runs a tiny model with the same weights.
 
