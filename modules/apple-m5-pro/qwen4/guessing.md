@@ -75,6 +75,8 @@ Three of four are within 4%. The replies are not the same ones, and code-new dif
 
 **The rate of a row, modeled.** A learned rate with a share of 0.8 to 1 and a fixed rate of 0.10 to 0.12 tokens a ms all lie within 0.3% when sampling. At cycles 10 ms longer the fixed 0.11 loses 1.5%, and at cycles 3 ms shorter 0.2%. So a fixed rate costs a seeded request nothing today, and the learned one is the safer default.
 
+**Prose against code.** On the Mac prose keeps as many tokens a cycle as Splash, 2.08, and code 15% more. Splash checks 3.8 rows a cycle in prose and 3.5 in code, and the loop 3.6 and 4.6. At Splash's rows the replay gives the same gaps, 0% and 14%. So the gain in code comes from more rows, and in prose more of them would not pay. [Issue #54](https://github.com/ddonofrio/lwie/issues/54#issuecomment-8048993526) has the four causes apart and what would raise prose.
+
 ## Better odds for the guesses
 
 [Issue #140](https://github.com/ddonofrio/lwie/issues/140) asks whether other odds on the draft's 16 candidates keep more guesses. **All speeds are modeled** ([QWEN4-61](../../../.agents/investigations/qwen4-61.md)), with the misses and 0.11 tokens a ms.
