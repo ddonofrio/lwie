@@ -15,7 +15,7 @@ fn address(layout: Layout, rows: usize, blocks: usize, header: usize, row: usize
     let index = row * blocks + block;
     let codes = rows * blocks * 128;
     match (layout, at.checked_sub(header)) {
-        (Layout::Nibbles, Some(_)) => unreachable!("codes change their bytes"),
+        (Layout::Tiles, _) | (Layout::Nibbles, Some(_)) => unreachable!("codes change their bytes"),
         (Layout::Nibbles, None) => row / 32 * 9216 + 8192 + (block * 32 + row % 32) * header + at,
         (Layout::Columns, None) =>
             codes + ((row / 32 * blocks + block) * 32 + row % 32) * header + at,
@@ -77,6 +77,15 @@ fn nibbles_keep_a_group_of_down_together() {
             }
         }
     }
+}
+
+#[test]
+fn tiles_join_columns_and_nibbles() {
+    let expert = expert();
+    let [columns, nibbles, tiles] = [Layout::Columns, Layout::Nibbles, Layout::Tiles].map(|layout| arrange(layout, &expert).unwrap());
+    let down = MATRICES[0].bytes() + MATRICES[1].bytes();
+    assert_eq!(tiles[..down], columns[..down]);
+    assert_eq!(tiles[down..], nibbles[down..]);
 }
 
 #[test]

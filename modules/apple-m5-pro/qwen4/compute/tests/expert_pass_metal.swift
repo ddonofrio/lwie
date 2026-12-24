@@ -24,7 +24,7 @@ struct Tile {
 
 let blocks = 40, routed = 16, inputRows = 8, width = 2048, inner = 512
 let expertBytes = 1_703_936
-let layouts = ["file", "planes", "columns", "nibbles"]
+let layouts = ["file", "planes", "columns", "nibbles", "tiles"]
 
 struct Variant {
     let name: String
@@ -44,7 +44,7 @@ struct Variant {
 
 func variants() -> [Variant] {
     var result: [Variant] = []
-    for (layout, name) in layouts.enumerated() where name != "nibbles" {
+    for (layout, name) in layouts.enumerated().prefix(3) {
         result += [
             Variant(name: name + "-rows", layout: layout, macros: ["METHOD": 0]),
             Variant(name: name + "-walk", layout: layout, macros: ["METHOD": 1]),
@@ -59,7 +59,7 @@ func variants() -> [Variant] {
     let nibbles: [(String, [String: Int])] = [
         ("rows", [:]), ("matrix", ["MATRIX_FROM": 1]), ("mixed", ["MATRIX_FROM": 3]),
         ("mixed-late", ["MATRIX_FROM": 3, "SCALE_FIRST": 0]),
-        ("mixed-16", ["MATRIX_FROM": 3, "NIBBLE_ROWS": 16]),
+        ("mixed-8", ["MATRIX_FROM": 3, "NIBBLE_ROWS": 8]),
         ("from2", ["MATRIX_FROM": 3, "NIBBLE_FROM": 2]), ("from3", ["MATRIX_FROM": 3, "NIBBLE_FROM": 3]),
     ]
     result += nibbles.map { Variant(name: "nibbles-" + $0.0, layout: 3, macros: $0.1) }
@@ -68,8 +68,19 @@ func variants() -> [Variant] {
     let joined = ["MATRIX_FROM": 3, "LOCAL_TABLE": 1]
     for (layout, name) in layouts.enumerated() where name != "planes" {
         for (suffix, more) in [("-local", [:]), ("-split2", ["PIECES": 2]), ("-split4", ["PIECES": 4]),
-                               ("-split2-simd2", ["PIECES": 2, "SIMDS": 2]), ("-split4-simd8", ["PIECES": 4, "SIMDS": 8])] {
+                               ("-split2-simd2", ["PIECES": 2, "SIMDS": 2]), ("-split4-simd8", ["PIECES": 4, "SIMDS": 8]),
+                               ("-split8", ["PIECES": 8, "SIMDS": 8]),
+                               ("-walk-split2", ["METHOD": 1, "PIECES": 2]), ("-walk-split4", ["METHOD": 1, "PIECES": 4])] {
             result.append(Variant(name: name + suffix, layout: layout, macros: joined.merging(more) { $1 }))
+        }
+    }
+    // Down leaves the matrix units for tiles of fewer than two or three rows.
+    for (layout, name) in layouts.enumerated().suffix(2) {
+        for from in [2, 3] {
+            for (suffix, more) in [("split4", [:]), ("walk-split4", ["METHOD": 1])] {
+                result.append(Variant(name: "\(name)-\(suffix)-from\(from)", layout: layout,
+                                      macros: joined.merging(["PIECES": 4, "NIBBLE_FROM": from]) { $1 }.merging(more) { $1 }))
+            }
         }
     }
     // One choice changed at a time, on the file's order.
@@ -439,7 +450,7 @@ func time(_ source: String, _ inputs: Inputs, _ slots: Int, _ rounds: Int, _ all
         var arms: [Arm] = [Arm(name: "read only") { try readPass(reader, $0, inputs) }]
         for (variant, kernels) in compiled where item.shared == (variant.macros["SHARED"] == 1) {
             arms.append(Arm(name: variant.name) { try pass(kernels, variant, $0, inputs, .all) })
-            let split = variant.name.contains("split2") && !variant.name.contains("simd")
+            let split = variant.name.hasSuffix("split4")
             if split || ["file-rows", "file-mixed", "nibbles-mixed"].contains(variant.name) {
                 arms.append(Arm(name: variant.name + " sorted") { try pass(kernels, variant, $0, inputs, .sorted) })
             }
@@ -473,38 +484,51 @@ func time(_ source: String, _ inputs: Inputs, _ slots: Int, _ rounds: Int, _ all
     }
 }
 
-/// Rewrites experts from the file's order to `nibbles` in their slots, checks
-/// the bytes and times a command for the misses of a pass.
+/// Rewrites experts from the file's order, checks the bytes and times a command
+/// for the misses of a pass: `nibbles` in the slots, `tiles` from other bytes.
 func convert(_ source: String, _ folder: URL, _ rounds: Int) throws {
-    let kernel = try pipeline(library(source, [:]), "lwie_expert_nibbles")
-    let experts = try read(folder, "experts.file"), expected = try read(folder, "experts.nibbles")
-    let slots = 1024, store = try store(experts, slots)
-    var random = Random(state: 0x9e37_79b9_7f4a_7c15)
-    func visit(_ chosen: [UInt32]) throws -> Double {
-        let list = try buffer(chosen)
-        return try run { encoder in
-            encoder.setComputePipelineState(kernel)
-            encoder.setBuffer(store, offset: 0, index: 0)
-            encoder.setBuffer(list, offset: 0, index: 1)
-            encoder.dispatchThreadgroups(MTLSize(width: chosen.count * 64, height: 1, depth: 1),
-                                         threadsPerThreadgroup: MTLSize(width: 128, height: 1, depth: 1))
+    let library = try library(source, [:])
+    let down = try pipeline(library, "lwie_expert_convert_down"), gateUp = try pipeline(library, "lwie_expert_convert_gate_up")
+    let experts = try read(folder, "experts.file"), slots = 1024
+    let read = try store(experts, slots)
+    print("| Layout | Experts | GPU ms, median | Least | Most |\n| --- | ---: | ---: | ---: | ---: |")
+    for (name, inPlace) in [("nibbles", true), ("tiles", false)] {
+        let expected = try Data(contentsOf: folder.appendingPathComponent("experts." + name))
+        let target = try store(experts, slots)
+        var random = Random(state: 0x9e37_79b9_7f4a_7c15)
+        func visit(_ from: [UInt32], _ to: [UInt32]) throws -> Double {
+            let sources = try buffer(from), list = try buffer(to)
+            return try run { encoder in
+                encoder.setBuffer(target, offset: 0, index: 0)
+                encoder.setBuffer(list, offset: 0, index: 1)
+                encoder.setBuffer(inPlace ? target : read, offset: 0, index: 2)
+                encoder.setBuffer(sources, offset: 0, index: 3)
+                for (kernel, groups) in inPlace ? [(down, 64)] : [(down, 64), (gateUp, 32)] {
+                    encoder.setComputePipelineState(kernel)
+                    encoder.dispatchThreadgroups(MTLSize(width: from.count * groups, height: 1, depth: 1),
+                                                 threadsPerThreadgroup: MTLSize(width: 128, height: 1, depth: 1))
+                }
+            }
         }
-    }
-    // Every other slot changes and the rest must stay as they were.
-    _ = try visit((0..<16).map { UInt32($0 * 3) })
-    for slot in 0..<48 {
-        let wanted = slot % 3 == 0 ? expected : experts, from = slot % routed * expertBytes
-        let same = wanted.withUnsafeBytes { memcmp(store.contents().advanced(by: slot * expertBytes), $0.baseAddress!.advanced(by: from), expertBytes) == 0 }
-        guard same else { throw Failure(details: "Slot \(slot) holds other bytes") }
+        // Every third slot changes and the rest must stay as they were.
+        let thirds = (0..<16).map { UInt32($0 * 3) }
+        _ = try visit(thirds, thirds)
+        for slot in 0..<48 {
+            let wanted = slot % 3 == 0 ? expected : experts, from = slot % routed * expertBytes
+            let same = wanted.withUnsafeBytes {
+                memcmp(target.contents().advanced(by: slot * expertBytes), $0.baseAddress!.advanced(by: from), expertBytes) == 0
+            }
+            guard same else { throw Failure(details: "\(name): slot \(slot) holds other bytes") }
+        }
+        for count in [1, 8, 14, 20, 26, 512] {
+            let samples = try (0..<rounds * 3).map { _ in
+                let to = Array((0..<UInt32(slots)).shuffled(using: &random).prefix(count))
+                return try visit(inPlace ? to : Array((0..<UInt32(slots)).shuffled(using: &random).prefix(count)), to)
+            }
+            print("| \(name) | \(count) | \(text(median(samples))) | \(text(samples.min()!)) | \(text(samples.max()!)) |")
+        }
     }
     print("The converted experts hold the bytes of the scalar order")
-    print("| Experts | GPU ms, median | Least | Most |\n| ---: | ---: | ---: | ---: |")
-    for count in [1, 8, 14, 20, 26, 512] {
-        let samples = try (0..<rounds * 3).map { _ in
-            try visit(Array((0..<UInt32(slots)).shuffled(using: &random).prefix(count)))
-        }
-        print("| \(count) | \(text(median(samples))) | \(text(samples.min()!)) | \(text(samples.max()!)) |")
-    }
 }
 
 func main() throws {

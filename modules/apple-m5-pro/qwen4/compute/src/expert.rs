@@ -57,10 +57,12 @@ pub enum Layout {
     /// half: by group and row. The headers of those rows follow, by block and
     /// row, so each 32 rows fill the bytes that they have in the file.
     Nibbles,
+    /// `Columns` for gate and up, `Nibbles` for down.
+    Tiles,
 }
 
 impl Layout {
-    pub const ALL: [Self; 4] = [Self::File, Self::Planes, Self::Columns, Self::Nibbles];
+    pub const ALL: [Self; 5] = [Self::File, Self::Planes, Self::Columns, Self::Nibbles, Self::Tiles];
 
     pub const fn name(self) -> &'static str {
         match self {
@@ -68,6 +70,7 @@ impl Layout {
             Self::Planes => "planes",
             Self::Columns => "columns",
             Self::Nibbles => "nibbles",
+            Self::Tiles => "tiles",
         }
     }
 }
@@ -88,7 +91,13 @@ pub fn arrange(layout: Layout, expert: &[u8]) -> io::Result<Vec<u8>> {
 }
 
 fn arrange_matrix(layout: Layout, matrix: Matrix, source: &[u8], output: &mut [u8]) {
-    if layout == Layout::File || layout == Layout::Nibbles && matrix.format != Format::Q4_K {
+    let layout = match layout {
+        Layout::Nibbles if matrix.format != Format::Q4_K => Layout::File,
+        Layout::Tiles if matrix.format != Format::Q4_K => Layout::Columns,
+        Layout::Tiles => Layout::Nibbles,
+        _ => layout,
+    };
+    if layout == Layout::File {
         output.copy_from_slice(source);
         return;
     }
