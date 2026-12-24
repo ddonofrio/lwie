@@ -66,21 +66,16 @@ The coordinating session set the count to 64 visits on 2026-12-24.
 - 2026-12-24 · Confirmed. All 512 main visits completed with zero cached tokens and the expected plan. The predictions held. The precision reached is stated in the report.
 - 2026-12-24 · The coordinating session relayed how the project counts the 1 GB: option A, 20.03 GB of process footprint provided swap does not grow. Diego was asked, did not pick an option, and answered that the documentation already settles it. Option A is the project's reading of that documentation.
 - 2026-12-24 · Follow-up to the [peer review](https://github.com/ddonofrio/lwie/pull/70). The report states the sampler, the bound on the rate, the detection odds, the source of the ceiling and the time per cycle. The client gained `--sampler`. The figures of the baseline are unchanged.
+- 2026-12-24 · Sampler check run with 64 visits. The rate falls by 2.4 tokens/s with the sampler (0.6 to 4.3) and the time per cycle shows no difference. The process had 5,637 expert slots, because low free disk turned the SSD cache off. Every baseline process had 6,614. The published figures stay as measured.
 
 ## Next step
 
-**Open: the cost of the sampler.** Every visit so far read footprints and `/status` during the reply. The check runs one fresh process on G `code`: one warm-up, then 8 visits with the sampler and 8 without, in the order on, off, off, on. It is prepared and has not run. It needs the Mac free of other work for about 4 minutes.
+**Open: the sampler under the baseline's plan.** The check ran with 5,637 expert slots in place of 6,614, because the disk had 11.0 GiB free. Repeat it with at least 16 GiB free, after confirming 6,614 slots in the startup log. It takes about 11 minutes.
 
 ```sh
 /Users/diego/code/lwie/.build/qwen4-baseline-evidence/sampler-check.sh
 ```
 
-The script starts Splash through its unchanged `serve.sh`, runs the command below from the worktree `.build/qwen4-10`, and stops Splash.
+Move the first `sampler.jsonl` and `sampler-1` aside before that run, because the client appends.
 
-```sh
-PYTHONPATH=benchmarks python3 -B -m tools.splash run $E/sampler.jsonl --prompts $E/prompts.json --process sampler-1 --cells G:code --rounds 16 --sampler alternate
-```
-
-With the spread of the main visits, 8 against 8 detects a cost of about 5.8 tokens/s, or 1.0 ms per cycle (4%), at even odds. A smaller cost stays unresolved. To detect 2% of the time per cycle takes about 64 visits (`--rounds 64`, about 11 minutes).
-
-Then compare LWIE with Splash in interleaved processes once LWIE runs this model. Reopen if the launch changes its Splash version, model files or settings.
+Compare LWIE with Splash in interleaved processes once LWIE runs this model, with the same client and 6,614 slots confirmed at every start. Reopen if the launch changes its Splash version, model files or settings.
