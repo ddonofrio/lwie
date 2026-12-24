@@ -16,7 +16,7 @@
 | Prediction | 1 GB saves about 1.1 ms at 8 checked rows and less at 4. The sign of the read-ahead's effect is unknown: it also brings right guesses |
 | Control | Splash `4250b866` in a separate copy, the launch's store size, the same text cycle by cycle |
 | Falsifier | A larger store that does not shorten the cycle in both repeats of every case |
-| Decision | The whole GB goes to experts. Read-ahead of one guess per block pays on code and costs no memory. Both feed [#54](https://github.com/ddonofrio/lwie/issues/54) |
+| Decision | In Splash experts are the best measured use of the GB, and they are LWIE's default for it. Against the model's own block the choice is open at LWIE's larger store. Read-ahead of one guess per block pays on code and costs no memory. Both feed [#54](https://github.com/ddonofrio/lwie/issues/54) |
 
 ## Evidence
 
@@ -29,7 +29,8 @@
 - 2026-12-24 · Opened. Splash has no option for its read-ahead, so the protocol adds a threshold to a copy.
 - 2026-12-24 · First round, 52 runs. 1 GB more of experts shortens the cycle in both repeats of all five cases, by 1.10 ms on average against 0.48 of noise. Turning the read-ahead off makes code 0.9 to 1.7 ms slower, against the idea that wrong guesses hurt. The short prose text never fills the larger stores.
 - 2026-12-24 · Second round, 30 runs, planned after seeing the first. Over long replies 1 GB saves 1.13 and 1.30 ms of 23.0 on code, and 0.58 and 0.52 of 19.2 on prose. Two or four guesses per block are slower than one. Confirmed at this scope.
+- 2026-12-24 · The [peer review](https://github.com/ddonofrio/lwie/pull/105) limited the verdict to Splash's store size and kept a second guess open, if it starts after the first one is complete.
 
 ## Next step
 
-Repeat the comparison of store sizes in LWIE's own loop ([#90](https://github.com/ddonofrio/lwie/issues/90)), and time one guess per block there with its larger store. Reopen if LWIE's misses cost much more or less than Splash's 0.2 ms.
+Repeat the comparison of store sizes in LWIE's own loop ([#90](https://github.com/ddonofrio/lwie/issues/90)), time one guess per block there with its larger store, and compare 349 experts with the model's own block. Reopen if LWIE's misses cost much more or less than Splash's 0.2 ms.

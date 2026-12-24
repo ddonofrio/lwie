@@ -1,6 +1,6 @@
 # Rank the uses of 1 GB above Splash on Qwen4
 
-[Issue #53](https://github.com/ddonofrio/lwie/issues/53) asks where the memory that LWIE may hold above Splash gains the most. [The note](../../modules/apple-m5-pro/qwen4/memory-budget.md) has the ranking and every figure, and [QWEN4-25](../investigations/qwen4-25.md) the decision: all of it goes to experts.
+[Issue #53](https://github.com/ddonofrio/lwie/issues/53) asks where the memory that LWIE may hold above Splash gains the most. [The note](../../modules/apple-m5-pro/qwen4/memory-budget.md) has the ranking and every figure, and [QWEN4-25](../investigations/qwen4-25.md) the decision: experts by default, the best measured use in Splash. At LWIE's larger store the model's own block may still compete.
 
 ## Decisions
 
