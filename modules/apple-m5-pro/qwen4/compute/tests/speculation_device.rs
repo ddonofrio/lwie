@@ -84,15 +84,16 @@ fn plain(engine: &mut Engine, count: usize) -> Vec<u32> {
 }
 
 fn reply(device: &Device, engine: &mut Engine, guesser: impl Guesser, sampler: Settings, seed: u64) -> (Vec<u32>, Counts, Vec<Cycle>) {
-    reply_of(device, engine, guesser, sampler, seed, Shape::new(sampler.temperature))
+    reply_of(device, engine, guesser, sampler, seed, (&PROMPT, None, Shape::new(sampler.temperature)))
 }
 
+/// `first` is the token after the prompt, if not the model's best.
 fn reply_of(
-    device: &Device, engine: &mut Engine, mut guesser: impl Guesser, sampler: Settings, seed: u64, shape: Shape,
+    device: &Device, engine: &mut Engine, mut guesser: impl Guesser, sampler: Settings, seed: u64, (prompt, first, shape): (&[u32], Option<u32>, Shape),
 ) -> (Vec<u32>, Counts, Vec<Cycle>) {
     let mut session = engine.session().unwrap();
-    let best = read_prompt(device, engine, &mut session, &mut guesser, &PROMPT).unwrap();
-    let text = [&PROMPT[..], &[best[0].id]].concat();
+    let best = read_prompt(device, engine, &mut session, &mut guesser, prompt).unwrap();
+    let text = [prompt, &[first.unwrap_or(best[0].id)]].concat();
     // Rows are cheap, so a cycle takes as many as the tree has.
     let costs = Costs { row: 1e-6, rate: 0.1, sizes: [0.0; SIZES.len()] };
     let reply = Reply { shape, costs, repeatable: true, tokens: COUNT - 1, stops: Vec::new() };
@@ -107,25 +108,26 @@ fn reply_of(
     let cycles = joined.cycles();
     timeline_is_whole(&cycles, &counts);
     // The last token of a reply was never read.
-    assert_eq!((text.len(), session.tokens() as usize), (PROMPT.len() + COUNT, PROMPT.len() + COUNT - 1));
+    assert_eq!((text.len(), session.tokens() as usize), (prompt.len() + COUNT, prompt.len() + COUNT - 1));
 
     // The next step goes on from the state that the cycles left.
     let last = *text.last().unwrap();
     let after = engine.step(&mut session, last).unwrap().best;
-    let mut control = engine.session().unwrap();
-    for &token in &text {
-        engine.step(&mut control, token).unwrap();
-    }
-    alike(engine, &after);
+    goes_on_from(engine, &text, &after);
     (text, counts, cycles)
 }
 
-/// The scores of a step, beside those of the plain step that has just ended.
-fn alike(engine: &Engine, found: &[Candidate]) {
+/// `after` are the best tokens of a step that ends `text`. Plain steps give them the
+/// same scores up to rounding.
+fn goes_on_from(engine: &mut Engine, text: &[u32], after: &[Candidate]) {
+    let mut control = engine.session().unwrap();
+    for &token in text {
+        engine.step(&mut control, token).unwrap();
+    }
     let scores = engine.scores();
-    for best in found {
+    for best in after {
         let plain = scores[best.id as usize];
-        assert!((best.score - plain).abs() <= ROUNDING, "{best:?} after the reply and {plain} by plain steps");
+        assert!((best.score - plain).abs() <= ROUNDING, "{best:?} after the cycles and {plain} by plain steps");
     }
 }
 
@@ -170,14 +172,14 @@ fn timeline_is_whole(cycles: &[Cycle], counts: &Counts) {
     }
 }
 
-/// Every token of a reply at temperature 0 is the best one of a plain step after the
+/// Every token of a reply at temperature 0 after the first is the best one of a plain step after the
 /// same text, or as good as the best up to rounding.
 fn is_plain(engine: &mut Engine, text: &[u32]) {
     let mut session = engine.session().unwrap();
     for (at, pair) in text.windows(2).enumerate() {
         let best = engine.step(&mut session, pair[0]).unwrap().best[0];
         let own = engine.scores()[pair[1] as usize];
-        assert!(at + 1 < PROMPT.len() || best.score - own <= ROUNDING, "position {}: {} has {own}, and {best:?} is the best", at + 1, pair[1]);
+        assert!(at < text.len() - COUNT || best.score - own <= ROUNDING, "position {}: {} has {own}, and {best:?} is the best", at + 1, pair[1]);
     }
 }
 
@@ -204,11 +206,7 @@ fn a_whole_pass_stays(device: &Device, engine: &mut Engine, text: &[u32]) {
     assert_eq!(session.tokens() as usize, end + 1);
 
     let after = engine.step(&mut session, text[end + 1]).unwrap().best;
-    let mut control = engine.session().unwrap();
-    for &token in &text[..end + 2] {
-        engine.step(&mut control, token).unwrap();
-    }
-    alike(engine, &after);
+    goes_on_from(engine, &text[..end + 2], &after);
 }
 
 /// One test, because the model takes a while to write.
@@ -238,13 +236,17 @@ fn replies_follow_the_plain_steps() {
 
     a_whole_pass_stays(&device, &mut engine, &expected);
 
-    // Guesses copied from the text, beside the draft's and without them.
-    let copying = Shape { lookup: Some(3), trust: 0.0, ..Shape::new(0.0) };
+    // Guesses copied from a prompt that repeats, beside the draft's and without them.
+    // This model does not go on with them, so the pass above stands for kept ones.
+    let twice = [PROMPT; 2].concat();
+    let (last, prompt) = twice.split_last().unwrap();
+    let copying = (prompt, Some(*last), Shape { lookup: Some(3), trust: 0.0, ..Shape::new(0.0) });
     let (text, counts, _) = reply_of(&device, &mut engine, Told::new(&wrong), GREEDY, 0, copying);
     is_plain(&mut engine, &text);
-    let (text, alone, _) = reply_of(&device, &mut engine, Nothing, GREEDY, 0, copying);
+    assert!(counts.matches > 0, "{counts:?}");
+    let (text, counts, _) = reply_of(&device, &mut engine, Nothing, GREEDY, 0, copying);
     is_plain(&mut engine, &text);
-    println!("copied beside wrong guesses: {counts:?}, and alone: {alone:?}");
+    assert!(counts.matches > 0 && counts.rows > counts.cycles, "{counts:?}");
 
     // A seed repeats its reply.
     let sampled = [3, 3, 4].map(|seed| reply(&device, &mut engine, Told::new(&expected), Settings::LAUNCH, seed));

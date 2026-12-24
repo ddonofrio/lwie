@@ -70,3 +70,8 @@ The settings were chosen on these same texts.
 ## Next step
 
 Score the arms on the replies that repeat, which issue #121 records on the Mac mini. Then time the best arm against none there, on a reply that repeats and on an ordinary one.
+
+What those runs have to show for the settings to stay:
+
+- **Splash's table for sampled replies with the switch.** Once copies are guesses, the share of copied tokens kept is nearer to the table than to the shares of replies that repeat little.
+- **An average of 4 tokens and a weight of 1/4.** From an average of 15, copies stop after five wrong trials. The rows checked in those cycles cost less than a slower start would.
