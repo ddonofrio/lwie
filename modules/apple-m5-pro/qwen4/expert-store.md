@@ -59,14 +59,25 @@ With `Recent`, a store that shrank and grew reads what a store of its final size
 
 ## The expert step
 
-[`ExpertStep`](compute/src/expert_step/device.rs) takes the mixed rows of a block and adds the outputs of its experts into the streams. Journal entry [QWEN4-36](../../../.agents/investigations/qwen4-36.md). It has not run on a Mac yet. The device runs up to four dispatches, encoded before the routes are known:
+[`ExpertStep`](compute/src/expert_step/device.rs) takes the mixed rows of a block and adds the outputs of its experts into the streams. Journal entry [QWEN4-36](../../../.agents/investigations/qwen4-36.md). The device runs up to four dispatches, encoded before the routes are known:
 
 1. `route` multiplies the router, chooses the best 8 experts of each row, the lower number first among equals, and looks their slots up in the table. It writes the size of the next two dispatches and a record for the host.
 2. `step_in` multiplies gate and up of every expert, the shared one too.
 3. `step_out` multiplies down and adds the rows, best expert first and the shared one last.
 4. `step_resident` does the work of 2 and 3 in one dispatch, without the wait between them. The route decides: a block that misses no expert takes this one, and the other two then have no threadgroups.
 
-`Options::chaining` sets which blocks take the single dispatch. `Resident` is the default, because the [chained pass](expert-pass.md) was faster only in a timing with every expert in memory. `Always` also runs the missing experts that way, in a dispatch beside that of the resident ones. `Never` keeps the two passes.
+It takes these times on the Mac mini, in milliseconds of 40 blocks:
+
+| Rows | Every expert in memory | 8,866 slots | Host step, every expert in memory |
+| ---: | ---: | ---: | ---: |
+| 1 | 3.48 | 4.0 | 9.48 |
+| 2 | 5.28 | | 7.98 |
+| 4 | 7.33 | 9.4 | 10.33 |
+| 8 | 11.00 | | 15.84 |
+
+The column of 8,866 slots includes the reads of the experts that miss, 1.4 in a pass of 1 row and 5.8 in one of 4.
+
+`Options::chaining` sets which blocks take the single dispatch. `Resident` is the default, because `Always` was slower with many misses. `Always` also runs the missing experts that way, in a dispatch beside that of the resident ones. `Never` keeps the two passes.
 
 A missing expert is handled in one of two ways:
 
@@ -75,9 +86,9 @@ A missing expert is handled in one of two ways:
 | `Spin` | The threadgroups of a missing expert wait in `step_in` for a memory cell while the others compute. The host follows the records, reads the expert into the staging memory and writes the cell. The threadgroups convert the expert into its slot, name it in the table and multiply. A block that misses nothing never waits for the host |
 | `HostStep` | The host waits for each route. The resident experts run meanwhile, and the missing ones in a command that the host commits after the read |
 
-Both ways take `Options::conversion`. `First` is the default and does what the table says. With `Later`, the threadgroups multiply with the bytes as the file has them, and more threadgroups convert the expert beside down. A block that misses more experts than the 8 rooms of the staging memory always converts first. `Host` lets the threads that read an expert convert it too, and works only with `HostStep`.
+Both ways take `Options::conversion`. `First` is the default and does what the table says. A row then has the same bits whether its experts were in memory or not, whichever way its block took. With `Later`, the threadgroups multiply with the bytes as the file has them, and more threadgroups convert the expert beside down. That is no faster here and rounds in another way.
 
-While a kernel runs, a plain pointer can read old bytes after the host has rewritten them. On the M5 Pro that happened in more than 98% of the vectors of the load test. So the kernels read the staging memory only through the same memory scope as the cell. `Host` would need plain reads of the slots, which every other kernel uses, and so the load test refuses it with `Spin`.
+While a kernel runs, a plain pointer can read old bytes after the host has rewritten them. On the M5 Pro that happened in more than 98% of the vectors of the load test. So the kernels read the staging memory only through the same memory scope as the cell.
 
 `Spin` needs a memory scope that Metal's public headers leave out. So a new step first checks that a running kernel sees what the host writes, and takes `HostStep` if it does not. `mechanism` and `reason` tell which one and why. A wait that reaches its bound loses the whole pass. `Finished::stalled` says so, and the caller runs the pass again with `HostStep`, from the state and the streams of before the pass: the kernels of the other stages have run on wrong rows.
 

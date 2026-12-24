@@ -15,8 +15,6 @@
 //           host read it, and converts it beside the products of down. With 0,
 //           and in a block that misses more than the staging memory holds, its
 //           threadgroups of gate and up convert it first
-//   PLAIN   1 lets the probe read without the memory scope of the system, as
-//           products read a slot that the host has converted
 //   JOINED  1 as in the title. 0 gives the choice of the experts and the sum
 //           dispatches of their own
 //   GUESSES 1 also writes, for each row, the best expert of the block that is
@@ -38,9 +36,6 @@
 #endif
 #ifndef LATER
 #define LATER 0
-#endif
-#ifndef PLAIN
-#define PLAIN 0
 #endif
 #ifndef GUESSES
 #define GUESSES 0
@@ -1048,11 +1043,7 @@ kernel void lwie_expert_probe(
         threadgroup_barrier(mem_flags::mem_threadgroup);
         fence_with_host();
     }
-#if PLAIN
-    device const packed_uint4 *stored = (device const packed_uint4 *)staging;
-#else
     const StagedVectors stored = (StagedVectors)staging;
-#endif
     for (uint at = group * 128 + thread_index; at < round.vectors; at += 64 * 128) found[at] = packed_uint4(stored[at]);
 }
 #endif

@@ -1,4 +1,3 @@
-use super::convert;
 use lwie_qwen4_metal::expert_step::{Chaining, Conversion, ExpertStep, Finished, Matrices, Mechanism, Operands, Options, Pass};
 use lwie_qwen4_metal::expert_store::{ExpertFiles, Reading, Recent, Slots};
 use lwie_qwen4_metal::files::ModelFiles;
@@ -289,8 +288,6 @@ fn missing(setup: &Setup<'_>, bench: &Bench<'_>, sessions: &[Session], slots: us
         ("host step", Mechanism::HostStep, Conversion::First, Chaining::Resident),
         ("spin, always chained", Mechanism::Spin, Conversion::First, Chaining::Always),
         ("spin, always chained, converts later", Mechanism::Spin, Conversion::Later, Chaining::Always),
-        ("spin, the host converts", Mechanism::Spin, Conversion::Host(convert::on_the_host), Chaining::Resident),
-        ("spin, nothing converts", Mechanism::Spin, Conversion::Host(convert::never), Chaining::Resident),
     ];
     let chosen = if misses.arms.is_empty() { (0..arms.len()).collect() } else { misses.arms.clone() };
     for &rows in &misses.rows {
@@ -298,13 +295,7 @@ fn missing(setup: &Setup<'_>, bench: &Bench<'_>, sessions: &[Session], slots: us
         for turn in chosen.iter().chain(chosen.iter().rev()) {
             let (name, mechanism, conversion, chaining) = *arms.get(*turn).ok_or("There is no such arm")?;
             let options = Options { mechanism: Some(mechanism), conversion, chaining, ..Options::default() };
-            let mut step = match ExpertStep::new(setup.device, &options) {
-                Err(error) if error.kind() == io::ErrorKind::Unsupported => {
-                    println!("| {slots} | {rows} | {name}: {error} |");
-                    continue;
-                }
-                step => step?,
-            };
+            let mut step = ExpertStep::new(setup.device, &options)?;
             let mut store = setup.store(slots)?;
             for load in replay.loads.iter().filter(|load| !load.counted) {
                 // SAFETY: no command uses the store.
@@ -346,9 +337,6 @@ pub fn main() -> Result<(), Box<dyn Error>> {
     let shortest = sessions.iter().map(|session| session.tokens.len().saturating_sub(session.prompt)).min();
     if shortest.is_none_or(|tokens| tokens <= 16) || all_rows.iter().flatten().any(|rows| !(1..=16).contains(rows)) {
         return Err(format!("Pass 1 to 16 rows, and sequences with more than 16 generated tokens of {USED} experts").into());
-    }
-    if !convert::is_right() {
-        return Err("The conversion on the host is wrong".into());
     }
     let bench = Bench::new(&device, &directory, &model)?;
     let setup = Setup { directory: &directory, model: &model, device: &device };
