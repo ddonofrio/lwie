@@ -8,4 +8,4 @@ With 49 GiB free, the repeat planned 6,614 slots again, which confirmed that exp
 
 Later comparisons use the same client and sampler for both engines, and confirm the slot count at every start. [QWEN4-10](../investigations/qwen4-10.md) records the plans. The engine is unchanged. The version moves to `0.9.1-alpha`.
 
-Validation: the 96 benchmark tests, the 23 script tests and `python3 -B scripts/check_docs.py` passed, the benchmark tests on Linux. The Cargo steps of `./scripts/check` were skipped to keep the Mac free for another measurement and are left to continuous integration.
+Validation: the 99 benchmark tests, the 23 script tests and `python3 -B scripts/check_docs.py` passed, the benchmark tests on Linux. The Cargo steps of `./scripts/check` were skipped to keep the Mac free for another measurement and are left to continuous integration.
