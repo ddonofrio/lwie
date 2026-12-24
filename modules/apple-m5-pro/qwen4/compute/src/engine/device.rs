@@ -18,7 +18,7 @@ use crate::qwen4::{bind, Mixer, Trunk, NGRAM_BLOCK, WIDTH};
 use crate::recurrent::{self, Memory, Recurrent, Step, Tape};
 use crate::reference::DRAFT_BLOCKS;
 use crate::signals::{Count, Signals};
-use crate::stream_mix::{MixWeights, Norm, Scratch, StreamMixes};
+use crate::stream_mix::{MixWeights, Scratch, StreamMixes};
 use std::io;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
@@ -92,8 +92,8 @@ pub struct Form {
     /// the first ones while the host encodes the others. Such a command is
     /// committed only once the n-gram rows are there. Zero leaves the rest in one.
     pub blocks: usize,
-    /// Kept rows that may wait before the recurrent state is written, at most
-    /// `recurrent::ROWS`. A session has the value of its start.
+    /// The most kept rows that wait through a step without its writing the
+    /// recurrent state, up to `recurrent::ROWS`. A session has the value of its start.
     pub patience: usize,
     /// Lets the host serve every block, on a device whose kernels could wait.
     pub host_step: bool,
@@ -126,7 +126,7 @@ impl Form {
 impl Default for Form {
     fn default() -> Self {
         Self {
-            early: false, blocks: 0, patience: 4, host_step: false, rounded: Rounded::NEVER, apart: false,
+            early: true, blocks: 0, patience: recurrent::PATIENCE, host_step: false, rounded: Rounded::NEVER, apart: false,
             early_mix: false, early_state: false, early_inputs: false, early_output: false, settle_beside: false,
         }
     }
@@ -558,7 +558,7 @@ impl Engine {
         unsafe { spare.ngram.place(parents) };
         let step = spare.tape.pass(parents);
         let arrived = AtomicBool::new(true);
-        let plan = Plan { form: Form::default(), settings, session: spare, step: &step, attended: &attended, rows, keeps: open.is_none(), arrived: &arrived };
+        let plan = Plan { form: Form { early: false, ..Form::default() }, settings, session: spare, step: &step, attended: &attended, rows, keeps: open.is_none(), arrived: &arrived };
         // SAFETY: the chain before has finished.
         let mut chain = unsafe { experts.begin(Pass { rows, session: 0, token: spare.tokens as usize }, experts.mechanism())? };
         if !replay.waits {
@@ -781,17 +781,21 @@ impl Kernels {
             shapes.extend(apart.into_iter().map(|matrix| (matrix.shape, false)));
             shapes.push((added.shape, true));
         }
-        let (products, mixes) = if settings.registers {
-            (DenseProducts::alike(device, &shapes)?, StreamMixes::with(device, |half, _, _| half.in_registers(), |_| Norm::of(1))?)
+        let (products, mixes, ngram) = if settings.registers {
+            (DenseProducts::alike(device, &shapes)?, StreamMixes::alike(device)?, NgramKernels::alike(device)?)
         } else {
-            (DenseProducts::new(device, &shapes)?, StreamMixes::new(device)?)
+            (DenseProducts::new(device, &shapes)?, StreamMixes::new(device)?, NgramKernels::new(device)?)
         };
-        let exact = Pieces { products, mixes, recurrent: Recurrent::new(device)?, attention: attention::Kernels::new(device)? };
+        let attends = |macros: &[_]| {
+            let kernels = attention::Kernels::compile(device, macros)?;
+            io::Result::Ok(if settings.registers { kernels.always(attention::Form::Registers { heads: 1 }) } else { kernels })
+        };
+        let exact = Pieces { products, mixes, recurrent: Recurrent::new(device)?, attention: attends(&[])? };
         let rounded = settings.rounded.then(|| io::Result::Ok(Pieces {
             products: DenseProducts::over_bf16(device, &shapes)?,
             mixes: StreamMixes::into_bf16(device)?,
             recurrent: Recurrent::into_bf16(device)?,
-            attention: attention::Kernels::compile(device, &[("ROUNDED", 1)])?,
+            attention: attends(&[("ROUNDED", 1)])?,
         })).transpose()?;
         let rows = |bytes: usize| io::Result::Ok(device.buffer(MOST_ROWS * bytes)?.whole());
         fn each<T>(mut build: impl FnMut(Signal) -> io::Result<T>) -> io::Result<[T; 3]> {
@@ -813,7 +817,7 @@ impl Kernels {
             embedding_matrix: weights.view(trunk.embedding)?.clone(),
             exact,
             rounded,
-            ngram: NgramKernels::new(device)?,
+            ngram,
             ngram_tensors: NgramTensors::new(weights, &trunk.ngram)?,
             blocks,
             output_mix: MixWeights::new(weights, &trunk.output_mix)?,
@@ -994,16 +998,21 @@ impl Kernels {
             signalled(&self.overlap().products, counts.is_some(), form.early_inputs)
                 .encode_beside(encoder.command(), matrix.shape, &matrix.view, mixed, Rows { view: output, stride: matrix.shape.outputs }, beside, count);
         };
+        // The attention counts in registers only.
+        let early_output = form.early_output && match mixer {
+            Mix::Recurrent { .. } => true,
+            Mix::Attention { .. } => self.overlap().attention.counts(plan.attended),
+        };
         let (products, own, output) = match mixer {
             Mix::Recurrent { index, projection, gates, weights, output } => {
                 let counted = |of: fn(&Signals) -> &Count| form.early_state.then(|| of(&self.overlap().signals));
                 read(encoder, projection, &work.projected, counted(|signals| &signals.inputs));
                 read(encoder, gates, &work.gates, counted(|signals| &signals.gates));
                 if form.early_state { encoder.beside(Part::RecurrentProducts)? } else { encoder.end(Part::RecurrentProducts, Wait::Inputs)? }
-                if form.early_state || form.early_output {
+                if form.early_state || early_output {
                     let Overlap { signals, recurrent, .. } = self.overlap();
                     let rows = [&work.projected, &work.gates, &work.gated];
-                    signalled(recurrent, form.early_output, form.early_state)
+                    signalled(recurrent, early_output, form.early_state)
                         .encode_beside(encoder.command(), step, &plan.session.memory, *index, weights, rows, signals);
                 } else {
                     self.recurrent(encoder.command(), &after.recurrent, step, &plan.session.memory, *index, weights);
@@ -1026,7 +1035,7 @@ impl Kernels {
                 };
                 self.exact.attention.store(encoder.command(), &step, norms.each_ref())?;
                 encoder.end(Part::Attention, Wait::Store)?;
-                if form.early_output {
+                if early_output {
                     let Overlap { signals, attention, .. } = self.overlap();
                     attention.attend_counted(encoder.command(), &step, &work.gated, &signals.gated);
                 } else {
@@ -1035,16 +1044,16 @@ impl Kernels {
                 (Part::AttentionProducts, (Part::Attention, Wait::Attention), output)
             }
         };
-        if form.early_output { encoder.beside(own.0)? } else { encoder.end(own.0, own.1)? }
+        if early_output { encoder.beside(own.0)? } else { encoder.end(own.0, own.1)? }
         let input = Rows { view: &work.gated, stride: output.shape.inputs };
         let (streams, weights) = (&work.streams, &work.scratch.weights);
-        if form.early_mix || form.early_output {
+        if form.early_mix || early_output {
             let signals = &self.overlap().signals;
             let beside = Beside {
                 counts: form.early_mix.then(|| signals.streams.expect(output.shape.outputs)),
-                after: form.early_output.then_some((&signals.gated, signals)),
+                after: early_output.then_some((&signals.gated, signals)),
             };
-            signalled(&self.overlap().products, form.early_mix, form.early_output)
+            signalled(&self.overlap().products, form.early_mix, early_output)
                 .encode_add_beside(encoder.command(), output.shape, &output.view, input, streams, weights, beside, count);
         } else {
             after.products.encode_add(encoder.command(), output.shape, &output.view, input, streams, weights, count);

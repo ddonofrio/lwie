@@ -24,7 +24,7 @@ impl Cut {
 
     pub fn valid(self, shape: Shape, rows: usize) -> bool {
         let (choice, streams) = (self.choice, STREAMS as usize);
-        choice.tiles && !choice.direct && !choice.rounded && choice.ahead <= 1 && choice.valid(shape) && choice.fits(rows)
+        choice.tiles && !choice.direct && !choice.rounded && choice.ahead <= 1 && choice.valid(shape) && choice.fits(shape, rows)
             && (1..=MOST_ROWS).contains(&rows) && choice.parts.is_multiple_of(streams)
             && [COUNTED, 2 * COUNTED, 4 * COUNTED].contains(&self.columns)
             // Every part has a run of 64 columns, and a group for the squares of each stream.

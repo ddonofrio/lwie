@@ -1,10 +1,11 @@
+mod between;
 mod decoding;
 mod paired;
 mod splash;
 
 use lwie_qwen4_metal::decode::Format;
 use lwie_qwen4_metal::dense::{Layout, Part, Weights};
-use lwie_qwen4_metal::dense_product::{arrange, matrices, prepare, Choice, Kernel, Operands, Rows, Shape, MOST_ROWS};
+use lwie_qwen4_metal::dense_product::{arrange, matrices, prepare, row_class, Choice, Kernel, Operands, Rows, Shape, MOST_ROWS};
 use lwie_qwen4_metal::files::ModelFiles;
 use lwie_qwen4_metal::gguf::{self, Tensor};
 use lwie_qwen4_metal::metal::{footprint, Buffer, Device, Pipeline, View, HARDWARE};
@@ -93,6 +94,8 @@ enum Arm {
     Splash,
     /// The fastest choice over rows of BF16, from the screen of the paired mode.
     Stored,
+    /// The fastest choices for the rows of the pass, from the screen of the mode `between`.
+    Picked,
     /// The choices of the module with these operands, and whether over rows of BF16.
     With(Operands, bool),
     /// Reads the head in the order of its product.
@@ -114,6 +117,7 @@ impl Arm {
             Self::Last(choice) => format!("last-{}", Self::Own(choice).name()),
             Self::Splash => "splash".into(),
             Self::Stored => "bf16-rows".into(),
+            Self::Picked => "picked".into(),
             Self::With(operands, rounded) => {
                 let mut name = String::from("all");
                 for (on, suffix) in [(rounded, "-bf16"), (operands.direct, "-direct"), (operands.short, "-short"), (operands.blocks, "-blocks")] {
@@ -251,11 +255,13 @@ impl Bench<'_> {
                 Arm::Best | Arm::Again => Choice::new(whole, rows),
                 Arm::Last(choice) if index + 1 == set.len() => choice,
                 Arm::Last(_) => Choice::new(whole, rows),
-                Arm::Stored => self.stored[&(whole, rows, chain)],
+                Arm::Stored | Arm::Picked => self.stored[&(whole, rows, chain)],
                 Arm::With(operands, rounded) => with(whole, rows, operands, rounded),
                 Arm::Own(choice) => choice,
             };
-            let kernel = &self.kernels[&(choice, shape.format, rows)];
+            // The module compiles for classes of rows. The others are compiled for these.
+            let class = if matches!(arm, Arm::Own(_) | Arm::Picked) { rows } else { row_class(rows) };
+            let kernel = &self.kernels[&(choice, shape.format, class)];
             let weights = if choice.tiles { &self.arranged } else { self.file.as_ref().expect("the mode loads both orders") };
             let view = if choice.rounded { &self.rounded } else { &self.rows };
             kernel.encode(
@@ -360,10 +366,10 @@ pub fn main() -> Result<(), Box<dyn Error>> {
         [path, mode] => (path, mode.as_str(), None, ""),
         [path, mode, rounds] => (path, mode.as_str(), Some(rounds.parse::<usize>()?), ""),
         [path, mode, rounds, only] => (path, mode.as_str(), Some(rounds.parse::<usize>()?), only.as_str()),
-        _ => return Err("Pass the first file of the model, a mode and optionally the rounds and the start of the names of the matrices. Modes: screen, chain, time, head, head-after, decode, and paired with the path of Splash's library before the rounds".into()),
+        _ => return Err("Pass the first file of the model, a mode and optionally the rounds and the start of the names of the matrices. Modes: screen, chain, time, head, head-after, decode, between, and paired with the path of Splash's library before the rounds".into()),
     };
-    if !matches!(mode, "screen" | "chain" | "time" | "head" | "head-after" | "decode" | "paired") || rounds == Some(0) {
-        return Err("The modes are screen, chain, time, head, head-after, decode and paired, with at least one round".into());
+    if !matches!(mode, "screen" | "chain" | "time" | "head" | "head-after" | "decode" | "between" | "paired") || rounds == Some(0) {
+        return Err("The modes are screen, chain, time, head, head-after, decode, between and paired, with at least one round".into());
     }
     let directory = gguf::open(Path::new(path))?;
     let model = qwen4::bind(&directory)?;
@@ -424,14 +430,15 @@ pub fn main() -> Result<(), Box<dyn Error>> {
         .filter(|(_, matrix)| !matches!(matrix.shape.format, Format::F32 | Format::BF16) && matrix.tensor.name.starts_with("blk."))
         .map(|(at, _)| at).collect();
     println!("matrices\trows\torder\tarm\tms\tleast\tmost\tagainst_first\tleast\tmost\tgb_per_s");
-    if matches!(mode, "paired" | "decode") {
+    if matches!(mode, "paired" | "decode" | "between") {
         let mut families: Vec<Family> = families.into_iter().map(|(shape, set)| (name(shape), shape, set)).collect();
         // First those whose time grows most with the rows of a pass.
         // Then the most bytes.
         families.sort_by_key(|(_, shape, set)| (RISING.iter().position(|rising| rising == shape).unwrap_or(RISING.len()), Reverse(set.len() * shape.bytes())));
-        if mode == "decode" {
+        if mode != "paired" {
             families.retain(|(name, _, _)| name.starts_with(only));
-            decoding::run(&mut bench, families, projections, rounds.unwrap_or(12))?;
+            let run = if mode == "decode" { decoding::run } else { between::run };
+            run(&mut bench, families, projections, rounds.unwrap_or(12))?;
             println!("# footprint {}", footprint()?);
             return Ok(());
         }
@@ -447,12 +454,12 @@ pub fn main() -> Result<(), Box<dyn Error>> {
             let start = Instant::now();
             let wanted: Vec<_> = PASSES.iter()
                 .flat_map(|&rows| choices.iter().map(move |&choice| (*shape, choice, rows)).chain([(*shape, Choice::new(*shape, rows), rows)]))
-                .filter(|(_, choice, rows)| choice.fits(*rows))
+                .filter(|(shape, choice, rows)| choice.fits(*shape, *rows))
                 .collect();
             bench.compile(&wanted)?;
             println!("# {} compiled in {:.1} s", name(*shape), start.elapsed().as_secs_f64());
             for rows in PASSES {
-                let arms: Vec<_> = [Arm::Best, Arm::Again, Arm::Read].into_iter().chain(choices.iter().copied().filter(|choice| choice.fits(rows)).map(Arm::Own)).collect();
+                let arms: Vec<_> = [Arm::Best, Arm::Again, Arm::Read].into_iter().chain(choices.iter().copied().filter(|choice| choice.fits(*shape, rows)).map(Arm::Own)).collect();
                 let times = bench.rounds(set, &arms, rows, chain, rounds.unwrap_or(if chain { 4 } else { 2 }))?;
                 print(&name(*shape), bench.bytes(set), rows, chain, &arms, times);
             }
@@ -486,7 +493,7 @@ pub fn main() -> Result<(), Box<dyn Error>> {
             let own = [(4, 4, false), (8, 8, true), (8, 16, true)]
                 .into_iter()
                 .flat_map(|(simds, parts, spread)| [0, 2].map(|ahead| Choice { ahead, ..lanes(simds, parts, spread) }))
-                .filter(|choice| choice.fits(rows));
+                .filter(|choice| choice.fits(head, rows));
             for choice in own {
                 bench.compile(&[(head, choice, rows)])?;
                 arms.push(Arm::Own(choice));

@@ -1,0 +1,8 @@
+# 156 of 200 steps missed no expert. The step itself: 12.532 ms
+arm	dispatches	barriers	median	least	most	less than whole
+whole	522	417	12.507	12.258	13.135	0.000
+again	522	417	12.518	12.241	13.273	-0.048
+whole-free	522	0	10.098	9.619	10.764	2.399
+without-passes	402	337	9.389	9.117	10.070	3.048
+passes	120	80	2.767	2.750	3.063	9.732
+passes-free	120	0	2.603	2.555	2.900	9.875

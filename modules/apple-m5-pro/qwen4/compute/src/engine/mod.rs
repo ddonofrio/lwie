@@ -10,7 +10,7 @@ pub use pass::Tree;
 const RECURRENT_BYTES: u64 = 3_940_352;
 /// The other buffers of an engine and of one session: the histories, the captured
 /// rows and the rows between dispatches, for passes of up to 16 rows.
-const ROW_BYTES: u64 = 5_300_000;
+const ROW_BYTES: u64 = 6_356_768;
 
 /// Bytes of the buffers of an engine and of one session, beside the dense weights,
 /// the expert store, the output head, and the keys and values.

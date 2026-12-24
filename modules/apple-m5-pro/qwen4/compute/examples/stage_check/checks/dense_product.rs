@@ -18,7 +18,7 @@ const ROUNDED: f64 = 5e-3;
 /// The error of a sum is within this part of the sizes of its terms. It leaves out
 /// the additions in f32. At most 512 follow one another, 8,192 inputs by 16, and each
 /// moves a sum by 2^-24 of the sizes, so together they stay under 1% of this.
-const TERM: f64 = 1.0 / 256.0 + 1.0 / 2048.0;
+pub(super) const TERM: f64 = 1.0 / 256.0 + 1.0 / 2048.0;
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum Kind {
@@ -180,7 +180,7 @@ fn last_rows(rows: &[f32], width: usize) -> &[f32] {
 }
 
 /// The products of the rows in f64, and the sum of the sizes of the terms of each.
-fn exact(setup: &Setup<'_>, tensor: &Tensor, input: &[f32]) -> io::Result<(Vec<f64>, Vec<f64>)> {
+pub(super) fn exact(setup: &Setup<'_>, tensor: &Tensor, input: &[f32]) -> io::Result<(Vec<f64>, Vec<f64>)> {
     let shape = Shape::of(tensor);
     let (rows, stored) = (input.len() / shape.inputs, shape.bytes() / shape.outputs);
     let share = shape.outputs.div_ceil(std::thread::available_parallelism().map_or(1, usize::from));

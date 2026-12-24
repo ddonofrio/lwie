@@ -142,6 +142,8 @@ pub fn waits(engine: &mut Engine, texts: &[Vec<u32>], arguments: &[String]) -> R
     ];
     // One kind of wait left out at a time.
     arms.extend(Wait::ALL.map(|wait| (format!("without-{wait:?}"), Replay { without: Some(wait), ..whole })));
+    // The replay is one command, so the step beside it is one too.
+    engine.form = Form { early: false, ..Form::default() };
     let (mut session, mut spare) = (engine.session()?, engine.session()?);
     let (mut own, mut times, mut counts) = (Vec::new(), vec![Vec::new(); arms.len()], vec![(0, 0); arms.len()]);
     let timed = text.len() - steps;
@@ -189,12 +191,13 @@ pub fn run(engine: &mut Engine, texts: &[Vec<u32>], arguments: &[String]) -> Res
     let other = cases(texts, number(arguments, "--other", 2)?, arguments)?.text;
 
     let best = Form::default();
+    let one = Form { early: false, ..best };
     let forms = Turns {
         arms: vec![
-            ("one", best),
-            ("again", best),
-            ("early", Form { early: true, ..best }),
-            ("host-step", Form { host_step: true, ..best }),
+            ("one", one),
+            ("again", one),
+            ("early", best),
+            ("host-step", Form { host_step: true, ..one }),
         ],
         by_step: true,
     };

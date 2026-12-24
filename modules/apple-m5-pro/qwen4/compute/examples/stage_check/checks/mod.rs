@@ -39,8 +39,11 @@ type Build = fn(&Setup<'_>) -> io::Result<Box<dyn Check>>;
 
 /// A check whose name ends in `-zeros` runs a kernel that writes zeros, and has to fail.
 const CHECKS: &[(&str, Build)] = &[
-    ("attention", |setup| attention::check(setup, false)),
-    ("attention-zeros", |setup| attention::check(setup, true)),
+    ("attention", |setup| attention::check(setup, attention::Kind::Registers)),
+    ("attention-units", |setup| attention::check(setup, attention::Kind::Units)),
+    ("attention-zeros", |setup| attention::check(setup, attention::Kind::Zeros)),
+    // Values from the place of another token. This check has to fail.
+    ("attention-late", |setup| attention::check(setup, attention::Kind::Late)),
     ("embedding", |setup| embedding::check(setup, false)),
     ("embedding-zeros", |setup| embedding::check(setup, true)),
     ("expert-store", experts::check),
@@ -57,6 +60,7 @@ const CHECKS: &[(&str, Build)] = &[
     ("mixes-registers", |setup| stream_mix::check(setup, stream_mix::Kind::Registers)),
     ("mixes-matrix", |setup| stream_mix::check(setup, stream_mix::Kind::Matrix)),
     ("mixes-once", |setup| stream_mix::check(setup, stream_mix::Kind::Once)),
+    ("mixes-given", |setup| stream_mix::check(setup, stream_mix::Kind::Given)),
     // Kernels that expect normed streams. This check has to fail.
     ("mixes-unnormed", |setup| stream_mix::check(setup, stream_mix::Kind::Unnormed)),
     ("recurrent", |setup| recurrent::check(setup, false)),

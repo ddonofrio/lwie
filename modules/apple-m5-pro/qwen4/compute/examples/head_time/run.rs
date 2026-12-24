@@ -174,7 +174,7 @@ impl Bench {
             .collect();
         println!("rows\torder\tarm\tms\tleast\tmost\tagainst_module\tleast\tmost");
         for rows in [4, 8, 16] {
-            let choices: Vec<_> = choices.iter().copied().filter(|choice| choice.fits(rows)).collect();
+            let choices: Vec<_> = choices.iter().copied().filter(|choice| choice.fits(self.shape, rows)).collect();
             for &choice in &choices {
                 self.screened.insert((choice, rows), Kernel::new(&self.device, self.shape, choice, rows, false)?);
             }
