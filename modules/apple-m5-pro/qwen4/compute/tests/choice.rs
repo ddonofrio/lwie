@@ -238,11 +238,11 @@ impl Bench {
 #[test]
 fn the_supported_machine_gets_the_largest_groups() {
     let bench = Bench::new(&[]);
-    let (whole, [select, chosen]) = (bench.kernels.threads(), bench.choice.threads());
-    println!("{}: {whole} threads attend to every token, {select} choose blocks, {chosen} attend to them", bench.device.name());
+    let (whole, [select, chosen]) = (bench.kernels.simds(), bench.choice.simds());
+    println!("{}: {whole} SIMD groups attend to every token, {select} choose blocks, {chosen} attend to them", bench.device.name());
     assert_eq!(whole, chosen);
     if bench.device.name() == HARDWARE {
-        assert_eq!([whole, select], [1024; 2]);
+        assert_eq!([whole, select], [32; 2]);
     }
 }
 

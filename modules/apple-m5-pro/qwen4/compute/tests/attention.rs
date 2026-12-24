@@ -31,7 +31,7 @@ mod device {
         Cache, Kernels, Products, Rows, Step, BLOCKS, INDEX_WIDTH, KEY_WIDTH, OUTPUT_WIDTH, QUERY_WIDTH, ROWS,
     };
     use lwie_qwen4_metal::check::Report;
-    use lwie_qwen4_metal::metal::{Buffer, Device};
+    use lwie_qwen4_metal::metal::{Buffer, Device, HARDWARE};
 
     const HEAD: usize = 256;
     const BLOCK: usize = 7;
@@ -241,6 +241,14 @@ mod device {
             assert!(report.passed(), "{macros:?}\n{report}");
         }
         assert!(!agrees_with_the_scalar_form(&[("ZEROS", 1)]).passed());
+    }
+
+    #[test]
+    fn the_supported_gpu_runs_the_largest_group() {
+        let bench = Bench::new(&[]);
+        if bench.device.name() == HARDWARE {
+            assert_eq!(bench.kernels.simds(), 32);
+        }
     }
 
     #[test]
