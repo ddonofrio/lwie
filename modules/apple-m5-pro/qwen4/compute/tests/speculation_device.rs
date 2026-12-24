@@ -149,10 +149,10 @@ fn a_whole_pass_stays(device: &Device, engine: &mut Engine, text: &[u32]) {
     drop(joined);
     assert_eq!(session.tokens() as usize, end + 1);
 
-    let after = engine.step(&mut session, text[end + 1]).unwrap().best[0];
+    let after = engine.step(&mut session, text[end + 1]).unwrap().best;
     let mut control = engine.session().unwrap();
-    let expected = text[..end + 2].iter().map(|&token| engine.step(&mut control, token).unwrap().best[0]).last().unwrap();
-    assert!((after.score - expected.score).abs() <= LIMIT * expected.score.abs(), "{after:?} and {expected:?}");
+    let expected = text[..end + 2].iter().map(|&token| engine.step(&mut control, token).unwrap().best).last().unwrap();
+    assert_eq!(after, expected);
 }
 
 /// One test, because the model takes a while to write.
@@ -183,11 +183,11 @@ fn replies_follow_the_plain_steps() {
     a_whole_pass_stays(&device, &mut engine, &expected);
 
     // Guesses copied from the text, beside the draft's and without them.
-    let copying = Shape { lookup: Some(3), ..Shape::new(0.0) };
+    let copying = Shape { lookup: Some(3), trust: 0.0, ..Shape::new(0.0) };
     let (text, counts) = reply_of(&device, &mut engine, Told::new(&wrong), GREEDY, 0, copying);
-    follows_plain_steps(&mut engine, &text);
+    is_plain(&mut engine, &text, &expected);
     let (text, alone) = reply_of(&device, &mut engine, Nothing, GREEDY, 0, copying);
-    follows_plain_steps(&mut engine, &text);
+    is_plain(&mut engine, &text, &expected);
     println!("copied beside wrong guesses: {counts:?}, and alone: {alone:?}");
 
     // A seed repeats its reply.

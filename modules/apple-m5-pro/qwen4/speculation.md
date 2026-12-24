@@ -40,9 +40,10 @@ Where the last tokens of a request occurred earlier in it, the tokens that follo
 - **The copied token is the first child of its row**, and the target tests it first. This is the test above with a proposal of odds 1: the target keeps the token with its own odds of it, and after a refusal both sides lose it. The row draws its other children from the draft's odds without that token, so no guess is tested twice.
 - **The text stays exact.** The copied token comes from the text and not from a draw, so it is fixed before anything is drawn after its row. A row may depend on it. The tests go over every draw, with copied tokens that are candidates of the draft and others that are not.
 - **It costs no time to test one.** With one drawn child, the chance that the row keeps some guess is never lower with the copied token than without it. With two or three it was lower in under 1% of 70,000 random pairs of odds, by at most 0.033, and higher by 0.10 to 0.13 on average. Only a row costs time, and a copied guess gets one by its own chance.
+- **Copies wait until the text repeats.** Every copy is tried against the text as it grows, whether it was a guess or not. Copies are guesses while the last trials were right for 4 tokens in a row on average (`Shape::trust`), or after a match of 32 tokens. A trial costs a comparison and no row. So a reply that does not repeat makes the same passes as without copies.
 - **Up to 15 tokens are copied**, past the draft's seven levels. After a copied token that is no candidate the draft has no odds, so that row has its copied child only.
 
-[The chance of a copied token](compute/src/speculation/copies.rs) starts from Splash's table, by the length of the match, the place of the token and what the draft thinks of it. The table is a fit on two other models at temperature 0, and every tested token corrects it. The learned constants of the draft's guesses do not see copied ones.
+[The chance of a copied token](compute/src/speculation/copies.rs) starts from Splash's table, by the length of the match, the place of the token and what the draft thinks of it. The table is a fit on two other models at temperature 0, and every tested token corrects it. Sampled replies that repeat little keep fewer copies than it says, so a second table has their shares. It serves only when copies are guesses from the start, because the switch leaves the replies that repeat. The learned constants of the draft's guesses do not see copied ones.
 
 These points differ from Splash. None is measured.
 
@@ -51,6 +52,7 @@ These points differ from Splash. None is measured.
 | The copied token among the draws | The draft can draw it too, and it then joins that row | The draft draws from the others |
 | A match that reaches the end of the text | Copies up to the last token ([`LookupProposals.hpp`](https://github.com/incoai/splash/blob/4250b8664936b2cfb21d556bea517c9dfe1961a8/runtime/model/LookupProposals.hpp#L62-L65)) | Goes on over the copied tokens, as a repeated pattern does |
 | Size of the pass | See the table below | The copied guesses alone can ask for a larger pass, because they are known before the draft |
+| When copies are guesses | After every match of 3 tokens or more | Once the text repeats |
 | Learning | Kept over the session, apart for greedy and sampled lanes | The caller can carry `Generation::copies` to the next reply of the same kind. A repeatable reply always starts afresh |
 
 ## Which guesses get a row

@@ -1,7 +1,7 @@
 //! Checks the speculation loop against the odds of small targets, over every draw.
 
 use lwie_qwen4_metal::speculation::{
-    accept, Agreement, Chances, Copied, Copies, Costs, Draws, Engine, Generation, Guesses, Kept, Label, Lattice, Lookup, Match, Pace,
+    accept, Agreement, Chances, Copied, Copier, Copies, Costs, Draws, Engine, Generation, Guesses, Kept, Label, Lattice, Lookup, Match, Pace,
     Reply, Seeded, Shape, Share, Speculation, Start, Tree, CANDIDATES, LEVELS, LONGEST, SHORTEST,
 };
 use std::collections::HashMap;
@@ -115,7 +115,7 @@ fn grow(token: u32, guesses: &Lattice, shape: &Shape, left: usize, stops: &[u32]
 fn grow_beside(
     copied: &Copied, token: u32, guesses: &Lattice, shape: &Shape, left: usize, stops: &[u32], draws: &mut impl Draws,
 ) -> Tree {
-    Tree::grow(&Start { token, copied, left, stops }, guesses, shape, (&Chances::new(if shape.by_place { shape.temperature } else { 0.0 }), &Copies::default()), draws)
+    Tree::grow(&Start { token, copied, left, stops }, guesses, shape, (&Chances::new(if shape.by_place { shape.temperature } else { 0.0 }), &Copies::new(shape.temperature)), draws)
 }
 
 fn small() -> Shape {
@@ -653,28 +653,32 @@ fn text_follows_the_target_with_copied_guesses() {
 #[test]
 fn a_reply_that_copies_from_its_own_text_follows_the_target() {
     let models = Models::new(6);
-    let prompt = [1, 0, 2, 1, 0, 2, 1, 0];
-    let mut matches = 0;
-    let mut found = HashMap::new();
-    for (text, odds) in every(|draws| {
-        let shape = Shape { children: 1, lookup: Some(3), ..small() };
-        let mut own = Speculation::new(shape, Costs { row: 3.0, ..COSTS }, false, draws);
-        let mut text = prompt.to_vec();
-        while text.len() < prompt.len() + 4 {
-            let (at, last) = (text.len() - prompt.len(), *text.last().unwrap());
-            own.read(&text);
-            let tree = own.grow(last, &models.lattice(at, last), prompt.len() + 4 - text.len(), &[]);
-            let kept = own.accept(&tree, |row| Ok(models.odds(&tree, at, row))).unwrap();
-            own.finish(&tree, &kept, 0, 10.0 + 5.0 * tree.rows as f64);
-            text.extend(&kept.tokens);
+    let prompt = [0, 0, 0, 1, 0, 0, 2, 0, 1, 1, 0, 1, 2, 0, 2, 1, 0, 2, 2, 1, 1, 1, 2, 1, 2, 2, 2, 0, 0, 1, 0];
+    // With 0.2, one right token turns the copies on and a wrong one turns them off.
+    for trust in [0.0, 0.2] {
+        let (mut cycles, mut matches) = (0, 0);
+        let mut found = HashMap::new();
+        for (text, odds) in every(|draws| {
+            let shape = Shape { children: 1, lookup: Some(3), trust, ..small() };
+            let mut own = Speculation::new(shape, Costs { row: 3.0, ..COSTS }, false, draws);
+            let mut text = prompt.to_vec();
+            while text.len() < prompt.len() + 4 {
+                let (at, last) = (text.len() - prompt.len(), *text.last().unwrap());
+                own.read(&text);
+                let tree = own.grow(last, &models.lattice(at, last), prompt.len() + 4 - text.len(), &[]);
+                let kept = own.accept(&tree, |row| Ok(models.odds(&tree, at, row))).unwrap();
+                own.finish(&tree, &kept, 0, 10.0 + 5.0 * tree.rows as f64);
+                text.extend(&kept.tokens);
+            }
+            cycles += own.counts().cycles;
+            matches += own.counts().matches;
+            text.split_off(prompt.len())
+        }) {
+            *found.entry(text).or_insert(0.0) += odds;
         }
-        matches += own.counts().matches;
-        text.split_off(prompt.len())
-    }) {
-        *found.entry(text).or_insert(0.0) += odds;
+        assert!(matches > 0 && (trust == 0.0 || matches < cycles), "{matches} of {cycles}");
+        assert!(largest_difference(&found, &models.texts(4)) < 1e-12);
     }
-    assert!(matches > 0);
-    assert!(largest_difference(&found, &models.texts(4)) < 1e-12);
 }
 
 #[test]
@@ -714,7 +718,7 @@ fn a_known_copy_makes_the_pass_larger() {
 
 #[test]
 fn copies_learn_how_often_the_target_takes_them() {
-    let mut copies = Copies::default();
+    let mut copies = Copies::new(0.0);
     assert!((copies.of(3, 0, Agreement::Absent) - 0.125).abs() < 1e-12);
     assert!((copies.of(64, 9, Agreement::Unknown) - 0.998).abs() < 1e-12);
     assert!((copies.of(7, 3, Agreement::Best) - 0.985).abs() < 1e-12);
@@ -727,26 +731,70 @@ fn copies_learn_how_often_the_target_takes_them() {
 }
 
 #[test]
+fn a_sampled_reply_expects_less_of_its_copies() {
+    let (greedy, sampled) = (Copies::new(0.0), Copies::new(1.0));
+    assert!((sampled.of(3, 0, Agreement::Unknown) - 0.36).abs() < 1e-12);
+    assert!((sampled.of(40, 2, Agreement::Unknown) - 0.97).abs() < 1e-12);
+    for (length, level) in [(3, 0), (5, 2), (9, 7), (20, 14), (64, 0)] {
+        let chances = [Agreement::Best, Agreement::Candidate, Agreement::Absent].map(|agreement| sampled.of(length, level, agreement));
+        assert!(chances[0] > sampled.of(length, level, Agreement::Unknown) && chances[0] > chances[1] && chances[0] < 1.0);
+        assert!(length > 9 || sampled.of(length, level, Agreement::Best) < greedy.of(length, level, Agreement::Best));
+    }
+}
+
+/// The text decides when copies are guesses, not whether they were guesses before.
+#[test]
+fn copies_wait_until_the_text_repeats() {
+    let mut random = Seeded::new(9);
+    let mut page: Vec<u32> = (0..400).map(|_| random.pick(&[1.0; 1000]) as u32).collect();
+    // Runs of four that go on in another way are no reason to copy.
+    for place in 0..20 {
+        page.extend_from_within(place * 8..place * 8 + 4);
+        page.extend((0..4).map(|next| 2000 + 4 * place as u32 + next));
+    }
+    let start = page.len();
+    page.extend_from_within(..200);
+    let mut copies = Copies::new(0.0);
+    let mut copier = Copier::default();
+    let mut always = Copier::default();
+    let (mut early, mut first) = (0, None);
+    for known in 1..page.len() {
+        let copied = copier.read(&page[..known], (3, 4.0), &mut copies);
+        early += usize::from(!always.read(&page[..known], (3, 0.0), &mut Copies::new(0.0)).tokens.is_empty() && known < start);
+        if !copied.tokens.is_empty() {
+            first.get_or_insert(known - start);
+        }
+    }
+    assert!(early >= 20, "{early}");
+    // The first copy is that of the last run and goes wrong after a token. The next one,
+    // from the fifth token on, is right 15 times.
+    assert_eq!(first, Some(20));
+    // The next reply of the same kind goes on from there.
+    assert!(!Copier::default().read(&[5, 6, 7, 8, 5, 6, 7], (3, 4.0), &mut copies).tokens.is_empty());
+    assert!(Copier::default().read(&[5, 6, 7, 8, 5, 6, 7], (3, 4.0), &mut Copies::new(0.0)).tokens.is_empty());
+}
+
+#[test]
 fn a_reply_goes_on_from_the_copies_of_another() {
     let models = Models::new(2);
     let start = |repeatable| {
-        let asked = Reply { shape: Shape { lookup: Some(3), ..small() }, repeatable, ..reply(100, &[]) };
+        let asked = Reply { shape: Shape { lookup: Some(3), trust: 0.0, ..small() }, repeatable, ..reply(100, &[]) };
         Generation::start(Stage::new(&models), vec![0], asked, Seeded::new(4)).unwrap()
     };
     let mut first = start(false);
     while first.next_tokens().unwrap().is_some() {}
     let chance = |copies: &Copies| copies.of(4, 0, Agreement::Unknown);
     let learned = chance(first.copies());
-    assert_ne!(learned, chance(&Copies::default()));
+    assert_ne!(learned, chance(&Copies::new(1.0)));
     assert_eq!(chance(start(false).learned(first.copies().clone()).copies()), learned);
-    assert_eq!(chance(start(true).learned(first.copies().clone()).copies()), chance(&Copies::default()));
+    assert_eq!(chance(start(true).learned(first.copies().clone()).copies()), chance(&Copies::new(1.0)));
 }
 
 #[test]
 fn a_reply_reads_its_prompt_for_copies() {
     let models = Models::new(2);
     let run = |lookup| {
-        let asked = Reply { shape: Shape { lookup, ..small() }, ..reply(400, &[]) };
+        let asked = Reply { shape: Shape { lookup, trust: 0.0, ..small() }, ..reply(400, &[]) };
         let mut own = Generation::start(Stage::new(&models), vec![0], asked, Seeded::new(4)).unwrap();
         while own.next_tokens().unwrap().is_some() {}
         own.end().unwrap().2

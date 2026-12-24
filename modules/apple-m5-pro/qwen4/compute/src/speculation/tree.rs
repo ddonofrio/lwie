@@ -3,6 +3,9 @@
 use super::{Agreement, Chances, Copied, Copies, Draws, Share, CANDIDATES, LEVELS, ROWS};
 use std::io;
 
+/// On the recorded replies the draft's guesses add 1.4 to 1.7 tokens to a cycle.
+const TRUST: f64 = 4.0;
+
 /// Which trees a request may use.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Shape {
@@ -17,6 +20,9 @@ pub struct Shape {
     pub rows: usize,
     /// The shortest match whose next tokens are guesses too. None copies nothing.
     pub lookup: Option<usize>,
+    /// Copies are guesses once the recent ones were right for this many tokens in a
+    /// row, on average. 0 takes them from the start.
+    pub trust: f64,
     /// When sampling, gives a guess the chance that fits its place among the
     /// children. Without it, the chance that fits temperature 0.
     pub by_place: bool,
@@ -25,7 +31,7 @@ pub struct Shape {
 impl Shape {
     /// Trees as wide as Splash's, with every candidate of the draft.
     pub fn new(temperature: f64) -> Self {
-        Self { temperature, cut: 1.0, children: 4, levels: LEVELS, rows: ROWS, lookup: None, by_place: true }
+        Self { temperature, cut: 1.0, children: 4, levels: LEVELS, rows: ROWS, lookup: None, trust: TRUST, by_place: true }
     }
 }
 

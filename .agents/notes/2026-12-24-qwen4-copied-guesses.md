@@ -7,6 +7,7 @@
 - **The copied token is tested before the drawn ones**, and the draft draws from what is left. A row then never tests the same token twice, and with one drawn child it keeps some guess at least as often as before.
 - **The loop owns the index.** `Speculation::read` takes the text after each cycle, so neither the engine nor the draft knows of it.
 - **The chance of a copied token is learned apart** from the draft's, because it follows from the match and not from the draft's odds.
+- **Copies wait until the text repeats.** On ordinary replies a match of 3 or 4 tokens loses in the replay, and a match of 6 gains less where the text repeats. A trial of each copy against the text costs no row, so the switch keeps both.
 - **It is off by default.** The replay of issue #121 and a comparison on the Mac mini decide.
 
 ## Validation and open work

@@ -29,6 +29,8 @@ struct Arm {
     cut: f64,
     children: usize,
     lookup: Option<usize>,
+    /// Copies from the start, before the text shows that it repeats.
+    always: bool,
     repeatable: bool,
     /// Judges sampled guesses by the chances that fit temperature 0.
     flat: bool,
@@ -36,13 +38,13 @@ struct Arm {
 
 impl Arm {
     fn read(name: &str) -> Outcome<Self> {
-        let plain = name.trim_end_matches(['r', 'z']);
+        let plain = name.trim_end_matches(['a', 'r', 'z']);
         let marks = &name[plain.len()..];
         let (drawn, lookup) = plain.split_once('+').map_or((plain, None), |(drawn, lookup)| (drawn, Some(lookup)));
         let (cut, children) = drawn.split_once('x').ok_or_else(|| format!("{name} is no arm such as 0.95x4+3"))?;
         let arm = Self {
             name: name.into(), cut: cut.parse()?, children: children.parse()?, lookup: lookup.map(str::parse).transpose()?,
-            repeatable: marks.contains('r'), flat: marks.contains('z'),
+            always: marks.contains('a'), repeatable: marks.contains('r'), flat: marks.contains('z'),
         };
         if !(arm.cut > 0.0 && arm.cut <= 1.0) || arm.children == 0 {
             return Err(format!("{name} needs a cut above 0 and up to 1, and a child").into());
@@ -292,9 +294,9 @@ fn reply(
     let prompted = start.elapsed().as_secs_f64();
 
     let start = Instant::now();
-    let shape = Shape {
-        cut: arm.cut, children: arm.children, lookup: arm.lookup, by_place: !arm.flat, ..Shape::new(setting.sampler.temperature)
-    };
+    let usual = Shape::new(setting.sampler.temperature);
+    let trust = if arm.always { 0.0 } else { usual.trust };
+    let shape = Shape { cut: arm.cut, children: arm.children, lookup: arm.lookup, trust, by_place: !arm.flat, ..usual };
     let asked = Reply {
         shape, costs: setting.costs, repeatable: arm.repeatable, tokens: setting.count - 1, stops: setting.stops.clone(),
     };
