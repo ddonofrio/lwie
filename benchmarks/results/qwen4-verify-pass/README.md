@@ -1,6 +1,6 @@
 # Passes of 1 to 16 rows of Qwen4-35B-A3B in LWIE
 
-Measured on 24 December 2026 for [issue #88](https://github.com/ddonofrio/lwie/issues/88), on the Mac mini with M5 Pro and 24 GiB. [The verify pass](../../../modules/apple-m5-pro/qwen4/verify-pass.md) reads a tree of guesses at once. [QWEN4-40](../../../.agents/investigations/qwen4-40.md) holds the investigation. Everything here comes from commit `b8d6bac`. Passes of 2, 4 and 16 rows and trees still need their fidelity run.
+Measured on 24 December 2026 for [issue #88](https://github.com/ddonofrio/lwie/issues/88), on the Mac mini with M5 Pro and 24 GiB. [The verify pass](../../../modules/apple-m5-pro/qwen4/verify-pass.md) reads a tree of guesses at once. [QWEN4-40](../../../.agents/investigations/qwen4-40.md) holds the investigation. The numbers come from commit `b8d6bac`, except for the parts. Passes of 2, 4 and 16 rows and trees still need their fidelity run.
 
 ## Predictions
 
@@ -40,6 +40,26 @@ Milliseconds from the call to the result, medians of 64 passes, on a code text a
 - **The commit of the kept rows is not in these times.** It runs in a command of its own after the pass.
 
 [rows.tsv](rows.tsv) has every size.
+
+## Where the time goes
+
+Trees, each part in commands of its own at `fc37c4b1`, means of two rounds in milliseconds. The parts add up to a little more than a pass.
+
+| Part | 1 row | 2 rows | 3 rows | 4 rows | 8 rows | 9 rows | 12 rows | 16 rows |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Experts, with their router | 3.74 | 5.24 | 6.64 | 7.43 | 10.42 | 11.62 | 13.27 | 15.03 |
+| Products around the recurrent step and the attention | 4.34 | 4.87 | 5.43 | 5.91 | 6.08 | 6.43 | 6.53 | 6.68 |
+| Mixes of the streams | 2.43 | 2.55 | 2.90 | 2.95 | 3.12 | 3.45 | 3.55 | 3.69 |
+| Head and selection | 1.45 | 1.46 | 1.70 | 1.72 | 1.87 | 2.00 | 2.04 | 2.13 |
+| Recurrent step | 0.64 | 0.66 | 0.72 | 0.78 | 0.86 | 0.93 | 0.99 | 1.10 |
+| Attention | 0.27 | 0.35 | 0.35 | 0.35 | 0.36 | 0.41 | 0.42 | 0.44 |
+| N-gram stage and embedding | 0.22 | 0.22 | 0.21 | 0.22 | 0.25 | 0.39 | 0.41 | 0.45 |
+
+- **The experts are 6.7 of the 9.9 ms** that a tree grows by from 1 to 8 rows.
+- **Half of the jump at the ninth row is outside the experts**, 1.1 ms in trees and in copies. The step from 9 to 12 rows costs those parts only 0.3 ms. Most of these kernels are compiled for 8 rows and then for 16, which fits, but no run has tried another size yet. The other half is in the experts, whose tiles hold 8 rows, so an expert with more rows is read twice.
+- **The jump at the third row is 1.4 ms of experts** and 1.2 of the rest, where the dense products change to the matrix units.
+
+[parts.tsv](parts.tsv) has every size, the copies, and the passes that were lost in the first round while the store still read experts.
 
 ## Forms of a pass
 
