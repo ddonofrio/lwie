@@ -23,8 +23,8 @@ fn mean(values: &[f64]) -> (f64, f64) {
 pub fn main(arguments: impl Iterator<Item = String>) -> Result<(), Box<dyn Error>> {
     let arguments = Arguments::parse(arguments, &["--rounds", "--seed", "--threads", "--pieces"])?;
     let rounds = arguments.get("--rounds", &[1000])[0];
-    // The control comes first, and once more for the noise.
-    let mut arms = vec![Reading::default(); 2];
+    // The control, the pieces that Splash reads, comes first, and once more for the noise.
+    let mut arms = vec![Reading { threads: 8, piece: 512 << 10 }; 2];
     for threads in arguments.get("--threads", &[4, 8, 16]) {
         for piece in arguments.get("--pieces", &[304, 512, 1024]) {
             let arm = Reading { threads, piece: piece << 10 };
