@@ -8,7 +8,7 @@ use std::error::Error;
 use std::ffi::{c_char, c_int, c_void, CStr};
 use std::io;
 use std::path::Path;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 /// Slots that share a buffer.
@@ -32,13 +32,14 @@ const READ_THREADS: usize = 256;
 pub fn main() -> Result<(), Box<dyn Error>> {
     let mut arguments = std::env::args().skip(1);
     let path = arguments.next().ok_or("Pass the first file of the model")?;
-    let (mut context, mut slots, mut seconds) = (0_u64, None, 600);
+    let (mut context, mut slots, mut seconds, mut step) = (0_u64, None, 600, None);
     while let Some(option) = arguments.next() {
         let value: u64 = arguments.next().ok_or_else(|| format!("{option} needs a number"))?.parse()?;
         match option.as_str() {
             "--context" => context = value,
             "--slots" => slots = Some(value),
             "--seconds" => seconds = value,
+            "--step" => step = Some(value.max(1) as usize),
             _ => return Err(format!("Unknown option {option}").into()),
         }
     }
@@ -70,13 +71,27 @@ pub fn main() -> Result<(), Box<dyn Error>> {
     }
     held.report("key_values", &model)?;
     let slots = slots.unwrap_or(plan.slots(context)).min(ALL_EXPERTS) as usize;
+    let read = model.device.library(READ, &[])?.pipeline("read_all", READ_THREADS)?;
     let filled = Instant::now();
-    let store = store(&model, slots)?;
+    let done = AtomicBool::new(false);
+    println!("fill_ms\tpressure\tswap");
+    let store = std::thread::scope(|scope| {
+        scope.spawn(|| {
+            while !done.load(Ordering::Relaxed) {
+                if let (Ok(pressure), Ok(swap)) = (pressure(), swap_used()) {
+                    println!("{}\t{pressure}\t{swap}", filled.elapsed().as_millis());
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+        });
+        let store = store(&model, slots, step, &read);
+        done.store(true, Ordering::Relaxed);
+        store
+    })?;
     println!("# store {slots} slots in {:.2} s", filled.elapsed().as_secs_f64());
     held.bytes += (slots * SLOT) as u64;
     held.report("store", &model)?;
 
-    let read = model.device.library(READ, &[])?.pipeline("read_all", READ_THREADS)?;
     let limit = plan.limits.ceiling - plan.limits.image_reserve;
     println!("second\tfootprint\tdevice\tpressure\tswap\tread_ms\twall_ms");
     let start = Instant::now();
@@ -128,35 +143,44 @@ impl Held {
 }
 
 /// Buffers of up to `CHUNK` slots, filled with as many experts of each block.
-fn store(model: &Model, slots: usize) -> Result<Vec<Buffer>, Box<dyn Error>> {
+/// With a step, the device reads that many buffers before the next are allocated.
+fn store(model: &Model, slots: usize, step: Option<usize>, read: &Pipeline) -> Result<Vec<Buffer>, Box<dyn Error>> {
     let layout = qwen4::bind(&model.directory)?;
-    let chunks = (0..slots).step_by(CHUNK)
-        .map(|first| model.device.buffer(CHUNK.min(slots - first) * SLOT))
-        .collect::<io::Result<Vec<_>>>()?;
-    let next = AtomicUsize::new(0);
-    let fill = || {
-        loop {
-            let slot = next.fetch_add(1, Ordering::Relaxed);
-            if slot >= slots {
-                return io::Result::Ok(());
+    let mut store = Vec::new();
+    for first in (0..slots).step_by(step.map_or(slots, |step| step * CHUNK)) {
+        let end = step.map_or(slots, |step| slots.min(first + step * CHUNK));
+        let chunks = (first..end).step_by(CHUNK)
+            .map(|first| model.device.buffer(CHUNK.min(end - first) * SLOT))
+            .collect::<io::Result<Vec<_>>>()?;
+        let next = AtomicUsize::new(first);
+        let fill = || {
+            loop {
+                let slot = next.fetch_add(1, Ordering::Relaxed);
+                if slot >= end {
+                    return io::Result::Ok(());
+                }
+                let experts = &layout.trunk.layers[slot % LAYERS].experts;
+                let expert = (slot / LAYERS) as u64;
+                let mut start = slot % CHUNK * SLOT;
+                for tensor in [experts.gate, experts.up, experts.down] {
+                    let bytes = tensor.bytes / EXPERTS;
+                    let view = chunks[(slot - first) / CHUNK].view(start, bytes as usize)?;
+                    // SAFETY: each slot goes to one thread, and no command uses these buffers yet.
+                    model.files.read(tensor, expert * bytes, unsafe { view.bytes_mut() })?;
+                    start += bytes as usize;
+                }
             }
-            let experts = &layout.trunk.layers[slot % LAYERS].experts;
-            let expert = (slot / LAYERS) as u64;
-            let mut start = slot % CHUNK * SLOT;
-            for tensor in [experts.gate, experts.up, experts.down] {
-                let bytes = tensor.bytes / EXPERTS;
-                let view = chunks[slot / CHUNK].view(start, bytes as usize)?;
-                // SAFETY: each slot goes to one thread, and no command uses the store yet.
-                model.files.read(tensor, expert * bytes, unsafe { view.bytes_mut() })?;
-                start += bytes as usize;
-            }
+        };
+        std::thread::scope(|scope| {
+            let readers: Vec<_> = (0..READERS).map(|_| scope.spawn(fill)).collect();
+            readers.into_iter().try_for_each(|reader| reader.join().expect("a reader does not panic"))
+        })?;
+        if step.is_some() {
+            read_store(model, read, &chunks)?;
         }
-    };
-    std::thread::scope(|scope| {
-        let readers: Vec<_> = (0..READERS).map(|_| scope.spawn(fill)).collect();
-        readers.into_iter().try_for_each(|reader| reader.join().expect("a reader does not panic"))
-    })?;
-    Ok(chunks)
+        store.extend(chunks);
+    }
+    Ok(store)
 }
 
 /// Reads the whole store on the device. Gives the milliseconds on the device and

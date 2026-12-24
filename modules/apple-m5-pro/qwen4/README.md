@@ -6,6 +6,7 @@ This module is in development and generates no text yet. It loads the dense weig
 
 - [Compute library](compute/README.md) · Reader, binder, memory plan, device layer, scalar decoders and the [scalar reference](compute/REFERENCE.md) of the trunk and the prediction block
 - [Attention](attention.md) · How keys and values are stored, and the kernels of the ten attention blocks. Not timed yet
+- [Splash decode profile](splash-profile.md) · Where the reference engine spends a cycle on this Mac, and what is left to gain
 - [Expert routing](routing.md) · How to measure what a store with fewer slots than experts reads
 - [The output head](head.md) · How Splash selects the best tokens, and the bounds under study
 - [Native module](plugin/README.md) · Entry point for the SDK
