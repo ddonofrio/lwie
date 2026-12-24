@@ -53,4 +53,4 @@ The arm that writes the best score of each block from the product could save at 
 
 ## Next step
 
-Time the present choice, 4 SIMD groups with 4 parts and 8 with 8 spread parts behind the projections at 8 and 16 rows. The winner enters the table of the dense products, and the check on the real model repeats with it.
+Time the present choice, 4 SIMD groups with 4 parts and 8 with 8 spread parts behind the projections at 8 and 16 rows. The winner enters the table of the dense products, and the check on the real model repeats with it. The fidelity runs of the engine then report the head once apart, with the same hidden rows through registers and through the matrix units, to split its error from the one that reaches it.
