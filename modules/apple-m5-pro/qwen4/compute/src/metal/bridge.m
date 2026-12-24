@@ -84,6 +84,15 @@ void lwie_qwen4_residency_add(const void *raw_set, const void *buffer) {
     }
 }
 
+// Metal keeps this for about two seconds only.
+void lwie_qwen4_residency_request(const void *raw_set) {
+    if (@available(macOS 15.0, *)) {
+        @autoreleasepool {
+            [(__bridge id<MTLResidencySet>)raw_set requestResidency];
+        }
+    }
+}
+
 void lwie_qwen4_residency_remove(const void *raw_set, const void *buffer) {
     if (@available(macOS 15.0, *)) {
         @autoreleasepool {

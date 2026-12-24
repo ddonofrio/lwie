@@ -99,10 +99,10 @@ fn chain(engine: &mut Engine, session: &mut Session, tokens: &[u32]) -> io::Resu
 }
 
 /// Times each part of the handoff between two commands, with the residency set on
-/// the queue and without it, for steps that the host serves, for the usual ones and
+/// the queue and without it, and with its memory kept through pauses or not, for steps that the host serves, for the usual ones and
 /// for passes of eight rows. Then it looks at the first steps after a pause.
 pub fn run(engine: &mut Engine, texts: &[Vec<u32>], arguments: &[String]) -> Result<(), Box<dyn Error>> {
-    let (rounds, pause) = (number(arguments, "--rounds", 4)?, number(arguments, "--pause", 60)?);
+    let (rounds, pause) = (number(arguments, "--rounds", 4)?, number(arguments, "--pause", 20)?);
     let Cases { steps, repeated, .. } = cases(texts, number(arguments, "--line", 0)?, 100, arguments)?;
     // The passes of eight rows go on with the same tokens.
     let (start, cycle) = (repeated.len() - steps, &repeated[repeated.len() - CYCLE..]);
@@ -110,12 +110,14 @@ pub fn run(engine: &mut Engine, texts: &[Vec<u32>], arguments: &[String]) -> Res
     let usual = Form { early: true, ..Form::default() };
     let host = Form { early: false, host_step: true, ..usual };
     let arms = [
-        ("host-attached", host, true),
-        ("host-again", host, true),
-        ("host-named", host, false),
-        ("usual-attached", usual, true),
-        ("usual-again", usual, true),
-        ("usual-named", usual, false),
+        ("host-attached", host, true, false),
+        ("host-named", host, false, false),
+        ("host-attached-kept", host, true, true),
+        ("host-named-kept", host, false, true),
+        ("usual-attached", usual, true, false),
+        ("usual-named", usual, false, false),
+        ("usual-attached-kept", usual, true, true),
+        ("usual-named-kept", usual, false, true),
     ];
     if engine.device().attach(false) || !engine.device().attach(true) {
         return Err("This machine has no residency set to take off the queue".into());
@@ -135,8 +137,9 @@ pub fn run(engine: &mut Engine, texts: &[Vec<u32>], arguments: &[String]) -> Res
         for turn in 0..arms.len() {
             // Odd rounds go the other way.
             let place = if round % 2 == 0 { turn } else { arms.len() - 1 - turn };
-            let (name, form, attached) = arms[(round / 2 + place) % arms.len()];
+            let (name, form, attached, kept) = arms[(round / 2 + place) % arms.len()];
             engine.device().attach(attached);
+            engine.device().keep_through_pauses(kept);
             let mut session = before(engine)?;
             engine.form = form;
             let ran = repeated[start..].iter().map(|&token| engine.step(&mut session, token).map(Ran::new)).collect::<io::Result<Vec<_>>>();
@@ -148,16 +151,19 @@ pub fn run(engine: &mut Engine, texts: &[Vec<u32>], arguments: &[String]) -> Res
         }
     }
     // Memory that nothing keeps resident would show here.
-    for attached in [true, false, false, true] {
+    let ways = [(true, false), (false, false), (true, true), (false, true)];
+    for (attached, kept) in ways.into_iter().chain(ways.into_iter().rev()) {
         engine.device().attach(attached);
+        engine.device().keep_through_pauses(kept);
         let mut session = before(engine)?;
         for seconds in [1, pause] {
             std::thread::sleep(Duration::from_secs(seconds as u64));
             let first = repeated[start..].iter().take(4)
                 .map(|&token| engine.step(&mut session, token).map(|step| step.total.as_secs_f64() * 1e3)).collect::<io::Result<Vec<_>>>()?;
-            state(&format!("{seconds} s of pause, attached: {attached}\tsteps after it {first:.3?}"))?;
+            state(&format!("{seconds} s of pause, attached: {attached}, kept: {kept}\tsteps after it {first:.3?}"))?;
         }
     }
     engine.device().attach(true);
+    engine.device().keep_through_pauses(true);
     Ok(())
 }
