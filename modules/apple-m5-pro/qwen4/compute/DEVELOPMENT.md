@@ -64,6 +64,8 @@ It prints the root mean square and the largest error of each output, both over t
 
 The dense products have four checks. `dense` runs the choices of the module, `dense-registers` and `dense-matrix` one unit for all of them, and `dense-unprepared`, which reads matrices in the order of the file, has to fail. Each compares passes of 1, 2, 3, 4, 8, 11 and 16 rows and prints the worst block of each matrix.
 
+The mixes have six in the same way: `mixes`, `mixes-registers`, `mixes-matrix`, `mixes-once`, which computes the scales of the streams once, `mixes-given`, which computes them with the add in a dispatch before, and `mixes-unnormed`, whose kernels expect normed streams and which has to fail. Each covers both mixes of every block, the output mix, the stream weights, and a product that adds into the streams with those weights.
+
 The expert step has three checks: `expert-step` with the kernels that wait, `expert-guesses` with the guesses for reading ahead as well, and `expert-host-step`. All use a store of few slots, so that most passes miss experts. They list every row whose experts differ, with both scores, and fail if those do not tie.
 
 `output` runs the head and its selection over every row, in passes of the same sizes. The selection has to equal a full sort of the kernel's own scores. The program prints each place where it differs from the scalar scores, with both scores, because tokens closer than the error of the product can swap. It also prints the overlap of the odds. `output-registers` does the same with the product in registers for every size, which shows what the matrix units cost in fidelity. `output-unprepared` has to fail.
@@ -103,6 +105,18 @@ cargo run --release --locked --example dense_time -- MODEL-00001-of-00002.gguf h
 ```
 
 `screen` runs every valid choice for each shape of matrix in two rounds, and holds the weights twice, 5 GB. `chain` does the same in four rounds for the choices over rows of f32, each product waiting for the one before, and the choices of the module come from it. `head` compares the head alone, twice, in parts and after other products. `head-after` compares kernels of the head behind the projections at 4, 8 and 16 rows. `time` runs the choices of the module in 12 rounds, for each shape, for the projections that Splash's profile counts and for the whole pass. In `free` the products of a command run at once. In `chain` each waits for the one before. `best` and `again` are the same kernels, so their difference is the noise, and `read` only reads the bytes. A number after the mode sets the rounds, and in `screen` and `chain` the start of a name after it, such as `Q5_K`, times only those matrices. The columns are the median, least and most milliseconds, the same for the difference with `best` round by round, and the rate.
+
+## Time the chain of a block
+
+[The program](examples/block_chain/run.rs) needs the same idle machine as the dense products.
+
+```sh
+cargo run --release --locked --example block_chain -- MODEL-00001-of-00002.gguf mixes > mixes.tsv
+cargo run --release --locked --example block_chain -- MODEL-00001-of-00002.gguf rows > rows.tsv
+cargo run --release --locked --example block_chain -- MODEL-00001-of-00002.gguf chain > chain.tsv
+```
+
+`mixes` runs the choices for each half of a mix over the 80 mixes of the blocks. `rows` runs the whole mixes at 1, 2, 4, 8 and 16 rows and prints the rise over one row, with the scales computed by every group (`each`) or once (`once`, and `shared` with the choices of `each`). `chain` runs the dense part of the 40 blocks as [the journal entry](../../../../.agents/investigations/qwen4-32.md) cuts it. It first prints how far the last row of each cut is from that of `fused`. A large difference means that a cut computes something else. The last lines give the time of a wait.
 
 ## Time the expert step
 

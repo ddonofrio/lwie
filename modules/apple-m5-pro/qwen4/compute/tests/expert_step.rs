@@ -49,7 +49,10 @@ impl Numbers {
         for _ in 0..values / format.block_values() {
             let start = bytes.len();
             bytes.extend((0..format.block_bytes()).map(|_| (self.next() >> 20) as u8));
-            bytes[start..start + 2].copy_from_slice(&(0x1000 | self.next() as u16 & 0xFFF).to_le_bytes());
+            // The other formats multiply their scale by codes of six bits, and Q8_0 does not.
+            // With equal scales the shared expert would vanish beside the chosen ones.
+            let scale = if format == Format::Q8_0 { 0x2400 } else { 0x1000 };
+            bytes[start..start + 2].copy_from_slice(&(scale + (self.next() as u16 & 0xFFF)).to_le_bytes());
             if format == Format::Q4_K {
                 bytes[start + 2..start + 4].copy_from_slice(&(0x2000 | self.next() as u16 & 0xFFF).to_le_bytes());
             }
@@ -202,8 +205,14 @@ fn the_step_agrees_with_the_reference_and_survives_a_failed_read() {
     matrices[0].next_router = Some(matrices[1].router.clone());
     let bench = Bench { device: &device, matrices };
     let cases = ROWS.map(|rows| {
-        let inputs: Vec<Vec<f32>> = BLOCKS.iter().map(|_| (0..rows * WIDTH).map(|_| numbers.value()).collect()).collect();
-        let expected = BLOCKS.iter().zip(&inputs).map(|(&block, input)| reference.experts(block, input).unwrap()).collect();
+        let mut inputs: Vec<Vec<f32>> = BLOCKS.iter().map(|_| (0..rows * WIDTH).map(|_| numbers.value()).collect()).collect();
+        // The rows of the second block are alike, so most of them choose the same experts.
+        let first = inputs[1][..WIDTH].to_vec();
+        inputs[1].iter_mut().enumerate().skip(WIDTH).for_each(|(at, value)| *value = first[at % WIDTH] + *value / 4.0);
+        let expected: Vec<ExpertsOutput> =
+            BLOCKS.iter().zip(&inputs).map(|(&block, input)| reference.experts(block, input).unwrap()).collect();
+        let shared_by = |expert: &u32| expected[1].chosen.iter().filter(|other| *other == expert).count();
+        assert!(rows < 9 || expected[1].chosen.iter().any(|expert| shared_by(expert) > 8), "no expert has more than 8 rows");
         Case { rows, inputs, expected }
     });
     let store = || {
