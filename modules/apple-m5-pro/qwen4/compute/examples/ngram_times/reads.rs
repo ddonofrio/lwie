@@ -1,8 +1,10 @@
 use super::summary;
+use lwie_qwen4_metal::files::ModelFiles;
 use lwie_qwen4_metal::gguf::Directory;
 use lwie_qwen4_metal::ngram::store::{Reads, RowStore, Window, TOKEN_BYTES};
-use lwie_qwen4_metal::qwen4::Ngram;
-use std::{error::Error, fs, io, path::Path, time::Instant};
+use lwie_qwen4_metal::qwen4::{Ngram, Trunk, EXPERTS};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::{error::Error, fs, io, path::Path, thread, time::Instant};
 
 /// Fetches of each arm and size.
 const ROUNDS: usize = 200;
@@ -62,12 +64,88 @@ pub fn reads(directory: &Directory, ngram: &Ngram<'_>) -> Result<(), Box<dyn Err
     Ok(())
 }
 
+/// The same while four threads read the gates of experts, one after another.
+pub fn reads_beside_experts(directory: &Directory, trunk: &Trunk<'_>) -> Result<(), Box<dyn Error>> {
+    let files = ModelFiles::open(directory)?;
+    let (stop, bytes) = (AtomicBool::new(false), AtomicU64::new(0));
+    let start = Instant::now();
+    thread::scope(|scope| {
+        for first in 0..4 {
+            let (files, stop, bytes) = (&files, &stop, &bytes);
+            scope.spawn(move || {
+                let gates = trunk.layers.iter().map(|layer| layer.experts.gate);
+                let mut order = (0..EXPERTS).flat_map(|expert| gates.clone().map(move |gate| (gate, expert))).skip(first).step_by(4).cycle();
+                let mut output = vec![0; (trunk.layers[0].experts.gate.bytes / EXPERTS) as usize];
+                while !stop.load(Ordering::Relaxed) {
+                    let (gate, expert) = order.next().expect("a cycle does not end");
+                    files.read(gate, expert * output.len() as u64, &mut output).expect("the expert is in the file");
+                    bytes.fetch_add(output.len() as u64, Ordering::Relaxed);
+                }
+            });
+        }
+        let result = reads(directory, &trunk.ngram);
+        stop.store(true, Ordering::Relaxed);
+        result
+    })?;
+    println!("\nExperts read beside: {:.2} GB/s", bytes.into_inner() as f64 / start.elapsed().as_secs_f64() / 1e9);
+    Ok(())
+}
+
+fn sequences(folder: &Path) -> Result<Vec<Vec<u32>>, Box<dyn Error>> {
+    let text = fs::read_to_string(folder.join("sequences.txt"))?;
+    Ok(text.lines().map(|line| line.split_whitespace().map(str::parse).collect()).collect::<Result<_, _>>()?)
+}
+
+fn windows(tokens: &[u32]) -> Vec<Window> {
+    let mut window = Window::START;
+    tokens.iter().map(|&token| { window = window.then(token); window }).collect()
+}
+
+/// Reads each text, and where a sequence of `refused` leaves it,
+/// fetches the rest of that sequence as one pass.
+pub fn refused(directory: &Directory, ngram: &Ngram<'_>, refused: &Path, folders: &[&Path]) -> Result<(), Box<dyn Error>> {
+    let texts = folders.iter().map(|folder| Ok(sequences(folder)?.swap_remove(0))).collect::<Result<Vec<_>, Box<dyn Error>>>()?;
+    let shared = |a: &[u32], b: &[u32]| a.iter().zip(b).take_while(|(a, b)| a == b).count();
+    // For each text, where the sequences leave it and their windows from there on.
+    let mut branches = vec![Vec::new(); texts.len()];
+    for sequence in sequences(refused)? {
+        let (text, place) = texts.iter().map(|text| shared(text, &sequence)).enumerate()
+            .max_by_key(|&(_, place)| place).ok_or("Pass at least one text")?;
+        if place < sequence.len() {
+            branches[text].push((place, windows(&sequence).split_off(place)));
+        }
+    }
+    println!("Rows of refused guesses found in the cache, in percent, and microseconds of their fetch.\n");
+    println!("{:>9} {:>7} {:>7}   {:<29}  text", "sequences", "tokens", "found", "fetch");
+    let mut output = vec![0; 2048 * TOKEN_BYTES];
+    for ((text, branches), folder) in texts.iter().zip(&mut branches).zip(folders) {
+        if branches.is_empty() {
+            continue;
+        }
+        branches.sort_by_key(|(place, _)| *place);
+        let mut store = RowStore::open(directory, ngram, 208_683_008, Reads::default())?;
+        let text = windows(text);
+        let (mut at, mut tokens, mut read, mut times) = (0, 0, 0, Vec::new());
+        for (place, branch) in branches.iter() {
+            for windows in text[at..*place].chunks(2048) {
+                timed(&mut store, windows, &mut output)?;
+            }
+            at = *place;
+            let (time, count) = timed(&mut store, branch, &mut output)?;
+            (tokens, read) = (tokens + branch.len(), read + count);
+            times.push(time);
+        }
+        let found = 100.0 * (1.0 - read as f64 / (2 * tokens) as f64);
+        println!("{:>9} {tokens:>7} {found:>7.1}   {}  {}", branches.len(), summary(times), folder.display());
+    }
+    Ok(())
+}
+
 /// Replays recorded texts, one after another in one store: each prompt in passes
 /// of 2,048 tokens and each reply in passes of 1, 4 and 8 accepted tokens.
 pub fn texts(directory: &Directory, ngram: &Ngram<'_>, texts: &[(&Path, usize)]) -> Result<(), Box<dyn Error>> {
     let texts = texts.iter().map(|&(folder, prompt)| {
-        let text = fs::read_to_string(folder.join("sequences.txt"))?;
-        let tokens = text.lines().next().unwrap_or("").split_whitespace().map(str::parse).collect::<Result<Vec<u32>, _>>()?;
+        let tokens = sequences(folder)?.swap_remove(0);
         if prompt == 0 || prompt >= tokens.len() {
             return Err(format!("{} has no reply after {prompt} tokens", folder.display()).into());
         }
@@ -81,8 +159,7 @@ pub fn texts(directory: &Directory, ngram: &Ngram<'_>, texts: &[(&Path, usize)])
         for pass in [1, 4, 8] {
             let mut store = RowStore::open(directory, ngram, cache, Reads::default())?;
             for (name, tokens, prompt) in &texts {
-                let mut window = Window::START;
-                let windows: Vec<_> = tokens.iter().map(|&token| { window = window.then(token); window }).collect();
+                let windows = windows(tokens);
                 let (prompt, reply) = windows.split_at(*prompt);
                 let mut run = |windows: &[Window], pass| -> io::Result<(f64, Vec<f64>)> {
                     let (mut read, mut times) = (0, Vec::new());

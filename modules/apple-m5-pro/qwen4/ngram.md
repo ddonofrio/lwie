@@ -10,7 +10,7 @@ A row is 128 values in IQ4_NL, 72 bytes. The last two tokens choose eight rows a
 
 The size of the cache is a setting of the [memory plan](compute/README.md#memory-plan), 208,683,008 bytes today. That is 354,896 groups, the ones of 177,448 new tokens, so a context of 131,072 tokens fits whole.
 
-A fetch copies the groups that the cache holds. Several threads read the absent ones, one row at a time, because the rows of a group lie anywhere in the table. A group that a pass needs twice is read once. A failed fetch leaves the cache as it was.
+A fetch copies the groups that the cache holds. Several threads read the absent ones, one row at a time, because the rows of a group lie anywhere in the table. A group that a pass needs twice is read once. A failed read stops the other threads, and the cache stays as it was.
 
 `Window` names the tokens that a row depends on. A window comes from the one of the token before, so a tree needs no list of ancestors.
 
@@ -25,7 +25,7 @@ A fetch copies the groups that the cache holds. Several threads read the absent 
 
 The first two read no stream, so they can run beside block 0. Only two steps stand between block 0 and block 1.
 
-**The history is a quarter of the size.** The convolution reads the gated row of each stream, divided by its root mean square. The four gated rows of a token are the same value row times four gates. So `v·g / rms(v·g)` is `v` times one number for each stream, and the norm's weights are the same for the four taps. A token keeps its value row and eight numbers, 8,224 bytes.
+**The history is a quarter of the size.** The convolution reads the gated row of each stream, divided by its root mean square. The four gated rows of a token are the same value row times four gates. So `v·g / rms(v·g)` is `v` times one number for each stream, and the norm's weights are the same for the four taps. A token keeps its value row and eight numbers, 8,224 bytes. The taps are F16 in the file, and the kernel reads them as they are.
 
 **A commit moves no bytes.** [The history](compute/src/ngram/history.rs) gives each row of a pass a free slot and tells the kernel the four slots that its taps read: its own, and those 3, 6 and 9 tokens before along its own branch. The kept rows stay in their slots. The slots are written to memory that the kernels read, so a command can be encoded before its rows are chosen.
 
@@ -41,10 +41,13 @@ cargo run --release --locked --example stage_check -- MODEL-00001-of-00002.gguf 
 
 ```sh
 cargo run --release --locked --example ngram_times -- MODEL-00001-of-00002.gguf reads
+cargo run --release --locked --example ngram_times -- MODEL-00001-of-00002.gguf reads-busy
 cargo run --release --locked --example ngram_times -- MODEL-00001-of-00002.gguf texts CODING 1033 PROSE 812
+cargo run --release --locked --example ngram_times -- MODEL-00001-of-00002.gguf refused REFUSED CODING PROSE
 cargo run --release --locked --example ngram_times -- MODEL-00001-of-00002.gguf kernels
 ```
 
-- `reads` times a fetch with every row absent, for each way of reading.
-- `texts` replays recorded texts and gives the rows found and the time of a fetch, for four cache sizes. Each folder has a `sequences.txt` as [the reference records](compute/REFERENCE.md#records), and the number is its prompt tokens. Every token counts as accepted, so a real pass, with its refused rows, reads more.
+- `reads` times a fetch with every row absent, for each way of reading. `reads-busy` does the same while four threads read experts from the first file without a pause, which is more than a reply asks for.
+- `texts` replays recorded texts and gives the rows found and the time of a fetch, for four cache sizes. Each folder has a `sequences.txt` as [the reference records](compute/REFERENCE.md#records), and the number is its prompt tokens. Every token counts as accepted.
+- `refused` counts the rows of refused guesses. The first folder holds sequences that leave one of the texts with the tokens that a draft proposed, as [the routing note](routing.md#input) describes. Each one is fetched as one pass where it leaves its text.
 - `kernels` gives the device time of the stage and of its two halves.

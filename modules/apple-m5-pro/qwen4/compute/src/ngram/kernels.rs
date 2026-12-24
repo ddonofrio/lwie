@@ -72,6 +72,8 @@ impl State {
             slots: buffer(rows * size_of::<Slots>())?,
             embedded: buffer(rows * NGRAM_HEADS * NGRAM_WIDTH as usize * FLOAT)?,
             keys: buffer(rows * WIDE * FLOAT)?,
+            // New buffers hold zeros, and no row ever takes slot 0. So a tap before
+            // the start of the text reads zeros and a scale of zero.
             values: buffer(held * ROW * FLOAT)?,
             factors: buffer(held * FACTORS * FLOAT)?,
             rows,

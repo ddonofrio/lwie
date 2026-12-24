@@ -267,23 +267,18 @@ type Found = io::Result<Vec<(usize, Row)>>;
 struct Batch {
     rows: Vec<u64>,
     next: AtomicUsize,
-    found: mpsc::Sender<Found>,
 }
 
 impl Batch {
-    /// Reads until no row is left, and then sends what this thread read.
-    fn work(&self, table: &Table, blocks: &mut Blocks) {
+    /// Reads until no row is left. An error leaves none for the other threads.
+    fn work(&self, table: &Table, blocks: &mut Blocks) -> Found {
         let mut found = Vec::new();
-        let result = loop {
+        loop {
             let place = self.next.fetch_add(1, Ordering::Relaxed);
-            let Some(&row) = self.rows.get(place) else { break Ok(found) };
-            match table.read(row, blocks) {
-                Ok(row) => found.push((place, row)),
-                Err(error) => break Err(error),
-            }
-        };
-        // After an error the caller no longer listens.
-        let _ = self.found.send(result);
+            let Some(&row) = self.rows.get(place) else { return Ok(found) };
+            let row = table.read(row, blocks).inspect_err(|_| self.next.store(self.rows.len(), Ordering::Relaxed))?;
+            found.push((place, row));
+        }
     }
 }
 
@@ -292,19 +287,23 @@ impl Batch {
 struct Readers {
     table: Arc<Table>,
     blocks: Box<Blocks>,
-    helpers: Vec<(mpsc::Sender<Arc<Batch>>, JoinHandle<()>)>,
+    helpers: Vec<(mpsc::Sender<Work>, JoinHandle<()>)>,
 }
+
+/// A batch, and where a thread sends what it read.
+type Work = (Arc<Batch>, mpsc::Sender<Found>);
 
 impl Readers {
     fn new(table: Table, count: usize) -> io::Result<Self> {
         let table = Arc::new(table);
         let helpers = (1..count).map(|index| {
-            let (sender, batches) = mpsc::channel::<Arc<Batch>>();
+            let (sender, batches) = mpsc::channel::<Work>();
             let table = table.clone();
             let run = move || {
                 let mut blocks = Blocks::new();
-                while let Ok(batch) = batches.recv() {
-                    batch.work(&table, &mut blocks);
+                while let Ok((batch, found)) = batches.recv() {
+                    // After an error the caller no longer listens.
+                    let _ = found.send(batch.work(&table, &mut blocks));
                 }
             };
             Ok((sender, thread::Builder::new().name(format!("ngram-{index}")).spawn(run)?))
@@ -319,16 +318,19 @@ impl Readers {
             return Ok(());
         }
         let (sender, found) = mpsc::channel();
-        let batch = Arc::new(Batch { rows, next: AtomicUsize::new(0), found: sender });
+        let batch = Arc::new(Batch { rows, next: AtomicUsize::new(0) });
         // The calling thread reads too.
         for (helper, _) in self.helpers.iter().take(count - 1) {
-            helper.send(batch.clone()).expect("a reader runs until its channel closes");
+            // The others read the rows of a thread that is gone.
+            let _ = helper.send((batch.clone(), sender.clone()));
         }
-        batch.work(&self.table, &mut self.blocks);
+        let _ = sender.send(batch.work(&self.table, &mut self.blocks));
+        // The channel closes with the last thread that still reads.
+        drop(sender);
         // A thread that wakes late finds no row left. The fetch does not wait for it.
         let mut left = count;
         while left > 0 {
-            let read = found.recv().expect("the batch holds a sender")?;
+            let read = found.recv().map_err(|_| io::Error::other("A reader of the n-gram table ended early"))??;
             left -= read.len();
             read.iter().for_each(|(place, row)| see(*place, row));
         }
