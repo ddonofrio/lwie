@@ -45,6 +45,7 @@
    - the better one with two guesses a block
    - the better one with the threshold on misses that the count favors
    - the better one with 6,614 slots
+   - the better one with guesses read in pieces of 1,024 KiB, as needed reads are, against 512 KiB (`GUESS_PIECE`)
    - no rooms against rooms without guesses, in processes that alternate
    Each arm also gives what guesses cost the needed reads: the mean time of a needed read, which is `read_time` over the experts in `bytes`, with and without guesses, and the share of used guesses that were late.
 5. An arm wins when it is faster on the median of the four prompts and slower on none beyond the noise.
