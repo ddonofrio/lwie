@@ -6,17 +6,7 @@
 //! `IQ4_VALUES` table come from there, under the MIT License in
 //! `../THIRD_PARTY_NOTICES.md`.
 //!
-//! | Format | Values per block | Bytes per block | Block, in stored order |
-//! | --- | ---: | ---: | --- |
-//! | F32 | 1 | 4 | the value |
-//! | F16 | 1 | 2 | the value |
-//! | BF16 | 1 | 2 | the value |
-//! | Q8_0 | 32 | 34 | scale, 32 codes |
-//! | IQ4_NL | 32 | 18 | scale, 16 bytes of 4-bit codes |
-//! | IQ4_XS | 256 | 136 | scale, 2 + 4 bytes of 6-bit multipliers, 128 bytes of codes |
-//! | Q4_K | 256 | 144 | scale, minimum, 12 bytes of 6-bit multipliers, 128 bytes of codes |
-//! | Q5_K | 256 | 176 | as Q4_K, with 32 bytes of fifth bits before the codes |
-//! | Q6_K | 256 | 210 | 128 bytes of low bits, 64 of high bits, 16 multipliers, scale |
+//! The compute README lists each block layout and size.
 //!
 //! Scales and minimums are F16. All words are little-endian. The products are
 //! exact in f32: a scale has 11 significant bits, and its multiplier and code add
@@ -145,7 +135,7 @@ impl Format {
             Self::IQ4_XS => {
                 let scale = scale(block, 0)?;
                 let high = word(block, 2);
-                for (j, out) in output.chunks_exact_mut(32).enumerate() {
+                for (j, out) in output.as_chunks_mut::<32>().0.iter_mut().enumerate() {
                     let low = block[4 + j / 2] >> (4 * (j % 2)) & 15;
                     let multiplier = i16::from(low) + ((high >> (2 * j) & 3) << 4) as i16 - 32;
                     decode_iq4(scale * f32::from(multiplier), &block[8 + 16 * j..][..16], out);
@@ -214,7 +204,7 @@ fn decode_iq4(scale: f32, codes: &[u8], output: &mut [f32]) {
 fn decode_min(block: &[u8], fifth: Option<&[u8]>, codes: &[u8], output: &mut [f32]) -> io::Result<()> {
     let (scale, minimum) = (scale(block, 0)?, scale(block, 2)?);
     let packed = &block[4..16];
-    for (j, out) in output.chunks_exact_mut(32).enumerate() {
+    for (j, out) in output.as_chunks_mut::<32>().0.iter_mut().enumerate() {
         // The first four pairs lie in the low six bits of bytes 0 to 7. The last
         // four keep their low bits in bytes 8 to 11 and their high bits above the
         // first four.
