@@ -284,7 +284,7 @@ fn the_step_agrees_with_the_reference_and_survives_a_failed_read() {
                 for mechanism in [Mechanism::HostStep, Mechanism::Spin] {
                     let (again, streams) = bench.run(&mut step, &mut store, case, mechanism).unwrap();
                     assert!(!again.stalled, "{label}, {mechanism:?}");
-                    bench.check(&step, &BLOCKS, case, &streams, &label);
+                    bench.check(&step, &BLOCKS, case, &streams, &format!("{label}, again with {mechanism:?}"));
                 }
             }
         }

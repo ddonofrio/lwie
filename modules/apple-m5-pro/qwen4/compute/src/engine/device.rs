@@ -289,6 +289,7 @@ impl Engine {
     /// session cannot go on.
     pub fn step(&mut self, session: &mut Session, token: u32) -> io::Result<Stepped> {
         let tree = self.tree(session, &[token], &[None])?;
+        self.experts.chances(&[1.0]);
         let Stepped { mut best, total, encode, fetch, groups, times, parts, reads, waits, repeated } = self.pass(session, &tree, true)?;
         session.advance(&tree, &[0]);
         let best = best.pop().expect("a pass has a row");

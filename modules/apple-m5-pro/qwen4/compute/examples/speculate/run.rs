@@ -1,6 +1,7 @@
 use lwie_qwen4_metal::dense::Layout;
 use lwie_qwen4_metal::draft::{Folder, Sizes};
 use lwie_qwen4_metal::engine::{self, Engine};
+use lwie_qwen4_metal::expert_step::{self, Guesses as RouteGuesses, ReadAhead};
 use lwie_qwen4_metal::memory::{Limits, Parts, Plan, EXPERT_BYTES};
 use lwie_qwen4_metal::metal::{footprint, Device};
 use lwie_qwen4_metal::model::Model;
@@ -29,13 +30,18 @@ struct Arm {
     cut: f64,
     children: usize,
     repeatable: bool,
+    ahead: Option<ReadAhead>,
 }
 
 impl Arm {
     fn read(name: &str) -> Outcome<Self> {
-        let plain = name.strip_suffix('r').unwrap_or(name);
+        let (shape, ahead) = name.split_once('+').map_or((name, None), |(shape, rule)| (shape, Some(rule)));
+        let plain = shape.strip_suffix('r').unwrap_or(shape);
         let (cut, children) = plain.split_once('x').ok_or_else(|| format!("{name} is no arm such as 0.95x4"))?;
-        let arm = Self { name: name.into(), cut: cut.parse()?, children: children.parse()?, repeatable: plain != name };
+        let arm = Self {
+            name: name.into(), cut: cut.parse()?, children: children.parse()?, repeatable: plain != shape,
+            ahead: ahead.map(str::parse).transpose()?,
+        };
         if !(arm.cut > 0.0 && arm.cut <= 1.0) || arm.children == 0 {
             return Err(format!("{name} needs a cut above 0 and up to 1, and a child").into());
         }
@@ -60,9 +66,9 @@ impl Options {
 
     /// Refuses a misspelled option, which would otherwise measure the default.
     fn validate(&self) -> Outcome<()> {
-        const NAMES: [&str; 12] = [
+        const NAMES: [&str; 14] = [
             "--temperature", "--seed", "--arms", "--visits", "--slots", "--image-reserve", "--row", "--rate", "--stops", "--prompts",
-            "--check", "--registers",
+            "--check", "--registers", "--ahead", "--guesses",
         ];
         let mut place = 0;
         while let Some(name) = self.0.get(place) {
@@ -110,6 +116,10 @@ impl<E: Cycle> Cycle for Recorded<E> {
 
     fn guesses(&mut self) -> io::Result<Guesses> {
         self.engine.guesses()
+    }
+
+    fn chances(&mut self, chances: &[f32]) {
+        self.engine.chances(chances);
     }
 
     fn verify(&mut self, tokens: &[u32], parents: &[Option<usize>]) -> io::Result<()> {
@@ -203,7 +213,13 @@ pub fn main() -> Outcome<()> {
         model.add_draft(folder)?;
     }
     let (device, mut draft) = (model.device.clone(), model.draft.take());
-    let mut engine = Engine::load(model, CONTEXT, engine::Settings { registers, ..Default::default() })?;
+    let (ahead, guesses) = (options.number("--ahead")?.unwrap_or(0), options.text("--guesses")?);
+    if ahead == 0 && arms.iter().any(|arm| arm.ahead.is_some()) {
+        return Err("An arm that reads ahead needs --ahead".into());
+    }
+    let written = if ahead > 0 || guesses.is_some() { RouteGuesses::Both } else { RouteGuesses::Off };
+    let experts = expert_step::Options { guesses: written, ..Default::default() };
+    let mut engine = Engine::load(model, CONTEXT, engine::Settings { registers, experts, ahead, ..Default::default() })?;
     eprintln!(
         "Loaded in {:.1} s: {} expert slots, {:?}, {} bytes left for images",
         start.elapsed().as_secs_f64(), engine.slots(), engine.experts().mechanism(), plan.limits.image_reserve,
@@ -215,14 +231,22 @@ pub fn main() -> Outcome<()> {
             let order: Vec<_> = if visit % 2 == 0 { arms.iter().collect() } else { arms.iter().rev().collect() };
             let seed = setting.seed.wrapping_add(visit as u64);
             for arm in order {
-                let before = engine.counters();
+                engine.read_ahead(arm.ahead)?;
+                engine.record_guesses(guesses.is_some());
+                let (before, ahead_before) = (engine.counters(), engine.ahead());
                 let done = match &mut draft {
                     Some(draft) => reply(&device, &mut engine, DFlash { draft }, prompt, arm, &setting, seed)?,
                     None => reply(&device, &mut engine, Nothing, prompt, arm, &setting, seed)?,
                 };
                 let experts = format!("{before:?} to {:?}", engine.counters());
+                if let (Some(name), Some(trace)) = (guesses, engine.record_guesses(false)) {
+                    let words: Vec<_> = trace.0.iter().flat_map(|word| word.to_le_bytes()).collect();
+                    fs::write(format!("{name}-{index}-{visit}-{}", arm.name), words)?;
+                }
+                let ahead = engine.ahead() - ahead_before;
+                let ahead = json!({ "started": ahead.started, "refused": ahead.refused, "used": ahead.used, "late": ahead.late, "bytes": ahead.bytes });
                 let differing = if check { Some(differing(&mut engine, &done.text, prompt.len())?) } else { None };
-                let own = json!({ "prompt": index, "visit": visit, "seed": seed, "arm": arm.name, "registers": registers, "experts": experts, "footprint": footprint()? });
+                let own = json!({ "prompt": index, "visit": visit, "seed": seed, "arm": arm.name, "registers": registers, "slots": engine.slots(), "experts": experts, "ahead": ahead, "footprint": footprint()? });
                 println!("{}", line(own, &done, prompt.len(), differing));
                 eprintln!(
                     "prompt {index}, visit {visit}, {}: {:.1} tokens/s, {:.2} tokens and {:.2} ms a cycle", arm.name,

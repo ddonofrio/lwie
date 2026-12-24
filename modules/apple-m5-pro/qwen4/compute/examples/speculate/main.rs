@@ -10,6 +10,12 @@
 //!     --seed N         That of the first visit, a fresh one by default. Each visit adds
 //!                      one. It does not make a run repeatable: that takes an `r` arm.
 //!     --arms LIST      CUTxCHILDREN, with an `r` behind for `repeatable`. `1x4` by default.
+//!                      `+` and a rule after it read experts ahead, as in `1x4+same-block:most=2`.
+//!                      The rules are those of `expert_step::ReadAhead`.
+//!     --ahead N        Rooms for experts that are read ahead, 1.75 MB each. Every arm
+//!                      then has the slots that are left. None by default.
+//!     --guesses NAME   Writes what the routes guess and the blocks miss, one file for each
+//!                      reply, for the example `read_ahead`. It needs no rooms.
 //!     --visits N       Visits of each arm to a prompt, in the order ABBA. 1 by default.
 //!     --slots N        Expert slots in place of the plan's.
 //!     --image-reserve B  Bytes left for the image model, in place of the plan's.

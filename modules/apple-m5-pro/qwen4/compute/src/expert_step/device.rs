@@ -255,6 +255,8 @@ struct At<'a> {
     block: usize,
     /// Where its route and its rows go.
     scratch: usize,
+    /// How often its kernels look for a missing expert.
+    polls: u32,
     ticket: u32,
     rows: usize,
     matrices: &'a Matrices,
@@ -265,9 +267,8 @@ struct At<'a> {
 
 impl At<'_> {
     /// `Pass` of the source.
-    fn constants(&self, loses_at: Option<usize>, tiles: Tiles) -> [u32; 6] {
-        let polls = if loses_at == Some(self.block) { 0 } else { POLLS };
-        [self.ticket, self.rows as u32, (self.block * EXPERTS) as u32, polls, tiles as u32, self.next.into()]
+    fn constants(&self, tiles: Tiles) -> [u32; 6] {
+        [self.ticket, self.rows as u32, (self.block * EXPERTS) as u32, self.polls, tiles as u32, self.next.into()]
     }
 }
 
@@ -545,7 +546,7 @@ impl ExpertStep {
         let scratch = self.scratch(at.scratch);
         let class = CLASSES.iter().position(|&class| class == row_class(at.rows)).expect("every class has a kernel");
         let table = store.table().part(at.block * EXPERTS * 4, EXPERTS * 4).expect("the table has every block");
-        let constants = at.constants(self.loses_at, Tiles::All);
+        let constants = at.constants(Tiles::All);
         let (rounded, scores, step) = (scratch.rounded.whole(), scratch.scores.whole(), scratch.step.whole());
         let (record, guessed) = (self.record(at.block), self.guessed(at.block));
         let mut views = vec![
@@ -567,7 +568,7 @@ impl ExpertStep {
     fn encode_products(&self, command: &mut Command, store: &Slots, at: At<'_>, tiles: Tiles) {
         let scratch = self.scratch(at.scratch);
         let passes = &self.kernels.passes[usize::from(at.rows > 1)];
-        let constants = at.constants(self.loses_at, tiles);
+        let constants = at.constants(tiles);
         let step = scratch.step.whole();
         let experts = &self.one_buffer.clone().unwrap_or_else(|| store.chunks());
         let groups = |tiles, product| step.part(Step::groups(tiles, product), 12).expect("the step has every size");
@@ -586,7 +587,7 @@ impl ExpertStep {
                         &scratch.hidden.whole(), &scratch.outputs.whole(), &self.pairs.whole(), &step, at.operands.stream_weights,
                         at.operands.streams, &store.table(), &self.arrivals.whole(), &store.staging(), &self.freed.whole(),
                     ],
-                    &at.constants(self.loses_at, own), &groups(own, Product::Chained),
+                    &at.constants(own), &groups(own, Product::Chained),
                 );
             }
             if self.chaining == Chaining::Always {
@@ -621,7 +622,7 @@ impl ExpertStep {
         command.barrier();
         // The kernel has no use for the first three places.
         let views = [&outputs, &outputs, &outputs, &outputs, &step, at.operands.stream_weights, at.operands.streams];
-        command.dispatch(sum, &views, &at.constants(self.loses_at, Tiles::All), SUM_GROUPS);
+        command.dispatch(sum, &views, &at.constants(Tiles::All), SUM_GROUPS);
     }
 
     /// Adds the experts of a block into the streams. The caller puts a barrier
@@ -647,7 +648,9 @@ impl ExpertStep {
         let ticket = self.ticket;
         let next = self.guesses_next(matrices);
         chain.steps.push((block, ticket, next));
-        let at = At { block, scratch: block, ticket, rows, matrices, operands, next };
+        // After a host step the expert is there, so only a kernel that waits can lose it.
+        let loses = chain.mechanism == Mechanism::Spin && self.loses_at == Some(block);
+        let at = At { block, scratch: block, polls: if loses { 0 } else { POLLS }, ticket, rows, matrices, operands, next };
         self.encode_route(&mut chain.command, store, at);
         if chain.mechanism == Mechanism::Spin {
             chain.command.barrier();
@@ -674,7 +677,7 @@ impl ExpertStep {
     /// The passes of a block whose route is still there from an earlier chain and
     /// missed nothing. For measurements.
     pub fn encode_again(&self, chain: &mut Chain, store: &Slots, block: usize, matrices: &Matrices, operands: Operands<'_>) {
-        let at = At { block, scratch: block, ticket: 0, rows: chain.pass.rows, matrices, operands, next: false };
+        let at = At { block, scratch: block, polls: POLLS, ticket: 0, rows: chain.pass.rows, matrices, operands, next: false };
         self.encode_products(&mut chain.command, store, at, Tiles::All);
         self.encode_sum(&mut chain.command, at);
     }
@@ -684,7 +687,7 @@ impl ExpertStep {
     pub fn encode_route_again(
         &self, chain: &mut Chain, store: &Slots, block: usize, scratch: usize, matrices: &Matrices, operands: Operands<'_>,
     ) {
-        let at = At { block, scratch, ticket: 0, rows: chain.pass.rows, matrices, operands, next: self.guesses_next(matrices) };
+        let at = At { block, scratch, polls: POLLS, ticket: 0, rows: chain.pass.rows, matrices, operands, next: self.guesses_next(matrices) };
         self.encode_route(&mut chain.command, store, at);
     }
 
@@ -806,6 +809,11 @@ impl ExpertStep {
         // An error of the device explains one of the wait.
         let times = times.into_iter().collect::<io::Result<_>>()?;
         served?;
+        // SAFETY: no command runs.
+        let gave_up = |scratch: &Scratch| unsafe { scratch.step.whole().read::<u32>(Step::STALLED / 4, 1) }[0] != 0;
+        if !stalled && self.scratches.iter().any(gave_up) {
+            return Err(io::Error::other("A kernel of the expert step did not find an expert that the host had read"));
+        }
         self.unfinished = stalled;
         if let Some(planner) = self.planner.as_mut().filter(|_| !stalled) {
             planner.end(reads);
