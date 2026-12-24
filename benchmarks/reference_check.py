@@ -1,20 +1,27 @@
-"""Runs the reference on each text and scores it against two Splash captures.
-
-python check.py LWIE_CHECKOUT EXAMPLE_BINARY MODEL_FIRST_FILE EVIDENCE OUT [--draft 7] [--modes f32,int8] [--texts a,b] [--reserve 8]
+"""Run the Qwen4 scalar reference on each text and score it against two Splash captures.
 
 EVIDENCE holds texts/, run-1/ and run-4/ and is only read. One text and one mode run at a time.
 The logits, the residual and the block files are deleted once scored. OUT keeps the rest.
 A text and mode with a finished report is skipped, so the command can be repeated after a stop.
 """
-import argparse, json, resource, shutil, subprocess, sys, time
+import argparse
+import json
+import os
 from pathlib import Path
+import shutil
+import subprocess
+import time
+
 import numpy as np
+
+import fidelity
 
 BLOCKS, WIDTH, VOCABULARY = (19, 23, 27, 31, 35), 2048, 248320
 ROUTES = ('run-4', 'run-1')
 
 
 def block_errors(splash, folder, length):
+    """The distance of each captured row from Splash's, over the length of Splash's row."""
     if not (splash / 'captures.f32').exists():
         return None
     theirs = np.memmap(splash / 'captures.f32', '<f4', 'r').reshape(-1, len(BLOCKS), WIDTH)
@@ -30,18 +37,18 @@ def block_errors(splash, folder, length):
     return result
 
 
-def main():
+def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    for name in ('checkout', 'binary', 'model', 'evidence', 'out'):
-        parser.add_argument(name, type=Path)
+    parser.add_argument('binary', type=Path, help='the built `reference` example')
+    parser.add_argument('model', type=Path, help='the first file of the model')
+    parser.add_argument('evidence', type=Path)
+    parser.add_argument('out', type=Path)
     parser.add_argument('--draft', type=int, default=7)
     parser.add_argument('--modes', default='f32,int8')
     parser.add_argument('--texts')
     parser.add_argument('--reserve', type=float, default=8, help='GB that must stay free')
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     args.binary = args.binary.resolve()
-    sys.path.insert(0, str(args.checkout / 'benchmarks'))
-    import fidelity
 
     texts = json.loads((args.evidence / 'texts/texts.json').read_text())
     lines = (args.evidence / 'texts/sequences.txt').read_text().splitlines()
@@ -64,11 +71,15 @@ def main():
             sequence = args.out / f'{name}.txt'
             sequence.write_text(line + '\n')
             start = time.time()
-            subprocess.run([args.binary, args.model, sequence, folder, '--key-values', mode,
-                            '--shortest', str(text['prompt']), '--draft', str(args.draft)], check=True)
+            process = subprocess.Popen([args.binary, args.model, sequence, folder, '--key-values', mode,
+                                        '--shortest', str(text['prompt']), '--draft', str(args.draft)])
+            _, status, usage = os.wait4(process.pid, 0)
+            process.returncode = os.waitstatus_to_exitcode(status)
+            if process.returncode:
+                raise SystemExit(f'{name} {mode}: the reference ended with {process.returncode}')
             report = {'text': name, 'kind': text['kind'], 'mode': mode, 'tokens': length,
                       'seconds': time.time() - start,
-                      'peak_rss': resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss,
+                      'peak_rss': usage.ru_maxrss,
                       'blocks_against_run_1': block_errors(args.evidence / 'run-1' / name, folder, length)}
             for route in ROUTES:
                 scores = fidelity.compare_text(args.evidence / route / name, folder)
