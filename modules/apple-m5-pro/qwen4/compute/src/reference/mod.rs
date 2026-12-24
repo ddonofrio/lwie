@@ -8,6 +8,7 @@
 //! over all positions, so each block's weights are read once.
 
 mod blocks;
+pub mod coarse;
 mod draft;
 pub mod record;
 pub(crate) mod weights;
@@ -199,6 +200,20 @@ impl<'a> Reference<'a> {
         files: &[P],
     ) -> io::Result<Self> {
         Ok(Self { config, trunk, prediction, weights: Weights::open(files)? })
+    }
+
+    /// Reads the named matrices of the trunk's blocks with fewer bits from now on.
+    /// Call it before a run.
+    pub fn coarsen(&mut self, coarser: &coarse::Coarser) -> io::Result<()> {
+        for layer in &self.trunk.layers {
+            for &family in &coarser.families {
+                for tensor in family.tensors(layer) {
+                    let matrix = coarse::Matrix::new(&self.weights, tensor, coarser.way)?;
+                    self.weights.replace(tensor, matrix);
+                }
+            }
+        }
+        Ok(())
     }
 
     pub fn config(&self) -> &Config {
