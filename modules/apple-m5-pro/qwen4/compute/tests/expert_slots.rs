@@ -107,18 +107,30 @@ fn the_device_finds_every_expert_in_tiles() {
     check(&store, &used);
 
     // The store is full, so the next experts take the new slots.
-    let more_uses: Vec<_> = more.iter().map(|&key| Use { key, rows: 1 }).collect();
-    let load = Load { uses: 0..more.len(), block: 38, ..load };
-    // SAFETY: as above.
+    let step = |keys: &[u32]| {
+        let uses: Vec<_> = keys.iter().map(|&key| Use { key, rows: 1 }).collect();
+        (Load { uses: 0..uses.len(), session: 0, token: 0, rows: 4, block: 38, counted: true, clock: 0 }, uses)
+    };
+    let ((first, first_uses), (second, second_uses)) = (step(&more[..2]), step(&more[2..]));
+    // SAFETY: as above, and the one command that is encoded here ends before
+    // the store changes its size.
     unsafe {
         assert!(store.grow(255).is_err());
         assert_eq!(store.grow(256).unwrap(), 0);
         assert_eq!(store.grow(261).unwrap(), 5 * SLOT);
         let replaced = store.counters().replaced;
-        assert_eq!(store.serve(&load, &more_uses).unwrap().each.len(), 3);
-        check(&store, &more);
-        // The chunk of five slots becomes a whole one, and another follows it.
+        assert_eq!(store.serve(&first, &first_uses).unwrap().each.len(), 2);
+        check(&store, &more[..2]);
+        // An expert is on its way while the chunk of five slots becomes a whole
+        // one and another follows it.
+        let change = store.begin(&second, &second_uses);
+        store.read_staged(&change.reads).unwrap();
         assert_eq!(store.grow(300).unwrap(), 39 * SLOT);
+        let mut command = device.command().unwrap();
+        store.encode_staged(&mut command, &change.reads).unwrap();
+        command.commit().wait().unwrap();
+        assert!(store.grow(301).is_err() && store.release_chunk().is_err());
+        store.publish(&change.reads);
         assert_eq!((store.slots(), store.counters().replaced), (300, replaced));
         let addresses = store.chunks().read::<u64>(8, 3);
         assert!(addresses[0] != 0 && addresses[1] != 0 && addresses[2] == 0);

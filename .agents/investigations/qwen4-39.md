@@ -15,11 +15,11 @@
 | Prediction | Both counts of the fidelity tool pass. With the experts in memory the device takes 10 to 12.5 ms. The two forms of the start differ by less than 0.3 ms |
 | Limit of the gain | 8.5 ms, the read of the weights |
 | Control | Splash's recorded predictions and times. The scalar reference with int8 keys and values. The first arm repeated |
-| Inputs | The four texts of [the frozen reference](../../benchmarks/results/qwen4-splash-baseline/reference.md), 1,062 to 1,073 tokens. Times on the first of them, a code text, from token 850 on |
-| Invariants | Equal bits in every form of a step. Process memory below 20.03 GB and level swap |
+| Inputs | The four texts of [the frozen reference](../../benchmarks/results/qwen4-splash-baseline/reference.md), 1,062 to 1,073 tokens. Times on the first of them, a code text, and the third, a prose text, from token 850 on |
+| Invariants | Equal bits in every form of a step, as far as the forms run the same kernels. A missing expert goes through other kernels than one in memory, so with host steps the bits can differ there Process memory below 20.03 GB and level swap |
 | Falsifier | Neither count reaches its mark, or the step with every expert in memory takes 13.73 ms or more |
-| Measurement | 200 steps a visit, two visits an arm in mirrored order, from the same state of the store. The median of the time from the call to the result |
-| Decision | The fidelity gate decides whether the engine is right. The fastest form becomes the default if its gain is over five times the difference between the two equal arms. A step slower than Splash's keeps the work and moves the question to where the time goes |
+| Measurement | 200 steps a reading. The arms take turns from step to step, and in a round every arm runs every token. Three rounds for each case, so the equal arms give six medians. Medians of the time from the call to the result, of the device's part of it and of the n-gram fetch, with the experts read and the waits for them |
+| Decision | The fidelity gate decides whether the engine is right. The fastest form becomes the default if its median lies outside the range of the equal arms in every round. That is less strict than the issue's five times the noise, which could throw away a gain of a tenth of a millisecond. A step slower than Splash's keeps the work and moves the question to where the time goes |
 
 The arms:
 

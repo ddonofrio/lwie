@@ -3,7 +3,7 @@
 //!     cargo run --release --example plain_step -- MODEL score SEQUENCES FOLDER --prompts 49,38,42,43 [--rows 1] [--against FOLDER]
 //!         [--passes REPLIES --choices CHOICES]
 //!     cargo run --release --example plain_step -- MODEL generate SEQUENCES COUNT [--seed N]
-//!     cargo run --release --example plain_step -- MODEL time SEQUENCES [--line 0] [--from 850] [--steps 200] [--visits 2]
+//!     cargo run --release --example plain_step -- MODEL time SEQUENCES [--line 0] [--other 2] [--from 850] [--steps 200] [--rounds 3]
 //!     cargo run --release --example plain_step -- MODEL waits SEQUENCES [--line 0] [--from 850] [--steps 200]
 //!
 //! MODEL is the first file of the model, and SEQUENCES has a line of token IDs for

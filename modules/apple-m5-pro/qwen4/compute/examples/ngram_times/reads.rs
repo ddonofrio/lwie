@@ -104,7 +104,13 @@ fn windows(tokens: &[u32]) -> Vec<Window> {
 /// Reads each text, and where a sequence of `refused` leaves it,
 /// fetches the rest of that sequence as one pass.
 pub fn refused(directory: &Directory, ngram: &Ngram<'_>, refused: &Path, folders: &[&Path]) -> Result<(), Box<dyn Error>> {
-    let texts = folders.iter().map(|folder| Ok(sequences(folder)?.swap_remove(0))).collect::<Result<Vec<_>, Box<dyn Error>>>()?;
+    let (mut texts, mut names) = (Vec::new(), Vec::new());
+    for folder in folders {
+        for (line, text) in sequences(folder)?.into_iter().enumerate() {
+            texts.push(text);
+            names.push(format!("{}, line {}", folder.display(), line + 1));
+        }
+    }
     let shared = |a: &[u32], b: &[u32]| a.iter().zip(b).take_while(|(a, b)| a == b).count();
     // For each text, where the sequences leave it and their windows from there on.
     let mut branches = vec![Vec::new(); texts.len()];
@@ -118,7 +124,7 @@ pub fn refused(directory: &Directory, ngram: &Ngram<'_>, refused: &Path, folders
     println!("Rows of refused guesses found in the cache, in percent, and microseconds of their fetch.\n");
     println!("{:>9} {:>7} {:>7}   {:<29}  text", "sequences", "tokens", "found", "fetch");
     let mut output = vec![0; 2048 * TOKEN_BYTES];
-    for ((text, branches), folder) in texts.iter().zip(&mut branches).zip(folders) {
+    for ((text, branches), name) in texts.iter().zip(&mut branches).zip(names) {
         if branches.is_empty() {
             continue;
         }
@@ -136,7 +142,7 @@ pub fn refused(directory: &Directory, ngram: &Ngram<'_>, refused: &Path, folders
             times.push(time);
         }
         let found = 100.0 * (1.0 - read as f64 / (2 * tokens) as f64);
-        println!("{:>9} {tokens:>7} {found:>7.1}   {}  {}", branches.len(), summary(times), folder.display());
+        println!("{:>9} {tokens:>7} {found:>7.1}   {}  {name}", branches.len(), summary(times));
     }
     Ok(())
 }

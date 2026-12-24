@@ -48,22 +48,54 @@ fn mean(values: impl ExactSizeIterator<Item = f64>) -> f64 {
     values.sum::<f64>() / count
 }
 
-/// Reads `text` from its start and gives the steps of its last `steps` tokens.
-fn visit(engine: &mut Engine, form: Form, text: &[u32], steps: usize) -> io::Result<Vec<Stepped>> {
-    // Only the measured steps have the form that slows them down.
-    engine.form = Form { apart: false, ..form };
+/// Reads `text` from its start and gives the steps of its last `steps` tokens,
+/// each in the form that `form` has for it.
+fn read(engine: &mut Engine, text: &[u32], steps: usize, form: impl Fn(usize) -> Form) -> io::Result<Vec<Stepped>> {
+    // Only the measured steps have forms that slow them down.
+    engine.form = Form { apart: false, host_step: false, ..form(0) };
     let mut session = engine.session()?;
-    let mut measured = Vec::with_capacity(steps);
-    for (index, &token) in text.iter().enumerate() {
-        if index + steps == text.len() {
-            engine.form = form;
+    let (before, measured) = text.split_at(text.len() - steps);
+    for &token in before {
+        engine.step(&mut session, token)?;
+    }
+    measured.iter().enumerate().map(|(index, &token)| {
+        engine.form = form(index);
+        engine.step(&mut session, token)
+    }).collect()
+}
+
+/// A group of arms that take turns, from step to step or from text to text.
+struct Turns {
+    arms: Vec<(&'static str, Form)>,
+    by_step: bool,
+}
+
+impl Turns {
+    /// Reads the text once for each arm, so that every arm runs every token.
+    fn round(&self, engine: &mut Engine, text: &[u32], steps: usize, round: usize) -> io::Result<Vec<Vec<Sample>>> {
+        let count = self.arms.len();
+        let mut samples: Vec<Vec<Option<Sample>>> = (0..count).map(|_| (0..steps).map(|_| None).collect()).collect();
+        for turn in 0..count {
+            let arm = |index| (round + turn + if self.by_step { index } else { 0 }) % count;
+            for (index, stepped) in read(engine, text, steps, |index| self.arms[arm(index)].1)?.iter().enumerate() {
+                samples[arm(index)][index] = Some(Sample::new(stepped));
+            }
         }
-        let stepped = engine.step(&mut session, token)?;
-        if index + steps >= text.len() {
-            measured.push(stepped);
+        Ok(samples.into_iter().map(|own| own.into_iter().map(|one| one.expect("every arm ran every token")).collect()).collect())
+    }
+
+    fn print(&self, case: &str, round: usize, samples: &[Vec<Sample>]) {
+        for ((name, _), own) in self.arms.iter().zip(samples) {
+            let of = |part: fn(&Sample) -> f64| median(own.iter().map(part).collect());
+            let less = |part: fn(&Sample) -> f64| median(samples[0].iter().zip(own).map(|(one, own)| part(one) - part(own)).collect());
+            println!(
+                "{case}\t{round}\t{name}\t{:.3}\t{:.3}\t{:.3}\t{:.3}\t{:.3}\t{:.2}\t{:.2}\t{:.3}\t{:.3}\t{:.3}",
+                of(|one| one.total), of(|one| one.device), of(|one| one.empty), of(|one| one.encode), of(|one| one.fetch),
+                mean(own.iter().map(|one| one.reads)), mean(own.iter().map(|one| one.waits)), mean(own.iter().map(|one| one.total)),
+                less(|one| one.total), less(|one| one.device),
+            );
         }
     }
-    Ok(measured)
 }
 
 /// The two texts, which end with the steps to time.
@@ -73,9 +105,8 @@ struct Cases {
     repeated: Vec<u32>,
 }
 
-fn cases(texts: &[Vec<u32>], arguments: &[String]) -> Result<Cases, Box<dyn Error>> {
-    let (line, from) = (number(arguments, "--line", 0)?, number(arguments, "--from", 850)?);
-    let steps = number(arguments, "--steps", 200)?;
+fn cases(texts: &[Vec<u32>], line: usize, arguments: &[String]) -> Result<Cases, Box<dyn Error>> {
+    let (from, steps) = (number(arguments, "--from", 850)?, number(arguments, "--steps", 200)?);
     let text = texts.get(line).ok_or_else(|| format!("There is no line {line}"))?;
     if from < CYCLE || steps == 0 || from + steps > text.len() {
         return Err(format!("{steps} steps from token {from} do not fit a text of {} tokens", text.len()).into());
@@ -89,7 +120,7 @@ fn cases(texts: &[Vec<u32>], arguments: &[String]) -> Result<Cases, Box<dyn Erro
 /// Runs the dispatches of a step again with and without the barriers between
 /// them, after every step that missed no expert.
 pub fn waits(engine: &mut Engine, texts: &[Vec<u32>], arguments: &[String]) -> Result<(), Box<dyn Error>> {
-    let Cases { steps, repeated: text, .. } = cases(texts, arguments)?;
+    let Cases { steps, repeated: text, .. } = cases(texts, number(arguments, "--line", 0)?, arguments)?;
     let whole = Replay { waits: true, passes: true, rest: true };
     let arms = [
         ("whole", whole),
@@ -128,40 +159,32 @@ pub fn waits(engine: &mut Engine, texts: &[Vec<u32>], arguments: &[String]) -> R
 }
 
 pub fn run(engine: &mut Engine, texts: &[Vec<u32>], arguments: &[String]) -> Result<(), Box<dyn Error>> {
-    let visits = number(arguments, "--visits", 2)?;
-    if visits == 0 {
-        return Err("Every arm needs a visit".into());
-    }
-    let Cases { steps, text, repeated } = cases(texts, arguments)?;
+    let rounds = number(arguments, "--rounds", 3)?;
+    let Cases { steps, text, repeated } = cases(texts, number(arguments, "--line", 0)?, arguments)?;
+    let other = cases(texts, number(arguments, "--other", 2)?, arguments)?.text;
 
     let best = Form::default();
-    let arms = [
-        ("one", best),
-        ("again", best),
-        ("early", Form { early: true, ..best }),
-        ("state-every-step", Form { patience: 0, ..best }),
-        ("host-step", Form { host_step: true, ..best }),
-    ];
-    println!("case\tvisit\tarm\ttotal\tdevice\tempty\tencode\tfetch\treads\twaits\ttotal mean");
-    for (case, text) in [("repeated", &repeated), ("text", &text)] {
-        // Brings the store to the state that every visit starts from.
-        let last = visit(engine, best, text, steps)?.pop().expect("a visit has a step");
+    let forms = Turns {
+        arms: vec![
+            ("one", best),
+            ("again", best),
+            ("early", Form { early: true, ..best }),
+            ("host-step", Form { host_step: true, ..best }),
+        ],
+        by_step: true,
+    };
+    // A session keeps the patience of its start.
+    let states = Turns { arms: vec![("one-state", best), ("again-state", best), ("state-every-step", Form { patience: 0, ..best })], by_step: false };
+    println!("case\tround\tarm\ttotal\tdevice\tempty\tencode\tfetch\treads\twaits\ttotal mean\tless total\tless device");
+    for (case, text) in [("repeated", &repeated), ("text", &text), ("other", &other)] {
+        // Brings the store to the state that every reading starts from.
+        let last = read(engine, text, steps, |_| best)?.pop().expect("a reading has a step");
         let count = |part: fn(&Times) -> usize| last.times.iter().map(part).sum::<usize>();
         println!("# {case}\t{} commands, {} dispatches, {} barriers", last.times.len(), count(|one| one.dispatches), count(|one| one.barriers));
-        for round in 0..visits {
-            let mut order: Vec<_> = arms.iter().collect();
-            if round % 2 == 1 {
-                order.reverse();
-            }
-            for (name, form) in order {
-                let samples: Vec<_> = visit(engine, *form, text, steps)?.iter().map(Sample::new).collect();
-                let of = |part: fn(&Sample) -> f64| median(samples.iter().map(part).collect());
-                println!(
-                    "{case}\t{round}\t{name}\t{:.3}\t{:.3}\t{:.3}\t{:.3}\t{:.3}\t{:.2}\t{:.2}\t{:.3}",
-                    of(|one| one.total), of(|one| one.device), of(|one| one.empty), of(|one| one.encode), of(|one| one.fetch),
-                    mean(samples.iter().map(|one| one.reads)), mean(samples.iter().map(|one| one.waits)),
-                    mean(samples.iter().map(|one| one.total)),
-                );
+        for round in 0..rounds {
+            forms.print(case, round, &forms.round(engine, text, steps, round)?);
+            if case == "repeated" {
+                states.print(case, round, &states.round(engine, text, steps, round)?);
             }
         }
         parts(engine, case, text, steps)?;
@@ -173,7 +196,7 @@ pub fn run(engine: &mut Engine, texts: &[Vec<u32>], arguments: &[String]) -> Res
 /// The median time of each part of a step, whose commands run one after another.
 fn parts(engine: &mut Engine, case: &str, text: &[u32], steps: usize) -> io::Result<()> {
     let mut sums: BTreeMap<Part, (usize, Vec<f64>)> = BTreeMap::new();
-    let measured = visit(engine, Form { apart: true, ..Form::default() }, text, steps)?;
+    let measured = read(engine, text, steps, |_| Form { apart: true, ..Form::default() })?;
     for stepped in &measured {
         if stepped.times.len() != stepped.parts.len() {
             println!("# {case}: this machine needs host steps, so the parts have no times of their own");
