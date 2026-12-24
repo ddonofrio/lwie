@@ -60,13 +60,14 @@ Entries dated before 23 December 2026 were backfilled from the repository at `ea
 | [SDK-01](sdk-01.md) | Do the SDK and HTTP service add latency over the standalone Metal path? | Inconclusive | 100K prompt, 1 ms target |
 | [BOUNDARY-01](boundary-01.md) | What does one call through the V1 module boundary cost? | Confirmed | Synthetic module, host CPU |
 | [SPLASH-01](splash-01.md) | Which Splash techniques should LWIE adopt? | Open | Qwen3.5 and a future Qwen4 module |
-| [SPLASH-02](splash-02.md) | Do register decode (02a) and int8 operands (02b) shorten prompt processing with equal outputs? | Open | Qwen3.5 on Apple M5 Pro, FP16 prefill |
+| [SPLASH-02](splash-02.md) | Which way of preparing Q8_0 weights shortens prompt processing with equal outputs? | Confirmed | Qwen3.5 on Apple M5 Pro, FP16 prefill |
 | [SPLASH-03](splash-03.md) | Does an int8 K/V cache speed long-context generation with equal outputs? | Open | Qwen3.5 on Apple M5 Pro, 100K context |
-| [SPLASH-04](splash-04.md) | Does the adaptive MTP loop serve every request with outputs equal to plain steps and at least twice the generation rate? | Open | Qwen3.5 plugin on Apple M5 Pro, greedy and sampled |
+| [SPLASH-04](splash-04.md) | Does the adaptive MTP loop serve every request with outputs equal to plain steps and at least twice the generation rate? | Confirmed | Qwen3.5 plugin on Apple M5 Pro, greedy and sampled |
 | [SPLASH-05](splash-05.md) | Can Qwen4-35B-A3B run on 24 GiB with resident slots for frequent experts and direct SSD reads for the rest? | Open | Future Qwen4 module on Apple M5 Pro |
 | [SPLASH-06](splash-06.md) | Does a block-diffusion draft model beat the model's own prediction head per verified pass? | Open | Qwen3.5 on Apple M5 Pro |
 | [SPLASH-07](splash-07.md) | Do the attention and recurrent projections read slower than the feed-forward tensors because they keep GGUF order? | Open | Qwen3.5 on Apple M5 Pro, decode |
-| [EMBED-01](embed-01.md) | Can one resident model serve embeddings beside generation? | Open | SDK, module interface, daemon |
+| [PREFIX-01](prefix-01.md) | Does resuming after a shared prompt prefix shorten a follow-up request with equal outputs? | Confirmed | Qwen3.5 plugin on Apple M5 Pro, one sequence |
+| [EMBED-01](embed-01.md) | Can one resident model serve embeddings beside generation? | Confirmed | SDK, module interface, daemon |
 
 ### Qwen3.5 on Apple M5 Pro · generation
 
@@ -94,3 +95,4 @@ Entries dated before 23 December 2026 were backfilled from the repository at `ea
 | [PREFILL-03](prefill-03.md) | Do FP16 operands and fused activation stores speed up prefill within tolerance? | Unrecorded | Default prompt path |
 | [PREFILL-04](prefill-04.md) | Which prompt attention kernel should each block use? | Unrecorded | Block, head-major, register and device-query variants |
 | [PREFILL-05](prefill-05.md) | Do a first-layer dictionary and multi-row delta kernels remove repeated recurrent work? | Unrecorded | Recurrent layers during prefill |
+| [PREFILL-06](prefill-06.md) | Which routes shorten short prompts, for generation with equal outputs and for embeddings within tolerance? | Confirmed | Prompts below about 1,000 positions |

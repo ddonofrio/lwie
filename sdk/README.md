@@ -65,7 +65,7 @@ let stats = engine.embed(&json!({"input": ["first text", "second text"]}), &[], 
 })?;
 ```
 
-Pass texts in `input`, or pass token inputs concatenated in the slice with their sizes in `lengths`. The callback receives each input's index and its unnormalized `f32` values in order. Return `false` to cancel the remaining inputs. `normalize` scales a vector to unit Euclidean length. A module without embeddings returns `EMBEDDINGS_UNSUPPORTED`. The Qwen3.5 module on Apple M5 Pro reports no embeddings in this version. Its [implementation plan](../docs/architecture/embeddings.md#plan-for-the-qwen35-module) lists the device work.
+Pass texts in `input`, or pass token inputs concatenated in the slice with their sizes in `lengths`. The callback receives each input's index and its unnormalized `f32` values in order. Return `false` to cancel the remaining inputs. `normalize` scales a vector to unit Euclidean length. A module without embeddings returns `EMBEDDINGS_UNSUPPORTED`. The Qwen3.5 module on Apple M5 Pro provides 4,096 values with last-token pooling. Its [device measurements](../docs/architecture/embeddings.md#measurements-on-apple-m5-pro) are open. The [embeddings example](examples/embeddings.rs) reports vectors, time and device memory for prepared input IDs.
 
 ## Controlling a separate process
 
@@ -77,4 +77,4 @@ Use the host application’s Rust `log` subscriber. Select `info` to observe mod
 
 ## Measure a loaded request
 
-The [benchmark adapter](examples/benchmark.rs) uses `Engine::from_paths` with the pinned module search path, automatic model selection and public load, generation and eject operations. Follow the [benchmark protocol](../benchmarks/README.md#native-adapters) to freeze prepared input IDs, build settings and reference outputs. The [measurement example](examples/measure.rs) also supports a direct two-visit check with a local input and reference.
+The [benchmark adapter](examples/benchmark.rs) uses `Engine::from_paths` with the pinned module search path, automatic model selection and public load, generation and eject operations. Follow the [benchmark protocol](../benchmarks/README.md#native-adapters) to freeze prepared input IDs, build settings and reference outputs. The [measurement example](examples/measure.rs) also supports a direct two-visit check with a local input and reference. The [replay example](examples/replay.rs) serves an array of requests twice on one loaded model and records every token, byte and arrival time, so two load settings can be compared.

@@ -53,6 +53,7 @@ fn main() -> Result<()> {
     };
     let n = job["output_tokens"].as_u64().ok_or("Output budget")? as usize;
     let mtp = job["mtp"] == true;
+    // The plain arm keeps the module default unless its options pin `mtp_head`.
     if mtp {
         args["mtp_head"] = job["draft_model"]["path"].clone();
     }
@@ -67,22 +68,28 @@ fn main() -> Result<()> {
     );
     let load = now();
     let mut engine = Engine::from_paths([module])?;
-    let info = engine.load(job["model"].as_str().ok_or("Supply GGUF path")?, &args)?;
+    let mut info = engine.load(job["model"].as_str().ok_or("Supply GGUF path")?, &args)?;
     let load_ns = now() - load;
+    // Both visits process the whole prompt. Earlier modules lack the option.
+    if info["options"].get("prefix_snapshots").is_some() {
+        info = engine.set(&json!({"prefix_snapshots":0}))?;
+    }
     let mut options = json!({});
     for (key, spec) in info["options"]
         .as_object()
         .ok_or("Missing module descriptor")?
     {
-        if spec["owner"] == "module" && key != "context" && key != "mtp_head" {
+        if spec["owner"] == "module" && key != "context" && !(mtp && key == "mtp_head") {
             options[key] = info["settings"][key].clone();
         }
     }
     let generation = json!({"profile":info["profile"],"sampler_order":["greedy"],"parameters":{"temperature":info["settings"]["temperature"]},"seed":info["settings"]["seed"],"stopping":"eog-or-budget"});
+    // The standard module drafts by default when it finds a head.
+    let adaptive = !mtp && info["device"]["speculation"]["enabled"] == true;
     let observed = json!({"options":options,"decoding":"greedy","generation":generation,"draft_model":job["draft_model"],"draft_depth":if mtp {4} else {0},
         "clock":"CLOCK_MONOTONIC","selection":if explicit {"explicit"} else {"automatic"},
         "configuration":job["configuration"],"settings":info["settings"],"module":info["module"],"ready":info["device"],
-        "dispatch":{"batch":"module-selected","microbatch":"module-selected","threads":1,"cache_precision":"f16","prefill":info["settings"]["prefill"],"prefix_reuse":false,"lookup":false,"speculation":"off"}});
+        "dispatch":{"batch":"module-selected","microbatch":"module-selected","threads":1,"cache_precision":"f16","prefill":info["settings"]["prefill"],"prefix_reuse":false,"lookup":adaptive,"speculation":if adaptive {"adaptive"} else {"off"}}});
     for reset in [false, true] {
         let mut output = Vec::with_capacity(n);
         let mut bytes = Vec::with_capacity(n * 8);
@@ -106,7 +113,7 @@ fn main() -> Result<()> {
             "first_token_ns":times.first(),"last_token_ns":times.last(),"delivery_end_ns":end,
             "actual_input":stats["prompt_tokens"],"actual_output":stats["completion_tokens"],
             "context_capacity":stats["device"]["context"],"occupied_at_first":stats["prompt_tokens"],
-            "cache_hits":0,"token_times_ns":times});
+            "cache_hits":stats["cached_tokens"].as_u64().unwrap_or(0),"token_times_ns":times});
         let enabled = stats["mtp_steps"].is_array();
         if enabled {
             request["mtp_steps"] = stats["mtp_steps"].clone();

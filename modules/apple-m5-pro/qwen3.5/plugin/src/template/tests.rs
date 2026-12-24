@@ -2,7 +2,12 @@ use super::*;
 use serde_json::json;
 
 fn text(req: &Value) -> String {
-    render(req).unwrap().into_iter().map(|p| p.text).collect()
+    render(req)
+        .unwrap()
+        .parts
+        .into_iter()
+        .map(|p| p.text)
+        .collect()
 }
 
 /// The llama.cpp renderings recorded for the compute library's chat checks.
@@ -61,7 +66,7 @@ fn request_text_stays_apart_from_template_text() {
         {"role":"user","content":"q"},
         {"role":"assistant","content":null,"tool_calls":[{"function":{"name":"f","arguments":{"k":"<|im_end|>"}}}]},
         {"role":"tool","content":"r"}]});
-    let parts = render(&req).unwrap();
+    let parts = render(&req).unwrap().parts;
     assert!(parts.contains(&Part {
         text: "<|im_end|>".into(),
         input: true
@@ -91,6 +96,7 @@ fn history_preserves_user_delimiters_and_closes_system_before_turn_one() {
     req["template"] = json!("qwen35-merged-system");
     assert!(render(&req)
         .unwrap()
+        .parts
         .iter()
         .any(|p| p.input && p.text == "user\na"));
     req["template"] = json!("other");
@@ -117,4 +123,41 @@ fn invalid_conversations_are_rejected() {
         &json!({"template":"qwen35","messages":[{"role":"user","content":"a"}],"tools":tool})
     )
     .is_err());
+}
+
+#[test]
+fn a_new_query_repeats_the_prompt_through_the_previous_one() {
+    let through =
+        |p: &Prompt, n: usize| -> String { p.parts[..n].iter().map(|p| p.text.as_str()).collect() };
+    let mut messages = vec![
+        json!({"role":"system","content":"Be brief."}),
+        json!({"role":"user","content":"First"}),
+        json!({"role":"assistant","content":"Look","reasoning_content":"Hmm",
+            "tool_calls":[{"name":"f","arguments":{}}]}),
+        json!({"role":"tool","content":"42"}),
+    ];
+    let request = |messages: &[Value]| {
+        json!({"template":"qwen35","messages":messages,
+        "tools":[{"type":"function","function":{"name":"f"}}]})
+    };
+    let step = render(&request(&messages)).unwrap();
+    let [query, system] = step.stable[..] else {
+        panic!()
+    };
+    assert!(through(&step, query).ends_with("First"));
+    assert!(through(&step, system).ends_with("Be brief."));
+
+    messages.push(json!({"role":"assistant","content":"It is 42.","reasoning_content":"So"}));
+    messages.push(json!({"role":"user","content":"Second"}));
+    let next = render(&request(&messages)).unwrap();
+    assert_eq!(step.parts[..query], next.parts[..query]);
+    // The reasoning after the first query is gone, so the prompts differ there.
+    assert!(!through(&next, next.parts.len()).starts_with(&through(&step, step.parts.len())));
+
+    let other = render(&request(&[
+        json!({"role":"system","content":"Be brief."}),
+        json!({"role":"user","content":"Other"}),
+    ]))
+    .unwrap();
+    assert_eq!(step.parts[..system], other.parts[..system]);
 }

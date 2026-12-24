@@ -84,9 +84,21 @@ cargo build --release --locked -p lwie-module-qwen35 -p lwie --example benchmark
 
 [The stock executable](adapters/llama.cpp) accepts equal-length greedy lanes, a shared context with one sequence per lane, FP16 K/V, Flash Attention and GPU offload. Pin the executable and all linked engine libraries. Use the adapter name `llama` and options `{"gpu_layers":999,"flash_attention":true}`. Prompt timing ends after synchronization on the final logits. The first output includes the greedy sampler and detokenization.
 
-[The Rust executable](../sdk/examples/benchmark.rs) runs the public SDK with the native library as the first entry in `libraries`. Use adapter name `lwie`. Pin all module options except the case's context capacity. Set the default check case to compare automatic settings with explicitly supplied values. The [Metal prompt interval](../modules/apple-m5-pro/qwen3.5/plugin/README.md#native-measurements) includes the fused vocabulary selection. Capture the different prompt endpoints and batching policies in `declared_differences`. The configuration's host batch, microbatch and thread controls apply to stock llama.cpp. LWIE records its module-controlled dispatch in `observed.dispatch` and the selected options in `observed.settings`.
+[The Rust executable](../sdk/examples/benchmark.rs) runs the public SDK with the native library as the first entry in `libraries`. Use adapter name `lwie`. Pin all module options except the case's context capacity. `mtp_head` follows the module default, so the default arm drafts tokens when the head is beside the model. Such an arm declares `lookup` true and `speculation` `adaptive` in the configuration. An arm of plain steps pins `mtp_head` to `off`. Set the default check case to compare automatic settings with explicitly supplied values. The [Metal prompt interval](../modules/apple-m5-pro/qwen3.5/plugin/README.md#native-measurements) includes the fused vocabulary selection. Capture the different prompt endpoints and batching policies in `declared_differences`. The configuration's host batch, microbatch and thread controls apply to stock llama.cpp. LWIE records its module-controlled dispatch in `observed.dispatch` and the selected options in `observed.settings`.
 
 Both adapters use pretokenized input, a greedy sampler, the named model profile, a fixed seed, `{"temperature":0.0}`, and `eog-or-budget` stopping. For MTP, follow the [verified OmniCoder and Qwen3.5 file layout](omnicoder-mtp.md). Require a draft-capable adapter and recorded verification steps for an enabled series. The [MTP build and settings](omnicoder-mtp.md#measure-four-token-proposals) enable the separate four-draft path. The current public LWIE adapter supports one sequence. Use the module's actual parallel limits before reserving memory. The runner records process RSS for both engines and the Metal allocator separately where available. Stock llama.cpp measures the process directly. LWIE measures the public library path. Use the common `loaded` scope for this comparison and a distinct experiment for client timing.
+
+## Embedding measurements
+
+[embeddings.py](embeddings.py) needs only the Python standard library and a running daemon with [embeddings enabled](../daemon/README.md#embeddings) and local authentication off. Prepare each input as a JSON array of token IDs. Run the [SDK example](../sdk/examples/embeddings.rs) first, with no other model loaded. It reads one job from stdin with `library`, `model`, `context_capacity`, `input_files`, `visits` and `output_tokens`, and reports time, Metal allocation, repeatability and the greedy IDs before and after.
+
+```sh
+cargo run --release --locked -p lwie --example embeddings < job.json > sdk.jsonl
+python3 benchmarks/embeddings.py agree --sdk sdk.jsonl --reference http://127.0.0.1:8090 ids-16.json ids-512.json
+python3 benchmarks/embeddings.py load --interval 1 prompt-10000.json ids-512.json
+```
+
+For `--reference`, serve the same GGUF with the pinned stock `llama-server`, started with `--embeddings --pooling last --port 8090`, a context that holds the largest input, and a batch and microbatch of the same size. `agree` reports the cosine similarity, the largest absolute difference and the request times. Give `--lwie ''` before `agree` to compare the SDK output with the reference while only the reference is loaded. Use that form when the Mac cannot hold both models, and take speed figures from a run with one service at a time. `load` reports generation with and without embedding arrivals in ABBA order.
 
 ## Engineering checks
 

@@ -24,4 +24,4 @@ The three expert parts add up to 1,703,936 bytes, the figure in [issue #41](http
 
 ## Validation and open work
 
-The [seven tests](../../modules/apple-m5-pro/qwen4/compute/tests/decode.rs) pass on Linux in a scratch crate that holds the module, in debug and release. [Issue #46](https://github.com/ddonofrio/lwie/issues/46) creates the compute crate. Then these remain: declare the module in the library, run the tests in CI on Linux and macOS, and move the block table to the compute README. The version increases when the change is merged onto the current `main`. No device run applies, since no execution path calls the decoders.
+The [seven tests](../../modules/apple-m5-pro/qwen4/compute/tests/decode.rs) pass on Linux in a scratch crate that holds the module, in debug and release. [Issue #46](https://github.com/ddonofrio/lwie/issues/46) creates the compute crate. Then these remain: declare the module in the library, run the tests in CI on Linux and macOS, and move the block table to the compute README. The version became 0.5.2-alpha, a patch, since the library does not expose the decoders yet. No device run applies, since no execution path calls the decoders.

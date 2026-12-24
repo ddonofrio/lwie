@@ -395,7 +395,8 @@ impl Reply {
 fn usage(stats: &Value) -> Value {
     let p = stats["prompt_tokens"].as_u64().unwrap_or_default();
     let n = stats["completion_tokens"].as_u64().unwrap_or_default();
-    json!({"prompt_tokens":p,"completion_tokens":n,"total_tokens":p+n})
+    json!({"prompt_tokens":p,"completion_tokens":n,"total_tokens":p+n,
+        "prompt_tokens_details":{"cached_tokens":stats["cached_tokens"].as_u64().unwrap_or_default()}})
 }
 fn event(v: Value) -> std::result::Result<SseEvent, std::convert::Infallible> {
     Ok(SseEvent::default().data(v.to_string()))

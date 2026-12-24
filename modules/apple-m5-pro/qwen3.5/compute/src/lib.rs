@@ -1,4 +1,11 @@
 //! Interfaces implemented by Little Whale Inference Engine.
+// Unit tests share fixtures with the integration tests, which name the crate.
+#[cfg(test)]
+extern crate self as lwie;
+#[cfg(all(test, feature = "speculative", target_os = "macos", target_arch = "aarch64"))]
+#[path = "../tests/fixtures/qwen35.rs"]
+mod test_directory;
+
 pub mod gguf;
 pub mod bpe;
 pub mod qwen35;
@@ -45,6 +52,10 @@ mod prefill;
 // The batch verifier's tests use the same acceptance rule.
 #[cfg(any(feature = "speculative", all(test, feature = "batch-verify")))]
 pub mod agreement;
+
+// Which copies of the recurrent state a request takes and resumes from.
+#[cfg(all(feature = "prefill-fp16", feature = "speculative"))]
+pub mod prefix;
 
 #[cfg(feature = "speculative")]
 pub mod propose;

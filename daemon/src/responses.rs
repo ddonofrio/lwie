@@ -179,7 +179,7 @@ impl Text {
         self.response["output"] = json!(output);
         let total = stats["prompt_tokens"].as_u64().unwrap_or(0)
             + stats["completion_tokens"].as_u64().unwrap_or(0);
-        self.response["usage"] = json!({"input_tokens":stats["prompt_tokens"],"input_tokens_details":{"cached_tokens":0},
+        self.response["usage"] = json!({"input_tokens":stats["prompt_tokens"],"input_tokens_details":{"cached_tokens":stats["cached_tokens"].as_u64().unwrap_or_default()},
             "output_tokens":stats["completion_tokens"],"output_tokens_details":{"reasoning_tokens":0},"total_tokens":total});
     }
     fn event(
