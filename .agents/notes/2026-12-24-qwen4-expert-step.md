@@ -15,4 +15,4 @@ The convert kernels and the output type of [the expert pass](../../modules/apple
 
 ## Validation and open work
 
-The device test passes on the M5 Pro, and the step agrees with the reference on 4,096 rows of the real model. That check has to run once more, because the kernels changed after it. [QWEN4-36](../investigations/qwen4-36.md) has the times. SDK `info` cannot name the mechanism before the module has an engine.
+The device test passes on the M5 Pro, and the step agrees with the reference on 4,096 rows of the real model. [QWEN4-36](../investigations/qwen4-36.md) has the times. SDK `info` cannot name the mechanism before the module has an engine.

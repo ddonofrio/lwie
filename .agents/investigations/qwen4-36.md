@@ -62,7 +62,16 @@ Experts missing, medians of the two visits of each arm. The first three lines ar
 
 With 8,866 slots `HostStep` took 9.37 and 7.36 ms at 1 row and 14.03 and 14.71 at 4, where `Spin` took 4.12 and 4.09, and 9.46 and 9.58, at `23a603a`. At `e9c28b0`, `Spin` takes 4.01 and 3.99 ms at 1 row and 9.44 and 9.45 at 4.
 
-- **Chaining loses with many misses.** With 6,614 slots, always chaining and converting first cost 1.2 ms at 4 rows and 2.9 at 8 in the means of `18e0188`. With 8,866 slots at 8 rows it led by 0.35 ms in the medians and 0.1 in the means, of 20 passes. That cell and 4 rows are repeated before the default is final.
+- **Chaining loses with many misses.** With 6,614 slots, always chaining and converting first cost 1.2 ms at 4 rows and 2.9 at 8 in the means of `18e0188`. With 8,866 slots at 8 rows it led by 0.35 ms in the medians and 0.1 in the means, of 20 passes. Four visits of each arm in mirrored order at `14b8d30` did not repeat that lead in the means, so the default stays:
+
+| Rows, 8,866 slots | Passes in a visit | Default, mean | Always chained, mean | Default, median | Always chained, median |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 4 | 60 | 9.68 | 9.87 | 9.40 | 9.55 |
+| 8 | 30 | 15.28 | 15.27 | 15.44 | 15.26 |
+| 16 | 15 | 23.67 | 24.08 | 23.08 | 23.20 |
+
+  Each figure is the average of the four visits. At 4 and 16 rows every visit of the default has the smaller mean.
+- **A read takes 0.50 ms at 1 row and 0.53 at 4** (`fff53e1`), 8,866 slots, the read time of the store over its reads. In the check on 4,096 rows it is 0.17 ms. Nobody has looked for the reason.
 - **Converting later gains nothing here.** It stayed within the difference between the two visits of an arm.
 - **The choice of the experts was the largest cost around the passes.** Running it twice added 0.44 ms at 1 row and 0.97 at 8. It now chooses for up to four rows in each step and places the experts of all rows at once. The route went from 0.84, 1.04, 1.23 and 1.82 ms to 0.67, 0.79, 0.92 and 1.19 at 1, 2, 4 and 8 rows.
 - **The sum into the streams** costs 0.06 ms at 1 row and 0.63 at 8.
@@ -81,16 +90,18 @@ With 8,866 slots `HostStep` took 9.37 and 7.36 ms at 1 row and 14.03 and 14.71 a
 - Tests: [the step against the reference](../../modules/apple-m5-pro/qwen4/compute/tests/expert_step.rs), and [the check on rows of the real model](../../modules/apple-m5-pro/qwen4/compute/examples/stage_check/checks/expert_step.rs)
 - [The timing program](../../modules/apple-m5-pro/qwen4/compute/examples/expert_step_time/run.rs)
 - Guide: [the expert step](../../modules/apple-m5-pro/qwen4/expert-store.md#the-expert-step)
-- **Agreement with the reference**, first 4,096 tokens of `code-1`, all 40 blocks, one block at a time in passes of 1 to 16 rows, store of 1,024 slots, `Spin` with the default options, commit `e2a38f7`:
+- **Agreement with the reference**, first 4,096 tokens of `code-1`, all 40 blocks, one block at a time in passes of 1 to 16 rows, store of 1,024 slots, `Spin` with the default options, commits `e2a38f7` and `14b8d30`, with the same figures:
 
 | Output | Largest root mean square | Limit | Largest error |
 | --- | --- | --- | --- |
 | Expert weights | 3.8e-7 | 1e-5 | 2.2e-6 |
 | Output of the experts | 2.7e-3, block 36 | 5e-3 | 9.5e-2, block 6, within what rounding can do to its terms |
 
+  The largest error takes all of what rounding can do to its terms: the share prints as 1.00 in blocks 35, 37 and 39.
+
   Two rows of 163,840 had two experts in each other's place, with scores that differ by at most 1e-6. The sets are the same. On the built-in prompt of 29 tokens `HostStep` and the guesses pass too. `Later` and `Always` ran only in the device test, not on rows of the real model.
-- **Device test**, `Spin` and `HostStep`, all forms, 1 to 16 rows, passes at commit `e9c28b0`. The run with the Metal debug layer passed at `18e0188`.
-- **Missing.** The check on 4,096 rows for the kernels after `e2a38f7`. On 29 rows they pass, with an output error of 2.9e-3.
+- **Device test**, `Spin` and `HostStep`, all forms, 1 to 16 rows, passes at commit `14b8d30`, also with the Metal debug layer. `HostStep` passes there on 29 rows.
+- **Not repeated at `14b8d30`:** the table with every expert in memory, 6,614 slots, and the guesses, which passed at `18e0188`.
 
 ## History
 
@@ -107,4 +118,4 @@ With 8,866 slots `HostStep` took 9.37 and 7.36 ms at 1 row and 14.03 and 14.71 a
 
 ## Next step
 
-Repeat the check on 4,096 rows. [Issue #87](https://github.com/ddonofrio/lwie/issues/87) times the step inside a whole pass, and [issue #116](https://github.com/ddonofrio/lwie/issues/116) looks at the waits that remain.
+[Issue #130](https://github.com/ddonofrio/lwie/issues/130) works on what a further row costs in the route and in the sum. [Issue #87](https://github.com/ddonofrio/lwie/issues/87) times the step inside a whole pass, and [issue #116](https://github.com/ddonofrio/lwie/issues/116) looks at the waits that remain.
