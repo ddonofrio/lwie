@@ -1,0 +1,48 @@
+# QWEN4-40 · What does a checked row cost in a pass of Qwen4?
+
+**Status.** Open · **Stage.** Prototype · **Scope.** Qwen4-35B-A3B UD-IQ4_XS on Apple M5 Pro with 24 GiB, passes of 1 to 16 rows after about 1,000 tokens, without the draft · **Opened.** 2026-12-24
+
+## Reason
+
+[Issue #88](https://github.com/ddonofrio/lwie/issues/88), from the design in [issue #54](https://github.com/ddonofrio/lwie/issues/54). The speculation loop buys rows by their cost, so it needs the line of LWIE's own pass.
+
+## Explanation
+
+| Field | Record |
+| --- | --- |
+| Observation | Splash's cycle takes 18.10 + 0.86 ms for each row with its draft. Without it, copies of one token take 15.37, 17.24, 18.45, 20.00 and 23.84 ms at 1, 2, 4, 8 and 16 rows ([the profile](https://github.com/ddonofrio/lwie/pull/72)) |
+| Mechanism | A pass reads the dense matrices and the head once for all rows. A further row adds its own experts, arithmetic, and the experts that are not in memory. Competing explanation: the wider kernels lose what the single read saves, or the reads from the SSD hide both |
+| Prediction | With LWIE's store, a tree of 8 rows takes 17 to 20 ms and a further row 0.7 to 0.95 ms. The gain over Splash is in the start of the line and not in its slope, because the kernels of the experts alone go from 2.46 to 8.72 ms between 1 and 8 rows ([the expert pass](../../modules/apple-m5-pro/qwen4/expert-pass.md)) |
+| Limit of the gain | The bytes of a pass at 307 GB/s: 8.5 ms at one row, 10.8 at 4 and 12.9 at 8 |
+| Control | Plain steps of the same engine for the results. For the times, the first form repeated, and Splash's recorded times as a bearing |
+| Inputs | The first text of [the frozen reference](../../benchmarks/results/qwen4-splash-baseline/reference.md), a code text. A pass of a tree holds the next three tokens of the text and beside them tokens that the model finds likely, as refused guesses. A pass of copies holds one token many times |
+| Invariants | Each row equals the plain step of its own path within the limits of the kernels. A pass that keeps nothing leaves every bit as it was. Process memory below 20.03 GB and level swap |
+| Falsifier | Neither count of the fidelity tool reaches its mark in chains of 8 rows, or a pass of 8 rows takes 21.3 ms or more, Splash's 23.0 less the 1.77 of its draft |
+| Measurement | 64 passes a visit after 8 that do not count, every size upward and then downward. The median of the time from the call to the result, distinct and missing experts, the time without a command, and the reads of n-gram rows |
+| Decision | The line goes to the loop of [issue #90](https://github.com/ddonofrio/lwie/issues/90). The fastest form becomes the default if its gain is over five times the difference between the two equal arms. If the forms win at different sizes, each size takes its own |
+
+The arms at 1, 2, 4, 8 and 16 rows:
+
+| Arm | Question |
+| --- | --- |
+| Early start | Does it pay to run block 0 while the host fetches the n-gram rows and encodes? A tree with refused guesses can need over a hundred reads |
+| Early start, then commands of 16, 8 or 4 blocks | Does the device stay busy while the host still encodes? |
+| State written in every pass, and after 4 or 8 waiting rows | Which wait is best with the kept rows of real passes? [QWEN4-48](qwen4-48.md) asks it for the kernel alone |
+| Host step | What does the wait inside the pass save when several rows miss experts? |
+
+**Encoding ahead is replaced.** The design encodes the pass while the draft runs, before its rows are known. The early start hides the same time with less: the device begins with block 0 after the host has encoded that block alone. `encode` in the results shows whether more is left to save.
+
+## Evidence
+
+- Code: [the pass](../../modules/apple-m5-pro/qwen4/compute/src/engine/device.rs), [its rows](../../modules/apple-m5-pro/qwen4/compute/src/engine/pass.rs) and [the timing program](../../modules/apple-m5-pro/qwen4/compute/examples/verify_pass/time.rs)
+- Tests: [passes against plain steps on a small made model](../../modules/apple-m5-pro/qwen4/compute/tests/verify.rs)
+- Guide: [the verify pass](../../modules/apple-m5-pro/qwen4/verify-pass.md)
+- **Missing.** Every run on a device.
+
+## History
+
+- 2026-12-24 · Opened with the pass, the commit of a kept path, their tests and the programs. The code type-checks for Apple silicon. No device has run it.
+
+## Next step
+
+The test on the small model, then the fidelity gate in chains of 8 rows and the times, after the plain step has passed its own gate.

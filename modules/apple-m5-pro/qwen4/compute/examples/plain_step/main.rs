@@ -1,12 +1,13 @@
 //! Runs the engine by plain steps, one token after another.
 //!
-//!     cargo run --release --example plain_step -- MODEL score SEQUENCES FOLDER --prompts 49,38,42,43 [--against FOLDER]
+//!     cargo run --release --example plain_step -- MODEL score SEQUENCES FOLDER --prompts 49,38,42,43 [--rows 1] [--against FOLDER]
 //!     cargo run --release --example plain_step -- MODEL generate SEQUENCES COUNT [--seed N]
 //!     cargo run --release --example plain_step -- MODEL time SEQUENCES [--line 0] [--from 850] [--steps 200] [--visits 2]
 //!
 //! MODEL is the first file of the model, and SEQUENCES has a line of token IDs for
 //! each text. `score` writes a new folder that `benchmarks/fidelity.py` reads, and
-//! compares its rows with the ones that the example `reference` wrote. `generate`
+//! compares its rows with the ones that the example `reference` wrote. With
+//! `--rows` it reads the text in chains of that many tokens. `generate`
 //! continues each line, with the best token or with the launch's sampler and a
 //! seed. `time` prints a table. `../../DEVELOPMENT.md` explains its columns.
 

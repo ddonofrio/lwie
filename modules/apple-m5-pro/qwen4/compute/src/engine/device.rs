@@ -184,6 +184,8 @@ pub struct Stepped<Best = Vec<Candidate>> {
     pub encode: Duration,
     /// The read of the n-gram rows, which runs beside the encoding.
     pub fetch: Duration,
+    /// Groups of n-gram rows that this read from the SSD.
+    pub groups: usize,
     /// When each command ran.
     pub times: Vec<Times>,
     /// With `Form::apart`, what each command computed.
@@ -264,10 +266,10 @@ impl Engine {
     /// session cannot go on.
     pub fn step(&mut self, session: &mut Session, token: u32) -> io::Result<Stepped> {
         let tree = self.tree(session, &[token], &[None])?;
-        let Stepped { mut best, total, encode, fetch, times, parts, reads, waits, repeated } = self.pass(session, &tree, true)?;
+        let Stepped { mut best, total, encode, fetch, groups, times, parts, reads, waits, repeated } = self.pass(session, &tree, true)?;
         session.advance(&tree, &[0]);
         let best = best.pop().expect("a pass has a row");
-        Ok(Stepped { best, total, encode, fetch, times, parts, reads, waits, repeated })
+        Ok(Stepped { best, total, encode, fetch, groups, times, parts, reads, waits, repeated })
     }
 
     /// Reads up to `MOST_ROWS` tokens in one pass and gives the best ones to follow
@@ -353,9 +355,9 @@ impl Engine {
             let start = Instant::now();
             // SAFETY: no command that reads the rows is committed before this ends.
             let fetched = rows.fetch(&tree.windows, unsafe { packed.bytes_mut() });
-            fetched.map(|_| {
+            fetched.map(|fetched| {
                 arrived.store(true, Ordering::Release);
-                start.elapsed()
+                (start.elapsed(), fetched.read)
             })
         };
         // SAFETY: the chain before has finished.
@@ -379,11 +381,11 @@ impl Engine {
         // The first command can already run, so the chain also ends when the fetch failed.
         // SAFETY: the chain is of this pass, and only it uses the store.
         let finished = unsafe { experts.finish(chain, store) };
-        let fetch = fetched?;
+        let (fetch, groups) = fetched?;
         let Finished { times, reads, waits, stalled } = finished?;
         // SAFETY: the commands of the pass have ended.
         let best = (0..count).map(|row| unsafe { Selection::read(&kernels.work.best, settings.keep, row) }).collect();
-        Ok((Stepped { best, total: start.elapsed(), encode, fetch, times, parts, reads, waits, repeated: false }, stalled))
+        Ok((Stepped { best, total: start.elapsed(), encode, fetch, groups, times, parts, reads, waits, repeated: false }, stalled))
     }
 
     /// Writes the recurrent state with every token of the session. A caller that
@@ -419,6 +421,11 @@ impl Engine {
     pub fn hidden_after(&self, row: usize) -> Vec<f32> {
         // SAFETY: as above.
         unsafe { self.kernels.work.mixed.read(row * ROW, ROW) }
+    }
+
+    /// For the commands of `keep`.
+    pub fn device(&self) -> &Device {
+        &self.device
     }
 
     pub fn slots(&self) -> usize {
