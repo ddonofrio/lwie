@@ -63,7 +63,18 @@ pub(crate) fn auto_width(prompt:usize,half:bool)->usize {
 /// 805 MB. The peak above llama.cpp stays under 1 GB with it only for long
 /// prompts, where the K/V cache of llama.cpp has grown.
 #[cfg(feature = "prefill-fp16")]
-pub(crate) fn auto_shared_blocks(prompt: usize) -> usize { if prompt >= 90_000 { 8 } else { 4 } }
+///
+/// `tight` is a session that also holds a prediction head and three prefix
+/// copies. Four blocks then pass that limit by a few megabytes in short
+/// prompts, and three need 67 MB less. From 8,225 positions on, both counts
+/// expand each tensor twice.
+pub(crate) fn auto_shared_blocks(prompt: usize, tight: bool) -> usize {
+    match prompt {
+        90_000.. => 8,
+        ..=12_288 if tight => 3,
+        _ => 4,
+    }
+}
 
 #[cfg(feature = "prefill-fp16")]
 pub(crate) const FULL_RECURRENT_QKV_BYTES: usize = QKV * HALF_FULL_WIDTH * size_of::<f32>();
@@ -1144,9 +1155,18 @@ mod alias_tests {
         assert!(resumed.shared_layout(8192, 10_000, 8, false).is_none());
         assert!(resumed.shared_layout(4096, 10_000, 8, false).unwrap().bytes < resumed.shared_layout(0, 10_000, 8, false).unwrap().bytes);
         assert!(layout(2049, 2).is_none());
-        assert_eq!([257, 10_000, 89_999, 90_000, 262_144].map(auto_shared_blocks), [4, 4, 4, 8, 8]);
+        let counts = |tight| [257, 10_000, 12_288, 12_289, 89_999, 90_000, 262_144].map(|n| auto_shared_blocks(n, tight));
+        assert_eq!(counts(false), [4, 4, 4, 4, 4, 8, 8]);
+        assert_eq!(counts(true), [3, 3, 3, 4, 4, 8, 8]);
+        let bytes = |prompt, tight| layout(prompt, auto_shared_blocks(prompt, tight)).unwrap().bytes;
+        for prompt in [8225, 9313, 10_240, 12_288] {
+            assert_eq!(bytes(prompt, false) - bytes(prompt, true), 64 << 20);
+            let plan = Plan::new(9, true).with_wide_hybrid(HALF_FULL_WIDTH);
+            let blocks = plan.blocks(plan.full_for(prompt), 0, prompt);
+            assert_eq!(groups(&blocks, 3).len(), groups(&blocks, 4).len());
+        }
         assert!([2049, 3000, 10_000, 17_000, 89_999].iter()
-            .all(|&n| layout(n, auto_shared_blocks(n)).map_or(0, |l| l.bytes) <= 512 << 20));
+            .all(|&n| layout(n, auto_shared_blocks(n, false)).map_or(0, |l| l.bytes) <= 512 << 20));
         assert_eq!(layout(4097, 2).unwrap().turn, Turn::Tensor);
         assert_eq!(layout(10_000, 4).unwrap().turn, Turn::Layer);
     }
