@@ -11,7 +11,7 @@ A plain step reads one token and gives the best ones to follow it. [The engine](
 | 10 attention blocks | Mix, four products, [store and attend](attention.md), output product, mix, experts | 14 each |
 | End | The place of the kept index row, the output mix, [the head and its selection](head.md#the-head-of-the-engine) | 1 + 2 + 3 |
 
-That is 482 dispatches when the kernels wait for the experts. Splash counts 863 for its plain step ([issue #54](https://github.com/ddonofrio/lwie/issues/54)). The output products and the experts add into the streams themselves, so no dispatch only adds.
+That is 482 dispatches when the kernels wait for the experts. Splash counts 863 for its plain step ([its profile](splash-profile.md)). The output products and the experts add into the streams themselves, so no dispatch only adds.
 
 The [n-gram rows](ngram.md) come from the SSD while the host encodes. Their kernels run beside the embedding and block 0, which do not need them, and block 1 waits for them.
 

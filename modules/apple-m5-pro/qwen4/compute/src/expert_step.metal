@@ -14,8 +14,15 @@
 //           to write before the command starts
 //   JOINED  1 as in the title. 0 gives the choice of the experts and the sum
 //           dispatches of their own
+//   GUESSES 1 also writes, for each row, the best expert of the block that is
+//           neither in the store nor used by the pass. 2 adds the best eight of
+//           the next block's router on the same row. The host can read ahead
+//           from them. 0 leaves both out
 #ifndef ROWS
 #define ROWS 16
+#endif
+#ifndef GUESSES
+#define GUESSES 0
 #endif
 #ifndef SYSTEM
 #define SYSTEM 0
@@ -49,6 +56,7 @@ struct Pass {
     uint key;     // of the block's first expert
     uint polls;   // how often a threadgroup looks for a missing expert
     uint tiles;   // the tiles of a dispatch: ALL, RESIDENT or MISSING
+    uint next;    // whether another block follows, for GUESSES 2
 };
 constant constexpr uint RESIDENT = 1, MISSING = 2;
 
@@ -68,6 +76,20 @@ struct Step {
     float weights[MOST_ROWS * PLACES];
     uint chosen[MOST_USED];
 };
+
+// The guesses of a row, in words: the expert of this block or LWIE_ABSENT, its
+// score and the score of the row's last chosen expert, and then the experts of
+// the next block and their scores. They are there once the record is.
+constant constexpr uint GUESS_WORDS = 19, GUESS_SCORE = 1, GUESS_LAST = 2, GUESS_NEXT = 3, GUESS_NEXT_SCORES = 11;
+// Where the scores of the next block start, after those of this one.
+constant constexpr uint NEXT_SCORES = MOST_ROWS * SCORES;
+#if GUESSES
+#define GUESS_ARGUMENTS HostWords guesses [[buffer(8)]], device const float4 *next_router [[buffer(9)]],
+#define PASS_BUFFER 10
+#else
+#define GUESS_ARGUMENTS
+#define PASS_BUFFER 8
+#endif
 
 // What the host reads of a step, in words: the experts used in key order, each
 // one its key and its rows, then how many, how many of them are missing, whether
@@ -112,27 +134,13 @@ inline uint wait_for(FromHost word, uint ticket, uint polls, device atomic_uint 
 
 typedef float Partial[ROUTE_SIMDS][ROUTE_OUTPUTS + 1][ROWS];
 
-// The scores of 16 experts for every row, and in the first threadgroup those of
-// the shared expert's gate. Each thread multiplies 16 inputs. The threadgroups
-// also round the rows for the expert passes, one each.
-inline void score(device const float4 *router, device const float4 *shared_router, device const float4 *input,
-                  device bfloat4 *rounded, device coherent(device) float *scores, uint rows, uint group, uint simd, uint lane,
-                  threadgroup Partial &partial) {
+// Multiplies 16 outputs of a router, and in `extra` one more if there are 17.
+inline void multiply(device const float4 *router, device const float4 *extra, uint outputs, thread const float4 (&x)[ROWS][4],
+                     device coherent(device) float *scores, uint stride, uint rows, uint group, uint simd, uint lane,
+                     threadgroup Partial &partial) {
     const uint thread_index = simd * 32 + lane, at = thread_index * 4;
-    float4 x[ROWS][4];
-#pragma unroll
-    for (uint r = 0; r < ROWS; ++r) {
-        device const float4 *row = input + min(r, rows - 1) * (WIDTH / 4) + at;
-#pragma unroll
-        for (uint i = 0; i < 4; ++i) x[r][i] = row[i];
-        if (r == group && r < rows) {
-#pragma unroll
-            for (uint i = 0; i < 4; ++i) rounded[r * (WIDTH / 4) + at + i] = bfloat4(x[r][i]);
-        }
-    }
-    const uint outputs = ROUTE_OUTPUTS + (group == 0 ? 1 : 0);
     for (uint o = 0; o < outputs; ++o) {
-        device const float4 *weights = (o < ROUTE_OUTPUTS ? router + (group * ROUTE_OUTPUTS + o) * (WIDTH / 4) : shared_router) + at;
+        device const float4 *weights = (o < ROUTE_OUTPUTS ? router + (group * ROUTE_OUTPUTS + o) * (WIDTH / 4) : extra) + at;
         float4 w[4];
 #pragma unroll
         for (uint i = 0; i < 4; ++i) w[i] = weights[i];
@@ -148,8 +156,35 @@ inline void score(device const float4 *router, device const float4 *shared_route
         float sum = 0.0f;
 #pragma unroll
         for (uint part = 0; part < ROUTE_SIMDS; ++part) sum += partial[part][o][r];
-        scores[r * SCORES + (o < ROUTE_OUTPUTS ? group * ROUTE_OUTPUTS + o : EXPERT_COUNT)] = sum;
+        scores[r * stride + (o < ROUTE_OUTPUTS ? group * ROUTE_OUTPUTS + o : EXPERT_COUNT)] = sum;
     }
+}
+
+// The scores of 16 experts for every row, and in the first threadgroup those of
+// the shared expert's gate. Each thread multiplies 16 inputs. The threadgroups
+// also round the rows for the expert passes, one each. `next_router` is null
+// without a block to guess for.
+inline void score(device const float4 *router, device const float4 *shared_router, device const float4 *next_router,
+                  device const float4 *input, device bfloat4 *rounded, device coherent(device) float *scores, uint rows,
+                  uint group, uint simd, uint lane, threadgroup Partial &partial) {
+    const uint at = (simd * 32 + lane) * 4;
+    float4 x[ROWS][4];
+#pragma unroll
+    for (uint r = 0; r < ROWS; ++r) {
+        device const float4 *row = input + min(r, rows - 1) * (WIDTH / 4) + at;
+#pragma unroll
+        for (uint i = 0; i < 4; ++i) x[r][i] = row[i];
+        if (r == group && r < rows) {
+#pragma unroll
+            for (uint i = 0; i < 4; ++i) rounded[r * (WIDTH / 4) + at + i] = bfloat4(x[r][i]);
+        }
+    }
+    multiply(router, shared_router, ROUTE_OUTPUTS + (group == 0 ? 1 : 0), x, scores, SCORES, rows, group, simd, lane, partial);
+#if GUESSES == 2
+    if (next_router == nullptr) return;
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    multiply(next_router, nullptr, ROUTE_OUTPUTS, x, scores + NEXT_SCORES, EXPERT_COUNT, rows, group, simd, lane, partial);
+#endif
 }
 
 struct Chosen {
@@ -157,6 +192,66 @@ struct Chosen {
     float score[MOST_ROWS][USED];
     atomic_uint rows[EXPERT_COUNT];  // a bit for each row that chose the expert
 };
+
+// The best of 256 scores but for the ones that the lanes have taken, eight
+// experts a lane. The lower index goes first among equals. The lane that has it
+// takes it.
+inline uint best_left(thread const float (&own)[8], thread uint &taken, uint lane, thread float &best) {
+    best = -FLT_MAX;
+#pragma unroll
+    for (uint i = 0; i < 8; ++i)
+        if (!(taken >> i & 1)) best = max(best, own[i]);
+    best = simd_max(best);
+    uint first = EXPERT_COUNT - 1;  // a score that is no number leaves this one
+#pragma unroll
+    for (uint i = 8; i-- > 0;)
+        if (!(taken >> i & 1) && own[i] == best) first = lane * 8 + i;
+    first = simd_min(first);
+    if (first / 8 == lane) taken |= 1u << first % 8;
+    return first;
+}
+
+#if GUESSES
+// The guesses of this SIMD group's rows, once every row has chosen its experts.
+inline void guess(device coherent(device) const float *scores, device const uint *table, HostWords guesses, constant Pass &pass,
+                  uint simd, uint lane, threadgroup Chosen &chosen) {
+    uint used = 0;  // the experts in the store and those of this pass
+#pragma unroll
+    for (uint i = 0; i < 8; ++i) {
+        const uint expert = lane * 8 + i;
+        if (table[expert] != LWIE_ABSENT || atomic_load_explicit(&chosen.rows[expert], memory_order_relaxed) != 0) used |= 1u << i;
+    }
+    const bool any = simd_or(used ^ 0xFFu) != 0;
+    for (uint r = simd; r < pass.rows; r += ROUTE_SIMDS) {
+        const HostWords out = guesses + r * GUESS_WORDS;
+        float own[8], best;
+#pragma unroll
+        for (uint i = 0; i < 8; ++i) own[i] = scores[r * SCORES + lane * 8 + i];
+        uint taken = used;
+        const uint expert = best_left(own, taken, lane, best);
+        if (lane == 0) {
+            out[0] = any ? expert : LWIE_ABSENT;
+            out[GUESS_SCORE] = as_type<uint>(best);
+            out[GUESS_LAST] = as_type<uint>(chosen.score[r][USED - 1]);
+        }
+#if GUESSES == 2
+        if (!pass.next) continue;
+#pragma unroll
+        for (uint i = 0; i < 8; ++i) own[i] = scores[NEXT_SCORES + r * EXPERT_COUNT + lane * 8 + i];
+        taken = 0;
+        for (uint k = 0; k < USED; ++k) {
+            const uint next = best_left(own, taken, lane, best);
+            if (lane == 0) {
+                out[GUESS_NEXT + k] = next;
+                out[GUESS_NEXT_SCORES + k] = as_type<uint>(best);
+            }
+        }
+#endif
+    }
+    fence_with_host();
+    threadgroup_barrier(mem_flags::mem_device | mem_flags::mem_threadgroup);
+}
+#endif
 
 inline void set_groups(device Step *step, uint choice, uint tiles) {
 #pragma unroll
@@ -169,7 +264,7 @@ inline void set_groups(device Step *step, uint choice, uint tiles) {
 // Picks the best experts of each row from all scores, and writes the work of the
 // passes and the record for the host. One threadgroup of four SIMD groups.
 inline void choose(device coherent(device) const float *scores, device const uint *table, device Step *step, HostWords record,
-                   constant Pass &pass, uint simd, uint lane, threadgroup Chosen &chosen) {
+                   HostWords guesses, constant Pass &pass, uint simd, uint lane, threadgroup Chosen &chosen) {
     const uint thread_index = simd * 32 + lane, rows = pass.rows;
     // Each lane keeps eight experts of a row and offers its best one.
     for (uint r = simd; r < rows; r += ROUTE_SIMDS) {
@@ -178,17 +273,8 @@ inline void choose(device coherent(device) const float *scores, device const uin
         for (uint i = 0; i < 8; ++i) own[i] = scores[r * SCORES + lane * 8 + i];
         uint taken = 0;
         for (uint k = 0; k < USED; ++k) {
-            float best = -FLT_MAX;
-#pragma unroll
-            for (uint i = 0; i < 8; ++i)
-                if (!(taken >> i & 1)) best = max(best, own[i]);
-            best = simd_max(best);
-            uint first = EXPERT_COUNT - 1;  // a score that is no number leaves this one
-#pragma unroll
-            for (uint i = 8; i-- > 0;)
-                if (!(taken >> i & 1) && own[i] == best) first = lane * 8 + i;
-            first = simd_min(first);
-            if (first / 8 == lane) taken |= 1u << first % 8;
+            float best;
+            const uint first = best_left(own, taken, lane, best);
             if (lane == 0) {
                 chosen.expert[r][k] = first;
                 chosen.score[r][k] = best;
@@ -212,6 +298,9 @@ inline void choose(device coherent(device) const float *scores, device const uin
         step->weights[r * PLACES + USED] = 1.0f / (1.0f + precise::exp(-scores[r * SCORES + EXPERT_COUNT]));
     }
     threadgroup_barrier(mem_flags::mem_threadgroup);
+#if GUESSES
+    guess(scores, table, guesses, pass, simd, lane, chosen);
+#endif
     if (simd != 0) return;
 
     // Tiles and routes of the resident experts and of the missing ones.
@@ -295,16 +384,25 @@ kernel void lwie_expert_route(
     device coherent(device) float *scores [[buffer(5)]],
     device Step *step [[buffer(6)]],
     HostWords record [[buffer(7)]],
-    constant Pass &pass [[buffer(8)]],
+    GUESS_ARGUMENTS
+    constant Pass &pass [[buffer(PASS_BUFFER)]],
     uint group [[threadgroup_position_in_grid]],
     uint simd [[simdgroup_index_in_threadgroup]],
     uint lane [[thread_index_in_simdgroup]]) {
+#if !GUESSES
+    const HostWords guesses = nullptr;
+#endif
+#if GUESSES == 2
+    const device float4 *next = pass.next ? next_router : nullptr;
+#else
+    const device float4 *next = nullptr;
+#endif
     threadgroup Partial partial;
-    score(router, shared_router, input, rounded, scores, pass.rows, group, simd, lane, partial);
+    score(router, shared_router, next, input, rounded, scores, pass.rows, group, simd, lane, partial);
 #if JOINED
     threadgroup uint before;
     threadgroup Chosen chosen;
-    if (ends(step->routed, ROUTE_GROUPS, simd * 32 + lane, before)) choose(scores, table, step, record, pass, simd, lane, chosen);
+    if (ends(step->routed, ROUTE_GROUPS, simd * 32 + lane, before)) choose(scores, table, step, record, guesses, pass, simd, lane, chosen);
 #endif
 }
 
@@ -315,11 +413,15 @@ kernel void lwie_expert_choose(
     device coherent(device) float *scores [[buffer(5)]],
     device Step *step [[buffer(6)]],
     HostWords record [[buffer(7)]],
-    constant Pass &pass [[buffer(8)]],
+    GUESS_ARGUMENTS
+    constant Pass &pass [[buffer(PASS_BUFFER)]],
     uint simd [[simdgroup_index_in_threadgroup]],
     uint lane [[thread_index_in_simdgroup]]) {
+#if !GUESSES
+    const HostWords guesses = nullptr;
+#endif
     threadgroup Chosen chosen;
-    choose(scores, table, step, record, pass, simd, lane, chosen);
+    choose(scores, table, step, record, guesses, pass, simd, lane, chosen);
 }
 #endif
 
