@@ -1,0 +1,111 @@
+//! Runs the engine by plain steps, one token after another.
+//!
+//!     cargo run --release --example plain_step -- MODEL score SEQUENCES FOLDER --prompts 125,90,120,103 [--against FOLDER]
+//!     cargo run --release --example plain_step -- MODEL generate SEQUENCES COUNT [--seed N]
+//!     cargo run --release --example plain_step -- MODEL time SEQUENCES [--line 0] [--from 850] [--steps 200] [--visits 2]
+//!
+//! MODEL is the first file of the model, and SEQUENCES has a line of token IDs for
+//! each text. `score` writes a new folder that `benchmarks/fidelity.py` reads, and
+//! compares its rows with the ones that the example `reference` wrote. `generate`
+//! continues each line, with the best token or with the launch's sampler and a
+//! seed. `time` prints a table. `../../DEVELOPMENT.md` explains its columns.
+
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+mod score;
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+mod time;
+
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    run::main()
+}
+
+#[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    Err("The engine needs a Mac with Apple silicon".into())
+}
+
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+mod run {
+    use super::{score, time};
+    use lwie_qwen4_metal::dense::Layout;
+    use lwie_qwen4_metal::engine::{Engine, Settings};
+    use lwie_qwen4_metal::memory::{Limits, Parts, Plan};
+    use lwie_qwen4_metal::metal::footprint;
+    use lwie_qwen4_metal::model::Model;
+    use lwie_qwen4_metal::output::sampler::{draw, Settings as Sampler, Uniforms};
+    use lwie_qwen4_metal::{gguf, qwen4};
+    use std::{error::Error, fs, path::Path, time::Instant};
+
+    /// Tokens that the store leaves room for. The step reads no more yet.
+    const CONTEXT: u64 = 4096;
+
+    /// What follows an option, if it is there.
+    pub fn option<'a>(arguments: &'a [String], name: &str) -> Result<Option<&'a str>, String> {
+        let Some(at) = arguments.iter().position(|argument| argument == name) else { return Ok(None) };
+        arguments.get(at + 1).map(|value| Some(value.as_str())).ok_or_else(|| format!("{name} needs a value"))
+    }
+
+    pub fn number(arguments: &[String], name: &str, default: usize) -> Result<usize, Box<dyn Error>> {
+        Ok(option(arguments, name)?.map_or(Ok(default), str::parse)?)
+    }
+
+    pub fn main() -> Result<(), Box<dyn Error>> {
+        let arguments: Vec<_> = std::env::args().skip(1).collect();
+        let [path, mode, sequences, rest @ ..] = arguments.as_slice() else {
+            return Err("Pass the first file of the model, `score`, `generate` or `time`, and a file of sequences".into());
+        };
+        let texts = fs::read_to_string(sequences)?.lines()
+            .map(|line| line.split_whitespace().map(str::parse).collect())
+            .collect::<Result<Vec<Vec<u32>>, _>>()?;
+        if texts.is_empty() || texts.iter().any(Vec::is_empty) {
+            return Err("Every sequence needs a token".into());
+        }
+
+        let start = Instant::now();
+        let directory = gguf::open(Path::new(path))?;
+        let dense = Layout::new(&qwen4::bind(&directory)?.trunk).total();
+        let plan = Plan::new(Limits::default(), Parts::planned(dense))?;
+        let mut engine = Engine::load(Model::load(directory, plan)?, CONTEXT, Settings::default())?;
+        eprintln!(
+            "Loaded in {:.1} s: {} expert slots, {:?}{}", start.elapsed().as_secs_f64(), engine.slots(), engine.experts().mechanism(),
+            engine.experts().reason().map_or(String::new(), |reason| format!(" ({reason})")),
+        );
+        match mode.as_str() {
+            "score" => score::run(&mut engine, &texts, rest)?,
+            "generate" => generate(&mut engine, &texts, rest)?,
+            "time" => time::run(&mut engine, &texts, rest)?,
+            _ => return Err(format!("Unknown mode {mode}").into()),
+        }
+        eprintln!("Footprint {} bytes. {:?}", footprint()?, engine.counters());
+        Ok(())
+    }
+
+    fn generate(engine: &mut Engine, texts: &[Vec<u32>], arguments: &[String]) -> Result<(), Box<dyn Error>> {
+        let count: usize = arguments.first().ok_or("Pass how many tokens to generate")?.parse()?;
+        let seed = option(arguments, "--seed")?.map(str::parse::<u64>).transpose()?;
+        let uniforms = seed.map(Uniforms::new);
+        for text in texts {
+            let mut session = engine.session()?;
+            let mut best = Vec::new();
+            for &token in text {
+                best = engine.step(&mut session, token)?.best;
+            }
+            let (start, mut generated) = (Instant::now(), Vec::new());
+            while generated.len() < count {
+                let token = match &uniforms {
+                    None => best[0].id,
+                    Some(uniforms) => draw(&Sampler::LAUNCH.odds(&best)?, uniforms.at(session.tokens(), 0)),
+                };
+                generated.push(token);
+                if generated.len() < count {
+                    best = engine.step(&mut session, token)?.best;
+                }
+            }
+            let steps = generated.len().saturating_sub(1);
+            eprintln!("{steps} steps, {:.1} tokens/s", steps as f64 / start.elapsed().as_secs_f64());
+            println!("{}", generated.iter().map(u32::to_string).collect::<Vec<_>>().join(" "));
+        }
+        Ok(())
+    }
+}
