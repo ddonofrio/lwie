@@ -81,7 +81,7 @@ The same with the set of the first quarter of each session.
 
 ### Policies
 
-Experts read per generated token, in passes of one token, for each number of slots.
+Experts read per generated token, in passes of one token, for each number of slots. The quarters are counted at 6,614 slots.
 
 | Policy | Pair A, 6,614 | 7,244 | 7,874 | Quarters below Splash | Pair B, 6,614 | 7,244 | 7,874 | Quarters below Splash |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |

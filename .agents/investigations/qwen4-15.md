@@ -18,7 +18,7 @@
 | Invariants | The replay changes no output. It reads recorded routes |
 | Falsifier | A policy that misses less than Splash's in every quarter of every counted session refutes "Splash's policy is already at the optimum" |
 | Measurement | Misses and waiting blocks per token, for 6,614, 7,244 and 7,874 slots and passes of 1, 2, 4 and 8 tokens. Settings chosen on one pair of sessions and counted on the other |
-| Decision | Confirmed: the adaptive policy keeps 98.2% to 99.6% of the uses resident in the four sessions, and Splash's counters say 98.3% to 99.6%. No policy met the falsifier. The optimum still reads a third of what Splash's policy reads, so that policy is not at the optimum, and the best alternative reads 6% to 11% less without winning every quarter |
+| Decision | Confirmed: the adaptive policy keeps 98.2% to 99.6% of the uses resident in the four sessions, and Splash's counters say 98.3% to 99.6%. No policy met the falsifier. The optimum still reads about a third as many experts as Splash's policy, so that policy is not at the optimum, and the best alternative reads 6% to 11% less without winning every quarter. That rule settles only whether a policy beats Splash's. The switching policy stays a candidate for #54, to be settled on new sessions and in time |
 
 A replay gives reads, and their cost in time comes from [#44](https://github.com/ddonofrio/lwie/issues/44).
 
