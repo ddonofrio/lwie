@@ -202,13 +202,14 @@ mod device {
         assert!(held <= planned && held * 20 >= planned * 19, "{held} bytes are not within 5% below {planned}");
     }
 
-    /// 11 dispatches for a recurrent block, 14 for one with attention, and 12 around them.
+    /// 12 dispatches for a recurrent block, 15 for one with attention, and 12 around them.
+    /// One or two of a block's are empty, because the route chooses the form of its passes.
     fn a_step_has_few_dispatches(engine: &mut Engine) {
         engine.form = Form::default();
         let mut session = engine.session().unwrap();
         let stepped = engine.step(&mut session, TEXT[0]).unwrap();
         if engine.experts().mechanism() == Mechanism::Spin {
-            assert_eq!(stepped.times.iter().map(|times| times.dispatches).collect::<Vec<_>>(), [3 * 11 + 14 + 12]);
+            assert_eq!(stepped.times.iter().map(|times| times.dispatches).collect::<Vec<_>>(), [3 * 12 + 15 + 12]);
         }
     }
 
@@ -240,10 +241,10 @@ mod device {
                 let times = engine.replay(&session, &mut spare, replay).unwrap();
                 (times.dispatches, times.barriers > 0)
             };
-            assert_eq!(count(whole), (59, true));
-            assert_eq!(count(Replay { waits: false, ..whole }), (59, false));
-            assert_eq!(count(Replay { passes: false, ..whole }), (59 - 2 * BLOCKS, true));
-            assert_eq!(count(Replay { rest: false, ..whole }), (2 * BLOCKS, true));
+            assert_eq!(count(whole), (63, true));
+            assert_eq!(count(Replay { waits: false, ..whole }), (63, false));
+            assert_eq!(count(Replay { passes: false, ..whole }), (63 - 3 * BLOCKS, true));
+            assert_eq!(count(Replay { rest: false, ..whole }), (3 * BLOCKS, true));
         }
     }
 
