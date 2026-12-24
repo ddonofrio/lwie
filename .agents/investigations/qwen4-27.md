@@ -1,6 +1,6 @@
 # QWEN4-27 · Find what waits between dependent dispatches cost
 
-**Status.** Open · **Stage.** Prototype · **Scope.** Routed and shared experts of Qwen4-35B-A3B UD-IQ4_XS on Apple M5 Pro, isolated kernels · **Opened.** 2026-12-24
+**Status.** Rejected · **Stage.** Device test · **Scope.** Routed and shared experts of Qwen4-35B-A3B UD-IQ4_XS on Apple M5 Pro, isolated kernels · **Opened.** 2026-12-24
 
 ## Reason
 
@@ -18,18 +18,19 @@
 | Inputs | Those of [QWEN4-26](qwen4-26.md), with 1, 4 and 16 extra dispatches in a block that do almost nothing |
 | Invariants | The outputs stay the same |
 | Falsifier | 16 extra dispatches in each of 40 blocks cost less than 1 ms |
-| Measurement | The [protocol](../../modules/apple-m5-pro/qwen4/expert-pass.md#next-measurements) |
+| Measurement | The [protocol](../../modules/apple-m5-pro/qwen4/expert-pass.md#where-the-opening-is) |
 | Decision | The number of dependent dispatches that a block of LWIE may have, for [#54](https://github.com/ddonofrio/lwie/issues/54) |
 
 ## Evidence
 
 - [Device program](../../modules/apple-m5-pro/qwen4/compute/tests/expert_pass_metal.swift), mode `compare`, arms `little dispatches` and `free`
-- **Missing.** The run on the M5 Pro
+- [Results](../../modules/apple-m5-pro/qwen4/expert-pass.md#where-the-opening-is), two runs of 12 rounds. Raw logs stay on the maintainer's Mac, in `.build/qwen4-expert-evidence`
 
 ## History
 
 - 2026-12-24 · Opened with the record written before the run.
+- 2026-12-24 · Rejected. 640 extra dispatches cost 0.66 to 0.75 ms, 1.0 to 1.2 µs each, under the falsifier of 1 ms. The number of dispatches explains about 1 of the 4 ms. The waits of the heavy passes cost more: without them the pass saves 1.3 ms at 8 rows, about 16 µs for each of 80 waits.
 
 ## Next step
 
-Run `compare` on the M5 Pro.
+Explain the other 3 ms with a profile of LWIE's own cycle. Reopen if small dispatches between other kernels cost more than here.

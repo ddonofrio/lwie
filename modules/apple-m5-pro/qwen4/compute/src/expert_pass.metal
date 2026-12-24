@@ -26,7 +26,10 @@ using namespace mpp::tensor_ops;
 //   HOLD         rows method: up to this many rows keep their inputs in registers
 //   LOCAL_TABLE  1 copies the code pairs to threadgroup memory
 //   HIDDEN_BF16  1 stores hidden rows in BF16, which the matrix units need
-//   CHAINED      1 builds lwie_expert_pass, both products in one dispatch
+//   CHAINED      1 builds lwie_expert_pass, both products in one dispatch. Down
+//                copies its hidden rows to threadgroup memory
+//                2 is the same without the copy: the lanes load the hidden
+//                rows, so the matrix units take every weight from registers
 //   SHARED       1 also accepts the Q8_0 shared expert, in the file's order
 //   SIMDS        SIMD groups in a threadgroup, 32 outputs each
 //   JOINED       1 lets other threadgroups of the dispatch read the output rows
@@ -82,7 +85,8 @@ using namespace mpp::tensor_ops;
 
 #define COLUMNS (LAYOUT == 2 || LAYOUT == 4)
 #define NIBBLES (LAYOUT == 3 || LAYOUT == 4)
-#define NIBBLE_UNITS (NIBBLES && NIBBLE_FROM <= 8)
+// matmul2d reads operands from memory only where that memory is not coherent.
+#define DOWN_FROM_MEMORY (NIBBLES && CHAINED != 2 && NIBBLE_FROM <= 8)
 
 #if HIDDEN_BF16
 typedef bfloat Hidden;
@@ -90,10 +94,12 @@ typedef bfloat Hidden;
 typedef float Hidden;
 #endif
 
-// In a chained pass, other threadgroups of the dispatch write the hidden rows,
-// and down copies them to its own memory before it computes.
-#if CHAINED
+// In a chained pass, other threadgroups of the dispatch write the hidden rows.
+#if CHAINED == 1
 #define HIDDEN_SPACE threadgroup
+typedef device coherent(device) Hidden *HiddenOut;
+#elif CHAINED == 2
+#define HIDDEN_SPACE device coherent(device)
 typedef device coherent(device) Hidden *HiddenOut;
 #else
 #define HIDDEN_SPACE device
@@ -484,7 +490,7 @@ inline void down_walk(device const uchar *down, HiddenRows source, OutputRows ou
 // The scale and minimum of the eight groups of a block, for the 32 columns of a
 // SIMD group. Each lane decodes those of its own column for the others.
 typedef float2 GroupScales[8][32];
-constant constexpr bool STAGES = NIBBLES || DIRECT || (MATRIX_FROM <= 8 && !SCALE_FIRST);
+constant constexpr bool STAGES = DOWN_FROM_MEMORY || DIRECT || (MATRIX_FROM <= 8 && !SCALE_FIRST);
 
 // The sums of a SIMD group, by row and column, for the others that share its
 // outputs.
@@ -598,6 +604,16 @@ inline Steps steps(Place at, uint x, Pairs pairs) {
         for (uint s = 0; s < 4; ++s) result.v[s] = signed_codes(q8_word(at.codes + s / 2 * 34 + 2 + s % 2 * 16 + x));
         return result;
     }
+#if NIBBLES
+    if (F == Q4_K) {
+#pragma unroll
+        for (uint s = 0; s < 4; ++s) {
+            const uint two = *(device const ushort *)(at.codes + s / 2 * 512 + s % 2 * 8 + x / 2);
+            result.v[s] = half4(half(two & 15u), half((two >> 4) & 15u), half((two >> 8) & 15u), half(two >> 12));
+        }
+        return result;
+    }
+#endif
     const uint a = *(device const uint *)(at.codes + x), b = *(device const uint *)(at.codes + 16 + x);
     if ((F & 3) == IQ4_XS) {
         iq4_pairs(a, pairs, result.v[0], result.v[1]);
@@ -796,7 +812,7 @@ inline void down_matrix(device const uchar *down, HiddenRows source, OutputRows 
 
 // ---- codes that the matrix units read from memory ----
 
-#if NIBBLE_UNITS || DIRECT
+#if DOWN_FROM_MEMORY || DIRECT
 #if !HIDDEN_BF16
 #error "The matrix units read 16-bit rows"
 #endif
@@ -1037,10 +1053,10 @@ inline void down_part(device const uchar *store, device const uchar *shared, Til
 #endif
         return;
     }
-#if NIBBLE_UNITS
+#endif
+#if DOWN_FROM_MEMORY
     hidden_sums(source, sums, lane);
     down_nibbles<NIBBLE_ROWS>(down, source, rows, first, lane, sums, own);
-#endif
 #else
     down_tile<Q4_K>(expert + 2 * GATE_BYTES, source, rows, first, none, lane, sums, own);
 #endif
@@ -1094,8 +1110,10 @@ kernel void lwie_expert_down(
 // What a threadgroup of down keeps. A product of 16 rows also reads the memory
 // after the hidden rows, and its sums are dropped.
 struct DownMemory {
+#if CHAINED == 1
     Hidden hidden[8 * INNER];
-    GroupScales staged[SIMDS];
+#endif
+    GroupScales staged[STAGES ? SIMDS : 1];
     RowSums sums[SIMDS];
 };
 
@@ -1169,15 +1187,19 @@ kernel void lwie_expert_pass(
         if (marks[part] != LEFT) return;
         atomic_thread_fence(mem_flags::mem_device, memory_order_seq_cst, thread_scope_device);
     }
+#if CHAINED == 1
     device coherent(device) const bfloat4 *from = (device coherent(device) const bfloat4 *)stored;
     for (uint at = thread_index; at < tile.rows * INNER / 4; at += SIMDS * 32)
         ((threadgroup bfloat4 *)memory.hidden)[at] = from[at];
     const HiddenRows source{memory.hidden, tile.rows};
+#else
+    const HiddenRows source{stored, tile.rows};
+#endif
     for (; part < end; ++part) {
         threadgroup_barrier(mem_flags::mem_threadgroup);
         if (marks[part] != LEFT) continue;
         down_part(store, shared, tile, part, source, output + tile.first_route * WIDTH, simd, lane, memory.sums[simd],
-                  memory.staged + simd);
+                  memory.staged + (STAGES ? simd : 0));
     }
 }
 #endif

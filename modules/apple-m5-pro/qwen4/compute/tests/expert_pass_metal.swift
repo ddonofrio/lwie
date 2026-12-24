@@ -39,7 +39,7 @@ struct Variant {
     var gateUpGroups: Int { inner / 32 * (macros["PIECES"] ?? 1) / simds }
     var downGroups: Int { width / 32 / simds }
     /// Both products in one dispatch.
-    var chained: Bool { macros["CHAINED"] == 1 }
+    var chained: Bool { (macros["CHAINED"] ?? 0) > 0 }
     /// The largest error, over the root mean square of the scalar result.
     var limit: Double {
         guard bf16 else { return 1e-5 }
@@ -94,6 +94,14 @@ func variants() -> [Variant] {
         for shared in [0, 1] {
             result.append(Variant(name: "\(name)-walk-chained" + (shared == 1 ? "-shared" : ""), layout: layout,
                                   macros: chained.merging(["METHOD": 1, "SHARED": shared]) { $1 }))
+        }
+    }
+    // The same without a copy of the hidden rows, in threadgroups of two or four SIMD groups.
+    for (layout, name) in layouts.enumerated() where name == "columns" || name == "tiles" {
+        for (pieces, from) in [(2, 1), (4, 1), (4, 3)] where name == "tiles" || from == 1 {
+            result.append(Variant(name: "\(name)-walk-chained-loaded-split\(pieces)\(from == 1 ? "" : "-from3")-shared", layout: layout,
+                                  macros: joined.merging(["CHAINED": 2, "PIECES": pieces, "SIMDS": pieces, "METHOD": 1,
+                                                          "SHARED": 1, "NIBBLE_FROM": from]) { $1 }))
         }
     }
     // One choice changed at a time, on the file's order.
@@ -553,7 +561,7 @@ func time(_ source: String, _ inputs: Inputs, _ slots: Int, _ rounds: Int, _ all
 
 /// Times the arms of one case. The second is the control, and it runs twice in
 /// a round, so its own difference is the noise.
-func measure(_ item: Case, _ given: [Arm], _ slots: Int, _ rounds: Int) throws {
+func measure(_ item: Case, _ given: [Arm], _ slots: Int, _ rounds: Int, also: String? = nil) throws {
     let arms = given + [Arm(name: given[1].name + " again", visit: given[1].visit)]
     var samples = Array(repeating: [Double](), count: arms.count)
     for round in 0..<rounds {
@@ -567,11 +575,13 @@ func measure(_ item: Case, _ given: [Arm], _ slots: Int, _ rounds: Int) throws {
     }
     let experts = (item.distinct ?? 8) * blocks
     print("\n\(item.name): \(item.rows) rows, \(experts / blocks) routed experts a block\(item.shared ? " and the shared one" : ""), \(text(Double(experts * expertBytes) / 1e9)) GB routed")
-    print("| Kernel | Median | Least | Most | Against \(arms[1].name), median | Least | Most |")
-    print("| --- | ---: | ---: | ---: | ---: | ---: | ---: |")
+    // Each round's arm less the reference of the same round.
+    let references = [1] + arms.indices.filter { arms[$0].name == also }
+    print("| Kernel | Median | Least | Most |" + references.map { " Against \(arms[$0].name), median | Least | Most |" }.joined())
+    print("| --- | ---: | ---: | ---: |" + references.map { _ in " ---: | ---: | ---: |" }.joined())
     for (index, arm) in arms.enumerated() {
-        let paired = zip(samples[index], samples[1]).map { $0 - $1 }
-        print("| \(arm.name) | \(text(median(samples[index]))) | \(text(samples[index].min()!)) | \(text(samples[index].max()!)) | \(text(median(paired))) | \(text(paired.min()!)) | \(text(paired.max()!)) |")
+        let columns = [samples[index]] + references.map { zip(samples[index], samples[$0]).map { $0 - $1 } }
+        print("| \(arm.name) |" + columns.map { " \(text(median($0))) | \(text($0.min()!)) | \(text($0.max()!)) |" }.joined())
     }
     fflush(stdout)
 }
@@ -800,7 +810,7 @@ func compare(_ source: String, _ inputs: Inputs, _ rounded: Data, _ splashRounde
                 })
             }
         }
-        try measure(item, arms, splash.slots, rounds)
+        try measure(item, arms, splash.slots, rounds, also: "splash-apart")
     }
 }
 
@@ -902,6 +912,8 @@ enum Miss: String, CaseIterable {
     case tilesBefore = "tiles, converted before the block"
     case tilesBeside = "tiles, converted beside the resident experts"
     case tilesLater = "tiles, run in the file's order and converted beside down"
+    case tilesApart = "tiles, run in the file's order and converted after the step, step alone"
+    case tilesApartWhole = "tiles, run in the file's order and converted after the step, both commands"
     case nibblesBefore = "nibbles, converted before the block"
     case nibblesBeside = "nibbles, converted beside the resident experts"
     case file = "file's order, no conversion"
@@ -953,25 +965,26 @@ func beside(_ source: String, _ inputs: Inputs, _ folder: URL, _ model: String, 
         arrive(missing, miss)
         let (variant, kernels) = chosen(miss.layout, rows), (fileVariant, fileKernels) = chosen(0, rows)
         let store = inputs.stores[miss.layout]!, step = missing.step
-        return try run { encoder in
+        let apart = miss == .tilesApart || miss == .tilesApartWhole
+        func rewrite(_ encoder: MTLComputeCommandEncoder, _ first: Int, _ count: Int) {
+            let inPlace = miss.layout == 3
+            encoder.setBuffer(store, offset: 0, index: 0)
+            encoder.setBuffer(missing.list, offset: first * 4, index: 1)
+            encoder.setBuffer(inPlace ? store : staging, offset: 0, index: 2)
+            encoder.setBuffer(inPlace ? missing.list : missing.numbers, offset: first * 4, index: 3)
+            for (kernel, groups) in inPlace ? [(convertDown, 64)] : [(convertDown, 64), (convertGateUp, 32)] {
+                encoder.setComputePipelineState(kernel)
+                encoder.dispatchThreadgroups(MTLSize(width: count * groups, height: 1, depth: 1),
+                                             threadsPerThreadgroup: MTLSize(width: 128, height: 1, depth: 1))
+            }
+        }
+        let time = try run { encoder in
             func part(_ gateUp: Bool, _ first: Int, _ count: Int) {
                 guard count > 0 else { return }
                 dispatch(encoder, gateUp: gateUp, kernels, variant, store, inputs, step.routes, missing.parted, first, count)
             }
             func staged(_ gateUp: Bool, _ first: Int, _ count: Int) {
                 dispatch(encoder, gateUp: gateUp, fileKernels, fileVariant, staging, inputs, step.routes, missing.staged, first, count)
-            }
-            func rewrite(_ first: Int, _ count: Int) {
-                let inPlace = miss.layout == 3
-                encoder.setBuffer(store, offset: 0, index: 0)
-                encoder.setBuffer(missing.list, offset: first * 4, index: 1)
-                encoder.setBuffer(inPlace ? store : staging, offset: 0, index: 2)
-                encoder.setBuffer(inPlace ? missing.list : missing.numbers, offset: first * 4, index: 3)
-                for (kernel, groups) in inPlace ? [(convertDown, 64)] : [(convertDown, 64), (convertGateUp, 32)] {
-                    encoder.setComputePipelineState(kernel)
-                    encoder.dispatchThreadgroups(MTLSize(width: count * groups, height: 1, depth: 1),
-                                                 threadsPerThreadgroup: MTLSize(width: 128, height: 1, depth: 1))
-                }
             }
             func wait() { encoder.memoryBarrier(scope: .buffers) }
             for block in 0..<blocks {
@@ -985,19 +998,24 @@ func beside(_ source: String, _ inputs: Inputs, _ folder: URL, _ model: String, 
                 }
                 switch miss {
                 case .tilesBefore, .nibblesBefore:
-                    rewrite(absent, absentCount); wait()
+                    rewrite(encoder, absent, absentCount); wait()
                     part(true, first, count); wait()
                     part(false, first, count); wait()
                 case .tilesBeside, .nibblesBeside:
-                    rewrite(absent, absentCount); part(true, first, resident); wait()
+                    rewrite(encoder, absent, absentCount); part(true, first, resident); wait()
                     part(true, first + resident, absentCount); part(false, first, resident); wait()
                     part(false, first + resident, absentCount); wait()
                 default:
                     part(true, first, resident); staged(true, absent, absentCount); wait()
-                    part(false, first, resident); staged(false, absent, absentCount); rewrite(absent, absentCount); wait()
+                    part(false, first, resident); staged(false, absent, absentCount)
+                    if !apart { rewrite(encoder, absent, absentCount) }
+                    wait()
                 }
             }
         }
+        guard apart else { return time }
+        let later = try run { rewrite($0, 0, missing.count) }
+        return miss == .tilesApart ? time : time + later
     }
 
     let steps = [(1, 14), (4, 14), (4, 26), (8, 26)].map { rows, misses in
