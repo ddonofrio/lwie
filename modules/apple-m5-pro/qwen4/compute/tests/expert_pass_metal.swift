@@ -108,6 +108,9 @@ func variants() -> [Variant] {
     for (layout, name) in layouts.enumerated() where name == "columns" || name == "tiles" {
         result.append(Variant(name: "\(name)-walk-chained-staged-split2-shared", layout: layout,
                               macros: joined.merging(["CHAINED": 2, "PIECES": 2, "SIMDS": 2, "METHOD": 1, "SHARED": 1, "STAGED": 1]) { $1 }))
+        result.append(Variant(name: "\(name)-walk-chained-once-split2-shared", layout: layout,
+                              macros: joined.merging(["CHAINED": 2, "PIECES": 2, "SIMDS": 2, "METHOD": 1, "SHARED": 1, "STAGED": 1,
+                                                      "ROW_ONCE": 1]) { $1 }))
     }
     // One choice changed at a time, on the file's order.
     result += [
