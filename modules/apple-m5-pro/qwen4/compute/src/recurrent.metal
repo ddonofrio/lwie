@@ -14,13 +14,8 @@ using namespace metal;
 //   ROWS         the most rows of a pass, 8 or 16
 //   SIMD_GROUPS  of a group, 4, 8 or 16
 //   ROUNDED      1 stores the output rows in BF16. Everything else stays in f32
-//   LIBRARY      1 takes the reciprocal roots of the Metal library. Only the
-//                measurement uses it
 #ifndef ROUNDED
 #define ROUNDED 0
-#endif
-#ifndef LIBRARY
-#define LIBRARY 0
 #endif
 
 constant constexpr uint HEAD = 128, HEADS = 32, KEY_HEADS = 16, WAITING = 16, PLACES = 32;
@@ -66,8 +61,8 @@ inline float change(float state_key, float value, float decay, float beta) {
     return fma(-decay, state_key, value) * beta;
 }
 
-// The library may miss by four units in the last place, and a decay is applied to
-// the state once for every token. This one misses by about one. From -87 to 88.
+// Faster here than the library's, and within about one unit in the last place. From
+// -87 to 88.
 template <class T, class Integer> inline T exponential_of(T x) {
     x = clamp(x, T(-87.0f), T(88.0f));
     const T power = rint(x * 1.44269504f);
@@ -82,16 +77,6 @@ template <class T, class Integer> inline T exponential_of(T x) {
 }
 inline float exponential(float x) { return exponential_of<float, int>(x); }
 inline float4 exponential(float4 x) { return exponential_of<float4, int4>(x); }
-
-// The length of a key enters every later state, so its error adds up over tokens
-// that resemble each other.
-inline float reciprocal_root(float x) {
-#if LIBRARY
-    return precise::rsqrt(x);
-#else
-    return 1.0f / precise::sqrt(x);
-#endif
-}
 
 inline float4 sigmoid(float4 x) { return 1.0f / (1.0f + exponential(-x)); }
 
@@ -172,8 +157,8 @@ kernel void lwie_recurrent_step(device float *states [[buffer(0)]],
         const uint value_at = 2 * KEYS + head * HEAD + channel;
         float4 query = taps.at(query_at, convolution), key = taps.at(key_at, convolution);
         const float4 value = taps.at(value_at, convolution);
-        query *= reciprocal_root(simd_sum(dot(query, query)) + EPSILON);
-        key *= reciprocal_root(simd_sum(dot(key, key)) + EPSILON);
+        query *= precise::rsqrt(simd_sum(dot(query, query)) + EPSILON);
+        key *= precise::rsqrt(simd_sum(dot(key, key)) + EPSILON);
 
         queries[row * HEAD / 4 + lane] = query;
         keys[row * HEAD / 4 + lane] = key;
@@ -284,7 +269,7 @@ kernel void lwie_recurrent_step(device float *states [[buffer(0)]],
         const uint at = 4 * lane;
         threadgroup const float *line = lines + row * HEAD + at;
         const float4 x = float4(line[0], line[1], line[2], line[3]) * ROOT;
-        const float scale = reciprocal_root(simd_sum(dot(x, x)) / float(HEAD) + EPSILON);
+        const float scale = precise::rsqrt(simd_sum(dot(x, x)) / float(HEAD) + EPSILON);
         const float4 gate = sigmoid(load(projected + row * PROJECTED + RAW + head * HEAD + at));
         keep(output + row * VALUES + head * HEAD + at, x * scale * load(norm + at) * gate);
     }

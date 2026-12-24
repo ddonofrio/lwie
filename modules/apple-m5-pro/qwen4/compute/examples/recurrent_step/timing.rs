@@ -19,21 +19,18 @@ kernel void sweep(device const uint4 *input [[buffer(0)]], device uint4 *output 
 
 struct Arm {
     name: &'static str,
-    simd_groups: usize,
-    macros: &'static [(&'static str, i64)],
     /// Kept rows that wait through a pass at most.
     patience: usize,
 }
 
 const fn arm(name: &'static str, patience: usize) -> Arm {
-    Arm { name, simd_groups: 8, macros: &[], patience }
+    Arm { name, patience }
 }
 
 /// The first arm is the control of the others: it stores the state in every pass.
 const ARMS: &[Arm] = &[
     arm("store", 0),
     Arm { name: "bf16 rows", simd_groups: 8, macros: &[("ROUNDED", 1)], patience: 0 },
-    Arm { name: "library", simd_groups: 8, macros: &[("LIBRARY", 1)], patience: 0 },
     arm("wait-2", 2),
     arm("wait-3", 3),
     arm("wait-4", 4),
@@ -142,8 +139,7 @@ pub fn main() -> Result<(), Box<dyn Error>> {
     let arms: Vec<_> = ARMS.iter().filter(|arm| named.is_empty() || named.iter().any(|name| name == arm.name)).collect();
     let bench = Bench::new()?;
     println!("state and tape of {BLOCKS} blocks: {} bytes", bench.memory.bytes());
-    let kernels = arms.iter().map(|arm| Recurrent::compile(&bench.device, arm.simd_groups, arm.macros))
-        .collect::<io::Result<Vec<_>>>()?;
+    let kernel = Recurrent::new(&bench.device)?;
 
     println!("{:<8} {:<14} {:>8} {:>8} {:>8} {:>10} {:>8}", "rows", "arm", "median", "lowest", "mean", "- first", "spread");
     for shape in shapes() {
@@ -156,7 +152,7 @@ pub fn main() -> Result<(), Box<dyn Error>> {
             for turn in 0..arms.len() {
                 let index = if forward { turn } else { arms.len() - 1 - turn };
                 let step = tapes[index].pass(&shape.parents);
-                let time = bench.time(|command, block| kernels[index].encode(
+                let time = bench.time(|command, block| kernel.encode(
                     command, &step, &bench.memory, block, &bench.weights[block],
                     &bench.projected.whole(), &bench.gates.whole(), &bench.output.whole(),
                 ))?;

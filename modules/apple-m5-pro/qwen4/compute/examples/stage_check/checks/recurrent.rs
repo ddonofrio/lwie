@@ -7,9 +7,6 @@ use std::io;
 
 /// The kernel computes in f32 with sums in another order.
 const LIMIT: f64 = 1e-5;
-/// The largest rounding error allowed to a sum, over the sum of the sizes of its
-/// terms: 32 units in the last place of f32.
-const ROUNDING: f64 = 32.0 / (1 << 24) as f64;
 /// Rows of the text in a pass, and rows beside them that are refused.
 const DRAFTED: usize = 8;
 
@@ -19,8 +16,8 @@ struct Rows {
     late: bool,
 }
 
-pub fn check(setup: &Setup<'_>, late: bool, macros: &[(&str, i64)]) -> io::Result<Box<dyn Check>> {
-    Ok(Box::new(Rows { kernel: Recurrent::compile(setup.device, 8, macros)?, late }))
+pub fn check(setup: &Setup<'_>, late: bool) -> io::Result<Box<dyn Check>> {
+    Ok(Box::new(Rows { kernel: Recurrent::new(setup.device)?, late }))
 }
 
 /// One sequence in one block.
@@ -61,11 +58,9 @@ impl Sequence<'_> {
     }
 }
 
-/// The gated rows in f64 from the same products, and what rounding may add to each
-/// value. A head whose products with the state cancel gives small sums from large
-/// terms, and its norm makes their rounding errors as large as the sums. With
-/// `rounded` the inputs of the state, before their norm, are computed in f32.
-fn exact(setup: &Setup<'_>, tensors: &qwen4::Recurrent<'_>, products: &RecurrentOutput, rounded: bool) -> io::Result<(Vec<f64>, Vec<f64>)> {
+/// The gated rows in f64 from the same products. They tell the rounding of the kernel
+/// from that of the reference, which is in f32 too.
+fn exact(setup: &Setup<'_>, tensors: &qwen4::Recurrent<'_>, products: &RecurrentOutput) -> io::Result<Vec<f64>> {
     const HEAD: usize = qwen4::RECURRENT_HEAD as usize;
     const HEADS: usize = qwen4::RECURRENT_RANK as usize;
     const RAW: usize = qwen4::RECURRENT_QKV as usize;
@@ -81,23 +76,15 @@ fn exact(setup: &Setup<'_>, tensors: &qwen4::Recurrent<'_>, products: &Recurrent
     let (bias, norm) = (weights(tensors.dt_bias)?, weights(tensors.norm)?);
     let sigmoid = |x: f64| 1.0 / (1.0 + (-x).exp());
     let dot = |a: &[f64], b: &[f64]| a.iter().zip(b).map(|(a, b)| a * b).sum::<f64>();
-    let sizes = |a: &[f64], b: &[f64]| a.iter().zip(b).map(|(a, b)| (a * b).abs()).sum::<f64>();
 
     let rows = products.projected.len() / WIDTH;
     let mixed: Vec<f64> = (0..rows * RAW).map(|at| {
         let (row, channel) = (at / RAW, at % RAW);
-        if rounded {
-            let sum = (0..4).filter(|tap| row + tap >= 3).fold(0.0, |sum, tap| {
-                sum + taps[channel * 4 + tap] as f32 * products.projected[(row + tap - 3) * WIDTH + channel]
-            });
-            return f64::from(sum * (1.0 / (1.0 + (-sum).exp())));
-        }
         let sum: f64 = (0..4).filter(|tap| row + tap >= 3)
             .map(|tap| taps[channel * 4 + tap] * f64::from(products.projected[(row + tap - 3) * WIDTH + channel])).sum();
         sum * sigmoid(sum)
     }).collect();
     let mut output = vec![0.0; rows * HEADS * HEAD];
-    let mut bounds = output.clone();
     for head in 0..HEADS {
         let mut state = vec![0.0; HEAD * HEAD];
         for row in 0..rows {
@@ -109,45 +96,32 @@ fn exact(setup: &Setup<'_>, tensors: &qwen4::Recurrent<'_>, products: &Recurrent
             };
             let (query, key) = (unit(0), unit(KEYS));
             let gates = &products.beta_alpha[row * 2 * HEADS..][..2 * HEADS];
-            let (mut beta, mut decay) = (
-                sigmoid(gates[head].into()),
-                ((f64::from(gates[HEADS + head]) + bias[head]).exp().ln_1p() * a[head]).exp(),
-            );
-            if rounded {
-                let x = gates[HEADS + head] + bias[head] as f32;
-                beta = (1.0 / (1.0 + (-gates[head]).exp())).into();
-                decay = (((x.max(0.0) + (-x.abs()).exp().ln_1p()) * a[head] as f32).exp()).into();
-            }
-            let (mut lines, mut errors) = ([0.0; HEAD], [0.0; HEAD]);
+            let beta = sigmoid(gates[head].into());
+            let decay = ((f64::from(gates[HEADS + head]) + bias[head]).exp().ln_1p() * a[head]).exp();
+            let mut lines = [0.0; HEAD];
             for (line, state) in state.as_chunks_mut::<HEAD>().0.iter_mut().enumerate() {
                 let change = (inputs[2 * KEYS + head * HEAD + line] - decay * dot(state, &key)) * beta;
                 state.iter_mut().zip(&key).for_each(|(state, key)| *state = *state * decay + change * key);
                 lines[line] = dot(state, &query) / (HEAD as f64).sqrt();
-                errors[line] = ROUNDING * sizes(state, &query) / (HEAD as f64).sqrt();
             }
             let scale = 1.0 / (dot(&lines, &lines) / HEAD as f64 + 1e-6).sqrt();
-            // The error of the whole head moves its norm.
-            let moved = scale * (dot(&errors, &errors) / HEAD as f64).sqrt() + ROUNDING;
             for line in 0..HEAD {
                 let gate = sigmoid(products.projected[row * WIDTH + RAW + head * HEAD + line].into());
-                let factor = scale * norm[line] * gate;
-                output[(row * HEADS + head) * HEAD + line] = lines[line] * factor;
-                bounds[(row * HEADS + head) * HEAD + line] = (errors[line] + lines[line].abs() * moved) * factor.abs();
+                output[(row * HEADS + head) * HEAD + line] = lines[line] * scale * norm[line] * gate;
             }
         }
     }
-    Ok((output, bounds))
+    Ok(output)
 }
 
-/// The largest error over the bound of its value, and the largest and the root mean
-/// square over the root mean square of the row.
-fn describe(name: String, exact: &[f64], bounds: &[f64], found: &[f32]) {
+/// Prints the root mean square and the largest of the errors, over the root mean
+/// square of the expected values.
+fn describe(name: String, exact: &[f64], found: &[f32]) {
     let errors: Vec<_> = exact.iter().zip(found).map(|(exact, &found)| (exact - f64::from(found)).abs()).collect();
     let mean = |values: &mut dyn Iterator<Item = f64>| (values.sum::<f64>() / exact.len() as f64).sqrt();
     let size = mean(&mut exact.iter().map(|value| value * value));
-    let share = errors.iter().zip(bounds).map(|(error, bound)| error / bound).fold(0.0, f64::max);
     println!(
-        "{name:<32} rms {:.1e}  largest {:.1e}  over its bound {share:.3}",
+        "{name:<32} rms {:.1e}  largest {:.1e}",
         mean(&mut errors.iter().map(|error| error * error)) / size, errors.iter().copied().fold(0.0, f64::max) / size,
     );
 }
@@ -171,12 +145,9 @@ impl Check for Rows {
             tape.keep(&[0]);
         }
         report.compare(format!("block {block}, one row"), LIMIT, &products.gated, &expected);
-        let (right, bounds) = exact(setup, tensors, &products, false)?;
-        describe(format!("block {block}, kernel"), &right, &bounds, &expected);
-        describe(format!("block {block}, reference"), &right, &bounds, &products.gated);
-        let (gated, _) = exact(setup, tensors, &products, true)?;
-        let gated: Vec<_> = gated.iter().map(|&value| value as f32).collect();
-        describe(format!("block {block}, f32 inputs"), &right, &bounds, &gated);
+        let right = exact(setup, tensors, &products)?;
+        describe(format!("block {block}, kernel"), &right, &expected);
+        describe(format!("block {block}, reference"), &right, &products.gated);
         if self.late {
             return Ok(());
         }

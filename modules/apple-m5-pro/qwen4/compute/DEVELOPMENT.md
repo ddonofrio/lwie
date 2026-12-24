@@ -103,7 +103,7 @@ cargo run --release --locked --example block_chain -- MODEL-00001-of-00002.gguf 
 
 ## Time the recurrent step
 
-[The timing](examples/recurrent_step/timing.rs) runs the 30 recurrent blocks on synthetic rows, in several forms of the kernel and for several trees. Run it alone on the machine.
+[The timing](examples/recurrent_step/timing.rs) runs the 30 recurrent blocks on synthetic rows, for several trees and several numbers of kept rows that wait. Run it alone on the machine.
 
 ```sh
 cargo run --release --locked --example recurrent_step -- 100
