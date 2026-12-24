@@ -37,6 +37,8 @@ The corrected program then bound the real file: all 912 tensors match, and the f
 
 The synthetic model of the tests prints the same listing, byte for byte. The check read headers only, on the Mac mini, at commit d52416b.
 
+The 16 heads of the n-gram hash cover 160,003,086 rows, and the table has 160,003,584. The 498 extra rows round the count up to a multiple of 512. The loader of llama.cpp says that its converter pads the table (`qwen4exp.cpp`), so no hash reaches those rows.
+
 The decoders report a non-finite block scale without the tensor's name. The code that reads weights in [issue #48](https://github.com/ddonofrio/lwie/issues/48) adds it.
 
 ## Toolchain
