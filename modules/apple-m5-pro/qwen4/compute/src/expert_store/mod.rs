@@ -12,7 +12,7 @@ mod residency;
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 mod slots;
 
-pub use files::{ExpertFiles, Place, Reading, PAGE, STAGE_BYTES};
+pub use files::{Arrived, ExpertFiles, Place, Reading, PAGE, STAGE_BYTES};
 pub use replacement::{Recent, Replacement};
 pub use residency::{first_fill, Admission, Counters, Move, Placed, Release, Residency, ABSENT};
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]

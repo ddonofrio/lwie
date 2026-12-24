@@ -1,10 +1,10 @@
 //! The store in device memory.
 //!
-//! The host alone writes the slots and the table. A pass changes them only at a
-//! load that misses an expert, and the device then waits for that load. So a
-//! kernel that reads the table for a later block sees every earlier change.
+//! A pass changes the slots and the table only at a load that misses an expert,
+//! and the device then waits for that load. So a kernel that reads the table for
+//! a later block sees every earlier change.
 
-use super::{Admission, Counters, ExpertFiles, Placed, Reading, Replacement, Residency, ABSENT, PAGE, STAGE_BYTES};
+use super::{Admission, Arrived, Counters, ExpertFiles, Place, Placed, Reading, Replacement, Residency, ABSENT, PAGE, STAGE_BYTES};
 use crate::memory::{EXPERT_BYTES, FEWEST_SLOTS};
 use crate::metal::{Buffer, Command, Device, Pipeline, Running, View};
 use crate::routing::store::{Load, Use};
@@ -51,7 +51,7 @@ impl Convert {
     }
 
     /// `place` says where the three matrices start in `room`.
-    fn encode(&self, command: &mut Command, room: &View, place: super::Place, slot: &View) -> io::Result<()> {
+    fn encode(&self, command: &mut Command, room: &View, place: Place, slot: &View) -> io::Result<()> {
         let zero = self.zero.whole();
         let from = |view: &View, start: usize| view.part(start, view.length() - start);
         // The first 16 groups of an expert convert its gate. Up has the same
@@ -157,7 +157,8 @@ impl Slots {
         self.residency.slot(key).map(|slot| self.slot(slot))
     }
 
-    fn slot(&self, slot: u32) -> View {
+    /// The bytes of a slot, whether an expert is in it or not.
+    pub fn slot(&self, slot: u32) -> View {
         let slot = slot as usize;
         self.chunks[slot / CHUNK].view(slot % CHUNK * SLOT, SLOT).expect("the account names slots of the store")
     }
@@ -181,7 +182,7 @@ impl Slots {
                 unsafe { self.name(earlier) };
             }
             // SAFETY: the command that read this room has ended.
-            unsafe { self.read(part, &rooms[at])? };
+            unsafe { self.read(part, &rooms[at], Box::new(|_| ()))? };
             let mut command = self.device.command()?;
             self.encode(&mut command, part, &rooms[at])?;
             converting[at] = Some((command.commit(), part));
@@ -241,9 +242,31 @@ impl Slots {
     /// No running command converts from the staging memory.
     pub unsafe fn read_staged(&mut self, experts: &[Placed]) -> io::Result<Vec<Duration>> {
         // SAFETY: the caller's promise.
-        let each = unsafe { self.read(experts, &self.staging)? };
+        unsafe { self.read_staged_each(experts, Box::new(|_| ())) }
+    }
+
+    /// As `read_staged`, and calls `arrived` with the index of each expert as
+    /// soon as all its bytes are there. A kernel can then convert it.
+    ///
+    /// # Safety
+    /// As for `read_staged`, but a command may wait for `arrived` and then read
+    /// the room of that expert.
+    pub unsafe fn read_staged_each(&mut self, experts: &[Placed], arrived: Arrived) -> io::Result<Vec<Duration>> {
+        // SAFETY: the caller's promise.
+        let each = unsafe { self.read(experts, &self.staging, arrived)? };
         self.residency.count_reads(&each);
         Ok(each)
+    }
+
+    /// The staging memory: `STAGED` rooms of `STAGE_BYTES`, in the order of the
+    /// experts that `read_staged` gets.
+    pub fn staging(&self) -> View {
+        self.staging.whole()
+    }
+
+    /// Where the three matrices of an expert start in its room.
+    pub fn place(&self, key: u32) -> Place {
+        self.files.place(key)
     }
 
     /// Converts what `read_staged` read into the slots. The three dispatches of
@@ -265,14 +288,29 @@ impl Slots {
         unsafe { self.name(experts) };
     }
 
+    /// As `publish`, for experts that a kernel of the caller converts instead of
+    /// `encode_staged`.
+    ///
     /// # Safety
     /// As for `publish`.
-    unsafe fn name(&mut self, experts: &[Placed]) {
+    pub unsafe fn name(&mut self, experts: &[Placed]) {
         self.residency.publish(experts);
         for one in experts {
             // SAFETY: the caller's promise.
             unsafe { self.table.whole().write(one.key as usize, &[one.slot]) };
         }
+    }
+
+    /// Takes experts that were not published out of the table, where a kernel
+    /// can have named them. The next load that uses one reads it again.
+    ///
+    /// # Safety
+    /// No command reads the table, but one that waits for the caller.
+    pub unsafe fn withdraw(&mut self, experts: &[Placed]) {
+        let keys: Vec<_> = experts.iter().map(|one| one.key).collect();
+        debug_assert!(keys.iter().all(|&key| self.expert(key).is_none()));
+        // SAFETY: the caller's promise.
+        unsafe { self.remove(&keys) };
     }
 
     /// Gives the last chunk back to the system, and returns its bytes. The
@@ -368,15 +406,16 @@ impl Slots {
     }
 
     /// # Safety
-    /// No command and no other thread uses `room` during the call.
-    unsafe fn read(&self, experts: &[Placed], room: &Buffer) -> io::Result<Vec<Duration>> {
+    /// No command and no other thread uses `room` during the call, except for
+    /// the rooms of experts that have arrived.
+    unsafe fn read(&self, experts: &[Placed], room: &Buffer, arrived: Arrived) -> io::Result<Vec<Duration>> {
         assert!(experts.len() * STAGE_BYTES <= room.length(), "{} experts do not fit in the staging memory", experts.len());
         let keys: Vec<_> = experts.iter().map(|one| one.key).collect();
         // SAFETY: the caller's promise, and Metal starts a buffer on a page.
         unsafe {
             let start = room.whole().bytes_mut().as_mut_ptr();
             debug_assert_eq!(start as usize % PAGE, 0);
-            self.files.read(&keys, start)
+            self.files.read_each(&keys, start, arrived)
         }
     }
 
