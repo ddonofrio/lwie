@@ -51,6 +51,7 @@ A link is a wait for what came before. Products that do not depend on each other
 - 2026-12-24 · Opened with the kernels, their tests and the protocol. The kernel sources ran as C++ on a CPU, with coroutines for the lanes and a stand-in for the matrix units, and matched the formulas in f64. No device has run them.
 - 2026-12-24 · Added the arm `once` and 16 rows after the review, before any run. Both forms matched the formulas in the same emulation.
 - 2026-12-24 · Took the larger groups, the spread runs and the loads of a run at a time from the dense products (QWEN4-31), and an output in BF16, before any run. 26 combinations matched the formulas in the emulation.
+- 2026-12-24 · The test of the matrix units failed in a second emulator, with a largest error of 5.7e-2 of the root mean square against a limit of 5e-2. The limit was wrong, not the kernel. A model in f64 that only rounds the rows to BF16 and the weights to FP16 gives the same 5.6e-2 at 8 rows and 5.7e-2 at 11 and 16. There a gate's sum of 0.88 comes from terms whose sizes add up to 167, so rounding moves it by 0.20. Each value now has its own bound: its gates may move by 1/16, a chosen figure. Rounding alone reaches a third of it. Wrong columns, swapped streams and a lost run still fail. A single wrong gate in a whole pass is seen a little less often than before, 50% against 60%.
 
 ## Next step
 
