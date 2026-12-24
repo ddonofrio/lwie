@@ -1,5 +1,6 @@
 mod dense_product;
 mod embedding;
+mod experts;
 mod ngram;
 mod output;
 
@@ -13,7 +14,6 @@ use lwie_qwen4_metal::gguf::{self, Directory};
 use std::{error::Error, fs, io, path::Path};
 
 /// What a check can use. The reference gives scalar results that no stage shows.
-#[allow(dead_code)] // No check reads the files yet.
 pub struct Setup<'a> {
     pub device: &'a Device,
     pub directory: &'a Directory,
@@ -35,6 +35,7 @@ const CHECKS: &[(&str, Build)] = &[
     ("embedding", |setup| embedding::check(setup, false)),
     // A kernel that writes zeros. This check has to fail.
     ("embedding-zeros", |setup| embedding::check(setup, true)),
+    ("expert-store", experts::check),
     ("ngram", ngram::check),
     ("dense", |setup| dense_product::check(setup, dense_product::Kind::Best)),
     ("dense-registers", |setup| dense_product::check(setup, dense_product::Kind::Registers)),

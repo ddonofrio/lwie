@@ -8,10 +8,12 @@ See [development](DEVELOPMENT.md) for the checks. This private Rust package hold
 - [The binder](src/qwen4.rs) matches the metadata and each tensor with the supported file. It returns the trunk and the prediction block as separate groups.
 - [The decoders](src/decode.rs) turn stored blocks into f32. They are the scalar reference for device kernels.
 - [The reference](REFERENCE.md) runs the trunk and the prediction block in f32 on the CPU and records their logits, routing and hidden rows. It is for comparisons, not for serving.
+- [The expert layouts](src/expert.rs) and [the expert pass](src/expert_pass.metal) are the candidates of [a measurement](../expert-pass.md). No engine uses them yet.
 - [The routing tools](src/routing/mod.rs) measure how concentrated the recorded expert routes are and [replay them](src/routing/store.rs) against a store with fewer slots than experts. The [routing note](../routing.md) explains the report.
 - [The memory plan](src/memory.rs) divides the [memory ceiling](#memory-plan) among the parts of the engine.
 - [The placement of the dense weights](src/dense.rs) and [the reads of the files](src/files.rs) decide what goes to device memory, and bring it there.
 - [The comparison](src/check.rs) gives the error of a kernel against the scalar result, for the [stage check](DEVELOPMENT.md#check-a-kernel-on-the-real-model).
+- [The expert store](src/expert_store/mod.rs) keeps the account of the resident experts and reads the missing ones. Its device part needs Apple silicon. [Its guide](../expert-store.md) explains both.
 - [The n-gram rows](src/ngram/store.rs) come from the second file through a cache, and [their history](src/ngram/history.rs) places the rows that the convolution reads. The [n-gram note](../ngram.md) explains both.
 - [The head bounds](src/head.rs) are an offline study of [the output head](../head.md): which rows can be among the 20 best tokens.
 - [The sampler](src/output/sampler.rs) draws a token from the best scores of a row, and [the scalar selection](src/output.rs) finds them in the scores of the whole vocabulary.

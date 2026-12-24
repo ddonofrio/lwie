@@ -97,6 +97,7 @@ Add the note and its index entry with the change. Preserve previous decisions an
 - [Prepare the comparison of Qwen4's draft models](2026-12-24-qwen4-drafts.md)
 - [Add the scalar reference of the Qwen4 trunk, checked against llama.cpp on a tiny model](2026-12-24-qwen4-reference.md)
 - [Add the prediction block and the routing guess to the Qwen4 reference](2026-12-24-qwen4-prediction-block.md)
+- [Measure the layouts and kernels of Qwen4's expert pass, time them beside SSD reads and Splash's kernels, and choose one that runs both products in one dispatch](2026-12-24-qwen4-expert-pass.md)
 - [Score the Qwen4 reference against Splash on the real file](2026-12-24-qwen4-reference-agreement.md)
 - [Add the replay of Qwen4 expert routes, with Splash's own recycler as the control](2026-12-24-qwen4-routing.md)
 - [Bound the rows of the Qwen4 head offline, with tests against full scoring, and record how Splash selects tokens](2026-12-24-qwen4-head-bounds.md)
@@ -108,3 +109,5 @@ Add the note and its index entry with the change. Preserve previous decisions an
 - [Build the n-gram stage of Qwen4](2026-12-24-qwen4-ngram.md)
 - [Turn the final rows of Qwen4 into tokens](2026-12-24-qwen4-head.md)
 - [Select up to 128 tokens on the GPU for Qwen4](2026-12-24-qwen4-top-k.md)
+- [Report the expert routes of Qwen4: wide use, recency, and 36% fewer reads for one more GiB](2026-12-24-qwen4-routing-results.md)
+- [Build the Qwen4 expert store, with the replacement policies of the offline replay and a fast search for the switching one](2026-12-24-qwen4-expert-store.md)
