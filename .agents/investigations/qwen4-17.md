@@ -15,7 +15,7 @@
 | Prediction | The scales alone and the stored norms keep nearly every row. The two high bits keep a part of them, and the directions reduce that part. No size is predicted, because nothing is known about the real head |
 | Limit of the gain | At the 307 GB/s that Apple states for M5 Pro, reading the head takes at least 1.4 ms. A recorded cycle of Splash takes 24.4 ms, so the head is near 6% of it if bandwidth decides its time |
 | Control | Full scoring by the [scalar reference](../../modules/apple-m5-pro/qwen4/compute/REFERENCE.md) |
-| Inputs | The hidden rows that the reference records on the real file. Not available yet |
+| Inputs | The hidden rows that the reference recorded on the real file: 2,133 measured tokens of short texts and 12,511 of long ones |
 | Invariants | The same 20 tokens in the same order, with the same f32 scores |
 | Falsifier | No scheme reads less than the whole head on average, for passes of 1, 4, 8 or 16 rows |
 | Measurement | Bytes read by both passes, for three sources of seeds. Counting needs no clock |
@@ -26,12 +26,17 @@
 - [How Splash selects, the rule for ties and the schemes](../../modules/apple-m5-pro/qwen4/head.md)
 - Code: [the bounds](../../modules/apple-m5-pro/qwen4/compute/src/head.rs) and [the program that counts](../../modules/apple-m5-pro/qwen4/compute/examples/head_bounds.rs)
 - Tests: [the comparison with full scoring](../../modules/apple-m5-pro/qwen4/compute/tests/head.rs), on synthetic blocks
-- **Missing.** Every count on the real head, and every timing.
+- [Counts on the real head](../../modules/apple-m5-pro/qwen4/head.md#results-on-the-real-head). In the long texts the best routes read 67.2%, 71.4%, 72.9% and 74.3% of the head for passes of 1, 4, 8 and 16 rows. No scheme lost a token
+- Raw output of the program: `.build/issue-51/out` in the checkout of the Mac mini, not in the repository
+- **Missing.** A kernel and every timing.
 
 ## History
 
 - 2026-12-24 · Opened with the reading of Splash, the bounds and their tests. No result yet.
+- 2026-12-24 · Counted on the real head at `d9fe5ed`. The falsifier did not occur: four high bits, alone or in a chain, read less than the whole head at every pass size. The prediction held for scales and norms. It failed for two high bits, which keep nearly every row, and 32 directions reduced the rows only from three bits on.
 
 ## Next step
 
-Run the program on the Mac mini with the real head and the rows that [QWEN4-14](qwen4-14.md) records.
+Time a kernel with four high bits in one stage against full scoring on the M5 Pro, once LWIE has a full head kernel for this model. The bytes allow at most 0.35 to 0.45 ms per pass, so the measurement has to resolve that. If it wins only for some pass sizes, use it for those.
+
+A tighter bound is the only way to a larger gain, because ideal seeds save less than one point more in the long texts. Not tried: a separate three-bit copy of the head whose codes are chosen to make the remainder small.
