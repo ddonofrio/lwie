@@ -38,6 +38,18 @@ The pilot gave n between 119 and 8,607, above the ticket's limit of 64. The coor
 - Every visit counts, a short one included. For `L code-new` the share of visits without reasoning and the rate of each kind stand beside the overall median and range.
 - Tokens per cycle and milliseconds per cycle stand beside each rate.
 
+### Plan for the sampler check, fixed before it runs
+
+The coordinating session set the count to 64 visits on 2026-12-24.
+
+- **Comparison.** G `code` with the sampler on against off: 32 visits each in one fresh process, after one warm-up that stays out of the figures. The order repeats on, off, off, on. The full `/status` and host reads before and after each visit stay in both arms.
+- **Quantities.** Time per cycle is the primary one, because it varies less with the text. Tokens/s and time to the first token stand beside it. Medians are reported per arm.
+- **Interval.** The unit is the block of four consecutive visits. Each of the 16 blocks gives the mean of its two sampled visits minus the mean of its two unsampled ones. The 95% interval is Student's t with 15 degrees of freedom over those differences. A bootstrap over blocks of the difference of medians, 10,000 draws, stands beside it as a check.
+- **Cost.** The sampler has a cost if the t interval of the time per cycle excludes zero on the slower side, or that of tokens/s does. If both include zero, the result is "no cost detected", with the slower end of each interval as the largest cost compatible with the data. That result is a bound and leaves a smaller cost possible.
+- **Smallest detectable cost.** The half-width of each interval at even odds, and the size detected at 80% from the spread between blocks.
+- **Every visit counts.** A visit with cached tokens or an error is reported and stops the reading of the check. The published baseline figures stay as they are in every case.
+- **Machine before the start.** Swap in use is 554.50 MB, against 280.69 MB before the main visits, and 11 GB of disk are free, against 18 GB. 84% of memory is free, pressure is normal, and no inference process runs. Chrome Remote Desktop uses about 16% of one core.
+
 ## Evidence
 
 - Issue: [#42](https://github.com/ddonofrio/lwie/issues/42)
