@@ -288,13 +288,20 @@ fn the_step_agrees_with_the_reference_and_survives_a_failed_read() {
             for case in &cases {
                 let mut store = store();
                 let label = format!("a pass lost at block {lost_at}, {chaining:?}, {} rows", case.rows);
+                let resident = |store: &Slots| (0..40 * 256).filter(|&key| store.expert(key).is_some()).count();
+                let full = resident(&store);
                 let (lost, _) = bench.run(&mut step, &mut store, case, Mechanism::Spin).unwrap();
                 assert!(lost.stalled, "{label}");
+                // The lost experts have left, and their slots are free.
+                let free = full - resident(&store);
+                assert!(free > 0, "{label}");
                 let mut before = None;
                 for mechanism in [Mechanism::HostStep, Mechanism::Spin] {
                     let (again, streams) = bench.run(&mut step, &mut store, case, mechanism).unwrap();
                     assert!(!again.stalled, "{label}, {mechanism:?}");
                     bench.check(&step, &BLOCKS, case, &streams, &format!("{label}, again with {mechanism:?}"));
+                    assert!(before.is_some() || again.reads >= free, "{label}: read {} of {free}", again.reads);
+                    assert_eq!(resident(&store), full, "{label}: a slot is gone");
                     // The first of them reads what the lost pass did not keep.
                     let found = bits(case, &streams);
                     assert!(*before.get_or_insert(found.clone()) == found, "{label}: other bits");

@@ -62,7 +62,7 @@ Experts missing, medians of the two visits of each arm. The first three lines ar
 
 With 8,866 slots `HostStep` took 9.37 and 7.36 ms at 1 row and 14.03 and 14.71 at 4, where `Spin` took 4.12 and 4.09, and 9.46 and 9.58, at `23a603a`. At `e9c28b0`, `Spin` takes 4.01 and 3.99 ms at 1 row and 9.44 and 9.45 at 4.
 
-- **Chaining pays only without misses.** With 6,614 slots, always chaining and converting first cost 1.2 ms at 4 rows and 2.9 at 8 in the means of `18e0188`. It led by 0.1 ms in one case, 8,866 slots at 8 rows.
+- **Chaining loses with many misses.** With 6,614 slots, always chaining and converting first cost 1.2 ms at 4 rows and 2.9 at 8 in the means of `18e0188`. With 8,866 slots at 8 rows it led by 0.35 ms in the medians and 0.1 in the means, of 20 passes. That cell and 4 rows are repeated before the default is final.
 - **Converting later gains nothing here.** It stayed within the difference between the two visits of an arm.
 - **The choice of the experts was the largest cost around the passes.** Running it twice added 0.44 ms at 1 row and 0.97 at 8. It now chooses for up to four rows in each step and places the experts of all rows at once. The route went from 0.84, 1.04, 1.23 and 1.82 ms to 0.67, 0.79, 0.92 and 1.19 at 1, 2, 4 and 8 rows.
 - **The sum into the streams** costs 0.06 ms at 1 row and 0.63 at 8.

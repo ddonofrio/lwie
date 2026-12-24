@@ -301,6 +301,7 @@ fn missing(setup: &Setup<'_>, bench: &Bench<'_>, sessions: &[Session], slots: us
                 // SAFETY: no command uses the store.
                 unsafe { store.serve(load, &replay.uses[load.uses.clone()])? };
             }
+            let before = store.counters().read_time;
             let (mut spans, mut reads, mut waits) = (Vec::new(), 0, 0);
             let end = session.tokens.len().min(session.prompt + misses.tokens);
             for token in (session.prompt..=end - rows).step_by(rows) {
@@ -311,9 +312,10 @@ fn missing(setup: &Setup<'_>, bench: &Bench<'_>, sessions: &[Session], slots: us
                 waits += finished.waits;
             }
             let count = spans.len();
-            println!("| {slots} | {rows} | {name} | {count} | {:.3} | {:.3} | {:.3} | {:.2} | {:.2} |",
+            println!("| {slots} | {rows} | {name} | {count} | {:.3} | {:.3} | {:.3} | {:.2} | {:.2} | {:.3} |",
                 median(spans.iter().map(|span| span.whole).collect()), mean(spans.iter().map(|span| span.whole)),
-                mean(spans.iter().map(|span| span.idle)), reads as f64 / count as f64, waits as f64 / count as f64);
+                mean(spans.iter().map(|span| span.idle)), reads as f64 / count as f64, waits as f64 / count as f64,
+                (store.counters().read_time - before).as_secs_f64() * 1000.0 / reads.max(1) as f64);
         }
     }
     Ok(())
@@ -346,8 +348,8 @@ pub fn main() -> Result<(), Box<dyn Error>> {
         resident(&setup, &bench, sessions.last().expect("there is a sequence"), &all_rows[0], rounds, arguments.get("--resident-slots", &[3200])[0])?;
     }
     println!("\n## Experts that the routes miss\n\nMilliseconds of 40 blocks. Every arm twice, in mirrored order.\n");
-    println!("| Slots | Rows | Arm | Passes | Median | Mean | Without a command | Read in a pass | Waits in a pass |");
-    println!("| ---: | ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: |");
+    println!("| Slots | Rows | Arm | Passes | Median | Mean | Without a command | Read in a pass | Waits in a pass | Time of a read |");
+    println!("| ---: | ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |");
     let misses = Misses { arms: arguments.get("--miss-arms", &[]), rows: all_rows[1].clone(), tokens: arguments.get("--tokens", &[240])[0] };
     for &slots in &slots {
         missing(&setup, &bench, &sessions, slots, &misses)?;

@@ -14,7 +14,10 @@
 //   LATER   1 computes a missing expert in the order of the file, from where the
 //           host read it, and converts it beside the products of down. With 0,
 //           and in a block that misses more than the staging memory holds, its
-//           threadgroups of gate and up convert it first
+//           threadgroups of gate and up convert it first. In two dispatches the
+//           converting threadgroups free the room, while products of the same
+//           dispatch may still read it. The host has to refill a room only after
+//           the route of a later block, which runs after this dispatch
 //   JOINED  1 as in the title. 0 gives the choice of the experts and the sum
 //           dispatches of their own
 //   GUESSES 1 also writes, for each row, the best expert of the block that is
@@ -562,7 +565,9 @@ inline void leave_room(HostWords freed, device Step *step, constant Pass &pass, 
 }
 
 // Writes one of 16 parts of an expert that has arrived, 32 rows of gate and of
-// up and 128 of down, into its slot, leaves its room and returns the slot.
+// up and 128 of down, into its slot, leaves its room and returns the slot. Of an
+// expert with two tiles, the threadgroups of both write each part. That is no race
+// that matters: the bytes are equal, so a reader finds them whoever came last.
 inline uint store_part(FromHost arrival, device const uchar *staging, HostWords freed, device const LwieChunk *chunks,
                        device uint *table, device Step *step, constant Pass &pass, uint missing, uint part, uint thread_index,
                        threadgroup uint4 *copy) {
