@@ -15,9 +15,9 @@
 | Prediction | Some rule avoids at least one missing expert in ten with the slots of the plan, and the cycle is then shorter on code |
 | Limit of the gain | The time in which the device has no work in the cycles without read-ahead. The count gives the share of missing experts that a rule could serve if every read ended in time |
 | Control | The same program and the same number of slots without rooms for guesses. A second control keeps the rooms and makes no guess, so the slots that the rooms cost are measured apart |
-| Inputs | The four prompts of issue #42 (49, 38, 42 and 43 tokens), 1,024 tokens, launch sampling and temperature 0. Replies of 3,000 cycles after issue #92 |
+| Inputs | The four prompts of issue #42 (49, 38, 42 and 43 tokens), the first 256 tokens of a reply, launch sampling |
 | Invariants | A reply does not change with read-ahead. The replacement of the store does not know of guesses, so the missing experts of a repeated reply are the same in every arm |
-| Falsifier | A rule avoids fewer than one missing expert in ten, or the cycle is not shorter in the paired runs |
+| Falsifier | The first 256 tokens do not take less time in the paired runs |
 | Measurement | Guesses read, right, late and refused for each cycle, bytes read ahead, missing experts, blocks that wait, time of a cycle, time without work on the device, and fetch time of the n-gram rows |
 | Decision | On by default where a rule shortens the cycle and harms no other figure. If it wins on code only, the rule must tell the two apart from recent misses |
 
@@ -28,33 +28,43 @@
 - Tests: [rules, count and rooms](../../modules/apple-m5-pro/qwen4/compute/tests/expert_ahead.rs), [the expert step](../../modules/apple-m5-pro/qwen4/compute/tests/expert_step.rs) and [the whole engine](../../modules/apple-m5-pro/qwen4/compute/tests/verify.rs) with guesses
 - **Missing.** Every run on a Mac, and every figure.
 
+## What the recorded routes say
+
+Two counts moved this question to the start of a reply. Neither is a time.
+
+- **Steady replies leave little to win.** With 8,866 slots and contexts below 2,051 tokens, the cycle waits 0.22 to 0.60 ms for experts ([issue #128](https://github.com/ddonofrio/lwie/issues/128), measured on the Mac).
+- **The start of a reply misses more.** The thread of [issue #49](https://github.com/ddonofrio/lwie/issues/49) counted guesses of the next block's router on eight recorded replies. The passes have 4 rows, each block makes one guess, and every right guess counts as in time. The [answer on the issue](https://github.com/ddonofrio/lwie/issues/107#issuecomment-8049006119) says what the count leaves out.
+
+| Store | Missing for each pass | Avoided | Wrong reads for each right one |
+| --- | ---: | ---: | ---: |
+| First 256 tokens, fresh process, first fill alike for every block | 10.1 | 33% | 4 |
+| First 256 tokens, after a reply of another kind | 6.1 | 34% | 5 |
+| First 256 tokens, fresh process, filled by saved uses | 2.2 | 32% | 15 |
+| Whole replies with 8,292 slots | 2.3 to 3.1 | 27% | 13 to 18 |
+
+`next-block:misses=4` lies between the first two rows and the others. At 0.3 ms for each right guess, which is Splash's figure and not one of LWIE, it saves at most 65 ms and 40 ms of the first 256 tokens. That is 2% to 3% of their time.
+
 ## Plan of the runs, fixed before the first
 
-1. **Tests on the device.** `expert_step` and `verify`. Nothing is timed before both pass.
-   Then the resident part of `expert_step_time` at 1, 4 and 8 rows gives what the routes take to write the guesses of the same block and of both blocks. The host reads nothing ahead there. If that is a visible part of what a rule gains, the next step is a kernel that reduces several rows at once, as the choice of the experts does.
-2. **The count.** `speculate --guesses` records the scores and the missing experts of one reply for each prompt, at launch sampling, with 8,866 slots, with the 8,292 that the plan leaves at the full context, and with 6,614. No guess is read. `read_ahead` then counts every rule below over the same records:
-   - `next-block` and `same-block`, each with one and with two guesses a block, and `agreed`
-   - each of them with `likely`, which weighs a row by the chance that its token stays
-   - thresholds on the weight, `least=0.05`, `0.1`, `0.2` and `0.4` for `next-block`, and `0.5`, `0.8` and `1.5` for `same-block`
-   - thresholds on the recent misses, `misses=2`, `4` and `8`
-   The record says how many experts a rule could serve. The slots that its rooms take add misses, about one slot for each room. The records with 8,866 and 8,292 slots give the misses that a lost slot adds, and the gain of a rule is counted after that loss.
-3. **The choice.** A rule that avoids fewer than one missing expert in ten on every prompt, after the loss of its rooms, is not timed. Of the others, the rule of each source with the most right guesses for its bytes is timed, and the plain rule of that source beside it.
-4. **The time**, each an ABBA comparison with a repeated arm for the noise:
-   - without read-ahead against `next-block`
-   - without read-ahead against `same-block`
-   - the better one with two guesses a block
-   - the better one with the threshold on misses that the count favors
-   - the better one with 6,614 slots
-   - the better one with guesses read in pieces of 1,024 KiB, as needed reads are, against 512 KiB (`GUESS_PIECE`)
-   - no rooms against rooms without guesses, in processes that alternate
-   Each arm also gives what guesses cost the needed reads: the mean time of a needed read, which is `read_time` over the experts in `bytes`, with and without guesses, and the share of used guesses that were late.
-5. An arm wins when it is faster on the median of the four prompts and slower on none beyond the noise.
+One turn of about 35 minutes, after the runs of [issue #131](https://github.com/ddonofrio/lwie/issues/131), which decide what the store holds when a reply starts.
+
+1. **Whether to run.** The passes of the first 256 tokens in #131's fresh processes without a file of uses give the missing experts with the fill that LWIE then has. If they are fewer than 4 for each pass, the rule stays off, the turn is given up and this question is refuted for that store.
+2. **Tests on the device.** `expert_step` and `verify`. Nothing is timed before both pass.
+3. **The time at the start of a reply.** `speculate`, one process for each run, without a file of uses. Each process generates 256 tokens for one prompt and then 256 for a prompt of the other kind, under the same arm. The pairs are code with prose and code-new with prose-new, in both orders, so each of the four prompts is once the fresh start and once the start after another kind.
+   - The arms are `1x4r` without rooms, `1x4r+next-block:misses=4` with 8 rooms, and `1x4r+next-block:misses=4:most=2` with 16.
+   - The three arms of a round share a seed, and `r` keeps the rows of the passes from following the clock. Texts that differ inside a round stop the comparison.
+   - Rounds alternate the order of the arms, forward and backward. There are as many whole pairs of rounds as the turn allows, and at least four for each pair of prompts.
+4. **The figures.** The time of the 256 tokens after the first one, paired within a round, for the fresh start and for the start after another kind apart. Beside it: missing experts, guesses read, used and late, and bytes read ahead.
+5. **The decision.** An arm wins a case if the 95% interval of the paired difference lies below zero over the four prompts, and no prompt is slower with its own interval above zero. It then goes on by default. The threshold keeps it off elsewhere, and a last run of 1,024 tokens on each prompt against the control has to show no loss there. If no arm wins, the proposal is to close the issue.
+
+Guesses of the same block, `agreed`, `likely` and thresholds on the weight are not in this turn. No recording holds the scores that a count of `same-block` needs, so one process for each prompt also runs `1x4r` with `--guesses` after the timing, and `read_ahead` counts those rules later without the Mac.
 
 ## History
 
 - 2026-12-24 · Opened with the rules, the rooms, the priority of needed reads and the count, before any run on a Mac.
 - 2026-12-24 · The kernels ran as C++ on a CPU, with a host that answers while they wait. A small model gives the same bits with five rules as without read-ahead, and misses the same experts. This says nothing about speed, nor about the memory order of the chip.
+- 2026-12-24 · The first plan had a count of every rule on the Mac and then a comparison in steady replies. The profile of the cycle and the count on recorded routes replaced it, before any run: only the start of a reply misses enough.
 
 ## Next step
 
-Run the tests and the count on the Mac mini, after the speculation loop has its first rate.
+Read the missing experts for each pass from the runs of issue #131. If there are 4 or more, merge the current base and run the plan on the Mac mini.
