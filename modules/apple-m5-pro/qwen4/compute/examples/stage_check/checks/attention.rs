@@ -145,7 +145,7 @@ impl Blocks {
                 command.barrier();
                 choice.select(&mut command, seen);
                 command.barrier();
-                choice.attend(&mut command, &step, &output);
+                choice.attend(kernels, &mut command, &step, &output);
             } else {
                 command.barrier();
                 kernels.attend(&mut command, &step, &output);
