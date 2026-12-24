@@ -49,6 +49,7 @@ const CHECKS: &[(&str, Build)] = &[
     ("expert-host-step", |setup| expert_step::check(setup, Mechanism::HostStep, Guesses::Off)),
     ("dense", |setup| dense_product::check(setup, dense_product::Kind::Best)),
     ("dense-registers", |setup| dense_product::check(setup, dense_product::Kind::Registers)),
+    ("dense-bf16", |setup| dense_product::check(setup, dense_product::Kind::Stored)),
     ("dense-matrix", |setup| dense_product::check(setup, dense_product::Kind::Matrix)),
     // Matrices in the order of the file. This check has to fail.
     ("dense-unprepared", |setup| dense_product::check(setup, dense_product::Kind::Unprepared)),

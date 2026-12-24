@@ -273,6 +273,8 @@ mod device {
         /// Query heads in one group of `attend`.
         queries: usize,
         simds: i64,
+        /// Bytes of a value of an attended row.
+        value: usize,
     }
 
     impl Kernels {
@@ -302,6 +304,7 @@ mod device {
                 keep: exact.pipeline("lwie_attention_keep", 32)?,
                 queries: value("QUERIES").unwrap_or(1) as usize,
                 simds,
+                value: if value("ROUNDED") == Some(1) { 2 } else { FLOAT },
             })
         }
 
@@ -328,12 +331,13 @@ mod device {
         }
 
         /// Attends from each row to all the tokens it sees, at most `ATTENDED`.
-        /// `output` takes `OUTPUT_WIDTH` values for each row.
+        /// `output` takes `OUTPUT_WIDTH` values for each row, of f32, or of BF16 with
+        /// the macro `ROUNDED`.
         pub fn attend(&self, command: &mut Command, step: &Step<'_>, output: &View) {
             let Step { cache, block, rows, products, queries } = *step;
             let count = rows.count();
             assert!(rows.longest() <= ATTENDED, "A row that sees {} tokens has to choose among them", rows.longest());
-            assert!(queries.length().min(output.length()) >= count * OUTPUT_WIDTH * FLOAT);
+            assert!(queries.length() >= count * OUTPUT_WIDTH * FLOAT && output.length() >= count * OUTPUT_WIDTH * self.value);
             assert!(products.queries.length() >= count * QUERY_WIDTH * FLOAT);
             let [extent, _] = cache.around(rows.committed());
             command.dispatch(

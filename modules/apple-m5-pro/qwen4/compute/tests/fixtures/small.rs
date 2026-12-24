@@ -15,6 +15,10 @@ use std::os::unix::fs::FileExt;
 
 pub const BLOCKS: usize = 4;
 pub const VOCABULARY: u32 = 4096;
+/// The blocks whose rows are captured, in place of those that the draft reads.
+pub const CAPTURES: [usize; 2] = [0, 2];
+/// Slots for the experts of an engine.
+pub const SLOTS: usize = 256;
 /// Pairs of experts whose router rows have opposite signs. Half of the paired
 /// experts have a positive score, and the others of a block score zero or less.
 const PAIRS: usize = 12;
@@ -190,5 +194,33 @@ impl Small {
                 write(ngram.table, row as usize * ROW_BYTES, &packed);
             }
         }
+    }
+}
+
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+pub use device::engine;
+
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+mod device {
+    use super::{Small, CAPTURES, SLOTS};
+    use lwie_qwen4_metal::dense::{Layout, Weights};
+    use lwie_qwen4_metal::engine::{Engine, Settings};
+    use lwie_qwen4_metal::expert_store::{ExpertFiles, Reading, Recent, Slots};
+    use lwie_qwen4_metal::files::ModelFiles;
+    use lwie_qwen4_metal::metal::Device;
+    use lwie_qwen4_metal::ngram::store::{Reads, RowStore};
+
+    /// The captured blocks are `CAPTURES`, whatever `settings` say.
+    pub fn engine(device: &Device, small: &Small, settings: Settings) -> Engine {
+        let trunk = small.trunk();
+        let files = ModelFiles::open(&small.directory).unwrap();
+        let weights = Weights::load(device, &files, &Layout::new(&trunk)).unwrap();
+        // Empty, so the first steps miss every expert that they use.
+        let experts = ExpertFiles::open(&small.directory, &trunk, Reading::default()).unwrap();
+        let store = Slots::new(device, experts, SLOTS, Box::new(Recent::new(SLOTS))).unwrap();
+        let rows = RowStore::open(&small.directory, &trunk.ngram, 1 << 20, Reads::default()).unwrap();
+        let settings = Settings { captures: CAPTURES.to_vec(), ..settings };
+        // SAFETY: the weights are new and only this engine has them.
+        unsafe { Engine::new(device, &weights, &trunk, store, rows, settings).unwrap() }
     }
 }

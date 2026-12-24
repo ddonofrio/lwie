@@ -149,7 +149,7 @@ impl Mixes {
             let mut command = device.command()?;
             self.kernels.encode_down(&mut command, &weights, &stored, &self.scratch, rows);
             command.barrier();
-            self.kernels.encode_up(&mut command, &weights, &stored, &self.scratch, &output, rows);
+            self.kernels.encode_up(&mut command, &weights, &stored, &self.scratch, Rows { view: &output, stride: width }, rows);
             if let Some((tensor, shape, input, _)) = &product {
                 command.barrier();
                 let input = Rows { view: input, stride: shape.inputs };

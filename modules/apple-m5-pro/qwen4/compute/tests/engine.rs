@@ -4,12 +4,10 @@
 mod small;
 
 use lwie_qwen4_metal::reference::{KeyValues, Run};
-use small::{Small, BLOCKS, VOCABULARY};
+use small::{Small, BLOCKS, CAPTURES, VOCABULARY};
 
 /// Some tokens come twice, so that some n-grams and experts do too.
 const TEXT: [u32; 14] = [11, 4095, 11, 4095, 7, 90, 7, 11, 4095, 0, 0, 0, 5, 2048];
-/// The blocks whose rows are captured, in place of those that the draft reads.
-const CAPTURES: [usize; 2] = [0, 2];
 /// The block whose misses lose the pass.
 const LOST_AT: usize = 2;
 
@@ -45,38 +43,19 @@ fn the_small_model_has_rows_of_a_usual_size() {
 mod device {
     use super::*;
     use lwie_qwen4_metal::check::difference;
-    use lwie_qwen4_metal::dense::{Layout, Weights};
+    use small::{engine, SLOTS};
+    use lwie_qwen4_metal::dense::Layout;
     use lwie_qwen4_metal::engine::{state_bytes, Engine, Form, Part, Replay, Session, Settings};
     use lwie_qwen4_metal::expert_step::{Chaining, Conversion, Mechanism, Options};
-    use lwie_qwen4_metal::expert_store::{ExpertFiles, Reading, Recent, Slots, STAGED, STAGE_BYTES};
-    use lwie_qwen4_metal::files::ModelFiles;
+    use lwie_qwen4_metal::expert_store::{STAGED, STAGE_BYTES};
     use lwie_qwen4_metal::metal::Device;
-    use lwie_qwen4_metal::ngram::store::{Reads, RowStore};
     use lwie_qwen4_metal::memory::{extent_bytes, Parts, EXPERT_BYTES};
     use lwie_qwen4_metal::output::best_of;
 
     const WIDTH: usize = 2048;
-    const SLOTS: usize = 256;
     /// The experts round their rows to BF16, and the error goes through the
     /// blocks after them.
     const LIMIT: f64 = 1e-2;
-
-    fn engine(device: &Device, small: &Small, experts: Options) -> Engine {
-        engine_with(device, small, Settings { experts, ..Settings::default() })
-    }
-
-    fn engine_with(device: &Device, small: &Small, settings: Settings) -> Engine {
-        let trunk = small.trunk();
-        let files = ModelFiles::open(&small.directory).unwrap();
-        let weights = Weights::load(device, &files, &Layout::new(&trunk)).unwrap();
-        // Empty, so the first steps miss every expert that they use.
-        let files = ExpertFiles::open(&small.directory, &trunk, Reading::default()).unwrap();
-        let store = Slots::new(device, files, SLOTS, Box::new(Recent::new(SLOTS))).unwrap();
-        let rows = RowStore::open(&small.directory, &trunk.ngram, 1 << 20, Reads::default()).unwrap();
-        let settings = Settings { captures: CAPTURES.to_vec(), ..settings };
-        // SAFETY: the weights are new and only this engine has them.
-        unsafe { Engine::new(device, &weights, &trunk, store, rows, settings).unwrap() }
-    }
 
     /// What a step gives, for each token of a text.
     #[derive(Default, PartialEq)]
@@ -154,7 +133,7 @@ mod device {
         // The default forms of the expert step round a row in another way when one of
         // its experts is missing, and here a second reading finds them all.
         let unchained = Options { chaining: Chaining::Never, conversion: Conversion::First, ..Options::default() };
-        let mut engine = engine(&device, &small, unchained);
+        let mut engine = engine(&device, &small, Settings { experts: unchained, ..Settings::default() });
         the_plan_has_room_for_the_buffers(&device, &small, &mut engine);
         println!("{:?}, {:?}", engine.experts().mechanism(), engine.experts().reason());
 
@@ -194,7 +173,7 @@ mod device {
         for chaining in [Chaining::Never, Chaining::Resident, Chaining::Always] {
             let same_bits = chaining == Chaining::Never;
             let experts = Options { chaining, conversion: if same_bits { Conversion::First } else { Conversion::Later }, ..Options::default() };
-            let mut engine = engine_with(device, small, Settings { experts, overlap: true, ..Settings::default() });
+            let mut engine = engine(device, small, Settings { experts, overlap: true, ..Settings::default() });
             for patience in [0, 2, Form::default().patience] {
                 let plain = Form { patience, ..Form::default() };
                 engine.form = plain;
@@ -223,7 +202,10 @@ mod device {
     /// and the recurrent state must not keep what the lost pass left, also when
     /// rows of earlier tokens wait on the tape.
     fn a_lost_pass_runs_again(device: &Device, small: &Small, first: &Rows) {
-        let mut engine = engine(device, small, Options { loses_at: Some(LOST_AT), chaining: Chaining::Never, conversion: Conversion::First, ..Options::default() });
+        let experts = Options {
+            loses_at: Some(LOST_AT), chaining: Chaining::Never, conversion: Conversion::First, ..Options::default()
+        };
+        let mut engine = engine(device, small, Settings { experts, ..Settings::default() });
         let waits = engine.experts().mechanism() == Mechanism::Spin;
         let (rows, repeated) = read_noting(&mut engine, &TEXT);
         assert_eq!(repeated, if waits { new_experts(&small.reference().run(&TEXT, KeyValues::Int8, &CAPTURES).unwrap(), LOST_AT) } else { Vec::new() });
@@ -267,7 +249,7 @@ mod device {
     /// Its own outputs are of no use, so this only holds it to its dispatches.
     fn a_replay_leaves_the_steps_as_they_are(device: &Device, small: &Small, hidden: &[f32]) {
         let options = Options { scratches: 2 * BLOCKS, chaining: Chaining::Never, conversion: Conversion::First, ..Options::default() };
-        let mut engine = engine(device, small, options);
+        let mut engine = engine(device, small, Settings { experts: options, ..Settings::default() });
         read(&mut engine, &TEXT);
         let (mut session, mut spare) = (engine.session().unwrap(), engine.session().unwrap());
         let whole = Replay { waits: true, without: None, passes: true, rest: true };

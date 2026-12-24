@@ -63,7 +63,7 @@ M5 Pro, GPU time, medians of 12 rounds. Each family is every matrix of that shap
 | BF16 2,048 to 128 | chain | 0.043 · 120 | 0.050 · 105 | 0.060 · 87 | 0.061 · 86 | 0.068 · 77 | 137 |
 | Q8_0 8,192 to 256 | alone | 0.011 · 198 | 0.014 · 154 | 0.019 · 117 | 0.019 · 118 | 0.025 · 88 | 232 |
 | Q8_0 256 to 8,192 | alone | 0.010 · 218 | 0.012 · 180 | 0.014 · 160 | 0.014 · 162 | 0.016 · 143 | 232 |
-| Q6_K 2,048 to 248,320 | alone | 1.603 · 260 | 1.628 · 256 | 1.843 · 226 | 1.895 · 220 | 2.011 · 207 | 302 |
+| Q6_K 2,048 to 248,320 | alone | 1.603 · 260 | 1.628 · 256 | 1.843 · 226 | 1.953 · 214 | 2.159 · 193 | 302 |
 
 Sums over the pass, in milliseconds. The bound reads the same bytes once at 307 GB/s. Splash's figures are for one row, from [its profile](splash-profile.md#headroom).
 
@@ -71,8 +71,8 @@ Sums over the pass, in milliseconds. The bound reads the same bytes once at 307 
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | Projections | free | 5.16 | 5.67 | 6.59 | 7.06 | 7.82 | 5.07 | 5.0 | 5.5 |
 | Projections | chain | 6.53 | 7.69 | 9.23 | 9.46 | 10.41 | 5.87 | 5.0 | |
-| Every dense product | free | 6.92 | 7.48 | 8.63 | 9.63 | 10.50 | 6.82 | 6.7 | |
-| Every dense product | chain | 8.48 | 9.72 | 11.59 | 12.34 | 13.54 | 7.75 | 6.7 | |
+| Every dense product | free | 6.92 | 7.48 | 8.63 | 9.26 | 10.21 | 6.82 | 6.7 | |
+| Every dense product | chain | 8.48 | 9.72 | 11.59 | 12.03 | 13.27 | 7.75 | 6.7 | |
 
 Splash's 5.5 ms come from the dispatches of one kernel back to back in a command. The closest order here is `free`. A real pass lies between the two orders: some of its products wait for others and some do not.
 
@@ -108,17 +108,35 @@ The loss column is the median of the differences round by round. A command with 
 
 In a pass the head waits for the output mix, so the two columns with a wait count most. At 8 and 16 rows 8-8s is the only kernel that is fast in both. It costs up to 0.14 ms where the head runs alone, which the engine should not do. The other kernels fall into two groups of times about 0.35 ms apart from one visit to the next, whose cause is unknown.
 
-The rows of the head and of every dense product in the tables above come from before this comparison, with 4-2s at 8 and 16 rows.
+With 4-2s, the first choice, every dense product took 9.63 and 10.50 ms at 8 and 16 rows at once, and 12.34 and 13.54 in a chain. The tables above have the times with 8-8s.
 
 ### Open
 
 - **Rates below 85% of the best family's, at one row and free (256 of 301 GB/s):** Q8_0 2,048 to 64, BF16 2,048 to 128 and the two output mixes. They take 0.06 ms together, and even reading them alone stays below that rate. The head alone, at 260, is just above it.
 - **Waits between products** add 1.4 ms to the projections at one row and 2.6 at 16, if every product waits. Fewer waits in the engine gain more than another kernel can.
-- **Rows stored in BF16** are the largest gain left here. In the free screen the fastest kernels over them take 0.4 ms less for all products of a pass at 4 rows, 0.7 at 8 and 0.9 at 16, from 8.8, 9.2 and 9.9 ms. The matrix units round their rows to BF16 anyway, so from the row counts that use them the products would keep their error. It needs the kernels before these products to write BF16, whose cost is not measured.
+- **Rows stored in BF16** are the largest gain left here. In the free screen the fastest kernels over them take 0.4 ms less for all products of a pass at 4 rows, 0.7 at 8 and 0.9 at 16, from 8.8, 9.2 and 9.9 ms. The matrix units round their rows to BF16 anyway, so from the row counts that use them the products would keep their error. The kernels before these products can now [write BF16](#rows-in-bf16), and no device has timed them.
 - Q8_0 4,096 to 2,048 is 2% to 7% faster in the matrix units when it keeps the order of the file, from 2 to 16 rows, and 1% slower at one row. This has no timing in a chain.
 - Q8_0 4,096 to 2,048 at two rows uses the kernel that is 3% faster in a chain and 10% slower at once with others.
 
 The [screen](dense-products-screen.md) has the fastest arm of every kind, and the [journal](../../../.agents/investigations/qwen4-31.md) what each idea gave.
+
+## Rows in BF16
+
+The engine can store the rows between a kernel and the dense products after it in BF16. It is off, and [QWEN4-51](../../../.agents/investigations/qwen4-51.md) decides where it pays. `Settings::rounded` compiles the kernels, and `Form::rounded` gives, for each kind of row, the size of a pass from which on it applies.
+
+| Rows | Written by | Read by | In BF16 |
+| --- | --- | --- | --- |
+| Four streams | Embedding, n-gram stage, output products, expert step | First half of each mix | Never, they are sums |
+| Low-rank row of a mix | Its first half | Its second half | Not built. 256 values a row, and the screen shows at most 0.02 ms a pass |
+| Mixed row of a mixer | Second half of a mix | Three or five products of the block | `mixed` |
+| The same in blocks 20, 24, 28, 32 and 36 | The same | Those products and the draft | Never, the draft reads f32 |
+| Mixed row of the experts | Second half of a mix | Router and shared gate in f32, which also round it for the experts | Never, no dense product reads it |
+| Output row of a mixer | Recurrent step or attention | Output product | `gated` |
+| Row of the head | Output mix | Head | `head` |
+
+From eight rows on every product takes the matrix units, which round rows of f32 to the same BF16 values. So the outputs keep their bits, and the check `dense-bf16` compares them for every matrix. Below eight rows some products run in registers, where BF16 rows lose precision that f32 rows keep. There a recurrent state, a stored key or a score differs from the pass in f32, within the limit of the matrix units.
+
+`DenseProducts::over_bf16` holds the products over such rows. They are the choices of `Choice::new`, but for Q5_K at four rows, which then takes the matrix units.
 
 ## The mixes
 
@@ -129,7 +147,7 @@ The [screen](dense-products-screen.md) has the fastest arm of every kind, and th
 
 The second waits for the first, so put a barrier between them. The product that ends the block takes the stream weights with `encode_add`. All mixes of a pass can share one scratch, because the add runs before the next mix. The output mix writes no weights.
 
-`Half::choice` starts from the fastest choices of the products alone, as far as the 32 KiB that the threads of a group share allow, because the sums of the squares need some of it. `encode_up` can store the mixed row in BF16, for the products after it that round their rows anyway. No choice of the module does so yet.
+`Half::choice` starts from the fastest choices of the products alone, as far as the 32 KiB that the threads of a group share allow, because the sums of the squares need some of it. `encode_up` can store the mixed row in BF16, for the products after it that round their rows anyway. `StreamMixes::into_bf16` holds those kernels.
 
 ## Correctness
 

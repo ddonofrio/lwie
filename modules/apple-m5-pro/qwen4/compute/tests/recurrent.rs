@@ -456,6 +456,7 @@ fn emulated_trees_equal_plain_steps() {
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 mod device {
     use super::*;
+    use lwie_qwen4_metal::decode::{from_bf16, to_bf16};
     use lwie_qwen4_metal::metal::Device;
     use lwie_qwen4_metal::recurrent::{Memory, Recurrent, Weights};
     use lwie_qwen4_metal::signals::Signals;
@@ -488,6 +489,8 @@ mod device {
         signals: Option<&'a Signals>,
         /// Whether a step that stores the state runs as the two of `Step::split`.
         split: bool,
+        /// Whether the kernel stores the output rows in BF16.
+        rounded: bool,
     }
 
     impl Machine for Kernel<'_> {
@@ -514,7 +517,11 @@ mod device {
                 None => encode(step),
             }
             command.commit().wait().unwrap();
-            // SAFETY: the only command that uses the output has ended.
+            if self.rounded {
+                // SAFETY: the only command that uses the output has ended.
+                return unsafe { output.whole().read(0, rows * 4096) }.into_iter().map(from_bf16).collect();
+            }
+            // SAFETY: as above.
             unsafe { output.whole().read(0, rows * 4096) }
         }
 
@@ -559,12 +566,27 @@ mod device {
             let kernel = Recurrent::compile(&device, simd_groups, macros).unwrap();
             let machine = || {
                 let memory = Memory::new(&device, 1).unwrap();
-                Box::new(Kernel { device: &device, kernel: &kernel, weights: &weights, memory, signals: None, split: false }) as Box<dyn Machine + '_>
+                Box::new(Kernel { device: &device, kernel: &kernel, weights: &weights, memory, signals: None, split: false, rounded: false }) as Box<dyn Machine + '_>
             };
             let (outputs, state) = plain(&block, &mut *machine(), &inputs, &tokens);
             close(&outputs.concat(), &expected.concat());
             close(&state, &expected_state);
             trees_equal_plain_steps(&block, &inputs, machine, 5);
         }
+    }
+
+    #[test]
+    fn rows_stored_in_bf16_are_the_rounded_rows() {
+        let device = Device::open().unwrap();
+        let (block, inputs) = synthetic(24);
+        let (weights, tokens) = (weights(&device, &block), (0..24).collect::<Vec<_>>());
+        let run = |kernel: Recurrent, rounded| {
+            let memory = Memory::new(&device, 1).unwrap();
+            plain(&block, &mut Kernel { device: &device, kernel: &kernel, weights: &weights, memory, rounded }, &inputs, &tokens)
+        };
+        let (exact, state) = run(Recurrent::new(&device).unwrap(), false);
+        let (stored, stored_state) = run(Recurrent::into_bf16(&device).unwrap(), true);
+        assert!(exact.concat().into_iter().map(|value| from_bf16(to_bf16(value))).eq(stored.concat()));
+        assert!(state == stored_state);
     }
 }

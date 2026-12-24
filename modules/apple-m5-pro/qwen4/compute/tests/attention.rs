@@ -31,6 +31,7 @@ mod device {
         Cache, Kernels, Products, Rows, Step, BLOCKS, INDEX_WIDTH, KEY_WIDTH, OUTPUT_WIDTH, QUERY_WIDTH, ROWS,
     };
     use lwie_qwen4_metal::check::Report;
+    use lwie_qwen4_metal::decode::{from_bf16, to_bf16};
     use lwie_qwen4_metal::metal::{Buffer, Device, HARDWARE};
 
     const HEAD: usize = 256;
@@ -93,6 +94,8 @@ mod device {
         kernels: Kernels,
         norms: [Vec<f32>; 3],
         norm_buffers: [Buffer; 3],
+        /// Whether the kernels store the attended rows in BF16.
+        rounded: bool,
     }
 
     impl Bench {
@@ -102,7 +105,7 @@ mod device {
             let norms = [(1, HEAD), (2, HEAD), (3, INDEX_WIDTH)]
                 .map(|(seed, count)| noise(900 + seed, count, 0.5).iter().map(|value| 1.0 + value).collect::<Vec<_>>());
             let norm_buffers = norms.each_ref().map(|norm| device.buffer_of(norm).unwrap());
-            Self { device, kernels, norms, norm_buffers }
+            Self { device, kernels, norms, norm_buffers, rounded: macros.contains(&("ROUNDED", 1)) }
         }
 
         /// Runs one pass, keeps the path of `last` and gives the output of every row.
@@ -128,8 +131,13 @@ mod device {
             }
             self.kernels.keep(&mut command, cache, rows, last);
             command.commit().wait().unwrap();
+            let count = rows.count() * OUTPUT_WIDTH;
+            if self.rounded {
+                // SAFETY: the command has ended.
+                return unsafe { output.read(0, count) }.into_iter().map(from_bf16).collect();
+            }
             // SAFETY: the command has ended.
-            unsafe { output.read(0, rows.count() * OUTPUT_WIDTH) }
+            unsafe { output.read(0, count) }
         }
 
         /// Stores `tokens` in chains.
@@ -160,10 +168,7 @@ mod device {
                     open.iter_mut().for_each(|value| *value *= 0.25);
                     scalar::norm(&mut open, &self.norms[2]);
                     scalar::rotate(&mut open, position - 3);
-                    stored[2].extend(open.iter().map(|value| {
-                        let bits = value.to_bits();
-                        f32::from_bits((bits + 0x7fff + ((bits >> 16) & 1)) & 0xffff_0000)
-                    }));
+                    stored[2].extend(open.iter().map(|value| from_bf16(to_bf16(*value))));
                     open.fill(0.0);
                 }
             }
@@ -268,6 +273,18 @@ mod device {
                 assert!(output == tree[row * OUTPUT_WIDTH..][..OUTPUT_WIDTH], "row {row} after {start} tokens");
             }
         }
+    }
+
+    #[test]
+    fn rows_stored_in_bf16_are_the_rounded_rows() {
+        let read: Vec<_> = (5000..5009).collect();
+        let [exact, stored] = [&[][..], &[("ROUNDED", 1)]].map(|macros| {
+            let bench = Bench::new(macros);
+            let mut cache = Cache::new(&bench.device).unwrap();
+            bench.fill(&mut cache, 0..30);
+            bench.pass(&mut cache, &Rows::new(30, &TREE), &read, 8, true)
+        });
+        assert!(exact.into_iter().map(|value| from_bf16(to_bf16(value))).eq(stored));
     }
 
     #[test]

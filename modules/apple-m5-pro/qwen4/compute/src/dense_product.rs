@@ -85,6 +85,11 @@ impl Choice {
         Self { matrix: true, ..Self::lanes(simds, parts) }
     }
 
+    /// Over rows stored in BF16.
+    pub const fn rounded(self) -> Self {
+        Self { rounded: true, ..self }
+    }
+
     pub const fn spread(self) -> Self {
         Self { spread: true, ..self }
     }
@@ -134,10 +139,28 @@ impl Choice {
         choices[row_class(rows).ilog2() as usize]
     }
 
+    /// The choice over rows stored in BF16. Where `new` takes the matrix units, which
+    /// round their rows, this is the same kernel and gives the same bits. In registers
+    /// the rows lose precision.
+    pub fn over_bf16(shape: Shape, rows: usize) -> Self {
+        // The units already win for this matrix at four rows once they have nothing to
+        // round, by 3% in `dense-products-screen.md`.
+        let new = Self::new(shape, rows);
+        let sooner = shape.format == Format::Q5_K && row_class(rows) == 4 && !new.matrix;
+        if sooner { Self::units(4, 4).spread() } else { new }.rounded()
+    }
+
     /// The same without the matrix units, for devices that lack them. Such a device
     /// can also refuse groups of more than 256 threads.
     pub fn in_registers(self) -> Self {
         Self { matrix: false, direct: false, simds: self.simds.min(8), ..self }
+    }
+
+    /// One choice for passes of every size, in registers. The size then changes
+    /// neither the rounding of the rows nor the order of the sums, which checks for
+    /// equal results need. It is slower.
+    pub fn alike(shape: Shape) -> Self {
+        Self::new(shape, 1).in_registers()
     }
 
     /// Whether the sums of the parts fit the 32 KiB of a threadgroup.
@@ -241,7 +264,7 @@ mod device {
 
     impl Rows<'_> {
         /// Panics when `rows` of `width` values are not in the view.
-        fn check(&self, rows: usize, width: usize, bytes: usize) {
+        pub(crate) fn check(&self, rows: usize, width: usize, bytes: usize) {
             assert!(self.stride >= width && self.stride.is_multiple_of(4), "Rows of {width} values have a stride of {}", self.stride);
             assert!(((rows - 1) * self.stride + width) * bytes <= self.view.length(), "{rows} rows are not in their view");
         }
@@ -328,27 +351,36 @@ mod device {
     #[derive(Debug)]
     pub struct DenseProducts {
         kernels: HashMap<(Choice, crate::decode::Format, usize, bool), Kernel>,
-        units: bool,
+        kind: Kind,
     }
 
     impl DenseProducts {
         /// Compiles for matrices that `prepare` has arranged. `add` marks those
         /// whose outputs go into the streams.
         pub fn new(device: &Device, matrices: &[(Shape, bool)]) -> io::Result<Self> {
-            Self::compile(device, matrices, false)
+            Self::build(device, matrices, if device.name() == HARDWARE { Kind::Fastest } else { Kind::Registers }, false)
         }
 
         /// As `new`, for products that count their outputs.
         pub fn counted(device: &Device, matrices: &[(Shape, bool)]) -> io::Result<Self> {
-            Self::compile(device, matrices, true)
+            Self::build(device, matrices, if device.name() == HARDWARE { Kind::Fastest } else { Kind::Registers }, true)
         }
 
-        fn compile(device: &Device, matrices: &[(Shape, bool)], counted: bool) -> io::Result<Self> {
-            let units = device.name() == HARDWARE;
+        /// The same for rows stored in BF16.
+        pub fn over_bf16(device: &Device, matrices: &[(Shape, bool)]) -> io::Result<Self> {
+            Self::build(device, matrices, if device.name() == HARDWARE { Kind::Rounded } else { Kind::RoundedRegisters }, false)
+        }
+
+        /// The same with `Choice::alike`.
+        pub fn alike(device: &Device, matrices: &[(Shape, bool)]) -> io::Result<Self> {
+            Self::build(device, matrices, Kind::Alike, false)
+        }
+
+        fn build(device: &Device, matrices: &[(Shape, bool)], kind: Kind, counted: bool) -> io::Result<Self> {
             let mut wanted = HashSet::new();
             for &(shape, add) in matrices {
                 for rows in [1, 2, 4, 8, 16] {
-                    wanted.insert((choose(units, shape, rows), shape.format, rows, add));
+                    wanted.insert((kind.choice(shape, rows), shape.format, rows, add));
                     // Three rows share the kernel class of four, whose choice is the same.
                 }
             }
@@ -361,10 +393,10 @@ mod device {
                 })).collect();
                 compiling.into_iter().map(|one| one.join().expect("compilation does not panic")).collect::<io::Result<_>>()
             })?;
-            Ok(Self { kernels, units })
+            Ok(Self { kernels, kind })
         }
 
-        /// Multiplies `rows` rows of f32. `matrix` has the arranged order, and
+        /// Multiplies `rows` rows of f32, or of BF16 after `over_bf16`. `matrix` has the arranged order, and
         /// `shape` is one of those given to `new`.
         pub fn encode(&self, command: &mut Command, shape: Shape, matrix: &View, input: Rows<'_>, output: Rows<'_>, rows: usize) {
             self.kernel(shape, rows, false).encode(command, shape, matrix, input, output, None, rows);
@@ -400,13 +432,32 @@ mod device {
 
         fn kernel(&self, shape: Shape, rows: usize, add: bool) -> &Kernel {
             let class = row_class(rows);
-            self.kernels.get(&(choose(self.units, shape, class), shape.format, class, add))
+            self.kernels.get(&(self.kind.choice(shape, class), shape.format, class, add))
                 .unwrap_or_else(|| panic!("No kernel was compiled for {shape:?}"))
         }
     }
 
-    fn choose(units: bool, shape: Shape, rows: usize) -> Choice {
-        let choice = Choice::new(shape, rows);
-        if units { choice } else { choice.in_registers() }
+    /// What decides the choice of each kernel.
+    #[derive(Debug, Clone, Copy)]
+    enum Kind {
+        Fastest,
+        /// For devices that lack the matrix units.
+        Registers,
+        /// Over rows stored in BF16.
+        Rounded,
+        RoundedRegisters,
+        Alike,
+    }
+
+    impl Kind {
+        fn choice(self, shape: Shape, rows: usize) -> Choice {
+            match self {
+                Self::Fastest => Choice::new(shape, rows),
+                Self::Registers => Choice::new(shape, rows).in_registers(),
+                Self::Rounded => Choice::over_bf16(shape, rows),
+                Self::RoundedRegisters => Choice::over_bf16(shape, rows).in_registers(),
+                Self::Alike => Choice::alike(shape),
+            }
+        }
     }
 }

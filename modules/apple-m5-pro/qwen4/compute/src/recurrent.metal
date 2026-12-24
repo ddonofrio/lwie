@@ -13,12 +13,16 @@ using namespace metal;
 
 //   ROWS         the most rows of a pass, 8 or 16
 //   SIMD_GROUPS  of a group, 4, 8 or 16
+//   ROUNDED      1 stores the output rows in BF16. Everything else stays in f32
 //   APPLY        1 applies the kept rows in registers in the passes that do not
 //                store the state too. Only the measurement uses it
 //   LIBRARY      1 takes the exponentials of the Metal library. Only the
 //                measurement uses it
 //   SIGNALS      1 starts a head once its own inputs are there, beside the products
 //                that give them. signals.metal defines it and comes first
+#ifndef ROUNDED
+#define ROUNDED 0
+#endif
 #ifndef APPLY
 #define APPLY 0
 #endif
@@ -111,6 +115,13 @@ inline float4 load(device const float *values) { return *(device const float4 *)
 
 inline void keep(device float *values, float4 x) { *(device float4 *)values = x; }
 
+#if ROUNDED
+typedef bfloat Output;
+inline void keep(device bfloat *values, float4 x) { *(device bfloat4 *)values = bfloat4(x); }
+#else
+typedef float Output;
+#endif
+
 // Four taps over four channels of the raw rows, the oldest first, and silu.
 struct Taps {
     device COHERENT const float *source[4];
@@ -136,7 +147,7 @@ kernel void lwie_recurrent_step(device float *states [[buffer(0)]],
                                 device const float *a [[buffer(5)]],
                                 device const float *bias [[buffer(6)]],
                                 device const float *norm [[buffer(7)]],
-                                device float *output [[buffer(8)]],
+                                device Output *output [[buffer(8)]],
 #if SIGNALS
                                 device Counts &counts [[buffer(9)]],
                                 constant Beside &beside [[buffer(10)]],

@@ -266,7 +266,7 @@ impl<'a> Pass<'a> {
             let mixes = if self.cut == Cut::Once { &chain.once } else { &chain.mixes };
             mixes.encode_down(self.command, mix, streams, scratch, rows);
             self.link_after_product();
-            mixes.encode_up(self.command, mix, streams, scratch, mixed, rows);
+            mixes.encode_up(self.command, mix, streams, scratch, Rows { view: mixed, stride: mix.up_shape.outputs / STREAMS as usize }, rows);
             self.dispatches += 1;
             return;
         }
@@ -276,7 +276,7 @@ impl<'a> Pass<'a> {
         if self.cut == Cut::Splash {
             chain.normed.encode_down(self.command, mix, normed, scratch, rows);
             self.link_after_product();
-            chain.normed.encode_up(self.command, mix, normed, scratch, mixed, rows);
+            chain.normed.encode_up(self.command, mix, normed, scratch, Rows { view: mixed, stride: mix.up_shape.outputs / STREAMS as usize }, rows);
             self.dispatches += 1;
             return;
         }

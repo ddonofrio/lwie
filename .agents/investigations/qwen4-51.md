@@ -1,0 +1,56 @@
+# QWEN4-51 · Do LWIE's dense products lose to Splash's from 4 rows, and would BF16 rows close the gap?
+
+**Status.** Open · **Stage.** Prototype · **Scope.** Qwen4-35B-A3B UD-IQ4_XS on Apple M5 Pro, isolated kernels · **Opened.** 2026-12-24
+
+## Reason
+
+[Issue #120](https://github.com/ddonofrio/lwie/issues/120), step 1, from [issue #54](https://github.com/ddonofrio/lwie/issues/54). [QWEN4-31](qwen4-31.md) timed LWIE's products alone and compared them with Splash's figures from another program. The comparison from 4 rows on is an estimate.
+
+## Explanation
+
+| Field | Record |
+| --- | --- |
+| Observation | LWIE's projections take 5.16 ms at one row and 7.06 at 8, at once. In Splash's profile the same dispatches rise 0.7 ms from one to 8 rows, each alone. The design estimates that LWIE is about 0.6 ms behind at 4 rows |
+| Mechanism | Splash gives its matrix units rows in BF16. LWIE's kernels read f32 and round. Competing explanations: Splash's order of the weights or its split of the work is better, or the two programs measured different things |
+| Prediction | LWIE is level or ahead at 1 and 2 rows. Splash is ahead from 4 rows by 0.3 to 1 ms over the projections, and LWIE's kernels over BF16 rows close at least half of that |
+| Limit of the gain | Reading the same bytes, an arm of the same run |
+| Control | Splash's kernels at `4250b866`, from the library of its own build. LWIE's first arm repeated gives the noise |
+| Inputs | Splash's two kernels for a dense matrix: up to 2 rows `gguf_column_a` (`linear_gguf_column.metal:178`), from 3 `gguf_matrix_a_m16` (`linear_gguf_matrix.metal:357`), and their f32 outputs for the head. Which one runs, and in how many parts, follows `bf16Projection` (`KernelSelection.cpp:282`), `columnSplits` (`:87`) and `matrixSplits` (`:131`) for 16 cores. Its own `gguf_repack` orders the weights of the real file. Both engines multiply the same random rows, all of them exact in BF16 |
+| Invariants | Splash's products are within 5e-3 of f32 sums, as a root mean square for each row |
+| Falsifier | LWIE's arm over f32 rows is within the noise of Splash's, or ahead, from 4 rows on |
+| Measurement | As in QWEN4-31: GPU time of one command, at once and with a wait between each two products, 12 rounds in mirrored orders, two runs. The kernels over BF16 rows are chosen in a screen of four rounds and timed again in new rounds |
+| Decision | A gap counts if its median exceeds five times the median of the repeated arm's and all rounds agree in its sign. If BF16 rows close part of it, steps 2 to 5 of the issue follow. If they do not, the difference between the kernels is the next question |
+
+What the comparison leaves out:
+
+- The matrices that Splash keeps as F32 or BF16, which it runs with other kernels: the router and the index. The four inject rows of each down matrix too, so both engines run 256 of its 260 outputs.
+- Splash's combined dispatches. In a pass it runs queries with alpha and beta, and queries with keys and values, in one dispatch (`gguf_column_fused`, `gguf_matrix_fused_m16`), and parts of the stream mixes with the product (`_l`, `_u`). Here each matrix is a dispatch of its own in both engines. So a chain here has more waits than either engine's pass.
+- Outputs differ as in the engines: LWIE writes f32, and Splash BF16 except for the head.
+
+## Evidence
+
+- [The paired mode](../../modules/apple-m5-pro/qwen4/compute/examples/dense_time/run/paired.rs) and [Splash's side of it](../../modules/apple-m5-pro/qwen4/compute/examples/dense_time/run/splash.rs)
+- [Commands](../../modules/apple-m5-pro/qwen4/compute/DEVELOPMENT.md#time-the-dense-products)
+
+- [The rows and the kernels that write and read them](../../modules/apple-m5-pro/qwen4/dense-products.md#rows-in-bf16), step 2 of the issue
+- [The timing of whole passes](../../modules/apple-m5-pro/qwen4/compute/examples/verify_pass/bf16.rs), step 4. For step 3, `block_chain` in the mode `mixes`, `recurrent_step` and `attention_time` have an arm that writes BF16
+
+## The kernels before the products
+
+The mixes, the recurrent step and the attention can store their rows in BF16, and the expert step needs no change: no dense product reads its row, and its router already rounds a copy for the experts. A form that writes both f32 and BF16 would serve only the five blocks whose mixed row the draft reads, so it is not built.
+
+In the CPU emulation of Metal each kernel stores the rounded value of what it stores in f32, and the products in the matrix units give the same bits over both. On the small model of the tests, passes of 8 and 9 rows keep every bit of the scores, the captured rows, the recurrent state and the stored keys and values, for each kind of row alone and for all.
+
+## History
+
+- 2026-12-24 · Opened with the program. It type-checks, and no device has run it.
+- 2026-12-24 · Added the kernels that write BF16 and the option of the engine, off by default. They ran in the emulation only.
+
+## Next step
+
+On the M5 Pro, in this order:
+
+1. The device tests and the check `dense-bf16`.
+2. The paired mode, twice.
+3. The writers: `block_chain` in the mode `mixes`, `recurrent_step` and `attention_time`.
+4. `verify_pass` in the mode `bf16`, twice, and `plain_step score --rows 8` with and without `--bf16 8`, whose scores have to be equal.

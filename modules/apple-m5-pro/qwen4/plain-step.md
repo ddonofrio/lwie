@@ -22,6 +22,7 @@ A step is one command. `Form` holds the other ways to run it, so that one engine
 | Field | What it does |
 | --- | --- |
 | `early` | Commits the embedding and block 0 at once, and the rest when it is encoded and the n-gram rows have come |
+| `blocks` | With `early`, how many blocks each later command holds. They go out while the host encodes the others, once the n-gram rows have come |
 | `patience` | How many kept rows wait on the tape before the recurrent state is written |
 | `host_step` | The host serves the experts of every block between two commands, as Splash does |
 | `apart` | Gives each part a command of its own, to time it. The sum is longer than a step |

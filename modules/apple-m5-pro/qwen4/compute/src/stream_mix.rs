@@ -105,7 +105,7 @@ mod device {
     use super::{source, Half, Norm};
     use crate::decode::Format;
     use crate::dense::Weights;
-    use crate::dense_product::{row_class, Choice, Shape, MOST_ROWS};
+    use crate::dense_product::{row_class, Choice, Rows, Shape, MOST_ROWS};
     use crate::metal::{Command, Device, Pipeline, View, HARDWARE};
     use crate::qwen4::{Mix, MIX_RANK, STREAMS, STREAM_WIDTH, WIDTH};
     use std::collections::HashMap;
@@ -200,16 +200,16 @@ mod device {
         }
 
         /// `mixed` takes 2,048 values for each row, in BF16 if the choice rounds.
-        pub fn encode_up(&self, command: &mut Command, mix: &MixWeights, streams: &View, scratch: &Scratch, mixed: &View, rows: usize) {
+        pub fn encode_up(&self, command: &mut Command, mix: &MixWeights, streams: &View, scratch: &Scratch, mixed: Rows<'_>, rows: usize) {
             self.check(Half::Up, mix.up_shape, &mix.up, streams, rows);
             let (shape, width) = (mix.up_shape, WIDTH as usize);
-            assert!(rows * width * if self.choice.rounded { 2 } else { FLOAT } <= mixed.length());
+            mixed.check(rows, width, if self.choice.rounded { 2 } else { FLOAT });
             // The sums have the stride of the outputs of the first half.
             let (low, stride) = if self.norm == Norm::Once { (&scratch.sums, mix.down_shape.outputs) } else { (&scratch.low, shape.inputs) };
             command.dispatch(
                 &self.pipeline,
-                &[&mix.up, low, streams, &mix.norm, &scratch.scales, mixed, &scratch.weights],
-                &[shape.inputs, shape.outputs, rows, stride, width].map(|value| value as u32),
+                &[&mix.up, low, streams, &mix.norm, &scratch.scales, mixed.view, &scratch.weights],
+                &[shape.inputs, shape.outputs, rows, stride, mixed.stride].map(|value| value as u32),
                 // Four outputs give one value of the row.
                 width / (self.choice.outputs() / STREAMS as usize),
             );
@@ -229,8 +229,20 @@ mod device {
 
     impl StreamMixes {
         pub fn new(device: &Device) -> io::Result<Self> {
+            Self::storing(device, false)
+        }
+
+        /// The same with the mixed rows stored in BF16.
+        pub fn into_bf16(device: &Device) -> io::Result<Self> {
+            Self::storing(device, true)
+        }
+
+        fn storing(device: &Device, rounded: bool) -> io::Result<Self> {
             let units = device.name() == HARDWARE;
-            let choose = |half: Half, norm, rows| if units { half.choice(norm, rows) } else { half.in_registers() };
+            let choose = |half: Half, norm, rows| {
+                let choice = if units { half.choice(norm, rows) } else { half.in_registers() };
+                Choice { rounded: rounded && half == Half::Up, ..choice }
+            };
             Self::with(device, choose, Norm::of)
         }
 
@@ -259,9 +271,9 @@ mod device {
             self.kernel(Half::Down, mix.down_shape, rows).encode_down(command, mix, streams, scratch, rows);
         }
 
-        /// The second half, over the same streams. `mixed` takes 2,048 values of
-        /// f32 for each row.
-        pub fn encode_up(&self, command: &mut Command, mix: &MixWeights, streams: &View, scratch: &Scratch, mixed: &View, rows: usize) {
+        /// The second half, over the same streams. `mixed` takes 2,048 values for
+        /// each row, of f32, or of BF16 after `into_bf16`.
+        pub fn encode_up(&self, command: &mut Command, mix: &MixWeights, streams: &View, scratch: &Scratch, mixed: Rows<'_>, rows: usize) {
             self.kernel(Half::Up, mix.up_shape, rows).encode_up(command, mix, streams, scratch, mixed, rows);
         }
 
