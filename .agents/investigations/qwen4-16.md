@@ -24,12 +24,14 @@
 
 - [Protocol](../../benchmarks/qwen4-drafts.md), [scoring tool](../../benchmarks/drafts.py), [DFlash2 in FP32](../../benchmarks/dflash.py) and their tests ([scoring](../../benchmarks/tests/test_drafts.py), [DFlash2](../../benchmarks/tests/test_dflash.py))
 - [Cost of a guess](../../modules/apple-m5-pro/qwen4/prediction-block.md), from tensor sizes and Splash's code
-- **Missing.** Every acceptance figure. The sampled replies, Splash's capture on them and the block's guesses need the Mac. Splash's own draft has to confirm the FP32 one on a few starts.
+- [Guesses kept by the two DFlash2 drafts](../../modules/apple-m5-pro/qwen4/prediction-block.md#guesses-kept), RadixArk's and incoai's, on eight replies. Splash's own draft confirms the FP32 one on eight starts ([check](../../benchmarks/check_dflash.py))
+- **Missing.** The guesses of the prediction block, from the scalar reference on the same replies.
 
 ## History
 
 - 2026-12-24 · Opened from issue #50. The accounting, the DFlash2 reference and the cost table were written without the Mac.
+- 2026-12-24 · Both DFlash2 drafts measured on the Mac. incoai's keeps more guesses than RadixArk's when sampling, 1.5% to 2.1% more tokens per pass, and costs the same. At temperature 0 there is no clear difference.
 
 ## Next step
 
-On the Mac, record the replies and rows that the protocol lists, check `dflash.py` against Splash's `teacher-logits --draft yes` on eight starts, and score both drafts.
+Record the block's guesses on the same replies with the scalar reference, `--draft 7`, and score the block against both DFlash2 drafts.
