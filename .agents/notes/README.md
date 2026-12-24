@@ -89,3 +89,4 @@ Add the note and its index entry with the change. Preserve previous decisions an
 - [Create the Qwen4 module with its reader and binder, which match all 912 tensors of the real file](2026-12-24-qwen4-module-base.md)
 - [Compare LWIE versions inside the same benchmark rounds](2026-12-24-benchmark-same-rounds.md)
 - [Add the scalar reference of the Qwen4 trunk, checked against llama.cpp on a tiny model](2026-12-24-qwen4-reference.md)
+- [Bound the rows of the Qwen4 head offline and record how Splash selects tokens](2026-12-24-qwen4-head-bounds.md)

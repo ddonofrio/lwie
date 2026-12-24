@@ -9,7 +9,7 @@
 
 mod blocks;
 pub mod record;
-mod weights;
+pub(crate) mod weights;
 
 use crate::gguf::{Directory, Tensor, Value};
 use crate::qwen4::{self, LayoutError, Trunk};

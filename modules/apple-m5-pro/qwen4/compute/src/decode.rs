@@ -145,16 +145,9 @@ impl Format {
             Self::Q5_K => decode_min(block, Some(&block[16..48]), &block[48..], output)?,
             Self::Q6_K => {
                 let scale = scale(block, 208)?;
-                for (i, out) in output.iter_mut().enumerate() {
-                    // Each half of the block holds four runs of 32 values. Runs 0
-                    // and 2 share the bytes of their low bits, as do 1 and 3, and
-                    // one byte holds the high bits of all four.
-                    let (half, run, l) = (i / 128, i / 32 % 4, i % 32);
-                    let low = block[64 * half + 32 * (run % 2) + l] >> (4 * (run / 2)) & 15;
-                    let high = block[128 + 32 * half + l] >> (2 * run) & 3;
-                    let code = (low | high << 4) as i8 - 32;
+                for (i, (out, code)) in output.iter_mut().zip(q6_k_codes(block)).enumerate() {
                     let multiplier = block[192 + i / 16] as i8;
-                    *out = scale * f32::from(multiplier) * f32::from(code);
+                    *out = scale * f32::from(multiplier) * f32::from(code as i8 - 32);
                 }
             }
         }
@@ -162,12 +155,25 @@ impl Format {
     }
 }
 
+/// The 256 codes of a Q6_K block, from 0 to 63. A weight is proportional to its code minus 32.
+pub(crate) fn q6_k_codes(block: &[u8]) -> [u8; MAX_BLOCK] {
+    std::array::from_fn(|i| {
+        // Each half of the block holds four runs of 32 values. Runs 0
+        // and 2 share the bytes of their low bits, as do 1 and 3, and
+        // one byte holds the high bits of all four.
+        let (half, run, l) = (i / 128, i / 32 % 4, i % 32);
+        let low = block[64 * half + 32 * (run % 2) + l] >> (4 * (run / 2)) & 15;
+        let high = block[128 + 32 * half + l] >> (2 * run) & 3;
+        low | high << 4
+    })
+}
+
 fn word(bytes: &[u8], at: usize) -> u16 {
     u16::from_le_bytes([bytes[at], bytes[at + 1]])
 }
 
 /// Reads a block's F16 scale. A quantizer writes finite scales only.
-fn scale(bytes: &[u8], at: usize) -> io::Result<f32> {
+pub(crate) fn scale(bytes: &[u8], at: usize) -> io::Result<f32> {
     let half = word(bytes, at);
     if half & 0x7c00 == 0x7c00 {
         return Err(io::Error::new(io::ErrorKind::InvalidData, "Non-finite block scale"));
