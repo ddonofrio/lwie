@@ -202,10 +202,12 @@ mod device {
         wrong_calls_are_refused(&mut bench);
         a_lost_pass_leaves_no_trace(&mut bench, &small);
 
-        // Without the matrix units, the size of a pass does not change a bit.
+        // Without the matrix units, the rows beside a path do not change a bit of it.
         bench.engine = engine(&bench.device, &small, Settings { registers: true, ..Settings::default() });
         bench.limit = 0.0;
-        chains(&mut bench, &text);
+        // More rows make a pass write the state sooner, so here every pass writes it.
+        bench.engine.form.patience = 0;
+        longer_chains_begin_alike(&mut bench, &text);
         trees(&mut bench);
         assert!(bench.failed.is_empty(), "{}", bench.failed.join("\n"));
     }
@@ -254,13 +256,39 @@ mod device {
         bench.judge(&report);
     }
 
+    fn longer_chains_begin_alike(bench: &mut Bench, text: &[u32]) {
+        let mut chain = |rows: usize| {
+            let (mut session, _) = bench.after(&TEXT);
+            let parents: Vec<_> = (0..rows).map(|row| row.checked_sub(1)).collect();
+            bench.verify(&mut session, &text[text.len() - 16..][..rows], &parents)
+        };
+        let longest = chain(16);
+        for rows in 1..16 {
+            for (row, found) in chain(rows).iter().enumerate() {
+                assert!(*found == longest[row], "row {row} of a chain of {rows}");
+            }
+        }
+    }
+
+    /// Each row against plain steps, or with a limit of zero against its path in a pass
+    /// of its own. The recurrent step takes the kept rows that wait into its products,
+    /// so the last bits of an output depend on how many wait, and plain steps differ.
     fn trees(bench: &mut Bench) {
         let mut report = Report::default();
         let name = format!("{:?}", bench.engine.form);
         for row in 0..TOKENS.len() {
             let kept = path(row);
             let tokens: Vec<_> = TEXT.into_iter().chain(kept.iter().map(|&row| TOKENS[row])).collect();
-            let (mut plain, expected) = bench.after(&tokens);
+            let alone = bench.limit == 0.0;
+            let (mut plain, expected) = if alone {
+                let (mut plain, _) = bench.after(&TEXT);
+                let parents: Vec<_> = (0..kept.len()).map(|row| row.checked_sub(1)).collect();
+                let expected = bench.verify(&mut plain, &tokens[TEXT.len()..], &parents).pop();
+                bench.keep(&mut plain, &(0..kept.len()).collect::<Vec<_>>());
+                (plain, expected)
+            } else {
+                bench.after(&tokens)
+            };
             let (mut session, _) = bench.after(&TEXT);
             let found = bench.verify(&mut session, &TOKENS, &PARENTS);
             compare(&mut report, bench.limit, &format!("{name}, row {row}"), &expected.unwrap(), &found[row]);
@@ -270,10 +298,15 @@ mod device {
             let after = bench.verify(&mut session, &TEXT[..2], &[None, Some(0)]);
             bench.keep(&mut session, &[0, 1]);
             let last = bench.steps(&mut session, &TEXT[2..]).unwrap();
-            for (index, found) in after.iter().chain([&last]).enumerate() {
-                let count = [1, 1, TEXT.len() - 2][index];
-                let expected = bench.steps(&mut plain, &TEXT[index..index + count]).unwrap();
-                compare(&mut report, bench.limit, &format!("{name}, {index} after row {row}"), &expected, found);
+            let mut expected = if alone { bench.verify(&mut plain, &TEXT[..2], &[None, Some(0)]) } else { Vec::new() };
+            if alone {
+                bench.keep(&mut plain, &[0, 1]);
+            } else {
+                expected.extend(TEXT[..2].iter().map(|&token| bench.steps(&mut plain, &[token]).unwrap()));
+            }
+            expected.push(bench.steps(&mut plain, &TEXT[2..]).unwrap());
+            for (index, (found, expected)) in after.iter().chain([&last]).zip(&expected).enumerate() {
+                compare(&mut report, bench.limit, &format!("{name}, {index} after row {row}"), expected, found);
             }
             compare_left(&mut report, bench.limit, &format!("{name}, after row {row}"), &bench.left(&mut plain), &bench.left(&mut session));
         }
@@ -300,6 +333,8 @@ mod device {
     }
 
     fn a_pass_that_keeps_nothing_leaves_no_trace(bench: &mut Bench) {
+        // The dropped pass can write the state, so both write it in every pass.
+        bench.engine.form.patience = 0;
         let (mut plain, _) = bench.after(&TEXT);
         let (mut session, _) = bench.after(&TEXT[..3]);
         for token in &TEXT[3..] {
@@ -309,6 +344,7 @@ mod device {
         }
         let ends = [&mut plain, &mut session].map(|session| (bench.steps(session, &[5]), bench.left(session)));
         assert!(ends[0] == ends[1]);
+        bench.engine.form = Form::default();
     }
 
     /// A pass whose expert comes too late runs twice. The first run can already have
