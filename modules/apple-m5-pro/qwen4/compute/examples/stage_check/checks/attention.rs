@@ -36,12 +36,12 @@ pub enum Kind {
 
 /// A name, the macros of the kernels and their form.
 type Arm = (&'static str, &'static [(&'static str, i64)], Form);
-const fn units(queries: usize, parts: usize) -> Form {
-    Form::Units { queries, parts }
-}
-/// The second one tells what fast math and its exponential cost in precision.
-const REGISTERS: [Arm; 2] = [("kernel", &[], Form::Registers), ("safe math", &[("PRECISE", 1)], Form::Registers)];
-const UNITS: [Arm; 4] = [("8x1", &[], units(8, 1)), ("16x1", &[], units(16, 1)), ("8x4", &[], units(8, 4)), ("16x4", &[], units(16, 4))];
+/// The last one tells what fast math and its exponential cost in precision.
+const REGISTERS: [Arm; 3] = [
+    ("one head", &[], Form::Registers { heads: 1 }), ("two heads", &[], Form::Registers { heads: 2 }),
+    ("safe math", &[("PRECISE", 1)], Form::Registers { heads: 1 }),
+];
+const UNITS: [Arm; 2] = [("1 part", &[], Form::Units { parts: 1 }), ("4 parts", &[], Form::Units { parts: 4 })];
 
 struct Blocks {
     kind: Kind,
@@ -57,7 +57,7 @@ pub fn check(setup: &Setup<'_>, kind: Kind) -> io::Result<Box<dyn Check>> {
     let arms: &[Arm] = match kind {
         Kind::Registers => &REGISTERS[..],
         Kind::Units => &UNITS,
-        Kind::Zeros => &[("zeros", &[("ZEROS", 1)], Form::Registers)],
+        Kind::Zeros => &[("zeros", &[("ZEROS", 1)], Form::Registers { heads: 1 })],
         Kind::Late => &REGISTERS[..1],
     };
     let rows = |width: usize| setup.device.buffer(ROWS * width * size_of::<f32>());

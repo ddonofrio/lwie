@@ -270,45 +270,82 @@ mod device {
     /// The most parts of a history.
     const PARTS: usize = 8;
 
+    /// Queries that read the same keys in one group of the matrix units.
+    const TILE: usize = 16;
+    /// Tokens that a group of the matrix units reads at once.
+    const TURN: usize = 256;
+
     /// How a pass attends.
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub enum Form {
-        /// In registers. A row of a tree has the bits of its plain step.
-        Registers,
-        /// In the matrix units, with queries and weights in BF16. A group takes
-        /// `queries` that read the same keys, 8 or 16, and one of `parts` of the
-        /// history. More than one part takes a second dispatch, which joins them.
-        Units { queries: usize, parts: usize },
+        /// In registers. A group takes one query head, or two that read the same
+        /// keys. A row of a tree has the bits of its plain step.
+        Registers { heads: usize },
+        /// In the matrix units, with queries and weights in BF16. A group takes 16
+        /// queries that read the same keys, and one of `parts` of the history. More
+        /// than one part takes a second dispatch, which joins them.
+        Units { parts: usize },
     }
 
     impl Form {
-        /// The form for the rows of a pass. The matrix units are not timed yet, so no
-        /// pass takes them by itself.
-        pub fn new(_rows: &Rows) -> Self {
-            Self::Registers
+        /// The form that takes the least time for the rows of a pass on an M5 Pro
+        /// (QWEN4-34).
+        pub fn new(rows: &Rows) -> Self {
+            let (count, tokens) = (rows.count(), rows.longest());
+            let (heads, longest) = match count {
+                1 => (1, 1024),
+                2 => (2, 512),
+                3 | 4 => (2, 128),
+                _ => (2, 0),
+            };
+            if tokens <= longest {
+                return Self::Registers { heads };
+            }
+            // Enough parts for each to read its tokens at once, and no more than 16
+            // groups for a key head.
+            let parts = (tokens as usize).div_ceil(TURN).next_power_of_two().min(PARTS);
+            Self::Units { parts: parts.min(2 * TILE / count.next_power_of_two()) }
         }
     }
 
-    /// The kernels of the matrix units for groups of 8 and of 16 queries.
+    /// The kernels of the matrix units.
     #[derive(Debug)]
     struct Units {
         store: Pipeline,
-        attend: [Pipeline; 2],
+        attend: Pipeline,
         join: Pipeline,
         /// The sums of each part, their highest score and their weight.
         partial: Buffer,
     }
 
+    impl Units {
+        fn attend(&self, command: &mut Command, step: &Step<'_>, output: &View, parts: usize) {
+            let Step { cache, block, rows, products, queries } = *step;
+            let count = rows.count();
+            assert!((1..=PARTS).contains(&parts) && count * parts <= PARTED);
+            let partial = self.partial.whole();
+            let constants: Vec<_> = constants(block, rows).into_iter().chain([parts as u32]).collect();
+            let tiles = (count * (HEADS / KV_HEADS) as usize).div_ceil(TILE);
+            command.dispatch(
+                &self.attend, &[&cache.extents[0].whole(), queries, products.queries, output, &partial], &constants,
+                tiles * parts * KV_HEADS as usize,
+            );
+            if parts > 1 {
+                command.barrier();
+                command.dispatch(&self.join, &[&partial, products.queries, output], &[parts as u32], count * HEADS as usize);
+            }
+        }
+    }
+
     #[derive(Debug)]
     pub struct Kernels {
         store: Pipeline,
-        attend: Pipeline,
+        /// For groups of one and of two query heads.
+        attend: [Pipeline; 2],
         /// Only where the GPU has the matrix units.
         units: Option<Units>,
         form: Option<Form>,
         keep: Pipeline,
-        /// Query heads in one group of `attend`.
-        queries: usize,
         simds: i64,
     }
 
@@ -322,28 +359,26 @@ mod device {
         /// where a thread has fewer registers. A given `SIMDS` is the only one tried.
         pub fn compile(device: &Device, macros: &[(&str, i64)]) -> io::Result<Self> {
             let value = |name| macros.iter().find(|(known, _)| *known == name).map(|(_, value)| *value);
-            let attend = |simds: i64| {
+            let attend = |heads: i64, simds: i64| {
                 let mut macros: Vec<_> = macros.iter().copied().filter(|(name, _)| *name != "SIMDS").collect();
-                macros.push(("SIMDS", simds));
+                macros.extend([("QUERIES", heads), ("SIMDS", simds)]);
                 // Only the outputs of `attend` may add in another order.
                 let library = if value("PRECISE") == Some(1) { device.safe_library(SOURCE, &macros) } else { device.library(SOURCE, &macros) };
-                library?.pipeline("lwie_attention", 32 * simds as usize).map(|kernel| (kernel, simds))
+                library?.pipeline("lwie_attention", 32 * simds as usize)
             };
+            let both = |simds| Ok(([attend(1, simds)?, attend(2, simds)?], simds));
             let (attend, simds) = match value("SIMDS") {
-                Some(simds) => attend(simds)?,
-                None => attend(32).or_else(|first| attend(16).or_else(|_| attend(8)).map_err(|_| first))?,
+                Some(simds) => both(simds)?,
+                None => both(32).or_else(|first: io::Error| both(16).or_else(|_| both(8)).map_err(|_| first))?,
             };
             let exact = device.safe_library(SOURCE, macros)?;
-            let units = |queries: i64| {
-                let macros: Vec<_> = macros.iter().copied().chain([("TILE", queries)]).collect();
-                device.library(SOURCE, &macros)?.pipeline("lwie_attention_units", 256)
-            };
             let units = if device.name() == HARDWARE {
-                let macros: Vec<_> = macros.iter().copied().chain([("TILE", 8)]).collect();
+                let macros: Vec<_> = macros.iter().copied().chain([("TILE", TILE as i64)]).collect();
+                let library = device.library(SOURCE, &macros)?;
                 Some(Units {
                     store: device.safe_library(SOURCE, &macros)?.pipeline("lwie_attention_store", 32)?,
-                    attend: [units(8)?, units(16)?],
-                    join: device.library(SOURCE, &macros)?.pipeline("lwie_attention_join", 32)?,
+                    attend: library.pipeline("lwie_attention_units", 256)?,
+                    join: library.pipeline("lwie_attention_join", 32)?,
                     partial: device.buffer(PARTED * HEADS as usize * (HEAD as usize + 2) * FLOAT)?,
                 })
             } else {
@@ -355,7 +390,6 @@ mod device {
                 units,
                 form: None,
                 keep: exact.pipeline("lwie_attention_keep", 32)?,
-                queries: value("QUERIES").unwrap_or(1) as usize,
                 simds,
             })
         }
@@ -364,15 +398,15 @@ mod device {
         /// give the bits of a plain step. Panics on the matrix units of a GPU without
         /// them.
         pub fn always(self, form: Form) -> Self {
-            assert!(form == Form::Registers || self.units.is_some(), "This GPU has no matrix units");
+            assert!(matches!(form, Form::Registers { .. }) || self.units.is_some(), "This GPU has no matrix units");
             Self { form: Some(form), ..self }
         }
 
-        /// The units and the choice of a pass that runs in them.
-        fn units(&self, rows: &Rows) -> Option<(&Units, usize, usize)> {
-            match (self.form.unwrap_or_else(|| Form::new(rows)), &self.units) {
-                (Form::Units { queries, parts }, Some(units)) => Some((units, queries, parts)),
-                _ => None,
+        /// The form of a pass. A GPU without the matrix units takes registers.
+        fn choose(&self, rows: &Rows) -> Form {
+            match self.form.unwrap_or_else(|| Form::new(rows)) {
+                Form::Units { .. } if self.units.is_none() => Form::Registers { heads: rows.count().min(2) },
+                form => form,
             }
         }
 
@@ -390,7 +424,10 @@ mod device {
             assert!(queries.length() >= count * OUTPUT_WIDTH * FLOAT);
             let [index_in, index_out] = cache.index_views(block)?;
             let [extent, next] = cache.around(rows.committed());
-            let store = self.units(rows).map_or(&self.store, |(units, ..)| &units.store);
+            let store = match (self.choose(rows), &self.units) {
+                (Form::Units { .. }, Some(units)) => &units.store,
+                _ => &self.store,
+            };
             command.dispatch(store, &[
                 products.queries, products.keys, products.values, norms[0], norms[1], norms[2],
                 &cache.rotations.whole(), &index_in, &cache.open.view(block * OPEN_BYTES, OPEN_BYTES)?,
@@ -409,24 +446,14 @@ mod device {
             assert!(queries.length().min(output.length()) >= count * OUTPUT_WIDTH * FLOAT);
             assert!(products.queries.length() >= count * QUERY_WIDTH * FLOAT);
             let extent = cache.extents[0].whole();
-            if let Some((units, queries, parts)) = self.units(rows) {
-                assert!([8, 16].contains(&queries) && (1..=PARTS).contains(&parts) && count * parts <= PARTED);
-                let partial = units.partial.whole();
-                let constants: Vec<_> = constants(block, rows).into_iter().chain([parts as u32]).collect();
-                let tiles = (count * (HEADS / KV_HEADS) as usize).div_ceil(queries);
-                command.dispatch(
-                    &units.attend[queries / 8 - 1], &[&extent, step.queries, products.queries, output, &partial],
-                    &constants, tiles * parts * KV_HEADS as usize,
-                );
-                if parts > 1 {
-                    command.barrier();
-                    command.dispatch(&units.join, &[&partial, products.queries, output], &[parts as u32], count * HEADS as usize);
-                }
-                return;
-            }
+            let heads = match (self.choose(rows), &self.units) {
+                (Form::Units { parts }, Some(units)) => return units.attend(command, step, output, parts),
+                (Form::Registers { heads }, _) => heads,
+                _ => unreachable!("The units were asked of a GPU that has none"),
+            };
             command.dispatch(
-                &self.attend, &[&extent, queries, products.queries, output], &constants(block, rows),
-                count * HEADS as usize / self.queries,
+                &self.attend[heads - 1], &[&extent, queries, products.queries, output], &constants(block, rows),
+                count * HEADS as usize / heads,
             );
         }
 

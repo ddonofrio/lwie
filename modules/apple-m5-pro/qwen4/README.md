@@ -6,7 +6,7 @@ This module is in development and the SDK cannot generate text with it yet. It l
 
 - [Compute library](compute/README.md) · Reader, binder, memory plan, device layer, scalar decoders and the [scalar reference](compute/REFERENCE.md) of the trunk and the prediction block
 - [The plain step](plain-step.md) · How one token goes through the whole model
-- [Attention](attention.md) · How keys and values are stored, and the kernels of the ten attention blocks. Not timed yet
+- [Attention](attention.md) · How keys and values are stored, and the kernels of the ten attention blocks, with their times
 - [The recurrent step](recurrent-step.md) · How the rows of a tree share one read of the recurrent state
 - [Expert routing](routing.md) · How widely the experts are used, and what a store with fewer slots than experts reads
 - [The expert store](expert-store.md) · How the engine holds the experts in memory and reads a missing one
