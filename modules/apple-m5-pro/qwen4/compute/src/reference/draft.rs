@@ -4,6 +4,7 @@
 //! scores the token after. A draft goes on from the block's own streams.
 
 use super::blocks::{rms_norm, Place, Stored};
+use super::opinion::Form;
 use super::{invalid, KeyValues, Reference};
 use std::io;
 
@@ -17,9 +18,18 @@ pub struct DraftStep {
     pub residual: Vec<f32>,
     /// The block's final mix, which the head reads.
     pub hidden: Vec<f32>,
-    /// The experts of each row, best first.
+    /// The experts of each row, best first. A place without an expert has `NO_EXPERT`.
     pub experts: Vec<u32>,
     pub expert_weights: Vec<f32>,
+}
+
+/// The streams of the token before each one. The first has none and reads zeros.
+pub(super) fn streams_before(residual: &[f32], wide: usize) -> Vec<f32> {
+    let mut streams = vec![0.0; residual.len()];
+    if let Some(rest) = streams.get_mut(wide..) {
+        rest.copy_from_slice(&residual[..residual.len() - wide]);
+    }
+    streams
 }
 
 impl Reference<'_> {
@@ -41,11 +51,7 @@ impl Reference<'_> {
         if residual.len() != tokens.len() * wide {
             return Err(invalid(format!("{} residual values do not fit {} tokens", residual.len(), tokens.len())));
         }
-        // The first token has no streams before it, and reads zeros.
-        let mut streams = vec![0.0; residual.len()];
-        if let Some(rest) = streams.get_mut(wide..) {
-            rest.copy_from_slice(&residual[..residual.len() - wide]);
-        }
+        let mut streams = streams_before(residual, wide);
         let mut starts: Vec<_> = (1..=tokens.len()).collect();
         let mut places: Vec<_> = (0..tokens.len()).map(|position| Place { position, drafted: Vec::new() }).collect();
         let mut stored = Stored::default();
@@ -66,13 +72,15 @@ impl Reference<'_> {
                 break;
             }
             rows += places.len();
-            steps.push(self.predict(tokens, &streams, &mut stored, &places, starts.clone(), key_values)?);
+            steps.push(self.predict(tokens, &streams, &mut stored, &places, starts.clone(), key_values, &Form::default(), None)?);
         }
         Ok(steps)
     }
 
-    /// Runs the block once over rows that read the tokens of their places.
-    fn predict(
+    /// Runs the block once over rows that read the tokens of their places. Each
+    /// row attends to the positions of `seen`, or to those that the block selects.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn predict(
         &self,
         tokens: &[u32],
         streams: &[f32],
@@ -80,6 +88,8 @@ impl Reference<'_> {
         places: &[Place],
         starts: Vec<usize>,
         key_values: KeyValues,
+        form: &Form,
+        seen: Option<Vec<Vec<usize>>>,
     ) -> io::Result<DraftStep> {
         let (block, width) = (&self.prediction, self.config.width);
         let read: Vec<_> = places.iter().map(|place| tokens[place.position]).collect();
@@ -96,10 +106,10 @@ impl Reference<'_> {
         let mut streams = self.multiply(block.projection, &joined)?;
 
         let mixed = self.mix(&block.mixer_mix, &streams)?;
-        let attention = self.attend(&block.attention, stored, &mixed.output, places, key_values)?;
+        let attention = self.attend(&block.attention, stored, &mixed.output, places, key_values, seen)?;
         self.combine(&mut streams, &mixed, &attention.output);
         let mixed = self.mix(&block.expert_mix, &streams)?;
-        let experts = self.route(&block.experts, &mixed.output)?;
+        let experts = self.route(&block.experts, &mixed.output, form)?;
         self.combine(&mut streams, &mixed, &experts.output);
         if streams.iter().any(|value| !value.is_finite()) {
             return Err(io::Error::new(io::ErrorKind::InvalidData, "The prediction block gives a non-finite value"));

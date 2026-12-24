@@ -1,6 +1,7 @@
 //! The stages of a block. Every input and output holds one row for each token.
 
 use super::weights::dot;
+use super::opinion::{round_to_q4, Form};
 use super::{KeyValues, Reference};
 use crate::gguf::Tensor;
 use crate::qwen4::{Attention, Experts, Mix, Mixer, Recurrent};
@@ -14,6 +15,9 @@ pub struct Mixed {
     pub output: Vec<f32>,
     pub stream_weights: Vec<f32>,
 }
+
+/// Stands in `chosen` where a row runs fewer experts than the model's number.
+pub const NO_EXPERT: u32 = u32::MAX;
 
 #[derive(Debug)]
 pub struct ExpertsOutput {
@@ -104,7 +108,7 @@ fn best_first(values: &[f32]) -> impl Fn(&usize, &usize) -> Ordering + '_ {
     |a, b| values[*b].total_cmp(&values[*a]).then(a.cmp(b))
 }
 
-fn softmax(values: &mut [f32]) {
+pub(super) fn softmax(values: &mut [f32]) {
     let highest = values.iter().copied().fold(f32::NEG_INFINITY, f32::max);
     values.iter_mut().for_each(|value| *value = (*value - highest).exp());
     let sum = values.iter().fold(0.0, |sum, value| sum + value);
@@ -390,12 +394,12 @@ impl Reference<'_> {
             .map(|position| Place { position, drafted: Vec::new() })
             .collect();
         let mut stored = Stored::default();
-        let output = self.attend(tensors, &mut stored, input, &places, key_values)?;
+        let output = self.attend(tensors, &mut stored, input, &places, key_values, None)?;
         Ok((output, stored))
     }
 
     /// Stores the keys and values of the input rows, then attends from each row to
-    /// what its place sees.
+    /// what its place sees, or to the positions of `seen`.
     pub(super) fn attend(
         &self,
         tensors: &Attention,
@@ -403,6 +407,7 @@ impl Reference<'_> {
         input: &[f32],
         places: &[Place],
         key_values: KeyValues,
+        seen: Option<Vec<Vec<usize>>>,
     ) -> io::Result<AttentionOutput> {
         let config = &self.config;
         let (heads, size) = (config.heads, config.head);
@@ -411,7 +416,10 @@ impl Reference<'_> {
         let rotations: Vec<_> = (0..end)
             .map(|position| Rotation::new(position, config.rope_dimensions, config.rope_base))
             .collect();
-        let selected = self.select(tensors, stored, input, places, &rotations)?;
+        let selected = match seen {
+            Some(seen) => seen,
+            None => self.select(tensors, stored, input, places, &rotations)?,
+        };
 
         let mut queries = self.multiply(tensors.q, input)?;
         let mut keys = self.multiply(tensors.k, input)?;
@@ -525,7 +533,7 @@ impl Reference<'_> {
 
     /// The routed experts and the shared one.
     pub fn experts(&self, block: usize, input: &[f32]) -> io::Result<ExpertsOutput> {
-        self.route(&self.trunk.layers[block].experts, input)
+        self.route(&self.trunk.layers[block].experts, input, &Form::default())
     }
 
     /// The `count` experts that a block's router scores highest for each row, best
@@ -547,26 +555,35 @@ impl Reference<'_> {
         Ok((chosen, best_scores))
     }
 
-    pub(super) fn route(&self, tensors: &Experts, input: &[f32]) -> io::Result<ExpertsOutput> {
+    pub(super) fn route(&self, tensors: &Experts, input: &[f32], form: &Form) -> io::Result<ExpertsOutput> {
         let (width, used, inner) = (self.config.width, self.config.experts_used, self.config.expert_width);
         let tokens = input.len() / width;
         let count = tensors.router.dimensions[1] as usize;
 
-        let (chosen, mut weights) = self.best(tensors, input, used)?;
-        weights.chunks_exact_mut(used).for_each(softmax);
+        // A row that runs fewer experts has empty places at the end, of weight 0.
+        let (mut chosen, mut weights) = (vec![NO_EXPERT; tokens * used], vec![0.0; tokens * used]);
+        for (row, scores) in self.multiply(tensors.router, input)?.chunks_exact(count).enumerate() {
+            let mut order: Vec<usize> = (0..count).collect();
+            order.sort_unstable_by(best_first(scores));
+            let (experts, shares) = form.choose(scores, order, used);
+            for (place, (expert, share)) in experts.into_iter().zip(shares).enumerate() {
+                (chosen[row * used + place], weights[row * used + place]) = (expert as u32, share);
+            }
+        }
 
         // Each expert runs once, over the tokens that chose it.
         let mut parts = vec![0.0; tokens * used * width];
+        let rounding = if form.coarse { round_to_q4 } else { |_: &mut [f32]| {} };
         for expert in 0..count {
             let slots: Vec<_> = (0..chosen.len()).filter(|&slot| chosen[slot] as usize == expert).collect();
             if slots.is_empty() {
                 continue;
             }
             let input: Vec<_> = slots.iter().flat_map(|slot| &input[slot / used * width..][..width]).copied().collect();
-            let mut hidden = self.weights.multiply(tensors.gate, expert * inner, inner, &input)?;
-            let up = self.weights.multiply(tensors.up, expert * inner, inner, &input)?;
+            let mut hidden = self.weights.multiply_rounded(tensors.gate, expert * inner, inner, &input, rounding)?;
+            let up = self.weights.multiply_rounded(tensors.up, expert * inner, inner, &input, rounding)?;
             hidden.iter_mut().zip(up).for_each(|(gate, up)| *gate = silu(*gate) * up);
-            let output = self.weights.multiply(tensors.down, expert * width, width, &hidden)?;
+            let output = self.weights.multiply_rounded(tensors.down, expert * width, width, &hidden, rounding)?;
             for (slot, output) in slots.into_iter().zip(output.chunks_exact(width)) {
                 parts[slot * width..][..width].copy_from_slice(output);
             }

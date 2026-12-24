@@ -105,6 +105,18 @@ impl Weights {
     /// Multiplies each input row by `rows` rows of the tensor from row `first`.
     /// The output has `rows` values for each input row.
     pub fn multiply(&self, tensor: &Tensor, first: usize, rows: usize, input: &[f32]) -> io::Result<Vec<f32>> {
+        self.multiply_rounded(tensor, first, rows, input, |_| {})
+    }
+
+    /// As `multiply`, with `rounding` applied to each weight row first.
+    pub fn multiply_rounded(
+        &self,
+        tensor: &Tensor,
+        first: usize,
+        rows: usize,
+        input: &[f32],
+        rounding: fn(&mut [f32]),
+    ) -> io::Result<Vec<f32>> {
         let width = tensor.dimensions[0] as usize;
         let mut output = vec![0.0; input.len() / width * rows];
         for (input, output) in input.chunks(POSITIONS * width).zip(output.chunks_mut(POSITIONS * rows)) {
@@ -114,6 +126,7 @@ impl Weights {
             self.each(&mut lines, positions, positions * width, |row, line| {
                 let mut weights = vec![0.0; width];
                 self.rows(tensor, first + row, &mut weights)?;
+                rounding(&mut weights);
                 for (value, input) in line.iter_mut().zip(input.chunks_exact(width)) {
                     *value = dot(&weights, input);
                 }
