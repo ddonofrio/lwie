@@ -7,6 +7,7 @@
 pub mod check;
 pub mod decode;
 pub mod dense;
+pub mod dense_product;
 pub mod draft;
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 pub mod embedding;

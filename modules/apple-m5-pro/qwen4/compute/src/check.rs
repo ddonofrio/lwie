@@ -33,6 +33,8 @@ struct Row {
     name: String,
     values: usize,
     limit: f64,
+    /// What the largest error may be, when the limit is one of the mean.
+    most: Option<f64>,
     difference: Difference,
     /// Set when the output has to equal bit for bit.
     same_bits: Option<bool>,
@@ -40,7 +42,13 @@ struct Row {
 
 impl Row {
     fn passed(&self) -> bool {
-        self.values > 0 && self.same_bits != Some(false) && self.difference.largest <= self.limit
+        let Difference { mean, largest } = self.difference;
+        self.values > 0
+            && self.same_bits != Some(false)
+            && match self.most {
+                None => largest <= self.limit,
+                Some(most) => mean <= self.limit && largest <= most,
+            }
     }
 }
 
@@ -53,7 +61,7 @@ impl Report {
     /// and a limit of zero asks for equal values.
     pub fn compare(&mut self, name: impl Into<String>, limit: f64, expected: &[f32], found: &[f32]) {
         let difference = difference(expected, found);
-        self.0.push(Row { name: name.into(), values: expected.len(), limit, difference, same_bits: None });
+        self.0.push(Row { name: name.into(), values: expected.len(), limit, most: None, difference, same_bits: None });
     }
 
     /// Compares one output bit for bit, so zeros of another sign differ too.
@@ -62,6 +70,14 @@ impl Report {
             && expected.iter().zip(found).all(|(expected, found)| expected.to_bits() == found.to_bits());
         self.compare(name, 0.0, expected, found);
         self.0.last_mut().expect("a row was added").same_bits = Some(same);
+    }
+
+    /// Compares an output of a kernel that rounds its input. It passes when the
+    /// root mean square of its errors is within `limit` and none is above ten
+    /// times that, which a value from a wrong place is.
+    pub fn compare_rounded(&mut self, name: impl Into<String>, limit: f64, expected: &[f32], found: &[f32]) {
+        let difference = difference(expected, found);
+        self.0.push(Row { name: name.into(), values: expected.len(), limit, most: Some(10.0 * limit), difference, same_bits: None });
     }
 
     /// Whether every output is within its limit. A report without outputs fails.

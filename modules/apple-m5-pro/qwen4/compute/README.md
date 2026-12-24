@@ -21,6 +21,7 @@ See [development](DEVELOPMENT.md) for the checks. This private Rust package hold
 - [The model](src/model.rs) loads the dense weights and keeps them with their plan.
 - [The draft](src/draft/run.rs) guesses the next seven tokens and gives the odds of 16 candidates for each.
 - [The embedding](src/embedding.rs) is the first kernel: it copies the row of each token into the four streams.
+- [The dense products](src/dense_product.rs) multiply every other dense matrix by the rows of a pass, in [an order](src/dense_product/arrange.rs) of the same size as the file's. [The note](../dense-products.md) explains their use.
 
 ## Memory plan
 
