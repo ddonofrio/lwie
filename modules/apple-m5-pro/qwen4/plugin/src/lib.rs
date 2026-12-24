@@ -82,6 +82,7 @@ impl Settings {
             ceiling: self.memory_ceiling,
             image_reserve: self.image_reserve,
             context: self.context,
+            most_slots: memory::MOST_SLOTS,
         }
     }
 }
@@ -136,6 +137,7 @@ pub fn report(plan: &Plan) -> Value {
         ceiling,
         image_reserve,
         context,
+        ..
     } = plan.limits;
     json!({"memory_ceiling":ceiling,"image_reserve":image_reserve,"parts":parts,
         "key_value_extent_tokens":memory::EXTENT_TOKENS,"key_value_extent_bytes":memory::extent_bytes(),
