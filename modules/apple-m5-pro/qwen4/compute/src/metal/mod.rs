@@ -51,14 +51,17 @@ unsafe extern "C" {
         names: *const *const u8, lengths: *const usize, values: *const i64, count: usize, safe: bool,
         error: *mut c_char, capacity: usize,
     ) -> Raw;
+    fn lwie_qwen4_compiled_library(
+        device: Raw, path: *const u8, length: usize, error: *mut c_char, capacity: usize,
+    ) -> Raw;
     fn lwie_qwen4_pipeline(
-        device: Raw, library: Raw, name: *const u8, length: usize, threads: usize,
+        device: Raw, library: Raw, name: *const u8, length: usize, values: *const u32, count: usize, threads: usize,
         error: *mut c_char, capacity: usize,
     ) -> Raw;
     fn lwie_qwen4_begin(queue: Raw, command: *mut Raw, encoder: *mut Raw) -> bool;
     fn lwie_qwen4_dispatch(
         encoder: Raw, pipeline: Raw, bindings: *const Binding, count: usize,
-        constants: *const u8, length: usize, groups: usize, threads: usize,
+        constants: *const u8, length: usize, columns: usize, rows: usize, threads: usize,
     );
     fn lwie_qwen4_barrier(encoder: Raw);
     fn lwie_qwen4_end(encoder: Raw);
@@ -195,6 +198,17 @@ impl Device {
     /// a product with its sum, which `#pragma METAL fp contract(off)` prevents.
     pub fn safe_library(&self, source: &str, macros: &[(&str, i64)]) -> io::Result<Library> {
         self.compile(source, macros, true)
+    }
+
+    /// A library that Metal's command line tools compiled.
+    pub fn compiled_library(&self, path: &str) -> io::Result<Library> {
+        let mut error = Message::new();
+        // SAFETY: the device is live, and the path and the message outlive the call.
+        let raw = unsafe {
+            lwie_qwen4_compiled_library(self.0.device.0, path.as_ptr(), path.len(), error.0.as_mut_ptr(), MESSAGE)
+        };
+        let object = Object::new(raw, || format!("Library {path}: {}", error.text()))?;
+        Ok(Library { object, device: self.0.clone() })
     }
 
     fn compile(&self, source: &str, macros: &[(&str, i64)], safe: bool) -> io::Result<Library> {
@@ -393,11 +407,16 @@ pub struct Library {
 impl Library {
     /// A kernel that runs in groups of `threads`, 32 to a SIMD group.
     pub fn pipeline(&self, name: &str, threads: usize) -> io::Result<Pipeline> {
+        self.pipeline_with(name, &[], threads)
+    }
+
+    /// `pipeline` for a kernel whose function constants 0 and on take `values`.
+    pub fn pipeline_with(&self, name: &str, values: &[u32], threads: usize) -> io::Result<Pipeline> {
         let mut error = Message::new();
-        // SAFETY: both objects are live, and the name and the message outlive the call.
+        // SAFETY: both objects are live, and the name, the values and the message outlive the call.
         let raw = unsafe {
             lwie_qwen4_pipeline(
-                self.device.device.0, self.object.0, name.as_ptr(), name.len(), threads,
+                self.device.device.0, self.object.0, name.as_ptr(), name.len(), values.as_ptr(), values.len(), threads,
                 error.0.as_mut_ptr(), MESSAGE,
             )
         };
@@ -438,8 +457,13 @@ impl Command {
     /// places from 0 on, and `constants` the place after them if there are any.
     /// Panics on more views or constants than Metal takes.
     pub fn dispatch<T: Plain>(&mut self, pipeline: &Pipeline, views: &[&View], constants: &[T], groups: usize) {
+        self.dispatch_grid(pipeline, views, constants, [groups, 1]);
+    }
+
+    /// `dispatch` for a kernel that reads its place in columns and rows of groups.
+    pub fn dispatch_grid<T: Plain>(&mut self, pipeline: &Pipeline, views: &[&View], constants: &[T], groups: [usize; 2]) {
         let length = mem::size_of_val(constants);
-        assert!(views.len() <= MAX_VIEWS && length <= MAX_CONSTANTS && groups > 0, "Metal does not take this dispatch");
+        assert!(views.len() <= MAX_VIEWS && length <= MAX_CONSTANTS && !groups.contains(&0), "Metal does not take this dispatch");
         let mut bindings = [Binding { buffer: ptr::null(), offset: 0 }; MAX_VIEWS];
         for (binding, view) in bindings.iter_mut().zip(views) {
             *binding = Binding { buffer: view.buffer.0.object.0, offset: view.offset };
@@ -449,7 +473,7 @@ impl Command {
         unsafe {
             lwie_qwen4_dispatch(
                 self.encoder.0.0, pipeline.object.0, bindings.as_ptr(), views.len(),
-                constants.as_ptr().cast(), length, groups, pipeline.threads,
+                constants.as_ptr().cast(), length, groups[0], groups[1], pipeline.threads,
             );
         }
     }
