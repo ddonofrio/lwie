@@ -14,6 +14,7 @@ See [development](DEVELOPMENT.md) for the checks. This private Rust package hold
 - [The placement of the dense weights](src/dense.rs) and [the reads of the files](src/files.rs) decide what goes to device memory, and bring it there.
 - [The comparison](src/check.rs) gives the error of a kernel against the scalar result, for the [stage check](DEVELOPMENT.md#check-a-kernel-on-the-real-model).
 - [The expert store](src/expert_store/mod.rs) keeps the account of the resident experts and reads the missing ones. Its device part needs Apple silicon. [Its guide](../expert-store.md) explains both.
+- [The expert step](src/expert_step/device.rs) routes the rows of a block on the device and runs their experts, with [a wait](../expert-store.md#the-expert-step) for those that are not in memory.
 - [The head bounds](src/head.rs) are an offline study of [the output head](../head.md): which rows can be among the 20 best tokens.
 
 ## On Apple silicon
