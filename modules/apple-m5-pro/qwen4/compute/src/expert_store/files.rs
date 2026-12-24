@@ -31,7 +31,7 @@ const SIZES: [usize; 3] = [GATE_BYTES, GATE_BYTES, DOWN_BYTES];
 /// Where gate, up and down of an expert start in its room.
 pub type Place = [usize; 3];
 
-/// How a request is divided. The defaults have not been measured yet.
+/// How a request is divided. QWEN4-35 compares the defaults with others.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Reading {
     /// Threads beside the one that asks.
