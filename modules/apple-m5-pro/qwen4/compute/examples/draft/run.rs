@@ -200,7 +200,6 @@ fn choices() -> Vec<(&'static str, Tuning)> {
         ("step-32", Tuning { step_columns: 32, ..plain }),
         ("no-remainder", Tuning { remainder: false, ..plain }),
         ("pieces-4-step-32", Tuning { pieces: 4, step_columns: 32, ..plain }),
-        ("pieces-4-step-16", Tuning { pieces: 4, step_columns: 16, ..plain }),
     ]
 }
 
