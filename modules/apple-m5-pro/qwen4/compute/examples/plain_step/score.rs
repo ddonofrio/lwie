@@ -1,3 +1,4 @@
+use super::replay::{chains, choices, replay, Pass, Shape};
 use super::run::{number, option};
 use lwie_qwen4_metal::check::difference;
 use lwie_qwen4_metal::dense_product::MOST_ROWS;
@@ -33,37 +34,50 @@ pub fn run(engine: &mut Engine, texts: &[Vec<u32>], arguments: &[String]) -> Res
     if !(1..=MOST_ROWS).contains(&size) {
         return Err(format!("A pass has 1 to {MOST_ROWS} rows").into());
     }
+    let recorded = option(arguments, "--passes")?.map(|path| -> Result<_, Box<dyn Error>> {
+        let likely = option(arguments, "--choices")?.ok_or("Pass --choices, which `fidelity.py choices` writes")?;
+        Ok((Shape::read_all(&fs::read_to_string(path)?, texts.len())?, fs::read_to_string(likely)?))
+    }).transpose()?;
+    let plans = texts.iter().zip(&prompts).enumerate().map(|(index, (text, &prompt))| match &recorded {
+        None => Ok(chains(text, size)),
+        Some(_) if prompt >= text.len() => Err(format!("Text {index} has no reply")),
+        Some((shapes, likely)) => Ok(replay(text, prompt, &shapes[index], &choices(likely, index, prompt, text.len())?)),
+    }).collect::<Result<Vec<_>, String>>()?;
     fs::create_dir(folder)?;
     let file = |name: &str| File::create_new(folder.join(name)).map(BufWriter::new);
     let (mut sequences, mut records, mut logits) = (file("sequences.txt")?, file("records.txt")?, file("logits.f32")?);
     let mut rows = names().iter().map(|name| file(name)).collect::<io::Result<Vec<_>>>()?;
     let mut repeated = 0;
-    for (index, (text, &prompt)) in texts.iter().zip(&prompts).enumerate() {
+    // Scored positions by the rows of their pass.
+    let mut scored = [0; MOST_ROWS + 1];
+    for (index, ((text, &prompt), plan)) in texts.iter().zip(&prompts).zip(&plans).enumerate() {
         writeln!(sequences, "{}", text.iter().map(u32::to_string).collect::<Vec<_>>().join(" "))?;
         let start = Instant::now();
         let mut session = engine.session()?;
-        for (pass, tokens) in text.chunks(size).enumerate() {
+        let mut prefix = 0;
+        for Pass { tokens, parents, kept } in plan {
             // The place of the first captured row.
-            let first = if size == 1 {
+            let first = if tokens.len() == 1 {
                 repeated += usize::from(engine.step(&mut session, tokens[0])?.repeated);
-                Session::place(pass as u32)
+                Session::place(prefix as u32)
             } else {
-                let parents: Vec<_> = (0..tokens.len()).map(|row| row.checked_sub(1)).collect();
-                repeated += usize::from(engine.verify(&mut session, tokens, &parents)?.repeated);
+                repeated += usize::from(engine.verify(&mut session, tokens, parents)?.repeated);
                 let mut command = engine.device().command()?;
-                engine.keep(&mut command, &mut session, &(0..tokens.len()).collect::<Vec<_>>())?;
+                // SAFETY: the command ends here, before another pass.
+                unsafe { engine.keep(&mut command, &mut session, kept)? };
                 command.commit().wait()?;
                 0
             };
-            for row in 0..tokens.len() {
+            for &row in kept {
                 let width = DRAFT_BLOCKS.len() * WIDTH;
                 // SAFETY: the pass has ended.
                 let captured: Vec<f32> = unsafe { session.captures().read((first + row) * width, width) };
                 for (file, row) in rows.iter_mut().zip(captured.chunks(WIDTH).chain([engine.hidden_after(row).as_slice()])) {
                     write(file, row)?;
                 }
-                let prefix = pass * size + row + 1;
+                prefix += 1;
                 if prefix >= prompt && prefix < text.len() {
+                    scored[tokens.len()] += 1;
                     writeln!(records, "{index} {prefix}")?;
                     write(&mut logits, &engine.scores_after(row))?;
                 }
@@ -75,6 +89,10 @@ pub fn run(engine: &mut Engine, texts: &[Vec<u32>], arguments: &[String]) -> Res
         file.flush()?;
     }
     println!("{repeated} passes ran twice because an expert came too late");
+    println!("rows of the pass\tscored positions");
+    for (rows, count) in scored.iter().enumerate().filter(|(_, &count)| count > 0) {
+        println!("{rows}\t{count}");
+    }
     if let Some(other) = option(arguments, "--against")? {
         compare(folder, Path::new(other), texts)?;
     }

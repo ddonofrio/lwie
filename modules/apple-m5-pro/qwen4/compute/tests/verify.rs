@@ -52,10 +52,12 @@ fn a_pass_without_a_place_for_its_rows_is_refused() {
 
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 mod device {
-    use super::small::{engine, Small, CAPTURES, VOCABULARY};
+    use super::small::{engine, Small, BLOCKS, CAPTURES, VOCABULARY};
     use super::{PARENTS, TOKENS};
-    use lwie_qwen4_metal::check::Report;
+    use lwie_qwen4_metal::check::{difference, Report};
     use lwie_qwen4_metal::engine::{Engine, Form, Session, Settings};
+    use lwie_qwen4_metal::expert_step::{Mechanism, Options};
+    use lwie_qwen4_metal::recurrent::ROWS;
     use lwie_qwen4_metal::metal::Device;
     use lwie_qwen4_metal::output::best_of;
 
@@ -124,7 +126,8 @@ mod device {
 
         fn keep(&self, session: &mut Session, kept: &[usize]) {
             let mut command = self.device.command().unwrap();
-            self.engine.keep(&mut command, session, kept).unwrap();
+            // SAFETY: the command ends here, before another pass.
+            unsafe { self.engine.keep(&mut command, session, kept).unwrap() };
             command.commit().wait().unwrap();
         }
 
@@ -186,6 +189,7 @@ mod device {
         a_pass_of_one_row_is_a_plain_step(&mut bench);
         a_pass_that_keeps_nothing_leaves_no_trace(&mut bench);
         wrong_calls_are_refused(&mut bench);
+        a_lost_pass_leaves_no_trace(&mut bench, &small);
 
         // Without the matrix units, the size of a pass does not change a bit.
         bench.engine = engine(&bench.device, &small, Settings { registers: true, ..Settings::default() });
@@ -201,6 +205,8 @@ mod device {
         let expected_left = bench.left(&mut plain);
         for rows in 2..=16 {
             let mut session = bench.engine.session().unwrap();
+            // What the limit has to hold, for the record.
+            let (mut worst, mut others) = ([0.0_f64; 3], 0);
             for (index, tokens) in text.chunks(rows).enumerate() {
                 let parents: Vec<_> = (0..tokens.len()).map(|row| row.checked_sub(1)).collect();
                 let found = bench.verify(&mut session, tokens, &parents);
@@ -210,12 +216,23 @@ mod device {
                     compare(&mut report, bench.limit, &format!("chain of {rows}, token {position}"), expected, found);
                     let first = |row: &Row| best_of(&row.scores, None, 1)[0];
                     let (plain, own) = (first(expected), first(found));
+                    for (worst, (expected, found)) in worst.iter_mut().zip([
+                        (&expected.captures, &found.captures), (&expected.hidden, &found.hidden), (&expected.scores, &found.scores),
+                    ]) {
+                        *worst = worst.max(difference(expected, found).mean);
+                    }
                     if plain.id != own.id {
+                        others += 1;
                         println!("chain of {rows}, token {position}: {plain:?} by plain steps and {own:?} here");
                     }
                 }
                 bench.keep(&mut session, &(0..tokens.len()).collect::<Vec<_>>());
             }
+            let [captures, hidden, scores] = worst;
+            println!(
+                "chains of {rows}, limit {:.0e}: captures {captures:.1e}, row of the head {hidden:.1e}, scores {scores:.1e}, \
+                 {others} of {} first choices differ", bench.limit, text.len(),
+            );
             compare_left(&mut report, bench.limit, &format!("chain of {rows}"), &expected_left, &bench.left(&mut session));
         }
         assert!(report.passed(), "{report}");
@@ -278,14 +295,67 @@ mod device {
         assert!(ends[0] == ends[1]);
     }
 
+    /// A pass whose expert comes too late runs twice. The first run can already have
+    /// written the state with the kept rows that waited, and wrong rows everywhere else.
+    fn a_lost_pass_leaves_no_trace(bench: &mut Bench, small: &Small) {
+        if bench.engine.experts().mechanism() != Mechanism::Spin {
+            println!("No pass can be lost here: {:?}", bench.engine.experts().reason());
+            return;
+        }
+        // Both arms compute their results with the host between the blocks.
+        bench.engine.form.host_step = true;
+        for block in 0..BLOCKS {
+            for patience in [0, ROWS] {
+                // The store of a new engine is empty, so its passes miss experts.
+                let settings = Settings { experts: Options { loses_at: Some(block), ..Options::default() }, ..Settings::default() };
+                let mut losing = engine(&bench.device, small, settings);
+                bench.engine.form.patience = patience;
+                losing.form.patience = patience;
+                let name = format!("block {block}, patience {patience}");
+
+                let (mut plain, _) = bench.after(&TEXT);
+                let (mut session, _) = bench.after(&TEXT);
+                // A token before the losing pass that no state has yet, and one after it.
+                for token in [TOKENS[0], TOKENS[1]] {
+                    let place = Session::place(plain.tokens());
+                    bench.engine.step(&mut plain, token).unwrap();
+                    let expected = bench.row(&plain, 0, place);
+                    let stepped = losing.step(&mut session, token).unwrap();
+                    assert!(stepped.repeated || token != TOKENS[0], "{name}: the step has to be lost");
+                    std::mem::swap(&mut bench.engine, &mut losing);
+                    let found = bench.row(&session, 0, place);
+                    std::mem::swap(&mut bench.engine, &mut losing);
+                    assert!(expected == found, "{name}, a plain step");
+                }
+
+                let expected = bench.verify(&mut plain, &TOKENS, &PARENTS);
+                let stepped = losing.verify(&mut session, &TOKENS, &PARENTS).unwrap();
+                assert!(stepped.repeated, "{name}: the tree has to be lost");
+                std::mem::swap(&mut bench.engine, &mut losing);
+                for (row, expected) in expected.iter().enumerate() {
+                    assert!(*expected == bench.row(&session, row, row), "{name}, row {row} of the tree");
+                }
+                std::mem::swap(&mut bench.engine, &mut losing);
+                for session in [&mut plain, &mut session] {
+                    bench.keep(session, &path(8));
+                }
+                let ends = [&mut plain, &mut session].map(|session| (bench.steps(session, &TEXT), bench.left(session)));
+                assert!(ends[0] == ends[1], "{name}, after the tree");
+            }
+        }
+        bench.engine.form = Form::default();
+    }
+
     fn wrong_calls_are_refused(bench: &mut Bench) {
         let (mut session, _) = bench.after(&TEXT);
         let mut command = bench.device.command().unwrap();
-        assert!(bench.engine.keep(&mut command, &mut session, &[0]).is_err(), "no pass came before");
+        // SAFETY: a call that fails leaves nothing in the command.
+        assert!(unsafe { bench.engine.keep(&mut command, &mut session, &[0]) }.is_err(), "no pass came before");
         assert!(bench.engine.verify(&mut session, &[5, VOCABULARY], &[None, Some(0)]).is_err());
         bench.verify(&mut session, &TOKENS, &PARENTS);
         assert!(bench.engine.step(&mut session, 5).is_err(), "the pass waits for its kept rows");
-        assert!(bench.engine.keep(&mut command, &mut session, &[0, 3]).is_err(), "not a path");
+        // SAFETY: as above.
+        assert!(unsafe { bench.engine.keep(&mut command, &mut session, &[0, 3]) }.is_err(), "not a path");
         bench.keep(&mut session, &[0, 1]);
         assert_eq!(session.tokens() as usize, TEXT.len() + 2);
         bench.steps(&mut session, &[5]);
