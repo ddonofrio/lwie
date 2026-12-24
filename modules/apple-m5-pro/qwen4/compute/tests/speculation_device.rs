@@ -227,7 +227,15 @@ fn replies_follow_the_plain_steps() {
     let (text, counts, cycles) = reply(&device, &mut engine, Told::new(&expected), GREEDY, 0);
     is_plain(&mut engine, &text);
     assert!(counts.rows > 2 * counts.cycles, "the cycles had trees: {counts:?}");
-    assert!(counts.tokens >= 3 * counts.cycles, "right guesses stay: {counts:?}");
+    // Two tokens that are nearly tied can change places, and the guesses are wrong from there on.
+    let same = text.iter().zip(&expected).take_while(|(own, plain)| own == plain).count();
+    let mut at = PROMPT.len() + 1;
+    let right: Vec<_> = cycles.iter().map(|cycle| cycle.kept.len()).take_while(|kept| {
+        at += kept;
+        at <= same
+    }).collect();
+    eprintln!("the reply and the plain steps share {same} of {} tokens", text.len());
+    assert!(right.len() >= 4 && right.iter().sum::<usize>() >= 3 * right.len(), "right guesses stay: {right:?}, {same} equal tokens, {counts:?}");
 
     // Wrong guesses change the rows, and not the text.
     let wrong: Vec<_> = expected.iter().map(|token| (token + 100) % small::VOCABULARY).collect();

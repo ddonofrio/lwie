@@ -35,7 +35,9 @@ struct Arm {
     always: bool,
     repeatable: bool,
     /// Judges sampled guesses by the chances that fit temperature 0.
-    flat: bool,
+    unplaced: bool,
+    /// Draws from the draft's own odds.
+    sharp: bool,
     /// Checks every row that a tree has.
     wide: bool,
     profiled: bool,
@@ -43,15 +45,15 @@ struct Arm {
 
 impl Arm {
     fn read(name: &str) -> Outcome<Self> {
-        let plain = name.trim_end_matches(['a', 'p', 'r', 'w', 'z']);
+        let plain = name.trim_end_matches(['a', 'p', 'r', 's', 'w', 'z']);
         let has = |mark| name[plain.len()..].contains(mark);
         let (drawn, lookup) = plain.split_once('+').map_or((plain, None), |(drawn, lookup)| (drawn, Some(lookup)));
         let (cut, children) = drawn.split_once('x').ok_or_else(|| format!("{name} is no arm such as 0.95x4+3"))?;
         let (children, rows) = children.split_once('x').map_or((children, None), |(children, rows)| (children, Some(rows)));
         let arm = Self {
             name: name.into(), cut: cut.parse()?, children: children.parse()?, rows: rows.map_or(Ok(ROWS), str::parse)?,
-            lookup: lookup.map(str::parse).transpose()?, always: has('a'), repeatable: has('r'), flat: has('z'), wide: has('w'),
-            profiled: has('p'),
+            lookup: lookup.map(str::parse).transpose()?, always: has('a'), repeatable: has('r'), unplaced: has('z'),
+            sharp: has('s'), wide: has('w'), profiled: has('p'),
         };
         if !(arm.cut > 0.0 && arm.cut <= 1.0) || arm.children == 0 || !(1..=ROWS).contains(&arm.rows) {
             return Err(format!("{name} needs a cut above 0 and up to 1, a child, and 1 to {ROWS} rows").into());
@@ -329,9 +331,9 @@ fn reply(
 
     let start = Instant::now();
     let usual = Shape::new(setting.sampler.temperature);
-    let trust = if arm.always { 0.0 } else { usual.trust };
     let shape = Shape {
-        cut: arm.cut, children: arm.children, rows: arm.rows, lookup: arm.lookup, trust, by_place: !arm.flat, ..usual
+        cut: arm.cut, children: arm.children, rows: arm.rows, lookup: arm.lookup,
+        trust: if arm.always { 0.0 } else { usual.trust }, by_place: !arm.unplaced, flat: if arm.sharp { 1.0 } else { usual.flat }, ..usual
     };
     // Rows that cost nothing are all worth their time.
     let costs = if arm.wide { Costs::line(0.0, setting.costs.rate) } else { setting.costs };
