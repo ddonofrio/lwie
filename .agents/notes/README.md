@@ -93,3 +93,4 @@ Add the note and its index entry with the change. Preserve previous decisions an
 - [Compare LWIE versions inside the same benchmark rounds](2026-12-24-benchmark-same-rounds.md)
 - [Prepare the fidelity reference for Qwen4, its comparison tool and its capture limits](2026-12-24-qwen4-fidelity-tool.md)
 - [Define what each version stage means and who changes it](2026-12-24-version-stages.md)
+- [Prepare the comparison of Qwen4's draft models](2026-12-24-qwen4-drafts.md)
