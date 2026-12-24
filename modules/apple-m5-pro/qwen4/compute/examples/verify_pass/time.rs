@@ -231,7 +231,13 @@ fn parts_of(engine: &mut Engine, text: &Text, sizes: &[usize]) -> io::Result<()>
             for &rows in &sizes {
                 let (_, passes) = run(engine, text, kind, rows, Form { apart: true, ..Form::default() })?;
                 let mut sums: BTreeMap<Part, (usize, Vec<f64>)> = BTreeMap::new();
+                let mut lost = 0;
                 for pass in &passes {
+                    // A lost pass ran again with the host between the blocks.
+                    if pass.repeated {
+                        lost += 1;
+                        continue;
+                    }
                     if pass.times.len() != pass.parts.len() {
                         return Err(io::Error::other("The parts have times only where the kernels wait for the experts"));
                     }
@@ -254,6 +260,9 @@ fn parts_of(engine: &mut Engine, text: &Text, sizes: &[usize]) -> io::Result<()>
                     println!("{}\t{rows}\t{round}\t{part:?}\t{count}\t{time:.3}", kind.name());
                 }
                 println!("{}\t{rows}\t{round}\tall\t\t{all:.3}", kind.name());
+                if lost > 0 {
+                    println!("# {lost} of these passes were lost and do not count");
+                }
             }
         }
     }
