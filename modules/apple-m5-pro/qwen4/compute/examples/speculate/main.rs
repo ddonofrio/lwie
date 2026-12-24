@@ -10,9 +10,10 @@
 //!     --seed N         That of the first visit, a fresh one by default. Each visit adds
 //!                      one. It does not make a run repeatable: that takes an `r` arm.
 //!     --arms LIST      CUTxCHILDREN or CUTxCHILDRENxROWS, `1x4` by default, with up
-//!                      to 16 rows. Letters behind it add: `r` for `repeatable`, `z`
-//!                      to judge sampled guesses as at temperature 0, `w` to check every
-//!                      row that the tree has, `p` for a profile of the cycles.
+//!                      to 16 rows. Letters behind it add: `r` for `repeatable`, `s`
+//!                      to draw from the odds of the draft as they are, `z` to judge
+//!                      sampled guesses as at temperature 0, `w` to check every row that
+//!                      the tree has, `p` for a profile of the cycles.
 //!     --replays N      Cycles that a profile runs again, 128 by default.
 //!     --visits N       Visits of each arm to a prompt, in the order ABBA. 1 by default.
 //!     --slots N        Expert slots in place of the plan's.
