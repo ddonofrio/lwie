@@ -1,0 +1,66 @@
+# The expert store
+
+[Back to the module](README.md) · Journal entry [QWEN4-35](../../../.agents/investigations/qwen4-35.md) · [Issue #83](https://github.com/ddonofrio/lwie/issues/83)
+
+The model has 10,240 routed experts of 1,703,936 bytes, and the [memory plan](compute/README.md#memory-plan) holds 8,177 to 9,026 of them. The store keeps them in device memory, tells kernels where each one is, and brings a missing one from the SSD. Nothing here has been timed yet.
+
+## Parts
+
+| Part | Where | Builds on |
+| --- | --- | --- |
+| [The account](compute/src/expert_store/residency.rs) | Which expert has which slot | Any machine |
+| [Replacement](compute/src/expert_store/replacement.rs) | Which experts leave | Any machine |
+| [The reads](compute/src/expert_store/files.rs) | Threads that read experts from the file | Any machine |
+| [The slots](compute/src/expert_store/slots.rs) | Device memory, conversion and the table | Apple silicon |
+
+## Slots
+
+A slot holds one expert in the [`tiles` layout](expert-pass.md#layouts). 32 slots share a buffer, a chunk, and the last chunk can have fewer. A kernel needs two buffers to find an expert.
+
+| Buffer | Content |
+| --- | --- |
+| `table()` | 40 rows of 256 slot numbers, u32. `0xFFFFFFFF` marks an absent expert |
+| `chunks()` | The device address of each chunk, 64 bits |
+
+[`SLOTS_SOURCE`](compute/src/expert_store/slots.metal) is Metal source to put before that of a kernel. Its `lwie_slot(chunks, slot)` gives the bytes of a slot. Metal does not track memory that a kernel reaches by address. A pass that reads a slot in another command than its conversion has to bind something that the conversion's command writes, or the host has to wait between them.
+
+## A load
+
+`serve` takes the experts that one block uses, in key order, and returns when the table names all of them:
+
+1. Replacement chooses the experts that leave, and the table marks them absent.
+2. The threads read the missing experts into the staging memory, 8 at a time.
+3. One command converts them into their slots.
+4. The table names them.
+
+`begin`, `read_staged`, `encode_staged` and `publish` are the same steps apart, for a pass that converts in its own command. Every load goes through the store in the order of the pass, also one that misses nothing, because replacement counts its uses. Such a load changes no slot and no table entry, so the host can account for it later than the device runs it. It has to do so before the next load that misses.
+
+A read that fails leaves its expert absent, and the next load that uses it reads it again.
+
+**Reads.** An expert is one span in each of three tensors of the first file. Each span is widened to whole pages, because an uncached read goes straight to memory only then. The defaults, 8 threads beside the caller and pieces of 512 KiB, wait for a measurement.
+
+**First fill.** `fill` gives every slot an expert, as many of each block. They leave before any expert that has been used. It takes 112 MB more while it runs, which the empty [room of the image model](compute/README.md#memory-plan) covers. The staging memory of `serve` stays, 14 MB.
+
+## Replacement
+
+The default is `Recent`: the expert used longest ago leaves. A policy is a [`Replacement`](compute/src/expert_store/replacement.rs) and knows keys only. The [offline replay](routing.md) uses the same trait, so `routing::store::replacement` gives any of its policies to the store. `Fixed` runs in a replay only, because it gives no slot to an absent expert. `Switching` searches most of its order at each eviction and needs a faster search before an engine uses it.
+
+## Giving memory back
+
+`release_chunk` frees the last chunk. The experts that replacement would take first leave, the others of that chunk move to their slots, and the memory returns to the system. No command may use the store meanwhile. The store keeps at least 256 slots. It does not grow again yet.
+
+## Counters
+
+`counters()` gives the experts routed, read and replaced, the loads that waited, the bytes read and the added time of the reads. `serve` also returns the time of each read, and the total with the conversion apart. The first fill is not counted.
+
+## Commands
+
+From the [compute library](compute/README.md):
+
+```sh
+cargo run --release --locked --example expert_store -- replay CODE-1 PROSE-1 CODE-2 PROSE-2 --prompts 125,90,120,103 --earlier 2
+cargo run --release --locked --example expert_store -- time MODEL-00001-of-00002.gguf
+cargo run --release --locked --example stage_check -- MODEL-00001-of-00002.gguf expert-store
+```
+
+`replay` takes [recorded routes](routing.md#input) and fails if the store reads another number of experts than the replay counts. It runs on any machine. `time` fills the store and times loads that miss 1, 2, 4 and 8 experts, on an idle Mac with Splash and `lwied` stopped. The stage check brings the experts of a real prompt into a store of 1,024 slots and compares every slot with the scalar arrangement.

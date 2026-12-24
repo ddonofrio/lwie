@@ -8,8 +8,11 @@ This module is in development and generates no text yet. It loads the dense weig
 - [Attention](attention.md) · How keys and values are stored, and the kernels of the ten attention blocks. Not timed yet
 - [Expert routing](routing.md) · How to measure what a store with fewer slots than experts reads
 - [The recurrent step](recurrent-step.md) · How the rows of a tree share one read of the recurrent state
+- [Expert routing](routing.md) · How widely the experts are used, and what a store with fewer slots than experts reads
+- [The expert store](expert-store.md) · How the engine holds the experts in memory and reads a missing one
 - [The output head](head.md) · How Splash selects the best tokens, and the bounds under study
 - [The dense products](dense-products.md) · The matrices of a pass, the kernels that multiply them and the mixes of the streams
 - [Native module](plugin/README.md) · Entry point for the SDK
 - [The prompt Splash feeds the model](prompt.md) · Template, reasoning, stop tokens and tokenizer, with [reference prompts](fixtures/prompts.json)
+- [The fastest way to run a routed expert](expert-pass.md) · Layouts, kernels, their times and what they cost to prepare
 - [The prediction block against DFlash2](prediction-block.md) · What a guess of each draft costs. Their acceptance is not measured yet
