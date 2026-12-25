@@ -671,6 +671,12 @@ impl Engine {
         self.store.counters()
     }
 
+    /// Exchanges the expert step for another of the same device, to compare their forms
+    /// in whole passes. Both read the shared expert in the same order.
+    pub fn exchange_experts(&mut self, other: &mut ExpertStep) {
+        std::mem::swap(&mut self.experts, other);
+    }
+
     pub fn experts(&self) -> &ExpertStep {
         &self.experts
     }

@@ -122,6 +122,11 @@ func variants() -> [Variant] {
     let forms: [(String, [String: Int])] = [
         ("narrow", ["NARROW": 1]), ("lean", ["LEAN": 1]), ("shared-tiles", ["SHARED_TILES": 1]), ("ahead", ["AHEAD": 1]),
         ("step32", ["STEP": 32]), ("turns2", ["TURNS": 2]), ("output16", ["OUTPUT_BF16": 1]), ("same", same),
+        ("two", ["NARROW": 1, "STEP": 32]), ("three", ["NARROW": 1, "STEP": 32, "OUTPUT_BF16": 1]),
+        ("four", ["NARROW": 1, "STEP": 32, "OUTPUT_BF16": 1, "SHARED_TILES": 1]),
+        ("no-lean", ["NARROW": 1, "STEP": 32, "OUTPUT_BF16": 1, "SHARED_TILES": 1, "AHEAD": 1]),
+        ("no-ahead", ["NARROW": 1, "STEP": 32, "OUTPUT_BF16": 1, "SHARED_TILES": 1, "LEAN": 1]),
+        ("no-output16", ["NARROW": 1, "STEP": 32, "SHARED_TILES": 1, "LEAN": 1, "AHEAD": 1]),
         ("every", same.merging(["STEP": 32, "OUTPUT_BF16": 1]) { $1 }),
     ]
     for (name, more) in forms {
