@@ -58,6 +58,8 @@ mod device {
     use lwie_qwen4_metal::output::best_of;
 
     const WIDTH: usize = 2048;
+    /// What the choice of blocks holds before a text is long, from its part of the plan.
+    const CHOICE_LISTS: u64 = 66_560;
     /// The most tokens of the text that may have a swap of two experts. The Linux emulation has 2.
     const SWAPS: usize = 3;
 
@@ -194,7 +196,7 @@ mod device {
         let weights = Layout::new(&small.trunk()).total();
         let store = SLOTS as u64 * EXPERT_BYTES + (STAGED * STAGE_BYTES) as u64;
         // The head of this model has fewer scores, so it takes less than its part.
-        let planned = state_bytes(3) + Parts::planned(0).head * u64::from(VOCABULARY) / 248_320;
+        let planned = state_bytes(3) + CHOICE_LISTS + Parts::planned(0).head * u64::from(VOCABULARY) / 248_320;
         let held = device.buffers() - weights - store - extent_bytes();
         println!("The buffers hold {held} bytes, and the plan {planned}");
         // Metal rounds them up to pages and also counts the kernels. The plan has these

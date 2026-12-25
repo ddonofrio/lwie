@@ -4,7 +4,7 @@
 
 ## Reason
 
-[Issue #92](https://github.com/ddonofrio/lwie/issues/92) adds long contexts to the first Qwen4 version. This entry covers the choice of blocks and the attention over them. The memory that the expert store hands to keys and values joins it when the store and the prompt route exist.
+[Issue #92](https://github.com/ddonofrio/lwie/issues/92) adds long contexts to the first Qwen4 version. This entry covers the choice of blocks and the attention over them. It also covers the memory that the expert store hands to keys and values.
 
 ## Explanation
 
@@ -43,6 +43,13 @@
 - 2026-12-25 · First runs on the M5 Pro. Its compiler refused the long form in the matrix units, because a product of 8 queries by 8 tokens has neither 16 rows nor 16 columns. The CI's GPU has no matrix units and could not show it. The kernel now scores 16 tokens by half of the dimensions at a time. With that, the tests of the attention and of the choice pass there.
 - 2026-12-25 · Timed on the M5 Pro at 4,000 and 32,000 tokens. The [fastest forms](../../modules/apple-m5-pro/qwen4/attention.md#past-2051-tokens) are the same at both lengths, and `Form::new` takes them. Values stored in runs of four lost at 1 to 4 rows and did not pay at more, against the prediction, so that order is out of the code. Most of the time at 32,000 tokens is the choice, 3.35 ms of 4.55 at 8 rows with the store. The limit of 1.3 ms at 100,000 tokens is not timed yet, but at 32,000 the added time is already above it.
 - 2026-12-25 · The short form lost 2% of the attention alone at 1 and 2 rows, because each read computed its address. It takes main's address lines again.
+
+- 2026-12-24 · The engine takes the choice into its passes and moves memory between the experts and the texts. The size of the store at each length is tested on the CPU. The passes themselves have only been type-checked, and [the program for the whole engine](../../modules/apple-m5-pro/qwen4/compute/examples/long_context/time.rs) has not run.
+- 2026-12-24 · The whole engine ran on the small made model in the emulated device. With a choice of 32 blocks and extents of 256 tokens, [its tests](../../modules/apple-m5-pro/qwen4/compute/tests/long.rs) pass: trees across both limits have the bits of plain steps, and a store that shrinks and grows changes no bit. Beside the reference, over 400 tokens, the engine leaves out 97.8% of the blocks that the reference leaves out, and the latest 32 blocks would leave out 56.0%. The first form of that comparison failed at 2,100 tokens, also before any choice. The cause was not the context: 25 of 320 rows were far off, each alone, and in all of them two experts had scores within 0.7% of the best one. The rounding to BF16 swaps such experts. The test now reads the experts that each token used and compares the rows that used the reference's: 358 of 400, all of them near.
+- 2026-12-24 · After the merge of the store of issue 83, a tree no longer had the bits of plain steps, by about 1e-7. A missing expert now runs in the order of the file, and its products add up in another order, so the bits depended on what the store held. `Settings::registers` therefore converts it first. The default form still depends on that when it computes one or two rows. All tests of long texts passed again, also with garbage in the threadgroup memory before each threadgroup.
+- 2026-12-24 · Open: with two engines in one process, the first pass of one gave wrong rows in some runs, about one in four, while the other was loading. Later passes were right, and one engine alone never failed, nor two that had loaded. The cause can be in the emulation or in the engine. The product loads one engine. In the emulation the tests run with `--test-threads=1`, and on the Mac they show whether it happens there.
+- 2026-12-24 · The long form got a second kernel in the matrix units, one row and one key head for each group. In the emulator it stays within 5e-3 of the registers. Registers stay the default until both are timed.
+- 2026-12-24 · First run on Metal, on the CI's virtual GPU. The kernels compile, and the choice equals the scalar one at 2,064 to 33,001 tokens. Two tests of equal bits failed: the attention to every token got 512 threads there and the one to chosen blocks 1,024, and the size changes the order of the sums. Both now come from one fallback.
 
 ## Next step
 

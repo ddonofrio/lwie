@@ -44,7 +44,7 @@ mod run {
     use lwie_qwen4_metal::{gguf, qwen4};
     use std::{error::Error, fs, path::Path, time::Instant};
 
-    /// Tokens that the store leaves room for. The step reads no more yet.
+    /// Tokens that the first store leaves room for. It shrinks for a longer text.
     const CONTEXT: u64 = 4096;
 
     /// What follows an option, if it is there.

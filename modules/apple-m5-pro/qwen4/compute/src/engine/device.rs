@@ -1,12 +1,14 @@
 use super::pass::{invalid, Tree};
-use super::Part;
-use crate::attention::{self, Cache, KEY_WIDTH, OUTPUT_WIDTH, QUERY_WIDTH};
+use super::{Part, Room, Share};
+use crate::attention::choice::{chooses, Choice, Seen};
+use crate::attention::{self, Cache, INDEX_QUERY_WIDTH, KEY_WIDTH, OUTPUT_WIDTH, QUERY_WIDTH};
 use crate::dense::Weights;
 use crate::dense_product::{prepare, DenseProducts, Rows, Shape, MOST_ROWS};
 use crate::embedding::{Embedding, ROW_BYTES};
-use crate::expert_step::{Chain, ExpertStep, Finished, Matrices, Mechanism, Operands, Options, Pass};
-use crate::expert_store::{Counters, ExpertFiles, Reading, Recent, Slots};
+use crate::expert_step::{Chain, Conversion, ExpertStep, Finished, Matrices, Mechanism, Operands, Options, Pass};
+use crate::expert_store::{Counters, ExpertFiles, Reading, Recent, Slots, CHUNK};
 use crate::gguf::Tensor;
+use crate::memory;
 use crate::metal::{now, Command, Device, Times, View};
 use crate::ngram::kernels::{Kernels as NgramKernels, State as NgramState, Tensors as NgramTensors};
 use crate::model::Model;
@@ -22,6 +24,9 @@ use std::time::{Duration, Instant};
 
 const FLOAT: usize = size_of::<f32>();
 const ROW: usize = WIDTH as usize;
+/// Between the products and the attention, a projected row holds the queries, the
+/// keys, the values and the index queries.
+const _: () = assert!((QUERY_WIDTH + 2 * KEY_WIDTH + INDEX_QUERY_WIDTH) * FLOAT <= Recurrent::PROJECTED_BYTES);
 
 /// What a load fixes.
 #[derive(Debug, Clone)]
@@ -148,7 +153,10 @@ enum Mix {
         keys: Matrix,
         values: Matrix,
         index_keys: Matrix,
+        /// Read only in a long context, as is the norm after it.
+        index_queries: Matrix,
         norms: [View; 3],
+        index_query_norm: View,
         output: Matrix,
     },
 }
@@ -158,7 +166,9 @@ impl Mix {
     fn matrices(&self) -> (Vec<&Matrix>, &Matrix) {
         match self {
             Self::Recurrent { projection, gates, output, .. } => (vec![projection, gates], output),
-            Self::Attention { queries, keys, values, index_keys, output, .. } => (vec![queries, keys, values, index_keys], output),
+            Self::Attention { queries, keys, values, index_keys, index_queries, output, .. } => {
+                (vec![queries, keys, values, index_keys, index_queries], output)
+            },
         }
     }
 }
@@ -193,6 +203,7 @@ struct Kernels {
     mixes: StreamMixes,
     recurrent: Recurrent,
     attention: attention::Kernels,
+    choice: Choice,
     ngram: NgramKernels,
     ngram_tensors: NgramTensors,
     blocks: Vec<Block>,
@@ -209,6 +220,8 @@ pub struct Engine {
     kernels: Kernels,
     experts: ExpertStep,
     store: Slots,
+    /// Without a plan the store keeps its size.
+    room: Option<Room>,
     rows: RowStore,
     device: Device,
 }
@@ -220,6 +233,8 @@ pub struct Session {
     tape: Tape,
     memory: Memory,
     cache: Cache,
+    /// Dropped after the cache, whose memory it counts.
+    share: Option<Share>,
     ngram: NgramState,
     /// A place for each of the last `MOST_ROWS` tokens, with the row of every
     /// captured block one after another.
@@ -288,25 +303,38 @@ impl Engine {
             arranged.extend([layer.mixer_mix.down, layer.mixer_mix.up, layer.expert_mix.down, layer.expert_mix.up]);
             match &layer.mixer {
                 Mixer::Recurrent(own) => arranged.extend([own.qkv_gate, own.beta_alpha, own.output]),
-                Mixer::Attention(own) => arranged.extend([own.q, own.k, own.v, own.indexer_k, own.output]),
+                Mixer::Attention(own) => arranged.extend([own.q, own.k, own.v, own.indexer_k, own.indexer_q, own.output]),
             }
         }
         arranged.extend([trunk.output_mix.down, trunk.output_mix.up, trunk.output]);
         // SAFETY: the caller's promise, and no tensor is named twice.
         unsafe { prepare(weights, &arranged)? };
-        let experts = Options { registers: settings.in_registers(Stage::Experts) || settings.experts.registers, ..settings.experts.clone() };
+        let mut experts = settings.experts.clone();
+        if settings.in_registers(Stage::Experts) {
+            // An expert in the order of the file adds up in another order, so the
+            // bits of a row would depend on which experts it misses.
+            (experts.registers, experts.conversion) = (true, Conversion::First);
+        }
 
         Ok(Self {
             kernels: Kernels::new(device, weights, trunk, &settings)?,
             experts: ExpertStep::new(device, &experts)?,
             form: Form::default(),
+            room: None,
             settings, store, rows,
             device: device.clone(),
         })
     }
 
-    /// The engine of a loaded model on the supported machine. The store takes the
-    /// slots that the plan has at `tokens` tokens, and starts full.
+    /// From now on the store gives memory to the keys and values of the sessions
+    /// and takes it back, as the plan divides it.
+    pub fn with_plan(self, plan: memory::Plan) -> Self {
+        Self { room: Some(Room::new(plan)), ..self }
+    }
+
+    /// The engine of a loaded model on the supported machine. The store starts full,
+    /// with the slots that the plan has at `tokens` tokens. The first pass gives it
+    /// the size for its text.
     pub fn load(model: Model, tokens: u64, settings: Settings) -> io::Result<Self> {
         let Model { plan, dense, directory, device, .. } = model;
         let trunk = bind(&directory).map_err(io::Error::other)?.trunk;
@@ -316,7 +344,7 @@ impl Engine {
         store.fill()?;
         let rows = RowStore::open(&directory, &trunk.ngram, plan.parts.ngram_cache, Reads::default())?;
         // SAFETY: the model was loaded for this engine and has run nothing.
-        unsafe { Self::new(&device, &dense, &trunk, store, rows, settings) }
+        unsafe { Ok(Self::new(&device, &dense, &trunk, store, rows, settings)?.with_plan(plan)) }
     }
 
     /// A session without tokens.
@@ -329,6 +357,7 @@ impl Engine {
             tape: Tape::new(self.form.patience),
             memory: Memory::new(&self.device, recurrent)?,
             cache: Cache::new(&self.device)?,
+            share: self.room.as_ref().map(Room::share),
             ngram: NgramState::new(&self.device, MOST_ROWS)?,
             captures: self.device.buffer(MOST_ROWS * capture)?.whole(),
             open: None,
@@ -378,6 +407,26 @@ impl Engine {
         Ok(())
     }
 
+    /// Gives the store the size that the plan has once this text holds `tokens`
+    /// tokens. Every pass does it for its own rows. A caller that knows the length of
+    /// a prompt calls it once before the first of them. After an error the session
+    /// is as before.
+    pub fn make_room(&mut self, session: &mut Session, tokens: u64) -> io::Result<()> {
+        let (Some(room), Some(share)) = (&self.room, &mut session.share) else { return Ok(()) };
+        let slots = room.slots(share, tokens, self.store.slots())?;
+        // SAFETY: a pass waits for its commands, and no other command uses the store.
+        unsafe {
+            while self.store.slots() > slots {
+                self.store.release_chunk()?;
+            }
+            if self.store.slots() + CHUNK <= slots {
+                self.store.grow(slots)?;
+            }
+        }
+        share.take(tokens);
+        Ok(())
+    }
+
     /// The rows of the next pass, if the session can read them.
     fn tree(&self, session: &Session, tokens: &[u32], parents: &[Option<usize>]) -> io::Result<Tree> {
         if session.broken {
@@ -395,6 +444,7 @@ impl Engine {
     /// Runs a pass, a second time if an expert came too late. The caller then
     /// advances the session. A pass that `keeps` commits its only row itself.
     fn pass(&mut self, session: &mut Session, tree: &Tree, keeps: bool) -> io::Result<Stepped<Vec<Vec<Candidate>>>> {
+        self.make_room(session, u64::from(session.tokens) + tree.rows() as u64)?;
         session.broken = true;
         let mechanism = if self.form.host_step { Mechanism::HostStep } else { self.experts.mechanism() };
         let (mut stepped, mut stalled) = self.run(session, tree, keeps, mechanism)?;
@@ -416,9 +466,12 @@ impl Engine {
     ) -> io::Result<(Stepped<Vec<Vec<Candidate>>>, bool)> {
         let start = Instant::now();
         let began = self.form.clocked.then(now);
-        let Self { form, settings, kernels, experts, store, rows, device } = self;
+        let Self { form, settings, kernels, experts, store, rows, device, .. } = self;
         let count = tree.rows();
         session.cache.prepare(device, &tree.attended)?;
+        if chooses(&tree.attended) {
+            kernels.choice.prepare(device, Seen::Pass(&tree.attended))?;
+        }
         // SAFETY: every earlier pass has waited for its commands, and the one of
         // `keep` uses neither.
         unsafe {
@@ -549,6 +602,19 @@ impl Engine {
     pub fn hidden_after(&self, row: usize) -> Vec<f32> {
         // SAFETY: as above.
         unsafe { self.kernels.work.mixed.read(row * ROW, ROW) }
+    }
+
+    /// The complete blocks of four tokens that a row of the last `verify` chose in the
+    /// last attention block, for comparisons. None if every row saw the whole text, or
+    /// after `keep`.
+    pub fn chosen(&self, session: &Session, row: usize) -> Option<Vec<u16>> {
+        let rows = &session.open.as_ref()?.attended;
+        // SAFETY: a pass waits for its commands.
+        chooses(rows).then(|| unsafe { self.kernels.choice.list(Seen::Pass(rows), row) }).map(|mut list| {
+            // The one after the last complete block.
+            list.pop();
+            list
+        })
     }
 
     /// For the commands of `keep`.
@@ -688,7 +754,9 @@ impl Kernels {
                     keys: matrix(own.k)?,
                     values: matrix(own.v)?,
                     index_keys: matrix(own.indexer_k)?,
+                    index_queries: matrix(own.indexer_q)?,
                     norms: [weights.view(own.q_norm)?.clone(), weights.view(own.k_norm)?.clone(), weights.view(own.indexer_k_norm)?.clone()],
+                    index_query_norm: weights.view(own.indexer_q_norm)?.clone(),
                     output: matrix(own.output)?,
                 },
             },
@@ -720,6 +788,7 @@ impl Kernels {
             mixes,
             recurrent: Recurrent::new(device)?,
             attention,
+            choice: Choice::new(device)?,
             ngram,
             ngram_tensors: NgramTensors::new(weights, &trunk.ngram)?,
             blocks,
@@ -850,7 +919,7 @@ impl Kernels {
                 self.recurrent(encoder.command(), plan.step, &plan.session.memory, *index, weights);
                 (Part::RecurrentProducts, Part::Recurrent, output)
             }
-            Mix::Attention { index, queries, keys, values, index_keys, norms, output } => {
+            Mix::Attention { index, queries, keys, values, index_keys, index_queries, norms, index_query_norm, output } => {
                 let span = |first: usize, width: usize| work.projected.part(count * first * FLOAT, count * width * FLOAT);
                 let rows = [span(0, QUERY_WIDTH)?, span(QUERY_WIDTH, KEY_WIDTH)?, span(QUERY_WIDTH + KEY_WIDTH, KEY_WIDTH)?];
                 let cache = &plan.session.cache;
@@ -858,6 +927,12 @@ impl Kernels {
                     self.product(encoder, matrix, mixed, output, count);
                 }
                 self.product(encoder, index_keys, mixed, &cache.index_rows(*index)?, count);
+                // Every row sees the whole text while it is short.
+                let seen = chooses(plan.attended).then_some(Seen::Pass(plan.attended));
+                let scoring = span(QUERY_WIDTH + 2 * KEY_WIDTH, INDEX_QUERY_WIDTH)?;
+                if seen.is_some() {
+                    self.product(encoder, index_queries, mixed, &scoring, count);
+                }
                 encoder.end(Part::AttentionProducts)?;
                 let step = attention::Step {
                     cache, block: *index, rows: plan.attended,
@@ -865,8 +940,17 @@ impl Kernels {
                     queries: &work.queries,
                 };
                 self.attention.store(encoder.command(), &step, norms.each_ref())?;
-                encoder.end(Part::Attention)?;
-                self.attention.attend(encoder.command(), &step, &work.gated);
+                if let Some(seen) = seen {
+                    encoder.beside(Part::Attention)?;
+                    self.choice.score(encoder.command(), cache, *index, seen, &scoring, [index_query_norm, &norms[2]])?;
+                    encoder.end(Part::Choice)?;
+                    self.choice.select(encoder.command(), seen);
+                    encoder.end(Part::Choice)?;
+                    self.choice.attend(&self.attention, encoder.command(), &step, &work.gated);
+                } else {
+                    encoder.end(Part::Attention)?;
+                    self.attention.attend(encoder.command(), &step, &work.gated);
+                }
                 (Part::AttentionProducts, Part::Attention, output)
             }
         };

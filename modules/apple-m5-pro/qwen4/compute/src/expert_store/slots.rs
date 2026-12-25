@@ -4,7 +4,7 @@
 //! and the device then waits for that load. So a kernel that reads the table for
 //! a later block sees every earlier change.
 
-use super::{Admission, Arrived, Counters, ExpertFiles, Place, Placed, Reading, Replacement, Residency, ABSENT, PAGE, STAGE_BYTES};
+use super::{Admission, Arrived, Counters, ExpertFiles, Place, Placed, Reading, Replacement, Residency, ABSENT, CHUNK, PAGE, STAGE_BYTES};
 use crate::memory::{EXPERT_BYTES, FEWEST_SLOTS};
 use crate::metal::{Buffer, Command, Device, Pipeline, Running, View};
 use crate::routing::store::{Load, Use};
@@ -13,8 +13,6 @@ use std::cell::Cell;
 use std::io;
 use std::time::{Duration, Instant};
 
-/// Slots that share a buffer. The last chunk can have fewer.
-pub const CHUNK: usize = 32;
 /// Experts that [`Slots::serve`] reads at once. A load with more takes turns.
 pub const STAGED: usize = 8;
 /// Experts of each of the two rooms of the first fill.
