@@ -19,6 +19,8 @@ const BYTES_PER_SECOND: usize = 290_677_085_356;
 /// Outputs and threads of a group (`Gguf.h:113`).
 const COLUMNS: usize = 32;
 const THREADS: usize = 256;
+/// Threads of a group of its prompt kernel (`GGUF_STAGED_THREADS`).
+const PREFILL_THREADS: usize = 64;
 /// Up to so many rows run the column kernel, and more the matrix kernel.
 const COLUMN_ROWS: usize = 2;
 /// Its repack writes tiles of so many rows.
@@ -134,6 +136,32 @@ impl Splash {
     pub fn code_bytes(&self, format: Format) -> io::Result<u64> {
         let (format, _) = planes(format).ok_or_else(|| io::Error::other("Splash has no such kernel"))?;
         self.library.code_bytes("gguf_matrix_a_m16", &[format; 3])
+    }
+
+    /// Its kernels for the many rows of a prompt, by format.
+    pub fn prefill_kernels(&self) -> io::Result<HashMap<Format, Pipeline>> {
+        [(Format::Q5_K, "q5k"), (Format::Q6_K, "q6k"), (Format::Q8_0, "q80")].into_iter()
+            .map(|(format, name)| Ok((format, self.library.pipeline(&format!("gguf_prefill_{name}_a"), PREFILL_THREADS)?)))
+            .collect()
+    }
+
+    /// The prompt's product of `rows` rows of BF16, a multiple of 16, into BF16. The groups
+    /// of rows follow `prefillWholeGroups` and `prefillWalk` (`KernelSelection.cpp:524`):
+    /// whole ones of 48 rows and the last of 32, two of them side by side. On an M5 Pro of
+    /// 16 cores none of these formats shares its stage (`prefillSharesStage`).
+    pub fn prefill(&self, command: &mut Command, kernel: &Pipeline, tensor: &Tensor, input: &View, output: &View, rows: usize) {
+        let Matrix { shape, planes: [codes, second, meta], .. } = &self.matrices[&tensor.name];
+        let fragments = (rows.div_ceil(16)).max(2);
+        let short = (3 - fragments % 3) % 3;
+        let (tiles, most) = (shape.outputs / TILE_ROWS, (fragments - 2 * short) / 3);
+        let whole = if tiles * (most + short) < 6 * CORES { 0 } else { most };
+        let groups = whole + (rows.saturating_sub(whole * 48)).div_ceil(32);
+        // Inputs, rows, stride, columns and first column of up to three segments, groups of
+        // 48 rows, groups side by side, and inputs of a stored row (`Gguf.h:173`).
+        let parameters = [shape.inputs, rows, shape.outputs, shape.outputs, 0, 0, 0, 0, 0, whole, 2.min(groups), shape.inputs].map(|value| value as u32);
+        // It binds the planes of the last segment for those that are not there.
+        let views = [input, codes, second, meta, codes, second, meta, codes, second, meta, output, output];
+        command.dispatch(kernel, &views, &parameters, tiles * groups);
     }
 
     /// `input` has 16 rows of BF16. The output is BF16, and f32 for the head.
