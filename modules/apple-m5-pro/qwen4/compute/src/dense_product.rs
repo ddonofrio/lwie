@@ -440,6 +440,10 @@ mod device {
             Ok(Self { pipeline, choice, rows, add })
         }
 
+        pub fn choice(&self) -> Choice {
+            self.choice
+        }
+
         /// `output` takes `rows` rows of the outputs of `matrix`. A kernel that adds
         /// takes the streams there, and in `weights` the four of each row. The rest
         /// is as in `DenseProducts::encode`. Panics on a matrix marked with an order

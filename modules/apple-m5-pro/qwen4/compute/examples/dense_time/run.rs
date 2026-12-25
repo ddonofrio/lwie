@@ -104,6 +104,10 @@ enum Arm {
     Few,
     /// Two kernels in turn.
     Turns(Choice, Choice),
+    /// The first so many of `Bench::cycle` in turn.
+    Cycle(usize),
+    /// The first so many of `Bench::copies` in turn, all compiled from one choice.
+    Copies(usize),
     /// The choices of the module with these operands, and whether over rows of BF16.
     With(Operands, bool),
     /// Reads the head in the order of its product.
@@ -129,6 +133,8 @@ impl Arm {
             Self::Rounded => "bf16-module".into(),
             Self::Few => "few-kernels".into(),
             Self::Turns(first, second) => format!("{}-and-{}", Self::Own(first).name(), Self::Own(second).name()),
+            Self::Cycle(count) => format!("cycle-{count}"),
+            Self::Copies(count) => format!("copies-{count}"),
             Self::With(operands, rounded) => {
                 let mut name = String::from("all");
                 for (on, suffix) in [(rounded, "-bf16"), (operands.direct, "-direct"), (operands.short, "-short"), (operands.blocks, "-blocks")] {
@@ -162,6 +168,8 @@ struct Bench<'a> {
     /// The order of the file, for the formats that a kernel can read so.
     file: Option<Weights>,
     kernels: HashMap<(Choice, Format, usize), Kernel>,
+    cycle: Vec<Choice>,
+    copies: Vec<Kernel>,
     read: Pipeline,
     read_tiles: Pipeline,
     rows: View,
@@ -271,11 +279,13 @@ impl Bench<'_> {
                 Arm::Rounded => Choice::over_bf16(whole, rows),
                 Arm::Few => switches::few(whole, rows),
                 Arm::Turns(first, second) => if index % 2 == 0 { first } else { second },
+                Arm::Cycle(count) => self.cycle[index % count],
+                Arm::Copies(count) => self.copies[index % count].choice(),
                 Arm::Own(choice) => choice,
             };
             // The module compiles for classes of rows. The others are compiled for these.
             let class = if matches!(arm, Arm::Own(_) | Arm::Picked) { rows } else { row_class(rows) };
-            let kernel = &self.kernels[&(choice, shape.format, class)];
+            let kernel = if let Arm::Copies(count) = arm { &self.copies[index % count] } else { &self.kernels[&(choice, shape.format, class)] };
             let weights = if choice.tiles { &self.arranged } else { self.file.as_ref().expect("the mode loads both orders") };
             let view = if choice.rounded { &self.rounded } else { &self.rows };
             kernel.encode(
@@ -423,6 +433,8 @@ pub fn main() -> Result<(), Box<dyn Error>> {
         // Two rows of eight times the outputs of the head are as many bytes.
         narrow: device.buffer(MOST_ROWS * head.outputs * 4)?.whole(),
         kernels: HashMap::new(),
+        cycle: Vec::new(),
+        copies: Vec::new(),
         scrubbed: 0,
         all: tensors.iter().map(|tensor| Matrix { tensor, shape: Shape::of(tensor) }).collect(),
         stored: HashMap::new(),
