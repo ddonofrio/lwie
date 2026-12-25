@@ -88,6 +88,8 @@ pub struct Prompt {
     /// `Options::checks` compared.
     pub strays: usize,
     pub checked: usize,
+    /// With `Options::checks`, the experts of each row for each block that routes.
+    pub chosen: Vec<Vec<u32>>,
     /// Experts that `Options::prime` brought into the store.
     pub primed: usize,
     /// Those of them that were read from the SSD after the prompt, and the time of
@@ -1320,9 +1322,17 @@ impl Pass<'_> {
                 let mut command = self.device.command()?;
                 self.mixer(&mut command, block, span, &self.work.chunks[index], &host[index], routes)?;
                 commands.push(command.commit());
-                if self.options.checks && routes && index == 0 {
+                if self.options.checks && routes {
                     commands.extend(self.split.take());
                     finish(commands.drain(..), &mut self.waited.borrow_mut())?;
+                    first = commands.len();
+                    // SAFETY: every command that writes these has ended.
+                    let chosen = unsafe { self.work.chunks[index].chosen.read::<u16>(0, span.rows.len() * USED) };
+                    read.chosen.resize(read.chosen.len().max(block + 1), Vec::new());
+                    read.chosen[block].extend(chosen.into_iter().map(u32::from));
+                    if index > 0 {
+                        continue;
+                    }
                     let (count, router) = (CHECKED.min(span.rows.len()), &self.own.blocks[block].experts.router);
                     // SAFETY: every command that writes these has ended.
                     read.strays += unsafe {
@@ -1332,7 +1342,6 @@ impl Pass<'_> {
                         )
                     };
                     read.checked += count;
-                    first = commands.len();
                 }
             }
             if let (true, Some(whole)) = (routes, &self.work.whole) {
