@@ -306,33 +306,55 @@ impl<'a> Reference<'a> {
     ) -> io::Result<()> {
         let mut streams = self.embed(tokens)?;
         see(Stage::Embedding { tokens, streams: &streams })?;
-        for (block, layer) in self.trunk.layers.iter().enumerate() {
-            if block == self.config.ngram_block {
-                let before = streams.clone();
-                self.add_ngrams(tokens, &mut streams)?;
-                see(Stage::Ngrams { tokens, before: &before, after: &streams })?;
-            }
-            let mixed = self.mix(&layer.mixer_mix, &streams)?;
-            see(Stage::MixerMix { block, streams: &streams, mixed: &mixed })?;
-            let output = self.mixer(block, &mixed.output, key_values)?;
-            see(Stage::Mixer { block, input: &mixed.output, output: &output })?;
-            self.combine(&mut streams, &mixed, &output);
-
-            let mixed = self.mix(&layer.expert_mix, &streams)?;
-            see(Stage::ExpertMix { block, streams: &streams, mixed: &mixed })?;
-            let experts = self.route(&layer.experts, &mixed.output, given.map(|given| &given[block][..]))?;
-            see(Stage::Experts { block, input: &mixed.output, experts: &experts })?;
-            self.combine(&mut streams, &mixed, &experts.output);
-            if streams.iter().any(|value| !value.is_finite()) {
-                return Err(io::Error::new(io::ErrorKind::InvalidData, format!("Block {block} gives a non-finite value")));
-            }
+        for block in 0..self.blocks() {
+            self.block(block, tokens, &mut streams, key_values, given.map(|given| &given[block][..]), &mut see)?;
         }
-        let hidden = self.mix(&self.trunk.output_mix, &streams)?.output;
+        let hidden = self.output_mix(&streams)?;
         see(Stage::OutputMix { streams: &streams, hidden: &hidden })
     }
 
+    /// Runs one block over `streams`, which are those before it for every token from the
+    /// start of the text on, and leaves those after it. `given` and `see` are those of
+    /// `run_through`.
+    pub fn block(
+        &self,
+        block: usize,
+        tokens: &[u32],
+        streams: &mut [f32],
+        key_values: KeyValues,
+        given: Option<&[u32]>,
+        mut see: impl FnMut(Stage<'_>) -> io::Result<()>,
+    ) -> io::Result<()> {
+        let layer = &self.trunk.layers[block];
+        if block == self.config.ngram_block {
+            let before = streams.to_vec();
+            self.add_ngrams(tokens, streams)?;
+            see(Stage::Ngrams { tokens, before: &before, after: streams })?;
+        }
+        let mixed = self.mix(&layer.mixer_mix, streams)?;
+        see(Stage::MixerMix { block, streams, mixed: &mixed })?;
+        let output = self.mixer(block, &mixed.output, key_values)?;
+        see(Stage::Mixer { block, input: &mixed.output, output: &output })?;
+        self.combine(streams, &mixed, &output);
+
+        let mixed = self.mix(&layer.expert_mix, streams)?;
+        see(Stage::ExpertMix { block, streams, mixed: &mixed })?;
+        let experts = self.route(&layer.experts, &mixed.output, given)?;
+        see(Stage::Experts { block, input: &mixed.output, experts: &experts })?;
+        self.combine(streams, &mixed, &experts.output);
+        if streams.iter().any(|value| !value.is_finite()) {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, format!("Block {block} gives a non-finite value")));
+        }
+        Ok(())
+    }
+
+    /// The final mix over the streams after the last block.
+    pub fn output_mix(&self, streams: &[f32]) -> io::Result<Vec<f32>> {
+        Ok(self.mix(&self.trunk.output_mix, streams)?.output)
+    }
+
     /// The streams before the first block: copies of each token's embedding.
-    fn embed(&self, tokens: &[u32]) -> io::Result<Vec<f32>> {
+    pub fn embed(&self, tokens: &[u32]) -> io::Result<Vec<f32>> {
         let embeddings = self.embeddings(tokens)?;
         Ok(embeddings.chunks_exact(self.config.width)
             .flat_map(|row| row.repeat(self.config.streams))

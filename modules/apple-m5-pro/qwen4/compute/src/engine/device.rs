@@ -10,7 +10,7 @@ use crate::expert_step::{Chain, Conversion, ExpertStep, Finished, Matrices, Mech
 use crate::expert_store::{Counters, ExpertFiles, Reading, Recent, Slots, CHUNK};
 use crate::gguf::Tensor;
 use crate::memory;
-use crate::metal::{Command, Device, Kernel, Played, Times, View, HARDWARE};
+use crate::metal::{Command, Device, Kernel, Pipeline, Played, Times, View, HARDWARE};
 use crate::ngram::kernels::{Kernels as NgramKernels, State as NgramState, Tensors as NgramTensors};
 use crate::model::Model;
 use crate::order::Order;
@@ -282,6 +282,34 @@ struct Kernels {
     head: Head,
     head_matrix: View,
     work: Work,
+    trace: Option<Trace>,
+}
+
+/// The streams of the last pass before each block and after the last one, in f32.
+struct Trace {
+    copy: Pipeline,
+    rows: View,
+}
+
+const COPY: &str = "
+#include <metal_stdlib>
+kernel void lwie_trace(device const float4 *streams [[buffer(0)]], device float4 *trace [[buffer(1)]],
+                       uint at [[thread_position_in_grid]]) { trace[at] = streams[at]; }";
+const COPY_THREADS: usize = 256;
+
+impl Trace {
+    fn new(device: &Device, blocks: usize) -> io::Result<Self> {
+        let copy = device.library(COPY, &[])?.pipeline("lwie_trace", COPY_THREADS)?;
+        Ok(Self { copy, rows: device.buffer((blocks + 1) * MOST_ROWS * ROW_BYTES)?.whole() })
+    }
+
+    /// Runs alone between two waits. `place` counts the blocks that have run.
+    fn encode(&self, command: &mut Command, streams: &View, place: usize, rows: usize) -> io::Result<()> {
+        let to = self.rows.part(place * MOST_ROWS * ROW_BYTES, rows * ROW_BYTES)?;
+        command.dispatch::<u32>(&self.copy, &[streams, &to], &[], rows * ROW_BYTES / 16 / COPY_THREADS);
+        command.barrier();
+        Ok(())
+    }
 }
 
 pub struct Engine {
@@ -663,6 +691,22 @@ impl Engine {
         [std::mem::replace(&mut self.kernels.exact.mixes, exact), rounded]
     }
 
+    /// Every later pass copies its streams between two blocks, for `streams_at`. A pass
+    /// then takes longer.
+    pub fn trace(&mut self) -> io::Result<()> {
+        self.kernels.trace = Some(Trace::new(&self.device, self.kernels.blocks.len())?);
+        Ok(())
+    }
+
+    /// The four streams of a row of the last pass after so many blocks. Panics without `trace`.
+    pub fn streams_at(&self, blocks: usize, row: usize) -> Vec<f32> {
+        let trace = self.kernels.trace.as_ref().expect("`trace` comes first");
+        assert!(row < MOST_ROWS, "A pass has no row {row}");
+        let values = ROW_BYTES / FLOAT;
+        // SAFETY: a pass waits for its commands.
+        unsafe { trace.rows.read((blocks * MOST_ROWS + row) * values, values) }
+    }
+
     /// The scores of the whole vocabulary after the last step.
     pub fn scores(&self) -> Vec<f32> {
         self.scores_after(0)
@@ -912,6 +956,7 @@ impl Kernels {
                 signals: Signals::new(device)?,
                 best: rows(Selection::bytes(settings.keep, 1))?,
             },
+            trace: None,
         })
     }
 
@@ -927,6 +972,9 @@ impl Kernels {
             self.ngram.decode(encoder.command(), ngram, count);
         }
         encoder.end(if rows_ready { Part::Ngram } else { Part::Embedding })?;
+        if let Some(trace) = &self.trace {
+            trace.encode(encoder.command(), &work.streams, 0, count)?;
+        }
 
         let (hidden, rounded) = (Rows { view: &work.mixed, stride: ROW }, plan.form.rounded);
         // Every set of mixes norms alike.
@@ -986,6 +1034,10 @@ impl Kernels {
             }
             left = (plain == Plain::All && index + 1 != NGRAM_BLOCK).then_some(&work.gated);
             self.experts(encoder, experts, store, index, left, beside)?;
+            if let Some(trace) = &self.trace {
+                assert!(left.is_none(), "The streams still lack the experts of block {index}");
+                trace.encode(encoder.command(), &work.streams, index + 1, count)?;
+            }
             if plan.ends_command(index) {
                 encoder.chain.split(encoder.device)?;
             }

@@ -23,6 +23,32 @@ pub struct Expected<'a> {
     captures: Vec<usize>,
 }
 
+/// How far what a block adds may be from the reference, when both start from the same
+/// streams. Rounding to BF16 gives up to 5.8e-3 in the emulation, in passes of 1 to 14 rows.
+const BLOCK_LIMIT: f64 = 8e-3;
+/// The same for the final mix alone, which gives up to 1.7e-3.
+const HEAD_LIMIT: f64 = 3e-3;
+
+/// Compares each block alone: the reference starts it from the engine's own streams, so
+/// no error goes from one block into the next. `streams` has those before each block and
+/// after the last one, and `experts` the choices of each block, both for every token from
+/// the start of the text on.
+pub fn blocks_agree(reference: &Reference<'_>, text: &[u32], streams: &[Vec<f32>], experts: &[Vec<u32>], hidden: &[f32]) -> bool {
+    let mut report = Report::default();
+    report.compare("streams of the embedding", 0.0, &reference.embed(text).unwrap(), &streams[0]);
+    for (block, (pair, experts)) in streams.windows(2).zip(experts).enumerate() {
+        let mut expected = pair[0].clone();
+        reference.block(block, text, &mut expected, KeyValues::Int8, Some(experts), |_| Ok(())).unwrap();
+        // What the block adds, because the streams that it only passes on hide an error.
+        let added = |after: &[f32]| after.iter().zip(&pair[0]).map(|(after, before)| after - before).collect::<Vec<_>>();
+        report.compare_rounded(format!("what block {block} adds"), BLOCK_LIMIT, &added(&expected), &added(&pair[1]));
+    }
+    let last = streams.last().expect("there are blocks");
+    report.compare_rounded("rows of the head", HEAD_LIMIT, &reference.output_mix(last).unwrap(), hidden);
+    println!("{report}");
+    report.passed()
+}
+
 /// What an engine gives for the same text, a row for each token.
 #[derive(Clone, Copy)]
 pub struct Found<'a> {
