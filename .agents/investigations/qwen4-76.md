@@ -37,12 +37,31 @@
 - Whole prompt pass on the small model in the emulation: `state_sums` and `state_pairs` give the bits of the present kernels in every row. With `state_blocks` the rows differ by 4.7e-3 (limit 2e-2), because the products round their rows to BF16 and any change of a state moves some of them
 - The error does not grow with the length of the text, because the decay forgets it
 - BF16 keys put the state about 4,000 times further from f64 than two FP16 parts, so LWIE does not take that form
-- **Missing.** Every time and every check on the Mac mini, and the distances on a real prompt.
+- On the M5 Pro all checks pass, and the state is 4.3 units of 2^-24 from f64 with the present form and 4.9 with blocks
+- A real prompt of 4,000 tokens, at `4a4eec6b`: `state_sums` and `state_pairs` change no bit of the state or of the last row. With `state_blocks` the state is 1.5e6 of those units from the present one, and with plain steps in place of the prompt pass 3.8e6
+
+**Times on the Mac mini**, first token in ms, two visits:
+
+| Arm | Alone, 4,000 tokens, `cb6930e9` |
+| --- | ---: |
+| The present form | 2,552.5 |
+| `state_sums` | 2,509.0 |
+| `state_pairs` | 2,549.8 |
+| `state_blocks` | 2,431.5 |
+
+| With the faster forms of the other stages, `611f25b4` | 4,000 tokens | 32,000 tokens |
+| --- | ---: | ---: |
+| `state_sums` | 1,902 | 16,128 |
+| `state_blocks` | 1,845 | 15,567 |
+
+- The three kernels fell from 272 to 227 ms at 4,000 tokens with `state_sums`, and the chain alone from 221 to 177. The prediction was 80 to 140 for the chain, so it does not hold
+- The fidelity gate passes with `state_blocks`: 95.90% of first choices and 96.10% of the odds. With `state_sums` they are 95.90% and 96.24%
 
 ## History
 
 - 2026-12-25 · Opened before the first run, with the kernels proved in the emulation.
+- 2026-12-25 · Timed on the Mac mini. `state_sums` is the default.
 
 ## Next step
 
-On the Mac mini, time `best,again,+state_sums,+state_pairs,+state_blocks` at 4,000 and 32,000 tokens, with `stages` for the parts, and compare the states of a real prompt with `plain_step MODEL compare`.
+The maintainer decides about `state_blocks`, which saves 3% of a prompt and changes a numerical condition. It is off until then.
