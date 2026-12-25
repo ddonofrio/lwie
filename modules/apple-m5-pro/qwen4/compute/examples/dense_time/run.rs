@@ -308,7 +308,9 @@ impl Bench<'_> {
             );
             if let (Arm::Warmed(count), true) = (arm, index + 1 < set.len()) {
                 let next = &self.copies[(index + 1) % count];
-                let few = Shape { inputs: 64 * next.choice().parts.max(4), outputs: (WARMED * next.choice().outputs()).min(shape.outputs), ..shape };
+                // The least inputs that a kernel takes: whole blocks, if it reads those.
+                let inputs = if next.choice().blocks { 256 * next.choice().parts } else { 64 * next.choice().parts.max(4) };
+                let few = Shape { inputs, outputs: (WARMED * next.choice().outputs()).min(shape.outputs), ..shape };
                 let place = self.output.view((index + PLACES / 2) % PLACES * ROW_BYTES, ROW_BYTES)?;
                 next.encode(
                     &mut command, few, &weights.view(tensor)?.part(0, few.bytes())?, Rows { view, stride: few.inputs },
