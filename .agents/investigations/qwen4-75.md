@@ -61,21 +61,49 @@
   | The choice alone, near | 6.7 | 33.7 | 139.9 |
   | The near scores in it | 1.3 | 9.2 | 44.8 |
 
-- **Missing.** The whole prompt with the values stored in fours, and `near_blocks` against the exact scores at 99,000 tokens and more
+- Whole prompts of `long.txt` with the values stored in fours and the shorter `lwie_choice_settle` (`1840c330`), against main (`72699d78`), in the order main, branch, branch, main. First token in ms:
+
+  | Tokens | Main | Branch |
+  | ---: | ---: | ---: |
+  | 4,000 | 1,901, 1,896 | 1,902, 1,937 |
+  | 32,000 | 15,819, 15,949 | 16,426, 16,038 |
+  | 99,000 | 52,030 | 51,205 |
+
+- The stages of the same two programs at 32,000 tokens, in ms, two visits each. The branch had 6 expert slots fewer, which the second copy of the first values takes. That left one chunk of 32 slots fewer while the prompt ran, and it read 6,744 experts and not 6,620
+
+  | Stage | Main | Branch |
+  | --- | ---: | ---: |
+  | Values | 1,412, 1,415 | 1,191, 1,201 |
+  | Choice of blocks | 208, 211 | 190, 192 |
+  | Scores of blocks | 83, 83 | 97, 98 |
+
+- The attention of a pass past 2,051 tokens in registers, alone, with made inputs. GPU time in ms for one row, in pages (`ab137b27`) and in fours (`1840c330`), in two sessions: 0.56 and 0.64 at 4,000 tokens, 0.79 and 0.71 at 32,000, 0.82 and 0.74 at 128,000
+- The near scores in a pass, with the shorter `lwie_choice_settle`. Difference in ms of the whole attention from the exact scores, both with one query head in a group:
+
+  | Tokens | 1 row | 2 | 3 | 4 | 6 | 8 | 12 | 16 |
+  | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+  | 4,000 | +0.14 | +0.15 | +0.15 | +0.11 | +0.07 | +0.03 | +0.11 | −0.09 |
+  | 32,000 | +0.32 | +0.26 | +0.19 | +0.13 | −0.15 | −0.55 | −0.72 | −0.79 |
+  | 128,000 | +0.64 | +0.26 | +0.12 | −0.47 | −0.78 | −1.30 | −2.14 | −3.04 |
+
+- **Missing.** Whole prompts and passes with the reading order by dimensions and the smaller plan, and `near_blocks` against the exact scores at 99,000 tokens and more
 
 ## Conclusion so far
 
 - `near_blocks` is in `Forms::BEST`: 3.4% less time to the first token at 32,000 tokens.
 - `pair_lists` and `four_lists` lose there by 10% and 18%, although a list of four rows has 910 blocks and not 2,048. The prediction of a gain below 1,500 blocks was wrong. A joined list for one row takes 2.1 times as long as the kernels apart at 32,000 tokens, so the kernel itself is slow, and not only its lists. Both stay as switches, off.
-- Values stored in fours take 75 ms off a chunk at 32,000 tokens and 118 ms at 129,000. The store writes them so, with a copy in pages for the first 2,080 tokens.
-- The rest of the near choice, 95 of 140 ms at 129,000 tokens, is `lwie_choice_settle`. It is the next part to shorten.
+- Made inputs show too large a gain for values stored in fours: 28% of the attention of a chunk at 32,000 tokens. On the real text the stage of the values takes 15% less there, 0.22 of 16 s. A likely cause, not measured, is that real rows choose blocks that lie side by side, so pages waste less of each cache line.
+- Whole prompts did not gain at 32,000 tokens. The slots that the second copy takes can cost more than the order saves, because the store lends whole chunks of 32. The plan now counts for the choice of blocks only what a pass needs, 5.1 MB less, since a prompt borrows its own room from the store. That gives back three of the six slots.
+- A pass takes near scores from 6 rows on past about 24,000 tokens, and from 4 rows on past about 96,000. Both limits lie between measured lengths.
+- `lwie_choice_settle` was 95 of the 140 ms of the near choice at 129,000 tokens with made inputs. It now passes over words of blocks that cannot be among the 512, which takes 9% off the stage at 32,000 tokens of the real text.
 
 ## History
 
 - 2026-12-25 · Opened before the first run, with the kernels proved in the emulation.
 - 2026-12-25 · First times on the Mac mini. `near_blocks` becomes the default, and the joined lists lose.
 - 2026-12-25 · Each step alone. The values move to an order in fours.
+- 2026-12-25 · Whole prompts gain far less than the made inputs. A SIMD group now reads neighboring dimensions, the plan is smaller, and passes choose their scores.
 
 ## Next step
 
-Time whole prompts of 4,000 and 32,000 tokens, and plain steps and trees at 1,000 to 128,000 tokens, with the values stored in fours against the commit before.
+Time whole prompts of 4,000, 32,000 and 99,000 tokens against main, and passes at 4,000 to 128,000 tokens with both reading orders. If the whole prompts do not gain, the values go back to pages.

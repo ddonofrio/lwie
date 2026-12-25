@@ -31,7 +31,7 @@ An extent holds 4,096 tokens of the ten blocks in 45,219,840 bytes. A block's pa
 
 A score needs all the dimensions of one token, and a sum of values needs one dimension of many tokens. Each part is in the order of its reader.
 
-**The values of the first 2,080 tokens lie twice.** Past 2,051 tokens a row chooses blocks of four, and with the values in fours it reads only cache lines that it uses whole. A row that attends to every token reads pages of 32 straight into the matrix units, and only the first 2,051 tokens are ever read so. Those pages take 10,649,600 bytes for a sequence, six expert slots. [QWEN4-75](../../../.agents/investigations/qwen4-75.md) has the times: values in fours take 27% to 28% off the attention of a prompt chunk at 32,000 and 129,000 tokens, and change nothing at 4,098.
+**The values of the first 2,080 tokens lie twice.** Past 2,051 tokens a row chooses blocks of four, and with the values in fours it reads only cache lines that it uses whole. A row that attends to every token reads pages of 32 straight into the matrix units, and only the first 2,051 tokens are ever read so. Those pages take 10,649,600 bytes for a sequence, six expert slots. [QWEN4-75](../../../.agents/investigations/qwen4-75.md) has the times: values in fours take 15% off the values' stage of a real prompt of 32,000 tokens.
 
 Beside the extents and the pages, a sequence holds 160 KB: the raw index keys and index keys of the last pass, the raw index keys of the open block of four, and the rotations of 64 positions, which the host computes in f64 as the reference does.
 
