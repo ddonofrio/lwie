@@ -234,6 +234,24 @@ mod tests {
         assert_eq!(super::plan(&held, &request(&new, &[])).start, Start::End);
     }
 
+    /// A prompt after a reply starts between two blocks of the recurrent state, so with
+    /// some forms its copies round differently from those of a whole prompt.
+    #[test]
+    fn an_exact_request_takes_no_copy_of_a_prompt_that_followed_a_reply() {
+        let all = text(9001);
+        let ask = |tokens: usize, exact| Request { step: 64, exact, ..request(&all[..tokens], &[]) };
+        let first = plan(&NOTHING, &ask(5000, true));
+        assert_eq!((&first.make, first.whole), (&vec![4992], 4999));
+        // The reply ends at a token between two blocks.
+        let held = Held { text: &all[..5301], whole: first.whole, copies: &first.make, window: 3253..5301 };
+        let second = plan(&held, &ask(8001, false));
+        assert_eq!((second.start, second.reused, second.whole), (Start::End, 5301, 4999));
+        assert_eq!((&second.keep, &second.make), (&vec![0], &vec![8000]));
+        let held = Held { text: &all[..8100], whole: second.whole, copies: &[4992, 8000], window: 6052..8100 };
+        assert_eq!(plan(&held, &ask(9001, true)).start, Start::Copy(0));
+        assert_eq!(plan(&Held { text: &all[..8100], ..held }, &ask(9001, false)).start, Start::End);
+    }
+
     /// The guesses decide which draws a reply uses, and they come from the window.
     #[test]
     fn an_exact_request_needs_the_window_that_its_prompt_would_leave() {

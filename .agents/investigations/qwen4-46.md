@@ -18,7 +18,7 @@
 | Inputs | The prompt of 32,000 tokens of [issue #42](https://github.com/ddonofrio/lwie/issues/42) and its first part of about 8,000 tokens. Its short prompts make no copy |
 | Invariants | A request with a seed gives the reply of a fresh process. The footprint stays under 20.03 GB and swap does not grow |
 | Falsifier | Generation with three copies is slower than without by more than the spread of the visits, or a resumed prompt changes a bit of a whole one |
-| Measurement | Host time to the first token of the second turn, `cached_tokens`, rate of replies of 1,024 tokens with 3, 2, 1, 0, 0, 1, 2 and 3 copies, slots, footprint and swap. The time of a copy and of a return, against the time of the tokens that it saves, sets the distance between copies |
+| Measurement | Host time to the first token of the second turn, `cached_tokens`, time of whole prompts of about 4,000 and 32,000 tokens and rate of their replies of 1,024 tokens with 3, 2, 1, 0, 0, 1, 2 and 3 copies, slots, footprint and swap. The time of a copy and of a return, against the time of the tokens that it saves, sets the distance between copies |
 | Decision | The default number is the largest that costs generation nothing measurable, weighed against what each copy saves a second turn. If one copy already costs, a copy is allocated later, when a second prompt first needs it, and the runs repeat |
 
 ## Evidence
