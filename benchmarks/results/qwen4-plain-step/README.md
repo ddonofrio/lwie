@@ -1,5 +1,7 @@
 # The first plain step of Qwen4-35B-A3B in LWIE
 
+> **Speeds on this page are provisional.** [Why](../README.md#speed-is-being-measured-again)
+
 Measured on 24 December 2026 for [issue #87](https://github.com/ddonofrio/lwie/issues/87), on the Mac mini with M5 Pro and 24 GiB, macOS 27.2.1. [The plain step](../../../modules/apple-m5-pro/qwen4/plain-step.md) reads one token a pass. [QWEN4-39](../../../.agents/investigations/qwen4-39.md) holds the investigation. The predictions come from commit `c66ced3` and the times from `e8de36c`, whose engine is the same.
 
 ## Predictions

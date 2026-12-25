@@ -308,6 +308,18 @@ The arm `steps` of `prompt` reads the prompt by plain steps, and `no-borrow` lea
 
 `ngram_times reads` times the fetch of 2,048 and of 8,192 tokens with the rows in the order of the file and in that of the text, and `reads-busy` does it beside reads of experts.
 
+## Check the draft
+
+[The tests](tests/draft.rs) of the reader, the rounding and the sizes run on every machine. [Those of the run](tests/draft_run.rs) need an Apple M5 Pro and pass over any other device, except the one that compiles the kernels. They use one layer with random weights. One run is compared, with the exact window, with [what dflash.py gives](tests/fixtures/draft/generate.py), and the others with each other and with the host. The real draft is the check that decides:
+
+```sh
+cargo run --release --locked --example draft -- record MODEL-00001-of-00002.gguf DRAFT TEXTS CAPTURES OUTPUT
+python3 ../../../../benchmarks/compare_drafts.py DFLASH OUTPUT
+cargo run --release --locked --example draft -- time MODEL-00001-of-00002.gguf DRAFT TEXTS CAPTURES
+```
+
+`DFLASH` is the record that [dflash.py](../../../../benchmarks/dflash.py) writes from the same texts and captures. [The example](examples/draft/main.rs) also prints the largest difference between the odds of the device and those of the host. `time` gives the median of 101 runs for each choice of the kernels, with the guesses that each choice shares with the default, and then each dispatch alone for every choice. It holds fourteen copies of the draft, and its process reached 5.34 GB with ten of them. `record` takes the name of one of these choices after its output.
+
 ## Measure the memory plan
 
 [The hold](examples/hold_memory/main.rs) loads the model, allocates every part of the plan, fills the expert store from the file and reads it on the device once a second. It prints the footprint, the memory pressure and the swap, and stops when swap grows or the footprint passes the plan.
