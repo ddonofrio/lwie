@@ -472,7 +472,9 @@ fn the_order_of_the_first_group_changes_no_bit() {
         ("the last experts stay", Options { group: 3, prime: 16, ..groups }, 0, false),
     ] {
         let usual = route(options, first, scored);
-        for (lead, rows_first, rows_early, row_readers) in [(0, true, false, 0), (1, false, true, 64), (2, true, true, 8), (9, true, false, 0)] {
+        let Options { lead, rows_first, rows_early, row_readers, .. } = Options::default();
+        let best = (lead, rows_first, rows_early, row_readers);
+        for (lead, rows_first, rows_early, row_readers) in [best, (0, true, false, 0), (1, false, true, 64), (2, true, true, 8), (9, true, false, 0)] {
             let found = route(Options { lead, rows_first, rows_early, row_readers, ..options }, first, scored);
             let changed = usual.iter().zip(&found).filter(|(one, other)| one != other).count();
             assert_eq!((changed, found.len()), (0, usual.len()), "{name}, lead {lead}, rows first: {rows_first}");
