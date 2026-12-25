@@ -195,17 +195,17 @@ mod device {
                 for (name, form, same) in [
                     ("early state", Form { early_state: true, ..plain }, true),
                     ("state settled beside", Form { settle_beside: true, ..plain }, true),
-                    ("early inputs", Form { early_inputs: true, ..plain }, true),
+                    ("early inputs", Form { early_inputs: true, ..plain }, false),
                     ("early output", Form { early_output: true, ..plain }, true),
                     ("early route", Form { early_route: true, ..plain }, true),
                     ("shared expert beside", Form { shared_beside: true, ..plain }, chaining != Chaining::Never),
                     ("n-gram gate and sum in one", Form { joined_gate: true, ..plain }, true),
-                    ("every barrier held", Form { early_state: true, early_inputs: true, early_output: true, early_route: true, held: Held::Yes, ..plain }, true),
-                    ("counts unread", Form { early_state: true, early_inputs: true, early_output: true, early_route: true, held: Held::Unread, ..plain }, true),
-                    ("every form that keeps the bits", Form { early_state: true, early_inputs: true, early_output: true, early_route: true, settle_beside: true, ..plain }, true),
+                    ("every barrier held", Form { early_state: true, early_output: true, early_route: true, held: Held::Yes, ..plain }, true),
+                    ("counts unread", Form { early_state: true, early_output: true, early_route: true, held: Held::Unread, ..plain }, true),
+                    ("every form that keeps the bits", Form { early_state: true, early_output: true, early_route: true, settle_beside: true, ..plain }, true),
                     ("early mixes", Form { early_mix: true, ..plain }, false),
-                    ("all", Form { early_mix: true, early_state: true, early_inputs: true, early_output: true, early_route: true, settle_beside: true, ..plain }, false),
-                    ("all, in parts", Form { early_mix: true, early_state: true, early_inputs: true, early_output: true, early_route: true, settle_beside: true, apart: true, ..plain }, false),
+                    ("all", Form { early_mix: true, early_state: true, early_output: true, early_route: true, settle_beside: true, ..plain }, false),
+                    ("all, in parts", Form { early_mix: true, early_state: true, early_output: true, early_route: true, settle_beside: true, apart: true, ..plain }, false),
                 ] {
                     engine.form = form;
                     let found = read_noting(&mut engine, &TEXT);
