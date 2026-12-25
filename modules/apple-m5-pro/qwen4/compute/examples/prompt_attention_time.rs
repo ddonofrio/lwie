@@ -46,13 +46,13 @@ mod timing {
     /// How the blocks are scored, and the rows that share a list.
     type Arm = (&'static str, Scoring, usize);
     const ARMS: [Arm; 7] = [
-        ("exact, apart", Scoring::Exact, 0),
-        ("exact, apart again", Scoring::Exact, 0),
-        ("near, apart", Scoring::Near, 0),
-        ("near, lists of 1", Scoring::Near, 1),
-        ("near, lists of 2", Scoring::Near, 2),
-        ("near, lists of 4", Scoring::Near, 4),
-        ("exact, lists of 4", Scoring::Exact, 4),
+        ("exact apart", Scoring::Exact, 0),
+        ("exact apart again", Scoring::Exact, 0),
+        ("near apart", Scoring::Near, 0),
+        ("near with lists of 1", Scoring::Near, 1),
+        ("near with lists of 2", Scoring::Near, 2),
+        ("near with lists of 4", Scoring::Near, 4),
+        ("exact with lists of 4", Scoring::Exact, 4),
     ];
 
     #[derive(Debug, Clone, Copy, PartialEq)]
@@ -203,6 +203,8 @@ mod timing {
                 // The lists of an arm do not depend on the rows that share them.
                 let runs: Vec<_> = (0..ARMS.len()).filter(|&arm| arm < 2 || part == Part::Whole || (arm == 2 && part != Part::Store)).collect();
                 let mut found = vec![Vec::new(); runs.len()];
+                // SAFETY: every command has ended.
+                let earlier: Vec<_> = runs.iter().map(|&arm| unsafe { arms[arm].0.joined() }).collect();
                 for _ in 0..rounds {
                     for run in (0..runs.len()).chain((0..runs.len()).rev()) {
                         let read = read(runs[run]);
@@ -212,11 +214,12 @@ mod timing {
                     }
                 }
                 let base = found[0].clone();
-                for (times, &arm) in found.iter_mut().zip(&runs) {
+                for ((times, &arm), earlier) in found.iter_mut().zip(&runs).zip(&earlier) {
                     let mut differences: Vec<_> = times.iter().zip(&base).map(|(time, base)| time - base).collect();
                     let (difference, middle) = (median(&mut differences), median(times));
                     // SAFETY: every command has ended.
-                    let [sets, blocks] = unsafe { arms[arm].0.joined() };
+                    let joined = unsafe { arms[arm].0.joined() };
+                    let [sets, blocks]: [u32; 2] = std::array::from_fn(|count| joined[count].wrapping_sub(earlier[count]));
                     println!(
                         "{history},{part:?},{},{middle:.3},{:.3},{:.3},{difference:+.3},{:+.3},{:+.3},{:.0}",
                         ARMS[arm].0, times[0], times[times.len() - 1], differences[0], differences[differences.len() - 1],
