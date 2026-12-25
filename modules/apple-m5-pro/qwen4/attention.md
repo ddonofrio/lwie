@@ -137,15 +137,9 @@ A pass takes this way when one of its rows sees more than 2,051 tokens.
 | Choose the best 512 complete blocks, the earlier one first among equals | `lwie_choice_select` | The scores |
 | Attend to them and to the tokens after the last complete block | `lwie_attention` with `CHOSEN` | The store and the choice |
 
-<<<<<<< HEAD
 So a block has one more wait than in a short context. The scores need no step before them because each group norms and rotates the queries it uses, and another kernel, `lwie_choice_score_own`, pools and scores the keys of the blocks that the pass itself completes. The store computes those keys again for the extents.
 
 **The scores have the bits of the reference.** Two scores that differ in their last bit can change places, so another order of sums can change the choice. The kernel keeps the 16 partial sums and rounds each product. A lane computes one of those sums, so it holds only its eighth of the queries, in registers, and half a SIMD group reads one key. The 16 sums of a score then go through the memory of the group to one lane, which adds them in order. A SIMD group scores for two rows, or for one when the number of rows is odd ([QWEN4-64](../../../.agents/investigations/qwen4-64.md)). At 32,000 tokens the scores of the ten blocks take 0.11 ms at 1 row and 0.59 at 8, against 0.46 and 3.09 when a lane held a whole key and read the queries from the memory of its group.
-=======
-So a block has one more wait than in a short context. The scores need no step before them because each group norms and rotates the queries it uses, and one group pools the keys of the blocks that the pass itself completes. The store computes those keys again for the extents.
-
-**The scores have the bits of the reference.** Two scores that differ in their last bit can change places, so another order of sums can change the choice. The kernel keeps the 16 partial sums and rounds each product. One lane holds one key in registers and scores it for eight rows.
->>>>>>> origin/main
 
 **The choice counts, it does not sort.** A score is never negative, so its bits order as the scores do. One group of 1,024 threads, or fewer where the GPU refuses them, counts a row's scores in 4,096 bins, goes on inside the bin of the 512th score, and needs at most three turns. The list holds the blocks in the order of the text.
 

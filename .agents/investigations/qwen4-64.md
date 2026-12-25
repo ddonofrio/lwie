@@ -43,7 +43,7 @@ GPU ms of the scores of ten blocks, before and after, with the run lengths that 
 | 12 | 0.336 → 0.184 | 4.548 → 1.025 | 16.24 → 3.342 |
 | 16 | 0.342 → 0.211 | 6.040 → 1.199 | 21.66 → 4.279 |
 
-The first run of the new build gave the figures after the arrow.
+The first run of the new build gave the figures after the arrow. The last run agrees within 1%.
 
 - One row at 128,000 tokens reads 82 MB of keys, 0.27 ms at 307 GB/s, so its 0.33 ms are nearly all reads. From two rows on the arithmetic leads: 0.075 ms a row at 32,000 tokens and 0.27 at 128,000, at 16 rows.
 - With two rows in a lane, a dispatch of more than about 32 groups took 1.4 to 1.9 times as long for the same work at 4,000 and 32,000 tokens. The cause is not measured. The memory of the groups is the first suspect: 24 KB each, and the registers. The length of a run now follows the history so that there are at most 32 groups where 512 blocks allow it.
