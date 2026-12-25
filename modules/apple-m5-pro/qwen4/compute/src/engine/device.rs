@@ -2,6 +2,7 @@ use super::pass::{invalid, Tree};
 use super::{Part, Room, Share};
 use crate::attention::choice::{chooses, Choice, Seen};
 use crate::attention::{self, Cache, INDEX_QUERY_WIDTH, KEY_WIDTH, OUTPUT_WIDTH, QUERY_WIDTH};
+use crate::decode::from_bf16;
 use crate::dense::Weights;
 use crate::dense_product::{prepare, DenseProducts, Rows, Shape, Sizes, MOST_ROWS};
 use crate::embedding::{Embedding, ROW_BYTES};
@@ -9,7 +10,7 @@ use crate::expert_step::{Chain, Conversion, ExpertStep, Finished, Matrices, Mech
 use crate::expert_store::{Counters, ExpertFiles, Reading, Recent, SavedUses, Slots, CHUNK};
 use crate::gguf::Tensor;
 use crate::memory;
-use crate::metal::{now, Command, Device, Times, View};
+use crate::metal::{now, Command, Device, Times, View, HARDWARE};
 use crate::ngram::kernels::{Kernels as NgramKernels, State as NgramState, Tensors as NgramTensors};
 use crate::model::Model;
 use crate::ngram::store::{Reads, RowStore, Window, TOKEN_BYTES};
@@ -118,7 +119,34 @@ pub enum Plain {
     All,
 }
 
-/// How the engine runs a step. It can change between two steps, and the results do not.
+/// The rows of the fewest tokens in a pass from which on they are stored in BF16. The
+/// matrix units, which take over at such sizes, round the rows of a dense product
+/// anyway and then read them from memory by themselves. An engine without the units
+/// keeps f32, and so does one with a stage in registers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Rounded {
+    /// What a recurrent block or an attention block reads. The captured blocks keep
+    /// f32, because the draft reads their rows too.
+    pub mixed: usize,
+    /// What the output product of such a block reads.
+    pub gated: usize,
+    /// What the head reads.
+    pub head: usize,
+}
+
+impl Rounded {
+    pub const NEVER: Self = Self::from(usize::MAX);
+    /// Whole passes are faster from here on, and slower at two rows.
+    pub const FASTEST: Self = Self::from(3);
+
+    /// All rows of passes of `rows` tokens or more.
+    pub const fn from(rows: usize) -> Self {
+        Self { mixed: rows, gated: rows, head: rows }
+    }
+}
+
+/// How the engine runs a step. It can change between two steps, and the results do
+/// not, except as `Rounded` says.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Form {
     /// Commits the embedding and block 0 while the host still encodes the rest
@@ -134,6 +162,7 @@ pub struct Form {
     /// Lets the host serve every block, on a device whose kernels could wait.
     pub host_step: bool,
     pub plain: Plain,
+    pub rounded: Rounded,
     /// Runs each part in a command of its own, to time it. A step then takes longer.
     pub apart: bool,
     /// Notes when the host does its parts, in `Stepped::clock`.
@@ -142,7 +171,10 @@ pub struct Form {
 
 impl Default for Form {
     fn default() -> Self {
-        Self { early: true, blocks: 0, patience: recurrent::PATIENCE, host_step: false, plain: Plain::Mixers, apart: false, clocked: false }
+        Self {
+            early: true, blocks: 0, patience: recurrent::PATIENCE, host_step: false, plain: Plain::Mixers, rounded: Rounded::FASTEST, apart: false,
+            clocked: false,
+        }
     }
 }
 
@@ -226,14 +258,22 @@ struct Work {
     best: View,
 }
 
+/// The dense products with the kernels that write their rows, all for f32 or all for BF16.
+struct Pieces {
+    products: DenseProducts,
+    /// The product of the head, which can share a shape with another one.
+    head: DenseProducts,
+    mixes: StreamMixes,
+    recurrent: Recurrent,
+    attention: attention::Kernels,
+}
+
 /// The kernels compiled for numbers of rows, but for the experts.
 struct ByRows {
-    products: DenseProducts,
-    /// The head can share a shape with another product, so it has its own kernels.
-    head_product: DenseProducts,
-    mixes: StreamMixes,
+    exact: Pieces,
+    /// None without the matrix units, and with a stage in registers.
+    rounded: Option<Pieces>,
     ngram: NgramKernels,
-    recurrent: Recurrent,
 }
 
 impl ByRows {
@@ -244,13 +284,24 @@ impl ByRows {
         let products = |stage, shapes: &[_]| {
             if alike(stage) { DenseProducts::alike(device, shapes) } else { DenseProducts::with_sizes(device, shapes, sizes) }
         };
-        Ok(Self {
+        let attention = attention::Kernels::new(device)?;
+        let exact = Pieces {
             products: products(Stage::Products, &shapes[1..])?,
-            head_product: products(Stage::Head, &shapes[..1])?,
+            head: products(Stage::Head, &shapes[..1])?,
             mixes: if alike(Stage::Mixes) { StreamMixes::alike(device)? } else { StreamMixes::with_sizes(device, sizes)? },
-            ngram: if alike(Stage::Ngram) { NgramKernels::alike(device)? } else { NgramKernels::with_sizes(device, sizes)? },
             recurrent: Recurrent::compile(device, 8, sizes)?,
-        })
+            attention: if alike(Stage::Attention) { attention.always(attention::Form::Registers { heads: 1 }) } else { attention },
+        };
+        let units = device.name() == HARDWARE && !settings.registers && settings.register_stages.is_empty();
+        let rounded = units.then(|| io::Result::Ok(Pieces {
+            products: DenseProducts::over_bf16(device, &shapes[1..], sizes)?,
+            head: DenseProducts::over_bf16(device, &shapes[..1], sizes)?,
+            mixes: StreamMixes::into_bf16(device, sizes)?,
+            recurrent: Recurrent::into_bf16(device, sizes)?,
+            attention: attention::Kernels::compile(device, &[("ROUNDED", 1)])?.sharing(&exact.attention),
+        })).transpose()?;
+        let ngram = if alike(Stage::Ngram) { NgramKernels::alike(device)? } else { NgramKernels::with_sizes(device, sizes)? };
+        Ok(Self { exact, rounded, ngram })
     }
 }
 
@@ -261,10 +312,8 @@ struct Kernels {
     embedding_matrix: View,
     /// The shapes of the dense products, with whether a product adds.
     shapes: Vec<(Shape, bool)>,
-    products: DenseProducts,
-    mixes: StreamMixes,
-    recurrent: Recurrent,
-    attention: attention::Kernels,
+    exact: Pieces,
+    rounded: Option<Pieces>,
     choice: Choice,
     ngram: NgramKernels,
     ngram_tensors: NgramTensors,
@@ -272,7 +321,6 @@ struct Kernels {
     output_mix: MixWeights,
     head: Head,
     head_matrix: View,
-    head_product: DenseProducts,
     work: Work,
 }
 
@@ -290,6 +338,8 @@ pub struct Engine {
     /// The uses of earlier replies, if the settings name a file for them.
     saved: Option<SavedUses>,
     device: Device,
+    /// Whether the last pass stored the rows of the head in BF16.
+    head_rounded: bool,
 }
 
 /// What one text has left behind.
@@ -384,6 +434,7 @@ impl Engine {
             reader: None,
             saved: None,
             device: device.clone(),
+            head_rounded: false,
         })
     }
 
@@ -402,12 +453,8 @@ impl Engine {
     pub fn compile(&mut self, sizes: Sizes, wide_tiles: bool) -> io::Result<()> {
         self.settings.sizes = sizes;
         self.settings.experts.wide_tiles = wide_tiles;
-        let ByRows { products, head_product, mixes, ngram, recurrent } = ByRows::new(&self.device, &self.kernels.shapes, &self.settings)?;
-        self.kernels.products = products;
-        self.kernels.head_product = head_product;
-        self.kernels.mixes = mixes;
-        self.kernels.ngram = ngram;
-        self.kernels.recurrent = recurrent;
+        let ByRows { exact, rounded, ngram } = ByRows::new(&self.device, &self.kernels.shapes, &self.settings)?;
+        (self.kernels.exact, self.kernels.rounded, self.kernels.ngram) = (exact, rounded, ngram);
         self.experts = Self::expert_step(&self.device, &self.settings)?;
         Ok(())
     }
@@ -489,7 +536,7 @@ impl Engine {
     pub unsafe fn keep(&self, command: &mut Command, session: &mut Session, kept: &[usize]) -> io::Result<()> {
         let tree = session.open.as_ref().ok_or_else(|| invalid("No pass waits for its kept rows".into()))?;
         if let Some(last) = tree.end(kept)? {
-            self.kernels.attention.keep(command, &session.cache, &tree.attended, last);
+            self.kernels.exact.attention.keep(command, &session.cache, &tree.attended, last);
         }
         let tree = session.open.take().expect("it was there");
         session.advance(&tree, kept);
@@ -530,10 +577,15 @@ impl Engine {
         Tree::new(session.tokens, session.window, tokens, parents)
     }
 
+    fn rounds_head(&self, rows: usize) -> bool {
+        self.kernels.rounded.is_some() && rows >= self.form.rounded.head
+    }
+
     /// Runs a pass, a second time if an expert came too late. The caller then
     /// advances the session. A pass that `keeps` commits its only row itself.
     fn pass(&mut self, session: &mut Session, tree: &Tree, keeps: bool) -> io::Result<Stepped<Vec<Vec<Candidate>>>> {
         self.make_room(session, u64::from(session.tokens) + tree.rows() as u64)?;
+        self.head_rounded = self.rounds_head(tree.rows());
         session.broken = true;
         let mechanism = if self.form.host_step { Mechanism::HostStep } else { self.experts.mechanism() };
         let (mut stepped, mut stalled) = self.run(session, tree, keeps, mechanism)?;
@@ -627,7 +679,8 @@ impl Engine {
         if last.tokens == 0 || last.broken || self.experts.scratches() < 2 * blocks {
             return Err(invalid("A replay needs a finished step and two scratches for each block".into()));
         }
-        let Self { settings, kernels, experts, store, device, .. } = self;
+        let Self { settings, kernels, experts, store, device, head_rounded, .. } = self;
+        *head_rounded &= !replay.rest;
         spare.tokens = last.tokens - 1;
         // No later step may read what this leaves.
         spare.broken = true;
@@ -666,15 +719,18 @@ impl Engine {
         let mut command = self.device.command()?;
         for block in &self.kernels.blocks {
             if let Mix::Recurrent { index, weights, .. } = &block.mixer {
-                self.kernels.recurrent(&mut command, &step, &session.memory, *index, weights);
+                self.kernels.recurrent(&mut command, &self.kernels.exact.recurrent, &step, &session.memory, *index, weights);
             }
         }
         command.commit().wait().map(|_| ())
     }
 
-    /// Changes the kernels of the mixes and gives those before. For measurements.
-    pub fn replace_mixes(&mut self, mixes: StreamMixes) -> StreamMixes {
-        std::mem::replace(&mut self.kernels.mixes, mixes)
+    /// Changes the kernels of the mixes, those into f32 and those into BF16, and gives
+    /// those before. Both norm alike. For measurements.
+    pub fn replace_mixes(&mut self, [exact, rounded]: [StreamMixes; 2]) -> io::Result<[StreamMixes; 2]> {
+        let kernels = &mut self.kernels;
+        let Some(pieces) = &mut kernels.rounded else { return Err(invalid("This engine has no rows in BF16".into())) };
+        Ok([std::mem::replace(&mut kernels.exact.mixes, exact), std::mem::replace(&mut pieces.mixes, rounded)])
     }
 
     /// The scores of the whole vocabulary after the last step.
@@ -695,8 +751,14 @@ impl Engine {
 
     /// The same for a row of the last pass.
     pub fn hidden_after(&self, row: usize) -> Vec<f32> {
+        let mixed = &self.kernels.work.mixed;
+        if self.head_rounded {
+            // SAFETY: as above.
+            let values: Vec<u16> = unsafe { mixed.read(row * ROW, ROW) };
+            return values.into_iter().map(from_bf16).collect();
+        }
         // SAFETY: as above.
-        unsafe { self.kernels.work.mixed.read(row * ROW, ROW) }
+        unsafe { mixed.read(row * ROW, ROW) }
     }
 
     /// The complete blocks of four tokens that a row of the last `verify` chose in the
@@ -889,18 +951,14 @@ impl Kernels {
             // A plain row, for a mix that adds it.
             shapes.extend([(added.shape, true), (added.shape, false)]);
         }
-        let attention = attention::Kernels::new(device)?;
-        let attention = if settings.in_registers(Stage::Attention) { attention.always(attention::Form::Registers { heads: 1 }) } else { attention };
-        let ByRows { products, head_product, mixes, ngram, recurrent } = ByRows::new(device, &shapes, settings)?;
+        let ByRows { exact, rounded, ngram } = ByRows::new(device, &shapes, settings)?;
         let rows = |bytes: usize| io::Result::Ok(device.buffer(MOST_ROWS * bytes)?.whole());
         Ok(Self {
             vocabulary: head.outputs,
             embedding: Embedding::new(device)?,
             embedding_matrix: weights.view(trunk.embedding)?.clone(),
-            products,
-            mixes,
-            recurrent,
-            attention,
+            exact,
+            rounded,
             choice: Choice::new(device)?,
             ngram,
             ngram_tensors: NgramTensors::new(weights, &trunk.ngram)?,
@@ -908,7 +966,6 @@ impl Kernels {
             output_mix: MixWeights::new(weights, &trunk.output_mix)?,
             head: Head::new(device, head, MOST_ROWS)?,
             head_matrix: weights.view(trunk.output)?.clone(),
-            head_product,
             shapes,
             work: Work {
                 tokens: rows(size_of::<u32>())?,
@@ -944,8 +1001,9 @@ impl Kernels {
         }
         encoder.end(if rows_ready { Part::Ngram } else { Part::Embedding })?;
 
-        let hidden = Rows { view: &work.mixed, stride: ROW };
-        let plain = if self.mixes.adds(count) { plan.form.plain } else { Plain::None };
+        let (hidden, rounded) = (Rows { view: &work.mixed, stride: ROW }, plan.form.rounded);
+        // The mixes over both kinds of rows norm alike.
+        let plain = if self.exact.mixes.adds(count) { plan.form.plain } else { Plain::None };
         // The row of the experts that the next mix still has to add.
         let mut left = None;
         for (index, block) in self.blocks.iter().enumerate() {
@@ -987,12 +1045,14 @@ impl Kernels {
                 None => (work.mixed.clone(), ROW),
             };
             let mixed = Rows { view: &mixed.0, stride: mixed.1 };
-            self.mix(encoder, &block.mixer_mix, left, mixed, count)?;
-            // The mixer has read its row by the time it writes this one.
+            let before = if captured.is_some() { &self.exact } else { self.pieces(rounded.mixed, count) };
+            self.mix(encoder, &before.mixes, &block.mixer_mix, left, mixed, count)?;
+            // The mixer has read its row by the time it writes this one, in f32.
             let branch = (plain != Plain::None).then_some(&work.mixed);
-            self.mixer(encoder, plan, &block.mixer, mixed, branch)?;
+            self.mixer(encoder, plan, &block.mixer, &before.products, mixed, branch)?;
 
-            self.mix(encoder, &block.expert_mix, branch, hidden, count)?;
+            // The router reads these in f32, and rounds them for the experts itself.
+            self.mix(encoder, &self.exact.mixes, &block.expert_mix, branch, hidden, count)?;
             left = (plain == Plain::All && index + 1 != NGRAM_BLOCK).then_some(&work.gated);
             self.experts(encoder, experts, store, index, left)?;
             if plan.ends_command(index) {
@@ -1002,11 +1062,12 @@ impl Kernels {
 
         if plan.keeps {
             // Every attention block has run.
-            self.attention.keep(encoder.command(), &plan.session.cache, plan.attended, 0);
+            self.exact.attention.keep(encoder.command(), &plan.session.cache, plan.attended, 0);
             encoder.beside(Part::Attention)?;
         }
-        self.mix(encoder, &self.output_mix, left, hidden, count)?;
-        self.head.encode(encoder.command(), &self.head_product, &self.head_matrix, hidden, None, settings.keep, &work.best, count);
+        let last = self.pieces(rounded.head, count);
+        self.mix(encoder, &last.mixes, &self.output_mix, left, hidden, count)?;
+        self.head.encode(encoder.command(), &last.head, &self.head_matrix, hidden, None, settings.keep, &work.best, count);
         if encoder.apart {
             encoder.parts.push(Part::Head);
         }
@@ -1035,30 +1096,41 @@ impl Kernels {
     }
 
     /// A mix, which first adds the output `added` of a mixer into the streams.
-    fn mix(&self, encoder: &mut Encoder<'_>, weights: &MixWeights, added: Option<&View>, mixed: Rows<'_>, rows: usize) -> io::Result<()> {
+    #[allow(clippy::too_many_arguments)]
+    fn mix(
+        &self, encoder: &mut Encoder<'_>, mixes: &StreamMixes, weights: &MixWeights, added: Option<&View>, mixed: Rows<'_>, rows: usize,
+    ) -> io::Result<()> {
         let Work { streams, scratch, .. } = &self.work;
-        self.mixes.encode_down(encoder.command(), weights, streams, added, scratch, rows);
+        mixes.encode_down(encoder.command(), weights, streams, added, scratch, rows);
         encoder.end(Part::Mixes)?;
-        self.mixes.encode_up(encoder.command(), weights, streams, scratch, mixed, rows);
+        mixes.encode_up(encoder.command(), weights, streams, scratch, mixed, rows);
         encoder.end(Part::Mixes)
     }
 
+    /// The pieces for rows that are in BF16 `from` some size of a pass on.
+    fn pieces(&self, from: usize, rows: usize) -> &Pieces {
+        self.rounded.as_ref().filter(|_| rows >= from).unwrap_or(&self.exact)
+    }
+
     /// The recurrent step or the attention of a block, added into the streams, or
-    /// written to `branch`.
-    fn mixer(&self, encoder: &mut Encoder<'_>, plan: &Plan<'_>, mixer: &Mix, mixed: Rows<'_>, branch: Option<&View>) -> io::Result<()> {
+    /// written to `branch`. `inputs` has the products that read `mixed`.
+    fn mixer(
+        &self, encoder: &mut Encoder<'_>, plan: &Plan<'_>, mixer: &Mix, inputs: &DenseProducts, mixed: Rows<'_>, branch: Option<&View>,
+    ) -> io::Result<()> {
         let (work, count) = (&self.work, plan.rows);
+        let after = self.pieces(plan.form.rounded.gated, count);
         let (products, own, output) = match mixer {
             Mix::Recurrent { index, projection, gates, weights, output } => {
-                self.product(encoder, projection, mixed, &work.projected, count);
-                self.product(encoder, gates, mixed, &work.gates, count);
+                product(encoder, inputs, projection, mixed, &work.projected, count);
+                product(encoder, inputs, gates, mixed, &work.gates, count);
                 encoder.end(Part::RecurrentProducts)?;
                 match plan.later {
                     Some(tables) => {
                         let Work { projected, gates, gated, .. } = work;
                         let step = tables.part(attention::BLOCKS * TABLE, TABLE)?;
-                        self.recurrent.encode_later(encoder.command(), count, &step, &plan.session.memory, *index, weights, projected, gates, gated);
+                        after.recurrent.encode_later(encoder.command(), count, &step, &plan.session.memory, *index, weights, projected, gates, gated);
                     }
-                    None => self.recurrent(encoder.command(), plan.step, &plan.session.memory, *index, weights),
+                    None => self.recurrent(encoder.command(), &after.recurrent, plan.step, &plan.session.memory, *index, weights),
                 }
                 (Part::RecurrentProducts, Part::Recurrent, output)
             }
@@ -1067,14 +1139,14 @@ impl Kernels {
                 let rows = [span(0, QUERY_WIDTH)?, span(QUERY_WIDTH, KEY_WIDTH)?, span(QUERY_WIDTH + KEY_WIDTH, KEY_WIDTH)?];
                 let cache = &plan.session.cache;
                 for (matrix, output) in [queries, keys, values].into_iter().zip(&rows) {
-                    self.product(encoder, matrix, mixed, output, count);
+                    product(encoder, inputs, matrix, mixed, output, count);
                 }
-                self.product(encoder, index_keys, mixed, &cache.index_rows(*index)?, count);
+                product(encoder, inputs, index_keys, mixed, &cache.index_rows(*index)?, count);
                 // Every row sees the whole text while it is short.
                 let seen = chooses(plan.attended).then_some(Seen::Pass(plan.attended));
                 let scoring = span(QUERY_WIDTH + 2 * KEY_WIDTH, INDEX_QUERY_WIDTH)?;
                 if seen.is_some() {
-                    self.product(encoder, index_queries, mixed, &scoring, count);
+                    product(encoder, inputs, index_queries, mixed, &scoring, count);
                 }
                 encoder.end(Part::AttentionProducts)?;
                 let step = attention::Step {
@@ -1084,17 +1156,17 @@ impl Kernels {
                 };
                 // A pass whose rows choose has its tree when it is encoded.
                 let table = plan.later.map(|tables| tables.part(*index * TABLE, TABLE)).transpose()?;
-                self.attention.store_with(encoder.command(), &step, norms.each_ref(), table.as_ref())?;
+                self.exact.attention.store_with(encoder.command(), &step, norms.each_ref(), table.as_ref())?;
                 if let Some(seen) = seen {
                     encoder.beside(Part::Attention)?;
                     self.choice.score(encoder.command(), cache, *index, seen, &scoring, [index_query_norm, &norms[2]])?;
                     encoder.end(Part::Choice)?;
                     self.choice.select(encoder.command(), seen);
                     encoder.end(Part::Choice)?;
-                    self.choice.attend(&self.attention, encoder.command(), &step, &work.gated);
+                    self.choice.attend(&after.attention, encoder.command(), &step, &work.gated);
                 } else {
                     encoder.end(Part::Attention)?;
-                    self.attention.attend_with(encoder.command(), &step, &work.gated, table.as_ref());
+                    after.attention.attend_with(encoder.command(), &step, &work.gated, table.as_ref());
                 }
                 (Part::AttentionProducts, Part::Attention, output)
             }
@@ -1102,19 +1174,19 @@ impl Kernels {
         encoder.end(own)?;
         let input = Rows { view: &work.gated, stride: output.shape.inputs };
         match branch {
-            Some(branch) => self.product(encoder, output, input, branch, count),
-            None => self.products.encode_add(encoder.command(), output.shape, &output.view, input, &work.streams, &work.scratch.weights, count),
+            Some(branch) => product(encoder, &after.products, output, input, branch, count),
+            None => after.products.encode_add(encoder.command(), output.shape, &output.view, input, &work.streams, &work.scratch.weights, count),
         }
         encoder.end(products)
     }
 
-    fn recurrent(&self, command: &mut Command, step: &Step, memory: &Memory, index: usize, weights: &recurrent::Weights) {
+    fn recurrent(&self, command: &mut Command, kernel: &Recurrent, step: &Step, memory: &Memory, index: usize, weights: &recurrent::Weights) {
         let Work { projected, gates, gated, .. } = &self.work;
-        self.recurrent.encode(command, step, memory, index, weights, projected, gates, gated);
+        kernel.encode(command, step, memory, index, weights, projected, gates, gated);
     }
+}
 
-    fn product(&self, encoder: &mut Encoder<'_>, matrix: &Matrix, input: Rows<'_>, output: &View, rows: usize) {
-        let output = Rows { view: output, stride: matrix.shape.outputs };
-        self.products.encode(encoder.command(), matrix.shape, &matrix.view, input, output, rows);
-    }
+fn product(encoder: &mut Encoder<'_>, products: &DenseProducts, matrix: &Matrix, input: Rows<'_>, output: &View, rows: usize) {
+    let output = Rows { view: output, stride: matrix.shape.outputs };
+    products.encode(encoder.command(), matrix.shape, &matrix.view, input, output, rows);
 }

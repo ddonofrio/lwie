@@ -1,13 +1,13 @@
 use crate::trees::{line, pass, Kind};
 use lwie_qwen4_metal::dense::Layout;
-use lwie_qwen4_metal::dense_product::{Sizes, MOST_ROWS};
+use lwie_qwen4_metal::dense_product::{Choice, Sizes, MOST_ROWS};
 use lwie_qwen4_metal::engine::{Engine, Form, Part, Plain, Session, Settings, Stepped};
 use lwie_qwen4_metal::memory::{Limits, Parts, Plan};
 use lwie_qwen4_metal::metal::footprint;
 use lwie_qwen4_metal::model::Model;
 use lwie_qwen4_metal::output::Candidate;
 use lwie_qwen4_metal::qwen4::{self, LAYERS};
-use lwie_qwen4_metal::stream_mix::{Norm, StreamMixes};
+use lwie_qwen4_metal::stream_mix::{Half, Norm, StreamMixes};
 use lwie_qwen4_metal::gguf;
 use std::{collections::BTreeMap, error::Error, fs, io, path::Path, time::Instant};
 
@@ -18,7 +18,7 @@ const FIRST: usize = 8;
 
 type Verified = Stepped<Vec<Vec<Candidate>>>;
 
-struct Text {
+pub struct Text {
     tokens: Vec<u32>,
     /// For each token, the best ones to follow it.
     best: Vec<Vec<u32>>,
@@ -27,10 +27,10 @@ struct Text {
 }
 
 /// The figures of a visit: medians in milliseconds, and means of the counts.
-struct Visit {
-    total: f64,
+pub struct Visit {
+    pub total: f64,
     mean: f64,
-    device: f64,
+    pub device: f64,
     empty: f64,
     encode: f64,
     fetch: f64,
@@ -45,7 +45,7 @@ struct Visit {
     commit: f64,
 }
 
-const COLUMNS: &str = "total\ttotal mean\tdevice\tempty\tencode\tfetch\texperts\tmissing\twaits\tn-gram reads\trepeated\tcommit";
+pub const COLUMNS: &str = "total\ttotal mean\tdevice\tempty\tencode\tfetch\texperts\tmissing\twaits\tn-gram reads\trepeated\tcommit";
 
 impl std::fmt::Display for Visit {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -60,7 +60,7 @@ fn number(arguments: &[String], name: &str, default: usize) -> Result<usize, Box
     Ok(arguments.get(at + 1).ok_or_else(|| format!("{name} needs a value"))?.parse()?)
 }
 
-fn median(mut values: Vec<f64>) -> f64 {
+pub fn median(mut values: Vec<f64>) -> f64 {
     values.sort_unstable_by(f64::total_cmp);
     let middle = values.len() / 2;
     if values.len() % 2 == 1 { values[middle] } else { (values[middle - 1] + values[middle]) / 2.0 }
@@ -85,7 +85,7 @@ fn read(engine: &mut Engine, session: &mut Session, tokens: &[u32]) -> io::Resul
     Ok(best)
 }
 
-fn visit(engine: &mut Engine, text: &Text, kind: Kind, rows: usize, form: Form) -> io::Result<Visit> {
+pub fn visit(engine: &mut Engine, text: &Text, kind: Kind, rows: usize, form: Form) -> io::Result<Visit> {
     run(engine, text, kind, rows, form).map(|(visit, _)| visit)
 }
 
@@ -135,7 +135,7 @@ fn run(engine: &mut Engine, text: &Text, kind: Kind, rows: usize, form: Form) ->
 pub fn main() -> Result<(), Box<dyn Error>> {
     let arguments: Vec<_> = std::env::args().skip(1).collect();
     let [path, mode, sequences, rest @ ..] = arguments.as_slice() else {
-        return Err("Pass the first file of the model, `rows`, `forms`, `parts` or `mixes`, and a file of sequences".into());
+        return Err("Pass the first file of the model, `rows`, `forms`, `parts`, `mixes`, `between` or `bf16`, and a file of sequences".into());
     };
     let index = number(rest, "--line", 0)?;
     let tokens = fs::read_to_string(sequences)?.lines().nth(index).ok_or_else(|| format!("There is no line {index}"))?
@@ -159,6 +159,7 @@ pub fn main() -> Result<(), Box<dyn Error>> {
         "rows" => every_size(&mut engine, &text)?,
         "forms" => forms(&mut engine, &text)?,
         "mixes" => mixes(&mut engine, &text, number(rest, "--rounds", 4)?)?,
+        "bf16" => super::bf16::run(&mut engine, &text)?,
         "parts" => parts(&mut engine, &text)?,
         "between" => between(&mut engine, &text)?,
         _ => return Err(format!("Unknown mode {mode}").into()),
@@ -290,7 +291,11 @@ fn mixes(engine: &mut Engine, text: &Text, rounds: usize) -> io::Result<()> {
         ("before, all plain", true, Plain::All),
     ];
     // The kernels that the engine does not use at the moment.
-    let mut other = StreamMixes::with(engine.device(), |half, norm, rows| half.choice(norm, rows), |_| Norm::Before)?;
+    let before = |rounded| {
+        let choose = |half: Half, norm, rows| Choice { rounded: rounded && half == Half::Up, ..half.choice(norm, rows) };
+        StreamMixes::with(engine.device(), choose, |_| Norm::Before)
+    };
+    let mut other = [before(false)?, before(true)?];
     let mut norms_first = false;
     println!("rows\tround\tarm\t{COLUMNS}");
     for rows in [1, 4, 5, 8] {
@@ -300,7 +305,7 @@ fn mixes(engine: &mut Engine, text: &Text, rounds: usize) -> io::Result<()> {
                 let place = if round % 2 == 0 { turn } else { arms.len() - 1 - turn };
                 let (name, first, plain) = arms[(round / 2 + place) % arms.len()];
                 if norms_first != first {
-                    other = engine.replace_mixes(other);
+                    other = engine.replace_mixes(other)?;
                     norms_first = first;
                 }
                 println!("{rows}\t{round}\t{name}\t{}", visit(engine, text, Kind::Tree, rows, Form { plain, ..own })?);
@@ -308,7 +313,7 @@ fn mixes(engine: &mut Engine, text: &Text, rounds: usize) -> io::Result<()> {
         }
     }
     if norms_first {
-        engine.replace_mixes(other);
+        engine.replace_mixes(other)?;
     }
     engine.form = own;
     Ok(())

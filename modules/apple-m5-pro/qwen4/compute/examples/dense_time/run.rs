@@ -1,15 +1,25 @@
+mod between;
+mod decoding;
+mod mantissa;
+mod paired;
+mod splash;
+mod switches;
+
 use lwie_qwen4_metal::decode::Format;
 use lwie_qwen4_metal::dense::{Layout, Part, Weights};
-use lwie_qwen4_metal::dense_product::{arrange, matrices, prepare, Choice, Kernel, Rows, Shape, MOST_ROWS};
+use lwie_qwen4_metal::dense_product::{arrange, matrices, prepare, row_class, Choice, Kernel, Operands, Rows, Shape, MOST_ROWS};
 use lwie_qwen4_metal::files::ModelFiles;
 use lwie_qwen4_metal::gguf::{self, Tensor};
 use lwie_qwen4_metal::metal::{footprint, Buffer, Device, Pipeline, View, HARDWARE};
 use lwie_qwen4_metal::qwen4;
+use std::cmp::Reverse;
 use std::collections::{BTreeMap, HashMap};
 use std::error::Error;
 use std::io;
 use std::path::Path;
 use std::time::Instant;
+
+use splash::Splash;
 
 const PASSES: [usize; 5] = [1, 2, 4, 8, 16];
 /// Times of a visit after its unmeasured command. The visit is their median.
@@ -18,6 +28,12 @@ const REPEATS: usize = 3;
 const SCRUB: usize = 64 << 20;
 /// The widest rows in and out of a product other than the head, 16 of them.
 const ROW_BYTES: usize = 16 * 12_288 * 4;
+/// The families that carry most of what further rows add to a pass, the largest first.
+const RISING: [Shape; 3] = [
+    Shape { format: Format::Q5_K, inputs: 2048, outputs: 12_288 },
+    Shape { format: Format::Q8_0, inputs: 4096, outputs: 2048 },
+    Shape { format: Format::Q6_K, inputs: 256, outputs: 8192 },
+];
 /// Dispatches that write apart before a place is used again.
 const PLACES: usize = 32;
 
@@ -59,8 +75,12 @@ const HEAD_TILE: usize = 8 * 6720;
 
 struct Matrix<'a> {
     tensor: &'a Tensor,
+    /// What a product runs: all of the matrix, or its first outputs.
     shape: Shape,
 }
+
+/// The name of a shape, the shape and the places of its matrices.
+type Family = (String, Shape, Vec<usize>);
 
 /// What runs over the matrices of a set.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -72,6 +92,24 @@ enum Arm {
     Own(Choice),
     /// The best kernels, with this one for the last matrix.
     Last(Choice),
+    /// Splash's kernel.
+    Splash,
+    /// The fastest choice over rows of BF16, from the screen of the paired mode.
+    Stored,
+    /// The fastest choices for the rows of the pass, from the screen of the mode `between`.
+    Picked,
+    /// The choices of the module over rows of BF16.
+    Rounded,
+    /// One kernel for each format, as far as the sizes allow.
+    Few,
+    /// Two kernels in turn.
+    Turns(Choice, Choice),
+    /// The first so many of `Bench::cycle` in turn.
+    Cycle(usize),
+    /// The first so many of `Bench::copies` in turn, all compiled from one choice.
+    Copies(usize),
+    /// The choices of the module with these operands, and whether over rows of BF16.
+    With(Operands, bool),
     /// Reads the head in the order of its product.
     Tiles,
     /// The bytes of the head taken for a matrix of another format or size.
@@ -89,6 +127,21 @@ impl Arm {
             Self::Best => "best".into(),
             Self::Again => "again".into(),
             Self::Last(choice) => format!("last-{}", Self::Own(choice).name()),
+            Self::Splash => "splash".into(),
+            Self::Stored => "bf16-rows".into(),
+            Self::Picked => "picked".into(),
+            Self::Rounded => "bf16-module".into(),
+            Self::Few => "few-kernels".into(),
+            Self::Turns(first, second) => format!("{}-and-{}", Self::Own(first).name(), Self::Own(second).name()),
+            Self::Cycle(count) => format!("cycle-{count}"),
+            Self::Copies(count) => format!("copies-{count}"),
+            Self::With(operands, rounded) => {
+                let mut name = String::from("all");
+                for (on, suffix) in [(rounded, "-bf16"), (operands.direct, "-direct"), (operands.short, "-short"), (operands.blocks, "-blocks")] {
+                    name += if on { suffix } else { "" };
+                }
+                name + operands.decode.suffix()
+            }
             Self::Tiles => "read-tiles".into(),
             Self::Share(choice, parts) => format!("{}-share-{parts}", Self::Own(choice).name()),
             Self::ReadShare(parts) => format!("read-share-{parts}"),
@@ -100,6 +153,9 @@ impl Arm {
                     name += if on { suffix } else { "" };
                 }
                 name += ["", "-whole", "-ahead", "-held"][choice.ahead as usize];
+                name += if choice.short { "-short" } else { "" };
+                name += if choice.blocks { "-blocks" } else { "" };
+                name += choice.decode.suffix();
                 name
             }
         }
@@ -112,6 +168,8 @@ struct Bench<'a> {
     /// The order of the file, for the formats that a kernel can read so.
     file: Option<Weights>,
     kernels: HashMap<(Choice, Format, usize), Kernel>,
+    cycle: Vec<Choice>,
+    copies: Vec<Kernel>,
     read: Pipeline,
     read_tiles: Pipeline,
     rows: View,
@@ -121,9 +179,22 @@ struct Bench<'a> {
     narrow: View,
     scrubbed: usize,
     all: Vec<Matrix<'a>>,
+    splash: Option<Splash>,
+    /// By shape, rows and whether each product waits.
+    stored: HashMap<(Shape, usize, bool), Choice>,
 }
 
 impl Bench<'_> {
+    /// Whether a product writes to the place of the head.
+    fn wide(&self, at: usize) -> bool {
+        self.all[at].shape.outputs * MOST_ROWS * 4 > ROW_BYTES
+    }
+
+    /// Where a command with this one matrix writes.
+    fn result(&self, at: usize) -> View {
+        if self.wide(at) { self.head.clone() } else { self.output.view(0, ROW_BYTES).expect("the output has every place") }
+    }
+
     fn compile(&mut self, shapes: &[(Shape, Choice, usize)]) -> io::Result<()> {
         let missing: BTreeMap<_, _> = shapes.iter()
             .filter(|(shape, choice, rows)| !self.kernels.contains_key(&(*choice, shape.format, *rows)))
@@ -161,9 +232,16 @@ impl Bench<'_> {
                 command.barrier();
             }
             let place = self.output.view(index % PLACES * ROW_BYTES, ROW_BYTES)?;
+            let whole = Shape::of(tensor);
+            let output = if self.wide(at) { &self.head } else { &place };
             let choice = match arm {
+                Arm::Splash => {
+                    let splash = self.splash.as_ref().expect("the mode loads Splash's kernels");
+                    splash.encode(&mut command, tensor, &self.rounded, output, index % PLACES, rows)?;
+                    continue;
+                }
                 Arm::Read => {
-                    let count = tensor.bytes as usize / 16;
+                    let count = shape.bytes() / 16;
                     command.dispatch(&self.read, &[self.arranged.view(tensor)?, &place], &[count as u32], (count * 16).div_ceil(READ_BYTES));
                     continue;
                 }
@@ -193,17 +271,25 @@ impl Bench<'_> {
                     self.kernels[&(choice, format, rows)].encode(&mut command, shape, &matrix, input, output, None, rows);
                     continue;
                 }
-                Arm::Best | Arm::Again => Choice::new(shape, rows),
+                Arm::Best | Arm::Again => Choice::new(whole, rows),
                 Arm::Last(choice) if index + 1 == set.len() => choice,
-                Arm::Last(_) => Choice::new(shape, rows),
+                Arm::Last(_) => Choice::new(whole, rows),
+                Arm::Stored | Arm::Picked => self.stored[&(whole, rows, chain)],
+                Arm::With(operands, rounded) => with(whole, rows, operands, rounded),
+                Arm::Rounded => Choice::over_bf16(whole, rows),
+                Arm::Few => switches::few(whole, rows),
+                Arm::Turns(first, second) => if index % 2 == 0 { first } else { second },
+                Arm::Cycle(count) => self.cycle[index % count],
+                Arm::Copies(count) => self.copies[index % count].choice(),
                 Arm::Own(choice) => choice,
             };
-            let kernel = &self.kernels[&(choice, shape.format, rows)];
+            // The module compiles for classes of rows. The others are compiled for these.
+            let class = if matches!(arm, Arm::Own(_) | Arm::Picked) { rows } else { row_class(rows) };
+            let kernel = if let Arm::Copies(count) = arm { &self.copies[index % count] } else { &self.kernels[&(choice, shape.format, class)] };
             let weights = if choice.tiles { &self.arranged } else { self.file.as_ref().expect("the mode loads both orders") };
             let view = if choice.rounded { &self.rounded } else { &self.rows };
-            let output = if shape.outputs * 16 * 4 > ROW_BYTES { &self.head } else { &place };
             kernel.encode(
-                &mut command, shape, weights.view(tensor)?, Rows { view, stride: shape.inputs },
+                &mut command, shape, &weights.view(tensor)?.part(0, shape.bytes())?, Rows { view, stride: shape.inputs },
                 Rows { view: output, stride: shape.outputs }, None, rows,
             );
         }
@@ -236,7 +322,7 @@ impl Bench<'_> {
     }
 
     fn bytes(&self, set: &[usize]) -> f64 {
-        set.iter().map(|&at| self.all[at].tensor.bytes as f64).sum()
+        set.iter().map(|&at| self.all[at].shape.bytes() as f64).sum()
     }
 }
 
@@ -259,7 +345,7 @@ fn choices(shape: Shape) -> Vec<Choice> {
                 (true, false, false, true), (true, true, false, true), (true, true, true, true), (true, false, false, false),
             ] {
                 for ahead in [0, 1, 2, 3] {
-                    let choice = Choice { tiles, matrix, simds, parts, spread, rounded, direct, ahead };
+                    let choice = Choice { tiles, matrix, simds, parts, spread, rounded, direct, ahead, ..Choice::lanes(simds, parts) };
                     if choice.valid(shape) && !(spread && parts == 1) && (ahead == 0 || !rounded) {
                         all.push(choice);
                     }
@@ -268,6 +354,12 @@ fn choices(shape: Shape) -> Vec<Choice> {
         }
     }
     all
+}
+
+/// The choice of the module with other operands.
+fn with(shape: Shape, rows: usize, operands: Operands, rounded: bool) -> Choice {
+    let choice = if rounded { Choice::over_bf16(shape, rows) } else { Choice::new(shape, rows) };
+    choice.with(operands, shape, rows)
 }
 
 /// The largest matrix of whole tiles in the bytes of another.
@@ -293,13 +385,15 @@ fn print(name: &str, bytes: f64, rows: usize, chain: bool, arms: &[Arm], times: 
 pub fn main() -> Result<(), Box<dyn Error>> {
     let arguments: Vec<_> = std::env::args().skip(1).collect();
     let (path, mode, rounds, only) = match arguments.as_slice() {
+        [path, mode, library] if mode == "paired" => (path, mode.as_str(), None, library.as_str()),
+        [path, mode, library, rounds] if mode == "paired" => (path, mode.as_str(), Some(rounds.parse::<usize>()?), library.as_str()),
         [path, mode] => (path, mode.as_str(), None, ""),
         [path, mode, rounds] => (path, mode.as_str(), Some(rounds.parse::<usize>()?), ""),
         [path, mode, rounds, only] => (path, mode.as_str(), Some(rounds.parse::<usize>()?), only.as_str()),
-        _ => return Err("Pass the first file of the model, a mode and optionally the rounds and the start of the names of the matrices. Modes: screen, chain, time, head, head-after".into()),
+        _ => return Err("Pass the first file of the model, a mode and optionally the rounds and the start of the names of the matrices. Modes: screen, chain, time, head, head-after, decode, between, mantissa, switches, and paired with the path of Splash's library before the rounds".into()),
     };
-    if !matches!(mode, "screen" | "chain" | "time" | "head" | "head-after") || rounds == Some(0) {
-        return Err("The modes are screen, chain, time, head and head-after, with at least one round".into());
+    if !matches!(mode, "screen" | "chain" | "time" | "head" | "head-after" | "decode" | "between" | "mantissa" | "switches" | "paired") || rounds == Some(0) {
+        return Err("The modes are screen, chain, time, head, head-after, decode, between, mantissa, switches and paired, with at least one round".into());
     }
     let directory = gguf::open(Path::new(path))?;
     let model = qwen4::bind(&directory)?;
@@ -309,6 +403,8 @@ pub fn main() -> Result<(), Box<dyn Error>> {
     }
     let tensors = matrices(&model.trunk);
     let arranged = Weights::load(&device, &files, &layout)?;
+    // Splash's order comes from the order of the file, so before LWIE's.
+    let splash = if mode == "paired" { Some(Splash::new(&device, only, &arranged, &tensors, model.trunk.output)?) } else { None };
     let start = Instant::now();
     // SAFETY: nothing else uses the weights yet.
     unsafe { prepare(&arranged, &tensors)? };
@@ -317,11 +413,15 @@ pub fn main() -> Result<(), Box<dyn Error>> {
 
     // Rows without order, so no value repeats. BF16 takes the high half of each.
     let mut state = 1_u64;
-    let values: Vec<f32> = (0..MOST_ROWS * 8192).map(|_| {
+    let mut values: Vec<f32> = (0..MOST_ROWS * 8192).map(|_| {
         state = state.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
         (state >> 40) as f32 / (1 << 23) as f32 - 1.0
     }).collect();
     let halves: Vec<u16> = values.iter().map(|value| (value.to_bits() >> 16) as u16).collect();
+    if mode == "paired" {
+        // Both engines multiply the same rows.
+        values = halves.iter().map(|&half| f32::from_bits(u32::from(half) << 16)).collect();
+    }
     let head = Shape::of(model.trunk.output);
     let mut bench = Bench {
         read: device.library(READ, &[])?.pipeline("read_span", 256)?,
@@ -333,9 +433,12 @@ pub fn main() -> Result<(), Box<dyn Error>> {
         // Two rows of eight times the outputs of the head are as many bytes.
         narrow: device.buffer(MOST_ROWS * head.outputs * 4)?.whole(),
         kernels: HashMap::new(),
+        cycle: Vec::new(),
+        copies: Vec::new(),
         scrubbed: 0,
         all: tensors.iter().map(|tensor| Matrix { tensor, shape: Shape::of(tensor) }).collect(),
-        device, arranged, file,
+        stored: HashMap::new(),
+        device, arranged, file, splash,
     };
 
     // Matrices of one shape are one family.
@@ -353,7 +456,25 @@ pub fn main() -> Result<(), Box<dyn Error>> {
         .filter(|(_, matrix)| !matches!(matrix.shape.format, Format::F32 | Format::BF16) && matrix.tensor.name.starts_with("blk."))
         .map(|(at, _)| at).collect();
     println!("matrices\trows\torder\tarm\tms\tleast\tmost\tagainst_first\tleast\tmost\tgb_per_s");
-    if matches!(mode, "screen" | "chain") {
+    if matches!(mode, "paired" | "decode" | "between" | "mantissa" | "switches") {
+        let mut families: Vec<Family> = families.into_iter().map(|(shape, set)| (name(shape), shape, set)).collect();
+        // First those whose time grows most with the rows of a pass.
+        // Then the most bytes.
+        families.sort_by_key(|(_, shape, set)| (RISING.iter().position(|rising| rising == shape).unwrap_or(RISING.len()), Reverse(set.len() * shape.bytes())));
+        if mode != "paired" {
+            families.retain(|(name, _, _)| name.starts_with(only));
+            let run = match mode {
+                "decode" => decoding::run,
+                "between" => between::run,
+                "mantissa" => mantissa::run,
+                _ => switches::run,
+            };
+            run(&mut bench, families, projections, rounds.unwrap_or(12))?;
+            println!("# footprint {}", footprint()?);
+            return Ok(());
+        }
+        paired::run(&mut bench, &model.trunk, families, projections, rounds.unwrap_or(12))?;
+    } else if matches!(mode, "screen" | "chain") {
         // In a chain only the choices over rows of f32, which the module can take.
         let chain = mode == "chain";
         for (shape, set) in families.iter().filter(|(shape, _)| name(*shape).starts_with(only)) {
@@ -364,12 +485,12 @@ pub fn main() -> Result<(), Box<dyn Error>> {
             let start = Instant::now();
             let wanted: Vec<_> = PASSES.iter()
                 .flat_map(|&rows| choices.iter().map(move |&choice| (*shape, choice, rows)).chain([(*shape, Choice::new(*shape, rows), rows)]))
-                .filter(|(_, choice, rows)| choice.fits(*rows))
+                .filter(|(shape, choice, rows)| choice.fits(*shape, *rows))
                 .collect();
             bench.compile(&wanted)?;
             println!("# {} compiled in {:.1} s", name(*shape), start.elapsed().as_secs_f64());
             for rows in PASSES {
-                let arms: Vec<_> = [Arm::Best, Arm::Again, Arm::Read].into_iter().chain(choices.iter().copied().filter(|choice| choice.fits(rows)).map(Arm::Own)).collect();
+                let arms: Vec<_> = [Arm::Best, Arm::Again, Arm::Read].into_iter().chain(choices.iter().copied().filter(|choice| choice.fits(*shape, rows)).map(Arm::Own)).collect();
                 let times = bench.rounds(set, &arms, rows, chain, rounds.unwrap_or(if chain { 4 } else { 2 }))?;
                 print(&name(*shape), bench.bytes(set), rows, chain, &arms, times);
             }
@@ -403,7 +524,7 @@ pub fn main() -> Result<(), Box<dyn Error>> {
             let own = [(4, 4, false), (8, 8, true), (8, 16, true)]
                 .into_iter()
                 .flat_map(|(simds, parts, spread)| [0, 2].map(|ahead| Choice { ahead, ..lanes(simds, parts, spread) }))
-                .filter(|choice| choice.fits(rows));
+                .filter(|choice| choice.fits(head, rows));
             for choice in own {
                 bench.compile(&[(head, choice, rows)])?;
                 arms.push(Arm::Own(choice));

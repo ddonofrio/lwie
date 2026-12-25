@@ -11,7 +11,7 @@ use crate::attention::{
     self, Cache, ATTENDED, BLOCKS as ATTENTION_BLOCKS, INDEX_QUERY_WIDTH, INDEX_WIDTH, KEY_WIDTH, OUTPUT_WIDTH, QUERY_WIDTH,
 };
 use crate::decode::Format;
-use crate::dense_product::{self, Choice, Rows, MOST_ROWS};
+use crate::dense_product::{self, Choice, Decode, Rows, MOST_ROWS};
 use crate::embedding::ROW_BYTES;
 use crate::expert_step::{pairs, Matrices};
 use crate::expert_store::{self, Placed, Slots, CHUNK, SLOTS_SOURCE, STAGE_BYTES};
@@ -127,7 +127,7 @@ impl Products {
     }
 
     fn library(device: &Device, sets: usize, (format, tiles, simds, stored): Key) -> io::Result<Library> {
-        let choice = Choice { tiles, matrix: true, simds, parts: 1, spread: false, rounded: true, direct: false, ahead: 0 };
+        let choice = Choice { tiles, matrix: true, simds, parts: 1, spread: false, rounded: true, direct: false, ahead: 0, short: false, blocks: false, decode: Decode::Centred };
         let mut macros = choice.macros(format, MOST_ROWS, false).to_vec();
         macros.extend([("SETS", sets as i64), ("RESULT", stored as i64)]);
         device.library(&format!("{}\n{}", dense_product::SOURCE, prompt::PRODUCT_SOURCE), &macros)
@@ -1583,7 +1583,7 @@ impl Pass<'_> {
             let hidden = scratch.exact.part(first * ROW * FLOAT, count * ROW * FLOAT)?;
             let mut command = self.device.command()?;
             let input = Rows { view: &hidden, stride: ROW };
-            self.own.head.encode_scores(&mut command, &self.own.products, &self.own.head_matrix, input, count);
+            self.own.head.encode_scores(&mut command, &self.own.exact.head, &self.own.head_matrix, input, count);
             command.commit().wait()?;
             for row in 0..count {
                 // SAFETY: the commands have ended.

@@ -56,13 +56,12 @@ mod device {
     use lwie_qwen4_metal::metal::{Device, HARDWARE};
     use lwie_qwen4_metal::memory::{extent_bytes, Parts, EXPERT_BYTES};
     use lwie_qwen4_metal::output::best_of;
-    use lwie_qwen4_metal::stream_mix::{Norm, StreamMixes};
+    use lwie_qwen4_metal::dense_product::Choice;
+    use lwie_qwen4_metal::stream_mix::{Half, Norm, StreamMixes};
 
     const WIDTH: usize = 2048;
     /// What the choice of blocks holds before a text is long, from its part of the plan.
     const CHOICE_LISTS: u64 = 66_560;
-    /// The most tokens of the text that may have a swap of two experts. The Linux emulation has 2.
-    const SWAPS: usize = 3;
 
     fn engine(device: &Device, small: &Small, experts: Options) -> Engine {
         small::engine(device, small, Settings { experts, ..Settings::default() })
@@ -129,7 +128,7 @@ mod device {
         let expected = Expected::new(small.reference(), &TEXT, &CAPTURES);
         let agrees = |read: &Read| {
             let Rows { captures, hidden, scores, .. } = &read.rows;
-            expected.agrees(Found { experts: &read.experts, captures, hidden, scores }, SWAPS)
+            expected.agrees(Found { experts: &read.experts, captures, hidden, scores })
         };
         let device = Device::open().unwrap();
         the_plan_has_room_for_the_buffers(&device, &small);
@@ -211,13 +210,16 @@ mod device {
     /// The mixes that norm first can add the outputs of a block. Their kernels round in
     /// another way than the others, so they are compared with each other.
     fn a_plain_row_changes_no_bit(engine: &mut Engine, agrees: &impl Fn(&Read) -> bool) {
-        let mixes = StreamMixes::with(engine.device(), |half, _, _| half.in_registers(), |_| Norm::Before).unwrap();
-        let usual = engine.replace_mixes(mixes);
+        let mixes = [false, true].map(|rounded| {
+            let choose = |half: Half, _, _| Choice { rounded: rounded && half == Half::Up, ..half.in_registers() };
+            StreamMixes::with(engine.device(), choose, |_| Norm::Before).unwrap()
+        });
+        let usual = engine.replace_mixes(mixes).unwrap();
         let [none, mixers, all] = [Plain::None, Plain::Mixers, Plain::All].map(|plain| {
             engine.form = Form { plain, ..Form::default() };
             read_noting(engine, &TEXT)
         });
-        engine.replace_mixes(usual);
+        engine.replace_mixes(usual).unwrap();
         assert!(agrees(&none));
         assert!(mixers.rows == none.rows && all.rows == none.rows, "a plain row changes the result");
     }

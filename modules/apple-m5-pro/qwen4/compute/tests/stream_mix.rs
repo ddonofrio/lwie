@@ -56,8 +56,8 @@ fn a_group_shares_no_more_than_32_kib() {
 mod device {
     use super::{DOWN, UP};
     use lwie_qwen4_metal::check::Report;
-    use lwie_qwen4_metal::decode::Format;
-    use lwie_qwen4_metal::dense_product::{arrange::arrange, Choice, Rows, Shape};
+    use lwie_qwen4_metal::decode::{to_bf16, Format};
+    use lwie_qwen4_metal::dense_product::{arrange::arrange, Choice, Rows, Shape, Sizes};
     use lwie_qwen4_metal::metal::{Device, HARDWARE};
     use lwie_qwen4_metal::stream_mix::{Half, MixWeights, Norm, Scratch, StreamMixes};
 
@@ -190,6 +190,33 @@ mod device {
         }
         let report = run(&StreamMixes::with(&device, |half, _, _| half.in_registers(), |_| Norm::Before).unwrap(), false, &device, &[1], false);
         assert!(!report.passed(), "{report}");
+    }
+
+    #[test]
+    fn rows_stored_in_bf16_are_the_rounded_rows() {
+        let device = Device::open().unwrap();
+        let [exact, stored] = [StreamMixes::new(&device).unwrap(), StreamMixes::into_bf16(&device, Sizes::default()).unwrap()];
+        let ((down, _), (up, _)) = (matrix(DOWN), matrix(UP));
+        let held = |values: &[f32]| device.buffer_of(values).unwrap().whole();
+        let mix = MixWeights {
+            norm: held(&values(3, 8192)), down: device.buffer_of(&down).unwrap().whole(), down_shape: DOWN,
+            up: device.buffer_of(&up).unwrap().whole(), up_shape: UP,
+        };
+        let streams = held(&values(5, 16 * 8192));
+        for rows in [1, 2, 3, 8, 16] {
+            let run = |kernels: &StreamMixes| {
+                let (scratch, output) = (Scratch::new(&device).unwrap(), device.buffer(rows * 2048 * 4).unwrap().whole());
+                let mut command = device.command().unwrap();
+                kernels.encode_down(&mut command, &mix, &streams, None, &scratch, rows);
+                command.barrier();
+                kernels.encode_up(&mut command, &mix, &streams, &scratch, Rows { view: &output, stride: 2048 }, rows);
+                command.commit().wait().unwrap();
+                output
+            };
+            // SAFETY: the commands have ended.
+            let (exact, stored): (Vec<f32>, Vec<u16>) = unsafe { (run(&exact).read(0, rows * 2048), run(&stored).read(0, rows * 2048)) };
+            assert!(exact.into_iter().map(to_bf16).eq(stored), "{rows} rows");
+        }
     }
 
     #[test]

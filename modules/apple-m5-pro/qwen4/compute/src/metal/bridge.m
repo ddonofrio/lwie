@@ -158,15 +158,35 @@ const void *lwie_qwen4_library(const void *device, const uint8_t *source, size_t
     }
 }
 
-const void *lwie_qwen4_pipeline(const void *device, const void *library, const uint8_t *name, size_t length,
-                                size_t threads, char *error, size_t capacity) {
+const void *lwie_qwen4_compiled_library(const void *device, const uint8_t *path, size_t length, char *error,
+                                       size_t capacity) {
     @autoreleasepool {
-        id<MTLFunction> function = [(__bridge id<MTLLibrary>)library newFunctionWithName:string(name, length)];
+        NSError *failure = nil;
+        NSURL *file = [NSURL fileURLWithPath:string(path, length)];
+        id<MTLLibrary> library = [(__bridge id<MTLDevice>)device newLibraryWithURL:file error:&failure];
+        if (!library) write_text(error, capacity, failure.localizedDescription);
+        return (__bridge_retained const void *)library;
+    }
+}
+
+const void *lwie_qwen4_pipeline(const void *device, const void *raw_library, const uint8_t *name, size_t length,
+                                size_t threads, char *error, size_t capacity, const uint32_t *constants,
+                                size_t count) {
+    @autoreleasepool {
+        id<MTLLibrary> library = (__bridge id<MTLLibrary>)raw_library;
+        NSError *failure = nil;
+        id<MTLFunction> function;
+        if (count) {
+            MTLFunctionConstantValues *values = [MTLFunctionConstantValues new];
+            [values setConstantValues:constants type:MTLDataTypeUInt withRange:NSMakeRange(0, count)];
+            function = [library newFunctionWithName:string(name, length) constantValues:values error:&failure];
+        } else {
+            function = [library newFunctionWithName:string(name, length)];
+        }
         if (!function) {
-            write_text(error, capacity, @"the source has no kernel of this name");
+            write_text(error, capacity, failure ? failure.localizedDescription : @"the source has no kernel of this name");
             return NULL;
         }
-        NSError *failure = nil;
         id<MTLComputePipelineState> pipeline =
             [(__bridge id<MTLDevice>)device newComputePipelineStateWithFunction:function error:&failure];
         if (!pipeline) {
@@ -195,9 +215,10 @@ bool lwie_qwen4_begin(const void *queue, const void **command, const void **enco
     }
 }
 
-// The number of groups comes from `groups`, or without a buffer there is its offset.
+// The number of groups comes from `groups`. Without a buffer there it is `lines` times
+// the offset.
 void lwie_qwen4_dispatch(const void *raw_encoder, const void *pipeline, const Binding *bindings, size_t count,
-                         const uint8_t *constants, size_t length, Binding groups, size_t threads) {
+                         const uint8_t *constants, size_t length, Binding groups, size_t threads, size_t lines) {
     id<MTLComputeCommandEncoder> encoder = (__bridge id<MTLComputeCommandEncoder>)raw_encoder;
     [encoder setComputePipelineState:(__bridge id<MTLComputePipelineState>)pipeline];
     for (size_t i = 0; i < count; ++i) {
@@ -210,7 +231,7 @@ void lwie_qwen4_dispatch(const void *raw_encoder, const void *pipeline, const Bi
                                    indirectBufferOffset:groups.offset
                                   threadsPerThreadgroup:size];
     } else {
-        [encoder dispatchThreadgroups:MTLSizeMake(groups.offset, 1, 1) threadsPerThreadgroup:size];
+        [encoder dispatchThreadgroups:MTLSizeMake(groups.offset, lines, 1) threadsPerThreadgroup:size];
     }
 }
 

@@ -96,7 +96,7 @@ impl Beside<'_> {
     /// Adds the commit of the running pass, whose kept rows come later. `later` has
     /// the words of `Engine::keep_words` when the command comes to it.
     pub fn keep_later(&self, command: &mut Command, later: &View) {
-        self.kernels.attention.keep_later(command, &self.session.cache, self.session.tokens, later);
+        self.kernels.exact.attention.keep_later(command, &self.session.cache, self.session.tokens, later);
     }
 
     /// The words that keep nothing.
@@ -200,7 +200,7 @@ impl Engine {
         // for the text: the state gets the kept rows that waited, as with any tree,
         // and the rest stays in places that a later pass writes over.
         let step = session.tape.clone().pass_within(&tree.parents, rows);
-        let parts = kernels.attention.parts(&tree.attended);
+        let parts = kernels.exact.attention.parts(&tree.attended);
         let closed = Ahead::tables(&tree, &step, parts);
         let arrived = AtomicBool::new(false);
         // SAFETY: the chain before has ended.
@@ -271,6 +271,7 @@ impl Engine {
             }
         };
         let Waiting { chain, rows: count, parts, ring } = pass;
+        self.head_rounded = self.rounds_head(count);
 
         session.broken = true;
         let Self { settings, experts, store, rows, kernels, .. } = self;

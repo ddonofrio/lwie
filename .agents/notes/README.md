@@ -135,3 +135,4 @@ Add the note and its index entry with the change. Preserve previous decisions an
 - [Serve Qwen4 through the SDK and HTTP: tokenizer, prompt, delivery, profile and the connection to the engine](2026-12-24-qwen4-serving.md)
 - [Let the Qwen4 draft guess from a short list of tokens](2026-12-24-qwen4-draft-list.md)
 - [Write faster forms of the Qwen4 draft's attention and products](2026-12-25-qwen4-draft-forms.md)
+- [Read the rows of Qwen4's dense products in BF16](2026-12-24-qwen4-bf16-rows.md)

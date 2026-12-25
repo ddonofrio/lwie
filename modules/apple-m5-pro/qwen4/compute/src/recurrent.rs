@@ -305,14 +305,24 @@ mod device {
 
         /// With `simd_groups` in each group, 4 or 8, and kernels for these numbers of rows.
         pub fn compile(device: &Device, simd_groups: usize, sizes: Sizes) -> io::Result<Self> {
+            Self::storing(device, simd_groups, sizes, false)
+        }
+
+        /// As the engine's, with the output rows stored in BF16.
+        pub fn into_bf16(device: &Device, sizes: Sizes) -> io::Result<Self> {
+            Self::storing(device, 8, sizes, true)
+        }
+
+        fn storing(device: &Device, simd_groups: usize, sizes: Sizes, rounded: bool) -> io::Result<Self> {
             compiled(sizes).iter().map(|&rows| {
-                let macros = [("ROWS", rows as i64), ("SIMD_GROUPS", simd_groups as i64)];
+                let macros = [("ROWS", rows as i64), ("SIMD_GROUPS", simd_groups as i64), ("ROUNDED", rounded.into())];
                 Ok((rows, device.safe_library(super::SOURCE, &macros)?.pipeline("lwie_recurrent_step", 32 * simd_groups)?))
             }).collect::<io::Result<_>>().map(Self)
         }
 
         /// Runs `step` in the recurrent block `index` of `memory`. `projected` and
-        /// `gates` hold one row for each row of the step, and so does `output`.
+        /// `gates` hold one row for each row of the step, and so does `output`,
+        /// with room for f32 in either form.
         #[allow(clippy::too_many_arguments)]
         pub fn encode(
             &self, command: &mut Command, step: &Step, memory: &Memory, index: usize, weights: &Weights,
