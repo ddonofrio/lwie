@@ -1722,6 +1722,9 @@ mod tests {
         for staged in [Staged::new(48), Staged { batch: 32, ..Staged::new(32) }] {
             MixProducts::staged(&device, Format::Q8_0, staged).unwrap();
         }
+        for layout in [4, 0] {
+            PromptExperts::library(&device, prompt::ExpertForm::BEST, layout).unwrap();
+        }
         for form in StateForm::ALL {
             PromptState::library(&device, form).unwrap();
         }
