@@ -65,6 +65,7 @@ const CHECKS: &[(&str, Build)] = &[
     ("mixes-once", |setup| stream_mix::check(setup, stream_mix::Kind::Once)),
     ("mixes-given", |setup| stream_mix::check(setup, stream_mix::Kind::Given)),
     ("mixes-before", |setup| stream_mix::check(setup, stream_mix::Kind::Before)),
+    ("mixes-split", |setup| stream_mix::check(setup, stream_mix::Kind::Split)),
     // Kernels that expect normed streams. This check has to fail.
     ("mixes-unnormed", |setup| stream_mix::check(setup, stream_mix::Kind::Unnormed)),
     ("output", |setup| output::check(setup, output::Kind::Best)),
