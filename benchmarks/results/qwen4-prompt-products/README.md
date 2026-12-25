@@ -19,7 +19,11 @@ Milliseconds of the prompt, over the text of [the first report](../qwen4-prompt/
 
 **The default, `Selection::ByMatrix`**, ran later at `cffdf352`: 1,700 ms against 1,894 for `staged-48-2-subnormal` at 4,000 tokens, two visits, 10.2% less. Both arms were about 40 ms slower than above, so compare only within a session.
 
-**Fidelity passes** by the prompt route with that default, over texts of about 1,000 tokens: 95.34% of first choices (mark 94.51%) and 96.12% of odds (mark 95.07%), the same as with the form before.
+At `dba6e365` the default and one form for all matrices were level: 1,703 and 1,698 ms to the first token at 4,000 tokens, four visits, and 14,385 and 14,392 at 32,000, two visits.
+
+**The products keep every bit.** The default, `staged-48-2-subnormal` and `sets-4` write the same rows and scores, byte for byte, over the texts of the fidelity gate.
+
+**Fidelity passes** by the prompt route with that default, over texts of about 1,000 tokens: 95.34% of first choices (mark 94.51%) and 96.12% of odds (mark 95.07%), as with the form before.
 
 Other forms at 4,000 tokens, two visits, at `dc53fe68`:
 
@@ -69,3 +73,24 @@ What each change takes off the products of nine blocks, BF16 matrices included:
 
 - **Outputs in BF16, as Splash stores them**, take 73.8 in place of 75.8 ms or less, so the present FP32 outputs cost at most 3% of the products.
 - `chunk.tsv` has every form over the nine blocks.
+
+## Router
+
+The same idea as in "held", for the scores of the experts. `router_two` writes the weights into the operands once for two sets of 16 rows, and is the default. `router_staged` keeps them in threadgroup memory for 48 rows of a buffer. First token in milliseconds at `d35da97d`, with the staged mixes, medians. The differences are medians of the pairs of a visit.
+
+| Tokens | Visits | Weights written for each set | `router_two` | `router_staged` |
+| ---: | ---: | ---: | ---: | ---: |
+| 65 | 3 | 246 (+22) | 227 | **223** (-5) |
+| 129 | 3 | 303 (+17) | 284 | **275** (-10) |
+| 257 | 3 | 359 (+22) | 338 | **333** (-5) |
+| 513 | 3 | 312 (-1) | 313 | 315 (0) |
+| 1,025 | 3 | 441 (+15) | **424** | 437 (+12) |
+| 4,000 | 4 | 1,656 (+49) | **1,622** | 1,652 (+53) |
+| 32,000 | 2 | 14,050 (+169) | **13,881** | 14,281 (+400) |
+
+- **`router_two` gains in every visit** at every length but 513 tokens, where it is level. Two equal arms differ by up to 2 ms. The first visit at 32,000 became faster from run to run, so the size of that gain is uncertain.
+- **The stage of the router takes 55 ms at 4,000 tokens**, before 98. `router_staged` takes 86.
+- **Fidelity passes** with 95.46% of first choices and 96.28% of odds. None of 4,992 rows has other experts than sums in f64, with any of the three. The unit test gives all of them a mean error of 9.3e-9 of the sum of sizes and a largest one of 1.9e-7.
+- **Without the form, one first token differs**, at 129 tokens. Rounding decides between two close choices there.
+- **Threadgroups of 32 experts, not 256, gained nothing**, so that form left the code. Commit `3894a133` has it.
+- Peak footprint 19.0 GB, swap flat.

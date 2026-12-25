@@ -151,3 +151,4 @@ Add the note and its index entry with the change. Preserve previous decisions an
 - [Attend from tiles of rows in a Qwen4 prompt, without stored scores](2026-12-25-qwen4-prompt-attention.md)
 - [Read Qwen4 prompts with faster kernels](2026-12-25-qwen4-prompt-forms.md)
 - [Shorten the choice of blocks in long Qwen4 texts](2026-12-25-qwen4-shorter-choice.md)
+- [Keep the weights of a prompt's router in the matrix units](2026-12-25-qwen4-prompt-router-operands.md)
