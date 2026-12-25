@@ -140,7 +140,7 @@ GPU milliseconds of the projections, medians of 12 rounds of one run ([QWEN4-51]
 | 8 | chain | 8.83 | **7.76** | 6.91 | 5.85 |
 | 16 | chain | 9.98 | **8.28** | 7.25 | 5.84 |
 
-The engine takes the bold ones. Whole passes over f32 and BF16 rows, trees without a draft, take 14.72 and 14.44 ms at 2 rows, 17.27 and 16.19 at 3, 18.34 and 17.27 at 4, 22.26 and 20.56 at 8, and 28.45 and 26.23 at 16. The fidelity against Splash with the kernels before `slim` was 95.63% of first choices at 8 rows, and 95.65% over f32. With `slim` it has not run yet.
+The engine takes the bold ones. Whole passes over f32 and BF16 rows, trees without a draft, take 14.72 and 14.44 ms at 2 rows, 17.27 and 16.19 at 3, 18.34 and 17.27 at 4, 22.26 and 20.56 at 8, and 28.45 and 26.23 at 16. The fidelity against Splash is 96.17%, 95.75%, 95.46% and 95.85% of first choices at 1, 2, 4 and 8 rows, over the mark of 94.51%.
 
 | Rows | Written by | Read by | In BF16 |
 | --- | --- | --- | --- |

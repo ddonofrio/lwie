@@ -113,7 +113,19 @@ So only the in-projection and the order concern the products of the engine. Spla
 | 8 | 22.264 | 20.562 | -1.75 |
 | 16 | 28.448 | 26.229 | -2.25 |
 
-The process peaked at 18.79 GB with 9,349 expert slots. The fidelity with these kernels has not run yet.
+The process peaked at 18.79 GB with 9,349 expert slots. 
+
+**The fidelity with these kernels passes at every size** (the joined engine at 2480f4b1, with the kernels of 78ba216a, 4,096 positions a size, against Splash):
+
+| Rows | First choices | Odds | First choices shared with one row |
+| ---: | ---: | ---: | ---: |
+| 1 | 96.17% | 96.18% | |
+| 2 | 95.75% | 96.08% | 96.61% |
+| 4 | 95.46% | 96.15% | 96.02% |
+| 8 | 95.85% | 96.06% | 96.36% |
+| Mark | 94.51% | 95.07% | |
+
+One row and 8 rows shared 96.48% before this work.
 
 ### The kernels that write the rows
 
@@ -291,6 +303,5 @@ One idea is not built: another order of the header of Q5_K in the arranged matri
 
 ## Next step
 
-1. The fidelity against Splash with the short kernels.
-2. The same form for the two halves of the mixes (issue 80's thread).
-3. Libraries compiled for size, over a whole pass (issue 160).
+1. The same form for the two halves of the mixes (issue 80's thread).
+2. Libraries compiled for size, over a whole pass (issue 160).
