@@ -37,6 +37,11 @@
 //           file, and with 0 the threadgroups of gate and up convert it first, so
 //           that a row rounds as if its experts had been there. They go in turns
 //           if the staging memory does not hold all of a block
+//   ONE_DOWN 1 gives a chained kernel one copy of the product of down, for its own
+//           threadgroups and for those that gate and up leave work to. 0 has two
+#ifndef ONE_DOWN
+#define ONE_DOWN 0
+#endif
 #ifndef ROWS
 #define ROWS 16
 #endif
@@ -956,11 +961,12 @@ struct ChainedMemory {
 
 // A threadgroup of gate and up. The last one of a tile sets a mark for each part
 // of down, and computes those whose threadgroups have given up their wait.
+// With ONE_DOWN the caller computes them, and this tells whether there may be some.
 template <bool Missing>
-inline void chained_in(Chained at, Tile tile, uint part, device atomic_uint *state, constant half2 *pairs,
-                       threadgroup ChainedMemory &memory, threadgroup uint4 *copy) {
+inline bool chained_in(Chained at, Tile tile, uint part, device atomic_uint *state, constant half2 *pairs,
+                       threadgroup ChainedMemory &memory, threadgroup uint4 *copy, thread bool &found) {
     const uint thread_index = at.simd * 32 + at.lane;
-    bool found = true;
+    found = true;
     if (Missing) {
         const FromHost arrival = at.arrivals + (tile.slot & ~WAITING) * ARRIVAL_WORDS;
         found = arrives(arrival, at.step, *at.pass, thread_index, memory.found);
@@ -978,22 +984,25 @@ inline void chained_in(Chained at, Tile tile, uint part, device atomic_uint *sta
 #endif
         at.gate_up<Missing>(tile, part, memory.pairs, memory.exchange);
     }
-    if (!ends(*state, GATE_UP_GROUPS, thread_index, memory.before)) return;
+    if (!ends(*state, GATE_UP_GROUPS, thread_index, memory.before)) return false;
     if (thread_index < DOWN_GROUPS) {
         const uint mark = atomic_exchange_explicit(state + 1 + thread_index, READY, memory_order_relaxed);
         if (mark == LEFT) atomic_store_explicit(state + 1 + thread_index, 0u, memory_order_relaxed);
         memory.marks[thread_index] = mark;
     }
+#if !ONE_DOWN
     for (uint down = 0; down < DOWN_GROUPS; ++down) {
         threadgroup_barrier(mem_flags::mem_threadgroup);
         if (memory.marks[down] == LEFT) at.down<Missing>(tile, down, found, memory.down, memory.before);
     }
+#endif
+    return true;
 }
 
 // A threadgroup of down. It polls its mark a bounded number of times, and then
 // leaves its work to the threadgroup that ends gate and up.
 template <bool Missing>
-inline void chained_down(Chained at, Tile tile, uint part, device atomic_uint *state, threadgroup ChainedMemory &memory) {
+inline bool chained_down(Chained at, Tile tile, uint part, device atomic_uint *state, threadgroup ChainedMemory &memory) {
     const uint thread_index = at.simd * 32 + at.lane;
     device atomic_uint *own = state + 1 + part;
     if (thread_index == 0) {
@@ -1006,11 +1015,31 @@ inline void chained_down(Chained at, Tile tile, uint part, device atomic_uint *s
         memory.found = !Missing || !atomic_load_explicit(&at.step->stalled, memory_order_relaxed);
     }
     threadgroup_barrier(mem_flags::mem_threadgroup);
-    if (memory.marks[0] != READY) return;
+    if (memory.marks[0] != READY) return false;
     atomic_thread_fence(mem_flags::mem_device, memory_order_seq_cst, thread_scope_device);
     if (Missing) fence_with_host();
     threadgroup_barrier(mem_flags::mem_device);
+#if !ONE_DOWN
     at.down<Missing>(tile, part, memory.found, memory.down, memory.before);
+#endif
+    return true;
+}
+
+// A threadgroup of a chained tile: `begins` says whether its part is one of gate and up.
+template <bool Missing>
+inline void chained(Chained at, Tile tile, uint part, bool begins, device atomic_uint *state, constant half2 *pairs,
+                    threadgroup ChainedMemory &memory, threadgroup uint4 *copy) {
+    bool found = true;
+    const bool goes_on = begins ? chained_in<Missing>(at, tile, part, state, pairs, memory, copy, found)
+                                : chained_down<Missing>(at, tile, part, state, memory);
+#if ONE_DOWN
+    if (!goes_on) return;
+    if (!begins) found = memory.found;
+    for (uint down = begins ? 0 : part, end = begins ? DOWN_GROUPS : part + 1; down < end; ++down) {
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+        if (!begins || memory.marks[down] == LEFT) at.down<Missing>(tile, down, found, memory.down, memory.before);
+    }
+#endif
 }
 
 #define CHAINED_ARGUMENTS                                       \
@@ -1045,8 +1074,8 @@ kernel void lwie_expert_step_resident(CHAINED_ARGUMENTS) {
     const uint all_in = step->resident * CHAINED_IN;
     const uint index = group < all_in ? group / CHAINED_IN : (group - all_in) / CHAINED_DOWN;
     device atomic_uint *state = step->states + index * (1 + CHAINED_DOWN);
-    if (group < all_in) chained_in<false>(at, step->tile[index], group % CHAINED_IN, state, pairs, memory, nullptr);
-    else chained_down<false>(at, step->tile[index], (group - all_in) % CHAINED_DOWN, state, memory);
+    const uint part = group < all_in ? group % CHAINED_IN : (group - all_in) % CHAINED_DOWN;
+    chained<false>(at, step->tile[index], part, group < all_in, state, pairs, memory, nullptr);
 }
 
 // The missing experts, beside them. After the two products come the threadgroups
@@ -1088,8 +1117,7 @@ kernel void lwie_expert_step_missing(CHAINED_ARGUMENTS) {
     }
     const Tile tile = step->tile[step->resident + index];
     device atomic_uint *state = step->states + (step->resident + index) * (1 + CHAINED_DOWN);
-    if (begins) chained_in<true>(at, tile, part, state, pairs, memory, copy);
-    else chained_down<true>(at, tile, part, state, memory);
+    chained<true>(at, tile, part, begins, state, pairs, memory, copy);
 }
 #endif
 

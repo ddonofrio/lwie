@@ -6,13 +6,28 @@ use lwie_qwen4_metal::order::{changes, Order};
 use lwie_qwen4_metal::qwen4::LAYERS;
 use std::io;
 
-const SMALL: usize = 0;
+/// The other ways to compile the kernels. Those with one row serve no larger pass.
+const VARIANTS: [Variant; 5] = [
+    Variant { name: "small", small: true, macros: &[] },
+    Variant { name: "lean", small: false, macros: &[("LEAN", 1)] },
+    Variant { name: "lean, one down", small: false, macros: &[("LEAN", 1), ("ONE_DOWN", 1)] },
+    Variant { name: "lean, one row", small: false, macros: &[("LEAN", 1), ("MOST_TILE", 1)] },
+    Variant { name: "lean, one row, one down", small: false, macros: &[("LEAN", 1), ("MOST_TILE", 1), ("ONE_DOWN", 1)] },
+];
+
+/// The variants that a pass of `rows` rows can use.
+fn usable(rows: usize) -> impl Iterator<Item = usize> {
+    (0..VARIANTS.len()).filter(move |&index| rows == 1 || VARIANTS[index].macros.iter().all(|(name, _)| *name != "MOST_TILE"))
+}
 
 /// What the engine needs before it compiles its kernels.
 pub fn prepare(device: &Device, settings: &mut Settings) {
     settings.experts.scratches = 2 * LAYERS;
-    device.compile_variants(vec![Variant { name: "small", small: true, macros: &[] }]);
+    device.compile_variants(VARIANTS.to_vec());
 }
+
+/// Passes that compare the bits of a variant with the usual ones.
+const PASSES: usize = 16;
 
 struct Arm {
     name: &'static str,
@@ -20,12 +35,12 @@ struct Arm {
     variant: Option<usize>,
 }
 
-fn arms() -> Vec<Arm> {
+fn arms(rows: usize) -> Vec<Arm> {
     let whole = Replay::WHOLE;
     let arm = |name, order, apart, without_empty, variant| {
         Arm { name, replay: Replay { played: Played { order, apart, without_empty }, ..whole }, variant }
     };
-    vec![
+    let mut arms = vec![
         arm("as run", Order::AsRun, false, false, None),
         arm("again", Order::AsRun, false, false, None),
         arm("by kernel", Order::ByKernel, false, false, None),
@@ -33,18 +48,20 @@ fn arms() -> Vec<Arm> {
         arm("apart", Order::AsRun, true, false, None),
         arm("apart, by kernel", Order::ByKernel, true, false, None),
         arm("no empty", Order::AsRun, false, true, None),
-        arm("small", Order::AsRun, false, false, Some(SMALL)),
-        arm("small, by kernel", Order::ByKernel, false, false, Some(SMALL)),
-    ]
+        // Tells the price of the kernels alone from that of their changes.
+        arm("small, by kernel", Order::ByKernel, false, false, Some(0)),
+    ];
+    arms.extend(usable(rows).map(|index| arm(VARIANTS[index].name, Order::AsRun, false, false, Some(index))));
+    arms
 }
 
 /// Runs finished passes again. In every pass each arm runs once, from another first arm
 /// and in turn forward and backward, so that each is compared with `as run` of its pass.
 pub fn run(engine: &mut Engine, text: &Text) -> io::Result<()> {
-    let arms = arms();
     let mut tables = Vec::new();
     println!("rows\tarm\tdispatches\tbarriers\tchanges\tmedian\tless than as run\tmean less\tstandard error");
     for rows in [1, 4, 8] {
+        let arms = arms(rows);
         let (mut session, mut spare) = (engine.session()?, engine.session()?);
         read(engine, &mut session, &text.tokens[..text.from])?;
         let mut times = vec![Vec::with_capacity(text.passes); arms.len()];
@@ -94,25 +111,28 @@ pub fn run(engine: &mut Engine, text: &Text) -> io::Result<()> {
     Ok(())
 }
 
-/// Whether passes with the small kernels give the same rows and tokens.
+/// Whether passes with other kernels give the same rows and tokens.
 fn bits(engine: &mut Engine, text: &Text, rows: usize) -> io::Result<()> {
-    let mut found = Vec::new();
-    for variant in [None, Some(SMALL)] {
-        engine.device().use_variant(variant);
+    let mut usual = Vec::new();
+    for variant in [None].into_iter().chain(usable(rows).map(Some)) {
         let mut session = engine.session()?;
         read(engine, &mut session, &text.tokens[..text.from])?;
-        let mut own = Vec::with_capacity(text.passes);
-        for _ in 0..text.passes {
+        engine.device().use_variant(variant);
+        let mut own = Vec::with_capacity(PASSES);
+        for _ in 0..PASSES.min(text.passes) {
             let tree = pass(Kind::Tree, &text.tokens, &text.best, session.tokens() as usize, rows);
             let best = engine.verify(&mut session, &tree.tokens, &tree.parents)?.best;
             own.push((best, (0..rows).map(|row| engine.hidden_after(row)).collect::<Vec<_>>()));
             keep(engine, &mut session, &tree.kept)?;
         }
-        found.push(own);
+        engine.device().use_variant(None);
+        let Some(variant) = variant else {
+            usual = own;
+            continue;
+        };
+        let equal = usual.iter().zip(&own).filter(|(usual, own)| usual == own).count();
+        println!("# {rows} rows, {}: the same bits in {equal} of {} passes", VARIANTS[variant].name, own.len());
     }
-    engine.device().use_variant(None);
-    let equal = found[0].iter().zip(&found[1]).filter(|(usual, small)| usual == small).count();
-    println!("# {rows} rows: the small kernels give the same bits in {equal} of {} passes", text.passes);
     Ok(())
 }
 
@@ -127,7 +147,7 @@ fn kernels(device: &Device, rows: usize, ran: &[Kernel]) {
         table[index].1 += 1;
         table[index].2 += usize::from(kernel.empty);
     }
-    println!("rows\tkernel\tdispatches\tempty\tbytes\tbytes small");
+    println!("rows\tkernel\tdispatches\tempty\tbytes\t{}", VARIANTS.map(|one| one.name).join("\t"));
     for (kernel, dispatches, empty) in table {
         let bytes = match kernel.code_bytes(device) {
             Ok(bytes) => bytes.iter().map(|one| one.map_or("none".into(), |bytes| bytes.to_string())).collect::<Vec<_>>().join("\t"),

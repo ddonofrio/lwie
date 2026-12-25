@@ -396,7 +396,9 @@ impl Device {
         let object = self.compiled(source, macros, safe, false)?;
         let variants = self.0.variants.get().map_or(&[][..], Vec::as_slice).iter().map(|variant| {
             let macros = [macros, variant.macros].concat();
-            self.compiled(source, &macros, safe, variant.small)
+            // The same kernels as the usual ones are not compiled again.
+            let differs = variant.small || variant.macros.iter().any(|(name, _)| source.contains(&format!("#ifndef {name}\n")));
+            differs.then(|| self.compiled(source, &macros, safe, variant.small)).transpose()
         }).collect::<io::Result<_>>()?;
         Ok(Library { object, variants, device: self.0.clone() })
     }
@@ -656,8 +658,8 @@ pub struct Variant {
 #[derive(Debug)]
 pub struct Library {
     object: Arc<Object>,
-    /// One for each variant of the device.
-    variants: Vec<Arc<Object>>,
+    /// One for each variant of the device that changes this source.
+    variants: Vec<Option<Arc<Object>>>,
     device: Arc<Opened>,
 }
 
@@ -673,8 +675,9 @@ impl Library {
         let studied = (!self.variants.is_empty()).then(|| Arc::new(Studied {
             name: name.into(), values: values.into(),
             // A variant that does not take groups of this size is left out.
-            pipelines: self.variants.iter().map(|library| self.compute(library, name, values, threads).ok()).collect(),
-            libraries: [&self.object].into_iter().chain(&self.variants).cloned().collect(),
+            pipelines: self.variants.iter()
+                .map(|library| self.compute(library.as_deref()?, name, values, threads).ok()).collect(),
+            libraries: [Some(self.object.clone())].into_iter().chain(self.variants.iter().cloned()).collect(),
         }));
         Ok(Pipeline { object, threads, studied })
     }
@@ -725,7 +728,7 @@ struct Studied {
     values: Vec<u32>,
     pipelines: Vec<Option<Object>>,
     /// The usual one, and those of the variants.
-    libraries: Vec<Arc<Object>>,
+    libraries: Vec<Option<Arc<Object>>>,
 }
 
 impl Pipeline {
@@ -820,8 +823,8 @@ impl Kernel {
     pub fn code_bytes(&self, device: &Device) -> io::Result<Vec<Option<u64>>> {
         let Some(studied) = &self.studied else { return Ok(Vec::new()) };
         studied.libraries.iter().enumerate().map(|(index, library)| {
-            let there = index == 0 || studied.pipelines[index - 1].is_some();
-            there.then(|| code_bytes(&device.0, library, &studied.name, &studied.values)).transpose()
+            let there = library.as_deref().filter(|_| index == 0 || studied.pipelines[index - 1].is_some());
+            there.map(|library| code_bytes(&device.0, library, &studied.name, &studied.values)).transpose()
         }).collect()
     }
 }

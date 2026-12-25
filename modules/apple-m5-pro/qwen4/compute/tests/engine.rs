@@ -54,7 +54,7 @@ mod device {
     use lwie_qwen4_metal::engine::{state_bytes, Engine, Form, Part, Plain, Replay, Session, Settings};
     use lwie_qwen4_metal::expert_step::{Mechanism, Options};
     use lwie_qwen4_metal::expert_store::{STAGED, STAGE_BYTES};
-    use lwie_qwen4_metal::metal::{Device, Played, HARDWARE};
+    use lwie_qwen4_metal::metal::{Device, Played, Variant, HARDWARE};
     use lwie_qwen4_metal::memory::{extent_bytes, Parts, EXPERT_BYTES};
     use lwie_qwen4_metal::order::{changes, Order};
     use lwie_qwen4_metal::output::best_of;
@@ -181,6 +181,7 @@ mod device {
             a_lost_pass_runs_again(&device, &small, &missing);
         }
         a_replay_leaves_the_steps_as_they_are(&device, &small, &resident.rows.hidden);
+        a_variant_changes_no_bit(&small);
     }
 
     /// Block `LOST_AT` looks only once for each expert that it misses. The blocks after it
@@ -323,6 +324,32 @@ mod device {
         assert!(counts.iter().all(|one| *one == counts[0]), "{counts:?}");
         let again = verify(&mut engine, &mut session, &[]);
         assert!((best, rows) == (again.0, again.1), "a replay changes a pass of four rows");
+    }
+
+    /// Kernels that leave out code which a pass does not run, compiled beside the usual ones.
+    fn a_variant_changes_no_bit(small: &Small) {
+        let device = Device::open().unwrap();
+        let variant = |name, small, macros| Variant { name, small, macros };
+        device.compile_variants(vec![
+            variant("small", true, &[]),
+            variant("lean", false, &[("LEAN", 1), ("ONE_DOWN", 1)]),
+            variant("lean, one row", false, &[("LEAN", 1), ("MOST_TILE", 1), ("ONE_DOWN", 1)]),
+        ]);
+        let mut engine = engine(&device, small, Options::default());
+        let chain: Vec<_> = (0..8).map(|row: usize| row.checked_sub(1)).collect();
+        let mut run = |variant: Option<usize>| {
+            device.use_variant(variant);
+            let one = read(&mut engine, &TEXT);
+            // A kernel for one row does not serve this pass.
+            device.use_variant(variant.filter(|&index| index < 2));
+            let mut session = engine.session().unwrap();
+            let best = engine.verify(&mut session, &TEXT[..8], &chain).unwrap().best;
+            (one, best, (0..8).map(|row| engine.hidden_after(row)).collect::<Vec<_>>())
+        };
+        let usual = run(None);
+        for index in 0..3 {
+            assert!(run(Some(index)) == usual, "variant {index}");
+        }
     }
 
     fn an_unknown_token_leaves_the_session_as_it_was(engine: &mut Engine) {
