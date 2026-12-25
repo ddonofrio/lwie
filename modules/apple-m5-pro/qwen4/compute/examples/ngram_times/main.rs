@@ -20,9 +20,14 @@ fn quantile(sorted: &[f64], share: f64) -> f64 {
 }
 
 /// The median, the 95th percentile and the largest value.
-fn summary(mut values: Vec<f64>) -> String {
+fn quantiles(mut values: Vec<f64>) -> [f64; 3] {
     values.sort_unstable_by(f64::total_cmp);
-    format!("{:>9.1} {:>9.1} {:>9.1}", quantile(&values, 0.5), quantile(&values, 0.95), quantile(&values, 1.0))
+    [0.5, 0.95, 1.0].map(|share| quantile(&values, share))
+}
+
+fn summary(values: Vec<f64>) -> String {
+    let [middle, high, most] = quantiles(values);
+    format!("{middle:>9.1} {high:>9.1} {most:>9.1}")
 }
 
 fn main() -> Result<(), Box<dyn Error>> {
