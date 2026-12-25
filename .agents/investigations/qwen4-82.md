@@ -80,9 +80,19 @@ Both forms together (`few-all`) at `dc438edb`, medians of six visits in ms until
 
 A third run at `98d91eda` with a change that these two arms do not use placed the limit. At 449 tokens both forms take 399.8 and not 422.7 ms from a cold store, and 270.5 and not 285.8 from one that lacked 346 of the experts.
 
-The rule in the code, `Few::BEST`: a prompt of up to 511 tokens takes both, and longer ones keep their forms. The pass gets one token less than the prompt, because the last one is a plain step. The longest timed length that gains is 448 tokens in the pass. From 449 to 511 the pass still waits for the routes of each block, which is where small rooms pay, so the limit is a conclusion there and not a time. From 512 it reads ahead, and both forms lose.
+The rule in the code, `Few::BEST`: a prompt of up to 511 tokens takes both, and longer ones keep their forms. The pass gets one token less than the prompt, because the last one is a plain step. Below 512 rows the pass waits for the routes of each block, which is where small rooms pay. From 512 (`ahead_from`) it reads every absent expert ahead, and both forms lose. A run at `2e3734e5`, with the attention of [QWEN4-84](qwen4-84.md) in main, shows that step and not a slope. Medians of six visits in ms until the first token:
 
-The fidelity gate by the prompt route, with both forms at every length (`few-all`), agrees with Splash on 95.39% of first choices and 96.16% of the odds. The marks are 94.51% and 95.07%, so it passes. The peak footprint is 18.77 GB and swap stayed flat.
+| Tokens | Control, cold | Both, cold | Control, warm | Both, warm |
+| ---: | ---: | ---: | ---: | ---: |
+| 65 | 228.7 | 215.5 | 105.2 | 91.5 |
+| 129 | 276.3 | 254.8 | 126.1 | 112.6 |
+| 449 | 417.1 | 400.9 | 260.4 | 244.0 |
+| 481 | 421.5 | 402.9 | 259.1 | 243.3 |
+| 511 | 428.1 | 415.2 | 267.7 | 254.3 |
+
+In this run both forms chose another first token than the control at 129 tokens, in every visit and with either store. At the other four lengths the tokens were the same. The shared product rounds otherwise, which can turn a choice between near equals. The fidelity gate below measures how often.
+
+The fidelity gate by the prompt route, with both forms at every length (`few-all`), agrees at `dc438edb` with Splash on 95.39% of first choices and 96.16% of the odds. The marks are 94.51% and 95.07%, so it passes. It ran before the attention of QWEN4-84, which has a gate of its own. The peak footprint is 18.77 GB and swap stayed flat.
 
 **Reading by routes from 512 tokens depends on the store.** With both forms it takes 280.5 ms at 513 tokens from the warm store, against 310.8 for the control that reads ahead, and 408.8 against 315.9 from the cold one. At 1,025 tokens it loses in both. So `ahead_from` stays at 512 until the pass can tell the two stores apart.
 
@@ -102,3 +112,4 @@ LWIE was faster on every text and in both pairs of processes. Its times at 64 an
 - 2026-12-25 · The forms timed at 17 to 513 tokens. `room-8` and `parts-2` win up to 257 tokens, and the pass takes both by the length of the prompt.
 - 2026-12-25 · Both forms timed together from a cold and a warm store. They win up to 385 tokens, so the limit went from 256 to 384. The fidelity gate passes. Splash timed beside LWIE through the servers.
 - 2026-12-25 · 449 tokens timed, and the limit went from 384 to 511, where the pass begins to read ahead.
+- 2026-12-25 · 481 and 511 tokens timed: both gain, so the limit stays at 511. At 129 tokens the first token differs from the control's.
