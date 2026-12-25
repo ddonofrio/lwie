@@ -111,7 +111,7 @@ fn agrees_over(tokens: u32, count: usize, scoring: Scoring, macros: &[(&str, i64
         let mut command = device.command().unwrap();
         choice.score(&mut command, cache, BLOCK, seen, &queries, [&query_norm, &key_norm]).unwrap();
         command.barrier();
-        choice.select(&mut command, seen);
+        choice.select(&mut command, cache, BLOCK, seen);
         command.commit().wait().unwrap();
     };
     let queries_at = |raw: &[f32], position: usize| {
@@ -140,11 +140,8 @@ fn agrees_over(tokens: u32, count: usize, scoring: Scoring, macros: &[(&str, i64
         let expected = best(&scores);
         // SAFETY: every command has ended.
         let found = unsafe { choice.scored(row, scores.len()) };
-        let largest = scores.iter().copied().fold(0.0, f32::max);
-        let wrong: Vec<_> = (0..scores.len()).filter(|&block| found[block].to_bits() != scores[block].to_bits())
-            // The near way leaves zero for a block that is out, and more than any score for one that is in.
-            .filter(|&block| scoring == Scoring::Exact || (found[block] != 0.0 && found[block] <= largest))
-            .collect();
+        // The near way computes the exact scores of a few blocks alone.
+        let wrong: Vec<_> = (0..scores.len()).filter(|&block| scoring == Scoring::Exact && found[block].to_bits() != scores[block].to_bits()).collect();
         assert!(wrong.is_empty(), "row {row} of {count} after {tokens} tokens: {} scores differ, at {:?}, {:?}", wrong.len(), &wrong[..wrong.len().min(8)], wrong.first().map(|&block| (found[block], scores[block])));
         // SAFETY: every command has ended.
         assert_eq!(unsafe { choice.list(seen, row) }, expected, "row {row} after {tokens} tokens");
@@ -208,7 +205,7 @@ fn near_scores_keep_their_bound() {
     if device.name() != HARDWARE {
         return;
     }
-    let mut choice = Choice::compile(&device, &[("SETTLE", 0)]).unwrap().always(Scoring::Near);
+    let mut choice = Choice::compile(&device, &[]).unwrap().always(Scoring::Near);
     let mut cache = Cache::new(&device).unwrap();
     let mut noise = Noise(11);
     let first = BLOCKS * 4 - ROWS_READ;
@@ -319,7 +316,7 @@ impl Bench {
             self.choice.prepare(device, seen).unwrap();
             self.choice.score(&mut command, cache, BLOCK, seen, &index_queries, [&norm; 2]).unwrap();
             command.barrier();
-            self.choice.select(&mut command, seen);
+            self.choice.select(&mut command, cache, BLOCK, seen);
             command.barrier();
             self.choice.attend(&self.kernels, &mut command, &step, &output);
         } else {

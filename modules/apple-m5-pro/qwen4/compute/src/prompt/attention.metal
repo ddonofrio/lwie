@@ -50,8 +50,12 @@ inline uint entries_of(constant Attend &pass, uint row) {
     return CHOSEN ? min(seen / POOL, BUDGET) * POOL + seen % POOL : seen;
 }
 
+inline device const uchar *region_of(device const Extent *extents, uint block, uint token) {
+    return extents[token / EXTENT].bytes + block * REGION;
+}
+
 inline device const uchar *region(device const Extent *extents, constant Attend &pass, uint token) {
-    return extents[token / EXTENT].bytes + pass.block * REGION;
+    return region_of(extents, pass.block, token);
 }
 
 typedef tensor<device bfloat, extents<int, LANES, SHARED>, tensor_inline> Rows;

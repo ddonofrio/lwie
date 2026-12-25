@@ -191,7 +191,7 @@ kernel void after(device const uint *input [[buffer(0)]], device uint *output [[
                 }
                 command.barrier();
                 if chooses(rows) && matches!(part, Part::Both | Part::Select | Part::PromptSelect) {
-                    choice.select(&mut command, seen);
+                    choice.select(&mut command, cache, block, seen);
                     command.barrier();
                 }
                 if matches!(part, Part::Both | Part::Attend) {

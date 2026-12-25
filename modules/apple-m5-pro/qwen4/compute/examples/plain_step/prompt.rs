@@ -35,6 +35,11 @@ fn arms() -> Vec<(&'static str, Options)> {
         ("rooms-4", Options { rooms: 4, ..best }),
         ("by-routes", Options { ahead_from: usize::MAX, ..best }),
         ("ahead", Options { ahead_from: 0, ..best }),
+        ("near", Options { near: true, ..best }),
+        ("lists-1", Options { near: true, together: 1, ..best }),
+        ("lists-2", Options { near: true, together: 2, ..best }),
+        ("lists-4", Options { near: true, together: 4, ..best }),
+        ("exact-lists-4", Options { together: 4, ..best }),
         // Its memory comes on top of the plan. Only for prompts of one short chunk.
         ("no-borrow", Options { borrow: false, ..best }),
         (STEPS, best),
@@ -61,7 +66,7 @@ pub fn run(engine: &mut Engine, texts: &[Vec<u32>], arguments: &[String]) -> Res
     let visits = number(arguments, "--visits", 2)?;
     println!(
         "tokens\tvisit\tarm\tfirst token ms\tprompt ms\ttokens/s\tspan ms\tbusy ms\twaiting ms\texperts read\treading ms\tn-gram groups\t\
-         fetching ms\tGB read\twork MB\tfootprint GB\ttoken"
+         fetching ms\tGB read\twork MB\tfootprint GB\tblocks a list\ttoken"
     );
     for length in lengths {
         for visit in 0..=visits {
@@ -92,10 +97,10 @@ pub fn run(engine: &mut Engine, texts: &[Vec<u32>], arguments: &[String]) -> Res
                 let bytes = engine.counters().bytes - before + read.reads as u64 * EXPERT_BYTES
                     + (read.ngram_reads * GROUP_ROWS * ROW_READ.max(ROW_BYTES)) as u64;
                 println!(
-                    "{length}\t{visit}\t{name}\t{:.1}\t{:.1}\t{:.1}\t{:.1}\t{:.1}\t{:.1}\t{}\t{:.1}\t{}\t{:.1}\t{:.2}\t{:.0}\t{:.3}\t{token}",
+                    "{length}\t{visit}\t{name}\t{:.1}\t{:.1}\t{:.1}\t{:.1}\t{:.1}\t{:.1}\t{}\t{:.1}\t{}\t{:.1}\t{:.2}\t{:.0}\t{:.3}\t{:.0}\t{token}",
                     first * 1e3, ms(read.total), length as f64 / first, ms(read.span), ms(read.busy), ms(read.waiting), read.reads,
                     ms(read.reading), read.ngram_reads, ms(read.fetching), bytes as f64 / 1e9, read.memory as f64 / 1e6,
-                    footprint()? as f64 / 1e9,
+                    footprint()? as f64 / 1e9, read.joined[1] as f64 / read.joined[0].max(1) as f64,
                 );
             }
         }
