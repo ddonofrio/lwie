@@ -1,4 +1,4 @@
-# QWEN4-58 · Bring the chained expert pass closer to the bandwidth
+# QWEN4-67 · Bring the chained expert pass closer to the bandwidth
 
 **Status.** Open · **Stage.** Integration · **Scope.** Routed and shared experts of Qwen4-35B-A3B UD-IQ4_XS on Apple M5 Pro, 1 to 8 rows · **Opened.** 2026-12-24
 

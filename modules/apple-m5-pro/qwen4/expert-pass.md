@@ -208,7 +208,7 @@ Splash's chained kernel twice in a round differed by up to 0.10 ms, and by 0.14 
 
 ### What may close the gap
 
-Read side by side, Splash's chained kernel (`runtime/metal/kernels/shared/moe_gguf.metal:466` and `common/moe_matrix_tile.h` at `4250b866`) and ours take the same tiles, threadgroups and products. These differences remained. [The kernel](compute/src/expert_pass.metal) got a macro for each, and [whole passes](../../../benchmarks/results/qwen4-expert-forms/README.md) decided. [QWEN4-58](../../../.agents/investigations/qwen4-58.md) keeps the record.
+Read side by side, Splash's chained kernel (`runtime/metal/kernels/shared/moe_gguf.metal:466` and `common/moe_matrix_tile.h` at `4250b866`) and ours take the same tiles, threadgroups and products. These differences remained. [The kernel](compute/src/expert_pass.metal) got a macro for each, and [whole passes](../../../benchmarks/results/qwen4-expert-forms/README.md) decided. [QWEN4-67](../../../.agents/investigations/qwen4-67.md) keeps the record.
 
 | Form | Change | Splash has it | Bits | State |
 | --- | --- | --- | --- | --- |

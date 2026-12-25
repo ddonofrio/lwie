@@ -1,6 +1,6 @@
 # Write forms that may bring the Qwen4 expert products closer to the bandwidth
 
-Issue [#130](https://github.com/ddonofrio/lwie/issues/130) asks what separates LWIE's chained expert pass from Splash's from three rows. Reading both kernels side by side gave eight differences or ideas. [The kernel](../../modules/apple-m5-pro/qwen4/compute/src/expert_pass.metal) got a macro for each that needs one. [The expert pass note](../../modules/apple-m5-pro/qwen4/expert-pass.md#what-may-close-the-gap) lists them, and [QWEN4-58](../investigations/qwen4-58.md) holds the prediction written before any run.
+Issue [#130](https://github.com/ddonofrio/lwie/issues/130) asks what separates LWIE's chained expert pass from Splash's from three rows. Reading both kernels side by side gave eight differences or ideas. [The kernel](../../modules/apple-m5-pro/qwen4/compute/src/expert_pass.metal) got a macro for each that needs one. [The expert pass note](../../modules/apple-m5-pro/qwen4/expert-pass.md#what-may-close-the-gap) lists them, and [QWEN4-67](../investigations/qwen4-67.md) holds the prediction written before any run.
 
 ## Decisions
 
