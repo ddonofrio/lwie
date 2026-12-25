@@ -202,6 +202,22 @@ def same_round_table(summary):
     return table(["Input × lanes", "Comparison", f"{was} request (s)", f"{now} request (s)", "Request time", "Prefill", "Generation"], rows, 2)
 
 
+def acceptance(summary):
+    """Draft counts of the current version, each read by its name."""
+    columns = {"Verifications": "verification_steps", "Proposed": "draft_tokens_proposed",
+               "Accepted": "draft_tokens_accepted", "Rejected": "draft_tokens_rejected",
+               "Corrections": "fallback_tokens", "Bonuses": "bonus_tokens"}
+    rows = []
+    for r in summary["results"]:
+        if r["drafts"] and r["study"] == "individual" and r["arm"] == CANDIDATE + "-mtp" and "-10000-" in r["case_id"]:
+            d = r["drafts"]
+            proposed, accepted = d["draft_tokens_proposed"], d["draft_tokens_accepted"]
+            require(proposed == accepted + d["draft_tokens_rejected"], "Draft balance")
+            rows.append([size(r["case_id"]), VISIT_NAMES[r["visit"]], str(len(r["runs"])),
+                         *(f"{d[field]:,}" for field in columns.values()), f"{accepted / proposed:.1%}"])
+    return table(["Input", "Visit", "Rounds", *columns, "Accepted / proposed"], rows, 2)
+
+
 def takeaways(summary, index):
     now = label(summary, CANDIDATE)
     lines = ["## What the measurements show", "",
@@ -292,14 +308,8 @@ def report(root):
         lines += [f"## {title}", "", f"**Figure {n}.** {text}", ""]
         lines += folded(root, [s for s in specs if s["number"] == n], title)
         if n == 10:
-            rows = []
-            for r in summary["results"]:
-                if r["drafts"] and r["study"] == "individual" and r["arm"] == CANDIDATE + "-mtp" and "-10000-" in r["case_id"]:
-                    d = r["drafts"]
-                    rows.append([size(r["case_id"]), VISIT_NAMES[r["visit"]], str(len(r["runs"])), *(f"{v:,}" for v in d.values()),
-                                 f"{d['draft_tokens_accepted'] / d['draft_tokens_proposed']:.1%}"])
             lines += [f"Draft counts of {now}. The published counts of the other arms are in the [v0.0.1 report](../omnicoder-m5-pro-v2/report.md#mtp-acceptance).", ""]
-            lines += table(["Input", "Visit", "Rounds", "Verifications", "Proposed", "Accepted", "Rejected", "Corrections", "Bonuses", "Accepted / proposed"], rows, 2)
+            lines += acceptance(summary)
 
     lines += ["## Compared with v0.0.1", "",
               f"LWIE {now} against LWIE {was}. Request time falls when the change is negative. The rates rise when it is positive. v0.0.1 supplies its published values, except in the first table. The [control points](#control-points) check them on today's machine.", "",

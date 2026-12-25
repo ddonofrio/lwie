@@ -15,7 +15,7 @@ from unittest.mock import patch
 
 import run
 from analyze import Index, summarize_all
-from publish import replace_section, same_change, shift
+from publish import acceptance, replace_section, same_change, shift
 from rehearse import FASTER, SOURCES, build
 from study import (CANDIDATE, CONTROLS, PAST, REPEATED, ROUNDS, SERVED, SPARES, STOCK, STUDIES, Study, groups,
                    process_count, repeated, round_events)
@@ -252,6 +252,25 @@ class ParallelDriver(unittest.TestCase):
             metal = (tree / "modules/apple-m5-pro/qwen3.5/plugin/src/metal.rs").read_text()
         self.assertIn("load_sequences(reader, len, s.context, s.sequences)", metal)
         self.assertEqual(metal.count("self.batch(input, max, emit)"), 1)
+
+
+class Acceptance(unittest.TestCase):
+    def summary(self, **changed):
+        drafts = dict(bonus_tokens=6, draft_tokens_accepted=31, draft_tokens_proposed=40,
+                      draft_tokens_rejected=9, fallback_tokens=4, verification_steps=10)
+        return dict(results=[dict(study="individual", case_id=SHORT, arm=CANDIDATE + "-mtp", visit="first",
+                                  runs=[{}, {}], drafts=dict(drafts, **changed))])
+
+    def test_each_count_stands_under_its_name(self):
+        header, _, row, _ = acceptance(self.summary())
+        cells = [[c.strip() for c in line.strip("|").split("|")] for line in (header, row)]
+        self.assertEqual(dict(zip(*cells)), {
+            "Input": "10K × 1", "Visit": "First use", "Rounds": "2", "Verifications": "10", "Proposed": "40",
+            "Accepted": "31", "Rejected": "9", "Corrections": "4", "Bonuses": "6", "Accepted / proposed": "77.5%"})
+
+    def test_unbalanced_counts_stop_the_report(self):
+        with self.assertRaisesRegex(ValueError, "Draft balance"):
+            acceptance(self.summary(draft_tokens_accepted=32))
 
 
 class Readme(unittest.TestCase):

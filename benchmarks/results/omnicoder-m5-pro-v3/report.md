@@ -433,10 +433,10 @@ Draft counts of 0.5.0-alpha. The published counts of the other arms are in the [
 
 | Input | Visit | Rounds | Verifications | Proposed | Accepted | Rejected | Corrections | Bonuses | Accepted / proposed |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| 10K × 1 | First use | 2 | 408 | 1,636 | 1,644 | 8 | 2 | 412 | 99.5% |
-| 10K × 1 | After native reset | 2 | 408 | 1,636 | 1,644 | 8 | 2 | 412 | 99.5% |
-| 10K × 1 prose | First use | 2 | 76 | 1,128 | 3,674 | 2,546 | 842 | 920 | 30.7% |
-| 10K × 1 prose | After native reset | 2 | 76 | 1,128 | 3,674 | 2,546 | 842 | 920 | 30.7% |
+| 10K × 1 | First use | 2 | 412 | 1,644 | 1,636 | 8 | 2 | 408 | 99.5% |
+| 10K × 1 | After native reset | 2 | 412 | 1,644 | 1,636 | 8 | 2 | 408 | 99.5% |
+| 10K × 1 prose | First use | 2 | 920 | 3,674 | 1,128 | 2,546 | 842 | 76 | 30.7% |
+| 10K × 1 prose | After native reset | 2 | 920 | 3,674 | 1,128 | 2,546 | 842 | 76 | 30.7% |
 
 ## Revision history
 

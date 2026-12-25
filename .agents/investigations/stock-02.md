@@ -30,6 +30,7 @@ The prediction is a shorter request at every length for the ordinary load agains
 - 2026-12-24 · Fixed-depth MTP generates more slowly than in 0.0.1 at long context: 56.6 against 72.3 tokens/s at 100K, measured in the same rounds with equal draft counts. The likely cause is the reader change of [SPLASH-04](splash-04.md), which leaves out the matrix attention reader when a head is loaded to keep outputs equal to plain steps. No run isolates it.
 - 2026-12-24 · The maintainer chose to publish these rounds. The report and the README state the shift beside the comparisons. The repeat round is ready and has not run.
 - 2026-12-24 · Peer review: against the published values the gain over 0.0.1 also contains the machine shift. In the same rounds, with MTP off, prefill gains 3 to 4% at the four control points. The ordinary load takes 22.5% less time at 100K, not 27.6%. The report and the README now lead with [these values](../../benchmarks/results/omnicoder-m5-pro-v3/report.md#same-rounds).
+- 2026-12-25 · Correction: the MTP acceptance table of the report had Proposed and Accepted exchanged, and Verifications and Bonuses. The [generator](../notes/2026-12-25-draft-acceptance-columns.md) now reads the counts by name. The summary, the figures and every conclusion stay unchanged.
 
 ## Next step
 

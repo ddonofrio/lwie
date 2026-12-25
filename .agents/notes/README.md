@@ -146,3 +146,4 @@ Add the note and its index entry with the change. Preserve previous decisions an
 - [Shorten the choice of blocks in long Qwen4 texts](2026-12-25-qwen4-shorter-choice.md)
 - [Read the recurrent state of a Qwen4 prompt in BF16](2026-12-25-qwen4-prompt-state.md)
 - [Time Qwen4 prompts beside Splash](2026-12-25-qwen4-prompt-beside-splash.md)
+- [Read the draft counts of the 0.5.0-alpha report by name](2026-12-25-draft-acceptance-columns.md)
