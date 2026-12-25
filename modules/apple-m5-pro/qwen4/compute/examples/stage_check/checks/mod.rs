@@ -62,7 +62,7 @@ const CHECKS: &[(&str, Build)] = &[
     ("mixes", |setup| stream_mix::check(setup, stream_mix::Kind::Best)),
     ("mixes-registers", |setup| stream_mix::check(setup, stream_mix::Kind::Registers)),
     ("mixes-matrix", |setup| stream_mix::check(setup, stream_mix::Kind::Matrix)),
-    ("mixes-once", |setup| stream_mix::check(setup, stream_mix::Kind::Once)),
+    ("mixes-each", |setup| stream_mix::check(setup, stream_mix::Kind::Each)),
     ("mixes-given", |setup| stream_mix::check(setup, stream_mix::Kind::Given)),
     ("mixes-before", |setup| stream_mix::check(setup, stream_mix::Kind::Before)),
     // Kernels that expect normed streams. This check has to fail.

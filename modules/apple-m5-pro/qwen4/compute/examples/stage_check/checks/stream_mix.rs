@@ -30,8 +30,8 @@ pub enum Kind {
     Registers,
     /// Every product in the matrix units.
     Matrix,
-    /// The choices of the module, with the scales computed once.
-    Once,
+    /// The choices of the module, with the scales computed by every group.
+    Each,
     /// The choices of the module, with the scales and the add in a dispatch before.
     Given,
     /// The choices of the module, with normed streams from a dispatch before, which adds too.
@@ -75,10 +75,10 @@ pub fn check(setup: &Setup<'_>, kind: Kind) -> io::Result<Box<dyn Check>> {
     unsafe { prepare(setup.weights, &matrices(trunk))? };
     let kernels = match kind {
         Kind::Best => StreamMixes::new(device)?,
-        Kind::Registers => StreamMixes::with(device, |half, _, _| half.in_registers(), Norm::of)?,
+        Kind::Registers => StreamMixes::with(device, |half, _, _| half.in_registers(), |_| Norm::DEFAULT)?,
         // The choices from four rows on are in the matrix units.
-        Kind::Matrix => StreamMixes::with(device, |half, norm, rows| half.choice(norm, rows.max(4)), Norm::of)?,
-        Kind::Once => StreamMixes::with(device, |half, norm, rows| half.choice(norm, rows), |_| Norm::Once)?,
+        Kind::Matrix => StreamMixes::with(device, |half, norm, rows| half.choice(norm, rows.max(4)), |_| Norm::DEFAULT)?,
+        Kind::Each => StreamMixes::with(device, |half, norm, rows| half.choice(norm, rows), |_| Norm::Each)?,
         Kind::Given => StreamMixes::with(device, |half, norm, rows| half.choice(norm, rows), |_| Norm::Given)?,
         Kind::Before => StreamMixes::with(device, |half, norm, rows| half.choice(norm, rows), |_| Norm::Before)?,
         Kind::Unnormed => StreamMixes::with(device, |half, _, _| half.in_registers(), |_| Norm::Before)?,
@@ -175,8 +175,8 @@ impl Mixes {
         match self.kind {
             Kind::Registers | Kind::Unnormed => false,
             Kind::Matrix => true,
-            Kind::Best => uses_units(Norm::of(rows), rows),
-            Kind::Once => uses_units(Norm::Once, rows),
+            Kind::Best => uses_units(Norm::DEFAULT, rows),
+            Kind::Each => uses_units(Norm::Each, rows),
             Kind::Given => uses_units(Norm::Given, rows),
             Kind::Before => uses_units(Norm::Before, rows),
         }
