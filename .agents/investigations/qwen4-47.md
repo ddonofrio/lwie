@@ -32,10 +32,9 @@ Expected precision, from the baseline: 64 visits show a difference of 2 to 3 tok
 - 2026-12-24 · Opened with the plan, the runner, the checks and the report, before any run.
 - 2026-12-24 · Added the stage `start` for a second figure of LWIE, with a file of expert uses that Splash has no counterpart for. The coordinating session decided that the figure without the file decides the acceptance, and that the file sees only the long sessions of issue #49.
 - 2026-12-25 · The stage `depth` got the lengths 4,000 and 129,000, and eight processes of each engine in place of three. Before, nothing between 49 and 32,000 tokens was compared, although LWIE changes its attention at 2,051, and nothing reached the full context, where the memory ceiling is tested.
-
 - 2026-12-25 · Added the stage `shipped` after the peer review: LWIE with its default settings against LWIE as compared, on the four long prompts. The comparison turns prefix reuse off, so without it the report would only say in words what the default costs.
-
 - 2026-12-25 · Added the stage `repeat`: three requests to write a text again with a change, in both engines. The coordinating session asked for it, because copied guesses (issue #122) are modeled to pay there and hardly elsewhere. It stands apart from the main figure and decides nothing.
+- 2026-12-25 · A trial with one or two visits of each stage ran on the Mac, to find faults. Its figures decide nothing. The first try stopped because the joined engine had no `lwie_details`, so no reply named its seed and passes. With this branch merged into that tree every stage ran, every load of LWIE took its fast expert step, and swap did not move. The trial shows one thing to look at before the series: LWIE read a prompt of 4,000 tokens in 2.8 s and one of 129,000 in 110.8 s, and Splash in 1.4 s and 51.6 s, one visit each ([QWEN4-43](qwen4-43.md)).
 
 ## Next step
 

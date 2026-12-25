@@ -25,7 +25,7 @@
     "main": {"processes": ["splash", "lwie"], "cells": ["L:code", "G:code"], "rounds": 1, "rotate": true},
     "depth": {"processes": ["lwie", "splash"], "cells": ["D:code-4k", "D:code-129k"], "rounds": 1, "rotate": false},
     "repeat": {"processes": ["lwie", "splash-all"], "cells": ["E:edit", "EG:edit-prose"], "rounds": 1, "rotate": false},
-    "shipped": {"processes": ["lwie-default"], "cells": ["S:code", "S:code-4k"], "rounds": 1, "rotate": false},
+    "shipped": {"processes": ["lwie-default", "lwie"], "cells": ["S:code", "S:code-4k"], "rounds": 1, "rotate": false},
     "start": {"processes": ["lwie-uses"], "cells": ["L:code"], "rounds": 1, "rotate": true, "fresh": true}
   }
 }
