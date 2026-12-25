@@ -34,6 +34,7 @@ impl Forms {
         ("experts", Self::EXPERTS), ("grouped", Self::GROUPED),
         ("sort", Self::SORT), ("router", Self::ROUTER), ("router_two", Self::ROUTER_TWO), ("router_staged", Self::ROUTER_STAGED),
         ("state_sums", Self::STATE_SUMS), ("state_pairs", Self::STATE_PAIRS), ("state_blocks", Self::STATE_BLOCKS),
+        ("state_rounded", Self::STATE_ROUNDED),
         ("near_blocks", Self::NEAR_BLOCKS), ("pair_lists", Self::PAIR_LISTS), ("four_lists", Self::FOUR_LISTS),
         ("mixes", Self::MIXES), ("mixonce", Self::MIX_ONCE),
     ];
@@ -54,6 +55,9 @@ impl Forms {
     /// Updates the recurrent state for 16 rows at a time in the matrix units. The state
     /// differs by rounding. It goes before the other two.
     pub const STATE_BLOCKS: Self = Self(1 << 17);
+    /// The same blocks with keys, queries, values and products in BF16, half the bytes. It
+    /// goes before the other three.
+    pub const STATE_ROUNDED: Self = Self(1 << 14);
     /// Sorts the routes on 32 threadgroups, and not on one.
     pub const SORT: Self = Self(1 << 18);
     /// Scores 64 rows by 32 experts at a time in the matrix units.
