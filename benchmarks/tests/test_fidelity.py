@@ -322,6 +322,20 @@ class CompareTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             fidelity.compare(reference, self.root / 'candidate', 200, base=whole)
 
+    def test_lists_every_position_whose_first_choice_differs(self):
+        self.compare(self.rows(2, (4, 1)), self.rows())
+        out = self.root / 'differences.tsv'
+        command = ['compare', str(self.root / 'reference'), str(self.root / 'candidate'), '--positions', '200',
+                   '--differences', str(out)]
+        with contextlib.redirect_stdout(io.StringIO()):
+            fidelity.main(command)
+            with self.assertRaises(FileExistsError):
+                fidelity.main(command)
+        lines = [line.split('\t') for line in out.read_text().splitlines()]
+        self.assertEqual(lines[0], ['text', *fidelity.DIFFERENCE])
+        self.assertEqual([[line[0], *map(float, line[1:])] for line in lines[1:]],
+                         [['c', 1, 1, 0, 4, 0, 1, 4], ['c', 2, 1, 0, 4, 0, 1, 4]])
+
     def test_choices_have_the_likely_tokens_of_every_prefix(self):
         row = np.arange(30, dtype='<f4')
         row[3], row[5] = 50, 50

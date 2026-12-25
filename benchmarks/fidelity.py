@@ -24,6 +24,7 @@ POSITIONS = 4096
 OPTIONS = ['--kv-format', 'int8', '--state-format', 'fp32', '--activations', 'bf16',
            '--weights', 'original', '--expert-memory', 'auto', '--ple-memory', 'auto']
 KINDS = ('code', 'prose')
+DIFFERENCE = ('prefix', 'top', 'other', 'expected_top', 'expected_other', 'got_top', 'got_other')
 THINK_END, TURN_END = '</think>', '<|im_end|>'
 
 
@@ -222,7 +223,11 @@ def score(reference, candidate):
     with np.errstate(over='ignore'):
         kl = float(np.exp(p[support]) @ (p[support] - q[support]))
     ours, theirs = distribution(reference), distribution(candidate)
-    return {'same_top': bool(np.argmax(reference) == np.argmax(candidate)),
+    top, other = int(np.argmax(reference)), int(np.argmax(candidate))
+    return {'same_top': top == other,
+            'top': top, 'other': other,
+            'expected_top': float(reference[top]), 'expected_other': float(reference[other]),
+            'got_top': float(candidate[top]), 'got_other': float(candidate[other]),
             'overlap': sum(min(share, theirs.get(token, 0.0)) for token, share in ours.items()),
             'kl': kl}
 
@@ -289,13 +294,28 @@ def marks(own=None):
     return {count: PASS * own[count] for count in ('same_top', 'overlap')}
 
 
-def compare(reference, candidate, positions=POSITIONS, own=None, base=None):
-    """Both counts of issue #43. Either one at its mark passes, over enough positions."""
+def write_differences(by_text, out):
+    """A line per position whose first choice differs, with both tokens and what each dump scores them."""
+    with out.open('x') as file:
+        print('text', *DIFFERENCE, sep='\t', file=file)
+        for name, scores in by_text.items():
+            for item in scores:
+                if not item['same_top']:
+                    print(name, *(item[column] for column in DIFFERENCE), sep='\t', file=file)
+
+
+def compare(reference, candidate, positions=POSITIONS, own=None, base=None, differences=None):
+    """Both counts of issue #43. Either one at its mark passes, over enough positions.
+
+    With `differences`, a new file there lists the positions whose first choice differs.
+    """
     texts = json.loads((reference / 'texts.json').read_text())
     # A candidate has one folder per text, or one dump that holds every sequence.
     folders = {text['name']: candidate / text['name'] for text in texts}
     by_text = {name: compare_text(reference / name, folder if folder.is_dir() else candidate, base)
                for name, folder in folders.items()}
+    if differences is not None:
+        write_differences(by_text, differences)
     by_kind = {kind: [item for text in texts if text['kind'] == kind for item in by_text[text['name']]]
                for kind in KINDS}
     every = [item for scores in by_text.values() for item in scores]
@@ -361,6 +381,7 @@ def main(argv=None):
     check.add_argument('candidate', type=Path)
     check.add_argument('--own', type=Path, help="report of Splash against itself, which makes the 98%% relative to it")
     check.add_argument('--base', type=Path, help='dump that takes the place of the reference rows, to compare two of an engine')
+    check.add_argument('--differences', type=Path, help='new file for the positions whose first choice differs')
     check.add_argument('--positions', type=int, default=POSITIONS, help='least positions, half of each kind')
     guesses = commands.add_parser('choices', help="write the reference's likely tokens, for the refused rows of a replay")
     guesses.add_argument('reference', type=Path)
@@ -375,7 +396,7 @@ def main(argv=None):
         choices(args.reference, args.out)
     else:
         own = json.loads(args.own.read_text()) if args.own else None
-        report = compare(args.reference, args.candidate, args.positions, own, args.base)
+        report = compare(args.reference, args.candidate, args.positions, own, args.base, args.differences)
         print(json.dumps(finite(report), indent=2, allow_nan=False))
         return 0 if report['passes'] else 1
     return 0
