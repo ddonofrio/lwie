@@ -7,7 +7,7 @@ This module is in development. The SDK can reach its engine, which **no device h
 - [Compute library](compute/README.md) · Reader, binder, memory plan, device layer, scalar decoders and the [scalar reference](compute/REFERENCE.md) of the trunk and the prediction block
 - [The plain step](plain-step.md) · How one token goes through the whole model
 - [The verify pass](verify-pass.md) · How a pass checks a tree of guesses and commits the ones that stay
-- [The prompt pass](prompt-pass.md) · How many tokens of a prompt go through the model at once. Not timed yet
+- [The prompt pass](prompt-pass.md) · How many tokens of a prompt go through the model at once, and [its times](../../../benchmarks/results/qwen4-prompt/README.md)
 - [Reusing the start of a prompt](prefix-reuse.md) · What a follow-up turn does not read again, and what that keeps in memory. Not timed yet
 - [Attention](attention.md) · How keys and values are stored, and the kernels of the ten attention blocks, with their times
 - [The recurrent step](recurrent-step.md) · How the rows of a tree share one read of the recurrent state
@@ -24,4 +24,5 @@ This module is in development. The SDK can reach its engine, which **no device h
 - [Native module](plugin/README.md) · Entry point for the SDK
 - [The prompt Splash feeds the model](prompt.md) · Template, reasoning, stop tokens and tokenizer, with [reference prompts](fixtures/prompts.json)
 - [The fastest way to run a routed expert](expert-pass.md) · Layouts, kernels, their times and what they cost to prepare
+- [The ends of heavy dispatches](tails.md) · Every wait of a block, and which dispatch gains from starting inside it
 - [The prediction block against DFlash2](prediction-block.md) · What a guess of each draft costs. Their acceptance is not measured yet

@@ -16,8 +16,13 @@ using namespace mpp::tensor_ops;
 //            from its start. The codes of 32 entries then gather in the memory of
 //            the group, a quarter of a kilobyte for each entry in eight turns
 
+//   RUN      tokens whose codes of a dimension lie together in the stored values
+
 #ifndef CHOSEN
 #define CHOSEN 0
+#endif
+#ifndef RUN
+#define RUN 32
 #endif
 
 constant constexpr uint HEADS = 16, KV_HEADS = 2, SHARED = HEADS / KV_HEADS, HEAD = 256, LANES = 32;
@@ -50,8 +55,12 @@ inline uint entries_of(constant Attend &pass, uint row) {
     return CHOSEN ? min(seen / POOL, BUDGET) * POOL + seen % POOL : seen;
 }
 
+inline device const uchar *region_of(device const Extent *extents, uint block, uint token) {
+    return extents[token / EXTENT].bytes + block * REGION;
+}
+
 inline device const uchar *region(device const Extent *extents, constant Attend &pass, uint token) {
-    return extents[token / EXTENT].bytes + pass.block * REGION;
+    return region_of(extents, pass.block, token);
 }
 
 typedef tensor<device bfloat, extents<int, LANES, SHARED>, tensor_inline> Rows;
@@ -216,7 +225,7 @@ kernel void lwie_prompt_attend(device const Extent *extents_in [[buffer(0)]],
             const uint entry = page * PAGE + i * POOL, token = entry < entries ? FOUR(entry) : 0, slot = token % EXTENT;
             device const uchar *stored = region(extents_in, pass, token) + VALUES + ulong(side) * EXTENT * HEAD;
             gathered[simd][lane * (PAGE / POOL) + i] =
-                *(device const uint *)(stored + ulong(slot / PAGE * HEAD + first + lane) * PAGE + slot % PAGE);
+                *(device const uint *)(stored + ulong(slot / RUN * HEAD + first + lane) * RUN + slot % RUN);
         }
         simdgroup_barrier(mem_flags::mem_threadgroup);
         threadgroup int8_t *codes = (threadgroup int8_t *)gathered[simd];

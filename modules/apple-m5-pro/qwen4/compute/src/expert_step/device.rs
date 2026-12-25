@@ -2,14 +2,14 @@
 
 use super::shared::{Arrival, Guess, Guesses, Product, Record, Step, Tiles, MOST_USED, PLACES};
 use super::{probe, Mechanism, SOURCE};
-use crate::decode::{Format, IQ4_VALUES};
+use crate::decode::IQ4_VALUES;
 use crate::dense::Weights;
 use crate::dense_product::{row_class, MOST_ROWS};
-use crate::expert::{arrange_shared, Matrix};
 use crate::expert_store::{Placed, Slots, SLOTS_SOURCE, STAGED, STAGE_BYTES};
 use crate::metal::{now, Buffer, Command, Device, Event, Library, Pipeline, Running, Times, View, HARDWARE};
 use crate::qwen4::{Experts, EXPERT_WIDTH, STREAMS, WIDTH};
 use crate::routing::store::Load;
+use crate::signals::{Signals, SOURCE as SIGNALS};
 use crate::routing::{BLOCKS, EXPERTS, USED};
 use std::io;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -73,9 +73,6 @@ pub struct Form {
     pub narrow: bool,
     /// Lanes load the next codes early (`AHEAD`).
     pub ahead: bool,
-    /// The shared expert has 32 rows side by side (`SHARED_TILES`). Its matrices
-    /// need `Matrices::tile_shared`. Not timed in a whole pass.
-    pub tiled_shared: bool,
     /// The matrix units take 32 inputs at a time (`STEP`).
     pub wide: bool,
     /// The outputs of the experts are BF16 until their sum (`OUTPUT_BF16`).
@@ -85,12 +82,12 @@ pub struct Form {
 
 impl Form {
     /// Without any of these changes. For comparisons.
-    pub const PLAIN: Self = Self { narrow: false, ahead: false, tiled_shared: false, wide: false, rounded: false };
+    pub const PLAIN: Self = Self { narrow: false, ahead: false, wide: false, rounded: false };
 }
 
 impl Default for Form {
     fn default() -> Self {
-        Self { narrow: true, ahead: true, wide: true, rounded: true, ..Self::PLAIN }
+        Self { narrow: true, ahead: true, wide: true, rounded: true }
     }
 }
 
@@ -184,7 +181,7 @@ impl Default for Options {
 }
 
 /// The dense matrices of a block's step, all in the order of the file:
-/// `dense_product::prepare` must not get them. Only `tile_shared` may change it.
+/// `dense_product::prepare` must not get them.
 #[derive(Debug, Clone)]
 pub struct Matrices {
     pub router: View,
@@ -194,8 +191,6 @@ pub struct Matrices {
     pub shared_down: View,
     /// The router of the next block, for `Guesses::Both`.
     pub next_router: Option<View>,
-    /// Whether the shared expert has the order of `expert::arrange_shared`.
-    pub tiled_shared: bool,
 }
 
 impl Matrices {
@@ -208,27 +203,7 @@ impl Matrices {
             shared_up: view(experts.shared_up)?,
             shared_down: view(experts.shared_down)?,
             next_router: None,
-            tiled_shared: false,
         })
-    }
-
-    /// Rewrites the shared expert where it lies, in the order of `Form::tiled_shared`.
-    ///
-    /// # Safety
-    /// No command, no other thread and no other `Matrices` uses it.
-    pub unsafe fn tile_shared(&mut self) -> io::Result<()> {
-        if self.tiled_shared {
-            return Ok(());
-        }
-        let (inner, width) = (EXPERT_WIDTH as usize, WIDTH as usize);
-        for (view, inputs, rows) in [(&self.shared_gate, width, inner), (&self.shared_up, width, inner), (&self.shared_down, inner, width)] {
-            // SAFETY: the caller leaves the matrix to this call.
-            let bytes = unsafe { view.bytes_mut() };
-            let tiled = arrange_shared(Matrix { format: Format::Q8_0, inputs, rows }, bytes)?;
-            bytes.copy_from_slice(&tiled);
-        }
-        self.tiled_shared = true;
-        Ok(())
     }
 
     /// Adds the router of the next block, to guess its experts.
@@ -259,6 +234,10 @@ pub struct Operands<'a> {
     /// `output` is `Output::Row`.
     pub streams: &'a View,
     pub output: Output,
+    /// The mix that writes `input` runs beside the route: its counts, and what they
+    /// reach with it. For 3 or 4 rows and kernels that wait. The caller asks
+    /// `Signals::lost` once the pass has ended.
+    pub beside: Option<(&'a Signals, u32)>,
 }
 
 /// What the replacement of experts knows of a pass, and its size.
@@ -334,6 +313,8 @@ struct Chained {
 
 struct Kernels {
     route: Vec<Pipeline>,
+    /// The route of 3 or 4 rows that starts beside the mix. Only kernels that wait have it.
+    early_route: Option<Pipeline>,
     passes: [Passes; 3],
     /// For one or two rows, and for more.
     chained: Option<[Chained; 2]>,
@@ -379,8 +360,8 @@ struct At<'a> {
 
 impl At<'_> {
     /// `Pass` of the source.
-    fn constants(&self, tiles: Tiles) -> [u32; 7] {
-        [self.ticket, self.rows as u32, (self.block * EXPERTS) as u32, self.polls, tiles as u32, self.matrices.next_router.is_some().into(), (self.operands.output == Output::Row).into()]
+    fn constants(&self, tiles: Tiles) -> [u32; 8] {
+        [self.ticket, self.rows as u32, (self.block * EXPERTS) as u32, self.polls, tiles as u32, self.matrices.next_router.is_some().into(), (self.operands.output == Output::Row).into(), self.operands.beside.map_or(0, |(_, wanted)| wanted)]
     }
 }
 
@@ -428,8 +409,9 @@ pub struct ExpertStep {
 }
 
 /// `chained` gives the library of the chained kernels, which serve one and two
-/// rows if compiled for two, and otherwise any larger number.
-fn compile(device: &Device, system: bool, options: &Options, rows: usize, chained: bool) -> io::Result<Library> {
+/// rows if compiled for two, and otherwise any larger number. `early` gives the one
+/// whose route awaits its rows.
+fn compile(device: &Device, system: bool, options: &Options, rows: usize, chained: bool, early: bool) -> io::Result<Library> {
     // Other chips lack the matrix units, and registers then do every product.
     let known = device.name() == HARDWARE;
     let units = known && !options.registers;
@@ -439,7 +421,6 @@ fn compile(device: &Device, system: bool, options: &Options, rows: usize, chaine
     let macros = [
         ("NARROW", (form.narrow && alike).into()),
         ("AHEAD", form.ahead.into()),
-        ("SHARED_TILES", form.tiled_shared.into()),
         ("STEP", if form.wide && alike { 32 } else { 16 }),
         ("OUTPUT_BF16", form.rounded.into()),
         ("ROWS", rows as i64),
@@ -468,7 +449,8 @@ fn compile(device: &Device, system: bool, options: &Options, rows: usize, chaine
         ("ONE_FORM", options.registers.into()),
         ("NIBBLE_FROM", if alike { 0 } else if !units { 9 } else if rows == 1 { 2 } else { 1 }),
     ];
-    let source = format!("{SLOTS_SOURCE}{PASS_SOURCE}{SOURCE}");
+    let signals = if early { SIGNALS } else { "" };
+    let source = format!("{signals}{SLOTS_SOURCE}{PASS_SOURCE}{SOURCE}");
     // If the chained passes and the two rounded apart, the bits of a row would tell
     // whether its experts were in the store.
     device.library_alike(&source, &macros)
@@ -477,12 +459,13 @@ fn compile(device: &Device, system: bool, options: &Options, rows: usize, chaine
 impl Kernels {
     /// Also gives the library for the probe.
     fn new(device: &Device, system: bool, options: &Options) -> io::Result<(Self, Library)> {
-        let (libraries, chained) = std::thread::scope(|scope| {
+        let (libraries, chained, early) = std::thread::scope(|scope| {
+            let early = (system && options.joined).then(|| scope.spawn(move || compile(device, system, options, options.compiled(4), false, true)));
             let chained = (options.chaining != Chaining::Never)
-                .then(|| [2, MOST_ROWS].map(|rows| scope.spawn(move || compile(device, system, options, options.compiled(rows), true))));
-            let libraries = CLASSES.map(|rows| scope.spawn(move || compile(device, system, options, options.compiled(rows), false)))
+                .then(|| [2, MOST_ROWS].map(|rows| scope.spawn(move || compile(device, system, options, options.compiled(rows), true, false))));
+            let libraries = CLASSES.map(|rows| scope.spawn(move || compile(device, system, options, options.compiled(rows), false, false)))
                 .into_iter().map(|one| one.join().expect("compilation does not panic")).collect::<io::Result<Vec<_>>>();
-            io::Result::Ok((libraries?, chained.map(|both| both.map(|one| one.join().expect("compilation does not panic")))))
+            io::Result::Ok((libraries?, chained.map(|both| both.map(|one| one.join().expect("compilation does not panic"))), early.map(|one| one.join().expect("compilation does not panic"))))
         })?;
         let both = |library: io::Result<Library>| {
             let library = library?;
@@ -493,6 +476,7 @@ impl Kernels {
         };
         let chained = chained.map(|[few, more]| io::Result::Ok([both(few)?, both(more)?])).transpose()?;
         let route = libraries.iter().map(|library| library.pipeline("lwie_expert_route", THREADS)).collect::<io::Result<_>>()?;
+        let early_route = early.map(|library| library?.pipeline("lwie_expert_route", THREADS)).transpose()?;
         let threads = if options.rounds_alike() { CHAINED_THREADS } else { THREADS };
         let passes = |library: &Library| io::Result::Ok(Passes {
             gate_up: library.pipeline("lwie_expert_step_in", threads)?,
@@ -504,7 +488,7 @@ impl Kernels {
             let choose = libraries.iter().map(|library| library.pipeline("lwie_expert_choose", THREADS)).collect::<io::Result<_>>()?;
             Some((choose, libraries[0].pipeline("lwie_expert_sum", THREADS)?))
         };
-        let kernels = Self { route, passes: [passes(&libraries[0])?, passes(&libraries[1])?, passes(&libraries[2])?], chained, apart };
+        let kernels = Self { route, early_route, passes: [passes(&libraries[0])?, passes(&libraries[1])?, passes(&libraries[2])?], chained, apart };
         Ok((kernels, libraries.into_iter().next().expect("there are five")))
     }
 
@@ -636,6 +620,11 @@ impl ExpertStep {
         })
     }
 
+    /// Whether the route of a pass that waits in its kernels can start beside the mix.
+    pub fn early_route(&self, rows: usize) -> bool {
+        self.kernels.early_route.is_some() && row_class(rows) == 4
+    }
+
     pub fn form(&self) -> Form {
         self.form
     }
@@ -749,10 +738,21 @@ impl ExpertStep {
             // The last block has no next one, and the kernel then reads none.
             views.extend([&guessed, at.matrices.next_router.as_ref().unwrap_or(&at.matrices.router)]);
         }
-        command.dispatch(&self.kernels.route[class], &views, &constants, groups);
+        let Some((signals, _)) = at.operands.beside else {
+            command.dispatch(&self.kernels.route[class], &views, &constants, groups);
+            return self.encode_choice(command, class, &views, &constants);
+        };
+        assert!(CLASSES[class] == 4, "Only a route of 3 or 4 rows starts beside the mix, and this one has {}", at.rows);
+        let counts = signals.view();
+        views.push(&counts);
+        command.dispatch(self.kernels.early_route.as_ref().expect("kernels that wait have it"), &views, &constants, groups);
+    }
+
+    /// The choice of the experts, if the route does not make it.
+    fn encode_choice(&self, command: &mut Command, class: usize, views: &[&View], constants: &[u32]) {
         if let Some((choose, _)) = &self.kernels.apart {
             command.barrier();
-            command.dispatch(&choose[class], &views, &constants, 1);
+            command.dispatch(&choose[class], views, constants, 1);
         }
     }
 
@@ -837,11 +837,11 @@ impl ExpertStep {
             own.into_iter().chain(&matrices.next_router).all(|matrix| matrix.arranged() != Some(true)),
             "The expert step reads the matrices of block {block} in the order of the file",
         );
-        assert_eq!(matrices.tiled_shared, self.form.tiled_shared, "The shared expert of block {block} has another order");
         self.ticket += 1;
         let ticket = self.ticket;
         chain.steps.push((block, ticket));
         // After a host step the expert is there, so only a kernel that waits can lose it.
+        assert!(operands.beside.is_none() || chain.mechanism == Mechanism::Spin && self.early_route(rows), "This route waits for the whole mix");
         let loses = chain.mechanism == Mechanism::Spin && self.loses_at == Some(block);
         let at = At { block, scratch: block, polls: if loses { 0 } else { POLLS }, ticket, rows, matrices, operands };
         self.encode_route(&mut chain.command, store, at);
@@ -870,7 +870,6 @@ impl ExpertStep {
     /// The passes of a block whose route is still there from an earlier chain and
     /// missed nothing. For measurements.
     pub fn encode_again(&self, chain: &mut Chain, store: &Slots, block: usize, matrices: &Matrices, operands: Operands<'_>) {
-        assert_eq!(matrices.tiled_shared, self.form.tiled_shared, "The shared expert of block {block} has another order");
         let at = At { block, scratch: block, polls: POLLS, ticket: 0, rows: chain.pass.rows, matrices, operands };
         self.encode_products(&mut chain.command, store, at, Tiles::All);
         self.encode_sum(&mut chain.command, at);

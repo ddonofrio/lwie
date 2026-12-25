@@ -2,7 +2,7 @@
 
 [Back to the module](README.md) · Journal entry [QWEN4-46](../../../.agents/investigations/qwen4-46.md) · [Issue #94](https://github.com/ddonofrio/lwie/issues/94)
 
-A follow-up turn repeats the conversation so far. The engine keeps the session of the last request and reads only the part of the next prompt that is new. [The plan](compute/src/prefix.rs) decides what a prompt reuses and runs on every machine. [The conversation](compute/src/speculation/conversation.rs) carries it out. Nothing here has run on an Apple M5 Pro yet.
+A follow-up turn repeats the conversation so far. The engine keeps the session of the last request and reads only the part of the next prompt that is new. [The plan](compute/src/prefix.rs) decides what a prompt reuses and runs on every machine. [The conversation](compute/src/speculation/conversation.rs) carries it out. Its device tests, on a small made model, passed on an Apple M5 Pro before the prompt pass got its faster kernels. Nothing is timed yet.
 
 ## What can go back
 
@@ -14,7 +14,7 @@ Keys and values have a place for each position, so those of a shared start are s
 | The raw inputs of the last three tokens of each, which the taps read | 2,949,120 |
 | The value rows and factors of the last nine tokens of the n-gram stage | 74,016 |
 
-[The prompt pass](prompt-pass.md) writes a copy inside its chunk: the scan of the recurrent state stops at the position, copies the state, and goes on. The chunks stay as they are, so a copy changes no bit of the prompt. `Engine::resume` waits for the commands that run, brings the state back, and lets the session forget the tokens after the copy.
+[The prompt pass](prompt-pass.md) writes a copy inside its chunk: the scan of the recurrent state stops at the position, copies the state, and goes on. The chunks stay as they are, so a copy changes no bit of the prompt. The form `state_blocks` of [the prompt pass](prompt-pass.md), which is off, solves 16 rows at once and stops at no copy, so the engine refuses copies with it. `Engine::resume` waits for the commands that run, brings the state back, and lets the session forget the tokens after the copy.
 
 ## Where a prompt starts
 

@@ -27,7 +27,8 @@
 - Runs: [the program](../../sdk/examples/turns.rs)
 - On Linux, on a small made model in an emulator of the device, a resumed prompt leaves the bits of a whole one. The emulator serves missing experts through the host step, computes the matrix units in scalar code, and says nothing about time.
 - The first such run found a fault outside this change: a routed expert that had just arrived from the SSD was multiplied in another order than a resident one, so a plain step gave other bits on a store that lacked it. The expert step of [issue #84](https://github.com/ddonofrio/lwie/issues/84) had already removed that difference, and this branch now holds it.
-- **Missing.** Every measurement on the Mac mini, and the bit comparison on its GPU.
+- On the Mac mini, on 2026-12-25, every device test passed in a tree that joins the open pull requests of the engine, at `128a75dc`, with the six of [`prefix`](../../modules/apple-m5-pro/qwen4/compute/tests/prefix.rs) among them. The prompt pass has had other kernels since, with which they pass in the emulator.
+- **Missing.** Every measurement on the Mac mini, and the bit comparison on its GPU with the present kernels.
 
 ## History
 

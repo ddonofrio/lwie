@@ -198,7 +198,7 @@ impl Check for Steps {
             // SAFETY: the chain ends here, and nothing else uses the store.
             let finished = unsafe {
                 let mut chain = self.step.begin(Pass { rows, session: 0, token: first }, self.step.mechanism())?;
-                let operands = Operands { input: &rows_in, stream_weights: &stream_weights, streams: &streams, output: Output::Streams };
+                let operands = Operands { input: &rows_in, stream_weights: &stream_weights, streams: &streams, output: Output::Streams, beside: None };
                 self.step.encode(&mut chain, &mut self.store, block, &self.matrices[block], operands)?;
                 self.step.finish(chain, &mut self.store)?
             };
