@@ -176,6 +176,41 @@ fn a_state_in_blocks_stops_where_a_prompt_started_between_blocks() {
     }
 }
 
+/// Past 2,051 tokens each row chooses the blocks that it reads, and neighbors read one
+/// list. The copies are before that, at its start and after it, and the last row has no
+/// neighbor. No cut may change a bit. The attention is the last block of the small model,
+/// so what it gives shows only in the rows of the prompt itself.
+#[test]
+fn a_resumed_prompt_that_chooses_blocks_gives_the_rows_of_the_whole_prompt() {
+    const END: usize = 2231;
+    let positions = [1984, 2048, 2052, 2056, 2116, 2180, 2224];
+    let Some(device) = device() else { return };
+    let text = text(END as u32);
+    let mut engine = engine(&device, &Small::new(&text), Settings::default());
+    let mut session = engine.session().unwrap();
+    // The rows after the last block, from a position on, of a pass that starts at another.
+    let rows = |engine: &mut Engine, session: &mut Session, start: usize, from: usize, width: usize| {
+        let mut rows = Vec::new();
+        let options = Options { width, ..OPTIONS };
+        engine.score_prompt(session, &text[start..], &options, from - start, &mut |_, hidden, _| rows.push(bits(hidden))).unwrap();
+        assert_eq!(rows.len(), END - from);
+        rows
+    };
+    let expected = rows(&mut engine, &mut session, 0, positions[0], 512);
+    let mut copies = engine.copies(&mut session, positions.len(), END as u64).unwrap();
+    copies.iter_mut().zip(positions).for_each(|(copy, position)| copy.position = position);
+    engine.restart(&mut session, 0);
+    engine.prompt_with_copies(&mut session, &text, &OPTIONS, &copies).unwrap();
+    // A copy goes back over what the one after it read.
+    for position in positions.into_iter().rev() {
+        let copy = copies.iter().find(|copy| copy.position == position).unwrap();
+        engine.resume(&mut session, copy, &text[..position], END as u64).unwrap();
+        let found = rows(&mut engine, &mut session, position, position, OPTIONS.width);
+        let changed = found.iter().zip(&expected[position - positions[0]..]).filter(|(a, b)| a != b).count();
+        assert_eq!(changed, 0, "from {position}: rows with other bits");
+    }
+}
+
 #[test]
 fn copies_change_nothing_and_have_their_places() {
     let Some(device) = device() else { return };
