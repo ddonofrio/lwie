@@ -27,10 +27,13 @@ git -C "$work" checkout -- "$options"
 touch "$work/$options"
 build usual
 if cmp -s "$out/usual.dylib" "$out/joined.dylib"; then echo "both builds are the same"; exit 1; fi
+cp "$work/target/release/lwied" "$out/lwied"
+rm -rf "$work/target"  # This script built it. Splash gives up slots when little disk is free
+df -g / | tail -1
 python3 -B "$here/plan.py" "$tools/benchmarks/results/qwen4-m5-pro/long-prompts.json" "$out/three-arms.json"
 sysctl vm.swapusage
 time python3 -B "$here/arms.py" "$out/joined.dylib" "${LIMIT:-1080}" run "$out/run" --plan "$out/three-arms.json" --prompts "$HOME/lwie-versus-trial/prompts.json" --splash "$splash" \
-    --lwied "$work/target/release/lwied" --module "$out/usual.dylib" \
+    --lwied "$out/lwied" --module "$out/usual.dylib" \
     --model "$splash/models/gguf/Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf" \
     --set prefix_snapshots=0 --set "draft=$repo/.build/qwen4-drafts-evidence/incoai"
 sysctl vm.swapusage
