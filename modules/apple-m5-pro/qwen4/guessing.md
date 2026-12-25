@@ -77,6 +77,8 @@ Three of four are within 4%. The replies are not the same ones, and code-new dif
 
 **With the faster passes of 2026-12-25** ([modeled cycles](../../../benchmarks/replay/costs-joined.json), 12.1 to 23.5 ms a pass) the fixed rate for seeded requests rises from 0.11 to 0.14. It gives 0.7% more speed when sampling and 1.7% at temperature 0. From 0.13 to 0.15 nothing changes by more than 0.1% when sampling, and the learned rate gives the same. Four children, seven levels and the factor 0.75 stay the best. The loop then checks 5.0 rows a cycle when sampling and 5.8 at temperature 0.
 
+**With whole cycles in the table.** The paired run of issue 90 gave the median cycle for each number of rows ([17,659 cycles](../../../benchmarks/replay/costs-paired.json), commit beedbd15). The modeled cycles lie within 0.3 ms of them up to 8 rows. A loop that prices its rows with these cycles instead of the passes alone is modeled 0.6% faster when sampling (95% interval 0.4 to 0.7) and 1.3% at temperature 0 (0.5 to 2.3). The eighth row costs 1.2 ms in a cycle and 0.6 in a pass alone. Part of that may be the text and not the row.
+
 **Prose against code.** On the Mac prose keeps as many tokens a cycle as Splash, 2.08, and code 15% more. Splash checks 3.8 rows a cycle in prose and 3.5 in code, and the loop 3.6 and 4.6. At Splash's rows the replay gives the same gaps, 0% and 14%. So the gain in code comes from more rows, and in prose more of them would not pay. [Issue #54](https://github.com/ddonofrio/lwie/issues/54#issuecomment-8048993526) has the four causes apart and what would raise prose.
 
 ## Better odds for the guesses
