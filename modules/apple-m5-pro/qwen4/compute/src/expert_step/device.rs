@@ -135,6 +135,11 @@ impl Options {
         self.chaining == Chaining::Resident && self.conversion == Conversion::First
     }
 
+    /// The rows that the kernels for passes of `class` rows are compiled for.
+    fn compiled(&self, class: usize) -> usize {
+        if self.registers { MOST_ROWS } else { class }
+    }
+
     /// Whether passes of this many rows have tiles of up to 16.
     fn wide(&self, device: &Device, rows: usize) -> bool {
         self.wide_tiles && rows > 8 && self.rounds_alike() && !self.registers && device.name() == HARDWARE
@@ -390,6 +395,8 @@ pub struct ExpertStep {
     chaining: Chaining,
     sharing: Sharing,
     sizes: Sizes,
+    /// The threadgroups for a slice of the router, for each size of a pass.
+    route_groups: Vec<usize>,
     wide_tiles: bool,
     one_buffer: Option<View>,
 }
@@ -445,7 +452,7 @@ impl Kernels {
     /// Also gives the library for the probe.
     fn new(device: &Device, system: bool, options: &Options) -> io::Result<(Self, Library)> {
         // One form for passes of every size, which then have the same bits.
-        let size = |rows| if options.registers { MOST_ROWS } else { rows };
+        let size = |rows| options.compiled(rows);
         let wide = options.wide(device, MOST_ROWS);
         let (libraries, chained) = std::thread::scope(|scope| {
             let forms: &[(usize, bool)] = match options.chaining {
@@ -535,6 +542,7 @@ impl ExpertStep {
             chaining: options.chaining,
             sharing: options.sharing,
             sizes: options.sizes,
+            route_groups: options.sizes.all().iter().map(|&class| options.sharing.route_groups(options.compiled(class))).collect(),
             wide_tiles: options.wide(device, MOST_ROWS),
             one_buffer: options.one_buffer.clone(),
             scratches: (0..options.scratches.max(1)).map(|_| Scratch::new(device)).collect::<io::Result<_>>()?,
@@ -597,7 +605,7 @@ impl ExpertStep {
         let class = self.sizes.all().iter().position(|&size| size >= at.rows).expect("the last size is the most rows");
         let table = store.table().part(at.block * EXPERTS * 4, EXPERTS * 4).expect("the table has every block");
         let constants = at.constants(Tiles::All);
-        let groups = self.sharing.slices(at.rows) * self.sharing.route_groups(self.sizes.all()[class]);
+        let groups = self.sharing.slices(at.rows) * self.route_groups[class];
         let (rounded, scores, step) = (scratch.rounded.whole(), scratch.scores.whole(), scratch.step.whole());
         let (record, guessed) = (self.record(at.block), self.guessed(at.block));
         let mut views = vec![
