@@ -61,6 +61,7 @@ mod device {
     use lwie_qwen4_metal::check::difference;
     use lwie_qwen4_metal::engine::{Engine, Form, Rounded, Session, Settings};
     use lwie_qwen4_metal::expert_step::{Mechanism, Options};
+    use lwie_qwen4_metal::qwen4::Mixer;
     use lwie_qwen4_metal::recurrent::ROWS;
     use lwie_qwen4_metal::metal::Device;
     use lwie_qwen4_metal::output::best_of;
@@ -218,6 +219,7 @@ mod device {
         };
         let whole = expected(&text);
         chains(&mut bench, &whole, &text, &(1..=16).collect::<Vec<_>>());
+        a_block_without_a_part_is_noticed(&bench.device, &small, &whole, &text);
         let texts: Vec<Vec<u32>> = (0..TOKENS.len()).map(|row| {
             TEXT.into_iter().chain(path(row).into_iter().map(|row| TOKENS[row])).chain(TEXT).collect()
         }).collect();
@@ -266,16 +268,42 @@ mod device {
         (0..rows).map(|row| row.checked_sub(1)).collect()
     }
 
+    fn read_in_chains(bench: &mut Bench, text: &[u32], rows: usize) -> Rows {
+        let mut session = bench.engine.session().unwrap();
+        let mut read = Rows::new();
+        for tokens in text.chunks(rows) {
+            bench.verify(&mut session, tokens, &chain(tokens.len())).iter().for_each(|row| read.push(row));
+            bench.keep(&mut session, &(0..tokens.len()).collect::<Vec<_>>());
+        }
+        read
+    }
+
     fn chains(bench: &mut Bench, expected: &Expected<'_>, text: &[u32], sizes: &[usize]) {
         for &rows in sizes {
-            let mut session = bench.engine.session().unwrap();
-            let mut read = Rows::new();
-            for tokens in text.chunks(rows) {
-                bench.verify(&mut session, tokens, &chain(tokens.len())).iter().for_each(|row| read.push(row));
-                bench.keep(&mut session, &(0..tokens.len()).collect::<Vec<_>>());
-            }
             println!("Chains of {rows}");
-            assert!(read.agree(expected));
+            assert!(read_in_chains(bench, text, rows).agree(expected));
+        }
+    }
+
+    /// The limit has to tell rounding from a stage that adds nothing in a single block.
+    fn a_block_without_a_part_is_noticed(device: &Device, small: &Small, expected: &Expected<'_>, text: &[u32]) {
+        let trunk = small.trunk();
+        for (block, layer) in trunk.layers.iter().enumerate() {
+            let mixer = match &layer.mixer {
+                Mixer::Recurrent(own) => own.output,
+                Mixer::Attention(own) => own.output,
+            };
+            for (part, tensor) in [
+                ("mixer", mixer), ("shared expert", layer.experts.shared_down), ("mix before the mixer", layer.mixer_mix.up),
+                ("mix before the experts", layer.expert_mix.up),
+            ] {
+                let before = small.erase(tensor);
+                let engine = engine(device, small, apart(Options::default()));
+                small.restore(tensor, &before);
+                let mut bench = Bench { device: device.clone(), engine };
+                println!("Block {block} without its {part}");
+                assert!(!read_in_chains(&mut bench, text, 8).agree(expected), "block {block} without its {part}");
+            }
         }
     }
 

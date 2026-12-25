@@ -1,7 +1,7 @@
 //! Runs the engine by plain steps, one token after another.
 //!
 //!     cargo run --release --example plain_step -- MODEL score SEQUENCES FOLDER --prompts 49,38,42,43 [--rows 1] [--against FOLDER]
-//!         [--passes REPLIES --choices CHOICES] [--bf16 ROWS] [--head-registers]
+//!         [--passes REPLIES --choices CHOICES] [--bf16 ROWS] [--registers STAGE,STAGE]
 //!     cargo run --release --example plain_step -- MODEL generate SEQUENCES COUNT [--seed N]
 //!     cargo run --release --example plain_step -- MODEL time SEQUENCES [--line 0] [--other 2] [--from 850] [--steps 200] [--rounds 3]
 //!     cargo run --release --example plain_step -- MODEL waits SEQUENCES [--line 0] [--from 850] [--steps 200]
@@ -10,8 +10,8 @@
 //! each text. `score` writes a new folder that `benchmarks/fidelity.py` reads, and
 //! compares its rows with the ones that the example `reference` wrote. With
 //! `--rows` it reads the text in chains of that many tokens, and with `--passes` in
-//! the passes that a generation recorded. With `--bf16` passes of so many rows or more
-//! store the rows of the dense products in BF16. `generate`
+//! the passes that a generation recorded. `--bf16` sets the rows of a pass from which
+//! on the dense products read BF16, and a number above 16 keeps f32. `generate`
 //! continues each line, with the best token or with the launch's sampler and a
 //! seed. `time` and `waits` print a table. `../../DEVELOPMENT.md` explains its columns.
 
@@ -36,7 +36,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 mod run {
     use super::{score, time};
     use lwie_qwen4_metal::dense::Layout;
-    use lwie_qwen4_metal::engine::{Engine, Rounded, Settings};
+    use lwie_qwen4_metal::engine::{Engine, Rounded, Settings, Stage};
     use lwie_qwen4_metal::memory::{Limits, Parts, Plan};
     use lwie_qwen4_metal::metal::footprint;
     use lwie_qwen4_metal::model::Model;
@@ -74,14 +74,14 @@ mod run {
         let directory = gguf::open(Path::new(path))?;
         let dense = Layout::new(&qwen4::bind(&directory)?.trunk).total();
         let plan = Plan::new(Limits::default(), Parts::planned(dense))?;
-        let stored = option(rest, "--bf16")?.map(str::parse::<usize>).transpose()?;
-        let head_registers = rest.iter().any(|argument| argument == "--head-registers");
-        let mut settings = Settings { head_registers, ..Settings::default() };
+        let rounded_from = option(rest, "--bf16")?.map(str::parse::<usize>).transpose()?;
+        let register_stages = option(rest, "--registers")?.map_or(Ok(Vec::new()), Stage::list)?;
+        let mut settings = Settings { register_stages, ..Settings::default() };
         if mode == "waits" {
             settings.experts.scratches = 2 * LAYERS;
         }
         let mut engine = Engine::load(Model::load(directory, plan)?, CONTEXT, settings)?;
-        engine.form.rounded = stored.map_or(Rounded::FASTEST, Rounded::from);
+        engine.form.rounded = rounded_from.map_or(Rounded::FASTEST, Rounded::from);
         eprintln!(
             "Loaded in {:.1} s: {} expert slots, {:?}{}", start.elapsed().as_secs_f64(), engine.slots(), engine.experts().mechanism(),
             engine.experts().reason().map_or(String::new(), |reason| format!(" ({reason})")),

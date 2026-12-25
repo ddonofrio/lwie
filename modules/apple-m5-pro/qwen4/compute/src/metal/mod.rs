@@ -526,6 +526,13 @@ pub struct Pipeline {
     threads: usize,
 }
 
+impl Pipeline {
+    /// Threads of a group.
+    pub fn threads(&self) -> usize {
+        self.threads
+    }
+}
+
 /// An encoder has to end before it goes away.
 #[derive(Debug)]
 struct Encoder(Object);

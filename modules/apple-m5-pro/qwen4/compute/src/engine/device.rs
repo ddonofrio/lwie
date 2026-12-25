@@ -35,21 +35,59 @@ pub struct Settings {
     /// every size of a pass. The number of rows then no longer chooses the
     /// arithmetic, which checks for equal results need. It is slower.
     pub registers: bool,
-    /// The same for the product of the head alone, to tell its share of a difference.
-    pub head_registers: bool,
+    /// The same for these stages alone, to tell their share of a difference.
+    pub register_stages: Vec<Stage>,
     pub experts: Options,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { keep: 20, captures: DRAFT_BLOCKS.to_vec(), registers: false, head_registers: false, experts: Options::default() }
+        Self { keep: 20, captures: DRAFT_BLOCKS.to_vec(), registers: false, register_stages: Vec::new(), experts: Options::default() }
+    }
+}
+
+impl Settings {
+    fn in_registers(&self, stage: Stage) -> bool {
+        self.registers || self.register_stages.contains(&stage)
+    }
+}
+
+/// A stage whose arithmetic can depend on the number of rows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Stage {
+    Experts,
+    /// The products of the recurrent step and of the attention.
+    Products,
+    Mixes,
+    /// The scores and values of the attention, without its products.
+    Attention,
+    Ngram,
+    /// The product of the head.
+    Head,
+}
+
+impl Stage {
+    pub const ALL: [(&'static str, Self); 6] = [
+        ("experts", Self::Experts), ("products", Self::Products), ("mixes", Self::Mixes),
+        ("attention", Self::Attention), ("ngram", Self::Ngram), ("head", Self::Head),
+    ];
+
+    /// The stages of a list such as `experts,mixes`. `all` names every one.
+    pub fn list(names: &str) -> io::Result<Vec<Self>> {
+        if names == "all" {
+            return Ok(Self::ALL.map(|(_, stage)| stage).to_vec());
+        }
+        names.split(',').map(|name| {
+            let found = Self::ALL.into_iter().find(|(known, _)| *known == name);
+            found.map(|(_, stage)| stage).ok_or_else(|| invalid(format!("Unknown stage {name}")))
+        }).collect()
     }
 }
 
 /// The rows of the fewest tokens in a pass from which on they are stored in BF16. The
 /// matrix units, which take over at such sizes, round the rows of a dense product
 /// anyway and then read them from memory by themselves. An engine without the units
-/// keeps f32, and so does one that computes in registers.
+/// keeps f32, and so does one with a stage in registers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Rounded {
     /// What a recurrent block or an attention block reads. The captured blocks keep
@@ -176,6 +214,8 @@ struct Work {
 /// The dense products with the kernels that write their rows, all for f32 or all for BF16.
 struct Pieces {
     products: DenseProducts,
+    /// The product of the head, which can share a shape with another one.
+    head: DenseProducts,
     mixes: StreamMixes,
     recurrent: Recurrent,
     attention: attention::Kernels,
@@ -194,8 +234,6 @@ struct Kernels {
     output_mix: MixWeights,
     head: Head,
     head_matrix: View,
-    /// The product of the head, when it is apart from the others.
-    head_product: Option<DenseProducts>,
     work: Work,
 }
 
@@ -277,7 +315,7 @@ impl Engine {
         arranged.extend([trunk.output_mix.down, trunk.output_mix.up, trunk.output]);
         // SAFETY: the caller's promise, and no tensor is named twice.
         unsafe { prepare(weights, &arranged)? };
-        let experts = Options { registers: settings.registers || settings.experts.registers, ..settings.experts.clone() };
+        let experts = Options { registers: settings.in_registers(Stage::Experts) || settings.experts.registers, ..settings.experts.clone() };
 
         Ok(Self {
             kernels: Kernels::new(device, weights, trunk, &settings)?,
@@ -379,7 +417,7 @@ impl Engine {
     /// Runs a pass, a second time if an expert came too late. The caller then
     /// advances the session. A pass that `keeps` commits its only row itself.
     fn pass(&mut self, session: &mut Session, tree: &Tree, keeps: bool) -> io::Result<Stepped<Vec<Vec<Candidate>>>> {
-        self.head_rounded = self.kernels.rounded.is_some() && self.kernels.head_product.is_none() && tree.rows() >= self.form.rounded.head;
+        self.head_rounded = self.kernels.rounded.is_some() && tree.rows() >= self.form.rounded.head;
         session.broken = true;
         let mechanism = if self.form.host_step { Mechanism::HostStep } else { self.experts.mechanism() };
         let (mut stepped, mut stalled) = self.run(session, tree, keeps, mechanism)?;
@@ -686,22 +724,26 @@ impl Kernels {
             shapes.extend(apart.into_iter().map(|matrix| (matrix.shape, false)));
             shapes.push((added.shape, true));
         }
-        let (products, mixes, ngram) = if settings.registers {
-            (DenseProducts::alike(device, &shapes)?, StreamMixes::alike(device)?, NgramKernels::alike(device)?)
-        } else {
-            (DenseProducts::new(device, &shapes)?, StreamMixes::new(device)?, NgramKernels::new(device)?)
+        let exact = {
+            let alike = |stage| settings.in_registers(stage);
+            let products = |stage, shapes: &[_]| if alike(stage) { DenseProducts::alike(device, shapes) } else { DenseProducts::new(device, shapes) };
+            let attention = attention::Kernels::new(device)?;
+            Pieces {
+                products: products(Stage::Products, &shapes[1..])?,
+                head: products(Stage::Head, &shapes[..1])?,
+                mixes: if alike(Stage::Mixes) { StreamMixes::alike(device)? } else { StreamMixes::new(device)? },
+                recurrent: Recurrent::new(device)?,
+                attention: if alike(Stage::Attention) { attention.always(attention::Form::Registers { heads: 1 }) } else { attention },
+            }
         };
-        let attends = |macros: &[_]| {
-            let kernels = attention::Kernels::compile(device, macros)?;
-            io::Result::Ok(if settings.registers { kernels.always(attention::Form::Registers { heads: 1 }) } else { kernels })
-        };
-        let exact = Pieces { products, mixes, recurrent: Recurrent::new(device)?, attention: attends(&[])? };
-        let units = device.name() == HARDWARE && !settings.registers;
+        let ngram = if settings.in_registers(Stage::Ngram) { NgramKernels::alike(device)? } else { NgramKernels::new(device)? };
+        let units = device.name() == HARDWARE && !settings.registers && settings.register_stages.is_empty();
         let rounded = units.then(|| io::Result::Ok(Pieces {
-            products: DenseProducts::over_bf16(device, &shapes)?,
+            products: DenseProducts::over_bf16(device, &shapes[1..])?,
+            head: DenseProducts::over_bf16(device, &shapes[..1])?,
             mixes: StreamMixes::into_bf16(device)?,
             recurrent: Recurrent::into_bf16(device)?,
-            attention: attends(&[("ROUNDED", 1)])?.sharing(&exact.attention),
+            attention: attention::Kernels::compile(device, &[("ROUNDED", 1)])?.sharing(&exact.attention),
         })).transpose()?;
         let rows = |bytes: usize| io::Result::Ok(device.buffer(MOST_ROWS * bytes)?.whole());
         Ok(Self {
@@ -716,7 +758,6 @@ impl Kernels {
             output_mix: MixWeights::new(weights, &trunk.output_mix)?,
             head: Head::new(device, head, MOST_ROWS)?,
             head_matrix: weights.view(trunk.output)?.clone(),
-            head_product: settings.head_registers.then(|| DenseProducts::alike(device, &shapes[..1])).transpose()?,
             work: Work {
                 tokens: rows(size_of::<u32>())?,
                 streams: rows(ROW_BYTES)?,
@@ -795,10 +836,9 @@ impl Kernels {
             self.exact.attention.keep(encoder.command(), &plan.session.cache, plan.attended, 0);
             encoder.beside(Part::Attention)?;
         }
-        // The registers of `head_registers` read f32.
-        let last = self.pieces(if self.head_product.is_none() { rounded.head } else { usize::MAX }, count);
+        let last = self.pieces(rounded.head, count);
         self.mix(encoder, &last.mixes, &self.output_mix, hidden, count)?;
-        self.head.encode(encoder.command(), self.head_product.as_ref().unwrap_or(&last.products), &self.head_matrix, hidden, None, settings.keep, &work.best, count);
+        self.head.encode(encoder.command(), &last.head, &self.head_matrix, hidden, None, settings.keep, &work.best, count);
         if encoder.apart {
             encoder.parts.push(Part::Head);
         }
