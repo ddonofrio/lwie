@@ -14,7 +14,7 @@ use crate::decode::Format;
 use crate::dense_product::{self, Choice, Decode, Rows, MOST_ROWS};
 use crate::embedding::ROW_BYTES;
 use crate::expert_step::{pairs, Matrices};
-use crate::expert_store::{self, Placed, Slots, CHUNK, SLOTS_SOURCE, STAGE_BYTES};
+use crate::expert_store::{self, KeepAwake, Placed, Slots, CHUNK, SLOTS_SOURCE, STAGE_BYTES};
 use crate::memory::EXPERT_BYTES;
 use crate::metal::{Buffer, Command, Device, Library, Pipeline, Running, Times, View};
 use crate::ngram::history::REACH;
@@ -723,6 +723,7 @@ impl Engine {
         };
         let read = borrowed.and_then(|()| {
             session.broken = true;
+            let _held = self.awake.as_ref().map(KeepAwake::hold);
             self.read_groups(session, tokens, options, copies, &spans, rows, count, see)
         });
         // The caller has the window until the next pass, whose `make_room` takes

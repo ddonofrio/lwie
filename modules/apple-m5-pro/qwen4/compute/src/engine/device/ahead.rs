@@ -12,6 +12,7 @@ use crate::attention::choice::chooses;
 use crate::attention::{self, KEPT_WORDS, TABLE_WORDS};
 use crate::dense_product::MOST_ROWS;
 use crate::expert_step::{Chain, Committed, Finished, Mechanism, Pass};
+use crate::expert_store::KeepAwake;
 use crate::handoff::{self, Bell, Gate, POLLS};
 use crate::metal::{Buffer, Command, Running, View};
 use crate::ngram::store::TOKEN_BYTES;
@@ -272,6 +273,7 @@ impl Engine {
         };
         let Waiting { chain, rows: count, parts, ring } = pass;
         self.head_rounded = self.rounds_head(count);
+        let _held = self.awake.as_ref().map(KeepAwake::hold);
 
         session.broken = true;
         let Self { settings, experts, store, rows, kernels, .. } = self;

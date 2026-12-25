@@ -21,6 +21,7 @@
 //!     --replays N      Cycles that a profile runs again, 128 by default.
 //!     --uses FILE      Fills the store by the uses of earlier replies.
 //!     --learn          Adds every reply to that file, or makes it.
+//!     --awake US       Microseconds between the small reads that keep the SSD awake. 0 for none.
 //!     --visits N       Visits of each arm to a prompt, in the order ABBA. 1 by default.
 //!     --slots N        Expert slots in place of the plan's.
 //!     --image-reserve B  Bytes left for the image model, in place of the plan's.

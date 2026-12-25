@@ -3,7 +3,7 @@ use lwie_qwen4_metal::dense::Layout;
 use lwie_qwen4_metal::draft::{Draft, Folder, Sizes};
 use lwie_qwen4_metal::engine::{self, Engine};
 use lwie_qwen4_metal::memory::{Limits, Parts, Plan, EXPERT_BYTES};
-use lwie_qwen4_metal::metal::{footprint, Device};
+use lwie_qwen4_metal::metal::{energy, footprint, Device};
 use lwie_qwen4_metal::model::Model;
 use lwie_qwen4_metal::output::sampler::Settings;
 use lwie_qwen4_metal::speculation::{
@@ -13,7 +13,7 @@ use lwie_qwen4_metal::speculation::{
 use lwie_qwen4_metal::{gguf, prompt, qwen4};
 use serde_json::{json, Value};
 use std::hash::{BuildHasher, Hasher, RandomState};
-use std::{error::Error, fs, io, path::{Path, PathBuf}, time::Instant};
+use std::{error::Error, fs, io, path::{Path, PathBuf}, time::{Duration, Instant}};
 
 type Outcome<T> = Result<T, Box<dyn Error>>;
 
@@ -91,9 +91,9 @@ impl Options {
 
     /// Refuses a misspelled option, which would otherwise measure the default.
     fn validate(&self) -> Outcome<()> {
-        const NAMES: [&str; 15] = [
+        const NAMES: [&str; 16] = [
             "--temperature", "--seed", "--arms", "--visits", "--slots", "--image-reserve", "--row", "--rate", "--stops", "--prompts",
-            "--check", "--registers", "--replays", "--uses", "--learn",
+            "--check", "--registers", "--replays", "--uses", "--learn", "--awake",
         ];
         let mut place = 0;
         while let Some(name) = self.0.get(place) {
@@ -272,7 +272,11 @@ pub fn main() -> Outcome<()> {
         model.add_draft(folder)?;
     }
     let (device, mut draft) = (model.device.clone(), model.draft.take());
-    let mut engine = Engine::load(model, CONTEXT, engine::Settings { registers, uses: options.text("--uses")?.map(PathBuf::from), ..Default::default() })?;
+    let mut settings = engine::Settings { registers, uses: options.text("--uses")?.map(PathBuf::from), ..Default::default() };
+    if let Some(every) = options.number("--awake")? {
+        settings.awake = (every > 0).then(|| Duration::from_micros(every));
+    }
+    let mut engine = Engine::load(model, CONTEXT, settings)?;
     eprintln!(
         "Loaded in {:.1} s: {} expert slots, {:?}, {} bytes left for images",
         start.elapsed().as_secs_f64(), engine.slots(), engine.experts().mechanism(), plan.limits.image_reserve,
@@ -290,10 +294,12 @@ pub fn main() -> Outcome<()> {
             let seed = setting.seed.wrapping_add(visit as u64);
             for arm in order {
                 let before = engine.counters();
+                let joules = energy()?;
                 let done = match &mut draft {
                     Some(draft) => reply(&device, &mut engine, guesser(draft, arm), prompt, arm, &setting, seed)?,
                     None => reply(&device, &mut engine, Nothing, prompt, arm, &setting, seed)?,
                 };
+                eprintln!("The process took {:.3} J for the reply", energy()? - joules);
                 let experts = format!("{before:?} to {:?}", engine.counters());
                 if named("--learn") {
                     let start = Instant::now();

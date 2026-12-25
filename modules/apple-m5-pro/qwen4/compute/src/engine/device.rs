@@ -7,7 +7,7 @@ use crate::dense::Weights;
 use crate::dense_product::{prepare, DenseProducts, Rows, Shape, Sizes, MOST_ROWS};
 use crate::embedding::{Embedding, ROW_BYTES};
 use crate::expert_step::{Chain, Conversion, ExpertStep, Finished, Matrices, Mechanism, Operands, Options, Output, Pass};
-use crate::expert_store::{model_mark, Counters, ExpertFiles, Reading, Recent, Slots, UsesAtStart, UsesFile, CHUNK};
+use crate::expert_store::{model_mark, Counters, ExpertFiles, KeepAwake, Reading, Recent, Slots, UsesAtStart, UsesFile, CHUNK};
 use crate::gguf::Tensor;
 use crate::memory;
 use crate::metal::{now, Command, Device, Times, View, HARDWARE};
@@ -59,13 +59,17 @@ pub struct Settings {
     /// store by and [`Engine::end_reply`] keeps. Without it, or if the file cannot
     /// be read, the store starts with as many experts of each block.
     pub uses: Option<PathBuf>,
+    /// While passes run, one page of the model is read each time this has gone by,
+    /// so that the SSD does not rest and a missing expert arrives sooner. None
+    /// reads nothing but experts.
+    pub awake: Option<Duration>,
 }
 
 impl Default for Settings {
     fn default() -> Self {
         Self {
             keep: 20, captures: DRAFT_BLOCKS.to_vec(), registers: false, register_stages: Vec::new(), sizes: Sizes::default(),
-            experts: Options::default(), uses: None,
+            experts: Options::default(), uses: None, awake: Some(Duration::from_micros(100)),
         }
     }
 }
@@ -337,6 +341,8 @@ pub struct Engine {
     reader: Option<prompt::Reader>,
     /// The uses of earlier replies, if the settings name a file for them.
     saved: Option<UsesFile>,
+    /// Every pass holds it.
+    awake: Option<KeepAwake>,
     device: Device,
     /// Whether the last pass stored the rows of the head in BF16.
     head_rounded: bool,
@@ -430,6 +436,7 @@ impl Engine {
             experts: Self::expert_step(device, &settings)?,
             form: Form::default(),
             room: None,
+            awake: settings.awake.map(|every| store.keep_awake(every)).transpose()?,
             settings, store, rows,
             reader: None,
             saved: None,
@@ -590,6 +597,7 @@ impl Engine {
         self.make_room(session, u64::from(session.tokens) + tree.rows() as u64)?;
         self.head_rounded = self.rounds_head(tree.rows());
         session.broken = true;
+        let _held = self.awake.as_ref().map(KeepAwake::hold);
         let mechanism = if self.form.host_step { Mechanism::HostStep } else { self.experts.mechanism() };
         let (mut stepped, mut stalled) = self.run(session, tree, keeps, mechanism)?;
         if stalled {

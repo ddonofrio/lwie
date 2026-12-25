@@ -1,6 +1,6 @@
 # QWEN4-57 · What makes a missing Qwen4 expert cost 0.36 to 0.47 ms in a pass, and how much of it can go?
 
-**Status.** Open, two of three parts decided · **Stage.** Device · **Scope.** Routed experts of Qwen4-35B-A3B UD-IQ4_XS on Apple M5 Pro with 24 GiB, the expert step with the store · **Opened.** 2026-12-24
+**Status.** Open, the timing of the final form is left · **Stage.** Device · **Scope.** Routed experts of Qwen4-35B-A3B UD-IQ4_XS on Apple M5 Pro with 24 GiB, the expert step with the store · **Opened.** 2026-12-24
 
 ## Reason
 
@@ -41,7 +41,24 @@ The thread of [issue #49](https://github.com/ddonofrio/lwie/issues/49) counts th
 | As a reply of another kind left it | 610 | 390 |
 | As a reply of the same kind left it | 238 | 177 |
 
-The fill by uses reads fewer in all eight replies, so it is built: `SavedUses` ranks an expert by the sum over the replies of 1 − exp(−uses per token × 256). Two rules of the file were not counted: a reply of fewer than 256 tokens weighs by its length, and past a weight of 64 the earlier replies count half. A refill between requests helps after another kind of text and loses in four of eight replies after the same kind, so it waits.
+The fill by uses reads fewer in all eight replies, so it is built: `SavedUses` ranks an expert by the sum over the replies of 1 − exp(−uses per token × 256). A reply of fewer than 256 tokens weighs by its length, and past some weight the earlier replies count half. A second count, below, scored both rules. A refill between requests helps after another kind of text and loses in four of eight replies after the same kind, so it waits.
+
+### How fast the file forgets
+
+The same thread scored files that had seen 200 to 263 replies of the other kind of text, and then some of the scored kind. Mean of eight replies with 16 random histories each, first 256 tokens, without the prompt's experts. "Mixed" is a history of both kinds, "steady" one of the scored kind alone.
+
+| Earlier replies count half past | 1 new reply | 2 | 4 | 8 | 16 | 32 | Mixed | Steady |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 8 | 345 | 298 | 249 | 212 | 179 | 162 | 246 | 142 |
+| **16** | 410 | 333 | 274 | 235 | 202 | 172 | 233 | 138 |
+| 32 | 484 | 403 | 320 | 265 | 227 | 199 | 229 | 136 |
+| 64, as built first | 547 | 483 | 400 | 319 | 258 | 226 | 225 | 134 |
+| never | 588 | 581 | 562 | 514 | 433 | 348 | 222 | 135 |
+
+- **The rule fixed before the count picks 64**, because 16 reads 3% to 5% more than the best with a mixed or steady habit, and the rule allowed 2%.
+- **The file uses 16 all the same, a choice made after seeing the count.** It costs 4 to 14 reads at a start without a change of habit, and saves 54 to 150 at each start after one, in all eight replies.
+- Each kind has only two to four source texts, which favors a short memory. So 8 is not used, and 32 would be the careful choice.
+- For short replies, the weight by length, a weight of 1 and pooled uses differ by at most 5 reads on average. The weight by length stays.
 
 ## Evidence
 
@@ -70,7 +87,7 @@ Run on 25 December 2026 at `a3247e1a`, on the Mac mini, without a change of the 
 
 - **The file of uses is on for normal use.** The engine takes a path, and the service gives one by default. A comparison with Splash has its main figure without the file.
 - **Threads that watch and the higher class of service are out**, with their code. `a3247e1a` keeps it.
-- **Open: an SSD that never rests.** If the pause is what costs, a small read every 0.1 ms or so during a pass should take the 0.06 ms away. At 4.5 waits in a pass of 4 rows that is at most 0.27 ms of about 20 ms, and with the file of uses fewer blocks wait. `expert_store spans --pause 50,100,200,3000 --keep 0,50,100,200 --sizes 16,544` tests it in about a minute before anything is built into the step. Prediction: after 3 ms with a page read every 100 µs, 544 KiB takes at least 0.03 ms less than without. If not, the idea ends there.
+- **Small reads keep the SSD awake while passes run.** The pause is what costs, so one page is read every 100 µs. The prediction, fixed before the run, was at least 0.03 ms from a read of 544 KiB after 3 ms. It took 0.063 ms away (0.280 to 0.217). A pass of 4 rows that reads became 0.28 ± 0.05 ms shorter, a pass that reads nothing did not change, and two replies with equal text took 1.4% and 1.5% less time. Every 200 µs gains less. The process used 8% to 9% less energy, without the SSD's own, which nobody measured. `engine::Settings::awake` is on by default.
 
 **Before the plan.** The thread of issue #84 read the store's own counters in its passes with 8,866 slots and pieces of 512 KiB, on commits `fff53e1` and `14b8d30`. A read took 0.498 and 0.506 ms in the two visits at 1 row, with 1.28 reads and 1.22 waits in a pass, and 0.533 and 0.525 ms at 4 rows, with 5.12 and 4.50. On an idle Mac the same setting reads one expert in 0.425 ms and two in 0.702. So a read inside a pass takes about 0.07 ms longer than back to back. The pause before it and the work of the device beside it can both be the cause, and the plan tells them apart: `reads --pause` has the pause without the device.
 
@@ -78,7 +95,9 @@ Run on 25 December 2026 at `a3247e1a`, on the Mac mini, without a change of the 
 
 - 2026-12-24 · Opened with the arms, before any run.
 - 2026-12-25 · Every step but the fourth ran. The file of uses pays, the reader threads do not.
+- 2026-12-25 · The count of the file's two rules. Earlier replies count half past a weight of 16 instead of 64.
+- 2026-12-25 · Second turn, at `ece8b436`. The small reads pay and are on.
 
 ## Next step
 
-The test of an SSD that never rests, a minute on the Mac mini.
+One run of the engine's own form, which holds the small reads for each pass and 20 ms after it: `speculate --arms 1x4r` with `--awake 0` and without the option.
