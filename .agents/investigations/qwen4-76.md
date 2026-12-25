@@ -196,6 +196,30 @@ At `2c7115c4` the 13 library tests of the prompt and the 8 of `tests/prompt.rs` 
 - Prediction: 1 to 4 ms a chunk for `-carry` and 0 to 3 for `-gather`. If neither gains 0.5 ms, the cause lies elsewhere, for example in the registers that the longer kernel needs
 - In the emulation both leave the bits of `state_joined`
 
+On the Mac mini, `305662c2`, medians of a chunk of 2,048 rows, two runs. The library test gives the same bits for all four:
+
+| Arm | Scan | Whole |
+| --- | ---: | ---: |
+| `joined` | 42.72 / 42.65 | 51.79 / 51.81 |
+| `-carry` | 40.58 / 40.61 | 49.57 / 49.57 |
+| `-gather` | 44.39 / 44.31 | 53.32 / 53.46 |
+| Both | 42.70 / 42.74 | 51.80 / 51.73 |
+| `rounded` | 23.81 / 23.69 | 44.14 / 43.99 |
+| Splash | 19.49 / 19.47 | 39.54 / 39.57 |
+
+- `-carry` gains 2.1 ms a chunk, all in the scan, and is now the form itself: 99.1 ms for 4,096 tokens. `-gather` loses 1.6 ms and is taken out, so the barrier is not what holds the scan back
+- About 7 of the 11 ms over the scan of `state_blocks` still have no known cause
+
+**The usual fidelity gate**, same commit, 4,096 positions, first choices / odds against Splash. Marks 94.51 / 95.07%:
+
+| | All | Code | Prose |
+| --- | ---: | ---: | ---: |
+| `best` | 95.43 / 95.94% | 97.41 / 97.89% | 93.46 / 94.00% |
+| `state_joined` | 95.56 / 96.10% | 97.61 / 98.00% | 93.51 / 94.19% |
+
+- It passes, and no loss is seen. Largest KL 4.51 and 3.59
+- Its first choice differs from that of `best` at 3.64% of positions, 1.8% of code and 5.5% of prose. Splash differs from itself between two routes at 3.56%. So it moves near ties about as often as another route of the same engine does
+
 ## History
 
 - 2026-12-25 · Opened before the first run, with the kernels proved in the emulation.
@@ -208,7 +232,8 @@ At `2c7115c4` the 13 library tests of the prompt and the 8 of `tests/prompt.rs` 
 - 2026-12-25 · Took out the limits that `state_rounded` had of its own.
 - 2026-12-25 · A second fidelity run left `state_rounded` open. Wrote `state_joined`, off, and proved it in the emulation.
 - 2026-12-25 · `state_joined` won on the Mac mini, with a scan slower than predicted. Wrote two arms of the scan that keep its bits.
+- 2026-12-25 · `state_joined` passed the usual gate. Its lanes now pass the products of the values on, which won.
 
 ## Next step
 
-Run the fidelity gate of `state_joined`, the usual one and after 8,000 and 32,000 tokens, and time the arms of its scan. The maintainer then decides whether it becomes the default, because it changes bits. Look for the 4.3 ms of the scan of `state_rounded` behind Splash.
+Run the fidelity gate of `state_joined` after 8,000 and 32,000 tokens. The maintainer then decides whether it becomes the default, because it changes bits. Look for the 4.3 ms of the scan of `state_rounded` behind Splash.

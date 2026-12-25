@@ -15,8 +15,6 @@
 //! `rounded` takes choices behind its name, as in `rounded-fast-first`: `-fast` for fast math,
 //! `-first` for a first product that writes, `-1` to `-8` for the SIMD groups of a
 //! threadgroup that scans, and `-stale` for a scan that never sets its scales anew.
-//! `joined` takes `-carry`, whose lanes pass the products of the values on, and `-gather`, with
-//! one barrier for two blocks. Both keep its bits.
 //!
 //! The first table has the whole chain in one command, and the second one each stage in
 //! commands of its own. The columns are the median, least and most milliseconds of the
