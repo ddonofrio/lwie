@@ -17,7 +17,7 @@
 | Order, measurement | Whole prompts with `plain_step MODEL prompt`, 17 to 513 tokens, in mirrored visits. The last token is a plain step |
 | Invariants | At 2,048 rows nothing changes. The limits of the tests stay. Parts add in another order, so their choice needs the fidelity gate |
 | Falsifier | No size from 16 to 512 rows gains in the whole prompt |
-| Decision | `room-8` with `parts-2` up to 384 tokens, off above. The other forms stay out |
+| Decision | `room-8` with `parts-2` up to 511 tokens, off above. The other forms stay out |
 
 ## Forms
 
@@ -78,7 +78,9 @@ Both forms together (`few-all`) at `dc438edb`, medians of six visits in ms until
 | 513 | 315.9 | 323.7 | 310.8 | 322.6 | 1,064, 1,024 |
 | 1,025 | 488.3 | 492.7 | 490.1 | 512.5 | 1,127, 1,071 |
 
-The rule in the code, `Few::BEST`: a prompt of up to 384 tokens takes both, and longer ones keep their forms. The pass gets one token less than the prompt, because the last one is a plain step. The sizes between 385 and 511 tokens are not timed.
+A third run at `98d91eda` with a change that these two arms do not use placed the limit. At 449 tokens both forms take 399.8 and not 422.7 ms from a cold store, and 270.5 and not 285.8 from one that lacked 346 of the experts.
+
+The rule in the code, `Few::BEST`: a prompt of up to 511 tokens takes both, and longer ones keep their forms. The pass gets one token less than the prompt, because the last one is a plain step. The longest timed length that gains is 448 tokens in the pass. From 449 to 511 the pass still waits for the routes of each block, which is where small rooms pay, so the limit is a conclusion there and not a time. From 512 it reads ahead, and both forms lose.
 
 The fidelity gate by the prompt route, with both forms at every length (`few-all`), agrees with Splash on 95.39% of first choices and 96.16% of the odds. The marks are 94.51% and 95.07%, so it passes. The peak footprint is 18.77 GB and swap stayed flat.
 
@@ -99,3 +101,4 @@ LWIE was faster on every text and in both pairs of processes. Its times at 64 an
 - 2026-12-25 · First timing by size, by stage and by tile height. Opened with parts and small rooms written and tested in the emulator, before their first run on the Mac.
 - 2026-12-25 · The forms timed at 17 to 513 tokens. `room-8` and `parts-2` win up to 257 tokens, and the pass takes both by the length of the prompt.
 - 2026-12-25 · Both forms timed together from a cold and a warm store. They win up to 385 tokens, so the limit went from 256 to 384. The fidelity gate passes. Splash timed beside LWIE through the servers.
+- 2026-12-25 · 449 tokens timed, and the limit went from 384 to 511, where the pass begins to read ahead.
