@@ -233,7 +233,6 @@ pub fn main() -> Result<(), Box<dyn Error>> {
             "pairs" => own(StateForm::Pairs)?,
             "blocks" => own(StateForm::Blocks)?,
             "rounded" => own(StateForm::Rounded)?,
-            "joined" => own(StateForm::Joined)?,
             "splash" => Form::Splash(Box::new(Splash::new(&device, library.ok_or("Pass --splash with the path of splash.metallib")?, &rows)?)),
             other if other.starts_with("rounded-") => {
                 let mut tuning = Tuning::USUAL;
@@ -248,7 +247,7 @@ pub fn main() -> Result<(), Box<dyn Error>> {
                 }
                 tuned(StateForm::Rounded, tuning)?
             }
-            _ => return Err(format!("Unknown form {name}. There are rows, sums, pairs, blocks, rounded, joined and splash").into()),
+            _ => return Err(format!("Unknown form {name}. There are rows, sums, pairs, blocks, rounded and splash").into()),
         };
         Ok((name, form))
     }).collect::<Result<Vec<_>, Box<dyn Error>>>()?;

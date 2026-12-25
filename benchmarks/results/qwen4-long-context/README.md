@@ -7,6 +7,7 @@ Measured on 25 December 2026 for [issue #92](https://github.com/ddonofrio/lwie/i
 - **Replies pass after 8,000 and 32,000 tokens.** Over [12 replies after 32,000 tokens](#the-longer-run-at-32000-tokens), 95.70% of the first choices equal Splash's, against a mark of 94.59%. The rows of the prompt pass too, with 95.40%.
 - **A first run of four texts was too small to tell.** There the replies passed at 32,000 tokens by 0.14 points and the prompt's own rows missed by 0.28, and one text decided both.
 - **The attention of #182 does no harm there.** Whether `state_rounded` costs up to 0.8 points in replies stays open.
+- **The joined engine of 25 December passes too**, on short and on long texts, and [`state_joined` does no harm](#the-joined-engine-and-state_joined).
 - **A pass of one row takes 13.8 ms at 97,000 tokens**, against 12.5 to 13.0 at the start. The process stays at 18.8 GB.
 
 The measured tree is commit `5dceb40c` of [PR #150](https://github.com/ddonofrio/lwie/pull/150): main at `98f3030d` with the forms of a prompt from #181 (`router_two`), #182 (`attention_tiles` and `pair_lists`) and issue #172 (`state_rounded`, off). It is not main, and the arms below need those changes. The forms of #182 came to main later with one difference: their pairs of rows begin at even positions, whatever the cuts of the prompt. That form was not measured here.
@@ -99,12 +100,12 @@ The smallest lower end of a margin is +0.14 points on first choices and +0.52 on
 
 `run.sh more-texts` cuts the texts, `run.sh more more-1` runs a batch, and `run.sh more-report` applies the rule ([more.py](more.py)).
 
-## Two more forms, to be run
+## The joined engine, and `state_joined`
 
-**Not run yet. This rule is committed before the run.** It judges `state_joined` (issue #172), the recurrent state in two kernels, and `rounded_blocks` (issue #91), which chooses the blocks of a long prompt by near scores alone, as Splash does.
+**This rule was agreed with the reviewer and committed before the run**, at `8bb740af`. It was written for `state_joined` (issue #172), the recurrent state in two kernels, and `rounded_blocks` (issue #91), which chooses the blocks of a long prompt by near scores alone, as Splash does.
 
 - **Texts.** The twelve of the longer run at 32,000 tokens, and the four of the first run at 8,000. Splash reads them again. Its agreement with itself is taken from those runs if its dumps are the same to the bit.
-- **Engine.** The joined tree `283ae761`, which the report beside Splash (issue #95) measures: main at `a79cfe8e` (0.41.0-alpha) with the open pull requests of the engine. Its fidelity as a whole was never measured, so the gate of its default forms is a result of its own.
+- **Engine.** The joined tree `283ae761`, which the report beside Splash (issue #95) measures: main at `a79cfe8e` (0.41.0-alpha) with the open pull requests of the engine. Its fidelity as a whole was never measured, so the gate of its default forms was a result of its own.
 - **Arms.** The tree as it is, and with `state_joined`. Each gives replies and prompt rows. **`rounded_blocks` was taken out before the run**, because a form that keeps the exact choice may replace it. So points 2 and 3 use one pair, and point 4 has nothing to judge.
 - **The usual texts too**, after their own prompts of 38 to 49 tokens, as replies in both arms. They run the kernels for short prompts (#196), which the long texts do not. Only the gate of [the protocol](../../qwen4-fidelity.md) judges them.
 - **Not covered.** The output head computes every score here. In use it reads its second part only for tokens within reach (issue #97), and that choice is not tested by this run. Nor is the speculation loop.
@@ -120,7 +121,23 @@ The smallest lower end of a margin is +0.14 points on first choices and +0.52 on
 
 The first choices that differ between an arm and the default forms are counted as well.
 
-`run.sh forms more-1` runs a batch and `run.sh forms 8k` the shorter texts, with the results of the earlier runs in `FIRST` and a new folder in `OUT`. `run.sh forms-usual` runs the usual texts. `run.sh forms-report` applies the rule ([forms.py](forms.py)).
+**The result.** Every part ended whole, and Splash gave the same dumps as before. Both arms pass at every length:
+
+| First choices / odds | The mark | The tree as it is | With `state_joined` |
+| --- | ---: | ---: | ---: |
+| Usual texts, 4,096 positions | 94.51% / 95.07% | 95.70% / 96.16% | 95.56% / 96.24% |
+| 8,000 tokens, replies, 4,096 positions | 95.25% / 95.36% | 95.53% / 95.98% | 95.68% / 96.02% |
+| 8,000 tokens, prompt rows | the same | 96.14% / 96.11% | 95.63% / 96.15% |
+| 32,000 tokens, replies, 12,288 positions | 94.59% / 95.05% | 95.50% / 95.95% | 95.32% / 95.90% |
+| 32,000 tokens, prompt rows | the same | 95.48% / 95.92% | 95.51% / 95.95% |
+
+- **At 32,000 tokens both arms are a clear pass** by both routes. The smallest lower end of a margin is +0.11 points on first choices and +0.50 on the odds. At 8,000 the plain figures pass and most intervals reach under the mark, as four texts allow no more.
+- **`state_joined` does no harm by the rule, so it may be on.** Its effect at 32,000 tokens is -0.08 points of first choices (-0.46 to +0.32) and -0.01 of the odds (-0.11 to +0.10). The lower end is close to the limit: a loss of up to 0.46 points is not excluded.
+- **At 8,000 tokens its effect is open**, which decides nothing by point 6: -0.18 points (-0.96 to +0.67) over both routes, and -0.51 (-1.51 to +0.54) in the prompt rows.
+- It changes 521 of 12,288 first choices of the replies at 32,000 tokens and 482 of the prompt rows. At 8,000 it changes 171 and 144 of 4,096.
+- The highest footprint was 18.99 GB. [forms.tsv](forms.tsv) has every figure of the long texts.
+
+`run.sh forms more-1` runs a batch and `run.sh forms 8k` the shorter texts, with the results of the earlier runs in `FIRST`, a new folder in `OUT` and `FORMS="neither joined"`. The other arms name a form that main does not have. `run.sh forms-usual` runs the usual texts. `run.sh forms-report` applies the rule ([forms.py](forms.py)).
 
 ## Times and memory
 

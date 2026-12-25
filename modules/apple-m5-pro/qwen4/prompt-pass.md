@@ -96,10 +96,10 @@ The rows past 2,051 tokens have more forms. `near_blocks`, on by default, scores
 cargo run --release --example prompt_attention_time -- 2 0.5 4098 32000 100000 129000
 ```
 
-The recurrent state has five forms beside the usual one, and [QWEN4-76](../../../.agents/investigations/qwen4-76.md) has their evidence. `state_sums`, the default, and `state_pairs` lay the same operations out so that a thread reads fewer keys, and keep every bit. `state_blocks` takes 16 rows at a time in the matrix units and rounds in other places. `state_rounded` does the same with keys, values and products in BF16, which halves the bytes. It is the fastest, 88 ms against 231 for 4,096 tokens, and its replies pass the fidelity gate after prompts of 8,000 and 32,000 tokens. It is off until the maintainer approves it as the default. `state_joined` is `state_blocks` in two kernels instead of four: it is as exact as the default, keeps the values and the rows that it reads out of memory, and waits for its time on the Mac mini. This prints how far the state and the last row of each arm are from those of the first:
+The recurrent state has four forms beside the usual one, and [QWEN4-76](../../../.agents/investigations/qwen4-76.md) has their evidence. `state_sums`, the default, and `state_pairs` lay the same operations out so that a thread reads fewer keys, and keep every bit. `state_blocks` takes 16 rows at a time in the matrix units and rounds in other places. `state_rounded` does the same with keys, values and products in BF16, which halves the bytes. It is the fastest, 88 ms against 231 for 4,096 tokens, and its replies pass the fidelity gate after prompts of 8,000 and 32,000 tokens. It is off until the maintainer approves it as the default. This prints how far the state and the last row of each arm are from those of the first:
 
 ```sh
-cargo run --release --example plain_step -- MODEL compare TEXT --tokens 4000 --arms best-state_sums,best,+state_pairs,+state_blocks,+state_joined,+state_rounded,steps
+cargo run --release --example plain_step -- MODEL compare TEXT --tokens 4000 --arms best-state_sums,best,+state_pairs,+state_blocks,+state_rounded,steps
 ```
 
 Another program times the state alone, stage by stage, beside Splash's own kernels over the same made rows. It needs the library of Splash's build at `4250b866`, and stops if a form gives other rows:

@@ -38,18 +38,14 @@ impl Forms {
         ("experts", Self::EXPERTS), ("grouped", Self::GROUPED),
         ("sort", Self::SORT), ("router", Self::ROUTER), ("router_two", Self::ROUTER_TWO), ("router_staged", Self::ROUTER_STAGED),
         ("state_sums", Self::STATE_SUMS), ("state_pairs", Self::STATE_PAIRS), ("state_blocks", Self::STATE_BLOCKS),
-        ("state_rounded", Self::STATE_ROUNDED), ("state_joined", Self::STATE_JOINED),
-        ("near_blocks", Self::NEAR_BLOCKS), ("rounded_blocks", Self::ROUNDED_BLOCKS),
-        ("pair_lists", Self::PAIR_LISTS), ("four_lists", Self::FOUR_LISTS),
+        ("state_rounded", Self::STATE_ROUNDED),
+        ("near_blocks", Self::NEAR_BLOCKS), ("pair_lists", Self::PAIR_LISTS), ("four_lists", Self::FOUR_LISTS),
         ("attention_tiles", Self::ATTENTION_TILES),
         ("mixes", Self::MIXES), ("mixonce", Self::MIX_ONCE),
     ];
 
     /// Scores the blocks of tokens in the matrix units first, where rows choose among them.
     pub const NEAR_BLOCKS: Self = Self(1 << 10);
-    /// Chooses them by those scores alone, whose queries are rounded to BF16. It goes
-    /// before `NEAR_BLOCKS`.
-    pub const ROUNDED_BLOCKS: Self = Self(1 << 8);
     /// Two neighboring rows attend over one joined list of blocks. This form and the next
     /// need `ATTENTION_TILES`.
     pub const PAIR_LISTS: Self = Self(1 << 11);
@@ -68,9 +64,6 @@ impl Forms {
     /// The same blocks with keys, queries, values and products in BF16, half the bytes. It
     /// goes before the other three.
     pub const STATE_ROUNDED: Self = Self(1 << 14);
-    /// `STATE_BLOCKS` with two kernels in place of four. As exact, with fewer bytes through
-    /// memory. It goes before the others but `STATE_ROUNDED`.
-    pub const STATE_JOINED: Self = Self(1 << 13);
     /// Sorts the routes on 32 threadgroups, and not on one.
     pub const SORT: Self = Self(1 << 18);
     /// Scores 64 rows by 32 experts at a time in the matrix units.

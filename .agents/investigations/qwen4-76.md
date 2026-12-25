@@ -154,20 +154,6 @@ At `2c7115c4` the 13 library tests of the prompt and the 8 of `tests/prompt.rs` 
 
 **No limits of its own.** Since #188 the test of the forms runs the reference with the experts that each form took. In the emulation, 64045ec4 merged, `state_rounded` is then 1.4e-2 off, where `best` is 1.2e-2 and the usual limit is 2e-2. Its token in the middle is 1.2e-2 off and its worst 3.4e-2. So swaps of nearly tied experts made most of the earlier 2.5e-2 and 0.10, and the form is held to the same limit as the others. The Mac mini gives the same 1.4e-2, and its 21 tests of the prompt pass at `7abbf419`.
 
-**A second fidelity run**, 32,000 tokens, 12 new texts, 12,288 positions: the replies with `state_rounded` agree with Splash at 95.39% of first choices and 95.92% of the odds, over marks of 94.59% and 95.05%. Against the same engine without it they move by -0.32 points (-0.83 to +0.22, 98.75%), where the first run gave +0.38. So a small loss is open ([issue #191](https://github.com/ddonofrio/lwie/issues/191)).
-
-**`state_joined`, as exact as the default.** Written before its first run on the Mac mini.
-
-- **Where the difference lies.** Over 100,000 tokens, scaled from the table of 4,096, `state_sums` takes 5.65 s and Splash 1.93. The chain has 3.2 s of the 3.7 between them, because it runs on the ALUs and Splash's in the matrix units. The inputs have 0.3 and the outputs 0.2, which agrees with twice the bytes
-- **What two FP16 parts cost.** The scan of `state_blocks` takes three products where Splash takes two. At 12e12 products a second they need about 52 ms for 4,096 tokens, and the kernel takes 62.7. So this stage looks bound by operations, and the other three by bytes
-- **Mechanism.** Two kernels in place of four. One makes the keys and queries of a block and solves it, with the products of the keys in the matrix units and not on the ALUs. The scan makes its values from the products of the chunk, and norms and gates its own rows. Eight SIMD groups take a value head and share the squares of the rows after one barrier a block. The values, the factors and what the rows read no longer go through memory
-- **Prediction.** 75 to 95 ms for the state of 4,096 tokens, against 231 with the default, 142 with `state_blocks` and 88 with `state_rounded`: 15 to 22 for the solve and 60 to 73 for the scan. Whole prompts gave `state_blocks` 80% to 87% of what the state alone gains, so 110 to 135 ms at 4,000 tokens, and 2.7 to 3.3 s of 100,000
-- **Falsifier.** The state takes more than 120 ms, or the whole prompt gains no more than with `state_blocks`
-- **Risk.** Its eight SIMD groups wait for each other once a block. In the scan of `state_rounded` eight in a threadgroup, without a wait, took 2% longer than two
-- In the emulation the worst head is 3.8 units of 2^-24 from f64, with the default 4.2. Of 884,736 output values 190 are not the nearest BF16 to those of f64, with the default 156 and with `state_rounded` 490,911. A chunk of 216 rows leaves the bits of chunks of 128, 64 and 24
-- In the whole pass on the small model it is 1.1e-2 from the reference, as the default is, with a limit of 2e-2. Each recurrent block alone gives 1.6e-3 to 1.7e-3, as the default does. In the emulation the attention in tiles, now a default, fails these two tests with and without this form. It passes them on the Mac mini, so the figures here come from a run without it
-- It rounds in other places than the default, so it changes bits, as `state_blocks` does
-
 ## History
 
 - 2026-12-25 · Opened before the first run, with the kernels proved in the emulation.
@@ -178,8 +164,7 @@ At `2c7115c4` the 13 library tests of the prompt and the 8 of `tests/prompt.rs` 
 - 2026-12-25 · Timed the arms of the scan. None that keeps the bits wins, and the cause of the gap to Splash stays open.
 - 2026-12-25 · `state_rounded` passed after prompts of 8,000 and 32,000 tokens. Asked the maintainer whether it becomes the default.
 - 2026-12-25 · Took out the limits that `state_rounded` had of its own.
-- 2026-12-25 · A second fidelity run left `state_rounded` open. Wrote `state_joined`, off, and proved it in the emulation.
 
 ## Next step
 
-Time `state_joined` on the Mac mini. Turn `state_rounded` on if the maintainer approves it. Look for the 4.3 ms of the scan behind Splash, and score fast math in the inputs with the next fidelity run.
+Turn `state_rounded` on if the maintainer approves it. Look for the 4.3 ms of the scan behind Splash, and score fast math in the inputs with the next fidelity run.
