@@ -3,10 +3,10 @@
 //!     cargo run --release --example reference -- <first model file> <sequences.txt> <new folder> [options]
 //!
 //! `sequences.txt` holds one sequence of token IDs for each line. Options:
-//! `--key-values f32|int8` (f32); `--shortest N`, the shortest prefix whose logits
-//! are recorded and from which a draft begins (1); `--draft DEPTH`, the steps of the
-//! prediction block from each prefix (0); `--record all|compact` (all), where
-//! `compact` leaves out the largest files.
+//! `--key-values f32|int8|int8-bf16` (f32); `--shortest N`, the shortest prefix
+//! whose logits are recorded and from which a draft begins (1); `--draft DEPTH`,
+//! the steps of the prediction block from each prefix (0); `--record all|compact`
+//! (all), where `compact` leaves out the largest files.
 
 use lwie_qwen4_metal::reference::{record::{Options, Recorder}, Config, KeyValues, Reference, DRAFT_BLOCKS};
 use lwie_qwen4_metal::{gguf, qwen4};
@@ -31,6 +31,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         match (option.as_str(), value.as_str()) {
             ("--key-values", "f32") => options.key_values = KeyValues::F32,
             ("--key-values", "int8") => options.key_values = KeyValues::Int8,
+            ("--key-values", "int8-bf16") => options.key_values = KeyValues::Int8Bf16,
             ("--shortest", value) => options.shortest = value.parse()?,
             ("--draft", value) => options.draft = value.parse()?,
             ("--record", "all") => options.compact = false,
