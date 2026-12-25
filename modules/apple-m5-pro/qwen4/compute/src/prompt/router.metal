@@ -15,6 +15,12 @@ using namespace mpp::tensor_ops;
 constant constexpr uint WIDTH = 2048, EXPERT_COUNT = 256, SCORES = EXPERT_COUNT + 1, SET = 16, SETS = 4, TILE = SETS * SET;
 constant constexpr uint RUN = 64;
 
+// HELD_SETS 1 to 4: the weights wait in the operands of the matrix units while that many
+// sets of 16 rows take them, as in held.metal. 0 writes them again for each set.
+#ifndef HELD_SETS
+#define HELD_SETS 0
+#endif
+
 template <typename T>
 using Operand = remove_addrspace_t<T>;
 
@@ -44,6 +50,8 @@ constant constexpr auto MATMUL = matmul2d_descriptor(SET, 32, STEP, false, true,
 inline uint2 matrix_place(uint lane) {
     return uint2(((lane >> 3) & 1) * 8 + (lane & 1) * 4, ((lane >> 4) & 1) * 4 + ((lane >> 1) & 3));
 }
+
+#if !HELD_SETS
 
 // Eight SIMD groups multiply TILE rows by 32 experts each.
 kernel void lwie_prompt_route_tiles(device const float4 *router [[buffer(0)]],
@@ -116,3 +124,86 @@ kernel void lwie_prompt_route_tiles(device const float4 *router [[buffer(0)]],
         }
     }
 }
+
+#else
+
+// The products of the small parts have a sum of their own over all inputs, because no
+// large product joins it. Only the large ones begin a new sum with each run.
+//
+// Eight SIMD groups multiply HELD_SETS sets of rows by 32 experts each.
+kernel void lwie_prompt_route_tiles(device const float4 *router [[buffer(0)]],
+                                    device const float4 *rows [[buffer(1)]],
+                                    device float *scores [[buffer(2)]],
+                                    constant Pass &pass [[buffer(3)]],
+                                    uint group [[threadgroup_position_in_grid]],
+                                    uint simd [[simdgroup_index_in_threadgroup]],
+                                    uint lane [[thread_index_in_simdgroup]]) {
+    const uint first_row = group * HELD_SETS * SET, first = simd * 32;
+    const uint2 at = matrix_place(lane);
+    // Tensors of the matrix units are no elements of an array, so each has a name.
+    matmul2d<MATMUL, execution_simdgroup> op;
+    auto left_large = op.template get_left_input_cooperative_tensor<half, half, float>();
+    auto left_small = op.template get_left_input_cooperative_tensor<half, half, float>();
+    auto right_large = op.template get_right_input_cooperative_tensor<half, half, float>();
+    auto right_small = op.template get_right_input_cooperative_tensor<half, half, float>();
+#define SET_SUMS(name) auto name = op.template get_destination_cooperative_tensor<Operand<decltype(left_large)>, Operand<decltype(right_large)>, float>()
+    SET_SUMS(large0); SET_SUMS(large1); SET_SUMS(large2); SET_SUMS(large3);
+    SET_SUMS(small0); SET_SUMS(small1); SET_SUMS(small2); SET_SUMS(small3);
+    const auto each_set = [&](auto run_set) __attribute__((always_inline)) {
+        run_set(0u, large0, small0);
+        if constexpr (HELD_SETS > 1) run_set(1u, large1, small1);
+        if constexpr (HELD_SETS > 2) run_set(2u, large2, small2);
+        if constexpr (HELD_SETS > 3) run_set(3u, large3, small3);
+    };
+    float totals[HELD_SETS][HELD];
+    each_set([&](uint t, thread auto &large, thread auto &small) __attribute__((always_inline)) {
+#pragma unroll
+        for (uint e = 0; e < HELD; ++e) {
+            totals[t][e] = 0.0f;
+            large[ushort(e)] = 0.0f;
+            small[ushort(e)] = 0.0f;
+        }
+    });
+    for (uint step = 0; step < WIDTH / STEP; ++step) {
+#pragma unroll
+        for (uint j = 0; j < 4; ++j) {
+            const Halves weight = halves(router[(first + at.y + 8 * j) * (WIDTH / 4) + step * (STEP / 4) + at.x / 4] * pass.weights);
+#pragma unroll
+            for (uint i = 0; i < 4; ++i) {
+                right_large[ushort(4 * j + i)] = weight.large[i];
+                right_small[ushort(4 * j + i)] = weight.small[i];
+            }
+        }
+        each_set([&](uint t, thread auto &large, thread auto &small) __attribute__((always_inline)) {
+#pragma unroll
+            for (uint r = 0; r < 2; ++r) {
+                // Past the last row, it repeats that one and stores nothing.
+                const uint row = min(first_row + t * SET + at.y + 8 * r, pass.count - 1);
+                const Halves value = halves(rows[row * (WIDTH / 4) + step * (STEP / 4) + at.x / 4] * pass.rows);
+#pragma unroll
+                for (uint i = 0; i < 4; ++i) {
+                    left_large[ushort(4 * r + i)] = value.large[i];
+                    left_small[ushort(4 * r + i)] = value.small[i];
+                }
+            }
+            op.run(left_small, right_large, small);
+            op.run(left_large, right_small, small);
+            op.run(left_large, right_large, large);
+            if (step % STEPS == STEPS - 1) {
+#pragma unroll
+                for (uint e = 0; e < HELD; ++e) {
+                    totals[t][e] += float(large[ushort(e)]);
+                    large[ushort(e)] = 0.0f;
+                }
+            }
+        });
+    }
+    each_set([&](uint t, thread auto &, thread auto &small) __attribute__((always_inline)) {
+#pragma unroll
+        for (uint e = 0; e < HELD; ++e) {
+            const uint row = first_row + t * SET + at.y + e / 4 % 2 * 8, expert = first + at.x + e / 8 * 16 + e % 4;
+            if (row < pass.count) scores[row * SCORES + expert] = (totals[t][e] + float(small[ushort(e)])) * pass.back;
+        }
+    });
+}
+#endif
