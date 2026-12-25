@@ -27,16 +27,43 @@ A difference of 0.3 points is 12 of 4,096 positions, near what chance gives. The
 
 **Splash.** The kernel that chooses the experts weighs the best `top_k` by the softmax of their scores and has no limit on a weight (`runtime/metal/kernels/shared/moe.metal:18-26` at `4250b866`). A search of its code and documents for an option that leaves experts out found none.
 
+## The count
+
+28,672 tokens of the four sessions, each block apart ([both tables](../../benchmarks/results/qwen4-weak-experts/count.md)). **The weights are nearly even, so there are hardly any weak experts.** An even split would give 12.5% to each.
+
+| Rank | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Mean weight, code | 21.9% | 15.8% | 13.1% | 11.5% | 10.4% | 9.6% | 9.0% | 8.6% |
+| Mean weight, prose | 21.0% | 15.8% | 13.3% | 11.7% | 10.6% | 9.8% | 9.2% | 8.7% |
+
+| Rule | Left out of 8, code and prose | Weight left out | Fewer experts a block at 1, 4 and 8 rows, code | Prose |
+| --- | ---: | ---: | ---: | ---: |
+| Weight under 0.01 or 0.02 | 0.00, 0.00 | 0.0% | 0.0% | 0.0% |
+| Weight under 0.05 | 0.05, 0.05 | 0.2% | 0.7%, 0.7%, 0.7% | 0.6%, 0.7%, 0.7% |
+| Weight under 0.1 | 2.58, 2.40 | 21.6%, 20.5% | 32.2%, 30.5%, 29.6% | 30.0%, 27.6%, 26.4% |
+| Best 7 | 1, 1 | 8.6%, 8.7% | 12.5%, 11.9%, 11.5% | 12.5%, 11.3%, 10.6% |
+| Best 6 | 2, 2 | 17.6%, 17.9% | 25.0%, 23.7%, 23.0% | 25.0%, 22.7%, 21.4% |
+| Best 5 | 3, 3 | 27.2%, 27.7% | 37.5%, 35.6%, 34.4% | 37.5%, 34.2%, 32.3% |
+| 98% of the weight | 0.00, 0.00 | 0.0% | 0.0% | 0.0% |
+| 95% of the weight | 0.02, 0.02 | 0.1% | 0.3%, 0.3%, 0.3% | 0.2%, 0.3%, 0.3% |
+| 90% of the weight | 0.84, 0.84 | 6.8%, 6.9% | 10.5%, 10.1%, 9.8% | 10.4%, 9.6%, 9.2% |
+
+- **No rule that takes only small weights leaves anything out.** Every rule that leaves out about one expert in eight gives away 7% to 9% of the weight of the experts.
+- The most uneven blocks are 0 and 29. A limit of 0.05 leaves out 0.41 and 0.90 experts of 8 in block 0, for code and prose, and 0.56 in block 29 for code.
+
+The arms of the second step are therefore the best 7 and 90% of the weight, each with the other weights as they are and scaled to one. If one of them stays inside the limit, the best 7 in the ten most uneven blocks (0, 2, 3, 4, 5, 7, 14, 18, 29, 30) follows. The best 6 follows only if the best 7 passes.
+
 ## Evidence
 
 - [The count](../../benchmarks/results/qwen4-weak-experts/count.py) and [the arms](../../benchmarks/results/qwen4-weak-experts/run.py)
 - `--leave-out` in the [reference example](../../modules/apple-m5-pro/qwen4/compute/examples/reference.rs), with a [test](../../modules/apple-m5-pro/qwen4/compute/tests/reference.rs)
-- **Missing.** Both results. The recorded weights and the model are on the measuring machine only.
+- **Missing.** The fidelity. The recorded weights and the model are on the measuring machine only.
 
 ## History
 
 - 2026-12-25 · Opened with both programs and the option of the reference, before any count.
+- 2026-12-25 · The count ran on the measuring machine in 8 s. The eight weights are nearly even, so the rules by weight leave out nothing or give away 7% and more.
 
 ## Next step
 
-The count, then the control and the chosen rules, on the measuring machine.
+The control and the arms above, on the measuring machine.
