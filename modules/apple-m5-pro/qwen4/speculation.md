@@ -33,7 +33,7 @@ The tests enumerate every draw of a small target and draft. The odds of each tex
 
 ## Guesses copied from the text
 
-Where the last tokens of a request occurred earlier in it, the tokens that followed them there are guesses too. They cost no draft run. `Shape::lookup` is the shortest match that is copied, 3 tokens or more. **It is off by default until a measurement supports it.**
+Where the last tokens of a request occurred earlier in it, the tokens that followed them there are guesses too. They cost no draft run. `Shape::lookup` is the shortest match that is copied, 3 tokens or more. **The service uses 3 by default**, because an edit of a long file came 38% faster with it ([QWEN4-53](../../../.agents/investigations/qwen4-53.md#on-the-mac-mini)). In the loop itself it is off by default.
 
 [The index](compute/src/speculation/lookup.rs) gives the longest run of last tokens that also ends earlier, compared up to 64 tokens, and the most recent place among equals. The rule and the structure are Splash's ([`LookupProposals.hpp`](https://github.com/incoai/splash/blob/4250b8664936b2cfb21d556bea517c9dfe1961a8/runtime/model/LookupProposals.hpp#L18-L38)). It takes about 0.1 µs a token on the cloud machine, and by its arithmetic at most 76 bytes a token, 10 MB for 131,072. The first cycle reads the whole prompt.
 
@@ -45,7 +45,7 @@ Where the last tokens of a request occurred earlier in it, the tokens that follo
 
 [The chance of a copied token](compute/src/speculation/copies.rs) starts from Splash's table, by the length of the match, the place of the token and what the draft thinks of it. The table is a fit on two other models at temperature 0, and every tested token corrects it. Sampled replies that repeat little keep fewer copies than it says, so a second table has their shares. It serves only when copies are guesses from the start, because the switch leaves the replies that repeat. The learned constants of the draft's guesses do not see copied ones.
 
-These points differ from Splash. None is measured.
+These points differ from Splash. The Mac mini has timed them only together.
 
 | Point | Splash | Here |
 | --- | --- | --- |
