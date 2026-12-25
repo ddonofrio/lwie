@@ -104,7 +104,10 @@ The smallest lower end of a margin is +0.14 points on first choices and +0.52 on
 **Not run yet. This rule is committed before the run.** It judges `state_joined` (issue #172), the recurrent state in two kernels, and `rounded_blocks` (issue #91), which chooses the blocks of a long prompt by near scores alone, as Splash does.
 
 - **Texts.** The twelve of the longer run at 32,000 tokens, and the four of the first run at 8,000. Splash reads them again. Its agreement with itself is taken from those runs if its dumps are the same to the bit.
-- **Arms.** The default forms, each new form alone, and both together, on one engine. Each arm gives replies and prompt rows. **`rounded_blocks` was taken out before the run**, because a form that keeps the exact choice may replace it. So the first run has the default forms and `state_joined`, points 2 and 3 use that one pair, and point 4 has nothing to judge.
+- **Engine.** The joined tree `283ae761`, which the report beside Splash (issue #95) measures: main at `a79cfe8e` (0.41.0-alpha) with the open pull requests of the engine. Its fidelity as a whole was never measured, so the gate of its default forms is a result of its own.
+- **Arms.** The tree as it is, and with `state_joined`. Each gives replies and prompt rows. **`rounded_blocks` was taken out before the run**, because a form that keeps the exact choice may replace it. So points 2 and 3 use one pair, and point 4 has nothing to judge.
+- **The usual texts too**, after their own prompts of 38 to 49 tokens, as replies in both arms. They run the kernels for short prompts (#196), which the long texts do not. Only the gate of [the protocol](../../qwen4-fidelity.md) judges them.
+- **Not covered.** The output head computes every score here. In use it reads its second part only for tokens within reach (issue #97), and that choice is not tested by this run. Nor is the speculation loop.
 - **The effect of a form** is its mean over replies and prompt rows, with the other form off and on. If the rounding of the arms is independent, the interval gets narrower than that of one pair, which left `state_rounded` open.
 - **Intervals** as in the longer run: 10,000 draws with seed 1, of the texts and then of runs of 64 positions. Only whole batches count.
 
@@ -117,7 +120,7 @@ The smallest lower end of a margin is +0.14 points on first choices and +0.52 on
 
 The first choices that differ between an arm and the default forms are counted as well.
 
-`run.sh forms more-1` runs a batch and `run.sh forms 8k` the shorter texts, with the results of the earlier runs in `FIRST` and a new folder in `OUT`. `run.sh forms-report` applies the rule ([forms.py](forms.py)).
+`run.sh forms more-1` runs a batch and `run.sh forms 8k` the shorter texts, with the results of the earlier runs in `FIRST` and a new folder in `OUT`. `run.sh forms-usual` runs the usual texts. `run.sh forms-report` applies the rule ([forms.py](forms.py)).
 
 ## Times and memory
 

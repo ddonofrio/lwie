@@ -14,6 +14,7 @@ BASE=${BASE:-best}
 root=$(git rev-parse --show-toplevel)
 here=$root/benchmarks/results/qwen4-long-context
 tool=$root/benchmarks/fidelity.py
+own=$root/benchmarks/results/qwen4-splash-baseline/reference
 step() { /usr/bin/time -l target/release/examples/plain_step "$MODEL" "$@"; }
 note() { { echo "$1"; date -u; git rev-parse HEAD; sysctl vm.swapusage; df -h "$OUT" | tail -1; } >> "$OUT/conditions.txt"; }
 capture() { # LENGTH ROWS  A capture that finished is kept
@@ -35,6 +36,15 @@ lwie() { # LENGTH NAME ROUTE CHANGES...  A reply after a prompt, or the prompt p
   rm -r "$OUT/$name-$length"
 }
 REPLY='--after-prompt --rows 8'
+changes() { # ARM  What an arm of `forms` changes
+  case $1 in
+    neither) ;;
+    joined) echo +state_joined ;;
+    rounded) echo +rounded_blocks ;;
+    both) echo +state_joined+rounded_blocks ;;
+    *) echo "Unknown arm $1" >&2; return 1 ;;
+  esac
+}
 mkdir -p "$OUT"
 # The path of the results or of Splash's folder may be in another command's line.
 pgrep -xl 'splash|lwied|teacher-logits' && { echo 'Something else is running'; exit 1; }
@@ -71,18 +81,25 @@ case "$1" in
       fi
     fi
     for name in ${FORMS:-neither joined rounded both}; do
-      case $name in
-        neither) changes= ;;
-        joined) changes=+state_joined ;;
-        rounded) changes=+rounded_blocks ;;
-        both) changes=+state_joined+rounded_blocks ;;
-        *) echo "Unknown arm $name"; exit 1 ;;
-      esac
-      lwie "$2" "$name" "$REPLY" "$changes"
-      lwie "$2" "chunks_$name" --chunks "$changes"
+      changed=$(changes "$name")
+      lwie "$2" "$name" "$REPLY" "$changed"
+      lwie "$2" "chunks_$name" --chunks "$changed"
     done
     rm "$OUT/splash-$2-1024"/*/logits.f32
     touch "$OUT/scores-$2/whole" ;;
+  # The usual texts of issue 43 after their own prompts of 38 to 49 tokens, which the
+  # pass for short prompts reads. A miss of the mark is a result and does not stop the run.
+  forms-usual)
+    for name in ${FORMS:-neither joined rounded both}; do
+      changed=$(changes "$name")
+      # shellcheck disable=SC2086
+      step score "$own/sequences.txt" "$OUT/usual-$name" --prompts 49,38,42,43 --arm "$BASE$changed" $REPLY \
+        > "$OUT/usual-$name.tsv" 2> "$OUT/usual-$name.err"
+      "$PYTHON" "$tool" compare "$E/run-4" "$OUT/usual-$name" \
+        --own "$own/own.json" > "$OUT/usual-$name.json" ||
+        echo "$name: the comparison ended with $?"
+      rm -r "$OUT/usual-$name"
+    done ;;
   forms-report) "$PYTHON" "$here/forms.py" report "$OUT" | tee "$OUT/forms.tsv" ;;
   # The fidelity after prompts of one length, 8k or 32k: Splash by two routes, then a
   # reply's route in LWIE, the prompt pass and then passes of 8 rows, in four forms.
