@@ -40,6 +40,21 @@ note "start $*"
 case "$1" in
   build) cargo build --release --locked --example plain_step --example long_context --example attention_time ;;
   texts) "$PYTHON" "$here/texts.py" "$E/texts-issue-49" "$LONG" "$OUT/texts" ;;
+  # Twelve further texts after 32,000 tokens, in batches more-1 to more-3.
+  more-texts) "$PYTHON" "$here/more.py" texts "$E" "$LONG" "$OUT/texts" ;;
+  # One batch by both routes, in three forms. Its dumps go at the end, so that the
+  # disk holds one batch at a time.
+  more)
+    "$0" splash "$2"
+    lwie "$2" base "$REPLY"
+    lwie "$2" old_attention "$REPLY" -attention_tiles-pair_lists
+    lwie "$2" state_rounded "$REPLY" +state_rounded
+    lwie "$2" chunks --chunks
+    lwie "$2" chunks_old --chunks -attention_tiles-pair_lists
+    lwie "$2" chunks_rounded --chunks +state_rounded
+    rm "$OUT/splash-$2-1024"/*/logits.f32
+    touch "$OUT/scores-$2/whole" ;;
+  more-report) "$PYTHON" "$here/more.py" report "$OUT" | tee "$OUT/more.tsv" ;;
   # The fidelity after prompts of one length, 8k or 32k: Splash by two routes, then a
   # reply's route in LWIE, the prompt pass and then passes of 8 rows, in four forms.
   splash)

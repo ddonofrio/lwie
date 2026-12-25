@@ -37,7 +37,7 @@ The rows of the prompt pass were not scored with the first kernels. [fidelity.ts
 | `split_lists` | +0.09 (-0.37 to +0.51) | -0.09 (-0.25 to +0.06) |
 | First kernels | +0.00 (-0.43 to +0.44) | -0.01 (-0.18 to +0.16) |
 
-**The lower figures at 32,000 tokens come from one text.** `code-rust`, which only the longer set has, gives 88.38% for LWIE and 92.68% for Splash with itself. The other three texts score the same tokens at both lengths, after more context. There the replies change by +0.35 points (-0.31 to +1.05) from 8,000 to 32,000 tokens, over three arms, and Splash with itself by -0.16. So on these three texts a fall of more than about 0.3 points in the replies is excluded, and none shows.
+**The lower figures at 32,000 tokens come from one text.** `code-rust`, source code from a prompt, which only the longer set has, gives 88.38% for LWIE and 92.68% for Splash with itself. The other three texts score the same tokens at both lengths, after more context. There the replies change by +0.35 points (-0.31 to +1.05) from 8,000 to 32,000 tokens, over three arms, and Splash with itself by -0.16. So on these three texts a fall of more than about 0.3 points in the replies is excluded, and none shows.
 
 **The mark is stricter than 98%.** Both routes of Splash read the first 256 scored tokens of each text the same way and agree there fully. This was noticed after the run, so the figures above stay the main ones, and it does not rescue the prompt's rows. Leaving those tokens out would be a change of the protocol, for every gate and before a run. On the other 768 tokens of each text at 32,000, the replies have 94.11% / 93.90%, Splash with itself 94.60% / 94.47%, and 98% of that is 92.70% / 92.58%. The rows of the prompt pass have 93.68% / 93.76% there.
 
@@ -60,6 +60,21 @@ The rows of the prompt pass were not scored with the first kernels. [fidelity.ts
 - **The mark was made for replies.** Both of Splash's routes give their rows by passes of 8. How far Splash's own prompt rows are from its replies is unknown: its tool gives one such row for each prompt it reads.
 
 What remains is a difference between the kernels of a prompt and those of a reply over the same context, too small for these texts to tell from chance. No fault was found, and a small one is not excluded. To halve the intervals takes four times the texts, about 50 minutes on the Mac mini.
+
+## The longer run at 32,000 tokens
+
+One text of four decided the figures there, and both margins were smaller than the error. **This rule was agreed with the reviewer and committed before the run.**
+
+- **Texts.** 12 new ones after 32,000 tokens, half code and half prose, with 1,024 scored tokens each: 12,288 positions. All are replies of Splash: four sampled and four greedy ones, and earlier pieces of the four sessions of issue #49. They run in three batches of two and two, and only whole batches count. The four texts above stand beside them and enter no verdict. `code-rust` was the code of a prompt and no reply, unlike all others.
+- **Arms.** The engine of commit `5dceb40c` with the forms of #182, without them, and with them and `state_rounded`. Each gives replies and prompt rows.
+- **Intervals.** 10,000 draws with seed 1: first of the texts, then of runs of 64 positions in each, the same ones for the scores that are compared.
+
+1. **The gate** is the protocol's: 98% of Splash's agreement with itself, on either count, over all positions. The margin gets a 95% interval. One count wholly over zero is a clear pass, both wholly under it a clear miss. Otherwise the arm is on the mark, and the plain figure decides.
+2. **The forms of #182, and `state_rounded`,** are each compared with the arm without them: replies and prompt rows apart, by both counts, with intervals of 98.75% for the four tests. Harm is one of them wholly under zero. No harm is all four lower ends over -0.5 points. Anything else is open and gets a ticket.
+3. **Harm, or a miss of the gate that the arm without the form does not share, keeps a form off past 2,051 tokens.** Open does not. A clear miss of the replies in every arm is a fault that goes before all other work. A clear miss of the prompt rows alone opens a ticket about the first token.
+4. The figures without the first 256 tokens of each text come second and decide nothing.
+
+`run.sh more-texts` cuts the texts, `run.sh more more-1` runs a batch, and `run.sh more-report` applies the rule ([more.py](more.py)).
 
 ## Times and memory
 
