@@ -290,13 +290,17 @@ pub fn repeat(engine: &mut Engine, texts: &[Vec<u32>], arguments: &[String]) -> 
 }
 
 /// Reads the start of a text by the pass in each arm, and compares the recurrent state
-/// and the last rows with those of the first arm.
+/// and the last rows with those of the first arm. A plain step then reads the next
+/// token, so that the line of an arm ends in the best tokens after it. With `--blocks`
+/// a line follows for each arm with the distance of every block's state.
 pub fn compare(engine: &mut Engine, texts: &[Vec<u32>], arguments: &[String]) -> Result<(), Box<dyn Error>> {
     let tokens = number(arguments, "--tokens", 4000)?;
-    let text = texts.iter().max_by_key(|text| text.len()).and_then(|text| text.get(..tokens)).ok_or("Pass a longer text")?;
+    let text = texts.iter().max_by_key(|text| text.len()).and_then(|text| text.get(..=tokens)).ok_or("Pass a longer text")?;
+    let (next, text) = text.split_last().expect("a text with a token more");
+    let blocks = arguments.iter().any(|argument| argument == "--blocks");
     let width = DRAFT_BLOCKS.len() * WIDTH as usize;
     let mut first: Option<(Vec<Vec<f32>>, Vec<f32>)> = None;
-    println!("arm\tstate values with other bits\tmean distance of a block's state, 2^-24\tlargest\tlast row with other bits\tits distance, 2^-24");
+    println!("arm\tstate values with other bits\tmean distance of a block's state, 2^-24\tlargest\tlast row with other bits\tits distance, 2^-24\tbest tokens after the next one");
     for name in list(arguments, "--arms", "best-state_sums,best,+state_pairs,+state_blocks,steps")? {
         let mut session = engine.session()?;
         let row: Vec<f32> = if name == STEPS {
@@ -317,10 +321,15 @@ pub fn compare(engine: &mut Engine, texts: &[Vec<u32>], arguments: &[String]) ->
         let away = |expected: &[f32], found: &[f32]| distance(&expected.iter().map(|&value| f64::from(value)).collect::<Vec<_>>(), found);
         let bits: usize = expected.iter().zip(&states).map(|(a, b)| changed(a, b)).sum();
         let distances: Vec<f64> = expected.iter().zip(&states).map(|(a, b)| away(a, b)).collect();
+        let best = engine.step(&mut session, *next)?.best;
+        let best: Vec<_> = best[..3].iter().map(|token| format!("{} {:.3}", token.id, token.score)).collect();
         println!(
-            "{name}\t{bits}\t{:.1}\t{:.1}\t{}\t{:.1}", distances.iter().sum::<f64>() / distances.len() as f64,
-            distances.iter().fold(0.0_f64, |most, &one| most.max(one)), changed(expected_row, &row), away(expected_row, &row),
+            "{name}\t{bits}\t{:.1}\t{:.1}\t{}\t{:.1}\t{}", distances.iter().sum::<f64>() / distances.len() as f64,
+            distances.iter().fold(0.0_f64, |most, &one| most.max(one)), changed(expected_row, &row), away(expected_row, &row), best.join(", "),
         );
+        if blocks {
+            println!("# {name}\t{}", distances.iter().map(|one| format!("{one:.0}")).collect::<Vec<_>>().join("\t"));
+        }
     }
     Ok(())
 }
