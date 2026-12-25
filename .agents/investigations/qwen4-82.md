@@ -4,7 +4,7 @@
 
 ## Reason
 
-[Issue #184](https://github.com/ddonofrio/lwie/issues/184). A follow-up turn of a chat adds 20 to 500 tokens, so most requests are short chunks. The forms of a prompt were chosen at 2,048 rows. [Issue #183](https://github.com/ddonofrio/lwie/issues/183) has the routed experts of the same chunks.
+[Issue #184](https://github.com/ddonofrio/lwie/issues/184). A follow-up turn of a chat adds 20 to 500 tokens, so most requests are short chunks. The forms of a prompt were chosen at 2,048 rows. [QWEN4-81](qwen4-81.md) has the routed experts of the same chunks.
 
 ## Explanation
 
