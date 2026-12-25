@@ -102,7 +102,7 @@ The smallest lower end of a margin is +0.14 points on first choices and +0.52 on
 
 ## The joined engine, and `state_joined`
 
-**This rule was agreed with the reviewer and committed before the run**, at `8bb740af`. It was written for `state_joined` (issue #172), the recurrent state in two kernels, and `rounded_blocks` (issue #91), which chooses the blocks of a long prompt by near scores alone, as Splash does.
+**This rule was agreed with the reviewer and committed before the run**, at `8bb740af`. The engine and the usual texts below changed after the reviewer had read it, also before the run. It was written for `state_joined` (issue #172), the recurrent state in two kernels, and `rounded_blocks` (issue #91), which chooses the blocks of a long prompt by near scores alone, as Splash does.
 
 - **Texts.** The twelve of the longer run at 32,000 tokens, and the four of the first run at 8,000. Splash reads them again. Its agreement with itself is taken from those runs if its dumps are the same to the bit.
 - **Engine.** The joined tree `283ae761`, which the report beside Splash (issue #95) measures: main at `a79cfe8e` (0.41.0-alpha) with the open pull requests of the engine. Its fidelity as a whole was never measured, so the gate of its default forms was a result of its own.
