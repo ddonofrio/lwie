@@ -280,9 +280,7 @@ cargo run --release --locked --example verify_pass -- MODEL-00001-of-00002.gguf 
 
 `kernels` runs each finished pass again in other orders, to tell [what a change of kernel costs](../../../../.agents/investigations/qwen4-65.md). Each line compares an arm with `as run` in the same pass, on the device's clock. The lines with a number and a name do so for one kernel: its dispatches run first, all together, and the others keep their order.
 
-`experts` runs each pass once with every form of [the expert products](../expert-pass.md#what-may-close-the-gap), and with [the early route](../tails.md#the-early-route), in a rotating order. Only passes with every expert in memory count. Each line has the medians of a form, and of what it saves against the first one: by device time with its quarters and both halves of the run, and by total time.
-
-`early-route` takes `--rows 3,4` and compares every row of [the early route](../tails.md#the-early-route) with the bits of the usual one, `--repeat` times at each place. It counts the passes that were lost and those with other bits, and fails if there are any of these.
+`experts` runs each pass once with every form of [the expert products](../expert-pass.md#what-may-close-the-gap), in a rotating order. Only passes with every expert in memory count. Each line has the medians of a form, and of what it saves against the first one: by device time with its quarters and both halves of the run, and by total time.
 
 `short-mixes` does the same as `experts` with [the mixes](../dense-products.md#the-mixes). Its first arm, `long`, has the kernels before the short code, twice. `usual` has the engine's, and `up 8` and `up 16` change the split of the second half at 3 to 8 rows. [`core_groups`](examples/core_groups.rs) needs no model. It times 1 to 256 threadgroups of equal work. The time jumps where the cores hold no more of them.
 

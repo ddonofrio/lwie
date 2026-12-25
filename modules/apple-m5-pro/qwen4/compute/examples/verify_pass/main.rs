@@ -6,7 +6,6 @@
 //!     cargo run --release --example verify_pass -- MODEL parts SEQUENCES [--line 0] [--from 800] [--passes 64]
 //!     cargo run --release --example verify_pass -- MODEL mixes SEQUENCES [--line 0] [--from 800] [--passes 64] [--rounds 4] [--least 1]
 //!     cargo run --release --example verify_pass -- MODEL kernels SEQUENCES [--line 0] [--from 800] [--passes 64]
-//!     cargo run --release --example verify_pass -- MODEL early-route SEQUENCES [--line 0] [--from 800] [--passes 64] [--rows 3,4] [--repeat 50]
 //!     cargo run --release --example verify_pass -- MODEL short-mixes SEQUENCES [--line 0] [--from 800] [--passes 64] [--rows 1,2,4,8,16]
 //!     cargo run --release --example verify_pass -- MODEL experts SEQUENCES [--line 0] [--from 800] [--passes 64] [--rows 1,2,4,8,16]
 //!
@@ -17,8 +16,7 @@
 //! `kernels` runs finished passes again in other orders, to tell what a change of kernel
 //! costs.
 //! `experts` runs each pass once with every form of the expert products, and `short-mixes`
-//! with the mixes in short code and in the longer code before it. `early-route` compares the
-//! bits of the early route with the usual one over many passes.
+//! with the mixes in short code and in the longer code before it.
 //! `../../DEVELOPMENT.md` explains them.
 
 #[cfg_attr(not(all(target_os = "macos", target_arch = "aarch64")), allow(dead_code))]
@@ -28,8 +26,6 @@ mod trees;
 mod bf16;
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 mod compare;
-#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-mod early_route;
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 mod experts;
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
