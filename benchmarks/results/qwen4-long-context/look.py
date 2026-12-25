@@ -27,3 +27,14 @@ w = {n: {i for i, r in enumerate(g[n]) if not r['same_top']} for n in names}
 for n in names[1:]:
     print(n, 'wrong', len(w[n]), 'also wrong in splash', len(w[n] & w['splash']), 'also in base', len(w[n] & w['base']))
 print('KL over 1:', {n: [(i, round(r['kl'], 1)) for i, r in enumerate(g[n]) if r['kl'] > 1] for n in names})
+# Splash's two routes read the first 256 scored positions in the same way, so only the
+# later ones compare two routes.
+print('POSITIONS 0-255 AND 256-1023')
+for lengths in (('8k',), ('32k',), ('8k', '32k')):
+    for title, keep in (('0-255', slice(0, 256)), ('256-1023', slice(256, 1024))):
+        part = {n: {t: r[keep] for t, r in two[n].items() if t.split('/')[0] in lengths} for n in names}
+        marks = {c: s.PASS * s.every(part['splash'], c).mean() for c in s.COUNTS}
+        for n in names:
+            values = {c: s.every(part[n], c).mean() for c in s.COUNTS}
+            print('+'.join(lengths), title, n, *(f'{c} {100 * v:.2f}' for c, v in values.items()),
+                  '' if title == '0-255' or n == 'splash' else f"mark {100 * marks['same_top']:.2f} {100 * marks['overlap']:.2f}")
