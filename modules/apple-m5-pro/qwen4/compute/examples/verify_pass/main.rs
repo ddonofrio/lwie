@@ -6,7 +6,6 @@
 //!     cargo run --release --example verify_pass -- MODEL parts SEQUENCES [--line 0] [--from 800] [--passes 64]
 //!     cargo run --release --example verify_pass -- MODEL mixes SEQUENCES [--line 0] [--from 800] [--passes 64] [--rounds 4] [--least 1]
 //!     cargo run --release --example verify_pass -- MODEL kernels SEQUENCES [--line 0] [--from 800] [--passes 64]
-//!     cargo run --release --example verify_pass -- MODEL experts SEQUENCES [--line 0] [--from 800] [--passes 64] [--rows 1,2,4,8,16]
 //!
 //! MODEL is the first file of the model, and SEQUENCES has a line of token IDs for
 //! each text. `rows` times every size upward and then downward, and fits a line.
@@ -14,7 +13,6 @@
 //! `bf16` the rows of the dense products in both forms. `mixes` times other mixes, and
 //! `kernels` runs finished passes again in other orders, to tell what a change of kernel
 //! costs.
-//! `experts` runs each pass once with every form of the expert products.
 //! `../../DEVELOPMENT.md` explains them.
 
 #[cfg_attr(not(all(target_os = "macos", target_arch = "aarch64")), allow(dead_code))]
@@ -22,8 +20,6 @@ mod trees;
 
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 mod bf16;
-#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-mod experts;
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 mod kernels;
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
