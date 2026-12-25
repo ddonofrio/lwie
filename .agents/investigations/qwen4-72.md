@@ -110,6 +110,7 @@ Each dispatch alone, ms, before and after:
 - No chain is below the scalar form's. RadixArk's at temperature 0 is 0.016 points past the 0.1% of [the check](qwen4-41.md#results), on the side of more tokens, and its interval reaches zero. The engine's draft is incoai's, which is inside on both rules.
 - Without the cut the changes are +0.001% for incoai's draft and +0.004% for RadixArk's.
 - Rows with the candidates of `dflash.py`: 97.37% and 97.22%. Odds shared, mean: 99.83% and 99.84%.
+- A change in either direction means that the default is not the scalar form bit for bit. The design asks for that closeness only of the exact window.
 - Eight parts against four, with incoai's draft: 99.49% of the rows have the same candidates, and the chains are 2.6297 against 2.6298 sampled, and 2.3561 for both at temperature 0.
 
 ## Before the device
