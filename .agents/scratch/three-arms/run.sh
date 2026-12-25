@@ -36,7 +36,7 @@ touch "$work/$options"
 build usual
 if cmp -s "$out/usual.dylib" "$out/joined.dylib"; then echo "both builds are the same"; exit 1; fi
 cp "$work/target/release/lwied" "$out/lwied"
-rm -rf "$work/target"  # This script built it. Splash gives up slots when little disk is free
+rm -rf "$work/target" "$work/modules/apple-m5-pro/qwen4/compute/target"  # This script built it. Splash gives up slots when little disk is free
 df -g / | tail -1
 python3 -B "$here/plan.py" "$tools/benchmarks/results/qwen4-m5-pro/long-prompts.json" "$out/three-arms.json"
 python3 -B "$here/plan.py" "$tools/benchmarks/results/qwen4-m5-pro/long-prompts.json" "$out/alone.json" alone
