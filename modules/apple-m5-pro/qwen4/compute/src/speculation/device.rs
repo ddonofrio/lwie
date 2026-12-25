@@ -318,6 +318,12 @@ impl<'a, G: Guesser> Joined<'a, G> {
         self.spent
     }
 
+    /// The engine and the session, which hold the rows of a finished pass until the
+    /// next one starts.
+    pub fn parts(&self) -> (&engine::Engine, &Session) {
+        (self.engine, self.session)
+    }
+
     /// The session has read every token of `text` but the last.
     fn follows(&self, text: &[u32]) -> io::Result<()> {
         let read = self.session.tokens() as usize;
