@@ -368,7 +368,7 @@ inline Scales scales(Place<F> at, uint run) {
 // As `header_of` and `scales` for one group of 32 inputs of a run.
 template <uint F>
 inline uint4 group_header(Place<F> at, uint half_run) {
-    if ((F & 3) == Q8_0) return uint4(load<F, ushort>(at.header + half_run * (SHARED_TILED<F> ? 64 : 34)), 0, 0, 0);
+    if ((F & 3) == Q8_0) return uint4(load<F, ushort>(at.header + half_run * 34), 0, 0, 0);
     return header_of<F>(at);
 }
 
@@ -518,10 +518,7 @@ struct Groups {
         const Place<F> at = place<F>(matrix, rows, inputs, row, group / 2);
         const uint half_run = group % 2;
         next_header = group_header<F>(at, half_run);
-        if (SHARED_TILED<F>) {
-            next[0] = uint4(load<F, packed_uint4>(at.codes + half_run * 1024));
-            next[1] = uint4(load<F, packed_uint4>(at.codes + half_run * 1024 + 16));
-        } else if ((F & 3) == Q8_0) {
+        if ((F & 3) == Q8_0) {
 #pragma unroll
             for (uint w = 0; w < 8; ++w) next[w / 4][w % 4] = q8_word<F>(at.codes + half_run * 34 + 2 + w * 4);
         } else if ((F & 3) == IQ4_XS || TILED<F>) {
@@ -539,10 +536,7 @@ struct Groups {
         if (!(AHEAD && IN_WORDS<F>)) fetch(group);
 #pragma unroll
         for (uint w = 0; w < 4; ++w) {
-            if (SHARED_TILED<F>) {
-                codes[w] = signed_codes(next[w / 2][w % 2 * 2]);
-                codes[4 + w] = signed_codes(next[w / 2][w % 2 * 2 + 1]);
-            } else if ((F & 3) == Q8_0) {
+            if ((F & 3) == Q8_0) {
                 codes[w] = signed_codes(next[0][w]);
                 codes[4 + w] = signed_codes(next[1][w]);
             } else if ((F & 3) == IQ4_XS) {
@@ -1045,12 +1039,6 @@ inline void matrix_weights(Bytes<F> matrix, uint rows, uint inputs, uint first, 
 // The codes of inputs x to x + 3 of both steps of 16 inputs of a group.
 template <uint F>
 inline void group_steps(Place<F> at, uint half_run, uint x, Pairs pairs, thread half4 (&result)[2]) {
-    if (SHARED_TILED<F>) {
-        const uint2 both = uint2(load<F, packed_uint2>(at.codes + half_run * 1024 + x * 2));
-        result[0] = signed_codes(both.x);
-        result[1] = signed_codes(both.y);
-        return;
-    }
     if ((F & 3) == IQ4_XS) {
         iq4_pairs(load<F, uint>(at.codes + half_run * 16 + x), pairs, result[0], result[1]);
         return;
