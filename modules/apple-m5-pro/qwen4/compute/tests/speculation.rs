@@ -407,8 +407,9 @@ fn each_row_pays_for_what_it_adds() {
     // Cycles that take twice the table's time for a row double the floors.
     let mut pace = Pace::new(Costs::MEASURED, false);
     for index in 0..200 {
-        let rows = [2, 5, 3, 8][index % 4];
-        pace.observe(&cycle(rows), 8, 3, 5.0 + 2.0 * Costs::MEASURED.of(&cycle(rows)));
+        // Sizes far apart, so that the first guess of the factor, 1, weighs little.
+        let rows = [2, 12, 3, 16][index % 4];
+        pace.observe(&cycle(rows), 16, 3, 5.0 + 2.0 * Costs::MEASURED.of(&cycle(rows)));
     }
     assert!((pace.factor() - 2.0).abs() < 0.05, "{}", pace.factor());
 }

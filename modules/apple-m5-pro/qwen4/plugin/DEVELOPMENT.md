@@ -16,7 +16,7 @@ The first compares 200,000 random texts over the whole vocabulary. The second re
 
 ## Compare the routes
 
-The engine's program, the SDK and HTTP have to give the same token IDs for the same seed. Build the workspace in release mode, set `LWIE_PROFILE_DIR` to the `profiles` folder, and name the module's library in `LWIE_MODULE_PATH`. `prompts.txt` has a line of token IDs for each prompt. The arm `1x4r` is the shape that a request with a seed gets. All three run at temperature 1, so the check covers the path of the seed too.
+The engine's program, the SDK and HTTP have to give the same token IDs for the same seed. Build the workspace in release mode and name the module's library in `LWIE_MODULE_PATH`. `prompts.txt` has a line of token IDs for each prompt. The arm `1x4r` is the shape that a request with a seed gets. All three run at temperature 1, so the check covers the path of the seed too.
 
 ```sh
 cargo run --release --locked --manifest-path modules/apple-m5-pro/qwen4/compute/Cargo.toml --example speculate -- MODEL DRAFT prompts.txt 1024 --seed 7 --arms 1x4r --stops 248044,248046 > program.jsonl

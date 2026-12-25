@@ -1,7 +1,8 @@
 use lwie_qwen4_metal::decode::Format;
 use lwie_qwen4_metal::dense_product::arrange::arrange;
+use lwie_qwen4_metal::draft::list::{Span, LISTED};
 use lwie_qwen4_metal::draft::{
-    Dispatch, Draft, Folder, Guesses, Request, Sizes, Tuning, Vocabulary, BLOCK, CANDIDATES, LEVELS, MOST_ROWS, WINDOW,
+    Dispatch, Draft, Folder, Guesses, Request, Sizes, Tuning, Vocabulary, Window, BLOCK, CANDIDATES, LEVELS, MOST_ROWS, TILE, WINDOW,
 };
 use lwie_qwen4_metal::files::ModelFiles;
 use lwie_qwen4_metal::gguf::{self, Directory};
@@ -25,6 +26,18 @@ const JOINED: usize = 4;
 /// The odds of `record`: the launch's temperature and the best cut of `benchmarks/qwen4-drafts.md`.
 const TEMPERATURE: f32 = 1.0;
 const CUT: f32 = 0.9;
+
+/// A range of the head, the listed tokens beside it, and those whose rows are new.
+const SPANS: [(Vocabulary, usize, usize); 8] = [
+    (Vocabulary::Narrow, 0, 0),
+    (Vocabulary::Middle, 0, 0),
+    (Vocabulary::Whole, 0, 0),
+    (Vocabulary::Listed, 0, 0),
+    (Vocabulary::Listed, LISTED / 4, 0),
+    (Vocabulary::Listed, LISTED, 0),
+    (Vocabulary::Listed, LISTED, 64),
+    (Vocabulary::Narrow, LISTED, 0),
+];
 
 struct Text {
     name: String,
@@ -189,23 +202,28 @@ fn odds(scores: &[f32; CANDIDATES]) -> [f32; CANDIDATES] {
 /// The choices of the kernels that `time` compares with the default.
 fn choices() -> Vec<(&'static str, Tuning)> {
     let plain = Tuning::default();
+    let exact = Tuning { window: Window::Fp32, ..plain };
     vec![
         ("again", plain),
-        ("cache-16", Tuning { cache_bits: 16, ..plain }),
-        ("pieces-1", Tuning { pieces: 1, ..plain }),
-        ("pieces-2", Tuning { pieces: 2, ..plain }),
-        ("head-1", Tuning { head_pieces: 1, ..plain }),
-        ("head-2", Tuning { head_pieces: 2, ..plain }),
+        // The exact window, and with it the first default of issue #89.
+        ("exact", exact),
+        ("exact-larger-groups", Tuning { pieces: 4, row_tiles: 2, ..exact }),
+        ("exact-fp16", Tuning { window: Window::Fp16, ..exact }),
+        ("parts-2", Tuning { parts: 2, ..plain }),
+        ("parts-4", Tuning { parts: 4, ..plain }),
+        ("int8", Tuning { window: Window::Int8, ..plain }),
+        ("pieces-4", Tuning { pieces: 4, ..plain }),
+        ("two-tiles", Tuning { row_tiles: 2, ..plain }),
+        ("one-number", Tuning { remainder: false, ..plain }),
         ("head-8", Tuning { head_pieces: 8, ..plain }),
         ("step-64", Tuning { step_columns: 64, ..plain }),
-        ("no-remainder", Tuning { remainder: false, ..plain }),
-        ("pieces-2-step-64", Tuning { pieces: 2, step_columns: 64, ..plain }),
+        ("gate-pieces-2", Tuning { gate_pieces: 2, ..plain }),
     ]
 }
 
 fn time(target: &Target, folder: &Folder, text: &Text) -> Outcome<()> {
     let plain = Tuning::default();
-    let sizes = Sizes::new(folder, plain.cache_bits);
+    let sizes = Sizes::new(folder, plain.window);
     println!("# {sizes:?}, {} bytes in all", sizes.total());
     let (allocated, held) = (target.device.allocated(), footprint()?);
     let clock = Instant::now();
@@ -254,20 +272,30 @@ fn time(target: &Target, folder: &Folder, text: &Text) -> Outcome<()> {
         println!("{name}\t{:.3}\t{:.3}\t{:.3}\t{same} of {}", median(&gpu),
             gpu.iter().copied().fold(f64::MAX, f64::min), median(&wall), own.len());
     }
-    arms.truncate(1);
     let draft = &mut arms[0].1;
 
-    println!("\nvocabulary\tjoined\tgpu_ms\tdispatches\tsteps");
-    for vocabulary in [Vocabulary::Narrow, Vocabulary::Middle, Vocabulary::Whole] {
+    println!("\nvocabulary\tlisted\tnew\tjoined\tgpu_ms\tdispatches\tsteps");
+    for (range, listed, new) in SPANS {
+        fill_list(draft, listed, new);
+        let span = Span { range, tiles: listed / TILE };
         for joined in [1, JOINED, BLOCK, 2 * BLOCK] {
             guess(target, draft, text, start, joined)?;
-            let plan = draft.dispatches(&text.captures, joined, vocabulary);
-            let time = repeat(&target.device, |command| draft.encode(command, &text.captures, joined, vocabulary))?;
-            println!("{vocabulary:?}\t{joined}\t{time:.3}\t{}\t{}", plan.iter().map(Vec::len).sum::<usize>(), plan.len());
+            let plan = draft.dispatches(&text.captures, joined, span);
+            let time = repeat(&target.device, |command| draft.encode(command, &text.captures, joined, span))?;
+            println!("{range:?}\t{listed}\t{new}\t{joined}\t{time:.3}\t{}\t{}", plan.iter().map(Vec::len).sum::<usize>(), plan.len());
         }
     }
+    fill_list(draft, 0, 0);
 
-    println!("\ndispatch\tcount\tgpu_ms_alone");
+    println!("\narm\tdispatch\tcount\tgpu_ms_alone");
+    for (name, draft) in &mut arms {
+        alone(target, name, draft, text, start)?;
+    }
+    Ok(())
+}
+
+/// The time of each dispatch of a run in a command of its own.
+fn alone(target: &Target, arm: &str, draft: &mut Draft, text: &Text, start: usize) -> Outcome<()> {
     guess(target, draft, text, start, JOINED)?;
     let plan = draft.dispatches(&text.captures, JOINED, Vocabulary::Narrow);
     // A dispatch alone reads what the last whole run left, so a kernel whose work
@@ -279,10 +307,23 @@ fn time(target: &Target, folder: &Folder, text: &Text) -> Outcome<()> {
         *entry = (entry.0 + 1, entry.1 + time);
     }
     for (name, (count, time)) in &alone {
-        println!("{name}\t{count}\t{time:.3}");
+        println!("{arm}\t{name}\t{count}\t{time:.3}");
     }
-    println!("all\t{}\t{:.3}", alone.values().map(|own| own.0).sum::<usize>(), alone.values().map(|own| own.1).sum::<f64>());
+    println!("{arm}\tall\t{}\t{:.3}", alone.values().map(|own| own.0).sum::<usize>(), alone.values().map(|own| own.1).sum::<f64>());
     Ok(())
+}
+
+/// Lists `listed` tokens, of which every later run copies the rows of `new`.
+fn fill_list(draft: &mut Draft, listed: usize, new: usize) {
+    let ids = |rows: std::ops::Range<usize>| rows.map(|row| Vocabulary::Listed.limit() + 50 * row as u32);
+    draft.list().start(&[]);
+    draft.list().offer(ids(0..listed - new));
+    // SAFETY: every earlier command has ended.
+    unsafe { draft.prepare_list() };
+    draft.list().offer(ids(listed - new..listed));
+    // SAFETY: as above. The rows before keep what an earlier choice left, which
+    // takes the same time.
+    unsafe { draft.prepare_list() };
 }
 
 fn repeat(device: &Device, encode: impl Fn(&mut lwie_qwen4_metal::metal::Command)) -> io::Result<f64> {

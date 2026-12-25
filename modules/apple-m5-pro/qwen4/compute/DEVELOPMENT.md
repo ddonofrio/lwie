@@ -25,7 +25,7 @@ cargo test --locked
 
 [The head tests](tests/head.rs) compare every [bound on the output head](../head.md) with full scoring on synthetic blocks, and give each kind of bound the input that reaches it.
 
-[The speculation tests](tests/speculation.rs) run the loop over every draw of small targets and drafts and compare the odds of each text. Keep every random choice of the loop behind `Draws`, or the enumeration misses it. [The device test](tests/speculation_device.rs) runs whole replies over the engine on a small made model and compares each token with plain steps.
+[The speculation tests](tests/speculation.rs) run the loop over every draw of small targets and drafts and compare the odds of each text. Keep every random choice of the loop behind `Draws`, or the enumeration misses it. [The device test](tests/speculation_device.rs) runs whole replies over the engine on a small made model. It runs the passes of each greedy reply again: every token has to be the best one of the row before it, and the kept rows have to be those of the scalar reference, which takes the experts that the engine chose. Rounding can swap two experts with almost the same score, so a right reply can leave the text of plain steps.
 
 [The n-gram tests](tests/ngram.rs) fill the n-gram tensors of the sparse model with pseudo-random values. The store is compared with the bytes of the file on every machine, and the kernels with the scalar reference on Apple silicon.
 
@@ -210,19 +210,7 @@ cargo run --release --locked --example speculate -- MODEL-00001-of-00002.gguf DR
 cargo run --release --locked --example speculate -- MODEL-00001-of-00002.gguf DRAFT prompts.txt 1024 --temperature 0 --check > greedy.jsonl
 ```
 
-An arm is the cut of the draft's odds and the children of a row, and the most rows of a pass if there is a third number. An `r` behind makes the choice of rows repeatable, and a `z` judges sampled guesses as at temperature 0. An `s` draws from the odds of the draft without making them flatter. With `r`, the smallest chance that gets a row is the time that it adds times `--rate`. `--row` gives every row the same time, so `--row 1 --rate 0.3` fixes it at 0.3. The visits go forth and back, so a slow drift of the machine cancels. `--prompts 49,38,42,43` cuts the reference sequences of issue #43 to their prompts. `--check` reads each reply again by plain steps and lists in `check.differing` every position where they take another token, with both scores. The rows of a tree never have all the bits of plain steps, because the [recurrent step](../recurrent-step.md#outputs-from-the-state-before-the-pass) sums them in another order, and two tokens that are nearly tied can change places. `check.control` shows what such an order does by itself: plain steps that write the state after every token against the usual ones, with the largest shift of a score. With `--registers`, the replies should differ about as often as the control, by gaps of the same size, and no more often behind the first row of a pass. The largest shift alone is no limit: it was 3.9 to 6.5 on the first run. Without it, one or two rows use f32 and more use BF16, so more tokens can change. `passes` has every pass of the reply: for each row the one it follows, or -1, the rows that stayed, the experts that were missing, the rows it was encoded for, and in `cycle_ms` the whole cycle with its draft. A `p` behind an arm adds [the profile of its cycles](../cycle-profile.md), and a `w` checks every row that the tree has. In each line, `pass_ms` is the time of the target's pass in a cycle and `device_ms` the part of it with work on the device.
-
-## Check the draft
-
-[The tests](tests/draft.rs) of the reader, the rounding and the sizes run on every machine. [Those of the run](tests/draft_run.rs) need an Apple M5 Pro and pass over any other device, except the one that compiles the kernels. They use one layer with random weights. One run is compared with [what dflash.py gives](tests/fixtures/draft/generate.py), and the others with each other and with the host. The real draft is the check that decides:
-
-```sh
-cargo run --release --locked --example draft -- record MODEL-00001-of-00002.gguf DRAFT TEXTS CAPTURES OUTPUT
-python3 ../../../../benchmarks/compare_drafts.py DFLASH OUTPUT
-cargo run --release --locked --example draft -- time MODEL-00001-of-00002.gguf DRAFT TEXTS CAPTURES
-```
-
-`DFLASH` is the record that [dflash.py](../../../../benchmarks/dflash.py) writes from the same texts and captures. [The example](examples/draft/main.rs) also prints the largest difference between the odds of the device and those of the host. `time` gives the median of 101 runs for each choice of the kernels, and of each dispatch alone, with the guesses that each choice shares with the default. It holds ten copies of the draft, about 4.4 GB.
+An arm is the cut of the draft's odds and the children of a row, and the most rows of a pass if there is a third number. An `r` behind makes the choice of rows repeatable, and a `z` judges sampled guesses as at temperature 0. An `s` draws from the odds of the draft without making them flatter. An `l` lets the draft guess from a leading range of the head and [a list](../draft.md#fewer-tokens-to-score), and a `k` from Splash's ranges. Without either, it takes the list when sampling. With `r`, the smallest chance that gets a row is the time that it adds times `--rate`. `--row` gives every row the same time, so `--row 1 --rate 0.3` fixes it at 0.3. The visits go forth and back, so a slow drift of the machine cancels. `--prompts 49,38,42,43` cuts the reference sequences of issue #43 to their prompts. `--check` reads each reply again by plain steps and lists in `check.differing` every position where they take another token, with both scores. The rows of a tree never have all the bits of plain steps, because the [recurrent step](../recurrent-step.md#outputs-from-the-state-before-the-pass) sums them in another order, and two tokens that are nearly tied can change places. `check.control` shows what such an order does by itself: plain steps that write the state after every token against the usual ones, with the largest shift of a score. With `--registers`, the replies should differ about as often as the control, by gaps of the same size, and no more often behind the first row of a pass. [The report](../../../../benchmarks/results/qwen4-speculation/README.md#temperature-0-and-plain-steps) has such a run. The largest shift alone is no limit: it was 3.9 to 6.5 on the first run. Without it, one or two rows use f32 and more use BF16, so more tokens can change. `passes` has every pass of the reply: for each row the one it follows, or -1, the rows that stayed, the experts that were missing, the rows it was encoded for, and in `cycle_ms` the whole cycle with its draft. A `p` behind an arm adds [the profile of its cycles](../cycle-profile.md), and a `w` checks every row that the tree has. In each line, `pass_ms` is the time of the target's pass in a cycle and `device_ms` the part of it with work on the device.
 
 ## Run the plain step
 
@@ -308,6 +296,18 @@ cargo run --release --locked --example verify_pass -- MODEL-00001-of-00002.gguf 
 `short-mixes` does the same with [the mixes](../dense-products.md#the-mixes). Its first arm, `long`, has the kernels before the short code, twice. `usual` has the engine's, and `up 8` and `up 16` change the split of the second half at 3 to 8 rows. [`core_groups`](examples/core_groups.rs) needs no model. It times 1 to 256 threadgroups of equal work. The time jumps where the cores hold no more of them.
 
 The times are medians in milliseconds with the columns of the plain step. The commit runs between two passes. `commit` is the time that the host waits for it as a command of its own, and no other figure includes it. `experts` is the mean of the different experts of a block, `missing` those read from the SSD in a pass, and `n-gram reads` the reads of its fetch.
+
+## Check the draft
+
+[The tests](tests/draft.rs) of the reader, the rounding and the sizes run on every machine. [Those of the run](tests/draft_run.rs) need an Apple M5 Pro and pass over any other device, except the one that compiles the kernels. They use one layer with random weights. One run is compared, with the exact window, with [what dflash.py gives](tests/fixtures/draft/generate.py), and the others with each other and with the host. The real draft is the check that decides:
+
+```sh
+cargo run --release --locked --example draft -- record MODEL-00001-of-00002.gguf DRAFT TEXTS CAPTURES OUTPUT
+python3 ../../../../benchmarks/compare_drafts.py DFLASH OUTPUT
+cargo run --release --locked --example draft -- time MODEL-00001-of-00002.gguf DRAFT TEXTS CAPTURES
+```
+
+`DFLASH` is the record that [dflash.py](../../../../benchmarks/dflash.py) writes from the same texts and captures. [The example](examples/draft/main.rs) also prints the largest difference between the odds of the device and those of the host. `time` gives the median of 101 runs for each choice of the kernels, with the guesses that each choice shares with the default, and then each dispatch alone for every choice. It holds fourteen copies of the draft, and its process reached 5.34 GB with ten of them. `record` takes the name of one of these choices after its output.
 
 ## Run the prompt pass
 

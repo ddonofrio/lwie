@@ -7,6 +7,7 @@
 - **A copy stands at a multiple of four tokens.** The issue moves it back to the end of a full chunk, as Qwen3.5 does. Here the bits of a row do not depend on the chunk, so the copy can stand closer to the wanted place and fewer tokens are read again.
 - **Generated state serves a prompt without a seed.** The issue excludes it. Such a request makes no promise about its bits, and the next turn then reads only what is new. A request with a seed never starts from it.
 - **The draft has to agree too.** Its window decides the guesses, and the guesses decide which draws a reply uses. So a request with a seed compares the window with the one that its prompt would leave.
+- **The draft's window forgets eight tokens more than it holds places for.** In the matrix units the block writes its own eight rows over the oldest places, so a text that goes back does not find those tokens again. `held` starts after them, and the kernel sees no place outside `held`.
 - **An error drops the session**, so a state in doubt never serves the next request.
 - **The service announces what the loaded model holds.** A Qwen4 conversation ends 16 tokens before the `context` setting, because the rows of a pass need places. `GET /v1/models` gave the setting, so a client could plan for tokens that the engine refuses. It takes the context from the device now, and the setting when a module gives none.
 

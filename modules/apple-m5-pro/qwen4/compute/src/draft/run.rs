@@ -1,7 +1,8 @@
 //! The run of the draft on the device.
 
+use super::list::{List, Span, LISTED, NOBODY};
 use super::pack::{pack_tile, packed_bytes, round_bf16, widen, GROUP, TILE};
-use super::sizes::{split_bytes, Work, ALIGNMENT, CACHE_BITS, ROPE_ROWS, STEP_WORDS, TILES};
+use super::sizes::{split_bytes, Work, Window, ALIGNMENT, ROPE_ROWS, STEP_WORDS, TILES};
 use super::{
     Folder, Sizes, Vocabulary, ATTENTION, BLOCK, CANDIDATES, DYNAMIC, HEAD, HEADS, INNER, KV, KV_HEADS, LEVELS, MOST_ROWS,
     QKV, RANK, SOURCE, WIDTH, WINDOW,
@@ -22,16 +23,21 @@ const PART: usize = 2 * TILE;
 /// Choices of the kernels, which `kernels.metal` lists.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Tuning {
-    pub cache_bits: usize,
+    pub window: Window,
+    /// Threadgroups that share the window in the matrix units.
+    pub parts: usize,
     pub step_columns: usize,
     pub pieces: usize,
+    pub gate_pieces: usize,
+    /// Tiles of a threadgroup in the products that end with their rows.
+    pub row_tiles: usize,
     pub head_pieces: usize,
     pub remainder: bool,
 }
 
 impl Default for Tuning {
     fn default() -> Self {
-        Self { cache_bits: CACHE_BITS, step_columns: 32, pieces: 4, head_pieces: 4, remainder: true }
+        Self { window: Window::default(), parts: 8, step_columns: 32, pieces: 8, gate_pieces: 4, row_tiles: 1, head_pieces: 4, remainder: true }
     }
 }
 
@@ -68,6 +74,7 @@ enum Kernel {
     Rows,
     GateUp,
     Gather,
+    List,
     Context,
     Store,
     Attention,
@@ -78,6 +85,7 @@ enum Kernel {
     Head,
     Select,
     Follow,
+    Turn,
 }
 
 /// The threadgroups of a dispatch.
@@ -141,6 +149,7 @@ pub struct Draft {
     work: Vec<View>,
     books: Buffer,
     embedding: View,
+    list: List,
     /// The weights of the first norm.
     first_norm: Vec<f32>,
     /// The position that each row of the rotation table holds.
@@ -150,6 +159,9 @@ pub struct Draft {
     targets: usize,
     /// The positions whose rows are in the window, without a gap.
     held: Range<usize>,
+    /// The places of the window that the block's own rows take from the oldest tokens. A
+    /// text that goes back does not find those again.
+    taken: usize,
 }
 
 impl Draft {
@@ -157,9 +169,9 @@ impl Draft {
     /// `head` is its `output.weight` in that of `dense_product::arrange`, which it
     /// has to have before the first run.
     pub fn load(device: &Device, folder: &Folder, embedding: &View, head: &View, tuning: Tuning) -> io::Result<Self> {
-        let sizes = Sizes::new(folder, tuning.cache_bits);
+        let sizes = Sizes::new(folder, tuning.window);
         let weights = Weights::load(device, folder, &sizes)?;
-        let (books, cache) = (device.buffer(sizes.books)?, device.buffer(sizes.cache)?);
+        let (books, cache, listed) = (device.buffer(sizes.books)?, device.buffer(sizes.cache)?, device.buffer(sizes.listed)?);
         let half = sizes.books / 2;
         for (index, name) in ["predecessor_codebook", "successor_codebook"].iter().enumerate() {
             let view = books.view(index * half, half)?;
@@ -181,6 +193,7 @@ impl Draft {
             work,
             books,
             embedding: embedding.clone(),
+            list: List::default(),
             first_norm: weights.first_norm.clone(),
             turned: [None; ROPE_ROWS],
             frequencies: std::array::from_fn(|i| {
@@ -190,13 +203,16 @@ impl Draft {
             epsilon: folder.epsilon,
             targets: folder.targets.len(),
             held: 0..0,
+            taken: if tuning.window.in_matrix_units() { BLOCK } else { 0 },
         };
-        draft.plan = draft.plan(folder.layers, &weights, head, &cache)?;
+        draft.plan = draft.plan(folder.layers, &weights, head, &listed.whole(), &cache, tuning)?;
         // The rows of the guesses begin with the same token in every run.
         for row in 1..BLOCK {
             // SAFETY: no command uses the new buffers yet.
             unsafe { draft.open_row(row, folder.mask)? };
         }
+        // SAFETY: as above.
+        unsafe { draft.write_list() };
         Ok(draft)
     }
 
@@ -204,10 +220,12 @@ impl Draft {
         self.work[part as usize].clone()
     }
 
-    fn plan(&self, layers: usize, weights: &Weights, head: &View, cache: &Buffer) -> io::Result<Vec<Vec<Planned>>> {
+    fn plan(
+        &self, layers: usize, weights: &Weights, head: &View, listed: &View, cache: &Buffer, tuning: Tuning,
+    ) -> io::Result<Vec<Vec<Planned>>> {
         let one = |name, kernel, views: Vec<View>, constants: Vec<u32>, groups| Planned { name, kernel, views, constants, groups };
         let rows = |name, matrix: &View, split: View, output: View, outputs: usize, context: bool| {
-            let groups = outputs / PART;
+            let groups = outputs / (TILE * tuning.row_tiles);
             let groups = if context { Groups::Block(groups) } else { Groups::Fixed(groups) };
             let views = vec![matrix.clone(), split, output, self.at(Work::Step)];
             one(name, Kernel::Rows, views, vec![outputs as u32, u32::from(context)], groups)
@@ -246,15 +264,25 @@ impl Draft {
                 ], vec![], Groups::Fixed(WIDTH / PART))]);
                 let (kernel, name, last_input) = if part == 0 {
                     plan.push(vec![rows("queries, keys, values", &own.qkv, middle.clone(), self.at(Work::Qkv), QKV, false)]);
-                    if layer == 0 {
-                        // Attention waits for the window.
-                        plan.push(Vec::new());
-                    }
-                    let norms = own.head_norms.clone();
+                    let turned = [self.at(Work::Qkv), own.head_norms.clone(), rope.clone()].into_iter();
                     let own_cache = cache.view(layer * cache_bytes, cache_bytes)?;
-                    plan.push(vec![one("attention", Kernel::Attention, vec![
-                        self.at(Work::Qkv), norms, rope.clone(), own_cache, self.at(Work::Partial), self.at(Work::Marks), step.clone(),
-                    ], vec![], Groups::Fixed(HEADS / 4 * TILES))]);
+                    let sums = [self.at(Work::Partial), self.at(Work::Marks), step.clone()];
+                    if tuning.window.in_matrix_units() {
+                        // Beside the store of the rows that join, which takes other slots.
+                        plan.push(vec![one("queries turned", Kernel::Turn, turned.chain([
+                            own_cache.clone(), self.at(Work::Queries), step.clone(),
+                        ]).collect(), vec![], Groups::Fixed(KV_HEADS * BLOCK))]);
+                        let views = [self.at(Work::Queries), own_cache].into_iter().chain(sums).collect();
+                        let groups = Groups::Fixed(KV_HEADS * BLOCK / 2 * tuning.parts);
+                        plan.push(vec![one("attention", Kernel::Attention, views, vec![], groups)]);
+                    } else {
+                        if layer == 0 {
+                            // Attention waits for the window.
+                            plan.push(Vec::new());
+                        }
+                        let views = turned.chain([own_cache]).chain(sums).collect();
+                        plan.push(vec![one("attention", Kernel::Attention, views, vec![], Groups::Fixed(HEADS / 4 * TILES))]);
+                    }
                     plan.push(vec![one("attention, joined", Kernel::AttentionOut, vec![
                         self.at(Work::Partial), self.at(Work::Marks), middle.clone(),
                     ], vec![], Groups::Fixed(ATTENTION / PART))]);
@@ -278,16 +306,18 @@ impl Draft {
         for (level, dispatches) in beside.into_iter().enumerate() {
             plan[level].extend(dispatches);
         }
+        plan[0].push(one("listed rows", Kernel::List, vec![head.clone(), listed.clone(), self.at(Work::Changed)], vec![], Groups::Fixed(LISTED / TILE)));
 
         let half = self.books.length() / 2;
         plan.push(vec![
             rows("selector keys", &weights.keys, input.clone(), self.at(Work::Keys), RANK, false),
             one("head", Kernel::Head, vec![
                 head.clone(), input.clone(), self.at(Work::Logits), self.at(Work::TileBests), step.clone(),
+                listed.clone(), self.at(Work::Listed),
             ], vec![], Groups::HeadTile),
         ]);
         plan.push(vec![one("best tokens", Kernel::Select, vec![
-            self.at(Work::Logits), self.at(Work::TileBests), self.at(Work::Ids), self.at(Work::Scores),
+            self.at(Work::Logits), self.at(Work::TileBests), self.at(Work::Ids), self.at(Work::Scores), self.at(Work::Listed),
         ], vec![], Groups::Fixed(LEVELS))]);
         plan.push(vec![one("odds", Kernel::Follow, vec![
             self.at(Work::Ids), self.at(Work::Scores), self.at(Work::Keys), input, self.books.view(0, half)?,
@@ -300,13 +330,17 @@ impl Draft {
     /// the window. `captures` holds rows in f32, the target's blocks one after
     /// the other. The dispatches of an inner list may run at the same time, and
     /// each list waits for the one before.
-    pub fn dispatches<'a>(&'a self, captures: &'a View, most_rows: usize, vocabulary: Vocabulary) -> Vec<Vec<Dispatch<'a>>> {
+    pub fn dispatches<'a>(&'a self, captures: &'a View, most_rows: usize, span: impl Into<Span>) -> Vec<Vec<Dispatch<'a>>> {
         assert!(most_rows <= MOST_ROWS && most_rows * self.targets * WIDTH * F32 <= captures.length());
-        let leading = vocabulary.limit() / TILE as u32;
-        let tiles = vocabulary.rows() / TILE;
+        let Span { range, tiles: listed } = span.into();
+        assert!(listed <= LISTED / TILE);
+        let leading = range.limit() / TILE as u32;
+        let tiles = range.rows() / TILE + listed;
         self.plan.iter().map(|level| {
             level.iter().map(|own| {
                 let groups = match own.groups {
+                    // Without a table nothing reads its rows. They stay to be copied.
+                    _ if matches!(own.kernel, Kernel::List) && listed == 0 => 0,
                     Groups::Fixed(groups) => groups,
                     Groups::Row => most_rows,
                     Groups::Block(groups) => most_rows.div_ceil(BLOCK) * groups,
@@ -319,7 +353,7 @@ impl Draft {
                     views: &own.views,
                     captures: matches!(own.kernel, Kernel::Gather).then_some(captures),
                     constants: match own.kernel {
-                        Kernel::Head | Kernel::Select => vec![tiles as u32, leading, Vocabulary::SPECIAL].into(),
+                        Kernel::Head | Kernel::Select => vec![tiles as u32, leading, listed as u32, Vocabulary::SPECIAL].into(),
                         _ => own.constants.as_slice().into(),
                     },
                     groups,
@@ -331,9 +365,9 @@ impl Draft {
     /// Adds a run to `command`. The first dispatches may run beside those already
     /// in it, and the run has its own barriers after them. `most_rows` is the most
     /// rows that the request can name, so a run can be encoded before they are
-    /// known. The vocabulary is the one of the request's text.
-    pub fn encode(&self, command: &mut Command, captures: &View, most_rows: usize, vocabulary: Vocabulary) {
-        encode(command, &self.dispatches(captures, most_rows, vocabulary));
+    /// known. `span` is that of the list, or the range of the request's text alone.
+    pub fn encode(&self, command: &mut Command, captures: &View, most_rows: usize, span: impl Into<Span>) {
+        encode(command, &self.dispatches(captures, most_rows, span));
     }
 
     /// As `encode`, but only adds the rows to the window and guesses nothing. A
@@ -358,6 +392,35 @@ impl Draft {
         self.held.start = self.held.start.min(self.held.end);
     }
 
+    /// The tokens that a run guesses from beside a range. The next `prepare_list`
+    /// takes their rows.
+    pub fn list(&mut self) -> &mut List {
+        &mut self.list
+    }
+
+    /// Writes the list for the next run, which copies the new rows of the head.
+    /// Call it before every run that `encode` adds with tiles of the table, or a run
+    /// copies the rows of the one before again. No other run copies any.
+    ///
+    /// # Safety
+    /// No committed command of this draft is still running.
+    pub unsafe fn prepare_list(&mut self) {
+        // SAFETY: the caller has the buffers alone.
+        unsafe { self.write_list() };
+    }
+
+    unsafe fn write_list(&mut self) {
+        let mut changed = vec![NOBODY; LISTED];
+        for row in self.list.changes().into_iter().map(usize::from) {
+            changed[row] = self.list.ids()[row];
+        }
+        // SAFETY: the caller has the buffers alone.
+        unsafe {
+            self.work[Work::Changed as usize].write(0, &changed);
+            self.work[Work::Listed as usize].write(0, self.list.ids());
+        }
+    }
+
     /// Writes what the next run reads. Rows after a gap start the window anew, and
     /// rows that it has already take their places again.
     ///
@@ -372,7 +435,7 @@ impl Draft {
             self.held = first..first;
         }
         self.keep(first);
-        self.held = self.held.start.max(request.known.saturating_sub(WINDOW))..request.known;
+        self.held = self.held.start.max((request.known + self.taken).saturating_sub(WINDOW))..request.known;
         let mut step = [0_u32; STEP_WORDS];
         let cut = if request.temperature > 0.0 { request.cut } else { 1.0 };
         step[..7].copy_from_slice(&[
@@ -505,21 +568,28 @@ fn pipelines(device: &Device, folder: &Folder, tuning: Tuning) -> io::Result<Vec
         ("LAYERS", folder.layers as i64),
         ("TARGETS", folder.targets.len() as i64),
         ("CAUSAL", folder.causal.into()),
-        ("CACHE_BITS", tuning.cache_bits as i64),
+        ("CACHE_BITS", tuning.window.bits() as i64),
+        ("UNITS", tuning.window.in_matrix_units().into()),
+        ("PARTS", tuning.parts as i64),
         ("STEP_COLUMNS", tuning.step_columns as i64),
         ("PIECES", tuning.pieces as i64),
+        ("GATE_PIECES", tuning.gate_pieces as i64),
+        ("ROW_TILES", tuning.row_tiles as i64),
         ("HEAD_PIECES", tuning.head_pieces as i64),
         ("REMAINDER", tuning.remainder.into()),
     ])?;
     let pair = 64 * tuning.pieces;
+    let units = tuning.window.in_matrix_units();
+    let attention = if units { "lwie_draft_attention_units" } else { "lwie_draft_attention" };
     // In the order of `Kernel`.
-    [
-        ("lwie_draft_rows", pair),
-        ("lwie_draft_gate_up", 2 * pair),
+    let kernels = [
+        ("lwie_draft_rows", 32 * tuning.row_tiles * tuning.pieces),
+        ("lwie_draft_gate_up", 128 * tuning.gate_pieces),
         ("lwie_draft_gather", 256),
+        ("lwie_draft_list", 32),
         ("lwie_draft_context", pair),
         ("lwie_draft_store", 32 * KV_HEADS * folder.layers),
-        ("lwie_draft_attention", 256),
+        (attention, 256),
         ("lwie_draft_attention_out", 128),
         ("lwie_draft_convolve", 128),
         ("lwie_draft_close_attention", pair),
@@ -527,7 +597,9 @@ fn pipelines(device: &Device, folder: &Folder, tuning: Tuning) -> io::Result<Vec
         ("lwie_draft_head", 32 * tuning.head_pieces),
         ("lwie_draft_select", 256),
         ("lwie_draft_follow", 256),
-    ].iter().map(|(name, threads)| library.pipeline(name, *threads)).collect()
+        ("lwie_draft_turn", 32 * (HEADS / KV_HEADS + 1)),
+    ];
+    kernels.iter().take(kernels.len() - usize::from(!units)).map(|(name, threads)| library.pipeline(name, *threads)).collect()
 }
 
 /// The parts of a layer, attention and feed-forward, have the same frame.

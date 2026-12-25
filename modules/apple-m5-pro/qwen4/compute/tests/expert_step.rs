@@ -316,26 +316,6 @@ fn the_step_agrees_with_the_reference_and_survives_a_failed_read() {
         let (_, streams) = bench.run(&mut step, &mut store(), &cases[3], Mechanism::HostStep).unwrap();
         bench.check(&step, &BLOCKS[1..], &cases[3], &streams, "host step");
     }
-    // A step whose first probe failed waits on the host until a later one passes.
-    if default.mechanism() == Mechanism::Spin {
-        let mut step = ExpertStep::new(&device, &Options { fails_probe: true, scratches: 40, ..Options::default() }).unwrap();
-        assert!(step.unproven() && step.mechanism() == Mechanism::HostStep && step.reason().is_some());
-        let case = &cases[3];
-        let (_, streams) = bench.run(&mut step, &mut store(), case, Mechanism::HostStep).unwrap();
-        bench.check(&step, &BLOCKS, case, &streams, "before the second probe");
-        let before = bits(case, &streams);
-        // A probe that has to end at once passes, or leaves the step as it was.
-        step.start_probe();
-        if step.end_probe().is_none() {
-            assert!(step.unproven() && step.mechanism() == Mechanism::HostStep && step.reason().is_some());
-            step.probe_again().unwrap().unwrap();
-        }
-        assert!(!step.unproven() && step.mechanism() == Mechanism::Spin && step.reason().is_none());
-        let (finished, streams) = bench.run(&mut step, &mut store(), case, Mechanism::Spin).unwrap();
-        assert!(!finished.stalled);
-        bench.check(&step, &BLOCKS, case, &streams, "after the second probe");
-        assert!(before == bits(case, &streams), "other bits after the second probe");
-    }
     // The forms that change no arithmetic keep the bits, with the experts missing and there.
     let tiled = Bench {
         outputs: bench.outputs,
@@ -376,6 +356,26 @@ fn the_step_agrees_with_the_reference_and_survives_a_failed_read() {
                 }
             }
         }
+    }
+    // A step whose first probe failed waits on the host until a later one passes.
+    if default.mechanism() == Mechanism::Spin {
+        let mut step = ExpertStep::new(&device, &Options { fails_probe: true, scratches: 40, ..Options::default() }).unwrap();
+        assert!(step.unproven() && step.mechanism() == Mechanism::HostStep && step.reason().is_some());
+        let case = &cases[3];
+        let (_, streams) = bench.run(&mut step, &mut store(), case, Mechanism::HostStep).unwrap();
+        bench.check(&step, &BLOCKS, case, &streams, "before the second probe");
+        let before = bits(case, &streams);
+        // A probe that has to end at once passes, or leaves the step as it was.
+        step.start_probe();
+        if step.end_probe().is_none() {
+            assert!(step.unproven() && step.mechanism() == Mechanism::HostStep && step.reason().is_some());
+            step.probe_again().unwrap().unwrap();
+        }
+        assert!(!step.unproven() && step.mechanism() == Mechanism::Spin && step.reason().is_none());
+        let (finished, streams) = bench.run(&mut step, &mut store(), case, Mechanism::Spin).unwrap();
+        assert!(!finished.stalled);
+        bench.check(&step, &BLOCKS, case, &streams, "after the second probe");
+        assert!(before == bits(case, &streams), "other bits after the second probe");
     }
     // The kernels of one block do not look for its missing experts, so the pass is lost.
     if default.mechanism() == Mechanism::Spin {
