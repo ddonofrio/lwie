@@ -5,18 +5,19 @@ use crate::dense::Weights;
 use crate::dense_product::{prepare, DenseProducts, Rows, Shape, MOST_ROWS};
 use crate::embedding::{Embedding, ROW_BYTES};
 use crate::expert_step::{Chain, ExpertStep, Finished, Matrices, Mechanism, Operands, Options, Pass};
-use crate::expert_store::{Counters, ExpertFiles, Reading, Recent, Slots};
+use crate::expert_store::{model_mark, Counters, ExpertFiles, Reading, Recent, Slots, UsesAtStart, UsesFile};
 use crate::gguf::Tensor;
 use crate::metal::{now, Command, Device, Times, View};
 use crate::ngram::kernels::{Kernels as NgramKernels, State as NgramState, Tensors as NgramTensors};
 use crate::model::Model;
 use crate::ngram::store::{Reads, RowStore, Window, TOKEN_BYTES};
-use crate::output::{Candidate, Head, Selection};
+use crate::output::{Candidate, Head, Selection, MOST_KEPT};
 use crate::qwen4::{bind, Mixer, Trunk, NGRAM_BLOCK, WIDTH};
 use crate::recurrent::{self, Memory, Recurrent, Step, Tape};
 use crate::reference::DRAFT_BLOCKS;
 use crate::stream_mix::{MixWeights, Scratch, StreamMixes};
 use std::io;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
@@ -34,14 +35,56 @@ pub struct Settings {
     /// every size of a pass. The number of rows then no longer chooses the
     /// arithmetic, which checks for equal results need. It is slower.
     pub registers: bool,
-    /// The same for the product of the head alone, to tell its share of a difference.
-    pub head_registers: bool,
+    /// The same for these stages alone, to tell their share of a difference.
+    pub register_stages: Vec<Stage>,
     pub experts: Options,
+    /// The file with the uses of earlier replies, which [`Engine::load`] fills the
+    /// store by and [`Engine::end_reply`] keeps. Without it, or if the file cannot
+    /// be read, the store starts with as many experts of each block.
+    pub uses: Option<PathBuf>,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { keep: 20, captures: DRAFT_BLOCKS.to_vec(), registers: false, head_registers: false, experts: Options::default() }
+        Self { keep: 20, captures: DRAFT_BLOCKS.to_vec(), registers: false, register_stages: Vec::new(), experts: Options::default(), uses: None }
+    }
+}
+
+impl Settings {
+    fn in_registers(&self, stage: Stage) -> bool {
+        self.registers || self.register_stages.contains(&stage)
+    }
+}
+
+/// A stage whose arithmetic can depend on the number of rows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Stage {
+    Experts,
+    /// The products of the recurrent step and of the attention.
+    Products,
+    Mixes,
+    /// The scores and values of the attention, without its products.
+    Attention,
+    Ngram,
+    /// The product of the head.
+    Head,
+}
+
+impl Stage {
+    pub const ALL: [(&'static str, Self); 6] = [
+        ("experts", Self::Experts), ("products", Self::Products), ("mixes", Self::Mixes),
+        ("attention", Self::Attention), ("ngram", Self::Ngram), ("head", Self::Head),
+    ];
+
+    /// The stages of a list such as `experts,mixes`. `all` names every one.
+    pub fn list(names: &str) -> io::Result<Vec<Self>> {
+        if names == "all" {
+            return Ok(Self::ALL.map(|(_, stage)| stage).to_vec());
+        }
+        names.split(',').map(|name| {
+            let found = Self::ALL.into_iter().find(|(known, _)| *known == name);
+            found.map(|(_, stage)| stage).ok_or_else(|| invalid(format!("Unknown stage {name}")))
+        }).collect()
     }
 }
 
@@ -161,8 +204,7 @@ struct Kernels {
     output_mix: MixWeights,
     head: Head,
     head_matrix: View,
-    /// The product of the head, when it is apart from the others.
-    head_product: Option<DenseProducts>,
+    head_product: DenseProducts,
     work: Work,
 }
 
@@ -173,6 +215,8 @@ pub struct Engine {
     experts: ExpertStep,
     store: Slots,
     rows: RowStore,
+    /// The uses of earlier replies, if the settings name a file for them.
+    saved: Option<UsesFile>,
     device: Device,
 }
 
@@ -257,13 +301,14 @@ impl Engine {
         arranged.extend([trunk.output_mix.down, trunk.output_mix.up, trunk.output]);
         // SAFETY: the caller's promise, and no tensor is named twice.
         unsafe { prepare(weights, &arranged)? };
-        let experts = Options { registers: settings.registers || settings.experts.registers, ..settings.experts.clone() };
+        let experts = Options { registers: settings.in_registers(Stage::Experts) || settings.experts.registers, ..settings.experts.clone() };
 
         Ok(Self {
             kernels: Kernels::new(device, weights, trunk, &settings)?,
             experts: ExpertStep::new(device, &experts)?,
             form: Form::default(),
             settings, store, rows,
+            saved: None,
             device: device.clone(),
         })
     }
@@ -276,10 +321,16 @@ impl Engine {
         let slots = plan.slots(tokens) as usize;
         let files = ExpertFiles::open(&directory, &trunk, Reading::default())?;
         let mut store = Slots::new(&device, files, slots, Box::new(Recent::new(slots)))?;
-        store.fill()?;
+        // The file saves reads and is no part of a result, so a damaged one is as none.
+        let saved = settings.uses.as_ref().map(|path| {
+            let model = model_mark(&directory, &trunk)?;
+            UsesFile::open(path.clone(), model)
+        }).transpose()?;
+        store.fill(&saved.as_ref().map(|saved| saved.uses().best()).unwrap_or_default())?;
         let rows = RowStore::open(&directory, &trunk.ngram, plan.parts.ngram_cache, Reads::default())?;
         // SAFETY: the model was loaded for this engine and has run nothing.
-        unsafe { Self::new(&device, &dense, &trunk, store, rows, settings) }
+        let engine = unsafe { Self::new(&device, &dense, &trunk, store, rows, settings)? };
+        Ok(Self { saved, ..engine })
     }
 
     /// A session without tokens.
@@ -379,7 +430,7 @@ impl Engine {
     ) -> io::Result<(Stepped<Vec<Vec<Candidate>>>, bool)> {
         let start = Instant::now();
         let began = self.form.clocked.then(now);
-        let Self { form, settings, kernels, experts, store, rows, device } = self;
+        let Self { form, settings, kernels, experts, store, rows, device, .. } = self;
         let count = tree.rows();
         session.cache.prepare(device, &tree.attended)?;
         // SAFETY: every earlier pass has waited for its commands, and the one of
@@ -514,9 +565,35 @@ impl Engine {
         unsafe { self.kernels.work.mixed.read(row * ROW, ROW) }
     }
 
+    /// Adds what the steps since the last call used to the file of the settings,
+    /// for the next process. Without such a file it only forgets it. The text of a
+    /// reply is not in the file, but which experts it used is.
+    ///
+    /// It returns before the file is written, and dropping the engine finishes the
+    /// last write. The reply is complete whatever this returns: an error is that of
+    /// an earlier write, comes once, and ends the writing.
+    pub fn end_reply(&mut self) -> io::Result<()> {
+        let reply = self.store.take_uses();
+        self.saved.as_mut().map_or(Ok(()), |saved| saved.add(&reply))
+    }
+
+    /// What the file of uses held at the load, if the settings name one.
+    pub fn uses_at_start(&self) -> Option<&UsesAtStart> {
+        self.saved.as_ref().map(UsesFile::start)
+    }
+
     /// For the commands of `keep`.
     pub fn device(&self) -> &Device {
         &self.device
+    }
+
+    /// Changes how many of the best tokens the next passes give, from 1 to `MOST_KEPT`.
+    pub fn set_keep(&mut self, keep: usize) -> io::Result<()> {
+        if !(1..=MOST_KEPT).contains(&keep) {
+            return Err(invalid(format!("A pass gives 1 to {MOST_KEPT} tokens, not {keep}")));
+        }
+        self.settings.keep = keep;
+        Ok(())
     }
 
     pub fn slots(&self) -> usize {
@@ -667,12 +744,13 @@ impl Kernels {
             shapes.push((added.shape, true));
         }
         let attention = attention::Kernels::new(device)?;
-        let (products, mixes, attention, ngram) = if settings.registers {
-            let attention = attention.always(attention::Form::Registers { heads: 1 });
-            (DenseProducts::alike(device, &shapes)?, StreamMixes::alike(device)?, attention, NgramKernels::alike(device)?)
-        } else {
-            (DenseProducts::new(device, &shapes)?, StreamMixes::new(device)?, attention, NgramKernels::new(device)?)
-        };
+        let alike = |stage| settings.in_registers(stage);
+        let products = |alike, shapes: &[_]| if alike { DenseProducts::alike(device, shapes) } else { DenseProducts::new(device, shapes) };
+        // The head can share a shape with another product, so it has its own kernels.
+        let (head_product, products) = (products(alike(Stage::Head), &shapes[..1])?, products(alike(Stage::Products), &shapes[1..])?);
+        let mixes = if alike(Stage::Mixes) { StreamMixes::alike(device)? } else { StreamMixes::new(device)? };
+        let attention = if alike(Stage::Attention) { attention.always(attention::Form::Registers { heads: 1 }) } else { attention };
+        let ngram = if alike(Stage::Ngram) { NgramKernels::alike(device)? } else { NgramKernels::new(device)? };
         let rows = |bytes: usize| io::Result::Ok(device.buffer(MOST_ROWS * bytes)?.whole());
         Ok(Self {
             vocabulary: head.outputs,
@@ -688,7 +766,7 @@ impl Kernels {
             output_mix: MixWeights::new(weights, &trunk.output_mix)?,
             head: Head::new(device, head, MOST_ROWS)?,
             head_matrix: weights.view(trunk.output)?.clone(),
-            head_product: settings.head_registers.then(|| DenseProducts::alike(device, &shapes[..1])).transpose()?,
+            head_product,
             work: Work {
                 tokens: rows(size_of::<u32>())?,
                 streams: rows(ROW_BYTES)?,
@@ -698,7 +776,7 @@ impl Kernels {
                 queries: rows(OUTPUT_WIDTH * FLOAT)?,
                 gated: rows(OUTPUT_WIDTH * FLOAT)?,
                 scratch: Scratch::new(device)?,
-                best: rows(Selection::bytes(settings.keep, 1))?,
+                best: rows(Selection::bytes(MOST_KEPT, 1))?,
             },
         })
     }
@@ -766,7 +844,7 @@ impl Kernels {
             encoder.beside(Part::Attention)?;
         }
         self.mix(encoder, &self.output_mix, hidden, count)?;
-        self.head.encode(encoder.command(), self.head_product.as_ref().unwrap_or(&self.products), &self.head_matrix, hidden, None, settings.keep, &work.best, count);
+        self.head.encode(encoder.command(), &self.head_product, &self.head_matrix, hidden, None, settings.keep, &work.best, count);
         if encoder.apart {
             encoder.parts.push(Part::Head);
         }

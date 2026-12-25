@@ -1,7 +1,7 @@
 //! The selection of the best tokens and the sampler.
 
 use lwie_qwen4_metal::output::sampler::{draw, Settings, Share, Uniforms};
-use lwie_qwen4_metal::output::{best_of, Candidate};
+use lwie_qwen4_metal::output::{best_of, Candidate, MOST_KEPT};
 
 /// Scores with ties, zeros of both signs, infinities and NaNs.
 fn scores(count: usize, seed: u64) -> Vec<f32> {
@@ -141,8 +141,8 @@ fn settings_choose_the_path_and_refuse_bad_values() {
     launch.validate().unwrap();
     assert_eq!(launch.kept(), Some(20));
     assert_eq!(Settings { temperature: 0.0, ..launch }.kept(), Some(1));
-    assert_eq!(Settings { top_k: 64, ..launch }.kept(), Some(64));
-    for top_k in [0, 65] {
+    assert_eq!(Settings { top_k: MOST_KEPT, ..launch }.kept(), Some(MOST_KEPT));
+    for top_k in [0, MOST_KEPT + 1] {
         assert_eq!(Settings { top_k, ..launch }.kept(), None);
     }
     for wrong in [
@@ -177,7 +177,7 @@ mod device {
     use lwie_qwen4_metal::decode::Format;
     use lwie_qwen4_metal::dense_product::{arrange::arrange, DenseProducts, Rows, Shape};
     use lwie_qwen4_metal::metal::Device;
-    use lwie_qwen4_metal::output::{best_of, Head, Selection};
+    use lwie_qwen4_metal::output::{best_of, Head, Selection, MOST_KEPT};
 
     #[test]
     fn the_selection_equals_a_full_sort() {
@@ -200,9 +200,9 @@ mod device {
             for admitted in [None, Some(&mask)] {
                 let expected: Vec<_> = (0..rows).map(|row| {
                     let own = admitted.map(|_| &words[row * blocks..][..blocks]);
-                    sorted(&values[row * stride..][..vocabulary], own, 64)
+                    sorted(&values[row * stride..][..vocabulary], own, MOST_KEPT)
                 }).collect();
-                for keep in [1, 2, 20, 32, 33, 64] {
+                for keep in [1, 2, 20, 32, 33, 64, 65, 96, 100, MOST_KEPT] {
                     let best = device.buffer(Selection::bytes(keep, rows)).unwrap().whole();
                     let mut command = device.command().unwrap();
                     selection.encode(&mut command, Rows { view: &stored, stride }, admitted, keep, &best, rows);

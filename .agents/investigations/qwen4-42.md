@@ -27,7 +27,7 @@
 - Tests: [every draw of small models](../../modules/apple-m5-pro/qwen4/compute/tests/speculation.rs)
 - Device: [the join with the engine and the draft](../../modules/apple-m5-pro/qwen4/compute/src/speculation/device.rs), [its test](../../modules/apple-m5-pro/qwen4/compute/tests/speculation_device.rs) and [the program that measures](../../modules/apple-m5-pro/qwen4/compute/examples/speculate/main.rs)
 - [The note on the loop](../../modules/apple-m5-pro/qwen4/speculation.md)
-- **Missing.** Every run on a device.
+- **Missing.** The comparisons, and Splash beside LWIE.
 
 ## History
 
@@ -37,6 +37,10 @@
 - 2026-12-24 · Issue #121 replayed recorded texts and found that the loop judged sampled guesses as if the temperature were 0: first children stayed more often than expected and later ones less often. The chance of a sampled guess now goes by its place. The model gives 5.3% less time per token (4.6% to 6.3% on each of four texts). The Mac decides: `1x4z` keeps the old form.
 - 2026-12-24 · The device test ran in the Linux emulator and showed that passes of several rows do not have the bits of plain steps even with `--registers`. Without the products of the recurrent state, every captured row of passes of 1 to 9 rows had equal bits, so the order of the sums in that step is the only cause. After the first block the error is about 2e-7 of the largest value, and it grew to 1e-3 to 8e-3 at some tokens, where it can swap two experts. The strict check now allows for that, with a control. The test passes in the emulator.
 - 2026-12-24 · Took the [profile of the cycle](../../modules/apple-m5-pro/qwen4/cycle-profile.md) of issue #128 into the loop. An arm without `p` runs without it. The device test passes in the emulator with it, with the final expert step and with the attention of several rows in the matrix units.
+
+- 2026-12-24 · First run on the Mac mini, at b67ee5a5, with 8,866 slots, 18.54 GB at most and swap flat. Launch sampling, 1,024 tokens, two visits a prompt in ABBA: `1x4` gives 128.2, 139.0, 104.8 and 116.1 tokens/s on code, code-new, prose and prose-new, and `1x4r` 136.0, 146.6, 106.1 and 112.8. Splash's 112.2, 113.1, 101.7 and 104.3 are from another session, so this is no comparison yet. Median cycles take 15.2, 17.3, 19.8, 21.2 and 25.5 ms for 1, 2, 3, 4 and 8 rows.
+- 2026-12-24 · Strict check on the same commit: 124 of 4,092 tokens differ from plain steps, and 99 of the control. The limit fixed before the run, twice the largest shift, came out at 7.7 to 13.0 and none passes it. It is so wide that it proves nothing. What speaks for the loop: the first token of a pass differs in 44 of 1,490 cases (3.0%) and the later ones in 80 of 2,602 (3.1%), so the rows of a tree add no error of their own. Half of the gaps are below 0.26 and five of them above 2. The control now records its gaps too, and the next run compares the two.
+- 2026-12-24 · The device test failed first on the Mac and passes at 08d10a2c. It counted right guesses over the whole reply, and the reply of the small model left the text of the plain steps after 49 of 59 tokens, at two tokens that are nearly tied.
 
 ## Plan of the runs, fixed before the first
 
@@ -56,4 +60,4 @@ An arm wins when it is faster on the median of the four prompts and slower on no
 
 ## Next step
 
-Run the device test, then the program on the Mac mini. The verify pass of issue #88 gives the cost of a row and of each size of pass, and until then the start values are Splash's. Read-ahead stays off in these figures, because it is the question of issue 107. The check of PR 105 with 587 slots fewer joins the comparisons. One more compares `repeatable` with the free choice of rows.
+Run the strict check again with the gaps of the control, then the comparisons. Read-ahead stays off in these figures, because it is the question of issue 107. The check of PR 105 with 587 slots fewer joins the comparisons. One more compares `repeatable` with the free choice of rows.

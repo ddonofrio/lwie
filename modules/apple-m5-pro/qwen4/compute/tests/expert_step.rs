@@ -1,4 +1,7 @@
 //! The expert step against the scalar reference, on any Mac with Apple silicon.
+//! Only the M5 Pro runs `Spin`, the passes that run both products in one dispatch and
+//! lost passes, so GitHub's job does not cover them (issue 143). A change to those
+//! kernels needs a run on the Mac mini.
 #![cfg(all(target_os = "macos", target_arch = "aarch64"))]
 
 #[path = "fixtures/qwen4.rs"]
@@ -46,7 +49,10 @@ impl Numbers {
         for _ in 0..values / format.block_values() {
             let start = bytes.len();
             bytes.extend((0..format.block_bytes()).map(|_| (self.next() >> 20) as u8));
-            bytes[start..start + 2].copy_from_slice(&(0x1000 | self.next() as u16 & 0xFFF).to_le_bytes());
+            // The other formats multiply their scale by codes of six bits, and Q8_0 does not.
+            // With equal scales the shared expert would vanish beside the chosen ones.
+            let scale = if format == Format::Q8_0 { 0x2400 } else { 0x1000 };
+            bytes[start..start + 2].copy_from_slice(&(scale + (self.next() as u16 & 0xFFF)).to_le_bytes());
             if format == Format::Q4_K {
                 bytes[start + 2..start + 4].copy_from_slice(&(0x2000 | self.next() as u16 & 0xFFF).to_le_bytes());
             }
@@ -186,14 +192,20 @@ fn the_step_agrees_with_the_reference_and_survives_a_failed_read() {
     matrices[0].next_router = Some(matrices[1].router.clone());
     let bench = Bench { device: &device, matrices };
     let cases = ROWS.map(|rows| {
-        let inputs: Vec<Vec<f32>> = BLOCKS.iter().map(|_| (0..rows * WIDTH).map(|_| numbers.value()).collect()).collect();
-        let expected = BLOCKS.iter().zip(&inputs).map(|(&block, input)| reference.experts(block, input).unwrap()).collect();
+        let mut inputs: Vec<Vec<f32>> = BLOCKS.iter().map(|_| (0..rows * WIDTH).map(|_| numbers.value()).collect()).collect();
+        // The rows of the second block are alike, so most of them choose the same experts.
+        let first = inputs[1][..WIDTH].to_vec();
+        inputs[1].iter_mut().enumerate().skip(WIDTH).for_each(|(at, value)| *value = first[at % WIDTH] + *value / 4.0);
+        let expected: Vec<ExpertsOutput> =
+            BLOCKS.iter().zip(&inputs).map(|(&block, input)| reference.experts(block, input).unwrap()).collect();
+        let shared_by = |expert: &u32| expected[1].chosen.iter().filter(|other| *other == expert).count();
+        assert!(rows < 9 || expected[1].chosen.iter().any(|expert| shared_by(expert) > 8), "no expert has more than 8 rows");
         Case { rows, inputs, expected }
     });
     let store = || {
         let files = ExpertFiles::open(&directory, &model.trunk, Reading::default()).unwrap();
         let mut store = Slots::new(&device, files, SLOTS, Box::new(Recent::new(SLOTS))).unwrap();
-        store.fill().unwrap();
+        store.fill(&[]).unwrap();
         store
     };
 
@@ -222,7 +234,8 @@ fn the_step_agrees_with_the_reference_and_survives_a_failed_read() {
                 // SAFETY: no command uses the store.
                 let table = unsafe { store.table().read::<u32>(0, 40 * 256) };
                 let mechanism = step.mechanism();
-                let (_, streams) = bench.run(&mut step, &mut store, case, mechanism).unwrap();
+                let (finished, streams) = bench.run(&mut step, &mut store, case, mechanism).unwrap();
+                assert!(!finished.stalled, "{label}: the pass is lost");
                 bench.check(&step, &BLOCKS, case, &streams, &label);
                 for (index, block) in BLOCKS.into_iter().enumerate() {
                     // No block takes an expert of the other out of a store that has just been filled.

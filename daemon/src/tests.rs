@@ -121,6 +121,26 @@ fn responses_items_become_chat_messages() {
 }
 
 #[test]
+fn reasoning_controls_reach_the_module() {
+    let messages = json!([{"role":"user","content":"x"}]);
+    for mut body in [
+        json!({"messages":messages,"reasoning_effort":"low","preserve_thinking":false}),
+        json!({"messages":messages,"chat_template_kwargs":{"reasoning_effort":"low","preserve_thinking":false}}),
+    ] {
+        let (request, _) = http::translate(&mut body, true).unwrap();
+        assert_eq!(request["reasoning_effort"], "low");
+        assert_eq!(request["preserve_thinking"], false);
+        assert_eq!(request["overrides"], json!({}));
+    }
+    let mut body = json!({"input":"x","reasoning":{"effort":"xhigh"}});
+    responses::translate(&mut body).unwrap();
+    let (request, _) = http::translate(&mut body, true).unwrap();
+    assert_eq!(request["reasoning_effort"], "xhigh");
+    let (request, _) = http::translate(&mut json!({"messages":messages}), true).unwrap();
+    assert!(request.get("reasoning_effort").is_none());
+}
+
+#[test]
 fn embedding_inputs_keep_their_shape_and_order() {
     use embeddings::{base64, translate};
     assert_eq!(

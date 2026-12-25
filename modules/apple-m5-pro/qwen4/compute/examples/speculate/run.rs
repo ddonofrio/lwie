@@ -13,7 +13,7 @@ use lwie_qwen4_metal::speculation::{
 use lwie_qwen4_metal::{gguf, qwen4};
 use serde_json::{json, Value};
 use std::hash::{BuildHasher, Hasher, RandomState};
-use std::{error::Error, fs, io, path::Path, time::Instant};
+use std::{error::Error, fs, io, path::{Path, PathBuf}, time::Instant};
 
 type Outcome<T> = Result<T, Box<dyn Error>>;
 
@@ -82,16 +82,16 @@ impl Options {
 
     /// Refuses a misspelled option, which would otherwise measure the default.
     fn validate(&self) -> Outcome<()> {
-        const NAMES: [&str; 13] = [
+        const NAMES: [&str; 15] = [
             "--temperature", "--seed", "--arms", "--visits", "--slots", "--image-reserve", "--row", "--rate", "--stops", "--prompts",
-            "--check", "--registers", "--replays",
+            "--check", "--registers", "--replays", "--uses", "--learn",
         ];
         let mut place = 0;
         while let Some(name) = self.0.get(place) {
             if !NAMES.contains(&name.as_str()) {
                 return Err(format!("Unknown option {name}").into());
             }
-            place += if ["--check", "--registers"].contains(&name.as_str()) { 1 } else { 2 };
+            place += if ["--check", "--registers", "--learn"].contains(&name.as_str()) { 1 } else { 2 };
         }
         Ok(())
     }
@@ -225,6 +225,9 @@ pub fn main() -> Outcome<()> {
     if check && setting.sampler.temperature != 0.0 {
         return Err("--check needs --temperature 0".into());
     }
+    if named("--learn") && options.text("--uses")?.is_none() {
+        return Err("--learn needs --uses, the file that it writes".into());
+    }
     let arms = options.text("--arms")?.unwrap_or("1x4").split(',').map(Arm::read).collect::<Outcome<Vec<_>>>()?;
     let visits: usize = options.number("--visits")?.unwrap_or(1);
     let measured = FIRST..FIRST + options.number("--replays")?.unwrap_or(128);
@@ -240,11 +243,15 @@ pub fn main() -> Outcome<()> {
         model.add_draft(folder)?;
     }
     let (device, mut draft) = (model.device.clone(), model.draft.take());
-    let mut engine = Engine::load(model, CONTEXT, engine::Settings { registers, ..Default::default() })?;
+    let mut engine = Engine::load(model, CONTEXT, engine::Settings { registers, uses: options.text("--uses")?.map(PathBuf::from), ..Default::default() })?;
     eprintln!(
         "Loaded in {:.1} s: {} expert slots, {:?}, {} bytes left for images",
         start.elapsed().as_secs_f64(), engine.slots(), engine.experts().mechanism(), plan.limits.image_reserve,
     );
+
+    if let Some(start) = engine.uses_at_start() {
+        eprintln!("The file of uses named {} experts{}", start.experts, start.refused.as_ref().map_or(String::new(), |why| format!(": {why}")));
+    }
 
     for (index, prompt) in prompts.iter().enumerate() {
         let mut profiles = Vec::new();
@@ -259,6 +266,11 @@ pub fn main() -> Outcome<()> {
                     None => reply(&device, &mut engine, Nothing, prompt, arm, &setting, seed)?,
                 };
                 let experts = format!("{before:?} to {:?}", engine.counters());
+                if named("--learn") {
+                    let start = Instant::now();
+                    engine.end_reply()?;
+                    eprintln!("Gave the uses of the reply away in {:.3} ms", start.elapsed().as_secs_f64() * 1e3);
+                }
                 let checked = if check { Some(compare(&mut engine, &done.text, prompt.len())?) } else { None };
                 let own = json!({ "prompt": index, "visit": visit, "seed": seed, "arm": arm.name, "registers": registers, "experts": experts, "footprint": footprint()? });
                 println!("{}", line(own, &done, prompt.len(), checked));
@@ -357,7 +369,8 @@ fn reply(
 ///
 /// A tree sums in another order than plain steps, so its last bits differ and a token
 /// that is nearly tied can change. `control` shows how much that alone does: plain
-/// steps that write the recurrent state after every token sum in a third order.
+/// steps that write the recurrent state after every token sum in a third order. Its
+/// scores are also those of the first plain steps.
 fn compare(engine: &mut Engine, text: &[u32], prompt: usize) -> Outcome<Value> {
     let form = engine.form;
     let mut session = engine.session()?;
@@ -382,7 +395,11 @@ fn compare(engine: &mut Engine, text: &[u32], prompt: usize) -> Outcome<Value> {
             continue;
         }
         if best.id != plain[0].id {
-            control.push(position);
+            // The plain steps keep the best scores only.
+            let score = plain.iter().find(|one| one.id == best.id).map(|one| one.score);
+            control.push(json!({
+                "position": position, "plain": plain[0].id, "plain_score": plain[0].score, "control": best.id, "control_score": score,
+            }));
         }
         let scores = engine.scores();
         shift = plain.iter().map(|one| (scores[one.id as usize] - one.score).abs()).fold(shift, f32::max);
