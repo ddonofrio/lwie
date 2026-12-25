@@ -210,7 +210,7 @@ fn choices() -> Vec<(&'static str, Tuning)> {
         ("exact-larger-groups", Tuning { pieces: 4, row_tiles: 2, ..exact }),
         ("exact-fp16", Tuning { window: Window::Fp16, ..exact }),
         ("parts-2", Tuning { parts: 2, ..plain }),
-        ("parts-8", Tuning { parts: 8, ..plain }),
+        ("parts-4", Tuning { parts: 4, ..plain }),
         ("int8", Tuning { window: Window::Int8, ..plain }),
         ("pieces-4", Tuning { pieces: 4, ..plain }),
         ("two-tiles", Tuning { row_tiles: 2, ..plain }),

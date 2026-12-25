@@ -36,16 +36,16 @@ using namespace mpp::tensor_ops;
 #define UNITS 0
 #endif
 #ifndef PARTS
-#define PARTS 4
+#define PARTS 8
 #endif
 #ifndef STEP_COLUMNS
 #define STEP_COLUMNS 32
 #endif
 #ifndef PIECES
-#define PIECES 4
+#define PIECES 8
 #endif
 #ifndef ROW_TILES
-#define ROW_TILES 2
+#define ROW_TILES 1
 #endif
 #ifndef GATE_PIECES
 #define GATE_PIECES 4
