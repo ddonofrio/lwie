@@ -1,7 +1,7 @@
 //! Runs the engine by plain steps, one token after another.
 //!
 //!     cargo run --release --example plain_step -- MODEL score SEQUENCES FOLDER --prompts 49,38,42,43 [--rows 1] [--against FOLDER]
-//!         [--passes REPLIES --choices CHOICES] [--head-registers]
+//!         [--passes REPLIES --choices CHOICES] [--registers STAGE,STAGE]
 //!     cargo run --release --example plain_step -- MODEL generate SEQUENCES COUNT [--seed N]
 //!     cargo run --release --example plain_step -- MODEL time SEQUENCES [--line 0] [--other 2] [--from 850] [--steps 200] [--rounds 4]
 //!     cargo run --release --example plain_step -- MODEL waits SEQUENCES [--line 0] [--from 850] [--steps 200]
@@ -41,7 +41,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 mod run {
     use super::{handoffs, score, time};
     use lwie_qwen4_metal::dense::Layout;
-    use lwie_qwen4_metal::engine::{Engine, Settings};
+    use lwie_qwen4_metal::engine::{Engine, Settings, Stage};
     use lwie_qwen4_metal::memory::{Limits, Parts, Plan};
     use lwie_qwen4_metal::metal::footprint;
     use lwie_qwen4_metal::model::Model;
@@ -80,8 +80,8 @@ mod run {
         let dense = Layout::new(&qwen4::bind(&directory)?.trunk).total();
         let most_slots = option(rest, "--slots")?.map_or(Ok(Limits::default().most_slots), str::parse)?;
         let plan = Plan::new(Limits { most_slots, ..Limits::default() }, Parts::planned(dense))?;
-        let head_registers = rest.iter().any(|argument| argument == "--head-registers");
-        let mut settings = Settings { head_registers, ..Settings::default() };
+        let register_stages = option(rest, "--registers")?.map_or(Ok(Vec::new()), Stage::list)?;
+        let mut settings = Settings { register_stages, ..Settings::default() };
         if mode == "waits" {
             settings.experts.scratches = 2 * LAYERS;
         }

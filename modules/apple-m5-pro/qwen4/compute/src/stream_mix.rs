@@ -31,6 +31,8 @@ impl Half {
     pub fn choice(self, norm: Norm, rows: usize) -> Choice {
         match (self, row_class(rows)) {
             (Self::Down, 1 | 2) if norm == Norm::Each => Choice::lanes(8, 32).spread(),
+            (Self::Down, 2) if norm == Norm::Once => Choice::lanes(4, 16).spread(),
+            (Self::Down, 4 | 8) if norm == Norm::Once => Choice::units(8, 8).spread(),
             (Self::Down, 1 | 2) => Choice::lanes(4, 32).spread(),
             (Self::Down, 4) => Choice::units(32, 32).spread(),
             (Self::Down, 16) if norm == Norm::Each => Choice::units(8, 8).spread(),
@@ -47,6 +49,21 @@ impl Half {
             Self::Down => Choice::lanes(8, 32).spread(),
             Self::Up => Choice::lanes(4, 1),
         }
+    }
+
+    /// Over how many groups `choice` spreads the four streams of an output.
+    pub fn splits(self, norm: Norm, rows: usize) -> usize {
+        match (self, norm, row_class(rows)) {
+            (Self::Down, Norm::Once, 2) => 2,
+            (Self::Down, Norm::Once, 4 | 8) => 4,
+            _ => 1,
+        }
+    }
+
+    /// Whether a kernel can spread them so.
+    pub fn can_split(self, choice: Choice, norm: Norm, splits: usize) -> bool {
+        // A part takes at least 64 of the 2,048 inputs of a stream.
+        splits == 1 || self == Self::Down && norm == Norm::Once && [2, 4].contains(&splits) && choice.parts * splits <= 4 * 32
     }
 
     /// Whether a kernel for up to `rows` rows can compute so. A rounded `Up` stores
@@ -178,12 +195,22 @@ mod device {
         format: Format,
         rows: usize,
         norm: Norm,
+        splits: usize,
     }
 
     impl Kernel {
         /// For passes of up to `rows` rows. Both halves of a mix need the same `norm`.
+        /// The streams are spread over the groups of `Half::splits` if `choice` can.
         pub fn new(device: &Device, half: Half, shape: Shape, choice: Choice, rows: usize, norm: Norm) -> io::Result<Self> {
-            if !half.valid(choice, norm, shape, rows) {
+            let splits = Some(half.splits(norm, rows)).filter(|&splits| half.can_split(choice, norm, splits));
+            Self::split(device, half, shape, choice, rows, norm, splits.unwrap_or(1))
+        }
+
+        /// With the streams of each output spread over `splits` groups. More than one
+        /// needs the first half of `Norm::Once`.
+        #[allow(clippy::too_many_arguments)]
+        pub fn split(device: &Device, half: Half, shape: Shape, choice: Choice, rows: usize, norm: Norm, splits: usize) -> io::Result<Self> {
+            if !half.valid(choice, norm, shape, rows) || !half.can_split(choice, norm, splits) {
                 return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("{choice:?} does not compute {half:?} of {shape:?} for {rows} rows with the norm {norm:?}")));
             }
             let (own, name) = match half {
@@ -191,16 +218,16 @@ mod device {
                 Half::Up => ("MIX_UP", "lwie_mix_up"),
             };
             let mut macros = choice.macros(shape.format, rows, false).to_vec();
-            macros.extend([(own, 1), ("LATE", (norm == Norm::Once).into()), ("GIVEN", (norm == Norm::Given).into()), ("NORMED", (norm == Norm::Before).into())]);
+            macros.extend([(own, 1), ("LATE", (norm == Norm::Once).into()), ("GIVEN", (norm == Norm::Given).into()), ("NORMED", (norm == Norm::Before).into()), ("SPLITS", splits as i64)]);
             let pipeline = device.library(&source(), &macros)?.pipeline(name, choice.simds * 32)?;
-            Ok(Self { pipeline, half, choice, format: shape.format, rows, norm })
+            Ok(Self { pipeline, half, choice, format: shape.format, rows, norm, splits })
         }
 
         /// `streams` holds the four streams of each row, in f32.
         pub fn encode_down(&self, command: &mut Command, mix: &MixWeights, streams: &View, scratch: &Scratch, rows: usize) {
             self.check(Half::Down, mix.down_shape, &mix.down, streams, rows);
             let shape = mix.down_shape;
-            let products = shape.outputs.div_ceil(self.choice.outputs());
+            let products = shape.outputs.div_ceil(self.choice.outputs()) * self.splits;
             let (low, scales) = if self.norm == Norm::Once { (&scratch.sums, rows * STREAMS as usize) } else { (&scratch.low, 0) };
             command.dispatch(
                 &self.pipeline,

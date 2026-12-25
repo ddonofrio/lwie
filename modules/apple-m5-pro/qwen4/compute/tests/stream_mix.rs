@@ -18,6 +18,7 @@ fn every_mix_of_the_trunk_has_a_valid_choice() {
                 let class = row_class(rows);
                 assert!(half.valid(half.choice(norm, class), norm, shape, class), "{half:?} {norm:?} {shape:?} {rows}");
                 assert!(half.valid(half.in_registers(), norm, shape, class) && !half.in_registers().matrix);
+                assert!(half.can_split(half.choice(norm, class), norm, half.splits(norm, class)));
             }
         }
     }
@@ -29,6 +30,14 @@ fn a_part_that_spans_two_streams_is_refused() {
         assert!(!Half::Down.valid(Choice::lanes(4, parts), Norm::Each, DOWN, 1));
     }
     assert!(!Half::Up.valid(Half::Up.in_registers(), Norm::Each, DOWN, 1));
+}
+
+#[test]
+fn only_the_first_half_with_late_scales_spreads_its_streams() {
+    let choice = Choice::units(32, 32).spread();
+    assert!([1, 2, 4].iter().all(|&splits| Half::Down.can_split(choice, Norm::Once, splits)));
+    assert!(!Half::Down.can_split(choice, Norm::Once, 3) && !Half::Down.can_split(Choice::lanes(8, 64), Norm::Once, 4));
+    assert!(!Half::Down.can_split(choice, Norm::Before, 2) && !Half::Up.can_split(choice, Norm::Once, 2));
 }
 
 #[test]
