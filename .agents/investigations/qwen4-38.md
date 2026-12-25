@@ -46,6 +46,16 @@ The arm that writes the best score of each block from the product could save at 
 
 At e5f3fa1, with that kernel, the checks give the same errors, the same 33 changed places and the same overlap. The scores and the best 20 take 1.43, 1.43, 1.72, 1.85 and 2.10 ms at 1, 2, 4, 8 and 16 rows.
 
+## Result for up to 128 tokens
+
+At d0f0cc4, on macOS 27.2.1 with swap level, the 7 tests of `metal` and the 9 of `output` pass on the M5 Pro, the selection against a full sort among them. Two runs of `head_time` agree within 0.001 ms.
+
+- **The predictions hold.** The best 128 take 0.143 ms at one row, under the 0.2 predicted, and 0.194 at 16, under 0.25.
+- **The best 20 keep their time.** They take 0.037 to 0.038 ms at one row and 0.089 at 16, against 0.036 and 0.088 before. The limit was 0.006 ms, so one source serves all sizes.
+- **The second turn costs little.** 65 tokens take 0.006 to 0.007 ms more than 64.
+
+The output is in `turn2-tests.txt`, `turn2-head-1.tsv` and `turn2-head-2.tsv` in `~/lwie-head-results` on the Mac mini.
+
 ## History
 
 - 2026-12-24 · Opened with the kernels, the sampler and their tests. The source of the selection ran as C++ on a CPU, with coroutines for the lanes, and equalled a full sort for vocabularies of 40 to 1,048,576 tokens. No device has run it.
@@ -53,6 +63,9 @@ At e5f3fa1, with that kernel, the checks give the same errors, the same 33 chang
 - 2026-12-24 · First run on the Mac mini, two timings and three checks.
 - 2026-12-24 · Two screens of the matrix choices at 4, 8 and 16 rows, at 4d729b2.
 - 2026-12-24 · Three checks and two timings with the new kernel, at e5f3fa1. The head becomes the engine's.
+
+- 2026-12-24 · [Issue #126](https://github.com/ddonofrio/lwie/issues/126) extends the selection from 64 to 128 tokens, the most that the SDK accepts. Prediction, before any run on a device: less than 0.2 ms at one row and less than 0.25 at 16, and the best 20 stay within 0.006 ms of their time, because the compiler removes the turns from their kernel. If the best 20 get slower by more than five times the noise, the kernel for 128 becomes a source of its own. The device code ran on Linux in the emulator and equalled a full sort for 65, 96, 100 and 128 tokens.
+- 2026-12-24 · Tested and timed on the Mac mini, with 65 tokens as one more arm. The kernel for up to 128 stays.
 
 ## Next step
 

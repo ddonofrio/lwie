@@ -2,9 +2,10 @@
 
 use compute::memory::{Limits, Parts, Plan};
 use lwie_module_api::Instance;
-use lwie_module_qwen4::{find_draft, lwie_module_v1, report};
+use lwie_module_qwen4::{find_draft, lwie_module_v1, report, uses_file};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
+use std::path::Path;
 
 #[path = "../../compute/tests/fixtures/qwen4.rs"]
 mod fixture;
@@ -35,7 +36,7 @@ fn the_module_describes_itself() {
         ("image_reserve", json!(901_939_200)),
         ("draft", json!("auto")),
         ("prefix_snapshots", json!(3)),
-        ("expert_uses", json!("off")),
+        ("expert_uses", json!("auto")),
     ];
     for (name, value) in defaults {
         assert_eq!(found["options"][name]["default"], value);
@@ -141,6 +142,20 @@ fn a_draft_is_found_beside_the_model_or_by_name() {
 }
 
 #[test]
+fn the_uses_stay_in_the_directory_of_the_service() {
+    let (service, header) = (std::env::temp_dir(), "0123456789abcdef".repeat(4));
+    let missing = service.join("missing-service");
+    let file = |setting, folder| uses_file(setting, folder, &header);
+    let kept = service.join("qwen4-0123456789abcdef.uses");
+    assert_eq!(file("auto", Some(&service)), Some(kept));
+    assert_eq!(file("auto", Some(&missing)), None);
+    assert_eq!(file("auto", Some(Path::new("."))), None);
+    assert_eq!(file("auto", None), None);
+    assert_eq!(file("off", Some(&service)), None);
+    assert_eq!(file("uses.bin", None), Some("uses.bin".into()));
+}
+
+#[test]
 fn settings_are_checked_first() {
     for (settings, needle) in [
         (json!({"context":1}), "context between 2 and 1048576"),
@@ -149,7 +164,7 @@ fn settings_are_checked_first() {
         (json!({"memory_ceiling":0}), "memory_ceiling between 1"),
         (json!({"image_reserve":-1}), "integer `-1`"),
         (json!({"draft":""}), "auto, off or a folder"),
-        (json!({"expert_uses":""}), "off or a file"),
+        (json!({"expert_uses":""}), "auto, off or a file"),
         (json!({"typo":1}), "typo"),
         (json!(null), "Expected module settings"),
     ] {

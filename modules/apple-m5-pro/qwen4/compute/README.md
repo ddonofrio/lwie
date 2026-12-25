@@ -30,6 +30,7 @@ See [development](DEVELOPMENT.md) for the checks. This private Rust package hold
 - [The engine](src/engine/device.rs) runs one token through every block and gives the best ones to follow. [The note](../plain-step.md) explains its chain.
 - [The embedding](src/embedding.rs) is the first kernel: it copies the row of each token into the four streams.
 - [The conversation](src/speculation/conversation.rs) keeps a session between prompts and starts the next one where [the plan](src/prefix.rs) says. [The note](../prefix-reuse.md) explains it.
+- [The n-gram stage](src/ngram/kernels.rs) adds the gated n-gram rows and their convolution into the streams before block 1.
 - [The dense products](src/dense_product.rs) multiply every other dense matrix by the rows of a pass, in [an order](src/dense_product/arrange.rs) of the same size as the file's. [The note](../dense-products.md) explains their use.
 - [The stream mixes](src/stream_mix.rs) turn the four streams of a row into the one that a mixer, the experts or the head reads, in [two dispatches](../dense-products.md#the-mixes).
 - [The recurrent step](src/recurrent.rs) plans the rows of a pass on every machine and runs them on the device. [Its note](../recurrent-step.md) explains it.

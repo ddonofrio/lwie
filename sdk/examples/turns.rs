@@ -146,6 +146,10 @@ fn main() -> Result<()> {
         Some(path) => read(path)?,
         None => json!({}),
     };
+    if settings["expert_uses"].is_null() {
+        // The file grows with each reply, so a later load would start with better experts.
+        settings["expert_uses"] = json!("off");
+    }
     let mut engine = Engine::discover()?;
     match mode.as_str() {
         "turn" => {

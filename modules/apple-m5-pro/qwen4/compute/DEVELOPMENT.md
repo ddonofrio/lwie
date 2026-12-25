@@ -68,15 +68,39 @@ The dense products have four checks. `dense` runs the choices of the module, `de
 
 The mixes have six in the same way: `mixes`, `mixes-registers`, `mixes-matrix`, `mixes-once`, which computes the scales of the streams once, `mixes-given`, which computes them with the add in a dispatch before, and `mixes-unnormed`, whose kernels expect normed streams and which has to fail. Each covers both mixes of every block, the output mix, the stream weights, and a product that adds into the streams with those weights.
 
+The expert step has three checks: `expert-step` with the kernels that wait, `expert-guesses` with the guesses for reading ahead as well, and `expert-host-step`. All use a store of few slots, so that most passes miss experts. They list every row whose experts differ, with both scores, and fail if those do not tie.
+
 `output` runs the head and its selection over every row, in passes of the same sizes. The selection has to equal a full sort of the kernel's own scores. The program prints each place where it differs from the scalar scores, with both scores, because tokens closer than the error of the product can swap. It also prints the overlap of the odds. `output-registers` does the same with the product in registers for every size, which shows what the matrix units cost in fidelity. `output-unprepared` has to fail.
+
+To add a check, write a module in [the folder of the checks](examples/stage_check/checks/mod.rs) and list it in `CHECKS`.
 
 `attention` runs a text through passes of 1 to 16 rows, some of them trees with wrong guesses. Past 2,051 tokens it also compares the positions that each row attends to, and prints how many choices change because the index keys are in BF16. Give it sequences of 3,000 to 8,000 tokens for that. It computes the rows in f64 and prints how far the kernel, the same kernel in safe math and the f32 reference are from them. The slant it prints is the part of an error that follows the values: rounding leaves none, and a defect that always errs to one side does.
 
 `attention-units` does the same with the forms in the matrix units, which round queries and weights to BF16, and gives each value a bound of its own. `attention-zeros` and `attention-late`, where a row stores the values of the token before its own, have to fail.
 
-The expert step has three checks: `expert-step` with the kernels that wait, `expert-guesses` with the guesses for reading ahead as well, and `expert-host-step`. All use a store of few slots, so that most passes miss experts. They list every row whose experts differ, with both scores, and fail if those do not tie.
+## Time the recurrent step
 
-To add a check, write a module in [the folder of the checks](examples/stage_check/checks/mod.rs) and list it in `CHECKS`.
+[The timing](examples/recurrent_step/timing.rs) runs the 30 recurrent blocks on synthetic rows, for several trees and several numbers of kept rows that wait. Run it alone on the machine.
+
+```sh
+cargo run --release --locked --example recurrent_step -- 100
+```
+
+## Time the attention
+
+[The timing](examples/attention_time.rs) fills a synthetic history and needs no model. It prints one line for each history, number of rows, part and form of the kernel. The part `Empty` is a command that does nothing, and shows what a command costs by itself.
+
+```sh
+cargo run --release --locked --example attention_time -- 6
+```
+
+Lengths after the rounds replace the short histories. Past 2,051 tokens it times the scores and the choice of blocks too.
+
+```sh
+cargo run --release --locked --example attention_time -- 6 1000 2000 4000 8000 32000 100000 131000
+```
+
+[The tests of the choice](tests/choice.rs) leave out a full context, which allocates 1.5 GB. Run it on the Mac mini with `cargo test --release --locked --test choice -- --ignored`.
 
 ## Time the dense products
 
@@ -104,29 +128,15 @@ cargo run --release --locked --example block_chain -- MODEL-00001-of-00002.gguf 
 
 `mixes` runs the choices for each half of a mix over the 80 mixes of the blocks. `rows` runs the whole mixes at 1, 2, 4, 8 and 16 rows and prints the rise over one row, with the scales computed by every group (`each`) or once (`once`, and `shared` with the choices of `each`). `chain` runs the dense part of the 40 blocks as [the journal entry](../../../../.agents/investigations/qwen4-32.md) cuts it. It first prints how far the last row of each cut is from that of `fused`. A large difference means that a cut computes something else. The last lines give the time of a wait.
 
-## Time the recurrent step
+## Time the expert step
 
-[The timing](examples/recurrent_step/timing.rs) runs the 30 recurrent blocks on synthetic rows, for several trees and several numbers of kept rows that wait. Run it alone on the machine.
-
-```sh
-cargo run --release --locked --example recurrent_step -- 100
-```
-
-## Time the attention
-
-[The timing](examples/attention_time.rs) fills a synthetic history and needs no model. It prints one line for each history, number of rows, part and form of the kernel. The part `Empty` is a command that does nothing, and shows what a command costs by itself.
+[The program](examples/expert_step_time/main.rs) runs the 40 blocks as a chain over [recorded routes](../routing.md#input). Stop Splash and `lwied` first, and leave the machine idle.
 
 ```sh
-cargo run --release --locked --example attention_time -- 6
+cargo run --release --locked --example expert_step_time -- MODEL-00001-of-00002.gguf CODE-1 PROSE-1 CODE-2 PROSE-2 --prompts 125,90,120,103
 ```
 
-Lengths after the rounds replace the two short histories. Past 2,051 tokens it times the scores and the choice of blocks too.
-
-```sh
-cargo run --release --locked --example attention_time -- 6 1000 2000 4000 8000 32000 100000 131000
-```
-
-[The tests of the choice](tests/choice.rs) leave out a full context, which allocates 1.5 GB. Run it on the Mac mini with `cargo test --release --locked --test choice -- --ignored`.
+It prints two tables, with every expert in memory and with the misses of two sizes of store. [QWEN4-36](../../../../.agents/investigations/qwen4-36.md) explains the arms. The first part holds two stores of 3,200 slots, 11 GB. The second fills up to 8,866, 15.1 GB. `--miss-arms 0,1,2` takes only those arms, and `--rounds 0` leaves out the first part.
 
 ## Time a long context
 
@@ -157,16 +167,6 @@ cargo run --release --locked --example head_time -- MODEL-00001-of-00002.gguf > 
 
 With the word `screen` at the end, the program times the product with every choice of the matrix units at 4, 8 and 16 rows. `after` runs it behind the read of the same command, as in a pass, and `alone` in a command of its own.
 
-## Time the expert step
-
-[The program](examples/expert_step_time/main.rs) runs the 40 blocks as a chain over [recorded routes](../routing.md#input). Stop Splash and `lwied` first, and leave the machine idle.
-
-```sh
-cargo run --release --locked --example expert_step_time -- MODEL-00001-of-00002.gguf CODE-1 PROSE-1 CODE-2 PROSE-2 --prompts 125,90,120,103
-```
-
-It prints two tables, with every expert in memory and with the misses of two sizes of store. [QWEN4-36](../../../../.agents/investigations/qwen4-36.md) explains the arms. The first part holds two stores of 3,200 slots, 11 GB. The second fills up to 8,866, 15.1 GB. `--miss-arms 0,1,2` takes only those arms, and `--rounds 0` leaves out the first part.
-
 ## Generate with the speculation loop
 
 [The program](examples/speculate/main.rs) generates replies and measures them. Its first lines list the options. Stop Splash and `lwied` first, and leave the machine idle.
@@ -177,7 +177,7 @@ cargo run --release --locked --example speculate -- MODEL-00001-of-00002.gguf DR
 cargo run --release --locked --example speculate -- MODEL-00001-of-00002.gguf DRAFT prompts.txt 1024 --temperature 0 --check > greedy.jsonl
 ```
 
-An arm is the cut of the draft's odds and the children of a row, and the most rows of a pass if there is a third number. An `r` behind makes the choice of rows repeatable, and a `z` judges sampled guesses as at temperature 0. With `r`, the smallest chance that gets a row is the time that it adds times `--rate`. `--row` gives every row the same time, so `--row 1 --rate 0.3` fixes it at 0.3. The visits go forth and back, so a slow drift of the machine cancels. `--prompts 49,38,42,43` cuts the reference sequences of issue #43 to their prompts. `--check` reads each reply again by plain steps and lists in `check.differing` every position where they take another token, with both scores. The rows of a tree never have all the bits of plain steps, because the [recurrent step](../recurrent-step.md#outputs-from-the-state-before-the-pass) sums them in another order, and two tokens that are nearly tied can change places. `check.control` shows what such an order does by itself: plain steps that write the state after every token against the usual ones, with the largest shift of a score. With `--registers`, a differing token whose scores are further apart than twice that shift is an error to find. Without it, one or two rows use f32 and more use BF16, so more tokens can change. `passes` has every pass of the reply: for each row the one it follows, or -1, the rows that stayed, the experts that were missing, the rows it was encoded for, and in `cycle_ms` the whole cycle with its draft. A `p` behind an arm adds [the profile of its cycles](../cycle-profile.md), and a `w` checks every row that the tree has. In each line, `pass_ms` is the time of the target's pass in a cycle and `device_ms` the part of it with work on the device.
+An arm is the cut of the draft's odds and the children of a row, and the most rows of a pass if there is a third number. An `r` behind makes the choice of rows repeatable, and a `z` judges sampled guesses as at temperature 0. An `s` draws from the odds of the draft without making them flatter. With `r`, the smallest chance that gets a row is the time that it adds times `--rate`. `--row` gives every row the same time, so `--row 1 --rate 0.3` fixes it at 0.3. The visits go forth and back, so a slow drift of the machine cancels. `--prompts 49,38,42,43` cuts the reference sequences of issue #43 to their prompts. `--check` reads each reply again by plain steps and lists in `check.differing` every position where they take another token, with both scores. The rows of a tree never have all the bits of plain steps, because the [recurrent step](../recurrent-step.md#outputs-from-the-state-before-the-pass) sums them in another order, and two tokens that are nearly tied can change places. `check.control` shows what such an order does by itself: plain steps that write the state after every token against the usual ones, with the largest shift of a score. With `--registers`, the replies should differ about as often as the control, by gaps of the same size, and no more often behind the first row of a pass. The largest shift alone is no limit: it was 3.9 to 6.5 on the first run. Without it, one or two rows use f32 and more use BF16, so more tokens can change. `passes` has every pass of the reply: for each row the one it follows, or -1, the rows that stayed, the experts that were missing, the rows it was encoded for, and in `cycle_ms` the whole cycle with its draft. A `p` behind an arm adds [the profile of its cycles](../cycle-profile.md), and a `w` checks every row that the tree has. In each line, `pass_ms` is the time of the target's pass in a cycle and `device_ms` the part of it with work on the device.
 
 ## Check the draft
 
@@ -206,7 +206,7 @@ cargo run --release --locked --example plain_step -- MODEL-00001-of-00002.gguf w
 
 `score` writes a folder for [the fidelity protocol](../../../../benchmarks/qwen4-fidelity.md). The prompts are those of `texts.json`. With `--against` it compares the captured rows and the row of the head with the folder that [the reference](REFERENCE.md#records) wrote for the same sequences with `--key-values int8`. It prints the median and the largest error of each text, the token of the largest, and the first token above 5%. An error that jumps from one block to the next marks a wrong kernel. Without `--seed`, `generate` takes the best token each time.
 
-With `--rows 8`, `score` reads each text in chains of 8 tokens a pass, for the gate of [the verify pass](../verify-pass.md). `fidelity.py compare --base` compares two sizes. A second run with `--head-registers` computes only the head without the matrix units, so its difference from the first is the share of the head.
+With `--rows 8`, `score` reads each text in chains of 8 tokens a pass, for the gate of [the verify pass](../verify-pass.md). `fidelity.py compare --base` compares two sizes. `--registers` names stages to compute without the matrix units and in one way for every number of rows: `experts`, `products`, `mixes`, `attention`, `ngram`, `head`, or `all`. A stage in registers at 8 rows and at 1 row leaves only the other stages to differ.
 
 With `--passes` and `--choices`, `score` replays the passes that a generation recorded. The kept rows have the tokens of the text. The refused ones have the likeliest tokens of the reference that the text does not have at their place. `fidelity.py choices` writes those. Each line of the file of passes is a reply in JSON:
 
@@ -235,7 +235,7 @@ With `--passes` and `--choices`, `score` replays the passes that a generation re
 
 ## Time the verify pass
 
-[The tests](tests/verify.rs) compare every row of chains and trees with the scalar reference, on the same small model. They also compare the passes after the commit. [The program](examples/verify_pass/main.rs) times passes on the real model. Stop Splash and `lwied` first.
+[The tests](tests/verify.rs) compare every row of chains and trees with the scalar reference, on the same small model. They also compare the passes after the commit. Engines that lack one mixer, shared expert or mix have to fail that comparison. [The program](examples/verify_pass/main.rs) times passes on the real model. Stop Splash and `lwied` first.
 
 ```sh
 cargo run --release --locked --example verify_pass -- MODEL-00001-of-00002.gguf rows sequences.txt > rows.tsv

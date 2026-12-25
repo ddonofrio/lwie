@@ -145,7 +145,7 @@ impl Blocks {
                 command.barrier();
                 choice.select(&mut command, seen);
                 command.barrier();
-                choice.attend(&mut command, &step, &output);
+                choice.attend(kernels, &mut command, &step, &output);
             } else {
                 command.barrier();
                 kernels.attend(&mut command, &step, &output);
@@ -315,7 +315,7 @@ impl Check for Blocks {
             }
 
             // SAFETY: every command has ended.
-            let found = unsafe { cache.read(place, tokens, 32)? };
+            let found = unsafe { cache.read(place, tokens)? };
             report.compare(format!("block {block} keys"), 0.0, &stored.keys, &found.keys);
             report.compare(format!("block {block} values"), 0.0, &stored.values, &found.values);
             if tokens >= 4 {

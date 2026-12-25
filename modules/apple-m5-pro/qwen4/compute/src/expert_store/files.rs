@@ -321,7 +321,12 @@ mod tests {
         })).unwrap_err();
         assert!(error.to_string().contains("panicked"));
         assert_eq!(ran.load(Ordering::Relaxed), 64);
-        assert_eq!(Arc::strong_count(&ran), 1, "no batch stays in the queue");
+        // A thread can still be about to drop the batch whose last task it ended.
+        let start = Instant::now();
+        while Arc::strong_count(&ran) > 1 {
+            assert!(start.elapsed() < Duration::from_secs(10), "no batch stays in the queue");
+            std::thread::yield_now();
+        }
         readers.run(64, Box::new(|_| Ok(()))).unwrap();
     }
 }

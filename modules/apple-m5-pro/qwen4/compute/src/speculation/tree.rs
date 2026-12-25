@@ -11,6 +11,9 @@ pub struct Shape {
     /// The share of the draft's odds that children are drawn from, best first.
     /// 1 keeps all candidates.
     pub cut: f64,
+    /// What the draft's scores are multiplied by at temperature 1. Below 1 the odds are
+    /// flatter. Lower temperatures take it in part, and temperature 0 not at all.
+    pub flat: f64,
     /// Children of a row. 1 makes chains.
     pub children: usize,
     pub levels: usize,
@@ -18,12 +21,18 @@ pub struct Shape {
     /// When sampling, gives a guess the chance that fits its place among the
     /// children. Without it, the chance that fits temperature 0.
     pub by_place: bool,
+    /// By row: how much lower the floor of a row with a sibling before it lies. It
+    /// brings fewer new experts than a deeper row.
+    pub beside: [f64; ROWS],
 }
+
+/// Issue #140: in the replay of four sampled replies, 0.7 to 0.8 gives the most speed.
+const FLAT: f64 = 0.75;
 
 impl Shape {
     /// Trees as wide as Splash's, with every candidate of the draft.
     pub fn new(temperature: f64) -> Self {
-        Self { temperature, cut: 1.0, children: 4, levels: LEVELS, rows: ROWS, by_place: true }
+        Self { temperature, cut: 1.0, flat: FLAT, children: 4, levels: LEVELS, rows: ROWS, by_place: true, beside: [0.0; ROWS] }
     }
 }
 
@@ -46,7 +55,8 @@ impl Lattice<'_> {
         let start = (level * CANDIDATES + before) * CANDIDATES;
         let scores = &self.scores[start..start + CANDIDATES];
         let best = scores.iter().copied().filter(|score| score.is_finite()).fold(f32::NEG_INFINITY, f32::max);
-        let temperature = if shape.temperature == 0.0 { 1.0 } else { shape.temperature };
+        let heat = shape.temperature;
+        let temperature = if heat == 0.0 { 1.0 } else { heat / (1.0 + (shape.flat - 1.0) * heat.min(1.0)) };
         let mut odds: [f64; CANDIDATES] = std::array::from_fn(|place| {
             let score = scores[place];
             if score.is_finite() { ((f64::from(score) - f64::from(best)) / temperature).exp() } else { 0.0 }
@@ -98,17 +108,21 @@ pub struct Node {
     pub chance: f64,
     /// In the order drawn. The target tests all of them.
     pub children: Vec<Child>,
+    /// Another child of its parent has a row before it.
+    pub beside: bool,
     /// What the children were drawn from, by candidate.
     pub odds: [f64; CANDIDATES],
 }
 
-/// The rows of a cycle, the most likely first.
+/// The rows of a cycle, first those with the most chance above their floor.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Tree {
     /// More nodes than the pass has rows show whether a larger one would pay.
     pub nodes: Vec<Node>,
     /// The first nodes are the rows of the pass.
     pub rows: usize,
+    /// The `beside` of its shape.
+    less: [f64; ROWS],
     ids: [[u32; CANDIDATES]; LEVELS],
 }
 
@@ -120,15 +134,16 @@ struct Open {
 }
 
 impl Tree {
-    /// Takes the most likely guess after the other, up to the rows of `shape`.
+    /// Takes the guess with the most chance above its floor after the other, up to the
+    /// rows of `shape`.
     ///
     /// A node has its place before it draws its children. So its own draws never
     /// decide whether it gets a row, which keeps the text exact.
     pub fn grow(token: u32, guesses: &Lattice, shape: &Shape, chances: &Chances, left: usize, stops: &[u32],
                 draws: &mut impl Draws) -> Self {
-        let mut tree = Self { nodes: Vec::with_capacity(ROWS), rows: 1, ids: *guesses.ids };
+        let mut tree = Self { nodes: Vec::with_capacity(ROWS), rows: 1, less: shape.beside, ids: *guesses.ids };
         let mut open: Vec<Open> = Vec::new();
-        let mut next = (Node { token, parent: None, level: 0, chance: 1.0, children: Vec::new(), odds: [0.0; CANDIDATES] }, 0);
+        let mut next = (Node { token, parent: None, level: 0, chance: 1.0, children: Vec::new(), beside: false, odds: [0.0; CANDIDATES] }, 0);
         loop {
             let (mut node, before) = next;
             if node.level < shape.levels.min(LEVELS) {
@@ -144,16 +159,19 @@ impl Tree {
             if tree.nodes.len() >= shape.rows.min(ROWS) {
                 break;
             }
-            // The first of the most likely ones.
-            let best = open.iter().enumerate().rev().max_by(|a, b| a.1.chance.total_cmp(&b.1.chance));
+            let less = shape.beside[tree.nodes.len()];
+            let worth = |guess: &Open| guess.chance + if tree.nodes[guess.parent].has_row() { less } else { 0.0 };
+            // The first of the best ones.
+            let best = open.iter().enumerate().rev().max_by(|a, b| worth(a.1).total_cmp(&worth(b.1)));
             let Some(taken) = best.map(|(index, _)| index).map(|index| open.remove(index)) else { break };
             let index = tree.nodes.len();
             let parent = &mut tree.nodes[taken.parent];
+            let beside = parent.has_row();
             let child = &mut parent.children[taken.child];
             child.node = Some(index);
             next = (Node {
                 token: child.token, parent: Some(taken.parent), level: parent.level + 1, chance: taken.chance,
-                children: Vec::new(), odds: [0.0; CANDIDATES],
+                children: Vec::new(), beside, odds: [0.0; CANDIDATES],
             }, child.place);
         }
         tree.rows = tree.nodes.len();
@@ -162,9 +180,14 @@ impl Tree {
 
     /// Keeps the rows up to the first whose chance is below its floor, and at most
     /// `most`. No later row counts, because its draws would then decide this one.
+    /// `floors` are those of rows without a sibling before them.
     pub fn cut(&mut self, most: usize, floors: &[f64; ROWS]) {
-        let paying = self.nodes.iter().zip(floors).skip(1).take(most.saturating_sub(1)).take_while(|(node, floor)| node.chance >= **floor);
-        self.rows = 1 + paying.count();
+        self.rows = 1 + self.gains(floors).skip(1).take(most.saturating_sub(1)).take_while(|&gain| gain >= 0.0).count();
+    }
+
+    /// The chance of each node above its floor.
+    pub fn gains<'a>(&'a self, floors: &'a [f64; ROWS]) -> impl Iterator<Item = f64> + 'a {
+        self.nodes.iter().zip(floors).zip(&self.less).map(|((node, floor), less)| node.chance - floor + if node.beside { *less } else { 0.0 })
     }
 
     /// The token of each row.
@@ -179,6 +202,11 @@ impl Tree {
 }
 
 impl Node {
+    /// Whether one of its children is a row already.
+    fn has_row(&self) -> bool {
+        self.children.iter().any(|child| child.node.is_some())
+    }
+
     fn draw(&mut self, guesses: &Lattice, before: usize, shape: &Shape, chances: &Chances, draws: &mut impl Draws) {
         let [whole, odds] = guesses.odds(self.level, before, shape);
         self.odds = odds;

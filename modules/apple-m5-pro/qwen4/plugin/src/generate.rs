@@ -57,7 +57,6 @@ mod device {
     use compute::dense_product::MOST_ROWS;
     use compute::draft::Draft;
     use compute::engine::{self, Settings};
-    use compute::expert_store::SavedUses;
     use compute::gguf::Directory;
     use compute::memory::{Plan, EXTENT_TOKENS};
     use compute::model::Model;
@@ -91,12 +90,6 @@ mod device {
             snapshots: usize,
             uses: Option<PathBuf>,
         ) -> io::Result<Self> {
-            // The engine then starts without the file, which only costs reads.
-            if let Some(Err(error)) = uses.as_ref().map(|path| SavedUses::read(path)) {
-                if error.kind() != io::ErrorKind::NotFound {
-                    eprintln!("expert_uses: {error}");
-                }
-            }
             let mut model = Model::load(directory, plan)?;
             let speculation = match found {
                 Ok((path, folder)) => {
@@ -119,6 +112,13 @@ mod device {
             };
             let mut engine = engine::Engine::load(model, 0, settings)?;
             engine.prepare_prompt(&Options::default())?;
+            // A load without the file only costs reads.
+            let refused = engine
+                .uses_at_start()
+                .and_then(|start| start.refused.as_ref());
+            if let Some(reason) = refused {
+                eprintln!("expert_uses: {reason}");
+            }
             Ok(Self {
                 engine,
                 draft,
@@ -138,7 +138,7 @@ mod device {
                 "ngram_cache_bytes":self.plan.parts.ngram_cache,
                 "prefix":{"snapshots":self.snapshots,"snapshot_bytes":self.engine.copy_bytes()},
                 "experts":{"slots":self.engine.slots(),"routed":used.routed,"read":used.read,
-                    "read_bytes":used.bytes,"waits":used.waits,"uses":self.uses}})
+                    "read_bytes":used.bytes,"waits":used.waits,"uses":self.uses,"remembered":self.engine.uses_at_start().map(|start| start.experts)}})
         }
     }
 
@@ -215,15 +215,18 @@ mod device {
             min_p: sampling.min_p,
         };
         settings.validate()?;
-        // A top_k above this reads the scores of the whole vocabulary for each row.
-        engine.set_keep(settings.kept().unwrap_or(MOST_KEPT))?;
+        let keep = settings.kept().ok_or_else(|| {
+            let message = format!("Set top_k between 1 and {MOST_KEPT}");
+            io::Error::new(io::ErrorKind::InvalidInput, message)
+        })?;
+        engine.set_keep(keep)?;
         let device = engine.device().clone();
         let used = engine.counters();
         let start = Instant::now();
         let options = Options::default();
         let read = conversation.read(&device, engine, &mut guesser, prompt, &options)?;
         let reading = start.elapsed() - read.before;
-        let odds = settings.odds_among(&read.best, || engine.scores())?;
+        let odds = settings.odds(&read.best)?;
         let weights: Vec<_> = odds.iter().map(|share| share.odds).collect();
         let mut draws = Seeded::new(sampling.seed);
         let first = odds[draws.pick(&weights)].id;

@@ -123,6 +123,7 @@ impl<D: Draws> Speculation<D> {
     /// The tree after `token`, the last one of the text. At most `left` tokens are
     /// still wanted, and none after one of `stops`.
     pub fn grow(&mut self, token: u32, guesses: &Lattice, left: usize, stops: &[u32]) -> Tree {
+        self.shape.beside = self.pace.less();
         let mut tree = Tree::grow(token, guesses, &self.shape, &self.chances, left, stops, &mut self.draws);
         tree.cut(self.size(), &self.pace.cut());
         tree

@@ -246,7 +246,7 @@ impl Attention {
         };
         let ring = ring(width);
         Ok(Self {
-            store: device.library(attention::SOURCE, &[("CHAIN", 1), ("RING", ring as i64)])?.pipeline("lwie_attention_store", 32)?,
+            store: device.safe_library(attention::SOURCE, &[("CHAIN", 1), ("RING", ring as i64)])?.pipeline("lwie_attention_store", 32)?,
             open: device.library(prompt::ATTENTION_SOURCE, &[])?.pipeline("lwie_prompt_open", 64)?,
             round: device.library(prompt::ROWS_SOURCE, &[])?.pipeline("lwie_prompt_round", 256)?,
             attend: [attend(0)?, attend(1)?],
@@ -1654,7 +1654,7 @@ mod tests {
                 command.barrier();
                 choice.select(&mut command, seen);
                 command.barrier();
-                choice.attend(&mut command, &step, &output);
+                choice.attend(&kernels, &mut command, &step, &output);
             } else {
                 kernels.attend(&mut command, &step, &output);
             }
@@ -1690,7 +1690,7 @@ mod tests {
         for chosen in [0, 1] {
             device.library(prompt::ATTENTION_SOURCE, &[("CHOSEN", chosen)]).unwrap();
         }
-        device.library(attention::SOURCE, &[("CHAIN", 1), ("RING", 4096)]).unwrap();
+        device.safe_library(attention::SOURCE, &[("CHAIN", 1), ("RING", 4096)]).unwrap();
     }
 
     /// Commands that take a while, and the event that counts those that ended.
@@ -1844,7 +1844,7 @@ mod tests {
         // SAFETY: every command has ended.
         let (found, [expected_cache, found_cache]) = unsafe {
             let found = scratch.attended.read::<u16>(0, ROWS * OUTPUT_WIDTH);
-            (found, [&plain, &cache].map(|cache| cache.read(BLOCK, FIRST + ROWS, 32).unwrap()))
+            (found, [&plain, &cache].map(|cache| cache.read(BLOCK, FIRST + ROWS).unwrap()))
         };
         assert!(expected_cache.keys == found_cache.keys && expected_cache.values == found_cache.values);
         assert!(expected_cache.block_keys == found_cache.block_keys);

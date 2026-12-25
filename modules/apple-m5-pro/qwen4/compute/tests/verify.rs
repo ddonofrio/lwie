@@ -62,6 +62,7 @@ mod device {
     use lwie_qwen4_metal::check::difference;
     use lwie_qwen4_metal::engine::{Engine, Form, Session, Settings};
     use lwie_qwen4_metal::expert_step::{Mechanism, Options};
+    use lwie_qwen4_metal::qwen4::Mixer;
     use lwie_qwen4_metal::recurrent::ROWS;
     use lwie_qwen4_metal::metal::Device;
     use lwie_qwen4_metal::output::best_of;
@@ -218,6 +219,7 @@ mod device {
             expected
         };
         chains(&mut bench, &expected(&text), &text);
+        a_block_without_a_part_is_noticed(&bench.device, &small, &expected(&text), &text);
         let texts: Vec<Vec<u32>> = (0..TOKENS.len()).map(|row| {
             TEXT.into_iter().chain(path(row).into_iter().map(|row| TOKENS[row])).chain(TEXT).collect()
         }).collect();
@@ -257,16 +259,42 @@ mod device {
         (0..rows).map(|row| row.checked_sub(1)).collect()
     }
 
+    fn read_in_chains(bench: &mut Bench, text: &[u32], rows: usize) -> Rows {
+        let mut session = bench.engine.session().unwrap();
+        let mut read = Rows::new();
+        for tokens in text.chunks(rows) {
+            bench.verify(&mut session, tokens, &chain(tokens.len())).iter().for_each(|row| read.push(row));
+            bench.keep(&mut session, &(0..tokens.len()).collect::<Vec<_>>());
+        }
+        read
+    }
+
     fn chains(bench: &mut Bench, expected: &Expected<'_>, text: &[u32]) {
         for rows in 1..=16 {
-            let mut session = bench.engine.session().unwrap();
-            let mut read = Rows::new();
-            for tokens in text.chunks(rows) {
-                bench.verify(&mut session, tokens, &chain(tokens.len())).iter().for_each(|row| read.push(row));
-                bench.keep(&mut session, &(0..tokens.len()).collect::<Vec<_>>());
-            }
             println!("Chains of {rows}");
-            assert!(read.agree(expected));
+            assert!(read_in_chains(bench, text, rows).agree(expected));
+        }
+    }
+
+    /// The limit has to tell rounding from a stage that adds nothing in a single block.
+    fn a_block_without_a_part_is_noticed(device: &Device, small: &Small, expected: &Expected<'_>, text: &[u32]) {
+        let trunk = small.trunk();
+        for (block, layer) in trunk.layers.iter().enumerate() {
+            let mixer = match &layer.mixer {
+                Mixer::Recurrent(own) => own.output,
+                Mixer::Attention(own) => own.output,
+            };
+            for (part, tensor) in [
+                ("mixer", mixer), ("shared expert", layer.experts.shared_down), ("mix before the mixer", layer.mixer_mix.up),
+                ("mix before the experts", layer.expert_mix.up),
+            ] {
+                let before = small.erase(tensor);
+                let engine = engine(device, small, apart(Options::default()));
+                small.restore(tensor, &before);
+                let mut bench = Bench { device: device.clone(), engine };
+                println!("Block {block} without its {part}");
+                assert!(!read_in_chains(&mut bench, text, 8).agree(expected), "block {block} without its {part}");
+            }
         }
     }
 
@@ -294,17 +322,21 @@ mod device {
             bench.verify(&mut session, &text[..rows], &chain(rows))
         };
         let longest = first(16);
-        for rows in 1..16 {
-            for (row, found) in first(rows).iter().enumerate() {
-                assert!(*found == longest[row], "row {row} of a chain of {rows}, {}", found.apart(&longest[row]));
+        // The first of these passes read experts, and the second finds them in memory.
+        let mut different = Vec::new();
+        for rows in (1..=16).rev() {
+            for (row, found) in first(rows).iter().enumerate().filter(|(row, found)| **found != longest[*row]) {
+                different.push(format!("row {row} of a chain of {rows}, {}", found.apart(&longest[row])));
             }
         }
+        assert!(different.is_empty(), "{different:#?}");
     }
 
     /// The rows of a path come first in the tree, because the recurrent step adds the rows
     /// before an output in an order that follows their places. The path alone goes through
     /// one pass too: plain steps group the rows in another way, which changes the last bits.
     fn trees_equal_their_paths(bench: &mut Bench) {
+        let mut different = Vec::new();
         for row in 0..TOKENS.len() {
             let kept = path(row);
             let order: Vec<_> = kept.iter().copied().chain((0..TOKENS.len()).filter(|row| !kept.contains(row))).collect();
@@ -323,8 +355,11 @@ mod device {
                 (read, bench.left(&mut session))
             });
             let apart: Vec<_> = ends[0].0.iter().zip(&ends[1].0).map(|(alone, beside)| alone.apart(beside)).collect();
-            assert!(ends[0] == ends[1], "the path of row {row}, {apart:?}");
+            if ends[0] != ends[1] {
+                different.push(format!("the path of row {row}, {apart:?}"));
+            }
         }
+        assert!(different.is_empty(), "{different:#?}");
     }
 
     /// As with the default options, where a block's routes take the place of the last one's.
