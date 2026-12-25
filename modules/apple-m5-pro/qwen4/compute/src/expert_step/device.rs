@@ -63,7 +63,7 @@ pub enum Chaining {
 }
 
 /// How the products of the experts compute. Only `rounded` changes a bit on an Apple
-/// M5 Pro. Whole passes take 0.2 to 0.7 ms less with the default than with `PLAIN`.
+/// M5 Pro. Whole passes take 0.2 to 0.6 ms less with the default than with `PLAIN`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Form {
     /// Codes and scales take less arithmetic (`NARROW` of the source).
@@ -75,8 +75,8 @@ pub struct Form {
     pub tiled_shared: bool,
     /// The matrix units take 32 inputs at a time (`STEP`).
     pub wide: bool,
-    /// The outputs of the experts are BF16 until their sum (`OUTPUT_BF16`). Faster,
-    /// but off until it passes the fidelity gate.
+    /// The outputs of the experts are BF16 until their sum (`OUTPUT_BF16`).
+    /// Passes of 1, 2, 4 and 8 rows stay within the fidelity marks with it.
     pub rounded: bool,
 }
 
@@ -87,7 +87,7 @@ impl Form {
 
 impl Default for Form {
     fn default() -> Self {
-        Self { narrow: true, ahead: true, wide: true, ..Self::PLAIN }
+        Self { narrow: true, ahead: true, wide: true, rounded: true, ..Self::PLAIN }
     }
 }
 

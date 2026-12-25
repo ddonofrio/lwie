@@ -23,9 +23,9 @@ pub fn run(engine: &mut Engine, text: &Text, arguments: &[String]) -> Result<(),
         ("plain", plain),
         ("again", plain),
         ("narrow", Form { narrow: true, ..plain }),
-        ("narrow-wide", Form { ahead: false, ..usual }),
+        ("narrow-wide", Form { ahead: false, rounded: false, ..usual }),
+        ("unrounded", Form { rounded: false, ..usual }),
         ("usual", usual),
-        ("rounded", Form { rounded: true, ..usual }),
         ("shared tiles", Form { tiled_shared: true, ..usual }),
     ];
     let mut arms = forms.into_iter()

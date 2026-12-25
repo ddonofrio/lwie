@@ -700,7 +700,7 @@ inline void add_output(device const Step *step, device coherent(device) const Ou
     float sum = 0.0f;
 #pragma unroll
     for (uint k = 0; k < PLACES; ++k)
-        sum += float(outputs[step->place[r * PLACES + k] * WIDTH + column]) * step->weights[r * PLACES + k];
+        sum += FROM_OUTPUT(outputs[step->place[r * PLACES + k] * WIDTH + column]) * step->weights[r * PLACES + k];
     if (plain) {
         streams[r * WIDTH + column] = sum;
         return;

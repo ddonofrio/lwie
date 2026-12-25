@@ -337,7 +337,7 @@ fn the_step_agrees_with_the_reference_and_survives_a_failed_read() {
     let changed = [(Conversion::First, Chaining::Resident), (Conversion::Later, Chaining::Always), (Conversion::First, Chaining::Always)];
     for (conversion, chaining) in changed {
         let options = Options { conversion, chaining, ..first.unwrap().clone() };
-        let forms = [Form::PLAIN, quiet, usual, Form { rounded: true, ..usual }, Form { tiled_shared: true, ..usual }];
+        let forms = [Form::PLAIN, quiet, usual, Form { rounded: false, ..usual }, Form { tiled_shared: true, ..usual }];
         let mut expected: Vec<Vec<Vec<u32>>> = Vec::new();
         for form in forms {
             let mut step = ExpertStep::new(&device, &Options { form, scratches: 40, ..options.clone() }).unwrap();

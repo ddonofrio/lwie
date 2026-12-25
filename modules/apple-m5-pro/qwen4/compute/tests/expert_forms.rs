@@ -20,7 +20,7 @@ const SAME_BITS: [&[(&str, i64)]; 5] = [
     &[("SHARED_TILES", 1), ("AHEAD", 1)],
     &[("NARROW", 1), ("SHARED_TILES", 1), ("AHEAD", 1)],
 ];
-/// The default of `expert_step::Form`.
+/// The default of `expert_step::Form`, but for the BF16 outputs.
 const DEFAULT: [(&str, i64); 3] = [("NARROW", 1), ("AHEAD", 1), ("STEP", 32)];
 const SHARED: [Matrix; 3] = [
     Matrix { format: Format::Q8_0, inputs: 2048, rows: 512 },
@@ -97,8 +97,11 @@ fn forms_of_the_chained_pass_agree() {
             tiles.extend([slot as u32, routes.len() as u32, count as u32, 0]);
             routes.extend((0..count as u32).map(|row| (row + slot as u32) % rows as u32));
         }
-        let all: Vec<(&str, i64)> = CHOSEN.iter().chain(macros).copied().collect();
-        let pipeline = device.library(SOURCE, &all).unwrap().pipeline("lwie_expert_pass", 64).unwrap();
+        let known = device.name() == HARDWARE;
+        let all: Vec<(&str, i64)> = CHOSEN.iter().chain(macros).copied().chain([("COHERENT_BF16", known.into())]).collect();
+        // As the expert step compiles them: other chips round alike in safe math only.
+        let library = if known { device.library(SOURCE, &all) } else { device.safe_library(&format!("#pragma METAL fp contract(off)\n{SOURCE}"), &all) };
+        let pipeline = library.unwrap().pipeline("lwie_expert_pass", 64).unwrap();
         let tiled = macros.contains(&("SHARED_TILES", 1));
         let hidden = device.buffer((routes.len() + 15) * 512 * 2).unwrap();
         let narrow = macros.contains(&("OUTPUT_BF16", 1));
