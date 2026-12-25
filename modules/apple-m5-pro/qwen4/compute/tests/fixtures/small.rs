@@ -15,9 +15,18 @@ use std::os::unix::fs::FileExt;
 
 pub const BLOCKS: usize = 4;
 pub const VOCABULARY: u32 = 4096;
+/// The blocks whose rows are captured, in place of those that the draft reads.
+pub const CAPTURES: [usize; 2] = [0, 2];
+/// Slots for the experts of an engine.
+pub const SLOTS: usize = 256;
 /// Pairs of experts whose router rows have opposite signs. Half of the paired
 /// experts have a positive score, and the others of a block score zero or less.
 const PAIRS: usize = 12;
+/// Powers of two on the outputs of the mixers and of the shared experts. Without them
+/// block 0 drowns the later mixers and every shared expert, which then add less than
+/// the rounding of the kernels, and a test cannot tell when one of them is missing.
+const MIXER_DOUBLINGS: [i32; BLOCKS] = [-3, 2, 5, 8];
+const SHARED_DOUBLINGS: i32 = 8;
 
 struct Numbers(u64);
 
@@ -35,6 +44,12 @@ impl Numbers {
 
     /// Any codes, with scales that keep the products of a normed row near one.
     fn blocks(&mut self, format: Format, bytes: usize) -> Vec<u8> {
+        self.doubled(format, bytes, 0)
+    }
+
+    /// The same, with a power of two on the scales of `Q8_0`.
+    fn doubled(&mut self, format: Format, bytes: usize, doublings: i32) -> Vec<u8> {
+        assert!(doublings == 0 || format == Format::Q8_0, "{format:?}");
         let mut all: Vec<u8> = (0..bytes.div_ceil(8)).flat_map(|_| self.next().to_le_bytes()).collect();
         all.truncate(bytes);
         for block in all.chunks_exact_mut(format.block_bytes()) {
@@ -51,7 +66,7 @@ impl Numbers {
                     half(2, 0x2000);
                 }
                 Format::IQ4_NL => half(0, 0x2000),
-                _ => half(0, 0x1000),
+                _ => half(0, (0x1000 + (doublings << 10)) as u16),
             }
         }
         all
@@ -94,6 +109,21 @@ impl Small {
         trunk
     }
 
+    /// Writes zeros in place of a tensor, for an engine that has to give wrong rows.
+    /// Gives what was there, for `restore`.
+    pub fn erase(&self, tensor: &Tensor) -> Vec<u8> {
+        let file = OpenOptions::new().read(true).open(&self.directory.parts[tensor.part].path).unwrap();
+        let mut before = vec![0; tensor.bytes as usize];
+        file.read_exact_at(&mut before, tensor.offset).unwrap();
+        self.restore(tensor, &vec![0; before.len()]);
+        before
+    }
+
+    pub fn restore(&self, tensor: &Tensor, bytes: &[u8]) {
+        let file = OpenOptions::new().write(true).open(&self.directory.parts[tensor.part].path).unwrap();
+        file.write_all_at(bytes, tensor.offset).unwrap();
+    }
+
     fn prediction(&self) -> Prediction<'_> {
         bind(&self.directory).unwrap().prediction
     }
@@ -110,28 +140,28 @@ impl Small {
             files[tensor.part].write_all_at(bytes, tensor.offset + start as u64).unwrap();
         };
         let mut numbers = Numbers(0x9e37_79b9_7f4a_7c15);
-        let mut stored = |tensor: &Tensor| write(tensor, 0, &numbers.blocks(tensor.format, tensor.bytes as usize));
+        let mut doubled = |tensor: &Tensor, doublings| {
+            write(tensor, 0, &numbers.doubled(tensor.format, tensor.bytes as usize, doublings));
+        };
+        let mut stored = |tensor: &Tensor| doubled(tensor, 0);
         let trunk = self.trunk();
         [trunk.embedding, trunk.output, trunk.output_mix.down, trunk.output_mix.up].into_iter().for_each(&mut stored);
-        for layer in &trunk.layers {
+        for (layer, doublings) in trunk.layers.iter().zip(MIXER_DOUBLINGS) {
+            let mut stored = |tensor: &Tensor| doubled(tensor, 0);
             [layer.mixer_mix.down, layer.mixer_mix.up, layer.expert_mix.down, layer.expert_mix.up].into_iter().for_each(&mut stored);
             match &layer.mixer {
-                Mixer::Recurrent(own) => [own.qkv_gate, own.beta_alpha, own.output].into_iter().for_each(&mut stored),
-                Mixer::Attention(own) => [own.q, own.k, own.v, own.output].into_iter().for_each(&mut stored),
-            }
-        }
-
-        // Codes of Q8_0 have no factor of their own as those of the experts have, so with
-        // the same scales the shared expert would vanish beside the chosen ones.
-        for layer in &trunk.layers {
-            for tensor in [layer.experts.shared_gate, layer.experts.shared_up, layer.experts.shared_down] {
-                let mut bytes = numbers.blocks(tensor.format, tensor.bytes as usize);
-                for block in bytes.chunks_exact_mut(tensor.format.block_bytes()) {
-                    let scale = u16::from_le_bytes([block[0], block[1]]) + 0x1000;
-                    block[..2].copy_from_slice(&scale.to_le_bytes());
+                Mixer::Recurrent(own) => {
+                    [own.qkv_gate, own.beta_alpha].into_iter().for_each(&mut stored);
+                    doubled(own.output, doublings);
                 }
-                write(tensor, 0, &bytes);
+                Mixer::Attention(own) => {
+                    [own.q, own.k, own.v].into_iter().for_each(&mut stored);
+                    doubled(own.output, doublings);
+                }
             }
+            doubled(layer.experts.shared_gate, 0);
+            doubled(layer.experts.shared_up, 0);
+            doubled(layer.experts.shared_down, SHARED_DOUBLINGS);
         }
 
         let mut numbers = Numbers(7);
@@ -171,7 +201,7 @@ impl Small {
         }
         let ngram = &trunk.ngram;
         plain(ngram.key, 0.0, 0.05);
-        plain(ngram.value, 0.0, 0.05);
+        plain(ngram.value, 0.0, 1.6);
         plain(ngram.convolution, 0.0, 1.0);
         for norm in [ngram.key_norm, ngram.query_norm, ngram.convolution_norm] {
             plain(norm, 1.0, 0.25);
@@ -202,5 +232,33 @@ impl Small {
                 write(ngram.table, row as usize * ROW_BYTES, &packed);
             }
         }
+    }
+}
+
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+pub use device::engine;
+
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+mod device {
+    use super::{Small, CAPTURES, SLOTS};
+    use lwie_qwen4_metal::dense::{Layout, Weights};
+    use lwie_qwen4_metal::engine::{Engine, Settings};
+    use lwie_qwen4_metal::expert_store::{ExpertFiles, Reading, Recent, Slots};
+    use lwie_qwen4_metal::files::ModelFiles;
+    use lwie_qwen4_metal::metal::Device;
+    use lwie_qwen4_metal::ngram::store::{Reads, RowStore};
+
+    /// The captured blocks are `CAPTURES`, whatever `settings` say.
+    pub fn engine(device: &Device, small: &Small, settings: Settings) -> Engine {
+        let trunk = small.trunk();
+        let files = ModelFiles::open(&small.directory).unwrap();
+        let weights = Weights::load(device, &files, &Layout::new(&trunk)).unwrap();
+        // Empty, so the first steps miss every expert that they use.
+        let experts = ExpertFiles::open(&small.directory, &trunk, Reading::default()).unwrap();
+        let store = Slots::new(device, experts, SLOTS, Box::new(Recent::new(SLOTS))).unwrap();
+        let rows = RowStore::open(&small.directory, &trunk.ngram, 1 << 20, Reads::default()).unwrap();
+        let settings = Settings { captures: CAPTURES.to_vec(), ..settings };
+        // SAFETY: the weights are new and only this engine has them.
+        unsafe { Engine::new(device, &weights, &trunk, store, rows, settings).unwrap() }
     }
 }

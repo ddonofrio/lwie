@@ -30,10 +30,12 @@ pub enum Kind {
     Registers,
     /// Every product in the matrix units.
     Matrix,
-    /// The choices of the module, with the scales computed once.
-    Once,
+    /// The choices of the module, with the scales computed by every group.
+    Each,
     /// The choices of the module, with the scales and the add in a dispatch before.
     Given,
+    /// The choices of the module, with normed streams from a dispatch before, which adds too.
+    Before,
     /// Kernels that expect normed streams. This check has to fail.
     Unnormed,
 }
@@ -73,16 +75,17 @@ pub fn check(setup: &Setup<'_>, kind: Kind) -> io::Result<Box<dyn Check>> {
     unsafe { prepare(setup.weights, &matrices(trunk))? };
     let kernels = match kind {
         Kind::Best => StreamMixes::new(device)?,
-        Kind::Registers => StreamMixes::with(device, |half, _, _| half.in_registers(), Norm::of)?,
+        Kind::Registers => StreamMixes::with(device, |half, _, _| half.in_registers(), |_| Norm::DEFAULT)?,
         // The choices from four rows on are in the matrix units.
-        Kind::Matrix => StreamMixes::with(device, |half, norm, rows| half.choice(norm, rows.max(4)), Norm::of)?,
-        Kind::Once => StreamMixes::with(device, |half, norm, rows| half.choice(norm, rows), |_| Norm::Once)?,
+        Kind::Matrix => StreamMixes::with(device, |half, norm, rows| half.choice(norm, rows.max(4)), |_| Norm::DEFAULT)?,
+        Kind::Each => StreamMixes::with(device, |half, norm, rows| half.choice(norm, rows), |_| Norm::Each)?,
         Kind::Given => StreamMixes::with(device, |half, norm, rows| half.choice(norm, rows), |_| Norm::Given)?,
+        Kind::Before => StreamMixes::with(device, |half, norm, rows| half.choice(norm, rows), |_| Norm::Before)?,
         Kind::Unnormed => StreamMixes::with(device, |half, _, _| half.in_registers(), |_| Norm::Before)?,
     };
     let adding: Vec<_> = trunk.layers.iter()
         .flat_map(|layer| [mixer_output(&layer.mixer), layer.experts.shared_down])
-        .map(|tensor| (Shape::of(tensor), kind != Kind::Given))
+        .flat_map(|tensor| [(Shape::of(tensor), false), (Shape::of(tensor), true)])
         .collect();
     let products = DenseProducts::new(device, &adding)?;
     Ok(Box::new(Mixes { kind, kernels, products, scratch: Scratch::new(device)?, worst: BTreeMap::new(), places: BTreeMap::new() }))
@@ -172,9 +175,10 @@ impl Mixes {
         match self.kind {
             Kind::Registers | Kind::Unnormed => false,
             Kind::Matrix => true,
-            Kind::Best => uses_units(Norm::of(rows), rows),
-            Kind::Once => uses_units(Norm::Once, rows),
+            Kind::Best => uses_units(Norm::DEFAULT, rows),
+            Kind::Each => uses_units(Norm::Each, rows),
             Kind::Given => uses_units(Norm::Given, rows),
+            Kind::Before => uses_units(Norm::Before, rows),
         }
     }
 
@@ -199,31 +203,39 @@ impl Mixes {
             let stored = device.buffer_of(streams)?.whole();
             let output = device.buffer(rows * width * size_of::<f32>())?.whole();
             let mut command = device.command()?;
-            if self.kind == Kind::Given {
-                self.kernels.encode_scales(&mut command, &stored, None, &self.scratch, rows);
+            if self.kind == Kind::Unnormed {
+                self.kernels.kernel(Half::Down, weights.down_shape, rows).encode_down(&mut command, &weights, &stored, &self.scratch, rows);
                 command.barrier();
+                self.kernels.kernel(Half::Up, weights.up_shape, rows).encode_up(&mut command, &weights, &stored, &self.scratch, Rows { view: &output, stride: width }, rows);
+            } else {
+                self.kernels.encode_down(&mut command, &weights, &stored, None, &self.scratch, rows);
+                command.barrier();
+                self.kernels.encode_up(&mut command, &weights, &stored, &self.scratch, Rows { view: &output, stride: width }, rows);
             }
-            self.kernels.encode_down(&mut command, &weights, &stored, &self.scratch, rows);
-            command.barrier();
-            self.kernels.encode_up(&mut command, &weights, &stored, &self.scratch, &output, rows);
+            // The output of a block that its product leaves to the next mix.
+            let branch = self.kernels.adds(rows).then(|| device.buffer(rows * width * size_of::<f32>())).transpose()?.map(|buffer| buffer.whole());
             if let Some((tensor, shape, input, ..)) = &product {
                 command.barrier();
                 let input = Rows { view: input, stride: shape.inputs };
                 let matrix = setup.weights.view(tensor)?;
-                if self.kind == Kind::Given {
-                    let branch = device.buffer(rows * width * size_of::<f32>())?.whole();
-                    self.products.encode(&mut command, *shape, matrix, input, Rows { view: &branch, stride: width }, rows);
-                    command.barrier();
-                    self.kernels.encode_scales(&mut command, &stored, Some(&branch), &self.scratch, rows);
+                if let Some(branch) = &branch {
+                    self.products.encode(&mut command, *shape, matrix, input, Rows { view: branch, stride: width }, rows);
                 } else {
                     self.products.encode_add(&mut command, *shape, matrix, input, &stored, &self.scratch.weights, rows);
                 }
             }
             command.commit().wait()?;
             // SAFETY: the only command that uses these buffers has ended.
-            let (output, weights, after) = unsafe { (
-                output.read(0, rows * width), self.scratch.weights.read(0, rows * count), stored.read(0, streams.len()),
-            ) };
+            let (output, used): (Vec<f32>, Vec<f32>) = unsafe { (output.read(0, rows * width), self.scratch.weights.read(0, rows * count)) };
+            if let (Some(branch), Some(_)) = (&branch, &product) {
+                // The same mix again stands in for the next. It replaces the stream weights.
+                let mut command = device.command()?;
+                self.kernels.encode_down(&mut command, &weights, &stored, Some(branch), &self.scratch, rows);
+                command.commit().wait()?;
+            }
+            let weights = used;
+            // SAFETY: as above.
+            let after: Vec<f32> = unsafe { stored.read(0, streams.len()) };
             let rounded = self.rounds(rows);
             let expected = &exactly.mixed[..rows * width];
             self.furthest(names[0], rows, rounded, &exactly, &own.output, &output);

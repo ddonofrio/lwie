@@ -218,6 +218,34 @@ impl<'a> Reference<'a> {
 
     /// Runs a sequence from its start. `captures` lists blocks before the last one.
     pub fn run(&self, tokens: &[u32], key_values: KeyValues, captures: &[usize]) -> io::Result<Run> {
+        self.collect(tokens, key_values, captures, None, |_| Ok(()))
+    }
+
+    /// The same with given experts, as `Run::experts` lists them, in place of the best
+    /// ones. `see` gets every stage, as in `walk`.
+    pub fn run_through(
+        &self,
+        tokens: &[u32],
+        key_values: KeyValues,
+        captures: &[usize],
+        experts: &[Vec<u32>],
+        see: impl FnMut(Stage<'_>) -> io::Result<()>,
+    ) -> io::Result<Run> {
+        let used = tokens.len() * self.config.experts_used;
+        if experts.len() != self.blocks() || experts.iter().any(|block| block.len() != used) {
+            return Err(invalid(format!("Each of the {} blocks needs {used} experts", self.blocks())));
+        }
+        self.collect(tokens, key_values, captures, Some(experts), see)
+    }
+
+    fn collect(
+        &self,
+        tokens: &[u32],
+        key_values: KeyValues,
+        captures: &[usize],
+        given: Option<&[Vec<u32>]>,
+        mut see: impl FnMut(Stage<'_>) -> io::Result<()>,
+    ) -> io::Result<Run> {
         if let Some(block) = captures.iter().find(|&&block| block + 1 >= self.blocks()) {
             return Err(invalid(format!("Block {block} has no next block to capture from")));
         }
@@ -230,7 +258,8 @@ impl<'a> Reference<'a> {
             residual: Vec::new(),
             hidden: Vec::new(),
         };
-        self.walk(tokens, key_values, |stage| {
+        self.pass(tokens, key_values, given, |stage| {
+            see(stage)?;
             match stage {
                 Stage::MixerMix { block, mixed, .. } => {
                     for (capture, _) in run.captures.iter_mut().zip(captures).filter(|(_, at)| **at + 1 == block) {
@@ -263,6 +292,16 @@ impl<'a> Reference<'a> {
         &self,
         tokens: &[u32],
         key_values: KeyValues,
+        see: impl FnMut(Stage<'_>) -> io::Result<()>,
+    ) -> io::Result<()> {
+        self.pass(tokens, key_values, None, see)
+    }
+
+    fn pass(
+        &self,
+        tokens: &[u32],
+        key_values: KeyValues,
+        given: Option<&[Vec<u32>]>,
         mut see: impl FnMut(Stage<'_>) -> io::Result<()>,
     ) -> io::Result<()> {
         let mut streams = self.embed(tokens)?;
@@ -281,7 +320,7 @@ impl<'a> Reference<'a> {
 
             let mixed = self.mix(&layer.expert_mix, &streams)?;
             see(Stage::ExpertMix { block, streams: &streams, mixed: &mixed })?;
-            let experts = self.experts(block, &mixed.output)?;
+            let experts = self.route(&layer.experts, &mixed.output, given.map(|given| &given[block][..]))?;
             see(Stage::Experts { block, input: &mixed.output, experts: &experts })?;
             self.combine(&mut streams, &mixed, &experts.output);
             if streams.iter().any(|value| !value.is_finite()) {
