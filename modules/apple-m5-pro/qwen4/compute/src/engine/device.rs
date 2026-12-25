@@ -276,6 +276,8 @@ struct Kernels {
     head: Head,
     head_matrix: View,
     work: Work,
+    /// Only after `Engine::trace_mixers`.
+    mixers: Option<prompt::MixerTrace>,
     trace: Option<Trace>,
 }
 
@@ -946,6 +948,7 @@ impl Kernels {
                 scratch: Scratch::new(device)?,
                 best: rows(Selection::bytes(settings.keep, 1))?,
             },
+            mixers: None,
             trace: None,
         })
     }
