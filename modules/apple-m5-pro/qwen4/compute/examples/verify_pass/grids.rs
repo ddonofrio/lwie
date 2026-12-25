@@ -3,8 +3,11 @@
 
 use super::compare::{compare, sizes};
 use super::time::Text;
-use lwie_qwen4_metal::dense_product::{Choice, Sizes};
+use lwie_qwen4_metal::decode::Format;
+use lwie_qwen4_metal::dense_product::{Choice, Shape, Sizes};
 use lwie_qwen4_metal::engine::{Engine, Form, Grids};
+use lwie_qwen4_metal::metal::Device;
+use lwie_qwen4_metal::qwen4::{MIX_RANK, STREAM_WIDTH};
 use lwie_qwen4_metal::recurrent::Recurrent;
 use lwie_qwen4_metal::stream_mix::{Half, Norm, StreamMixes};
 use std::{error::Error, io};
@@ -17,21 +20,42 @@ struct Arm {
     mixes: Option<[StreamMixes; 2]>,
 }
 
-/// SIMD groups and parts of each half of a mix in short code. None leaves the usual kernel.
-type Split = Option<(usize, usize)>;
+/// Which mixes have short code.
+#[derive(Default, Clone, Copy)]
+struct Slim {
+    /// SIMD groups and parts of each half in the matrix units. None leaves the usual kernel.
+    down: Option<(usize, usize)>,
+    up: Option<(usize, usize)>,
+    /// Also at 1 and 2 rows, where the usual kernels use registers.
+    small: bool,
+    /// The second half in registers loops over its runs.
+    looped: bool,
+}
 
-/// Mixes in short code where the usual ones use the matrix units.
-fn mixes(engine: &Engine, down: Split, up: Split) -> io::Result<Option<[StreamMixes; 2]>> {
+/// The matrix that a half of a block's mix reads.
+fn shape(half: Half) -> Shape {
+    let (inputs, outputs) = (MIX_RANK as usize, STREAM_WIDTH as usize);
+    match half {
+        Half::Down => Shape { format: Format::Q8_0, inputs: outputs, outputs: inputs },
+        Half::Up => Shape { format: Format::Q6_K, inputs, outputs },
+    }
+}
+
+fn mixes(device: &Device, slim: Slim) -> io::Result<Option<[StreamMixes; 2]>> {
     let build = |rounded| {
         let choose = |half: Half, norm: Norm, rows: usize| {
             let usual = half.choice(norm, Sizes::default().form(rows));
-            let choice = match if half == Half::Down { down } else { up } {
-                Some((simds, parts)) if usual.matrix => Choice { simds, parts, ..half.slim(norm, rows) },
+            let choice = match if half == Half::Down { slim.down } else { slim.up } {
+                Some((simds, parts)) if usual.matrix || slim.small => {
+                    // At 16 rows the sums of the largest split leave a group no memory for its rows.
+                    Some(half.slim(simds, parts, norm, rows)).filter(|choice| half.valid(*choice, norm, shape(half), rows)).unwrap_or(usual)
+                }
+                _ if slim.looped && half == Half::Up && !usual.matrix => Choice { slim: true, ..usual },
                 _ => usual,
             };
             Choice { rounded: rounded && half == Half::Up, ..choice }
         };
-        StreamMixes::with(engine.device(), choose, |_| Norm::DEFAULT)
+        StreamMixes::with(device, choose, |_| Norm::DEFAULT)
     };
     Ok(Some([build(false)?, build(true)?]))
 }
@@ -49,14 +73,17 @@ pub fn run(engine: &mut Engine, text: &Text, arguments: &[String]) -> Result<(),
         ("parted add", Arm { grids: Grids { parted_add: true, ..Grids::default() }, ..Arm::default() }),
         ("wide state", Arm { recurrent: wide(engine)?, ..Arm::default() }),
     ];
-    let (eight, sixteen) = (Some((8, 8)), Some((16, 16)));
-    for (name, down, up) in [
-        ("slim down", eight, None), ("slim down 16", sixteen, None),
-        ("slim up", None, Some((8, 2))), ("slim up 4", None, Some((4, 1))), ("slim up 16", None, Some((16, 4))),
+    let both = Slim { down: Some((8, 8)), up: Some((8, 2)), ..Slim::default() };
+    let down = |split| Slim { down: Some(split), ..Slim::default() };
+    let up = |split| Slim { up: Some(split), ..Slim::default() };
+    for (name, slim) in [
+        ("slim", both), ("slim, all rows", Slim { small: true, ..both }), ("looped", Slim { looped: true, ..Slim::default() }),
+        ("slim down", down((8, 8))), ("slim down 16", down((16, 16))),
+        ("slim up", up((8, 2))), ("slim up 4", up((4, 1))), ("slim up 16", up((16, 4))),
     ] {
-        arms.push((name, Arm { mixes: mixes(engine, down, up)?, ..Arm::default() }));
+        arms.push((name, Arm { mixes: mixes(engine.device(), slim)?, ..Arm::default() }));
     }
-    arms.push(("all", Arm { grids: all, recurrent: wide(engine)?, mixes: mixes(engine, eight, Some((8, 2)))? }));
+    arms.push(("all", Arm { grids: all, recurrent: wide(engine)?, mixes: mixes(engine.device(), both)? }));
     compare(engine, text, &sizes(arguments)?, &mut arms, |engine, arm, turned| {
         if let Some(recurrent) = &mut arm.recurrent {
             engine.exchange_recurrent(recurrent);

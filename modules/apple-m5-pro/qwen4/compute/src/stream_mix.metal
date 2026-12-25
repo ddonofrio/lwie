@@ -12,6 +12,7 @@
 //   SPREAD  1 gives a part every n-th run of its stream, 0 consecutive runs
 //   SLIM    1 takes 32 inputs at a time in short code. With LATE the units then read
 //             the low-rank rows of the second kernel from threadgroup memory, in BF16
+//             In registers the second kernel loops over its runs, whose code is then there once
 //   ROUNDED 1 the second kernel stores the mixed row in BF16. All other rows stay in f32
 //   NORMED  1 reads the rows that lwie_mix_norm has normed
 //   GIVEN   1 lwie_mix_scale has left the scales, and the first kernel applies them
@@ -65,7 +66,7 @@ inline float sigmoid(float x) { return 1.0f / (1.0f + exp(-x)); }
 inline float silu(float x) { return x * sigmoid(x); }
 
 // The inputs of a run of `Span` in these kernels.
-constant constexpr uint TAKEN = SLIM ? 32 : RUN;
+constant constexpr uint TAKEN = SLIM && MATRIX ? 32 : RUN;
 
 #if MATRIX
 #if SLIM
@@ -606,7 +607,9 @@ kernel void lwie_mix_up(device const uchar *matrix [[buffer(0)]],
     float total[ROWS];
 #pragma unroll
     for (uint r = 0; r < ROWS; ++r) total[r] = 0.0f;
+#if !SLIM
 #pragma unroll
+#endif
     for (uint run = 0; run < RANK / RUN; ++run) {
 #if AHEAD
         const Stored at = stored_run(place(matrix, shape, stream * WIDTH + column, run), run);

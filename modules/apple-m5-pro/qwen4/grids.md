@@ -41,8 +41,8 @@ The recurrent step and the attention at a short context take one or two threadgr
 | Small products first | `Grids::small_first`: products side by side start with the one of fewest outputs | The same |
 | The n-gram sum in parts | `Grids::parted_add`: 4 threadgroups for each row | The same |
 | Wider recurrent step | 16 SIMD groups in a threadgroup in place of 8, so 16 threadgroups in place of 32. It lost alone with [an older kernel](../../../.agents/investigations/qwen4-33.md). Other GPUs can refuse threadgroups of 512 threads and keep 8 | The same in the emulator. The device can round the last bits otherwise |
-| Mixes in short code | `Half::slim`: 32 inputs at a time, with the parts in turns, and low-rank rows of BF16 that the matrix units read themselves. From 3 rows on | Other rounding, within the bounds of the tests |
+| Mixes in short code | `Half::slim`: 32 inputs at a time, with the parts in turns, and low-rank rows of BF16 that the matrix units read themselves. The usual kernels use the matrix units from 3 rows on. One arm also uses them at 1 and 2. Another keeps the registers there and loops over the runs of the second half | Other rounding, within the bounds of the tests |
 
-The last one changes no grid. It copies what won in [the dense products](dense-products.md#rows-in-bf16), and it is here because the same run times it.
+The last one changes no grid. It copies what won in [the dense products](dense-products.md#rows-in-bf16), and it is here because the same run times it. Less code has a second reason: with the commands of a pass sorted by kernel, [issue #160](https://github.com/ddonofrio/lwie/issues/160) measured 0.9 ms less at 1 row and 1.1 ms less at 4 and 8, so a change of kernel has a cost. The mixes are 162 dispatches of a pass.
 
 [The program](compute/DEVELOPMENT.md#time-the-verify-pass) `verify_pass grids` runs every pass with each candidate alone and with all of them together.

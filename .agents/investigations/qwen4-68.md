@@ -19,7 +19,7 @@
 | Invariants | The order and the parted sum keep every bit. The wider recurrent step stays within the limits of its test |
 | Falsifier | A candidate saves less than the two equal arms differ, or its sign changes between the texts |
 | Measurement | `verify_pass grids`: every arm runs each pass, in a rotating and mirrored order, 64 passes at 1, 2, 4, 8 and 16 rows. `core_groups` before it: the time of 1 to 256 threadgroups of equal work |
-| Arms | Small products first. The n-gram sum in 4 threadgroups. The recurrent step with 16 SIMD groups. The first half of a mix in short code with 8 and 16 SIMD groups, the second with 4, 8 and 16. All together |
+| Arms | Small products first. The n-gram sum in 4 threadgroups. The recurrent step with 16 SIMD groups. The first half of a mix in short code with 8 and 16 SIMD groups, the second with 4, 8 and 16, both halves with 8, and both also at 1 and 2 rows. The second half in registers with a loop over its runs. All together |
 | Decision | A candidate goes on at the numbers of rows where it wins on both texts. The recurrent step also needs `stage_check recurrent` on the real model |
 
 ## Evidence

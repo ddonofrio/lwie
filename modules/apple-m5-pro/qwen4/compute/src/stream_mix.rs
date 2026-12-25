@@ -43,14 +43,10 @@ impl Half {
         }
     }
 
-    /// The same split in short code, for the sizes of a pass that use the matrix units.
-    pub fn slim(self, norm: Norm, rows: usize) -> Choice {
-        let choice = self.choice(norm, rows);
-        if !choice.matrix {
-            return choice;
-        }
-        let short = self == Self::Up && norm == Norm::Once && row_class(rows) <= 8;
-        Choice { slim: true, short, decode: Decode::Mantissa, ..choice.spread() }
+    /// A split of the matrix units in short code, for passes of up to `rows` rows.
+    pub fn slim(self, simds: usize, parts: usize, norm: Norm, rows: usize) -> Choice {
+        let short = self == Self::Up && norm == Norm::Once && rows <= 8;
+        Choice { slim: true, short, decode: Decode::Mantissa, ..Choice::units(simds, parts).spread() }
     }
 
     /// Without the matrix units, for devices that lack them.
@@ -82,8 +78,8 @@ impl Half {
         // The short code of the mixes reads f32. In the second half with `Once` it reads
         // low-rank rows that the group stores in BF16, by whole tiles.
         let stored = self == Self::Up && norm == Norm::Once;
-        let slim = !choice.slim || choice.matrix && choice.spread && matches!(choice.decode, Decode::Mantissa | Decode::Subnormal);
-        let short = !choice.short || choice.slim && stored && rows <= 8;
+        let slim = !choice.slim || if choice.matrix { choice.spread && matches!(choice.decode, Decode::Mantissa | Decode::Subnormal) } else { self == Self::Up };
+        let short = !choice.short || choice.matrix && choice.slim && stored && rows <= 8;
         let plain = Choice { slim: false, short: false, ..choice };
         let common = slim && short && choice.tiles && !choice.direct && !choice.blocks && !choice.decode.late() && choice.ahead <= 1 && matches!(shape.format, Format::Q8_0 | Format::Q6_K)
             && (1..=MOST_ROWS).contains(&rows);
@@ -104,7 +100,7 @@ impl Half {
                     } else {
                         choice.parts == 1 && choice.simds.is_power_of_two() && choice.simds <= 8
                     },
-                if choice.matrix { sums } else { 0 } + match (norm, choice.slim) {
+                if choice.matrix { sums } else { 0 } + match (norm, choice.slim && choice.matrix) {
                     (Norm::Once, true) => 2 * MIX_RANK as usize * if choice.short { 8 } else { MOST_ROWS },
                     (Norm::Once, false) => rows * MIX_RANK as usize * float,
                     _ => 0,
