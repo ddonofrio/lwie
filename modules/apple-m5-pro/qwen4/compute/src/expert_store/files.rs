@@ -5,6 +5,7 @@
 //! the file and in memory. So each span is widened to whole pages, and its
 //! bytes start inside the first one.
 
+use super::KeepAwake;
 use crate::files::ModelFiles;
 use crate::gguf::{Directory, Tensor};
 use crate::memory::EXPERT_BYTES;
@@ -12,7 +13,7 @@ use crate::qwen4::{Trunk, EXPERTS};
 use std::collections::VecDeque;
 use std::io;
 use std::panic::{catch_unwind, AssertUnwindSafe};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -81,33 +82,22 @@ impl ExpertFiles {
         Ok(())
     }
 
-    /// Reads one page of the experts, waits `every`, and so on until the result
-    /// drops, so that the SSD does not rest between two reads of experts. The
-    /// bytes go nowhere. A read that fails ends it, because it is of no use then.
-    pub fn keep_awake(&self, every: Duration) -> io::Result<KeptAwake> {
-        let (source, ended) = (self.source.clone(), Arc::new(AtomicBool::new(false)));
-        let kept = KeptAwake(ended.clone());
-        let work = move || {
-            let mut memory = vec![0; 2 * PAGE];
-            let start = memory.as_ptr().align_offset(PAGE);
-            let blocks = source.tensors.len() as u64;
-            let mut place = 0_u64;
-            while !ended.load(Ordering::Relaxed) {
-                // Steps of the golden ratio come near no recent place.
-                place = place.wrapping_add(0x9e37_79b9_7f4a_7c15);
-                let tensor = &source.tensors[(place % blocks) as usize][0];
-                // The first whole page is inside the tensor, and so are those before the last.
-                let pages = tensor.bytes / PAGE as u64 - 1;
-                let offset = (tensor.offset / PAGE as u64 + 1 + (place >> 32) % pages) * PAGE as u64;
-                if source.files.read_pages(tensor.part, offset, &mut memory[start..][..PAGE], PAGE).is_err() {
-                    break;
-                }
-                std::thread::sleep(every);
-            }
-        };
-        // Not joined: it holds nothing but the open file, and ends within `every`.
-        std::thread::Builder::new().name("lwie-ssd-awake".into()).spawn(work)?;
-        Ok(kept)
+    /// A thread that, while a pass holds it, reads one page of the experts and
+    /// sleeps for `every`, so that the SSD does not rest between two reads of
+    /// experts. The bytes go nowhere.
+    pub fn keep_awake(&self, every: Duration) -> io::Result<KeepAwake> {
+        let source = self.source.clone();
+        let mut memory = vec![0; 2 * PAGE];
+        let start = memory.as_ptr().align_offset(PAGE);
+        KeepAwake::new(every, move |count| {
+            // Steps of the golden ratio come near no recent place.
+            let place = (count + 1).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+            let tensor = &source.tensors[(place % source.tensors.len() as u64) as usize][0];
+            // Whole pages that lie inside the tensor.
+            let pages = tensor.bytes / PAGE as u64 - 1;
+            let offset = (tensor.offset / PAGE as u64 + 1 + (place >> 32) % pages) * PAGE as u64;
+            source.files.read_pages(tensor.part, offset, &mut memory[start..][..PAGE], PAGE)
+        })
     }
 
     fn pages(bytes: usize) -> usize {
@@ -186,15 +176,6 @@ impl Source {
     fn offset(&self, key: u32, matrix: usize) -> u64 {
         let (block, expert) = (key as usize / EXPERTS as usize, u64::from(key) % EXPERTS);
         self.tensors[block][matrix].offset + expert * SIZES[matrix] as u64
-    }
-}
-
-/// While this lives, [`ExpertFiles::keep_awake`] goes on.
-pub struct KeptAwake(Arc<AtomicBool>);
-
-impl Drop for KeptAwake {
-    fn drop(&mut self) {
-        self.0.store(true, Ordering::Relaxed);
     }
 }
 

@@ -5,7 +5,7 @@ use crate::dense::Weights;
 use crate::dense_product::{prepare, DenseProducts, Rows, Shape, MOST_ROWS};
 use crate::embedding::{Embedding, ROW_BYTES};
 use crate::expert_step::{Chain, ExpertStep, Finished, Matrices, Mechanism, Operands, Options, Pass};
-use crate::expert_store::{model_mark, Counters, ExpertFiles, KeptAwake, Reading, Recent, Slots, UsesAtStart, UsesFile};
+use crate::expert_store::{model_mark, Counters, ExpertFiles, KeepAwake, Reading, Recent, Slots, UsesAtStart, UsesFile};
 use crate::gguf::Tensor;
 use crate::metal::{now, Command, Device, Times, View};
 use crate::ngram::kernels::{Kernels as NgramKernels, State as NgramState, Tensors as NgramTensors};
@@ -42,11 +42,15 @@ pub struct Settings {
     /// store by and [`Engine::end_reply`] keeps. Without it, or if the file cannot
     /// be read, the store starts with as many experts of each block.
     pub uses: Option<PathBuf>,
+    /// While passes run, one page of the model is read each time this has gone by,
+    /// so that the SSD does not rest and a missing expert arrives sooner. None
+    /// reads nothing but experts.
+    pub awake: Option<Duration>,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { keep: 20, captures: DRAFT_BLOCKS.to_vec(), registers: false, register_stages: Vec::new(), experts: Options::default(), uses: None }
+        Self { keep: 20, captures: DRAFT_BLOCKS.to_vec(), registers: false, register_stages: Vec::new(), experts: Options::default(), uses: None, awake: Some(Duration::from_micros(100)) }
     }
 }
 
@@ -217,6 +221,8 @@ pub struct Engine {
     rows: RowStore,
     /// The uses of earlier replies, if the settings name a file for them.
     saved: Option<UsesFile>,
+    /// Every pass holds it.
+    awake: Option<KeepAwake>,
     device: Device,
 }
 
@@ -307,6 +313,7 @@ impl Engine {
             kernels: Kernels::new(device, weights, trunk, &settings)?,
             experts: ExpertStep::new(device, &experts)?,
             form: Form::default(),
+            awake: settings.awake.map(|every| store.keep_awake(every)).transpose()?,
             settings, store, rows,
             saved: None,
             device: device.clone(),
@@ -410,6 +417,7 @@ impl Engine {
     /// advances the session. A pass that `keeps` commits its only row itself.
     fn pass(&mut self, session: &mut Session, tree: &Tree, keeps: bool) -> io::Result<Stepped<Vec<Vec<Candidate>>>> {
         session.broken = true;
+        let _held = self.awake.as_ref().map(KeepAwake::hold);
         let mechanism = if self.form.host_step { Mechanism::HostStep } else { self.experts.mechanism() };
         let (mut stepped, mut stalled) = self.run(session, tree, keeps, mechanism)?;
         if stalled {
@@ -563,11 +571,6 @@ impl Engine {
     pub fn hidden_after(&self, row: usize) -> Vec<f32> {
         // SAFETY: as above.
         unsafe { self.kernels.work.mixed.read(row * ROW, ROW) }
-    }
-
-    /// Keeps the SSD from resting until the result drops, with one small read each `every`.
-    pub fn keep_awake(&self, every: Duration) -> io::Result<KeptAwake> {
-        self.store.keep_awake(every)
     }
 
     /// Adds what the steps since the last call used to the file of the settings,

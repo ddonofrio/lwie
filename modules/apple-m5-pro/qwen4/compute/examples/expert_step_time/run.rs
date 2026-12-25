@@ -1,5 +1,5 @@
 use lwie_qwen4_metal::expert_step::{Chaining, Conversion, ExpertStep, Finished, Matrices, Mechanism, Operands, Options, Pass};
-use lwie_qwen4_metal::expert_store::{ExpertFiles, Reading, Recent, Slots};
+use lwie_qwen4_metal::expert_store::{ExpertFiles, KeepAwake, Reading, Recent, Slots};
 use lwie_qwen4_metal::files::ModelFiles;
 use lwie_qwen4_metal::gguf::{self, Directory, Tensor};
 use lwie_qwen4_metal::memory::EXPERT_BYTES;
@@ -309,7 +309,8 @@ fn missing(setup: &Setup<'_>, bench: &Bench<'_>, sessions: &[Session], slots: us
                 unsafe { store.serve(load, &replay.uses[load.uses.clone()])? };
             }
             let before = store.counters().read_time;
-            let kept = (keep > 0).then(|| store.keep_awake(Duration::from_micros(keep as u64))).transpose()?;
+            let awake = (keep > 0).then(|| store.keep_awake(Duration::from_micros(keep as u64))).transpose()?;
+            let held = awake.as_ref().map(KeepAwake::hold);
             let joules = energy()?;
             missed.clear();
             let (mut spans, mut reads, mut waits) = (Vec::new(), 0, 0);
@@ -323,7 +324,7 @@ fn missing(setup: &Setup<'_>, bench: &Bench<'_>, sessions: &[Session], slots: us
                 missed.push(finished.reads);
             }
             let joules = energy()? - joules;
-            drop(kept);
+            drop(held);
             let count = spans.len();
             wholes[at].resize(count, 0.0);
             wholes[at].iter_mut().zip(&spans).for_each(|(sum, span)| *sum += span.whole);

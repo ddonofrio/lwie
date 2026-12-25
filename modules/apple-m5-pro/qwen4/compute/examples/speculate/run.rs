@@ -76,7 +76,7 @@ impl Options {
     fn validate(&self) -> Outcome<()> {
         const NAMES: [&str; 16] = [
             "--temperature", "--seed", "--arms", "--visits", "--slots", "--image-reserve", "--row", "--rate", "--stops", "--prompts",
-            "--check", "--registers", "--replays", "--uses", "--learn", "--keep",
+            "--check", "--registers", "--replays", "--uses", "--learn", "--awake",
         ];
         let mut place = 0;
         while let Some(name) = self.0.get(place) {
@@ -217,7 +217,6 @@ pub fn main() -> Outcome<()> {
     if check && setting.sampler.temperature != 0.0 {
         return Err("--check needs --temperature 0".into());
     }
-    let keep: Option<u64> = options.number("--keep")?;
     if named("--learn") && options.text("--uses")?.is_none() {
         return Err("--learn needs --uses, the file that it writes".into());
     }
@@ -236,7 +235,11 @@ pub fn main() -> Outcome<()> {
         model.add_draft(folder)?;
     }
     let (device, mut draft) = (model.device.clone(), model.draft.take());
-    let mut engine = Engine::load(model, CONTEXT, engine::Settings { registers, uses: options.text("--uses")?.map(PathBuf::from), ..Default::default() })?;
+    let mut settings = engine::Settings { registers, uses: options.text("--uses")?.map(PathBuf::from), ..Default::default() };
+    if let Some(every) = options.number("--awake")? {
+        settings.awake = (every > 0).then(|| Duration::from_micros(every));
+    }
+    let mut engine = Engine::load(model, CONTEXT, settings)?;
     eprintln!(
         "Loaded in {:.1} s: {} expert slots, {:?}, {} bytes left for images",
         start.elapsed().as_secs_f64(), engine.slots(), engine.experts().mechanism(), plan.limits.image_reserve,
@@ -254,13 +257,11 @@ pub fn main() -> Outcome<()> {
             let seed = setting.seed.wrapping_add(visit as u64);
             for arm in order {
                 let before = engine.counters();
-                let kept = keep.map(|every| engine.keep_awake(Duration::from_micros(every))).transpose()?;
                 let joules = energy()?;
                 let done = match &mut draft {
                     Some(draft) => reply(&device, &mut engine, DFlash { draft }, prompt, arm, &setting, seed)?,
                     None => reply(&device, &mut engine, Nothing, prompt, arm, &setting, seed)?,
                 };
-                drop(kept);
                 eprintln!("The process took {:.3} J for the reply", energy()? - joules);
                 let experts = format!("{before:?} to {:?}", engine.counters());
                 if named("--learn") {

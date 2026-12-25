@@ -6,6 +6,7 @@
 //!
 //! An expert's key is `block * EXPERTS + expert`, as in [`crate::routing`].
 
+mod awake;
 mod files;
 mod replacement;
 mod residency;
@@ -13,7 +14,8 @@ mod uses;
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 mod slots;
 
-pub use files::{Arrived, ExpertFiles, KeptAwake, Place, Reading, PAGE, STAGE_BYTES};
+pub use awake::{Held, KeepAwake};
+pub use files::{Arrived, ExpertFiles, Place, Reading, PAGE, STAGE_BYTES};
 pub use replacement::{Recent, Replacement};
 pub use residency::{first_fill, Admission, Counters, Move, Placed, Release, Residency, ABSENT};
 pub use uses::{model_mark, ReplyUses, SavedUses, UsesAtStart, UsesFile};

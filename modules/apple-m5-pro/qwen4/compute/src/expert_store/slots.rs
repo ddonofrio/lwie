@@ -4,7 +4,7 @@
 //! and the device then waits for that load. So a kernel that reads the table for
 //! a later block sees every earlier change.
 
-use super::{Admission, Arrived, Counters, ExpertFiles, KeptAwake, Place, Placed, Reading, Replacement, ReplyUses, Residency, ABSENT, PAGE, STAGE_BYTES};
+use super::{Admission, Arrived, Counters, ExpertFiles, KeepAwake, Place, Placed, Reading, Replacement, ReplyUses, Residency, ABSENT, PAGE, STAGE_BYTES};
 use crate::memory::{EXPERT_BYTES, FEWEST_SLOTS};
 use crate::metal::{Buffer, Command, Device, Pipeline, Running, View};
 use crate::routing::store::{Load, Use};
@@ -149,7 +149,7 @@ impl Slots {
     }
 
     /// See [`ExpertFiles::keep_awake`].
-    pub fn keep_awake(&self, every: Duration) -> io::Result<KeptAwake> {
+    pub fn keep_awake(&self, every: Duration) -> io::Result<KeepAwake> {
         self.files.keep_awake(every)
     }
 

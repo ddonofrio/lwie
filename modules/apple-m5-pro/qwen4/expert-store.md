@@ -59,6 +59,10 @@ Counted on eight recorded replies, each with a file of the other seven and with 
 
 `encode_from` lets a prompt pass keep an expert that it has already read into a room of its own: `begin` gives the slot, the pass converts the expert into it, and `publish` names it.
 
+## An SSD that does not rest
+
+A read takes 0.06 ms longer when no other came in the 0.3 ms before it, and a pass often waits for one missing expert. So [a thread](compute/src/expert_store/awake.rs) reads one page of the model every 100 µs while a pass runs and for 20 ms after it. The bytes go nowhere, and an engine without a request reads nothing. [Two replies with equal texts](../../../benchmarks/results/qwen4-miss-cost/README.md#small-reads-that-keep-the-ssd-awake) took 1.4% and 1.5% less time with such reads. `engine::Settings::awake` sets the time between them, or none.
+
 ## Replacement
 
 The default is `Recent`: the expert used longest ago leaves. A policy is a [`Replacement`](compute/src/expert_store/replacement.rs) and knows keys only. The [offline replay](routing.md) uses the same trait, so `routing::store::replacement` gives any of its policies to the store. `Fixed` runs in a replay only, because it gives no slot to an absent expert. `Switching` read the fewest experts of the policies that an engine can run, and waits for the [clean test](routing.md#policies) that its design needs.

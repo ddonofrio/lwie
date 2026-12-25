@@ -1,6 +1,6 @@
 # What missing experts cost a Qwen4 reply in LWIE, and what a file of uses saves
 
-Measured on 25 December 2026 for [issue #131](https://github.com/ddonofrio/lwie/issues/131), on the Mac mini with M5 Pro and 24 GiB, at commit `a3247e1a`. [QWEN4-57](../../../.agents/investigations/qwen4-57.md) holds the plan and the decision. LWIE only, no run of Splash beside it.
+Measured on 25 December 2026 for [issue #131](https://github.com/ddonofrio/lwie/issues/131), on the Mac mini with M5 Pro and 24 GiB, at commit `a3247e1a`, and for the small reads at `ece8b436`. [QWEN4-57](../../../.agents/investigations/qwen4-57.md) holds the plan and the decision. LWIE only, no run of Splash beside it.
 
 ## The first 256 tokens of a new process
 
@@ -38,6 +38,39 @@ Milliseconds of one read at a time from one thread that never sleeps, medians of
 
 - **A pause costs a read about 0.06 ms**, already after 0.3 ms and at every size. No thread wakes in this test, so the system's path to the SSD or the SSD itself is slower to start.
 - One missing expert arrives in 0.392 ms back to back and in 0.470 to 0.477 after 3 ms.
+
+## Small reads that keep the SSD awake
+
+A thread reads one page of 16 KiB, sleeps for 100 µs, and so on. Medians of 500 reads, in milliseconds:
+
+| Pause before the read | 16 KiB, without | 16 KiB, with | 544 KiB, without | 544 KiB, with |
+| ---: | ---: | ---: | ---: | ---: |
+| 0.05 ms | 0.087 | 0.082 | 0.213 | 0.209 |
+| 0.2 ms | 0.095 | 0.088 | 0.221 | 0.215 |
+| 3 ms | 0.152 | 0.089 | 0.280 | 0.217 |
+
+| What | With a page every 100 µs | Every 200 µs |
+| --- | ---: | ---: |
+| One missing expert after 3 ms, 0.464 ms without | -0.057 ± 0.010 ms | -0.012 ± 0.010 |
+| Pass of 1 row that reads, 151 passes | -0.138 ± 0.023 ms | -0.105 ± 0.023 |
+| Pass of 1 row that reads nothing, 89 passes | +0.002 ± 0.018 ms | -0.001 ± 0.017 |
+| Pass of 4 rows that reads, 57 passes | -0.281 ± 0.048 ms | -0.195 ± 0.048 |
+
+Paired differences with 95% of their error, 8,866 slots. Only three passes of 4 rows read nothing, too few for a figure.
+
+Whole replies of 256 tokens in fresh processes, a `repeatable` request, so every visit to a prompt has the same text and the same reads. Order: without, with, with, without. All stores were filled by the file of uses.
+
+| Prompt | Without, s | With, s | Mean | Energy of the process, without and with |
+| --- | ---: | ---: | ---: | ---: |
+| `code` | 1.815 / 1.842 | 1.812 / 1.792 | -1.4% | 5.82 and 5.32 J |
+| `prose-new` | 2.185 / 2.172 | 2.145 / 2.146 | -1.5% | 6.64 and 6.12 J |
+
+- Both visits with the small reads beat both without. The closest pair, on `code`, is 0.003 s apart.
+- The prompt also takes 0.02 s less.
+- **The energy is what the system counts for the process**, 8% to 9% less. The energy of the SSD is not in it and is not measured.
+- In these runs one hold lasted for the whole reply. The engine now holds the reads during each pass and for 20 ms after it. That form has not been timed.
+
+[awake.tsv](awake.tsv) has every visit.
 
 ## Reader threads that stay awake
 

@@ -5,6 +5,7 @@
 ## Choices
 
 - **Reader threads that stay awake are out.** They and a higher class of service were built, timed and removed. No pass became faster, because the pause slows the SSD's side and not the wake of a thread. The code is in commit `a3247e1a`, and a version for the queue of issue #107 in `975bcfe7`.
+- **Small reads keep the SSD from resting.** A thread reads one page every 100 µs during a pass and for 20 ms after it, which covers the draft and the host's work before the next pass. No caller has to say when a reply ends, and an idle engine reads nothing. It is on by default: replies took about 1.5% less time.
 - **A new process fills its store by the uses of earlier replies.** On the Mac mini the first 256 tokens of a new process run 6% to 12% faster, and the prompt takes 0.11 to 0.17 s less. The file has the summed chances and not the counts of each reply, so it stays at 41 KB however many replies it has seen. A number of the model is in the file, because a key means nothing for another model. A thread of its own writes it, because the service sends its last event after `end_reply`, and one write of eight took 5 ms. It is off until `Settings::uses` names a file. The service chooses the place, and the first process of all has no file.
 - **The prompt pass can hand over what it has read.** `Slots::encode_from` converts from a room of the caller, so the prompt's experts need no second read.
 - **No refill between requests yet.** It fails the rule of the issue after a reply of the same kind.
@@ -12,4 +13,4 @@
 
 ## Open work
 
-A small read every 0.1 ms may keep the SSD from resting during a pass. `expert_store spans --keep` tests that first. Answering gate and up before down waits for a sign that the three spans arrive far apart.
+The engine's own form of the small reads waits for its timing. Answering gate and up before down waits for a sign that the three spans arrive far apart.

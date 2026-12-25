@@ -1,6 +1,6 @@
 # QWEN4-57 · What makes a missing Qwen4 expert cost 0.36 to 0.47 ms in a pass, and how much of it can go?
 
-**Status.** Open, two of three parts decided · **Stage.** Device · **Scope.** Routed experts of Qwen4-35B-A3B UD-IQ4_XS on Apple M5 Pro with 24 GiB, the expert step with the store · **Opened.** 2026-12-24
+**Status.** Open, the timing of the final form is left · **Stage.** Device · **Scope.** Routed experts of Qwen4-35B-A3B UD-IQ4_XS on Apple M5 Pro with 24 GiB, the expert step with the store · **Opened.** 2026-12-24
 
 ## Reason
 
@@ -87,7 +87,7 @@ Run on 25 December 2026 at `a3247e1a`, on the Mac mini, without a change of the 
 
 - **The file of uses is on for normal use.** The engine takes a path, and the service gives one by default. A comparison with Splash has its main figure without the file.
 - **Threads that watch and the higher class of service are out**, with their code. `a3247e1a` keeps it.
-- **Open: an SSD that never rests.** If the pause is what costs, a small read every 0.1 ms or so during a pass should take the 0.06 ms away. At 4.5 waits in a pass of 4 rows that is at most 0.27 ms of about 20 ms, and with the file of uses fewer blocks wait. `expert_store spans --pause 50,100,200,3000 --keep 0,50,100,200 --sizes 16,544` tests it in about a minute before anything is built into the step. Prediction: after 3 ms with a page read every 100 µs, 544 KiB takes at least 0.03 ms less than without. If not, the idea ends there.
+- **Small reads keep the SSD awake while passes run.** The pause is what costs, so one page is read every 100 µs. The prediction, fixed before the run, was at least 0.03 ms from a read of 544 KiB after 3 ms. It took 0.063 ms away (0.280 to 0.217). A pass of 4 rows that reads became 0.28 ± 0.05 ms shorter, a pass that reads nothing did not change, and two replies with equal text took 1.4% and 1.5% less time. Every 200 µs gains less. The process used 8% to 9% less energy, without the SSD's own, which nobody measured. `engine::Settings::awake` is on by default.
 
 **Before the plan.** The thread of issue #84 read the store's own counters in its passes with 8,866 slots and pieces of 512 KiB, on commits `fff53e1` and `14b8d30`. A read took 0.498 and 0.506 ms in the two visits at 1 row, with 1.28 reads and 1.22 waits in a pass, and 0.533 and 0.525 ms at 4 rows, with 5.12 and 4.50. On an idle Mac the same setting reads one expert in 0.425 ms and two in 0.702. So a read inside a pass takes about 0.07 ms longer than back to back. The pause before it and the work of the device beside it can both be the cause, and the plan tells them apart: `reads --pause` has the pause without the device.
 
@@ -96,7 +96,8 @@ Run on 25 December 2026 at `a3247e1a`, on the Mac mini, without a change of the 
 - 2026-12-24 · Opened with the arms, before any run.
 - 2026-12-25 · Every step but the fourth ran. The file of uses pays, the reader threads do not.
 - 2026-12-25 · The count of the file's two rules. Earlier replies count half past a weight of 16 instead of 64.
+- 2026-12-25 · Second turn, at `ece8b436`. The small reads pay and are on.
 
 ## Next step
 
-The test of an SSD that never rests, a minute on the Mac mini.
+One run of the engine's own form, which holds the small reads for each pass and 20 ms after it: `speculate --arms 1x4r` with `--awake 0` and without the option.

@@ -1,5 +1,5 @@
 use super::{Arguments, Draws};
-use lwie_qwen4_metal::expert_store::{ExpertFiles, Reading, PAGE, STAGE_BYTES};
+use lwie_qwen4_metal::expert_store::{KeepAwake, ExpertFiles, Reading, PAGE, STAGE_BYTES};
 use lwie_qwen4_metal::routing::KEYS;
 use lwie_qwen4_metal::{gguf, qwen4};
 use std::error::Error;
@@ -36,6 +36,9 @@ pub fn main(arguments: impl Iterator<Item = String>) -> Result<(), Box<dyn Error
     let directory = gguf::open(Path::new(&arguments.paths[0]))?;
     let bound = qwen4::bind(&directory)?;
     let files = arms.iter().map(|&(arm, _)| ExpertFiles::open(&directory, &bound.trunk, arm)).collect::<Result<Vec<_>, _>>()?;
+    let awake = arms.iter().zip(&files).map(|(&(_, keep), files)| {
+        (keep > 0).then(|| files.keep_awake(Duration::from_micros(keep as u64))).transpose()
+    }).collect::<Result<Vec<_>, _>>()?;
     let mut memory = vec![0; COUNTS[3] * STAGE_BYTES + PAGE];
     let start = memory.as_ptr().align_offset(PAGE);
     let room = memory[start..].as_mut_ptr();
@@ -63,8 +66,7 @@ pub fn main(arguments: impl Iterator<Item = String>) -> Result<(), Box<dyn Error
             let mut round = vec![0.0; arms.len()];
             let mut cached = false;
             for arm in order {
-                let keep = arms[arm].1;
-                let kept = (keep > 0).then(|| files[arm].keep_awake(Duration::from_micros(keep as u64))).transpose()?;
+                let held = awake[arm].as_ref().map(KeepAwake::hold);
                 // As the thread that serves a pass, this one stays awake.
                 let start = Instant::now();
                 while start.elapsed() < pause {
@@ -72,7 +74,9 @@ pub fn main(arguments: impl Iterator<Item = String>) -> Result<(), Box<dyn Error
                 }
                 // SAFETY: the room starts on a page and holds eight experts, and nothing else uses it.
                 let each = unsafe { files[arm].read(&keys, room)? };
-                drop(kept);
+                drop(held);
+                // The next arm may be one without the small reads.
+                std::thread::sleep(Duration::from_millis(if awake.iter().any(Option::is_some) { 25 } else { 0 }));
                 // A kernel that waits goes on with the last byte, not when `read` returns.
                 round[arm] = each.iter().max().expect("a request has an expert").as_secs_f64() * 1000.0;
                 cached |= each.iter().any(|&time| time < CACHED);
