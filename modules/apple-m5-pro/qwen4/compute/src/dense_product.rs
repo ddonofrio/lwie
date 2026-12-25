@@ -140,6 +140,13 @@ impl Choice {
         Self { matrix: false, direct: false, simds: self.simds.min(8), ..self }
     }
 
+    /// One choice for passes of every size, in registers. The size then changes
+    /// neither the rounding of the rows nor the order of the sums, which checks for
+    /// equal results need. It is slower.
+    pub fn alike(shape: Shape) -> Self {
+        Self::new(shape, 1).in_registers()
+    }
+
     /// Whether the sums of the parts fit the 32 KiB of a threadgroup.
     pub fn fits(&self, rows: usize) -> bool {
         let sums = if self.parts == 1 { 0 } else { self.simds * 32 * rows * size_of::<f32>() };
@@ -240,7 +247,7 @@ mod device {
 
     impl Rows<'_> {
         /// Panics when `rows` of `width` values are not in the view.
-        fn check(&self, rows: usize, width: usize, bytes: usize) {
+        pub(crate) fn check(&self, rows: usize, width: usize, bytes: usize) {
             assert!(self.stride >= width && self.stride.is_multiple_of(4), "Rows of {width} values have a stride of {}", self.stride);
             assert!(((rows - 1) * self.stride + width) * bytes <= self.view.length(), "{rows} rows are not in their view");
         }
@@ -307,18 +314,26 @@ mod device {
     #[derive(Debug)]
     pub struct DenseProducts {
         kernels: HashMap<(Choice, crate::decode::Format, usize, bool), Kernel>,
-        units: bool,
+        kind: Kind,
     }
 
     impl DenseProducts {
         /// Compiles for matrices that `prepare` has arranged. `add` marks those
         /// whose outputs go into the streams.
         pub fn new(device: &Device, matrices: &[(Shape, bool)]) -> io::Result<Self> {
-            let units = device.name() == HARDWARE;
+            Self::build(device, matrices, if device.name() == HARDWARE { Kind::Fastest } else { Kind::Registers })
+        }
+
+        /// The same with `Choice::alike`, and one kernel for passes of every size.
+        pub fn alike(device: &Device, matrices: &[(Shape, bool)]) -> io::Result<Self> {
+            Self::build(device, matrices, Kind::Alike)
+        }
+
+        fn build(device: &Device, matrices: &[(Shape, bool)], kind: Kind) -> io::Result<Self> {
             let mut wanted = HashSet::new();
             for &(shape, add) in matrices {
-                for rows in [1, 2, 4, 8, 16] {
-                    wanted.insert((choose(units, shape, rows), shape.format, rows, add));
+                for rows in [1, 2, 4, 8, 16].map(|rows| kind.class(rows)) {
+                    wanted.insert((kind.choice(shape, rows), shape.format, rows, add));
                     // Three rows share the kernel class of four, whose choice is the same.
                 }
             }
@@ -331,7 +346,7 @@ mod device {
                 })).collect();
                 compiling.into_iter().map(|one| one.join().expect("compilation does not panic")).collect::<io::Result<_>>()
             })?;
-            Ok(Self { kernels, units })
+            Ok(Self { kernels, kind })
         }
 
         /// Multiplies `rows` rows of f32. `matrix` has the arranged order, and
@@ -351,14 +366,34 @@ mod device {
         }
 
         fn kernel(&self, shape: Shape, rows: usize, add: bool) -> &Kernel {
-            let class = row_class(rows);
-            self.kernels.get(&(choose(self.units, shape, class), shape.format, class, add))
+            let class = self.kind.class(rows);
+            self.kernels.get(&(self.kind.choice(shape, class), shape.format, class, add))
                 .unwrap_or_else(|| panic!("No kernel was compiled for {shape:?}"))
         }
     }
 
-    fn choose(units: bool, shape: Shape, rows: usize) -> Choice {
-        let choice = Choice::new(shape, rows);
-        if units { choice } else { choice.in_registers() }
+    /// What decides the choice of each kernel.
+    #[derive(Debug, Clone, Copy)]
+    enum Kind {
+        Fastest,
+        /// For devices that lack the matrix units.
+        Registers,
+        Alike,
+    }
+
+    impl Kind {
+        /// The rows that the kernel of a pass is compiled for. One kernel for every
+        /// size: fast math can order the same sums in another way in each of several.
+        fn class(self, rows: usize) -> usize {
+            if matches!(self, Self::Alike) { MOST_ROWS } else { row_class(rows) }
+        }
+
+        fn choice(self, shape: Shape, rows: usize) -> Choice {
+            match self {
+                Self::Fastest => Choice::new(shape, rows),
+                Self::Registers => Choice::new(shape, rows).in_registers(),
+                Self::Alike => Choice::alike(shape),
+            }
+        }
     }
 }

@@ -64,7 +64,7 @@ It prints the root mean square and the largest error of each output, both over t
 
 The dense products have four checks. `dense` runs the choices of the module, `dense-registers` and `dense-matrix` one unit for all of them, and `dense-unprepared`, which reads matrices in the order of the file, has to fail. Each compares passes of 1, 2, 3, 4, 8, 11 and 16 rows and prints the worst block of each matrix.
 
-The mixes have six in the same way: `mixes`, `mixes-registers`, `mixes-matrix`, `mixes-once`, which computes the scales of the streams once, `mixes-given`, which computes them with the add in a dispatch before, and `mixes-unnormed`, whose kernels expect normed streams and which has to fail. Each covers both mixes of every block, the output mix, the stream weights, and a product that adds into the streams with those weights.
+The mixes have seven in the same way: `mixes`, `mixes-registers`, `mixes-matrix`, `mixes-each`, which computes the scales of the streams in every group, `mixes-given`, which computes them with the add in a dispatch before, `mixes-before`, where that dispatch leaves normed streams, and `mixes-unnormed`, whose kernels expect normed streams and which has to fail. Each covers both mixes of every block, the output mix, the stream weights, and a product that adds into the streams with those weights.
 
 The expert step has three checks: `expert-step` with the kernels that wait, `expert-guesses` with the guesses for reading ahead as well, and `expert-host-step`. All use a store of few slots, so that most passes miss experts. They list every row whose experts differ, with both scores, and fail if those do not tie.
 
@@ -72,7 +72,7 @@ The expert step has three checks: `expert-step` with the kernels that wait, `exp
 
 To add a check, write a module in [the folder of the checks](examples/stage_check/checks/mod.rs) and list it in `CHECKS`.
 
-`attention` runs a text through passes of 1 to 16 rows, some of them trees with wrong guesses. It takes at most 2,051 tokens in a sequence. It also computes the rows in f64 and prints how far the kernel, the same kernel in safe math and the f32 reference are from them. The slant it prints is the part of an error that follows the values: rounding leaves none, and a defect that always errs to one side does.
+`attention` runs a text through passes of 1 to 16 rows, some of them trees with wrong guesses. Past 2,051 tokens it also compares the positions that each row attends to, and prints how many choices change because the index keys are in BF16. Give it sequences of 3,000 to 8,000 tokens for that. It computes the rows in f64 and prints how far the kernel, the same kernel in safe math and the f32 reference are from them. The slant it prints is the part of an error that follows the values: rounding leaves none, and a defect that always errs to one side does.
 
 `attention-units` does the same with the forms in the matrix units, which round queries and weights to BF16, and gives each value a bound of its own. `attention-zeros` and `attention-late`, where a row stores the values of the token before its own, have to fail.
 
@@ -91,6 +91,14 @@ cargo run --release --locked --example recurrent_step -- 100
 ```sh
 cargo run --release --locked --example attention_time -- 6
 ```
+
+Lengths after the rounds replace the short histories. Past 2,051 tokens it times the scores and the choice of blocks too.
+
+```sh
+cargo run --release --locked --example attention_time -- 6 1000 2000 4000 8000 32000 100000 131000
+```
+
+[The tests of the choice](tests/choice.rs) leave out a full context, which allocates 1.5 GB. Run it on the Mac mini with `cargo test --release --locked --test choice -- --ignored`.
 
 ## Time the dense products
 
@@ -113,10 +121,12 @@ cargo run --release --locked --example dense_time -- MODEL-00001-of-00002.gguf h
 ```sh
 cargo run --release --locked --example block_chain -- MODEL-00001-of-00002.gguf mixes > mixes.tsv
 cargo run --release --locked --example block_chain -- MODEL-00001-of-00002.gguf rows > rows.tsv
+cargo run --release --locked --example block_chain -- MODEL-00001-of-00002.gguf splits > splits.tsv
 cargo run --release --locked --example block_chain -- MODEL-00001-of-00002.gguf chain > chain.tsv
+cargo run --release --locked --example block_chain -- MODEL-00001-of-00002.gguf place > place.tsv
 ```
 
-`mixes` runs the choices for each half of a mix over the 80 mixes of the blocks. `rows` runs the whole mixes at 1, 2, 4, 8 and 16 rows and prints the rise over one row, with the scales computed by every group (`each`) or once (`once`, and `shared` with the choices of `each`). `chain` runs the dense part of the 40 blocks as [the journal entry](../../../../.agents/investigations/qwen4-32.md) cuts it. It first prints how far the last row of each cut is from that of `fused`. A large difference means that a cut computes something else. The last lines give the time of a wait.
+`mixes` runs the choices for each half of a mix over the 80 mixes of the blocks. `rows` runs the whole mixes at 1, 2, 4, 8 and 16 rows and prints the rise over one row, with the scales computed by every group (`each`) or once (`once`, and `shared` with the choices of `each`), or by a dispatch before that leaves the scales (`given`) or normed streams (`before`). `splits` compares sizes of the first half, with the streams of an output in one, two or four groups. `chain` runs the dense part of the 40 blocks as [the journal entry](../../../../.agents/investigations/qwen4-32.md) cuts it. It first prints how far the last row of each cut is from that of `fused`. A large difference means that a cut computes something else. The last lines give the time of a wait. `place` looks for why the mixes take longer in a pass than alone: it times them in commands of their own, after a dispatch that rewrites the streams, and as the chain less the same chain without them.
 
 ## Time the expert step
 
@@ -140,6 +150,62 @@ cargo run --release --locked --example head_time -- MODEL-00001-of-00002.gguf > 
 
 With the word `screen` at the end, the program times the product with every choice of the matrix units at 4, 8 and 16 rows. `after` runs it behind the read of the same command, as in a pass, and `alone` in a command of its own.
 
+## Run the plain step
+
+[The engine tests](tests/engine.rs) write [a small model](tests/fixtures/small.rs) with four blocks of the real shapes and made weights. On Apple silicon they compare each captured row, the row of the head and the scores with the scalar reference, and every form of a step with the first one, bit by bit. A step whose pass was lost and ran again has to give the same bits too.
+
+[The program](examples/plain_step/main.rs) runs the real model by plain steps. Run the stage checks of every kernel before it, because a wrong result here does not name its kernel. Stop Splash and `lwied` first.
+
+```sh
+cargo run --release --locked --example plain_step -- MODEL-00001-of-00002.gguf score sequences.txt NEW-FOLDER --prompts 49,38,42,43 --against REFERENCE-FOLDER
+cargo run --release --locked --example plain_step -- MODEL-00001-of-00002.gguf generate prompts.txt 200 --seed 1
+cargo run --release --locked --example plain_step -- MODEL-00001-of-00002.gguf time sequences.txt > step.tsv
+cargo run --release --locked --example plain_step -- MODEL-00001-of-00002.gguf waits sequences.txt > waits.tsv
+```
+
+`score` writes a folder for [the fidelity protocol](../../../../benchmarks/qwen4-fidelity.md). The prompts are those of `texts.json`. With `--against` it compares the captured rows and the row of the head with the folder that [the reference](REFERENCE.md#records) wrote for the same sequences with `--key-values int8`. It prints the median and the largest error of each text, the token of the largest, and the first token above 5%. An error that jumps from one block to the next marks a wrong kernel. Without `--seed`, `generate` takes the best token each time.
+
+With `--rows 8`, `score` reads each text in chains of 8 tokens a pass, for the gate of [the verify pass](../verify-pass.md). `fidelity.py compare --base` compares two sizes. `--registers` names stages to compute without the matrix units and in one way for every number of rows: `experts`, `products`, `mixes`, `attention`, `ngram`, `head`, or `all`. A stage in registers at 8 rows and at 1 row leaves only the other stages to differ.
+
+With `--passes` and `--choices`, `score` replays the passes that a generation recorded. The kept rows have the tokens of the text. The refused ones have the likeliest tokens of the reference that the text does not have at their place. `fidelity.py choices` writes those. Each line of the file of passes is a reply in JSON:
+
+```json
+{"prompt": 0, "passes": [{"parents": [-1, 0, 0, 1], "kept": [0, 1]}]}
+```
+
+`parents` names for each row the one that it follows, with -1 for the first, and `kept` is the path that stays. The replies to prompt 0 serve text 0, in order. After the last pass comes the first again, and the replay starts at the last token of the prompt. The program prints how many positions passes of each size scored.
+
+`time` reads a text up to `--from` and times the `--steps` tokens after it. In the case `text` the text of `--line` goes on, a code text, and `other` does the same with that of `--other`, a prose text. In `repeated` the last four tokens come again and again, so their experts are in memory. The arms take turns from step to step, and a round reads the text once for each arm, so every arm runs every token. The arms whose names hold `state` take turns from reading to reading, because a session keeps that setting. Each line has the medians of a round in milliseconds.
+
+| Column | Content |
+| --- | --- |
+| `total` | From the call to the result |
+| `device` | From the start of the first command to the end of the last |
+| `empty` | The part of `device` without a command |
+| `encode` | Until the last command was committed |
+| `fetch` | The read of the n-gram rows |
+| `reads`, `waits` | Mean experts read in a step, and mean blocks that waited for one |
+| `total mean` | The mean of `total` |
+| `less total`, `less device` | How much shorter than the first arm of its group, as the median over the tokens of the difference for the same token |
+
+`one` and `again` are the same form, the whole step in one command, so their difference is the noise. `early` is the default form. Judge `early` by `total`, because it moves the wait for the n-gram rows, which `device` does not hold. A line that begins with `#` gives the dispatches of a step, or the time of a part when each runs in a command of its own. The parts add up to more than a step.
+
+`waits` shows what the barriers cost. After each step of the case `repeated` that missed no expert it runs the dispatches of that step again, with the experts that the step chose. `whole` has every barrier, and `whole-free` has none, so its outputs are wrong and only its time counts. The difference is the time in which cores wait for the end of a dispatch. `without-passes` leaves out the products of the experts, and `passes` runs only them. So `whole` less `without-passes` is what they take inside a step, to set beside `passes`. Compare `whole` with the step itself in the first line: they should agree.
+
+## Time the verify pass
+
+[The tests](tests/verify.rs) compare every row of chains and trees with the scalar reference, on the same small model. They also compare the passes after the commit. Engines that lack one mixer, router, shared expert or mix have to fail that comparison. [The program](examples/verify_pass/main.rs) times passes on the real model. Stop Splash and `lwied` first.
+
+```sh
+cargo run --release --locked --example verify_pass -- MODEL-00001-of-00002.gguf rows sequences.txt > rows.tsv
+cargo run --release --locked --example verify_pass -- MODEL-00001-of-00002.gguf forms sequences.txt > forms.tsv
+cargo run --release --locked --example verify_pass -- MODEL-00001-of-00002.gguf parts sequences.txt > parts.tsv
+```
+
+`rows` times 1 to 16 rows upward and then downward, first in trees and then with copies of one token, and fits a line to the medians. A tree keeps three tokens of the text. Its other rows are tokens that the model finds likely and the text does not have, so they bring the experts of refused guesses. `forms` times the ways to run a pass at five sizes, in two rounds of mirrored order. `parts` gives each part of a pass commands of its own, at nine sizes. The parts add up to more than a pass, but they show which one grows from a size to the next.
+
+The times are medians in milliseconds with the columns of the plain step. The commit runs between two passes. `commit` is the time that the host waits for it as a command of its own, and no other figure includes it. `experts` is the mean of the different experts of a block, `missing` those read from the SSD in a pass, and `n-gram reads` the reads of its fetch.
+
 ## Check the draft
 
 [The tests](tests/draft.rs) of the reader, the rounding and the sizes run on every machine. [Those of the run](tests/draft_run.rs) need an Apple M5 Pro and pass over any other device, except the one that compiles the kernels. They use one layer with random weights. One run is compared, with the exact window, with [what dflash.py gives](tests/fixtures/draft/generate.py), and the others with each other and with the host. The real draft is the check that decides:
@@ -159,5 +225,7 @@ cargo run --release --locked --example draft -- time MODEL-00001-of-00002.gguf D
 ```sh
 cargo run --release --locked --example hold_memory -- MODEL-00001-of-00002.gguf --context 131072 --seconds 600
 ```
+
+Its options choose how the store is filled and what the file cache holds before. `--engine 0` writes the slots from the processor, the way that makes swap grow. [The trial](examples/hold_memory/trial.sh) runs the arms of [QWEN4-30](../../../../.agents/investigations/qwen4-30.md).
 
 It takes almost all the memory of the machine. Stop Splash and `lwied` first.

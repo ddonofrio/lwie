@@ -3,12 +3,6 @@ using namespace metal;
 
 // What the chains with more dispatches run on their own, and the stand-in for the
 // steps that other tickets build. ../../src/stream_mix.metal states the formulas.
-//
-//   ADDS  1 the norm first adds the output of the block before into the streams
-
-#ifndef ADDS
-#define ADDS 0
-#endif
 
 constant constexpr uint WIDTH = 2048, RANK = 256, STREAMS = 4, THREADS = 256, INJECT = 260;
 constant constexpr float EPSILON = 1e-6f;
@@ -16,28 +10,22 @@ constant constexpr float EPSILON = 1e-6f;
 inline float sigmoid(float x) { return 1.0f / (1.0f + exp(-x)); }
 
 // A group for each stream of each row.
-kernel void part_norm(device float *streams [[buffer(0)]],
+kernel void part_norm(device const float *streams [[buffer(0)]],
                       device const float *norm [[buffer(1)]],
                       device float *normed [[buffer(2)]],
-                      device const float *branch [[buffer(3)]],
-                      device const float *weights [[buffer(4)]],
                       uint group [[threadgroup_position_in_grid]],
                       uint simd [[simdgroup_index_in_threadgroup]],
                       uint lane [[thread_index_in_simdgroup]]) {
     threadgroup float sums[THREADS / 32];
     constexpr uint HELD = WIDTH / 4 / THREADS;
-    const uint row = group / STREAMS, stream = group % STREAMS, thread_index = simd * 32 + lane;
-    device float4 *from = (device float4 *)(streams + group * WIDTH);
+    const uint stream = group % STREAMS, thread_index = simd * 32 + lane;
+    device const float4 *from = (device const float4 *)(streams + group * WIDTH);
     float4 values[HELD];
     float sum = 0.0f;
 #pragma unroll
     for (uint i = 0; i < HELD; ++i) {
         const uint at = thread_index + i * THREADS;
         values[i] = from[at];
-#if ADDS
-        values[i] += ((device const float4 *)(branch + row * WIDTH))[at] * weights[row * STREAMS + stream];
-        from[at] = values[i];
-#endif
         sum += dot(values[i], values[i]);
     }
     sum = simd_sum(sum);

@@ -12,6 +12,7 @@ pub mod dense_product;
 pub mod draft;
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 pub mod embedding;
+pub mod engine;
 pub mod expert;
 pub mod expert_step;
 pub mod expert_store;

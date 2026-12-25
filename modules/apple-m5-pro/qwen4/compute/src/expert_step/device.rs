@@ -65,6 +65,9 @@ pub struct Options {
     /// Whether the choice of the experts and the sum run inside the dispatches
     /// before them.
     pub joined: bool,
+    /// Leaves out the matrix units and takes the same kernels for passes of every
+    /// size, which then have the same bits.
+    pub registers: bool,
     /// Blocks that keep their routes apart. More than one serves measurements only.
     pub scratches: usize,
     /// A block whose kernels never look for a missing expert, so that the pass is
@@ -89,7 +92,7 @@ impl Options {
 impl Default for Options {
     fn default() -> Self {
         Self {
-            mechanism: None, joined: true, scratches: 1, loses_at: None, guesses: Guesses::Off, conversion: Conversion::First,
+            mechanism: None, joined: true, registers: false, scratches: 1, loses_at: None, guesses: Guesses::Off, conversion: Conversion::First,
             chaining: Chaining::Resident, one_buffer: None,
         }
     }
@@ -233,6 +236,8 @@ impl Scratch {
 #[derive(Clone, Copy)]
 struct At<'a> {
     block: usize,
+    /// Where its route and its rows go.
+    scratch: usize,
     /// How often its kernels look for a missing expert.
     polls: u32,
     ticket: u32,
@@ -287,7 +292,7 @@ pub struct ExpertStep {
 /// `chained` gives the library of the chained kernels, for any number of rows.
 fn compile(device: &Device, system: bool, options: &Options, rows: usize, chained: bool) -> io::Result<Library> {
     // Other chips lack the matrix units, and registers then do every product.
-    let units = device.name() == HARDWARE;
+    let units = device.name() == HARDWARE && !options.registers;
     // The arithmetic of the chained kernels, whichever way a block takes.
     let alike = chained || options.rounds_alike();
     let macros = [
@@ -309,6 +314,7 @@ fn compile(device: &Device, system: bool, options: &Options, rows: usize, chaine
         ("STAGED", alike.into()),
         ("ROW_ONCE", alike.into()),
         ("MATRIX_FROM", if units { 3 } else { 9 }),
+        ("ONE_FORM", options.registers.into()),
         ("NIBBLE_FROM", if alike { 0 } else if !units { 9 } else if rows == 1 { 2 } else { 1 }),
     ];
     device.library(&format!("{SLOTS_SOURCE}{PASS_SOURCE}{SOURCE}"), &macros)
@@ -320,7 +326,7 @@ impl Kernels {
         let (libraries, chained) = std::thread::scope(|scope| {
             let chained = (options.chaining != Chaining::Never)
                 .then(|| scope.spawn(move || compile(device, system, options, MOST_ROWS, true)));
-            let libraries = CLASSES.map(|rows| scope.spawn(move || compile(device, system, options, rows, false)))
+            let libraries = CLASSES.map(|rows| scope.spawn(move || compile(device, system, options, if options.registers { MOST_ROWS } else { rows }, false)))
                 .into_iter().map(|one| one.join().expect("compilation does not panic")).collect::<io::Result<Vec<_>>>();
             io::Result::Ok((libraries?, chained.map(|one| one.join().expect("compilation does not panic")).transpose()?))
         })?;
@@ -459,7 +465,7 @@ impl ExpertStep {
     }
 
     fn encode_route(&self, command: &mut Command, store: &Slots, at: At<'_>) {
-        let scratch = self.scratch(at.block);
+        let scratch = self.scratch(at.scratch);
         let class = CLASSES.iter().position(|&class| class == row_class(at.rows)).expect("every class has a kernel");
         let table = store.table().part(at.block * EXPERTS * 4, EXPERTS * 4).expect("the table has every block");
         let constants = at.constants(Tiles::All);
@@ -480,7 +486,7 @@ impl ExpertStep {
     }
 
     fn encode_products(&self, command: &mut Command, store: &Slots, at: At<'_>, tiles: Tiles) {
-        let scratch = self.scratch(at.block);
+        let scratch = self.scratch(at.scratch);
         let passes = &self.kernels.passes[usize::from(at.rows > 1)];
         let constants = at.constants(tiles);
         let step = scratch.step.whole();
@@ -531,7 +537,7 @@ impl ExpertStep {
     /// The sum when it is a dispatch of its own.
     fn encode_sum(&self, command: &mut Command, at: At<'_>) {
         let Some((_, sum)) = &self.kernels.apart else { return };
-        let scratch = self.scratch(at.block);
+        let scratch = self.scratch(at.scratch);
         let (outputs, step) = (scratch.outputs.whole(), scratch.step.whole());
         command.barrier();
         // The kernel has no use for the first three places.
@@ -563,7 +569,7 @@ impl ExpertStep {
         chain.steps.push((block, ticket));
         // After a host step the expert is there, so only a kernel that waits can lose it.
         let loses = chain.mechanism == Mechanism::Spin && self.loses_at == Some(block);
-        let at = At { block, polls: if loses { 0 } else { POLLS }, ticket, rows, matrices, operands };
+        let at = At { block, scratch: block, polls: if loses { 0 } else { POLLS }, ticket, rows, matrices, operands };
         self.encode_route(&mut chain.command, store, at);
         if chain.mechanism == Mechanism::Spin {
             chain.command.barrier();
@@ -590,9 +596,23 @@ impl ExpertStep {
     /// The passes of a block whose route is still there from an earlier chain and
     /// missed nothing. For measurements.
     pub fn encode_again(&self, chain: &mut Chain, store: &Slots, block: usize, matrices: &Matrices, operands: Operands<'_>) {
-        let at = At { block, polls: POLLS, ticket: 0, rows: chain.pass.rows, matrices, operands };
+        let at = At { block, scratch: block, polls: POLLS, ticket: 0, rows: chain.pass.rows, matrices, operands };
         self.encode_products(&mut chain.command, store, at, Tiles::All);
         self.encode_sum(&mut chain.command, at);
+    }
+
+    /// The route of a block over whatever `operands` hold. It goes to `scratch`, so
+    /// that `encode_again` still finds the one of the earlier chain. For measurements.
+    pub fn encode_route_again(
+        &self, chain: &mut Chain, store: &Slots, block: usize, scratch: usize, matrices: &Matrices, operands: Operands<'_>,
+    ) {
+        let at = At { block, scratch, polls: POLLS, ticket: 0, rows: chain.pass.rows, matrices, operands };
+        self.encode_route(&mut chain.command, store, at);
+    }
+
+    /// Blocks that keep their routes apart.
+    pub fn scratches(&self) -> usize {
+        self.scratches.len()
     }
 
     fn load(pass: Pass, block: usize, record: &Record) -> Load {
@@ -792,6 +812,18 @@ impl ExpertStep {
         let step = self.scratch(block).step.whole();
         // SAFETY: the caller's promise.
         unsafe { (step.read(Step::CHOSEN / 4, rows * USED), step.read(Step::WEIGHTS / 4, rows * PLACES)) }
+    }
+
+    /// The router's scores of every expert for each row of such a block, which the
+    /// choice of `routes` comes from.
+    ///
+    /// # Safety
+    /// As for `routes`.
+    pub unsafe fn scores(&self, block: usize, rows: usize) -> Vec<f32> {
+        // The score of the shared expert's gate follows those of a row.
+        // SAFETY: the caller's promise.
+        let all: Vec<f32> = unsafe { self.scratch(block).scores.whole().read(0, rows * (EXPERTS + 1)) };
+        all.chunks(EXPERTS + 1).flat_map(|row| &row[..EXPERTS]).copied().collect()
     }
 
     /// What the last route of a block guessed for each row. `next` says whether
