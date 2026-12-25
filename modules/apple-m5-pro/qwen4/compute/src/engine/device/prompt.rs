@@ -767,7 +767,13 @@ impl Engine {
         let rows = spans.iter().map(|span| span.rows.len()).max().unwrap_or(0).next_multiple_of(64);
         let slots = self.store.slots();
         let window = self.window_bytes(options, end);
-        self.kernels.choice.set_scoring(Some(if options.forms.has(Forms::NEAR_BLOCKS) { Scoring::Near } else { Scoring::Exact }));
+        self.kernels.choice.set_scoring(Some(if options.forms.has(Forms::ROUNDED_BLOCKS) {
+            Scoring::Rounded
+        } else if options.forms.has(Forms::NEAR_BLOCKS) {
+            Scoring::Near
+        } else {
+            Scoring::Exact
+        }));
         let borrowed = match options.borrow {
             // SAFETY: no command of this engine is running.
             true => unsafe { self.borrow(self.needed(options, rows, count, tokens.len(), end)) },

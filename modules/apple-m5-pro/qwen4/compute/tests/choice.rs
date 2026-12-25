@@ -126,6 +126,11 @@ fn agrees_over(tokens: u32, count: usize, scoring: Option<Scoring>, macros: &[(&
     run(&mut choice, &cache, seen, &raw);
     let mut cut = 0;
     for (row, raw) in raw.as_chunks::<INDEX_QUERY_WIDTH>().0[..count].iter().enumerate() {
+        if scoring == Some(Scoring::Rounded) {
+            // Only prompts take it.
+            cut += 1;
+            break;
+        }
         // The blocks that the path completes. The raw keys before the pass are zeros.
         let mut seen_keys = keys.clone();
         for depth in (0..rows.path(row).len()).filter(|depth| (tokens as usize + depth) % 4 == 3) {
@@ -166,7 +171,17 @@ fn agrees_over(tokens: u32, count: usize, scoring: Option<Scoring>, macros: &[(&
         let queries = queries_at(raw, first + row);
         let scores: Vec<_> = keys[..(first + row + 1) / 4].iter().map(|key| score(&queries, key)).collect();
         // SAFETY: every command has ended.
-        assert_eq!(unsafe { choice.list(seen, row) }, best(&scores), "prompt row {row} after {first} tokens");
+        let (list, found) = unsafe { (choice.list(seen, row), choice.scored(row, scores.len())) };
+        let expected = best(&scores);
+        if scoring == Some(Scoring::Rounded) {
+            // Its own scores decide, and only blocks near the last place change.
+            assert_eq!(list, best(&found), "prompt row {row} after {first} tokens");
+            let chosen = |list: &[u16]| list[..list.len() - 1].iter().map(|&block| scores[usize::from(block)]).collect::<Vec<_>>();
+            let last = chosen(&expected).into_iter().fold(f32::INFINITY, f32::min);
+            assert!(chosen(&list).iter().all(|&score| score >= last * 0.99), "prompt row {row} after {first} tokens");
+        } else {
+            assert_eq!(list, expected, "prompt row {row} after {first} tokens");
+        }
     }
 }
 
@@ -185,6 +200,9 @@ fn the_chosen_blocks_equal_the_scalar_choice() {
 fn the_matrix_units_leave_the_scalar_choice() {
     for (tokens, count, macros) in [(2064, 12, &[][..]), (4095, 1, &[]), (9994, 12, &[]), (9994, 5, &[("NEAR_ROWS", 4)]), (33_001, 12, &[])] {
         agrees_over(tokens, count, Some(Scoring::Near), macros);
+    }
+    for tokens in [2064, 9994, 33_001] {
+        agrees_over(tokens, 12, Some(Scoring::Rounded), &[]);
     }
     // Near scores for the pass, and then exact ones for the prompt.
     agrees_over(33_001, 12, None, &[]);

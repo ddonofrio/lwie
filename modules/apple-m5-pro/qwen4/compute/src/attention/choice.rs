@@ -78,7 +78,7 @@ impl Seen<'_> {
     }
 }
 
-/// How the blocks are scored. Both ways choose the same ones.
+/// How the blocks are scored. The first two ways choose the same ones.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Scoring {
     /// Every score is exact.
@@ -86,6 +86,9 @@ pub enum Scoring {
     /// Near scores in the matrix units, and exact ones for the blocks that they
     /// leave open. Only where the GPU has the matrix units.
     Near,
+    /// The near scores alone, as Splash chooses. Queries in BF16 can swap blocks whose
+    /// scores are nearly equal.
+    Rounded,
 }
 
 /// The kernels of `Scoring::Near` and what they pass on.
@@ -203,7 +206,7 @@ impl Choice {
 
     /// As `always`, from the next `prepare` on. `None` leaves it to each pass.
     pub fn set_scoring(&mut self, scoring: Option<Scoring>) {
-        assert!(scoring != Some(Scoring::Near) || self.near.is_some(), "This GPU has no matrix units");
+        assert!(matches!(scoring, None | Some(Scoring::Exact)) || self.near.is_some(), "This GPU has no matrix units");
         self.scoring = scoring;
     }
 
@@ -239,7 +242,7 @@ impl Choice {
         // The rows of a later pass can take the other way, so all passes have the memory.
         let needed = match self.scoring {
             None => matches!(seen, Seen::Pass(_)),
-            Some(scoring) => scoring == Scoring::Near,
+            Some(scoring) => scoring != Scoring::Exact,
         };
         if let (true, Some(near)) = (needed, &mut self.near) {
             let sizes = NearMemory::sizes(most, rows, stride);
@@ -257,7 +260,7 @@ impl Choice {
     pub fn prompt_bytes(&self, longest: usize) -> usize {
         let places = Self::places(longest);
         let rows = Self::rows_in(PROMPT_SCORES, places);
-        let near = if self.scoring == Some(Scoring::Near) { NearMemory::sizes(PROMPT_ROWS[1], rows, places).iter().sum() } else { 0 };
+        let near = if matches!(self.scoring, Some(Scoring::Near | Scoring::Rounded)) { NearMemory::sizes(PROMPT_ROWS[1], rows, places).iter().sum() } else { 0 };
         rows * places * FLOAT + near
     }
 
@@ -353,7 +356,7 @@ impl Choice {
     pub(crate) fn select_into(&self, command: &mut Command, cache: &Cache, block: usize, seen: Seen<'_>, lists: &View) {
         let (scores, constants) = (self.scores().whole(), self.constants(block, seen, [seen.count(), 0, 0]));
         assert!(lists.length() >= seen.count() * LIST * size_of::<u16>());
-        if let Some((near, memory)) = self.near(seen) {
+        if let (Scoring::Near, Some((near, memory))) = (self.scoring_of(seen), self.near(seen)) {
             let [exact, _, bounds, sizes, peaks] = memory.all().map(Buffer::whole);
             command.dispatch(
                 &near.settle, &[&exact, &bounds, &sizes, &peaks, &cache.addresses.whole(), &scores, lists], &constants, seen.count(),
@@ -365,7 +368,7 @@ impl Choice {
 
     /// The near way and its memory, if it scores these rows.
     fn near(&self, seen: Seen<'_>) -> Option<(&Near, &NearMemory)> {
-        let near = self.near.as_ref().filter(|_| self.scoring_of(seen) == Scoring::Near)?;
+        let near = self.near.as_ref().filter(|_| self.scoring_of(seen) != Scoring::Exact)?;
         Some((near, near.memory.as_ref().expect("`prepare` makes room for the near scores")))
     }
 
