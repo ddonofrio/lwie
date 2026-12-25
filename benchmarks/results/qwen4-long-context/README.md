@@ -102,7 +102,7 @@ The smallest lower end of a margin is +0.14 points on first choices and +0.52 on
 **Not run yet. This rule is committed before the run.** It judges `state_joined` (issue #172), the recurrent state in two kernels, and `rounded_blocks` (issue #91), which chooses the blocks of a long prompt by near scores alone, as Splash does.
 
 - **Texts.** The twelve of the longer run at 32,000 tokens, and the four of the first run at 8,000. Splash reads them again. Its agreement with itself is taken from those runs if its dumps are the same to the bit.
-- **Arms.** The default forms, each new form alone, and both together, on one engine. Each arm gives replies and prompt rows. If the times of `rounded_blocks` do not pay, only the default forms and `state_joined` run.
+- **Arms.** The default forms, each new form alone, and both together, on one engine. Each arm gives replies and prompt rows. **`rounded_blocks` was taken out before the run**, because a form that keeps the exact choice may replace it. So the first run has the default forms and `state_joined`, points 2 and 3 use that one pair, and point 4 has nothing to judge.
 - **The effect of a form** is its mean over replies and prompt rows, with the other form off and on. If the rounding of the arms is independent, the interval gets narrower than that of one pair, which left `state_rounded` open.
 - **Intervals** as in the longer run: 10,000 draws with seed 1, of the texts and then of runs of 64 positions. Only whole batches count.
 
