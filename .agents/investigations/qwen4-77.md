@@ -24,15 +24,40 @@
 
 ## Evidence
 
-- Code: [router.metal](../../modules/apple-m5-pro/qwen4/compute/src/prompt/router.metal), `lwie_prompt_sort_spread` in [experts.metal](../../modules/apple-m5-pro/qwen4/compute/src/prompt/experts.metal), and [the switches](../../modules/apple-m5-pro/qwen4/compute/src/prompt/forms.rs) `sort`, `router`, `router_apart`, `router_blocks` and `lists`
-- In the emulation of the device, against sums in f64 over made weights with one large channel, as a part of the sum of sizes. The present kernel has a mean error of 8e-9, `router_blocks` 3.3e-8, `router` 2.1e-8 and `router_apart` 1.3e-8. All are under the rounding of one FP32 sum, 6e-8
+**On the Mac mini**, commit `27aae5c5`, 2026-12-25, 10:51 to 10:58. Time to the first token in ms, all arms in one process, visits in mirrored order:
+
+| Arm | 4,000 tokens, 4 visits | 32,000 tokens, 2 visits |
+| --- | ---: | ---: |
+| `best`, all forms off then | 2,694.5 | 23,267.8 |
+| `again`, the same | 2,692.9 | - |
+| `+sort` | 2,622.3 | - |
+| `+router` | 2,626.4 | - |
+| `+router_apart` | 2,639.0 | - |
+| `+lists` | 2,693.9 | - |
+| `+sort+router` | 2,553.4 | - |
+| `+sort+router+lists` | 2,554.9 | 22,028.3 |
+
+| Stage at 4,000 tokens, ms | Before | With the form |
+| --- | ---: | ---: |
+| Sort, `sort` | 98.2 | 2.4 |
+| Router, `router` | 148.4 | 94.0 |
+| Router, `router_apart` | 148.4 | 96.8 |
+
+- Two forms went out of the code after this run, and commit `27aae5c5` has them. `lists` wrote the lists of tiles of all chunks before the passes: level. `router_apart` read 32 rows at a time and summed the small parts of the products in sums of their own: slower than `router`
+- In 4,992 rows of the real prompt no row has other experts than sums in f64, with the present kernel, with `router` and with `router_apart`
+- The fidelity gate passes with `sort`, `router` and `lists`: 95.65% of the first choices and 96.12% of the odds, and 95.68% and 96.16% without them. The marks are 94.51% and 95.07%
+- Peak footprint 19.0 GB. Swap went from 1,093 to 1,097 MB
+- `router_blocks` did not compile on Metal, whose SIMD group matrices have no sum. The emulation had accepted it. That stopped two device tests before they reached `router`
+- Code: [router.metal](../../modules/apple-m5-pro/qwen4/compute/src/prompt/router.metal), `lwie_prompt_sort_spread` in [experts.metal](../../modules/apple-m5-pro/qwen4/compute/src/prompt/experts.metal), and [the switches](../../modules/apple-m5-pro/qwen4/compute/src/prompt/forms.rs) `sort`, `router`, `router_staged` and `router_blocks`
+- In the emulation of the device, against sums in f64 over made weights with one large channel, as a part of the sum of sizes. The present kernel has a mean error of 8e-9, `router_blocks` 3.3e-8, `router` 2.1e-8, `router_staged` 1.6e-8 and `router_apart` 1.3e-8. All are under the rounding of one FP32 sum, 6e-8
 - On the small model in that emulation, 256 of 256 rows choose the experts of sums in f64 with every form
-- **Missing.** Every time and every check on the Mac mini.
+- **Missing.** On the Mac mini, the times and checks of `router_staged` and `router_blocks`, and the unit tests of all the routers.
 
 ## History
 
 - 2026-12-25 · Opened before the first run, with the kernels proved in the emulation.
+- 2026-12-25 · First run. `sort` and `router` win at both lengths and join `Forms::BEST`. The sort did as predicted. The router took 94 ms, not 25 to 50.
 
 ## Next step
 
-Time the forms on the Mac mini at 4,000 and 32,000 tokens, count the rows with other experts on the real prompt, and run the fidelity gate with the winner.
+Time `router_staged` against `router`. It is written for the 94 ms that remain: `router` holds both operands in the registers of a SIMD group, which moves each value several times for 16 rows. The new form splits the rows once for all weights, the units read them from the buffer, 64 rows a product, and the weights wait in threadgroup memory. It stays only if the whole prompt gains.

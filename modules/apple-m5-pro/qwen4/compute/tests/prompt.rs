@@ -8,7 +8,7 @@ mod small;
 use lwie_qwen4_metal::check::{difference, Report};
 use lwie_qwen4_metal::engine::{Engine, Form, Session, Settings};
 use lwie_qwen4_metal::metal::{Device, HARDWARE};
-use lwie_qwen4_metal::prompt::{product, Cut, ExpertForm, Forms, Options};
+use lwie_qwen4_metal::prompt::{product, Cut, ExpertForm, Forms, Mixes, Options, Tile};
 use lwie_qwen4_metal::reference::{KeyValues, Reference, Run, Stage};
 use small::{engine, Small, CAPTURES, SLOTS, VOCABULARY};
 use std::fs::OpenOptions;
@@ -25,7 +25,7 @@ const MARGIN: f32 = 0.02;
 /// Chunks of 64 rows in groups of two, so a prompt has three and two groups.
 const OPTIONS: Options =
     Options { width: 64, group: 2, products: product::Form::Sets(4), rooms: 2, ahead_from: 100, borrow: false, window: 100, prime: 0, hand_over: true, experts: ExpertForm::COPIED, apart: false,
-        forms: Forms::BEST, checks: false };
+        forms: Forms::BEST, checks: false, mixes: Mixes::DEFAULT };
 
 fn text() -> Vec<u32> {
     // Some n-grams come twice.
@@ -168,6 +168,22 @@ fn a_prompt_leaves_what_plain_steps_leave() {
         ("one chunk, read by routes", 0, Options { width: 192, ahead_from: 1000, products: product::Form::Sets(2), apart: true, experts: ROUNDED, ..OPTIONS }),
         ("staged products", 3, Options { products: product::Form::Staged(product::Staged::new(48)), ..OPTIONS }),
         ("staged products over shared weights", 0, Options { products: product::Form::Staged(product::Staged { share: true, ..product::Staged::new(32) }), ..OPTIONS }),
+        ("joined mixes", 3, Options { width: 192, forms: Forms::MIXES, ..OPTIONS }),
+        ("joined mixes, no operand kept, uneven tiles", 0, Options {
+            width: 192, forms: Forms::MIXES | Forms::MIX_NORMED | Forms::MIX_ALONE,
+            mixes: Mixes { down: Tile { sets: 3, simds: 3 }, up: Tile { sets: 4, simds: 2 }, hold: false, ..Mixes::DEFAULT }, ..OPTIONS
+        }),
+        ("streams stored once", 0, Options { width: 192, forms: Forms::MIXES | Forms::MIX_ONCE, ..OPTIONS }),
+        ("staged mixes", 0, Options {
+            width: 192, forms: Forms::MIXES, mixes: Mixes { staged: Some(product::Staged { step: 64, ..product::Staged::new(48) }), ..Mixes::DEFAULT }, ..OPTIONS
+        }),
+        ("staged mixes over shared weights, in slices", 1, Options {
+            width: 192, forms: Forms::MIXES | Forms::MIX_SLICES,
+            mixes: Mixes { slice: 64, staged: Some(product::Staged { share: true, ..product::Staged::new(32) }), ..Mixes::DEFAULT }, ..OPTIONS
+        }),
+        ("mixes in slices", 1, Options {
+            width: 192, forms: Forms::MIXES | Forms::MIX_ONCE | Forms::MIX_SLICES | Forms::MIX_ALONE, mixes: Mixes { slice: 64, ..Mixes::DEFAULT }, ..OPTIONS
+        }),
     ] {
         let mut session = own.session().unwrap();
         for &token in &text[..first] {
@@ -226,9 +242,10 @@ fn no_bit_depends_on_the_store_or_on_the_time_of_a_read() {
     let empty = forms.map(|(_, options)| rows(&mut own, options));
     assert_eq!(own.counters().read, 0);
     // These forms of the experts take their rows and sums in the same order.
+    let first = rows(&mut own, Options { forms: Forms::NONE, ..OPTIONS });
     for (forms, experts) in [(Forms::NONE, ExpertForm::PAIR), (Forms::GROUPED, ExpertForm::COPIED), (Forms::GROUPED, ExpertForm { sets: 8, ..ExpertForm::PAIR })] {
         let found = rows(&mut own, Options { forms, experts, ..OPTIONS });
-        assert!(found == empty[0], "{forms:?} and {experts:?} give other bits");
+        assert!(found == first, "{forms:?} and {experts:?} give other bits");
     }
     // The steps bring some of the experts into the store.
     for steps in [0, 3] {
@@ -247,8 +264,8 @@ fn no_bit_depends_on_the_store_or_on_the_time_of_a_read() {
     }
 }
 
-/// The other sort, the lists together, the other layouts of the recurrent state and the
-/// experts over a whole group change no bit. The other routers and the state in blocks of
+/// The other sort, the other layouts of the recurrent state and the
+/// experts over a whole group change no bit. The other experts and routers and the state in blocks of
 /// rows sum in another order, and stay within the limit of the pass.
 #[test]
 fn every_form_of_the_kernels_gives_the_same_rows() {
@@ -272,19 +289,49 @@ fn every_form_of_the_kernels_gives_the_same_rows() {
     };
     let first = rows(Forms::NONE);
     let bits = |rows: &[f32]| rows.iter().map(|value| value.to_bits()).collect::<Vec<_>>();
-    for forms in [
-        Forms::SORT, Forms::LISTS, Forms::STATE_SUMS, Forms::STATE_PAIRS,
-        Forms::EXPERTS | Forms::GROUPED | Forms::SORT | Forms::LISTS | Forms::STATE_SUMS,
-    ] {
+    for forms in [Forms::SORT, Forms::GROUPED, Forms::STATE_SUMS, Forms::STATE_PAIRS, Forms::GROUPED | Forms::SORT | Forms::STATE_SUMS] {
         assert!(bits(&rows(forms)) == bits(&first), "{forms:?}");
     }
     let mut report = Report::default();
-    for form in [Forms::ROUTER_BLOCKS, Forms::ROUTER, Forms::ROUTER_APART, Forms::STATE_BLOCKS] {
-        let found = rows(form | Forms::SORT | Forms::LISTS);
+    for form in [Forms::EXPERTS, Forms::ROUTER_BLOCKS, Forms::ROUTER, Forms::ROUTER_STAGED, Forms::STATE_BLOCKS] {
+        let found = rows(form | Forms::SORT);
         report.compare_rounded(format!("{form:?}"), LIMIT, &marked(&first, &clear), &marked(&found, &clear));
     }
     println!("{report}");
     assert!(report.passed(), "{report}");
+}
+
+/// Storing the streams once a block and going in slices only move work, so they
+/// change no bit.
+#[test]
+fn mixes_in_slices_change_no_bit() {
+    let device = Device::open().unwrap();
+    if device.name() != HARDWARE {
+        println!("{} has no matrix units, so no prompt pass", device.name());
+        return;
+    }
+    let text = text();
+    let small = Small::new(&text);
+    let mut own = engine(&device, &small, Settings::default());
+    let mut rows = |forms, mixes| {
+        let options = Options { width: 192, forms, mixes, ..OPTIONS };
+        let (mut session, mut found) = (own.session().unwrap(), Vec::new());
+        own.score_prompt(&mut session, &text[..PROMPT], &options, 0, &mut |_, hidden, _| found.extend(hidden.iter().map(|value| value.to_bits()))).unwrap();
+        found
+    };
+    // The first mix of a block gates the normed rows in every one of these.
+    let all = rows(Forms::MIXES, Mixes::DEFAULT);
+    for (name, forms, mixes) in [
+        ("stored once", Forms::MIX_ONCE, Mixes::DEFAULT),
+        ("in slices of 64", Forms::MIX_SLICES, Mixes { slice: 64, ..Mixes::DEFAULT }),
+        ("both, in slices of 32", Forms::MIX_ONCE | Forms::MIX_SLICES, Mixes { slice: 32, ..Mixes::DEFAULT }),
+        ("no operand kept", Forms::NONE, Mixes { hold: false, ..Mixes::DEFAULT }),
+        ("other tiles", Forms::NONE, Mixes { down: Tile { sets: 1, simds: 3 }, up: Tile { sets: 4, simds: 8 }, ..Mixes::DEFAULT }),
+    ] {
+        let found = rows(Forms::MIXES | forms, mixes);
+        let changed = all.iter().zip(&found).filter(|(one, other)| one != other).count();
+        assert_eq!((changed, found.len()), (0, all.len()), "{name}");
+    }
 }
 
 /// The experts of the last rows come from the rooms of the pass. The steps after the
@@ -370,23 +417,26 @@ fn rows_that_choose_their_blocks_are_those_of_the_reference() {
     }).unwrap();
     let (_, stored) = stored.unwrap();
 
-    let mut own = engine(&device, &small, Settings::default());
-    let mut session = own.session().unwrap();
-    let mut found = Vec::new();
-    let wide = Options { width: 512, ..OPTIONS };
-    own.score_prompt(&mut session, &text[..FIRST], &wide, FROM, &mut |_, hidden, _| found.extend_from_slice(hidden)).unwrap();
-    own.score_prompt(&mut session, &text[FIRST..TOKENS - 1], &OPTIONS, 0, &mut |_, hidden, _| found.extend_from_slice(hidden)).unwrap();
-    own.step(&mut session, text[TOKENS - 1]).unwrap();
-    found.extend(own.hidden());
-
-    for (name, rows) in [("rows that see every token", FROM..2051), ("rows that choose", 2051..TOKENS)] {
-        let part = &found[(rows.start - FROM) * WIDTH..(rows.end - FROM) * WIDTH];
-        astray(name, &run.hidden[rows.start * WIDTH..rows.end * WIDTH], part, &clear[rows]);
-    }
-    let kept = session.stored(0).unwrap();
-    astray("stored keys", &stored.keys, &kept.keys, &clear);
-    astray("stored values", &stored.values, &kept.values, &clear);
     // A block of tokens has a clear key if its four tokens are clear.
     let marks: Vec<_> = clear.as_chunks::<4>().0.iter().map(|four| four == &[true; 4]).collect();
-    astray("keys of the blocks", &stored.block_keys, &kept.block_keys, &marks);
+    for forms in [Forms::NONE, Forms::NEAR_BLOCKS | Forms::FOUR_LISTS] {
+        println!("{forms:?}");
+        let mut own = engine(&device, &small, Settings::default());
+        let mut session = own.session().unwrap();
+        let mut found = Vec::new();
+        let wide = Options { width: 512, forms, ..OPTIONS };
+        own.score_prompt(&mut session, &text[..FIRST], &wide, FROM, &mut |_, hidden, _| found.extend_from_slice(hidden)).unwrap();
+        own.score_prompt(&mut session, &text[FIRST..TOKENS - 1], &Options { forms, ..OPTIONS }, 0, &mut |_, hidden, _| found.extend_from_slice(hidden)).unwrap();
+        own.step(&mut session, text[TOKENS - 1]).unwrap();
+        found.extend(own.hidden());
+
+        for (name, rows) in [("rows that see every token", FROM..2051), ("rows that choose", 2051..TOKENS)] {
+            let part = &found[(rows.start - FROM) * WIDTH..(rows.end - FROM) * WIDTH];
+            astray(name, &run.hidden[rows.start * WIDTH..rows.end * WIDTH], part, &clear[rows]);
+        }
+        let kept = session.stored(0).unwrap();
+        astray("stored keys", &stored.keys, &kept.keys, &clear);
+        astray("stored values", &stored.values, &kept.values, &clear);
+        astray("keys of the blocks", &stored.block_keys, &kept.block_keys, &marks);
+    }
 }

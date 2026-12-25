@@ -1,57 +1,36 @@
-# QWEN4-78 · Can the routed experts of a prompt chunk run at the rate of the matrix units?
+# QWEN4-78 · Can the mixes of a Qwen4 prompt take half their time?
 
-**Status.** Open · **Stage.** Prototype · **Scope.** Qwen4-35B-A3B UD-IQ4_XS on Apple M5 Pro, chunks of 2,048 rows · **Opened.** 2026-12-25
+**Status.** Open · **Stage.** Prototype · **Scope.** Qwen4-35B-A3B UD-IQ4_XS on Apple M5 Pro, prompts of 4,000 and 32,000 tokens · **Opened.** 2026-12-25
 
 ## Reason
 
-[Issue #170](https://github.com/ddonofrio/lwie/issues/170). The routed experts are the largest stage of a prompt: 802 of 2,689 ms at 4,000 tokens, 529 for gate and up, 247 for down and 26 for the sum ([the breakdown](https://github.com/ddonofrio/lwie/issues/54#issuecomment-8062298417)). The device is busy 99.9% of the time, so only the kernels can shorten it.
+[Issue #175](https://github.com/ddonofrio/lwie/issues/175). The mixes took 379 ms of a prompt of 4,000 tokens ([QWEN4-43](qwen4-43.md)), against a target of about 180.
 
 ## Explanation
 
 | Field | Record |
 | --- | --- |
-| Observation | The two products run at about 10 million million operations a second. The products of the recurrent blocks reach 14 in the same prompt, and Splash's whole prompt implies 13 to 15 |
-| Mechanism | A group of the first product copies the rows of its tile into threadgroup memory for every 64 inputs. Its 256 threads meet at two barriers each time, 64 in all, and the matrix units idle meanwhile. Competing explanations: decoding the weights sets the time, and then larger tiles win; or tiles that are not full do, and then the rows of a whole group win |
-| Prediction | With the rows read in place, the first product takes at least 25% less time. Tiles of 32 rows are no slower than 64. The second product gains less, because it copies nothing |
-| Limit of the gain | At 17 million million operations a second both products take 0.48 s at 4,000 tokens, 0.3 s less than today. *Arithmetic of the design, not a measurement* |
-| Control | The present form, `copied`, in the same command order, and Splash's kernels over the same routes |
-| Inputs | Blocks 3 and 20 of the model, recorded routes of prompts, four chunks of 2,048 rows. Every expert in the store, and half of them in rooms |
-| Invariants | Forms with steps of 16 inputs and FP32 outputs give the bits of the control. The others stay within the limits of the prompt tests |
-| Falsifier | `pair` takes no less time than `copied` by more than the spread between the first and the last visits |
-| Measurement | Device time of a command with the sort, the tiles, both products and the sum of every chunk and block, and of each stage alone. Then the first token at 4,000 and 32,000 tokens, in mirrored order |
-| Decision | Open. The whole prompt decides, and a form that wins only at some sizes is on only there |
-
-The issue's stop rule closes this if the present form is within 5% of the faster of the peak and Splash.
-
-**Splash**, read at `4250b866`: tiles of at most 32 rows, one SIMD group for gate and one for up, rows loaded from where they lie, one barrier after the walk (`runtime/metal/kernels/common/moe_matrix_tile.h`, `runtime/metal/kernels/shared/moe_gguf.metal`). A group of the second product runs four sets of 64 outputs in turn. Its documents say that tiles of 64 rows took 1% to 11% longer (`docs/internals.md`).
-
-## Forms
-
-`ExpertForm` names them ([the code](../../modules/apple-m5-pro/qwen4/compute/src/prompt/form.rs)).
-
-| Part of the name | Change |
-| --- | --- |
-| `copied` | The present form: eight SIMD groups, and a copy of the rows |
-| `pair` | One SIMD group for gate and one for up, rows in place |
-| `both` | One SIMD group for both, which loads each row once |
-| `1` to `8` | Sets of 16 rows that share one decode |
-| `step32` | Products of 32 inputs in place of 16 |
-| `outN`, `turnsN` | SIMD groups, and turns, of a threadgroup of the second product |
-| `each` | Each lane decodes the scales of its four outputs of the second product. Otherwise a lane does it once for the four that use them |
-| `once` | The same for gate and up, where each lane decodes those of its four outputs otherwise |
-| `wide` | The longer decode of 4-bit codes |
-| `grouped` (a switch of the pass) | Tiles over the rows of all the chunks of a group, so fewer are not full and the kernels start once for the group |
-| `bf16` | Outputs in BF16, half the bytes to write and to add |
+| Observation | Of a prompt of 4,000 tokens, the norm of the mixes takes 97 ms, the gated sum of the streams 76, the large product down 106, the products up 100, and the low rows 2 |
+| Mechanism | A mix goes over its streams of 16,384 or 32,768 bytes a row several times: it stores them, norms them, reads them for the product and reads them again for the gated sum. Each trip is one of memory, and the kernels between them do few operations. Competing explanation: the time is that of the matrix units and of the decode, so fewer trips change little |
+| Prediction | The sum inside the products up, together with streams stored once a block, saves 100 ms or more of the 379 at 4,000 tokens. One decode for 64 rows in the product down saves up to 30 more. Both are estimates |
+| Control | `Forms::BEST` in the same program, before and after |
+| Inputs | The first tokens of one long text, each absent expert read as in a usual prompt |
+| Invariants | `mixonce`, `mixslices`, the tiles and the kept operand keep every bit of `mixes`. All stay within the limit of `tests/prompt.rs` |
+| Falsifier | The joined forms save less than two equal arms differ, or the time moves from the stage of the mixes into the next |
+| Measurement | `plain_step MODEL prompt` with `best`, `+mixes` and the arms `mixes-…`, by whole prompts. The `stages` arms show where the time went |
+| Arms | `mixes`: the products of a mix decode once for up to 64 rows, and the second gives the gated mean itself. `mixonce`: the streams are stored once a block, and the norms add what waits. `mixslices`: the norm of some rows runs beside the products of the rows before. `mixnormed`: the second mix gates the rounded rows. `mixalone`: a SIMD group norms one stream, without a barrier. Then other tiles and slices, and the product down over weights in threadgroup memory |
+| Decision | A form joins `Forms::BEST` if whole prompts of both lengths are faster with it. `mixnormed` rounds in one more place, so it also needs the fidelity gate |
 
 ## Evidence
 
-- Emulator on Linux, 150 rows and 14 experts in slots and in a room, tiles of 1 to 128 rows: every form with steps of 16 gives the bits of the present one, and the largest root mean square against scalar products is 2.1e-3, that of BF16 outputs ([the test](../../modules/apple-m5-pro/qwen4/compute/tests/prompt_experts.rs)).
-- **Missing.** Every measurement on the Mac mini.
+- [The kernels](../../modules/apple-m5-pro/qwen4/compute/src/prompt/mixes.metal) and [what each form does](../../modules/apple-m5-pro/qwen4/prompt-pass.md#the-mixes)
+- `mixes_in_slices_change_no_bit` and `a_prompt_leaves_what_plain_steps_leave` in [the tests](../../modules/apple-m5-pro/qwen4/compute/tests/prompt.rs), in a Linux emulator so far
 
 ## History
 
-- 2026-12-25 · Opened before the first run on the Mac. The kernels, their test and the timing program are written.
+- 2026-12-25 · Opened with the forms written and no time measured.
+- 2026-12-25 · Added the product down over weights in threadgroup memory. Alone on the Mac mini, 8 such matrices by 2,048 rows took 4.37 ms with it against 5.14 with registers. The product up did not gain (5.52 against 5.36), so it keeps the registers.
 
 ## Next step
 
-Time the forms with [`prompt_experts`](../../modules/apple-m5-pro/qwen4/compute/examples/prompt_experts/main.rs).
+Time the arms on the Mac mini.

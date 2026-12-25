@@ -42,9 +42,12 @@ impl ExpertForm {
     /// The first one, the control of the others.
     pub const COPIED: Self =
         Self { sets: 4, cut: Cut::Copied, out_simds: 8, out_turns: 1, step: 16, narrow: false, scales_once: false, in_scales_once: false, holds: 0, rounded: false };
-    /// Close to Splash's.
+    /// The first form that reads the rows from where they lie, with the bits of `COPIED`.
     pub const PAIR: Self =
         Self { sets: 2, cut: Cut::Pair, out_simds: 2, out_turns: 4, step: 16, narrow: true, scales_once: true, in_scales_once: false, holds: 0, rounded: false };
+
+    /// The fastest one on whole prompts.
+    pub const BEST: Self = Self { step: 32, in_scales_once: true, holds: 32, rounded: true, ..Self::PAIR };
 
     /// Why the form cannot run, if it cannot.
     pub fn problem(self) -> Option<&'static str> {
@@ -144,6 +147,7 @@ mod tests {
     fn a_name_gives_its_form() {
         let form = |name: &str| name.parse::<ExpertForm>();
         assert_eq!(form("copied"), Ok(ExpertForm::COPIED));
+        assert_eq!(form("pair-hold32-step32-once-bf16"), Ok(ExpertForm::BEST));
         assert_eq!(form("copied-2-bf16"), Ok(ExpertForm { sets: 2, rounded: true, ..ExpertForm::COPIED }));
         assert_eq!(
             form("both-4-out8-turns2-step32-wide-each"),

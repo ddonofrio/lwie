@@ -12,19 +12,45 @@ pub struct Forms(u32);
 impl Forms {
     /// None of them: the pass as its first measurement found it.
     pub const NONE: Self = Self(0);
-    /// The products of the routed experts take the rows from where they lie (`ExpertForm::PAIR`).
+    /// The products of the routed experts take the rows from where they lie (`ExpertForm::BEST`).
     pub const EXPERTS: Self = Self(1 << 5);
-    /// The routed experts run over the rows of a whole group and not of one chunk.
+    /// The routed experts run over the rows of a whole group and not of one chunk,
+    /// where a group has up to 8,192 rows.
     pub const GROUPED: Self = Self(1 << 6);
     /// Those that won on whole prompts.
-    pub const BEST: Self = Self::NONE;
+    pub const BEST: Self = Self(Self::SORT.0 | Self::ROUTER.0 | Self::EXPERTS.0 | Self::GROUPED.0);
+    /// A mix takes three dispatches: the small step after each product runs in its
+    /// kernel (`mixes.metal`). The next three forms need this one.
+    pub const MIXES: Self = Self(1 << 23);
+    /// A block stores its streams once, at the second mix. The first one only reads
+    /// them with the output of the block before.
+    pub const MIX_ONCE: Self = Self(1 << 24);
+    /// A chunk goes through a mix in slices, with the norm of one beside the products
+    /// of those before.
+    pub const MIX_SLICES: Self = Self(1 << 25);
+    /// The gates of the second mix, whose rows the router reads, multiply the normed
+    /// rows in BF16 as those of the first do, and not the streams in FP32.
+    pub const MIX_NORMED: Self = Self(1 << 26);
+    /// A SIMD group norms a whole stream of a row, so the threads of a group do not
+    /// wait for each other. Issue 173 has it for the other small kernels.
+    pub const MIX_ALONE: Self = Self(1 << 27);
     /// Every form with the name that `plain_step prompt --arms` takes. A name says
     /// what the form changes.
     pub const NAMES: &'static [(&'static str, Self)] = &[
         ("experts", Self::EXPERTS), ("grouped", Self::GROUPED),
-        ("sort", Self::SORT), ("router", Self::ROUTER), ("router_apart", Self::ROUTER_APART), ("router_blocks", Self::ROUTER_BLOCKS),
-        ("lists", Self::LISTS), ("state_sums", Self::STATE_SUMS), ("state_pairs", Self::STATE_PAIRS), ("state_blocks", Self::STATE_BLOCKS),
+        ("sort", Self::SORT), ("router", Self::ROUTER), ("router_staged", Self::ROUTER_STAGED), ("router_blocks", Self::ROUTER_BLOCKS),
+        ("state_sums", Self::STATE_SUMS), ("state_pairs", Self::STATE_PAIRS), ("state_blocks", Self::STATE_BLOCKS),
+        ("near_blocks", Self::NEAR_BLOCKS), ("pair_lists", Self::PAIR_LISTS), ("four_lists", Self::FOUR_LISTS),
+        ("mixes", Self::MIXES), ("mixonce", Self::MIX_ONCE), ("mixslices", Self::MIX_SLICES), ("mixnormed", Self::MIX_NORMED),
+        ("mixalone", Self::MIX_ALONE),
     ];
+
+    /// Scores the blocks of tokens in the matrix units first, where rows choose among them.
+    pub const NEAR_BLOCKS: Self = Self(1 << 10);
+    /// Two neighboring rows attend over one joined list of blocks.
+    pub const PAIR_LISTS: Self = Self(1 << 11);
+    /// Four of them do. It goes before `PAIR_LISTS`.
+    pub const FOUR_LISTS: Self = Self(1 << 12);
 
     /// Walks the recurrent state with a thread for each of the 16 sums of a row, so that
     /// it reads fewer keys. The bits are the same.
@@ -39,12 +65,11 @@ impl Forms {
     pub const SORT: Self = Self(1 << 18);
     /// Scores 64 rows by 32 experts at a time in the matrix units.
     pub const ROUTER: Self = Self(1 << 19);
-    /// The same for 32 rows, with the small parts of the products in sums of their own.
-    pub const ROUTER_APART: Self = Self(1 << 20);
+    /// The same with the weights in threadgroup memory and the rows in a buffer. It goes
+    /// before `ROUTER`.
+    pub const ROUTER_STAGED: Self = Self(1 << 20);
     /// Scores 64 rows by eight experts at a time with SIMD group matrices.
     pub const ROUTER_BLOCKS: Self = Self(1 << 21);
-    /// Lists the tiles of all the chunks of a part at once, not each before its passes.
-    pub const LISTS: Self = Self(1 << 22);
 
     /// Whether every form of `other` is in this set.
     pub const fn has(self, other: Self) -> bool {
@@ -54,6 +79,17 @@ impl Forms {
     /// The form with this name.
     pub fn named(name: &str) -> Option<Self> {
         Self::NAMES.iter().find(|(known, _)| *known == name).map(|&(_, form)| form)
+    }
+
+    /// Rows that attend over one joined list of blocks, or 0 if each reads its own list.
+    pub fn together(self) -> usize {
+        if self.has(Self::FOUR_LISTS) {
+            4
+        } else if self.has(Self::PAIR_LISTS) {
+            2
+        } else {
+            0
+        }
     }
 
     /// All the forms.
