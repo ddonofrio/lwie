@@ -21,6 +21,7 @@ mod trees;
 
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 mod bf16;
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 mod experts;
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 mod time;
