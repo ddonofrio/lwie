@@ -54,6 +54,10 @@ case "$1" in
     lwie "$2" old_attention "$REPLY" -attention_tiles-pair_lists
     lwie "$2" split_lists "$REPLY" +split_lists
     "$0" report "$2" ;;
+  # The same with the first kernels, to tell what the faster ones cost together.
+  first)
+    BASE=first lwie "$2" first "$REPLY"
+    "$0" report "$2" ;;
   # The rows of the prompt pass itself, which then also reads the scored part.
   chunks)
     lwie "$2" chunks --chunks

@@ -6,6 +6,7 @@ out = Path(sys.argv[1])
 spec = importlib.util.spec_from_file_location('s', sys.argv[2]); s = importlib.util.module_from_spec(spec); spec.loader.exec_module(s)
 read = lambda k, n: json.loads((out / f'scores-{k}' / f'{n}.json').read_text())
 names = ['splash', 'base', 'state_rounded', 'old_attention', 'split_lists']
+names += [n for n in ('first',) if all((out / f'scores-{k}' / f'{n}.json').exists() for k in ('8k', '32k'))]
 two = {n: {f'{k}/{t}': r for k in ('8k', '32k') for t, r in read(k, n).items()} for n in names}
 print('fields', list(next(iter(two['base'].values()))[0]))
 print('BOTH LENGTHS')
