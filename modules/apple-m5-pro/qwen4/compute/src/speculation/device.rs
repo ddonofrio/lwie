@@ -111,14 +111,19 @@ pub struct DFlash<'a> {
 }
 
 impl<'a> DFlash<'a> {
+    /// The form that wins at the temperature of a request (`../../../draft.md`).
+    pub fn new(draft: &'a mut Draft, temperature: f64) -> Self {
+        if temperature > 0.0 { Self::with_list(draft) } else { Self::with_ranges(draft) }
+    }
+
     /// Guesses from the ranges of Splash.
-    pub fn new(draft: &'a mut Draft) -> Self {
+    pub fn with_ranges(draft: &'a mut Draft) -> Self {
         Self { draft, followed: None, span: Vocabulary::Whole.into() }
     }
 
     /// Guesses from the most frequent tokens and those that the request suggests.
     pub fn with_list(draft: &'a mut Draft) -> Self {
-        Self { followed: Some(0), ..Self::new(draft) }
+        Self { followed: Some(0), ..Self::with_ranges(draft) }
     }
 
     /// What a run after `text` reads of the head.

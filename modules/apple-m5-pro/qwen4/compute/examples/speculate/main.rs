@@ -17,7 +17,8 @@
 //!                      the tree has, `p` for a profile of the cycles, `a` to copy before
 //!                      the text shows that it repeats, `e` to give the device its
 //!                      commands early, before their turn, `f` to choose the rows as `e`
-//!                      does without that, `l` to let the draft guess from a list.
+//!                      does without that, `l` to let the draft guess from a list and `k`
+//!                      from Splash's ranges, at every temperature.
 //!     --replays N      Cycles that a profile runs again, 128 by default.
 //!     --uses FILE      Fills the store by the uses of earlier replies.
 //!     --pauses LIST    Seconds of rest after the replies, with the first steps after each and the
