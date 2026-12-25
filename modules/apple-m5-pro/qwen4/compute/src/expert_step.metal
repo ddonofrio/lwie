@@ -63,6 +63,7 @@
 #define PACKED 1
 #endif
 // 1: less code runs for the choice of the experts and the lists after it. The results stay.
+// The host takes it for passes of up to 4 rows.
 #ifndef SHORT_ROUTE
 #define SHORT_ROUTE 0
 #endif

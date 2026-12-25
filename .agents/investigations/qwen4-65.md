@@ -80,7 +80,7 @@ The bits of `small` and of every `lean` form are the usual ones, in 16 of 16 pas
 
 ### Shorter code for the experts
 
-The branches of the usual kernels unroll their loops and hold both halves of a turn. Three forms run less code for the same work, and all are off in the usual pass.
+The branches of the usual kernels unroll their loops and hold both halves of a turn. Three forms run less code for the same work. The third is on for passes of 1 to 4 rows.
 
 | Form | What it changes |
 | --- | --- |
@@ -98,9 +98,18 @@ On 2026-12-25 at 19:09 UTC on the Mac mini, commit `c0aae0f9`, trees of three te
 | All three | | | | -0.20 · -0.13 · -0.18 | -0.31 · -0.26 · -0.28 |
 
 - **The shorter products bring nothing.** `short units` loses 0.03 to 0.18 ms at 8 rows and 0.24 to 0.29 at 16, and is level below. `short lanes` is slower in most places, by 0.02 to 0.11. Both are out of the code. Commit `c0aae0f9` has them.
-- **`short route` may gain about 0.06 ms at 1, 2 and 4 rows.** All nine values are positive, against a mean of 0.01 for the usual form again. One run does not prove a difference of this size, so it stays off until a longer run repeats it.
+- **`short route` may gain about 0.06 ms at 1, 2 and 4 rows.** All nine values are positive, against a mean of 0.01 for the usual form again. One run does not prove a difference of this size, so a longer one repeated it.
 
-**Decision.** No kernel changes yet. The cost is real, and none of these arms gets it back. What is left is less code on the path that runs, as in the short dense kernels of [QWEN4-51](qwen4-51.md). The mixes with 162 dispatches a pass and the recurrent step with 30 are the next candidates, and that work belongs to their own entries.
+**The longer run repeats the gain**, at 23:05 UTC and commit `3d7f3ecb`, with [the fan at its maximum](https://github.com/ddonofrio/lwie/pull/212) and High Power. The rule for steady runs accepted all three. 290 passes a cell, milliseconds saved, one value for each text, peak 18.73 GB:
+
+| Form | 1 row | 2 rows | 4 rows |
+| --- | ---: | ---: | ---: |
+| Usual again | 0.016 · -0.006 · 0.004 | 0.033 · 0.009 · 0.017 | -0.004 · -0.004 · 0.009 |
+| `short route` | 0.042 · 0.030 · 0.036 | 0.076 · 0.083 · 0.077 | 0.065 · 0.057 · 0.062 |
+
+So it is the usual form up to 4 rows (`Form::short_route`). A pass takes 11.6, 13.0 and 14.7 to 15.2 ms, and the gain is 0.3% to 0.6% of it.
+
+**Decision.** `short route` goes in for 1 to 4 rows. The cost is real, and no other arm gets it back. What is left is less code on the path that runs, as in the short dense kernels of [QWEN4-51](qwen4-51.md). The mixes with 162 dispatches a pass and the recurrent step with 30 are the next candidates, and that work belongs to their own entries.
 
 ## Evidence
 
@@ -109,7 +118,7 @@ On 2026-12-25 at 19:09 UTC on the Mac mini, commit `c0aae0f9`, trees of three te
 - [How to run it](../../modules/apple-m5-pro/qwen4/compute/DEVELOPMENT.md#time-the-verify-pass)
 - Raw output on the Mac mini: `~/lwie-handoffs-results/turn-2/kernels.tsv` and `kernels-warm.tsv`
 - The law of the cost: `kernel_change` in [QWEN4-51](qwen4-51.md). A dispatch of 16 threadgroups gains 0.11 µs with four kernels of 64 statements in turn, and 1.61 with four of 256.
-- Raw output of the shorter forms on the Mac mini: `~/lwie-expert-step-results/short`
+- Raw output of the shorter forms on the Mac mini: `~/lwie-expert-step-results/short`, and of the second run `~/lwie-dense-products-results/fan-turn`
 - **Missing.** How many instructions of each kernel run, and why `lean` loses at 4 and 8 rows.
 
 ## History
@@ -117,9 +126,8 @@ On 2026-12-25 at 19:09 UTC on the Mac mini, commit `c0aae0f9`, trees of three te
 - 2026-12-25 · Opened, with the replays and the first variants written.
 - 2026-12-25 · Measured twice. The cost is confirmed, and no arm gets it back. The arms that lost leave the code.
 - 2026-12-25 · Shorter code for the experts timed. The products lose and are out, and the route needs a second run.
+- 2026-12-25 · The second run repeats the gain of the route, and it goes in up to 4 rows.
 
 ## Next step
-
-Repeat `short route` at 1, 2 and 4 rows with 300 passes. If the gain is there again, it becomes the usual form for these sizes. If not, it leaves the code.
 
 The cost of each kernel by itself: `verify_pass kernels` now also moves all dispatches of one kernel to the front and leaves the rest in order. That run takes a few minutes on the Mac mini. Shorter code for the mixes and the recurrent step is open.
