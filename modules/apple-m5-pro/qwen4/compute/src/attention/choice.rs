@@ -79,7 +79,7 @@ impl Seen<'_> {
     }
 }
 
-/// How the blocks are scored. Every way chooses the same ones.
+/// How the blocks are scored. All but `Rounded` choose the same ones.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Scoring {
     /// Every score is exact.
@@ -90,6 +90,9 @@ pub enum Scoring {
     /// The same with FP16 queries, and the choice reads only the scores of the blocks
     /// that can be among the best (`choice_sift.metal`).
     Sifted,
+    /// The near scores alone, as Splash chooses. Queries in BF16 can swap blocks whose
+    /// scores are nearly equal.
+    Rounded,
 }
 
 /// The kernels of `Scoring::Near` and `Scoring::Sifted`, and what they pass on.
@@ -272,7 +275,7 @@ impl Choice {
         let places = Self::places(longest);
         let rows = Self::rows_in(PROMPT_SCORES, places);
         let near = match (self.scoring, &self.near) {
-            (Some(Scoring::Near | Scoring::Sifted), Some(near)) => NearMemory::sizes(PROMPT_ROWS[1], rows, places, near.beside).iter().sum(),
+            (Some(Scoring::Near | Scoring::Sifted | Scoring::Rounded), Some(near)) => NearMemory::sizes(PROMPT_ROWS[1], rows, places, near.beside).iter().sum(),
             _ => 0,
         };
         rows * places * FLOAT + near
@@ -370,7 +373,7 @@ impl Choice {
     pub(crate) fn select_into(&self, command: &mut Command, cache: &Cache, block: usize, seen: Seen<'_>, lists: &View) {
         let (scores, constants) = (self.scores().whole(), self.constants(block, seen, [seen.count(), 0, 0]));
         assert!(lists.length() >= seen.count() * LIST * size_of::<u16>());
-        if let Some((near, memory)) = self.near(seen) {
+        if let (Scoring::Near | Scoring::Sifted, Some((near, memory))) = (self.scoring_of(seen), self.near(seen)) {
             let [exact, _, bounds, sizes, peaks] = memory.all().map(Buffer::whole);
             command.dispatch(
                 &near.kernels[usize::from(self.scoring_of(seen) == Scoring::Sifted)][2], &[&exact, &bounds, &sizes, &peaks, &cache.addresses.whole(), &scores, lists], &constants, seen.count(),

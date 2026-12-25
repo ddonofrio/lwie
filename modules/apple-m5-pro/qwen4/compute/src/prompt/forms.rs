@@ -39,7 +39,8 @@ impl Forms {
         ("sort", Self::SORT), ("router", Self::ROUTER), ("router_two", Self::ROUTER_TWO), ("router_staged", Self::ROUTER_STAGED),
         ("state_sums", Self::STATE_SUMS), ("state_pairs", Self::STATE_PAIRS), ("state_blocks", Self::STATE_BLOCKS),
         ("state_rounded", Self::STATE_ROUNDED),
-        ("near_blocks", Self::NEAR_BLOCKS), ("sifted_blocks", Self::SIFTED_BLOCKS), ("pair_lists", Self::PAIR_LISTS), ("four_lists", Self::FOUR_LISTS),
+        ("near_blocks", Self::NEAR_BLOCKS), ("sifted_blocks", Self::SIFTED_BLOCKS), ("rounded_blocks", Self::ROUNDED_BLOCKS),
+        ("pair_lists", Self::PAIR_LISTS), ("four_lists", Self::FOUR_LISTS),
         ("attention_tiles", Self::ATTENTION_TILES),
         ("mixes", Self::MIXES), ("mixonce", Self::MIX_ONCE),
     ];
@@ -49,6 +50,9 @@ impl Forms {
     /// The same choice with finer near scores, which reads only the blocks that can be
     /// among the best (`choice_sift.metal`). It goes before `NEAR_BLOCKS`.
     pub const SIFTED_BLOCKS: Self = Self(1 << 13);
+    /// Chooses them by those scores alone, whose queries are rounded to BF16. It goes
+    /// before `NEAR_BLOCKS`.
+    pub const ROUNDED_BLOCKS: Self = Self(1 << 8);
     /// Two neighboring rows attend over one joined list of blocks. This form and the next
     /// need `ATTENTION_TILES`.
     pub const PAIR_LISTS: Self = Self(1 << 11);
