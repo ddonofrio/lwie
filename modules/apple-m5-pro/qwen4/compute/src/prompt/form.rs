@@ -60,8 +60,8 @@ impl ExpertForm {
         if ![0, 32, 64].contains(&self.holds) {
             return Some("An expert form holds the weights of 32 or 64 inputs, or none");
         }
-        if self.eights && self.holds == 0 {
-            return Some("Products of eight rows need held weights");
+        if self.eights && self.holds != 32 {
+            return Some("Products of eight rows need the weights of 32 inputs held");
         }
         if ![1, 2, 4].contains(&self.out_turns) {
             return Some("A threadgroup of an expert form takes 1, 2 or 4 turns");

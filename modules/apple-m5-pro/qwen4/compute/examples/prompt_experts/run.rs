@@ -45,11 +45,20 @@ kernel void peak(device const ROW *values [[buffer(0)]], device float *found [[b
                  constant uint &products [[buffer(2)]], uint group [[threadgroup_position_in_grid]],
                  uint lane [[thread_index_in_simdgroup]]) {
     matmul2d<SHAPE, execution_simdgroup> op;
+#if ROWS == 8
+    // Such a product takes its rows from memory only.
+    threadgroup ROW copy[ROWS * STEP];
+    typedef tensor<threadgroup ROW, extents<int, STEP, ROWS>, tensor_inline> Left;
+    Left left(copy, extents<int, STEP, ROWS>(), array<int, 2>{1, STEP});
+    for (uint e = lane; e < ROWS * STEP; e += 32) copy[e] = values[e];
+    simdgroup_barrier(mem_flags::mem_threadgroup);
+#else
     auto left = op.template get_left_input_cooperative_tensor<ROW, WEIGHT, SUM>();
+    for (uint e = 0; e < STEP / 2; ++e) left[ushort(e)] = values[e + lane];
+#endif
     auto right = op.template get_right_input_cooperative_tensor<ROW, WEIGHT, SUM>();
     auto sums = op.template get_destination_cooperative_tensor<remove_addrspace_t<decltype(left)>, remove_addrspace_t<decltype(right)>, SUM>();
     for (uint e = 0; e < 16; ++e) sums[ushort(e)] = SUM(0);
-    for (uint e = 0; e < STEP / 2; ++e) left[ushort(e)] = values[e + lane];
     for (uint e = 0; e < STEP; ++e) right[ushort(e)] = WEIGHT(values[e + lane + 64]);
     for (uint n = 0; n < products; ++n) op.run(left, right, sums);
     float all = 0.0f;
