@@ -13,7 +13,7 @@
 | Observation | At 4 and 8 rows the gates of a recurrent block are 2 threadgroups of 512 threads, encoded behind 384 of the large product. The recurrent step has 32 threadgroups, and the n-gram sum one for each row |
 | Mechanism | Threadgroups start in the order of the commands. The last ones to start decide when the stage ends, and long ones that start last leave the other cores idle. Competing explanation: the GPU keeps more threadgroups on each core than it runs at full speed, so the small product fills gaps and the order changes nothing |
 | Prediction | With the small product first, a pass of 4 or 8 rows takes 0.05 ms less or better over its 30 recurrent and 10 attention blocks. The parted sum saves less than 0.02 ms, because it runs once |
-| Limit of the gain | The measured wait between these products and what reads them ([QWEN4-50](qwen4-50.md)): 0.17 to 0.20 ms at 1 row, 0.26 to 0.44 at 4. An order can only remove part of it |
+| Limit of the gain | The measured wait between these products and what reads them ([issue #54](https://github.com/ddonofrio/lwie/issues/54#issuecomment-8049832551)): 0.17 to 0.20 ms at 1 row, 0.26 to 0.44 at 4. An order can only remove part of it |
 | Control | The usual kernels, twice in the same program |
 | Inputs | Trees over a code text and a prose text, each expert in memory |
 | Invariants | The order and the parted sum keep every bit. The wider recurrent step stays within the limits of its test |
