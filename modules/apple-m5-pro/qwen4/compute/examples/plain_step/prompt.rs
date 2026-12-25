@@ -77,6 +77,7 @@ fn arms() -> Vec<(String, Options)> {
 /// `+mixes+mixonce` with other forms or sizes.
 fn mixes() -> Vec<(&'static str, Forms, Mixes)> {
     let (usual, none) = (Mixes::DEFAULT, Forms::NONE);
+    let down = |sets, simds| Mixes { down: Tile { sets, simds }, ..usual };
     let up = |sets, simds| Mixes { up: Tile { sets, simds }, ..usual };
     let staged = |own: Staged| Mixes { staged: Some(own), ..usual };
     let first = Mixes::STAGED;
@@ -88,8 +89,15 @@ fn mixes() -> Vec<(&'static str, Forms, Mixes)> {
         ("mixes-down-1", none, staged(Staged { simds: 1, ..first })),
         ("mixes-down-64", none, staged(Staged { height: 64, simds: 1, ..first })),
         ("mixes-down-32", none, staged(Staged { batch: 32, step: 32, ..first })),
-        ("mixes-slice-512", Forms::MIX_SLICES, Mixes { slice: 512, ..usual }),
-        ("mixes-slice-1024", Forms::MIX_SLICES, usual),
+        ("mixes-down-2", none, down(2, 1)),
+        ("mixes-down-3", none, down(3, 1)),
+        ("mixes-down-wide", none, down(4, 3)),
+        ("mixes-slice-1024", Forms::MIX_SLICES, Mixes { piece: 1024, ..usual }),
+        ("mixes-turns-512-128", Forms::MIX_SLICES, Mixes { slice: 512, ..usual }),
+        ("mixes-turns-1024-128", Forms::MIX_SLICES, usual),
+        ("mixes-turns-512-64", Forms::MIX_SLICES, Mixes { slice: 512, piece: 64, ..usual }),
+        ("mixes-turns-512-256", Forms::MIX_SLICES, Mixes { slice: 512, piece: 256, ..usual }),
+        ("mixes-turns-staged", Forms::MIX_SLICES, Mixes { slice: 512, staged: Some(first), ..usual }),
         ("mixes-copied", none, Mixes { hold: false, ..usual }),
         ("mixes-up-1", none, up(1, 1)),
         ("mixes-up-4", none, up(4, 1)),

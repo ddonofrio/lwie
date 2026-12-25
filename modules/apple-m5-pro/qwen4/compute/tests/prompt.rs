@@ -326,6 +326,7 @@ fn mixes_in_slices_change_no_bit() {
         ("stored once", Forms::MIX_ONCE, Mixes::DEFAULT),
         ("in slices of 64", Forms::MIX_SLICES, Mixes { slice: 64, ..staged }),
         ("both, in slices of 32", Forms::MIX_ONCE | Forms::MIX_SLICES, Mixes { slice: 32, ..registers }),
+        ("in slices of 96 whose pieces take turns", Forms::MIX_ONCE | Forms::MIX_SLICES, Mixes { slice: 96, piece: 32, ..registers }),
         ("no operand kept", Forms::NONE, Mixes { hold: false, ..registers }),
         ("other tiles", Forms::NONE, Mixes { down: Tile { sets: 1, simds: 3 }, up: Tile { sets: 4, simds: 8 }, ..registers }),
     ] {

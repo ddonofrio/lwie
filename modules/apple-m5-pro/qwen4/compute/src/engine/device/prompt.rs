@@ -1678,17 +1678,27 @@ impl Pass<'_> {
         if let Some(products) = &kernels.mixes {
             let sliced = self.options.forms.has(Forms::MIX_SLICES);
             let slice = if sliced { self.options.mixes.slice } else { rows };
+            let size = if sliced { self.options.mixes.piece.min(slice) } else { slice };
             let slices: Vec<_> = (0..rows).step_by(slice).map(|first| first..rows.min(first + slice)).collect();
             // One slice in the norm and the two before it in the products.
             for turn in 0..slices.len() + 2 {
-                if let Some(rows) = slices.get(turn) {
-                    self.norm(command, Some(&mix.norm), chunk, own.waiting, own.stores, rows)?;
-                }
-                if let Some(rows) = turn.checked_sub(1).and_then(|turn| slices.get(turn)) {
-                    products.encode_down(command, mix, own, scratch, rows)?;
-                }
-                if let Some(rows) = turn.checked_sub(2).and_then(|turn| slices.get(turn)) {
-                    products.encode_up(command, mix, own, &chunk.streams, scratch, rows)?;
+                // Threadgroups start in the order of the dispatches, so the three steps
+                // only run beside each other where their pieces take turns.
+                let piece = |back: usize, first: usize| {
+                    let rows = turn.checked_sub(back).and_then(|turn| slices.get(turn))?;
+                    let first = rows.start + first;
+                    (first < rows.end).then(|| first..rows.end.min(first + size))
+                };
+                for first in (0..slice).step_by(size) {
+                    if let Some(rows) = piece(1, first) {
+                        products.encode_down(command, mix, own, scratch, &rows)?;
+                    }
+                    if let Some(rows) = piece(2, first) {
+                        products.encode_up(command, mix, own, &chunk.streams, scratch, &rows)?;
+                    }
+                    if let Some(rows) = piece(0, first) {
+                        self.norm(command, Some(&mix.norm), chunk, own.waiting, own.stores, &rows)?;
+                    }
                 }
                 command.barrier();
                 let stage = ["mixes, norm", "mixes, down product with low rows", "mixes, up product with streams"];

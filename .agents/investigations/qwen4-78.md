@@ -32,6 +32,8 @@
 - 2026-12-25 · Added the product down over weights in threadgroup memory. Alone on the Mac mini, 8 such matrices by 2,048 rows took 4.37 ms with it against 5.14 with registers. The product up did not gain (5.52 against 5.36), so it keeps the registers.
 - 2026-12-25 · First whole prompts of 4,000 tokens, two visits: 2,552 ms for the control, 2,492 with `mixes`, 2,483 with `mixonce` too. Slices of 256 rows lost 436 ms. With them, the staged product down took about 300 ms less than the registers.
 - 2026-12-25 · `mixalone` chose another token in that run. It added the squares of a stream in another order. It now adds in the order of the usual norm, and a test compares the bits.
+- 2026-12-25 · Whole prompts of 4,000 tokens, two visits: 2,150 ms without `mixes`, 2,051 with `mixes` and `mixonce`, which became the default. `mixalone` with its bits repaired took 2,052, slices of 1,024 rows 2,084, and the registers 2,062 against 2,051 of the staged product down. The stages at 4,000 tokens, one visit: norm 89 ms, down 103, up 103.
+- 2026-12-25 · New hypothesis. The norm waits for memory (about 25 GB at 4,000 tokens, by arithmetic) and the products for the units, so they could share the time. Slices alone do not do that, because the groups of the first dispatch start before those of the next. With `Mixes::piece` the norm and the products take turns in small dispatches. Prediction, an estimate: 20 to 60 ms less at 4,000 tokens. It is false if the arms `mixes-turns-…` do not beat `mixes-usual`.
 
 ## Next step
 

@@ -107,12 +107,12 @@ impl Options {
         if self.mixes.tiles().iter().any(|tile| !(1..=4).contains(&tile.sets) || !(1..=8).contains(&tile.simds)) {
             return Some("A product of a mix takes 1 to 4 sets of rows and 1 to 8 SIMD groups");
         }
-        if self.mixes.slice == 0 || !self.mixes.slice.is_multiple_of(16) {
-            return Some("A slice of a mix has a multiple of 16 rows");
+        if [self.mixes.slice, self.mixes.piece].iter().any(|&rows| rows == 0 || !rows.is_multiple_of(16)) {
+            return Some("The slices of a mix and their pieces have a multiple of 16 rows");
         }
         if let Some(staged) = self.mixes.staged {
-            if !self.mixes.slice.is_multiple_of(product::ROOM_ROWS) {
-                return Some("A slice before a staged product has a multiple of 64 rows");
+            if !self.mixes.slice.is_multiple_of(product::ROOM_ROWS) || !self.mixes.piece.is_multiple_of(product::ROOM_ROWS) {
+                return Some("A slice before a staged product, and a piece of it, have a multiple of 64 rows");
             }
             if let Some(problem) = product::Form::Staged(staged).problem() {
                 return Some(problem);
@@ -142,11 +142,14 @@ pub struct Mixes {
     pub hold: bool,
     /// Rows of a slice with `Forms::MIX_SLICES`.
     pub slice: usize,
+    /// Rows of a dispatch there. The norm of one slice takes turns with the products of
+    /// others piece by piece, so that the one waits for memory while the others compute.
+    pub piece: usize,
 }
 
 impl Mixes {
     pub const DEFAULT: Self =
-        Self { down: Tile { sets: 4, simds: 1 }, staged: None, up: Tile { sets: 2, simds: 1 }, hold: true, slice: 1024 };
+        Self { down: Tile { sets: 4, simds: 1 }, staged: None, up: Tile { sets: 2, simds: 1 }, hold: true, slice: 1024, piece: 128 };
 
     /// The form of `staged` that won. Whole prompts do not gain with it.
     pub const STAGED: product::Staged = product::Staged { step: 64, decode: crate::dense_product::Decode::Subnormal, ..product::Staged::new(48) };

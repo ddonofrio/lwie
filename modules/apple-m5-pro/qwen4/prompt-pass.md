@@ -100,7 +100,7 @@ The usual mix adds the output of the block before to the streams, norms them, mu
 | --- | --- | --- |
 | `mixes` | One decode serves up to 64 rows. The product down gives the low rows and the weights of the streams, and the product up sums the gated streams itself | Within the limit of the pass |
 | `mixonce` | A block stores its streams once, at the second mix, and the norms add the outputs that wait. Needs `mixes` | Those of `mixes` |
-| `mixslices` | A chunk goes through a mix in slices, with the norm of one beside the products of the slices before. Needs `mixes` | Those of `mixes` |
+| `mixslices` | A chunk goes through a mix in slices, with the norm of one beside the products of the slices before. Their pieces take turns, because threadgroups start in the order of the dispatches. Needs `mixes` | Those of `mixes` |
 | `mixnormed` | The second mix gates the normed rows in BF16, as the first does, and not the streams in f32. Needs `mixes` | Rounds once more |
 | `mixalone` | A SIMD group norms a whole stream of a row, without a barrier | The same, because it adds in the same order |
 
