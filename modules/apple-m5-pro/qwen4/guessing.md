@@ -75,6 +75,8 @@ Three of four are within 4%. The replies are not the same ones, and code-new dif
 
 **The rate of a row, modeled.** A learned rate with a share of 0.8 to 1 and a fixed rate of 0.10 to 0.12 tokens a ms all lie within 0.3% when sampling. At cycles 10 ms longer the fixed 0.11 loses 1.5%, and at cycles 3 ms shorter 0.2%. So a fixed rate costs a seeded request nothing today, and the learned one is the safer default.
 
+**With the faster passes of 2026-12-25** ([modeled cycles](../../../benchmarks/replay/costs-joined.json), 12.1 to 23.5 ms a pass) the fixed rate for seeded requests rises from 0.11 to 0.14. It gives 0.7% more speed when sampling and 1.7% at temperature 0. From 0.13 to 0.15 nothing changes by more than 0.1% when sampling, and the learned rate gives the same. Four children, seven levels and the factor 0.75 stay the best. The loop then checks 5.0 rows a cycle when sampling and 5.8 at temperature 0.
+
 **Prose against code.** On the Mac prose keeps as many tokens a cycle as Splash, 2.08, and code 15% more. Splash checks 3.8 rows a cycle in prose and 3.5 in code, and the loop 3.6 and 4.6. At Splash's rows the replay gives the same gaps, 0% and 14%. So the gain in code comes from more rows, and in prose more of them would not pay. [Issue #54](https://github.com/ddonofrio/lwie/issues/54#issuecomment-8048993526) has the four causes apart and what would raise prose.
 
 ## Better odds for the guesses
@@ -145,7 +147,8 @@ The 95% intervals are about 0.15% wide to each side when sampling and 0.5% at te
 - On ordinary replies the three switches lie within 0.2% of no copies, inside the noise.
 - An edit fills passes of 14 rows and keeps 13 tokens of each. Passes that large had almost no cycles in the first run on the Mac, so the size of these gains rests on the times of the verify pass alone.
 - Trust after shorter trials (1 or 2 tokens) loses 1% to 3% on the sampled table. Counts carried between replies gain nothing clear.
-- 16 was chosen among 18 forms on these texts. Its lead over 32 is small, and the device has not confirmed any of this.
+- 16 was chosen among 18 forms on these texts. Its lead over 32 is small. With the faster passes it stays: +41.3% and +41.2% on the code edit, +20.0% and +21.0% on the prose edit.
+- **Measured on the Mac mini** in the joined engine (45ec8830, long match 32, 4 visits of one edit request, sampled): 315.8 tokens/s without copies, 435.7 with the switch (+38%) and 390.7 with a match of 6 always. The replay does not show why the last one falls behind. Cycles of 16 rows took 29 ms there, and the modeled ones take 26.
 
 ## Check of the tool
 
