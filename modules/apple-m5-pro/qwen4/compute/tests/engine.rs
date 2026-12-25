@@ -295,6 +295,8 @@ mod device {
             let [by_kernel, in_blocks] = [Order::ByKernel, Order::InBlocks].map(|order| count(played(order)));
             assert_eq!([(by_kernel.0, by_kernel.1), (in_blocks.0, in_blocks.1)], [(dispatches, barriers); 2]);
             assert!(by_kernel.2 < in_blocks.2 && in_blocks.2 <= changed, "{} and {} of {changed} changes", by_kernel.2, in_blocks.2);
+            let together = count(played(Order::Together(1)));
+            assert_eq!((together.0, together.1), (dispatches, barriers));
             let apart = Replay { played: Played { apart: true, ..whole.played }, ..whole };
             assert_eq!(count(apart), (dispatches, dispatches - 1, changed, empty));
             let full = count(Replay { played: Played { without_empty: true, ..whole.played }, ..whole });

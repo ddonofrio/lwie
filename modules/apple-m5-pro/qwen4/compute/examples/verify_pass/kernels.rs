@@ -29,16 +29,19 @@ pub fn prepare(device: &Device, settings: &mut Settings) {
 /// Passes that compare the bits of a variant with the usual ones.
 const PASSES: usize = 16;
 
+/// The fewest dispatches of a kernel whose own cost is measured.
+const OFTEN: usize = 5;
+
 struct Arm {
-    name: &'static str,
+    name: String,
     replay: Replay,
     variant: Option<usize>,
 }
 
 fn arms(rows: usize) -> Vec<Arm> {
     let whole = Replay::WHOLE;
-    let arm = |name, order, apart, without_empty, variant| {
-        Arm { name, replay: Replay { played: Played { order, apart, without_empty, warm: 0 }, ..whole }, variant }
+    let arm = |name: &str, order, apart, without_empty, variant| {
+        Arm { name: String::from(name), replay: Replay { played: Played { order, apart, without_empty, warm: 0 }, ..whole }, variant }
     };
     let mut arms = vec![
         arm("as run", Order::AsRun, false, false, None),
@@ -52,59 +55,85 @@ fn arms(rows: usize) -> Vec<Arm> {
         arm("small, by kernel", Order::ByKernel, false, false, Some(0)),
     ];
     arms.extend([("warm 1", 1), ("warm 20", 20), ("warm 40", 40)].map(|(name, warm)| {
-        Arm { name, replay: Replay { played: Played { warm, ..whole.played }, ..whole }, variant: None }
+        Arm { name: String::from(name), replay: Replay { played: Played { warm, ..whole.played }, ..whole }, variant: None }
     }));
     arms.extend(usable(rows).map(|index| arm(VARIANTS[index].name, Order::AsRun, false, false, Some(index))));
     arms
 }
 
-/// Runs finished passes again. In every pass each arm runs once, from another first arm
-/// and in turn forward and backward, so that each is compared with `as run` of its pass.
+/// The same comparison for each kernel that a pass runs often: all its groups stand
+/// together, and the others keep their order. So only this kernel finds its code there.
+fn each(table: &[Kernel]) -> Vec<Arm> {
+    let whole = Replay::WHOLE;
+    let arm = |name, order| Arm { name, replay: Replay { played: Played { order, ..whole.played }, ..whole }, variant: None };
+    let mut arms = vec![arm("as run".into(), Order::AsRun), arm("again".into(), Order::AsRun)];
+    let mut found: Vec<&Kernel> = Vec::new();
+    for kernel in table {
+        if found.contains(&kernel) {
+            continue;
+        }
+        let dispatches = table.iter().filter(|one| *one == kernel).count();
+        if dispatches >= OFTEN {
+            arms.push(arm(format!("{} {}, {dispatches} dispatches", found.len(), kernel.name()), Order::Together(found.len())));
+        }
+        found.push(kernel);
+    }
+    arms
+}
+
+/// Runs finished passes again, and gives the kernels of the first arm. In every pass each
+/// arm runs once, from another first arm and in turn forward and backward, so that each
+/// is compared with the first of its pass.
+fn compare(engine: &mut Engine, text: &Text, rows: usize, arms: &[Arm]) -> io::Result<Vec<Kernel>> {
+    let (mut session, mut spare) = (engine.session()?, engine.session()?);
+    read(engine, &mut session, &text.tokens[..text.from])?;
+    let mut times = vec![Vec::with_capacity(text.passes); arms.len()];
+    let mut counts = vec![(0, 0, 0); arms.len()];
+    let mut table = Vec::new();
+    for index in 0..text.passes {
+        let own = pass(Kind::Tree, &text.tokens, &text.best, session.tokens() as usize, rows);
+        // The second time every expert is there.
+        engine.verify(&mut session, &own.tokens, &own.parents)?;
+        keep(engine, &mut session, &[])?;
+        let stepped = engine.verify(&mut session, &own.tokens, &own.parents)?;
+        for turn in 0..if stepped.reads == 0 { arms.len() } else { 0 } {
+            let place = if index % 2 == 0 { turn } else { arms.len() - 1 - turn };
+            let arm = (index / 2 + place) % arms.len();
+            engine.device().use_variant(arms[arm].variant);
+            let ran = engine.replay(&session, &mut spare, arms[arm].replay);
+            engine.device().use_variant(None);
+            let (time, kernels) = ran?;
+            times[arm].push((time.end - time.start) * 1e3);
+            counts[arm] = (time.dispatches, time.barriers, changes(&kernels));
+            if arm == 0 {
+                table = kernels;
+            }
+        }
+        keep(engine, &mut session, &own.kept)?;
+    }
+    println!("# {rows} rows: {} of {} passes missed no expert", times[0].len(), text.passes);
+    if times[0].len() < 2 {
+        return Err(io::Error::other("Too few passes found every expert"));
+    }
+    for ((arm, own), (dispatches, barriers, changes)) in arms.iter().zip(&times).zip(counts) {
+        let less: Vec<_> = times[0].iter().zip(own).map(|(whole, own)| whole - own).collect();
+        let count = less.len() as f64;
+        let mean = less.iter().sum::<f64>() / count;
+        let error = (less.iter().map(|one| (one - mean).powi(2)).sum::<f64>() / (count - 1.0) / count).sqrt();
+        println!(
+            "{rows}\t{}\t{dispatches}\t{barriers}\t{changes}\t{:.3}\t{:.3}\t{mean:.3}\t{error:.3}",
+            arm.name, median(own.clone()), median(less),
+        );
+    }
+    Ok(table)
+}
+
 pub fn run(engine: &mut Engine, text: &Text) -> io::Result<()> {
     let mut tables = Vec::new();
     println!("rows\tarm\tdispatches\tbarriers\tchanges\tmedian\tless than as run\tmean less\tstandard error");
     for rows in [1, 4, 8] {
-        let arms = arms(rows);
-        let (mut session, mut spare) = (engine.session()?, engine.session()?);
-        read(engine, &mut session, &text.tokens[..text.from])?;
-        let mut times = vec![Vec::with_capacity(text.passes); arms.len()];
-        let mut counts = vec![(0, 0, 0); arms.len()];
-        let mut table = Vec::new();
-        for index in 0..text.passes {
-            let own = pass(Kind::Tree, &text.tokens, &text.best, session.tokens() as usize, rows);
-            // The second time every expert is there.
-            engine.verify(&mut session, &own.tokens, &own.parents)?;
-            keep(engine, &mut session, &[])?;
-            let stepped = engine.verify(&mut session, &own.tokens, &own.parents)?;
-            for turn in 0..if stepped.reads == 0 { arms.len() } else { 0 } {
-                let place = if index % 2 == 0 { turn } else { arms.len() - 1 - turn };
-                let arm = (index / 2 + place) % arms.len();
-                engine.device().use_variant(arms[arm].variant);
-                let ran = engine.replay(&session, &mut spare, arms[arm].replay);
-                engine.device().use_variant(None);
-                let (time, kernels) = ran?;
-                times[arm].push((time.end - time.start) * 1e3);
-                counts[arm] = (time.dispatches, time.barriers, changes(&kernels));
-                if arm == 0 {
-                    table = kernels;
-                }
-            }
-            keep(engine, &mut session, &own.kept)?;
-        }
-        println!("# {rows} rows: {} of {} passes missed no expert", times[0].len(), text.passes);
-        if times[0].len() < 2 {
-            return Err(io::Error::other("Too few passes found every expert"));
-        }
-        for ((arm, own), (dispatches, barriers, changes)) in arms.iter().zip(&times).zip(counts) {
-            let less: Vec<_> = times[0].iter().zip(own).map(|(whole, own)| whole - own).collect();
-            let count = less.len() as f64;
-            let mean = less.iter().sum::<f64>() / count;
-            let error = (less.iter().map(|one| (one - mean).powi(2)).sum::<f64>() / (count - 1.0) / count).sqrt();
-            println!(
-                "{rows}\t{}\t{dispatches}\t{barriers}\t{changes}\t{:.3}\t{:.3}\t{mean:.3}\t{error:.3}",
-                arm.name, median(own.clone()), median(less),
-            );
-        }
+        let table = compare(engine, text, rows, &arms(rows))?;
+        compare(engine, text, rows, &each(&table))?;
         tables.push((rows, table));
         bits(engine, text, rows)?;
     }

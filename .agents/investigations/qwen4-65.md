@@ -95,4 +95,4 @@ The bits of `small` and of every `lean` form are the usual ones, in 16 of 16 pas
 
 ## Next step
 
-None here. Shorter code for the mixes and the recurrent step is open.
+The cost of each kernel by itself: `verify_pass kernels` now also moves all dispatches of one kernel to the front and leaves the rest in order. That run takes a few minutes on the Mac mini. Shorter code for the mixes and the recurrent step is open.

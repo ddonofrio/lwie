@@ -61,6 +61,7 @@ On 2026-12-25 on the same machine, commit `11dffa66`, 9,348 experts, three round
 - **The usual step and the pass of eight rows are level with it.**
 - **It costs 3.6 to 4.1 s of processor time in a pause of 60 s**, 6% to 7% of one core, against 0.01. So the thread stops 10 minutes after the last command, and then the system can also take the memory back.
 - **It does not repair the step served by the host** while the queue has the set. That step still needs the set off the queue.
+- **Splash asks as often and as long**: every 500 ms, for a set of all its buffers, until 600 s after the last command (`runtime/metal/Residency.hpp:16-24` and `106-120`, `MetalBackend.hpp:401` at `4250b866`). So the same kind of cost is likely there, but its processor time in a pause is not measured.
 - Swap stood still at 1,198 MB through the rounds and the pauses. It rose only while the other program ran, to 3,376 MB, and was 1,750 at the end. The memory of the process was 18.73 GB.
 
 **Decision.** The set stays on the queue, because the usual step is the fastest there. The repeated request is on by default.
@@ -82,4 +83,4 @@ On 2026-12-25 on the same machine, commit `11dffa66`, 9,348 experts, three round
 
 ## Next step
 
-None. The step served by the host is only for devices whose kernels cannot wait.
+`plain_step handoffs --rounds 0 --pause 20`, which tries a request every 1,000 and 1,500 ms. One request holds the memory for about two seconds, so a slower one may cost less processor time and keep the gain.

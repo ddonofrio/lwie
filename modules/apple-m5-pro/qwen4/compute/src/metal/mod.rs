@@ -29,7 +29,7 @@ const MAX_CONSTANTS: usize = 4096;
 const MAX_VIEWS: usize = 30;
 const MESSAGE: usize = 4096;
 /// Between two requests to keep the buffers resident. One holds for about two seconds.
-const BEAT: Duration = Duration::from_millis(500);
+pub const BEAT: Duration = Duration::from_millis(500);
 /// How long the buffers stay resident after the last command, in seconds.
 const KEPT: f64 = 600.0;
 
@@ -204,8 +204,9 @@ struct Keeper {
     used: AtomicU64,
     /// Whether the thread goes on with its requests, or sleeps until a commit.
     beats: AtomicBool,
-    /// Turned off for measurements.
-    on: AtomicBool,
+    /// The milliseconds between two requests, or zero for none. Another number than
+    /// that of `BEAT` is for measurements.
+    beat: AtomicU64,
 }
 
 impl Keeper {
@@ -220,7 +221,7 @@ impl Keeper {
     }
 
     fn idle(&self) -> bool {
-        !self.on.load(Ordering::Relaxed) || now() - f64::from_bits(self.used.load(Ordering::SeqCst)) >= KEPT
+        self.beat.load(Ordering::Relaxed) == 0 || now() - f64::from_bits(self.used.load(Ordering::SeqCst)) >= KEPT
     }
 }
 
@@ -238,8 +239,9 @@ fn keep_resident(opened: &Weak<Opened>) {
         }
         // A commit may have come before the thread told that it stops.
         let sleeps = idle && device.keeper.idle();
+        let beat = Duration::from_millis(device.keeper.beat.load(Ordering::Relaxed));
         drop(device);
-        if sleeps { thread::park() } else { thread::park_timeout(BEAT) }
+        if sleeps { thread::park() } else { thread::park_timeout(beat) }
     }
 }
 
@@ -278,7 +280,7 @@ impl Device {
             let residency = (!set.is_null()).then(|| Mutex::new(Object(set)));
             let attached = AtomicBool::new(residency.is_some());
             let keeper = Keeper {
-                thread: OnceLock::new(), used: AtomicU64::new(now().to_bits()), beats: AtomicBool::new(true), on: AtomicBool::new(true),
+                thread: OnceLock::new(), used: AtomicU64::new(now().to_bits()), beats: AtomicBool::new(true), beat: AtomicU64::new(BEAT.as_millis() as u64),
             };
             let opened = Arc::new(Opened {
                 residency, attached, keeper, addressed: Mutex::default(), bytes: AtomicU64::new(0),
@@ -312,9 +314,10 @@ impl Device {
         self.0.attached.load(Ordering::Relaxed)
     }
 
-    /// Sets whether the buffers stay resident through pauses. For measurements.
-    pub fn keep_through_pauses(&self, on: bool) {
-        self.0.keeper.on.store(on, Ordering::Relaxed);
+    /// Sets how often the device asks for the buffers to stay resident through pauses,
+    /// or never. For measurements.
+    pub fn keep_through_pauses(&self, beat: Option<Duration>) {
+        self.0.keeper.beat.store(beat.map_or(0, |beat| beat.as_millis() as u64), Ordering::Relaxed);
         self.0.keeper.use_now();
     }
 

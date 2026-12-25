@@ -12,6 +12,9 @@ pub enum Order {
     ByKernel,
     /// The blocks in their order, and `ByKernel` inside each.
     InBlocks,
+    /// The groups with one kernel first, then the rest as they run. The kernel has this
+    /// number among those of the pass, counted from zero as they first appear.
+    Together(usize),
 }
 
 impl Order {
@@ -31,6 +34,17 @@ impl Order {
             Self::AsRun => {}
             Self::ByKernel => places.sort_by_key(|&place| ranks[place]),
             Self::InBlocks => places.sort_by_key(|&place| (groups[place].0, ranks[place])),
+            Self::Together(number) => {
+                let mut seen: Vec<&K> = Vec::new();
+                for kernel in groups.iter().flat_map(|(_, kernels)| kernels) {
+                    if !seen.contains(&kernel) {
+                        seen.push(kernel);
+                    }
+                }
+                if let Some(&kernel) = seen.get(number) {
+                    places.sort_by_key(|&place| !groups[place].1.contains(kernel));
+                }
+            }
         }
         places
     }
@@ -52,6 +66,9 @@ mod tests {
         assert_eq!(Order::AsRun.arrange(&pass), [0, 1, 2, 3, 4, 5, 6, 7, 8]);
         assert_eq!(Order::ByKernel.arrange(&pass), [0, 1, 3, 5, 7, 2, 4, 6, 8]);
         assert_eq!(Order::InBlocks.arrange(&pass), [0, 1, 3, 2, 4, 5, 7, 6, 8]);
+        assert_eq!(Order::Together(1).arrange(&pass), [1, 3, 5, 7, 0, 2, 4, 6, 8]);
+        assert_eq!(Order::Together(3).arrange(&pass), [2, 4, 6, 8, 0, 1, 3, 5, 7]);
+        assert_eq!(Order::Together(4).arrange(&pass), Order::AsRun.arrange(&pass));
     }
 
     #[test]
