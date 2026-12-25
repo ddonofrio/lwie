@@ -1,78 +1,66 @@
-# QWEN4-80 · Can the attention of a prompt run without stored scores, near the rate of the matrix units?
+# QWEN4-80 · Do rows of 8 bits make the routed experts of a prompt faster than BF16 allows?
 
-**Status.** Open · **Stage.** Device test · **Scope.** Prompt pass of Qwen4-35B-A3B UD-IQ4_XS on Apple M5 Pro, chunks of 2,048 rows · **Opened.** 2026-12-25
+**Status.** Rejected · **Stage.** Prototype · **Scope.** Qwen4-35B-A3B UD-IQ4_XS on Apple M5 Pro, chunks of 2,048 rows · **Opened.** 2026-12-25
 
 ## Reason
 
-[Issue #177](https://github.com/ddonofrio/lwie/issues/177). Scores, weights and values take 174 ms of a prompt of 4,000 tokens and 2,203 of one of 32,000 ([QWEN4-75](qwen4-75.md)). Their products alone need 54 and 430 ms at the peak of the matrix units (arithmetic of the issue, 12.5 million million products a second).
+The second round of [issue #170](https://github.com/ddonofrio/lwie/issues/170). [QWEN4-79](qwen4-79.md) brought the two products from 9.3 to 4.8 ms a block and chunk. They run at 10.7 million million products of a weight and a value a second. The same kernels with one decode for all rows, which gives wrong results, reach 13.1. The whole prompt with every new form takes 236 ms for gate and up and 113 for down at 4,000 tokens. The design counts about 70 ms still open there. So with BF16 rows no form can take much more than a fifth off, and the rows that do not fill a set of 16 are a part of that.
 
 ## Explanation
 
 | Field | Record |
 | --- | --- |
-| Observation | Three kernels write six bytes for each head and entry, and read them again. A SIMD group loads the keys of a page again for each row |
-| Mechanism | A tile of 32 query heads, those of four rows, shares each load of a page. The scores stay in the registers of the matrix units, the weights of eight pages in the memory of the group, and the sums in the operands |
-| Competing explanation | Past 2,051 tokens a chunk loads 43 GB of codes (arithmetic), 143 ms at 300 GB/s. If the caches do not serve them, only fewer loads help: joined lists, and values in runs of four tokens |
-| Prediction | The whole history gains more than a third. Over lists, tiles of four rows beat tiles of one, because they load 910 blocks and not 2,048 |
-| Control | The three present kernels, in the same process and in the order of a chunk |
-| Inputs | `prompt_attention_time` with made keys at 2,048, 4,098 and 32,000 tokens. Then `long.txt` of [QWEN4-43](qwen4-43.md) |
-| Invariants | A row sees the tokens that it saw. The sums differ by rounding, within the limits of the prompt tests |
-| Falsifier | The kernels gain less than the spread between the first arm and its repetition |
-| Decision | `Forms::ATTENTION_TILES` joins `Forms::BEST` for the histories where the whole prompt gains |
-
-**Splash**, read at `4250b866`: a part of 32 rows, each SIMD group scores its own page and leaves FP16 weights in threadgroup memory, and a row takes a new reference only when a weight passes 2^15 (`runtime/metal/kernels/common/chunk_attention_tile.h`). Groups that run beside each other read one key head, because the 27B's attention took 76 ms in that order and 129 in the other. Four rows share a list, keys go straight into the operand, and values pass through threadgroup memory (`runtime/metal/kernels/common/sparse_chunk_tile.h`).
-
-LWIE takes the tile, the FP16 weights and the rare new reference from it. The values of a list also go straight into the operand, and one kernel serves both histories.
+| Observation | The rate of the best BF16 form is four fifths of the rate without decodes. Splash's documents say that the M5 multiplies int8 at twice its BF16 rate, and that its int8 expert passes take 8% to 22% less than BF16 ones at 2,048 rows on other models (`docs/internals.md` at `4250b866`, "Int8-activation prefill"). *Their figures, not ours* |
+| Why Splash's expert passes cannot run here | Its int8 passes need the routed and the shared experts in one of two formats (`ops::moeInt8Experts`), and this file has IQ4_XS, Q4_K and Q8_0 |
+| Why Splash rounds no rows of this model | `--activations` is `bf16` by default here (`runtime/model/Qwen4Exp.hpp:218`), because the int8 paths "take nothing off its prompts while moving its logits most of any precision option" (`docs/internals.md:899`). Those paths are its Q8_0 projections, since the expert passes never take this file. So the reason of time does not reach the routed experts, and the one of fidelity is a warning: **the gate runs before anything else is built on these forms** |
+| Mechanism | The codes of both formats are whole numbers of 8 bits: IQ4_XS has 16 values from -127 to 113, and Q4_K counts from 0 to 15. So only the rows round, 32 inputs to a scale, as the weights have it. The sums of 32 products are exact in 32 bits. Competing explanation: the decode and the scales of each 32 products set the time, and then nothing is won |
+| Prediction | Both products take at least 15% less time than `pair-hold32-step32-once-bf16` |
+| Cost | Precision of the rows. On random rows the outputs differ from scalar products by 8.5e-3 (root mean square), against 2.1e-3 for BF16 with rounded outputs |
+| Control | `pair-hold32-step32-once-bf16` in the same command order, and the matrix units alone over both kinds of rows (`peak-16`, `peak8-16`) |
+| Inputs, order, measurement | Those of QWEN4-79 |
+| Invariants | The bits do not depend on the chunks of a group, on the sets of rows or on what the store holds |
+| Falsifier | Neither `int8` nor `int8out` takes less time than the control, or the fidelity gate by the prompt route fails |
+| Decision | **Rejected.** Every form takes longer than the control, so neither whole prompts nor the gate ran, and the kernels did not enter `main` |
 
 ## Forms
 
-| Form | What it does | State |
-| --- | --- | --- |
-| Tiles of 4 rows over the whole history | No stored scores, one load of a page for four rows | On by default |
-| Tiles of 1, 2 and 4 rows over lists | The same over a row's own list, or over the joined ones of `pair_lists` and `four_lists` | Two rows a list win at 32,000 tokens, and are on by default |
-| `split_lists` | Four rows with one list, whose two halves have products of their own and leave out the pages that only the other half chose | Written, not timed |
-| The same whose lanes load all codes (`LOADS`) | The whole history when its values do not lie in pages | 0.6 ms more for the one chunk of a prompt that sees the whole history. Off |
-| Keys held for 16 or 32 rows with the present kernels | The issue's first form | Not written: a tile of 32 heads already shares each load, and sums for more sets do not fit in the registers of a lane beside the running ones (arithmetic: 512 bytes) |
-| Scores in FP16 with the present kernels | The issue's third form | Not written: only of use if tiles miss the limits of the tests |
+They are parts of an `ExpertForm` name, and need `pair` and `hold32`.
+
+| Part of the name | Change |
+| --- | --- |
+| `int8` | A small kernel rounds the rows of the chunk. The first product rounds its hidden rows as it stores them, and its 32 outputs are one group of the second product's inputs |
+| `int8out` | The first product keeps BF16 rows, and only the second one reads 8 bits |
+
+The codes and their scales lie in the memory of the hidden rows, which BF16 fills and 8 bits do not. So the forms take no more memory.
 
 ## Evidence
 
-- Code: [attention_tile.metal](../../modules/apple-m5-pro/qwen4/compute/src/prompt/attention_tile.metal), `Attention::with_tiles` in [attention.rs](../../modules/apple-m5-pro/qwen4/compute/src/prompt/attention.rs), and the switch `attention_tiles`
-- In the emulation of the device, rows of a chunk differ from plain steps by an rms of 2.7e-3 over the whole history and 2.6e-3 over lists. The present kernels have 2.8e-3 and 1.7e-3, and the limit is 1e-2. Rows that take a new reference in most turns give the same figures
-- There, the test of rows that choose their blocks passes with tiles over their own lists and over lists of four rows. Both leave 1 of 15 rows over the limit, as the present kernels do
+- Mac mini, 2026-12-25, the kernels alone over recorded routes, two blocks and four chunks, six rounds: the table below. [All values](../../benchmarks/results/qwen4-prompt-experts/kernels.tsv), commit `b9407634`. That commit stayed local, with one line of the timing program corrected there.
+- The test of the outputs passes on the Mac mini and in the emulator: within 9.0e-3 of scalar products for `int8` and 6.4e-3 for `int8out`, with 1, 2 and 4 sets.
 
-- On the Mac mini at `311643fb`, first token in ms, mean of two mirrored visits ([every visit](../../benchmarks/results/qwen4-prompt/attention-tiles.tsv)). That commit stored the values in runs of four tokens, in every arm. The code now reads the order of main, runs of 32, and is not timed there yet:
+## Results
 
-  | Arm | 4,000 tokens | 32,000 tokens |
-  | --- | ---: | ---: |
-  | `best`, the three kernels | 1,887 | 15,583 |
-  | with `attention_tiles` | 1,810 | 14,663 |
-  | and `pair_lists` | | **14,393** |
-  | and `four_lists` | **1,781** | |
+Milliseconds of the device for a block and a chunk, every expert in the store.
 
-- The stages of the attention without its products, ms, one visit ([every stage](../../benchmarks/results/qwen4-prompt/attention-tiles-stages.tsv)):
+| Form | Gate and up | Down | Both |
+| --- | ---: | ---: | ---: |
+| `pair-hold32-step32-once-bf16`, the control | 3.26 | 1.57 | 4.82 |
+| The same with `int8out` | 3.31 | 2.45 | 5.76 |
+| The same with `int8` | 4.38 | 2.43 | 6.81 |
+| The same with `int8` and four sets | 5.26 | 2.77 | 8.04 |
+| Matrix units alone, BF16 | | | 3.95 |
+| Matrix units alone, 8 bits | | | 1.97 |
 
-  | Tokens | The three kernels | Tiles over the history | Tiles over lists of 1 | of 2 | of 4 |
-  | ---: | ---: | ---: | ---: | ---: | ---: |
-  | 4,000 | 165 | 16 | 66 | 41 | 37 |
-  | 32,000 | 1,984 | 16 | 1,038 | **771** | 828 |
-
-- The products of lists of 1, 2 and 4 rows need 400, 540 and 715 ms at the peak, and their loads fall with 2,048, 1,382 and 910 blocks for four rows (arithmetic from the measured lengths). So loads bound the first, and products the last. That is the case for `split_lists`: the loads of four rows with the products of two
-- With made keys, one chunk of 2,048 rows and ten blocks at 32,000 tokens takes 188.0 ms with the three kernels, 121.0 with tiles and 116.3 with lists of two rows. The older kernel over joined lists takes 455 to 720, so it left the code. Groups in the order of the two key heads are 9 ms faster than in turns
-- The device test and the two prompt tests that cover the form pass on the M5 Pro
-- With `pair_lists` the prompt of 4,000 tokens gives another first token than the other forms. Its last row is as far from that of `best` (0.355) as that of plain steps (0.375). That fits a near tie. The margin of the two tokens is not measured
-
-## Conclusion so far
-
-- `attention_tiles` with `pair_lists` is the default: 7.6% less time to the first token at 32,000 tokens and at least 4.1% at 4,000. The targets of the issue, 80 ms and 1 s for the attention, are met with 60 and 825 ms.
-- The fidelity gate has not run with this form. It decides whether the default stays.
+- **The matrix units do multiply 8 bits twice as fast**: 26.2 against 13.1 million million products a second.
+- **The rest costs more than they save.** Beside the matrix units alone, `int8` takes 4.8 ms and the control 0.9.
+- **Likely cause, not timed apart:** the scale. BF16 weights carry it, and the matrix units add up all inputs. With 8 bits the shader takes the sums out after every 32 inputs, turns them into FP32 and multiplies them by the scales of the weights and of the row. That is one such step for every 32 products.
+- The control ran before and after the 8-bit forms, 6.475 and 6.461 ms with sort and sum. They ran apart because the program stops when two forms differ by more than 1e-2.
 
 ## History
 
-- 2026-12-25 · Opened before the first run, with the kernels proved in the emulation.
-- 2026-12-25 · First times on the Mac mini. Tiles over lists of two rows become the default.
-- 2026-12-25 · The order of values in fours is not decided, so the kernel goes to main without it. One function of the kernel knows the order.
+- 2026-12-25 · Opened, with the kernels and their test written, before the first run on the Mac.
+- 2026-12-25 · Timed on the Mac mini and rejected by the stop rule.
 
 ## Next step
 
-On the order of main: the fidelity gate by the prompt route, the times against main, the time of `split_lists`, and the margin of the first token that changed.
+None for these forms. **Not tried:** weights rounded again to 8 bits with one scale for 256 inputs, which would leave an eighth of the work with scales. An estimate gives 3.3 to 3.6 ms for both products. It would lose more precision than the BF16 form, so it is a trade of fidelity for time and could not be the default without a decision.

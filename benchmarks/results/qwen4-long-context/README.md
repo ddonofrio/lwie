@@ -1,0 +1,85 @@
+# Qwen4 after prompts of 8,000 and 32,000 tokens
+
+Measured on 25 December 2026 for [issue #92](https://github.com/ddonofrio/lwie/issues/92), on the Mac mini with M5 Pro and 24 GiB. Past 2,051 tokens each row attends to its own best 512 blocks of four tokens, and nothing there had been compared with the real model.
+
+- **Replies pass at both lengths**, by 0.14 points at 32,000 tokens.
+- **The rows of the prompt itself pass at 8,000 tokens and miss the mark at 32,000**, 93.75% against 94.03%. Of these rows only the last is ever used, for the first token of a reply.
+- **A pass of one row takes 13.8 ms at 97,000 tokens**, against 12.5 to 13.0 at the start. The process stays at 18.8 GB.
+
+The measured tree is commit `5dceb40c` of [PR #150](https://github.com/ddonofrio/lwie/pull/150): main at `98f3030d` with the forms of a prompt from #181 (`router_two`), #182 (`attention_tiles` and `pair_lists`) and issue #172 (`state_rounded`, off). It is not main, and the arms below need those changes.
+
+## The comparison
+
+Four texts at each length, half code and half prose, with 1,024 scored tokens after the prompt: 4,096 positions. Splash reads the prompt and decodes the rest in passes of 8 rows, and so does LWIE. **The mark** is 98% of Splash's agreement with itself when it starts again every 256 tokens. One count at or over it is enough, as in [the fidelity protocol](../../qwen4-fidelity.md). It was fixed before the run.
+
+| Same first choice / overlap of the odds | 8,000 tokens | 32,000 tokens |
+| --- | ---: | ---: |
+| Splash with itself | 97.19% / 97.30% | 95.95% / 95.85% |
+| *The mark* | 95.25% / 95.36% | 94.03% / 93.93% |
+| **Replies**, `base` | 95.53% / 96.07% | 94.17% / 94.01% |
+| with `state_rounded` | 96.12% / 96.11% | 94.34% / 94.10% |
+| without `attention_tiles` and `pair_lists` | 96.04% / 96.08% | 94.34% / 94.09% |
+| with `split_lists` | 95.92% / 96.08% | **93.95% / 93.83%, fails** |
+| with the first kernels of every stage | 95.65% / 95.97% | 94.04% / 94.10% |
+| **Rows of the prompt pass**, `base` | 96.12% / 96.13% | **93.75% / 93.88%, fails** |
+| with `state_rounded` | 95.95% / 96.13% | **93.65% / 93.93%, fails** |
+| without `attention_tiles` and `pair_lists` | 95.70% / 96.06% | 94.09% / 94.13% |
+
+The rows of the prompt pass were not scored with the first kernels. [fidelity.tsv](fidelity.tsv) has every text.
+
+**No form of the prompt changes the replies measurably.** Differences from `base` over both lengths, 8,192 positions, with 95% intervals:
+
+| Arm | First choices, points | Odds, points |
+| --- | ---: | ---: |
+| `state_rounded` | +0.38 (-0.04 to +0.79) | +0.06 (-0.11 to +0.23) |
+| Without `attention_tiles` and `pair_lists` | +0.34 (-0.15 to +0.83) | +0.04 (-0.15 to +0.24) |
+| `split_lists` | +0.09 (-0.37 to +0.51) | -0.09 (-0.25 to +0.06) |
+| First kernels | +0.00 (-0.43 to +0.44) | -0.01 (-0.18 to +0.16) |
+
+**The lower figures at 32,000 tokens come from one text.** `code-rust`, which only the longer set has, gives 88.38% for LWIE and 92.68% for Splash with itself. The other three texts score the same tokens at both lengths, after more context. There the replies change by +0.35 points (-0.31 to +1.05) from 8,000 to 32,000 tokens, over three arms, and Splash with itself by -0.16. So no error that grows with the length shows.
+
+**The mark is stricter than 98%.** Both routes of Splash read the first 256 scored tokens of each text the same way and agree there fully. This was noticed after the run, so the figures above stay the main ones. On the other 768 tokens of each text at 32,000, the replies have 94.11% / 93.90%, Splash with itself 94.60% / 94.47%, and 98% of that is 92.70% / 92.58%. The rows of the prompt pass have 93.68% / 93.76% there.
+
+## Why the prompt's own rows are lower
+
+[look.py](look.py) compares three arms of the prompt pass with the same three as replies, position by position. This too was chosen after the run.
+
+| Prompt rows less replies, points | First choices | Odds |
+| --- | ---: | ---: |
+| 8,000 tokens | +0.02 (-0.22 to +0.28) | +0.02 (-0.10 to +0.13) |
+| 32,000 tokens | -0.45 (-0.85 to -0.06) | -0.09 (-0.28 to +0.09) |
+| Both | -0.21 (-0.46 to +0.03) | -0.04 (-0.15 to +0.07) |
+
+- **The difference is small and may be chance.** At 32,000 tokens it is about 18 first choices of 4,096. Its interval leaves zero out narrowly, one of many that were looked at, and the odds show nothing.
+- **About half of those 18 lie where the odds hardly differ** (divergence under 0.05), so two tokens were nearly level.
+- **It does not come from the length alone.** From 8,000 to 32,000 tokens, over the same scored tokens, the prompt rows change by -0.24 points (-0.95 to +0.51) and their odds by +0.12.
+- **The forms of issue #177 are not shown to cause it.** Without them the prompt rows are 0.24 points under the replies at 32,000 tokens, and with them 0.42. The intervals overlap.
+- **The mark was made for replies.** Both of Splash's routes give their rows by passes of 8. How far Splash's own prompt rows are from its replies is unknown: its tool gives one such row for each prompt it reads.
+
+What remains is a difference between the kernels of a prompt and those of a reply over the same context, too small for these texts to tell from chance. To halve the intervals takes four times the texts, about 50 minutes on the Mac mini.
+
+## Times and memory
+
+Whole passes from the call to the result, medians, over one text of code. The first visits of [passes.tsv](passes.tsv) are in upward order.
+
+| Tokens | 1 row, ms | 8 rows, ms | Missing experts at 8 rows | Expert slots | Footprint |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 1,000 | 12.5 and 13.0 | 21.9 and 21.9 | 3 to 4 | 9,344 | 18.75 GB |
+| 8,000 | 12.8 and 12.9 | 23.2 and 23.7 | 2 to 3 | 9,280 | 18.74 GB |
+| 32,000 | 13.1 and 13.2 | 25.1 and 24.8 | 4 | 9,120 | 18.74 GB |
+| 97,000 | 13.6 and 14.0 | 30.6 and 29.3 | 13 to 17 | 8,704 | 18.76 GB |
+
+- **At 32,000 tokens 8 rows cost 3 ms more** than at 1,000, with as many missing experts.
+- **At 97,000 tokens more experts are missing**, because the store has 640 slots fewer and the text went on to other parts. The two causes were not told apart.
+- **A change of the store takes 4.4 to 5.1 ms**, once each 4,096 tokens at most. A new text gave all slots back in 18 ms.
+- **The highest footprint of all runs was 18.97 GB**, under the limit of 20.03. Swap did not grow while LWIE ran. It grew by 218 MB while Splash's `teacher-logits` read the texts.
+
+All nine device tests of the prompt and of long texts passed on this tree before the measurements.
+
+## Not measured
+
+A context past 99,304 tokens, passes beside Splash in one session, and fidelity past 33,000 tokens.
+
+## How to repeat
+
+[run.sh](run.sh) runs every part and names its variables. [texts.py](texts.py) cuts the texts, and [score.py](score.py) scores a dump of 4 GB at a time, so that one LWIE dump lies on the disk. Splash was at `4250b866`. Its `teacher-logits` does not print the expert slots, neither here nor in [the reference](../qwen4-splash-baseline/reference.md). Parts `fidelity`, `first` and `chunks` name arms that main does not have before #182 and issue #172.

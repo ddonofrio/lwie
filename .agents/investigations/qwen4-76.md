@@ -18,7 +18,7 @@
 | Inputs | `long.txt` of [QWEN4-43](qwen4-43.md), 4,000 and 32,000 tokens |
 | Invariants | `state_sums` and `state_pairs` have every operation in the same order, so state, rows and outputs keep their bits. `state_blocks` rounds in other places |
 | Falsifier | The whole prompt gains less than the spread between `best` and `again` |
-| Decision | The faster of the two forms with the same bits joins `Forms::BEST` if the whole prompt gains at both lengths. `state_blocks` changes a numerical condition, so it stays off unless it is clearly faster than both, and then the fidelity gate decides, as for every other change of rounding |
+| Decision | The faster of the two forms with the same bits joins `Forms::BEST` if the whole prompt gains at both lengths. `state_blocks` changes a numerical condition, so it stays off unless it is clearly faster than both, and then the maintainer decides |
 
 **The form in blocks.** For 16 rows a kernel first solves how each row depends on the ones before it, from the keys, queries and gates alone. The state then meets the block in three matrix products. The matrix units take no FP32, so each operand enters as two FP16 parts and the product of the two small parts is left out.
 
@@ -28,15 +28,15 @@
 - In the emulation of the device, over chunks of 130, 64, 16, 1 and 5 rows of made inputs, `state_sums` and `state_pairs` leave every bit of the state, the rows and the outputs of the present kernels
 - Distance from the recurrence in f64, as the root mean square of the error over that of the state, in units of 2^-24. Made inputs on the processor:
 
-| Keys | Present form: 700 rows | 32,768 rows | Blocks, two FP16 parts: 700 rows | 8,192 rows | 32,768 rows | Blocks, BF16 keys as in Splash: 700 rows |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| Near one another, slow decay | 6.4 | 7.5 to 9.5 | 11.4 | 13.1 to 15.8 | 13.2 to 16.7 | 26,972 |
-| Unrelated, fast decay | 1.0 | 1.5 | 2.1 | 2.5 | 2.8 | 28,367 |
+| Keys | Present form: 700 rows | 32,768 rows | Blocks, two FP16 parts: 700 rows | 8,192 rows | Blocks, BF16 keys as in Splash: 700 rows |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Near one another, slow decay | 6.4 | 7.5 to 9.5 | 11.4 | 13.1 to 15.8 | 26,972 |
+| Unrelated, fast decay | 1.0 | 1.5 | 2.1 | 2.5 | 28,367 |
 
 - Kernels in the emulation, worst of 32 heads after 216 rows: present form 4.3 for the state and 3.7 for the rows, blocks 3.8 and 3.8. 208 of 884,736 output values differ, which are BF16
 - Whole prompt pass on the small model in the emulation: `state_sums` and `state_pairs` give the bits of the present kernels in every row. With `state_blocks` the rows differ by 4.7e-3 (limit 2e-2), because the products round their rows to BF16 and any change of a state moves some of them
 - The error does not grow with the length of the text, because the decay forgets it
-- BF16 keys put the state about 4,000 times further from f64 than two FP16 parts, so the first forms leave them out. `state_rounded`, below, takes them back
+- BF16 keys put the state about 4,000 times further from f64 than two FP16 parts, so LWIE does not take that form
 - On the M5 Pro all checks pass, and the state is 4.3 units of 2^-24 from f64 with the present form and 4.9 with blocks
 - A real prompt of 4,000 tokens, at `4a4eec6b`: `state_sums` and `state_pairs` change no bit of the state or of the last row. With `state_blocks` the state is 1.5e6 of those units from the present one, and with plain steps in place of the prompt pass 3.8e6
 
@@ -55,55 +55,13 @@
 | `state_blocks` | 1,845 | 15,567 |
 
 - The three kernels fell from 272 to 227 ms at 4,000 tokens with `state_sums`, and the chain alone from 221 to 177. The prediction was 80 to 140 for the chain, so it does not hold
-- The fidelity gate passes with `state_blocks`: 95.90% of first choices and 96.10% of the odds. With `state_sums` they are 95.90% and 96.24%. The largest KL is 4.60 with blocks, at one position of new prose, and 2.10 without them.
-
-| Stage, ms at 4,000 and 32,000 tokens, with the other faster forms | `state_sums` | `state_blocks` |
-| --- | ---: | ---: |
-| Inputs | 30.6 and 243.3 | 32.5 and 261.9 |
-| Solve | | 26.7 and 221.4 |
-| Scan | 177.2 and 1,435.7 | 60.1 and 494.4 |
-| Outputs | 19.2 and 154.3 | 20.4 and 162.2 |
-
-- **The largest KL is no fault of the blocks.** In a second run, at `d5bed4d7`, the largest one without them is 6.61, at prefix 632 of new prose, where it is 0.44 with them. With them it is 3.46, at prefix 631, where it is 4.21 without. The peaks come with both forms and move, as near ties do
-
-- **A prompt that goes on from a copy of the state.** A form in blocks carried two things past a stop: the scale of the state and what the decays round off. So a prompt cut in another place got other bits. Both forms now set them anew every 64 rows, as a walk that starts there does. In the emulation 216 rows in one chunk leave the bits of chunks of 128, 64 and 24, and without the change they do not. So the walk can stop for a copy at any multiple of 64 tokens. [Issue #94](https://github.com/ddonofrio/lwie/issues/94) needs this
-
-**Splash's kernels beside ours.** [This program](../../modules/apple-m5-pro/qwen4/compute/examples/prompt_state/main.rs) runs the four kernels of Splash's build at `4250b866` over the same made rows, 30 blocks in a chain. Mac mini, `ab0be6e9`, medians of eight rounds in ms for a prompt of 4,096 tokens. A second run differs by 0.4% at most:
-
-| Form | Inputs | Solve | Scan | Outputs | Whole |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| `state_sums` | 30.4 | | 182.3 | 18.7 | 231.4 |
-| `state_blocks` | 32.5 | 26.7 | 61.8 | 20.0 | 141.1 |
-| Splash | 17.4 | 11.8 | 39.0 | 11.8 | 79.3 |
-
-- Splash gains in every stage. It keeps products, keys, queries, values and what the rows read in BF16. We keep the keys in two FP16 parts and the rest in FP32
-- The inputs of a chunk of a block read 67 MB of FP32 products and write 67 MB, and the outputs read 67 MB and write 17. At the 307 GB/s of the memory that is 26 and 16 ms for the prompt, near what they take. Splash moves half and takes about half. This agrees with a bound by bytes, and does not prove it
-
-**The form with fewer bytes, `state_rounded`.** The blocks of `state_blocks`, with the products of the chunk, the keys, queries, values and lines in BF16. A key is then one operand, so the scan needs two products in place of three for each part of the state, and the solve takes its products of keys in the matrix units. The state, the residuals and the factors keep two parts.
-
-- **Why it counts again.** It was left out because its state is about 27,000 units of 2^-24 from f64 on made rows, against about 10. But on a real prompt the present state is already 3.8e6 units from that of plain steps, because the prompt's products round their rows to BF16. The two figures come from other rows, so the fidelity gate decides
-- **Prediction.** Between 75 and 95 ms for the state of 4,096 tokens, which is 135 to 155 ms less than today's form
-- **Falsifier.** The whole prompt gains less than 30 ms over `state_blocks`, or the gate fails
-- In the emulation, over chunks of 130, 64, 16, 1 and 5 rows, its state is 34,814 units from f64 and its rows 50,146, as BF16 leaves them. After 2,048 rows its outputs are 3.7e-3 from ours, and Splash's 5.5e-3
-- Whole prompt pass on the small model in the emulation: the rows differ by 2.8e-2 from those of the present kernels, against 9.8e-3 with `state_blocks`. The limit of 2e-2 did not foresee BF16 in this stage. The reference on the processor, with the same roundings and nothing else changed, moves by 2.2e-2: the products alone give 9.5e-3, the keys and queries 1.6e-2, the values 9.1e-3 and what the rows read 1.9e-2. So the rounding explains it, and the limit of this form is 4e-2. The largest value moves by 0.37 in the kernels and 0.35 in the reference
-- Block by block, the reference starts from the rows that the kernels read, so no rounding goes from one block into the next. Over 154 tokens in chunks of 64 rows a recurrent block gives 1.6e-3 to 1.7e-3 with the usual forms and with `state_blocks`, and 3.2e-3 to 3.8e-3 with `state_rounded`. The attention gives 3.0e-3 to 3.1e-3 with all three. The limit is 6e-3 (`each_mixer_alone_agrees`)
-- **The error stops growing.** Distance from f64 on the processor with every rounding of the form, for the state and for the rows of the last chunk, over made rows with near keys and decays from 0.99999 to 1, the slowest of four sets. In thousandths of the value:
-
-| Rows | 256 | 512 | 1,024 | 2,048 | 4,096 | 8,192 | 16,384 | 32,768 |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| State | 1.86 | 2.08 | 2.24 | 2.37 | 2.37 | 2.33 | 2.39 | 2.31 |
-| Rows | 3.00 | 3.09 | 3.18 | 3.30 | 3.32 | 3.32 | 3.33 | 3.33 |
-
-  Each new row rounds afresh, and the gates replace old content even where the decay is slow. The other three sets stay under 2.4 and 3.3 at every length. These are made rows, so the gate after long prompts still decides
-- If the gate fails, what the rows read goes back to FP32 first, because it adds the most error for 17 MB of a chunk of a block
+- The fidelity gate passes with `state_blocks`: 95.90% of first choices and 96.10% of the odds. With `state_sums` they are 95.90% and 96.24%
 
 ## History
 
 - 2026-12-25 · Opened before the first run, with the kernels proved in the emulation.
 - 2026-12-25 · Timed on the Mac mini. `state_sums` is the default.
-- 2026-12-25 · Wrote the program that runs Splash's kernels over the same rows, as the design asked, and checked it in the emulation.
-- 2026-12-25 · Timed Splash's kernels beside ours, and wrote `state_rounded`, off, checked in the emulation.
 
 ## Next step
 
-Time `state_rounded` beside `state_blocks` and Splash's kernels, alone and in whole prompts of 4,000 and 32,000 tokens. Then score both forms after prompts of 8,000 and 32,000 tokens. The faster one that passes becomes the default.
+The maintainer decides about `state_blocks`, which saves 3% of a prompt and changes a numerical condition. It is off until then.

@@ -30,11 +30,7 @@ The router reads its rows in FP32, and the matrix units take no such numbers. So
 
 ## Attention
 
-**Fidelity past 2,051 tokens is not measured with the real model yet.** A row attends to the whole history up to 2,051 tokens. Past that, [the choice of blocks](attention.md) gives each row a list of 512 blocks of four tokens, for up to 64 rows at a time.
-
-One kernel, [`attention_tile.metal`](compute/src/prompt/attention_tile.metal), then runs for each tile of neighboring rows and each key head. In a turn its eight SIMD groups score a page of 32 tokens each, turn the scores into weights in their registers, and leave the weights in threadgroup memory. Then each adds the values of all eight pages to its 32 dimensions of the output. So no score is stored. A weight is relative to the row's largest score in the first turn, and the rare turn with a much larger one runs again after the sums shrink.
-
-A tile over the whole history has four rows, and the matrix units read the stored codes as they are. Past 2,051 tokens a tile has two rows. Their lists are joined first (`shared.metal`), a mask keeps each row to its own blocks, and the lanes load the codes into the operands of the matrix units.
+**Past 2,051 tokens** replies keep the fidelity mark after prompts of 8,000 and 32,000 tokens, but the prompt's own rows miss it at 32,000 by 0.28 points ([report](../../../benchmarks/results/qwen4-long-context/README.md)). A row attends to the whole history up to 2,051 tokens. Past that, [the choice of blocks](attention.md) gives each row a list of 512 blocks of four tokens, for up to 64 rows at a time. The matrix units take the stored int8 codes as they are when the history is whole. For a list, each SIMD group first gathers the codes of 32 entries in its threadgroup memory, 32 dimensions at a time.
 
 ## The three threads
 
@@ -86,22 +82,16 @@ cargo run --release --example plain_step -- MODEL prompt TEXT --tokens 4000,3200
 
 `+sort` is the default with that form, `-sort` without it, and `+all` and `-all` have every form or none. The forms can follow any other arm. The arm `stages` ends a command after each stage and prints the time of the device in each, which costs 2% of the whole. So `best` decides, and `stages` shows where the time went.
 
-The rows past 2,051 tokens have more forms. `near_blocks`, on by default, scores the blocks of tokens in the matrix units, and computes the exact score only where the rounding could change the choice ([QWEN4-75](../../../.agents/investigations/qwen4-75.md)). `attention_tiles`, on by default, is the kernel in tiles, and without it three kernels store the scores and the weights ([QWEN4-80](../../../.agents/investigations/qwen4-80.md)). With it `pair_lists`, on by default, and `four_lists` say how many rows share a list, and `split_lists` gives each half of four rows products of its own. No form changes the blocks that a row chooses. The column `blocks a list` has the length of a joined list. This times each step of a chunk alone, without a model:
+The rows past 2,051 tokens have three forms, and [QWEN4-75](../../../.agents/investigations/qwen4-75.md) has their evidence. `near_blocks`, the default, scores the blocks of tokens in the matrix units, and computes the exact score only where the rounding could change the choice. `pair_lists` and `four_lists` join the lists of two or four neighboring rows, and a mask keeps each row to its own blocks: both lost at 32,000 tokens. No form changes the blocks that a row chooses. The column `blocks a list` has the length of a joined list. This times each step of a chunk alone, without a model:
 
 ```sh
 cargo run --release --example prompt_attention_time -- 2 0.5 4098 32000 100000 129000
 ```
 
-The recurrent state has four forms beside the usual one, and [QWEN4-76](../../../.agents/investigations/qwen4-76.md) has their evidence. `state_sums`, the default, and `state_pairs` lay the same operations out so that a thread reads fewer keys, and keep every bit. `state_blocks` takes 16 rows at a time in the matrix units and rounds in other places. `state_rounded` does the same with keys, values and products in BF16, which halves the bytes, and is not timed yet. This prints how far the state and the last row of each arm are from those of the first:
+The recurrent state has three forms beside the usual one, and [QWEN4-76](../../../.agents/investigations/qwen4-76.md) has their evidence. `state_sums`, the default, and `state_pairs` lay the same operations out so that a thread reads fewer keys, and keep every bit. `state_blocks` takes 16 rows at a time in the matrix units and rounds in other places. This prints how far the state and the last row of each arm are from those of the first:
 
 ```sh
-cargo run --release --example plain_step -- MODEL compare TEXT --tokens 4000 --arms best-state_sums,best,+state_pairs,+state_blocks,+state_rounded,steps
-```
-
-Another program times the state alone, stage by stage, beside Splash's own kernels over the same made rows. It needs the library of Splash's build at `4250b866`, and stops if a form gives other rows:
-
-```sh
-cargo run --release --example prompt_state -- --splash SPLASH/src/build/splash.metallib
+cargo run --release --example plain_step -- MODEL compare TEXT --tokens 4000 --arms best-state_sums,best,+state_pairs,+state_blocks,steps
 ```
 
 The routed experts have a set of forms with names of their own (`ExpertForm`), which follow an arm after `@`: `best@pair-4` is the default with that one. `-experts` goes back to the first form, and `-grouped` runs any of them over one chunk and not over a whole group. [QWEN4-79](../../../.agents/investigations/qwen4-79.md) lists the names, and a program times the kernels alone beside those of Splash:
@@ -124,11 +114,14 @@ An arm with the name of a form, such as `held-2-1-subnormal`, gives it to all ma
 
 ### The mixes
 
-A mix adds the output of the block before to the streams, norms them, multiplies twice, and gates the mean of the streams. Its two forms are the default, and [QWEN4-78](../../../.agents/investigations/qwen4-78.md) has their evidence and the forms that lost:
+The usual mix adds the output of the block before to the streams, norms them, multiplies, and gates the sum of the streams, each in a dispatch of its own. The forms of [`mixes.metal`](compute/src/prompt/mixes.metal) join those steps, and [QWEN4-78](../../../.agents/investigations/qwen4-78.md) has their evidence:
 
 | Form | What it does | Bits |
 | --- | --- | --- |
-| `mixes` | Three dispatches and not five. Both products take [`staged.metal`](compute/src/prompt/staged.metal), and the small step after each runs in its kernel: the first gives the low rows and the weights of the streams, and the second the mean of the gated streams | Within the limit of the pass |
+| `mixes` | One decode serves up to 64 rows. The product down gives the low rows and the weights of the streams, and the product up sums the gated streams itself | Within the limit of the pass |
 | `mixonce` | A block stores its streams once, at the second mix, and the norms add the outputs that wait. Needs `mixes` | Those of `mixes` |
+| `mixslices` | A chunk goes through a mix in slices, with the norm of one beside the products of the slices before. Needs `mixes` | Those of `mixes` |
+| `mixnormed` | The second mix gates the normed rows in BF16, as the first does, and not the streams in f32. Needs `mixes` | Rounds once more |
+| `mixalone` | A SIMD group norms a whole stream of a row, without a barrier | The same, because it adds in the same order |
 
-`Options::mixes` holds the size of the two products.
+`mixes` and `mixonce` are the default. `Options::mixes` holds the sizes of the two products and of a slice. With `Mixes::staged` the product down takes [`staged.metal`](compute/src/prompt/staged.metal), whose weights wait in threadgroup memory, with the small step of the mix after it. That is off, because whole prompts did not gain with it. Its outputs are gathered now, as those of the dense products are, and that form is not timed in whole prompts yet. The arms whose names begin with `mixes-` change one more form or size each.

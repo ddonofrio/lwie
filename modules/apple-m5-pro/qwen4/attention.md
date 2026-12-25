@@ -130,7 +130,7 @@ The kernel is the closer of the two, and its errors lean to no side. Safe math a
 
 A pass takes this way when one of its rows sees more than 2,051 tokens.
 
-**Not measured yet with the real model:** the fidelity of its predictions past 2,051 tokens, the memory of the whole engine at a full context, and the time of its passes there. The tests that hold these passes to the scalar reference use a small made model. [QWEN4-44](../../../.agents/investigations/qwen4-44.md) holds the open measurements.
+**With the real model,** replies after prompts of 8,000 and 32,000 tokens keep the fidelity mark, narrowly at 32,000, and passes were timed up to 97,000 tokens with the process at 18.8 GB ([report](../../../benchmarks/results/qwen4-long-context/README.md)). The rows of a prompt itself miss the mark at 32,000 tokens by 0.28 points. The tests that hold these passes to the scalar reference use a small made model.
 
 | Step of a block | Kernel | Waits for |
 | --- | --- | --- |

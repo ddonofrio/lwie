@@ -8,7 +8,7 @@ use lwie_qwen4_metal::metal::footprint;
 use lwie_qwen4_metal::ngram::store::ROW_BYTES;
 use lwie_qwen4_metal::prompt::product::{Form, Held, Selection, Staged};
 use lwie_qwen4_metal::prompt::state::distance;
-use lwie_qwen4_metal::prompt::{Forms, Options};
+use lwie_qwen4_metal::prompt::{Forms, Mixes, Options, Tile};
 use lwie_qwen4_metal::qwen4::{LAYERS, WIDTH};
 use lwie_qwen4_metal::reference::DRAFT_BLOCKS;
 use std::error::Error;
@@ -39,8 +39,6 @@ fn arms() -> Vec<(String, Options)> {
         ("sets-4", Options { products: Form::Sets(4).into(), ..best }),
         ("sets-2", Options { products: Form::Sets(2).into(), ..best }),
         ("sets-8", Options { products: Form::Sets(8).into(), ..best }),
-        // The products of the mixes with other sizes.
-        ("mixes-64", Options { mixes: Staged { height: 64, ..Staged::BEST }, ..best }),
         ("rooms-2", Options { rooms: 2, ..best }),
         ("rooms-4", Options { rooms: 4, ..best }),
         ("by-routes", Options { ahead_from: usize::MAX, ..best }),
@@ -72,7 +70,34 @@ fn arms() -> Vec<(String, Options)> {
         .chain(forms.flat_map(|products| {
             [("", false), ("stages-", true)].map(|(stages, apart)| (stages.to_owned() + &products.name(), Options { products: products.into(), apart, ..best }))
         }))
+        .chain(mixes().into_iter().flat_map(|(name, more, mixes)| {
+            let forms = best.forms | Forms::MIXES | Forms::MIX_ONCE | more;
+            [("", false), ("stages-", true)].map(|(stages, apart)| (stages.to_owned() + name, Options { mixes, apart, forms, ..best }))
+        }))
         .collect()
+}
+
+/// `+mixes+mixonce` with other forms or sizes.
+fn mixes() -> Vec<(&'static str, Forms, Mixes)> {
+    let (usual, none) = (Mixes::DEFAULT, Forms::NONE);
+    let up = |sets, simds| Mixes { up: Tile { sets, simds }, ..usual };
+    let staged = |own: Staged| Mixes { staged: Some(own), ..usual };
+    let first = Mixes::STAGED;
+    vec![
+        ("mixes-usual", none, usual),
+        ("mixes-alone", Forms::MIX_ALONE, usual),
+        ("mixes-normed", Forms::MIX_NORMED, usual),
+        ("mixes-staged", none, staged(first)),
+        ("mixes-down-2", none, staged(Staged { simds: 2, ..first })),
+        ("mixes-down-64", none, staged(Staged { height: 64, ..first })),
+        ("mixes-down-ungathered", none, staged(Staged { gather: false, ..first })),
+        ("mixes-slice-512", Forms::MIX_SLICES, Mixes { slice: 512, ..usual }),
+        ("mixes-slice-1024", Forms::MIX_SLICES, usual),
+        ("mixes-copied", none, Mixes { hold: false, ..usual }),
+        ("mixes-up-1", none, up(1, 1)),
+        ("mixes-up-4", none, up(4, 1)),
+        ("mixes-up-wide", none, up(2, 4)),
+    ]
 }
 
 /// An arm of `arms`, or `best`, `stages` or another one with forms: `+sort` is the
@@ -271,7 +296,7 @@ pub fn compare(engine: &mut Engine, texts: &[Vec<u32>], arguments: &[String]) ->
     let width = DRAFT_BLOCKS.len() * WIDTH as usize;
     let mut first: Option<(Vec<Vec<f32>>, Vec<f32>)> = None;
     println!("arm\tstate values with other bits\tmean distance of a block's state, 2^-24\tlargest\tlast row with other bits\tits distance, 2^-24");
-    for name in list(arguments, "--arms", "best-state_sums,best,+state_pairs,+state_blocks,+state_rounded,steps")? {
+    for name in list(arguments, "--arms", "best-state_sums,best,+state_pairs,+state_blocks,steps")? {
         let mut session = engine.session()?;
         let row: Vec<f32> = if name == STEPS {
             for &token in text {

@@ -93,33 +93,14 @@ fn blocks_are_as_near_to_f64_as_rows() {
         }
     }
 }
-
-/// The distance of the state after 256 rows and after each doubling of them, up to
-/// 32,768. An error that the decay did not forget would grow with them. `cargo test --release --test prompt_state -- --ignored --nocapture`
-/// with `RUSTFLAGS=-Ctarget-cpu=native` takes five minutes on four cores.
+/// Sixteen chunks of 2,048 rows. `cargo test --release --test prompt_state -- --ignored --nocapture`
+/// with `RUSTFLAGS=-Ctarget-cpu=native` takes a minute.
 #[test]
 #[ignore = "takes minutes, and shows how the forms drift"]
 fn the_forms_over_a_long_prompt() {
     std::thread::scope(|scope| {
         for (near, slow) in [(0.9, 0.999), (0.9, 0.999_99), (0.9, 0.9), (1.0, 0.9999)] {
-            scope.spawn(move || {
-                let text = Text::new(32 * 1024, near, slow);
-                let (mut state, mut own) = (vec![0.0; HEAD * HEAD], vec![vec![0.0; HEAD * HEAD]; 2]);
-                let mut from = 0;
-                for to in (8..=15).map(|power| 1 << power) {
-                    let mut apart = [0.0; 2];
-                    while from < to {
-                        let rows = text.part(from, (from + 2048).min(to));
-                        let lines = exact(&rows, &mut state);
-                        for ((state, apart), form) in own.iter_mut().zip(&mut apart).zip([Keys::Halves, Keys::Rounded]) {
-                            *apart = distance(&lines, &by_blocks(&rows, state, form));
-                        }
-                        from += rows.decays.len();
-                    }
-                    println!("keys {near}, decays from {slow}, {to} rows: in halves, state {:.1} and rows {:.1}; BF16, state {:.0} and rows {:.0}",
-                        distance(&state, &own[0]), apart[0], distance(&state, &own[1]), apart[1]);
-                }
-            });
+            scope.spawn(move || distances(&format!("keys {near}, decays from {slow}"), &Text::new(32 * 1024, near, slow), &[2048; 16]));
         }
     });
 }

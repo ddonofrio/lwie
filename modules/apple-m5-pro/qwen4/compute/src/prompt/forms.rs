@@ -5,16 +5,6 @@
 
 use std::ops::{BitOr, Sub};
 
-/// The lists of blocks that tiles of rows read.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Lists {
-    /// Neighboring rows with one list: 1, 2 or 4.
-    pub rows: usize,
-    /// With four rows, each half has products of its own, without the pages of blocks
-    /// that only the other half chose.
-    pub split: bool,
-}
-
 /// A set of forms.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Forms(u32);
@@ -27,44 +17,43 @@ impl Forms {
     /// The routed experts run over the rows of a whole group and not of one chunk,
     /// where a group has up to 8,192 rows.
     pub const GROUPED: Self = Self(1 << 6);
-    /// The attention takes tiles of neighboring rows in one kernel that stores no scores
-    /// (`attention_tile.metal`), over the whole history and over lists of blocks.
-    pub const ATTENTION_TILES: Self = Self(1 << 7);
     /// Those that won on whole prompts.
     pub const BEST: Self = Self(
         Self::SORT.0 | Self::ROUTER.0 | Self::EXPERTS.0 | Self::GROUPED.0
-            | Self::STATE_SUMS.0 | Self::NEAR_BLOCKS.0 | Self::MIXES.0 | Self::MIX_ONCE.0
-            | Self::ATTENTION_TILES.0 | Self::PAIR_LISTS.0,
+            | Self::STATE_SUMS.0 | Self::NEAR_BLOCKS.0 | Self::MIXES.0 | Self::MIX_ONCE.0,
     );
     /// A mix takes three dispatches: the small step after each product runs in its
-    /// kernel, `staged.metal` with `MIX`.
+    /// kernel (`mixes.metal`). The next three forms need this one.
     pub const MIXES: Self = Self(1 << 23);
     /// A block stores its streams once, at the second mix. The first one only reads
-    /// them with the output of the block before. It needs `MIXES`.
+    /// them with the output of the block before.
     pub const MIX_ONCE: Self = Self(1 << 24);
+    /// A chunk goes through a mix in slices, with the norm of one beside the products
+    /// of those before.
+    pub const MIX_SLICES: Self = Self(1 << 25);
+    /// The gates of the second mix, whose rows the router reads, multiply the normed
+    /// rows in BF16 as those of the first do, and not the streams in FP32.
+    pub const MIX_NORMED: Self = Self(1 << 26);
+    /// A SIMD group norms a whole stream of a row, so the threads of a group do not
+    /// wait for each other. Issue 173 has it for the other small kernels.
+    pub const MIX_ALONE: Self = Self(1 << 27);
     /// Every form with the name that `plain_step prompt --arms` takes. A name says
     /// what the form changes.
     pub const NAMES: &'static [(&'static str, Self)] = &[
         ("experts", Self::EXPERTS), ("grouped", Self::GROUPED),
         ("sort", Self::SORT), ("router", Self::ROUTER), ("router_two", Self::ROUTER_TWO), ("router_four", Self::ROUTER_FOUR),
         ("state_sums", Self::STATE_SUMS), ("state_pairs", Self::STATE_PAIRS), ("state_blocks", Self::STATE_BLOCKS),
-        ("state_rounded", Self::STATE_ROUNDED),
         ("near_blocks", Self::NEAR_BLOCKS), ("pair_lists", Self::PAIR_LISTS), ("four_lists", Self::FOUR_LISTS),
-        ("attention_tiles", Self::ATTENTION_TILES), ("split_lists", Self::SPLIT_LISTS),
-        ("mixes", Self::MIXES), ("mixonce", Self::MIX_ONCE),
+        ("mixes", Self::MIXES), ("mixonce", Self::MIX_ONCE), ("mixslices", Self::MIX_SLICES), ("mixnormed", Self::MIX_NORMED),
+        ("mixalone", Self::MIX_ALONE),
     ];
 
     /// Scores the blocks of tokens in the matrix units first, where rows choose among them.
     pub const NEAR_BLOCKS: Self = Self(1 << 10);
-    /// Two neighboring rows attend over one joined list of blocks. This form and the next
-    /// two need `ATTENTION_TILES`.
+    /// Two neighboring rows attend over one joined list of blocks.
     pub const PAIR_LISTS: Self = Self(1 << 11);
     /// Four of them do. It goes before `PAIR_LISTS`.
     pub const FOUR_LISTS: Self = Self(1 << 12);
-
-    /// The same for four rows, whose two halves have products of their own and leave out
-    /// what only the other half chose. It goes before the other two.
-    pub const SPLIT_LISTS: Self = Self(1 << 8);
 
     /// Walks the recurrent state with a thread for each of the 16 sums of a row, so that
     /// it reads fewer keys. The bits are the same.
@@ -75,9 +64,6 @@ impl Forms {
     /// Updates the recurrent state for 16 rows at a time in the matrix units. The state
     /// differs by rounding. It goes before the other two.
     pub const STATE_BLOCKS: Self = Self(1 << 17);
-    /// The same blocks with keys, queries, values and products in BF16, half the bytes. It
-    /// goes before the other three.
-    pub const STATE_ROUNDED: Self = Self(1 << 14);
     /// Sorts the routes on 32 threadgroups, and not on one.
     pub const SORT: Self = Self(1 << 18);
     /// Scores 64 rows by 32 experts at a time in the matrix units.
@@ -98,18 +84,15 @@ impl Forms {
         Self::NAMES.iter().find(|(known, _)| *known == name).map(|&(_, form)| form)
     }
 
-    /// The lists of the tiles of rows, if the attention takes tiles.
-    pub fn lists(self) -> Option<Lists> {
-        let (rows, split) = if self.has(Self::SPLIT_LISTS) {
-            (4, true)
-        } else if self.has(Self::FOUR_LISTS) {
-            (4, false)
+    /// Rows that attend over one joined list of blocks, or 0 if each reads its own list.
+    pub fn together(self) -> usize {
+        if self.has(Self::FOUR_LISTS) {
+            4
         } else if self.has(Self::PAIR_LISTS) {
-            (2, false)
+            2
         } else {
-            (1, false)
-        };
-        self.has(Self::ATTENTION_TILES).then_some(Lists { rows, split })
+            0
+        }
     }
 
     /// Sets of 16 rows for which the weights of the router wait in the operands, or 0.

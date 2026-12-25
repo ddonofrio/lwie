@@ -7,38 +7,20 @@
 // top of FP16's range. The product of the two small parts is under the last place of
 // a sum, and left out. A SIMD group keeps 16 rows of a head's state in the sums of the
 // products that update it, and meets no other group.
-//
-//   SHORT  1 keeps the keys, the queries, the values and what the rows read in BF16,
-//          and takes the products of the chunk in BF16. A key is then one operand, and
-//          every stage moves half the bytes. 0 keeps two FP16 parts of a key, and FP32
-#ifndef SHORT
-#define SHORT 0
-#endif
 #include <metal_tensor>
 #include <MetalPerformancePrimitives/MetalPerformancePrimitives.h>
 using namespace mpp::tensor_ops;
 
 // SIMD groups of a threadgroup that solves, and of one that scans.
-#if SHORT
-constant constexpr uint BLOCK = 16, SOLVING = 2, SCANNING = 2, PARTS = 1;
-typedef bfloat Key;
-typedef bfloat Line;
-constant constexpr float LIFT = 1.0f;
-#else
-constant constexpr uint BLOCK = 16, SOLVING = 4, SCANNING = 8, PARTS = 2;
+constant constexpr uint BLOCK = 16, SOLVING = 4, SCANNING = 8;
+
 typedef half Key;
-typedef float Line;
 // Brings a normed row, whose values are at most one, to the top of FP16's range.
 constant constexpr float LIFT = 16384.0f;
-#endif
-
-// A scan sets the scales of its state anew every so many rows, as one that starts there
-// does. So a chunk may end at any multiple of this and leave the same bits.
-constant constexpr uint FRESH = 64;
 
 // The keys and then the queries of a block for one key head.
 struct Pair {
-    Key rows[PARTS][2 * BLOCK][HEAD];
+    Key rows[2][2 * BLOCK][HEAD];
 };
 
 // A block solved for one value head: the factors of a unit residual in each row, in
@@ -112,108 +94,8 @@ inline void keep_pair(device Pair *pairs, uint row, uint key_head, uint query, u
     typedef vec<Key, 4> Four;
     const Four high = Four(x);
     *(device Four *)&pair.rows[0][query * BLOCK + row % BLOCK][channel] = high;
-#if !SHORT
     *(device Four *)&pair.rows[1][query * BLOCK + row % BLOCK][channel] = Four(x - float4(high));
-#endif
 }
-
-#if SHORT
-// SIMD groups of a threadgroup of the inputs and of the outputs. None meets another.
-constant constexpr uint CROWD = 8;
-
-inline float4 load(device const bfloat *values) { return float4(*(device const bfloat4 *)values); }
-
-// As `Taps::at`, over rows in BF16 and a tape in FP32.
-inline float4 tapped(device const float *tape, device const bfloat *projected, device const float4 *convolution,
-                     constant Chunk &chunk, uint row, uint channel) {
-    float4 sum = 0.0f;
-#pragma unroll
-    for (uint tap = 0; tap < 4; ++tap) {
-        const uint before = 3 - tap;
-        float4 x = 0.0f;
-        if (row >= before) {
-            x = load(projected + (row - before) * PROJECTED + channel);
-        } else if (chunk.last[row + tap] != NOTHING) {
-            x = load(tape + chunk.last[row + tap] % PLACES * RAW + channel);
-        }
-        sum += x * float4(convolution[channel][tap], convolution[channel + 1][tap],
-                          convolution[channel + 2][tap], convolution[channel + 3][tap]);
-    }
-    return sum * sigmoid(sum);
-}
-
-// A SIMD group takes one key head of a row, with its two value heads. The rows that
-// the last block lacks become zero.
-kernel void lwie_prompt_blocks_inputs(device const float *tape [[buffer(0)]],
-                                      device const bfloat *projected [[buffer(1)]],
-                                      device const float *gates [[buffer(2)]],
-                                      device const float4 *convolution [[buffer(3)]],
-                                      device const float *a [[buffer(4)]],
-                                      device const float *bias [[buffer(5)]],
-                                      device Pair *pairs [[buffer(6)]],
-                                      device Line *values [[buffer(7)]],
-                                      device float *factors [[buffer(8)]],
-                                      constant Chunk &chunk [[buffer(9)]],
-                                      uint group [[threadgroup_position_in_grid]],
-                                      uint simd [[simdgroup_index_in_threadgroup]],
-                                      uint lane [[thread_index_in_simdgroup]]) {
-    const uint part = group * CROWD + simd, row = part / KEY_HEADS, key_head = part % KEY_HEADS, channel = 4 * lane;
-    if (row >= chunk.rows) {
-        keep_pair(pairs, row, key_head, 0, channel, 0.0f);
-        keep_pair(pairs, row, key_head, 1, channel, 0.0f);
-        return;
-    }
-    const uint query_at = key_head * HEAD + channel;
-    keep_pair(pairs, row, key_head, 1, channel, unit(tapped(tape, projected, convolution, chunk, row, query_at)));
-    keep_pair(pairs, row, key_head, 0, channel, unit(tapped(tape, projected, convolution, chunk, row, KEYS + query_at)));
-#pragma unroll
-    for (uint i = 0; i < HEADS / KEY_HEADS; ++i) {
-        const uint value_at = (key_head + i * KEY_HEADS) * HEAD + channel;
-        *(device bfloat4 *)(values + row * VALUES + value_at) =
-            bfloat4(tapped(tape, projected, convolution, chunk, row, 2 * KEYS + value_at));
-    }
-    if (lane < HEADS / KEY_HEADS) {
-        const uint head = key_head + lane * KEY_HEADS;
-        device const float *own = gates + row * 2 * HEADS + head;
-        device float *factor = factors + row * FACTORS + KEY_HEADS + head;
-        factor[0] = exponential(softplus(own[HEADS] + bias[head]) * a[head]);
-        factor[HEADS] = 1.0f / (1.0f + exponential(-own[0]));
-    }
-}
-
-// The norm and the gate of each output row, a SIMD group for each value head.
-kernel void lwie_prompt_blocks_outputs(device const Line *lines [[buffer(0)]],
-                                       device const bfloat *projected [[buffer(1)]],
-                                       device const float *norm [[buffer(2)]],
-                                       device bfloat4 *output [[buffer(3)]],
-                                       uint group [[threadgroup_position_in_grid]],
-                                       uint simd [[simdgroup_index_in_threadgroup]],
-                                       uint lane [[thread_index_in_simdgroup]]) {
-    const uint part = group * CROWD + simd, row = part / HEADS, at = part % HEADS * HEAD + 4 * lane;
-    const float4 x = load(lines + row * VALUES + at) * ROOT;
-    const float scale = precise::rsqrt(simd_sum(dot(x, x)) / float(HEAD) + EPSILON);
-    const float4 gate = sigmoid(load(projected + row * PROJECTED + RAW + at));
-    output[(row * VALUES + at) / 4] = bfloat4(x * scale * load(norm + 4 * lane) * gate);
-}
-
-// As lwie_prompt_recurrent_keep, from rows in BF16. A decode step reads the tape.
-kernel void lwie_prompt_blocks_keep(device float *tape [[buffer(0)]],
-                                    device const bfloat *projected [[buffer(1)]],
-                                    constant Chunk &chunk [[buffer(2)]],
-                                    uint index [[thread_position_in_grid]]) {
-    const uint channel = 4 * index;
-    float4 kept[3];
-    for (uint i = 0; i < 3; ++i) {
-        const uint from = chunk.rows + i;  // counted from the three tokens before the chunk
-        if (from >= 3) {
-            kept[i] = load(projected + (from - 3) * PROJECTED + channel);
-        } else {
-            kept[i] = chunk.last[from] == NOTHING ? float4(0.0f) : load(tape + chunk.last[from] * RAW + channel);
-        }
-    }
-    for (uint i = 0; i < 3; ++i) keep(tape + i * RAW + channel, kept[i]);
-}
-#else
 
 // As lwie_prompt_recurrent_inputs, with the keys and queries as operands of the
 // matrix units. The rows that the last block lacks become zero.
@@ -241,12 +123,11 @@ kernel void lwie_prompt_blocks_inputs(device const float *tape [[buffer(0)]],
     keep_pair(pairs, row, key_head, 0, channel, unit(taps.at(KEYS + query_at, convolution)));
     keep_values(taps, gates + row * 2 * HEADS, convolution, a, bias, values + row * VALUES, factors + row * FACTORS, key_head, lane);
 }
-#endif
 
-// Solves the blocks. A threadgroup takes a key head of a block and multiplies its keys
-// and queries by its keys, and the first two SIMD groups then solve a value head each, a
-// lane for the residual of each row.
-kernel void lwie_prompt_blocks_solve(device Pair *pairs [[buffer(0)]],
+// Solves the blocks. A threadgroup of four SIMD groups takes a key head of a block:
+// all multiply its keys and queries by its keys, and the first two then solve a value
+// head each, a lane for the residual of each row.
+kernel void lwie_prompt_blocks_solve(device const Pair *pairs [[buffer(0)]],
                                      device const float *factors [[buffer(1)]],
                                      device Solved *solved [[buffer(2)]],
                                      constant Chunk &chunk [[buffer(3)]],
@@ -257,35 +138,7 @@ kernel void lwie_prompt_blocks_solve(device Pair *pairs [[buffer(0)]],
     // Of row t with key s: 0 the keys, 1 the queries.
     threadgroup float products[2][BLOCK][BLOCK];
     const uint block = group / KEY_HEADS, key_head = group % KEY_HEADS, first = block * BLOCK;
-    device Pair &pair = pairs[group];
-#if SHORT
-    // One SIMD group multiplies in the matrix units: 16 columns of the keys by the same
-    // ones of the keys and the queries.
-    if (simd == 0) {
-        typedef tensor<device Key, extents<int, 16, 2 * BLOCK>, tensor_inline> Along;
-        const uint2 at = matrix_place(lane);
-        matmul2d<ADD, execution_simdgroup> add;
-        auto keys = add.template get_left_input_cooperative_tensor<Key, Key, float>();
-        auto sums = add.template get_destination_cooperative_tensor<Operand<decltype(keys)>, Along, float>();
-#pragma unroll
-        for (uint e = 0; e < 16; ++e) sums[ushort(e)] = 0.0f;
-#pragma unroll
-        for (uint h = 0; h < HEAD / 16; ++h) {
-#pragma unroll
-            for (uint r = 0; r < 2; ++r) set(keys, 4 * r, *(device const bfloat4 *)&pair.rows[0][at.y + 8 * r][16 * h + at.x]);
-            Along both(&pair.rows[0][0][16 * h], extents<int, 16, 2 * BLOCK>(), array<int, 2>{1, int(HEAD)});
-            add.run(keys, both, sums);
-        }
-#pragma unroll
-        for (uint r = 0; r < 2; ++r) {
-#pragma unroll
-            for (uint i = 0; i < 4; ++i) {
-                products[0][at.y + 8 * r][at.x + i] = sums[ushort(4 * r + i)];
-                products[1][at.x + i][at.y + 8 * r] = sums[ushort(8 + 4 * r + i)];
-            }
-        }
-    }
-#else
+    device const Pair &pair = pairs[group];
     const auto value = [&](uint row, uint channel) {
         typedef vec<Key, 4> Four;
         float4 x = float4(*(device const Four *)&pair.rows[0][row][channel]);
@@ -299,7 +152,6 @@ kernel void lwie_prompt_blocks_solve(device Pair *pairs [[buffer(0)]],
         const float sum = simd_sum(dot(value(kind * BLOCK + row, 4 * lane), value(key, 4 * lane)));
         if (lane == 0) products[kind][row][key] = sum;
     }
-#endif
     threadgroup_barrier(mem_flags::mem_threadgroup);
     if (simd >= HEADS / KEY_HEADS) return;
 
@@ -344,7 +196,7 @@ kernel void lwie_prompt_blocks_solve(device Pair *pairs [[buffer(0)]],
 kernel void lwie_prompt_blocks_scan(device float *states [[buffer(0)]],
                                     device Pair *pairs [[buffer(1)]],
                                     device Solved *solved [[buffer(2)]],
-                                    device Line *values [[buffer(3)]],
+                                    device float *values [[buffer(3)]],
                                     constant Chunk &chunk [[buffer(4)]],
                                     uint group [[threadgroup_position_in_grid]],
                                     uint simd [[simdgroup_index_in_threadgroup]],
@@ -397,23 +249,6 @@ kernel void lwie_prompt_blocks_scan(device float *states [[buffer(0)]],
     });
 
     for (uint first = 0; first < chunk.rows; first += BLOCK) {
-        if (first > 0 && first % FRESH == 0) {
-            float2 most = 0.0f;
-            each([&](uint g, thread auto &s) __attribute__((always_inline)) {
-#pragma unroll
-                for (uint e = 0; e < 4; ++e) most[e % 2] = max(most[e % 2], largest(four(s, 4 * e)));
-            });
-            bound = across_most(most) * (inverse * (1.0f / LIFT));
-            carry = 0.0f;
-            // Powers of two, so the state keeps its bits.
-            float2 after;
-            const float2 scale = lift(bound, after) * inverse;
-            each([&](uint g, thread auto &s) __attribute__((always_inline)) {
-#pragma unroll
-                for (uint e = 0; e < 16; ++e) s[ushort(e)] *= scale[e / 4 % 2];
-            });
-            inverse = after;
-        }
         device Pair &pair = pairs[first / BLOCK * KEY_HEADS + head % KEY_HEADS];
         device Solved &own = solved[first / BLOCK * HEADS + head];
         // What the keys and the queries read of the state.
@@ -425,12 +260,10 @@ kernel void lwie_prompt_blocks_scan(device float *states [[buffer(0)]],
             for (uint h = 0; h < 2; ++h) {
 #pragma unroll
                 for (uint r = 0; r < 2; ++r) split(high, low, r, four(s, 8 * h + 4 * r) * (1.0f / LIFT));
+                Along small(&pair.rows[1][0][32 * g + 16 * h], extents<int, 16, 2 * BLOCK>(), array<int, 2>{1, int(HEAD)});
                 Along large(&pair.rows[0][0][32 * g + 16 * h], extents<int, 16, 2 * BLOCK>(), array<int, 2>{1, int(HEAD)});
                 add.run(low, large, read);
-#if !SHORT
-                Along small(&pair.rows[1][0][32 * g + 16 * h], extents<int, 16, 2 * BLOCK>(), array<int, 2>{1, int(HEAD)});
                 add.run(high, small, read);
-#endif
                 add.run(high, large, read);
             }
         });
@@ -445,7 +278,7 @@ kernel void lwie_prompt_blocks_scan(device float *states [[buffer(0)]],
 #pragma unroll
             for (uint i = 0; i < 4; ++i) {
                 const uint row = first + at.x + i;
-                if (row < chunk.rows) x[i] = float(values[row * VALUES + head * HEAD + dimension + at.y + 8 * r]);
+                if (row < chunk.rows) x[i] = values[row * VALUES + head * HEAD + dimension + at.y + 8 * r];
             }
             residuals[r] = fma(-decays, four(read, 4 * r) * back[r], x);
         }
@@ -471,7 +304,7 @@ kernel void lwie_prompt_blocks_scan(device float *states [[buffer(0)]],
 #pragma unroll
             for (uint i = 0; i < 4; ++i) {
                 const uint row = first + at.x + i;
-                if (row < chunk.rows) values[row * VALUES + head * HEAD + dimension + at.y + 8 * r] = Line(line[i]);
+                if (row < chunk.rows) values[row * VALUES + head * HEAD + dimension + at.y + 8 * r] = line[i];
             }
         }
 
@@ -489,10 +322,8 @@ kernel void lwie_prompt_blocks_scan(device float *states [[buffer(0)]],
             for (uint e = 0; e < 16; ++e) s[ushort(e)] *= kept[e / 4 % 2];
             Across large_keys(&pair.rows[0][0][32 * g], extents<int, 32, BLOCK>(), array<int, 2>{1, int(HEAD)});
             update.run(low, large_keys, s);
-#if !SHORT
             Across small_keys(&pair.rows[1][0][32 * g], extents<int, 32, BLOCK>(), array<int, 2>{1, int(HEAD)});
             update.run(high, small_keys, s);
-#endif
             update.run(high, large_keys, s);
         });
         inverse = after;

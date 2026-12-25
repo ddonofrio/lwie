@@ -37,7 +37,8 @@ The scores of that choice grow with the history, and every row of a prompt pays 
   - The first token at 32,000 tokens takes 15.8 s against 22.9 with the first kernels in the same process. At 99,000 it takes 52.4 s, one visit. Splash takes 12.56 s, and 40.82 s at 100,000, so the falsifier still holds.
   - Fidelity by the prompt route passes: 95.34% of first choices and 96.12% of the odds.
   - The products of the recurrent blocks are the largest stage, 3.6 of 16.0 s at 32,000 tokens.
-- **Missing.** Fidelity past 2,051 tokens, the pass beside Splash in one session, the n-gram reads alone, and priming in a cold store.
+- Fidelity past 2,051 tokens: [the report](../../benchmarks/results/qwen4-long-context/README.md)
+- **Missing.** The pass beside Splash in one session, the n-gram reads alone, and priming in a cold store.
 
 ## History
 

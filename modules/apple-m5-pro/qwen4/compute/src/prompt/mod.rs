@@ -14,18 +14,17 @@ mod form;
 mod forms;
 mod plan;
 pub mod product;
-#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-pub mod recurrent;
 pub mod state;
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 pub mod attention;
 
 pub use form::{Cut, ExpertForm};
-pub use forms::{Forms, Lists};
+pub use forms::Forms;
 pub use plan::{chunks, places, Part, ATTENTION_BATCH, NOT_NOW, ROOM};
 
 /// The kernels, in the order in which `engine` compiles them.
 pub const ROWS_SOURCE: &str = include_str!("rows.metal");
+pub const MIXES_SOURCE: &str = include_str!("mixes.metal");
 pub const PRODUCT_SOURCE: &str = include_str!("product.metal");
 pub const STAGED_SOURCE: &str = include_str!("staged.metal");
 /// `lwie_prompt_product` with weights in the operands of the matrix units.
@@ -40,8 +39,6 @@ pub const EXPERT_TILES_SOURCE: &str = include_str!("expert_tiles.metal");
 pub const ATTENTION_SOURCE: &str = include_str!("attention.metal");
 /// Goes after `ATTENTION_SOURCE`.
 pub const SHARED_SOURCE: &str = include_str!("shared.metal");
-/// Goes after `SHARED_SOURCE`.
-pub const ATTENTION_TILE_SOURCE: &str = include_str!("attention_tile.metal");
 
 /// How the engine reads a prompt. The results do not depend on it beyond rounding.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -76,13 +73,13 @@ pub struct Options {
     pub forms: Forms,
     /// Counts for `Prompt::strays`. For measurements.
     pub checks: bool,
-    /// How `Forms::MIXES` divides both products of a mix. It has to gather the outputs.
-    pub mixes: product::Staged,
+    /// The kernels of `Forms::MIXES`.
+    pub mixes: Mixes,
 }
 
 impl Default for Options {
     fn default() -> Self {
-        Self { width: 2048, group: 4, products: product::Selection::ByMatrix, experts: ExpertForm::COPIED, rooms: 3, ahead_from: 512, borrow: true, window: 2048, prime: 0, hand_over: true, apart: false, forms: Forms::BEST, checks: false, mixes: product::Staged::BEST }
+        Self { width: 2048, group: 4, products: product::Selection::ByMatrix, experts: ExpertForm::COPIED, rooms: 3, ahead_from: 512, borrow: true, window: 2048, prime: 0, hand_over: true, apart: false, forms: Forms::BEST, checks: false, mixes: Mixes::DEFAULT }
     }
 }
 
@@ -107,10 +104,56 @@ impl Options {
         if self.group == 0 || self.rooms < 2 || self.window == 0 {
             return Some("A prompt needs a group, two rooms and a window");
         }
-        if !self.mixes.gather {
-            return Some("The products of a mix gather their outputs");
+        if self.mixes.tiles().iter().any(|tile| !(1..=4).contains(&tile.sets) || !(1..=8).contains(&tile.simds)) {
+            return Some("A product of a mix takes 1 to 4 sets of rows and 1 to 8 SIMD groups");
         }
-        self.products.problem().or_else(|| product::Form::Staged(self.mixes).problem()).or_else(|| self.experts.problem())
+        if self.mixes.slice == 0 || !self.mixes.slice.is_multiple_of(16) {
+            return Some("A slice of a mix has a multiple of 16 rows");
+        }
+        if let Some(staged) = self.mixes.staged {
+            if !self.mixes.slice.is_multiple_of(product::ROOM_ROWS) {
+                return Some("A slice before a staged product has a multiple of 64 rows");
+            }
+            if let Some(problem) = product::Form::Staged(staged).problem() {
+                return Some(problem);
+            }
+        }
+        self.products.problem().or_else(|| self.experts.problem())
+    }
+}
+
+/// The work of a threadgroup in a product of `mixes.metal`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Tile {
+    /// Sets of 16 rows that share one decode of the matrix.
+    pub sets: usize,
+    /// SIMD groups with 32 outputs each.
+    pub simds: usize,
+}
+
+/// The kernels of `Forms::MIXES`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Mixes {
+    pub down: Tile,
+    /// Takes `staged.metal` in this form for the first product, and not `down`.
+    pub staged: Option<product::Staged>,
+    pub up: Tile,
+    /// Keeps the sums of every set in the operands of the matrix units.
+    pub hold: bool,
+    /// Rows of a slice with `Forms::MIX_SLICES`.
+    pub slice: usize,
+}
+
+impl Mixes {
+    pub const DEFAULT: Self =
+        Self { down: Tile { sets: 4, simds: 1 }, staged: None, up: Tile { sets: 2, simds: 1 }, hold: true, slice: 1024 };
+
+    /// The form of `staged` that won, over the first product alone.
+    pub const STAGED: product::Staged =
+        product::Staged { simds: 1, batch: 32, gather: true, decode: crate::dense_product::Decode::Subnormal, ..product::Staged::new(48) };
+
+    fn tiles(&self) -> [Tile; 2] {
+        [self.down, self.up]
     }
 }
 
