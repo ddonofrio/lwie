@@ -1,6 +1,6 @@
 # QWEN4-58 · Does the residency set on the queue delay every command?
 
-**Status.** Open · **Stage.** Prototype · **Scope.** Commands of a plain step of Qwen4-35B-A3B on Apple M5 Pro · **Opened.** 2026-12-24
+**Status.** Confirmed · **Stage.** Prototype · **Scope.** Commands of a plain step of Qwen4-35B-A3B on Apple M5 Pro · **Opened.** 2026-12-24
 
 ## Reason
 
@@ -42,12 +42,35 @@ On 2026-12-24 on the Mac mini, macOS 27.2.1, commit `533521d`. Splash and `lwied
 - **The usual step does not gain.** Without the set it takes 0.05 to 0.07 ms more in every round, because each command names the buffers of the store. The prediction of a gain at its start was wrong.
 - **The first step after a pause takes 130 to 143 ms**, which no plan had. Splash asks for residency every 500 ms, because one request holds the memory for about two seconds only (`runtime/metal/Residency.hpp` at `4250b866`, the comment of the class). LWIE asked once, when it allocated a buffer. A request that comes after a pause would pay this before its first token.
 
+### With the repeated request
+
+On 2026-12-25 on the same machine, commit `11dffa66`, 9,348 experts, three rounds in rotated and mirrored order. `Kept` is the thread that asks for residency every 500 ms. The range of the medians in milliseconds.
+
+| | On the queue | On the queue, kept | Off the queue | Off the queue, kept |
+| --- | ---: | ---: | ---: | ---: |
+| Usual step | **12.56 to 12.67** | 12.60 to 12.64 | 12.63 to 12.80 | 12.67 to 12.71 |
+| Usual pass of eight rows | 20.71 to 21.35 | **20.66 to 21.30** | 20.77 to 21.87 | 20.74 to 20.77 |
+| Step served by the host | 27.34 to 29.14 | 24.88 to 27.35 | **17.96 to 18.16** | 18.01 to 18.16 |
+| First step after a pause of 1 s | 124 | 25, 128 | 51 | 47 |
+| First step after a pause of 60 s | 127 | **47, 35** | 141 | **26** |
+| First step while another program takes 3 GiB | 1,769, 5,992 | **218, 100** | | |
+| First step 5 s after that program ends | 187, 317 | **25, 32** | | |
+
+- **The repeated request shortens the first step after a pause of 60 s from 127 to 141 ms to 26 to 47 ms.** The estimate was 15. One pause of 1 s with the request still took 128 ms, for no known cause.
+- **It keeps the model in memory under pressure.** Without it the system took the memory back: 2.6 GB stayed wired instead of 19.6 to 21.2, and the first step took seconds.
+- **The usual step and the pass of eight rows are level with it.**
+- **It costs 3.6 to 4.1 s of processor time in a pause of 60 s**, 6% to 7% of one core, against 0.01. So the thread stops 10 minutes after the last command, and then the system can also take the memory back.
+- **It does not repair the step served by the host** while the queue has the set. That step still needs the set off the queue.
+- Swap stood still at 1,198 MB through the rounds and the pauses. It rose only while the other program ran, to 3,376 MB, and was 1,750 at the end. The memory of the process was 18.73 GB.
+
+**Decision.** The set stays on the queue, because the usual step is the fastest there. The repeated request is on by default.
+
 ## Evidence
 
 - Code: [the device layer](../../modules/apple-m5-pro/qwen4/compute/src/metal/mod.rs), `Device::attach`, and [the program](../../modules/apple-m5-pro/qwen4/compute/examples/plain_step/handoffs.rs)
 - [How to run it](../../modules/apple-m5-pro/qwen4/compute/DEVELOPMENT.md#run-the-plain-step)
 - Raw output on the Mac mini: `~/lwie-handoffs-results`
-- **Missing.** The same arms with a thread that keeps the memory resident.
+- **Missing.** Why one pause of 1 s took 128 ms with the request, and what the thread costs in energy.
 
 ## History
 
@@ -55,6 +78,8 @@ On 2026-12-24 on the Mac mini, macOS 27.2.1, commit `533521d`. Splash and `lwied
 
 - 2026-12-24 · Measured. The falsifier is not met: 5.4 ms a step stay without a command, not 15. The decision needs one more run, because the usual step loses 0.05 ms. A thread that asks for residency every 500 ms is written. It should take the wait after a pause to about 15 ms, and it may remove the late commands with the set on the queue. Then the usual step could keep its form.
 
+- 2026-12-25 · Confirmed with the repeated request, which goes on by default.
+
 ## Next step
 
-`plain_step handoffs` again, about 13 minutes: each form with that thread and without it, and pauses of 1 and 60 seconds.
+None. The step served by the host is only for devices whose kernels cannot wait.
