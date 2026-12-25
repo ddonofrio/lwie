@@ -303,7 +303,7 @@ mod device {
         /// In registers with one kernel for passes of every size, which then have the
         /// same bits.
         pub fn alike(device: &Device) -> io::Result<Self> {
-            Self::build(device, |half, _, _| half.in_registers(), |_| Norm::Each, None)
+            Self::build(device, |half, _, _| half.in_registers(), |_| Norm::DEFAULT, None)
         }
 
         fn build(device: &Device, choose: impl Fn(Half, Norm, usize) -> Choice, norm: impl Fn(usize) -> Norm, sizes: Option<Sizes>) -> io::Result<Self> {
