@@ -421,7 +421,7 @@ fn rows_that_choose_their_blocks_are_those_of_the_reference() {
 
     // A block of tokens has a clear key if its four tokens are clear.
     let marks: Vec<_> = clear.as_chunks::<4>().0.iter().map(|four| four == &[true; 4]).collect();
-    for forms in [Forms::NONE, Forms::NEAR_BLOCKS | Forms::FOUR_LISTS, Forms::ATTENTION_TILES, Forms::ATTENTION_TILES | Forms::FOUR_LISTS] {
+    for forms in [Forms::NONE, Forms::NEAR_BLOCKS | Forms::FOUR_LISTS, Forms::ATTENTION_TILES, Forms::ATTENTION_TILES | Forms::PAIR_LISTS] {
         println!("{forms:?}");
         let mut own = engine(&device, &small, Settings::default());
         let mut session = own.session().unwrap();
