@@ -172,6 +172,8 @@ GPU time of the ten blocks in ms, store, choice and attention in a chain, on App
 
 The figures hold the first form of the scores. The one of [QWEN4-64](../../../.agents/investigations/qwen4-64.md) takes 0.34, 1.29 and 2.50 ms off those three rows. The order of the attention's forms does not depend on it.
 
+**These figures come from equal scores.** The timing program left every stored index key at zero, so every row attended to the first 512 blocks, which lie together in memory. With real scores the blocks lie apart, and the selection meets other bins. The program is corrected, and the times have to be taken again. The ones up to 2,051 tokens choose nothing and stand.
+
 ### Memory from the experts
 
 Keys and values and the expert store share one amount of memory. [The engine](compute/src/engine/room.rs) counts the extents that all its sessions hold and gives the store what is left.
