@@ -25,7 +25,7 @@ cargo test --locked
 
 [The head tests](tests/head.rs) compare every [bound on the output head](../head.md) with full scoring on synthetic blocks, and give each kind of bound the input that reaches it.
 
-[The speculation tests](tests/speculation.rs) run the loop over every draw of small targets and drafts and compare the odds of each text. Keep every random choice of the loop behind `Draws`, or the enumeration misses it. [The device test](tests/speculation_device.rs) runs whole replies over the engine on a small made model and compares each token with plain steps.
+[The speculation tests](tests/speculation.rs) run the loop over every draw of small targets and drafts and compare the odds of each text. [An example](examples/lookup/main.rs) counts how often the tokens copied from a recorded text are right, and needs no model. Keep every random choice of the loop behind `Draws`, or the enumeration misses it. [The device test](tests/speculation_device.rs) runs whole replies over the engine on a small made model and compares each token with plain steps.
 
 [The n-gram tests](tests/ngram.rs) fill the n-gram tensors of the sparse model with pseudo-random values. The store is compared with the bytes of the file on every machine, and the kernels with the scalar reference on Apple silicon.
 
@@ -156,6 +156,7 @@ With the word `screen` at the end, the program times the product with every choi
 
 ```sh
 cargo run --release --locked --example speculate -- MODEL-00001-of-00002.gguf DRAFT prompts.txt 1024 --arms 1x4,1x1,0.95x4 --visits 4 > replies.jsonl
+cargo run --release --locked --example speculate -- MODEL-00001-of-00002.gguf DRAFT prompts.txt 1024 --arms 1x4,1x4+3 --visits 4 > copies.jsonl
 cargo run --release --locked --example speculate -- MODEL-00001-of-00002.gguf DRAFT prompts.txt 1024 --temperature 0 --check --registers > strict.jsonl
 cargo run --release --locked --example speculate -- MODEL-00001-of-00002.gguf DRAFT prompts.txt 1024 --temperature 0 --check > greedy.jsonl
 ```

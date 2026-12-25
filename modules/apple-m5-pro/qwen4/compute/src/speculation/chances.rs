@@ -91,11 +91,15 @@ impl Chances {
         if self.sampled { cap * free } else { free.min(cap) }
     }
 
-    /// Learns from every child of the rows that the text went through.
+    /// Learns from every drawn child of the rows that the text went through.
     pub fn learn(&mut self, tree: &Tree, kept: &Kept) {
         for (&row, &token) in kept.rows.iter().zip(&kept.tokens) {
             let node = &tree.nodes[row];
-            for (order, child) in node.children.iter().enumerate() {
+            // A copied guess that stays leaves no test to the drawn ones.
+            if self.sampled && node.children.first().is_some_and(|child| child.copied.is_some() && child.token == token) {
+                continue;
+            }
+            for (order, child) in node.children.iter().filter(|child| child.copied.is_none()).enumerate() {
                 let chosen = child.token == token;
                 self.observe(Label { level: node.level, order, odds: child.odds, cap: child.cap, chosen });
                 if self.sampled && chosen {

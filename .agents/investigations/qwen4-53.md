@@ -1,0 +1,77 @@
+# QWEN4-53 · Do guesses copied from the request's own text make generation faster?
+
+**Status.** Open · **Stage.** Prototype · **Scope.** Qwen4-35B-A3B UD-IQ4_XS, the host's part of the speculation loop · **Opened.** 2026-12-24
+
+## Reason
+
+[Issue #122](https://github.com/ddonofrio/lwie/issues/122), from the design in [issue #54](https://github.com/ddonofrio/lwie/issues/54). Splash has made such guesses since 1.7.0, and LWIE's loop did not.
+
+## Explanation
+
+| Field | Record |
+| --- | --- |
+| Observation | On two other models at temperature 0, Splash found a match in 8,670 of 17,419 cycles, and the target took the first copied token 55% and 61% of the time after three equal tokens (4250b866, `runtime/model/LookupProposals.hpp:29-32` and `:94-103`) |
+| Mechanism | A text that repeats a run of tokens often goes on as it did before. A copied token costs no draft run. It is tested without a row, and gets a row only when its chance pays for it. Competing explanation for no gain: the draft already guesses those tokens, or sampled reasoning repeats too little |
+| Prediction | A small gain on the four prompts, whose replies are reasoning with little repetition, and a large one where a file of the prompt is written again |
+| Limit of the gain | 15 copied tokens in a pass of 16 rows |
+| Control | The same loop with `lookup` off, on the same texts |
+| Inputs | The recorded sampled and greedy texts of issue #121, then the four prompts of issue #42 and one text that repeats a file |
+| Invariants | The text follows the target's odds. At temperature 0 the tokens equal those of plain steps. A row never depends on what is drawn below it |
+| Falsifier | No arm makes more tokens per modeled millisecond than the control, or the four prompts lose |
+| Measurement | Shortest match of 3, 4, 6 and 8 tokens against none, with the replay of issue #121. On the Mac mini, the best arm against none in ABBA |
+| Decision | On by default if the four prompts do not lose and the repeating text gains. If the prompts lose, on only from the match length that wins |
+
+## Evidence
+
+- Code: [the index](../../modules/apple-m5-pro/qwen4/compute/src/speculation/lookup.rs), [the chances](../../modules/apple-m5-pro/qwen4/compute/src/speculation/copies.rs) and [the tree](../../modules/apple-m5-pro/qwen4/compute/src/speculation/tree.rs)
+- [Tests](../../modules/apple-m5-pro/qwen4/compute/tests/speculation.rs) over every draw, and [the count over recorded texts](../../modules/apple-m5-pro/qwen4/compute/examples/lookup/main.rs)
+- [Explanation](../../modules/apple-m5-pro/qwen4/speculation.md#guesses-copied-from-the-text)
+- **Missing.** Recorded replies that repeat, every run on a device and the text that repeats a file.
+
+## How often a copied token is right
+
+`lookup` over the four sampled replies of about 12,000 tokens from [QWEN4-15](qwen4-15.md). Every position counts, not only those where a cycle would start. The share is of all positions of the reply.
+
+| Match | Code 1: share, first token right | Prose 1 | Code 2 | Prose 2 |
+| --- | ---: | ---: | ---: | ---: |
+| 3 tokens | 9.9%, 38% | 12.2%, 26% | 11.3%, 42% | 11.5%, 60% |
+| 4 or 5 | 7.4%, 53% | 6.5%, 33% | 10.0%, 52% | 14.4%, 51% |
+| 6 or 7 | 2.9%, 57% | 1.0%, 43% | 4.2%, 63% | 6.7%, 74% |
+| 8 to 15 | 2.0%, 68% | 0.3%, 66% | 4.4%, 72% | 10.1%, 76% |
+| 16 or more | 0.1%, 53% | 0.2%, 96% | 4.4%, 95% | 0.7%, 81% |
+
+Prose 2 falls into a loop after about 4,000 tokens, which the thread of issue #121 found. This does not say how many of these tokens the draft guesses too, so it is no gain yet.
+
+## When copies pay
+
+The replay of [issue #121](https://github.com/ddonofrio/lwie/issues/121) gives modeled speeds, not measured ones. The costs are the middle of the table in issue #54, with 32 repeats and 95% intervals over blocks of 128 tokens. The first two columns are the four recorded replies of 1,024 tokens, which hardly repeat.
+
+The other columns are made texts, because no record repeats yet. Each reply is written a second time after itself, and one token in 40 or in 12 is another one. The target gives 97% to the token that comes (all of it at temperature 0), and the draft's score of that token is raised by 6. These numbers are assumptions, so the columns compare arms and say nothing about the size of the gain on a real reply.
+
+| Arm | Temperature 0 | Sampled | Made, 0, one in 40 | Made, 0, one in 12 | Made, sampled, 40 | Made, sampled, 12 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Match of 3, from the start | -0.66% (-1.28 to -0.01) | -0.19% (-0.42 to +0.03) | +48.7% | +14.3% | +49.1% | +16.0% |
+| Match of 6, from the start | -0.09% (-0.56 to +0.43) | -0.09% (-0.30 to +0.13) | +44.6% | +10.7% | +47.6% | +12.4% |
+| Match of 3, once the text repeats | -0.16% (-0.47 to 0.00) | 0.00% | +47.5% | +13.9% | +54.5% | +17.2% |
+| Match of 4, once the text repeats | -0.06% (-0.17 to 0.00) | 0.00% | +47.1% | +12.3% | +53.9% | +16.6% |
+| Match of 3, once it repeats, counts carried between replies | -0.25% (-0.64 to +0.01) | 0.00% | +52.6% | +15.1% | +63.8% | +21.0% |
+
+- **The switch leaves the sampled replies as they were.** At temperature 0 it changes one of the four replies, by 0.8%.
+- **The chances of sampled replies help without the switch and hurt with it.** Splash's table loses 0.53% on the sampled replies from the start, and the shares counted by issue #121 lose 0.19%. On the made text with the switch and one change in 40, Splash's table gives +54.5% and those shares +48.0%.
+- **Other settings tried.** An average of 3 or 6 tokens in place of 4, a weight of 1/8 or 1/2 for a trial in place of 1/4, and 8, 16 or no length of match that turns copies on by itself. On the recorded replies they differ by less than their intervals. Six tokens and the weight of 1/2 lose 1 to 4 points on the text with one change in 12.
+
+The settings were chosen on these same texts.
+
+## History
+
+- 2026-12-24 · Opened with the index, the copied guesses and their tests. The enumeration confirms the odds of the text on small models. Two deliberate errors, a draft that keeps the copied token and a refusal that leaves it half of the odds, made it fail.
+- 2026-12-24 · Copies wait until the text repeats, after the replay showed that they lose on ordinary replies from a match of 3.
+
+## Next step
+
+Score the arms on the replies that repeat, which issue #121 records on the Mac mini. Then time the best arm against none there, on a reply that repeats and on an ordinary one.
+
+What those runs have to show for the settings to stay:
+
+- **Splash's table for sampled replies with the switch.** Once copies are guesses, the share of copied tokens kept is nearer to the table than to the shares of replies that repeat little.
+- **An average of 4 tokens and a weight of 1/4.** From an average of 15, copies stop after five wrong trials. The rows checked in those cycles cost less than a slower start would.

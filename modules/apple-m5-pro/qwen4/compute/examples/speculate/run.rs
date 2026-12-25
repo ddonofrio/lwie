@@ -8,7 +8,7 @@ use lwie_qwen4_metal::model::Model;
 use lwie_qwen4_metal::output::sampler::Settings;
 use lwie_qwen4_metal::speculation::{
     read_prompt, Costs, Counts, Cycle as Recording, DFlash, Draws, Engine as Cycle, Generation, Guesser, Guesses, Joined, Nothing, Reply, Seeded,
-    Shape, Share, Span, Spent, ROWS,
+    Shape, Share, Span, Spent, LONGEST, ROWS, SHORTEST,
 };
 use lwie_qwen4_metal::{gguf, qwen4};
 use serde_json::{json, Value};
@@ -30,6 +30,9 @@ struct Arm {
     children: usize,
     /// The most rows of a pass.
     rows: usize,
+    lookup: Option<usize>,
+    /// Copies from the start, before the text shows that it repeats.
+    always: bool,
     repeatable: bool,
     /// Judges sampled guesses by the chances that fit temperature 0.
     unplaced: bool,
@@ -42,16 +45,21 @@ struct Arm {
 
 impl Arm {
     fn read(name: &str) -> Outcome<Self> {
-        let plain = name.trim_end_matches(['r', 'z', 's', 'w', 'p']);
+        let plain = name.trim_end_matches(['a', 'p', 'r', 's', 'w', 'z']);
         let has = |mark| name[plain.len()..].contains(mark);
-        let (cut, children) = plain.split_once('x').ok_or_else(|| format!("{name} is no arm such as 0.95x4"))?;
+        let (drawn, lookup) = plain.split_once('+').map_or((plain, None), |(drawn, lookup)| (drawn, Some(lookup)));
+        let (cut, children) = drawn.split_once('x').ok_or_else(|| format!("{name} is no arm such as 0.95x4+3"))?;
         let (children, rows) = children.split_once('x').map_or((children, None), |(children, rows)| (children, Some(rows)));
         let arm = Self {
             name: name.into(), cut: cut.parse()?, children: children.parse()?, rows: rows.map_or(Ok(ROWS), str::parse)?,
-            repeatable: has('r'), unplaced: has('z'), sharp: has('s'), wide: has('w'), profiled: has('p'),
+            lookup: lookup.map(str::parse).transpose()?, always: has('a'), repeatable: has('r'), unplaced: has('z'),
+            sharp: has('s'), wide: has('w'), profiled: has('p'),
         };
         if !(arm.cut > 0.0 && arm.cut <= 1.0) || arm.children == 0 || !(1..=ROWS).contains(&arm.rows) {
             return Err(format!("{name} needs a cut above 0 and up to 1, a child, and 1 to {ROWS} rows").into());
+        }
+        if arm.lookup.is_some_and(|length| !(SHORTEST..=LONGEST).contains(&length)) {
+            return Err(format!("{name} needs a match of {SHORTEST} to {LONGEST} tokens").into());
         }
         Ok(arm)
     }
@@ -322,10 +330,11 @@ fn reply(
     let prompted = start.elapsed().as_secs_f64();
 
     let start = Instant::now();
-    let mut shape = Shape { cut: arm.cut, children: arm.children, rows: arm.rows, by_place: !arm.unplaced, ..Shape::new(setting.sampler.temperature) };
-    if arm.sharp {
-        shape.flat = 1.0;
-    }
+    let usual = Shape::new(setting.sampler.temperature);
+    let shape = Shape {
+        cut: arm.cut, children: arm.children, rows: arm.rows, lookup: arm.lookup,
+        trust: if arm.always { 0.0 } else { usual.trust }, by_place: !arm.unplaced, flat: if arm.sharp { 1.0 } else { usual.flat }, ..usual
+    };
     // Rows that cost nothing are all worth their time.
     let costs = if arm.wide { Costs::line(0.0, setting.costs.rate) } else { setting.costs };
     let asked = Reply {
@@ -407,7 +416,7 @@ fn line(mut own: Value, done: &Done, prompt: usize, checked: Option<Value>) -> V
         // Without the first token, which the prompt gives.
         "seconds": done.seconds, "tokens_per_second": counts.tokens as f64 / done.seconds,
         "cycles": counts.cycles, "tokens": counts.tokens, "rows": counts.rows, "pass_rows": counts.pass_rows,
-        "kept": counts.kept, "missing_experts": counts.missing_experts,
+        "kept": counts.kept, "matches": counts.matches, "copied": counts.copied, "missing_experts": counts.missing_experts,
         "draft_ms": per(counts, spent.draft * 1e3), "pass_ms": per(counts, spent.passes * 1e3),
         "encode_ms": per(counts, spent.encode * 1e3), "fetch_ms": per(counts, spent.fetch * 1e3),
         "device_ms": per(counts, spent.device * 1e3), "repeated": spent.repeated,
