@@ -153,7 +153,7 @@ pub fn run(engine: &mut Engine, texts: &[Vec<u32>], arguments: &[String]) -> Res
     let visits = number(arguments, "--visits", 2)?;
     println!(
         "tokens\tvisit\tarm\tfirst token ms\tprompt ms\ttokens/s\tspan ms\tbusy ms\twaiting ms\texperts read\treading ms\tn-gram groups\t\
-         fetching ms\tGB read\twork MB\tfootprint GB\tblocks a list\ttoken"
+         fetching ms\tGB read\twork MB\tfootprint GB\tblocks a list\ttoken\tnext\tmargin"
     );
     for length in lengths {
         for visit in 0..=visits {
@@ -174,7 +174,7 @@ pub fn run(engine: &mut Engine, texts: &[Vec<u32>], arguments: &[String]) -> Res
                 } else {
                     engine.prompt(&mut session, &text[..length - 1], &options)?
                 };
-                let token = engine.step(&mut session, text[length - 1])?.best[0].id;
+                let best = engine.step(&mut session, text[length - 1])?.best;
                 let first = start.elapsed().as_secs_f64();
                 // The first round leaves the store as every later one finds it.
                 if visit == 0 {
@@ -184,10 +184,11 @@ pub fn run(engine: &mut Engine, texts: &[Vec<u32>], arguments: &[String]) -> Res
                 let bytes = engine.counters().bytes - before + read.reads as u64 * EXPERT_BYTES
                     + (read.ngram_reads * GROUP_ROWS * ROW_READ.max(ROW_BYTES)) as u64;
                 println!(
-                    "{length}\t{visit}\t{name}\t{:.1}\t{:.1}\t{:.1}\t{:.1}\t{:.1}\t{:.1}\t{}\t{:.1}\t{}\t{:.1}\t{:.2}\t{:.0}\t{:.3}\t{:.0}\t{token}",
+                    "{length}\t{visit}\t{name}\t{:.1}\t{:.1}\t{:.1}\t{:.1}\t{:.1}\t{:.1}\t{}\t{:.1}\t{}\t{:.1}\t{:.2}\t{:.0}\t{:.3}\t{:.0}\t{}\t{}\t{:.3}",
                     first * 1e3, ms(read.total), length as f64 / first, ms(read.span), ms(read.busy), ms(read.waiting), read.reads,
                     ms(read.reading), read.ngram_reads, ms(read.fetching), bytes as f64 / 1e9, read.memory as f64 / 1e6,
                     footprint()? as f64 / 1e9, read.joined[1] as f64 / read.joined[0].max(1) as f64,
+                    best[0].id, best[1].id, best[0].score - best[1].score,
                 );
                 if options.checks {
                     println!("# {} of {} rows have other experts than sums in f64", read.strays, read.checked);
