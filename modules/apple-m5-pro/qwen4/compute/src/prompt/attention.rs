@@ -309,6 +309,8 @@ impl Attention {
         let Memory { queries, rotated, rounded, entry_weights, attended, .. } = chunk.memory;
         // The rows that share a list are the same ones wherever the chunk starts, because
         // the order of a list changes how the sums of a row round.
+        // A chunk that starts at an odd position leaves its first row without its pair. Prompts
+        // whose bits have to repeat start at 0 or at a copy, at a multiple of 4.
         let set = tiles.listed_rows;
         let whole_sets = ((chunk.position + own).next_multiple_of(set) - chunk.position).min(chunk.rows);
         for rows in [0..own, own..whole_sets, whole_sets..chunk.rows] {
