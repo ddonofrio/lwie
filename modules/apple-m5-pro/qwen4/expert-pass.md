@@ -206,6 +206,23 @@ The last form with the shared expert first, GPU ms of 40 blocks in two runs on 2
 
 Splash's chained kernel twice in a round differed by up to 0.10 ms, and by 0.14 at 8 rows. The same form over `columns` is level with `tiles`. What still separates ours from Splash's from three rows is not known.
 
+### What may close the gap
+
+Read side by side, Splash's chained kernel (`runtime/metal/kernels/shared/moe_gguf.metal:466` and `common/moe_matrix_tile.h` at `4250b866`) and ours take the same tiles, threadgroups and products. These differences remained. [The kernel](compute/src/expert_pass.metal) got a macro for each, and [whole passes](../../../benchmarks/results/qwen4-expert-forms/README.md) decided. [QWEN4-67](../../../.agents/investigations/qwen4-67.md) keeps the record.
+
+| Form | Change | Splash has it | Bits | State |
+| --- | --- | --- | --- | --- |
+| `narrow` | The 4-bit codes of down stay the low bits of FP16 numbers, which saves their conversion, and Q8_0 weights are scaled in FP16 | Yes | Same | **On** |
+| `wide`, arm `step32` | The matrix units take 32 inputs at a time, with half as many products | Not here | Same on the M5 Pro | **On**, counts from 3 rows |
+| `ahead` | A lane loads the next 64 codes before it multiplies | Yes | Same | **On** |
+| `rounded`, arm `output16` | The outputs are BF16: half the bytes to write and for the sum to read | Yes | Each output rounds once more | **On**. Passes of 1, 2, 4 and 8 rows stay within the fidelity marks |
+| `tiled_shared`, arm `shared-tiles` | The shared expert has 32 rows side by side, and a lane loads eight codes at once in place of four loads of two | Yes | Same | Off. It wins 0.05 to 0.15 ms of a whole pass at 2 and 4 rows and loses up to 0.08 at one. All sizes read the same matrices, and a second copy takes 134 MB |
+| `lean` | The parts of a pass share threadgroup memory: 4.2 KB a threadgroup in place of 8.3 | In part, 6 KB or less | Same | Out. It loses 0.1 to 0.2 ms from 4 rows on |
+| `turns2` | A threadgroup of down computes 128 outputs, so half as many start and wait | Only in two dispatches | Same | Out. It loses at every size |
+| `sorted` | The shared expert first, then the experts with most rows, so that short tiles end the block | No | Same | Not built into the route: no clear gain |
+
+**`narrow`, `wide`, `ahead` and `rounded` together save 0.21, 0.27, 0.53 and 0.62 ms of a whole pass at 1, 2, 4 and 8 rows, on the engine with every later piece.** Alone, with `tiled_shared`, the pass is 4% to 9% faster than Splash's chained kernel at every size. The engine's expert step has the forms in `Form`.
+
 ## Where the opening is
 
 [Splash's profile](https://github.com/ddonofrio/lwie/pull/72) puts 11.9 ms of an 8-row cycle in the expert passes, with every expert resident and no host steps. The same passes take 7.6 to 7.7 ms here when chained and 8.3 in two dispatches. So about 4 ms come from what surrounds the kernel. The waits for the SSD come on top, 2.3 to 4.3 ms in the median cycle of the code prompts, and so does most of the repack.
@@ -264,6 +281,14 @@ LOADED=columns-walk-chained-loaded-split2-shared,columns-walk-chained-loaded-spl
 LOADED=$LOADED,tiles-walk-chained-loaded-split2-shared,tiles-walk-chained-loaded-split4-shared
 LOADED=$LOADED,tiles-walk-chained-staged-split2-shared,tiles-walk-chained-once-split2-shared,tiles-walk-split4-from1-shared,tiles-walk-split4-shared
 "$OUT/expert_pass" compare src/expert_pass.metal "$OUT/fixture" SPLASH/build/splash.metallib --only "$LOADED" | tee "$OUT/compare-chained.txt"
+```
+
+The forms of [the gap](#what-may-close-the-gap) run beside Splash's kernel, and [`verify_pass experts`](compute/DEVELOPMENT.md) times them in whole passes. Write the fixture again first, because it now also holds the shared expert in tiles:
+
+```sh
+cargo test --release --locked --test expert_forms -- --nocapture | tee "$OUT/forms-check.txt"
+"$OUT/expert_pass" compare src/expert_pass.metal "$OUT/fixture" SPLASH/build/splash.metallib --only forms | tee "$OUT/forms-1.txt"
+"$OUT/expert_pass" compare src/expert_pass.metal "$OUT/fixture" SPLASH/build/splash.metallib --only forms | tee "$OUT/forms-2.txt"
 ```
 
 Each layout named takes a store of 1,536 experts, 2.6 GB. The last line uses one store of 6,000, 10.2 GB, close to the size that the engine will hold. The raw logs of 2026-12-24 stay on the maintainer's Mac, in `.build/qwen4-expert-evidence`. Swap did not grow in any run.
