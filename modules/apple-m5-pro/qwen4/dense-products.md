@@ -138,7 +138,7 @@ The second waits for the first, so put a barrier between them. All mixes of a pa
 
 A caller that always uses `encode_add` and passes `None` stays right with every norm.
 
-**The bits of a mixed row depend on the rows of its pass.** The forms of the norm multiply in another order, and from four rows on the matrix units round the rows. On the Mac mini the last row of the chain differs between `Each`, `Once` and `Before` at one row already, by 6 to 7 parts in 10 million of its size. So the same token can differ in its last bits between passes of different sizes.
+**The bits of a mixed row depend on the rows of its pass.** The forms of the norm multiply in another order, and from four rows on the matrix units round the rows. On the Mac mini the last row of the chain differs between `Each`, `Once` and `Before` at one row already, by 6 to 7 parts in 10 million of its size. So the same token can differ in its last bits between passes of different sizes. The first half also splits its streams in another way at 16 rows than below, which changes the order of its sums. `StreamMixes::alike` has one kernel in registers for every pass, with one norm and one split, so there a row keeps its bits at any number of rows.
 
 `Norm::DEFAULT` is `Once`. Its first half spreads the four streams of its outputs over groups of their own (`Half::splits`), because the second half sums the streams anyway. With one group for all four streams, its 260 outputs make only 9 groups in the matrix units, for 16 cores. The 80 mixes of the blocks took these milliseconds in runs of 12 rounds:
 
