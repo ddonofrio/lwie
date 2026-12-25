@@ -52,6 +52,26 @@ Mac mini, 2026-12-24, one run of each program at 1987956 with the mixes of pull 
 
 **Experts missing**, 8,866 slots, means of the two visits: each row alone takes 9.59 and 9.59 ms at 4 rows against 9.62 and 9.65, and 14.97 and 15.01 at 8 against 15.34 and 15.33. All three together were not timed there.
 
+**The final kernels**, those of one and two rows compiled apart, on 2026-12-25 at c3dc12e, 24 rounds. Swap stayed at 653 MB. The differences are against the default.
+
+| Rows | Default | Repeated | `Sharing::NONE` | Shorter choice |
+| ---: | ---: | ---: | ---: | ---: |
+| 1 | 3.485 | +0.003 | +0.023 | +0.027 |
+| 2 | 4.977 | -0.008 | -0.017 | -0.020 |
+| 4 | 7.133 | -0.006 | +0.046 | -0.042 |
+| 8 | 9.761 | +0.007 | +0.591 | +0.005 |
+| 16 | 15.243 | -0.058 | +1.605 | -0.051 |
+
+- **One and two rows lose nothing.** Both forms run the same kernels there but for the sum in the source, and no difference has a side in all rounds.
+- **The shorter choice gains nothing clear.** It reads the slot table before the choice and writes the sizes of the passes beside the routes, with a fence and a serial step less. Single rounds go from 0.28 ms ahead to 0.28 behind. It is not in the code.
+- **With experts missing** all three forms keep their gain. 8,866 slots, means of two visits in milliseconds:
+
+| Rows | Reads in a pass | Default | `Sharing::NONE` | Gain |
+| ---: | ---: | ---: | ---: | ---: |
+| 4 | 5.1 | 9.72, 9.55 | 9.68, 9.64 | 0.02 |
+| 8 | 10.2 | 14.65, 14.68 | 15.28, 15.26 | 0.60 |
+| 16 | 20.3 | 21.94, 21.89 | 23.74, 23.79 | 1.85 |
+
 **With the next mix after each block**, paired against the mix whose products add the norm:
 
 | Rows | That form | Repeated | Each row alone | Normed before | Normed before, plain row | The same, each row alone | Scales before, plain row |
@@ -69,14 +89,15 @@ Mac mini, 2026-12-24, one run of each program at 1987956 with the mixes of pull 
 ## Evidence
 
 - Code: [the kernels](../../modules/apple-m5-pro/qwen4/compute/src/expert_step.metal), [the options](../../modules/apple-m5-pro/qwen4/compute/src/expert_step/device.rs), [the timing program](../../modules/apple-m5-pro/qwen4/compute/examples/expert_step_time/run.rs), by default against `Sharing::NONE` and against each form alone, and with the next mix
-- [The device test](../../modules/apple-m5-pro/qwen4/compute/tests/expert_step.rs) compares the bits of the default with those of `Sharing::NONE`. With every form it passed on the Mac mini, where the check of the real model passed too on 29 rows. The kernels of their own for one and two rows came after that run and have run in the emulation of the device only.
+- [The device test](../../modules/apple-m5-pro/qwen4/compute/tests/expert_step.rs) compares the bits of the default with those of `Sharing::NONE`. The final code passes it on the Mac mini (30 s), and the check of the real model on 29 rows, with a largest root mean square of 2.9e-3.
 - The kernels ran as C++ on a CPU, one block at 1 to 16 rows, with and without misses, threadgroups in three orders at 8 rows and in one at the others. The streams have the bits of the present form in every case that ran both. That run says nothing about time.
 
 ## History
 
 - 2026-12-24 · Opened with the kernels, before any run on a device.
 - 2026-12-24 · Timed. The three forms are the default, each at the rows where it can gain.
+- 2026-12-25 · The final kernels timed, with experts missing too. A shorter choice of the experts gained nothing clear and was left out.
 
 ## Next step
 
-The choice of the experts runs in the threadgroup that ends last, and [issue #116](https://github.com/ddonofrio/lwie/issues/116) found the wait behind the route to be the dearest at 4 rows. A form that reads and writes memory in fewer turns is written and waits for its timing.
+The router product has 16 threadgroups, one for each core, so a slow one holds the whole block. Forms with 32 and 64 are written, keep every bit in the emulation, and wait for their timing. [Issue #116](https://github.com/ddonofrio/lwie/issues/116) looks at the wait behind the route.
