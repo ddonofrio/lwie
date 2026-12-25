@@ -39,4 +39,4 @@
 
 1. The fidelity gate with `rounded`, `plain_step score --rounded` at 1, 4 and 8 rows. It goes on if every size passes, and the entry then closes.
 2. `verify_pass experts` on the engine with the later router and mixes. The arm `usual` has the default without `rounded`, which no run has timed.
-3. `tiled_shared` in whole passes. It needs the matrices of the shared experts in another order when the model loads.
+3. `tiled_shared` in whole passes, the arm `shared tiles` of the same program. It goes on where it wins, with the shared experts in that order when the model loads, or it leaves the kernel.
