@@ -1,3 +1,4 @@
+import contextlib
 import copy
 import hashlib
 import io
@@ -12,7 +13,7 @@ from unittest import mock
 import numpy as np
 
 from tests import stub_engines
-from tools import versus, versus_report
+from tools import new_texts, steady, versus, versus_report
 
 ROOT = Path(__file__).resolve().parents[1]
 FOLDER = ROOT / "results/qwen4-m5-pro"
@@ -26,6 +27,51 @@ SMALL = {
     },
 }
 PROMPTS = {"code": "a", "code-32k": "b"}
+
+
+class Bed:
+    """A stand-in for the testbed. The GPU is slow while the visits run whose places are in `slow`."""
+
+    def __init__(self, slow):
+        self.slow, self.visits = slow, 0
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        pass
+
+    def before(self, label):
+        return {"label": label, "gpu_c": 60.0}
+
+    @contextlib.contextmanager
+    def during(self, _):
+        self.start = steady.now()
+        yield self
+
+    @property
+    def samples(self):
+        """Read again after every visit, with a sample for each 1 ms up to now."""
+        mhz = 1400 if self.visits in self.slow else 1620
+        one = 10**6
+        rows = [{"start_ns": at, "end_ns": at + one, "mhz": mhz, "busy": 100, "top_mhz": 1620.0} for at in range(self.start, steady.now(), one)]
+        return rows + [{"end_ns": row["end_ns"], "gpu_c": 90, "rpm": 4900, "rpm_max": 4900, "held": True, "system_w": 70} for row in rows]
+
+
+def steadily(out, plan, prompts, rates, slow=(), **environment):
+    """A run with stand-ins for the engines, the testbed and the new texts."""
+    bed, judge = Bed(slow), steady.judge
+
+    def judged(*given):
+        verdict = judge(*given)
+        bed.visits += 1
+        return verdict
+
+    def make(path, wanted):
+        path.write_text(json.dumps({name: [f"{name} {number}" for number in range(count)] for name, (_, count) in wanted.items()}))
+
+    with mock.patch.object(steady, "Testbed", lambda _: bed), mock.patch.object(steady, "judge", judged), mock.patch.object(new_texts, "make", make):
+        return stub_engines.run(out, plan, prompts, rates, **environment)
 
 
 def visit(engine, process, series="L", prompt="code", rate=100.0, number=0, **own):
@@ -349,7 +395,8 @@ class Checks(unittest.TestCase):
             own = PLAN["stages"][stage]
             for engine in ("splash", "lwie"):
                 self.assertEqual(own["processes"].count(engine) * own["rounds"], wanted)
-        self.assertEqual(PLAN["stages"]["depth"]["cells"], ["G:code", *(f"D:{prompt}" for prompt in versus_report.LONG.values())])
+        self.assertEqual(set(PLAN["stages"]["depth"]["cells"]), {"G:code", *(f"D:{prompt}" for prompt in versus_report.DEPTH)})
+        self.assertEqual(tuple(PLAN["new_texts"]), versus_report.DEPTH)
         start = PLAN["stages"]["start"]["processes"]
         trios = [start[place:place + 3] for place in range(0, len(start), 3)]
         self.assertTrue(all(len(set(trio)) == 3 for trio in trios))
@@ -378,7 +425,7 @@ class Checks(unittest.TestCase):
             if len(arms) == 2:  # Both processes of a pair start after the same arm
                 self.assertTrue(all(order[place] == order[place + 1] for place in range(0, len(order) - 1, 2)), name)
         self.assertEqual({(block[0], block[-1]) for block in PLAN["extension"]["blocks"]}, {("splash", "splash")})
-        self.assertGreater(PLAN["rest_seconds"], 0)
+        self.assertTrue(PLAN["testbed"])
         places = [sum(place for place, engine in enumerate(PLAN["stages"]["main"]["processes"]) if engine == own) for own in ("splash", "lwie")]
         self.assertEqual(*places)
 
@@ -389,31 +436,33 @@ class Trial(unittest.TestCase):
         self.assertEqual(set(trial["stages"]), set(PLAN["stages"]))
         arms = lambda plan: {arm for stage in plan["stages"].values() for arm in stage["processes"]}  # noqa: E731
         self.assertEqual(arms(trial), arms(PLAN))
-        own = {"stages", "rest_seconds"}
-        self.assertEqual({key: trial[key] for key in trial if key not in own}, {key: PLAN[key] for key in trial if key not in own})
+        self.assertEqual({key: trial[key] for key in trial if key != "stages"}, {key: PLAN[key] for key in trial if key != "stages"})
         with tempfile.TemporaryDirectory() as name:
             prompts = {cell.split(":")[1]: "x" for stage in trial["stages"].values() for cell in stage["cells"]}
             out = Path(name) / "run"
-            self.assertEqual(stub_engines.run(out, trial | {"tokens": 16, "free_disk_gib": 0, "rest_seconds": 0}, prompts, {"splash": 4000, "lwie": 1000}), 0)
+            self.assertEqual(steadily(out, trial | {"tokens": 16, "free_disk_gib": 0}, prompts, {"splash": 4000, "lwie": 1000}), 0)
             rows, own = versus_report.read(out)
             text = versus_report.write(versus_report.reduce(rows, own, trial, None, BETS), "T")  # One process of an arm decides nothing, and stops no table
             self.assertIn("**The acceptance is not decided.**", text)
 
-    def test_a_plan_of_long_prompts_alone_gives_its_table(self):
-        plan = json.loads((FOLDER / "long-prompts.json").read_text())
-        chosen = plan["stages"]["depth"]
-        self.assertEqual([chosen["processes"].count(engine) for engine in ("lwie", "splash")], [4, 4])
+    def test_the_prompts_by_length_run_alone_and_each_visit_gets_a_new_text(self):
+        cells = ["G:code", "D:code-64", "D:code-4k", "D:code-64"]
+        plan = SMALL | {"testbed": True, "new_texts": {"code-64": 64, "code-4k": 4000, "code-32k": 32000}, "stages": {"depth": {"behind": "splash", "processes": ["splash", "lwie", "lwie", "splash"], "cells": cells, "rounds": 1, "rotate": False, "new_texts": True}}}
+        self.assertEqual(versus.wanted(plan), {"code-64": (64, 10), "code-4k": (4000, 6)})
         with tempfile.TemporaryDirectory() as name:
             out = Path(name) / "run"
-            prompts = {cell.split(":")[1]: "x" for cell in chosen["cells"]}
-            self.assertEqual(stub_engines.run(out, plan | {"tokens": 16, "free_disk_gib": 0, "rest_seconds": 0}, prompts, {"splash": 4000, "lwie": 1000}), 0)
+            self.assertEqual(steadily(out, plan, {"code": "x"}, {"splash": 4000, "lwie": 1000}), 0)
+            visits = versus.lines(out / "visits.jsonl")
+            asked = [json.loads(row["request_body"])["messages"][0]["content"] for row in visits if row["prompt"] != "code"]
+            self.assertEqual((len(asked), len(set(asked))), (12, 12))
             found = versus_report.reduce(*versus_report.read(out), plan, None, BETS)
-            for prompt in ("code-4k", "code-32k", "code-100k"):
-                cell = found["depth"]["D", prompt]["ttft_s"]
-                self.assertEqual([cell[engine]["visits"] for engine in ("lwie", "splash")], [4, 4])
-                self.assertTrue(cell["difference"]["paired"])
+            cell = found["depth"]["D", "code-64"]["ttft_s"]
+            self.assertEqual([cell[engine]["visits"] for engine in versus_report.NAMES], [4, 4])
+            self.assertTrue(cell["difference"]["paired"])
             self.assertIsNone(found["result"])
-            self.assertIn("## Long prompts", versus_report.write(found, "T"))
+            text = versus_report.write(found, "T")
+            self.assertIn("## Prompts by length", text)
+            self.assertIn("| 60 | 1620 (1620) of 1620 | 0 |", text)
 
 
 class Runs(unittest.TestCase):
@@ -613,8 +662,26 @@ class Runs(unittest.TestCase):
         self.assertEqual(stub_engines.run(self.out, SMALL, PROMPTS, {"splash": 4000, "lwie": 1000}, STUB_OLD="1"), 2)
         self.assertEqual(sum(row["event"] == "failed" for row in self.rows("processes.jsonl")), 4)
 
+    def test_a_visit_without_a_steady_mac_is_left_out_and_made_again(self):
+        plan = SMALL | {"testbed": True}
+        rates = {"splash": 4000, "lwie": 1000}
+        self.assertEqual(steadily(self.out, plan, PROMPTS, rates, slow={1}), 0)
+        rows, own = versus_report.read(self.out)
+        self.assertEqual([row["round"] for row in rows if "not steady" in row["left_out"]], [0])
+        self.assertEqual(sum(versus_report.counts(row) for row in rows), 4 * 4 + 2)
+        self.assertIn("the Mac was not steady: the GPU ran under", versus_report.write(versus_report.reduce(rows, own, plan, None, BETS), "T"))
+
+    def test_a_mac_that_stays_slow_stops_the_run(self):
+        self.assertEqual(steadily(self.out, SMALL | {"testbed": True}, PROMPTS, {"splash": 4000, "lwie": 1000}, slow=range(99)), 2)
+        self.assertEqual(len(self.rows("verdicts.jsonl")), versus.TRIES)
+
+    def test_a_first_reply_without_a_steady_mac_needs_a_new_process(self):
+        plan = SMALL | {"testbed": True, "stages": {"start": {"processes": ["lwie"], "cells": ["L:code"], "rounds": 1, "rotate": True, "fresh": True}}}
+        self.assertEqual(steadily(self.out, plan, PROMPTS, {"splash": 4000, "lwie": 1000}, slow={0}), 0)
+        self.assertEqual([(row["process"], row["event"]) for row in self.rows("processes.jsonl")], [("start-lwie-1", "start"), ("start-lwie-1", "failed"), ("start-lwie-1~2", "start"), ("start-lwie-1~2", "end")])
+
     def test_a_discarded_process_gives_the_first_one_its_predecessor(self):
-        plan = SMALL | {"rest_seconds": 0.2, "stages": {name: {"behind": "splash", **stage} for name, stage in SMALL["stages"].items()}}
+        plan = SMALL | {"stages": {name: {"behind": "splash", **stage} for name, stage in SMALL["stages"].items()}}
         rates = {"splash": 4000, "lwie": 1000}
         self.assertEqual(stub_engines.run(self.out, plan, PROMPTS, rates, STUB_SEED="fixed"), 2)  # The first LWIE stops it
         self.assertEqual(stub_engines.run(self.out, plan, PROMPTS, rates), 0)
@@ -625,12 +692,11 @@ class Runs(unittest.TestCase):
             "depth-splash-1", "depth-lwie-1",
         ])
         self.assertEqual([row["after"] for row in starts], [None, "splash", "splash", None, "splash", "lwie", "lwie", "splash", "splash"])
-        self.assertTrue(all(row["rested_s"] >= 0.2 for row in starts if row["after"]))
         rows, own = versus_report.read(self.out)
         self.assertEqual({row["round"] for row in rows if "discarded" in row["process"]} - {"check"}, {"discarded"})
         found = versus_report.reduce(rows, own, plan, None, BETS)
         self.assertEqual([found["main"]["L", "code"]["tok_s"][engine]["processes"] for engine in versus_report.NAMES], [2, 2])
-        self.assertIn("| Splash, 0 s |", versus_report.write(found, "T"))
+        self.assertIn("| Splash | – | – | – |", versus_report.write(found, "T"))
 
     def test_a_smaller_store_of_splash_stops_the_run(self):
         self.assertEqual(stub_engines.run(self.out, SMALL, PROMPTS, {"splash": 4000, "lwie": 1000}, STUB_SLOTS="5637"), 2)

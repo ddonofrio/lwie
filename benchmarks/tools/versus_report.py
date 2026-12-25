@@ -83,6 +83,10 @@ def reasons(visit):
     return bool((visit["text"].partition("</think>")[0] if visit["engine"] == "lwie" else visit["reasoning"]).strip())
 
 
+def per(milliseconds):
+    return None if milliseconds is None else milliseconds / 1e3
+
+
 def facts(visit):
     """The figures of a visit."""
     engine, count = visit["engine"], visit["usage"].get("completion_tokens")
@@ -98,6 +102,8 @@ def facts(visit):
         "reply_sha256": hashlib.sha256((visit["reasoning"] + visit["text"]).encode()).hexdigest(),
         "experts_read": (visit.get("result", {}).get("experts") or {}).get("read"),
         "prompt_experts_read": (visit.get("result", {}).get("experts") or {}).get("prompt_read"),  # `read` leaves them out
+        "prompt_s": per(visit.get("result", {}).get("prompt_ms")),
+        "session_s": per(visit.get("result", {}).get("session_ms")),
         "eighth_s": eighth(visit),
         "early_misses": early_misses(visit),
         "cycles": passes,
@@ -298,6 +304,7 @@ def joined(marks):
 
 # The long prompts, by thousands of input tokens. The last one and its reply take all 32 extents of LWIE's keys and values.
 LONG = {4: "code-4k", 32: "code-32k", 100: "code-100k", 129: "code-129k"}
+DEPTH = ("code-64", "code-256", "code-1k", *LONG.values())
 LENGTHS = {"Short": SHORT, **{f"{count},000 tokens": (prompt,) for count, prompt in LONG.items()}}
 
 
@@ -323,7 +330,13 @@ def read(out, adopted=()):
         for note in lines(out / "processes.jsonl"):
             notes.setdefault(note["process"], {})[note["event"]] = note
     if (out / "visits.jsonl").exists():
-        rows += [facts(visit) for visit in lines(out / "visits.jsonl") if not (adopted and visit["engine"] == "splash")]
+        refused = {(one["process"], one["start_ns"]): "; ".join(one["reasons"]) for one in verdicts(out) if not one["accepted"]}
+        for visit in lines(out / "visits.jsonl"):
+            if reason := refused.get((visit["process"], visit.get("start_ns"))):
+                visit["problems"].append(f"the Mac was not steady: {reason}")
+            if not (adopted and visit["engine"] == "splash"):
+                rows.append(facts(visit))
+    judged = verdicts(out)
     for name, events in notes.items():
         start, end = events["start"], events.get("end")
         if adopted and start["engine"] == "splash":
@@ -335,7 +348,7 @@ def read(out, adopted=()):
             "process": name, "engine": start["engine"], "stage": start["stage"], "finished": bool(end),
             "failure": events.get("failed", {}).get("reason"), "identity": start["identity"], "checked": (end or {}).get("checked"),
             "free_disk_bytes": start["before"]["free_disk_bytes"], "load_s": (end or {}).get("load_s"), "slots": slots(end),
-            "after": start.get("after"), "rested_s": start.get("rested_s"),
+            "after": start.get("after"), "started_c": (start.get("testbed") or {}).get("gpu_c"), "steady": [one for one in judged if one["process"] == name],
             "swap_growth_bytes": max(seen) - base if seen and base is not None else None,
         }
     # An added process also makes the visits that come before those it was added for.
@@ -347,6 +360,12 @@ def read(out, adopted=()):
         if not (own.get("adopted") or own["finished"]):
             row["left_out"] = "; ".join(filter(None, [row["left_out"], "unfinished process"]))
     return rows, list(processes.values())
+
+
+def verdicts(out):
+    """What the testbed said about each timed visit."""
+    path = out / "verdicts.jsonl"
+    return list(lines(path)) if path.exists() else []
 
 
 def extension(out):
@@ -555,7 +574,7 @@ def table(head, body, right=()):
 
 
 def ordered(cells):
-    order = [(series, prompt) for series in "LG" for prompt in SHORT] + [("D", prompt) for prompt in LONG.values()]
+    order = [(series, prompt) for series in "LG" for prompt in SHORT] + [("D", prompt) for prompt in DEPTH]
     return [(key, cells[key]) for key in order if key in cells]
 
 
@@ -783,6 +802,16 @@ def fidelity_part(record):
     return text
 
 
+def gpu(row):
+    """The state of the GPU during the timed visits of a process, from the testbed."""
+    seen = row.get("steady") or []
+    clocks = [one for one in seen if one["accepted"] and "mhz" in one]
+    busy = sum(one["busy_s"] for one in clocks)
+    return [number(row.get("started_c"), 0),
+            f"{sum(one['mhz'] * one['busy_s'] for one in clocks) / busy:.0f} ({min(one['mhz_min'] for one in clocks):.0f}) of {clocks[0]['mhz_top']:.0f}" if clocks else "–",
+            sum(not one["accepted"] for one in seen) if seen else "–"]
+
+
 def conditions(found):
     body = []
     for row in found["processes"]:
@@ -790,9 +819,9 @@ def conditions(found):
             continue
         grown, checked = row["swap_growth_bytes"], row["checked"]
         body.append([row["process"], NAMES[row["engine"]], f"{row['free_disk_bytes'] / (1 << 30):.1f}", row["slots"] or "–", number(row["load_s"], 1),
-                     f"{ARM_NAMES.get(row['after'], row['after'])}, {row['rested_s']:.0f} s" if row.get("after") else "–",
+                     ARM_NAMES.get(row.get("after"), "–"), *gpu(row),
                      "–" if grown is None else f"{grown / (1 << 20):+.1f}", "passed" if checked == [] else "–", "complete" if row["finished"] else f"left out: {row['failure'] or 'interrupted'}"])
-    return table(["Process", "Engine", "Free disk, GiB", "Expert slots", "Load, s", "Starts after", "Swap over the state before, MiB", "Independent replies", "State"], body)
+    return table(["Process", "Engine", "Free disk, GiB", "Expert slots", "Load, s", "Starts after", "GPU at the start, °C", "GPU clock, MHz: mean (lowest)", "Visits not steady", "Swap over the state before, MiB", "Independent replies", "State"], body)
 
 
 def irregular(found):
@@ -838,6 +867,17 @@ def deep(cells):
     return text or ["Not measured."]
 
 
+def first_token(found):
+    """The time of the first token, and the engine's own part of it."""
+    body = []
+    for prompt in DEPTH:
+        own = [row for row in found["counted"] if row["prompt"] == prompt and length_of(row) == "depth" and row["engine"] == "lwie" and None not in (row["prompt_s"], row["ttft_s"])]
+        if own:
+            parts = [[row["ttft_s"] for row in own], [row["prompt_s"] for row in own], [row["session_s"] for row in own], [row["ttft_s"] - row["prompt_s"] - row["session_s"] for row in own]]
+            body.append([f"`{prompt}`", *(f"{statistics.median(part):.3f}" for part in parts), len(own)])
+    return table(["Prompt", "First token", "The engine reads the prompt", "It makes the state", "The rest", "Visits"], body) if body else ["LWIE reported no time of its own."]
+
+
 def write(found, title, warning=None):
     main, depth = ordered(found["main"]), ordered(found["depth"])
     text = [f"# {title}", ""]
@@ -861,10 +901,11 @@ def write(found, title, warning=None):
     text += ["A cycle is every pass of the target, also one that checks no guess: the change of `scheduler.decode_batches` in Splash and `speculation.cycles` in LWIE.", "", "## Latency", ""]
     for metric in ("ttft_s", "request_s"):
         text += [f"**{METRICS[metric][0]}**", "", *(comparison(main, metric) if main else ["Not measured."]), ""]
-    text += ["## Long prompts", "", *deep(depth), ""]
+    text += ["## Prompts by length", "", *deep(depth), ""]
     if depth:
         for metric in ("tok_s", "ttft_s", "tokens_per_cycle", "ms_per_cycle"):
             text += [f"**{METRICS[metric][0]}**", "", *comparison(depth, metric), ""]
+        text += ["**Where LWIE's first token goes, s**", "", *first_token(found), ""]
     text += ["A long prompt slower than Splash's does not fail the version. The `code` row is the short prompt in the same processes. LWIE runs without prefix reuse. By default its copies of a long prompt's state take the place of up to 117 experts, so these rows can be a little faster than a user sees." + (" [LWIE as it ships](#lwie-as-it-ships) measures that." if "shipped" in found["plan"]["stages"] else ""), "", "## Memory", "", *memory_table(found), "",
              f"The ceiling is {found['plan']['memory_ceiling_bytes'] / 1e9:.2f} GB and holds for the highest visit. Each figure is the median peak of the visits, with the lowest and the highest and their number. The last column decides nothing.{fresh_note(found)}", "", "## Fidelity", "", *fidelity_part(found["fidelity"]), "",
              *(["## LWIE with the file of expert uses", "", *start_part(found), ""] if "start" in found["plan"]["stages"] else []),

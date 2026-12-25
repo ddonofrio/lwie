@@ -19,7 +19,8 @@
       ["splash", "lwie", "lwie", "splash", "splash", "lwie", "lwie", "splash"]
     ]
   },
-  "rest_seconds": 60,
+  "testbed": true,
+  "new_texts": {"code-64": 64, "code-256": 256, "code-1k": 1024, "code-4k": 4000, "code-32k": 32000, "code-100k": 100000, "code-129k": 129000},
   "stages": {
     "main": {
       "behind": "splash",
@@ -37,7 +38,11 @@
         "splash", "lwie", "lwie", "splash", "splash", "lwie", "lwie", "splash",
         "splash", "lwie", "lwie", "splash", "splash", "lwie", "lwie", "splash"
       ],
-      "cells": ["G:code", "D:code-4k", "D:code-32k", "D:code-100k", "D:code-129k"],
+      "cells": [
+        "G:code", "D:code-64", "D:code-256", "D:code-1k", "D:code-4k", "D:code-32k",
+        "G:code", "D:code-64", "D:code-256", "D:code-1k", "D:code-4k", "D:code-100k", "D:code-129k"
+      ],
+      "new_texts": true,
       "rounds": 1,
       "rotate": false
     },

@@ -9,6 +9,7 @@ both with the same client. Every visit is kept. macOS only, but for `report`.
   report OUT --plan FILE --bets FILE --to DIR   tables, acceptance and one line per visit
 """
 import argparse
+import contextlib
 import hashlib
 import json
 import os
@@ -21,24 +22,28 @@ import subprocess
 import sys
 import tempfile
 import time
+from collections import Counter
 from pathlib import Path
 
 import fidelity as protocol
-from tools import splash, versus_report
+from tools import new_texts, splash, steady, versus_report
 
 GIB = 1 << 30
 OVERRIDES = ("VISION", "CONTEXT", "DRAFT", "SPLASH_PORT")  # What serve.sh reads. The launch sets none
 CHECK_TOKENS = 256
+TEXTS = "new-texts.json"
 STARTUP = 900  # Seconds. A first load reads the whole model
-LOADS = 3  # Tries of a process of LWIE whose load chose the slower step
+LOADS = 3  # Tries of a process, see `Again`
+TRIES = 3  # Of a visit
 
 
 class Refused(Exception):
     """A condition of the comparison does not hold, so nothing is measured."""
 
 
-class SlowLoad(Refused):
-    """This load of LWIE chose its slower step, which another load need not do."""
+class Again(Refused):
+    """This process cannot give its figures, and another one can: its load chose the slower
+    step of LWIE, or the Mac was not steady during a reply that only a new process has."""
 
 
 # Engines
@@ -174,7 +179,7 @@ class Lwie(Engine):
             raise Refused(f"LWIE runs without its draft model: {guesses.get('reason', 'it reports none')}. Name the folder with --set draft=FOLDER")
         # The engine tries once, while it loads, whether its kernels can wait for the host. A GPU that is busy then leaves it slower until it ends.
         if (step := experts_in(status).get("mechanism")) != "spin":
-            raise (SlowLoad if step else Refused)(f"LWIE reports the expert step {step} and not spin: {experts_in(status).get('mechanism_reason') or 'it gives no reason'}")
+            raise (Again if step else Refused)(f"LWIE reports the expert step {step} and not spin: {experts_in(status).get('mechanism_reason') or 'it gives no reason'}")
         found = uses_in(status)
         # As it ships LWIE chooses a file itself. It has to lie in the folder of this process, where no earlier reply wrote.
         private = self.shipped and found and self.home.resolve() in Path(found).resolve().parents
@@ -299,73 +304,109 @@ def engine_of(arm):
     return arm.partition("-")[0]
 
 
-class Turns:
-    """What a process finds when it starts, which decides its speed.
+def bed_of(plan, out):
+    """What keeps the Mac at one speed and records it, if the plan asks for it. See steady.md."""
+    return steady.Testbed(out / "testbed") if plan.get("testbed") else contextlib.nullcontext()
 
-    An engine that starts right after another one runs on a slower GPU clock, and after Splash
-    on a slower one than after LWIE. So every process waits as long after the one before it,
-    and the plan gives the engines the same places behind each other.
-    """
 
-    def __init__(self, rest):
-        self.rest, self.last, self.ended = rest, None, None
+def judged(held, record):
+    """Whether the Mac kept its speed during one visit."""
+    ahead = steady.now() - time.monotonic_ns()  # The samples use a clock that also runs while a Mac sleeps
+    start, end = record["start_ns"] + ahead, record["end_ns"] + ahead
+    deadline = time.monotonic() + steady.GAP
+    while time.monotonic() < deadline and not all(any(name in row and row["end_ns"] >= end for row in list(held.samples)) for name in ("mhz", "gpu_c")):
+        time.sleep(0.1)
+    return steady.judge(list(held.samples), [(start, end)])
 
-    def wait(self):
-        """Returns the arm that ran before and the seconds since it ended."""
-        if self.ended is None:
-            return {"after": None, "rested_s": None}
-        time.sleep(max(0, self.ended + self.rest - time.monotonic()))
-        return {"after": self.last, "rested_s": time.monotonic() - self.ended}
 
-    def end(self, arm):
-        self.last, self.ended = arm, time.monotonic()
+def timed(held, file, verdicts, visits, again, prompts, process, *rest, **common):
+    """Makes the visits. One during which the Mac was not steady is kept, left out and made again."""
+    for one in visits:
+        for left in reversed(range(TRIES)):
+            record, = splash.measure(file, [one], prompts, process, *rest, **common)
+            if held is None or not isinstance(one[0], int):
+                break
+            verdict = judged(held, record)
+            with verdicts.open("a", encoding="utf-8") as notes:
+                notes.write(json.dumps({"process": process, "start_ns": record["start_ns"], **verdict}) + "\n")
+            if verdict["accepted"]:
+                break
+            reason = f"The Mac was not steady during a visit: {'; '.join(verdict['reasons'])}"
+            if not again:
+                raise Again(reason)
+            if not left:
+                raise Refused(reason)
+            print(f"{reason}. Making it again", flush=True)
 
 
 def drive(arm, name, stage, chosen, plan, prompts, args, first, discarded=False):
     """One process of an engine: its checks, its start, its visits and its end. Nothing of a `discarded` one counts."""
     engine = engine_of(arm)
     out, processes = args.out / "visits.jsonl", args.out / "processes.jsonl"
-    turn = args.turns.wait()
     before = clear(plan, args.out, args.bases)
     tries = sum(row["process"].split("~")[0] == name for row in lines(processes) if row["event"] == "start")
     process = f"{name}~{tries + 1}" if tries else name
-    row = {"process": process, "engine": engine, "stage": stage, "before": before, **turn}
+    row = {"process": process, "engine": engine, "stage": stage, "before": before, "after": args.last}
 
     def note(event, **more):
         with processes.open("a", encoding="utf-8") as file:
             file.write(json.dumps({"event": event, **row, **more, "wall": time.time()}) + "\n")
 
     server = args.engines[arm]
+    if args.bed:
+        row["testbed"] = args.bed.before(process)  # It waits until the GPU is cool and the fan turns
     note("start", identity=server.identity())
     log = args.out / "logs" / f"{process}.log"
     log.parent.mkdir(exist_ok=True)
-    try:
-        started = time.monotonic()
-        pids, state = server.start(log)
-        load = time.monotonic() - started
-        cells = [tuple(cell.split(":")) for cell in chosen["cells"]]
-        common = {"sampler": args.sampler, "pause": args.pause, "splash": engine == "splash", "engine": engine, "stage": stage}
-        with out.open("a", encoding="utf-8") as file:
-            found = None
-            if first:
-                pair = splash.measure(file, [("check", "L", cells[0][1])] * 2, prompts, process, pids, min(CHECK_TOKENS, plan["tokens"]), **common)
-                found = independent(engine, pair)
-                if found:
-                    raise Refused(f"Two visits of one prompt are not independent in {engine}: {'; '.join(found)}")
-            fresh = chosen.get("fresh", False)  # The first reply of the process counts, and each process begins with the next prompt
-            place = int(name.rpartition("-")[2]) - 1 if fresh else 0
-            visits = splash.order(cells, chosen["rounds"], place, chosen["rotate"], warm_up=not fresh)
-            if discarded:
-                visits = [("discarded", *cell) for cell in cells]
-            splash.measure(file, visits, prompts, process, pids, plan["tokens"], **common)
-        after = versus_report.swap_bytes(splash.shell("sysctl -n vm.swapusage"))
-        note("end", load_s=load, started=state, ended=server.report(), swap_after_bytes=after, checked=found)
-    except BaseException as error:
-        note("failed", reason=repr(error))
-        raise
-    finally:
-        server.stop()
-        args.turns.end(arm)
+    with args.bed.during(process) if args.bed else contextlib.nullcontext() as held:
+        try:
+            started = time.monotonic()
+            pids, state = server.start(log)
+            load = time.monotonic() - started
+            if engine == "splash" and args.lengths and not (args.out / TEXTS).exists():
+                new_texts.make(args.out / TEXTS, wanted(plan))
+            cells = [tuple(cell.split(":")) for cell in chosen["cells"]]
+            common = {"sampler": args.sampler, "pause": args.pause, "splash": engine == "splash", "engine": engine, "stage": stage}
+            with out.open("a", encoding="utf-8") as file:
+                found = None
+                if first:
+                    pair = splash.measure(file, [("check", "L", cells[0][1])] * 2, prompts, process, pids, min(CHECK_TOKENS, plan["tokens"]), **common)
+                    found = independent(engine, pair)
+                    if found:
+                        raise Refused(f"Two visits of one prompt are not independent in {engine}: {'; '.join(found)}")
+                fresh = chosen.get("fresh", False)  # The first reply of the process counts, and each process begins with the next prompt
+                place = int(name.rpartition("-")[2]) - 1 if fresh else 0
+                visits = splash.order(cells, chosen["rounds"], place, chosen["rotate"], warm_up=not fresh)
+                if discarded:  # It costs no new text
+                    visits = [("discarded", *cell) for cell in cells if not chosen.get("new_texts") or cell[1] in prompts]
+                own = pool(args, plan, prompts, stage) if chosen.get("new_texts") and not discarded else prompts
+                timed(held, file, args.out / "verdicts.jsonl", visits, not fresh, own, process, pids, plan["tokens"], **common)
+            after = versus_report.swap_bytes(splash.shell("sysctl -n vm.swapusage"))
+            note("end", load_s=load, started=state, ended=server.report(), swap_after_bytes=after, checked=found)
+        except BaseException as error:
+            note("failed", reason=repr(error))
+            raise
+        finally:
+            server.stop()
+            args.last = arm
+
+
+def wanted(plan):
+    """How many new texts of each length the plan needs, as {name: (tokens, texts)}, with some for visits that are made again."""
+    uses = Counter()
+    for stage in plan["stages"].values():
+        if stage.get("new_texts"):
+            uses.update({cell.split(":")[1]: len(stage["processes"]) * stage["rounds"] * count for cell, count in Counter(stage["cells"]).items()})
+    return {name: (tokens, uses[name] + max(2, uses[name] // 8)) for name, tokens in plan.get("new_texts", {}).items() if uses[name]}
+
+
+def pool(args, plan, prompts, stage):
+    """The prompts of a stage whose texts are new for each visit, also when a run continues."""
+    file = args.out / TEXTS
+    if not file.exists():
+        raise Refused("The new texts are made while a Splash runs, and none has run")
+    used = Counter(row["prompt"] for row in lines(args.out / "visits.jsonl") if (plan["stages"].get(row["stage"]) or {}).get("new_texts") and row["round"] != "discarded")
+    return new_texts.Pool(prompts, json.loads(file.read_text(encoding="utf-8")), used)
 
 
 def run(args):
@@ -375,7 +416,7 @@ def run(args):
         prompts |= json.loads(path.read_text(encoding="utf-8"))
     args.out.mkdir(parents=True, exist_ok=True)
     stages = args.stages or list(plan["stages"])
-    if missing := {cell.split(":")[1] for stage in stages for cell in plan["stages"][stage]["cells"]} - prompts.keys():
+    if missing := {cell.split(":")[1] for stage in stages for cell in plan["stages"][stage]["cells"]} - prompts.keys() - (plan.get("new_texts") or {}).keys():
         raise Refused(f"--prompts has no {', '.join(sorted(missing))}")
     if "expert_uses" in settings(args.set):
         raise Refused("Give the file of expert uses with --uses, which keeps it out of the main figure")
@@ -387,7 +428,7 @@ def run(args):
         raise Refused("The second figure of LWIE needs --uses FILE. Make it with `versus uses`, or name the other stages with --stages")
     args.engines = {"splash": Splash(args, plan), "splash-all": Splash(args, plan, rows="all"), "lwie": Lwie(args, plan), "lwie-uses": Lwie(args, plan, args.uses), "lwie-default": Lwie(args, plan, shipped=True)}
     args.bases = [args.engines[engine].base for engine in ("splash", "lwie")]
-    args.turns = Turns(plan.get("rest_seconds", 0))
+    args.last, args.lengths = None, any(plan["stages"][stage].get("new_texts") for stage in stages)
     copy = args.out / "plan.json"
     if copy.exists() and json.loads(copy.read_text()) != plan:
         raise Refused(f"{copy} holds another plan. Start a new folder")
@@ -402,10 +443,10 @@ def run(args):
             try:
                 drive(arm, name, stage, chosen, plan, prompts, args, first, discarded)
                 break
-            except SlowLoad as error:  # Before any visit, and kept in processes.jsonl
+            except Again as error:  # Kept in processes.jsonl
                 if not left:
                     raise
-                print(f"{error}. Loading it again", flush=True)
+                print(f"{error}. Starting it again", flush=True)
         if first:
             checked.add(engine)
 
@@ -415,16 +456,20 @@ def run(args):
             if name in done:
                 print(name, "is done", flush=True)
             else:
-                if behind and args.turns.last != behind:
+                if behind and args.last != behind:
                     load(f"{stage}-discarded-{behind}-1", stage, behind, chosen, discarded=True)
                 load(name, stage, arm, chosen)
                 done.add(name)
             behind = behind and arm
 
-    for stage in stages:
-        make(schedule(plan["stages"][stage]["processes"], stage), plan["stages"][stage])
-        if stage == "main" and "extension" in plan:
-            extend(args.out, plan, make)
+    try:
+        with bed_of(plan, args.out) as args.bed:
+            for stage in stages:
+                make(schedule(plan["stages"][stage]["processes"], stage), plan["stages"][stage])
+                if stage == "main" and "extension" in plan:
+                    extend(args.out, plan, make)
+    except steady.Refused as error:
+        raise Refused(f"The testbed: {error}") from error
     return 0
 
 
