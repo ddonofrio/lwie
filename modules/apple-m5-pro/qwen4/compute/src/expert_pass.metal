@@ -33,6 +33,9 @@ using namespace mpp::tensor_ops;
 //   HOLD         rows method: up to this many rows keep their inputs in registers
 //   LOCAL_TABLE  1 copies the code pairs to threadgroup memory
 //   HIDDEN_BF16  1 stores hidden rows in BF16, which the matrix units need
+//   COHERENT_BF16  0 has the threadgroups of a chained pass share their hidden rows
+//                as whole numbers with the same bits. An Apple M1 hangs in a kernel
+//                that reads or writes BF16 in coherent memory (QWEN4-36)
 //   CHAINED      1 builds lwie_expert_pass, both products in one dispatch. Down
 //                copies its hidden rows to threadgroup memory
 //                2 is the same without the copy: the lanes load the hidden
@@ -91,6 +94,9 @@ using namespace mpp::tensor_ops;
 #ifndef HIDDEN_BF16
 #define HIDDEN_BF16 1
 #endif
+#ifndef COHERENT_BF16
+#define COHERENT_BF16 1
+#endif
 #ifndef SHARED
 #define SHARED 0
 #endif
@@ -121,15 +127,30 @@ typedef float Hidden;
 #endif
 
 // In a chained pass, other threadgroups of the dispatch write the hidden rows.
+// `HiddenBits` is how they lie in that memory, and `HiddenIn` what down reads.
+#if CHAINED && HIDDEN_BF16 && !COHERENT_BF16
+typedef ushort HiddenBits;
+#define TO_BITS(value) as_type<ushort>(value)
+#define FROM_BITS(four) as_type<bfloat4>(four)
+#else
+typedef Hidden HiddenBits;
+#define TO_BITS(value) value
+#define FROM_BITS(four) four
+#endif
 #if CHAINED == 1
 #define HIDDEN_SPACE threadgroup
-typedef device coherent(device) Hidden *HiddenOut;
+typedef Hidden HiddenIn;
 #elif CHAINED == 2
 #define HIDDEN_SPACE device coherent(device)
-typedef device coherent(device) Hidden *HiddenOut;
+typedef HiddenBits HiddenIn;
 #else
 #define HIDDEN_SPACE device
-typedef device Hidden *HiddenOut;
+typedef Hidden HiddenIn;
+#endif
+#if CHAINED
+typedef device coherent(device) HiddenBits *HiddenOut;
+#else
+typedef device HiddenBits *HiddenOut;
 #endif
 
 #if JOINED
@@ -364,8 +385,8 @@ struct GateInputs {
 
 struct DownInputs {
     typedef Hidden Value;
-    HIDDEN_SPACE const Hidden *start;
-    vec<Hidden, 4> stored(uint w) const thread { return ((HIDDEN_SPACE const vec<Hidden, 4> *)start)[w]; }
+    HIDDEN_SPACE const HiddenIn *start;
+    vec<Hidden, 4> stored(uint w) const thread { return FROM_BITS(((HIDDEN_SPACE const vec<HiddenIn, 4> *)start)[w]); }
     float4 at(uint w) const thread { return float4(stored(w)); }
 };
 
@@ -410,11 +431,13 @@ struct GateRows {
 };
 
 struct HiddenRows {
-    HIDDEN_SPACE const Hidden *hidden;
+    HIDDEN_SPACE const HiddenIn *hidden;
     uint rows;
-    HIDDEN_SPACE const Hidden *at(uint r) const thread { return hidden + min(r, rows - 1) * INNER; }
-    bfloat4 four(uint r, uint x) const thread { return ((HIDDEN_SPACE const bfloat4 *)(at(r) + x))[0]; }
-    static bfloat4 load(HIDDEN_SPACE const Hidden *at) { return ((HIDDEN_SPACE const bfloat4 *)at)[0]; }
+    HIDDEN_SPACE const HiddenIn *at(uint r) const thread { return hidden + min(r, rows - 1) * INNER; }
+#if HIDDEN_BF16
+    bfloat4 four(uint r, uint x) const thread { return FROM_BITS(((HIDDEN_SPACE const vec<HiddenIn, 4> *)(at(r) + x))[0]); }
+    static bfloat4 load(HIDDEN_SPACE const HiddenIn *at) { return FROM_BITS(((HIDDEN_SPACE const vec<HiddenIn, 4> *)at)[0]); }
+#endif
 };
 
 template <typename Inputs, uint R>
@@ -454,7 +477,7 @@ inline void gate_up_rows(Bytes<F> gate, Bytes<F> up, GateRows source, HiddenOut 
         for (uint r = 0; r < R; ++r) {
             const float gate_sum = simd_sum(row_product<F, R>(gate_codes, gate_scales, rows, r, float2(0.0f)));
             const float up_sum = simd_sum(row_product<F, R>(up_codes, up_scales, rows, r, float2(0.0f)));
-            if (lane == c && r < source.rows) hidden[r * INNER + first + c] = Hidden(activation(gate_sum, up_sum));
+            if (lane == c && r < source.rows) hidden[r * INNER + first + c] = TO_BITS(Hidden(activation(gate_sum, up_sum)));
         }
     }
 }
@@ -509,7 +532,7 @@ inline void gate_up_walk(Bytes<F> gate, Bytes<F> up, GateRows source, HiddenOut 
     }
 #pragma unroll
     for (uint r = 0; r < R; ++r)
-        if (r < source.rows) hidden[r * INNER + n] = Hidden(activation(gate_sum[r], up_sum[r]));
+        if (r < source.rows) hidden[r * INNER + n] = TO_BITS(Hidden(activation(gate_sum[r], up_sum[r])));
 }
 
 // The sums of each group of 32 hidden values, which every output of Q4_K needs.
@@ -529,7 +552,7 @@ template <uint F, uint R>
 inline void down_walk(Bytes<F> down, HiddenRows source, OutputRows output, uint n, Pairs pairs,
                       threadgroup const RowSums &sums) {
     float sum[R];
-    HIDDEN_SPACE const Hidden *start[R];
+    HIDDEN_SPACE const HiddenIn *start[R];
 #pragma unroll
     for (uint r = 0; r < R; ++r) {
         sum[r] = 0.0f;
@@ -596,7 +619,7 @@ inline void join_pieces(uint rows, HiddenOut hidden, uint first, uint piece, uin
             gate_sum += exchange[p][row][c];
             up_sum += exchange[p + 1][row][c];
         }
-        hidden[row * INNER + first + c] = Hidden(activation(gate_sum, up_sum));
+        hidden[row * INNER + first + c] = TO_BITS(Hidden(activation(gate_sum, up_sum)));
     }
 }
 
@@ -817,7 +840,7 @@ inline void gate_up_matrix(Bytes<F> gate, Bytes<F> up, GateRows source, HiddenOu
         up_sum[index] = float(up_part[ushort(matrix_element(index))]);
 #endif
         if (at.y < source.rows)
-            hidden[at.y * INNER + first + matrix_column(at, index)] = Hidden(activation(gate_sum[index], up_sum[index]));
+            hidden[at.y * INNER + first + matrix_column(at, index)] = TO_BITS(Hidden(activation(gate_sum[index], up_sum[index])));
     }
 }
 
@@ -1012,7 +1035,7 @@ inline void shared_gate_up(device const uchar *gate, device const uchar *up, Gat
 #pragma unroll
     for (ushort e = 0; e < MOST_HELD; ++e) {
         const ushort2 at = gate_held.place[e];
-        if (at.y < source.rows) hidden[at.y * INNER + first + at.x] = Hidden(activation(gate_held.total[e], up_held.total[e]));
+        if (at.y < source.rows) hidden[at.y * INNER + first + at.x] = TO_BITS(Hidden(activation(gate_held.total[e], up_held.total[e])));
     }
 }
 
@@ -1242,7 +1265,7 @@ kernel void lwie_expert_pass(
     device const Tile *tiles [[buffer(2)]],
     device const uint *routes [[buffer(3)]],
     device const bfloat *input [[buffer(4)]],
-    device coherent(device) Hidden *hidden [[buffer(5)]],
+    HiddenOut hidden [[buffer(5)]],
     constant half2 *pairs [[buffer(6)]],
     OutputRows output [[buffer(7)]],
     device atomic_uint *states [[buffer(8)]],
@@ -1298,9 +1321,9 @@ kernel void lwie_expert_pass(
         atomic_thread_fence(mem_flags::mem_device, memory_order_seq_cst, thread_scope_device);
     }
 #if CHAINED == 1
-    device coherent(device) const bfloat4 *from = (device coherent(device) const bfloat4 *)stored;
+    device coherent(device) const vec<HiddenBits, 4> *from = (device coherent(device) const vec<HiddenBits, 4> *)stored;
     for (uint at = thread_index; at < tile.rows * INNER / 4; at += SIMDS * 32)
-        ((threadgroup bfloat4 *)memory.hidden)[at] = from[at];
+        ((threadgroup bfloat4 *)memory.hidden)[at] = FROM_BITS(from[at]);
     const HiddenRows source{memory.hidden, tile.rows};
 #else
     const HiddenRows source{stored, tile.rows};

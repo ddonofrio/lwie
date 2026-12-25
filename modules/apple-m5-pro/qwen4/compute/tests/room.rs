@@ -38,7 +38,7 @@ fn a_text_that_grows_takes_memory_from_the_experts_and_keeps_within_the_plan() {
         changes += usize::from(next != slots);
         slots = next;
     }
-    // It gives back a chunk or two at a time, and changes at most once for each extent.
+    // At most one change for each extent, and enough of them to reach the last size.
     assert!(changes <= 32 && changes * 2 * CHUNK >= full - slots, "{changes}");
 }
 
