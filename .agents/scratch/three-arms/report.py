@@ -77,6 +77,8 @@ def main(folder):
         print(process, "after", before[process], *(f"{prompt} " + " ".join(f"{s:.3f}" for s in visits[prompt][process]) for prompt in PROMPTS if process in visits.get(prompt, {})))
     print("\nLeft out:", left or "nothing")
     print("Swap, MB:", *(round(row["swap_after_bytes"] / 1e6) for row in ends))
+    free = [row["before"]["free_disk_bytes"] / 2**30 for row in ends]
+    print(f"Free disk before each process: {min(free):.2f} to {max(free):.2f} GiB. Splash's slots:", sorted({row["started"]["slots"] for row in ends if row["engine"] == "splash"}))
     for key, title in ARMS.items():
         peaks = [row["peak_footprint_bytes"] or 0 for row in read("visits.jsonl") if arm(row["process"]) == key]
         if peaks:

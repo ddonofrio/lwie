@@ -14,6 +14,7 @@ def main(source, target):
         assert len(set(pairs)) == len(pairs) == 9, pairs
     plan = json.load(open(source))
     plan["tokens"] = 128  # Only the first token is timed
+    plan["free_disk_gib"] = 0  # By the coordinator, run anyway. The runner still refuses a Splash without 6,614 slots
     four = ["G:code", "D:code-4k"]  # A visit at 4,000 tokens always follows the same short prompt
 
     def stage(processes, cells):
