@@ -78,11 +78,18 @@ pub struct Form {
     /// The outputs of the experts are BF16 until their sum (`OUTPUT_BF16`).
     /// Passes of 1, 2, 4 and 8 rows stay within the fidelity marks with it.
     pub rounded: bool,
+    /// A turn of the loops takes 32 inputs and not 64, so that less code runs: in the
+    /// matrix units with `wide` (`SHORT_UNITS`), and in registers (`SHORT_LANES`).
+    /// Not timed yet, like `short_route`.
+    pub short_units: bool,
+    pub short_lanes: bool,
+    /// Less code chooses the experts and writes their lists (`SHORT_ROUTE`).
+    pub short_route: bool,
 }
 
 impl Form {
     /// Without any of these changes. For comparisons.
-    pub const PLAIN: Self = Self { narrow: false, ahead: false, tiled_shared: false, wide: false, rounded: false };
+    pub const PLAIN: Self = Self { narrow: false, ahead: false, tiled_shared: false, wide: false, rounded: false, short_units: false, short_lanes: false, short_route: false };
 }
 
 impl Default for Form {
@@ -424,6 +431,9 @@ fn compile(device: &Device, system: bool, options: &Options, rows: usize, chaine
         ("SHARED_TILES", form.tiled_shared.into()),
         ("STEP", if form.wide && alike { 32 } else { 16 }),
         ("OUTPUT_BF16", form.rounded.into()),
+        ("SHORT_UNITS", (form.short_units && form.wide && alike).into()),
+        ("SHORT_LANES", (form.short_lanes && alike).into()),
+        ("SHORT_ROUTE", form.short_route.into()),
         ("ROWS", rows as i64),
         ("SYSTEM", system.into()),
         ("JOINED", options.joined.into()),
