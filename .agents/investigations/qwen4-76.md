@@ -57,11 +57,14 @@
 - The three kernels fell from 272 to 227 ms at 4,000 tokens with `state_sums`, and the chain alone from 221 to 177. The prediction was 80 to 140 for the chain, so it does not hold
 - The fidelity gate passes with `state_blocks`: 95.90% of first choices and 96.10% of the odds. With `state_sums` they are 95.90% and 96.24%. The largest KL is 4.60 with blocks, at one position of new prose, and 2.10 without them. The dump is gone, so its cause is not known
 
+**Where the rest of the time goes, not measured yet.** At 4,000 tokens the inputs take 30.6 ms and the outputs 19.2 with `state_sums`. For a chunk of a block the inputs read 67 MB of FP32 products and write 67 MB of keys, queries and values. The outputs read 67 MB and write 17. Both times are what those bytes need at the 307 GB/s of the memory, 26 and 16 ms. So the kernels would only get faster with fewer bytes. Splash's products, values and keys are BF16, half of the bytes. If this holds, its inputs take about half of ours in [the program that times both](../../modules/apple-m5-pro/qwen4/compute/examples/prompt_state/main.rs). In the emulation Splash's kernels give our output rows within 5.5e-3 after 2,048 rows, which is the rounding to BF16, and `state_blocks` within 3.2e-5.
+
 ## History
 
 - 2026-12-25 · Opened before the first run, with the kernels proved in the emulation.
 - 2026-12-25 · Timed on the Mac mini. `state_sums` is the default.
+- 2026-12-25 · Wrote the program that runs Splash's kernels over the same rows, as the design asked, and checked it in the emulation.
 
 ## Next step
 
-The maintainer decides about `state_blocks`, which saves 3% of a prompt and changes a numerical condition. It is off until then.
+The maintainer decides about `state_blocks`, which saves 3% of a prompt and changes a numerical condition. It is off until then. Before more work on the forms, time Splash's kernels beside them, stage by stage, and find the cause of the largest KL with `state_blocks`.

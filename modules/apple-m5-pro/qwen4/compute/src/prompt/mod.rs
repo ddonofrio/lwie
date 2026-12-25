@@ -14,6 +14,8 @@ mod form;
 mod forms;
 mod plan;
 pub mod product;
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+pub mod recurrent;
 pub mod state;
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 pub mod attention;

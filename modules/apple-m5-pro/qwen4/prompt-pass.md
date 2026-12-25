@@ -92,6 +92,12 @@ The recurrent state has three forms beside the usual one, and [QWEN4-76](../../.
 cargo run --release --example plain_step -- MODEL compare TEXT --tokens 4000 --arms best-state_sums,best,+state_pairs,+state_blocks,steps
 ```
 
+Another program times the state alone, stage by stage, beside Splash's own kernels over the same made rows. It needs the library of Splash's build at `4250b866`, and stops if a form gives other rows:
+
+```sh
+cargo run --release --example prompt_state -- --splash SPLASH/src/build/splash.metallib
+```
+
 The routed experts have a set of forms with names of their own (`ExpertForm`), which follow an arm after `@`: `best@pair-4` is the default with that one. `-experts` goes back to the first form, and `-grouped` runs any of them over one chunk and not over a whole group. [QWEN4-79](../../../.agents/investigations/qwen4-79.md) lists the names, and a program times the kernels alone beside those of Splash:
 
 ```sh
