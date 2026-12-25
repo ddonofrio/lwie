@@ -608,9 +608,9 @@ impl Engine {
         &self.experts
     }
 
-    /// `ExpertStep::probe_again`, between two passes.
-    pub fn probe_experts_again(&mut self) {
-        self.experts.probe_again();
+    /// To repeat the probe of a step that waits on the host, between two passes.
+    pub fn experts_mut(&mut self) -> &mut ExpertStep {
+        &mut self.experts
     }
 }
 
