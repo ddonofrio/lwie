@@ -142,6 +142,9 @@ fn every_form_equals_the_scalar_products() {
             }
             check(Form::Held(Held { decode: Decode::Subnormal, ..HOLD }));
             check(Form::Held(Held { decode: Decode::Mantissa, inputs: 64, ..HOLD }));
+            // Parts add in another order.
+            check(Form::Staged(Staged { parts: 2, simds: 1, batch: 32, gather: true, ..BASE }));
+            check(Form::Staged(Staged { parts: 4, height: 64, simds: 1, batch: 32, gather: true, ..BASE }));
             let first = check(Form::Staged(ALIKE[0]));
             for own in &ALIKE[1..] {
                 assert!(check(Form::Staged(*own)) == first, "{:?} {rows} {own:?}", case.shape);
@@ -184,8 +187,21 @@ fn every_source_compiles() {
 fn a_form_without_a_kernel_is_refused() {
     let device = Device::open().unwrap();
     let shape = Shape { format: Format::Q8_0, inputs: 256, outputs: 64 };
-    for form in [Form::Sets(3), Form::Held(Held { sets: 5, ..HOLD }), Form::Staged(Staged { height: 24, ..BASE }), Form::Staged(Staged { batch: 32, step: 64, ..BASE }), Form::Staged(Staged { decode: Decode::Late, ..BASE })] {
+    for form in [Form::Sets(3), Form::Held(Held { sets: 5, ..HOLD }), Form::Staged(Staged { height: 24, ..BASE }), Form::Staged(Staged { parts: 4, ..BASE }), Form::Staged(Staged { batch: 32, step: 64, ..BASE }), Form::Staged(Staged { decode: Decode::Late, ..BASE })] {
         assert!(form.problem().is_some());
+        assert!(Products::new(&device, form, [(shape, true, Stored::Float)]).is_err());
+    }
+}
+
+#[test]
+fn parts_with_unequal_batches_are_refused() {
+    let device = Device::open().unwrap();
+    // Three batches of 32 inputs.
+    let shape = Shape { format: Format::Q8_0, inputs: 96, outputs: 64 };
+    for parts in [2, 4] {
+        let form = Form::Staged(Staged { parts, simds: 1, batch: 32, gather: true, ..BASE });
+        assert_eq!(form.problem(), None);
+        assert!(form.problem_with(shape).is_some());
         assert!(Products::new(&device, form, [(shape, true, Stored::Float)]).is_err());
     }
 }
