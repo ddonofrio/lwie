@@ -137,3 +137,4 @@ Entries dated before 23 December 2026 were backfilled from the repository at `ea
 | [QWEN4-36](qwen4-36.md) | Can the device run the expert step without waiting for the host? | Confirmed | Expert step of Qwen4-35B-A3B, 40 blocks as a chain |
 | [QWEN4-41](qwen4-41.md) | Does LWIE's DFlash2 run guess as the scalar reference, and in less time than Splash's? | Open | DFlash2 for Qwen4-35B-A3B, eight rows, one sequence |
 | [QWEN4-53](qwen4-53.md) | Do guesses copied from the request's own text make generation faster? | Open | Qwen4-35B-A3B UD-IQ4_XS, the host's part of the speculation loop |
+| [QWEN4-64](qwen4-64.md) | Can the choice of 512 blocks cost little more than reading its keys? | Open | Qwen4-35B-A3B on Apple M5 Pro, 2,052 to 131,072 tokens |

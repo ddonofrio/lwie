@@ -125,3 +125,4 @@ Add the note and its index entry with the change. Preserve previous decisions an
 - [Run one token of Qwen4 through the whole model](2026-12-24-qwen4-plain-step.md)
 - [Copy guesses for Qwen4 from the request's own text](2026-12-24-qwen4-copied-guesses.md)
 - [Let the engine of Qwen4 read long contexts](2026-12-24-qwen4-long-context.md)
+- [Score the blocks of a long Qwen4 context faster, with the same blocks chosen](2026-12-25-qwen4-block-choice.md)
