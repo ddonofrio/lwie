@@ -78,7 +78,12 @@ Measured on 25 December 2026 in the joined engine at 45ec8830, temperature 1, al
 - **Ordinary replies show no difference.** Copies were guesses in 1 cycle of each reply to one of the four texts, and in none to the others. Two visits of the same arm differ by up to 46 tokens per second, so these runs could not show a small loss. The replay models none when sampling and 0.16% at temperature 0.
 - **The match of 6 is not clearly apart** from the match of 3: two of its four replies were longer, and slower.
 - **Decision.** A match of 3, once the text repeats, is on in the service.
-- **Missing.** Edits at temperature 0, and other lengths than 16 tokens for the match that turns copies on by itself.
+- **Missing.** Edits at temperature 0, and other lengths than 16 tokens for the match that turns copies on by itself. Splash copies too, and no run has compared the two on such a request.
+
+Two doubts of the review about the average that turns copies on:
+
+- **A short copy that is wholly right would count against the text.** It cannot occur: a copy always has 15 tokens, because it goes on over its own tokens where the earlier run reaches the end of the text.
+- **The way out is slow.** From an average near 15, copies stay guesses for five copies in a row that fail at once, unless the match has 16 tokens. The rows spent in those cycles have not been counted, so the weight of 1/4 and the 4 tokens rest on the replay alone.
 
 ## History
 
@@ -88,4 +93,4 @@ Measured on 25 December 2026 in the joined engine at 45ec8830, temperature 1, al
 
 ## Next step
 
-Score the lengths that turn copies on by themselves on the replies that repeat, which issue #121 records.
+In the comparison with Splash on requests that repeat, both at temperature 0 and when sampling: run 8, 16 and 32 tokens for the match that turns copies on by itself, keep the match of 6 from the start as an arm, and count the rows spent after a copy stopped being right.
