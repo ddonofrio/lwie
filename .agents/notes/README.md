@@ -136,3 +136,4 @@ Add the note and its index entry with the change. Preserve previous decisions an
 - [Let the Qwen4 draft guess from a short list of tokens](2026-12-24-qwen4-draft-list.md)
 - [Write faster forms of the Qwen4 draft's attention and products](2026-12-25-qwen4-draft-forms.md)
 - [Read the rows of Qwen4's dense products in BF16](2026-12-24-qwen4-bf16-rows.md)
+- [Cut what a missing Qwen4 expert costs, with a store that starts with the experts of earlier replies](2026-12-24-qwen4-miss-cost.md)

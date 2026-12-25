@@ -148,3 +148,4 @@ Entries dated before 23 December 2026 were backfilled from the repository at `ea
 | [QWEN4-62](qwen4-62.md) | Does the draft guess faster from a short list of tokens? | Open | DFlash2 for Qwen4-35B-A3B on Apple M5 Pro, one sequence |
 | [QWEN4-65](qwen4-65.md) | Can the draft's run lose the time that it spends beyond its reads, outside the head? | Open | DFlash2 for Qwen4-35B-A3B on Apple M5 Pro, eight rows, one sequence |
 | [QWEN4-51](qwen4-51.md) | Do LWIE's dense products lose to Splash's from 4 rows, and would BF16 rows close the gap? | Confirmed | Qwen4-35B-A3B UD-IQ4_XS, isolated kernels and whole passes |
+| [QWEN4-57](qwen4-57.md) | What makes a missing Qwen4 expert cost 0.36 to 0.47 ms in a pass, and how much of it can go? | Open | Qwen4-35B-A3B UD-IQ4_XS on Apple M5 Pro, the expert step with the store |

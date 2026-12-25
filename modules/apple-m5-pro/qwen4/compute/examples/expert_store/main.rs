@@ -4,6 +4,7 @@
 //!     cargo run --release --example expert_store -- uses <new file> <record folder>... [options]
 //!     cargo run --release --example expert_store -- time <first model file> [options]
 //!     cargo run --release --example expert_store -- reads <first model file> [options]
+//!     cargo run --release --example expert_store -- spans <first model file> [options]
 //!
 //! `replay` runs on any machine. It gives the account of the store the loads of
 //! the offline replay and fails when it reads another number of experts.
@@ -18,8 +19,13 @@
 //! `--seed 83`.
 //!
 //! `reads` compares ways to divide a request, without a store: every arm reads
-//! the same experts. Options: `--rounds 1000`, `--seed 83`, and the arms,
-//! `--threads 4,8,16` with `--pieces 304,512,1024` in KiB.
+//! the same experts. Options: `--rounds 1000`, `--seed 83`, `--pause 3000`, the
+//! microseconds without a read before each request, and the arms: every
+//! combination of `--threads 4,8,16` and `--pieces 304,512,1024` in KiB. The first one is the control and runs twice.
+//!
+//! `spans` times one read at a time of several sizes. Options: `--sizes 16,1024` in
+//! KiB, `--rounds`, `--seed`, `--pause 0,3000` and `--keep 0,100`: a second thread
+//! then reads one page every so many microseconds, also during the pause.
 
 use lwie_qwen4_metal::expert_store::{Recent, ReplyUses, Residency, SavedUses};
 use lwie_qwen4_metal::routing::read;
@@ -29,6 +35,7 @@ use std::error::Error;
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 mod time;
 mod reads;
+mod spans;
 
 /// splitmix64.
 struct Draws(u64);
@@ -139,10 +146,11 @@ fn main() -> Result<(), Box<dyn Error>> {
         Some("replay") => replay(arguments),
         Some("uses") => uses(arguments),
         Some("reads") => reads::main(arguments),
+        Some("spans") => spans::main(arguments),
         #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
         Some("time") => time::main(arguments),
         #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
         Some("time") => Err("This measurement needs a Mac with Apple silicon".into()),
-        _ => Err("Pass replay, uses, time or reads".into()),
+        _ => Err("Pass replay, uses, time, reads or spans".into()),
     }
 }
