@@ -4,7 +4,7 @@
 use super::compare::{compare, sizes};
 use super::time::Text;
 use lwie_qwen4_metal::decode::Format;
-use lwie_qwen4_metal::dense_product::{Choice, Shape, Sizes};
+use lwie_qwen4_metal::dense_product::{Choice, Decode, Shape, Sizes};
 use lwie_qwen4_metal::engine::{Engine, Form, Grids};
 use lwie_qwen4_metal::metal::Device;
 use lwie_qwen4_metal::qwen4::{MIX_RANK, STREAM_WIDTH};
@@ -28,6 +28,7 @@ struct Slim {
     up: Option<(usize, usize)>,
     /// Also at 1 and 2 rows, where the usual kernels use registers.
     small: bool,
+    decode: Decode,
     /// The second half in registers loops over its runs.
     looped: bool,
 }
@@ -48,7 +49,7 @@ fn mixes(device: &Device, slim: Slim) -> io::Result<Option<[StreamMixes; 2]>> {
             let choice = match if half == Half::Down { slim.down } else { slim.up } {
                 Some((simds, parts)) if usual.matrix || slim.small => {
                     // At 16 rows the sums of the largest split leave a group no memory for its rows.
-                    Some(half.slim(simds, parts, norm, rows)).filter(|choice| half.valid(*choice, norm, shape(half), rows)).unwrap_or(usual)
+                    Some(half.slim(simds, parts, norm, rows)).map(|choice| if slim.decode == Decode::Subnormal { choice.decode(slim.decode) } else { choice }).filter(|choice| half.valid(*choice, norm, shape(half), rows)).unwrap_or(usual)
                 }
                 _ if slim.looped && half == Half::Up && !usual.matrix => Choice { slim: true, ..usual },
                 _ => usual,
@@ -61,29 +62,17 @@ fn mixes(device: &Device, slim: Slim) -> io::Result<Option<[StreamMixes; 2]>> {
 }
 
 pub fn run(engine: &mut Engine, text: &Text, arguments: &[String]) -> Result<(), Box<dyn Error>> {
-    let wide = |engine: &Engine| {
-        let (device, sizes) = (engine.device(), Sizes::default());
-        io::Result::Ok(Some([Recurrent::compile(device, 16, sizes)?, Recurrent::into_bf16(device, 16, sizes)?]))
-    };
-    let all = Grids { small_first: true, parted_add: true };
-    let mut arms = vec![
-        ("usual", Arm::default()),
-        ("again", Arm::default()),
-        ("small first", Arm { grids: Grids { small_first: true, ..Grids::default() }, ..Arm::default() }),
-        ("parted add", Arm { grids: Grids { parted_add: true, ..Grids::default() }, ..Arm::default() }),
-        ("wide state", Arm { recurrent: wide(engine)?, ..Arm::default() }),
-    ];
-    let both = Slim { down: Some((8, 8)), up: Some((8, 2)), ..Slim::default() };
-    let down = |split| Slim { down: Some(split), ..Slim::default() };
-    let up = |split| Slim { up: Some(split), ..Slim::default() };
+    let split = |down, up| Slim { down, up, small: true, ..Slim::default() };
+    let (eight, two) = (Some((8, 8)), Some((8, 2)));
+    let mut arms = vec![("usual", Arm::default()), ("again", Arm::default())];
     for (name, slim) in [
-        ("slim", both), ("slim, all rows", Slim { small: true, ..both }), ("looped", Slim { looped: true, ..Slim::default() }),
-        ("slim down", down((8, 8))), ("slim down 16", down((16, 16))),
-        ("slim up", up((8, 2))), ("slim up 4", up((4, 1))), ("slim up 16", up((16, 4))),
+        ("slim", split(eight, two)), ("slim, up 16", split(eight, Some((16, 4)))), ("slim, up 4", split(eight, Some((4, 1)))),
+        ("slim, down 4", split(Some((4, 4)), two)), ("slim, down 16", split(Some((16, 16)), two)),
+        ("slim, subnormal", Slim { decode: Decode::Subnormal, ..split(eight, two) }),
+        ("only down", split(eight, None)), ("only up", split(None, two)),
     ] {
         arms.push((name, Arm { mixes: mixes(engine.device(), slim)?, ..Arm::default() }));
     }
-    arms.push(("all", Arm { grids: all, recurrent: wide(engine)?, mixes: mixes(engine.device(), both)? }));
     compare(engine, text, &sizes(arguments)?, &mut arms, |engine, arm, turned| {
         if let Some(recurrent) = &mut arm.recurrent {
             engine.exchange_recurrent(recurrent);
