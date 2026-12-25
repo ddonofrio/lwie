@@ -61,8 +61,8 @@ case "$1" in
     lwie "$2" chunks_old --chunks -attention_tiles-pair_lists
     "$0" report "$2" ;;
   report)
-    cd "$OUT/scores-$2"
-    "$PYTHON" "$here/score.py" report splash.json base.json $(ls ./*.json | grep -v -e /splash.json -e /base.json) | tee "$OUT/fidelity-$2.tsv" ;;
+    (cd "$OUT/scores-$2"
+     "$PYTHON" "$here/score.py" report splash.json base.json $(ls ./*.json | grep -v -e /splash.json -e /base.json)) | tee "$OUT/fidelity-$2.tsv" ;;
   # Times of whole passes, the memory, and what a change of the store costs.
   passes) /usr/bin/time -l target/release/examples/long_context "$MODEL" "$LONG" --at 1000,8000,32000,97000 \
       > "$OUT/passes.tsv" 2> "$OUT/passes.err" ;;
