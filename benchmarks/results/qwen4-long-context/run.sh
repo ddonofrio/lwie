@@ -14,10 +14,11 @@ here=$root/benchmarks/results/qwen4-long-context
 tool=$root/benchmarks/fidelity.py
 step() { /usr/bin/time -l target/release/examples/plain_step "$MODEL" "$@"; }
 note() { { echo "$1"; date -u; git rev-parse HEAD; sysctl vm.swapusage; df -h "$OUT" | tail -1; } >> "$OUT/conditions.txt"; }
-capture() { # LENGTH ROWS
+capture() { # LENGTH ROWS  A capture that finished is kept
+  [ ! -e "$OUT/splash-$1-$2.done" ] || return 0
   "$PYTHON" "$tool" capture "$OUT/texts/$1" "$OUT/splash-$1-$2" --window-rows "$2" --binary "${SPLASH_BIN:?}" \
     --metallib "${SPLASH_LIB:?}" --model-root "${MODEL_ROOT:?}" | tee "$OUT/splash-$1-$2.jsonl"
-  grep -h -i slots "$OUT/splash-$1-$2"/*/teacher-logits.log | sort | uniq -c
+  touch "$OUT/splash-$1-$2.done"
 }
 prompts() { "$PYTHON" -c 'import json,sys; print(",".join(str(t["prompt"]) for t in json.load(open(sys.argv[1]))))' "$OUT/texts/$1/texts.json"; }
 score() { # LENGTH NAME
@@ -42,7 +43,7 @@ case "$1" in
   # The fidelity after prompts of one length, 8k or 32k: Splash by two routes, then a
   # reply's route in LWIE, the prompt pass and then passes of 8 rows, in four forms.
   splash)
-    mkdir "$OUT/scores-$2"
+    mkdir -p "$OUT/scores-$2"
     capture "$2" 1024
     capture "$2" 256
     "$PYTHON" "$here/score.py" score "$tool" "$OUT/splash-$2-1024" "$OUT/splash-$2-256" "$OUT/scores-$2/splash.json"
