@@ -128,7 +128,7 @@ The kernel is the closer of the two, and its errors lean to no side. Safe math a
 
 [QWEN4-44](../../../.agents/investigations/qwen4-44.md) · [Issue #92](https://github.com/ddonofrio/lwie/issues/92)
 
-A pass takes this way when one of its rows sees more than 2,051 tokens.
+A pass takes this way when one of its rows sees more than 2,051 tokens. **Fidelity, memory and times past 2,051 tokens are not measured with the real model yet.** The tests compare long texts with the scalar reference on a small made model, and [QWEN4-44](../../../.agents/investigations/qwen4-44.md) holds the open measurements.
 
 | Step of a block | Kernel | Waits for |
 | --- | --- | --- |
@@ -145,15 +145,15 @@ So a block has one more wait than in a short context. The scores need no step be
 
 **The attention counts places in the list, not positions.** So a row whose list holds every block gives the bits of the short form in registers, and a row of a tree gives those of its plain step.
 
-**A second form in the matrix units.** Each row has a list of its own, so a group of `lwie_attention_chosen` takes the eight query heads of one row that share a key head, and a part of the list. It copies the keys of 16 blocks into threadgroup memory, scores them, copies their values to the same place and adds them. Queries and weights are in BF16, as in the short form. Nothing depends on the other rows, so a row of a tree has the bits of its plain step when both take as many parts. The number of parts follows the rows and the tokens of a pass, so by default the two can differ within the rounding of BF16, as in the short form. Only `Kernels::always` promises equal bits: it keeps one form for every pass. Two rows that share most of their blocks could read them once, as Splash's do. How many they share is not measured.
+**A second form in the matrix units.** Each row has a list of its own, so a group of `lwie_attention_chosen` takes the eight query heads of one row that share a key head, and a part of the list. It copies the keys of 16 blocks into threadgroup memory, scores them, copies their values to the same place and adds them. Queries and weights are in BF16, as in the short form. Nothing depends on the other rows, so a row of a tree has the bits of its plain step when both take as many parts. The number of parts follows the rows and the tokens of a pass, so by default the two can differ within the rounding of BF16, as in the short form. Past 2,051 tokens a plain step runs in registers and a tree of three rows or more in the matrix units, so there they no longer share bits. Only `Kernels::always` promises equal bits: it keeps one form for every pass. Two rows that share most of their blocks could read them once, as Splash's do. How many they share is not measured.
 
 **Extents by address.** A full context has 32 extents, more than a kernel can bind. The kernels of this way read their addresses from a list. Metal does not see such reads. The store and the scores bind the raw index keys that `lwie_attention_keep` writes, so their command waits for the one before. What stores a prompt's keys has to write them too. A command does not keep those extents alive either, so the cache has to outlive it.
 
 **Room.** The scores take 64 bytes for each block of four tokens, 2.1 MB at 131,072 tokens, and the lists 67 KB. All ten blocks share them. A prompt takes up to 64 rows at a time and four times the room for scores. [The memory plan](compute/README.md#memory-plan) has a part for them.
 
-**The order of the values.** A page of 32 tokens holds the values of one dimension together. That suits a row that reads every token. A chosen block is four tokens of a page, and its values lie in every eighth part of the page's lines. Values that lie together by fours were timed too. They lose at 1 to 4 rows, by 0.12 ms at one row, and do not pay at more, so the kernels no longer have that order.
+**The order of the values.** A page of 32 tokens holds the values of one dimension together. That suits a row that reads every token. A chosen block is four tokens of a page, and its values lie in every eighth part of the page's lines. Values that lie together by fours have no verdict: their times are withdrawn with those below, because the chosen blocks lay together there. The kernels do not have that order now.
 
-**The short form keeps its own reads.** It reads whole pages of committed values, and the long form reads four tokens at a time. It also takes the addresses of its one extent once. With the address computed at each read, as the long form has to, the attention alone took 2% longer at 1 and 2 rows and 1,000 tokens (0.2118 ms against 0.2078 at one row).
+**The short form keeps its own reads.** It reads whole pages of committed values, and the long form reads four tokens at a time. It also takes the addresses of its one extent once. With the address computed at each read, as the long form has to, the attention alone took 2% longer at 1 and 2 rows and 1,000 tokens (0.2118 ms against 0.2078 at one row). With its own lines it is level with the kernel before the choice: 0.248 ms against 0.249 to 0.250 at one row, store included.
 
 **Which form.** `Form::new` takes the fastest one for the rows of the pass. The order of the forms is the same at 4,000 and at 32,000 tokens, because a row always attends to 512 blocks.
 

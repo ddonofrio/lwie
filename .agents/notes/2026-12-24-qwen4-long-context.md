@@ -10,4 +10,4 @@
 
 ## Validation and open work
 
-The account is tested on Linux over every length of a text. The code for the Mac passes Clippy there and has not run on a device. [The tests of long texts](../../modules/apple-m5-pro/qwen4/compute/tests/long.rs) compare the passes with plain steps, with the scalar reference, and with themselves while the store changes. [QWEN4-44](../investigations/qwen4-44.md) holds the open measurements. A context near 100,000 tokens has no reference, because the scalar one holds a few thousand.
+The account is tested on Linux over every length of a text. The code for the Mac passes Clippy there and its tests in an emulator of the device. [The tests of long texts](../../modules/apple-m5-pro/qwen4/compute/tests/long.rs) compare a tree with its own path, long passes with the scalar reference, and texts with themselves while the store changes. [QWEN4-44](../investigations/qwen4-44.md) holds the open measurements. **Fidelity, memory and times past 2,051 tokens are not measured with the real model yet.** A context near 100,000 tokens has no reference, because the scalar one holds a few thousand.

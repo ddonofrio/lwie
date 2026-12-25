@@ -6,7 +6,7 @@ use crate::decode::from_bf16;
 use crate::dense::Weights;
 use crate::dense_product::{prepare, DenseProducts, Rows, Shape, MOST_ROWS};
 use crate::embedding::{Embedding, ROW_BYTES};
-use crate::expert_step::{Chain, ExpertStep, Finished, Matrices, Mechanism, Operands, Options, Output, Pass};
+use crate::expert_step::{Chain, Conversion, ExpertStep, Finished, Matrices, Mechanism, Operands, Options, Output, Pass};
 use crate::expert_store::{Counters, ExpertFiles, Reading, Recent, Slots, CHUNK};
 use crate::gguf::Tensor;
 use crate::memory;
@@ -29,6 +29,9 @@ pub use prompt::Prompt;
 
 const FLOAT: usize = size_of::<f32>();
 const ROW: usize = WIDTH as usize;
+/// Between the products and the attention, a projected row holds the queries, the
+/// keys, the values and the index queries.
+const _: () = assert!((QUERY_WIDTH + 2 * KEY_WIDTH + INDEX_QUERY_WIDTH) * FLOAT <= Recurrent::PROJECTED_BYTES);
 
 /// What a load fixes.
 #[derive(Debug, Clone)]
@@ -359,7 +362,12 @@ impl Engine {
         arranged.extend([trunk.output_mix.down, trunk.output_mix.up, trunk.output]);
         // SAFETY: the caller's promise, and no tensor is named twice.
         unsafe { prepare(weights, &arranged)? };
-        let experts = Options { registers: settings.in_registers(Stage::Experts) || settings.experts.registers, ..settings.experts.clone() };
+        let mut experts = settings.experts.clone();
+        if settings.in_registers(Stage::Experts) {
+            // An expert in the order of the file adds up in another order, so the
+            // bits of a row would depend on which experts it misses.
+            (experts.registers, experts.conversion) = (true, Conversion::First);
+        }
 
         Ok(Self {
             kernels: Kernels::new(device, weights, trunk, &settings)?,
@@ -457,7 +465,7 @@ impl Engine {
     /// Gives the store the size that the plan has once this text holds `tokens`
     /// tokens. Every pass does it for its own rows. A caller that knows the length of
     /// a prompt calls it once before the first of them. After an error the session
-    /// is as before.
+    /// is as before. The store can have another size then, which the next call sets.
     pub fn make_room(&mut self, session: &mut Session, tokens: u64) -> io::Result<()> {
         let (Some(room), Some(share)) = (&self.room, &mut session.share) else { return Ok(()) };
         let slots = room.slots(share, tokens, self.store.slots())?;
@@ -671,6 +679,19 @@ impl Engine {
         }
         // SAFETY: as above.
         unsafe { mixed.read(row * ROW, ROW) }
+    }
+
+    /// The complete blocks of four tokens that a row of the last `verify` chose in the
+    /// last attention block, for comparisons. None if every row saw the whole text, or
+    /// after `keep`.
+    pub fn chosen(&self, session: &Session, row: usize) -> Option<Vec<u16>> {
+        let rows = &session.open.as_ref()?.attended;
+        // SAFETY: a pass waits for its commands.
+        chooses(rows).then(|| unsafe { self.kernels.choice.list(Seen::Pass(rows), row) }).map(|mut list| {
+            // The one after the last complete block.
+            list.pop();
+            list
+        })
     }
 
     /// For the commands of `keep`.
