@@ -171,7 +171,6 @@ pub struct Form {
     /// Starts the route of the experts beside the mix that writes its rows, in passes of
     /// 3 or 4 rows. Other sizes gain nothing.
     pub early_route: bool,
-    pub grids: Grids,
     /// Runs each part in a command of its own, to time it. A step then takes longer.
     pub apart: bool,
     /// Notes when the host does its parts, in `Stepped::clock`.
@@ -181,22 +180,10 @@ pub struct Form {
 impl Default for Form {
     fn default() -> Self {
         Self {
-            early: true, blocks: 0, patience: recurrent::PATIENCE, host_step: false, early_route: true, grids: Grids::default(), plain: Plain::Mixers, rounded: Rounded::FASTEST, apart: false,
+            early: true, blocks: 0, patience: recurrent::PATIENCE, host_step: false, early_route: true, plain: Plain::Mixers, rounded: Rounded::FASTEST, apart: false,
             clocked: false,
         }
     }
-}
-
-/// How dispatches fill the cores of the GPU. No choice changes a bit. All are off
-/// until the whole pass is timed with them.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub struct Grids {
-    /// Of the products that run side by side, those with fewer outputs come first.
-    /// Behind a large one, their few threadgroups start when its last ones have, and
-    /// most cores then wait for them.
-    pub small_first: bool,
-    /// Four threadgroups add the n-gram stage into a row, and not one.
-    pub parted_add: bool,
 }
 
 /// What of the last step `Engine::replay` runs again.
@@ -1083,7 +1070,7 @@ impl Kernels {
         &self, encoder: &mut Encoder<'_>, experts: &mut ExpertStep, store: &mut Slots, plan: &Plan<'_>, mut gate: Option<RowsGate<'_>>,
     ) -> io::Result<()> {
         let work = &self.work;
-        let (settings, ngram, count, grids) = (plan.settings, &plan.session.ngram, plan.rows, plan.form.grids);
+        let (settings, ngram, count) = (plan.settings, &plan.session.ngram, plan.rows);
         // With an early first command the rows can still be on their way here.
         let rows_ready = gate.is_none() && (!plan.form.early || plan.form.apart);
         self.embedding.encode(encoder.command(), &self.embedding_matrix, &work.tokens, &work.streams, count);
@@ -1101,7 +1088,7 @@ impl Kernels {
         for (index, block) in self.blocks.iter().enumerate() {
             if index == 0 && rows_ready {
                 // The products read no stream.
-                self.ngram.products(encoder.command(), &self.ngram_tensors, ngram, count, grids.small_first);
+                self.ngram.products(encoder.command(), &self.ngram_tensors, ngram, count);
                 encoder.beside(Part::Ngram)?;
             }
             if index == NGRAM_BLOCK {
@@ -1115,12 +1102,12 @@ impl Kernels {
                     }
                     self.ngram.decode(encoder.command(), ngram, count);
                     encoder.end(Part::Ngram)?;
-                    self.ngram.products(encoder.command(), &self.ngram_tensors, ngram, count, grids.small_first);
+                    self.ngram.products(encoder.command(), &self.ngram_tensors, ngram, count);
                     encoder.end(Part::Ngram)?;
                 }
                 self.ngram.gate(encoder.command(), &self.ngram_tensors, ngram, &work.streams, count);
                 encoder.end(Part::Ngram)?;
-                self.ngram.add(encoder.command(), &self.ngram_tensors, ngram, &work.streams, count, grids.parted_add);
+                self.ngram.add(encoder.command(), &self.ngram_tensors, ngram, &work.streams, count);
                 encoder.end(Part::Ngram)?;
             }
 
@@ -1222,7 +1209,8 @@ impl Kernels {
         let after = self.pieces(plan.form.rounded.gated, count);
         let (products, own, output) = match mixer {
             Mix::Recurrent { index, projection, gates, weights, output } => {
-                products_of(encoder, inputs, vec![(projection, work.projected.clone()), (gates, work.gates.clone())], mixed, plan);
+                product(encoder, inputs, projection, mixed, &work.projected, count);
+                product(encoder, inputs, gates, mixed, &work.gates, count);
                 encoder.end(Part::RecurrentProducts)?;
                 match plan.later {
                     Some(tables) => {
@@ -1238,15 +1226,16 @@ impl Kernels {
                 let span = |first: usize, width: usize| work.projected.part(count * first * FLOAT, count * width * FLOAT);
                 let rows = [span(0, QUERY_WIDTH)?, span(QUERY_WIDTH, KEY_WIDTH)?, span(QUERY_WIDTH + KEY_WIDTH, KEY_WIDTH)?];
                 let cache = &plan.session.cache;
-                let mut products: Vec<_> = [queries, keys, values].into_iter().zip(rows.iter().cloned()).collect();
-                products.push((index_keys, cache.index_rows(*index)?));
+                for (matrix, output) in [queries, keys, values].into_iter().zip(&rows) {
+                    product(encoder, inputs, matrix, mixed, output, count);
+                }
+                product(encoder, inputs, index_keys, mixed, &cache.index_rows(*index)?, count);
                 // Every row sees the whole text while it is short.
                 let seen = chooses(plan.attended).then_some(Seen::Pass(plan.attended));
                 let scoring = span(QUERY_WIDTH + 2 * KEY_WIDTH, INDEX_QUERY_WIDTH)?;
                 if seen.is_some() {
-                    products.push((index_queries, scoring.clone()));
+                    product(encoder, inputs, index_queries, mixed, &scoring, count);
                 }
-                products_of(encoder, inputs, products, mixed, plan);
                 encoder.end(Part::AttentionProducts)?;
                 let step = attention::Step {
                     cache, block: *index, rows: plan.attended,
@@ -1282,16 +1271,6 @@ impl Kernels {
     fn recurrent(&self, command: &mut Command, kernel: &Recurrent, step: &Step, memory: &Memory, index: usize, weights: &recurrent::Weights) {
         let Work { projected, gates, gated, .. } = &self.work;
         kernel.encode(command, step, memory, index, weights, projected, gates, gated);
-    }
-}
-
-/// Products that run side by side.
-fn products_of(encoder: &mut Encoder<'_>, kernels: &DenseProducts, mut products: Vec<(&Matrix, View)>, input: Rows<'_>, plan: &Plan<'_>) {
-    if plan.form.grids.small_first {
-        products.sort_by_key(|(matrix, _)| matrix.shape.outputs);
-    }
-    for (matrix, output) in products {
-        product(encoder, kernels, matrix, input, &output, plan.rows);
     }
 }
 

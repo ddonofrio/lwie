@@ -6,7 +6,7 @@
 //!     cargo run --release --example verify_pass -- MODEL parts SEQUENCES [--line 0] [--from 800] [--passes 64]
 //!     cargo run --release --example verify_pass -- MODEL mixes SEQUENCES [--line 0] [--from 800] [--passes 64] [--rounds 4]
 //!     cargo run --release --example verify_pass -- MODEL between SEQUENCES [--line 0] [--from 800] [--passes 64]
-//!     cargo run --release --example verify_pass -- MODEL grids SEQUENCES [--line 0] [--from 800] [--passes 64] [--rows 1,2,4,8,16]
+//!     cargo run --release --example verify_pass -- MODEL short-mixes SEQUENCES [--line 0] [--from 800] [--passes 64] [--rows 1,2,4,8,16]
 //!     cargo run --release --example verify_pass -- MODEL experts SEQUENCES [--line 0] [--from 800] [--passes 64] [--rows 1,2,4,8,16]
 //!
 //! MODEL is the first file of the model, and SEQUENCES has a line of token IDs for
@@ -14,8 +14,8 @@
 //! `forms` times the ways to run a pass, `parts` each part of it at some sizes, and
 //! `bf16` the rows of the dense products in both forms. `between` compares the kernels
 //! with and without the sizes between the powers of two.
-//! `experts` runs each pass once with every form of the expert products, and `grids`
-//! with other sizes and orders of the threadgroups.
+//! `experts` runs each pass once with every form of the expert products, and `short-mixes`
+//! with the mixes in short code and in the longer code before it.
 //! `../../DEVELOPMENT.md` explains them.
 
 #[cfg_attr(not(all(target_os = "macos", target_arch = "aarch64")), allow(dead_code))]
@@ -28,7 +28,7 @@ mod compare;
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 mod experts;
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-mod grids;
+mod short_mixes;
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 mod time;
 

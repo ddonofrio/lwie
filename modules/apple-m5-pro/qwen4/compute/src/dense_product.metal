@@ -100,7 +100,7 @@ using namespace metal;
 #else
 #define SLIM_MIX 0
 #endif
-#if SLIM && (MATRIX || !SLIM_MIX) && !((DIRECT || SLIM_MIX) && SPREAD && !BLOCKS && DECODE >= 8 && FORMAT >= 2)
+#if SLIM && !(MATRIX && (DIRECT || SLIM_MIX) && SPREAD && !BLOCKS && DECODE >= 8 && FORMAT >= 2)
 #error "Short code reads stored rows and arranged codes"
 #endif
 #if SHORT && (!(DIRECT || SLIM_MIX || DECODE == 6 || DECODE == 7) || ROWS > 8)

@@ -188,9 +188,6 @@ mod device {
             let report = run(&StreamMixes::with(&device, |half, _, _| half.in_registers(), |_| norm).unwrap(), true, &device, &[1, 2, 3, 16], false);
             assert!(report.passed(), "{norm:?}\n{report}");
         }
-        let looped = |half: Half, _, _| Choice { slim: half == Half::Up, ..half.in_registers() };
-        let report = run(&StreamMixes::with(&device, looped, |_| Norm::DEFAULT).unwrap(), true, &device, &[1, 2, 3, 16], false);
-        assert!(report.passed(), "A loop over the runs\n{report}");
         let report = run(&StreamMixes::with(&device, |half, _, _| half.in_registers(), |_| Norm::Before).unwrap(), false, &device, &[1], false);
         assert!(!report.passed(), "{report}");
     }
