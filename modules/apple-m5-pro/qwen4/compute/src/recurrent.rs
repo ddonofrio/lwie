@@ -305,17 +305,25 @@ mod device {
 
         /// With `simd_groups` in each group, 4, 8 or 16, and kernels for these numbers of rows.
         pub fn compile(device: &Device, simd_groups: usize, sizes: Sizes) -> io::Result<Self> {
-            Self::storing(device, simd_groups, sizes, false)
+            Self::storing(device, simd_groups, sizes, false, false)
         }
 
         /// The same with the output rows stored in BF16.
         pub fn into_bf16(device: &Device, simd_groups: usize, sizes: Sizes) -> io::Result<Self> {
-            Self::storing(device, simd_groups, sizes, true)
+            Self::storing(device, simd_groups, sizes, true, false)
         }
 
-        fn storing(device: &Device, simd_groups: usize, sizes: Sizes, rounded: bool) -> io::Result<Self> {
+        /// Both forms, in less code: for f32 rows and for BF16. The outputs and the state
+        /// have the same bits. No timing has chosen it yet.
+        pub fn short(device: &Device, simd_groups: usize, sizes: Sizes) -> io::Result<[Self; 2]> {
+            Ok([Self::storing(device, simd_groups, sizes, false, true)?, Self::storing(device, simd_groups, sizes, true, true)?])
+        }
+
+        fn storing(device: &Device, simd_groups: usize, sizes: Sizes, rounded: bool, short: bool) -> io::Result<Self> {
             compiled(sizes).iter().map(|&rows| {
-                let macros = [("ROWS", rows as i64), ("SIMD_GROUPS", simd_groups as i64), ("ROUNDED", rounded.into())];
+                let macros = [
+                    ("ROWS", rows as i64), ("SIMD_GROUPS", simd_groups as i64), ("ROUNDED", rounded.into()), ("SHORT", short.into()),
+                ];
                 Ok((rows, device.safe_library(super::SOURCE, &macros)?.pipeline("lwie_recurrent_step", 32 * simd_groups)?))
             }).collect::<io::Result<_>>().map(Self)
         }

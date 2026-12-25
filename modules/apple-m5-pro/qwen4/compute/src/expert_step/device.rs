@@ -71,6 +71,8 @@ pub struct Form {
     /// The shared expert has 32 rows side by side (`SHARED_TILES`). Its matrices
     /// need `Matrices::tile_shared`. Not timed in a whole pass.
     pub tiled_shared: bool,
+    /// `SHARED_LATE` of the source.
+    pub shared_late: u8,
     /// The matrix units take 32 inputs at a time (`STEP`).
     pub wide: bool,
     /// The outputs of the experts are BF16 until their sum (`OUTPUT_BF16`).
@@ -80,7 +82,7 @@ pub struct Form {
 
 impl Form {
     /// Without any of these changes. For comparisons.
-    pub const PLAIN: Self = Self { narrow: false, ahead: false, tiled_shared: false, wide: false, rounded: false };
+    pub const PLAIN: Self = Self { narrow: false, ahead: false, tiled_shared: false, shared_late: 0, wide: false, rounded: false };
 }
 
 impl Default for Form {
@@ -477,6 +479,7 @@ fn compile(device: &Device, system: bool, options: &Options, rows: usize, chaine
         ("NARROW", (form.narrow && alike).into()),
         ("AHEAD", form.ahead.into()),
         ("SHARED_TILES", form.tiled_shared.into()),
+        ("SHARED_LATE", form.shared_late.into()),
         ("STEP", if form.wide && alike { 32 } else { 16 }),
         ("OUTPUT_BF16", form.rounded.into()),
         ("ROWS", rows as i64),
@@ -1080,7 +1083,9 @@ impl ExpertStep {
                 let empty = || view.words().iter().all(|word| word.load(Ordering::Acquire) == ticket);
                 // The kernels end without these experts only if they gave up.
                 let lost = || next.is_some_and(|(block, ticket)| Record::read(self.record(block).words(), ticket).is_some());
-                if until(running, || if empty() { Some(true) } else { lost().then_some(false) }) != Some(true) {
+                // They may leave between the two looks, so a loss is only sure after a second one.
+                let emptied = || if empty() { Some(true) } else { lost().then(empty) };
+                if until(running, emptied) != Some(true) {
                     return Ok(()); // `finish` sees that the pass is lost.
                 }
             }

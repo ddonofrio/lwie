@@ -134,6 +134,7 @@ Add the note and its index entry with the change. Preserve previous decisions an
 - [Let the Qwen4 draft guess from a short list of tokens](2026-12-24-qwen4-draft-list.md)
 - [Write faster forms of the Qwen4 draft's attention and products](2026-12-25-qwen4-draft-forms.md)
 - [Run the Qwen4 mixes in short code, and keep the order of the dispatches](2026-12-25-qwen4-grids.md)
+- [Write the Qwen4 recurrent step in less code](2026-12-25-qwen4-short-recurrent.md)
 - [Run one token of Qwen4 through the whole model](2026-12-24-qwen4-plain-step.md)
 - [Read the rows of Qwen4's dense products in BF16](2026-12-24-qwen4-bf16-rows.md)
 - [Serve Qwen4 through the SDK and HTTP: tokenizer, prompt, delivery, profile and the connection to the engine](2026-12-24-qwen4-serving.md)

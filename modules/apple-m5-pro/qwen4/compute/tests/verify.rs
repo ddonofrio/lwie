@@ -65,7 +65,7 @@ mod device {
     use lwie_qwen4_metal::expert_step::{Mechanism, Options};
     use lwie_qwen4_metal::handoff::POLLS;
     use lwie_qwen4_metal::qwen4::Mixer;
-    use lwie_qwen4_metal::recurrent::ROWS;
+    use lwie_qwen4_metal::recurrent::{Recurrent, ROWS};
     use lwie_qwen4_metal::metal::Device;
     use lwie_qwen4_metal::output::{best_of, Candidate};
 
@@ -413,6 +413,20 @@ mod device {
             lost.engine.form = early;
             let mut session = lost.engine.session().unwrap();
             assert!(lost.engine.verify(&mut session, &text[..4], &chain(4)).unwrap().repeated, "a route that never looks has not lost the pass");
+        }
+    }
+
+    /// The recurrent step in less code takes the same steps.
+    #[test]
+    fn a_short_recurrent_step_keeps_the_bits() {
+        let (mut bench, _small, text) = bench(apart(Options::default()));
+        let mut short = Recurrent::short(&bench.device, 8, Sizes::default()).unwrap();
+        for rows in 1..=16 {
+            let usual = read_in_chains(&mut bench, &text, rows);
+            println!("Chains of {rows} with a short recurrent step");
+            bench.engine.exchange_recurrent(&mut short);
+            assert!(read_in_chains(&mut bench, &text, rows) == usual, "the short recurrent step changes a bit at {rows} rows");
+            bench.engine.exchange_recurrent(&mut short);
         }
     }
 

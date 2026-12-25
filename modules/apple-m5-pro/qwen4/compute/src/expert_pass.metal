@@ -129,6 +129,9 @@ using namespace mpp::tensor_ops;
 #ifndef SHARED_TILES
 #define SHARED_TILES 0
 #endif
+#ifndef SHARED_LATE
+#define SHARED_LATE 0
+#endif
 #ifndef AHEAD
 #define AHEAD 0
 #endif
@@ -474,7 +477,12 @@ inline Codes codes(Place<F> at, Pairs pairs) {
 
 // The codes and scales of a row's runs, one after another. With AHEAD the bytes
 // of the next run are on their way while a lane computes with this one.
-template <uint F>
+// SHARED_LATE 1 leaves that out for the shared expert in tiles in a pass of one
+// row, and 2 in every pass.
+template <uint F, uint R>
+constant constexpr bool EARLY_WORDS = AHEAD && IN_WORDS<F> && !(SHARED_TILED<F> && (SHARED_LATE == 2 || SHARED_LATE == 1 && R == 1));
+
+template <uint F, uint R>
 struct Runs {
     Bytes<F> matrix;
     uint rows, inputs, row, end;
@@ -487,10 +495,10 @@ struct Runs {
         next_header = header_of<F>(at);
     }
     void begin(uint run) thread {
-        if (AHEAD && IN_WORDS<F>) fetch(run);
+        if (EARLY_WORDS<F, R>) fetch(run);
     }
     void take(uint run, Pairs pairs, thread Codes &run_codes, thread Scales &run_scales) thread {
-        if (AHEAD && IN_WORDS<F>) {
+        if (EARLY_WORDS<F, R>) {
             run_codes = codes<F>(next, pairs);
             run_scales = scales<F>(next_header, run);
             if (run + 1 < end) fetch(run + 1);
@@ -693,7 +701,7 @@ inline void down_walk(Bytes<F> down, HiddenRows source, OutputRows output, uint 
         sum[r] = 0.0f;
         start[r] = source.at(r);
     }
-    Runs<F> runs{down, WIDTH, INNER, n, INNER / 64};
+    Runs<F, R> runs{down, WIDTH, INNER, n, INNER / 64};
     runs.begin(0);
     for (uint run = 0; run < INNER / 64; ++run) {
         Codes down_codes;
@@ -776,7 +784,7 @@ inline void gate_up_walk_pieces(Bytes<F> gate, Bytes<F> up, GateRows source, Hid
         start[r] = source.at(r);
     }
     const uint begin = piece / 2 * runs, end = begin + runs;
-    Runs<F> row{matrix, INNER, WIDTH, first + lane, end};
+    Runs<F, R> row{matrix, INNER, WIDTH, first + lane, end};
     row.begin(begin);
     for (uint run = begin; run < end; ++run) {
         Codes run_codes;
