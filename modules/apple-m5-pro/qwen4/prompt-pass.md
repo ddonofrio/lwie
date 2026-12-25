@@ -88,7 +88,7 @@ The rows past 2,051 tokens have three forms, and [QWEN4-75](../../../.agents/inv
 cargo run --release --example prompt_attention_time -- 2 0.5 4098 32000 100000 129000
 ```
 
-The recurrent state has four forms beside the usual one, and [QWEN4-76](../../../.agents/investigations/qwen4-76.md) has their evidence. `state_sums`, the default, and `state_pairs` lay the same operations out so that a thread reads fewer keys, and keep every bit. `state_blocks` takes 16 rows at a time in the matrix units and rounds in other places. `state_rounded` does the same with keys, values and products in BF16, which halves the bytes. It is the fastest, 88 ms against 231 for 4,096 tokens, and stays off until its fidelity after long prompts is measured. This prints how far the state and the last row of each arm are from those of the first:
+The recurrent state has four forms beside the usual one, and [QWEN4-76](../../../.agents/investigations/qwen4-76.md) has their evidence. `state_sums`, the default, and `state_pairs` lay the same operations out so that a thread reads fewer keys, and keep every bit. `state_blocks` takes 16 rows at a time in the matrix units and rounds in other places. `state_rounded` does the same with keys, values and products in BF16, which halves the bytes. It is the fastest, 88 ms against 231 for 4,096 tokens, and stays off until its fidelity after long prompts is measured and the maintainer approves it as the default. This prints how far the state and the last row of each arm are from those of the first:
 
 ```sh
 cargo run --release --example plain_step -- MODEL compare TEXT --tokens 4000 --arms best-state_sums,best,+state_pairs,+state_blocks,+state_rounded,steps

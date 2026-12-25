@@ -148,4 +148,4 @@
 
 ## Next step
 
-Score `state_rounded` after prompts of 8,000 and 32,000 tokens, and turn it on if it passes. Look for the 4.3 ms of the scan behind Splash, and score fast math in the inputs with the next fidelity run.
+Score `state_rounded` after prompts of 8,000 and 32,000 tokens, and ask the maintainer to approve it as the default if it passes. Look for the 4.3 ms of the scan behind Splash, and score fast math in the inputs with the next fidelity run.
