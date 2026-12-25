@@ -399,13 +399,14 @@ mod device {
     /// The route of 3 or 4 rows can start beside the mix that writes its rows. A wait that
     /// it gives up loses the pass, which then runs again.
     fn an_early_route_keeps_the_bits(bench: &mut Bench, small: &Small, text: &[u32]) {
-        let early = Form { early_route: true, ..Form::default() };
+        let early = Form::default();
+        assert!(early.early_route);
         for rows in [3, 4] {
+            bench.engine.form = Form { early_route: false, ..early };
             let usual = read_in_chains(bench, text, rows);
             bench.engine.form = early;
             println!("Chains of {rows} with an early route");
             assert!(read_in_chains(bench, text, rows) == usual, "an early route changes a bit at {rows} rows");
-            bench.engine.form = Form::default();
         }
         if bench.engine.experts().mechanism() == Mechanism::Spin {
             let mut lost = Bench { ahead: None, device: bench.device.clone(), engine: engine(&bench.device, small, apart(Options { loses_at: Some(1), ..Options::default() })) };

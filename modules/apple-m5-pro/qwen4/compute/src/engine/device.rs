@@ -169,8 +169,7 @@ pub struct Form {
     pub plain: Plain,
     pub rounded: Rounded,
     /// Starts the route of the experts beside the mix that writes its rows, in passes of
-    /// 3 or 4 rows. Other sizes gain nothing. Off until it is timed with the router of
-    /// 64 threadgroups.
+    /// 3 or 4 rows. Other sizes gain nothing.
     pub early_route: bool,
     /// Runs each part in a command of its own, to time it. A step then takes longer.
     pub apart: bool,
@@ -181,7 +180,7 @@ pub struct Form {
 impl Default for Form {
     fn default() -> Self {
         Self {
-            early: true, blocks: 0, patience: recurrent::PATIENCE, host_step: false, early_route: false, plain: Plain::Mixers, rounded: Rounded::FASTEST, apart: false,
+            early: true, blocks: 0, patience: recurrent::PATIENCE, host_step: false, early_route: true, plain: Plain::Mixers, rounded: Rounded::FASTEST, apart: false,
             clocked: false,
         }
     }
