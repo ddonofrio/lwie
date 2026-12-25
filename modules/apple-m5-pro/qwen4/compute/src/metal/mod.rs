@@ -42,6 +42,7 @@ unsafe extern "C" {
     fn lwie_qwen4_name(device: Raw, name: *mut c_char, capacity: usize);
     fn lwie_qwen4_allocated(device: Raw) -> u64;
     fn lwie_qwen4_largest_buffer(device: Raw) -> usize;
+    fn lwie_qwen4_working_set(device: Raw) -> u64;
     fn lwie_qwen4_residency(device: Raw, queue: Raw) -> Raw;
     fn lwie_qwen4_residency_add(set: Raw, buffer: Raw);
     fn lwie_qwen4_residency_remove(set: Raw, buffer: Raw);
@@ -98,18 +99,22 @@ pub struct MemoryUse {
     pub files: u64,
     /// What the compressor takes for all the processes.
     pub compressor: u64,
+    /// Pages that can neither be compressed nor swapped out.
+    pub wired: u64,
+    /// Pages of processes that are not of files, and not in the compressor.
+    pub anonymous: u64,
     /// Swapped out since the system started.
     pub swapped_out: u64,
 }
 
 pub fn memory_use() -> io::Result<MemoryUse> {
-    let mut values = [0; 5];
-    // SAFETY: the call writes five values.
+    let mut values = [0; 7];
+    // SAFETY: the call writes seven values.
     if !unsafe { lwie_qwen4_memory_use(values.as_mut_ptr()) } {
         return Err(io::Error::other("The system does not report its memory"));
     }
-    let [compressed, free, files, compressor, swapped_out] = values;
-    Ok(MemoryUse { compressed, free, files, compressor, swapped_out })
+    let [compressed, free, files, compressor, wired, anonymous, swapped_out] = values;
+    Ok(MemoryUse { compressed, free, files, compressor, wired, anonymous, swapped_out })
 }
 
 /// One owned reference to an Objective-C object.
@@ -190,6 +195,12 @@ impl Device {
         // SAFETY: the array takes the name and its end.
         unsafe { lwie_qwen4_name(self.0.device.0, name.0.as_mut_ptr(), MESSAGE) };
         name.text()
+    }
+
+    /// The bytes that Metal advises to keep resident at most.
+    pub fn working_set(&self) -> u64 {
+        // SAFETY: the device is live.
+        unsafe { lwie_qwen4_working_set(self.0.device.0) }
     }
 
     /// Bytes of the live buffers, without what Metal allocates for itself.
