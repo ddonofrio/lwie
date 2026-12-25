@@ -60,8 +60,6 @@ mod device {
     const WIDTH: usize = 2048;
     /// What the choice of blocks holds before a text is long, from its part of the plan.
     const CHOICE_LISTS: u64 = 66_560;
-    /// The most tokens of the text that may have a swap of two experts. The Linux emulation has 2.
-    const SWAPS: usize = 3;
 
     fn engine(device: &Device, small: &Small, experts: Options) -> Engine {
         small::engine(device, small, Settings { experts, ..Settings::default() })
@@ -128,7 +126,7 @@ mod device {
         let expected = Expected::new(small.reference(), &TEXT, &CAPTURES);
         let agrees = |read: &Read| {
             let Rows { captures, hidden, scores, .. } = &read.rows;
-            expected.agrees(Found { experts: &read.experts, captures, hidden, scores }, SWAPS)
+            expected.agrees(Found { experts: &read.experts, captures, hidden, scores })
         };
         let device = Device::open().unwrap();
         the_plan_has_room_for_the_buffers(&device, &small);
