@@ -873,8 +873,9 @@ fn copies_wait_until_the_text_repeats() {
     }
     assert!(early >= 20, "{early}");
     // The first copy is that of the last run and goes wrong after a token. The next one,
-    // from the fifth token on, is right 15 times.
-    assert_eq!(first, Some(20));
+    // from the fifth token on, is right 15 times. Its trial ends after 20 tokens, but a
+    // match of 16 does not wait for it.
+    assert_eq!(first, Some(16));
     // The next reply of the same kind goes on from there.
     assert!(!Copier::default().read(&[5, 6, 7, 8, 5, 6, 7], (3, 4.0), &mut copies).tokens.is_empty());
     assert!(Copier::default().read(&[5, 6, 7, 8, 5, 6, 7], (3, 4.0), &mut Copies::new(0.0)).tokens.is_empty());
