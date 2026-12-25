@@ -537,7 +537,7 @@ impl Reference<'_> {
 
     /// The routed experts and the shared one.
     pub fn experts(&self, block: usize, input: &[f32]) -> io::Result<ExpertsOutput> {
-        self.route(&self.trunk.layers[block].experts, input)
+        self.route(&self.trunk.layers[block].experts, input, None)
     }
 
     /// The `count` experts that a block's router scores highest for each row, best
@@ -559,12 +559,20 @@ impl Reference<'_> {
         Ok((chosen, best_scores))
     }
 
-    pub(super) fn route(&self, tensors: &Experts, input: &[f32]) -> io::Result<ExpertsOutput> {
+    /// With `given`, those experts of each token run in place of the best ones.
+    pub(super) fn route(&self, tensors: &Experts, input: &[f32], given: Option<&[u32]>) -> io::Result<ExpertsOutput> {
         let (width, used, inner) = (self.config.width, self.config.experts_used, self.config.expert_width);
         let tokens = input.len() / width;
         let count = tensors.router.dimensions[1] as usize;
 
-        let (chosen, mut weights) = self.best(tensors, input, used)?;
+        let (chosen, mut weights) = match given {
+            None => self.best(tensors, input, used)?,
+            Some(given) => {
+                let all = self.multiply(tensors.router, input)?;
+                let scores = given.iter().enumerate().map(|(slot, &expert)| all[slot / used * count + expert as usize]).collect();
+                (given.to_vec(), scores)
+            }
+        };
         weights.chunks_exact_mut(used).for_each(softmax);
 
         // Each expert runs once, over the tokens that chose it.

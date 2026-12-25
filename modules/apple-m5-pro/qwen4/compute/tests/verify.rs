@@ -71,9 +71,6 @@ mod device {
     /// The products of several rows round their rows to BF16 too. Noise of that size on
     /// every product of the reference gives errors of 1.2e-2 to 1.9e-2 in the head's rows.
     const LIMIT: f64 = 3e-2;
-    /// The most tokens of a text that may have a swap of two experts with almost the
-    /// same score. Kernels that round move the scores.
-    const SWAPS: usize = 3;
 
     struct Bench {
         device: Device,
@@ -121,7 +118,7 @@ mod device {
 
         fn agree(&self, expected: &Expected<'_>) -> bool {
             let Self { captures, hidden, scores, experts } = self;
-            expected.agrees(Found { experts, captures, hidden, scores }, SWAPS)
+            expected.agrees(Found { experts, captures, hidden, scores })
         }
     }
 
@@ -217,8 +214,9 @@ mod device {
             expected.limit = LIMIT;
             expected
         };
-        chains(&mut bench, &expected(&text), &text);
-        a_block_without_a_part_is_noticed(&bench.device, &small, &expected(&text), &text);
+        let whole = expected(&text);
+        chains(&mut bench, &whole, &text);
+        a_block_without_a_part_is_noticed(&bench.device, &small, &whole, &text);
         let texts: Vec<Vec<u32>> = (0..TOKENS.len()).map(|row| {
             TEXT.into_iter().chain(path(row).into_iter().map(|row| TOKENS[row])).chain(TEXT).collect()
         }).collect();
