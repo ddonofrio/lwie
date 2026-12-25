@@ -91,6 +91,16 @@ Later, for [issue #175](https://github.com/ddonofrio/lwie/issues/175), at `5d11f
 - The fidelity gate passes with 95.34% of first choices and 96.12% of odds. The chosen tokens agree.
 - Peak footprint 19.04 GB. Swap stayed at 1,007 MB.
 - [mixes.tsv](mixes.tsv) has the first round, with the arms that lost: 64 rows at a time, other sizes in registers, and the norm in turns with the products.
+### Attention in tiles
+
+[Issue #177](https://github.com/ddonofrio/lwie/issues/177), at `311643fb`, first token in milliseconds, two mirrored visits in one process. All arms store the values in runs of four tokens, which main does not. The times in the order of main are not measured yet. [QWEN4-80](../../../.agents/investigations/qwen4-80.md) explains the forms.
+
+| Tokens | Before | `attention_tiles` | with lists of two rows | of four rows |
+| ---: | ---: | ---: | ---: | ---: |
+| 4,000 | 1,887 | 1,810 | | 1,781 |
+| 32,000 | 15,583 | 14,663 | **14,393** | |
+
+The attention without its products falls from 165 to 60 ms at 4,000 tokens and from 1,984 to 825 at 32,000. Lists of two rows are the default. The fidelity gate has not run with them. [Every visit](attention-tiles.tsv) and [every stage](attention-tiles-stages.tsv).
 
 ## The first run
 

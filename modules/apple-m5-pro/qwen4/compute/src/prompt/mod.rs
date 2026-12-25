@@ -21,7 +21,7 @@ pub mod state;
 pub mod attention;
 
 pub use form::{Cut, ExpertForm};
-pub use forms::Forms;
+pub use forms::{Forms, Lists};
 pub use plan::{chunks, places, Part, ATTENTION_BATCH, NOT_NOW, ROOM};
 
 /// The kernels, in the order in which `engine` compiles them.
@@ -40,6 +40,8 @@ pub const EXPERT_TILES_SOURCE: &str = include_str!("expert_tiles.metal");
 pub const ATTENTION_SOURCE: &str = include_str!("attention.metal");
 /// Goes after `ATTENTION_SOURCE`.
 pub const SHARED_SOURCE: &str = include_str!("shared.metal");
+/// Goes after `SHARED_SOURCE`.
+pub const ATTENTION_TILE_SOURCE: &str = include_str!("attention_tile.metal");
 
 /// How the engine reads a prompt. The results do not depend on it beyond rounding.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
