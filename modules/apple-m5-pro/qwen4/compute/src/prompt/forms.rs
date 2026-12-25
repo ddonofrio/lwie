@@ -17,6 +17,10 @@ impl Forms {
     /// The routed experts run over the rows of a whole group and not of one chunk,
     /// where a group has up to 8,192 rows.
     pub const GROUPED: Self = Self(1 << 6);
+    /// A block adds its routed experts once, after the last part, and not after each one.
+    /// It needs the outputs of all of them at once, so it works where the experts of a
+    /// group run together: with `GROUPED`, or in a group of one chunk.
+    pub const ONE_SUM: Self = Self(1 << 25);
     /// Those that won on whole prompts.
     pub const BEST: Self = Self(
         Self::SORT.0 | Self::ROUTER.0 | Self::ROUTER_TWO.0 | Self::EXPERTS.0 | Self::GROUPED.0
@@ -31,7 +35,7 @@ impl Forms {
     /// Every form with the name that `plain_step prompt --arms` takes. A name says
     /// what the form changes.
     pub const NAMES: &'static [(&'static str, Self)] = &[
-        ("experts", Self::EXPERTS), ("grouped", Self::GROUPED),
+        ("experts", Self::EXPERTS), ("grouped", Self::GROUPED), ("one_sum", Self::ONE_SUM),
         ("sort", Self::SORT), ("router", Self::ROUTER), ("router_two", Self::ROUTER_TWO), ("router_staged", Self::ROUTER_STAGED),
         ("state_sums", Self::STATE_SUMS), ("state_pairs", Self::STATE_PAIRS), ("state_blocks", Self::STATE_BLOCKS),
         ("state_rounded", Self::STATE_ROUNDED),
