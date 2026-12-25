@@ -211,7 +211,7 @@ cargo run --release --locked --example plain_step -- MODEL-00001-of-00002.gguf h
 
 `score` writes a folder for [the fidelity protocol](../../../../benchmarks/qwen4-fidelity.md). The prompts are those of `texts.json`. With `--against` it compares the captured rows and the row of the head with the folder that [the reference](REFERENCE.md#records) wrote for the same sequences with `--key-values int8`. It prints the median and the largest error of each text, the token of the largest, and the first token above 5%. An error that jumps from one block to the next marks a wrong kernel. Without `--seed`, `generate` takes the best token each time.
 
-With `--rows 8`, `score` reads each text in chains of 8 tokens a pass, for the gate of [the verify pass](../verify-pass.md). `fidelity.py compare --base` compares two sizes. `--registers` names stages to compute without the matrix units and in one way for every number of rows: `experts`, `products`, `mixes`, `attention`, `ngram`, `head`, or `all`. A stage in registers at 8 rows and at 1 row leaves only the other stages to differ.
+With `--rows 8`, `score` reads each text in chains of 8 tokens a pass, for the gate of [the verify pass](../verify-pass.md). `fidelity.py compare --base` compares two sizes. `--registers` names stages to compute without the matrix units and in one way for every number of rows: `experts`, `products`, `mixes`, `attention`, `ngram`, `head`, or `all`. A stage in registers at 8 rows and at 1 row leaves only the other stages to differ. `--unrounded` keeps the outputs of the experts in f32 until their sum, where the engine has BF16.
 
 The dense products of the blocks read rows of BF16 in passes of two rows or more, and the head from three. `--bf16 8` lets both start at eight rows, and a number above 16 keeps every row in f32. `residual.f32` then holds the rounded rows of the head. An engine with a stage in registers always keeps f32.
 
@@ -266,6 +266,8 @@ cargo run --release --locked --example verify_pass -- MODEL-00001-of-00002.gguf 
 cargo run --release --locked --example verify_pass -- MODEL-00001-of-00002.gguf parts sequences.txt > parts.tsv
 cargo run --release --locked --example verify_pass -- MODEL-00001-of-00002.gguf mixes sequences.txt > mixes.tsv
 cargo run --release --locked --example verify_pass -- MODEL-00001-of-00002.gguf kernels sequences.txt > kernels.tsv
+cargo run --release --locked --example verify_pass -- MODEL-00001-of-00002.gguf experts sequences.txt > experts.tsv
+cargo run --release --locked --example verify_pass -- MODEL-00001-of-00002.gguf short-mixes sequences.txt > short-mixes.tsv
 ```
 
 `rows` times 1 to 16 rows upward and then downward, first in trees and then with copies of one token, and fits a line to the medians. A tree keeps three tokens of the text. Its other rows are tokens that the model finds likely and the text does not have, so they bring the experts of refused guesses. `forms` times the ways to run a pass at five sizes, in two rounds of mirrored order. `bf16` times trees at six sizes with [the rows of the dense products in BF16](../dense-products.md#rows-in-bf16), each kind of row alone and all together. Its last lines for a size say how much less than `f32` each arm takes, as the median of four rounds, and whether the rounds agree in the sign. `parts` gives each part of a pass commands of its own, at nine sizes. The parts add up to more than a pass, but they show which one grows from a size to the next.
@@ -273,6 +275,8 @@ cargo run --release --locked --example verify_pass -- MODEL-00001-of-00002.gguf 
 `mixes` compares the usual [mixes](../dense-products.md#the-mixes) with those that norm the streams first (`before`), inside the pass, and the plain rows that these add. `usual` is there twice, to show the noise.
 
 `kernels` runs each finished pass again in other orders, to tell [what a change of kernel costs](../../../../.agents/investigations/qwen4-65.md). Each line compares an arm with `as run` in the same pass, on the device's clock. The lines with a number and a name do so for one kernel: its dispatches run first, all together, and the others keep their order.
+
+`short-mixes` does the same with [the mixes](../dense-products.md#the-mixes). Its first arm, `long`, has the kernels before the short code, twice. `usual` has the engine's, and `up 8` and `up 16` change the split of the second half at 3 to 8 rows. [`core_groups`](examples/core_groups.rs) needs no model. It times 1 to 256 threadgroups of equal work. The time jumps where the cores hold no more of them.
 
 The times are medians in milliseconds with the columns of the plain step. The commit runs between two passes. `commit` is the time that the host waits for it as a command of its own, and no other figure includes it. `experts` is the mean of the different experts of a block, `missing` those read from the SSD in a pass, and `n-gram reads` the reads of its fetch.
 
