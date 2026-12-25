@@ -19,7 +19,11 @@ Milliseconds of the prompt, over the text of [the first report](../qwen4-prompt/
 
 **The default, `Selection::ByMatrix`**, ran later at `cffdf352`: 1,700 ms against 1,894 for `staged-48-2-subnormal` at 4,000 tokens, two visits, 10.2% less. Both arms were about 40 ms slower than above, so compare only within a session.
 
-**Fidelity passes** by the prompt route with that default, over texts of about 1,000 tokens: 95.34% of first choices (mark 94.51%) and 96.12% of odds (mark 95.07%), the same as with the form before.
+At `dba6e365` the default and one form for all matrices were level: 1,703 and 1,698 ms to the first token at 4,000 tokens, four visits, and 14,385 and 14,392 at 32,000, two visits.
+
+**The products keep every bit.** The default, `staged-48-2-subnormal` and `sets-4` write the same rows and scores, byte for byte, over the texts of the fidelity gate.
+
+**Fidelity passes** by the prompt route with that default, over texts of about 1,000 tokens: 95.34% of first choices (mark 94.51%) and 96.12% of odds (mark 95.07%), as with the form before.
 
 Other forms at 4,000 tokens, two visits, at `dc53fe68`:
 
@@ -69,3 +73,16 @@ What each change takes off the products of nine blocks, BF16 matrices included:
 
 - **Outputs in BF16, as Splash stores them**, take 73.8 in place of 75.8 ms or less, so the present FP32 outputs cost at most 3% of the products.
 - `chunk.tsv` has every form over the nine blocks.
+
+## Router
+
+The same idea as in "held", for the scores of the experts: `router_two` writes the weights into the operands once for two sets of 16 rows. First token in milliseconds at `dba6e365`, medians. It became the default after this run.
+
+| Tokens | Visits | Default then | Weights written once for two sets | For four sets |
+| ---: | ---: | ---: | ---: | ---: |
+| 4,000 | 4 | 1,703 | **1,646** | 1,680 |
+| 32,000 | 2 | 14,385 | 14,251 | |
+
+- **It was faster in all four visits at 4,000 tokens**, by 47 ms in the median of the pairs. The two visits at 32,000 disagree (139 ms slower, 408 faster), so the gain there is not shown.
+- The stage of the router falls from 98 to 54 ms, and to 87 with four sets (one visit).
+- **Fidelity passes** with 95.46% of first choices and 96.28% of odds. Its error against f64 sums is that of the form before, 9.3e-9 of the sum of sizes on average.
