@@ -47,17 +47,59 @@ All of it is modeled with the costs of issue #121 and 1.79 ms for the whole head
 - The list and the rule were chosen on the replies that score them, which favors the winner a little.
 - The scores do not have the flatter odds that the loop now draws from.
 
+## Times on the Mac mini
+
+Commit 01605af7 with one import added, on 2026-12-25. `draft time`, median of 101 runs, in ms. The columns are the tokens of the list. New rows are those that the run copies.
+
+| Range | No list | 1,024 | 4,096 | 4,096, 64 new |
+| --- | ---: | ---: | ---: | ---: |
+| 16,384 | 1.762 | 1.768 | 1.790 | 1.799 |
+| 95,744 | 2.327 | | 2.357 | |
+| 148,288 | 2.703 | | | |
+| All | 3.417 | | | |
+
+`speculate` over the four prompts of issue #42, 1,024 tokens, with the lowest 16,384 IDs and the list against Splash's ranges:
+
+| | Sampled, list | Ranges | Temperature 0, list | Ranges |
+| --- | ---: | ---: | ---: | ---: |
+| Replies | 24 | 24 | 8 | 8 |
+| ms of the draft in a cycle | 1.87 | 2.40 | 1.86 | 2.43 |
+| ms a cycle, 2 rows | 17.11 | 17.58 | 17.11 | 17.57 |
+| ms a cycle, 4 rows | 20.92 | 21.34 | 20.91 | 21.33 |
+| ms a cycle, 8 rows | 25.06 | 25.34 | 25.21 | 25.29 |
+| Tokens a cycle | 2.531 | 2.593 | 2.664 | 2.737 |
+| ms a token | 8.137 | 8.225 | 8.004 | 7.909 |
+
+The rate does not decide. The mean difference of the 24 sampled pairs is −0.09 ms a token with a standard error of 0.10, and that of the 8 pairs at temperature 0 is +0.09 with 0.16. Also at temperature 0 the replies of a pair differ, because another tree rounds in another way.
+
+## Scores again, with the measured times
+
+The replay reads equal texts in both arms, so it can tell 1% apart. It takes the cycles measured above, the draft's times by the line between the timed ranges, and the loop's flatter odds when sampling. The low figure counts 85% of the draft's saving, as the cycles of 2 and 4 rows show. Cycles of 8 rows saved less. With 78%, the mean over all sampled cycles, the default gives about +1.2%.
+
+| First range, one miss allowed | Tokens lost a cycle, sampled | Speed, sampled | Speed, temperature 0 |
+| --- | ---: | ---: | ---: |
+| 8,192 | 3.5% | +0.4% to +0.8% | +0.6% to +1.0% |
+| 16,384 | 1.7% | +1.4% to +1.8% | +0.8% to +1.1% |
+| 24,576 | 1.4% | +1.3% to +1.7% | +0.9% to +1.3% |
+| **32,768** | 0.9% | **+1.4% to +1.7%** | +0.8% to +1.2% |
+
+At 32,768 the 95% intervals are +1.0% to +2.0% when sampling and 0.0% to +1.9% at temperature 0. The loss is a little too high, because the replay puts no token in the place of one that the list lacks and the device does.
+
+**Decision.** The list is on when sampling, with 32,768 IDs. At temperature 0 it stays off: the interval touches zero, the target's best 20 are missing in those records, and the replies measured there were no faster.
+
 ## Evidence
 
 - [The rule and the table](../../modules/apple-m5-pro/qwen4/draft.md#fewer-tokens-to-score)
 - Code: [the list](../../modules/apple-m5-pro/qwen4/compute/src/draft/list.rs), [the run](../../modules/apple-m5-pro/qwen4/compute/src/draft/run.rs) and [the loop's side](../../modules/apple-m5-pro/qwen4/compute/src/speculation/device.rs)
 - Tests: [the list](../../modules/apple-m5-pro/qwen4/compute/tests/draft.rs) and [its scores against those of the whole head](../../modules/apple-m5-pro/qwen4/compute/tests/draft_run.rs)
-- **Missing.** Every run on a device, and the program that scored the lists, which is not in the repository.
+- Raw output on the Mac mini: `~/lwie-token-selection-results`
+- **Missing.** A run with 32,768 IDs on a device, and the program that scored the lists, which is not in the repository.
 
 ## History
 
 - 2026-12-24 · Opened with the count and the scores. The kernels ran only in the emulation of the GPU on Linux, where listed tokens got the bits of the whole head. The test failed, as it should, for each of six errors put into the code.
+- 2026-12-25 · Timed on the Mac mini. The draft run is 0.54 ms shorter, more than the 0.3 ms of the prediction and the 0.44 ms of the limit, so the head reads below the stated rate. The tokens of a cycle fall by 1.7% with the first list and not by less than 1%. A first range of 32,768 IDs keeps that part of the prediction.
 
 ## Next step
 
-Time the arms on the Mac mini. If the list loses there, score the four high bits of each weight instead, once [issue #97](https://github.com/ddonofrio/lwie/issues/97) decides whether the head is stored that way.
+Score temperature 0 on the replies that issue #121 records with the target's best 20, and turn the list on there if the interval stays above zero. Time the range of 32,768 IDs with `draft time` in the next turn on the Mac mini.

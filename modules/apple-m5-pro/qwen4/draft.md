@@ -40,9 +40,11 @@ The head is the largest read of a run. In 96% of 8,120 recorded starts, Splash's
 
 [The list](compute/src/draft/list.rs) holds the tokens of the request's text and the best 20 that the target gave after each row of a pass, also after refused guesses. A run reads the list and one leading range of the head. It takes the first of these that lacked at most one of the last 32 tokens:
 
-1. The lowest 16,384 IDs and the list, 28 MB and up to 7 MB. IDs follow the order of the vocabulary's merges, so the lowest ones are mostly the frequent ones.
+1. The lowest 32,768 IDs and the list, 55 MB and up to 7 MB. IDs follow the order of the vocabulary's merges, so the lowest ones are mostly the frequent ones.
 2. The lowest 95,744 IDs and the list.
 3. The whole head.
+
+The list is **on when sampling**. At temperature 0 a run reads Splash's ranges until [a score with the target's own best tokens](../../../.agents/investigations/qwen4-62.md#next-step) shows a gain there. `DFlash::new` chooses by the temperature.
 
 Every range has the special tokens. A text that the list does not fit goes back to the larger ranges by itself.
 
@@ -50,7 +52,7 @@ The head keeps 32 tokens in one tile, and the bytes of one token lie between tho
 
 The list starts again with each request, so a seed gives the same text whatever ran before.
 
-**The gain is modeled and not measured.** The [replay](https://github.com/ddonofrio/lwie/issues/141#issuecomment-8047672732) of eight English replies gives 2.1% more tokens a second when sampling (1.7% to 2.6%) and 1.3% at temperature 0 (0.2% to 2.2%). It takes 1.79 ms for the whole head, a time of another kernel. Lists without a leading range lose. The tokens of the text alone keep 76% of the good guesses. Other languages and long replies are not covered.
+**The time is measured, and the lost guesses are scored on recorded texts.** On the Mac mini a run takes 2.33 ms with Splash's first range, and 1.76 to 1.80 ms with the lowest 16,384 IDs and up to 4,096 listed tokens. A whole cycle of two to four rows is 0.45 ms shorter, and one of eight rows 0.1 to 0.3 ms. In the [replay](../../../.agents/investigations/qwen4-62.md) this list loses 1.7% of the tokens of a cycle, and that of 32,768 loses 0.9%. With the measured times, both give about 1.2% to 1.8% more tokens a second when sampling. The larger one is the default, because it loses fewer guesses for the same speed. Its time is the line between the ranges that were timed. Replies on the Mac are too few to show a gain of this size. Other languages and long replies are not covered.
 
 ## Memory
 

@@ -14,7 +14,8 @@
 //!                      to draw from the odds of the draft as they are, `z` to judge
 //!                      sampled guesses as at temperature 0, `w` to check every row that
 //!                      the tree has, `p` for a profile of the cycles, `l` to let the
-//!                      draft guess from Splash's ranges, without a list.
+//!                      draft guess from a list and `k` from Splash's ranges, at every
+//!                      temperature.
 //!     --replays N      Cycles that a profile runs again, 128 by default.
 //!     --visits N       Visits of each arm to a prompt, in the order ABBA. 1 by default.
 //!     --slots N        Expert slots in place of the plan's.

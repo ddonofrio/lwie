@@ -76,7 +76,7 @@ impl Vocabulary {
     /// The tokens below this one and the special ones belong to it.
     pub const fn limit(self) -> u32 {
         match self {
-            Self::Listed => 16_384,
+            Self::Listed => 32_768,
             Self::Narrow => 95_744,
             Self::Middle => 148_288,
             Self::Whole => Self::SPECIAL,

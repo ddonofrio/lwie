@@ -51,14 +51,18 @@ pub struct DFlash<'a> {
 }
 
 impl<'a> DFlash<'a> {
+    /// The form that wins at the temperature of a request (`../../../draft.md`).
+    pub fn new(draft: &'a mut Draft, temperature: f64) -> Self {
+        if temperature > 0.0 { Self::with_list(draft) } else { Self::with_ranges(draft) }
+    }
+
     /// Guesses from the most frequent tokens and those that the request suggests.
-    pub fn new(draft: &'a mut Draft) -> Self {
+    pub fn with_list(draft: &'a mut Draft) -> Self {
         Self { draft, followed: Some(0) }
     }
 
     /// Guesses from the ranges of Splash.
-    pub fn without_list(draft: &'a mut Draft) -> Self {
-        draft.list().start(&[]);
+    pub fn with_ranges(draft: &'a mut Draft) -> Self {
         Self { draft, followed: None }
     }
 
@@ -90,8 +94,10 @@ impl Guesser for DFlash<'_> {
         };
         self.prepare(token, before.len(), rows)?;
         let span = if self.followed.is_some() { self.draft.list().span() } else { Vocabulary::of(text).into() };
-        // SAFETY: as in `prepare`.
-        unsafe { self.draft.prepare_list() };
+        if span.tiles > 0 {
+            // SAFETY: as in `prepare`.
+            unsafe { self.draft.prepare_list() };
+        }
         self.draft.encode(command, captures, rows.len(), span);
         Ok(())
     }
