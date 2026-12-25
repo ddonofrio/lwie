@@ -155,6 +155,7 @@ Entries dated before 23 December 2026 were backfilled from the repository at `ea
 | [QWEN4-51](qwen4-51.md) | Do LWIE's dense products lose to Splash's from 4 rows, and would BF16 rows close the gap? | Confirmed | Qwen4-35B-A3B UD-IQ4_XS, isolated kernels and whole passes |
 | [QWEN4-74](qwen4-74.md) | How far are the dense products of a prompt from the matrix units' peak? | Open | Qwen4-35B-A3B UD-IQ4_XS on Apple M5 Pro, chunks of 2,048 rows |
 | [QWEN4-80](qwen4-80.md) | Do rows of 8 bits make the routed experts of a prompt faster than BF16 allows? | Rejected | Qwen4-35B-A3B UD-IQ4_XS on Apple M5 Pro, chunks of 2,048 rows |
+| [QWEN4-81](qwen4-81.md) | Which form of the routed experts suits a prompt chunk of 32 to 512 rows? | Rejected | Qwen4-35B-A3B UD-IQ4_XS on Apple M5 Pro, chunks of 32 to 2,048 rows |
 | [QWEN4-82](qwen4-82.md) | What makes a prompt chunk of 17 to 512 rows slow outside its routed experts? | Confirmed | Qwen4-35B-A3B UD-IQ4_XS on Apple M5 Pro, chunks of 16 to 2,048 rows |
 | [QWEN4-68](qwen4-68.md) | Can the weights of the next product be read while the small kernels before it run? | Rejected | Qwen4-35B-A3B UD-IQ4_XS, passes of 1, 2, 4 and 8 rows |
 | [QWEN4-62](qwen4-62.md) | Does the draft guess faster from a short list of tokens? | Open | DFlash2 for Qwen4-35B-A3B on Apple M5 Pro, one sequence |
