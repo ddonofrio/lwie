@@ -11,7 +11,7 @@ use crate::attention::{
     self, ATTENDED, INDEX_QUERY_WIDTH, INDEX_WIDTH, KEY_WIDTH, OUTPUT_WIDTH, QUERY_WIDTH,
 };
 use crate::decode::{from_bf16, Format};
-use crate::dense_product::{self, Rows, Shape, MOST_ROWS};
+use crate::dense_product::{self, Choice, Rows, Shape, MOST_ROWS};
 use crate::embedding::ROW_BYTES;
 use crate::expert_step::Matrices;
 use crate::expert_store::{self, Placed, Slots, CHUNK, STAGE_BYTES};
@@ -111,6 +111,8 @@ impl<'a> From<&'a Matrix> for Operand<'a> {
 struct MixProducts {
     down: HashMap<(Format, usize), Pipeline>,
     up: HashMap<(Format, bool), Pipeline>,
+    /// With `Forms::MIX_INJECT`, the norm that gives the weights of the streams.
+    inject: Option<HashMap<Format, Pipeline>>,
     form: Staged,
 }
 
@@ -131,7 +133,9 @@ struct MixRows<'a> {
 }
 
 /// What `staged.metal` makes of its sums for a mix.
-const FIRST_HALF: [(&str, i64); 2] = [("MIX", 1), ("EXACT", 0)];
+const FIRST_HALF: [(&str, i64); 2] = [("MIX", 1), ("INJECTED", 0)];
+/// The same without the weights of the streams.
+const LOW_ROWS: [(&str, i64); 2] = [("MIX", 1), ("INJECTED", 1)];
 
 fn second_half(exact: bool) -> [(&'static str, i64); 2] {
     [("MIX", 2), ("EXACT", exact.into())]
@@ -139,43 +143,72 @@ fn second_half(exact: bool) -> [(&'static str, i64); 2] {
 
 impl MixProducts {
     /// `lwie_prompt_product` with the small step of a mix after it.
-    fn library(device: &Device, format: Format, form: Staged, half: [(&'static str, i64); 2]) -> io::Result<Library> {
+    fn library(device: &Device, format: Format, form: Form, half: [(&'static str, i64); 2]) -> io::Result<Library> {
         const BF16_RESULT: i64 = 2;
-        let (source, mut macros) = Form::Staged(form).source(format, true, form.simds, BF16_RESULT);
+        let simds = match form {
+            Form::Staged(own) => own.simds,
+            Form::Held(own) => own.simds,
+            Form::Sets(_) => return Err(invalid("A mix has staged and held products".into())),
+        };
+        let (source, mut macros) = form.source(format, true, simds, BF16_RESULT);
         macros.extend(half);
         device.library(&source, &macros)
     }
 
-    fn kernel(device: &Device, format: Format, form: Staged, half: [(&'static str, i64); 2]) -> io::Result<Pipeline> {
-        Self::library(device, format, form, half)?.pipeline("lwie_prompt_product", form.simds * form.parts * 32)
+    fn inject_library(device: &Device, format: Format) -> io::Result<Library> {
+        // The kernel decodes in lanes, and no choice of a product matters.
+        let macros = Choice::lanes(1, 1).macros(format, 1, false);
+        device.library(&format!("{}\n{}", dense_product::SOURCE, prompt::MIX_NORM_SOURCE), &macros)
     }
 
-    fn new<'a>(device: &Device, form: Staged, parts: [usize; 2], mixes: impl IntoIterator<Item = &'a MixWeights>) -> io::Result<Self> {
-        let (mut down, mut up) = (HashMap::new(), HashMap::new());
+    /// The form of the first product. Held weights win for 256 outputs, and a chunk of few
+    /// rows needs the parts.
+    fn first(&self, parts: usize) -> Form {
+        Self::first_of(self.form, parts, self.inject.is_some())
+    }
+
+    fn first_of(form: Staged, parts: usize, inject: bool) -> Form {
+        if inject && parts == 1 { Form::NARROW } else { Form::Staged(Staged { parts, ..form }) }
+    }
+
+    fn new<'a>(device: &Device, form: Staged, parts: [usize; 2], inject: bool, mixes: impl IntoIterator<Item = &'a MixWeights>) -> io::Result<Self> {
+        let (mut down, mut up, mut norms) = (HashMap::new(), HashMap::new(), HashMap::new());
+        let half = if inject { LOW_ROWS } else { FIRST_HALF };
         for mix in mixes {
             let (first, second) = (mix.down_shape.format, mix.up_shape.format);
             for parts in parts {
-                if let Some(problem) = Form::Staged(Staged { parts, ..form }).problem_with(mix.down_shape) {
+                let form = Self::first_of(form, parts, inject);
+                if let Some(problem) = form.problem_with(mix.down_shape) {
                     return Err(invalid(problem.into()));
                 }
                 if let Entry::Vacant(place) = down.entry((first, parts)) {
-                    place.insert(Self::kernel(device, first, Staged { parts, ..form }, FIRST_HALF)?);
+                    place.insert(Self::library(device, first, form, half)?.pipeline("lwie_prompt_product", form.threads(mix.down_shape))?);
+                }
+            }
+            if inject {
+                if let Entry::Vacant(place) = norms.entry(first) {
+                    place.insert(Self::inject_library(device, first)?.pipeline("lwie_prompt_norm_inject", 256)?);
                 }
             }
             for exact in [false, true] {
                 if let Entry::Vacant(place) = up.entry((second, exact)) {
-                    place.insert(Self::kernel(device, second, Staged { parts: 1, ..form }, second_half(exact))?);
+                    let form = Form::Staged(Staged { parts: 1, ..form });
+                    place.insert(Self::library(device, second, form, second_half(exact))?.pipeline("lwie_prompt_product", form.threads(mix.up_shape))?);
                 }
             }
         }
-        Ok(Self { down, up, form })
+        Ok(Self { down, up, inject: inject.then_some(norms), form })
     }
 
     fn encode_down(&self, command: &mut Command, mix: &MixWeights, own: &MixRows<'_>, scratch: &Scratch, parts: usize, rows: usize) {
         let shape = mix.down_shape;
-        let constants = [shape.inputs, shape.outputs, rows, shape.inputs, 0].map(|value| value as u32);
+        let form = self.first(parts);
+        let outputs = if self.inject.is_some() { RANK } else { shape.outputs };
+        let constants = [shape.inputs, shape.outputs, rows, shape.inputs, RANK].map(|value| value as u32);
         let views = [&mix.down, &scratch.normed, &scratch.low, own.weights];
-        command.dispatch(&self.down[&(shape.format, parts)], &views, &constants, Form::Staged(Staged { parts, ..self.form }).groups(shape, rows));
+        // A held product gives no weights of the streams.
+        let views = if matches!(form, Form::Held(_)) { &views[..3] } else { &views[..] };
+        command.dispatch(&self.down[&(shape.format, parts)], views, &constants, form.groups(Shape { outputs, ..shape }, rows));
     }
 
     fn encode_up(&self, command: &mut Command, mix: &MixWeights, own: &MixRows<'_>, streams: &View, scratch: &Scratch, rows: usize) {
@@ -317,9 +350,10 @@ impl Reader {
         let scales = if units { own.blocks.iter().map(|block| factors(&block.experts.router, &block.expert_mix.norm)).collect() } else { Vec::new() };
         let kernels = Kernels {
             products: Products::new(device, options.products, products)?,
-            mixes: options.forms.has(Forms::MIXES).then(|| {
+            mixes: forms.has(Forms::MIXES).then(|| {
                 let mixes = own.blocks.iter().flat_map(|block| [&block.mixer_mix, &block.expert_mix]).chain([&own.output_mix]);
-                MixProducts::new(device, options.mixes, [options.mixes, options.at(0).mixes].map(|form| form.parts), mixes)
+                let parts = [options.mixes, options.at(0).mixes].map(|form| form.parts);
+                MixProducts::new(device, options.mixes, parts, forms.has(Forms::MIX_INJECT), mixes)
             }).transpose()?,
             norm: rows.pipeline("lwie_prompt_norm", 256)?,
             low: rows.pipeline("lwie_prompt_low", 64)?,
@@ -1553,6 +1587,16 @@ impl Pass<'_> {
     /// Adds waiting outputs to the streams, and norms them if `norm` has weights. Only
     /// with `stores` do the streams keep the sum.
     fn norm(&self, command: &mut Command, norm: Option<&View>, chunk: &Chunk, waiting: &[(&View, &View)], stores: bool, rows: usize) {
+        self.norm_with(command, norm, chunk, waiting, stores, None, rows);
+    }
+
+    /// The same, and with `inject` also the weights of the streams for the output of the block,
+    /// from the first matrix of the mix into the view.
+    #[expect(clippy::too_many_arguments)]
+    fn norm_with(
+        &self, command: &mut Command, norm: Option<&View>, chunk: &Chunk, waiting: &[(&View, &View)], stores: bool,
+        inject: Option<(&Pipeline, &MixWeights, &View)>, rows: usize,
+    ) {
         assert!(waiting.len() <= 2);
         let scratch = &self.work.scratch;
         let [first, second] = [0, 1].map(|index| waiting.get(index).copied().unwrap_or((&chunk.output, &chunk.weights)));
@@ -1560,13 +1604,22 @@ impl Pass<'_> {
             &chunk.streams, first.0, first.1, norm.unwrap_or(&chunk.streams), &scratch.normed, &scratch.scales, second.0, second.1,
         ];
         let constants = [waiting.len() as u32, (stores && !waiting.is_empty()).into(), norm.is_some().into()];
+        if let Some((kernel, mix, weights)) = inject {
+            let shape = mix.down_shape;
+            let views: Vec<_> = views.into_iter().chain([&mix.down, weights]).collect();
+            let constants: Vec<_> = constants.into_iter().chain([shape.inputs, shape.outputs, rows, shape.inputs, 0].map(|value| value as u32)).collect();
+            return command.dispatch(kernel, &views, &constants, rows);
+        }
         command.dispatch(&self.kernels.norm, &views, &constants, rows * STREAMS as usize);
     }
 
     /// Mixes the streams with the outputs that wait.
     fn mix(&self, command: &mut Command, mix: &MixWeights, chunk: &Chunk, own: &MixRows<'_>, rows: usize) -> io::Result<()> {
         let (kernels, scratch) = (self.kernels, &self.work.scratch);
-        self.norm(command, Some(&mix.norm), chunk, own.waiting, own.stores, rows);
+        // The mix of the head has no weights for the streams.
+        let inject = kernels.mixes.as_ref().and_then(|products| products.inject.as_ref())
+            .filter(|_| mix.down_shape.outputs > RANK).map(|norms| (&norms[&mix.down_shape.format], mix, own.weights));
+        self.norm_with(command, Some(&mix.norm), chunk, own.waiting, own.stores, inject, rows);
         command.barrier();
         self.ends(command, "mixes, norm")?;
         if let Some(products) = &kernels.mixes {
@@ -1812,9 +1865,14 @@ mod tests {
         let device = Device::open().unwrap();
         device.library(prompt::ROWS_SOURCE, &[]).unwrap();
         for form in [Staged::BEST, Staged { gather: true, ..Staged::new(32) }, Staged { parts: 4, ..Staged::BEST }] {
-            for (format, half) in [(Format::Q8_0, FIRST_HALF), (Format::Q6_K, second_half(false)), (Format::Q6_K, second_half(true))] {
-                MixProducts::library(&device, format, Staged { parts: if half == FIRST_HALF { form.parts } else { 1 }, ..form }, half).unwrap();
+            for (format, half) in [(Format::Q8_0, FIRST_HALF), (Format::Q8_0, LOW_ROWS), (Format::Q6_K, second_half(false)), (Format::Q6_K, second_half(true))] {
+                let first = half == FIRST_HALF || half == LOW_ROWS;
+                MixProducts::library(&device, format, Form::Staged(Staged { parts: if first { form.parts } else { 1 }, ..form }), half).unwrap();
             }
+        }
+        for format in [Format::Q8_0, Format::BF16] {
+            MixProducts::library(&device, format, Form::NARROW, LOW_ROWS).unwrap();
+            MixProducts::inject_library(&device, format).unwrap();
         }
         for layout in [4, 0] {
             PromptExperts::library(&device, prompt::ExpertForm::BEST, layout).unwrap();
