@@ -34,7 +34,9 @@ A kernel that waits too long for an expert gives up, and what the pass computed 
 
 Two runs of a text give the same bits, whichever experts they miss, because the [expert step](expert-store.md#the-expert-step) rounds alike in both forms of its passes. Another `patience` changes the last bits, and with them can swap a near-tie.
 
-The test on the small model compares every row with a reference that takes the experts that the device took. Rounding can swap two experts with almost the same router score, and the row then changes for the blocks and tokens after it, by up to 0.29 in relative error. The test asks two things of a swap: the experts have to be exactly the best of the device's own scores, and those scores have to agree with the reference within the limit of the rows, 0.01, or 0.03 for [passes of several rows](verify-pass.md).
+The test on the small model compares every row with a reference that takes the experts that the device took. Rounding can swap two experts with almost the same router score, and the row then changes for the blocks and tokens after it, by up to 0.29 in relative error. The test asks two things of a swap: the experts have to be exactly the best of the device's own scores, and those scores have to agree with the reference within the limit of the rows, 0.02, or 0.03 for [passes of several rows](verify-pass.md).
+
+Those limits are wide because the rounding of a block goes through all the blocks after it. So the test also checks each block alone. The reference starts it from the streams that the engine had there, and the comparison is of what the block adds to them, in passes of 1, 2, 4, 8 and 14 rows. The limit is 0.008 for a block and 0.003 for the final mix, where the emulator gives up to 0.0058 and 0.0017. In the emulator, a sum of the experts that is 2% too large passes the comparison of whole passes and fails this one at 0.020.
 
 ## What a session keeps
 

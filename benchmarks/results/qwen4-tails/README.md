@@ -1,6 +1,6 @@
 # What the waits between dispatches cost
 
-Measured on 24 and 25 December 2026 for [issue #116](https://github.com/ddonofrio/lwie/issues/116), on the Mac mini with M5 Pro and 24 GiB, at the commits `64cf5cd5` and `010bfbe8`. [The note on tails](../../../modules/apple-m5-pro/qwen4/tails.md) explains each wait and each form. [QWEN4-50](../../../.agents/investigations/qwen4-50.md) holds the investigation. Most of these forms lost and left the code. The commits are in the history of the branch of the issue.
+Measured on 24 and 25 December 2026 for [issue #116](https://github.com/ddonofrio/lwie/issues/116), on the Mac mini with M5 Pro and 24 GiB, at the commits `64cf5cd5` and `010bfbe8`. [The note on tails](../../../modules/apple-m5-pro/qwen4/tails.md) explains each wait and each form. [QWEN4-50](../../../.agents/investigations/qwen4-50.md) holds the investigation. None of these forms is in the code. The commits are in the history of the branch of the issue.
 
 ## The waits
 
@@ -60,7 +60,19 @@ The form that stays, for 3 and 4 rows only, on a tree with the router of 64 thre
 | Expert outputs in f32 | -0.09, -0.07, -0.07 | -0.07, -0.11, -0.12 |
 | The same with the early router | -0.04, 0.01, -0.04 | -0.04, -0.05, -0.04 |
 
-The gain is 0.00 to 0.04 ms beside the default and 0.03 to 0.09 beside the form in f32. That is less than on the older engine and close to the noise. But all twelve signs agree, and no pass ran again. It stays off until a long run on the real model has compared its bits ([the guide](../../../modules/apple-m5-pro/qwen4/tails.md#the-early-route) lists what decides).
+The gain is 0.00 to 0.04 ms beside the default and 0.03 to 0.09 beside the form in f32. That is less than on the older engine and close to the noise. But all twelve signs agree, and no pass ran again. So it ran once more on the engine that followed.
+
+## The router on the engine of 25 December
+
+The same command at `254ee0f4`, which has the short code of the mixes and the faster prompts. Three texts, 155 to 158 passes for each figure. Milliseconds that the early router saves against the default, as the difference of what each saves against the plain form:
+
+| | 3 rows | 4 rows |
+| --- | ---: | ---: |
+| Device time | 0.06, 0.05, 0.03 | 0.07, 0.04, 0.02 |
+| **From the call to the result** | **-0.02, -0.02, -0.07** | **-0.01, -0.03, -0.08** |
+| *Device time of the plain form again* | *0.01, 0.04, 0.01* | *0.08, 0.06, 0.00* |
+
+**The pass gets longer on every text, so the router left the code.** No pass ran again. Swap rose by 81 MB during the runs, without a thermal warning.
 
 ## The forms at one row
 

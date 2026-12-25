@@ -230,7 +230,7 @@ cargo run --release --locked --example draft -- time MODEL-00001-of-00002.gguf D
 
 ## Run the plain step
 
-[The engine tests](tests/engine.rs) write [a small model](tests/fixtures/small.rs) with four blocks of the real shapes and made weights. On Apple silicon they compare each captured row, the row of the head and the scores with the scalar reference, and every form of a step with the first one, bit by bit. A step whose pass was lost and ran again has to give the same bits too.
+[The engine tests](tests/engine.rs) write [a small model](tests/fixtures/small.rs) with four blocks of the real shapes and made weights. On Apple silicon they compare each captured row, the row of the head and the scores with the scalar reference, and every form of a step with the first one, bit by bit. A step whose pass was lost and ran again has to give the same bits too. They also start each block of the reference from the engine's own streams, which `Engine::trace` copies, so that an error of one block cannot hide in the limit of a whole pass.
 
 [The program](examples/plain_step/main.rs) runs the real model by plain steps. Run the stage checks of every kernel before it, because a wrong result here does not name its kernel. Stop Splash and `lwied` first.
 
@@ -311,9 +311,7 @@ cargo run --release --locked --example verify_pass -- MODEL-00001-of-00002.gguf 
 
 `between` compares five sets of kernels: those for 1, 2, 4, 8 and 16 rows (`powers`), those that `Sizes::Between` adds for 3, 5, 6 and 12 (`between`), expert tiles of up to 16 rows (`wide tiles`), both together, and `between` with the forms for 2 rows of the dense products and the mixes in a pass of 3 (`between, third`). It takes turns between them on one loaded model, twenty turns in mirrored order, and then times the parts with each. Passes of 8 rows run the same kernels in all five, so their difference is the noise. A line that begins with `#` gives the time to compile a set and the footprint after it.
 
-`experts` runs each pass once with every form of [the expert products](../expert-pass.md#what-may-close-the-gap), and with [the early route](../tails.md#the-early-route), in a rotating order. Only passes with every expert in memory count. Each line has the medians of a form, and of what it saves against the first one: by device time with its quarters and both halves of the run, and by total time.
-
-`early-route` takes `--rows 3,4` and compares every row of [the early route](../tails.md#the-early-route) with the bits of the usual one, `--repeat` times at each place. It counts the passes that were lost and those with other bits, and fails if there are any of these.
+`experts` runs each pass once with every form of [the expert products](../expert-pass.md#what-may-close-the-gap), in a rotating order. Only passes with every expert in memory count. Each line has the medians of a form, and of what it saves against the first one: by device time with its quarters and both halves of the run, and by total time.
 
 `short-mixes` does the same as `experts` with [the mixes](../dense-products.md#the-mixes). Its first arm, `long`, has the kernels before the short code, twice. `usual` has the engine's, and `up 8` and `up 16` change the split of the second half at 3 to 8 rows. [`core_groups`](examples/core_groups.rs) needs no model. It times 1 to 256 threadgroups of equal work. The time jumps where the cores hold no more of them.
 

@@ -35,20 +35,25 @@ const PEAK: &str = "
 #include <MetalPerformancePrimitives/MetalPerformancePrimitives.h>
 using namespace metal;
 using namespace mpp::tensor_ops;
+#if BITS == 8
+typedef int8_t ROW; typedef int8_t WEIGHT; typedef int SUM;
+#else
+typedef bfloat ROW; typedef half WEIGHT; typedef float SUM;
+#endif
 constant constexpr auto SHAPE = matmul2d_descriptor(16, 32, STEP, false, true, false, matmul2d_descriptor::mode::multiply_accumulate);
-kernel void peak(device const bfloat *values [[buffer(0)]], device float *found [[buffer(1)]],
+kernel void peak(device const ROW *values [[buffer(0)]], device float *found [[buffer(1)]],
                  constant uint &products [[buffer(2)]], uint group [[threadgroup_position_in_grid]],
                  uint lane [[thread_index_in_simdgroup]]) {
     matmul2d<SHAPE, execution_simdgroup> op;
-    auto left = op.template get_left_input_cooperative_tensor<bfloat, half, float>();
-    auto right = op.template get_right_input_cooperative_tensor<bfloat, half, float>();
-    auto sums = op.template get_destination_cooperative_tensor<remove_addrspace_t<decltype(left)>, remove_addrspace_t<decltype(right)>, float>();
-    for (uint e = 0; e < 16; ++e) sums[ushort(e)] = 0.0f;
+    auto left = op.template get_left_input_cooperative_tensor<ROW, WEIGHT, SUM>();
+    auto right = op.template get_right_input_cooperative_tensor<ROW, WEIGHT, SUM>();
+    auto sums = op.template get_destination_cooperative_tensor<remove_addrspace_t<decltype(left)>, remove_addrspace_t<decltype(right)>, SUM>();
+    for (uint e = 0; e < 16; ++e) sums[ushort(e)] = SUM(0);
     for (uint e = 0; e < STEP / 2; ++e) left[ushort(e)] = values[e + lane];
-    for (uint e = 0; e < STEP; ++e) right[ushort(e)] = half(values[e + lane + 64]);
+    for (uint e = 0; e < STEP; ++e) right[ushort(e)] = WEIGHT(values[e + lane + 64]);
     for (uint n = 0; n < products; ++n) op.run(left, right, sums);
     float all = 0.0f;
-    for (uint e = 0; e < 16; ++e) all += sums[ushort(e)];
+    for (uint e = 0; e < 16; ++e) all += float(sums[ushort(e)]);
     found[group * 32 + lane] = all;
 }";
 
@@ -317,18 +322,19 @@ pub fn main() -> Result<(), Box<dyn Error>> {
         return Err("A chunk has 1 to 8,192 rows, the model 40 blocks, and a block 256 experts".into());
     }
     let names: Vec<&str> = arguments.get("--forms", "copied,pair,peak-16").split(',').collect();
-    if names[0] == "splash" || names[0].starts_with("peak-") {
+    if names[0] == "splash" || names[0].starts_with("peak") {
         return Err("The first form is the control, one of ours".into());
     }
     let device = Device::open()?;
 
     // What the experts of a group multiply, in products of 16 rows, 32 outputs and 16 inputs.
     let work = blocks.len() * count * rows * USED * (3 * WIDTH * INNER);
-    let forms = names.iter().map(|name| Ok(match name.strip_prefix("peak-") {
-        Some(step) => {
+    let peak = |name: &str| ["peak-", "peak8-"].into_iter().zip([16, 8]).find_map(|(start, bits)| Some((bits, name.strip_prefix(start)?.to_owned())));
+    let forms = names.iter().map(|name| Ok(match peak(name) {
+        Some((bits, step)) => {
             let step: usize = step.parse()?;
             let groups = work / (16 * 32 * step * PEAK_PRODUCTS);
-            let library = device.library(PEAK, &[("STEP", step as i64)])?;
+            let library = device.library(PEAK, &[("STEP", step as i64), ("BITS", bits)])?;
             Arm::Peak(library.pipeline("peak", 32)?, device.buffer(groups.max(1) * 128)?.whole(), groups.max(1))
         }
         None if *name == "splash" => Arm::Splash,
