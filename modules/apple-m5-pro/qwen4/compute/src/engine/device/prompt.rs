@@ -234,12 +234,12 @@ enum StateForm {
 impl StateForm {
     /// The first of these forms that the set has.
     fn of(forms: Forms) -> Self {
-        if forms.has(Forms::STATE_PAIRS) {
+        if forms.has(Forms::STATE_BLOCKS) {
+            Self::Blocks
+        } else if forms.has(Forms::STATE_PAIRS) {
             Self::Pairs
         } else if forms.has(Forms::STATE_SUMS) {
             Self::Sums
-        } else if forms.has(Forms::STATE_BLOCKS) {
-            Self::Blocks
         } else {
             Self::Rows
         }
