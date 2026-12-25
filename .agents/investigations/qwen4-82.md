@@ -64,7 +64,7 @@ The forms on the Mac mini at `65f0e038`, with the router of [QWEN4-77](qwen4-77.
 | 257 | 637 | 332.2 | 327.7 | 325.5 | 316.6 | 314.0 | 319.9 |
 | 513 | 1,064 | 315.0 | 315.5 | 314.3 | 369.7 | 322.5 | 313.3 |
 
-Of the gain of `room-8`, 3 to 7 ms are memory that the pass neither takes nor gives back. With every expert in the store the control takes 76, 88, 102, 125 and 171 ms at 17 to 257 tokens (four visits), so the reads are most of a short prompt.
+Of the gain of `room-8`, 4 to 8 ms are memory that the pass neither takes nor gives back. With every expert in the store the control takes 76, 88, 102, 125 and 171 ms at 17 to 257 tokens (four visits), so the reads are most of a short prompt.
 
 The rule in the code, `Few::BEST`: a prompt of up to 256 tokens takes `room-8` with `parts-2`, and longer ones keep their forms. The two are not timed together yet, and the sizes between 257 and 513 tokens are not timed.
 
