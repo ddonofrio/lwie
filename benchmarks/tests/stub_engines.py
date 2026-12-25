@@ -54,7 +54,7 @@ class Handler(BaseHTTPRequestHandler):
             self.answer({"data": [{"id": "stub"}] if self.ready.is_set() else []})
         else:
             pressure = {"memory_actual": {"current_bytes": 1}, "kv": {"allocated_bytes": 1}, "memory_governor": {"charged_bytes": 1}, "memory_pressure": 0, "thermal_state": 0}
-            self.answer({"instance": {"pid": os.getpid()}, "scheduler": {"decode_batches": Handler.batches}, **pressure})
+            self.answer({"instance": {"pid": os.getpid()}, "scheduler": {"decode_batches": Handler.batches}, "verify_rows": sys.argv[-1] if "--verify-rows" in sys.argv else "auto", **pressure})
 
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
@@ -105,7 +105,7 @@ def control(path):
                     if os.environ.get("STUB_REFUSES") and uses:
                         print(f"expert_uses: {uses} does not hold the uses of this model's experts", file=sys.stderr, flush=True)
                     Handler.ready.set()
-                result = {"model": {"device": {"experts": {"slots": 8265, "uses": uses, "remembered": remembered}, "settings": chosen}}} if op == "status" else {"profile": "stub"}
+                result = {"model": {"device": {"experts": {"slots": 8265, "uses": uses, "remembered": remembered}, "settings": chosen, "speculation": {"enabled": "STUB_NO_DRAFT" not in os.environ, "reason": "no folder dflash2"}}}} if op == "status" else {"profile": "stub"}
                 file.write(json.dumps({"result": result}).encode() + b"\n")
 
 
@@ -149,7 +149,7 @@ def run(out, plan, prompts, rates, uses=True, chosen=("prefix_snapshots=0",), **
     from tools import splash, versus
 
     files = out.parent / "stubs"
-    call = f"#!/bin/sh\nexec {sys.executable} {HERE} serve\n"
+    call = f'#!/bin/sh\ncd "$(dirname "$0")"; :\nexec {sys.executable} {HERE} serve\n'
     script(files / "splash" / "serve.sh", call.replace("exec", f"STUB_RATE={rates['splash']} exec"))
     daemon = script(files / "lwied", call.replace("exec", f"STUB_RATE={rates['lwie']} exec"))
     for name, value in (("plan.json", plan), ("prompts.json", prompts)):
@@ -172,7 +172,7 @@ def run(out, plan, prompts, rates, uses=True, chosen=("prefix_snapshots=0",), **
 
 
 def main():
-    if sys.argv[1:] == ["serve"]:
+    if sys.argv[1:2] == ["serve"]:
         return serve()
     from tools import versus
 
@@ -185,7 +185,7 @@ def main():
     plan = json.loads((RESULTS / "qwen4-m5-pro/plan.json").read_text()) | {"tokens": args.tokens, "free_disk_gib": 0}
     del plan["extension"]  # Splash's side is recorded, so no visits can be added to it
     for stage in plan["stages"].values():
-        stage["processes"] = [engine for engine in stage["processes"] if engine != "splash"]
+        stage["processes"] = [engine for engine in stage["processes"] if not engine.startswith("splash")]
     prompts = dict.fromkeys(cell.split(":")[1] for stage in plan["stages"].values() for cell in stage["cells"])
     code = run(args.out / "run", plan, {name: name for name in prompts}, {"splash": 0, "lwie": args.rate})
     if code:

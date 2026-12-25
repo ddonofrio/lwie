@@ -13,6 +13,7 @@ import hashlib
 import json
 import os
 import re
+import shlex
 import shutil
 import signal
 import socket
@@ -89,21 +90,36 @@ class Engine:
 class Splash(Engine):
     base = splash.BASE
 
-    def __init__(self, args, plan):
-        self.folder, self.slots = args.splash, plan["splash_slots"]
+    def __init__(self, args, plan, rows=None):
+        """`rows` is a value of `--verify-rows` that the launch does not set."""
+        self.folder, self.slots, self.rows, self.out = args.splash, plan["splash_slots"], rows, args.out
 
     def identity(self):
-        return {"commit": commit(self.folder), "serve_sh_sha256": protocol.digest(self.folder / "serve.sh")}
+        return {"commit": commit(self.folder), "serve_sh_sha256": protocol.digest(self.folder / "serve.sh"), "verify_rows": self.rows}
+
+    def command(self):
+        """The launch, or a copy of it with one more option. The folder of Splash stays as it is."""
+        if self.rows is None:
+            return "./serve.sh"
+        own, count = re.subn(r'^cd "[^\n;]*\$\{?0[^\n;]*"', lambda _: f"cd {shlex.quote(str(self.folder))}", (self.folder / "serve.sh").read_text(), flags=re.M)
+        if count != 1:
+            raise Refused("serve.sh does not enter its folder as expected, so no copy of it can add an option")
+        copy = self.out / f"serve-{self.rows}.sh"
+        copy.write_text(own.rstrip() + f" --verify-rows {self.rows}\n")
+        copy.chmod(0o755)
+        return str(copy)
 
     def start(self, log):
         """Launch with nothing overridden, and read the size of its store from its log."""
         env = {name: value for name, value in os.environ.items() if name not in OVERRIDES}
-        self.spawn(["./serve.sh"], log, cwd=self.folder, env=env)
+        self.spawn([self.command()], log, cwd=self.folder, env=env)
         wait(lambda: serves(self.base), self.process, log)
         slots = slots_in(log.read_text(errors="replace"))
         if self.slots not in slots:
             raise Refused(f"Splash's log names {sorted(slots)} slots and not {self.slots}, read {log}. Free disk space decides it")
         status = self.report()
+        if self.rows and status.get("verify_rows") != self.rows:
+            raise Refused(f"Splash reports the rows {status.get('verify_rows')} and not {self.rows}")
         return splash.tree(status["instance"]["pid"]), {"slots": self.slots, "status": status}
 
     def report(self):
@@ -112,10 +128,12 @@ class Splash(Engine):
 
 class Lwie(Engine):
     """LWIE. `uses` is the frozen file of expert uses that a process of the second figure starts from.
-    `shipped` loads it with no setting at all, as a user does."""
+    `shipped` loads it with its default settings, as a user does. Only the place of the draft is kept."""
 
     def __init__(self, args, plan, uses=None, shipped=False):
-        self.args, self.uses, self.chosen = args, uses, {} if shipped else settings(args.set)
+        self.args, self.uses, self.chosen = args, uses, settings(args.set)
+        if shipped:
+            self.chosen = {name: value for name, value in self.chosen.items() if name == "draft"}
         self.shipped = shipped
         self.base = f"http://127.0.0.1:{args.port}"
 
@@ -143,6 +161,9 @@ class Lwie(Engine):
         loaded = self.control("load", path=str(self.args.model), settings=chosen)
         wait(lambda: serves(self.base), self.process, log)
         status = self.report()
+        device = (status.get("model") or {}).get("device") or {}
+        if not (guesses := device.get("speculation") or {}).get("enabled"):
+            raise Refused(f"LWIE runs without its draft model: {guesses.get('reason', 'it reports none')}. Name the folder with --set draft=FOLDER")
         found = uses_in(status)
         # As it ships LWIE chooses a file itself. It has to lie in the folder of this process, where no earlier reply wrote.
         private = self.shipped and found and self.home.resolve() in Path(found).resolve().parents
@@ -263,9 +284,13 @@ def lines(path):
     return list(versus_report.lines(path)) if path.exists() else []
 
 
+def engine_of(arm):
+    return arm.partition("-")[0]
+
+
 def drive(arm, name, stage, chosen, plan, prompts, args, first):
     """One process of an engine: its checks, its start, its visits and its end."""
-    engine = "splash" if arm == "splash" else "lwie"
+    engine = engine_of(arm)
     out, processes = args.out / "visits.jsonl", args.out / "processes.jsonl"
     before = clear(plan, args.out, args.bases)
     tries = sum(row["process"].split("~")[0] == name for row in lines(processes) if row["event"] == "start")
@@ -323,7 +348,7 @@ def run(args):
         frozen(args.uses, plan)
     elif any("lwie-uses" in plan["stages"][stage]["processes"] for stage in stages):
         raise Refused("The second figure of LWIE needs --uses FILE. Make it with `versus uses`, or name the other stages with --stages")
-    args.engines = {"splash": Splash(args, plan), "lwie": Lwie(args, plan), "lwie-uses": Lwie(args, plan, args.uses), "lwie-default": Lwie(args, plan, shipped=True)}
+    args.engines = {"splash": Splash(args, plan), "splash-all": Splash(args, plan, rows="all"), "lwie": Lwie(args, plan), "lwie-uses": Lwie(args, plan, args.uses), "lwie-default": Lwie(args, plan, shipped=True)}
     args.bases = [args.engines[engine].base for engine in ("splash", "lwie")]
     copy = args.out / "plan.json"
     if copy.exists() and json.loads(copy.read_text()) != plan:
@@ -337,7 +362,7 @@ def run(args):
             if name in done:
                 print(name, "is done", flush=True)
                 continue
-            engine = "splash" if arm == "splash" else "lwie"
+            engine = engine_of(arm)
             first = engine not in checked and not chosen.get("fresh")
             drive(arm, name, stage, chosen, plan, prompts, args, first)
             done.add(name)

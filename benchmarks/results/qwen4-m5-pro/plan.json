@@ -60,8 +60,14 @@
     },
     "repeat": {
       "processes": [
-        "splash", "lwie", "lwie", "splash", "lwie", "splash", "splash", "lwie",
-        "lwie", "splash", "splash", "lwie", "splash", "lwie", "lwie", "splash"
+        "splash", "lwie", "splash-all",
+        "splash-all", "lwie", "splash",
+        "lwie", "splash-all", "splash",
+        "splash", "splash-all", "lwie",
+        "lwie", "splash", "splash-all",
+        "splash-all", "splash", "lwie",
+        "splash", "lwie", "splash-all",
+        "splash-all", "lwie", "splash"
       ],
       "cells": ["E:edit", "EG:edit", "E:edit-long", "EG:edit-long", "E:edit-prose", "EG:edit-prose"],
       "rounds": 2,

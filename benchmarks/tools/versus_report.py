@@ -128,7 +128,7 @@ def place(process):
     A plan alternates the engines, so that the processes with one number run one after the other.
     A process of another session has no place.
     """
-    found = re.fullmatch(r"(.+)-(?:lwie-uses|lwie-default|lwie|splash)(-\d+)(?:~\d+)?", process)
+    found = re.fullmatch(r"(.+)-(?:lwie-uses|lwie-default|lwie|splash-all|splash)(-\d+)(?:~\d+)?", process)
     return found and found[1] + found[2]
 
 
@@ -432,7 +432,7 @@ STARTS = {  # The field, its heading, its digits, and whether more (1) or less (
 
 
 def arm_of(process):
-    found = re.search(r"-(lwie-uses|lwie-default|lwie|splash)-\d+(?:~\d+)?$", process)
+    found = re.search(r"-(lwie-uses|lwie-default|lwie|splash-all|splash)-\d+(?:~\d+)?$", process)
     return found and found[1]
 
 
@@ -475,12 +475,15 @@ EDITS = ("edit", "edit-long", "edit-prose")
 def repeats(rows):
     """Both engines on the requests to write a text again with a change, by (series, prompt)."""
     own = [row for row in rows if length_of(row) == "repeat"]
-    cells = {}
+    cells, wide = {}, {}  # Against Splash as launched, and against Splash with `--verify-rows all`
     for key in ((series, prompt) for series in ("E", "EG") for prompt in EDITS):
-        if cell := [row for row in own if (row["series"], row["prompt"]) == key]:
-            cells[key] = {metric: compare(cell, metric) for metric in METRICS}
+        cell = [row for row in own if (row["series"], row["prompt"]) == key]
+        if cell:
+            cells[key] = {metric: compare([row for row in cell if arm_of(row["process"]) != "splash-all"], metric) for metric in METRICS}
+        if any(arm_of(row["process"]) == "splash-all" for row in cell):
+            wide[key] = {metric: compare([row for row in cell if arm_of(row["process"]) != "splash"], metric) for metric in METRICS}
     kept = [row["copied"] for row in own if row["copied"] is not None]
-    return {"cells": cells, "lengths": {key: [statistics.median(row["tokens"] for row in own if (row["series"], row["prompt"]) == key and row["engine"] == engine) if cell["tok_s"][engine]["visits"] else None for engine in NAMES] for key, cell in cells.items()},
+    return {"cells": cells, "wide": wide, "lengths": {key: [statistics.median(row["tokens"] for row in own if (row["series"], row["prompt"]) == key and arm_of(row["process"]) == engine) if cell["tok_s"][engine]["visits"] else None for engine in NAMES] for key, cell in cells.items()},
             "copied": statistics.median(kept) if kept else None, "reasoned": sum(row["reasoning"] for row in own)}
 
 
@@ -628,13 +631,22 @@ def repeat_part(found):
     own = found["repeat"]
     text = ["Three requests give a text and ask for it again with a small change: a file of code (`edit`), a longer one (`edit-long`) and prose (`edit-prose`). Reasoning is off. "
             "E has the sampling of the launch and EG temperature 0. An engine can guess the next tokens from the text of the request here, at almost no cost. "
-            "Splash does so in every such request of its launch, and has no setting that does more. "
+            "Splash does so in every such request, and no option turns it off. How many copied tokens it checks follows from the rows of a cycle, so it also runs with `--verify-rows all`, which always takes the most. Its launch leaves that at `auto`. "
             "**These figures stand apart.** They hold for replies that repeat their request and for no others. They are in no other table, and the acceptance does not use them.", ""]
     if not own["cells"]:
         return [*text, "Not measured."]
     cells = list(own["cells"].items())
     for metric in ("tok_s", "tokens_per_cycle", "ms_per_cycle", "request_s"):
         text += [f"**{METRICS[metric][0]}**", "", *comparison(cells, metric), ""]
+    if own["wide"]:
+        for metric in ("tok_s", "request_s"):
+            text += [f"**{METRICS[metric][0]}, against Splash with `--verify-rows all`**", "", *comparison(list(own["wide"].items()), metric), ""]
+        best = []
+        for key, cell in cells:
+            sides = [found["repeat"][name].get(key, {}).get("tok_s", {}).get("splash", {}).get("median") for name in ("cells", "wide")]
+            if None not in sides:
+                best.append(f"{key[0]} `{key[1]}` {'the launch' if sides[0] >= sides[1] else '`all`'}")
+        text += [f"Splash's higher median comes from: {', '.join(best)}. Compare LWIE with that one.", ""] if best else []
     lengths = [f"{series} `{prompt}` {number(ours, 0)} and {number(theirs, 0)}" for (series, prompt), (ours, theirs) in own["lengths"].items()]
     text += [f"Median tokens of a reply, LWIE and Splash: {', '.join(lengths)}. A reply ends where the text does, so a request's time depends on its length too."]
     text += ["", "LWIE did not report copied tokens, so this may be LWIE without copied guesses." if own["copied"] is None else f"LWIE kept {number(own['copied'], 0)} copied tokens in the median reply."]

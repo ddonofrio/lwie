@@ -350,7 +350,8 @@ class Checks(unittest.TestCase):
             self.assertTrue(all(len(set(order[place:place + 2])) == 2 for place in range(0, len(order), 2)))
         edits = json.loads((FOLDER / "edits.json").read_text())
         repeat = PLAN["stages"]["repeat"]
-        self.assertEqual(repeat["processes"], PLAN["stages"]["main"]["processes"])
+        trios = [repeat["processes"][place:place + 3] for place in range(0, 24, 3)]
+        self.assertTrue(all(set(trio) == {"splash", "splash-all", "lwie"} for trio in trios))
         self.assertEqual({cell.split(":")[1] for cell in repeat["cells"]}, set(edits))
         self.assertEqual(set(edits), set(versus_report.EDITS))
         shipped = PLAN["stages"]["shipped"]
@@ -361,6 +362,22 @@ class Checks(unittest.TestCase):
             self.assertTrue(all(len(set(block[place:place + 2])) == 2 for place in range(0, len(block), 2)))
         places = [sum(place for place, engine in enumerate(PLAN["stages"]["main"]["processes"]) if engine == own) for own in ("splash", "lwie")]
         self.assertEqual(*places)
+
+
+class Trial(unittest.TestCase):
+    def test_the_trial_tries_every_stage_and_load_of_the_plan(self):
+        trial = json.loads((FOLDER / "trial.json").read_text())
+        self.assertEqual(set(trial["stages"]), set(PLAN["stages"]))
+        arms = lambda plan: {arm for stage in plan["stages"].values() for arm in stage["processes"]}  # noqa: E731
+        self.assertEqual(arms(trial), arms(PLAN))
+        self.assertEqual({key: trial[key] for key in trial if key != "stages"}, {key: PLAN[key] for key in trial if key != "stages"})
+        with tempfile.TemporaryDirectory() as name:
+            prompts = {cell.split(":")[1]: "x" for stage in trial["stages"].values() for cell in stage["cells"]}
+            out = Path(name) / "run"
+            self.assertEqual(stub_engines.run(out, trial | {"tokens": 16, "free_disk_gib": 0}, prompts, {"splash": 4000, "lwie": 1000}), 0)
+            rows, own = versus_report.read(out)
+            text = versus_report.write(versus_report.reduce(rows, own, trial, None, BETS), "T")  # One process of an arm decides nothing, and stops no table
+            self.assertIn("**The acceptance is not decided.**", text)
 
 
 class Runs(unittest.TestCase):
@@ -446,7 +463,7 @@ class Runs(unittest.TestCase):
         self.assertIn("| Figure | With the file less without |", text)
 
     def test_requests_that_repeat_their_text_stay_apart(self):
-        stage = {"processes": ["splash", "lwie", "lwie", "splash"], "cells": ["E:edit", "EG:edit"], "rounds": 2, "rotate": True}
+        stage = {"processes": ["splash", "lwie", "splash-all", "splash-all", "lwie", "splash"], "cells": ["E:edit", "EG:edit"], "rounds": 2, "rotate": True}
         plan = SMALL | {"stages": {"main": SMALL["stages"]["main"], "repeat": stage}}
         rates = {"splash": 4000, "lwie": 1000}
         self.assertEqual(stub_engines.run(self.out, plan, PROMPTS, rates), 2)  # Before any engine starts
@@ -459,7 +476,10 @@ class Runs(unittest.TestCase):
         rows, processes = versus_report.read(self.out)
         found = versus_report.reduce(rows, processes, plan, None, BETS)
         self.assertEqual({key[1] for key in found["main"]}, {"code"})
-        self.assertEqual(found["repeat"]["cells"]["EG", "edit"]["tok_s"]["lwie"]["visits"], 4)
+        for name in ("cells", "wide"):  # The two settings of Splash are never pooled
+            self.assertEqual([found["repeat"][name]["EG", "edit"]["tok_s"][engine]["visits"] for engine in ("lwie", "splash")], [4, 4])
+        rows = {row["process"]: row["started"]["status"]["verify_rows"] for row in self.rows("processes.jsonl") if row["event"] == "end" and row["engine"] == "splash"}
+        self.assertEqual({name for name, value in rows.items() if value == "all"}, {"repeat-splash-all-1", "repeat-splash-all-2"})
         text = versus_report.write(found, "T")
         self.assertIn("LWIE kept 4 copied tokens in the median reply.", text)
         before, _, after = text.partition("## Replies that repeat the request")
@@ -469,10 +489,10 @@ class Runs(unittest.TestCase):
     def test_the_default_load_has_no_setting_and_stays_out_of_the_comparison(self):
         stage = {"processes": ["lwie", "lwie-default", "lwie-default", "lwie"], "cells": ["S:code", "S:code-32k"], "rounds": 1, "rotate": False}
         plan = self.STARTS | {"stages": {"main": SMALL["stages"]["main"], "shipped": stage}}
-        self.assertEqual(stub_engines.run(self.out, plan, PROMPTS, {"splash": 4000, "lwie": 1000}), 0)
+        self.assertEqual(stub_engines.run(self.out, plan, PROMPTS, {"splash": 4000, "lwie": 1000}, chosen=("prefix_snapshots=0", "draft=/draft")), 0)
         loads = {row["process"]: row["started"]["status"]["model"]["device"]["settings"] for row in self.rows("processes.jsonl") if row["event"] == "end" and row["stage"] == "shipped"}
-        self.assertEqual(loads["shipped-lwie-default-1"], {})
-        self.assertEqual(loads["shipped-lwie-1"], {"prefix_snapshots": 0, "expert_uses": "off"})
+        self.assertEqual(loads["shipped-lwie-default-1"], {"draft": "/draft"})
+        self.assertEqual(loads["shipped-lwie-1"], {"prefix_snapshots": 0, "expert_uses": "off", "draft": "/draft"})
         files = [versus.uses_in(row["started"]["status"]) for row in self.rows("processes.jsonl") if row["event"] == "end" and "default" in row["process"]]
         self.assertEqual((len(set(files)), None in files), (2, False))  # Each process keeps its own, which no other fills
         own = [row for row in self.rows("visits.jsonl") if row["stage"] == "shipped"]
@@ -534,6 +554,10 @@ class Runs(unittest.TestCase):
         file.write_text("changed")
         with self.assertRaises(versus.Refused):
             versus.frozen(file, {"uses_texts": known})
+
+    def test_a_load_without_the_draft_stops_the_run(self):
+        self.assertEqual(stub_engines.run(self.out, SMALL, PROMPTS, {"splash": 4000, "lwie": 1000}, STUB_NO_DRAFT="1"), 2)
+        self.assertIn("without its draft model: no folder dflash2", self.rows("processes.jsonl")[-1]["reason"])
 
     def test_a_smaller_store_of_splash_stops_the_run(self):
         self.assertEqual(stub_engines.run(self.out, SMALL, PROMPTS, {"splash": 4000, "lwie": 1000}, STUB_SLOTS="5637"), 2)
