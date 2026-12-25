@@ -23,7 +23,7 @@ use crate::ngram::store::{Window, TOKEN_BYTES};
 use crate::prompt::experts::{Operands as ExpertOperands, PromptExperts, Stage};
 use crate::prompt::attention::{self as prompt_attention, ring, Attention, Ends, Memory};
 use crate::prompt::product::{Form, Operand, Products, Staged, Stored};
-use crate::prompt::{self, chunks, Forms, Options, Part, ATTENTION_BATCH, ROOM};
+use crate::prompt::{self, chunks, Forms, Options, Part, ATTENTION_BATCH};
 use crate::qwen4::{EXPERTS, EXPERT_WIDTH, MIX_RANK, NGRAM_BLOCK, STREAMS};
 use crate::recurrent::{self, Recurrent};
 use crate::routing::store::{Load, Use};
@@ -83,6 +83,8 @@ pub struct Prompt {
     pub stages: Vec<(&'static str, Duration, usize)>,
     /// The time before the pass, for the room and the memory, and after it.
     pub before: Duration,
+    /// Then the time until the threads start, for the working memory.
+    pub made: Duration,
     pub after: Duration,
     /// Rows whose experts are not those of sums in f64, and the rows that
     /// `Options::checks` compared.
@@ -154,7 +156,7 @@ impl MixProducts {
     }
 
     fn kernel(device: &Device, format: Format, form: Staged, half: [(&'static str, i64); 2]) -> io::Result<Pipeline> {
-        Self::library(device, format, form, half)?.pipeline("lwie_prompt_product", form.simds * 32)
+        Self::library(device, format, form, half)?.pipeline("lwie_prompt_product", form.simds * form.parts * 32)
     }
 
     fn new<'a>(device: &Device, form: Staged, mixes: impl IntoIterator<Item = &'a MixWeights>) -> io::Result<Self> {
@@ -166,7 +168,7 @@ impl MixProducts {
             }
             for exact in [false, true] {
                 if let Entry::Vacant(place) = up.entry((second, exact)) {
-                    place.insert(Self::kernel(device, second, form, second_half(exact))?);
+                    place.insert(Self::kernel(device, second, Staged { parts: 1, ..form }, second_half(exact))?);
                 }
             }
         }
@@ -752,7 +754,7 @@ impl Work {
         // SAFETY: nothing else has the new memory.
         unsafe { ngram_slots.write(0, &slots) };
 
-        let rooms = (0..options.rooms).map(|_| device.buffer(ROOM * STAGE_BYTES)).collect::<io::Result<Vec<_>>>()?;
+        let rooms = (0..options.rooms).map(|_| device.buffer(options.room * STAGE_BYTES)).collect::<io::Result<Vec<_>>>()?;
         memory += chunk_memory + rooms.iter().map(Buffer::length).sum::<usize>();
         Ok(Self { rows, host, chunks, whole, scratch, ngram_values, ngram_factors, ngram_slots, rooms, memory })
     }
@@ -777,7 +779,7 @@ impl Work {
             + 2 * OUTPUT_WIDTH * ROUNDED) + ATTENTION_BATCH;
         let ngram = (REACH + rows) * (ROW + FACTORS) * FLOAT + rows * 16;
         SETS * count * host + count * chunk + shared + recurrent.max(experts).max(attention).max(router) + ngram
-            + options.rooms * ROOM * STAGE_BYTES
+            + options.rooms * options.room * STAGE_BYTES
     }
 }
 
@@ -933,6 +935,7 @@ impl Engine {
         see: Option<(usize, &mut See<'_>)>,
     ) -> io::Result<(Prompt, Vec<Vec<u16>>)> {
         let end = session.tokens as usize + tokens.len();
+        let begun = Instant::now();
         let work = Work::new(&self.device, options, rows, count)?;
         // SAFETY: no command of this session is running, and the work is new.
         unsafe {
@@ -968,7 +971,7 @@ impl Engine {
         };
 
         let views = [&kept, &tail].into_iter().flatten().map(View::length).sum::<usize>();
-        let mut read = Prompt { memory: work.memory + views, ..Prompt::default() };
+        let mut read = Prompt { memory: work.memory + views, made: begun.elapsed(), ..Prompt::default() };
         let (outcome, prepared, loaded) = std::thread::scope(|scope| {
             let (freed, free) = channel();
             let (prepare, preparations) = channel();
@@ -980,7 +983,7 @@ impl Engine {
             let preparing = scope.spawn(move || prepare_groups(fetch, tokens, start, groups, host, options.width, &free, prepare));
             let files = &files;
             let load = |keys: &[u32], room: &Buffer| {
-                // SAFETY: the room has `ROOM` places, starts on a page, and no command reads it now.
+                // SAFETY: the room has `Options::room` places, starts on a page, and no command reads it now.
                 unsafe { files.read(keys, room.whole().bytes_mut().as_mut_ptr()) }.map(drop)
             };
             let loading = scope.spawn(move || load_experts(load, rooms, &jobs, &used, arrive));
@@ -1398,7 +1401,7 @@ impl Pass<'_> {
         let absent: Vec<_> = (0..EXPERTS as u32)
             .filter(|&expert| used.is_none_or(|used| used[expert as usize]) && store.slot_of(first + expert).is_none())
             .map(|expert| first + expert).collect();
-        absent.chunks(ROOM).map(<[u32]>::to_vec).collect()
+        absent.chunks(self.options.room).map(<[u32]>::to_vec).collect()
     }
 
     fn ask(&self, block: usize, used: Option<&[bool; EXPERTS as usize]>, jobs: &Sender<Job>) {
@@ -1887,9 +1890,9 @@ mod tests {
     fn every_source_compiles() {
         let device = Device::open().unwrap();
         device.library(prompt::ROWS_SOURCE, &[]).unwrap();
-        for form in [Staged::BEST, Staged { gather: true, ..Staged::new(32) }] {
+        for form in [Staged::BEST, Staged { gather: true, ..Staged::new(32) }, Staged { parts: 4, ..Staged::BEST }] {
             for (format, half) in [(Format::Q8_0, FIRST_HALF), (Format::Q6_K, second_half(false)), (Format::Q6_K, second_half(true))] {
-                MixProducts::library(&device, format, form, half).unwrap();
+                MixProducts::library(&device, format, Staged { parts: if half == FIRST_HALF { form.parts } else { 1 }, ..form }, half).unwrap();
             }
         }
         for layout in [4, 0] {
