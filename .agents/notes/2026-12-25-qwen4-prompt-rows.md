@@ -11,7 +11,7 @@ A text that was not read before has its n-gram rows on the SSD, and block 1 need
 
 ## Validation
 
-The device tests and the times are from the Mac mini at 5b200225, where the three options were still off.
+The times are from the Mac mini at 5b200225, where the three options were still off. At ef2ac2d8, with them on, the device tests pass and the default is level with cached rows up to 8,000 tokens.
 
 ## Open work
 

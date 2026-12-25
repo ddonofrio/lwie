@@ -56,11 +56,21 @@ Mac mini, M5 Pro, 2026-12-25, 20:35 to 20:44 in Madrid, at 5b200225. One process
 
 **Rows cached**, `rows-lead-3` against `best`, two visits each: 443.5 against 413.1 ms at 1,000 tokens, 1,491.8 against 1,498.8 at 4,000, 3,025.6 against 3,005.6 at 8,000. The visits of `best` at 8,000 tokens are 15 ms apart and those of the arm 63.
 
+**The default with cached rows**, at ef2ac2d8, 22:26 to 22:28, three visits. `rows-late` has none of the three forms. The footprint is 19.04 GB at most.
+
+| Tokens | `rows-late` | Default | Visits of `rows-late` | Visits of the default |
+| ---: | ---: | ---: | --- | --- |
+| 1,000 | 407.5 | 409.5 | 406.8, 408.0, 407.8 | 406.9, 412.4, 409.2 |
+| 4,000 | 1,550.8 | 1,551.1 | 1,529.0, 1,549.7, 1,573.6 | 1,531.2, 1,557.4, 1,564.7 |
+| 8,000 | 3,193.8 | 3,196.7 | 3,202.0, 3,197.6, 3,181.8 | 3,212.9, 3,189.8, 3,187.4 |
+| 32,000 | 12,450.1 | 12,477.1 | 12,584.9, 12,469.8, 12,295.5 | 12,654.1, 12,431.1, 12,346.1 |
+
 **Reading of it**
 
 - The prediction was too low. The rows cost 69 ms at 1,000 tokens, 201 at 4,000 and 169 at 8,000.
 - Two halves of one chunk lose at 1,000 tokens in every arm, and with cached rows too. So a prompt of one chunk stays whole.
 - The other two forms win at every length. From two chunks on, the lead adds to them.
+- With cached rows the default is level up to 8,000 tokens. At 32,000 its mean is 27 ms higher, with visits up to 308 ms apart, so no difference is shown.
 - `rows_first`, 96 readers and a lead of 3 became the default. A lead of 4 is 17 to 22 ms ahead of 3 with 48 readers. It was not timed with 96.
 
 **Costs**
@@ -75,8 +85,9 @@ Mac mini, M5 Pro, 2026-12-25, 20:35 to 20:44 in Madrid, at 5b200225. One process
 
 ## Evidence
 
-- `the_order_of_the_first_group_changes_no_bit` and the tests of the n-gram store pass on the Mac mini at 5b200225: groups of one, two and three chunks, with `lead` from 0 to every block, at the start of a session and after 20 tokens
-- Raw output: `~/lwie-router-results/rows` on the Mac mini
+- `the_order_of_the_first_group_changes_no_bit` and the tests of the n-gram store pass on the Mac mini at 5b200225, and at ef2ac2d8 with the three forms on by default: groups of one, two and three chunks, with `lead` from 0 to every block, at the start of a session and after 20 tokens
+- At ef2ac2d8 the 39 device tests of the library, `prompt`, `ngram` and `long` pass there too
+- Raw output: `~/lwie-router-results/rows` and `rows-203` on the Mac mini
 - The first records are in `~/lwie-prompt-results/turn-2/long.tsv`, `~/lwie-prompt-results/turn-3/joint-99000.tsv`, `~/lwie-router-results/overlap` and `~/lwie-prompt-turn/late` there. One visit each at 99,000 tokens
 
 ## History
