@@ -37,7 +37,11 @@ The scores of that choice grow with the history, and every row of a prompt pays 
   - The first token at 32,000 tokens takes 15.8 s against 22.9 with the first kernels in the same process. At 99,000 it takes 52.4 s, one visit. Splash takes 12.56 s, and 40.82 s at 100,000, so the falsifier still holds.
   - Fidelity by the prompt route passes: 95.34% of first choices and 96.12% of the odds.
   - The products of the recurrent blocks are the largest stage, 3.6 of 16.0 s at 32,000 tokens.
-- **Missing.** Fidelity past 2,051 tokens, the pass beside Splash in one session, the n-gram reads alone, and priming in a cold store.
+- [Beside Splash in one session](../../benchmarks/results/qwen4-prompt/README.md#beside-splash), four pairs on the joined tree `3faf4c52`:
+  - At 100,000 tokens LWIE is slower by 2.6 s (0.1 to 4.8), 45.5 against 42.9.
+  - At 32,000 tokens it takes 13.6 s against 12.5. The interval of the difference holds zero (-0.6 to +2.0), so neither the falsifier nor equal times are shown.
+  - LWIE's processes ran at two levels, 0.75 s apart at 32,000 tokens. The cause is open.
+- **Missing.** Fidelity past 2,051 tokens, main alone beside Splash, the cause of the two levels, the n-gram reads alone, and priming in a cold store.
 
 ## History
 
@@ -45,7 +49,8 @@ The scores of that choice grow with the history, and every row of a prompt pays 
 - 2026-12-25 · The pass agrees with the scalar reference and with plain steps on a small made model, in an emulation of the device on Linux. The faster scores of QWEN4-64 are in.
 - 2026-12-25 · First run on the Mac mini. Fidelity passes, and the time is about twice Splash's.
 - 2026-12-25 · The faster kernels are together and on. The time at 32,000 tokens is 1.25 times Splash's.
+- 2026-12-25 · First run beside Splash in one session. LWIE is 6% slower at 100,000 tokens. At 32,000 its median is 9% behind, and four pairs do not settle it.
 
 ## Next step
 
-Find the 3.2 s that are missing at 32,000 tokens, first in the products of the recurrent blocks ([QWEN4-74](qwen4-74.md)) and in the values of the attention ([QWEN4-75](qwen4-75.md)). Then time the pass beside Splash in one session.
+Find the 2.6 s that are missing at 100,000 tokens. The largest form that waits is `state_rounded` ([QWEN4-76](qwen4-76.md)), about 6% of a prompt, which the maintainer decides. Find what sets the two levels of the processes before the next run, because their distance is as large as the gap. Then repeat the run with more pairs, on main.

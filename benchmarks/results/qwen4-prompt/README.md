@@ -2,9 +2,37 @@
 
 Measured on 25 December 2026 for [issue #91](https://github.com/ddonofrio/lwie/issues/91), on the Mac mini with M5 Pro and 24 GiB. [The prompt pass](../../../modules/apple-m5-pro/qwen4/prompt-pass.md) reads many tokens at once. [QWEN4-43](../../../.agents/investigations/qwen4-43.md) holds the investigation. The numbers come from the engine itself, without a server.
 
-**With the faster kernels a prompt of 32,000 tokens takes 15.8 s, 31% less than in the first version. Splash takes 12.56 s, measured in another session, so it is still faster.** The faster kernels are from issues 169 to 173 and 175. The second part of this report is the first run, at `e14b793d`, before them.
+**Beside Splash in one session, LWIE is slower at 100,000 tokens: 45.5 s against 42.9. At 32,000 it takes 13.6 s against 12.5 and at 4,000 1.76 against 1.60, where four pairs do not settle the difference. Up to 1,024 tokens LWIE's median is about half of Splash's.** The later parts of this report hold the steps on the way, measured without Splash beside them.
+
+## Beside Splash
+
+First token in seconds, through the server of each engine, with the same client. Medians, and the lowest and highest visit in brackets. The prompts are source code, with one visit in each of four processes of each engine, in the order S L L S S L L S.
+
+| Tokens | LWIE | Splash | LWIE less Splash, 95% interval |
+| ---: | ---: | ---: | ---: |
+| 4,000 | 1.757 (1.726 to 1.767) | 1.602 (1.592 to 1.863) | +0.155 (-0.119 to +0.293) |
+| 32,000 | 13.619 (13.242 to 13.996) | 12.487 (12.337 to 14.339) | +1.133 (-0.596 to +2.010) |
+| 100,000 | 45.515 (44.223 to 46.527) | 42.919 (41.843 to 44.331) | **+2.596 (+0.132 to +4.752)** |
+
+- **No difference shown is not the same as equal.** LWIE's medians are 10% and 9% behind at 4,000 and 32,000 tokens. Four pairs cannot tell that from the spread of the processes.
+- **LWIE ran at two levels.** Its first and third processes took 13.99 s for the prompt of 32,000 tokens, and the other two 13.24. The same two were the slower ones at 100,000. Splash's third process was slower as well, 14.34 s against 12.34 to 12.49. The causes are not known.
+- LWIE's peak footprint was 19.24 GB, under the ceiling of 20.03, and Splash's 19.06. Swap did not grow.
+
+Short prompts, in milliseconds, 16 visits each: four texts, two rounds, two processes, in the order S L L S.
+
+| Tokens | LWIE | Splash |
+| ---: | ---: | ---: |
+| 64 | 172 (143 to 220) | 359 (94 to 507) |
+| 256 | 283 (233 to 331) | 584 (535 to 695) |
+| 1,024 | 500 (457 to 539) | 949 (877 to 1,005) |
+
+At 64 tokens Splash's fastest visit, 94 ms, is under every visit of LWIE.
+
+The run is of the joined tree `3faf4c52`: main at 0.37.0-alpha with pull requests that were still open, among them [182](https://github.com/ddonofrio/lwie/pull/182) for the attention of a prompt, and those of the draft, the speculation and the service. **Main alone has not run beside Splash.** Temperature 0, no reuse of prefixes, no file of expert uses. Splash is at `4250b866`, as its launch script loads it, with 6,614 slots in every process. This is not the series that decides [issue #95](https://github.com/ddonofrio/lwie/issues/95).
 
 ## With the faster kernels
+
+The kernels of issues 169 to 173 and 175. With them a prompt of 32,000 tokens took 15.8 s, 31% less than in [the first run](#the-first-run).
 
 First token in milliseconds, two visits, with a text of code of 99,885 tokens cut at each length. The old kernels ran in the same process.
 
@@ -196,7 +224,7 @@ At 4,000 tokens, three visits: 2,689 ms as it is, 3,321 with a decode for 128 ro
 
 ## What is missing
 
-Fidelity past 2,051 tokens, the pass beside Splash in one session, a prompt of 100,000 tokens without the marks, the n-gram reads alone, and priming in a cold store.
+Fidelity past 2,051 tokens, main alone beside Splash with more pairs, the cause of the two levels, a prompt of 100,000 tokens without the marks, the n-gram reads alone, and priming in a cold store.
 
 ## How to repeat
 
