@@ -320,3 +320,35 @@ fn a_read_brings_the_three_spans_of_each_expert() {
         experts.read(&keys[..4], room.pointer()).unwrap();
     }
 }
+
+#[test]
+fn small_reads_go_on_while_somebody_holds_them_and_end_after() {
+    let files = fixture::Files::new(&fixture::model());
+    let directory = gguf::open(&files.first()).unwrap();
+    let experts = ExpertFiles::open(&directory, &qwen4::bind(&directory).unwrap().trunk, Reading::default()).unwrap();
+    let awake = experts.keep_awake(std::time::Duration::from_micros(50)).unwrap();
+    let sleep = |milliseconds| std::thread::sleep(std::time::Duration::from_millis(milliseconds));
+    let wait_for = |reads: u64| {
+        let start = std::time::Instant::now();
+        while awake.reads() < reads {
+            assert!(start.elapsed().as_secs() < 10, "{} reads", awake.reads());
+            sleep(1);
+        }
+    };
+    sleep(30);
+    assert_eq!(awake.reads(), 0, "nobody holds it");
+    let (first, second) = (awake.hold(), awake.hold());
+    wait_for(50);
+    drop(first);
+    wait_for(awake.reads() + 50);
+    drop(second);
+    // They go on for a moment, and then they end.
+    sleep(200);
+    let after = awake.reads();
+    sleep(50);
+    assert_eq!(awake.reads(), after);
+    let _held = awake.hold();
+    wait_for(after + 50);
+    // The thread ends while it is held.
+    drop(awake);
+}

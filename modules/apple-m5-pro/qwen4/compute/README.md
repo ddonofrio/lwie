@@ -17,8 +17,8 @@ See [development](DEVELOPMENT.md) for the checks. This private Rust package hold
 - [The speculation loop](src/speculation.rs) chooses the guesses that a pass checks and tests them. The [note](../speculation.md) states its rules.
 - [The expert store](src/expert_store/mod.rs) keeps the account of the resident experts and reads the missing ones. Its device part needs Apple silicon. [Its guide](../expert-store.md) explains both.
 - [The n-gram rows](src/ngram/store.rs) come from the second file through a cache, and [their history](src/ngram/history.rs) places the rows that the convolution reads. The [n-gram note](../ngram.md) explains both.
-- [The expert step](src/expert_step/device.rs) routes the rows of a block on the device and runs their experts, with [a wait](../expert-store.md#the-expert-step) for those that are not in memory.
 - [The draft's folder and weights](src/draft/mod.rs) read a DFlash2 draft and round its matrices to 4 bits. The [draft note](../draft.md) explains it.
+- [The expert step](src/expert_step/device.rs) routes the rows of a block on the device and runs their experts, with [a wait](../expert-store.md#the-expert-step) for those that are not in memory.
 - [The head bounds](src/head.rs) are an offline study of [the output head](../head.md): which rows can be among the 20 best tokens.
 - [The sampler](src/output/sampler.rs) draws a token from the best scores of a row, and [the scalar selection](src/output.rs) finds them in the scores of the whole vocabulary.
 
@@ -43,15 +43,15 @@ The plan is a pure function of the ceiling, the reserve for an image model, the 
 | Part | Bytes | Source |
 | --- | ---: | --- |
 | Dense weights, in the formats of the file | 2,463,085,056 | The shapes that the binder checks, plus less than 1 MB of alignment |
-| Draft | 406,208,512 | What Splash plans for its own. A load of the module takes the size of the folder it finds instead, 439,367,424 bytes for five layers, or none |
-| Recurrent state, histories, captured rows and the rows between dispatches | 124,567,328 | [The engine](src/engine/mod.rs), compared with its buffers by a test |
+| Draft | 406,208,512 | What Splash plans for its own. A load of the module takes the size of the folder it finds instead, 428,914,432 bytes for five layers, or none |
+| Recurrent state, histories, captured rows and the rows between dispatches | 125,091,616 | [The engine](src/engine/mod.rs), compared with its buffers by a test |
 | N-gram row cache | 33,554,432 | The smallest size that found as many rows as Splash's 208,683,008 bytes on replies, in [QWEN4-37](../../../../.agents/investigations/qwen4-37.md) |
 | Scores and selection keys of the output head, for 16 rows | 16,389,120 | The buffers of the head in [issue #86](https://github.com/ddonofrio/lwie/issues/86) |
 | Scores and lists of the blocks that attention chooses in a long context | 8,455,168 | The buffers of [issue #92](https://github.com/ddonofrio/lwie/issues/92) |
-| Host process, pipelines, command memory, tokenizer, and experts and rows on their way from the SSD | 500,000,000 | The base alone takes 64 MB in [QWEN4-30](../../../../.agents/investigations/qwen4-30.md). The rest stays free until a larger store holds |
+| Host process, pipelines, command memory, tokenizer, and experts and rows on their way from the SSD | 100,000,000 | [QWEN4-30](../../../../.agents/investigations/qwen4-30.md) measured 86 MB with the engine's store and its staging memory. The tokenizer adds 11 MB. The pipelines of the other stages are not measured yet |
 | Room of the image model, left empty | 901,939,200 | [The decision](https://github.com/ddonofrio/lwie/issues/78) |
 
-Under the ceiling of 20,030,000,000 bytes this leaves room for 9,141 expert slots at an empty context and 8,291 at 131,072 tokens. The store stops at 8,866 slots, the most that held on the Mac mini with swap level. The store never has fewer than 256 slots, the experts of one block, because a prompt goes through all of them.
+Under the ceiling of 20,030,000,000 bytes this leaves room for 9,375 expert slots at an empty context and 8,526 at 131,072 tokens. Stores with the same bytes held on the Mac mini for ten minutes with swap level. The store has to be filled by the device: when the processor wrote it, the system compressed what the device had not used yet, and swap grew. The store never has fewer than 256 slots, the experts of one block, because a prompt goes through all of them.
 
 ## Two files
 
