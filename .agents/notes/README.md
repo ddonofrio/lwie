@@ -150,3 +150,4 @@ Add the note and its index entry with the change. Preserve previous decisions an
 - [Leave expert rows of 8 bits out of the Qwen4 prompt](2026-12-25-qwen4-expert-codes.md)
 - [Take the early router of the Qwen4 experts out](2026-12-25-qwen4-early-router.md)
 - [Read the recurrent state of a Qwen4 prompt in BF16](2026-12-25-qwen4-prompt-state.md)
+- [Read Qwen4 prompts of up to 384 tokens with their own sizes](2026-12-25-qwen4-short-prompts.md)
