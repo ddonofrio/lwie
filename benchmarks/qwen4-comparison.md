@@ -86,13 +86,13 @@ PYTHONPATH=benchmarks python3 -B -m tools.splash prompts prompts.json --keep BAS
   --source modules/apple-m5-pro/qwen3.5/compute/src
 ```
 
-Stop every other engine and leave the machine idle. `DRAFT` is the folder of incoai's DFlash2. Without it LWIE looks for `dflash2` beside the model, and loads without a draft if there is none, so the runner stops then. `SPLASH` is the folder of `serve.sh`, `OUT` a new folder outside the repository, and `prompts.json` the prompts with the four lengths.
+Stop every other engine and leave the machine idle. `DRAFT` is the folder of incoai's DFlash2. Without it LWIE looks for `dflash2` beside the model, and loads without a draft if there is none, so the runner stops then. `PROFILES` is a folder that holds `profiles/qwen4-35b-a3b.json` and nothing else, because a second profile for a model makes the SDK refuse it. `SPLASH` is the folder of `serve.sh`, `OUT` a new folder outside the repository, and `prompts.json` the prompts with the four lengths.
 
 ```sh
 ./scripts/build
 cargo build --release --locked -p lwie-module-qwen4
 PYTHONPATH=benchmarks python3 -B -m tools.versus run $OUT --plan benchmarks/results/qwen4-m5-pro/plan.json --prompts prompts.json benchmarks/results/qwen4-m5-pro/edits.json \
-  --splash $SPLASH --lwied target/release/lwied --module target/release/liblwie_module_qwen4.dylib --profiles profiles --model MODEL-00001-of-00002.gguf \
+  --splash $SPLASH --lwied target/release/lwied --module target/release/liblwie_module_qwen4.dylib --profiles PROFILES --model MODEL-00001-of-00002.gguf \
   --set prefix_snapshots=0 --set draft=DRAFT --uses expert-uses
 ```
 
