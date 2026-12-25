@@ -16,6 +16,7 @@ mod device;
 pub mod conversation;
 mod lookup;
 mod pace;
+mod passes;
 mod record;
 mod tree;
 
@@ -26,6 +27,7 @@ pub use cycle::{Engine, Generation, Guesses, Reply};
 pub use device::{read_prompt, DFlash, Guesser, Joined, Later, Nothing, Spent};
 pub use lookup::{Lookup, Match, LONGEST, SHORTEST};
 pub use pace::{Costs, Pace, SIZES};
+pub use passes::{Pass, Recorded};
 pub use record::{Cycle, Doing, Recorder, Span};
 pub use tree::{accept, Child, Kept, Lattice, Node, Shape, Start, Tree};
 

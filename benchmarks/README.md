@@ -94,6 +94,10 @@ Both adapters use pretokenized input, a greedy sampler, the named model profile,
 
 [The protocol](qwen4-fidelity.md) defines when LWIE agrees with Splash at 98%, how to capture the reference and how another engine writes a comparable dump. [fidelity.py](fidelity.py) prepares the texts, runs the capture and compares. [reference_check.py](reference_check.py) runs the [scalar reference](../modules/apple-m5-pro/qwen4/compute/REFERENCE.md) on the same texts and scores it, with the [first result](results/qwen4-reference/README.md).
 
+## Compare Qwen4 with Splash in one session
+
+[The protocol](qwen4-comparison.md) alternates both engines, checks the conditions first and writes the report with its acceptance. [versus.py](tools/versus.py) runs it. No engine has run under it yet.
+
 ## Draft models on Qwen4
 
 [The protocol](qwen4-drafts.md) compares the guesses of two drafts on the same recorded text. [dflash.py](dflash.py) computes the DFlash2 draft and [drafts.py](drafts.py) counts what each pass keeps. [compare_drafts.py](compare_drafts.py) compares two records of one draft, such as LWIE's kernels against dflash.py.

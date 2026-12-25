@@ -58,6 +58,9 @@ impl Module for Fixture {
         }
         let mut result = json!({"finish_reason":reason,"prompt_tokens":ids.len().max(1),"cached_tokens":ids.len() / 2,
             "completion_tokens":count});
+        if req["details"] == true {
+            result["seed"] = json!(7);
+        }
         // With tools, report one call per declared tool, as a module that
         // parsed its own output would. A query of "broken" returns an
         // incomplete call as text instead.
