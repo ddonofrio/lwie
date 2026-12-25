@@ -195,7 +195,7 @@ impl<G: Guesser> speculation::Engine for Watched<'_, G> {
 
     fn finish(&mut self) -> io::Result<u64> {
         let missing = self.joined.finish()?;
-        let (engine, session) = self.joined.parts();
+        let (engine, session) = self.joined.parts()?;
         self.pass.iter_mut().enumerate().for_each(|(row, rows)| rows.read(engine, session, row, row));
         Ok(missing)
     }

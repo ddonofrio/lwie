@@ -330,6 +330,11 @@ impl<G: Guesser> Joined<'_, G> {
         words.map(|_| true)
     }
 
+    /// Waits for the end of the commands that have given their results.
+    pub(super) fn collect(&mut self) -> io::Result<()> {
+        self.handoff.as_mut().map_or(Ok(()), |handoff| handoff.passes.collect())
+    }
+
     /// Gives the draft the last kept rows of a reply, once no earlier run is left.
     pub(super) fn read_kept(&mut self, kept: &[usize]) -> io::Result<()> {
         self.handoff.as_mut().expect(THERE).passes.collect()?;
