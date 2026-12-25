@@ -10,7 +10,7 @@ use lwie_qwen4_metal::engine::{Engine, Form, Session, Settings};
 use lwie_qwen4_metal::expert_step::{Mechanism, Options};
 use lwie_qwen4_metal::expert_store::CHUNK;
 use lwie_qwen4_metal::memory::{extent_bytes, Limits, Parts, Plan, EXPERT_BYTES};
-use lwie_qwen4_metal::metal::{Device, HARDWARE};
+use lwie_qwen4_metal::metal::Device;
 use lwie_qwen4_metal::reference::{KeyValues, Stage};
 use lwie_qwen4_metal::routing::USED;
 use small::{engine, Small, BLOCKS, SLOTS};
@@ -72,11 +72,12 @@ fn a_long_text_chooses_its_blocks_and_takes_memory_from_the_experts() {
         // changes the last bits, and a rounding after them makes that larger.
         a_tree_gives_what_its_path_gives(&mut exact, &text, before, 2, LIMIT);
     }
+    // In the matrix units a short attention has more dispatches than one over a choice,
+    // so the count holds for one form of both.
+    a_choice_adds_four_dispatches_and_one_wait(&mut exact, &text);
     drop(exact);
 
     let mut engine = engine(&device, &small, Settings::default());
-    a_choice_adds_its_dispatches_and_waits(&mut engine, &text, device.name() == HARDWARE);
-
     let mut session = engine.session().unwrap();
     let expected = read(&mut engine, &mut session, &text);
     drop(session);
@@ -141,7 +142,7 @@ fn a_tree_gives_what_its_path_gives(engine: &mut Engine, text: &[u32], before: u
     assert!(report.passed(), "{report}");
 }
 
-fn a_choice_adds_its_dispatches_and_waits(engine: &mut Engine, text: &[u32], units: bool) {
+fn a_choice_adds_four_dispatches_and_one_wait(engine: &mut Engine, text: &[u32]) {
     engine.form = Form::default();
     let mut session = engine.session().unwrap();
     read(engine, &mut session, &text[..2050]);
@@ -151,11 +152,9 @@ fn a_choice_adds_its_dispatches_and_waits(engine: &mut Engine, text: &[u32], uni
         times.iter().fold((0, 0), |sums, one| (sums.0 + one.dispatches, sums.1 + one.barriers))
     });
     if engine.experts().mechanism() == Mechanism::Spin {
-        // The queries of the scores, two dispatches of scores, because the step ends a
-        // block, and the selection. In the matrix units the attention to every token
-        // takes a second dispatch and a wait of its own, and that to one row's blocks not.
-        let expected = if units { (3, 0) } else { (4, 1) };
-        assert_eq!((long.0 - short.0, long.1 - short.1), expected);
+        // The product of the index queries, the scores of the stored blocks and of the
+        // one that this step completes, and the selection.
+        assert_eq!((long.0 - short.0, long.1 - short.1), (4, 1));
     }
 }
 
@@ -258,12 +257,25 @@ fn a_long_text_gives_the_choices_and_the_rows_of_the_reference() {
     }
     let share = |count: usize| count as f64 / left as f64;
     println!("The reference leaves out {left} blocks, the engine {:.4} of them, the latest 512 {:.4}", share(same), share(latest));
-    let mut report = Report::default();
-    for (block, (expected, found)) in expected.routed.iter().zip(&routed).enumerate() {
-        report.compare_rounded(format!("scores of the experts in block {block}"), LIMIT, expected, found);
-    }
-    report.compare_rounded("rows of the head", LIMIT, &expected.hidden, &found);
+    let compare = |routed: &[Vec<f32>], hidden: &[f32]| {
+        let mut report = Report::default();
+        for (block, (expected, found)) in expected.routed.iter().zip(routed).enumerate() {
+            report.compare_tokens(format!("scores of the experts in block {block}"), LIMIT, EXPERTS, expected, found);
+        }
+        report.compare_tokens("rows of the head", LIMIT, WIDTH, &expected.hidden, hidden);
+        report
+    };
+    let report = compare(&routed, &found);
     println!("{report}");
     assert!(left > 0 && share(same) > SAME && share(latest) < SAME);
     assert!(report.passed(), "{report}");
+
+    // One token with the values of the token before it does not pass.
+    let row = text.len() - 1;
+    let mut other = routed.clone();
+    other[BLOCKS - 1].copy_within((row - 1) * EXPERTS..row * EXPERTS, row * EXPERTS);
+    assert!(!compare(&other, &found).passed());
+    let mut other = found.clone();
+    other.copy_within((row - 1) * WIDTH..row * WIDTH, row * WIDTH);
+    assert!(!compare(&routed, &other).passed());
 }
