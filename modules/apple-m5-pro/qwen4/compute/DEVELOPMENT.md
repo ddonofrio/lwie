@@ -66,7 +66,7 @@ It prints the root mean square and the largest error of each output, both over t
 
 The dense products have four checks. `dense` runs the choices of the module, `dense-registers` and `dense-matrix` one unit for all of them, and `dense-unprepared`, which reads matrices in the order of the file, has to fail. Each compares passes of 1, 2, 3, 4, 8, 11 and 16 rows and prints the worst block of each matrix.
 
-The mixes have six in the same way: `mixes`, `mixes-registers`, `mixes-matrix`, `mixes-once`, which computes the scales of the streams once, `mixes-given`, which computes them with the add in a dispatch before, and `mixes-unnormed`, whose kernels expect normed streams and which has to fail. Each covers both mixes of every block, the output mix, the stream weights, and a product that adds into the streams with those weights.
+The mixes have seven in the same way: `mixes`, `mixes-registers`, `mixes-matrix`, `mixes-once`, which computes the scales of the streams once, `mixes-given`, which computes them with the add in a dispatch before, `mixes-before`, where that dispatch leaves normed streams, and `mixes-unnormed`, whose kernels expect normed streams and which has to fail. Each covers both mixes of every block, the output mix, the stream weights, and a product that adds into the streams with those weights.
 
 The expert step has three checks: `expert-step` with the kernels that wait, `expert-guesses` with the guesses for reading ahead as well, and `expert-host-step`. All use a store of few slots, so that most passes miss experts. They list every row whose experts differ, with both scores, and fail if those do not tie.
 
@@ -141,9 +141,10 @@ cargo run --release --locked --example dense_time -- MODEL-00001-of-00002.gguf h
 cargo run --release --locked --example block_chain -- MODEL-00001-of-00002.gguf mixes > mixes.tsv
 cargo run --release --locked --example block_chain -- MODEL-00001-of-00002.gguf rows > rows.tsv
 cargo run --release --locked --example block_chain -- MODEL-00001-of-00002.gguf chain > chain.tsv
+cargo run --release --locked --example block_chain -- MODEL-00001-of-00002.gguf place > place.tsv
 ```
 
-`mixes` runs the choices for each half of a mix over the 80 mixes of the blocks. `rows` runs the whole mixes at 1, 2, 4, 8 and 16 rows and prints the rise over one row, with the scales computed by every group (`each`) or once (`once`, and `shared` with the choices of `each`). `chain` runs the dense part of the 40 blocks as [the journal entry](../../../../.agents/investigations/qwen4-32.md) cuts it. It first prints how far the last row of each cut is from that of `fused`. A large difference means that a cut computes something else. The last lines give the time of a wait.
+`mixes` runs the choices for each half of a mix over the 80 mixes of the blocks. `rows` runs the whole mixes at 1, 2, 4, 8 and 16 rows and prints the rise over one row, with the scales computed by every group (`each`) or once (`once`, and `shared` with the choices of `each`), or by a dispatch before that leaves the scales (`given`) or normed streams (`before`). `chain` runs the dense part of the 40 blocks as [the journal entry](../../../../.agents/investigations/qwen4-32.md) cuts it. It first prints how far the last row of each cut is from that of `fused`. A large difference means that a cut computes something else. The last lines give the time of a wait. `place` looks for why the mixes take longer in a pass than alone: it times them in commands of their own, after a dispatch that rewrites the streams, and as the chain less the same chain without them.
 
 ## Time the expert step
 
@@ -203,6 +204,7 @@ cargo run --release --locked --example plain_step -- MODEL-00001-of-00002.gguf s
 cargo run --release --locked --example plain_step -- MODEL-00001-of-00002.gguf generate prompts.txt 200 --seed 1
 cargo run --release --locked --example plain_step -- MODEL-00001-of-00002.gguf time sequences.txt > step.tsv
 cargo run --release --locked --example plain_step -- MODEL-00001-of-00002.gguf waits sequences.txt > waits.tsv
+cargo run --release --locked --example plain_step -- MODEL-00001-of-00002.gguf handoffs sequences.txt > handoffs.tsv
 ```
 
 `score` writes a folder for [the fidelity protocol](../../../../benchmarks/qwen4-fidelity.md). The prompts are those of `texts.json`. With `--against` it compares the captured rows and the row of the head with the folder that [the reference](REFERENCE.md#records) wrote for the same sequences with `--key-values int8`. It prints the median and the largest error of each text, the token of the largest, and the first token above 5%. An error that jumps from one block to the next marks a wrong kernel. Without `--seed`, `generate` takes the best token each time.
@@ -217,7 +219,7 @@ With `--passes` and `--choices`, `score` replays the passes that a generation re
 
 `parents` names for each row the one that it follows, with -1 for the first, and `kept` is the path that stays. The replies to prompt 0 serve text 0, in order. After the last pass comes the first again, and the replay starts at the last token of the prompt. The program prints how many positions passes of each size scored.
 
-`time` reads a text up to `--from` and times the `--steps` tokens after it. In the case `text` the text of `--line` goes on, a code text, and `other` does the same with that of `--other`, a prose text. In `repeated` the last four tokens come again and again, so their experts are in memory. The arms take turns from step to step, and a round reads the text once for each arm, so every arm runs every token. The arms whose names hold `state` take turns from reading to reading, because a session keeps that setting. Each line has the medians of a round in milliseconds.
+`time` reads a text up to `--from` and times the `--steps` tokens after it. In the case `text` the text of `--line` goes on, a code text, and `other` does the same with that of `--other`, a prose text. In `repeated` the last four tokens come again and again, so their experts are in memory. The arms take turns from step to step, and a round reads the text once for each arm, so every arm runs every token. Odd rounds go through the arms in the opposite order, because an arm may be slower after a certain other. The arms whose names hold `state` take turns from reading to reading, because a session keeps that setting. Each line has the medians of a round in milliseconds.
 
 | Column | Content |
 | --- | --- |
@@ -234,6 +236,21 @@ With `--passes` and `--choices`, `score` replays the passes that a generation re
 
 `waits` shows what the barriers cost. After each step of the case `repeated` that missed no expert it runs the dispatches of that step again, with the experts that the step chose. `whole` has every barrier, and `whole-free` has none, so its outputs are wrong and only its time counts. The difference is the time in which cores wait for the end of a dispatch. `without-passes` leaves out the products of the experts, and `passes` runs only them. So `whole` less `without-passes` is what they take inside a step, to set beside `passes`. Compare `whole` with the step itself in the first line: they should agree.
 
+`handoffs` shows what passes between two commands. The `host` arms serve every block from the host, and the `usual` ones run the default form. In the `named` arms the queue has no residency set, and every command names the buffers that kernels reach by address. In the `kept` arms a thread asks twice a second for the memory to stay resident. The arms take turns from reading to reading, in both orders. `first` is the first command of a step, `served` those that wait for the host, and `behind` those that the host commits right after another. A line that begins with `#` has the memory after the reading. The other columns are medians in milliseconds, and `total` and `empty` also have their means:
+
+| Column | Content |
+| --- | --- |
+| `of a step` | Commands of this kind in a step |
+| `empty` | The device had no command |
+| `commit` | From the end of the command before until the host committed this one, negative if it was early |
+| `queue`, `schedule` | From the commit until Metal began to schedule it, and that work |
+| `start` | From the later of that and the end of the command before, until the device began |
+| `runs` | On the device |
+
+The arms ending in `8-rows` go on with passes of eight tokens. At the end come the first steps after a pause of 1 second and of `--pause` seconds, 60 by default. Memory that nothing keeps resident would show there. `processor` is the processor time of the process before and after the pause. `--squeeze 3` then takes 3 GiB more for 10 seconds, with the thread and without it, and shows whether swap grows and what the next steps cost.
+
+`--slots` holds fewer experts, for any of these programs.
+
 ## Time the verify pass
 
 [The tests](tests/verify.rs) compare every row of chains and trees with the scalar reference, on the same small model. They also compare the passes after the commit. Engines that lack one mixer, shared expert or mix have to fail that comparison. [The program](examples/verify_pass/main.rs) times passes on the real model. Stop Splash and `lwied` first.
@@ -242,9 +259,12 @@ With `--passes` and `--choices`, `score` replays the passes that a generation re
 cargo run --release --locked --example verify_pass -- MODEL-00001-of-00002.gguf rows sequences.txt > rows.tsv
 cargo run --release --locked --example verify_pass -- MODEL-00001-of-00002.gguf forms sequences.txt > forms.tsv
 cargo run --release --locked --example verify_pass -- MODEL-00001-of-00002.gguf parts sequences.txt > parts.tsv
+cargo run --release --locked --example verify_pass -- MODEL-00001-of-00002.gguf mixes sequences.txt > mixes.tsv
 ```
 
 `rows` times 1 to 16 rows upward and then downward, first in trees and then with copies of one token, and fits a line to the medians. A tree keeps three tokens of the text. Its other rows are tokens that the model finds likely and the text does not have, so they bring the experts of refused guesses. `forms` times the ways to run a pass at five sizes, in two rounds of mirrored order. `parts` gives each part of a pass commands of its own, at nine sizes. The parts add up to more than a pass, but they show which one grows from a size to the next.
+
+`mixes` compares the usual [mixes](../dense-products.md#the-mixes) with those that norm the streams first (`before`), inside the pass, and the plain rows that these add. `usual` is there twice, to show the noise.
 
 The times are medians in milliseconds with the columns of the plain step. The commit runs between two passes. `commit` is the time that the host waits for it as a command of its own, and no other figure includes it. `experts` is the mean of the different experts of a block, `missing` those read from the SSD in a pass, and `n-gram reads` the reads of its fetch.
 

@@ -50,12 +50,13 @@ mod device {
     use expected::{Expected, Found};
     use small::{CAPTURES, SLOTS};
     use lwie_qwen4_metal::dense::Layout;
-    use lwie_qwen4_metal::engine::{state_bytes, Engine, Form, Part, Replay, Session, Settings};
+    use lwie_qwen4_metal::engine::{state_bytes, Engine, Form, Part, Plain, Replay, Session, Settings};
     use lwie_qwen4_metal::expert_step::{Mechanism, Options};
     use lwie_qwen4_metal::expert_store::{STAGED, STAGE_BYTES};
     use lwie_qwen4_metal::metal::{Device, HARDWARE};
     use lwie_qwen4_metal::memory::{extent_bytes, Parts, EXPERT_BYTES};
     use lwie_qwen4_metal::output::best_of;
+    use lwie_qwen4_metal::stream_mix::{Norm, StreamMixes};
 
     const WIDTH: usize = 2048;
     /// What the choice of blocks holds before a text is long, from its part of the plan.
@@ -150,6 +151,7 @@ mod device {
         let mut other = TEXT;
         other[0] = 12;
         assert!(!agrees(&read_noting(&mut engine, &other)));
+        a_plain_row_changes_no_bit(&mut engine, &agrees);
         drop(engine);
 
         // With the default options the blocks share a scratch.
@@ -204,6 +206,20 @@ mod device {
         println!("Metal allocates {} bytes more", device.allocated() - device.buffers());
         // Without the matrix units the attention needs 1,056,768 bytes less.
         assert!(held <= planned && held * 10 >= planned * 9, "{held} bytes are not within 10% below {planned}");
+    }
+
+    /// The mixes that norm first can add the outputs of a block. Their kernels round in
+    /// another way than the others, so they are compared with each other.
+    fn a_plain_row_changes_no_bit(engine: &mut Engine, agrees: &impl Fn(&Read) -> bool) {
+        let mixes = StreamMixes::with(engine.device(), |half, _, _| half.in_registers(), |_| Norm::Before).unwrap();
+        let usual = engine.replace_mixes(mixes);
+        let [none, mixers, all] = [Plain::None, Plain::Mixers, Plain::All].map(|plain| {
+            engine.form = Form { plain, ..Form::default() };
+            read_noting(engine, &TEXT)
+        });
+        engine.replace_mixes(usual);
+        assert!(agrees(&none));
+        assert!(mixers.rows == none.rows && all.rows == none.rows, "a plain row changes the result");
     }
 
     /// 12 dispatches for a recurrent block, 15 for one with attention, and 12 around them.

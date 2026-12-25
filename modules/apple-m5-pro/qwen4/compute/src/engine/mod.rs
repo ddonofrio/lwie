@@ -12,7 +12,7 @@ pub use room::{Room, Share};
 const RECURRENT_BYTES: u64 = 3_940_352;
 /// The other buffers of an engine and of one session: the histories, the captured
 /// rows and the rows between dispatches, for passes of up to 16 rows.
-const ROW_BYTES: u64 = 6_356_768;
+const ROW_BYTES: u64 = 6_881_056;
 
 /// Bytes of the buffers of an engine and of one session, beside the dense weights,
 /// the expert store, the output head, and the keys and values.
@@ -41,4 +41,4 @@ pub enum Part {
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 mod device;
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-pub use device::{Clock, Engine, Form, Replay, Session, Settings, Stage, Stepped};
+pub use device::{Clock, Engine, Form, Plain, Replay, Session, Settings, Stage, Stepped};

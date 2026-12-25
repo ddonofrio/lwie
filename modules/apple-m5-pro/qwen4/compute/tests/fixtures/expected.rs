@@ -9,16 +9,15 @@ use lwie_qwen4_metal::reference::{KeyValues, Reference, Run, Stage};
 /// The experts round their rows to BF16, and the error goes through the
 /// blocks after them.
 const LIMIT: f64 = 1e-2;
-/// That error can swap two experts whose router scores are this close, and the
-/// row after them is then another. Scores of chosen experts are 0.1 to 1.5.
-const TIE: f32 = 1e-2;
 const ROW: usize = WIDTH as usize;
 
 /// What the reference gives for a text.
 pub struct Expected<'a> {
     pub reference: Reference<'a>,
     pub run: Run,
-    /// The root mean square that the errors of an output may have.
+    /// The root mean square that the errors of an output may have. Such an error
+    /// can also swap two experts whose router scores are this close, and the row
+    /// after them is then another. Scores of chosen experts are 0.1 to 1.5.
     pub limit: f64,
     captures: Vec<usize>,
     scores: Vec<f32>,
@@ -97,6 +96,6 @@ impl<'a> Expected<'a> {
         println!("{report}");
         let swapped: Vec<_> = swaps.iter().enumerate().filter(|(_, (block, _))| *block < blocks).collect();
         println!("Tokens with a swap, its block and the distance of the scores: {swapped:?}");
-        report.passed() && swapped.len() <= most && swapped.iter().all(|(_, (_, apart))| *apart <= TIE)
+        report.passed() && swapped.len() <= most && swapped.iter().all(|(_, (_, apart))| f64::from(*apart) <= self.limit)
     }
 }

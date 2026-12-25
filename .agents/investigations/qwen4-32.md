@@ -39,6 +39,26 @@ A link is a wait for what came before. Products that do not depend on each other
 
 **The cost of a further row**, which [issue #130](https://github.com/ddonofrio/lwie/issues/130) asks for, has a mode of its own, `rows`: the 80 mixes of the blocks at 1, 2, 4, 8 and 16 rows, all in turn in each round. Read in the code, no group of the mixes works through the rows alone: in both kernels the lanes of every group share the arithmetic of every row. What grows with the rows without need is the reading of the streams for the scales in `each`. `shared` is `once` with the choices of `each`, so the two differ only in where the scales are computed, and their bits have to be equal.
 
+**`whole` is the second round.** One token through the 40 blocks needs 318 MB of the mixes' weights, about 1.0 ms at the memory's stated bandwidth, and the 80 mixes take 1.85 ms. With 159 waits at the average cost of a wait in this chain, 3.8 µs, the waits are about 0.6 ms of the 0.8 between them. *An estimate.* So `whole` runs a mix in [one dispatch](https://github.com/ddonofrio/lwie/blob/e25d76619992834c95cddf9f9b8f6c5a9506960a/modules/apple-m5-pro/qwen4/compute/src/whole_mix.metal), whose groups wait for each other by polling:
+
+| Arm | Stages in the dispatch | Links |
+| --- | --- | ---: |
+| `whole` | The scales with the add of the last output, the first half, the second half | 330 |
+| `whole-each` | The two halves. Every group of the first computes the scales, and the products add into the streams | 330 |
+| `whole-no-preload` | As `whole`, but the groups of the second half wait before they read their weights | 330 |
+
+The prediction: `whole` takes at least 0.2 ms less than the better of `each` and `given` over the 80 mixes at one row. If `whole-no-preload` is level with `whole`, the early reads go. If no form wins at a number of rows, the halves stay there. The runs were the modes `whole` and `chain` of commit e25d766. The forms lost, so they are only there.
+
+**`place` looks for 0.6 ms.** In the pass of [issue #88](https://github.com/ddonofrio/lwie/issues/88), timed by parts, the mixes take 2.43 ms at one row, 2.95 at 4 and 3.12 at 8, 0.6 to 0.7 more than the 80 mixes alone. Three causes are possible:
+
+| Cause | What would show it |
+| --- | --- |
+| The timing. The engine gives each half a command of its own, 162 in all, and 0.6 ms is 3.7 µs for each | The mixes alone take as much more in such commands, and the chain less the same chain without mixes does not |
+| The streams. In a pass the dispatch before has just written them, and alone nothing writes them | The mixes take more after a dispatch that rewrites the streams, beyond the time of that dispatch |
+| The neighbours: caches and page tables that hold their matrices, and their tails | Only the chain less the same without mixes takes more |
+
+The 0.6 ms hardly changes with the rows, which speaks for the first. The sum of all parts of a pass, only 0.2 to 0.3 ms above the whole pass, speaks against it.
+
 **Left out.** The routed experts, the recurrent step, the attention and the index. Copies of the rows that they read and write stand in for the recurrent step and the attention. The activation between the shared expert's products belongs to the kernel of the experts, so no arm runs it.
 
 ## Evidence
@@ -47,7 +67,6 @@ A link is a wait for what came before. Products that do not depend on each other
 - Tests: [the two halves against the formulas](../../modules/apple-m5-pro/qwen4/compute/tests/stream_mix.rs), and [the check on rows of the real model](../../modules/apple-m5-pro/qwen4/compute/examples/stage_check/checks/stream_mix.rs)
 - [The timing program](../../modules/apple-m5-pro/qwen4/compute/examples/block_chain/chain.rs) and [the parts that only the other cuts run](../../modules/apple-m5-pro/qwen4/compute/examples/block_chain/parts.metal)
 - **Checks on the Mac mini.** The device tests and the four modes of the stage check pass on the real model, and the kernels without the norm fail.
-- **Missing.** The arm `given`.
 
 ### Times of the mixes
 
@@ -82,6 +101,43 @@ The dense part of the 40 blocks:
 - All waits of `fused` together cost 1.5 ms at one row and 2.7 at 8, 3.8 and 6.7 µs for each. A further wait costs less than that average, since it stands before or after a small dispatch.
 - Against `once`, `splash` is level at two and four rows and faster at one, 8 and 16.
 
+### Second runs: `given`, one dispatch, and the place of the mixes
+
+24 December 2026, at e25d766, both runs of each mode, in the same way. Swap stayed at 725 MB. The tests of both kernels and the stage checks `mixes`, `mixes-given` and `mixes-whole` passed on the Mac mini.
+
+The dense part of the 40 blocks, against `fused` in the same round. The repeat of `fused` was within 0.012 ms, but for one run at 4 rows with 0.07:
+
+| Rows | `fused`, ms | `once` | `splash` | `given` | `whole` | `whole-no-preload` |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 7.31, 7.34 | -0.03, -0.05 | **-0.12, -0.15** | -0.02, -0.01 | +0.42, +0.39 | +0.13, +0.12 |
+| 2 | 8.43, 8.44 | **-0.26, -0.23** | -0.22, -0.19 | -0.11, -0.10 | +0.35, +0.35 | +0.10, +0.06 |
+| 4 | 9.69, 9.63 | **-0.11, -0.06** | +0.01, -0.04 | -0.11, -0.06 | +1.13, +1.07 | +0.78, +0.78 |
+| 8 | 10.18, 10.18 | -0.30, -0.28 | **-0.33, -0.36** | -0.33, -0.34 | +0.83, +0.83 | +0.47, +0.49 |
+| 16 | 12.93, 12.95 | -1.97, -1.94 | **-2.18, -2.23** | -2.17, -2.25 | -0.93, -0.98 | -1.32, -1.37 |
+
+- **One dispatch loses to two or three at every number of rows.** The best of its forms and sizes takes 0.19 ms more than `each` over the 80 mixes at one row, 0.17 more than `once` at two rows, and 0.44 more than `once` at 4 and 8. The prediction is wrong.
+- **Reading the weights before the wait costs 0.1 to 0.5 ms** against waiting first, so it is no use either. The likely cause of the loss is that waiting groups hold cores and memory bandwidth that the first half needs. *Not tested.*
+- Without waits, and with meaningless results, the 80 mixes take 1.32 ms at one row, 1.40 at two, 1.55 at 4 and 1.61 at 8. So the waits hold 0.5 to 0.9 ms, and polling inside one kernel does not get them back.
+- `given` never beats both `once` and `splash` by more than the noise.
+
+**Decision.** `splash` moves into the module as `Norm::Before`. In this chain it saves, against the defaults, 0.11 to 0.19 ms at one row, 0.04 to 0.08 at 8 and 0.2 to 0.3 at 16, over the four runs of both sessions. At 8 rows that is within the spread of single rounds, but all four runs agree in the sign.
+
+**`place`**, 81 mixes in milliseconds, two runs:
+
+| | 1 row | 4 rows | 8 rows |
+| --- | ---: | ---: | ---: |
+| Alone, in one command | 1.895, 1.897 | 2.353, 2.357 | 2.424, 2.426 |
+| Alone, sum of commands of their own | 2.205, 2.183 | 2.696, 2.683 | 2.765, 2.748 |
+| Alone, streams rewritten before each, less the rewrites | 1.663, 1.672 | 2.192, 2.187 | 2.210, 2.208 |
+| The chain less the same without mixes | 1.882, 1.872 | 2.491, 2.564 | 2.602, 2.589 |
+| Sum of their commands in the chain | 2.291, 2.268 | 2.713, 2.724 | 2.816, 2.816 |
+
+- **The way of timing explains 0.3 ms**, about half of the 0.6 to 0.7: a command for each half adds 0.29 to 0.34 ms, about 2 µs a command, at any number of rows.
+- **The neighbours in the chain** add nothing at one row and 0.14 to 0.21 ms at 4 and 8.
+- **Streams just rewritten** do not slow the mixes. They come out 0.16 to 0.23 ms faster.
+- 0.1 to 0.3 ms of the figure in the pass stay without an explanation. The routed experts and real data are the parts that this chain lacks.
+- So the mixes of a real pass take less than the parts of issue #88 say. In the chain in one command they cost 1.9 ms at one row, 2.5 at 4 and 2.6 at 8.
+
 ### Causes of the first failed checks
 
 | Check | Cause, against sums in f64 on the real model |
@@ -98,7 +154,9 @@ The dense part of the 40 blocks:
 - 2026-12-24 · The test of the matrix units failed in a second emulator, with a largest error of 5.7e-2 of the root mean square against a limit of 5e-2. The limit was wrong, not the kernel. A model in f64 that only rounds the rows to BF16 and the weights to FP16 gives the same 5.6e-2 at 8 rows and 5.7e-2 at 11 and 16. There a gate's sum of 0.88 comes from terms whose sizes add up to 167, so rounding moves it by 0.20. Each value now has its own bound: its gates may move by 1/16, a chosen figure. Rounding alone reaches a third of it. Wrong columns, swapped streams and a lost run still fail. A single wrong gate in a whole pass is seen a little less often than before, 50% against 60%.
 - 2026-12-24 · Added the mode `rows` and the arm `shared`. The second kernel now rounds the activation as the first does, so both places for the scales give the same bits in the emulator. Whether the device's fast math keeps them equal is for its test to show.
 - 2026-12-24 · First runs on the Mac mini. `once` became the default from two rows on. `splash` beat the fused chain, so the arm `given` was added: it adds the output in a small dispatch as `splash` does, but leaves only the scales there and no normed copy of the streams.
+- 2026-12-24 · Added the arms with a mix in one dispatch, before any run. In the emulator they agree with the halves in 6 mixes in a row, also when the groups run from last to first, so that groups leave their parts to others. That emulation found a read of a mark after its next write, now behind a barrier.
+- 2026-12-24 · Second runs. One dispatch lost everywhere and left the code. The norm of `splash` moved into the module, off by default until the whole pass confirms its gain. `place` explained half of the 0.6 ms by the way of timing.
 
 ## Next step
 
-Time `given` in the chain. If it or `splash` stays the winner, the last products of the mixers and the experts write a plain row, and the dispatch before the next mix adds it.
+Check the norm of the module on the Mac mini. Then time `Before` in the whole pass, with last products that write a plain row, and make it the default at the numbers of rows where it wins. The thread of [issue #130](https://github.com/ddonofrio/lwie/issues/130) timed the mix that follows the expert step in each block. Once that step adds each row by itself, no norm is clearly ahead of `Once` up to 8 rows there, not even at one. So the gain has to show in the whole pass, half of whose mixes follow a mixer instead.

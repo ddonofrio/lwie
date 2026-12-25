@@ -1,4 +1,4 @@
-use crate::chain::{Chain, Count, Cut};
+use crate::chain::{Chain, Count, Cut, Split, Work};
 use lwie_qwen4_metal::check::difference;
 use lwie_qwen4_metal::decode::Format;
 use lwie_qwen4_metal::dense::{Layout, Part, Weights};
@@ -92,6 +92,8 @@ fn summary(times: &[f64], against: &[f64]) -> String {
 
 /// The sizes of a pass that `rows` and `chain` time.
 const BY_ROWS: [usize; 5] = [1, 2, 4, 8, 16];
+/// The chain also runs passes that leave part of a kernel's rows empty.
+const CHAIN_ROWS: [usize; 8] = [1, 2, 3, 4, 5, 6, 8, 16];
 
 /// The choices that `mixes` compares for passes of up to `rows` rows.
 fn choices(half: Half, norm: Norm, shape: Shape, rows: usize) -> Vec<Choice> {
@@ -163,9 +165,12 @@ fn by_rows(clock: &mut Clock, mixes: &[MixWeights], streams: &[f32], rounds: usi
     let once = StreamMixes::with(&clock.device, |half, norm, rows| half.choice(norm, rows), |_| Norm::Once)?;
     // Only the place of the scales differs from `each`.
     let shared = StreamMixes::with(&clock.device, |half, _, rows| half.choice(Norm::Each, rows), |_| Norm::Once)?;
-    let arms = [("each", &each), ("again", &each), ("once", &once), ("shared", &shared)];
+    // A dispatch before the halves leaves the scales, or normed streams.
+    let given = StreamMixes::with(&clock.device, |half, norm, rows| half.choice(norm, rows), |_| Norm::Given)?;
+    let before = StreamMixes::with(&clock.device, |half, norm, rows| half.choice(norm, rows), |_| Norm::Before)?;
+    let arms = [("each", &each), ("again", &each), ("once", &once), ("shared", &shared), ("given", &given), ("before", &before)];
     let encode = |command: &mut Command, kernels: &StreamMixes, mix: &MixWeights, rows: usize| {
-        kernels.encode_down(command, mix, &streams, &scratch, rows);
+        kernels.encode_down(command, mix, &streams, None, &scratch, rows);
         command.barrier();
         kernels.encode_up(command, mix, &streams, &scratch, Rows { view: &mixed, stride: WIDTH as usize }, rows);
     };
@@ -224,7 +229,7 @@ const SPLIT_FREE: usize = 7;
 
 fn chain(clock: &mut Clock, chain: &Chain, rounds: usize) -> Result<(), Box<dyn Error>> {
     // The cuts compute the same row, up to rounding that 40 blocks pass on.
-    for rows in BY_ROWS {
+    for rows in CHAIN_ROWS {
         let mut found = Vec::new();
         for cut in [Cut::Fused, Cut::Once, Cut::Splash, Cut::Given, Cut::Split] {
             // SAFETY: every earlier command has ended.
@@ -239,7 +244,7 @@ fn chain(clock: &mut Clock, chain: &Chain, rounds: usize) -> Result<(), Box<dyn 
         }
     }
     println!("rows\tarm\tdispatches\tlinks\tms\tleast\tmost\tagainst_fused\tleast\tmost");
-    for rows in BY_ROWS {
+    for rows in CHAIN_ROWS {
         let mut counts = [Count { dispatches: 0, links: 0 }; ARMS.len()];
         let times = clock.rounds(ARMS.len(), rounds, |arm, command| {
             let (_, cut, waits) = ARMS[arm];
@@ -262,15 +267,84 @@ fn chain(clock: &mut Clock, chain: &Chain, rounds: usize) -> Result<(), Box<dyn 
     Ok(())
 }
 
+/// Why the mixes take longer in a pass than alone: the time of commands of their
+/// own, streams that the dispatch before has just written, or their neighbours.
+fn place(clock: &mut Clock, chain: &Chain, rounds: usize) -> Result<(), Box<dyn Error>> {
+    const MIXES: Work = Work { mixes: true, rest: false, rewrites: false };
+    const REST: Work = Work { mixes: false, rest: true, rewrites: false };
+    // The name, the work, and whether it runs in many commands.
+    let arms = [
+        ("mixes", MIXES, false),
+        ("again", MIXES, false),
+        ("mixes, in commands", MIXES, true),
+        ("mixes, streams rewritten", Work { rewrites: true, ..MIXES }, false),
+        ("rewrites", Work { mixes: false, rest: false, rewrites: true }, false),
+        ("chain", Work::ALL, false),
+        ("rest", REST, false),
+        ("chain, in commands", Work::ALL, true),
+    ];
+    let device = clock.device.clone();
+    println!("rows\tround\tarm\tms\tof its mixes\tof the rest");
+    for rows in [1, 4, 8] {
+        let mut times = vec![Vec::new(); arms.len()];
+        for round in 0..rounds {
+            let mut order: Vec<_> = (0..arms.len()).collect();
+            order.rotate_left(round / 2 % arms.len());
+            if round % 2 == 1 {
+                order.reverse();
+            }
+            for arm in order {
+                let (_, work, commands) = arms[arm];
+                let mut visits = Vec::new();
+                for visit in 0..=REPEATS {
+                    // SAFETY: every earlier command has ended.
+                    unsafe { chain.reset() };
+                    let mut split = commands.then(|| Split::new(&device));
+                    let last = clock.command(|command| { chain.encode_work(command, Cut::Once, true, rows, work, split.as_mut()); })?;
+                    let (mut all, mut own) = (last, 0.0);
+                    if let Some(split) = split {
+                        // The last command is empty.
+                        let ran = split.running.into_iter().map(|(mix, running)| running.wait().map(|times| (mix, times))).collect::<io::Result<Vec<_>>>()?;
+                        all = (ran[ran.len() - 1].1.end - ran[0].1.start) * 1e3;
+                        own = ran.iter().filter(|(mix, _)| *mix).map(|(_, times)| (times.end - times.start) * 1e3).sum();
+                        let other: f64 = ran.iter().filter(|(mix, _)| !mix).map(|(_, times)| (times.end - times.start) * 1e3).sum();
+                        if visit > 0 { visits.push([all, own, other]) }
+                        continue;
+                    }
+                    if visit > 0 { visits.push([all, own, 0.0]) }
+                }
+                let of = |part: usize| median(&mut visits.iter().map(|visit| visit[part]).collect::<Vec<_>>());
+                let own = [of(0), of(1), of(2)];
+                println!("{rows}\t{round}\t{}\t{:.4}\t{:.4}\t{:.4}", arms[arm].0, own[0], own[1], own[2]);
+                times[arm].push(own);
+            }
+        }
+        let paired = |value: &dyn Fn(usize) -> f64| median(&mut (0..rounds).map(value).collect::<Vec<_>>());
+        for (label, value) in [
+            ("alone", &(|round: usize| times[0][round][0]) as &dyn Fn(usize) -> f64),
+            ("alone, repeated", &|round| times[1][round][0]),
+            ("alone, sum of commands of their own", &|round| times[2][round][1]),
+            ("alone, from the first command to the last", &|round| times[2][round][0]),
+            ("alone, streams rewritten, less the rewrites", &|round| times[3][round][0] - times[4][round][0]),
+            ("chain less the same without mixes", &|round| times[5][round][0] - times[6][round][0]),
+            ("sum of their commands in the chain", &|round| times[7][round][1]),
+            ("chain in commands less the chain", &|round| times[7][round][0] - times[5][round][0]),
+        ] {
+            println!("# {rows} rows, the 81 mixes, {label}: {:.3} ms", paired(value));
+        }
+    }
+    Ok(())
+}
+
 pub fn main() -> Result<(), Box<dyn Error>> {
     let arguments: Vec<_> = std::env::args().skip(1).collect();
     let (path, mode, rounds) = match arguments.as_slice() {
         [path, mode] => (path, mode.as_str(), None),
         [path, mode, rounds] => (path, mode.as_str(), Some(rounds.parse::<usize>()?)),
-        _ => return Err("Pass the first file of the model, a mode and optionally the rounds. Modes: mixes, rows, chain".into()),
+        _ => return Err("Pass the first file of the model, a mode and optionally the rounds. Modes: mixes, rows, chain, place".into()),
     };
-    if !matches!(mode, "mixes" | "rows" | "chain") || rounds == Some(0) {
-        return Err("The modes are mixes, rows and chain, with at least one round".into());
+    if !matches!(mode, "mixes" | "rows" | "chain" | "place") || rounds == Some(0) {
+        return Err("The modes are mixes, rows, chain and place, with at least one round".into());
     }
     let directory = gguf::open(Path::new(path))?;
     let model = qwen4::bind(&directory)?;
@@ -302,7 +376,7 @@ pub fn main() -> Result<(), Box<dyn Error>> {
         .map(|_| clock.command(|command| command.dispatch(&read, &[&few, &sums], &[(READ_BYTES / 16) as u32], 1)))
         .collect::<io::Result<Vec<_>>>()?;
     println!("# {:.4} ms for a command that reads 32 KiB", median(&mut empty));
-    if mode != "chain" {
+    if !matches!(mode, "chain" | "place") {
         let own: Vec<_> = model.trunk.layers.iter()
             .flat_map(|layer| [&layer.mixer_mix, &layer.expert_mix])
             .map(|mix| MixWeights::new(&weights, mix))
@@ -313,6 +387,8 @@ pub fn main() -> Result<(), Box<dyn Error>> {
         } else {
             by_rows(&mut clock, &own, &start, rounds.unwrap_or(12))?;
         }
+    } else if mode == "place" {
+        place(&mut clock, &Chain::new(&device, &weights, &model.trunk, start)?, rounds.unwrap_or(12))?;
     } else {
         chain(&mut clock, &Chain::new(&device, &weights, &model.trunk, start)?, rounds.unwrap_or(12))?;
     }
