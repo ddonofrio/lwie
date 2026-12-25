@@ -99,7 +99,7 @@ impl Reference<'_> {
         let attention = self.attend(&block.attention, stored, &mixed.output, places, key_values)?;
         self.combine(&mut streams, &mixed, &attention.output);
         let mixed = self.mix(&block.expert_mix, &streams)?;
-        let experts = self.route(&block.experts, &mixed.output, None)?;
+        let experts = self.route(&block.experts, &mixed.output, None, None)?;
         self.combine(&mut streams, &mixed, &experts.output);
         if streams.iter().any(|value| !value.is_finite()) {
             return Err(io::Error::new(io::ErrorKind::InvalidData, "The prediction block gives a non-finite value"));
