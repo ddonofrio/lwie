@@ -4,7 +4,7 @@
 
 [The kernels](compute/src/dense_product.metal) multiply a stored matrix by the 1 to 16 rows of a pass. On the Mac mini they pass their check on the real model at every number of rows.
 
-In passes of two rows or more they read [rows in BF16](#rows-in-bf16), and the head from three. That takes 1.1 ms off a whole pass at 4 rows, 1.8 at 8 and 2.2 at 16. At two rows only the products alone have a time so far.
+In passes of two rows or more they read [rows in BF16](#rows-in-bf16), and the head from three. That takes 0.3 ms off a whole pass at 2 rows, 1.1 at 3 and 4, 1.7 at 8 and 2.2 at 16.
 
 At one row the products that Splash's profile counts as projections take **5.16 ms**, against 5.5 in Splash. The head adds **1.40 ms** to them, against 1.41. In a command of its own the head takes 1.60 ms, so the engine should not give it one.
 
@@ -140,7 +140,7 @@ GPU milliseconds of the projections, medians of 12 rounds of one run ([QWEN4-51]
 | 8 | chain | 8.83 | **7.76** | 6.91 | 5.85 |
 | 16 | chain | 9.98 | **8.28** | 7.25 | 5.84 |
 
-The engine takes the bold ones. Whole passes over f32 and BF16 rows, trees without a draft, take 18.34 and 17.27 at 4, 22.26 and 20.56 at 8, and 28.45 and 26.23 at 16. At 3 rows it was 17.39 and 17.11 with the kernels before `slim`. The fidelity against Splash with those was 95.63% of first choices at 8 rows, and 95.65% over f32. With `slim` it has not run yet.
+The engine takes the bold ones. Whole passes over f32 and BF16 rows, trees without a draft, take 14.72 and 14.44 ms at 2 rows, 17.27 and 16.19 at 3, 18.34 and 17.27 at 4, 22.26 and 20.56 at 8, and 28.45 and 26.23 at 16. The fidelity against Splash with the kernels before `slim` was 95.63% of first choices at 8 rows, and 95.65% over f32. With `slim` it has not run yet.
 
 | Rows | Written by | Read by | In BF16 |
 | --- | --- | --- | --- |
