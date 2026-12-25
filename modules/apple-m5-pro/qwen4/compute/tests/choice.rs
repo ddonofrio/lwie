@@ -168,7 +168,8 @@ fn agrees_over(tokens: u32, count: usize, macros: &[(&str, i64)]) {
 fn the_chosen_blocks_equal_the_scalar_choice() {
     for (tokens, count, macros) in [
         (2064, 12, &[][..]), (4095, 1, &[]), (4097, 3, &[]), (9994, 12, &[]), (9994, 12, &[("SCORERS", 4), ("COUNTERS", 16)]),
-        (9994, 12, &[("COUNTERS", 8), ("RUN_BLOCKS", 512)]), (33_001, 1, &[]), (33_001, 12, &[]),
+        (9994, 12, &[("COUNTERS", 8), ("RUN_BLOCKS", 512)]), (33_001, 1, &[]), (33_001, 5, &[]), (33_001, 12, &[]),
+        (9994, 12, &[("CROSSED", 0)]), (33_001, 3, &[("CROSSED", 0)]),
     ] {
         agrees_over(tokens, count, macros);
     }
