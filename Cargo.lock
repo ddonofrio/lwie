@@ -542,6 +542,9 @@ version = "0.22.0-alpha"
 [[package]]
 name = "lwie-qwen4-metal"
 version = "0.22.0-alpha"
+dependencies = [
+ "serde_json",
+]
 
 [[package]]
 name = "lwie-test-fixture"

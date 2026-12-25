@@ -1,0 +1,634 @@
+//! The run of the draft on the device.
+
+use super::pack::{pack_tile, packed_bytes, round_bf16, widen, GROUP, TILE};
+use super::sizes::{split_bytes, Work, ALIGNMENT, CACHE_BITS, ROPE_ROWS, STEP_WORDS, TILES};
+use super::{
+    Folder, Sizes, Vocabulary, ATTENTION, BLOCK, CANDIDATES, DYNAMIC, HEAD, HEADS, INNER, KV, KV_HEADS, LEVELS, MOST_ROWS,
+    QKV, RANK, SOURCE, WIDTH,
+};
+use crate::decode::Format;
+use crate::metal::{Buffer, Command, Device, Pipeline, View};
+use crate::qwen4::VOCABULARY;
+use std::borrow::Cow;
+use std::io;
+use std::sync::Mutex;
+
+const F32: usize = size_of::<f32>();
+const PACKERS: usize = 8;
+/// Output columns that a threadgroup of a product computes.
+const PART: usize = 2 * TILE;
+
+/// Choices of the kernels, which `kernels.metal` lists.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Tuning {
+    pub cache_bits: usize,
+    pub step_columns: usize,
+    pub pieces: usize,
+    pub head_pieces: usize,
+    pub remainder: bool,
+}
+
+impl Default for Tuning {
+    fn default() -> Self {
+        Self { cache_bits: CACHE_BITS, step_columns: 32, pieces: 4, head_pieces: 4, remainder: true }
+    }
+}
+
+/// What the host knows before a run.
+#[derive(Debug, Clone, Copy)]
+pub struct Request<'a> {
+    /// The last token of the text, which the target has not read yet.
+    pub token: u32,
+    /// The tokens before it.
+    pub known: usize,
+    /// The captured rows that join the window, in the order of the text. They are
+    /// those of the last tokens before `token`, and earlier runs gave the rest.
+    pub rows: &'a [u32],
+    /// 0 gives the odds at temperature 1.
+    pub temperature: f32,
+    /// The share of the odds that stays, best candidates first. 1 keeps all.
+    pub cut: f32,
+}
+
+/// The candidates of a run.
+#[derive(Debug, Clone)]
+pub struct Guesses {
+    /// By level, the best by the head's score first.
+    pub ids: [[u32; CANDIDATES]; LEVELS],
+    pub scores: [[f32; CANDIDATES]; LEVELS],
+    /// [level][candidate of the level before][candidate]: the score after that
+    /// candidate, and its odds. The first level has place 0 only.
+    pub table: Vec<f32>,
+    pub odds: Vec<f32>,
+}
+
+#[derive(Debug, Clone, Copy)]
+enum Kernel {
+    Rows,
+    GateUp,
+    Gather,
+    Context,
+    Store,
+    Attention,
+    AttentionOut,
+    Convolve,
+    CloseAttention,
+    CloseFeedForward,
+    Head,
+    Select,
+    Follow,
+}
+
+/// The threadgroups of a dispatch.
+#[derive(Debug, Clone, Copy)]
+enum Groups {
+    Fixed(usize),
+    /// For each row that joins the window.
+    Row,
+    /// For each eight of them.
+    Block(usize),
+    /// For each 32 rows of the head.
+    HeadTile,
+}
+
+#[derive(Debug)]
+struct Planned {
+    name: &'static str,
+    kernel: Kernel,
+    views: Vec<View>,
+    constants: Vec<u32>,
+    groups: Groups,
+}
+
+/// One dispatch of a run, for a program that times them one by one.
+#[derive(Debug, Clone)]
+pub struct Dispatch<'a> {
+    pub name: &'static str,
+    /// Whether it only adds rows to the window.
+    pub window: bool,
+    pipeline: &'a Pipeline,
+    views: &'a [View],
+    captures: Option<&'a View>,
+    constants: Cow<'a, [u32]>,
+    groups: usize,
+}
+
+impl Dispatch<'_> {
+    pub fn encode(&self, command: &mut Command) {
+        let views: Vec<_> = self.captures.into_iter().chain(self.views).collect();
+        command.dispatch(self.pipeline, &views, &self.constants, self.groups);
+    }
+}
+
+fn encode(command: &mut Command, plan: &[Vec<Dispatch<'_>>]) {
+    for (level, dispatches) in plan.iter().enumerate() {
+        if level > 0 {
+            command.barrier();
+        }
+        for dispatch in dispatches {
+            dispatch.encode(command);
+        }
+    }
+}
+
+/// A loaded draft with the state of one sequence.
+#[derive(Debug)]
+pub struct Draft {
+    pipelines: Vec<Pipeline>,
+    /// Dispatches that may run at the same time, in the order of a run.
+    plan: Vec<Vec<Planned>>,
+    work: Vec<View>,
+    books: Buffer,
+    embedding: View,
+    /// The weights of the first norm.
+    first_norm: Vec<f32>,
+    /// The position that each row of the rotation table holds.
+    turned: [Option<usize>; ROPE_ROWS],
+    frequencies: [f32; HEAD / 2],
+    epsilon: f32,
+    targets: usize,
+}
+
+impl Draft {
+    /// `embedding` is the target's `token_embd.weight` in the order of the file.
+    /// `head` is its `output.weight` in that of `dense_product::arrange`, which it
+    /// has to have before the first run.
+    pub fn load(device: &Device, folder: &Folder, embedding: &View, head: &View, tuning: Tuning) -> io::Result<Self> {
+        let sizes = Sizes::new(folder, tuning.cache_bits);
+        let weights = Weights::load(device, folder, &sizes)?;
+        let (books, cache) = (device.buffer(sizes.books)?, device.buffer(sizes.cache)?);
+        let half = sizes.books / 2;
+        for (index, name) in ["predecessor_codebook", "successor_codebook"].iter().enumerate() {
+            let view = books.view(index * half, half)?;
+            // SAFETY: no command uses the new buffer yet.
+            folder.fill(&format!("candidate_selector.{name}"), unsafe { view.bytes_mut() })?;
+        }
+        let memory = device.buffer(sizes.work)?;
+        let mut end = 0;
+        let work = Work::ALL.iter().map(|part| {
+            let bytes = part.bytes(folder.layers, folder.targets.len());
+            let view = memory.view(end, bytes);
+            end += bytes.next_multiple_of(ALIGNMENT);
+            view
+        }).collect::<io::Result<Vec<_>>>()?;
+
+        let mut draft = Self {
+            pipelines: pipelines(device, folder, tuning)?,
+            plan: Vec::new(),
+            work,
+            books,
+            embedding: embedding.clone(),
+            first_norm: weights.first_norm.clone(),
+            turned: [None; ROPE_ROWS],
+            frequencies: std::array::from_fn(|i| {
+                let power = f64::from(folder.theta).powf(i as f64 / (HEAD / 2) as f64) as f32;
+                1.0 / power
+            }),
+            epsilon: folder.epsilon,
+            targets: folder.targets.len(),
+        };
+        draft.plan = draft.plan(folder.layers, &weights, head, &cache)?;
+        // The rows of the guesses begin with the same token in every run.
+        for row in 1..BLOCK {
+            // SAFETY: no command uses the new buffers yet.
+            unsafe { draft.open_row(row, folder.mask)? };
+        }
+        Ok(draft)
+    }
+
+    fn at(&self, part: Work) -> View {
+        self.work[part as usize].clone()
+    }
+
+    fn plan(&self, layers: usize, weights: &Weights, head: &View, cache: &Buffer) -> io::Result<Vec<Vec<Planned>>> {
+        let one = |name, kernel, views: Vec<View>, constants: Vec<u32>, groups| Planned { name, kernel, views, constants, groups };
+        let rows = |name, matrix: &View, split: View, output: View, outputs: usize, context: bool| {
+            let groups = outputs / PART;
+            let groups = if context { Groups::Block(groups) } else { Groups::Fixed(groups) };
+            let views = vec![matrix.clone(), split, output, self.at(Work::Step)];
+            one(name, Kernel::Rows, views, vec![outputs as u32, u32::from(context)], groups)
+        };
+        let (step, rope) = (self.at(Work::Step), self.at(Work::Rope));
+        let stream_bytes = BLOCK * WIDTH * F32;
+        let open = self.at(Work::Open);
+        let (mut stream, mut input) = (open.part(0, stream_bytes)?, open.part(stream_bytes, split_bytes(WIDTH))?);
+        let mut spare = [self.at(Work::InputA), self.at(Work::InputB)];
+
+        // The rows that join the window go beside the first steps of the first layer.
+        let mut beside = Vec::new();
+        beside.push(vec![one("gather", Kernel::Gather, vec![self.at(Work::Captures), step.clone()], vec![], Groups::Row)]);
+        beside.push(vec![one("context", Kernel::Context, vec![
+            weights.context.clone(), self.at(Work::Captures), self.at(Work::Context), weights.context_norm.clone(), step.clone(),
+        ], vec![], Groups::Block(WIDTH / PART))]);
+        beside.push(weights.layers.iter().enumerate().map(|(layer, own)| {
+            let bytes = MOST_ROWS * KV * F32;
+            let output = self.at(Work::ContextKv).part(layer * bytes, bytes)?;
+            let skipped = packed_bytes(ATTENTION, WIDTH);
+            let matrix = own.qkv.part(skipped, own.qkv.length() - skipped)?;
+            Ok(rows("context keys, values", &matrix, self.at(Work::Context), output, KV, true))
+        }).collect::<io::Result<_>>()?);
+        beside.push(vec![one("window", Kernel::Store, vec![
+            self.at(Work::ContextKv), self.at(Work::Context), weights.head_norms.clone(), rope.clone(), cache.whole(), step.clone(),
+        ], vec![], Groups::Row)]);
+
+        let mut plan = Vec::new();
+        let (middle, dynamic) = (self.at(Work::Middle), self.at(Work::Dynamic));
+        for (layer, own) in weights.layers.iter().enumerate() {
+            let cache_bytes = cache.length() / layers;
+            for (part, half) in own.halves.iter().enumerate() {
+                plan.push(vec![rows("convolution weights", &half.dynamic, input.clone(), dynamic.clone(), DYNAMIC, false)]);
+                plan.push(vec![one("convolution", Kernel::Convolve, vec![
+                    input.clone(), dynamic.clone(), half.taps.clone(), middle.clone(), step.clone(),
+                ], vec![], Groups::Fixed(WIDTH / PART))]);
+                let (kernel, name, last_input) = if part == 0 {
+                    plan.push(vec![rows("queries, keys, values", &own.qkv, middle.clone(), self.at(Work::Qkv), QKV, false)]);
+                    if layer == 0 {
+                        // Attention waits for the window.
+                        plan.push(Vec::new());
+                    }
+                    let norms = own.head_norms.clone();
+                    let own_cache = cache.view(layer * cache_bytes, cache_bytes)?;
+                    plan.push(vec![one("attention", Kernel::Attention, vec![
+                        self.at(Work::Qkv), norms, rope.clone(), own_cache, self.at(Work::Partial), self.at(Work::Marks), step.clone(),
+                    ], vec![], Groups::Fixed(HEADS / 4 * TILES))]);
+                    plan.push(vec![one("attention, joined", Kernel::AttentionOut, vec![
+                        self.at(Work::Partial), self.at(Work::Marks), middle.clone(),
+                    ], vec![], Groups::Fixed(ATTENTION / PART))]);
+                    (Kernel::CloseAttention, "attention output", middle.clone())
+                } else {
+                    plan.push(vec![one("gate and up", Kernel::GateUp, vec![
+                        own.gate_up.clone(), middle.clone(), self.at(Work::Hidden),
+                    ], vec![], Groups::Fixed(INNER / PART))]);
+                    (Kernel::CloseFeedForward, "down", self.at(Work::Hidden))
+                };
+                let output = self.at(Work::Stream);
+                plan.push(vec![one(name, kernel, vec![
+                    half.output.clone(), last_input, input.clone(), dynamic.clone(), half.taps.clone(), half.next_norm.clone(),
+                    stream, output.clone(), spare[0].clone(), step.clone(),
+                ], vec![], Groups::Fixed(WIDTH / PART))]);
+                stream = output;
+                input = spare[0].clone();
+                spare.swap(0, 1);
+            }
+        }
+        for (level, dispatches) in beside.into_iter().enumerate() {
+            plan[level].extend(dispatches);
+        }
+
+        let half = self.books.length() / 2;
+        plan.push(vec![
+            rows("selector keys", &weights.keys, input.clone(), self.at(Work::Keys), RANK, false),
+            one("head", Kernel::Head, vec![
+                head.clone(), input.clone(), self.at(Work::Logits), self.at(Work::TileBests), step.clone(),
+            ], vec![], Groups::HeadTile),
+        ]);
+        plan.push(vec![one("best tokens", Kernel::Select, vec![
+            self.at(Work::Logits), self.at(Work::TileBests), self.at(Work::Ids), self.at(Work::Scores),
+        ], vec![], Groups::Fixed(LEVELS))]);
+        plan.push(vec![one("odds", Kernel::Follow, vec![
+            self.at(Work::Ids), self.at(Work::Scores), self.at(Work::Keys), input, self.books.view(0, half)?,
+            self.books.view(half, half)?, self.at(Work::Table), self.at(Work::Odds), step,
+        ], vec![], Groups::Fixed(LEVELS))]);
+        Ok(plan)
+    }
+
+    /// The dispatches of a run that adds up to `most_rows` rows of `captures` to
+    /// the window. `captures` holds rows in f32, the target's blocks one after
+    /// the other. The dispatches of an inner list may run at the same time, and
+    /// each list waits for the one before.
+    pub fn dispatches<'a>(&'a self, captures: &'a View, most_rows: usize, vocabulary: Vocabulary) -> Vec<Vec<Dispatch<'a>>> {
+        assert!(most_rows <= MOST_ROWS && most_rows * self.targets * WIDTH * F32 <= captures.length());
+        let leading = vocabulary.limit() / TILE as u32;
+        let tiles = vocabulary.rows() / TILE;
+        self.plan.iter().map(|level| {
+            level.iter().map(|own| {
+                let groups = match own.groups {
+                    Groups::Fixed(groups) => groups,
+                    Groups::Row => most_rows,
+                    Groups::Block(groups) => most_rows.div_ceil(BLOCK) * groups,
+                    Groups::HeadTile => tiles,
+                };
+                Dispatch {
+                    name: own.name,
+                    window: matches!(own.groups, Groups::Row | Groups::Block(_)),
+                    pipeline: &self.pipelines[own.kernel as usize],
+                    views: &own.views,
+                    captures: matches!(own.kernel, Kernel::Gather).then_some(captures),
+                    constants: match own.kernel {
+                        Kernel::Head | Kernel::Select => vec![tiles as u32, leading, Vocabulary::SPECIAL].into(),
+                        _ => own.constants.as_slice().into(),
+                    },
+                    groups,
+                }
+            }).filter(|dispatch| dispatch.groups > 0).collect()
+        }).collect()
+    }
+
+    /// Adds a run to `command`. The first dispatches may run beside those already
+    /// in it, and the run has its own barriers after them. `most_rows` is the most
+    /// rows that the request can name, so a run can be encoded before they are
+    /// known. The vocabulary is the one of the request's text.
+    pub fn encode(&self, command: &mut Command, captures: &View, most_rows: usize, vocabulary: Vocabulary) {
+        encode(command, &self.dispatches(captures, most_rows, vocabulary));
+    }
+
+    /// As `encode`, but only adds the rows to the window and guesses nothing. A
+    /// prompt gives its last rows this way, in the order of the text.
+    pub fn encode_window(&self, command: &mut Command, captures: &View, most_rows: usize) {
+        let mut plan = self.dispatches(captures, most_rows, Vocabulary::Narrow);
+        plan.iter_mut().for_each(|level| level.retain(|dispatch| dispatch.window));
+        plan.retain(|level| !level.is_empty());
+        encode(command, &plan);
+    }
+
+    /// Writes what the next run reads.
+    ///
+    /// # Safety
+    /// No committed command of this draft is still running.
+    pub unsafe fn prepare(&mut self, request: &Request<'_>) -> io::Result<()> {
+        let rows = request.rows.len();
+        assert!(rows <= MOST_ROWS && rows <= request.known);
+        assert!(u64::from(request.token) < VOCABULARY);
+        let mut step = [0_u32; STEP_WORDS];
+        let cut = if request.temperature > 0.0 { request.cut } else { 1.0 };
+        step[..6].copy_from_slice(&[
+            request.known as u32, rows as u32, request.token, self.epsilon.to_bits(), request.temperature.to_bits(), cut.to_bits(),
+        ]);
+        step[8..][..rows].copy_from_slice(request.rows);
+        // SAFETY: the caller has the buffers alone.
+        unsafe {
+            self.work[Work::Step as usize].write(0, &step);
+            self.open_row(0, request.token)?;
+            for position in request.known - rows..request.known + BLOCK {
+                self.turn(position);
+            }
+        }
+        Ok(())
+    }
+
+    /// The angles of a position, unless they are in the table.
+    unsafe fn turn(&mut self, position: usize) {
+        let row = position % ROPE_ROWS;
+        if self.turned[row] == Some(position) {
+            return;
+        }
+        let mut waves = [0.0_f32; HEAD];
+        let (cosines, sines) = waves.split_at_mut(HEAD / 2);
+        for ((cosine, sine), frequency) in cosines.iter_mut().zip(sines).zip(self.frequencies) {
+            let (found, other) = f64::from(position as f32 * frequency).sin_cos();
+            (*sine, *cosine) = (found as f32, other as f32);
+        }
+        // SAFETY: the caller has the table alone.
+        unsafe { self.work[Work::Rope as usize].write(row * HEAD, &waves) };
+        self.turned[row] = Some(position);
+    }
+
+    /// Puts a token's embedding into the first rows of a run.
+    unsafe fn open_row(&self, row: usize, token: u32) -> io::Result<()> {
+        let span = Format::Q5_K.row_bytes(WIDTH as u64, u64::from(token)..u64::from(token) + 1)?;
+        let mut values = vec![0.0; WIDTH];
+        let view = &self.work[Work::Open as usize];
+        // SAFETY: nothing writes the weights, and the caller has the rows alone.
+        unsafe {
+            let stored: Vec<u8> = self.embedding.read(span.start as usize, (span.end - span.start) as usize);
+            Format::Q5_K.decode(&stored, &mut values)?;
+            view.write(row * WIDTH, &values);
+        }
+        let mut high = vec![0_u16; WIDTH];
+        let mut rest = vec![0_u16; WIDTH];
+        let (sums, squares) = (WIDTH * BLOCK + 8 * WIDTH, WIDTH * BLOCK + 8 * WIDTH + WIDTH / GROUP * BLOCK);
+        for run in 0..WIDTH / GROUP {
+            let (mut sum, mut square) = (0.0, 0.0);
+            for column in run * GROUP..(run + 1) * GROUP {
+                let value = values[column] * self.first_norm[column];
+                high[column] = round_bf16(value);
+                rest[column] = round_bf16(value - widen(high[column]));
+                sum += value;
+                square += values[column] * values[column];
+            }
+            // SAFETY: as above.
+            unsafe {
+                view.write(sums + run * BLOCK + row, &[sum]);
+                view.write(squares + run * BLOCK + row, &[square]);
+            }
+        }
+        // The split rows follow the stream, and two BF16 numbers take one f32.
+        let first = 2 * WIDTH * BLOCK;
+        // SAFETY: as above.
+        unsafe {
+            view.write(first + row * WIDTH, &high);
+            view.write(first + (BLOCK + row) * WIDTH, &rest);
+        }
+        Ok(())
+    }
+
+    /// The result of the last run.
+    ///
+    /// # Safety
+    /// The command of the run has ended, and no other one of this draft runs.
+    pub unsafe fn guesses(&self) -> Guesses {
+        let mut found = Guesses {
+            ids: [[0; CANDIDATES]; LEVELS],
+            scores: [[0.0; CANDIDATES]; LEVELS],
+            table: Vec::new(),
+            odds: Vec::new(),
+        };
+        let table = LEVELS * CANDIDATES * CANDIDATES;
+        // SAFETY: the caller states that nothing writes the buffers.
+        unsafe {
+            for level in 0..LEVELS {
+                found.ids[level].copy_from_slice(&self.work[Work::Ids as usize].read(level * CANDIDATES, CANDIDATES));
+                found.scores[level].copy_from_slice(&self.work[Work::Scores as usize].read(level * CANDIDATES, CANDIDATES));
+            }
+            found.table = self.work[Work::Table as usize].read(0, table);
+            found.odds = self.work[Work::Odds as usize].read(0, table);
+        }
+        found
+    }
+
+    /// The scores of a level's candidates after any token, computed on the host.
+    /// The run itself scores them after the candidates of the level before.
+    ///
+    /// # Safety
+    /// As `guesses`.
+    pub unsafe fn scores_after(&self, guesses: &Guesses, level: usize, token: u32) -> [f32; CANDIDATES] {
+        let input = &self.plan.last().expect("a run has dispatches")[0].views[3];
+        let squares_at = 8 * WIDTH + WIDTH / GROUP * BLOCK;
+        // SAFETY: the caller states that nothing writes the buffers.
+        let (keys, squares, before) = unsafe {
+            (
+                self.work[Work::Keys as usize].read::<f32>((level + 1) * RANK, RANK),
+                input.read::<f32>(squares_at, WIDTH / GROUP * BLOCK),
+                self.books.whole().read::<u16>(token as usize * RANK, RANK),
+            )
+        };
+        let square: f32 = squares.iter().skip(level + 1).step_by(BLOCK).sum();
+        let factor = 1.0 / (square / WIDTH as f32 + self.epsilon).sqrt();
+        std::array::from_fn(|place| {
+            let row = VOCABULARY as usize + guesses.ids[level][place] as usize;
+            // SAFETY: as above.
+            let after = unsafe { self.books.whole().read::<u16>(row * RANK, RANK) };
+            let edge: f32 = keys.iter().zip(&before).zip(&after)
+                .map(|((key, &left), &right)| widen(left) * key * factor * widen(right)).sum();
+            guesses.scores[level][place] + edge
+        })
+    }
+}
+
+fn pipelines(device: &Device, folder: &Folder, tuning: Tuning) -> io::Result<Vec<Pipeline>> {
+    let library = device.library(SOURCE, &[
+        ("LAYERS", folder.layers as i64),
+        ("TARGETS", folder.targets.len() as i64),
+        ("CAUSAL", folder.causal.into()),
+        ("CACHE_BITS", tuning.cache_bits as i64),
+        ("STEP_COLUMNS", tuning.step_columns as i64),
+        ("PIECES", tuning.pieces as i64),
+        ("HEAD_PIECES", tuning.head_pieces as i64),
+        ("REMAINDER", tuning.remainder.into()),
+    ])?;
+    let pair = 64 * tuning.pieces;
+    // In the order of `Kernel`.
+    [
+        ("lwie_draft_rows", pair),
+        ("lwie_draft_gate_up", 2 * pair),
+        ("lwie_draft_gather", 256),
+        ("lwie_draft_context", pair),
+        ("lwie_draft_store", 32 * KV_HEADS * folder.layers),
+        ("lwie_draft_attention", 256),
+        ("lwie_draft_attention_out", 128),
+        ("lwie_draft_convolve", 128),
+        ("lwie_draft_close_attention", pair),
+        ("lwie_draft_close_feed_forward", pair),
+        ("lwie_draft_head", 32 * tuning.head_pieces),
+        ("lwie_draft_select", 256),
+        ("lwie_draft_follow", 256),
+    ].iter().map(|(name, threads)| library.pipeline(name, *threads)).collect()
+}
+
+/// The parts of a layer, attention and feed-forward, have the same frame.
+struct Half {
+    dynamic: View,
+    taps: View,
+    output: View,
+    /// The norm before the next part, or the last norm of the draft.
+    next_norm: View,
+}
+
+struct Layer {
+    halves: [Half; 2],
+    qkv: View,
+    gate_up: View,
+    /// Of the queries, and then of the keys.
+    head_norms: View,
+}
+
+struct Weights {
+    context: View,
+    context_norm: View,
+    layers: Vec<Layer>,
+    /// `Layer::head_norms` of all the layers.
+    head_norms: View,
+    keys: View,
+    first_norm: Vec<f32>,
+}
+
+/// Hands out consecutive spans of a buffer.
+struct Spans(Buffer, usize);
+
+impl Spans {
+    fn next(&mut self, bytes: usize) -> io::Result<View> {
+        let view = self.0.view(self.1, bytes)?;
+        self.1 += bytes;
+        Ok(view)
+    }
+
+    fn values(&mut self, values: &[f32]) -> io::Result<View> {
+        let view = self.next(size_of_val(values))?;
+        // SAFETY: the span is new, so no command uses it yet.
+        unsafe { view.write(0, values) };
+        Ok(view)
+    }
+}
+
+impl Weights {
+    fn load(device: &Device, folder: &Folder, sizes: &Sizes) -> io::Result<Self> {
+        let mut matrices = Spans(device.buffer(sizes.matrices)?, 0);
+        let mut vectors = Spans(device.buffer(sizes.vectors)?, 0);
+        let context_width = folder.targets.len() * WIDTH;
+        let vector = |name: &str| -> io::Result<Vec<f32>> {
+            let bytes = folder.bytes(name)?;
+            Ok(bytes.as_chunks::<2>().0.iter().map(|&pair| widen(u16::from_le_bytes(pair))).collect())
+        };
+        let mut matrix = |names: &[String], inputs: usize, order: fn(usize, usize) -> usize| {
+            let stored = names.iter().map(|name| folder.bytes(name)).collect::<io::Result<Vec<_>>>()?;
+            let rows: Vec<_> = stored.iter().flat_map(|bytes| bytes.chunks_exact(inputs * 2)).collect();
+            let view = matrices.next(packed_bytes(rows.len(), inputs))?;
+            let ordered: Vec<_> = (0..rows.len()).map(|place| rows[order(place, rows.len())]).collect();
+            // SAFETY: the span is new, so no command uses it yet.
+            pack(&ordered, inputs, unsafe { view.bytes_mut() });
+            io::Result::Ok(view)
+        };
+        let context = matrix(&["fc.weight".into()], context_width, in_order)?;
+
+        let mut head_norms = Vec::new();
+        for layer in 0..folder.layers {
+            head_norms.extend(vector(&format!("layers.{layer}.self_attn.q_norm.weight"))?);
+            head_norms.extend(vector(&format!("layers.{layer}.self_attn.k_norm.weight"))?);
+        }
+        let head_norms = vectors.values(&head_norms)?;
+        let mut layers = Vec::new();
+        for layer in 0..folder.layers {
+            let name = |own: &str| format!("layers.{layer}.{own}");
+            let weight = |own: &str| [name(&format!("{own}.weight"))];
+            let next = if layer + 1 < folder.layers { format!("layers.{}.input_layernorm.weight", layer + 1) } else { "norm.weight".into() };
+            let dynamic = matrix(&weight("attention_conv.kernel_projection"), WIDTH, in_order)?;
+            let qkv = matrix(&["q", "k", "v"].map(|own| name(&format!("self_attn.{own}_proj.weight"))), WIDTH, in_order)?;
+            let attention = Half {
+                dynamic,
+                taps: vectors.values(&vector(&name("attention_conv.base_kernel"))?)?,
+                output: matrix(&weight("self_attn.o_proj"), ATTENTION, in_order)?,
+                next_norm: vectors.values(&vector(&name("post_attention_layernorm.weight"))?)?,
+            };
+            let dynamic = matrix(&weight("mlp_conv.kernel_projection"), WIDTH, in_order)?;
+            let gate_up = matrix(&["gate", "up"].map(|own| name(&format!("mlp.{own}_proj.weight"))), WIDTH, alternating)?;
+            let feed_forward = Half {
+                dynamic,
+                taps: vectors.values(&vector(&name("mlp_conv.base_kernel"))?)?,
+                output: matrix(&weight("mlp.down_proj"), INNER, in_order)?,
+                next_norm: vectors.values(&vector(&next)?)?,
+            };
+            let bytes = 2 * HEAD * F32;
+            let own_norms = head_norms.part(layer * bytes, bytes)?;
+            layers.push(Layer { halves: [attention, feed_forward], qkv, gate_up, head_norms: own_norms });
+        }
+        let keys = matrix(&["candidate_selector.hidden_projection.weight".into()], WIDTH, in_order)?;
+        let context_norm = vectors.values(&vector("hidden_norm.weight")?)?;
+        let first_norm = vector("layers.0.input_layernorm.weight")?;
+        debug_assert!(matrices.1 == sizes.matrices && vectors.1 == sizes.vectors);
+        Ok(Self { context, context_norm, layers, head_norms, keys, first_norm })
+    }
+}
+
+fn in_order(place: usize, _rows: usize) -> usize {
+    place
+}
+
+/// 64 rows of the first half, and then the same 64 of the second.
+fn alternating(place: usize, rows: usize) -> usize {
+    let (pair, within) = (place / (2 * PART), place % (2 * PART));
+    pair * PART + within % PART + within / PART * (rows / 2)
+}
+
+fn pack(rows: &[&[u8]], inputs: usize, output: &mut [u8]) {
+    let tiles = rows.as_chunks::<TILE>().0.iter().zip(output.chunks_exact_mut(packed_bytes(TILE, inputs)));
+    let tiles = Mutex::new(tiles);
+    std::thread::scope(|scope| {
+        for _ in 0..PACKERS {
+            scope.spawn(|| loop {
+                let next = tiles.lock().expect("no packer panics").next();
+                let Some((rows, output)) = next else { break };
+                pack_tile(rows, inputs, output);
+            });
+        }
+    });
+}

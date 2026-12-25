@@ -71,9 +71,16 @@ unsafe extern "C" {
     fn lwie_qwen4_event_value(event: Raw) -> u64;
     fn lwie_qwen4_signal(command: Raw, event: Raw, value: u64);
     fn lwie_qwen4_wait(command: Raw, start: *mut f64, end: *mut f64, error: *mut c_char, capacity: usize) -> bool;
+    fn lwie_qwen4_now() -> f64;
     fn lwie_qwen4_footprint() -> u64;
     fn lwie_qwen4_memory_use(values: *mut u64) -> bool;
     fn lwie_qwen4_release(object: Raw);
+}
+
+/// The time on the clock of `Times`, in seconds.
+pub fn now() -> f64 {
+    // SAFETY: the call reads a clock.
+    unsafe { lwie_qwen4_now() }
 }
 
 /// Bytes that the process holds, as the system counts them for its memory limit.
