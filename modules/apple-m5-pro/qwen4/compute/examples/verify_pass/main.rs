@@ -4,7 +4,7 @@
 //!     cargo run --release --example verify_pass -- MODEL forms SEQUENCES [--line 0] [--from 800] [--passes 64]
 //!     cargo run --release --example verify_pass -- MODEL bf16 SEQUENCES [--line 0] [--from 800] [--passes 64]
 //!     cargo run --release --example verify_pass -- MODEL parts SEQUENCES [--line 0] [--from 800] [--passes 64]
-//!     cargo run --release --example verify_pass -- MODEL mixes SEQUENCES [--line 0] [--from 800] [--passes 64] [--rounds 4]
+//!     cargo run --release --example verify_pass -- MODEL mixes SEQUENCES [--line 0] [--from 800] [--passes 64] [--rounds 4] [--least 1]
 //!     cargo run --release --example verify_pass -- MODEL kernels SEQUENCES [--line 0] [--from 800] [--passes 64]
 //!
 //! MODEL is the first file of the model, and SEQUENCES has a line of token IDs for

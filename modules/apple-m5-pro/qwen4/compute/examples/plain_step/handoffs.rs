@@ -121,6 +121,9 @@ fn chain(engine: &mut Engine, session: &mut Session, tokens: &[u32]) -> io::Resu
     Ok(ran)
 }
 
+/// Milliseconds between two requests for residency, or zero for none.
+const BEATS: [u64; 4] = [500, 1000, 1500, 0];
+
 /// Times each part of the handoff between two commands, with the residency set on
 /// the queue and without it, and with its memory kept through pauses or not, for
 /// steps that the host serves, for the usual ones and for passes of eight rows.
@@ -176,9 +179,14 @@ pub fn run(engine: &mut Engine, texts: &[Vec<u32>], arguments: &[String]) -> Res
             state(&format!("{round}\t{name}"))?;
         }
     }
-    // Memory that nothing keeps resident would show here.
+    // How soon the system takes the memory back once the requests stop.
+    engine.device().keep_through_pauses(None);
+    for seconds in 0..10 {
+        state(&format!("{seconds} s without a command or a request"))?;
+        std::thread::sleep(Duration::from_secs(1));
+    }
     engine.device().attach(true);
-    for milliseconds in [500, 1000, 1500, 0, 1500, 1000, 500] {
+    for milliseconds in BEATS.into_iter().chain(BEATS.into_iter().rev()) {
         let beat = (milliseconds > 0).then(|| Duration::from_millis(milliseconds));
         engine.device().keep_through_pauses(beat);
         let mut session = before(engine)?;
@@ -191,15 +199,15 @@ pub fn run(engine: &mut Engine, texts: &[Vec<u32>], arguments: &[String]) -> Res
         }
     }
     // This one can make swap grow, so it comes last.
-    for kept in [false, true, true, false] {
+    for milliseconds in BEATS {
         if squeeze == 0 {
             break;
         }
-        engine.device().keep_through_pauses(kept.then_some(BEAT));
+        engine.device().keep_through_pauses((milliseconds > 0).then(|| Duration::from_millis(milliseconds)));
         let mut session = before(engine)?;
         let other = noise(squeeze << 30);
         std::thread::sleep(Duration::from_secs(10));
-        state(&format!("{squeeze} GiB in use beside the model, kept: {kept}"))?;
+        state(&format!("{squeeze} GiB in use beside the model, a request every {milliseconds} ms"))?;
         let first = first_steps(engine, &mut session, &repeated[start..])?;
         state(&format!("the same\tsteps after 10 s {first:.3?}"))?;
         drop(std::hint::black_box(other));

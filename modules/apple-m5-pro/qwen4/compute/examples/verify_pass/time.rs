@@ -163,7 +163,7 @@ pub fn main() -> Result<(), Box<dyn Error>> {
     match mode.as_str() {
         "rows" => sizes(&mut engine, &text)?,
         "forms" => forms(&mut engine, &text)?,
-        "mixes" => mixes(&mut engine, &text, number(rest, "--rounds", 4)?)?,
+        "mixes" => mixes(&mut engine, &text, number(rest, "--rounds", 4)?, number(rest, "--least", 1)?)?,
         "bf16" => super::bf16::run(&mut engine, &text)?,
         "kernels" => super::kernels::run(&mut engine, &text)?,
         "parts" => parts(&mut engine, &text)?,
@@ -250,7 +250,7 @@ fn parts(engine: &mut Engine, text: &Text) -> io::Result<()> {
 
 /// The mixes that norm in a dispatch of their own, with and without outputs that they
 /// add, against those that norm as they multiply.
-fn mixes(engine: &mut Engine, text: &Text, rounds: usize) -> io::Result<()> {
+fn mixes(engine: &mut Engine, text: &Text, rounds: usize, least: usize) -> io::Result<()> {
     let own = Form::default();
     let arms = [
         ("usual", false, Plain::None),
@@ -267,7 +267,7 @@ fn mixes(engine: &mut Engine, text: &Text, rounds: usize) -> io::Result<()> {
     let mut other = [before(false)?, before(true)?];
     let mut norms_first = false;
     println!("rows\tround\tarm\t{COLUMNS}");
-    for rows in [1, 4, 8, 12, 16] {
+    for rows in [1, 4, 8, 12, 16].into_iter().filter(|&rows| rows >= least) {
         for round in 0..rounds {
             for turn in 0..arms.len() {
                 // Odd rounds go the other way.

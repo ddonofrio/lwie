@@ -83,4 +83,8 @@ On 2026-12-25 on the same machine, commit `11dffa66`, 9,348 experts, three round
 
 ## Next step
 
-`plain_step handoffs --rounds 0 --pause 20`, which tries a request every 1,000 and 1,500 ms. One request holds the memory for about two seconds, so a slower one may cost less processor time and keep the gain.
+`plain_step handoffs --rounds 0 --squeeze 3` on the Mac mini. It has to answer three questions:
+
+- **A slower request.** One request holds the memory for about two seconds, so a request every 1,000 or 1,500 ms may keep the gain at a half or a third of the processor time. The slowest one that keeps both first steps wins, after 60 s and beside 3 GiB.
+- **The end of the requests.** How soon the system takes the memory back. Splash ends residency itself and runs one small dispatch (`runtime/metal/Residency.hpp:108-121` at `4250b866`).
+- **The slow first step after 1 s.** One of three such pauses with the request took 128 ms.

@@ -145,6 +145,8 @@ pub struct Form {
 }
 
 impl Default for Form {
+    /// `plain` acts only where the mixes norm the streams first, and by default they do
+    /// so at no size. A size that starts to needs its own run of the fidelity gate.
     fn default() -> Self {
         Self {
             early: true, blocks: 0, patience: recurrent::PATIENCE, host_step: false, plain: Plain::Mixers,
