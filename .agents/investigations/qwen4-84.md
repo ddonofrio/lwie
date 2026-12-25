@@ -112,3 +112,4 @@ LWIE takes the tile, the FP16 weights and the rare new reference from it. The va
 - 2026-12-25 · The order of values in fours is not decided, so the kernel goes to main without it. One function of the kernel knows the order.
 - 2026-12-25 · Second turn on the Mac mini, on main: the gate passes, the gain holds, and `split_lists` loses.
 - 2026-12-25 · The longer run on long texts shows no harm, the trace finds rounding at the first attention block, and the device tests pass at `81a57242`, with the first token 6.6% sooner at 4,000 tokens and 8.6% at 32,000. Closed.
+- 2026-12-25 · Another cut of the same prompt paired other rows and changed bits, found by the work on resumed prompts ([issue #94](https://github.com/ddonofrio/lwie/issues/94)). Pairs now begin at even positions, and a test compares cuts past 2,051 tokens bit for bit.
