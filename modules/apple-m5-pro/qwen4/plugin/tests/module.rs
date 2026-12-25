@@ -37,7 +37,7 @@ fn the_module_describes_itself() {
         ("draft", json!("auto")),
         ("prefix_snapshots", json!(3)),
         ("expert_uses", json!("auto")),
-        ("lookup", json!(0)),
+        ("lookup", json!(3)),
     ];
     for (name, value) in defaults {
         assert_eq!(found["options"][name]["default"], value);

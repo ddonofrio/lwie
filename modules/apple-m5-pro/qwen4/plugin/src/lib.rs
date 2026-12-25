@@ -28,8 +28,9 @@ const TEMPLATE: &str = "qwen4";
 const CONTEXT: RangeInclusive<u64> = 2..=1_048_576;
 /// The folder that `auto` loads from the directory of the model.
 const DRAFT_FOLDER: &str = "dflash2";
-/// Guesses copied from the text are off until the Mac mini has timed them.
-const LOOKUP: usize = 0;
+/// Copied guesses gain on a reply that repeats its text, and leave others as they are
+/// (QWEN4-53).
+const LOOKUP: usize = 3;
 /// No Mac has more memory than this, and no sum of the plan's sizes overflows.
 const LARGEST: u64 = 1 << 40;
 

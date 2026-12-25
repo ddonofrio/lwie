@@ -19,7 +19,7 @@ Read the [development guide](DEVELOPMENT.md) before changing this library. This 
 | `prefix_snapshots` | 3 | Copies of the recurrent state, 0 to 8, from which the next prompt can start. Each takes 66 MB. 0 reads every prompt from its first token |
 | `draft` | `auto` | `auto` loads the folder `dflash2` beside the model, or beside the target of its link. A path loads that folder. `off` loads none |
 | `expert_uses` | `auto` | [A small file](../expert-store.md#the-uses-of-earlier-replies) that remembers which experts the replies used, so that a load puts those in memory first. `auto` keeps one for each model in the directory of the service (`LWIE_HOME`, or `~/.lwie`), and none if that does not exist. A path names another file. `off` keeps none |
-| `lookup` | 0 | From how many repeated tokens on [the text's own continuation](../speculation.md#guesses-copied-from-the-text) is a guess too, 3 to 64. 0 copies none |
+| `lookup` | 3 | From how many repeated tokens on [the text's own continuation](../speculation.md#guesses-copied-from-the-text) is a guess too, 3 to 64. 0 copies none |
 
 A [draft folder](../draft.md) holds `config.json` and the weights. A missing `dflash2` gives a load without a draft, and its room goes to the experts. A damaged folder, or a named one that is missing, fails the load. SDK `info` reports the draft or the reason for its absence in `device.speculation`, and `lwie status` prints it.
 
