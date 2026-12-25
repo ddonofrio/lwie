@@ -33,6 +33,7 @@
 - 2026-12-24 · Opened with the host part: prompt, profile, delivery and their tests. The engine is a stand-in.
 - 2026-12-24 · Connected the speculation loop of issue #90, type-checked for Apple silicon. Added the tools for the three routes.
 - 2026-12-24 · A request without a seed now draws a random one, so visits to a prompt are independent, as in Splash.
+- 2026-12-25 · A load whose probe fails, as when other work holds the GPU, runs the slower host step. `device.experts.mechanism` and the log now say so, and the service repeats the probe. In the emulator the step changes to the faster one between two passes, with the same bits. A comparison refuses a load that is not `spin`.
 
 ## Next step
 

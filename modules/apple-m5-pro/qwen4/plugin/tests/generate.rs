@@ -2,9 +2,12 @@
 
 use compute::speculation::{Engine, Guesses, Lattice, Seeded, Share, CANDIDATES, LEVELS};
 use compute::tokenizer::IM_END;
-use lwie_module_qwen4::generate::{reply, report};
+use lwie_module_qwen4::generate::{reply, report, Retries};
 use lwie_module_qwen4::serve::Sampling;
-use std::io;
+use std::{
+    io,
+    time::{Duration, Instant},
+};
 
 /// After a token comes the next number, and after `last` the end of the turn. The draft
 /// guesses the same without the end.
@@ -131,4 +134,16 @@ fn a_caller_that_leaves_gets_no_more_tokens() {
         assert!(text.starts_with(&given) && text.len() < take + 2 * LEVELS);
         assert_eq!(cycles == 0, take == 1, "the first token needs no cycle");
     }
+}
+
+#[test]
+fn retries_leave_longer_and_longer_pauses() {
+    let start = Instant::now();
+    let after = |pauses: u32| start + pauses * Retries::FIRST_PAUSE;
+    let mut retries = Retries::new(start);
+    assert!(retries.due(start));
+    retries.failed(start);
+    assert!(!retries.due(after(1) - Duration::from_millis(1)) && retries.due(after(1)));
+    retries.failed(after(1));
+    assert!(!retries.due(after(2)) && retries.due(after(3)));
 }
