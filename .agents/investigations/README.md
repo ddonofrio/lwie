@@ -134,3 +134,4 @@ Entries dated before 23 December 2026 were backfilled from the repository at `ea
 | [QWEN4-39](qwen4-39.md) | Does the plain step give Splash's predictions, and in what time? | Confirmed | Qwen4-35B-A3B UD-IQ4_XS on Apple M5 Pro, one token a pass |
 | [QWEN4-36](qwen4-36.md) | Can the device run the expert step without waiting for the host? | Confirmed | Expert step of Qwen4-35B-A3B, 40 blocks as a chain |
 | [QWEN4-56](qwen4-56.md) | Do the route and the sum of the expert step cost less when threadgroups share the rows? | Confirmed | Expert step of Qwen4-35B-A3B, 40 blocks as a chain |
+| [QWEN4-69](qwen4-69.md) | What does the model lose if a block leaves out its weakest routed experts? | Open | Scalar reference of Qwen4-35B-A3B against Splash |
