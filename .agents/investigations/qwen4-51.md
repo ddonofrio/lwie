@@ -148,7 +148,7 @@ A chain is slower when a product follows one of another kernel. The projections,
 | 4 | 7.839 | 8.624 | 7.077 | 7.655 |
 | 8 | 8.044 | 8.823 | 7.155 | 7.767 |
 
-Two kernels that do the same work, in turn over the in-projections, cost 0.16 ms more than one of them in the matrix units, 5 µs for each change, and nothing in registers. A kernel for each format lowers the cost of the order and loses more in the products. 
+Two kernels that do the same work, in turn over the in-projections, cost 0.16 ms more than one of them in the matrix units, 5 µs for each change, and nothing in registers. A kernel for each format lowers the cost of the order and loses more in the products.
 **Copies of one kernel cost time too.** They have the same code, each in a pipeline of its own, and take turns over one family (87f2a40c, 8 rounds, GPU ms):
 
 | Family, rows | 1 copy | 2 | 4 | 8 |
