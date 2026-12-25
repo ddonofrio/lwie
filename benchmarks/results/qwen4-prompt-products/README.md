@@ -1,0 +1,67 @@
+# Dense products of a Qwen4 prompt
+
+Measured on 25 December 2026 for [issue #169](https://github.com/ddonofrio/lwie/issues/169), on the Mac mini with M5 Pro and 24 GiB, at commit `dc53fe68`. [QWEN4-74](../../../.agents/investigations/qwen4-74.md) holds the investigation and names the forms.
+
+**The products of a prompt with the dense matrices run at the speed of Splash's kernels, and whole prompts take 10% less time.** The form before took about 40% longer than Splash's.
+
+## Whole prompts
+
+Milliseconds of the prompt, over the text of [the first report](../qwen4-prompt/README.md), with one form for all matrices.
+
+| Tokens | Visits | Before, `staged-48-2-subnormal` | New, `staged-48-2-batch-32-gather-subnormal` | Change |
+| ---: | ---: | ---: | ---: | ---: |
+| 4,000 | 2 | 1,856 | 1,658 | -10.7% |
+| 32,000 | 1 | 15,781 | 14,240 | -9.8% |
+
+- Two equal arms differ by 0.7 ms on average at 4,000 tokens. The first tokens agree.
+- **Peak footprint 19.0 GB**, under the ceiling of 20.03. Swap stayed flat, without a thermal warning.
+- **Splash takes 12,560 ms to its first token at 32,000 tokens**, measured in another session and through its server.
+
+Other forms at 4,000 tokens, two visits:
+
+| Form | ms | Against `staged-48-2-subnormal` |
+| --- | ---: | ---: |
+| `staged-48-2-step-64-subnormal` | 1,793 | -63 |
+| `held-3-1-inputs-64-subnormal` | 1,780 | -76 |
+| `held-2-1-subnormal` | 1,743 | -113 |
+| `held-2-1-once-subnormal` | 1,714 | -143 |
+
+## Products alone
+
+GPU milliseconds for eight matrices and 2,048 rows, one after another, medians of four rounds in mirrored orders. In brackets, 1e12 products of a weight and a value a second. `sets-4` is the first kernel. Each row names the best form.
+
+| Matrices | `sets-4` | Best form | Splash |
+| --- | ---: | ---: | ---: |
+| Q5_K 2,048 to 12,288 | 55.10 (7.5) | 34.22 (12.1), staged | 33.72 (12.2) |
+| Q8_0 4,096 to 2,048 | 18.00 (7.6) | 11.90 (11.6), staged | 11.67 (11.8) |
+| Q8_0 2,048 to 8,192 | 35.67 (7.7) | 25.18 (10.9), staged | 23.70 (11.6) |
+| Q8_0 2,048 to 512 | 2.29 (7.5) | 1.51 (11.4), staged | 1.52 (11.3) |
+| Q8_0 512 to 2,048 | 2.42 (7.1) | 1.51 (11.4), staged | 1.44 (12.0) |
+| Q6_K 256 to 8,192 | 5.50 (6.3) | 3.21 (10.7), staged | 3.20 (10.7) |
+| Q8_0 8,192 to 260 | 5.10 (6.8) | 3.68 (9.5), staged | 3.39 (10.2) |
+| Q8_0 256 to 8,192 | 0.66 (6.6) | 0.37 (11.7), staged | 0.36 (12.1) |
+| Q8_0 8,192 to 256 | 0.63 (6.8) | 0.38 (11.4), held | 0.41 (10.4) |
+| Q8_0 2,048 to 64 | 0.87 (2.5) | 0.28 (7.6), held | 0.32 (6.7) |
+| BF16 2,048 to 512 | 2.28 (7.5) | 1.45 (11.8), held | none |
+| BF16 2,048 to 128 | 0.92 (4.7) | 0.36 (12.1), held | none |
+| **Quantized products of nine blocks** | 111.45 (7.3) | **72.56** (11.1), each its best | 72.79 (11.1) |
+
+"Staged" is `staged-48` in batches of 32 with gathered outputs, with 1, 2 or 4 SIMD groups, which differ by less than the runs. "Held" is `held-2`.
+
+What each change takes off the products of nine blocks, BF16 matrices included:
+
+| Form | ms |
+| --- | ---: |
+| `sets-4` | 112.3 |
+| `staged-48-2-subnormal`, the one before | 104.2 |
+| The same in batches of 32 inputs | 89.3 |
+| The same with gathered outputs | 82.8 |
+| **Both** | 75.8 |
+| Both, with one SIMD group | 75.1 |
+| `held-2-1-subnormal` | 88.8 |
+| `held-2-1-once-subnormal` | 85.0 |
+| Each matrix with its best form | 74.3 |
+| Both, with one decode for all inputs, wrong results | 68.5 |
+
+- **Outputs in BF16, as Splash stores them**, take 73.8 in place of 75.8 ms or less, so the present FP32 outputs cost at most 3% of the products.
+- `chunk.tsv` has every form over the nine blocks.
