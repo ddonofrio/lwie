@@ -703,12 +703,12 @@ inline void stored_down(FromStaging down, HiddenRows source, OutputRows output, 
 
 // Adds an output of a row into its streams, each expert times its weight: the
 // best one first and the shared one last. Or writes it, if `plain`.
-inline void add_output(device const Step *step, device coherent(device) const float *outputs, device const float *stream_weights,
+inline void add_output(device const Step *step, device coherent(device) const Output *outputs, device const float *stream_weights,
                        device float *streams, bool plain, uint r, uint column) {
     float sum = 0.0f;
 #pragma unroll
     for (uint k = 0; k < PLACES; ++k)
-        sum += outputs[step->place[r * PLACES + k] * WIDTH + column] * step->weights[r * PLACES + k];
+        sum += float(outputs[step->place[r * PLACES + k] * WIDTH + column]) * step->weights[r * PLACES + k];
     if (plain) {
         streams[r * WIDTH + column] = sum;
         return;
@@ -719,7 +719,7 @@ inline void add_output(device const Step *step, device coherent(device) const fl
 
 // Counts the rows of a tile that has ended for one part of the outputs. Adds
 // those that no other expert is still missing.
-inline void end_rows(device Step *step, Tile tile, uint part, device coherent(device) const float *outputs,
+inline void end_rows(device Step *step, Tile tile, uint part, device coherent(device) const Output *outputs,
                      device const float *stream_weights, device float *streams, bool plain, uint simd, uint lane, uint column,
                      threadgroup uint &ready) {
     atomic_thread_fence(mem_flags::mem_device, memory_order_seq_cst, thread_scope_device);
@@ -744,7 +744,7 @@ inline void end_rows(device Step *step, Tile tile, uint part, device coherent(de
         add_output(step, outputs, stream_weights, streams, plain, step->routes[tile.first_route + ctz(left)], column);
 }
 
-inline void add_outputs(device const Step *step, device coherent(device) const float *outputs, device const float *stream_weights,
+inline void add_outputs(device const Step *step, device coherent(device) const Output *outputs, device const float *stream_weights,
                         device float *streams, bool plain, uint rows, uint column) {
     for (uint r = 0; r < rows; ++r) add_output(step, outputs, stream_weights, streams, plain, r, column);
 }
@@ -810,7 +810,7 @@ kernel void lwie_expert_step_out(
     device const LwieChunk *chunks [[buffer(0)]],
     device const uchar *shared_down [[buffer(1)]],
     device const Hidden *hidden [[buffer(2)]],
-    device coherent(device) float *outputs [[buffer(3)]],
+    device coherent(device) Output *outputs [[buffer(3)]],
     device Step *step [[buffer(4)]],
     device const float *stream_weights [[buffer(5)]],
     device float *streams [[buffer(6)]],
@@ -882,7 +882,7 @@ struct Chained {
     Dense shared;
     device const bfloat *input;
     HiddenOut hidden;
-    device coherent(device) float *outputs;
+    device coherent(device) Output *outputs;
     device Step *step;
     device const float *stream_weights;
     device float *streams;
@@ -963,9 +963,7 @@ struct Chained {
 };
 
 struct ChainedMemory {
-    DownMemory down;
-    Exchange exchange[SIMDS];
-    half2 pairs[256];
+    PassMemory pass;
     uint marks[DOWN_GROUPS];
     uint before, found;
 };
@@ -982,7 +980,7 @@ inline void chained_in(Chained at, Tile tile, uint part, device atomic_uint *sta
         found = arrives(arrival, at.step, *at.pass, thread_index, memory.found);
     }
     if (found) {
-        for (uint i = thread_index; i < 256; i += SIMDS * 32) memory.pairs[i] = pairs[i];
+        for (uint i = thread_index; i < 256; i += SIMDS * 32) memory.pass.gate_up.pairs[i] = pairs[i];
         threadgroup_barrier(mem_flags::mem_threadgroup);
 #if !LATER
         // Each threadgroup multiplies with the part of gate and up that it converts.
@@ -992,7 +990,7 @@ inline void chained_in(Chained at, Tile tile, uint part, device atomic_uint *sta
                        missing, part, thread_index, copy);
         }
 #endif
-        at.gate_up<Missing>(tile, part, memory.pairs, memory.exchange);
+        at.gate_up<Missing>(tile, part, memory.pass.gate_up.pairs, memory.pass.gate_up.exchange);
     }
     if (!ends(*state, GATE_UP_GROUPS, thread_index, memory.before)) return;
     if (thread_index < DOWN_GROUPS) {
@@ -1002,7 +1000,7 @@ inline void chained_in(Chained at, Tile tile, uint part, device atomic_uint *sta
     }
     for (uint down = 0; down < DOWN_GROUPS; ++down) {
         threadgroup_barrier(mem_flags::mem_threadgroup);
-        if (memory.marks[down] == LEFT) at.down<Missing>(tile, down, found, memory.down, memory.before);
+        if (memory.marks[down] == LEFT) at.down<Missing>(tile, down, found, memory.pass.down, memory.before);
     }
 }
 
@@ -1026,7 +1024,7 @@ inline void chained_down(Chained at, Tile tile, uint part, device atomic_uint *s
     atomic_thread_fence(mem_flags::mem_device, memory_order_seq_cst, thread_scope_device);
     if (Missing) fence_with_host();
     threadgroup_barrier(mem_flags::mem_device);
-    at.down<Missing>(tile, part, memory.found, memory.down, memory.before);
+    at.down<Missing>(tile, part, memory.found, memory.pass.down, memory.before);
 }
 
 #define CHAINED_ARGUMENTS                                       \
@@ -1036,7 +1034,7 @@ inline void chained_down(Chained at, Tile tile, uint part, device atomic_uint *s
     device const uchar *shared_down [[buffer(3)]],              \
     device const bfloat *input [[buffer(4)]],                   \
     HiddenOut hidden [[buffer(5)]],                             \
-    device coherent(device) float *outputs [[buffer(6)]],       \
+    device coherent(device) Output *outputs [[buffer(6)]],       \
     constant half2 *pairs [[buffer(7)]],                        \
     device Step *step [[buffer(8)]],                            \
     device const float *stream_weights [[buffer(9)]],           \
@@ -1112,7 +1110,7 @@ kernel void lwie_expert_step_missing(CHAINED_ARGUMENTS) {
 #if !JOINED
 // 16 threadgroups of 128 threads, with the places of `lwie_expert_step_out`.
 kernel void lwie_expert_sum(
-    device coherent(device) const float *outputs [[buffer(3)]],
+    device coherent(device) const Output *outputs [[buffer(3)]],
     device const Step *step [[buffer(4)]],
     device const float *stream_weights [[buffer(5)]],
     device float *streams [[buffer(6)]],

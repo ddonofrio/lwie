@@ -14,16 +14,16 @@ use std::{collections::BTreeMap, error::Error, fs, io, path::Path, time::Instant
 /// Tokens that the first store leaves room for. It shrinks for a longer text.
 const CONTEXT: u64 = 4096;
 /// Passes at the start of a visit that no figure counts.
-const FIRST: usize = 8;
+pub const FIRST: usize = 8;
 
 type Verified = Stepped<Vec<Vec<Candidate>>>;
 
 pub struct Text {
-    tokens: Vec<u32>,
+    pub tokens: Vec<u32>,
     /// For each token, the best ones to follow it.
-    best: Vec<Vec<u32>>,
-    from: usize,
-    passes: usize,
+    pub best: Vec<Vec<u32>>,
+    pub from: usize,
+    pub passes: usize,
 }
 
 /// The figures of a visit: medians in milliseconds, and means of the counts.
@@ -66,7 +66,7 @@ pub fn median(mut values: Vec<f64>) -> f64 {
     if values.len() % 2 == 1 { values[middle] } else { (values[middle - 1] + values[middle]) / 2.0 }
 }
 
-fn keep(engine: &Engine, session: &mut Session, kept: &[usize]) -> io::Result<()> {
+pub fn keep(engine: &Engine, session: &mut Session, kept: &[usize]) -> io::Result<()> {
     let mut command = engine.device().command()?;
     // SAFETY: the command ends here, before another pass.
     unsafe { engine.keep(&mut command, session, kept)? };
@@ -74,7 +74,7 @@ fn keep(engine: &Engine, session: &mut Session, kept: &[usize]) -> io::Result<()
 }
 
 /// Reads tokens in chains, and gives the best ones to follow each.
-fn read(engine: &mut Engine, session: &mut Session, tokens: &[u32]) -> io::Result<Vec<Vec<u32>>> {
+pub fn read(engine: &mut Engine, session: &mut Session, tokens: &[u32]) -> io::Result<Vec<Vec<u32>>> {
     let mut best = Vec::with_capacity(tokens.len());
     for part in tokens.chunks(MOST_ROWS) {
         let parents: Vec<_> = (0..part.len()).map(|row| row.checked_sub(1)).collect();
@@ -135,7 +135,7 @@ fn run(engine: &mut Engine, text: &Text, kind: Kind, rows: usize, form: Form) ->
 pub fn main() -> Result<(), Box<dyn Error>> {
     let arguments: Vec<_> = std::env::args().skip(1).collect();
     let [path, mode, sequences, rest @ ..] = arguments.as_slice() else {
-        return Err("Pass the first file of the model, `rows`, `forms`, `parts`, `mixes`, `between` or `bf16`, and a file of sequences".into());
+        return Err("Pass the first file of the model, `rows`, `forms`, `parts`, `mixes`, `between`, `bf16` or `experts`, and a file of sequences".into());
     };
     let index = number(rest, "--line", 0)?;
     let tokens = fs::read_to_string(sequences)?.lines().nth(index).ok_or_else(|| format!("There is no line {index}"))?
@@ -162,6 +162,7 @@ pub fn main() -> Result<(), Box<dyn Error>> {
         "bf16" => super::bf16::run(&mut engine, &text)?,
         "parts" => parts(&mut engine, &text)?,
         "between" => between(&mut engine, &text)?,
+        "experts" => super::experts::run(&mut engine, &text, rest)?,
         _ => return Err(format!("Unknown mode {mode}").into()),
     }
     println!("# Footprint {} bytes. {:?}", footprint()?, engine.counters());
