@@ -14,6 +14,8 @@
 //   IN_SCALES_ONCE  the same for gate and up
 //   HOLDS   inputs whose weights wait in operands of the matrix units while all sets of
 //           rows take them, 32 or 64. 0: each set writes the weights into the operand again
+//   ADVANCES  1: with HOLDS 32, a lane finds its place in a matrix once, and
+//           each step adds to it. 0: each step computes the places again
 
 #ifndef BOTH
 #define BOTH 0
@@ -33,6 +35,9 @@
 #endif
 #ifndef HOLDS
 #define HOLDS 0
+#endif
+#ifndef ADVANCES
+#define ADVANCES 0
 #endif
 
 // How the matrices of a tile lie: those of a room as in the file.
@@ -123,15 +128,65 @@ inline float2 group_scale(uint4 h, uint group) {
     return float2(scale * float(both.x) * CODE_UNIT<F>, minimum * float(both.y));
 }
 
+// Where a lane's weights lie in a matrix: the codes of the first of its four outputs, and
+// the header of the output whose scales it decodes for the others. Outputs side by side,
+// and blocks one after another, lie at fixed distances in both orders, so a step adds
+// constants. `first` is the first of 32 outputs.
+template <uint F>
+struct Lane {
+    static constant constexpr bool BYTES = (F & 3) == Q4_K, FILE = (F & STORED) != 0;
+    static constant constexpr uint HEADER = BYTES ? 16 : 8, BLOCK = HEADER + 128;
+    device const uchar *codes, *header;
+    uint output;  // bytes from an output to the next
+
+    Lane(device const uchar *matrix, uint outputs, uint inputs, uint first, uint2 at, uint lane) {
+        codes = place<F>(matrix, outputs, inputs, first + at.y, 0).codes + (BYTES && !FILE ? at.x / 2 : at.x);
+        header = place<F>(matrix, outputs, inputs, first + lane, 0).header;
+        output = FILE ? inputs / 256 * BLOCK : BYTES ? 16 : 32;
+    }
+
+    // The word of output 8 * j for a group of 32 inputs.
+    device const uchar *word(uint group, uint j) const thread {
+        const size_t block = FILE ? size_t(group / 8) * BLOCK + group % 8 / 2 * 32 : size_t(group / 2) * 1024;
+        return codes + block + (BYTES ? (FILE ? 0 : group % 2 * 512) : group % 2 * 16) + 8 * j * output;
+    }
+
+    Scales operator()(uint run) const thread {
+        const Place<F> at = {header, header + size_t(run / 4) * (FILE ? BLOCK : 32 * HEADER)};
+        return scales<F>(at, run);
+    }
+};
+
 // As `tile_weights` for HOLDS inputs, 16 to a step.
 template <uint F, bool STAGES_SCALES>
 inline void held_weights(device const uchar *matrix, uint rows, uint inputs, uint first, uint unit, uint2 at, Pairs pairs,
-                         threadgroup const GroupScales *staged, thread half4 (&weights)[HOLDS / 16][4]) {
+                         threadgroup const GroupScales *staged, thread const Lane<F> &own, thread half4 (&weights)[HOLDS / 16][4]) {
 #if HOLDS == 64
     tile_weights<F, STAGES_SCALES>(matrix, rows, inputs, first, unit, at, pairs, staged, weights);
 #else
 #pragma unroll
     for (uint j = 0; j < 4; ++j) {
+        if (STAGES_SCALES && ADVANCES) {
+            const float2 scale = staged[0][unit % 8][at.y + 8 * j];
+            device const uchar *from = own.word(unit, j);
+            half4 codes[2];
+            if ((F & 3) == IQ4_XS) {
+                iq4_pairs(*(device const uint *)from, pairs, codes[0], codes[1]);
+            } else {
+#pragma unroll
+                for (uint s = 0; s < 2; ++s) {
+                    if (!TILED<F>) {
+                        codes[s] = half4(as_type<uchar4>(*(device const uint *)(from + s * 16) >> (4 * (unit % 2)) & 0x0F0F0F0Fu));
+                        continue;
+                    }
+                    const ushort4 four = (ushort4(*(device const ushort *)(from + s * 8)) >> ushort4(0, 4, 8, 12)) & ushort(15);
+                    codes[s] = NARROW ? as_type<half4>(four) : half4(four);
+                }
+            }
+#pragma unroll
+            for (uint s = 0; s < 2; ++s) weights[s][j] = half4(float4(codes[s]) * scale.x - scale.y);
+            continue;
+        }
         const auto column = place<F>(matrix, rows, inputs, first + at.y + 8 * j, unit / 2);
         const float2 scale = STAGES_SCALES ? staged[0][unit % 8][at.y + 8 * j] : group_scale<F>(header_of<F>(column), unit);
         half4 codes[2];
@@ -184,14 +239,18 @@ inline void held_walk(device const uchar *matrix, device const uchar *second, ui
         clear(total);
         if (TWO) clear(second_total);
     });
+    const Lane<F> own(matrix, outputs, inputs, first, at, lane), second_own(TWO ? second : matrix, outputs, inputs, first, at, lane);
     for (uint unit = 0; unit < inputs / HOLDS; ++unit) {
-        if (STAGES_SCALES && unit % BLOCK == 0) {
+        if (STAGES_SCALES && unit % BLOCK == 0 && ADVANCES) {
+            stage_scales(own, unit / BLOCK, staged[0], lane);
+            if (TWO) stage_scales(second_own, unit / BLOCK, staged[1], lane);
+        } else if (STAGES_SCALES && unit % BLOCK == 0) {
             stage_scales(Header<F>{matrix, outputs, inputs, first + lane}, unit / BLOCK, staged[0], lane);
             if (TWO) stage_scales(Header<F>{second, outputs, inputs, first + lane}, unit / BLOCK, staged[1], lane);
         }
         half4 weights[HOLDS / 16][4], second_weights[HOLDS / 16][4];
-        held_weights<F, STAGES_SCALES>(matrix, outputs, inputs, first, unit, at, pairs, staged, weights);
-        if (TWO) held_weights<F, STAGES_SCALES>(second, outputs, inputs, first, unit, at, pairs, staged + 1, second_weights);
+        held_weights<F, STAGES_SCALES>(matrix, outputs, inputs, first, unit, at, pairs, staged, own, weights);
+        if (TWO) held_weights<F, STAGES_SCALES>(second, outputs, inputs, first, unit, at, pairs, staged + 1, second_own, second_weights);
         each_product([&](uint s, thread auto &right_one, thread auto &right_two) __attribute__((always_inline)) {
 #pragma unroll
             for (uint p = 0; p < PARTS; ++p) {
