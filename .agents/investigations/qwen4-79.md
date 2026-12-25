@@ -1,6 +1,6 @@
 # QWEN4-79 · Can the routed experts of a prompt chunk run at the rate of the matrix units?
 
-**Status.** Open · **Stage.** Device test · **Scope.** Qwen4-35B-A3B UD-IQ4_XS on Apple M5 Pro, chunks of 2,048 rows · **Opened.** 2026-12-25
+**Status.** Confirmed · **Stage.** Device test · **Scope.** Qwen4-35B-A3B UD-IQ4_XS on Apple M5 Pro, chunks of 2,048 rows · **Opened.** 2026-12-25
 
 ## Reason
 
@@ -19,7 +19,7 @@
 | Invariants | Forms with steps of 16 inputs and FP32 outputs give the bits of the control. The others stay within the limits of the prompt tests |
 | Falsifier | `pair` takes no less time than `copied` by more than the spread between the first and the last visits |
 | Measurement | Device time of a command with the sort, the tiles, both products and the sum of every chunk and block, and of each stage alone. Then the first token at 4,000 and 32,000 tokens, in mirrored order |
-| Decision | `ExpertForm::BEST`, which is `pair-hold32-step32-once-bf16`, over the rows of a whole group. On by default in this branch, and it stays if the fidelity gate by the prompt route passes |
+| Decision | `ExpertForm::BEST`, which is `pair-hold32-step32-once-bf16`, over the rows of a whole group. On by default since the fidelity gate by the prompt route passed |
 
 The issue's stop rule closes this if the present form is within 5% of the faster of the peak and Splash.
 
@@ -49,7 +49,8 @@ The issue's stop rule closes this if the present form is within 5% of the faster
 - Emulator on Linux, 150 rows and 14 experts in slots and in a room, tiles of 1 to 128 rows: every form with steps of 16 gives the bits of the present one, and the largest root mean square against scalar products is 2.1e-3, that of BF16 outputs ([the test](../../modules/apple-m5-pro/qwen4/compute/tests/prompt_experts.rs)).
 - Mac mini: the same test, and four of the five prompt tests. The fifth stopped at a kernel of another issue that did not compile, and is fixed since.
 - [The times](../../benchmarks/results/qwen4-prompt-experts/README.md) on the Mac mini.
-- **Missing.** The fidelity gate on the real model, and whole prompts with every new form of the pass together.
+- Emulator, every form of the pass joined: a prompt leaves what plain steps leave, and no bit depends on the store. The forms over a whole group give the bits of single chunks.
+- Fidelity by the prompt route on the Mac mini, every form joined: 95.90% of first choices and 96.24% of odds. The marks are 94.51% and 95.07%.
 
 ## Results
 
@@ -63,6 +64,8 @@ The issue's stop rule closes this if the present form is within 5% of the faster
 - **The larger cause was not in the hypothesis.** Both products wrote the same weights into the operand of the matrix units once for each set of rows. Splash writes them once. With that change the first product takes 20% less again and the second one 19%, with the same bits.
 - **More rows a decode lose**, held or not: 64 rows take 21% longer than 32.
 - **One SIMD group for gate and up loses**: its products take 27% longer. It holds twice the operands.
+- **The rows of a whole group stay**: without them a prompt of 32,000 tokens takes 18,795 ms, and 18,276 with them. One visit each, with every form joined.
+- **With every new form of the pass** the first token takes 1.90 s at 4,000 tokens and 16.1 s at 32,000. The experts then take 236 ms for gate and up, 113 for down and 33 for the sum at 4,000 tokens.
 - **What is left:** the first product is 7% behind Splash's, and the second one 2%.
 
 ## History
@@ -70,7 +73,8 @@ The issue's stop rule closes this if the present form is within 5% of the faster
 - 2026-12-25 · Opened before the first run on the Mac. The kernels, their test and the timing program are written.
 - 2026-12-25 · First run on the Mac. `pair` won, but Splash's first product took 3.05 ms against its 4.80. Reading that kernel again showed the weights that stay in the operand.
 - 2026-12-25 · `hold32` written, tested and timed in the same turn.
+- 2026-12-25 · Joined with the other forms of the pass. The fidelity gate passed.
 
 ## Next step
 
-The fidelity gate by the prompt route, and `best,-grouped` at 32,000 tokens.
+Rows in int8, which M5 matrix units multiply faster than BF16 by Splash's documents. They cost some fidelity, so the gate decides.

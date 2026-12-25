@@ -15,6 +15,7 @@ First token in milliseconds, two visits in mirrored order, commit `54fda189`. Th
 
 - **Without the rounding of the outputs to BF16** it takes 2,378 and 2,421 ms at 4,000 tokens, so most of the gain keeps FP32 outputs.
 - **Over the rows of a whole group**, and not of one chunk, it saves 27 ms more on average at 4,000 tokens. The two visits differ by more than that, but each pair has the same sign, and so did an earlier form: 27 ms at 4,000 tokens and 235 at 32,000. It takes 150 MB more of working memory at 32,000.
+- **With every new form of the pass**, one visit at 32,000 tokens takes 18,276 ms over whole groups and 18,795 over single chunks. The fidelity gate by the prompt route passes: 95.90% of first choices against a mark of 94.51%, and 96.24% of odds against 95.07%.
 - **Peak footprint 19.0 GB**, under the ceiling of 20.03. Swap stayed flat, without a thermal warning.
 
 Device time of the stages at 4,000 tokens, one visit each. Those before come from the first report.
