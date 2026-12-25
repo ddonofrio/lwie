@@ -22,7 +22,7 @@ The highest clock is 1,620 MHz. Rest helps only the first prompt after it. The A
 1. holds the fan at its factory maximum from the start of a session to its end, and gives it back to macOS afterwards, also when the program that holds it dies.
 2. waits before each process until the hottest GPU sensor is at 65 °C or less and the fan at full speed. It refuses to start on battery, outside High Power (`powermode 2`), beside another engine or beside other heavy work.
 3. records the state of the Mac before each process and what ran before it (`LABEL.before.json`), and the GPU clock, power and temperature, the fan and the whole system's power during it (`LABEL.samples.jsonl`).
-4. judges the timed intervals (`LABEL.verdict.json`). It refuses a run whose GPU passed 99 °C or spent more than 5% of its busy time under 98% of its highest clock, whose fan slowed down, or whose samples have a hole of over 3 s. The clock is read only from half seconds in which the GPU never paused. `clock_share` says how much of the interval they cover: most of a long prompt, and little or none of a reply or a short prompt, where the temperature and the fan decide.
+4. judges the timed intervals (`LABEL.verdict.json`). It refuses an interval whose mean GPU clock is under 99% of the highest, whose GPU passed 99 °C, whose fan slowed down, or whose samples have a hole of over 3 s or show no temperature. The clock is read only from half seconds in which the GPU never paused. `clock_share` says how much of the interval they cover: most of a long prompt or a long reply, and nothing of a prompt under a second. There the temperature and the fan decide alone, and a report says that the clock was not shown.
 
 It needs `sudo` without a password for the fan and `powermetrics`, and the Xcode command line tools. From the repository root:
 
@@ -49,17 +49,19 @@ Set High Power once in System Settings, Energy. The tool reads that setting and 
 
 1. Hold the testbed for the whole session. Keep the records of every run with its results, the refused ones included. Repeat a refused run, leave its times out of every figure, and report the refused runs of each engine beside the counted ones.
 2. Compare only runs of one session, with the order mirrored, such as `ABBA BAAB`, so that each arm follows each other arm equally often. Take at least four processes of each arm.
-3. Compare a visit only with visits at the same place in its process. The first long visit of a process is slower at full clock: about 10% in Splash and 2% in LWIE at 32,000 tokens. Leave it out, or report it apart.
+3. Compare a visit only with visits at the same place in its process. The first long visit of a process differs at full clock: at 32,000 tokens it took 4% to 10% longer than the next in Splash, and changed by up to 2% in LWIE. Leave it out, or report it apart.
 4. Report the range of equal runs beside each difference. A difference inside that range is unresolved.
 5. Take a rate of generation from many replies. At constant clock the rate of one reply with speculation on went from 82 to 159 tokens/s in Splash and from 163 to 215 in LWIE, so the clock alone leaves it open.
 6. State whether the texts were new or had been read before, because Qwen4 reads missing experts from the SSD.
 7. Name the condition wherever a figure is published: fan at its maximum, High Power.
 
-With this rule the first token of ten processes of LWIE and Splash in mixed order varied by 0.6% to 1.3% for each engine, at 32,000 and 100,000 tokens. The [journal entry](../.agents/investigations/testbed-01.md#evidence) has the table.
+With this rule the first token of 18 processes of LWIE and Splash, at 32,000 and 100,000 tokens, varied by 1.3% at most inside a session, and its mean by 0.33% at most between two sessions with another order. Both leave out the first long visit of each process. The [journal entry](../.agents/investigations/testbed-01.md#evidence) has the tables.
 
 ## Limits
 
-The evidence so far is prompts of 4,000 to 100,000 tokens. Short prompts, replies and kernels are judged by temperature and fan, and their own check on the Mac is open in the journal entry.
+The evidence is prompts of 4,000 to 100,000 tokens, and long replies. Intervals under a second show no clock. A sample takes half a second, so repeat short work back to back until it fills some seconds when its clock matters.
+
+Three replies of Splash held short dips of the clock at 62 to 64 °C. Heat does not explain them and the cause is unknown. They cost under 1% of the clock, so the rule accepts them and `slow_share` shows them.
 
 The settings and thresholds were checked on one Mac mini with M5 Pro. The fan is set through the undocumented keys `F0md` and `F0Tg` of the system controller, and `steady.c` reads the maximum from the machine. Check another model with a sustained run before trusting a verdict there. A Mac without a fan needs another method.
 

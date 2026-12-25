@@ -58,8 +58,17 @@ class Judgement(unittest.TestCase):
 
     def test_a_slow_clock_is_refused_only_inside_the_timed_interval(self):
         samples = clocks(10) + clocks(10, mhz=1441, start=10) + fans(20)
-        self.assertIn("1588 MHz for 100%", steady.judge(samples, [(11 * SECOND, 19 * SECOND)])["reasons"][0])
+        self.assertIn("at 1441 of 1620 MHz", steady.judge(samples, [(11 * SECOND, 19 * SECOND)])["reasons"][0])
         self.assertTrue(steady.judge(samples, [(SECOND, 9 * SECOND)])["accepted"])
+
+    def test_a_short_dip_that_costs_under_one_percent_is_accepted_and_shown(self):
+        samples = clocks(6) + clocks(1, mhz=1550, start=6) + fans(7, gpu_c=63)
+        found = steady.judge(samples, [(0, 7 * SECOND)])
+        self.assertEqual((found["accepted"], found["mhz"], found["mhz_min"]), (True, 1610, 1550))
+        self.assertGreater(found["slow_share"], 0.1)
+
+    def test_an_interval_that_shows_no_temperature_is_refused(self):
+        self.assertEqual(steady.judge(clocks(9, busy=50), [(0, SECOND)])["reasons"], ["no sensor sample at or after the timed interval"])
 
     def test_a_slow_clock_with_pauses_is_not_the_heat(self):
         samples = clocks(9) + clocks(1, mhz=700, busy=60, start=9) + clocks(9, start=10) + fans(20)

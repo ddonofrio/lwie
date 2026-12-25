@@ -27,10 +27,9 @@ import time
 from pathlib import Path
 
 START_C = 65  # The hottest GPU sensor at the start
-HOT_C = 99  # The M5 Pro slows down at 101. With the fan at its maximum it stayed at 97 or less
+HOT_C = 99  # The M5 Pro slows down at 101. With the fan at its maximum it stayed under 98
 FAN = 0.97  # Of the factory maximum, with its own ripple of 0.4%
-CLOCK = 0.98  # Of the GPU's highest clock
-SLOW = 0.05  # The largest share of the busy time under that clock
+CLOCK = 0.99  # Of the GPU's highest clock, for the mean of an interval: a run loses at most 1% to its clock
 FULL = 99  # Percent. A sample below it has pauses, in which the clock may fall by itself
 GAP = 3  # Seconds without a sample that leave a hole in the record
 HIGH_POWER = "2"
@@ -120,22 +119,23 @@ def judge(samples, windows=None):
     # A reply or a short interval has few busy samples or none. The temperature and the fan then speak alone, and `clock_share` says so
     found = {"busy_s": weight / 1e9, "samples": len(inside), "clock_share": sum(overlap(row, windows) for row in full) / length if length else 0}
     if weight:
-        slow = sum(row["end_ns"] - row["start_ns"] for row in full if row["mhz"] < CLOCK * row["top_mhz"]) / weight
         found |= {
             "mhz": sum(row["mhz"] * (row["end_ns"] - row["start_ns"]) for row in full) / weight,
             "mhz_min": min(row["mhz"] for row in full),
             "mhz_top": full[0]["top_mhz"],
-            "slow_share": slow,
+            "slow_share": sum(row["end_ns"] - row["start_ns"] for row in full if row["mhz"] < CLOCK * row["top_mhz"]) / weight,
             "gpu_w": sum(row.get("gpu_mw", 0) * (row["end_ns"] - row["start_ns"]) for row in full) / weight / 1000,
         }
-        if slow > SLOW:
-            reasons.append(f"the GPU ran under {CLOCK * full[0]['top_mhz']:.0f} MHz for {slow:.0%} of its busy time")
+        if found["mhz"] < CLOCK * found["mhz_top"]:
+            reasons.append(f"the GPU ran at {found['mhz']:.0f} of {found['mhz_top']:.0f} MHz")
     if hot:
         found |= {"gpu_c_max": max(row["gpu_c"] for row in hot), "rpm_min": min(row["rpm"] for row in hot), "system_w_max": max(row["system_w"] for row in hot)}
         if found["gpu_c_max"] > HOT_C:
             reasons.append(f"the GPU reached {found['gpu_c_max']:.0f} C")
         if any(row["rpm"] < FAN * row["rpm_max"] for row in hot):
             reasons.append(f"the fan fell to {found['rpm_min']:.0f} rpm")
+    elif windows:
+        reasons.append("no sensor sample at or after the timed interval")
     return {"accepted": not reasons, "reasons": reasons, **found}
 
 
