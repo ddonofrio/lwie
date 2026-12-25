@@ -393,7 +393,7 @@ impl Engine {
     /// Gives the store the size that the plan has once this text holds `tokens`
     /// tokens. Every pass does it for its own rows. A caller that knows the length of
     /// a prompt calls it once before the first of them. After an error the session
-    /// is as before.
+    /// is as before. The store can have another size then, which the next call sets.
     pub fn make_room(&mut self, session: &mut Session, tokens: u64) -> io::Result<()> {
         let (Some(room), Some(share)) = (&self.room, &mut session.share) else { return Ok(()) };
         let slots = room.slots(share, tokens, self.store.slots())?;
