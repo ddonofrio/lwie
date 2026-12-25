@@ -4,11 +4,9 @@ Use [the module research method](../modules/research.md) to define a testable hy
 
 ## Measured results
 
-The [results index](results/README.md) links the measured studies and their evidence.
+**[Speed is being measured again](results/README.md#speed-is-being-measured-again).** The [results index](results/README.md) links the studies and their evidence.
 
-[OmniCoder-9B Q8_0 on LWIE 0.5.0-alpha](results/omnicoder-m5-pro-v3/README.md) is the current study. Its [report](results/omnicoder-m5-pro-v3/report.md) compares loaded LWIE SDK requests on Apple M5 Pro with the published stock llama.cpp values and with v0.0.1, and states how the machine changed between both studies.
-
-[The v0.0.1 study](results/omnicoder-m5-pro-v2/README.md) measured both engines in the same rounds. Read the [report](results/omnicoder-m5-pro-v2/report.md) for individual and capacity-matched parallel measurements, MTP acceptance and revision history. The [method](results/omnicoder-m5-pro-v2/method.md) explains the separate first and reset visits and the interpretation of replicated and single-round values. The [reproduction guide](results/omnicoder-m5-pro-v2/reproduce.md) links the figures to their source records and checksums.
+The two OmniCoder-9B Q8_0 studies, [v0.0.1](results/omnicoder-m5-pro-v2/README.md) and [0.5.0-alpha](results/omnicoder-m5-pro-v3/README.md), keep their raw data, methods, programs, output checks and memory.
 
 ## Reproduce the supplied example
 
@@ -112,6 +110,6 @@ For `--reference`, serve the same GGUF with the pinned stock `llama-server`, sta
 
 ## Engineering checks
 
-[SDK and service overhead, 20 December 2026](results/sdk-2026-12-20.md) records the standalone Metal, embedded and HTTP delivery timings for OmniCoder at 102,400 capacity. It reports 32 real visits and their resolution limits. The stock comparison uses its own protocol and evidence.
+[SDK and service, 20 December 2026](results/sdk-2026-12-20/README.md) records the output checks and the memory of the standalone Metal, embedded and HTTP paths for OmniCoder at 102,400 capacity.
 
-[Paired generation, 21 December 2026](results/paired-0.0.1/report.md) records the first projection cache and five-bit vocabulary screen on one native two-sequence session. The report separates exact output checks, observed timings and the maintainer's decision to keep both defaults.
+[Paired generation, 21 December 2026](results/paired-0.0.1/README.md) records the output checks of the first projection cache and the five-bit vocabulary screen on one native two-sequence session, and the maintainer's decision to keep both defaults.

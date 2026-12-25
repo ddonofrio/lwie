@@ -1,5 +1,7 @@
 # The prompt pass
 
+> **Speeds on this page are provisional.** [Why](../../../benchmarks/results/README.md#speed-is-being-measured-again)
+
 The prompt pass reads many tokens of a prompt at once and leaves a session as if each token had been [a plain step](plain-step.md). [The options and the plan](compute/src/prompt/mod.rs) are portable, [the pass](compute/src/engine/device/prompt.rs) runs on the device, and [its tests](compute/tests/prompt.rs) compare it with the scalar reference and with plain steps on a small made model. [The report](../../../benchmarks/results/qwen4-prompt/README.md) has the fidelity and the times with the real model, and [QWEN4-43](../../../.agents/investigations/qwen4-43.md) the open questions.
 
 ## Chunks and groups

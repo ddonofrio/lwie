@@ -1,6 +1,6 @@
 # How LWIE v0.0.1 was measured
 
-[Return to the closing report](report.md) · [Regenerate the measurements](reproduce.md) · [Benchmark tools](../../README.md)
+[Return to the index](README.md) · [Regenerate the measurements](reproduce.md) · [Benchmark tools](../../README.md)
 
 ## Scope and reproducibility
 
@@ -37,7 +37,7 @@ The [model identity check](../../omnicoder-mtp.md) covers the 427 original OmniC
 
 The first target ID anchors generation. Each full verification receives four proposals. At the end, the remaining output budget limits the submitted count. Each step records proposals, acceptances, rejections, fallback and bonus tokens, plus draft and verification time. Accepted drafts per verification uses total accepted drafts divided by actual verification calls. Draft acceptance fraction uses total accepted drafts divided by total submitted drafts. Counting accepted drafts alone keeps the anchor and target-issued tokens out of both numerators.
 
-The [separate paired qualification](../paired-0.0.1/report.md) establishes the default eligibility of first-projection reuse and five-bit vocabulary screening. The projection cache targets ordinary paired decoding. The five-bit screen targets the recommended sampling configuration. Greedy measurements evaluate the full target vocabulary. The [parallel driver](parallel/series.py) checks the selected options and dispatch counts for the eligible paths.
+The [separate paired qualification](../paired-0.0.1/README.md) establishes the default eligibility of first-projection reuse and five-bit vocabulary screening. The projection cache targets ordinary paired decoding. The five-bit screen targets the recommended sampling configuration. Greedy measurements evaluate the full target vocabulary. The [parallel driver](parallel/series.py) checks the selected options and dispatch counts for the eligible paths.
 
 ### Matched experiments and concurrency
 
