@@ -162,6 +162,8 @@ fn a_prompt_leaves_what_plain_steps_leave() {
     for (name, first, options) in [
         ("after three steps", 3, OPTIONS),
         ("after one step", 1, Options { sets: 1, group: 1, prime: 4, experts: ExpertForm::PAIR, ..OPTIONS }),
+        ("experts of a whole group", 2, Options { forms: Forms::GROUPED, experts: ROUNDED, ..OPTIONS }),
+        ("whole group, read by routes", 2, Options { forms: Forms::GROUPED, ahead_from: 1000, experts: ExpertForm::PAIR, ..OPTIONS }),
         ("one chunk, read by routes", 0, Options { width: 192, ahead_from: 1000, sets: 2, apart: true, experts: ROUNDED, ..OPTIONS }),
     ] {
         let mut session = own.session().unwrap();
@@ -220,6 +222,11 @@ fn no_bit_depends_on_the_store_or_on_the_time_of_a_read() {
     let forms = [("groups of two chunks", OPTIONS), ("one chunk", Options { width: 192, ..OPTIONS })];
     let empty = forms.map(|(_, options)| rows(&mut own, options));
     assert_eq!(own.counters().read, 0);
+    // These forms of the experts take their rows and sums in the same order.
+    for (forms, experts) in [(Forms::NONE, ExpertForm::PAIR), (Forms::GROUPED, ExpertForm::COPIED), (Forms::GROUPED, ExpertForm { sets: 8, ..ExpertForm::PAIR })] {
+        let found = rows(&mut own, Options { forms, experts, ..OPTIONS });
+        assert!(found == empty[0], "{forms:?} and {experts:?} give other bits");
+    }
     // The steps bring some of the experts into the store.
     for steps in [0, 3] {
         let mut session = own.session().unwrap();

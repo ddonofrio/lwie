@@ -80,9 +80,12 @@ impl Options {
         if ![1, 2, 4, 8].contains(&self.sets) || self.group == 0 || self.rooms < 2 || self.window == 0 {
             return Some("A prompt needs a group, two rooms, a window, and 1, 2, 4 or 8 sets of rows");
         }
+        if self.forms.has(Forms::GROUPED) && self.width * self.group > MOST_WIDTH {
+            return Some("The experts of a whole group run over at most 8,192 rows");
+        }
         self.experts.problem()
     }
 }
 
-/// Routes of a chunk are numbered in 16 bits.
+/// Routes of the rows whose experts run at once are numbered in 16 bits.
 const MOST_WIDTH: usize = 8192;

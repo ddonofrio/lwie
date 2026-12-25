@@ -14,11 +14,13 @@ impl Forms {
     pub const NONE: Self = Self(0);
     /// The products of the routed experts take the rows from where they lie (`ExpertForm::PAIR`).
     pub const EXPERTS: Self = Self(1 << 5);
+    /// The routed experts run over the rows of a whole group and not of one chunk.
+    pub const GROUPED: Self = Self(1 << 6);
     /// Those that won on whole prompts.
     pub const BEST: Self = Self::NONE;
     /// Every form with the name that `plain_step prompt --arms` takes. A name says
     /// what the form changes.
-    pub const NAMES: &'static [(&'static str, Self)] = &[("experts", Self::EXPERTS)];
+    pub const NAMES: &'static [(&'static str, Self)] = &[("experts", Self::EXPERTS), ("grouped", Self::GROUPED)];
 
     /// Whether every form of `other` is in this set.
     pub const fn has(self, other: Self) -> bool {

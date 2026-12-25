@@ -426,6 +426,33 @@ struct Chunk {
     work: View,
 }
 
+impl Chunk {
+    /// Memory for up to `rows` rows.
+    fn new(device: &Device, options: &Options, rows: usize) -> io::Result<(Self, usize)> {
+        let mut spans = Spans::new();
+        spans.take(0, [
+            rows * ROW_BYTES, rows * ROW * FLOAT, rows * WEIGHTS, rows * ROW * ROUNDED,
+            rows * USED * 2, rows * (USED + 1) * FLOAT, SCORES * 4, rows * USED * 2, PromptExperts::work_bytes(options.expert_form(), rows),
+        ]);
+        let mut views = spans.views(device)?.into_iter();
+        let mut next = || views.next().expect("each span has a view");
+        Ok((Self {
+            streams: next(), output: next(), weights: next(), input: next(),
+            chosen: next(), routed: next(), firsts: next(), routes: next(), work: next(),
+        }, spans.most))
+    }
+
+    /// `rows` rows from row `first` on. The lists of the experts are those of all the rows.
+    fn part(&self, first: usize, rows: usize) -> io::Result<Self> {
+        let part = |view: &View, bytes: usize| view.part(first * bytes, rows * bytes);
+        Ok(Self {
+            streams: part(&self.streams, ROW_BYTES)?, output: part(&self.output, ROW * FLOAT)?, weights: part(&self.weights, WEIGHTS)?,
+            input: part(&self.input, ROW * ROUNDED)?, chosen: part(&self.chosen, USED * 2)?, routed: part(&self.routed, (USED + 1) * FLOAT)?,
+            firsts: self.firsts.clone(), routes: self.routes.clone(), work: self.work.clone(),
+        })
+    }
+}
+
 /// Memory that all the chunks use, one after another. The parts below the first
 /// share their bytes.
 struct Scratch {
@@ -479,6 +506,8 @@ struct Work {
     rows: usize,
     host: Vec<Vec<HostRows>>,
     chunks: Vec<Chunk>,
+    /// The rows of all the chunks, one after another, with `Forms::GROUPED`.
+    whole: Option<Chunk>,
     scratch: Scratch,
     /// The value rows and factors of the last `REACH` tokens and of a chunk, and the
     /// places of the rows that each row reads.
@@ -492,7 +521,7 @@ struct Work {
 impl Work {
     /// For groups of `count` chunks of up to `rows` rows, a multiple of 64.
     fn new(device: &Device, options: &Options, rows: usize, count: usize) -> io::Result<Self> {
-        let mut memory = 0;
+        let (mut memory, mut chunk_memory) = (0, 0);
         let mut made = |spans: &Spans| {
             memory += spans.most;
             spans.views(device).map(Vec::into_iter)
@@ -506,20 +535,20 @@ impl Work {
             Ok(HostRows { tokens: next(&mut views), rotations: next(&mut views), packed: next(&mut views) })
         }).collect::<io::Result<_>>()).collect::<io::Result<_>>()?;
 
-        let mut spans = Spans::new();
-        let routes = rows * USED;
-        spans.take(0, [
-            rows * ROW_BYTES, rows * ROW * FLOAT, rows * WEIGHTS, rows * ROW * ROUNDED,
-            routes * 2, rows * (USED + 1) * FLOAT, SCORES * 4, routes * 2, PromptExperts::work_bytes(options.expert_form(), rows),
-        ]);
-        let chunks = (0..count).map(|_| {
-            let mut views = made(&spans)?;
-            let mut next = || next(&mut views);
-            Ok(Chunk {
-                streams: next(), output: next(), weights: next(), input: next(),
-                chosen: next(), routed: next(), firsts: next(), routes: next(), work: next(),
-            })
-        }).collect::<io::Result<_>>()?;
+        let grouped = options.forms.has(Forms::GROUPED);
+        let (chunks, whole) = if grouped {
+            let (whole, bytes) = Chunk::new(device, options, rows * count)?;
+            chunk_memory += bytes;
+            ((0..count).map(|index| whole.part(index * rows, rows)).collect::<io::Result<_>>()?, Some(whole))
+        } else {
+            let chunks = (0..count).map(|_| {
+                let (chunk, bytes) = Chunk::new(device, options, rows)?;
+                chunk_memory += bytes;
+                Ok(chunk)
+            }).collect::<io::Result<_>>()?;
+            (chunks, None)
+        };
+        let routes = Self::expert_rows(options, rows, count) * USED;
 
         let mut spans = Spans::new();
         let (float, rounded) = (rows * FLOAT, rows * ROUNDED);
@@ -561,13 +590,18 @@ impl Work {
         unsafe { ngram_slots.write(0, &slots) };
 
         let rooms = (0..options.rooms).map(|_| device.buffer(ROOM * STAGE_BYTES)).collect::<io::Result<Vec<_>>>()?;
-        memory += rooms.iter().map(Buffer::length).sum::<usize>();
-        Ok(Self { rows, host, chunks, scratch, ngram_values, ngram_factors, ngram_slots, rooms, memory })
+        memory += chunk_memory + rooms.iter().map(Buffer::length).sum::<usize>();
+        Ok(Self { rows, host, chunks, whole, scratch, ngram_values, ngram_factors, ngram_slots, rooms, memory })
+    }
+
+    /// The most rows whose routed experts run at once.
+    fn expert_rows(options: &Options, rows: usize, count: usize) -> usize {
+        if options.forms.has(Forms::GROUPED) { rows * count } else { rows }
     }
 
     /// The bytes that `new` takes, within 1%.
     fn bytes(options: &Options, rows: usize, count: usize) -> usize {
-        let routes = rows * USED;
+        let routes = Self::expert_rows(options, rows, count) * USED;
         let host = ring(options.width) * ROTATION * FLOAT + rows * (TOKEN_BYTES + 4);
         let chunk = rows * (ROW_BYTES + ROW * FLOAT + ROW * ROUNDED + 128);
         let shared = rows * (2 * ROW * FLOAT + ROW * ROUNDED + 2 * WEIGHTS);
@@ -1107,6 +1141,13 @@ impl Pass<'_> {
                 self.mixer(&mut command, block, span, &self.work.chunks[index], &host[index], routes)?;
                 commands.push(command.commit());
             }
+            if let (true, Some(whole)) = (routes, &self.work.whole) {
+                let mut command = self.device.command()?;
+                let rows = group.iter().map(|span| span.rows.len()).sum();
+                self.kernels.experts.encode_sort(&mut command, &whole.chosen, &whole.firsts, &whole.routes, rows);
+                command.name("sort by expert");
+                commands.push(command.commit());
+            }
             if !routes {
                 // The last commands that read this set.
                 let _ = links.freed.send(commands.split_off(first));
@@ -1126,7 +1167,7 @@ impl Pass<'_> {
                 let routed = commands.split_off(first);
                 // The residents run while the host waits for the routes and reads. The
                 // outputs of every expert then need memory until the last one is there.
-                let together = group.iter().map(|span| span.rows.len()).sum::<usize>() <= self.work.rows;
+                let together = self.work.whole.is_some() || group.iter().map(|span| span.rows.len()).sum::<usize>() <= self.work.rows;
                 if together {
                     self.part(block, group, 0..EXPERTS as usize, None, false, commands)?;
                 }
@@ -1235,7 +1276,7 @@ impl Pass<'_> {
         // The sum asks only whether an expert is in the part.
         let all = Part::new(true, &[Some(0); EXPERTS as usize], &[]);
         let mut command = self.device.command()?;
-        for (chunk, (rows, outputs)) in self.work.chunks.iter().zip(self.outputs(group, false)?) {
+        for (chunk, rows, outputs) in self.outputs(group, false)? {
             self.kernels.experts.encode_sum(&mut command, &all, &self.expert_operands(chunk, &outputs, rows));
         }
         commands.push(command.commit());
@@ -1255,16 +1296,21 @@ impl Pass<'_> {
         Ok(())
     }
 
-    /// The rows of each chunk, and the memory for the outputs of their experts. The
-    /// chunks share it if each adds its experts before the next one starts.
-    fn outputs(&self, group: &[Span], shared: bool) -> io::Result<Vec<(usize, View)>> {
+    /// The rows whose experts run at once, those of a chunk or of the whole group, and
+    /// the memory for the outputs of their experts. The chunks share it if each adds its
+    /// experts before the next one starts.
+    fn outputs(&self, group: &[Span], shared: bool) -> io::Result<Vec<(&Chunk, usize, View)>> {
+        let own = group.iter().map(|span| span.rows.len());
+        let sets: Vec<_> = match &self.work.whole {
+            Some(whole) => vec![(whole, own.sum())],
+            None => self.work.chunks.iter().zip(own).collect(),
+        };
+        let bytes = USED * ROW * self.options.expert_form().output_bytes();
         let mut first = 0;
-        group.iter().map(|span| {
-            let rows = span.rows.len();
-            let bytes = USED * ROW * self.options.expert_form().output_bytes();
+        sets.into_iter().map(|(chunk, rows)| {
             let view = self.work.scratch.outputs.part(first * bytes, rows * bytes)?;
             first += if shared { 0 } else { rows };
-            Ok((rows, view))
+            Ok((chunk, rows, view))
         }).collect()
     }
 
@@ -1291,7 +1337,7 @@ impl Pass<'_> {
         let staged = self.work.rooms[room.map_or(0, |(room, _)| room)].whole();
         let chunks = store.chunks();
         let mut command = self.device.command()?;
-        for (index, (chunk, (rows, outputs))) in self.work.chunks.iter().zip(self.outputs(group, sums)?).enumerate() {
+        for (index, (chunk, rows, outputs)) in self.outputs(group, sums)?.into_iter().enumerate() {
             if index > 0 {
                 command.barrier();
             }
@@ -1512,8 +1558,11 @@ impl Pass<'_> {
         command.dispatch::<u32>(&kernels.activate, &[shared_gate, shared_up, shared_hidden], &[], rows);
         command.barrier();
         self.ends(command, "choice of experts")?;
-        kernels.experts.encode_sort(command, &chunk.chosen, &chunk.firsts, &chunk.routes, rows);
-        self.ends(command, "sort by expert")?;
+        // The rows of a whole group are sorted once the last chunk has chosen.
+        if self.work.whole.is_none() {
+            kernels.experts.encode_sort(command, &chunk.chosen, &chunk.firsts, &chunk.routes, rows);
+            self.ends(command, "sort by expert")?;
+        }
         self.product(command, shared(&experts.shared_down, INNER, ROW), shared_hidden, &chunk.output, rows);
         command.name("shared expert, down");
         Ok(())
