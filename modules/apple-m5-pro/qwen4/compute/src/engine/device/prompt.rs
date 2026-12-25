@@ -307,11 +307,13 @@ impl Attention {
             let lists = choice.lists();
             command.dispatch(score, &[addresses, &own, scores, lists][..listed(3)], &constants, (count * 2 * pages).div_ceil(8));
             command.barrier();
+            ends(command, "attention, scores")?;
             command.dispatch(weigh, &[addresses, scores, entry_weights, lists][..listed(3)], &constants, count * HEADS as usize);
             command.barrier();
+            ends(command, "attention, weights")?;
             command.dispatch(add, &[addresses, entry_weights, &gated, &output, lists][..listed(4)], &constants, count * 2);
             command.barrier();
-            ends(command, "attention")?;
+            ends(command, "attention, values")?;
             first += count;
         }
         Ok(())
@@ -1379,15 +1381,13 @@ impl Pass<'_> {
         if let Some(capture) = self.settings.captures.iter().position(|&before| before + 1 == block) {
             self.capture(command, capture, span);
         }
-        self.ends(command, "mixes")?;
         match &own.mixer {
             Mix::Recurrent { index, projection, gates, weights, output } => {
                 self.product(command, projection.into(), &scratch.mixed, &scratch.projected, rows);
                 self.product(command, gates.into(), &scratch.mixed, &scratch.state_gates, rows);
                 command.barrier();
                 self.ends(command, "recurrent products")?;
-                self.recurrent(command, *index, weights, span);
-                self.ends(command, "recurrent step")?;
+                self.recurrent(command, *index, weights, span)?;
                 self.product(command, output.into(), &scratch.state_output, &scratch.added, rows);
                 self.ends(command, "recurrent products")?;
             }
@@ -1420,9 +1420,7 @@ impl Pass<'_> {
         }
         command.barrier();
         self.mix(command, &own.expert_mix, chunk, Some((&scratch.added, &scratch.weights)), &chunk.weights, &chunk.input, rows)?;
-        self.ends(command, "mixes")?;
-        command.name("router and shared expert");
-        self.route(command, &own.experts, chunk, rows);
+        self.route(command, &own.experts, chunk, rows)?;
         self.keep_tail(command, block, chunk, span)
     }
 
@@ -1451,16 +1449,20 @@ impl Pass<'_> {
         let (kernels, scratch) = (self.kernels, &self.work.scratch);
         let operand = |shape, view| Operand { shape, view, arranged: true };
         self.norm(command, Some(&mix.norm), chunk, waiting, rows);
+        self.ends(command, "mixes, norm")?;
         self.product(command, operand(mix.down_shape, &mix.down), &scratch.normed, &scratch.down, rows);
         command.barrier();
+        self.ends(command, "mixes, down product")?;
         command.dispatch(&kernels.low, &[&scratch.down, &scratch.low, weights], &[mix.down_shape.outputs as u32], rows);
         command.barrier();
+        self.ends(command, "mixes, low rows")?;
         kernels.products.encode(command, operand(mix.up_shape, &mix.up), &scratch.low, &scratch.gates, Stored::Half, rows);
         command.barrier();
+        self.ends(command, "mixes, up product")?;
         let views = [&chunk.streams, &scratch.scales, &mix.norm, &scratch.gates, &scratch.exact, mixed];
         command.dispatch::<u32>(&kernels.mix, &views, &[], rows);
         command.barrier();
-        Ok(())
+        self.ends(command, "mixes, streams")
     }
 
     /// Keeps the rows that the draft reads, for a step and for its window.
@@ -1505,7 +1507,7 @@ impl Pass<'_> {
         Ok(())
     }
 
-    fn recurrent(&self, command: &mut Command, index: usize, weights: &recurrent::Weights, span: &Span) {
+    fn recurrent(&self, command: &mut Command, index: usize, weights: &recurrent::Weights, span: &Span) -> io::Result<()> {
         let scratch = &self.work.scratch;
         let memory = &self.session.memory;
         let (state, tape) = (memory.state(index), memory.tape(index));
@@ -1520,29 +1522,38 @@ impl Pass<'_> {
             state_queries, state_keys, state_values, state_factors,
         ], &constants, rows * 16);
         command.barrier();
+        self.ends(command, "recurrent step, inputs")?;
         command.dispatch(scan, &[&state, state_queries, state_keys, state_values, state_factors], &constants, 32);
         command.dispatch(keep, &[&tape, projected], &constants, 8);
         command.barrier();
+        self.ends(command, "recurrent step, scan")?;
         command.dispatch::<u32>(outputs, &[state_values, projected, &weights.norm, state_output], &[], rows * 32);
         command.barrier();
+        self.ends(command, "recurrent step, outputs")
     }
 
     /// Chooses the experts of each row, sorts them, and runs the shared expert.
-    fn route(&self, command: &mut Command, experts: &Matrices, chunk: &Chunk, rows: usize) {
+    fn route(&self, command: &mut Command, experts: &Matrices, chunk: &Chunk, rows: usize) -> io::Result<()> {
         let (kernels, scratch) = (self.kernels, &self.work.scratch);
         let Scratch { exact, router_scores, shared_gate, shared_up, shared_hidden, .. } = scratch;
         let count = [rows as u32];
         let shared = |view, inputs, outputs| Operand { shape: shared_shape(inputs, outputs), view, arranged: false };
         let tiles = rows.div_ceil(8) * SCORES;
         command.dispatch(&kernels.route, &[&experts.router, &experts.shared_router, exact, router_scores], &count, tiles.div_ceil(8));
+        self.ends(command, "router")?;
         self.product(command, shared(&experts.shared_gate, ROW, INNER), &chunk.input, shared_gate, rows);
         self.product(command, shared(&experts.shared_up, ROW, INNER), &chunk.input, shared_up, rows);
         command.barrier();
+        self.ends(command, "shared expert, gate and up")?;
         command.dispatch(&kernels.choose, &[router_scores, &chunk.chosen, &chunk.routed], &count, rows.div_ceil(8));
         command.dispatch::<u32>(&kernels.activate, &[shared_gate, shared_up, shared_hidden], &[], rows);
         command.barrier();
+        self.ends(command, "choice of experts")?;
         command.dispatch(&kernels.sort, &[&chunk.chosen, &chunk.firsts, &chunk.routes], &count, 1);
+        self.ends(command, "sort by expert")?;
         self.product(command, shared(&experts.shared_down, INNER, ROW), shared_hidden, &chunk.output, rows);
+        command.name("shared expert, down");
+        Ok(())
     }
 
     /// Keeps the experts of the rows that `Options::prime` counts.
