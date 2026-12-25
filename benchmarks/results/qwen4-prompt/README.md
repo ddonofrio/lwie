@@ -113,7 +113,7 @@ The rest is from commit `e14b793d`, whose kernels are those of [pull request 118
 
 ## Predictions
 
-The four texts of [the fidelity protocol](../../qwen4-fidelity.md), 4,096 scored positions. Each text is read as a prompt in chunks. The texts have about 1,000 tokens, so **this says nothing about contexts past 2,051 tokens**.
+The four texts of [the fidelity protocol](../../qwen4-fidelity.md), 4,096 scored positions. Each text is read as a prompt in chunks. The texts have about 1,000 tokens, so **this says nothing about contexts past 2,051 tokens**. [Another report](../qwen4-long-context/README.md) does.
 
 | | Same top token as Splash | Overlap of the odds |
 | --- | ---: | ---: |
@@ -209,7 +209,7 @@ At 4,000 tokens, three visits: 2,689 ms as it is, 3,321 with a decode for 128 ro
 
 ## What is missing
 
-Fidelity past 2,051 tokens, the pass beside Splash in one session, a prompt of 100,000 tokens without the marks, the n-gram reads alone, and priming in a cold store.
+The pass beside Splash in one session, a prompt of 100,000 tokens without the marks, the n-gram reads alone, and priming in a cold store.
 
 ## How to repeat
 

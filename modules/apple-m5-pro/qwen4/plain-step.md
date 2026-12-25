@@ -41,7 +41,7 @@ Those limits are wide because the rounding of a block goes through all the block
 ## What a session keeps
 
 - **The recurrent state** with the rows that still wait on the tape. `Engine::settle` applies them. A copy of the state needs that first.
-- **Keys and values**, up to 131,072 tokens. The rows of a pass need places among them too. They take [their memory](attention.md#memory-from-the-experts) from the expert store. **Fidelity, memory and times past 2,051 tokens are not measured with the real model yet.**
+- **Keys and values**, up to 131,072 tokens. The rows of a pass need places among them too. They take [their memory](attention.md#memory-from-the-experts) from the expert store. Fidelity, memory and times past 2,051 tokens are in [their report](../../../benchmarks/results/qwen4-long-context/README.md).
 - **The last two tokens**, which complete the n-grams, and the history of the n-gram convolution.
 - **The rows of the draft.** The mix that blocks 20, 24, 28, 32 and 36 read, for each of the last 16 tokens. The five rows of a token lie together, at `Session::place`. The mix writes them there, so no dispatch copies them.
 
