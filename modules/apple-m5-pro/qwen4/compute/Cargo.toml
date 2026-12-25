@@ -1,9 +1,14 @@
 [package]
 name = "lwie-qwen4-metal"
-version = "0.22.0-alpha"
+version = "0.25.0-alpha"
 edition = "2021"
 license = "AGPL-3.0-only"
 publish = false
 
 [dependencies]
 serde_json = "1"
+
+# The scalar reference that the tests compare with takes 20 times as long without it.
+# Overflow checks and debug assertions stay on.
+[profile.test]
+opt-level = 2

@@ -57,13 +57,15 @@ fn the_host_reads_the_clock_of_the_commands() {
 fn memory_goes_back_when_its_last_view_drops() {
     let device = Device::open().unwrap();
     assert!(!device.name().is_empty());
+    // The other tests of this file share the device, and hold and drop small buffers meanwhile.
+    const OTHERS: u64 = 16 << 20;
     let before = device.allocated();
     let view = device.buffer(64 << 20).unwrap().view(5, 10).unwrap();
-    assert!(device.allocated() >= before + (64 << 20));
+    assert!(device.allocated() >= before + (64 << 20) - OTHERS);
     assert!(footprint().unwrap() > 0);
     assert!(memory_use().unwrap().free > 0);
     drop(view);
-    assert!(device.allocated() < before + (64 << 20));
+    assert!(device.allocated() < before + OTHERS);
 }
 
 /// Also on a device without a residency set, as the virtual one of the CI.

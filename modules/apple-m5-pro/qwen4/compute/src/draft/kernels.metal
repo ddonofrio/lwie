@@ -9,12 +9,17 @@ using namespace mpp::tensor_ops;
 //
 //   LAYERS, TARGETS  layers of the draft, and target blocks whose rows it reads
 //   CAUSAL           1: a row of the draft reads no later row of the draft
-//   CACHE_BITS       16 stores the keys and values of the window in FP16, 32 in FP32
+//   CACHE_BITS       bits of the window's keys and values: 32 or 16 in the general registers,
+//                    and 16 or 8, that is BF16 or int8, in the matrix units
+//   UNITS            1 lets the matrix units attend to the window
+//   PARTS            threadgroups that share the window there, 1, 2, 4 or 8
 //   STEP_COLUMNS     inputs of one product of 4-bit codes, 64 or 32: a tensor of them
 //                    needs a multiple of 32
-//   PIECES           SIMD groups that share 32 outputs of a product, 1, 2 or 4
+//   PIECES           SIMD groups that share 32 outputs of a product, 1, 2, 4 or 8
+//   GATE_PIECES      the same for gate and up, 1, 2 or 4
+//   ROW_TILES        tiles of 32 outputs that a threadgroup of lwie_draft_rows takes, 1 or 2
 //   HEAD_PIECES      the same for the output head, 1, 2, 4 or 8
-//   REMAINDER        0 leaves out the second BF16 row, for measurements
+//   REMAINDER        0 keeps one BF16 number of each value, so a product has 8 rows and not 16
 #ifndef LAYERS
 #define LAYERS 5
 #endif
@@ -27,11 +32,23 @@ using namespace mpp::tensor_ops;
 #ifndef CACHE_BITS
 #define CACHE_BITS 32
 #endif
+#ifndef UNITS
+#define UNITS 0
+#endif
+#ifndef PARTS
+#define PARTS 8
+#endif
 #ifndef STEP_COLUMNS
 #define STEP_COLUMNS 32
 #endif
 #ifndef PIECES
-#define PIECES 4
+#define PIECES 8
+#endif
+#ifndef ROW_TILES
+#define ROW_TILES 1
+#endif
+#ifndef GATE_PIECES
+#define GATE_PIECES 4
 #endif
 #ifndef HEAD_PIECES
 #define HEAD_PIECES 4
@@ -40,7 +57,11 @@ using namespace mpp::tensor_ops;
 #define REMAINDER 1
 #endif
 
-#if CACHE_BITS == 16
+#if CACHE_BITS == 8
+typedef int8_t Cached;
+#elif CACHE_BITS == 16 && UNITS
+typedef bfloat Cached;
+#elif CACHE_BITS == 16
 typedef half Cached;
 #else
 typedef float Cached;
@@ -49,7 +70,7 @@ typedef vec<Cached, 4> Cached4;
 
 constant constexpr uint WIDTH = 2048, INNER = 6144, CAPTURE = TARGETS * WIDTH;
 constant constexpr uint BLOCK = 8;  // the known token and seven guesses
-constant constexpr uint HEADS = 16, KV_HEADS = 2, HEAD = 128, WINDOW = 2048;
+constant constexpr uint HEADS = 16, KV_HEADS = 2, SHARED = HEADS / KV_HEADS, HEAD = 128, WINDOW = 2048;
 constant constexpr uint QKV = (HEADS + 2 * KV_HEADS) * HEAD, KV = 2 * KV_HEADS * HEAD;
 constant constexpr uint DYNAMIC = 512, CONVOLUTION_GROUP = 16;
 constant constexpr uint RANK = 256, LEVELS = BLOCK - 1, CANDIDATES = 16;
@@ -73,6 +94,7 @@ struct Step {
 
 // Eight rows of `inputs` values that a product reads. Each value is the sum of
 // two BF16 numbers, so 16 bits of it survive, and the product takes 16 rows.
+// Without REMAINDER the second number has its place, but nothing uses it.
 // Then come the sum of each run of 64 values, and the sum of the squares that
 // the norm of the row needs, both as [run][row].
 constexpr uint split_bytes(uint inputs) { return 33 * inputs; }
@@ -90,7 +112,7 @@ inline void store_split(device uchar *split, uint inputs, uint row, uint run, ui
     device bfloat2 *at = (device bfloat2 *)split + (row * inputs + run * 64) / 2 + lane;
     const bfloat2 high = bfloat2(value);
     at[0] = high;
-    at[BLOCK * inputs / 2] = REMAINDER ? bfloat2(value - float2(high)) : bfloat2(float2(0.0f));
+    if (REMAINDER) at[BLOCK * inputs / 2] = bfloat2(value - float2(high));
     const float sum = simd_sum(value.x + value.y);
     if (lane == 0) run_sums(split, inputs)[run * BLOCK + row] = sum;
 }
@@ -102,7 +124,7 @@ inline void store_squares(device uchar *split, uint inputs, uint row, uint run, 
 
 inline float2 load_split(device const uchar *split, uint inputs, uint row, uint run, uint lane) {
     device const bfloat2 *at = (device const bfloat2 *)split + (row * inputs + run * 64) / 2 + lane;
-    return float2(at[0]) + float2(at[BLOCK * inputs / 2]);
+    return REMAINDER ? float2(at[0]) + float2(at[BLOCK * inputs / 2]) : float2(at[0]);
 }
 
 // The factor of a row's RMS norm. Rows of WIDTH values are stored without it,
@@ -118,25 +140,32 @@ inline float norm_factor(device const uchar *split, uint row, uint lane, float e
 // for each output, and then the factor and offset of each output in BF16.
 constant constexpr uint RUN_BYTES = 1152, RUN_CODES = 1024;
 
-// By row and output. Rows 8 to 15 are the remainders of rows 0 to 7.
-typedef float Sums[2 * BLOCK][32];
+// By row and output.
+typedef float Sums[BLOCK][32];
 
+// In registers, the remainders are rows 8 to 15. For a product of 32 outputs, sum
+// e of a lane is row y + 8 (e / 4 % 2), so the lane that has a row also has its
+// remainder, four sums later. A product of 8 rows leaves some sums out.
 inline void multiply(device const uchar *tile, device const uchar *split, uint inputs, uint first_run, uint runs,
                      threadgroup Sums &sums) {
-    using Left = tensor<device bfloat, extents<int, STEP_COLUMNS, 16>, tensor_inline>;
+    constexpr int rows = REMAINDER ? 16 : 8;
+    using Left = tensor<device bfloat, extents<int, STEP_COLUMNS, rows>, tensor_inline>;
     using Right = tensor<device uint4b_format, extents<int, STEP_COLUMNS, 32>, tensor_inline>;
-    matmul2d<matmul2d_descriptor(16, 32, STEP_COLUMNS, false, true, false, matmul2d_descriptor::mode::multiply),
+    matmul2d<matmul2d_descriptor(rows, 32, STEP_COLUMNS, false, true, false, matmul2d_descriptor::mode::multiply),
              execution_simdgroup> op;
     auto part = op.template get_destination_cooperative_tensor<Left, Right, float>();
     ushort2 place[16];  // output and row
     float total[16];
+    bool used[16];
 #pragma unroll
     for (ushort e = 0; e < 16; ++e) {
+        used[e] = REMAINDER || (e < part.get_capacity() && part.is_valid_element(e));
+        if (!used[e]) continue;
         const auto at = part.get_multidimensional_index(e);
         place[e] = ushort2(ushort(at[0]), ushort(at[1]));
         total[e] = 0.0f;
     }
-    device bfloat *rows = (device bfloat *)const_cast<device uchar *>(split);
+    device bfloat *values = (device bfloat *)const_cast<device uchar *>(split);
     device const float *row_sums = run_sums(split, inputs);
     for (uint run = first_run; run < first_run + runs; ++run) {
         device uchar *codes = const_cast<device uchar *>(tile) + run * RUN_BYTES;
@@ -144,39 +173,44 @@ inline void multiply(device const uchar *tile, device const uchar *split, uint i
         float held[16] = {};
 #pragma unroll
         for (uint step = 0; step < 64; step += STEP_COLUMNS) {
-            Left left(rows + run * 64 + step, extents<int, STEP_COLUMNS, 16>(), array<int, 2>{1, int(inputs)});
+            Left left(values + run * 64 + step, extents<int, STEP_COLUMNS, rows>(), array<int, 2>{1, int(inputs)});
             Right right(codes + step / 2, extents<int, STEP_COLUMNS, 32>(), array<int, 2>{1, 64});
             op.run(left, right, part);
 #pragma unroll
-            for (ushort e = 0; e < 16; ++e) held[e] += float(part[e]);
+            for (ushort e = 0; e < 16; ++e) {
+                if (used[e]) held[e] += float(part[e]);
+            }
         }
 #pragma unroll
         for (ushort e = 0; e < 16; ++e) {
+            if (!used[e]) continue;
             const float2 scale = float2(scales[place[e].x]);
             total[e] += held[e] * scale.x;
             if (place[e].y < BLOCK) total[e] += scale.y * row_sums[run * BLOCK + place[e].y];
         }
     }
 #pragma unroll
-    for (ushort e = 0; e < 16; ++e) sums[place[e].y][place[e].x] = total[e];
+    for (ushort e = 0; e < 16; ++e) {
+        if (REMAINDER && e / 4 % 2 == 0) sums[place[e].y][place[e].x] = total[e] + total[e + 4];
+        if (!REMAINDER && used[e]) sums[place[e].y][place[e].x] = total[e];
+    }
 }
 
 // A threadgroup computes 64 outputs of eight rows, two tiles, and each of its
 // SIMD groups one tile over a part of the inputs. `width` is the tiles that
 // the threadgroup has, and `first` the pair to join.
+template <uint OWN_PIECES>
 inline float joined(threadgroup const Sums *sums, uint width, uint first, uint row, uint column) {
     float total = 0.0f;
 #pragma unroll
-    for (uint piece = 0; piece < PIECES; ++piece) {
-        threadgroup const Sums &own = sums[piece * width + first + column / 32];
-        total += own[row][column % 32] + own[BLOCK + row][column % 32];
-    }
+    for (uint piece = 0; piece < OWN_PIECES; ++piece) total += sums[piece * width + first + column / 32][row][column % 32];
     return total;
 }
 
+template <uint OWN_PIECES>
 inline void multiply_piece(device const uchar *matrix, device const uchar *split, uint inputs, uint width, uint part,
                            uint simd, threadgroup Sums *sums) {
-    const uint runs = inputs / 64 / PIECES, tile_bytes = inputs / 64 * RUN_BYTES;
+    const uint runs = inputs / 64 / OWN_PIECES, tile_bytes = inputs / 64 * RUN_BYTES;
     multiply(matrix + ulong(part * width + simd % width) * tile_bytes, split, inputs, simd / width * runs, runs, sums[simd]);
     threadgroup_barrier(mem_flags::mem_threadgroup);
 }
@@ -196,12 +230,14 @@ kernel void lwie_draft_rows(
     uint group [[threadgroup_position_in_grid]],
     uint simd [[simdgroup_index_in_threadgroup]],
     uint lane [[thread_index_in_simdgroup]]) {
-    threadgroup Sums sums[2 * PIECES];
-    const uint groups = shape.outputs / 64, part = group % groups, block = group / groups;
+    constexpr uint COLUMNS = 32 * ROW_TILES;
+    threadgroup Sums sums[ROW_TILES * PIECES];
+    const uint groups = shape.outputs / COLUMNS, part = group % groups, block = group / groups;
     if (shape.context && block * BLOCK >= step.rows) return;
-    multiply_piece(matrix, split + block * split_bytes(WIDTH), WIDTH, 2, part, simd, sums);
-    for (uint i = simd * 32 + lane; i < BLOCK * 64; i += 2 * PIECES * 32)
-        output[(block * BLOCK + i / 64) * shape.outputs + part * 64 + i % 64] = joined(sums, 2, 0, i / 64, i % 64);
+    multiply_piece<PIECES>(matrix, split + block * split_bytes(WIDTH), WIDTH, ROW_TILES, part, simd, sums);
+    for (uint i = simd * 32 + lane; i < BLOCK * COLUMNS; i += ROW_TILES * PIECES * 32)
+        output[(block * BLOCK + i / COLUMNS) * shape.outputs + part * COLUMNS + i % COLUMNS] =
+            joined<PIECES>(sums, ROW_TILES, 0, i / COLUMNS, i % COLUMNS);
 }
 
 // SiLU(gate x) * (up x). Two tiles of gate and the same two of up alternate.
@@ -212,13 +248,13 @@ kernel void lwie_draft_gate_up(
     uint part [[threadgroup_position_in_grid]],
     uint simd [[simdgroup_index_in_threadgroup]],
     uint lane [[thread_index_in_simdgroup]]) {
-    threadgroup Sums sums[4 * PIECES];
-    multiply_piece(matrix, split, WIDTH, 4, part, simd, sums);
-    for (uint row = simd; row < BLOCK; row += 4 * PIECES) {
+    threadgroup Sums sums[4 * GATE_PIECES];
+    multiply_piece<GATE_PIECES>(matrix, split, WIDTH, 4, part, simd, sums);
+    for (uint row = simd; row < BLOCK; row += 4 * GATE_PIECES) {
         float2 value;
 #pragma unroll
         for (uint j = 0; j < 2; ++j) {
-            const float gate = joined(sums, 4, 0, row, 2 * lane + j), up = joined(sums, 4, 2, row, 2 * lane + j);
+            const float gate = joined<GATE_PIECES>(sums, 4, 0, row, 2 * lane + j), up = joined<GATE_PIECES>(sums, 4, 2, row, 2 * lane + j);
             value[j] = gate / (1.0f + exp(min(-gate, 80.0f))) * up;
         }
         store_split(hidden, INNER, row, part, lane, value);
@@ -255,10 +291,10 @@ kernel void lwie_draft_context(
     constexpr uint groups = WIDTH / 64;
     const uint part = group % groups, block = group / groups;
     if (block * BLOCK >= step.rows) return;
-    multiply_piece(matrix, split + block * split_bytes(CAPTURE), CAPTURE, 2, part, simd, sums);
+    multiply_piece<PIECES>(matrix, split + block * split_bytes(CAPTURE), CAPTURE, 2, part, simd, sums);
     device uchar *output = context + block * split_bytes(WIDTH);
     for (uint row = simd; row < BLOCK; row += 2 * PIECES) {
-        const float2 value = float2(joined(sums, 2, 0, row, 2 * lane), joined(sums, 2, 0, row, 2 * lane + 1));
+        const float2 value = float2(joined<PIECES>(sums, 2, 0, row, 2 * lane), joined<PIECES>(sums, 2, 0, row, 2 * lane + 1));
         const float2 weight = ((device const float2 *)norm)[part * 32 + lane];
         store_squares(output, WIDTH, row, part, lane, value);
         store_split(output, WIDTH, row, part, lane, value * weight);
@@ -277,10 +313,52 @@ inline float4 turned(float4 value, device const float4 *norm, device const float
     return lane < 16 ? value * angle[0] - other * angle[16] : value * angle[0] + other * angle[16];
 }
 
+#if UNITS
+// By layer, the cache holds the keys as [head][slot][128], the values as
+// [head][page of 32 slots][128][slot], and in int8 also the scale of each key and
+// then of each value, as [head][slot]. The slot of a position is its remainder
+// by WINDOW.
+constant constexpr uint PAGE = 32;
+constant constexpr uint SCALES = CACHE_BITS == 8 ? 2 * KV_HEADS * WINDOW * uint(sizeof(float)) : 0;
+constant constexpr uint CACHE_LAYER = 2 * KV_HEADS * WINDOW * HEAD * uint(sizeof(Cached)) + SCALES;
+inline device Cached *keys_of(device uchar *layer, uint head) { return (device Cached *)layer + head * WINDOW * HEAD; }
+inline device Cached *values_of(device uchar *layer, uint head) { return keys_of(layer, KV_HEADS + head); }
+inline device float *scales_of(device uchar *layer, uint kind, uint head) {
+    return (device float *)(layer + CACHE_LAYER - SCALES) + (kind * KV_HEADS + head) * WINDOW;
+}
+
+inline Cached4 coded(float4 value, device float *scale, uint lane) {
+#if CACHE_BITS == 8
+    const float4 size = abs(value);
+    const float most = max(simd_max(max(max(size.x, size.y), max(size.z, size.w))), 1.0e-30f) / 127.0f;
+    if (lane == 0) *scale = most;
+    return Cached4(rint(value / most));
+#else
+    return Cached4(value);
+#endif
+}
+
+// A SIMD group stores the key and value of a head, four numbers in each lane.
+inline void store_slot(device uchar *layer, uint head, uint position, uint lane, float4 key, float4 value) {
+    const uint slot = position % WINDOW;
+    ((device Cached4 *)(keys_of(layer, head) + slot * HEAD))[lane] = coded(key, scales_of(layer, 0, head) + slot, lane);
+    const Cached4 codes = coded(value, scales_of(layer, 1, head) + slot, lane);
+    device Cached *column = values_of(layer, head) + (slot / PAGE * HEAD + lane * 4) * PAGE + slot % PAGE;
+#pragma unroll
+    for (uint i = 0; i < 4; ++i) column[i * PAGE] = codes[i];
+}
+#else
 // The cache holds [layer][keys, values][head][slot][128], and a position takes
 // the slot of its remainder by WINDOW.
 constexpr uint cache_at(uint kind, uint head, uint slot) { return ((kind * KV_HEADS + head) * WINDOW + slot) * (HEAD / 4); }
-constant constexpr uint CACHE_LAYER = 2 * KV_HEADS * WINDOW * (HEAD / 4);
+constant constexpr uint CACHE_LAYER = 2 * KV_HEADS * WINDOW * HEAD * uint(sizeof(Cached));
+
+inline void store_slot(device uchar *layer, uint head, uint position, uint lane, float4 key, float4 value) {
+    device Cached4 *own = (device Cached4 *)layer + lane;
+    own[cache_at(0, head, position % WINDOW)] = Cached4(key);
+    own[cache_at(1, head, position % WINDOW)] = Cached4(value);
+}
+#endif
 
 // The keys and values of the rows that join, in every layer. A threadgroup
 // takes a row, and a SIMD group one head of one layer. `norms` holds the query
@@ -290,7 +368,7 @@ kernel void lwie_draft_store(
     device const uchar *context [[buffer(1)]],
     device const float4 *norms [[buffer(2)]],
     device const float4 *rope [[buffer(3)]],
-    device Cached4 *cache [[buffer(4)]],
+    device uchar *cache [[buffer(4)]],
     device const Step &step [[buffer(5)]],
     uint row [[threadgroup_position_in_grid]],
     uint simd [[simdgroup_index_in_threadgroup]],
@@ -300,11 +378,165 @@ kernel void lwie_draft_store(
     const float factor = norm_factor(context + row / BLOCK * split_bytes(WIDTH), row % BLOCK, lane, step.epsilon);
     device const float4 *source = (device const float4 *)(key_values + (layer * MOST_ROWS + row) * KV) + head * (HEAD / 4) + lane;
     const float4 key = turned(source[0] * factor, norms + (layer * 2 + 1) * (HEAD / 4), rope, position, lane, step.epsilon);
-    device Cached4 *own = cache + layer * CACHE_LAYER + lane;
-    own[cache_at(0, head, position % WINDOW)] = Cached4(key);
-    own[cache_at(1, head, position % WINDOW)] = Cached4(source[KV_HEADS * (HEAD / 4)] * factor);
+    store_slot(cache + layer * CACHE_LAYER, head, position, lane, key, source[KV_HEADS * (HEAD / 4)] * factor);
 }
 
+#if UNITS
+constant constexpr uint TILES = PARTS;
+
+// Normed and rotated, the queries of the block in BF16 as [key head][row][query
+// head][128], and its keys and values in the window. The block takes the slots of
+// its positions, the oldest ones, so all its rows leave those tokens out. A
+// threadgroup takes a key head of a row: eight query heads, and the key and value.
+kernel void lwie_draft_turn(
+    device const float *qkv [[buffer(0)]],
+    device const float4 *norms [[buffer(1)]],
+    device const float4 *rope [[buffer(2)]],
+    device uchar *cache [[buffer(3)]],
+    device bfloat4 *queries [[buffer(4)]],
+    device const Step &step [[buffer(5)]],
+    uint group [[threadgroup_position_in_grid]],
+    uint simd [[simdgroup_index_in_threadgroup]],
+    uint lane [[thread_index_in_simdgroup]]) {
+    const uint side = group % KV_HEADS, row = group / KV_HEADS, position = step.known + row;
+    device const float4 *source = (device const float4 *)(qkv + row * QKV) + lane;
+    if (simd < SHARED) {
+        const uint head = side * SHARED + simd;
+        queries[((side * BLOCK + row) * SHARED + simd) * (HEAD / 4) + lane] =
+            bfloat4(turned(source[head * (HEAD / 4)], norms, rope, position, lane, step.epsilon));
+    } else {
+        const float4 key = turned(source[(HEADS + side) * (HEAD / 4)], norms + HEAD / 4, rope, position, lane, step.epsilon);
+        store_slot(cache, side, position, lane, key, source[(HEADS + KV_HEADS + side) * (HEAD / 4)]);
+    }
+}
+
+// The window for 16 queries, eight heads of two rows, which share their keys. A
+// threadgroup takes one of PARTS parts of the window, 256 slots at a time: its
+// eight SIMD groups score a page of 32 each, then its lanes turn the scores into
+// weights against the highest so far, 16 slots each, and then the SIMD groups add
+// 32 dimensions over four pages each. The earlier sums follow when the highest
+// score grows. lwie_draft_attention_out joins the parts.
+kernel void lwie_draft_attention_units(
+    device bfloat *queries [[buffer(0)]],
+    device uchar *cache [[buffer(1)]],
+    device float *partial [[buffer(2)]],
+    device float2 *marks [[buffer(3)]],
+    device const Step &step [[buffer(4)]],
+    uint group [[threadgroup_position_in_grid]],
+    uint thread_index [[thread_index_in_threadgroup]],
+    uint simd [[simdgroup_index_in_threadgroup]],
+    uint lane [[thread_index_in_simdgroup]]) {
+    constexpr uint QUERIES = 16, TURN = 256, SIMDS = TURN / PAGE, HALF = SIMDS / 2, OWN = 16;
+    using Queries = tensor<device bfloat, extents<int, HEAD, QUERIES>, tensor_inline>;
+    using Keys = tensor<device Cached, extents<int, HEAD, PAGE>, tensor_inline>;
+    using Weights = tensor<threadgroup bfloat, extents<int, PAGE, QUERIES>, tensor_inline>;
+    using Values = tensor<device Cached, extents<int, PAGE, 32>, tensor_inline>;
+    threadgroup float4 scores[QUERIES * TURN / 4];
+    threadgroup bfloat4 weights[QUERIES * TURN / 4];
+    threadgroup float factors[QUERIES];
+
+    const uint side = group % KV_HEADS, first_row = group / KV_HEADS % (BLOCK / 2) * 2, part = group / (KV_HEADS * BLOCK / 2);
+    const uint query = thread_index / OWN, own = thread_index % OWN, row = first_row + query / SHARED;
+    const uint mark = ((side * SHARED + query % SHARED) * BLOCK + row) * PARTS + part;
+    const uint first_slot = part * (WINDOW / PARTS), end = min((part + 1) * (WINDOW / PARTS), step.known + BLOCK);
+    if (first_slot >= end) {
+        if (own == 0) marks[mark] = float2(NOTHING, 0.0f);
+        return;
+    }
+    device Cached *keys = keys_of(cache, side), *values = values_of(cache, side);
+#if CACHE_BITS == 8
+    device const float4 *key_scales = (device const float4 *)scales_of(cache, 0, side);
+    device const float4 *value_scales = (device const float4 *)scales_of(cache, 1, side);
+#endif
+
+    matmul2d<matmul2d_descriptor(QUERIES, PAGE, HEAD, false, true, false, matmul2d_descriptor::mode::multiply),
+             execution_simdgroup> score;
+    matmul2d<matmul2d_descriptor(QUERIES, 32, PAGE, false, true, false, matmul2d_descriptor::mode::multiply_accumulate),
+             execution_simdgroup> add;
+    auto sums = add.template get_destination_cooperative_tensor<Weights, Values, float>();
+#pragma unroll
+    for (ushort e = 0; e < 16; ++e) sums[e] = 0.0f;
+    Queries left(queries + (side * BLOCK + first_row) * SHARED * HEAD, extents<int, HEAD, QUERIES>(), array<int, 2>{1, int(HEAD)});
+    float highest = NOTHING, total = 0.0f;
+
+    for (uint start = first_slot; start < end; start += TURN) {
+        const uint page = start / PAGE + simd;
+        if (page * PAGE < end) {
+            Keys right(keys + page * PAGE * HEAD, extents<int, HEAD, PAGE>(), array<int, 2>{1, int(HEAD)});
+            auto found = score.template get_destination_cooperative_tensor<Queries, Keys, float>();
+            score.run(left, right, found);
+#pragma unroll
+            for (ushort e = 0; e < 16; ++e) {
+                const auto at = found.get_multidimensional_index(e);
+                ((threadgroup float *)scores)[at[1] * TURN + simd * PAGE + at[0]] = found[e];
+            }
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+
+        const uint first = start + own * OWN;
+        float4 held[OWN / 4];
+        bool4 seen[OWN / 4];
+        float peak = NOTHING;
+#pragma unroll
+        for (uint i = 0; i < OWN / 4; ++i) {
+            const uint4 slot = first + 4 * i + uint4(0, 1, 2, 3), back = (step.known + BLOCK - 1 - slot) % WINDOW;
+            // Of the block itself, a row sees the rows up to its own.
+            seen[i] = (back < step.known + BLOCK) & (back >= BLOCK | back + row >= BLOCK - 1 | bool4(!CAUSAL));
+            float4 value = scores[(query * TURN + own * OWN) / 4 + i] * 0.08838834764831845f;
+#if CACHE_BITS == 8
+            value *= key_scales[first / 4 + i];
+#endif
+            held[i] = select(float4(NOTHING), value, seen[i]);
+            peak = max(peak, max(max(held[i].x, held[i].y), max(held[i].z, held[i].w)));
+        }
+#pragma unroll
+        for (ushort step = 1; step < OWN; step *= 2) peak = max(peak, simd_shuffle_xor(peak, step));
+        const float before = highest;
+        highest = max(highest, peak);
+        const float factor = highest == before ? 1.0f : exp(before - highest);
+        float sum = 0.0f;
+#pragma unroll
+        for (uint i = 0; i < OWN / 4; ++i) {
+            float4 weight = select(float4(0.0f), exp(held[i] - highest), seen[i]);
+            sum += (weight.x + weight.y) + (weight.z + weight.w);
+#if CACHE_BITS == 8
+            weight *= select(float4(0.0f), value_scales[first / 4 + i], seen[i]);
+#endif
+            weights[(query * TURN + own * OWN) / 4 + i] = bfloat4(weight);
+        }
+#pragma unroll
+        for (ushort step = 1; step < OWN; step *= 2) sum += simd_shuffle_xor(sum, step);
+        total = total * factor + sum;
+        if (own == 0) factors[query] = factor;
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+
+#pragma unroll
+        for (ushort e = 0; e < 16; ++e) sums[e] = float(sums[e]) * factors[sums.get_multidimensional_index(e)[1]];
+        const uint first_page = simd / HALF * HALF;
+        for (uint i = first_page; i < first_page + HALF && start + i * PAGE < end; ++i) {
+            Weights chosen((threadgroup bfloat *)weights + i * PAGE, extents<int, PAGE, QUERIES>(), array<int, 2>{1, int(TURN)});
+            Values right(values + (start / PAGE + i) * HEAD * PAGE + simd % HALF * 32 * PAGE, extents<int, PAGE, 32>(),
+                         array<int, 2>{1, int(PAGE)});
+            add.run(chosen, right, sums);
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+    }
+
+    // The two halves of the pages, by query and dimension.
+    threadgroup float *halves = (threadgroup float *)scores;
+#pragma unroll
+    for (ushort e = 0; e < 16; ++e) {
+        const auto at = sums.get_multidimensional_index(e);
+        halves[(simd / HALF * QUERIES + at[1]) * HEAD + simd % HALF * 32 + at[0]] = sums[e];
+    }
+    if (own == 0) marks[mark] = float2(highest, total);
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    for (uint i = thread_index; i < QUERIES * HEAD; i += TURN) {
+        const uint from = i / HEAD, to = ((side * SHARED + from % SHARED) * BLOCK + first_row + from / SHARED) * PARTS + part;
+        partial[to * HEAD + i % HEAD] = halves[i] + halves[QUERIES * HEAD + i];
+    }
+}
+#else
 constant constexpr uint TILE = 128, TILES = WINDOW / TILE + 1;  // the last tile is the block itself
 
 // A threadgroup scores the eight rows of four query heads against 128 slots of
@@ -323,7 +555,7 @@ kernel void lwie_draft_attention(
     uint lane [[thread_index_in_simdgroup]]) {
     threadgroup float4 scores[8][TILE];
     const uint tile = group % TILES, head = group / TILES * 4 + simd / 2, first = simd % 2 * 4;
-    const uint key_head = head / (HEADS / KV_HEADS), at = (head * BLOCK + first) * TILES + tile;
+    const uint key_head = head / SHARED, at = (head * BLOCK + first) * TILES + tile;
     const bool own_block = tile == TILES - 1;
     if (!own_block && step.known <= tile * TILE) {
         if (lane < 4) marks[at + lane * TILES] = float2(NOTHING, 0.0f);
@@ -373,6 +605,7 @@ kernel void lwie_draft_attention(
         if (lane == 0) marks[at + r * TILES] = float2(most[r], total[r]);
     }
 }
+#endif
 
 // Joins the tiles of 64 outputs, half a head, for the eight rows.
 kernel void lwie_draft_attention_out(
@@ -434,15 +667,15 @@ inline void close_part(device const uchar *matrix, device const uchar *input, de
                        device const float *dynamic, device const float *base, device const float *norm,
                        device const float *stream, device float *output, device uchar *next, float epsilon, uint part,
                        uint simd, uint lane, threadgroup Sums *sums) {
-    multiply_piece(matrix, input, INPUTS, 2, part, simd, sums);
+    multiply_piece<PIECES>(matrix, input, INPUTS, 2, part, simd, sums);
     const uint column = part * 64 + 2 * lane, tap = DYNAMIC / 4;
     for (uint row = simd; row < BLOCK; row += 2 * PIECES) {
         device const float *change = dynamic + row * DYNAMIC + 2 * tap + column / CONVOLUTION_GROUP;
         const float factor = norm_factor(split, row, lane, epsilon);
-        float2 value = float2(joined(sums, 2, 0, row, 2 * lane), joined(sums, 2, 0, row, 2 * lane + 1)) *
+        float2 value = float2(joined<PIECES>(sums, 2, 0, row, 2 * lane), joined<PIECES>(sums, 2, 0, row, 2 * lane + 1)) *
                        (*(device const float2 *)(base + 2 * WIDTH + column) + factor * change[0]);
         if (row > 0)
-            value += float2(joined(sums, 2, 0, row - 1, 2 * lane), joined(sums, 2, 0, row - 1, 2 * lane + 1)) *
+            value += float2(joined<PIECES>(sums, 2, 0, row - 1, 2 * lane), joined<PIECES>(sums, 2, 0, row - 1, 2 * lane + 1)) *
                      (*(device const float2 *)(base + 3 * WIDTH + column) + factor * change[tap]);
         value += *(device const float2 *)(stream + row * WIDTH + column);
         *(device float2 *)(output + row * WIDTH + column) = value;
@@ -509,7 +742,7 @@ kernel void lwie_draft_head(
     uint simd [[simdgroup_index_in_threadgroup]],
     uint lane [[thread_index_in_simdgroup]]) {
     constexpr uint TILE_BYTES = 32 * 210, HIGH = 4096, FACTORS = 6144, SCALES = 6656, HALVES = WIDTH / 128 / HEAD_PIECES;
-    threadgroup Sums sums[HEAD_PIECES];
+    threadgroup float sums[HEAD_PIECES][2 * BLOCK][32];
     const uint x = ((lane >> 3) & 1) * 8 + (lane & 1) * 4, y = ((lane >> 4) & 1) * 4 + ((lane >> 1) & 3);
     constexpr auto descriptor =
         matmul2d_descriptor(16, 32, 16, false, true, false, matmul2d_descriptor::mode::multiply_accumulate);
@@ -552,7 +785,8 @@ kernel void lwie_draft_head(
 #pragma unroll
         for (uint s = 0; s < 8; ++s) {
             const uint input = part_half * 128 + s * 16 + x;
-            const bfloat4 value = rows[(y * WIDTH + input) / 4], rest = rows[((BLOCK + y) * WIDTH + input) / 4];
+            const bfloat4 value = rows[(y * WIDTH + input) / 4];
+            const bfloat4 rest = REMAINDER ? rows[((BLOCK + y) * WIDTH + input) / 4] : bfloat4(float4(0.0f));
 #pragma unroll
             for (uint i = 0; i < 4; ++i) {
                 left[ushort(i)] = value[i];
