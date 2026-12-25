@@ -149,6 +149,7 @@ mod device {
         let mut other = TEXT;
         other[0] = 12;
         assert!(!agrees(&read_noting(&mut engine, &other)));
+        a_plain_row_changes_no_bit(&mut engine, &agrees);
         drop(engine);
 
         // With the default options the blocks share a scratch.
@@ -165,7 +166,6 @@ mod device {
             assert!(read(&mut engine, &TEXT) == resident.rows, "{name} differs");
         }
 
-        a_plain_row_changes_no_bit(&mut engine, &agrees);
         a_step_has_few_dispatches(&mut engine);
         parts_name_each_command(&mut engine);
         an_unknown_token_leaves_the_session_as_it_was(&mut engine);
