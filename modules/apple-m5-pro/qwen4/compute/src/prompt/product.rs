@@ -92,9 +92,9 @@ impl Selection {
     pub fn of(self, shape: Shape) -> Form {
         match self {
             Self::One(form) => form,
-            Self::ByMatrix => match (shape.format, shape.inputs) {
-                (Format::BF16, _) => Form::Sets(4),
-                (_, 256) => Form::Sets(2),
+            Self::ByMatrix => match shape.format {
+                Format::BF16 => Form::NARROW,
+                _ if shape.outputs <= 256 => Form::NARROW,
                 _ => Form::BEST,
             },
         }
@@ -115,7 +115,10 @@ impl Default for Form {
 
 impl Form {
     /// The one that won on whole prompts.
-    pub const BEST: Self = Self::Staged(Staged { decode: Decode::Subnormal, ..Staged::new(48) });
+    pub const BEST: Self = Self::Staged(Staged { simds: 1, batch: 32, gather: true, decode: Decode::Subnormal, ..Staged::new(48) });
+
+    /// The one for BF16 weights and for few outputs.
+    pub const NARROW: Self = Self::Held(Held { decode: Decode::Subnormal, ..Held::new(2) });
 
     /// Why no kernel has this form, if none has.
     pub fn problem(&self) -> Option<&'static str> {

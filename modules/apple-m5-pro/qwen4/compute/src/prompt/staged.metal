@@ -19,7 +19,7 @@
 //   RESULT   stores the outputs in 0 FP32, 1 FP16, 2 BF16
 //   DECODE   0, 8 or 9, as in dense_product.metal
 //   MIX      1 is the first product of a mix. It gives the low rows and the weights of
-//            the streams, as `lwie_prompt_mix_down` in mixes.metal does. GATHER does not reach it
+//            the streams, as `lwie_prompt_mix_down` in mixes.metal does
 //   PEAK     only measurements use it, and the outputs are then wrong.
 //            1 decodes one batch and multiplies it in place of all the others
 //            2 also multiplies the same rows, the first ones of the chunk
@@ -59,12 +59,6 @@
 
 #if (BATCH != 64 && BATCH != 32) || STEP_INPUTS > BATCH
 #error "A decode takes 64 or 32 inputs, and a product no more than that"
-#endif
-
-// A mix makes other values of its outputs, one by one.
-#if MIX
-#undef GATHER
-#define GATHER 0
 #endif
 
 #if RESULT == 0
@@ -248,10 +242,17 @@ inline void decode_batch(thread const Batch &from, uint run, threadgroup half4 *
 
 // ---- the product ----
 
+// A mix computes with its sums before it stores them.
+#if MIX
+typedef float Kept;
+#else
+typedef Result Kept;
+#endif
+
 constant constexpr uint COLUMNS = SIMDS * 32;
 constant constexpr uint STAGE = 32 * BATCH;  // weights of 32 outputs
 // Vectors of threadgroup memory of a SIMD group: two batches of weights, and in the end its outputs.
-constant constexpr uint STAGES = 2 * STAGE / 8, GATHERED = GATHER ? HEIGHT * 32 * sizeof(Result) / 16 : 0;
+constant constexpr uint STAGES = 2 * STAGE / 8, GATHERED = GATHER ? HEIGHT * 32 * sizeof(Kept) / 16 : 0;
 constant constexpr uint ROOM = STAGES > GATHERED ? STAGES : GATHERED;
 
 constant constexpr auto STAGED =
@@ -345,8 +346,7 @@ kernel void lwie_prompt_product(device const uchar *matrix [[buffer(0)]],
     device float *weights = nullptr;
 #endif
 #if GATHER
-    device Result *own = output + from * shape.output_stride + first;
-    threadgroup Result *gathered = (threadgroup Result *)stage;
+    threadgroup Kept *gathered = (threadgroup Kept *)stage;
     simdgroup_barrier(mem_flags::mem_threadgroup);
 #endif
 #pragma unroll
@@ -355,30 +355,43 @@ kernel void lwie_prompt_product(device const uchar *matrix [[buffer(0)]],
         const auto where = sums.get_multidimensional_index(e);
         const uint c = uint(where[0]), r = uint(where[1]);
 #if GATHER
-        gathered[r * 32 + c] = Result(float(sums[e]));
+        gathered[r * 32 + c] = Kept(float(sums[e]));
 #else
         if (r >= left_out && r < live && c < live_columns) keep(output, weights, shape, from + r, first + c, sums[e]);
 #endif
     }
 #if GATHER
     simdgroup_barrier(mem_flags::mem_threadgroup);
-#if RESULT == 0
-    typedef uint4 Whole;
-    typedef packed_uint4 Packed;
-#else
-    typedef uint2 Whole;
-    typedef packed_uint2 Packed;
-#endif
 #pragma unroll
     for (uint v = lane; v < HEIGHT * 8; v += 32) {
         const uint r = v / 8, c = v % 8 * 4;
         if (r < left_out || r >= live) continue;
-        device Result *to = own + r * shape.output_stride + c;
+#if MIX
+        const float4 mean = ((threadgroup const float4 *)gathered)[v] / STREAMS, gate = 1.0f / (1.0f + exp(-mean));
+        const uint column = first + c, row = from + r;
+        if (column < MIX_RANK) {
+            const float4 low = mean * gate;
+#pragma unroll
+            for (uint i = 0; i < 4; ++i) output[row * MIX_RANK + column + i] = Result(low[i]);
+        } else if (column == MIX_RANK) {
+            *(device float4 *)(weights + row * STREAMS) = 2.0f * gate;
+        }
+#else
+        // The bits of four outputs.
+#if RESULT == 0
+        typedef uint4 Whole;
+        typedef packed_uint4 Packed;
+#else
+        typedef uint2 Whole;
+        typedef packed_uint2 Packed;
+#endif
+        device Result *to = output + (from + r) * shape.output_stride + first + c;
         if (c + 4 <= live_columns) {
             *(device Packed *)to = Packed(((threadgroup const Whole *)gathered)[v]);
         } else {
             for (uint i = c; i < live_columns; ++i) to[i - c] = gathered[r * 32 + i];
         }
+#endif
     }
 #endif
 }
