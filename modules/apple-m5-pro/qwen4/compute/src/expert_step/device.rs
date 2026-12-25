@@ -18,6 +18,9 @@ const THREADS: usize = 128;
 const CHAINED_THREADS: usize = 64;
 /// Rows that a threadgroup of the router takes with `Sharing::sliced`.
 const SLICE: usize = 4;
+/// Threadgroups of the router product for each slice, and for all with `Sharing::spread`.
+const ROUTE_GROUPS: usize = 16;
+const SPREAD_GROUPS: usize = 64;
 const SUM_GROUPS: usize = 16;
 /// The kernels of the router are compiled for these rows, and those of the
 /// passes for the first three, of which the last serves all others.
@@ -75,9 +78,6 @@ pub struct Options {
     pub conversion: Conversion,
     pub chaining: Chaining,
     pub sharing: Sharing,
-    /// The threadgroups that share the experts of a router: 16, 32 or 64. No number
-    /// changes a bit. 32 and 64 have not been timed.
-    pub route_groups: usize,
     /// A copy of all slots, one after another, which the passes read in place of
     /// the store. For measurements without misses only.
     pub one_buffer: Option<View>,
@@ -94,17 +94,30 @@ pub struct Sharing {
     pub sliced: bool,
     /// The router product adds the lanes of four rows in one reduction.
     pub packed: bool,
+    /// The router product has 64 threadgroups for up to eight rows, and not 16 for each
+    /// slice. A core of the 16 that is late then holds back less of the work.
+    pub spread: bool,
 }
 
 impl Sharing {
+    /// The slices of the router product in a kernel compiled for `class` rows.
+    fn slices(self, class: usize) -> usize {
+        if self.sliced { class.div_ceil(SLICE) } else { 1 }
+    }
+
+    /// The threadgroups that share the experts of a router, for each slice.
+    fn route_groups(self, class: usize) -> usize {
+        if self.spread { SPREAD_GROUPS / self.slices(class) } else { ROUTE_GROUPS }
+    }
+
     /// One threadgroup scores all rows, and one adds them all. For comparisons.
-    pub const NONE: Self = Self { each_row: false, sliced: false, packed: false };
+    pub const NONE: Self = Self { each_row: false, sliced: false, packed: false, spread: false };
 }
 
 impl Default for Sharing {
-    /// The fastest on an Apple M5 Pro at 4, 8 and 16 rows. At 1 and 2 nothing changes.
+    /// The fastest on an Apple M5 Pro from 4 rows on. At 1 and 2 the difference is noise.
     fn default() -> Self {
-        Self { each_row: true, sliced: true, packed: true }
+        Self { each_row: true, sliced: true, packed: true, spread: true }
     }
 }
 
@@ -119,7 +132,7 @@ impl Default for Options {
     fn default() -> Self {
         Self {
             mechanism: None, joined: true, scratches: 1, loses_at: None, guesses: Guesses::Off, conversion: Conversion::First,
-            chaining: Chaining::Resident, sharing: Sharing::default(), route_groups: 16, one_buffer: None,
+            chaining: Chaining::Resident, sharing: Sharing::default(), one_buffer: None,
         }
     }
 }
@@ -324,8 +337,7 @@ pub struct ExpertStep {
     mechanism: Mechanism,
     reason: Option<String>,
     chaining: Chaining,
-    sliced: bool,
-    route_groups: usize,
+    sharing: Sharing,
     one_buffer: Option<View>,
 }
 
@@ -345,7 +357,7 @@ fn compile(device: &Device, system: bool, options: &Options, rows: usize, chaine
         ("FORMS", options.chaining as i64),
         ("GUESSES", options.guesses as i64),
         ("EACH_ROW", (options.sharing.each_row && rows > 2).into()),
-        ("ROUTE_GROUPS", options.route_groups as i64),
+        ("ROUTE_GROUPS", options.sharing.route_groups(rows) as i64),
         ("SLICED", options.sharing.sliced.into()),
         ("PACKED", options.sharing.packed.into()),
         ("ONE_BUFFER", options.one_buffer.is_some().into()),
@@ -458,8 +470,7 @@ impl ExpertStep {
         Ok(Self {
             kernels, mechanism, reason,
             chaining: options.chaining,
-            sliced: options.sharing.sliced,
-            route_groups: options.route_groups,
+            sharing: options.sharing,
             one_buffer: options.one_buffer.clone(),
             scratches: (0..options.scratches.max(1)).map(|_| Scratch::new(device)).collect::<io::Result<_>>()?,
             pairs: device.buffer_of(&pairs())?,
@@ -521,8 +532,7 @@ impl ExpertStep {
         let class = CLASSES.iter().position(|&class| class == row_class(at.rows)).expect("every class has a kernel");
         let table = store.table().part(at.block * EXPERTS * 4, EXPERTS * 4).expect("the table has every block");
         let constants = at.constants(Tiles::All);
-        let slices = if self.sliced && CLASSES[class] > SLICE { at.rows.div_ceil(SLICE) } else { 1 };
-        let groups = slices * self.route_groups;
+        let groups = self.sharing.slices(at.rows) * self.sharing.route_groups(CLASSES[class]);
         let (rounded, scores, step) = (scratch.rounded.whole(), scratch.scores.whole(), scratch.step.whole());
         let (record, guessed) = (self.record(at.block), self.guessed(at.block));
         let mut views = vec![

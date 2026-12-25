@@ -23,11 +23,12 @@
 
 ## Arms
 
-`Sharing` in the options of the step chooses them. The first three are on by default since the runs, and `Sharing::NONE` takes them off.
+`Sharing` in the options of the step chooses them. All but the plain row are on by default since the runs, and `Sharing::NONE` takes them off.
 
 - **Each row alone.** The last threadgroup of down used to add every row into its streams. Now a threadgroup counts the experts of a row that have ended, and the one that brings the last adds the row. Rows end at different times, so the sums overlap with products that still run.
 - **Four rows in one reduction.** The router product adds the 32 lanes of each output for four rows at once.
 - **Slices.** The router product gets threadgroups of its own for each four rows, from five rows on.
+- **More groups.** The router product had 16 threadgroups, one for each core, so a slow one holds the whole block. With 64 in all each takes fewer experts. The first half of a mix gained from the same change ([QWEN4-32](qwen4-32.md)).
 - **Plain row.** `Operands::output` lets a block write the output of a row as it is, and the dispatch that norms the streams for the next mix adds it, as Splash does. A chain can hold both forms. The thread of the mixes measured that cut on the dense part of the chain, with the shared expert in place of the step: Splash's cut wins at one row and from five on, and at 2 to 4 rows the products of the mix add ([QWEN4-32](qwen4-32.md)). The sum of the step costs more than that of the shared expert, so the runs time each norm with the whole next mix after the step.
 
 The choice of the experts is left out. QWEN4-36 already shares it among the SIMD groups of a threadgroup.
@@ -72,6 +73,20 @@ Mac mini, 2026-12-24, one run of each program at 1987956 with the mixes of pull 
 | 8 | 10.2 | 14.65, 14.68 | 15.28, 15.26 | 0.60 |
 | 16 | 20.3 | 21.94, 21.89 | 23.74, 23.79 | 1.85 |
 
+**Groups of the router product**, on 2026-12-25 at c3dc12e with that option, 24 rounds. Each slice has the number of the column, so 8 rows have twice as many in all and 16 rows four times. The differences are against 16.
+
+| Rows | 16 a slice | Repeated | 32 a slice | 64 a slice |
+| ---: | ---: | ---: | ---: | ---: |
+| 1 | 3.494 | +0.002 | +0.002 | -0.020 |
+| 2 | 4.933 | +0.005 | -0.007 | -0.026 |
+| 4 | 7.053 | +0.003 | -0.061 | -0.075 |
+| 8 | 9.911 | -0.012 | -0.046 | +0.309 |
+| 16 | 15.150 | -0.001 | +0.380 | +1.144 |
+
+- **64 in all is the best or level at every number of rows**: 64 for up to four rows, 32 for each slice up to eight, and 16 beyond. More than 64 loses in every round. The gain is clear at 4 rows only. At 1, 2 and 8 rows it is within what single rounds move, and the median has the same side.
+- `Sharing::NONE` was 0.007 and 0.032 ms behind the default at 1 and 2 rows in this run, so neither loses.
+- Compiling the step took 369 ms in a new process before these forms, and 336 and 470 ms after them. The other forms took 296 to 330 before and 328 to 348 after. Later processes take 3 to 7 ms, because the system keeps the kernels.
+
 **With the next mix after each block**, paired against the mix whose products add the norm:
 
 | Rows | That form | Repeated | Each row alone | Normed before | Normed before, plain row | The same, each row alone | Scales before, plain row |
@@ -97,7 +112,8 @@ Mac mini, 2026-12-24, one run of each program at 1987956 with the mixes of pull 
 - 2026-12-24 · Opened with the kernels, before any run on a device.
 - 2026-12-24 · Timed. The three forms are the default, each at the rows where it can gain.
 - 2026-12-25 · The final kernels timed, with experts missing too. A shorter choice of the experts gained nothing clear and was left out.
+- 2026-12-25 · The router product has 64 threadgroups in all, after the runs with 16, 32 and 64 a slice.
 
 ## Next step
 
-The router product has 16 threadgroups, one for each core, so a slow one holds the whole block. Forms with 32 and 64 are written, keep every bit in the emulation, and wait for their timing. [Issue #116](https://github.com/ddonofrio/lwie/issues/116) looks at the wait behind the route.
+The next run on the Mac mini repeats the 64 threadgroups in all as they are now the default, against `spread: false`. [Issue #116](https://github.com/ddonofrio/lwie/issues/116) looks at the wait behind the route.

@@ -244,7 +244,7 @@ fn resident(setup: &Setup<'_>, bench: &Bench<'_>, session: &Session, all_rows: &
     let mut store = setup.store(slots)?;
     let one_buffer = setup.device.buffer(slots * EXPERT_BYTES as usize)?.whole();
     let options = |mechanism| Options { mechanism: Some(mechanism), scratches: BLOCKS, ..Options::default() };
-    let shared = |each_row, packed, sliced| Options { sharing: Sharing { each_row, sliced, packed }, ..options(Mechanism::Spin) };
+    let shared = |each_row, packed, sliced| Options { sharing: Sharing { each_row, sliced, packed, spread: false }, ..options(Mechanism::Spin) };
     let forms = [
         options(Mechanism::Spin),
         Options { joined: false, ..options(Mechanism::Spin) },
@@ -254,8 +254,7 @@ fn resident(setup: &Setup<'_>, bench: &Bench<'_>, session: &Session, all_rows: &
         Options { chaining: Chaining::Always, ..options(Mechanism::Spin) },
         Options { scratches: 1, ..options(Mechanism::Spin) },
         shared(false, false, false), shared(true, false, false), shared(false, true, false), shared(false, false, true), shared(true, true, false),
-        Options { route_groups: 32, ..options(Mechanism::Spin) },
-        Options { route_groups: 64, ..options(Mechanism::Spin) },
+        Options { sharing: Sharing { spread: false, ..Sharing::default() }, ..options(Mechanism::Spin) },
     ];
     let arms = [
         ("spin", 0, Way::Whole), ("the passes alone", 0, Way::PassesAlone), ("spin, choice and sum apart", 1, Way::Whole),
@@ -272,7 +271,7 @@ fn resident(setup: &Setup<'_>, bench: &Bench<'_>, session: &Session, all_rows: &
         ("with the mix, normed before with a plain row, no rows shared", 7, Way::Mixed(Norm::Before, Output::Row)),
         ("with the mix, scales before with a plain row", 0, Way::Mixed(Norm::Given, Output::Row)),
         ("with the mix again", 0, Way::Mixed(Norm::Once, Output::Streams)),
-        ("spin, router in 32 groups", 12, Way::Whole), ("spin, router in 64 groups", 13, Way::Whole),
+        ("spin, router in 16 threadgroups a slice", 12, Way::Whole),
     ];
     if chosen.iter().any(|&arm| arm >= arms.len()) {
         return Err("There is no such arm".into());
