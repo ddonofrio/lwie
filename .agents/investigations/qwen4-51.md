@@ -113,7 +113,7 @@ So only the in-projection and the order concern the products of the engine. Spla
 | 8 | 22.264 | 20.562 | -1.75 |
 | 16 | 28.448 | 26.229 | -2.25 |
 
-The process peaked at 18.79 GB with 9,349 expert slots. 
+The process peaked at 18.79 GB with 9,349 expert slots.
 
 **The fidelity with these kernels passes at every size** (the joined engine at 2480f4b1, with the kernels of 78ba216a, 4,096 positions a size, against Splash):
 
