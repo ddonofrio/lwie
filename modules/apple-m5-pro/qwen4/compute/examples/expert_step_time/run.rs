@@ -14,6 +14,7 @@ use std::collections::{HashMap, HashSet};
 use std::error::Error;
 use std::io;
 use std::path::Path;
+use std::time::Instant;
 
 const ROW: usize = WIDTH as usize;
 const NOT_SHARED: &str = "spin, no rows shared";
@@ -243,7 +244,7 @@ fn resident(setup: &Setup<'_>, bench: &Bench<'_>, session: &Session, all_rows: &
     let mut store = setup.store(slots)?;
     let one_buffer = setup.device.buffer(slots * EXPERT_BYTES as usize)?.whole();
     let options = |mechanism| Options { mechanism: Some(mechanism), scratches: BLOCKS, ..Options::default() };
-    let shared = |each_row, packed, sliced| Options { sharing: Sharing { each_row, sliced, packed }, ..options(Mechanism::Spin) };
+    let shared = |each_row, packed, sliced| Options { sharing: Sharing { each_row, sliced, packed, spread: false }, ..options(Mechanism::Spin) };
     let forms = [
         options(Mechanism::Spin),
         Options { joined: false, ..options(Mechanism::Spin) },
@@ -253,6 +254,7 @@ fn resident(setup: &Setup<'_>, bench: &Bench<'_>, session: &Session, all_rows: &
         Options { chaining: Chaining::Always, ..options(Mechanism::Spin) },
         Options { scratches: 1, ..options(Mechanism::Spin) },
         shared(false, false, false), shared(true, false, false), shared(false, true, false), shared(false, false, true), shared(true, true, false),
+        Options { sharing: Sharing { spread: false, ..Sharing::default() }, ..options(Mechanism::Spin) },
     ];
     let arms = [
         ("spin", 0, Way::Whole), ("the passes alone", 0, Way::PassesAlone), ("spin, choice and sum apart", 1, Way::Whole),
@@ -269,6 +271,7 @@ fn resident(setup: &Setup<'_>, bench: &Bench<'_>, session: &Session, all_rows: &
         ("with the mix, normed before with a plain row, no rows shared", 7, Way::Mixed(Norm::Before, Output::Row)),
         ("with the mix, scales before with a plain row", 0, Way::Mixed(Norm::Given, Output::Row)),
         ("with the mix again", 0, Way::Mixed(Norm::Once, Output::Streams)),
+        ("spin, router in 16 threadgroups a slice", 12, Way::Whole),
     ];
     if chosen.iter().any(|&arm| arm >= arms.len()) {
         return Err("There is no such arm".into());
@@ -277,7 +280,12 @@ fn resident(setup: &Setup<'_>, bench: &Bench<'_>, session: &Session, all_rows: &
     // The first one also brings the experts.
     let mut steps = forms.iter().enumerate().map(|(index, options)| {
         let used = index == 0 || chosen.iter().any(|&arm| arms[arm].1 == index);
-        used.then(|| ExpertStep::new(setup.device, options)).transpose()
+        let start = Instant::now();
+        let step = used.then(|| ExpertStep::new(setup.device, options)).transpose()?;
+        if used {
+            println!("Form {index} made in {:.0} ms", start.elapsed().as_secs_f64() * 1000.0);
+        }
+        Ok(step)
     }).collect::<io::Result<Vec<_>>>()?;
     println!("\n## Every expert in memory\n\nMilliseconds of 40 blocks: medians of {rounds} rounds, and the least and most of the paired difference.\n");
     println!("| Rows | Arm | Time | Without work | Against the first | Least | Most |\n| ---: | --- | ---: | ---: | ---: | ---: | ---: |");

@@ -16,9 +16,11 @@ use std::sync::atomic::Ordering;
 const PASS_SOURCE: &str = include_str!("../expert_pass.metal");
 const THREADS: usize = 128;
 const CHAINED_THREADS: usize = 64;
-const ROUTE_GROUPS: usize = 16;
-/// Rows that these take with `Sharing::sliced`.
+/// Rows that a threadgroup of the router takes with `Sharing::sliced`.
 const SLICE: usize = 4;
+/// Threadgroups of the router product for each slice, and for all with `Sharing::spread`.
+const ROUTE_GROUPS: usize = 16;
+const SPREAD_GROUPS: usize = 64;
 const SUM_GROUPS: usize = 16;
 /// How often a threadgroup looks for its expert before the pass gives up. A look
 /// takes about 0.23 µs on this chip (Splash, `runtime/metal/MetalBackend.mm:165`),
@@ -99,17 +101,31 @@ pub struct Sharing {
     pub sliced: bool,
     /// The router product adds the lanes of four rows in one reduction.
     pub packed: bool,
+    /// The router product has 64 threadgroups for up to eight rows, and not 16 for each
+    /// slice. A core of the 16 that is late then holds back less of the work.
+    pub spread: bool,
 }
 
 impl Sharing {
+    /// The slices of the router product in a kernel compiled for `class` rows.
+    fn slices(self, class: usize) -> usize {
+        if self.sliced { class.div_ceil(SLICE) } else { 1 }
+    }
+
+    /// The threadgroups that share the experts of a router, for each slice. They are a
+    /// power of two, because each takes as many of the 256 experts.
+    fn route_groups(self, class: usize) -> usize {
+        if self.spread { 1 << (SPREAD_GROUPS / self.slices(class)).ilog2() } else { ROUTE_GROUPS }
+    }
+
     /// One threadgroup scores all rows, and one adds them all. For comparisons.
-    pub const NONE: Self = Self { each_row: false, sliced: false, packed: false };
+    pub const NONE: Self = Self { each_row: false, sliced: false, packed: false, spread: false };
 }
 
 impl Default for Sharing {
-    /// The fastest on an Apple M5 Pro at 4, 8 and 16 rows. At 1 and 2 nothing changes.
+    /// The fastest on an Apple M5 Pro from 4 rows on. At 1 and 2 the difference is noise.
     fn default() -> Self {
-        Self { each_row: true, sliced: true, packed: true }
+        Self { each_row: true, sliced: true, packed: true, spread: true }
     }
 }
 
@@ -372,7 +388,7 @@ pub struct ExpertStep {
     mechanism: Mechanism,
     reason: Option<String>,
     chaining: Chaining,
-    sliced: bool,
+    sharing: Sharing,
     sizes: Sizes,
     wide_tiles: bool,
     one_buffer: Option<View>,
@@ -395,6 +411,7 @@ fn compile(device: &Device, system: bool, options: &Options, rows: usize, chaine
         ("FORMS", options.chaining as i64),
         ("GUESSES", options.guesses as i64),
         ("EACH_ROW", (options.sharing.each_row && rows > 2).into()),
+        ("ROUTE_GROUPS", options.sharing.route_groups(rows) as i64),
         ("SLICED", options.sharing.sliced.into()),
         ("PACKED", options.sharing.packed.into()),
         ("ONE_BUFFER", options.one_buffer.is_some().into()),
@@ -516,7 +533,7 @@ impl ExpertStep {
         Ok(Self {
             kernels, mechanism, reason,
             chaining: options.chaining,
-            sliced: options.sharing.sliced,
+            sharing: options.sharing,
             sizes: options.sizes,
             wide_tiles: options.wide(device, MOST_ROWS),
             one_buffer: options.one_buffer.clone(),
@@ -580,8 +597,7 @@ impl ExpertStep {
         let class = self.sizes.all().iter().position(|&size| size >= at.rows).expect("the last size is the most rows");
         let table = store.table().part(at.block * EXPERTS * 4, EXPERTS * 4).expect("the table has every block");
         let constants = at.constants(Tiles::All);
-        let slices = if self.sliced && self.sizes.all()[class] > SLICE { at.rows.div_ceil(SLICE) } else { 1 };
-        let groups = slices * ROUTE_GROUPS;
+        let groups = self.sharing.slices(at.rows) * self.sharing.route_groups(self.sizes.all()[class]);
         let (rounded, scores, step) = (scratch.rounded.whole(), scratch.scores.whole(), scratch.step.whole());
         let (record, guessed) = (self.record(at.block), self.guessed(at.block));
         let mut views = vec![
