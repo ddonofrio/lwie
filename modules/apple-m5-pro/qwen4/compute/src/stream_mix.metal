@@ -11,7 +11,7 @@
 //   MATRIX, SIMDS, PARTS and AHEAD (0 or 1) are as in dense_product.metal
 //   SPREAD  1 gives a part every n-th run of its stream, 0 consecutive runs
 //   ROUNDED 1 the second kernel stores the mixed row in BF16. All other rows stay in f32
-//   NORMED  1 reads rows that a kernel has normed already, for a comparison
+//   NORMED  1 reads the rows that lwie_mix_norm has normed
 //   GIVEN   1 lwie_mix_scale has left the scales, and the first kernel applies them
 //   LATE    0 every group of the first kernel sums the squares of all the streams
 //             and applies the scales
@@ -19,6 +19,8 @@
 //             the sum of each stream, and the second kernel scales them. So every
 //             group of the second computes the low-rank rows, and the first of
 //             them writes the weights
+//   SPLITS  with LATE, over how many groups the first kernel spreads the streams of
+//           an output: 1, 2 or 4. The second kernel sums the streams anyway
 #ifndef NORMED
 #define NORMED 0
 #endif
@@ -28,6 +30,9 @@
 #ifndef LATE
 #define LATE 0
 #endif
+#ifndef SPLITS
+#define SPLITS 1
+#endif
 #if FORMAT != 2 && FORMAT != 4
 #error "The mixes of the trunk are Q8_0 and Q6_K"
 #endif
@@ -36,6 +41,9 @@
 #endif
 #if LATE + NORMED + GIVEN > 1
 #error "The scales come from one place"
+#endif
+#if SPLITS > 1 && !LATE
+#error "Without LATE a group sums all the streams"
 #endif
 
 constant constexpr uint WIDTH = 2048, RANK = 256, INJECT = RANK + STREAMS;
@@ -143,17 +151,59 @@ kernel void lwie_mix_scale(device float *streams [[buffer(0)]],
     for (uint i = 0; i < SIMDS; ++i) total += squares[i];
     scales_out[group] = scale_of(total);
 }
+
+// The normed streams, one group for each stream. With ADDS it adds as above.
+kernel void lwie_mix_norm(device float *streams [[buffer(0)]],
+                          device const float *branch [[buffer(1)]],
+                          device const float *weights [[buffer(2)]],
+                          device const float *norm [[buffer(3)]],
+                          device float *normed [[buffer(4)]],
+                          uint group [[threadgroup_position_in_grid]],
+                          uint simd [[simdgroup_index_in_threadgroup]],
+                          uint lane [[thread_index_in_simdgroup]]) {
+    constexpr uint OWN = WIDTH / 4 / THREADS;
+    threadgroup float squares[SIMDS];
+    const uint thread_index = simd * 32 + lane;
+    device float4 *from = (device float4 *)(streams + group * WIDTH);
+    float4 values[OWN];
+    float sum = 0.0f;
+#pragma unroll
+    for (uint i = 0; i < OWN; ++i) {
+        const uint at = thread_index + i * THREADS;
+        values[i] = from[at];
+#if ADDS
+        values[i] += ((device const float4 *)(branch + group / STREAMS * WIDTH))[at] * weights[group];
+        from[at] = values[i];
+#endif
+        sum += dot(values[i], values[i]);
+    }
+    sum = simd_sum(sum);
+    if (lane == 0) squares[simd] = sum;
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    float total = 0.0f;
+#pragma unroll
+    for (uint i = 0; i < SIMDS; ++i) total += squares[i];
+    const float scale = scale_of(total);
+    device const float4 *trained = (device const float4 *)(norm + group % STREAMS * WIDTH);
+#pragma unroll
+    for (uint i = 0; i < OWN; ++i) {
+        const uint at = thread_index + i * THREADS;
+        ((device float4 *)(normed + group * WIDTH))[at] = values[i] * scale * trained[at];
+    }
+}
 #endif
 
 #ifdef MIX_DOWN
-#if PARTS % 4 != 0
+#if PARTS * SPLITS % 4 != 0
 #error "A part takes the inputs of one stream"
 #endif
+// The streams of a group, and the parts of each of them.
+constant constexpr uint OWN_STREAMS = STREAMS / SPLITS, OWN = PARTS / OWN_STREAMS;
 
-// The runs of a part, all of one stream.
-inline Span stream_runs(uint part) {
-    constexpr uint RUNS = WIDTH / RUN, OWN = PARTS / STREAMS;
-    const uint first = part / OWN * RUNS, own = part % OWN;
+// The runs of a part, all of one stream. `from` is the first stream of the group.
+inline Span stream_runs(uint part, uint from) {
+    constexpr uint RUNS = WIDTH / RUN;
+    const uint first = (from + part / OWN) * RUNS, own = part % OWN;
 #if SPREAD
     return {first + own, first + RUNS, OWN};
 #else
@@ -189,8 +239,10 @@ kernel void lwie_mix_down(device const uchar *matrix [[buffer(0)]],
                           uint lane [[thread_index_in_simdgroup]]) {
     threadgroup Partial partial[PARTS];
     const uint thread_index = simd * 32 + lane;
+    // The first output and the first stream of a group with products.
+    const uint start = group / SPLITS * OUTPUTS, from = group % SPLITS * OWN_STREAMS;
 #if LATE
-    const uint products = (shape.outputs + OUTPUTS - 1) / OUTPUTS;
+    const uint products = (shape.outputs + OUTPUTS - 1) / OUTPUTS * SPLITS;
     if (group >= products) {
         const uint stream = group - products;
         const float sum = simd_sum(squares_of(streams + stream * WIDTH, thread_index));
@@ -219,7 +271,7 @@ kernel void lwie_mix_down(device const uchar *matrix [[buffer(0)]],
     const uint part = simd * 32 / OUTPUTS, first = simd * 32 % OUTPUTS;
     const uint2 at = matrix_place(lane);
     float sums[HELD];
-    multiply<!NORMED>(matrix, (device const float4 *)streams, norm, shape, shape.input_stride, group * OUTPUTS + first, stream_runs(part), at, sums);
+    multiply<!NORMED>(matrix, (device const float4 *)streams, norm, shape, shape.input_stride, start + first, stream_runs(part, from), at, sums);
 #pragma unroll
     for (uint e = 0; e < HELD; ++e) {
         const uint2 to = sum_place(at, e);
@@ -228,8 +280,8 @@ kernel void lwie_mix_down(device const uchar *matrix [[buffer(0)]],
 #else
     const uint column = thread_index % OUTPUTS, part = thread_index / OUTPUTS;
     // Past the last output, a lane repeats it and stores nothing.
-    const uint stored = min(group * OUTPUTS + column, shape.outputs - 1);
-    const Span runs = stream_runs(part);
+    const uint stored = min(start + column, shape.outputs - 1);
+    const Span runs = stream_runs(part, from);
     float total[ROWS];
 #pragma unroll
     for (uint r = 0; r < ROWS; ++r) total[r] = 0.0f;
@@ -267,18 +319,18 @@ kernel void lwie_mix_down(device const uchar *matrix [[buffer(0)]],
 
     threadgroup_barrier(mem_flags::mem_threadgroup);
     for (uint i = thread_index; i < shape.rows * OUTPUTS; i += THREADS) {
-        const uint row = i / OUTPUTS, output = group * OUTPUTS + i % OUTPUTS;
+        const uint row = i / OUTPUTS, output = start + i % OUTPUTS;
         if (output >= shape.outputs) continue;
 #if !LATE
         float sum = 0.0f;
 #endif
 #pragma unroll
-        for (uint stream = 0; stream < STREAMS; ++stream) {
+        for (uint stream = 0; stream < OWN_STREAMS; ++stream) {
             float own = 0.0f;
 #pragma unroll
-            for (uint p = 0; p < PARTS / STREAMS; ++p) own += partial[stream * (PARTS / STREAMS) + p][row][i % OUTPUTS];
+            for (uint p = 0; p < OWN; ++p) own += partial[stream * OWN + p][row][i % OUTPUTS];
 #if LATE
-            low[(row * STREAMS + stream) * shape.outputs + output] = own;
+            low[(row * STREAMS + from + stream) * shape.outputs + output] = own;
 #elif NORMED
             sum += own;
 #elif GIVEN

@@ -101,8 +101,8 @@ pub struct Rounded {
 
 impl Rounded {
     pub const NEVER: Self = Self::from(usize::MAX);
-    /// Whole passes are faster from here on, and slower at two rows.
-    pub const FASTEST: Self = Self::from(3);
+    /// The products of the blocks are faster from two rows on, and the head from three.
+    pub const FASTEST: Self = Self { mixed: 2, gated: 2, head: 3 };
 
     /// All rows of passes of `rows` tokens or more.
     pub const fn from(rows: usize) -> Self {
@@ -867,7 +867,7 @@ impl Kernels {
 
     fn mix(&self, encoder: &mut Encoder<'_>, mixes: &StreamMixes, weights: &MixWeights, mixed: Rows<'_>, rows: usize) -> io::Result<()> {
         let Work { streams, scratch, .. } = &self.work;
-        mixes.encode_down(encoder.command(), weights, streams, scratch, rows);
+        mixes.encode_down(encoder.command(), weights, streams, None, scratch, rows);
         encoder.end(Part::Mixes)?;
         mixes.encode_up(encoder.command(), weights, streams, scratch, mixed, rows);
         encoder.end(Part::Mixes)
