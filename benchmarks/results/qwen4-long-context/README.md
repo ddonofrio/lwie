@@ -1,5 +1,7 @@
 # Qwen4 after prompts of 8,000 and 32,000 tokens
 
+> **Speeds on this page are provisional.** [Why](../README.md#speed-is-being-measured-again)
+
 Measured on 25 December 2026 for [issue #92](https://github.com/ddonofrio/lwie/issues/92), on the Mac mini with M5 Pro and 24 GiB. Past 2,051 tokens each row attends to its own best 512 blocks of four tokens, and nothing there had been compared with the real model.
 
 - **Replies pass after 8,000 and 32,000 tokens.** Over [12 replies after 32,000 tokens](#the-longer-run-at-32000-tokens), 95.70% of the first choices equal Splash's, against a mark of 94.59%. The rows of the prompt pass too, with 95.40%.

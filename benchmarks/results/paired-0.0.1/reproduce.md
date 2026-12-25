@@ -1,6 +1,6 @@
 # Verify the two paired optimizations
 
-Read the [results and scope](report.md) first. Use the same checkout for the [benchmark dependencies](../../requirements.txt), controller and evidence. The first check runs on a CPU. A fresh measurement uses the native Apple M5 Pro implementation with one resident OmniCoder-9B Q8_0 and two independent 10,000-token lanes.
+Read the [scope](README.md) first. Use the same checkout for the [benchmark dependencies](../../requirements.txt), controller and evidence. The first check runs on a CPU. A fresh measurement uses the native Apple M5 Pro implementation with one resident OmniCoder-9B Q8_0 and two independent 10,000-token lanes.
 
 ## Replay the archive
 

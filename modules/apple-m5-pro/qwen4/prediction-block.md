@@ -1,5 +1,7 @@
 # The prediction block against DFlash2
 
+> **Speeds on this page are provisional.** [Why](../../../benchmarks/results/README.md#speed-is-being-measured-again)
+
 [Back to the module](README.md) · Investigation [QWEN4-16](../../../.agents/investigations/qwen4-16.md) · [How the guesses are counted](../../../benchmarks/qwen4-drafts.md)
 
 Qwen4-35B-A3B carries its own prediction block, `blk.40`. The maintainer's Splash launch uses another draft, RadixArk's DFlash2. [Issue #50](https://github.com/ddonofrio/lwie/issues/50) asks which one gives more tokens per pass and at what cost. A third one is incoai's fine-tune of that DFlash2. **incoai's draft gives the most tokens per pass.** The block guesses the first token better and the later ones much worse. The [guesses kept](#guesses-kept) are measured. The [effect on speed](#what-it-means-in-time) is an estimate. [The block beside DFlash2](#the-block-beside-dflash2) stays open.
