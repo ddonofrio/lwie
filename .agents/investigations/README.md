@@ -134,5 +134,7 @@ Entries dated before 23 December 2026 were backfilled from the repository at `ea
 | [QWEN4-43](qwen4-43.md) | Can LWIE read a prompt as fast as Splash? | Open | Qwen4-35B-A3B UD-IQ4_XS on Apple M5 Pro, one prompt |
 | [QWEN4-44](qwen4-44.md) | What does a pass pay to choose 512 blocks in a long context? | Open | Qwen4-35B-A3B on Apple M5 Pro, 2,052 to 131,072 tokens |
 | [QWEN4-48](qwen4-48.md) | Does writing the recurrent state in some passes only save time? | Confirmed | Qwen4-35B-A3B, isolated kernel, 1 to 16 rows |
+| [QWEN4-51](qwen4-51.md) | Do LWIE's dense products lose to Splash's from 4 rows, and would BF16 rows close the gap? | Confirmed | Qwen4-35B-A3B UD-IQ4_XS, isolated kernels and whole passes |
+| [QWEN4-68](qwen4-68.md) | Can the weights of the next product be read while the small kernels before it run? | Open | Qwen4-35B-A3B UD-IQ4_XS, passes of one row |
 | [QWEN4-56](qwen4-56.md) | Do the route and the sum of the expert step cost less when threadgroups share the rows? | Confirmed | Expert step of Qwen4-35B-A3B, 40 blocks as a chain |
 | [QWEN4-64](qwen4-64.md) | Can the choice of 512 blocks cost little more than reading its keys? | Open | Qwen4-35B-A3B on Apple M5 Pro, 2,052 to 131,072 tokens |

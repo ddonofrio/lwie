@@ -54,14 +54,21 @@ unsafe extern "C" {
         names: *const *const u8, lengths: *const usize, values: *const i64, count: usize, safe: bool,
         error: *mut c_char, capacity: usize,
     ) -> Raw;
+    fn lwie_qwen4_compiled_library(
+        device: Raw, path: *const u8, length: usize, error: *mut c_char, capacity: usize,
+    ) -> Raw;
     fn lwie_qwen4_pipeline(
         device: Raw, library: Raw, name: *const u8, length: usize, threads: usize,
-        error: *mut c_char, capacity: usize,
+        error: *mut c_char, capacity: usize, values: *const u32, count: usize,
     ) -> Raw;
+    fn lwie_qwen4_code_bytes(
+        device: Raw, library: Raw, name: *const u8, length: usize,
+        error: *mut c_char, capacity: usize, values: *const u32, count: usize,
+    ) -> u64;
     fn lwie_qwen4_begin(queue: Raw, command: *mut Raw, encoder: *mut Raw) -> bool;
     fn lwie_qwen4_dispatch(
         encoder: Raw, pipeline: Raw, bindings: *const Binding, count: usize,
-        constants: *const u8, length: usize, groups: Binding, threads: usize,
+        constants: *const u8, length: usize, groups: Binding, threads: usize, lines: usize,
     );
     fn lwie_qwen4_use(encoder: Raw, buffer: Raw);
     fn lwie_qwen4_barrier(encoder: Raw);
@@ -255,6 +262,17 @@ impl Device {
     /// a product with its sum, which `#pragma METAL fp contract(off)` prevents.
     pub fn safe_library(&self, source: &str, macros: &[(&str, i64)]) -> io::Result<Library> {
         self.compile(source, macros, true)
+    }
+
+    /// A library that Metal's command line tools compiled.
+    pub fn compiled_library(&self, path: &str) -> io::Result<Library> {
+        let mut error = Message::new();
+        // SAFETY: the device is live, and the path and the message outlive the call.
+        let raw = unsafe {
+            lwie_qwen4_compiled_library(self.0.device.0, path.as_ptr(), path.len(), error.0.as_mut_ptr(), MESSAGE)
+        };
+        let object = Object::new(raw, || format!("Library {path}: {}", error.text()))?;
+        Ok(Library { object, device: self.0.clone() })
     }
 
     fn compile(&self, source: &str, macros: &[(&str, i64)], safe: bool) -> io::Result<Library> {
@@ -500,15 +518,34 @@ pub struct Library {
 impl Library {
     /// A kernel that runs in groups of `threads`, 32 to a SIMD group.
     pub fn pipeline(&self, name: &str, threads: usize) -> io::Result<Pipeline> {
+        self.pipeline_with(name, &[], threads)
+    }
+
+    /// `pipeline` for a kernel whose function constants 0 and on take `values`.
+    pub fn pipeline_with(&self, name: &str, values: &[u32], threads: usize) -> io::Result<Pipeline> {
         let mut error = Message::new();
-        // SAFETY: both objects are live, and the name and the message outlive the call.
+        // SAFETY: both objects are live, and the name, the values and the message outlive the call.
         let raw = unsafe {
             lwie_qwen4_pipeline(
                 self.device.device.0, self.object.0, name.as_ptr(), name.len(), threads,
-                error.0.as_mut_ptr(), MESSAGE,
+                error.0.as_mut_ptr(), MESSAGE, values.as_ptr(), values.len(),
             )
         };
         Ok(Pipeline { object: Object::new(raw, || format!("Kernel {name}: {}", error.text()))?, threads })
+    }
+
+    /// The bytes of a file that holds the device's code of a kernel. The file has parts
+    /// of its own, so only the difference between two kernels says how large they are.
+    pub fn code_bytes(&self, name: &str, values: &[u32]) -> io::Result<u64> {
+        let mut error = Message::new();
+        // SAFETY: both objects are live, and the name, the values and the message outlive the call.
+        let bytes = unsafe {
+            lwie_qwen4_code_bytes(
+                self.device.device.0, self.object.0, name.as_ptr(), name.len(),
+                error.0.as_mut_ptr(), MESSAGE, values.as_ptr(), values.len(),
+            )
+        };
+        if bytes == 0 { Err(io::Error::other(format!("Kernel {name}: {}", error.text()))) } else { Ok(bytes) }
     }
 }
 
@@ -556,8 +593,13 @@ impl Command {
     /// places from 0 on, and `constants` the place after them if there are any.
     /// Panics on more views or constants than Metal takes.
     pub fn dispatch<T: Plain>(&mut self, pipeline: &Pipeline, views: &[&View], constants: &[T], groups: usize) {
-        assert!(groups > 0, "Metal does not take this dispatch");
-        self.encode(pipeline, views, constants, Binding { buffer: ptr::null(), offset: groups });
+        self.dispatch_grid(pipeline, views, constants, [groups, 1]);
+    }
+
+    /// `dispatch` for a kernel that reads its place in columns and rows of groups.
+    pub fn dispatch_grid<T: Plain>(&mut self, pipeline: &Pipeline, views: &[&View], constants: &[T], [columns, rows]: [usize; 2]) {
+        assert!(columns > 0 && rows > 0, "Metal does not take this dispatch");
+        self.encode(pipeline, views, constants, Binding { buffer: ptr::null(), offset: columns }, rows);
     }
 
     /// As `dispatch`, with the number of groups that the device finds in `groups`
@@ -565,10 +607,10 @@ impl Command {
     /// first may be zero.
     pub fn dispatch_indirect<T: Plain>(&mut self, pipeline: &Pipeline, views: &[&View], constants: &[T], groups: &View) {
         assert!(groups.length >= 12 && groups.offset.is_multiple_of(4), "Metal does not take this dispatch");
-        self.encode(pipeline, views, constants, Binding { buffer: groups.buffer.0.object.0, offset: groups.offset });
+        self.encode(pipeline, views, constants, Binding { buffer: groups.buffer.0.object.0, offset: groups.offset }, 1);
     }
 
-    fn encode<T: Plain>(&mut self, pipeline: &Pipeline, views: &[&View], constants: &[T], groups: Binding) {
+    fn encode<T: Plain>(&mut self, pipeline: &Pipeline, views: &[&View], constants: &[T], groups: Binding, lines: usize) {
         let length = mem::size_of_val(constants);
         assert!(views.len() <= MAX_VIEWS && length <= MAX_CONSTANTS, "Metal does not take this dispatch");
         let mut bindings = [Binding { buffer: ptr::null(), offset: 0 }; MAX_VIEWS];
@@ -588,7 +630,7 @@ impl Command {
         unsafe {
             lwie_qwen4_dispatch(
                 self.encoder.0.0, pipeline.object.0, bindings.as_ptr(), views.len(),
-                constants.as_ptr().cast(), length, groups, pipeline.threads,
+                constants.as_ptr().cast(), length, groups, pipeline.threads, lines,
             );
         }
     }
