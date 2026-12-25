@@ -10,6 +10,7 @@ use lwie_qwen4_metal::engine::{Engine, Form, Session, Settings};
 use lwie_qwen4_metal::metal::{Device, HARDWARE};
 use lwie_qwen4_metal::prompt::{product, Cut, ExpertForm, Forms, Options};
 use lwie_qwen4_metal::reference::{KeyValues, Reference, Run, Stage};
+use lwie_qwen4_metal::routing::{EXPERTS, USED};
 use small::{engine, Small, CAPTURES, SLOTS, VOCABULARY};
 use std::fs::OpenOptions;
 
@@ -170,6 +171,8 @@ fn a_prompt_leaves_what_plain_steps_leave() {
         ("staged products of small batches", 0, Options { products: product::Selection::One(product::Form::Staged(product::Staged { batch: 32, gather: true, ..product::Staged::new(48) })), ..OPTIONS }),
         ("joined mixes", 3, Options { width: 192, forms: Forms::MIXES, ..OPTIONS }),
         ("streams stored once", 0, Options { width: 192, forms: Forms::MIXES | Forms::MIX_ONCE, ..OPTIONS }),
+        // 128 rows end with a tile that takes 16 rows again, and 20 with one that most rows miss.
+        ("mixes whose tiles do not fit the rows", 0, Options { width: 128, forms: Forms::MIXES | Forms::MIX_ONCE, ..OPTIONS }),
         ("joined mixes of 32 rows", 1, Options {
             width: 192, forms: Forms::MIXES | Forms::MIX_ONCE, mixes: product::Staged { gather: true, ..product::Staged::new(32) }, ..OPTIONS
         }),
@@ -257,6 +260,7 @@ fn no_bit_depends_on_the_store_or_on_the_time_of_a_read() {
 /// experts over a whole group change no bit. The other experts and routers and the state in
 /// blocks of rows sum in another order. That can swap two experts with nearly the same score,
 /// which changes the later rows too, so the reference takes the experts of each form.
+/// Each of these has to be one of its best too, but for a near tie.
 #[test]
 fn every_form_of_the_kernels_gives_the_same_rows() {
     let device = Device::open().unwrap();
@@ -279,7 +283,22 @@ fn every_form_of_the_kernels_gives_the_same_rows() {
     };
     let mut report = Report::default();
     let mut compare = |forms: Forms, (found, chosen): &(Vec<f32>, Vec<Vec<u32>>)| {
-        let expected = reference.run_through(&text, KeyValues::Int8, &[], chosen, |_| Ok(())).unwrap();
+        // How far under the best score of its row a taken expert lies below one left out.
+        let mut furthest = 0.0_f32;
+        let see = |stage: Stage<'_>| {
+            let Stage::Experts { block, input, .. } = stage else { return Ok(()) };
+            let (order, scores) = reference.best_experts(block, input, EXPERTS)?;
+            let rows = order.chunks(EXPERTS).zip(scores.chunks(EXPERTS));
+            for ((order, scores), taken) in rows.zip(chosen[block].as_chunks::<USED>().0) {
+                assert!(order.iter().filter(|expert| taken.contains(expert)).count() == USED, "a row takes an expert twice");
+                let lowest = order.iter().rposition(|expert| taken.contains(expert)).unwrap();
+                furthest = furthest.max((scores[USED - 1] - scores[lowest]) / scores[0].abs());
+            }
+            Ok(())
+        };
+        let expected = reference.run_through(&text, KeyValues::Int8, &[], chosen, see).unwrap();
+        println!("{forms:?}: a taken expert is at most {furthest:.4} of the best score below the eighth");
+        assert!(furthest <= MARGIN, "{forms:?} takes experts that are not among the best");
         report.compare_rounded(format!("{forms:?}"), LIMIT, &expected.hidden, found);
     };
     let first = rows(Forms::NONE);
