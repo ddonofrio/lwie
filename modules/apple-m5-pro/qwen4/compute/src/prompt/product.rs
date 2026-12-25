@@ -72,6 +72,41 @@ impl Staged {
     }
 }
 
+/// Which form each matrix of a prompt takes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Selection {
+    One(Form),
+    /// The fastest one of each matrix, as QWEN4-74 timed them.
+    ByMatrix,
+}
+
+impl Selection {
+    /// Why there is no kernel for some matrix, if there is none.
+    pub fn problem(self) -> Option<&'static str> {
+        match self {
+            Self::One(form) => form.problem(),
+            Self::ByMatrix => None,
+        }
+    }
+
+    pub fn of(self, shape: Shape) -> Form {
+        match self {
+            Self::One(form) => form,
+            Self::ByMatrix => match shape.format {
+                Format::BF16 => Form::NARROW,
+                _ if shape.outputs <= 256 => Form::NARROW,
+                _ => Form::BEST,
+            },
+        }
+    }
+}
+
+impl From<Form> for Selection {
+    fn from(form: Form) -> Self {
+        Self::One(form)
+    }
+}
+
 impl Default for Form {
     fn default() -> Self {
         Self::BEST
@@ -80,7 +115,10 @@ impl Default for Form {
 
 impl Form {
     /// The one that won on whole prompts.
-    pub const BEST: Self = Self::Staged(Staged { decode: Decode::Subnormal, ..Staged::new(48) });
+    pub const BEST: Self = Self::Staged(Staged { simds: 1, batch: 32, gather: true, decode: Decode::Subnormal, ..Staged::new(48) });
+
+    /// The one for BF16 weights and for few outputs.
+    pub const NARROW: Self = Self::Held(Held { decode: Decode::Subnormal, ..Held::new(2) });
 
     /// Why no kernel has this form, if none has.
     pub fn problem(&self) -> Option<&'static str> {
@@ -189,7 +227,7 @@ pub use device::{Operand, Products, Stored};
 
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 mod device {
-    use super::{Form, ROOM_ROWS};
+    use super::{Form, Selection, ROOM_ROWS};
     use crate::decode::Format;
     use crate::dense_product::Shape;
     use crate::metal::{Command, Device, Library, Pipeline, View};
@@ -225,29 +263,30 @@ mod device {
         pub arranged: bool,
     }
 
-    /// A product kernel, by format, order, SIMD groups and result.
-    type Key = (Format, bool, usize, Stored);
+    /// A product kernel, by form, format, order, SIMD groups and result.
+    type Key = (Form, Format, bool, usize, Stored);
 
-    /// The product kernels of a prompt, in one form.
+    /// The product kernels of a prompt.
     pub struct Products {
         kernels: HashMap<Key, Pipeline>,
-        form: Form,
+        forms: Selection,
     }
 
     impl Products {
         /// Compiles a kernel for each matrix, given with its order and its result.
-        pub fn new(device: &Device, form: Form, matrices: impl IntoIterator<Item = (Shape, bool, Stored)>) -> io::Result<Self> {
-            let mut kernels = HashMap::new();
+        pub fn new(device: &Device, forms: impl Into<Selection>, matrices: impl IntoIterator<Item = (Shape, bool, Stored)>) -> io::Result<Self> {
+            let (forms, mut kernels) = (forms.into(), HashMap::new());
             for (shape, arranged, stored) in matrices {
-                let key = (shape.format, arranged, form.simds(shape), stored);
+                let form = forms.of(shape);
+                let key = (form, shape.format, arranged, form.simds(shape), stored);
                 if let Entry::Vacant(place) = kernels.entry(key) {
-                    place.insert(Self::library(device, form, key)?.pipeline("lwie_prompt_product", key.2 * 32)?);
+                    place.insert(Self::library(device, key)?.pipeline("lwie_prompt_product", key.3 * 32)?);
                 }
             }
-            Ok(Self { kernels, form })
+            Ok(Self { kernels, forms })
         }
 
-        fn library(device: &Device, form: Form, (format, arranged, simds, stored): Key) -> io::Result<Library> {
+        fn library(device: &Device, (form, format, arranged, simds, stored): Key) -> io::Result<Library> {
             if let Some(problem) = form.problem() {
                 return Err(io::Error::new(io::ErrorKind::InvalidInput, problem));
             }
@@ -255,20 +294,21 @@ mod device {
             device.library(&source, &macros)
         }
 
-        pub fn form(&self) -> Form {
-            self.form
+        pub fn forms(&self) -> Selection {
+            self.forms
         }
 
         /// Multiplies `rows` consecutive rows in BF16. Past them, a staged or held product reads up
         /// to the next multiple of `ROOM_ROWS`, and the values there do not matter.
         pub fn encode(&self, command: &mut Command, matrix: Operand<'_>, input: &View, output: &View, stored: Stored, rows: usize) {
             let shape = matrix.shape;
-            let read = if !matches!(self.form, Form::Sets(_)) { rows.next_multiple_of(ROOM_ROWS) } else { rows };
+            let form = self.forms.of(shape);
+            let read = if !matches!(form, Form::Sets(_)) { rows.next_multiple_of(ROOM_ROWS) } else { rows };
             assert!(read * shape.inputs * ROUNDED <= input.length() && rows * shape.outputs * stored.bytes() <= output.length());
             assert_eq!(matrix.view.length(), shape.bytes());
-            let key = (shape.format, matrix.arranged, self.form.simds(shape), stored);
+            let key = (form, shape.format, matrix.arranged, form.simds(shape), stored);
             let constants = [shape.inputs, shape.outputs, rows, shape.inputs, shape.outputs].map(|value| value as u32);
-            command.dispatch(&self.kernels[&key], &[matrix.view, input, output], &constants, self.form.groups(shape, rows));
+            command.dispatch(&self.kernels[&key], &[matrix.view, input, output], &constants, form.groups(shape, rows));
         }
     }
 }
