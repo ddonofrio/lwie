@@ -156,6 +156,9 @@ impl MixProducts {
         for mix in mixes {
             let (first, second) = (mix.down_shape.format, mix.up_shape.format);
             for parts in parts {
+                if let Some(problem) = Form::Staged(Staged { parts, ..form }).problem_with(mix.down_shape) {
+                    return Err(invalid(problem.into()));
+                }
                 if let Entry::Vacant(place) = down.entry((first, parts)) {
                     place.insert(Self::kernel(device, first, Staged { parts, ..form }, FIRST_HALF)?);
                 }

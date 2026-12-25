@@ -192,3 +192,16 @@ fn a_form_without_a_kernel_is_refused() {
         assert!(Products::new(&device, form, [(shape, true, Stored::Float)]).is_err());
     }
 }
+
+#[test]
+fn parts_with_unequal_batches_are_refused() {
+    let device = Device::open().unwrap();
+    // Three batches of 32 inputs.
+    let shape = Shape { format: Format::Q8_0, inputs: 96, outputs: 64 };
+    for parts in [2, 4] {
+        let form = Form::Staged(Staged { parts, simds: 1, batch: 32, gather: true, ..BASE });
+        assert_eq!(form.problem(), None);
+        assert!(form.problem_with(shape).is_some());
+        assert!(Products::new(&device, form, [(shape, true, Stored::Float)]).is_err());
+    }
+}
