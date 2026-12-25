@@ -104,7 +104,9 @@ impl Guesser for Nothing {
 #[derive(Debug)]
 pub struct DFlash<'a> {
     draft: &'a mut Draft,
-    /// Tokens of the text that the list has, or none without a list.
+    /// Whether the runs guess from the list.
+    listed: bool,
+    /// Tokens of the text that the list has, once it has started on this request.
     followed: Option<usize>,
     /// What the last run that `encode_later` added reads of the head.
     span: Span,
@@ -118,17 +120,17 @@ impl<'a> DFlash<'a> {
 
     /// Guesses from the ranges of Splash.
     pub fn with_ranges(draft: &'a mut Draft) -> Self {
-        Self { draft, followed: None, span: Vocabulary::Whole.into() }
+        Self { draft, listed: false, followed: None, span: Vocabulary::Whole.into() }
     }
 
     /// Guesses from the most frequent tokens and those that the request suggests.
     pub fn with_list(draft: &'a mut Draft) -> Self {
-        Self { followed: Some(0), ..Self::with_ranges(draft) }
+        Self { listed: true, ..Self::with_ranges(draft) }
     }
 
     /// What a run after `text` reads of the head.
     fn span(&mut self, text: &[u32]) -> Span {
-        if self.followed.is_some() { self.draft.list().span() } else { Vocabulary::of(text).into() }
+        if self.listed { self.draft.list().span() } else { Vocabulary::of(text).into() }
     }
 
     fn prepare(&mut self, token: u32, known: usize, rows: &[usize]) -> io::Result<()> {
@@ -145,14 +147,12 @@ impl<'a> DFlash<'a> {
 
 impl Guesser for DFlash<'_> {
     fn follow(&mut self, text: &[u32], best: &[Vec<Candidate>]) {
-        let Some(followed) = &mut self.followed else { return };
-        let list = self.draft.list();
-        if *followed == 0 {
-            list.start(text);
-        } else {
-            list.follow(&text[*followed..]);
+        if !self.listed {
+            return;
         }
-        *followed = text.len();
+        let list = self.draft.list();
+        list.go_on(text, self.followed);
+        self.followed = Some(text.len());
         list.offer(best.iter().flatten().map(|candidate| candidate.id));
     }
 
@@ -206,10 +206,7 @@ impl Guesser for DFlash<'_> {
         let Some((&token, before)) = text.split_last() else {
             return Err(io::Error::new(io::ErrorKind::InvalidInput, "the draft needs a known token"));
         };
-        let fits = match self.followed {
-            Some(_) => self.draft.list().fits(self.span),
-            None => self.span == Vocabulary::of(text).into(),
-        };
+        let fits = if self.listed { self.draft.list().fits(self.span) } else { self.span == Vocabulary::of(text).into() };
         if !fits {
             return Ok(None);
         }
@@ -319,6 +316,12 @@ impl<'a, G: Guesser> Joined<'a, G> {
 
     pub fn spent(&self) -> Spent {
         self.spent
+    }
+
+    /// The engine and the session, which hold the rows of a finished pass until the
+    /// next one starts.
+    pub fn parts(&self) -> (&engine::Engine, &Session) {
+        (self.engine, self.session)
     }
 
     /// The session has read every token of `text` but the last.

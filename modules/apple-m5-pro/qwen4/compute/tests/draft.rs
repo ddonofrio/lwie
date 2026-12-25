@@ -256,6 +256,28 @@ fn a_span_has_room_for_one_more_cycle() {
 }
 
 #[test]
+fn a_text_that_was_cut_back_starts_the_list_again() {
+    let mut list = List::default();
+    list.go_on(&[50_000, 60_000], None);
+    list.go_on(&[50_000, 60_000, 70_000], Some(2));
+    list.offer([80_000]);
+    assert!([50_000, 60_000, 70_000, 80_000].iter().all(|&token| list.contains(token)));
+    // The same text again changes nothing.
+    list.go_on(&[50_000, 60_000, 70_000], Some(3));
+    assert!(list.contains(80_000));
+    list.go_on(&[50_000, 90_000], Some(3));
+    let mut anew = List::default();
+    anew.go_on(&[50_000, 90_000], None);
+    assert_eq!((list.ids(), list.span()), (anew.ids(), anew.span()));
+    assert!(!list.contains(60_000) && !list.contains(80_000));
+    // No token at all is a start too, and what is offered after it stays.
+    list.go_on(&[], None);
+    list.offer([80_000]);
+    list.go_on(&[], Some(0));
+    assert_eq!(listed(&list).len(), 1);
+}
+
+#[test]
 fn the_memory_of_a_draft_is_known_from_its_folder() {
     let folder = open(&draft(5)).unwrap();
     let (wide, narrow) = (Sizes::new(&folder, Window::Fp32), Sizes::new(&folder, Window::Int8));

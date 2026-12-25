@@ -111,7 +111,7 @@ using namespace metal;
 #else
 #define SLIM_MIX 0
 #endif
-#if SLIM && !((DIRECT || SLIM_MIX) && SPREAD && !BLOCKS && DECODE >= 8 && FORMAT >= 2)
+#if SLIM && !(MATRIX && (DIRECT || SLIM_MIX) && SPREAD && !BLOCKS && DECODE >= 8 && FORMAT >= 2)
 #error "Short code reads stored rows and arranged codes"
 #endif
 #if SHORT && (!(DIRECT || SLIM_MIX || DECODE == 6 || DECODE == 7) || ROWS > 8)
@@ -213,7 +213,7 @@ inline half4 centred(uint codes, half zero) {
 #endif
 }
 
-#if AHEAD == 1 || AHEAD == 2
+#if AHEAD == 1 || AHEAD == 2 || defined(HEIGHT)
 // The stored bytes of a run. Nothing computes on them here, so a lane does not
 // wait for them until it uses them.
 struct Stored {
@@ -265,6 +265,20 @@ inline Scales scales(thread const Stored &from, uint run) {
     return result;
 }
 
+#if FORMAT > 2
+// Four codes as the file has them, without a sign, in a byte each.
+inline uint raw_code(thread const Stored &from, uint w) {
+    const uint low = (from.codes[w % 8 / 4][w % 4] >> (w / 8 * 4)) & 0x0F0F0F0Fu;
+#if FORMAT == 3
+    return joined(low, (from.extra[w / 8] >> (w % 8)) & 0x01010101u);
+#elif FORMAT == 4
+    return joined(low, (from.extra[w / 4] >> (w % 4 * 2)) & 0x03030303u);
+#else
+    return joined(low, 0u);
+#endif
+}
+#endif
+
 inline half4 code(thread const Stored &from, uint w) {
 #if FORMAT == 2
 #if DECODE == 8
@@ -273,14 +287,7 @@ inline half4 code(thread const Stored &from, uint w) {
     return half4(as_type<char4>(from.codes[w / 4][w % 4]));
 #endif
 #else
-    const uint low = (from.codes[w % 8 / 4][w % 4] >> (w / 8 * 4)) & 0x0F0F0F0Fu;
-#if FORMAT == 3
-    return centred(joined(low, (from.extra[w / 8] >> (w % 8)) & 0x01010101u), half(ZERO));
-#elif FORMAT == 4
-    return centred(joined(low, (from.extra[w / 4] >> (w % 4 * 2)) & 0x03030303u), half(ZERO));
-#else
-    return centred(joined(low, 0u), half(ZERO));
-#endif
+    return centred(raw_code(from, w), half(ZERO));
 #endif
 }
 #endif
@@ -346,19 +353,10 @@ inline half4 code(Place at, uint w) {
 }
 
 #if MATRIX
-// Four weights, for an operand of the matrix units.
-inline half4 weights_of(Place at, uint w, float scale, float minimum) {
-#if DECODE == 5
-    return half4(as_type<char4>(((device const uint *)at.codes)[w % (CODES / 4)]));
-#elif DECODE == 0 || DECODE == 4
-    return half4(float4(code(at, w)) * scale - minimum);
-#elif DECODE >= 8
-    // One product and one sum for each weight, which rounds once.
-#if FORMAT == 2
-    const uint codes = ((device const uint *)at.codes)[w] ^ 0x80808080u;
-#else
-    const uint codes = raw_code(at, w);
-#endif
+#if DECODE >= 8
+// Four weights from their codes without a sign. One product and one sum for each, which
+// rounds once.
+inline half4 weights_of(uint codes, float scale, float minimum) {
     const uint2 pairs = uint2(codes, codes >> 8) & 0x00FF00FFu;
 #if DECODE == 8
     return half4(fma(float4(as_type<half4>(pairs | 0x64006400u).xzyw), float4(scale), float4(-(minimum + (1024.0f + ZERO) * scale))));
@@ -366,6 +364,21 @@ inline half4 weights_of(Place at, uint w, float scale, float minimum) {
     // The value of a subnormal is its code times 2^-24. A GPU that takes subnormal FP16
     // numbers for zero loses the code here. The M5 Pro keeps them.
     return half4(fma(float4(as_type<half4>(pairs).xzyw), float4(scale * 0x1p24f), float4(-(minimum + ZERO * scale))));
+#endif
+}
+#endif
+
+// Four weights, for an operand of the matrix units.
+inline half4 weights_of(Place at, uint w, float scale, float minimum) {
+#if DECODE == 5
+    return half4(as_type<char4>(((device const uint *)at.codes)[w % (CODES / 4)]));
+#elif DECODE == 0 || DECODE == 4
+    return half4(float4(code(at, w)) * scale - minimum);
+#elif DECODE >= 8
+#if FORMAT == 2
+    return weights_of(((device const uint *)at.codes)[w] ^ 0x80808080u, scale, minimum);
+#else
+    return weights_of(raw_code(at, w), scale, minimum);
 #endif
 #elif FORMAT == 2
     // An FP16 scale and a code of eight bits: the product rounds once either way.
@@ -383,7 +396,7 @@ inline half4 weights_of(Place at, uint w, float scale, float minimum) {
 #endif
 }
 
-#if SLIM
+#if SLIM || defined(HELD_INPUTS)
 // The scale and the minimum of the `next` half of a group of 32 inputs in 256.
 inline float2 scale_of(Place at, uint group, uint next) {
 #if FORMAT == 2

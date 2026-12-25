@@ -67,6 +67,7 @@ The made model does not go on with tokens copied from a prompt that repeats, so 
 ## History
 
 - 2026-12-24 · Opened with the hypothesis, the code and its tests on a CPU emulation of the kernels.
+- 2026-12-25 · In the joined engine at 80b3e788, `a_seed_repeats_its_reply_when_gates_give_up` found a score 0.126 from that of plain steps, where 0.1 was allowed. The scalar reference, which takes the experts of the engine, names the cause. The commands before their turn, the same cycles without them, and the plain steps all agree with it: root mean squares of at most 1.1e-2 against a limit of 3e-2, and every choice of experts is the best of the engine's own scores. Cycles and plain steps round to BF16 in other ways, and nearly tied experts swap. The first swap is in block 1 at token 11, between scores that lie 1.5e-3 apart. With only those experts exchanged, the exact reference moves the scores of the last token by up to 0.25, and rounding alone moves them by up to 0.17. So plain steps are no measure for a pass of several rows. The tests of the loop now hold every kept row to the reference at the limit of `tests/verify.rs`. They also ask for equal bits between commands before and after their turn, and when gates give up.
 
 ## Next step
 

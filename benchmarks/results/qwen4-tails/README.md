@@ -49,6 +49,19 @@ The two forms that did not lose at 4 rows ran again at `028eb0d2`, 160 passes of
 
 **The router wins at 4 rows on every text, by 0.3% to 0.5% of the pass.** Elsewhere it does not leave the noise. The input products beside the mix also changed bits on the device, which the emulation had not shown.
 
+## The router on the later engine
+
+The form that stays, for 3 and 4 rows only, on a tree with the router of 64 threadgroups, the later mixes, the dense products over BF16 and the faster expert products (`2480f4b1`). `verify_pass experts` with three texts, 150 to 159 passes for each figure, each form with and without the early router. A pass takes 15.0 ms at 3 rows and 15.9 at 4. Milliseconds saved against the default of the expert products:
+
+| Form | 3 rows | 4 rows |
+| --- | ---: | ---: |
+| *The same again* | *-0.03, -0.06, -0.03* | *0.00, -0.01, -0.03* |
+| **With the early router** | **0.02, 0.04, 0.00** | **0.02, 0.01, 0.00** |
+| Expert outputs in f32 | -0.09, -0.07, -0.07 | -0.07, -0.11, -0.12 |
+| The same with the early router | -0.04, 0.01, -0.04 | -0.04, -0.05, -0.04 |
+
+The gain is 0.00 to 0.04 ms beside the default and 0.03 to 0.09 beside the form in f32. That is less than on the older engine and close to the noise. But all twelve signs agree, and no pass ran again. It stays off until a long run on the real model has compared its bits ([the guide](../../../modules/apple-m5-pro/qwen4/tails.md#the-early-route) lists what decides).
+
 ## The forms at one row
 
 `plain_step tails`, on a text that repeats its last tokens. The table has the device time that each form saves in a step of 12.6 ms, in two rounds. The repeated arm moves by 0.006 ms at most.

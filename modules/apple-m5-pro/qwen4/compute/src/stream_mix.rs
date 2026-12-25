@@ -26,13 +26,15 @@ pub enum Half {
 }
 
 impl Half {
-    /// How a pass of `rows` rows computes. These were the fastest in a chain of the
-    /// 80 mixes of the blocks on an Apple M5 Pro.
+    /// How a pass of `rows` rows computes. With `Once` these were the fastest in whole
+    /// passes on an Apple M5 Pro, and with the other norms in a chain of the 80 mixes of
+    /// the blocks.
     pub fn choice(self, norm: Norm, rows: usize) -> Choice {
         match (self, row_class(rows)) {
+            (Self::Down, _) if norm == Norm::Once => self.slim(8, 8, norm, rows),
+            (Self::Up, 4) if norm == Norm::Once => self.slim(16, 4, norm, rows),
+            (Self::Up, _) if norm == Norm::Once => self.slim(8, 2, norm, rows),
             (Self::Down, 1 | 2) if norm == Norm::Each => Choice::lanes(8, 32).spread(),
-            (Self::Down, 1 | 2) if norm == Norm::Once => Choice::lanes(4, 8).spread(),
-            (Self::Down, _) if norm == Norm::Once => Choice::units(8, 8).spread(),
             (Self::Down, 1 | 2) => Choice::lanes(4, 32).spread(),
             (Self::Down, 4) => Choice::units(32, 32).spread(),
             (Self::Down, 16) if norm == Norm::Each => Choice::units(8, 8).spread(),
@@ -43,14 +45,10 @@ impl Half {
         }
     }
 
-    /// The same split in short code, for the sizes of a pass that use the matrix units.
-    pub fn slim(self, norm: Norm, rows: usize) -> Choice {
-        let choice = self.choice(norm, rows);
-        if !choice.matrix {
-            return choice;
-        }
-        let short = self == Self::Up && norm == Norm::Once && row_class(rows) <= 8;
-        Choice { slim: true, short, decode: Decode::Mantissa, ..choice.spread() }
+    /// A split of the matrix units in short code, for passes of up to `rows` rows.
+    pub fn slim(self, simds: usize, parts: usize, norm: Norm, rows: usize) -> Choice {
+        let short = self == Self::Up && norm == Norm::Once && rows <= 8;
+        Choice { slim: true, short, decode: Decode::Mantissa, ..Choice::units(simds, parts).spread() }
     }
 
     /// Without the matrix units, for devices that lack them.
@@ -149,7 +147,7 @@ mod device {
     use crate::decode::Format;
     use crate::dense::Weights;
     use crate::dense_product::{Choice, Rows, Shape, Sizes, MOST_ROWS};
-    use crate::metal::{Command, Device, Order, Pipeline, View, HARDWARE};
+    use crate::metal::{Command, Device, ByteOrder, Pipeline, View, HARDWARE};
     use crate::signals::{Signals, SOURCE as SIGNALS};
     use crate::qwen4::{Mix, MIX_RANK, STREAMS, STREAM_WIDTH, WIDTH};
     use std::collections::HashMap;
@@ -240,7 +238,7 @@ mod device {
             };
             let mut macros = choice.macros(shape.format, rows, false).to_vec();
             macros.extend([(own, 1), ("LATE", (norm == Norm::Once).into()), ("GIVEN", (norm == Norm::Given).into()), ("NORMED", (norm == Norm::Before).into()), ("SPLITS", splits as i64)]);
-            let pipeline = device.library(&source(), &macros)?.pipeline(name, choice.simds * 32)?;
+            let pipeline = device.library_alike(&source(), &macros)?.pipeline(name, choice.simds * 32)?;
             Ok(Self { pipeline, half, choice, format: shape.format, rows, norm, splits, counts: false })
         }
 
@@ -249,7 +247,7 @@ mod device {
             let Self { choice, format, rows, norm, .. } = *self;
             let mut macros = choice.macros(format, rows, false).to_vec();
             macros.extend([("MIX_UP", 1), ("LATE", (norm == Norm::Once).into()), ("GIVEN", (norm == Norm::Given).into()), ("NORMED", (norm == Norm::Before).into())]);
-            let pipeline = device.library(&format!("{SIGNALS}{}", source()), &macros)?.pipeline("lwie_mix_up", choice.simds * 32)?;
+            let pipeline = device.library_alike(&format!("{SIGNALS}{}", source()), &macros)?.pipeline("lwie_mix_up", choice.simds * 32)?;
             Ok(Self { pipeline, half: Half::Up, choice, format, rows, norm, splits: 1, counts: true })
         }
 
@@ -295,7 +293,7 @@ mod device {
         fn check(&self, half: Half, shape: Shape, matrix: &View, streams: &View, rows: usize) {
             assert!(self.half == half && self.format == shape.format && half.valid(self.choice, self.norm, shape, self.rows));
             assert!(rows > 0 && rows <= self.rows && matrix.length() == shape.bytes());
-            assert!(matches!(matrix.order(), None | Some(Order::Tiles)), "A mix reads arranged matrices: is `prepare` missing?");
+            assert!(matches!(matrix.order(), None | Some(ByteOrder::Tiles)), "A mix reads arranged matrices: is `prepare` missing?");
             assert!(rows * STREAM_WIDTH as usize * FLOAT <= streams.length());
         }
     }
@@ -371,7 +369,7 @@ mod device {
             let library = |adds| {
                 let mut macros = SCALES.macros(Format::Q8_0, 1, false).to_vec();
                 macros.extend([("MIX_SCALE", 1), ("ADDS", adds)]);
-                device.library(&source(), &macros)
+                device.library_alike(&source(), &macros)
             };
             let (plain, adding) = (library(0)?, library(1)?);
             let both = |name| io::Result::Ok([plain.pipeline(name, SCALES.simds * 32)?, adding.pipeline(name, SCALES.simds * 32)?]);

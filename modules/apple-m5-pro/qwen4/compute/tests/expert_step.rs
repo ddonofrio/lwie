@@ -199,7 +199,7 @@ fn the_step_agrees_with_the_reference_and_survives_a_failed_read() {
         let experts = &model.trunk.layers[block].experts;
         Matrices {
             router: view(experts.router), shared_router: view(experts.shared_router), shared_gate: view(experts.shared_gate),
-            shared_up: view(experts.shared_up), shared_down: view(experts.shared_down), next_router: None, tiled_shared: false,
+            shared_up: view(experts.shared_up), shared_down: view(experts.shared_down), next_router: None,
         }
     }).into();
     // The second block follows the first one here.
@@ -319,31 +319,17 @@ fn the_step_agrees_with_the_reference_and_survives_a_failed_read() {
         bench.check(&step, &BLOCKS[1..], &cases[3], &streams, "host step");
     }
     // The forms that change no arithmetic keep the bits, with the experts missing and there.
-    let tiled = Bench {
-        outputs: bench.outputs,
-        device: &device,
-        matrices: bench.matrices.iter().map(|one| {
-            // SAFETY: no command uses the matrices.
-            let copy = |view: &View| device.buffer_of(&unsafe { view.read::<u8>(0, view.length()) }).unwrap().whole();
-            let mut own = Matrices {
-                shared_gate: copy(&one.shared_gate), shared_up: copy(&one.shared_up), shared_down: copy(&one.shared_down), ..one.clone()
-            };
-            // SAFETY: nothing else knows the copies.
-            unsafe { own.tile_shared().unwrap() };
-            own
-        }).collect(),
-    };
-    let quiet = Form { narrow: true, ahead: true, tiled_shared: true, ..Form::PLAIN };
+    let quiet = Form { narrow: true, ahead: true, ..Form::PLAIN };
     let usual = Form::default();
     let first = arms.iter().rfind(|options| options.joined && options.chaining == Chaining::Resident && options.conversion == Conversion::First);
     let changed = [(Conversion::First, Chaining::Resident), (Conversion::Later, Chaining::Always), (Conversion::First, Chaining::Always)];
     for (conversion, chaining) in changed {
         let options = Options { conversion, chaining, ..first.unwrap().clone() };
-        let forms = [Form::PLAIN, quiet, usual, Form { rounded: false, ..usual }, Form { tiled_shared: true, ..usual }];
+        let forms = [Form::PLAIN, quiet, usual, Form { rounded: false, ..usual }];
         let mut expected: Vec<Vec<Vec<u32>>> = Vec::new();
         for form in forms {
             let mut step = ExpertStep::new(&device, &Options { form, scratches: 40, ..options.clone() }).unwrap();
-            let (mechanism, bench) = (step.mechanism(), if form.tiled_shared { &tiled } else { &bench });
+            let mechanism = step.mechanism();
             let mut store = store();
             for index in [4, 0, 2, 3, 3] {
                 let case = &cases[index];
@@ -358,6 +344,26 @@ fn the_step_agrees_with_the_reference_and_survives_a_failed_read() {
                 }
             }
         }
+    }
+    // A step whose first probe failed waits on the host until a later one passes.
+    if default.mechanism() == Mechanism::Spin {
+        let mut step = ExpertStep::new(&device, &Options { fails_probe: true, scratches: 40, ..Options::default() }).unwrap();
+        assert!(step.unproven() && step.mechanism() == Mechanism::HostStep && step.reason().is_some());
+        let case = &cases[3];
+        let (_, streams) = bench.run(&mut step, &mut store(), case, Mechanism::HostStep).unwrap();
+        bench.check(&step, &BLOCKS, case, &streams, "before the second probe");
+        let before = bits(case, &streams);
+        // A probe that has to end at once passes, or leaves the step as it was.
+        step.start_probe();
+        if step.end_probe().is_none() {
+            assert!(step.unproven() && step.mechanism() == Mechanism::HostStep && step.reason().is_some());
+            step.probe_again().unwrap().unwrap();
+        }
+        assert!(!step.unproven() && step.mechanism() == Mechanism::Spin && step.reason().is_none());
+        let (finished, streams) = bench.run(&mut step, &mut store(), case, Mechanism::Spin).unwrap();
+        assert!(!finished.stalled);
+        bench.check(&step, &BLOCKS, case, &streams, "after the second probe");
+        assert!(before == bits(case, &streams), "other bits after the second probe");
     }
     // The kernels of one block do not look for its missing experts, so the pass is lost.
     if default.mechanism() == Mechanism::Spin {

@@ -270,7 +270,10 @@ mod device {
         for norm in NORMS {
             let report = run(&StreamMixes::with(&device, units, |_| norm).unwrap(), true, &device, &[1, 3, 8, 11, 16], true);
             assert!(report.passed(), "{norm:?}\n{report}");
-            let slim = |decode| move |half: Half, norm, rows: usize| Choice { decode, ..half.slim(norm, rows.max(4)) };
+            let slim = |decode| move |half: Half, norm, rows: usize| {
+                let split = if half == Half::Down { 8 } else { 2 };
+                Choice { decode, ..half.slim(8, split, norm, rows) }
+            };
             for decode in [Decode::Mantissa, Decode::Subnormal] {
                 let report = run(&StreamMixes::with(&device, slim(decode), |_| norm).unwrap(), true, &device, &[1, 3, 8, 11, 16], true);
                 assert!(report.passed(), "{norm:?} in short code, {decode:?}\n{report}");

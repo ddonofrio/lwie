@@ -4,7 +4,10 @@ use crate::serve::Sampling;
 use compute::speculation::{Costs, Counts, Draws, Engine, Generation, Reply, Shape};
 use compute::tokenizer::{END_OF_TEXT, IM_END};
 use serde_json::{json, Value};
-use std::io;
+use std::{
+    io,
+    time::{Duration, Instant},
+};
 
 /// What a request asks of the loop: up to `budget` tokens, and copied guesses from matches
 /// of `lookup` tokens on, or none for 0.
@@ -53,25 +56,58 @@ pub fn report(counts: &Counts) -> Value {
         "start_costs":{"pass_ms":Costs::MEASURED.pass,"tokens_per_ms":Costs::MEASURED.rate}})
 }
 
+/// When to try again something that failed at the load. The pauses double, because a try
+/// that fails keeps the device busy.
+#[derive(Debug, Clone, Copy)]
+pub struct Retries {
+    next: Instant,
+    pause: Duration,
+}
+
+impl Retries {
+    pub const FIRST_PAUSE: Duration = Duration::from_secs(10);
+
+    /// The first try is due at once.
+    pub fn new(now: Instant) -> Self {
+        Self {
+            next: now,
+            pause: Self::FIRST_PAUSE,
+        }
+    }
+
+    pub fn due(&self, now: Instant) -> bool {
+        now >= self.next
+    }
+
+    /// Counts a try that ended at `now`.
+    pub fn failed(&mut self, now: Instant) {
+        self.next = now + self.pause;
+        self.pause *= 2;
+    }
+}
+
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 pub use device::Loaded;
 
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 mod device {
-    use super::{asked, reply, report};
+    use super::{asked, reply, report, Retries};
     use crate::serve::{Engine, Sampling};
     use crate::{report as report_plan, Found};
     use compute::attention::MOST_TOKENS;
     use compute::dense_product::MOST_ROWS;
     use compute::draft::Draft;
     use compute::engine::{self, Settings};
+    use compute::expert_step::Mechanism;
     use compute::gguf::Directory;
     use compute::memory::{Plan, EXTENT_TOKENS};
     use compute::model::Model;
     use compute::output::{sampler, MOST_KEPT};
     use compute::prompt::Options;
     use compute::speculation::conversation::{Conversation, Prompt};
-    use compute::speculation::{DFlash, Draws, Guesser, Joined, Nothing, Reply, Seeded};
+    use compute::speculation::{
+        DFlash, Draws, Guesser, Joined, Nothing, Pass, Recorded, Reply, Seeded,
+    };
     use lwie_module_api::Result;
     use serde_json::{json, Value};
     use std::{io, path::PathBuf, time::Instant};
@@ -90,6 +126,8 @@ mod device {
         uses: Option<PathBuf>,
         /// The shortest match that a guess is copied from, or 0.
         lookup: usize,
+        /// Of the probe that lets the kernels wait for missing experts.
+        probes: Retries,
     }
 
     impl Loaded {
@@ -129,8 +167,11 @@ mod device {
             if let Some(reason) = refused {
                 eprintln!("expert_uses: {reason}");
             }
+            if let Some(reason) = engine.experts().reason() {
+                eprintln!("expert_step: this load runs the slower host step: {reason}");
+            }
             engine.prepare_prompt(&Options::default())?;
-            Ok(Self {
+            let mut loaded = Self {
                 engine,
                 draft,
                 plan,
@@ -140,16 +181,38 @@ mod device {
                 snapshots,
                 uses,
                 lookup,
-            })
+                probes: Retries::new(Instant::now()),
+            };
+            // What held the device can have ended while the rest was read.
+            let ended = loaded.engine.experts_mut().probe_again();
+            loaded.note(ended);
+            Ok(loaded)
+        }
+
+        /// Logs how a repeated probe of the expert step ended, if one did.
+        fn note(&mut self, ended: Option<io::Result<()>>) {
+            match ended {
+                Some(Ok(())) => eprintln!("expert_step: the faster step runs from now on"),
+                Some(Err(reason)) => {
+                    self.probes.failed(Instant::now());
+                    eprintln!("expert_step: still the slower host step: {reason}");
+                }
+                None => (),
+            }
         }
 
         pub fn status(&self) -> Value {
             let used = self.engine.counters();
+            let step = self.engine.experts();
+            let (mechanism, reason) = match step.mechanism() {
+                Mechanism::HostStep if !step.proven() => ("host_step", step.reason()),
+                _ => ("spin", None),
+            };
             json!({"context":self.capacity,"metal_bytes":self.engine.device().allocated(),
                 "plan":report_plan(&self.plan),"speculation":self.speculation,"lookup":self.lookup,
                 "ngram_cache_bytes":self.plan.parts.ngram_cache,
                 "prefix":{"snapshots":self.snapshots,"snapshot_bytes":self.engine.copy_bytes()},
-                "experts":{"slots":self.engine.slots(),"routed":used.routed,"read":used.read,
+                "experts":{"mechanism":mechanism,"mechanism_reason":reason,"slots":self.engine.slots(),"routed":used.routed,"read":used.read,
                     "read_bytes":used.bytes,"waits":used.waits,"uses":self.uses,"remembered":self.engine.uses_at_start().map(|start| start.experts)}})
         }
     }
@@ -167,6 +230,9 @@ mod device {
             budget: usize,
             deliver: &mut dyn FnMut(u32) -> bool,
         ) -> Result<Value> {
+            // A probe that still runs gives way to the request.
+            let ended = self.engine.experts_mut().end_probe();
+            self.note(ended);
             let prompt = Prompt {
                 tokens: prompt,
                 stable,
@@ -208,6 +274,10 @@ mod device {
             if let Err(error) = engine.end_reply() {
                 eprintln!("expert_uses: {error}");
             }
+            // The engine rests now, so a probe that failed can run beside the end of the reply.
+            if self.probes.due(Instant::now()) {
+                self.engine.experts_mut().start_probe();
+            }
             result.map_err(|e| e.to_string())
         }
     }
@@ -245,18 +315,25 @@ mod device {
         let first = odds[draws.pick(&weights)].id;
         let session = conversation.session().expect("the prompt left it");
         let joined = Joined::new(&device, engine, session, guesser, settings)?;
+        let joined = Recorded::new(joined, sampling.passes);
         let (joined, text, counts) = reply(joined, prompt.tokens, first, asked, draws, deliver)?;
+        let passes = joined
+            .passes
+            .as_ref()
+            .map(|passes| passes.iter().map(Pass::json).collect::<Value>());
         drop(joined);
         conversation.end(text);
         let ms = |time: std::time::Duration| time.as_secs_f64() * 1e3;
         let now = engine.counters();
-        Ok(
-            json!({"cached_tokens":read.reused,"speculation":report(&counts),
+        let mut result = json!({"cached_tokens":read.reused,"speculation":report(&counts),
             "session_ms":ms(read.before),"prompt_ms":ms(reading),
             "experts":{"slots":engine.slots(),"routed":now.routed - used.routed,
                 "read":now.read - used.read,"read_bytes":now.bytes - used.bytes,
-                "waits":now.waits - used.waits}}),
-        )
+                "waits":now.waits - used.waits}});
+        if let Some(passes) = passes {
+            result["passes"] = passes;
+        }
+        Ok(result)
     }
 }
 

@@ -143,7 +143,7 @@ impl Blocks {
             if chosen {
                 choice.score(&mut command, cache, block, seen, &self.index_queries.whole(), [norms[3], norms[2]])?;
                 command.barrier();
-                choice.select(&mut command, seen);
+                choice.select(&mut command, cache, block, seen);
                 command.barrier();
                 choice.attend(kernels, &mut command, &step, &output);
             } else {

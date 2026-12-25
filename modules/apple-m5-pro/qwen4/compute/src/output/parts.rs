@@ -164,7 +164,7 @@ pub use device::prepare;
 
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 mod device {
-    use crate::metal::{Order, View};
+    use crate::metal::{ByteOrder, View};
     use std::io;
 
     /// Splits the head, in the order of the file, and marks it. One that has the mark
@@ -174,14 +174,14 @@ mod device {
     /// No command and no other thread uses the matrix during the call.
     pub unsafe fn prepare(matrix: &View, inputs: usize) -> io::Result<()> {
         match matrix.order() {
-            Some(Order::Parts) => return Ok(()),
-            Some(Order::Tiles) => return Err(io::Error::new(io::ErrorKind::InvalidInput, "The head has the order of the dense products")),
+            Some(ByteOrder::Parts) => return Ok(()),
+            Some(ByteOrder::Tiles) => return Err(io::Error::new(io::ErrorKind::InvalidInput, "The head has the order of the dense products")),
             _ => {}
         }
         let threads = std::thread::available_parallelism().map_or(1, usize::from);
         // SAFETY: the caller leaves the matrix to this call.
         super::split(unsafe { matrix.bytes_mut() }, inputs, threads)?;
-        matrix.mark(Order::Parts);
+        matrix.mark(ByteOrder::Parts);
         Ok(())
     }
 }

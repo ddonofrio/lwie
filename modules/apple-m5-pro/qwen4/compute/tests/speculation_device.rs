@@ -1,32 +1,36 @@
 //! The speculation loop over the engine, on the small made model.
 #![cfg(all(target_os = "macos", target_arch = "aarch64"))]
 
+#[path = "fixtures/expected.rs"]
+mod expected;
 #[path = "fixtures/small.rs"]
 mod small;
 #[path = "../examples/speculate/profile.rs"]
 mod profile;
 
+use expected::{Expected, Found};
 use lwie_qwen4_metal::engine::{self, Engine, Session};
-use lwie_qwen4_metal::expert_step::Mechanism;
+use lwie_qwen4_metal::expert_step::{Mechanism, Options as Experts};
 use lwie_qwen4_metal::handoff::POLLS;
 use lwie_qwen4_metal::metal::{Command, Device, View, HARDWARE};
 use lwie_qwen4_metal::output::sampler::Settings;
-use lwie_qwen4_metal::output::{Candidate, Scored};
+use lwie_qwen4_metal::output::Candidate;
 use lwie_qwen4_metal::prompt::Options;
+use lwie_qwen4_metal::qwen4::WIDTH;
 use lwie_qwen4_metal::speculation::{
-    read_prompt, Costs, Counts, Cycle, Engine as _, Generation, Guesser, Guesses, Joined, Later, Lattice, Nothing, Reply, Seeded, Shape,
-    Spent, CANDIDATES, LEVELS, SIZES,
+    self, read_prompt, Costs, Counts, Cycle, Engine as _, Generation, Guesser, Guesses, Joined, Later, Lattice, Nothing, Reply, Seeded,
+    Shape, Share, Spent, CANDIDATES, LEVELS, SIZES,
 };
-use small::Small;
+use small::{Small, BLOCKS, CAPTURES};
+use std::cell::RefCell;
 use std::io;
+use std::rc::Rc;
 use std::time::Instant;
 
 const PROMPT: [u32; 11] = [11, 4095, 11, 4095, 7, 90, 5, 0, 2048, 11, 7];
 const COUNT: usize = 48;
-/// How far rounding may move a score of this model, whose best ones are about 7. The
-/// recurrent step sums the rows of a tree in another order than plain steps, and the
-/// last bits can swap two experts with almost the same score.
-const ROUNDING: f32 = 0.1;
+/// That of `tests/verify.rs`, which shows that a stage without its output is far above it.
+const LIMIT: f64 = 3e-2;
 const GREEDY: Settings = Settings { temperature: 0.0, ..Settings::LAUNCH };
 
 /// Guesses a known text, but gives another token the first place at every third
@@ -106,6 +110,114 @@ impl Guesser for Told {
     }
 }
 
+/// The rows of some tokens, one after another.
+#[derive(Clone, PartialEq)]
+struct Rows {
+    captures: Vec<Vec<f32>>,
+    hidden: Vec<f32>,
+    scores: Vec<f32>,
+    experts: Vec<Vec<u32>>,
+    routed: Vec<Vec<f32>>,
+}
+
+impl Rows {
+    fn new() -> Self {
+        Self {
+            captures: vec![Vec::new(); CAPTURES.len()], hidden: Vec::new(), scores: Vec::new(),
+            experts: vec![Vec::new(); BLOCKS], routed: vec![Vec::new(); BLOCKS],
+        }
+    }
+
+    /// Adds a row of the last pass, which captured it at `place`.
+    fn read(&mut self, engine: &Engine, session: &Session, row: usize, place: usize) {
+        let width = WIDTH as usize;
+        for (block, all) in self.captures.iter_mut().enumerate() {
+            // SAFETY: the pass has ended.
+            all.extend(unsafe { session.captures().read::<f32>((place * CAPTURES.len() + block) * width, width) });
+        }
+        for block in 0..BLOCKS {
+            // SAFETY: the pass has ended, and each block has a scratch of its own.
+            let (experts, routed) = unsafe { (engine.experts().routes(block, row + 1).0, engine.experts().scores(block, row + 1)) };
+            self.experts[block].extend(&experts[experts.len() / (row + 1) * row..]);
+            self.routed[block].extend(&routed[routed.len() / (row + 1) * row..]);
+        }
+        self.hidden.extend(engine.hidden_after(row));
+        self.scores.extend(engine.scores_after(row));
+    }
+
+    fn extend(&mut self, more: &Self) {
+        self.captures.iter_mut().zip(&more.captures).for_each(|(all, more)| all.extend(more));
+        self.experts.iter_mut().zip(&more.experts).for_each(|(all, more)| all.extend(more));
+        self.routed.iter_mut().zip(&more.routed).for_each(|(all, more)| all.extend(more));
+        self.hidden.extend(&more.hidden);
+        self.scores.extend(&more.scores);
+    }
+}
+
+/// The loop's engine, which also keeps the rows that stay, as the passes gave them.
+struct Watched<'a, G: Guesser> {
+    joined: Joined<'a, G>,
+    /// The rows of the last pass.
+    pass: Vec<Rows>,
+    /// The caller has them too, for a loop that it drops.
+    stayed: Rc<RefCell<Rows>>,
+}
+
+impl<'a, G: Guesser> Watched<'a, G> {
+    fn new(joined: Joined<'a, G>) -> Self {
+        Self { joined, pass: Vec::new(), stayed: Rc::new(RefCell::new(Rows::new())) }
+    }
+
+    fn keep(&mut self, kept: &[usize]) {
+        kept.iter().for_each(|&row| self.stayed.borrow_mut().extend(&self.pass[row]));
+        self.pass.clear();
+    }
+}
+
+impl<G: Guesser> speculation::Engine for Watched<'_, G> {
+    fn draft(&mut self, text: &[u32], kept: &[usize]) -> io::Result<()> {
+        self.keep(kept);
+        self.joined.draft(text, kept)
+    }
+
+    fn prepare(&mut self, size: usize) -> io::Result<()> {
+        self.joined.prepare(size)
+    }
+
+    fn guesses(&mut self) -> io::Result<Guesses> {
+        self.joined.guesses()
+    }
+
+    fn verify(&mut self, tokens: &[u32], parents: &[Option<usize>]) -> io::Result<()> {
+        self.pass = vec![Rows::new(); tokens.len()];
+        self.joined.verify(tokens, parents)
+    }
+
+    fn finish(&mut self) -> io::Result<u64> {
+        let missing = self.joined.finish()?;
+        let (engine, session) = self.joined.parts();
+        self.pass.iter_mut().enumerate().for_each(|(row, rows)| rows.read(engine, session, row, row));
+        Ok(missing)
+    }
+
+    fn odds(&mut self, row: usize) -> io::Result<Vec<Share>> {
+        self.joined.odds(row)
+    }
+
+    fn settle(&mut self, kept: &[usize]) -> io::Result<()> {
+        self.keep(kept);
+        self.joined.settle(kept)
+    }
+
+    fn whole(&self) -> bool {
+        speculation::Engine::whole(&self.joined)
+    }
+
+    fn abandon(&mut self) -> io::Result<()> {
+        self.joined.abandon()
+    }
+}
+
 /// How the cycles reach the device.
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Way {
@@ -147,7 +259,15 @@ fn plain(engine: &mut Engine, count: usize) -> Vec<u32> {
     text
 }
 
-type Said = (Vec<u32>, Counts, Spent, Vec<Cycle>);
+struct Said {
+    text: Vec<u32>,
+    counts: Counts,
+    spent: Spent,
+    cycles: Vec<Cycle>,
+    /// One for each token of the text. The last one comes from a step after the
+    /// cycles, which goes on from the state that they left.
+    rows: Rows,
+}
 
 fn reply(device: &Device, engine: &mut Engine, guesser: impl Guesser, sampler: Settings, seed: u64, way: Way) -> Said {
     reply_of(device, engine, guesser, sampler, seed, (&PROMPT, None, Shape::new(sampler.temperature)), way)
@@ -166,11 +286,11 @@ fn reply_of(
     let reply = Reply { shape, costs, repeatable: true, tokens: COUNT - 1, stops: Vec::new() };
     let mut joined = join(device, engine, &mut session, guesser, sampler, way);
     joined.record();
-    let mut generation = Generation::start(joined, text, reply, Seeded::new(seed)).unwrap();
+    let mut generation = Generation::start(Watched::new(joined), text, reply, Seeded::new(seed)).unwrap();
     while let Some(tokens) = generation.next_tokens().unwrap() {
         assert!(!tokens.is_empty());
     }
-    let (joined, text, counts) = generation.end().unwrap();
+    let (Watched { joined, stayed, .. }, text, counts) = generation.end().unwrap();
     let spent = joined.spent();
     assert_eq!(spent.repeated, 0);
     let cycles = joined.cycles();
@@ -182,11 +302,27 @@ fn reply_of(
     // The last token of a reply was never read.
     assert_eq!((text.len(), session.tokens() as usize), (prompt.len() + COUNT, prompt.len() + COUNT - 1));
 
-    // The next step goes on from the state that the cycles left.
-    let last = *text.last().unwrap();
-    let after = engine.step(&mut session, last).unwrap().best;
-    goes_on_from(engine, &text, &after);
-    (text, counts, spent, cycles)
+    let rows = with_ends(engine, &mut session, prompt, &stayed.borrow(), *text.last().unwrap());
+    Said { text, counts, spent, cycles, rows }
+}
+
+/// The rows of a prompt that plain steps read, those that `stayed` after it, and that
+/// of one more step with `last`.
+fn with_ends(engine: &mut Engine, session: &mut Session, prompt: &[u32], stayed: &Rows, last: u32) -> Rows {
+    let mut end = Rows::new();
+    let place = Session::place(session.tokens());
+    engine.step(session, last).unwrap();
+    end.read(engine, session, 0, place);
+    // These steps come last, because they bring experts into the store.
+    let (mut rows, mut again) = (Rows::new(), engine.session().unwrap());
+    for &token in prompt {
+        let place = Session::place(again.tokens());
+        engine.step(&mut again, token).unwrap();
+        rows.read(engine, &again, 0, place);
+    }
+    rows.extend(stayed);
+    rows.extend(&end);
+    rows
 }
 
 /// Ends `text` with its last token as the reply's first, so guesses copied from it start
@@ -196,27 +332,14 @@ fn copying(text: &[u32]) -> (&[u32], Option<u32>, Shape) {
     (prompt, Some(*last), Shape { lookup: Some(3), trust: 0.0, ..Shape::new(0.0) })
 }
 
-/// An engine in the form that replies take.
-fn reply_engine(device: &Device, small: &Small, settings: engine::Settings) -> Engine {
-    let mut engine = small::engine(device, small, settings);
-    engine.form = engine::Form::default();
-    engine
-}
-
-/// `after` are the best tokens of a step that ends `text`. Plain steps give them the
-/// same scores up to rounding.
-fn goes_on_from(engine: &mut Engine, text: &[u32], after: &[Candidate]) {
-    let mut control = engine.session().unwrap();
-    let usual = std::mem::replace(&mut engine.form.scored, Scored::All);
-    for &token in text {
-        engine.step(&mut control, token).unwrap();
-    }
-    let scores = engine.scores();
-    engine.form.scored = usual;
-    for best in after {
-        let plain = scores[best.id as usize];
-        assert!((best.score - plain).abs() <= ROUNDING, "{best:?} after the cycles and {plain} by plain steps");
-    }
+/// The rows are those of the scalar reference after the same text. Plain steps are no
+/// measure for them: passes of other sizes round in other ways, which can swap two
+/// experts with almost the same score, and that moves the rows of all later tokens.
+fn is_right(small: &Small, text: &[u32], rows: &Rows) {
+    let Rows { captures, hidden, scores, experts, routed } = rows;
+    let mut expected = Expected::new(small.reference(), text, &CAPTURES);
+    expected.limit = LIMIT;
+    assert!(expected.agrees(Found { experts, routed, captures, hidden, scores }));
 }
 
 /// The first step of an engine, which misses every expert.
@@ -260,27 +383,24 @@ fn timeline_is_whole(cycles: &[Cycle], counts: &Counts) {
     }
 }
 
-/// Every token of a reply at temperature 0 after the first is the best one of a plain step after the
-/// same text, or as good as the best up to rounding.
-fn is_plain(engine: &mut Engine, text: &[u32]) {
-    let mut session = engine.session().unwrap();
-    let usual = std::mem::replace(&mut engine.form.scored, Scored::All);
-    for (at, pair) in text.windows(2).enumerate() {
-        let best = engine.step(&mut session, pair[0]).unwrap().best[0];
-        let own = engine.scores()[pair[1] as usize];
-        assert!(at < text.len() - COUNT || best.score - own <= ROUNDING, "position {}: {} has {own}, and {best:?} is the best", at + 1, pair[1]);
+/// Every token of a reply at temperature 0 after the first is the best one of the row
+/// before it, and the rows are right.
+fn is_greedy(small: &Small, Said { text, rows, .. }: &Said) {
+    for (at, scores) in rows.scores.chunks(small::VOCABULARY as usize).enumerate().take(text.len() - 1).skip(text.len() - COUNT) {
+        let best = scores.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+        assert_eq!(scores[text[at + 1] as usize], best, "position {}", at + 1);
     }
-    engine.form.scored = usual;
+    is_right(small, text, rows);
 }
 
 /// A pass of 16 rows whose rows all stay, as a long copied run gives. No reply above
 /// keeps more than the draft's levels.
-fn a_whole_pass_stays(device: &Device, engine: &mut Engine, text: &[u32]) {
+fn a_whole_pass_stays(device: &Device, engine: &mut Engine, small: &Small, text: &[u32]) {
     let (known, end) = (20, 36);
     let mut told = Told::new(text);
     let mut session = engine.session().unwrap();
     read_prompt(device, engine, &mut session, &mut told, &text[..known], None, &[]).unwrap();
-    let mut joined = Joined::new(device, engine, &mut session, told, GREEDY).unwrap();
+    let mut joined = Watched::new(Joined::new(device, engine, &mut session, told, GREEDY).unwrap());
     let kept: Vec<_> = (0..end - known).collect();
     let chain: Vec<_> = kept.iter().map(|row| row.checked_sub(1)).collect();
     joined.draft(&text[..=known], &[]).unwrap();
@@ -292,11 +412,12 @@ fn a_whole_pass_stays(device: &Device, engine: &mut Engine, text: &[u32]) {
     joined.verify(&text[end..=end], &[None]).unwrap();
     joined.finish().unwrap();
     joined.settle(&[0]).unwrap();
+    let stayed = joined.stayed.clone();
     drop(joined);
     assert_eq!(session.tokens() as usize, end + 1);
 
-    let after = engine.step(&mut session, text[end + 1]).unwrap().best;
-    goes_on_from(engine, &text[..end + 2], &after);
+    let rows = with_ends(engine, &mut session, &text[..known], &stayed.borrow(), text[end + 1]);
+    is_right(small, &text[..end + 2], &rows);
 }
 
 /// One test, because the model takes a while to write.
@@ -305,17 +426,19 @@ fn replies_follow_the_plain_steps() {
     let small = Small::new(&PROMPT);
     let device = Device::open().unwrap();
     // Otherwise a pass of three rows also rounds to BF16, and swaps experts more often.
-    let mut engine = reply_engine(&device, &small, engine::Settings { registers: true, ..Default::default() });
+    let mut engine = small::engine(&device, &small, settings(true));
     a_step_notes_when_the_host_works(&mut engine);
     let expected = plain(&mut engine, COUNT);
 
     // Without guesses every pass has one row, as a plain step.
-    let (text, counts, ..) = reply(&device, &mut engine, Nothing, GREEDY, 0, Way::Plain);
-    is_plain(&mut engine, &text);
+    let said = reply(&device, &mut engine, Nothing, GREEDY, 0, Way::Plain);
+    is_greedy(&small, &said);
+    let counts = said.counts;
     assert_eq!((counts.cycles, counts.rows), (COUNT as u64 - 1, COUNT as u64 - 1));
 
-    let (text, counts, _, cycles) = reply(&device, &mut engine, Told::new(&expected), GREEDY, 0, Way::Plain);
-    is_plain(&mut engine, &text);
+    let said = reply(&device, &mut engine, Told::new(&expected), GREEDY, 0, Way::Plain);
+    is_greedy(&small, &said);
+    let Said { text, counts, cycles, .. } = said;
     assert!(counts.rows > 2 * counts.cycles, "the cycles had trees: {counts:?}");
     // Two tokens that are nearly tied can change places, and the guesses are wrong from there on.
     let same = text.iter().zip(&expected).take_while(|(own, plain)| own == plain).count();
@@ -327,29 +450,32 @@ fn replies_follow_the_plain_steps() {
     eprintln!("the reply and the plain steps share {same} of {} tokens", text.len());
     assert!(right.len() >= 4 && right.iter().sum::<usize>() >= 3 * right.len(), "right guesses stay: {right:?}, {same} equal tokens, {counts:?}");
 
-    // Wrong guesses change the rows, and not the text.
+    // Wrong guesses change the rows of a pass, and the text stays right.
     let wrong: Vec<_> = expected.iter().map(|token| (token + 100) % small::VOCABULARY).collect();
-    let (text, ..) = reply(&device, &mut engine, Told::new(&wrong), GREEDY, 0, Way::Plain);
-    is_plain(&mut engine, &text);
+    is_greedy(&small, &reply(&device, &mut engine, Told::new(&wrong), GREEDY, 0, Way::Plain));
 
-    a_whole_pass_stays(&device, &mut engine, &expected);
+    a_whole_pass_stays(&device, &mut engine, &small, &expected);
 
     // Guesses copied from a prompt that repeats, beside the draft's and without them.
     // This model does not go on with them, so the pass above stands for kept ones.
     let twice = [PROMPT; 2].concat();
     let copying = copying(&twice);
-    let (text, counts, ..) = reply_of(&device, &mut engine, Told::new(&wrong), GREEDY, 0, copying, Way::Plain);
-    is_plain(&mut engine, &text);
+    let said = reply_of(&device, &mut engine, Told::new(&wrong), GREEDY, 0, copying, Way::Plain);
+    is_greedy(&small, &said);
+    let counts = said.counts;
     assert!(counts.matches > 0, "{counts:?}");
-    let (text, counts, ..) = reply_of(&device, &mut engine, Nothing, GREEDY, 0, copying, Way::Plain);
-    is_plain(&mut engine, &text);
+    let said = reply_of(&device, &mut engine, Nothing, GREEDY, 0, copying, Way::Plain);
+    is_greedy(&small, &said);
+    let counts = said.counts;
     assert!(counts.matches > 0 && counts.rows > counts.cycles, "{counts:?}");
 
     // A seed repeats its reply.
     let sampled = [3, 3, 4].map(|seed| reply(&device, &mut engine, Told::new(&expected), Settings::LAUNCH, seed, Way::Plain));
-    assert_eq!(sampled[0].0, sampled[1].0);
-    assert_eq!(sampled[0].1.rows, sampled[1].1.rows);
-    assert_ne!(sampled[0].0, sampled[2].0);
+    is_right(&small, &sampled[0].text, &sampled[0].rows);
+    assert_eq!(sampled[0].text, sampled[1].text);
+    assert_eq!(sampled[0].counts.rows, sampled[1].counts.rows);
+    assert!(sampled[0].rows == sampled[1].rows, "a seed gives other bits");
+    assert_ne!(sampled[0].text, sampled[2].text);
 
     // The recorded passes give the reply again, and every way to run them the same scores.
     let from = cycles.len() - 2;
@@ -376,7 +502,9 @@ fn a_reply_goes_on_from_the_prompt_pass() {
         return;
     }
     let small = Small::new(&PROMPT);
-    let mut engine = reply_engine(&device, &small, engine::Settings { registers: true, ..Default::default() });
+    let mut engine = small::engine(&device, &small, engine::Settings { registers: true, ..Default::default() });
+    // As a request has it, where the head skips tokens.
+    engine.form = engine::Form::default();
     let options = |window| Options { width: 64, group: 1, rooms: 2, borrow: false, window, ..Options::default() };
 
     let mut session = engine.session().unwrap();
@@ -406,10 +534,15 @@ fn a_reply_goes_on_from_the_prompt_pass() {
     }
 }
 
+/// Each block keeps its routes, so that a test can read them.
+fn settings(registers: bool) -> engine::Settings {
+    engine::Settings { registers, experts: Experts { scratches: BLOCKS, ..Experts::default() }, ..Default::default() }
+}
+
 /// With `registers`, an engine has one arithmetic for every number of rows, which a
 /// pass ahead fills. It has no expert yet, so its first passes miss all. None where no kernel waits for the host.
 fn waiting_engine(device: &Device, small: &Small, registers: bool) -> Option<Engine> {
-    let mut engine = reply_engine(device, small, engine::Settings { registers, ..Default::default() });
+    let mut engine = small::engine(device, small, settings(registers));
     if engine.experts().mechanism() != Mechanism::Spin {
         println!("No kernel waits for the host here: {:?}", engine.experts().reason());
         let mut session = engine.session().unwrap();
@@ -428,20 +561,24 @@ const LATE: [Way; 4] = [Way::Ahead([1, POLLS, POLLS]), Way::Ahead([POLLS, 0, POL
 #[test]
 fn a_seed_repeats_its_reply_when_gates_give_up() {
     let (small, device) = (Small::new(&PROMPT), Device::open().unwrap());
-    let mut control: Option<(Vec<u32>, Counts)> = None;
+    let mut control: Option<Said> = None;
     let Some(mut engine) = waiting_engine(&device, &small, false) else { return };
     let known = plain(&mut engine, COUNT);
     for way in [PATIENT].into_iter().chain(LATE) {
         engine = waiting_engine(&device, &small, false).unwrap();
-        let (text, counts, spent, _) = reply(&device, &mut engine, Told::new(&known), Settings::LAUNCH, 3, way);
+        let said = reply(&device, &mut engine, Told::new(&known), Settings::LAUNCH, 3, way);
+        let (counts, spent) = (&said.counts, said.spent);
         println!("{way:?}: {} missing, {spent:?}", counts.missing_experts);
-        let Some((expected, of)) = &control else {
+        let Some(control) = &control else {
             assert!(spent.lost == 0 && counts.missing_experts > 0);
-            control = Some((text, counts));
+            is_right(&small, &said.text, &said.rows);
+            control = Some(said);
             continue;
         };
+        let of = &control.counts;
         assert!(spent.lost > 0);
-        assert_eq!(&text, expected, "{way:?}");
+        assert_eq!(said.text, control.text, "{way:?}");
+        assert!(said.rows == control.rows, "{way:?} gives other bits");
         assert_eq!((counts.cycles, counts.rows, counts.kept), (of.cycles, of.rows, of.kept), "{way:?}");
         if way != LATE[2] {
             // A pass without its tree asks for experts that nobody needs. Neither
@@ -463,7 +600,9 @@ fn commands_before_their_turn_change_no_token() {
     engine.form.patience = 0;
     let expected = plain(&mut engine, COUNT);
 
-    let (text, counts, spent, _) = reply(&device, &mut engine, Nothing, GREEDY, 0, PATIENT);
+    let said = reply(&device, &mut engine, Nothing, GREEDY, 0, PATIENT);
+    is_greedy(&small, &said);
+    let Said { text, counts, spent, .. } = said;
     assert_eq!((text, counts.cycles), (expected.clone(), COUNT as u64 - 1));
     assert_eq!((spent.lost, spent.misfits, spent.filled), (0, 0, [0, 0, 0, 7, 0]), "{spent:?}");
 
@@ -472,8 +611,10 @@ fn commands_before_their_turn_change_no_token() {
     let [control, ahead] = [Way::Whole, PATIENT].map(|way| {
         reply_of(&device, &mut engine, Told::new(&expected), GREEDY, 0, copying(&twice), way)
     });
-    assert!(control.1.matches > 0, "{:?}", control.1);
-    assert_eq!((&ahead.0, ahead.1.rows, ahead.1.matches), (&control.0, control.1.rows, control.1.matches));
+    is_greedy(&small, &control);
+    assert!(control.counts.matches > 0, "{:?}", control.counts);
+    assert_eq!((&ahead.text, ahead.counts.rows, ahead.counts.matches), (&control.text, control.counts.rows, control.counts.matches));
+    assert!(ahead.rows == control.rows, "commands before their turn give other bits");
 
     for (sampler, seed) in [(GREEDY, 0), (Settings::LAUNCH, 3)] {
         let run = |way| {
@@ -481,12 +622,15 @@ fn commands_before_their_turn_change_no_token() {
             engine.form.patience = 0;
             reply(&device, &mut engine, Told::new(&expected), sampler, seed, way)
         };
-        let (control, counts, ..) = run(Way::Whole);
+        let control = run(Way::Whole);
+        is_right(&small, &control.text, &control.rows);
+        let counts = control.counts;
         assert!(counts.missing_experts > 0);
         for way in [PATIENT].into_iter().chain(LATE) {
-            let (text, own, spent, _) = run(way);
+            let Said { text, counts: own, spent, rows, .. } = run(way);
             println!("{way:?}, seed {seed}: {spent:?}");
-            assert_eq!(text, control, "{way:?}");
+            assert_eq!(text, control.text, "{way:?}");
+            assert!(rows == control.rows, "{way:?} gives other bits");
             assert_eq!((own.cycles, own.rows, own.kept), (counts.cycles, counts.rows, counts.kept), "{way:?}");
             assert_eq!(spent.lost > 0, way != PATIENT, "{way:?}: {spent:?}");
         }
@@ -555,7 +699,9 @@ fn a_reply_that_ends_early_leaves_no_command_and_a_whole_session() {
             let costs = Costs::line(1e-6, 0.1);
             let asked = Reply { shape: Shape::new(0.0), costs, repeatable: true, tokens: COUNT - 1, stops: Vec::new() };
             let joined = join(&device, &mut engine, &mut session, guesser, GREEDY, way);
-            let mut generation = Generation::start(joined, text, asked, Seeded::new(0)).unwrap();
+            let watched = Watched::new(joined);
+            let stayed = watched.stayed.clone();
+            let mut generation = Generation::start(watched, text, asked, Seeded::new(0)).unwrap();
             for _ in 0..cycles {
                 generation.next_tokens().unwrap().unwrap();
             }
@@ -568,8 +714,8 @@ fn a_reply_that_ends_early_leaves_no_command_and_a_whole_session() {
             println!("{cycles} cycles, {way:?}: over after {:?}", start.elapsed());
             // The session goes on from the rows that the reply kept.
             let kept = session.tokens() as usize;
-            let after = engine.step(&mut session, expected[kept]).unwrap().best;
-            goes_on_from(&mut engine, &expected[..=kept], &after);
+            let rows = with_ends(&mut engine, &mut session, &PROMPT, &stayed.borrow(), expected[kept]);
+            is_right(&small, &expected[..=kept], &rows);
         }
     }
 }

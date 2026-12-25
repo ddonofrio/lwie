@@ -86,7 +86,7 @@ impl Engine {
         for index in 0..self.recurrent_blocks() {
             let [state, raw] = copy.block(index)?;
             for (from, to) in [(state, session.memory.state(index)), (raw, session.memory.tape(index))] {
-                command.dispatch::<u32>(&reader.kernels.copy, &[&from, &to], &[], from.length() / COPIED);
+                command.dispatch::<u32>(&reader.kernels.recurrent.copy, &[&from, &to], &[], from.length() / COPIED);
             }
         }
         command.commit().wait()?;

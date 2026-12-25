@@ -6,6 +6,7 @@ marked too. Every visit is kept as one JSON line, a failed one included. macOS
 only: footprints come from proc_pid_rusage.
 
   prompts OUT --source DIR [DIR ...]      write the frozen prompts
+      --lengths N [N ...] --keep FILE     add lengths to the prompts of FILE
   run OUT --prompts FILE --process NAME   measure and append visits
       --base URL --pid PID                of an lwied, which has no /status
   summary FILE [FILE ...]                 medians, spread and run count
@@ -45,7 +46,7 @@ def call(path, body=None, timeout=60):
 
 
 def read_stream(lines, clock):
-    seen = {"emissions": [], "text": "", "reasoning": "", "usage": {}, "timings": {}, "metrics": {}, "finish": None, "error": None}
+    seen = {"emissions": [], "text": "", "reasoning": "", "usage": {}, "timings": {}, "metrics": {}, "result": {}, "finish": None, "error": None}
     for line in lines:
         if not line.startswith(b"data: ") or line.strip() == b"data: [DONE]":
             continue
@@ -56,6 +57,7 @@ def read_stream(lines, clock):
             continue
         for field in ("usage", "timings", "metrics"):
             seen[field] = event.get(field) or seen[field]
+        seen["result"] = event.get("lwie_result") or seen["result"]
         for choice in event.get("choices", []):
             part = choice.get("delta") or {}
             thought = part.get("reasoning_content") or part.get("reasoning") or ""
@@ -200,7 +202,7 @@ class Sampler(threading.Thread):
             self.done.wait(0.1)
 
 
-def visit(model, pids, series, name, prompt, limit, sampling=True, splash=True):
+def visit(model, pids, series, name, prompt, limit, sampling=True, splash=True, details=True):
     body = {
         "model": model,
         "messages": [{"role": "user", "content": prompt}],
@@ -209,10 +211,16 @@ def visit(model, pids, series, name, prompt, limit, sampling=True, splash=True):
         "stream_options": {"include_usage": True},
         "cache_salt": uuid.uuid4().hex,
     }
-    if series != "L":
+    if series not in ("L", "E"):
         body["temperature"] = 0
+    if series.startswith("E"):  # A text to write again with a change, and nothing before it
+        body["chat_template_kwargs"] = {"enable_thinking": False}
+    if series == "S":
+        body["seed"] = 1  # LWIE then repeats a reply, whatever its store holds
+    if not splash and details:
+        body["lwie_details"] = True  # Its result then has the seed, the cycles and the passes
     sent = json.dumps(body)
-    record = {"series": series, "prompt": name, "limit": limit, "cache_salt": body["cache_salt"], "request_body": sent, "sampler": sampling, "before": host(pids, splash)}
+    record = {"series": series, "prompt": name, "limit": limit, "cache_salt": body["cache_salt"], "request_body": sent, "sampler": sampling, "details": details, "before": host(pids, splash)}
     request = urllib.request.Request(BASE + "/v1/chat/completions", sent.encode(), {"Content-Type": "application/json"})
     sampler = Sampler(pids, splash) if sampling else None
     if sampler:
@@ -252,8 +260,13 @@ def write_prompts(args):
         body = {"model": model, "messages": [{"role": "user", "content": code[:cut] + TASK}]}
         return call("/v1/chat/completions/count_tokens", body)["input_tokens"]
 
-    prompts = dict(SHORT)
-    for target in (32_000, 100_000):
+    prompts = json.loads(Path(args.keep).read_text(encoding="utf-8")) if args.keep else dict(SHORT)
+    for name, prompt in prompts.items():
+        if prompt.endswith(TASK) and not code.startswith(prompt.removesuffix(TASK)):
+            raise SystemExit(f"{name} comes from another source, so the lengths would not hold the same text")
+    for target in args.lengths:
+        if f"code-{target // 1000}k" in prompts:
+            raise SystemExit(f"{args.keep} already has {target} tokens")
         low, high = 0, len(code)
         if count(high) < target:
             raise SystemExit(f"the source holds {count(high)} tokens, under {target}")
@@ -267,33 +280,45 @@ def write_prompts(args):
     Path(args.out).write_text(json.dumps(prompts, ensure_ascii=False, indent=1), encoding="utf-8")
 
 
+def order(cells, rounds, first=0, rotate=True, warm_up=True):
+    """The visits of a process as (round, series, prompt)."""
+    plan = [("warm-up", *cells[0])] if warm_up else []
+    for number in range(first, first + rounds):
+        plan += [(number, *cell) for cell in (rotated(cells, number) if rotate else cells)]
+    return plan
+
+
+def measure(out, plan, prompts, process, pids, tokens, sampler="on", pause=1, splash=True, details="on", **own):
+    """Make the visits of a plan and append each to the open file `out`. Returns them."""
+    model, records = call("/v1/models")["data"][0]["id"], []
+    for number, series, name in plan:
+        record = visit(model, pids, series, name, prompts[name], tokens, sampled(sampler, number), splash, sampled(details, number))
+        record.update(own, process=process, round=number)
+        out.write(json.dumps(record, ensure_ascii=False) + "\n")
+        out.flush()
+        records.append(record)
+        timings = record["timings"]
+        print(
+            process, number, series, name,
+            f"{record.get('tok_s') or 0:.2f} tok/s, server {timings.get('predicted_per_second', 0):.2f},",
+            f"first {record.get('ttft_s', 0):.3f} s, draft {timings.get('draft_n_accepted')}/{timings.get('draft_n')},",
+            f"sampler {'on' if record['sampler'] else 'off'}, footprint {(record['peak_footprint_bytes'] or 0) / 1e9:.2f} GB, metal {(record['peak_metal_bytes'] or 0) / 1e9:.2f} GB,",
+            record["finish"], *record["problems"], flush=True,
+        )
+        time.sleep(pause)
+    return records
+
+
 def run(args):
     global BASE
     BASE = args.base
     splash = args.pid is None
     prompts = json.loads(Path(args.prompts).read_text(encoding="utf-8"))
-    model = call("/v1/models")["data"][0]["id"]
     pids = tree(call("/status")["instance"]["pid"] if splash else args.pid)
     cells = [tuple(cell.split(":")) for cell in args.cells.split(",")]
-    plan = [("warm-up", *cells[0])] if args.warm_up else []
-    for number in range(args.rounds):
-        order = rotated(cells, number + args.first_round) if args.rotate else cells
-        plan += [(number + args.first_round, *cell) for cell in order]
+    plan = order(cells, args.rounds, args.first_round, args.rotate, args.warm_up)
     with Path(args.out).open("a", encoding="utf-8") as out:
-        for number, series, name in plan:
-            record = visit(model, pids, series, name, prompts[name], args.tokens, sampled(args.sampler, number), splash)
-            record.update(process=args.process, round=number)
-            out.write(json.dumps(record, ensure_ascii=False) + "\n")
-            out.flush()
-            timings = record["timings"]
-            print(
-                args.process, number, series, name,
-                f"{record.get('tok_s') or 0:.2f} tok/s, server {timings.get('predicted_per_second', 0):.2f},",
-                f"first {record.get('ttft_s', 0):.3f} s, draft {timings.get('draft_n_accepted')}/{timings.get('draft_n')},",
-                f"sampler {'on' if record['sampler'] else 'off'}, footprint {(record['peak_footprint_bytes'] or 0) / 1e9:.2f} GB, metal {(record['peak_metal_bytes'] or 0) / 1e9:.2f} GB,",
-                record["finish"], *record["problems"], flush=True,
-            )
-            time.sleep(args.pause)
+        measure(out, plan, prompts, args.process, pids, args.tokens, args.sampler, args.pause, splash, args.details)
 
 
 def summary(args):
@@ -302,14 +327,14 @@ def summary(args):
         for line in Path(path).open(encoding="utf-8"):
             row = json.loads(line)
             if row["round"] != "warm-up" and row.get("tok_s"):
-                cells.setdefault((row["series"], row["prompt"], row.get("sampler", True)), {}).setdefault(row["process"], []).append(row)
-    for (series, name, sampling), processes in sorted(cells.items()):
+                cells.setdefault((row["series"], row["prompt"], row.get("sampler", True), row.get("details", True)), {}).setdefault(row["process"], []).append(row)
+    for (series, name, sampling, details), processes in sorted(cells.items()):
         for process, rows in [*processes.items(), ("all", [r for rows in processes.values() for r in rows])]:
             rates = [row["tok_s"] for row in rows]
             spread = statistics.stdev(rates) if len(rates) > 1 else 0
             shares = [r["timings"]["draft_n_accepted"] / r["timings"]["draft_n"] for r in rows if r["timings"].get("draft_n")]
             print(
-                f"{series} {name:10} {'' if sampling else 'unsampled '}{process:10} visits {len(rates):3}  median {statistics.median(rates):7.2f}",
+                f"{series} {name:10} {'' if sampling else 'unsampled '}{'' if details else 'no details '}{process:10} visits {len(rates):3}  median {statistics.median(rates):7.2f}",
                 f"range {min(rates):7.2f} to {max(rates):7.2f}  sd {spread:5.2f}  n {run_count(spread):5}",
                 f"server {statistics.median(r['timings'].get('predicted_per_second', 0) for r in rows):7.2f}",
                 f"first {statistics.median(r['ttft_s'] for r in rows):7.3f} s  accepted {statistics.median(shares or [0]):.3f}",
@@ -323,6 +348,8 @@ def main():
     one = commands.add_parser("prompts")
     one.add_argument("out")
     one.add_argument("--source", nargs="+", required=True)
+    one.add_argument("--lengths", type=int, nargs="+", default=[32_000, 100_000], help="input tokens of the long prompts, in thousands")
+    one.add_argument("--keep", help="frozen prompts that stay as they are")
     one.set_defaults(action=write_prompts)
     one = commands.add_parser("run")
     one.add_argument("out")
@@ -336,6 +363,7 @@ def main():
     one.add_argument("--rotate", action=argparse.BooleanOptionalAction, default=True)
     one.add_argument("--warm-up", action=argparse.BooleanOptionalAction, default=True)
     one.add_argument("--sampler", choices=("on", "off", "alternate"), default="on", help="read footprints and /status during the visit")
+    one.add_argument("--details", choices=("on", "off", "alternate"), default="on", help="ask an lwied for lwie_result")
     one.add_argument("--tokens", type=int, default=1024)
     one.add_argument("--pause", type=float, default=1)
     one.set_defaults(action=run)

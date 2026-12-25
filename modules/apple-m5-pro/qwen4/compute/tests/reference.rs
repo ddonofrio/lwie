@@ -6,7 +6,7 @@ mod fixtures;
 
 use fixtures::{Tiny, ATTENTION_BLOCK, BLOCKS, MULTIPLIERS, OFFSETS, SIZES};
 use lwie_qwen4_metal::decode::Format;
-use lwie_qwen4_metal::reference::{ngram_rows, record::{Options, Recorder}, KeyValues, Run};
+use lwie_qwen4_metal::reference::{ngram_rows, record::{Options, Recorder}, KeyValues, Rule, Run, Weakest};
 
 const TOKENS: &[u8] = include_bytes!("fixtures/reference/tokens.u8");
 
@@ -313,6 +313,45 @@ fn errors_name_the_tensor_or_the_input() {
     tiny.replace("blk.2.hc_attn_down_inject.weight", Format::Q8_0, &block.repeat(24));
     let error = tiny.reference().run(&[1], KeyValues::F32, &[]).unwrap_err();
     assert_eq!(message(error), "Tensor blk.2.hc_attn_down_inject.weight: Non-finite block scale");
+}
+
+#[test]
+fn the_weakest_experts_stay_out() {
+    let row = [0.5, 0.25, 0.125, 0.0625, 0.0625];
+    let left = |rule, scaled| {
+        let mut weights = row;
+        Weakest { rule, scaled, blocks: None }.apply(&mut weights);
+        weights
+    };
+    assert_eq!(left(Rule::Under(0.125), false), [0.5, 0.25, 0.125, 0.0, 0.0]);
+    assert_eq!(left(Rule::Under(0.9), false), [0.5, 0.0, 0.0, 0.0, 0.0]);
+    assert_eq!(left(Rule::Best(2), false), [0.5, 0.25, 0.0, 0.0, 0.0]);
+    assert_eq!(left(Rule::Best(9), false), row);
+    assert_eq!(left(Rule::Share(0.75), false), [0.5, 0.25, 0.0, 0.0, 0.0]);
+    assert_eq!(left(Rule::Share(0.76), false), [0.5, 0.25, 0.125, 0.0, 0.0]);
+    assert_eq!(left(Rule::Best(1), true), [1.0, 0.0, 0.0, 0.0, 0.0]);
+
+    let tiny = Tiny::new();
+    let mut reference = tiny.reference();
+    let used = reference.config().experts_used;
+    let mut run = |weakest| {
+        reference.leave_out(weakest);
+        reference.run(&tokens(), KeyValues::F32, &[0, 1, 2]).unwrap()
+    };
+    let whole = run(None);
+    let same = run(Some(Weakest { rule: Rule::Best(used), scaled: false, blocks: None }));
+    assert_eq!(bits(&same.hidden), bits(&whole.hidden));
+
+    // The blocks up to the chosen one keep their experts, and those after it see the change.
+    let one = run(Some(Weakest { rule: Rule::Best(1), scaled: false, blocks: Some(vec![1]) }));
+    assert_eq!(bits(&one.captures[0]), bits(&whole.captures[0]));
+    assert_ne!(bits(&one.captures[1]), bits(&whole.captures[1]));
+    assert_eq!(one.experts[1], whole.experts[1]);
+    for (left, all) in one.expert_weights[1].chunks(used).zip(whole.expert_weights[1].chunks(used)) {
+        assert_eq!(left[0], all[0]);
+        assert!(left[1..].iter().all(|&weight| weight == 0.0));
+    }
+    assert!(one.expert_weights[2].iter().all(|&weight| weight > 0.0));
 }
 
 #[test]

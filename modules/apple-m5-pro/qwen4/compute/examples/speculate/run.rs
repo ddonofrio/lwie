@@ -7,13 +7,13 @@ use lwie_qwen4_metal::metal::{energy, footprint, Device};
 use lwie_qwen4_metal::model::Model;
 use lwie_qwen4_metal::output::{sampler::Settings, Scored};
 use lwie_qwen4_metal::speculation::{
-    read_prompt, Costs, Counts, Cycle as Recording, DFlash, Draws, Engine as Cycle, Generation, Guesser, Guesses, Joined, Nothing, Reply, Seeded,
-    Shape, Share, Span, Spent, LONGEST, ROWS, SHORTEST,
+    read_prompt, Costs, Counts, Cycle, DFlash, Draws, Generation, Guesser, Joined, Nothing, Pass, Recorded, Reply, Seeded, Shape, Span, Spent,
+    LONGEST, ROWS, SHORTEST,
 };
 use lwie_qwen4_metal::{gguf, prompt, qwen4};
 use serde_json::{json, Value};
 use std::hash::{BuildHasher, Hasher, RandomState};
-use std::{error::Error, fs, io, path::{Path, PathBuf}, time::{Duration, Instant}};
+use std::{error::Error, fs, io, path::{Path, PathBuf}, time::{Duration, Instant, SystemTime}};
 
 type Outcome<T> = Result<T, Box<dyn Error>>;
 
@@ -49,11 +49,13 @@ struct Arm {
     listing: bool,
     /// It guesses from Splash's ranges. Without either, the temperature decides.
     ranging: bool,
+    /// Leaves out the small reads of `--awake`.
+    quiet: bool,
 }
 
 impl Arm {
     fn read(name: &str) -> Outcome<Self> {
-        let plain = name.trim_end_matches(['a', 'e', 'f', 'k', 'l', 'p', 'r', 's', 'w', 'z']);
+        let plain = name.trim_end_matches(['a', 'e', 'f', 'k', 'l', 'p', 'q', 'r', 's', 'w', 'z']);
         let has = |mark| name[plain.len()..].contains(mark);
         let (drawn, lookup) = plain.split_once('+').map_or((plain, None), |(drawn, lookup)| (drawn, Some(lookup)));
         let (cut, children) = drawn.split_once('x').ok_or_else(|| format!("{name} is no arm such as 0.95x4+3"))?;
@@ -61,7 +63,7 @@ impl Arm {
         let arm = Self {
             name: name.into(), cut: cut.parse()?, children: children.parse()?, rows: rows.map_or(Ok(ROWS), str::parse)?,
             lookup: lookup.map(str::parse).transpose()?, always: has('a'), repeatable: has('r'), unplaced: has('z'),
-            sharp: has('s'), wide: has('w'), profiled: has('p'), early: has('e'), filling: has('f'), listing: has('l'), ranging: has('k'),
+            sharp: has('s'), wide: has('w'), profiled: has('p'), early: has('e'), filling: has('f'), listing: has('l'), ranging: has('k'), quiet: has('q'),
         };
         if !(arm.cut > 0.0 && arm.cut <= 1.0) || arm.children == 0 || !(1..=ROWS).contains(&arm.rows) {
             return Err(format!("{name} needs a cut above 0 and up to 1, a child, and 1 to {ROWS} rows").into());
@@ -111,90 +113,6 @@ impl Options {
     }
 }
 
-/// A pass that the loop chose. `plain_step score` can replay it over another text.
-struct Pass {
-    /// For each row the one it follows, or -1 for the first.
-    parents: Vec<i64>,
-    /// The rows whose tokens joined the text.
-    kept: Vec<usize>,
-    missing: u64,
-    /// The rows that the pass was encoded for.
-    size: usize,
-    /// The whole cycle, from the start of its draft to the start of the next one.
-    milliseconds: f64,
-}
-
-/// An engine of the loop that notes its passes.
-struct Recorded<E> {
-    engine: E,
-    size: usize,
-    began: Instant,
-    passes: Vec<Pass>,
-    /// Every pass runs all the rows of its size.
-    fills: bool,
-}
-
-impl<E: Cycle> Recorded<E> {
-    /// Ends a cycle.
-    fn note(&mut self, kept: &[usize]) {
-        let now = Instant::now();
-        if let Some(pass) = self.passes.last_mut() {
-            pass.kept = kept.to_vec();
-            pass.milliseconds = (now - self.began).as_secs_f64() * 1e3;
-        }
-        self.began = now;
-    }
-}
-
-impl<E: Cycle> Cycle for Recorded<E> {
-    fn draft(&mut self, text: &[u32], kept: &[usize]) -> io::Result<()> {
-        self.note(kept);
-        self.engine.draft(text, kept)
-    }
-
-    fn prepare(&mut self, size: usize) -> io::Result<()> {
-        self.size = size;
-        self.engine.prepare(size)
-    }
-
-    fn guesses(&mut self) -> io::Result<Guesses> {
-        self.engine.guesses()
-    }
-
-    fn verify(&mut self, tokens: &[u32], parents: &[Option<usize>]) -> io::Result<()> {
-        let mut noted: Vec<_> = parents.iter().map(|parent| parent.map_or(-1, |row| row as i64)).collect();
-        if self.fills {
-            // A replay has the arithmetic of the pass only with the same number of rows.
-            noted.resize(noted.len().max(self.size), 0);
-        }
-        self.passes.push(Pass { parents: noted, kept: Vec::new(), missing: 0, size: self.size, milliseconds: 0.0 });
-        self.engine.verify(tokens, parents)
-    }
-
-    fn finish(&mut self) -> io::Result<u64> {
-        let missing = self.engine.finish()?;
-        self.passes.last_mut().expect("a pass was started").missing = missing;
-        Ok(missing)
-    }
-
-    fn odds(&mut self, row: usize) -> io::Result<Vec<Share>> {
-        self.engine.odds(row)
-    }
-
-    fn settle(&mut self, kept: &[usize]) -> io::Result<()> {
-        self.note(kept);
-        self.engine.settle(kept)
-    }
-
-    fn whole(&self) -> bool {
-        self.engine.whole()
-    }
-
-    fn abandon(&mut self) -> io::Result<()> {
-        self.engine.abandon()
-    }
-}
-
 /// What every reply of a run shares.
 struct Setting {
     sampler: Settings,
@@ -212,7 +130,7 @@ struct Done {
     spent: Spent,
     passes: Vec<Pass>,
     /// Empty without a profile.
-    cycles: Vec<Recording>,
+    cycles: Vec<Cycle>,
     prompt: f64,
     seconds: f64,
     /// Seconds of the processor in this thread, which polls for the device.
@@ -285,6 +203,7 @@ pub fn main() -> Outcome<()> {
     if let Some(every) = options.number("--awake")? {
         settings.awake = (every > 0).then(|| Duration::from_micros(every));
     }
+    let awake = settings.awake;
     let mut engine = Engine::load(model, CONTEXT, settings)?;
     eprintln!(
         "Loaded in {:.1} s: {} expert slots, {:?}, {} bytes left for images",
@@ -306,12 +225,14 @@ pub fn main() -> Outcome<()> {
             let seed = setting.seed.wrapping_add(visit as u64);
             for arm in order {
                 let before = engine.counters();
-                let joules = energy()?;
+                engine.set_awake(awake.filter(|_| !arm.quiet))?;
+                let (began, joules) = (SystemTime::now(), energy()?);
                 let done = match &mut draft {
                     Some(draft) => reply(&device, &mut engine, guesser(draft, arm, setting.sampler.temperature), prompt, arm, &setting, seed)?,
                     None => reply(&device, &mut engine, Nothing, prompt, arm, &setting, seed)?,
                 };
-                eprintln!("The process took {:.3} J for the reply", energy()? - joules);
+                let (joules, ended) = (energy()? - joules, SystemTime::now());
+                eprintln!("The process took {joules:.3} J for the reply");
                 let experts = format!("{before:?} to {:?}", engine.counters());
                 if named("--learn") {
                     let start = Instant::now();
@@ -319,7 +240,8 @@ pub fn main() -> Outcome<()> {
                     eprintln!("Gave the uses of the reply away in {:.3} ms", start.elapsed().as_secs_f64() * 1e3);
                 }
                 let checked = if check { Some(compare(&mut engine, &done.text, prompt.len())?) } else { None };
-                let own = json!({ "prompt": index, "visit": visit, "seed": seed, "arm": arm.name, "registers": registers, "experts": experts, "footprint": footprint()? });
+                let own = json!({ "prompt": index, "visit": visit, "seed": seed, "arm": arm.name, "registers": registers, "experts": experts, "footprint": footprint()?,
+                    "joules": joules, "began": epoch(began)?, "ended": epoch(ended)? });
                 println!("{}", line(own, &done, prompt.len(), checked));
                 eprintln!(
                     "prompt {index}, visit {visit}, {}: {:.1} tokens/s, {:.2} tokens and {:.2} ms a cycle", arm.name,
@@ -346,6 +268,11 @@ pub fn main() -> Outcome<()> {
     }
     eprintln!("Footprint {} bytes, buffers {} bytes", footprint()?, device.buffers());
     Ok(())
+}
+
+/// Seconds since 1970, to find a reply in the log of `system_power.py`.
+fn epoch(time: SystemTime) -> Outcome<f64> {
+    Ok(time.duration_since(SystemTime::UNIX_EPOCH)?.as_secs_f64())
 }
 
 /// A number that no other run has: the standard library keys each hasher at random.
@@ -436,14 +363,13 @@ fn reply(
     if arm.profiled {
         joined.record();
     }
-    let joined = Recorded {
-        engine: joined, size: 0, began: Instant::now(), passes: Vec::with_capacity(setting.count), fills: arm.early,
-    };
+    let mut joined = Recorded::new(joined, true);
+    joined.fills = arm.early;
     let mut generation = Generation::start(joined, [prompt, &[first]].concat(), asked, draws)?;
     while generation.next_tokens()?.is_some() {}
     let (seconds, processor) = (start.elapsed().as_secs_f64(), processor()? - used);
     let (Recorded { engine: joined, passes, .. }, text, counts) = generation.end()?;
-    Ok(Done { text, counts, spent: joined.spent(), passes, cycles: joined.cycles(), prompt: prompted, seconds, processor })
+    Ok(Done { text, counts, spent: joined.spent(), passes: passes.unwrap_or_default(), cycles: joined.cycles(), prompt: prompted, seconds, processor })
 }
 
 /// The reply beside plain steps that read it. `differing` has the positions where they
@@ -492,7 +418,7 @@ fn compare(engine: &mut Engine, text: &[u32], prompt: usize) -> Outcome<Value> {
 }
 
 /// A recorded cycle. Its times are in milliseconds from its start.
-fn timeline(cycle: &Recording) -> Value {
+fn timeline(cycle: &Cycle) -> Value {
     let from = cycle.span.0;
     let time = |at: f64| ((at - from) * 1e6).round() / 1e3;
     let spans = |spans: &[Span]| spans.iter().map(|span| [time(span.0), time(span.1)]).collect::<Vec<_>>();

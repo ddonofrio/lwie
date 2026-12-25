@@ -9,14 +9,16 @@ mod small;
 use lwie_qwen4_metal::engine::{Engine, Session, Settings};
 use lwie_qwen4_metal::metal::{Device, HARDWARE};
 use lwie_qwen4_metal::output::sampler;
-use lwie_qwen4_metal::prompt::Options;
+use lwie_qwen4_metal::prompt::{product::Selection, ExpertForm, Forms, Mixes, Options};
 use lwie_qwen4_metal::speculation::conversation::{Conversation, Prompt};
 use lwie_qwen4_metal::speculation::{Costs, Generation, Joined, Nothing, Reply, Seeded, Shape};
 use small::{engine, Small, VOCABULARY};
 
 /// Chunks of 64 rows in groups of two.
-const OPTIONS: Options =
-    Options { width: 64, group: 2, sets: 4, rooms: 2, ahead_from: 100, borrow: false, window: 100, prime: 0, hand_over: true };
+const OPTIONS: Options = Options {
+    width: 64, group: 2, products: Selection::ByMatrix, rooms: 2, ahead_from: 100, borrow: false, window: 100, prime: 0, hand_over: true,
+    experts: ExpertForm::COPIED, apart: false, forms: Forms::BEST, checks: false, mixes: Mixes::DEFAULT,
+};
 
 fn text(tokens: u32) -> Vec<u32> {
     // Some n-grams come twice.

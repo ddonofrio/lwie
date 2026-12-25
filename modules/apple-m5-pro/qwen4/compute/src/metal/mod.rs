@@ -11,6 +11,7 @@
 //! different views of one buffer wait for each other when either writes, so
 //! memory that two commands should use at the same time belongs in two buffers.
 
+use crate::order::Order;
 use std::ffi::{c_char, c_void, CStr};
 use std::marker::PhantomData;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, Ordering};
@@ -28,14 +29,14 @@ const MAX_CONSTANTS: usize = 4096;
 const MAX_VIEWS: usize = 30;
 const MESSAGE: usize = 4096;
 /// Between two requests to keep the buffers resident. One holds for about two seconds.
-const BEAT: Duration = Duration::from_millis(500);
+pub const BEAT: Duration = Duration::from_millis(500);
 /// How long the buffers stay resident after the last command, in seconds.
 const KEPT: f64 = 600.0;
 
 type Raw = *const c_void;
 
 #[repr(C)]
-#[derive(Clone, Copy)]
+#[derive(Debug, Clone, Copy)]
 struct Binding {
     buffer: Raw,
     offset: usize,
@@ -209,8 +210,9 @@ struct Keeper {
     used: AtomicU64,
     /// Whether the thread goes on with its requests, or sleeps until a commit.
     beats: AtomicBool,
-    /// Turned off for measurements.
-    on: AtomicBool,
+    /// The milliseconds between two requests, or zero for none. Another number than
+    /// that of `BEAT` is for measurements.
+    beat: AtomicU64,
 }
 
 impl Keeper {
@@ -225,7 +227,7 @@ impl Keeper {
     }
 
     fn idle(&self) -> bool {
-        !self.on.load(Ordering::Relaxed) || now() - f64::from_bits(self.used.load(Ordering::SeqCst)) >= KEPT
+        self.beat.load(Ordering::Relaxed) == 0 || now() - f64::from_bits(self.used.load(Ordering::SeqCst)) >= KEPT
     }
 }
 
@@ -243,8 +245,9 @@ fn keep_resident(opened: &Weak<Opened>) {
         }
         // A commit may have come before the thread told that it stops.
         let sleeps = idle && device.keeper.idle();
+        let beat = Duration::from_millis(device.keeper.beat.load(Ordering::Relaxed));
         drop(device);
-        if sleeps { thread::park() } else { thread::park_timeout(BEAT) }
+        if sleeps { thread::park() } else { thread::park_timeout(beat) }
     }
 }
 
@@ -283,10 +286,11 @@ impl Device {
             let residency = (!set.is_null()).then(|| Mutex::new(Object(set)));
             let attached = AtomicBool::new(residency.is_some());
             let keeper = Keeper {
-                thread: OnceLock::new(), used: AtomicU64::new(now().to_bits()), beats: AtomicBool::new(true), on: AtomicBool::new(true),
+                thread: OnceLock::new(), used: AtomicU64::new(now().to_bits()), beats: AtomicBool::new(true), beat: AtomicU64::new(BEAT.as_millis() as u64),
             };
             let opened = Arc::new(Opened {
-                residency, attached, keeper, addressed: Mutex::default(), bytes: AtomicU64::new(0), queue, device,
+                residency, attached, keeper, addressed: Mutex::default(), bytes: AtomicU64::new(0),
+                queue, device,
             });
             if opened.residency.is_some() {
                 let weak = Arc::downgrade(&opened);
@@ -316,9 +320,10 @@ impl Device {
         self.0.attached.load(Ordering::Relaxed)
     }
 
-    /// Sets whether the buffers stay resident through pauses. For measurements.
-    pub fn keep_through_pauses(&self, on: bool) {
-        self.0.keeper.on.store(on, Ordering::Relaxed);
+    /// Sets how often the device asks for the buffers to stay resident through pauses,
+    /// or never. For measurements.
+    pub fn keep_through_pauses(&self, beat: Option<Duration>) {
+        self.0.keeper.beat.store(beat.map_or(0, |beat| beat.as_millis() as u64), Ordering::Relaxed);
         self.0.keeper.use_now();
     }
 
@@ -385,6 +390,17 @@ impl Device {
         self.compile(source, macros, true)
     }
 
+    /// `library` for kernels that have to round the same formula alike. In fast math
+    /// the chip of `HARDWARE` does so for the kernels that use this, as the tests of
+    /// their bits show, but an Apple M1 does not, so other chips get safe math.
+    pub fn library_alike(&self, source: &str, macros: &[(&str, i64)]) -> io::Result<Library> {
+        if self.name() == HARDWARE {
+            self.library(source, macros)
+        } else {
+            self.safe_library(&format!("#pragma METAL fp contract(off)\n{source}"), macros)
+        }
+    }
+
     /// A library that Metal's command line tools compiled.
     pub fn compiled_library(&self, path: &str) -> io::Result<Library> {
         let mut error = Message::new();
@@ -427,7 +443,7 @@ impl Device {
         }
         Ok(Command {
             encoder: Encoder(Object(encoder)), command: Object(command), device: self.0.clone(),
-            dispatches: 0, barriers: 0, waits: true, named: 0, thread: PhantomData,
+            dispatches: 0, barriers: 0, stage: "", waits: true, held: None, named: 0, thread: PhantomData,
         })
     }
 }
@@ -509,14 +525,14 @@ pub struct View {
     buffer: Buffer,
     offset: usize,
     length: usize,
-    /// The `Order` of a stored matrix. Clones and parts share it.
+    /// The `ByteOrder` of a stored matrix. Clones and parts share it.
     order: Option<Arc<AtomicU8>>,
 }
 
 /// The order of the bytes of a stored dense matrix.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
-pub enum Order {
+pub enum ByteOrder {
     File,
     /// That of `dense_product::arrange`.
     Tiles,
@@ -528,17 +544,17 @@ impl View {
     /// Marks the bytes as a matrix in the order of the file, so that a kernel for
     /// another order can refuse it.
     pub fn in_file_order(self) -> Self {
-        Self { order: Some(Arc::new(AtomicU8::new(Order::File as u8))), ..self }
+        Self { order: Some(Arc::new(AtomicU8::new(ByteOrder::File as u8))), ..self }
     }
 
     /// The order that the matrix has. A view that never got a mark cannot tell.
-    pub fn order(&self) -> Option<Order> {
+    pub fn order(&self) -> Option<ByteOrder> {
         let mark = self.order.as_ref()?.load(Ordering::Relaxed);
-        [Order::File, Order::Tiles, Order::Parts].into_iter().find(|&order| order as u8 == mark)
+        [ByteOrder::File, ByteOrder::Tiles, ByteOrder::Parts].into_iter().find(|&order| order as u8 == mark)
     }
 
     /// Records the order that the bytes have now.
-    pub fn mark(&self, order: Order) {
+    pub fn mark(&self, order: ByteOrder) {
         if let Some(mark) = &self.order {
             mark.store(order as u8, Ordering::Relaxed);
         }
@@ -660,7 +676,7 @@ impl Library {
                 error.0.as_mut_ptr(), MESSAGE, values.as_ptr(), values.len(),
             )
         };
-        Ok(Pipeline { object: Object::new(raw, || format!("Kernel {name}: {}", error.text()))?, threads })
+        Ok(Pipeline { object: Object::new(raw, || format!("Kernel {name}: {}", error.text()))?, threads, name: name.into() })
     }
 
     /// The bytes of a file that holds the device's code of a kernel. The file has parts
@@ -682,6 +698,7 @@ impl Library {
 pub struct Pipeline {
     object: Object,
     threads: usize,
+    name: Arc<str>,
 }
 
 impl Pipeline {
@@ -702,6 +719,41 @@ impl Drop for Encoder {
     }
 }
 
+/// A dispatch that a command holds back.
+#[derive(Debug)]
+struct Dispatch {
+    pipeline: Raw,
+    name: Arc<str>,
+    threads: usize,
+    bindings: Vec<Binding>,
+    constants: Vec<u8>,
+    groups: Binding,
+    lines: usize,
+}
+
+/// Dispatches without a barrier between them.
+#[derive(Debug)]
+struct Group {
+    block: usize,
+    dispatches: Vec<Dispatch>,
+}
+
+/// How a command encodes the dispatches that it held.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Played {
+    pub order: Order,
+    /// Puts a barrier after every dispatch, so that none runs beside another.
+    pub apart: bool,
+}
+
+/// The kernel of a dispatch that `Command::play` encoded.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Kernel {
+    pipeline: Raw,
+    /// Its name in the source, which kernels with other macros share.
+    pub name: Arc<str>,
+}
+
 /// Dispatches that go to the device together. Without a barrier between them
 /// they may run at the same time. A command that is dropped does not run.
 #[derive(Debug)]
@@ -711,8 +763,12 @@ pub struct Command {
     device: Arc<Opened>,
     dispatches: usize,
     barriers: usize,
+    /// What the command does, for a profile.
+    stage: &'static str,
     /// Whether `barrier` does anything.
     waits: bool,
+    /// The dispatches since `hold`, in groups with a barrier between them.
+    held: Option<Vec<Group>>,
     /// `joined` of the addressed buffers when the command last named them.
     named: u64,
     /// An encoder belongs to one thread at a time.
@@ -748,16 +804,17 @@ impl Command {
         for (binding, view) in bindings.iter_mut().zip(views) {
             *binding = Binding { buffer: view.buffer.0.object.0, offset: view.offset };
         }
-        self.dispatches += 1;
-        if !self.device.attached.load(Ordering::Relaxed) {
-            let addressed = self.device.addressed();
-            if self.named != addressed.joined {
-                self.named = addressed.joined;
-                // SAFETY: a buffer leaves the list before it goes away, the lock
-                // is held, and the command keeps its own references.
-                unsafe { lwie_qwen4_use_all(self.encoder.0.0, addressed.buffers.as_ptr(), addressed.buffers.len()) }
-            }
+        if let Some(held) = &mut self.held {
+            held.last_mut().expect("`hold` opens a group").dispatches.push(Dispatch {
+                pipeline: pipeline.object.0, name: pipeline.name.clone(), threads: pipeline.threads, groups, lines,
+                bindings: bindings[..views.len()].to_vec(),
+                // SAFETY: a `Plain` value is its bytes.
+                constants: unsafe { slice::from_raw_parts(constants.as_ptr().cast::<u8>(), length) }.to_vec(),
+            });
+            return;
         }
+        self.name_addressed();
+        self.dispatches += 1;
         // SAFETY: every object is live and each offset is inside its buffer. The
         // command keeps its own references, and Metal copies the constants.
         unsafe {
@@ -768,9 +825,27 @@ impl Command {
         }
     }
 
+    /// Names the buffers that kernels reach by address, unless the queue has them all.
+    fn name_addressed(&mut self) {
+        if !self.device.attached.load(Ordering::Relaxed) {
+            let addressed = self.device.addressed();
+            if self.named != addressed.joined {
+                self.named = addressed.joined;
+                // SAFETY: a buffer leaves the list before it goes away, the lock
+                // is held, and the command keeps its own references.
+                unsafe { lwie_qwen4_use_all(self.encoder.0.0, addressed.buffers.as_ptr(), addressed.buffers.len()) }
+            }
+        }
+    }
+
     /// Everything after this waits for everything before it.
     pub fn barrier(&mut self) {
         if !self.waits {
+            return;
+        }
+        if let Some(held) = &mut self.held {
+            let block = held.last().expect("`hold` opens a group").block;
+            held.push(Group { block, dispatches: Vec::new() });
             return;
         }
         self.barriers += 1;
@@ -778,9 +853,65 @@ impl Command {
         unsafe { lwie_qwen4_barrier(self.encoder.0.0) }
     }
 
+    /// Says what the command does, for `Times::stage`.
+    pub fn name(&mut self, stage: &'static str) {
+        self.stage = stage;
+    }
+
     /// Leaves out every later barrier. The outputs are then wrong. For measurements.
     pub fn without_barriers(&mut self) {
         self.waits = false;
+    }
+
+    /// Keeps the dispatches and barriers that follow, until `play` encodes them. For
+    /// measurements.
+    ///
+    /// # Safety
+    /// Until then every pipeline and buffer of these dispatches lives, and nothing
+    /// writes the numbers of groups that they find in a buffer.
+    pub unsafe fn hold(&mut self) {
+        self.held = Some(vec![Group { block: 0, dispatches: Vec::new() }]);
+    }
+
+    /// Starts the next block of the dispatches that the command holds.
+    pub fn next_block(&mut self) {
+        if let Some(held) = &mut self.held {
+            let block = held.last().expect("`hold` opens a group").block + 1;
+            held.push(Group { block, dispatches: Vec::new() });
+        }
+    }
+
+    /// Encodes what the command holds. In another order the outputs are wrong. Gives
+    /// the kernels in the order in which they run.
+    pub fn play(&mut self, played: Played) -> Vec<Kernel> {
+        let mut groups = self.held.take().unwrap_or_default();
+        if played.apart {
+            groups = groups.into_iter().flat_map(|Group { block, dispatches }| {
+                dispatches.into_iter().map(move |one| Group { block, dispatches: vec![one] })
+            }).collect();
+        }
+        groups.retain(|group| !group.dispatches.is_empty());
+        let kernels: Vec<(usize, Vec<Raw>)> =
+            groups.iter().map(|group| (group.block, group.dispatches.iter().map(|one| one.pipeline).collect())).collect();
+        let mut ran = Vec::new();
+        for (place, index) in played.order.arrange(&kernels).into_iter().enumerate() {
+            if place > 0 {
+                self.barrier();
+            }
+            for one in &groups[index].dispatches {
+                self.name_addressed();
+                self.dispatches += 1;
+                // SAFETY: `hold` says that every object lives, and `encode` checked the rest.
+                unsafe {
+                    lwie_qwen4_dispatch(
+                        self.encoder.0.0, one.pipeline, one.bindings.as_ptr(), one.bindings.len(),
+                        one.constants.as_ptr(), one.constants.len(), one.groups, one.threads, one.lines,
+                    );
+                }
+                ran.push(Kernel { pipeline: one.pipeline, name: one.name.clone() });
+            }
+        }
+        ran
     }
 
     pub fn commit(self) -> Running {
@@ -793,7 +924,7 @@ impl Command {
     }
 
     fn end(self, signal: Option<(&Event, u64)>) -> Running {
-        let Self { encoder, command, device, dispatches, barriers, .. } = self;
+        let Self { encoder, command, device, dispatches, barriers, stage, .. } = self;
         drop(encoder);
         if let Some((event, value)) = signal {
             // SAFETY: both objects are live, and the encoder has ended.
@@ -803,7 +934,7 @@ impl Command {
         device.keeper.use_now();
         // SAFETY: the encoder has ended, and this is the only commit.
         unsafe { lwie_qwen4_commit(command.0) };
-        Running { command, committed, dispatches, barriers, _device: device }
+        Running { command, committed, dispatches, barriers, stage, _device: device }
     }
 }
 
@@ -829,6 +960,8 @@ pub struct Times {
     pub scheduled: f64,
     pub dispatches: usize,
     pub barriers: usize,
+    /// The name that `Command::name` gave it.
+    pub stage: &'static str,
 }
 
 impl Times {
@@ -844,6 +977,7 @@ pub struct Running {
     committed: f64,
     dispatches: usize,
     barriers: usize,
+    stage: &'static str,
     _device: Arc<Opened>,
 }
 
@@ -857,7 +991,7 @@ impl Running {
     pub fn wait(self) -> io::Result<Times> {
         let mut times = Times {
             start: 0.0, end: 0.0, committed: self.committed, scheduling: 0.0, scheduled: 0.0,
-            dispatches: self.dispatches, barriers: self.barriers,
+            dispatches: self.dispatches, barriers: self.barriers, stage: self.stage,
         };
         let mut error = Message::new();
         // SAFETY: the command is committed, and the places outlive the call.

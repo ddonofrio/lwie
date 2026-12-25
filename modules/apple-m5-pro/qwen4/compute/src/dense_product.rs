@@ -382,12 +382,12 @@ impl Choice {
 
     /// The order of the matrix that the kernel reads.
     #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-    pub(crate) const fn order(&self) -> crate::metal::Order {
-        use crate::metal::Order;
+    pub(crate) const fn order(&self) -> crate::metal::ByteOrder {
+        use crate::metal::ByteOrder;
         match self.bits {
-            Bits::Together if !self.tiles => Order::File,
-            Bits::Together => Order::Tiles,
-            Bits::Apart | Bits::High => Order::Parts,
+            Bits::Together if !self.tiles => ByteOrder::File,
+            Bits::Together => ByteOrder::Tiles,
+            Bits::Apart | Bits::High => ByteOrder::Parts,
         }
     }
 
@@ -470,7 +470,7 @@ mod device {
     use super::{arrange, row_class, Bits, Choice, Shape, Sizes, MOST_ROWS, SOURCE};
     use crate::dense::Weights;
     use crate::gguf::Tensor;
-    use crate::metal::{Command, Device, Order, Pipeline, View, HARDWARE};
+    use crate::metal::{Command, Device, ByteOrder, Pipeline, View, HARDWARE};
     use crate::qwen4::STREAMS;
     use std::collections::{HashMap, HashSet};
     use std::io;
@@ -485,14 +485,14 @@ mod device {
         for tensor in matrices {
             let view = weights.view(tensor)?;
             match view.order() {
-                Some(Order::Tiles) => continue,
-                Some(Order::Parts) => return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("Tensor {} is in two parts", tensor.name))),
+                Some(ByteOrder::Tiles) => continue,
+                Some(ByteOrder::Parts) => return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("Tensor {} is in two parts", tensor.name))),
                 _ => {}
             }
             // SAFETY: the caller leaves the matrix to this call.
             let bytes = unsafe { view.bytes_mut() };
             arrange::arrange(tensor.format, Shape::of(tensor).inputs, bytes, threads)?;
-            view.mark(Order::Tiles);
+            view.mark(ByteOrder::Tiles);
         }
         Ok(())
     }
@@ -528,7 +528,7 @@ mod device {
             if !choice.valid(shape) || !(1..=MOST_ROWS).contains(&rows) || !choice.fits(shape, rows) {
                 return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("{choice:?} does not multiply {shape:?} by {rows} rows")));
             }
-            let library = device.library(SOURCE, &choice.macros(shape.format, rows, add))?;
+            let library = device.library_alike(SOURCE, &choice.macros(shape.format, rows, add))?;
             let pipeline = library.pipeline("lwie_dense", choice.simds * 32)?;
             Ok(Self { pipeline, choice, rows, add })
         }

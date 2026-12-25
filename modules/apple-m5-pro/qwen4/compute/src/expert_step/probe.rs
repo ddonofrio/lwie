@@ -3,7 +3,7 @@
 
 use crate::metal::{Device, Library};
 use std::io;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 const ROUNDS: usize = 4;
@@ -13,6 +13,9 @@ const VECTORS: usize = 1 << 16;
 /// Between the call of the kernel and the answer, as long as a read of an expert.
 const DELAY: Duration = Duration::from_micros(200);
 const PATIENCE: Duration = Duration::from_secs(1);
+/// What a probe that has to stop still waits for the first call, in which one on an
+/// idle device is over. Without it a probe between two close requests never ends well.
+const GRACE: Duration = Duration::from_millis(10);
 
 fn pattern(round: usize, vector: usize) -> [u32; 4] {
     let first = (round as u32 + 1) << 24 | vector as u32;
@@ -21,8 +24,9 @@ fn pattern(round: usize, vector: usize) -> [u32; 4] {
 
 /// In each round the kernels read a room of memory, call the host and wait. The
 /// host writes the room again and answers. The kernels of the same command then
-/// have to find the new bytes. An error says what did not work.
-pub fn host_writes_reach_a_running_kernel(device: &Device, library: &Library, polls: u32) -> io::Result<()> {
+/// have to find the new bytes. An error says what did not work,
+/// and has the kind `Interrupted` if `stop` cut the wait for the kernels short.
+pub fn host_writes_reach_a_running_kernel(device: &Device, library: &Library, polls: u32, stop: &AtomicBool) -> io::Result<()> {
     let kernel = library.pipeline("lwie_expert_probe", 128)?;
     let bytes = VECTORS * 16;
     // The two cells lie on lines of their own.
@@ -39,16 +43,19 @@ pub fn host_writes_reach_a_running_kernel(device: &Device, library: &Library, po
     }
     let running = command.commit();
     let start = Instant::now();
-    let mut heard = true;
+    let (mut heard, mut cut) = (true, false);
     for round in 0..ROUNDS {
         while called.words()[0].load(Ordering::Acquire) != round as u32 + 1 {
-            heard = !running.ended() && start.elapsed() < PATIENCE;
+            cut = stop.load(Ordering::Relaxed) && start.elapsed() > GRACE;
+            heard = !cut && !running.ended() && start.elapsed() < PATIENCE;
             if !heard {
                 break;
             }
             std::hint::spin_loop();
         }
         if !heard {
+            // Kernels that start later leave at once.
+            stalled.words()[0].store(1, Ordering::Release);
             break;
         }
         std::thread::sleep(DELAY);
@@ -59,6 +66,9 @@ pub fn host_writes_reach_a_running_kernel(device: &Device, library: &Library, po
     }
     running.wait()?;
     let fail = |message: &str| Err(io::Error::new(io::ErrorKind::Unsupported, message.to_owned()));
+    if cut {
+        return Err(io::ErrorKind::Interrupted.into());
+    }
     if !heard {
         return fail("the host does not see what a running kernel writes");
     }

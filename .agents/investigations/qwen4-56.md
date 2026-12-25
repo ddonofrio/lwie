@@ -116,6 +116,7 @@ Mac mini, 2026-12-24, one run of each program at 1987956 with the mixes of pull 
 - 2026-12-24 · Timed. The three forms are the default, each at the rows where it can gain.
 - 2026-12-25 · The final kernels timed, with experts missing too. A shorter choice of the experts gained nothing clear and was left out.
 - 2026-12-25 · The router product has 64 threadgroups in all, after the runs with 16, 32 and 64 a slice. A second run confirms the gain from 2 to 8 rows.
+- 2026-12-25 · On GitHub's virtual M1 a plain row changed bits of a pass of eight rows (run 51733942520), and on the M5 Pro none. The kernel that adds a row is another one there, and fast math rounds the two apart. The mixes and the dense products take safe math on other chips, as the expert step does. The M5 Pro keeps its kernels.
 
 ## Next step
 

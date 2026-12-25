@@ -1,7 +1,7 @@
 //! What the engine holds beside its buffers, and what a pause does to them.
 
 use lwie_qwen4_metal::engine::{Engine, Session};
-use lwie_qwen4_metal::metal::{footprint, memory_use};
+use lwie_qwen4_metal::metal::{footprint, memory_use, BEAT};
 use serde_json::json;
 use std::io;
 use std::time::{Duration, Instant};
@@ -31,7 +31,7 @@ fn steps(engine: &mut Engine, session: &mut Session, token: u32) -> io::Result<V
 /// `false` leaves the buffers without requests for residency.
 pub fn run(engine: &mut Engine, prompt: &[u32], pauses: &[(u64, bool)]) -> io::Result<()> {
     for &(seconds, kept) in pauses {
-        engine.device().keep_through_pauses(kept);
+        engine.device().keep_through_pauses(kept.then_some(BEAT));
         let mut session = engine.session()?;
         for &token in prompt.iter().cycle().take(WARM) {
             engine.step(&mut session, token)?;
@@ -49,6 +49,6 @@ pub fn run(engine: &mut Engine, prompt: &[u32], pauses: &[(u64, bool)]) -> io::R
         let after = steps(engine, &mut session, prompt[0])?;
         println!("{}", json!({ "pause": seconds, "kept": kept, "before": before, "after": after }));
     }
-    engine.device().keep_through_pauses(true);
+    engine.device().keep_through_pauses(Some(BEAT));
     Ok(())
 }
