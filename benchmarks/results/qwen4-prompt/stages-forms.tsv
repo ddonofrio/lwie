@@ -1,0 +1,26 @@
+stage	4000 tokens ms	32000 tokens ms
+embedding	0.7	5.6
+mixes, norm	88.9	705.6
+mixes, down product	102.6	844.8
+mixes, up product	102.6	817.9
+recurrent products	450.7	3612.7
+recurrent step, inputs	30.6	243.3
+recurrent step, scan	177.2	1435.7
+recurrent step, outputs	19.2	154.3
+router, rows in halves	9.0	71.6
+router	88.8	609.4
+shared expert, gate and up	44.2	358.5
+choice of experts	4.2	34.4
+shared expert, down	24.9	199.3
+sort by expert	2.8	16.6
+experts in	236.0	1846.3
+experts out	112.6	925.8
+experts sum	32.8	294.7
+n-gram	22.9	184.9
+attention products	125.5	1038.0
+attention store	9.3	75.6
+attention, scores	50.1	549.8
+attention, weights	23.5	248.2
+attention, values	100.1	1405.3
+attention scores of blocks	1.8	82.2
+attention choice of blocks	6.0	209.6

@@ -51,9 +51,6 @@ using namespace mpp::tensor_ops;
 //                stay the low bits of FP16 numbers, and Q8_0 scales in FP16
 //   AHEAD        1: with walk, a lane loads the next 64 codes before it computes
 //   STEP         inputs that a product of the matrix units takes, 16 or 32
-//   SHORT_UNITS  1: a turn of the loops around the matrix units takes 32 inputs and
-//                not 64, so that less code runs. The bits stay
-//   SHORT_LANES  1: the same for the products in registers, with walk
 #ifndef LAYOUT
 #define LAYOUT 0
 #endif
@@ -123,12 +120,6 @@ using namespace mpp::tensor_ops;
 #endif
 #ifndef AHEAD
 #define AHEAD 0
-#endif
-#ifndef SHORT_UNITS
-#define SHORT_UNITS 0
-#endif
-#ifndef SHORT_LANES
-#define SHORT_LANES 0
 #endif
 #ifndef STEP
 #define STEP 16
@@ -365,30 +356,6 @@ inline Scales scales(Place<F> at, uint run) {
     return scales<F>(header_of<F>(at), run);
 }
 
-// As `header_of` and `scales` for one group of 32 inputs of a run.
-template <uint F>
-inline uint4 group_header(Place<F> at, uint half_run) {
-    if ((F & 3) == Q8_0) return uint4(load<F, ushort>(at.header + half_run * 34), 0, 0, 0);
-    return header_of<F>(at);
-}
-
-// The scale and the minimum of a group, counted along the row.
-template <uint F>
-inline float2 group_scale(uint4 h, uint group) {
-    group %= 8;
-    const float scale = float(as_type<half>(ushort(h.x & 0xFFFFu)));
-    if ((F & 3) == Q8_0) return float2(scale, 0.0f);
-    if ((F & 3) == IQ4_XS) {
-        const uint low = (h.y >> (4 * group)) & 15u, high = (h.x >> (16 + 2 * group)) & 3u;
-        return float2(scale * float(int(low | (high << 4)) - 32), 0.0f);
-    }
-    const float minimum = float(as_type<half>(ushort(h.x >> 16)));
-    const uint shift = 8 * (group % 4);
-    const uint2 six = uint2(h.y, h.z) >> shift;
-    const uint2 both = group < 4 ? six & 63u : ((uint2(h.w) >> (shift + uint2(0, 4))) & 15u) | ((six >> 6 & 3u) << 4);
-    return float2(scale * float(both.x) * CODE_UNIT<F>, minimum * float(both.y));
-}
-
 inline half4 signed_codes(uint word) { return half4(as_type<char4>(word)); }
 
 template <uint F>
@@ -505,55 +472,6 @@ struct Runs {
     }
 };
 
-// The codes and the scale of a row's groups of 32 inputs, one after another, as
-// `Runs` gives those of 64.
-template <uint F>
-struct Groups {
-    Bytes<F> matrix;
-    uint rows, inputs, row, end;
-    uint4 next[2];
-    uint4 next_header;
-
-    void fetch(uint group) thread {
-        const Place<F> at = place<F>(matrix, rows, inputs, row, group / 2);
-        const uint half_run = group % 2;
-        next_header = group_header<F>(at, half_run);
-        if ((F & 3) == Q8_0) {
-#pragma unroll
-            for (uint w = 0; w < 8; ++w) next[w / 4][w % 4] = q8_word<F>(at.codes + half_run * 34 + 2 + w * 4);
-        } else if ((F & 3) == IQ4_XS || TILED<F>) {
-            next[0] = uint4(load<F, packed_uint4>(at.codes + half_run * (TILED<F> ? 512 : 16)));
-        } else {
-            next[0] = uint4(load<F, packed_uint4>(at.codes)) >> (4 * half_run);
-            next[1] = uint4(load<F, packed_uint4>(at.codes + 16)) >> (4 * half_run);
-        }
-    }
-    void begin(uint group) thread {
-        if (AHEAD && IN_WORDS<F>) fetch(group);
-    }
-    // Returns the scale and the minimum.
-    float2 take(uint group, Pairs pairs, thread half4 (&codes)[8]) thread {
-        if (!(AHEAD && IN_WORDS<F>)) fetch(group);
-#pragma unroll
-        for (uint w = 0; w < 4; ++w) {
-            if ((F & 3) == Q8_0) {
-                codes[w] = signed_codes(next[0][w]);
-                codes[4 + w] = signed_codes(next[1][w]);
-            } else if ((F & 3) == IQ4_XS) {
-                iq4_pairs(next[0][w], pairs, codes[w], codes[4 + w]);
-            } else if (TILED<F>) {
-                nibble_pairs(next[0][w], codes[2 * w], codes[2 * w + 1]);
-            } else {
-                codes[w] = half4(as_type<uchar4>(next[0][w] & 0x0F0F0F0Fu));
-                codes[4 + w] = half4(as_type<uchar4>(next[1][w] & 0x0F0F0F0Fu));
-            }
-        }
-        const float2 scale = group_scale<F>(next_header, group);
-        if (AHEAD && IN_WORDS<F> && group + 1 < end) fetch(group + 1);
-        return scale;
-    }
-};
-
 // ---- products in registers ----
 
 template <typename T>
@@ -593,51 +511,6 @@ inline float product(thread const Codes &codes, thread const Scales &scales, thr
     if ((F & 3) == Q4_K) result -= scales.minimum[0] * sums.x + scales.minimum[1] * sums.y;
     return result;
 }
-
-// The product of a lane's row with R rows of inputs, 32 inputs a turn. `Sums` gives
-// a row's own sums of both groups of a run. The two groups of a run are added to
-// each other before the total, as in `product`.
-template <uint F, uint R, typename Inputs, typename Start, typename Sums>
-inline void product_of_groups(thread Groups<F> &groups, uint begin, uint end, thread const Start (&start)[R], Pairs pairs, Sums sums,
-                              thread float (&total)[R]) {
-    float held[R];
-    float2 held_scale = 0.0f;
-    groups.begin(begin);
-#pragma nounroll
-    for (uint group = begin; group < end; ++group) {
-        half4 codes[8];
-        const float2 scale = groups.take(group, pairs, codes);
-        float all[R];
-#pragma unroll
-        for (uint r = 0; r < R; ++r) {
-            Inputs x;
-            x.start = start[r] + group * 32;
-            float4 sum = 0.0f;
-#pragma unroll
-            for (uint w = 0; w < 8; ++w) sum = fma(float4(codes[w]), x.at(w), sum);
-            all[r] = across(sum);
-        }
-        if (group % 2 == 0) {
-#pragma unroll
-            for (uint r = 0; r < R; ++r) held[r] = all[r];
-            held_scale = scale;
-            continue;
-        }
-#pragma unroll
-        for (uint r = 0; r < R; ++r) {
-            float result = held[r] * held_scale.x + all[r] * scale.x;
-            if ((F & 3) == Q4_K) {
-                const float2 own = sums(r, group / 2);
-                result -= held_scale.y * own.x + scale.y * own.y;
-            }
-            total[r] += result;
-        }
-    }
-}
-
-struct NoSums {
-    float2 operator()(uint, uint) const thread { return 0.0f; }
-};
 
 template <typename Inputs>
 inline float2 input_sums(thread const Inputs &inputs) {
@@ -780,12 +653,6 @@ inline void hidden_sums(HiddenRows source, threadgroup RowSums &sums, uint lane)
     simdgroup_barrier(mem_flags::mem_threadgroup);
 }
 
-struct TileSums {
-    const threadgroup RowSums &sums;
-    uint rows;
-    float2 operator()(uint r, uint run) const thread { return sums[min(r, rows - 1)][run]; }
-};
-
 template <uint F, uint R>
 inline void down_walk(Bytes<F> down, HiddenRows source, OutputRows output, uint n, Pairs pairs,
                       threadgroup const RowSums &sums) {
@@ -796,10 +663,6 @@ inline void down_walk(Bytes<F> down, HiddenRows source, OutputRows output, uint 
         sum[r] = 0.0f;
         start[r] = source.at(r);
     }
-#if SHORT_LANES
-    Groups<F> groups{down, WIDTH, INNER, n, INNER / 32};
-    product_of_groups<F, R, DownInputs>(groups, 0, INNER / 32, start, pairs, TileSums{sums, source.rows}, sum);
-#else
     Runs<F> runs{down, WIDTH, INNER, n, INNER / 64};
     runs.begin(0);
     for (uint run = 0; run < INNER / 64; ++run) {
@@ -814,7 +677,6 @@ inline void down_walk(Bytes<F> down, HiddenRows source, OutputRows output, uint 
             sum[r] += product<F>(down_codes, down_scales, x, row_sums);
         }
     }
-#endif
 #pragma unroll
     for (uint r = 0; r < R; ++r)
         if (r < source.rows) output[r * WIDTH + n] = TO_OUTPUT(sum[r]);
@@ -834,11 +696,6 @@ typedef float Exchange[8][32];
 template <typename Header>
 inline void stage_scales(Header header, uint block, threadgroup GroupScales &staged, uint lane) {
     simdgroup_barrier(mem_flags::mem_threadgroup);  // the last block's readers are done
-#if SHORT_UNITS
-    header.stage(block, staged, lane);
-    simdgroup_barrier(mem_flags::mem_threadgroup);
-    return;
-#endif
 #pragma unroll
     for (uint pair = 0; pair < 4; ++pair) {
         const Scales decoded = header(block * 4 + pair);
@@ -853,14 +710,6 @@ struct Header {
     Bytes<F> matrix;
     uint rows, inputs, row;
     Scales operator()(uint run) const thread { return scales<F>(place<F>(matrix, rows, inputs, row, run), run); }
-    void stage(uint block, threadgroup GroupScales &staged, uint lane) const thread {
-        uint4 words = 0;
-#pragma nounroll
-        for (uint group = 0; group < 8; ++group) {
-            if ((F & 3) == Q8_0 || group == 0) words = group_header<F>(place<F>(matrix, rows, inputs, row, block * 4 + group / 2), group % 2);
-            staged[group][lane] = group_scale<F>(words, group);
-        }
-    }
 };
 
 #if PIECES > 1
@@ -895,10 +744,6 @@ inline void gate_up_walk_pieces(Bytes<F> gate, Bytes<F> up, GateRows source, Hid
         start[r] = source.at(r);
     }
     const uint begin = piece / 2 * runs, end = begin + runs;
-#if SHORT_LANES
-    Groups<F> groups{matrix, INNER, WIDTH, first + lane, end * 2};
-    product_of_groups<F, R, GateInputs>(groups, begin * 2, end * 2, start, pairs, NoSums(), sum);
-#else
     Runs<F> row{matrix, INNER, WIDTH, first + lane, end};
     row.begin(begin);
     for (uint run = begin; run < end; ++run) {
@@ -912,7 +757,6 @@ inline void gate_up_walk_pieces(Bytes<F> gate, Bytes<F> up, GateRows source, Hid
             sum[r] += product<F>(run_codes, run_scales, x, float2(0.0f));
         }
     }
-#endif
 #pragma unroll
     for (uint r = 0; r < R; ++r) exchange[piece][r][lane] = sum[r];
     join_pieces(source.rows, hidden, first, piece, lane, exchange);
@@ -928,9 +772,6 @@ inline void gate_up_walk_pieces(Bytes<F> gate, Bytes<F> up, GateRows source, Hid
 #endif
 #if NARROW && (DOWN_FROM_MEMORY || !SCALE_FIRST)
 #error "NARROW changes the unit of the codes, which these choices take from memory or as integers"
-#endif
-#if SHORT_UNITS && !(STEP == 32 && ROW_ONCE && SCALE_FIRST && PIECES > 1)
-#error "Turns of 32 inputs belong to products of 32 inputs in pieces"
 #endif
 
 // Where matmul2d(16, 32, 16) keeps its operands on the M5, for lane (x, y):
@@ -1034,47 +875,6 @@ inline void matrix_weights(Bytes<F> matrix, uint rows, uint inputs, uint first, 
 #endif
     }
 }
-
-#if SHORT_UNITS
-// The codes of inputs x to x + 3 of both steps of 16 inputs of a group.
-template <uint F>
-inline void group_steps(Place<F> at, uint half_run, uint x, Pairs pairs, thread half4 (&result)[2]) {
-    if ((F & 3) == IQ4_XS) {
-        iq4_pairs(load<F, uint>(at.codes + half_run * 16 + x), pairs, result[0], result[1]);
-        return;
-    }
-#pragma unroll
-    for (uint t = 0; t < 2; ++t) {
-        if ((F & 3) == Q8_0) {
-            result[t] = signed_codes(q8_word<F>(at.codes + half_run * 34 + 2 + t * 16 + x));
-        } else if (TILED<F>) {
-            const ushort4 four = ushort4(load<F, ushort>(at.codes + half_run * 512 + t * 8 + x / 2)) >> ushort4(0, 4, 8, 12) & ushort(15);
-            result[t] = NARROW ? as_type<half4>(four) : half4(four);
-        } else {
-            result[t] = half4(as_type<uchar4>(load<F, uint>(at.codes + t * 16 + x) >> (4 * half_run) & 0x0F0F0F0Fu));
-        }
-    }
-}
-
-// As `matrix_weights` for one group of 32 inputs, straight into the operand.
-template <uint F, typename Right>
-inline void set_group(thread Right &right, Bytes<F> matrix, uint rows, uint inputs, uint first, uint group, uint2 at, Pairs pairs,
-                      threadgroup const GroupScales *staged = nullptr) {
-#pragma unroll
-    for (uint j = 0; j < 4; ++j) {
-        const Place<F> column = place<F>(matrix, rows, inputs, first + at.y + 8 * j, group / 2);
-        half4 codes[2];
-        group_steps<F>(column, group % 2, at.x, pairs, codes);
-        const float2 scale = STAGED && TILED<F> ? staged[0][group % 8][at.y + 8 * j] : group_scale<F>(group_header<F>(column, group % 2), group);
-#pragma unroll
-        for (uint t = 0; t < 2; ++t) {
-            const half4 weights = NARROW && (F & 3) == Q8_0 ? codes[t] * half(scale.x) : half4(float4(codes[t]) * scale.x - scale.y);
-#pragma unroll
-            for (uint i = 0; i < 4; ++i) right[ushort(16 * t + 4 * j + i)] = Weight(weights[i]);
-        }
-    }
-}
-#endif
 
 template <typename Right>
 inline void set_right(thread Right &right, thread const half4 (&weights)[4], uint t = 0) {
@@ -1202,15 +1002,6 @@ inline void gate_up_pieces(Bytes<F> gate, Bytes<F> up, GateRows source, HiddenOu
     const auto row = source.at(at.y) + at.x;
     clear_lower_rows(left);
 #endif
-#if SHORT_UNITS
-#pragma nounroll
-    for (uint group = piece / 2 * runs * 2, end = group + runs * 2; group < end; ++group) {
-        set_group<F>(right, matrix, INNER, WIDTH, first, group, at, pairs);
-#pragma unroll
-        for (uint t = 0; t < 2; ++t) set_left_row(left, source, row, group * 32 + t * 16, t);
-        op.run(left, right, part);
-    }
-#else
     for (uint run = piece / 2 * runs, end = run + runs; run < end; ++run) {
         half4 weights[4][4];
         matrix_weights<F>(matrix, INNER, WIDTH, first, run, at, pairs, weights);
@@ -1228,7 +1019,6 @@ inline void gate_up_pieces(Bytes<F> gate, Bytes<F> up, GateRows source, HiddenOu
             op.run(left, right, part);
         }
     }
-#endif
 #pragma unroll
     for (uint index = 0; index < 8; ++index)
         exchange[piece][at.y][matrix_column(at, index)] = float(part[ushort(matrix_element(index))]);
@@ -1250,17 +1040,6 @@ inline void down_matrix(Bytes<F> down, HiddenRows source, OutputRows output, uin
     const auto row = source.at(at.y) + at.x;
     clear_lower_rows(left);
 #endif
-#if SHORT_UNITS
-#pragma nounroll
-    for (uint group = 0; group < INNER / 32; ++group) {
-        if (STAGED && TILED<F> && group % 8 == 0)
-            stage_scales(Header<F>{down, WIDTH, INNER, first + lane}, group / 8, staged[0], lane);
-        set_group<F>(right, down, WIDTH, INNER, first, group, at, pairs, staged);
-#pragma unroll
-        for (uint t = 0; t < 2; ++t) set_left_row(left, source, row, group * 32 + t * 16, t);
-        op.run(left, right, part);
-    }
-#else
     for (uint run = 0; run < INNER / 64; ++run) {
         if ((!SCALE_FIRST || STAGED && TILED<F>) && run % 4 == 0)
             stage_scales(Header<F>{down, WIDTH, INNER, first + lane}, run / 4, staged[0], lane);
@@ -1287,7 +1066,6 @@ inline void down_matrix(Bytes<F> down, HiddenRows source, OutputRows output, uin
 #endif
         }
     }
-#endif
 #pragma unroll
     for (uint index = 0; index < 8; ++index) {
 #if SCALE_FIRST

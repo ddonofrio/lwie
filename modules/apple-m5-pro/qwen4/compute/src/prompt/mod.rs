@@ -48,7 +48,7 @@ pub struct Options {
     /// The most chunks of a group.
     pub group: usize,
     /// How the products with the dense matrices divide their work.
-    pub products: product::Form,
+    pub products: product::Selection,
     /// How the products of the routed experts run.
     pub experts: ExpertForm,
     /// Rooms of 32 experts on their way from the SSD.
@@ -79,7 +79,7 @@ pub struct Options {
 
 impl Default for Options {
     fn default() -> Self {
-        Self { width: 2048, group: 4, products: product::Form::BEST, experts: ExpertForm::COPIED, rooms: 3, ahead_from: 512, borrow: true, window: 2048, prime: 0, hand_over: true, apart: false, forms: Forms::BEST, checks: false, mixes: Mixes::DEFAULT }
+        Self { width: 2048, group: 4, products: product::Selection::ByMatrix, experts: ExpertForm::COPIED, rooms: 3, ahead_from: 512, borrow: true, window: 2048, prime: 0, hand_over: true, apart: false, forms: Forms::BEST, checks: false, mixes: Mixes::DEFAULT }
     }
 }
 
@@ -110,7 +110,10 @@ impl Options {
         if [self.mixes.slice, self.mixes.piece].iter().any(|&rows| rows == 0 || !rows.is_multiple_of(16)) {
             return Some("The slices of a mix and their pieces have a multiple of 16 rows");
         }
-        if let Some(staged) = self.mixes.staged {
+        if self.mixes.staged_up.is_some_and(|staged| !staged.gather) {
+            return Some("The second product of a mix gathers its outputs");
+        }
+        for staged in [self.mixes.staged, self.mixes.staged_up].into_iter().flatten() {
             if !self.mixes.slice.is_multiple_of(product::ROOM_ROWS) || !self.mixes.piece.is_multiple_of(product::ROOM_ROWS) {
                 return Some("A slice before a staged product, and a piece of it, have a multiple of 64 rows");
             }
@@ -137,6 +140,8 @@ pub struct Mixes {
     pub down: Tile,
     /// Takes `staged.metal` in this form for the first product, and not `down`.
     pub staged: Option<product::Staged>,
+    /// The same for the second product. It has to gather its outputs.
+    pub staged_up: Option<product::Staged>,
     pub up: Tile,
     /// Keeps the sums of every set in the operands of the matrix units.
     pub hold: bool,
@@ -149,10 +154,11 @@ pub struct Mixes {
 
 impl Mixes {
     pub const DEFAULT: Self =
-        Self { down: Tile { sets: 4, simds: 1 }, staged: None, up: Tile { sets: 2, simds: 1 }, hold: true, slice: 1024, piece: 128 };
+        Self { down: Tile { sets: 4, simds: 1 }, staged: None, staged_up: None, up: Tile { sets: 2, simds: 1 }, hold: true, slice: 1024, piece: 128 };
 
-    /// The form of `staged` that won. Whole prompts do not gain with it.
-    pub const STAGED: product::Staged = product::Staged { step: 64, decode: crate::dense_product::Decode::Subnormal, ..product::Staged::new(48) };
+    /// The form of `staged` that won, over the first product alone.
+    pub const STAGED: product::Staged =
+        product::Staged { simds: 1, batch: 32, gather: true, decode: crate::dense_product::Decode::Subnormal, ..product::Staged::new(48) };
 
     fn tiles(&self) -> [Tile; 2] {
         [self.down, self.up]

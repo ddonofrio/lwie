@@ -105,6 +105,24 @@ struct SetRows {
 #if HOLDS
 typedef float HeldSums[SETS][HELD];
 
+// As `scales` of ../expert_pass.metal for one group of 32 inputs, counted along the row:
+// its scale and its minimum.
+template <uint F>
+inline float2 group_scale(uint4 h, uint group) {
+    static_assert((F & 3) == IQ4_XS || (F & 3) == Q4_K, "Only the formats of the routed experts");
+    group %= 8;
+    const float scale = float(as_type<half>(ushort(h.x & 0xFFFFu)));
+    if ((F & 3) == IQ4_XS) {
+        const uint low = (h.y >> (4 * group)) & 15u, high = (h.x >> (16 + 2 * group)) & 3u;
+        return float2(scale * float(int(low | (high << 4)) - 32), 0.0f);
+    }
+    const float minimum = float(as_type<half>(ushort(h.x >> 16)));
+    const uint shift = 8 * (group % 4);
+    const uint2 six = uint2(h.y, h.z) >> shift;
+    const uint2 both = group < 4 ? six & 63u : ((uint2(h.w) >> (shift + uint2(0, 4))) & 15u) | ((six >> 6 & 3u) << 4);
+    return float2(scale * float(both.x) * CODE_UNIT<F>, minimum * float(both.y));
+}
+
 // As `tile_weights` for HOLDS inputs, 16 to a step.
 template <uint F, bool STAGES_SCALES>
 inline void held_weights(device const uchar *matrix, uint rows, uint inputs, uint first, uint unit, uint2 at, Pairs pairs,

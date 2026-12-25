@@ -35,6 +35,10 @@
 - 2026-12-25 · Whole prompts of 4,000 tokens, two visits: 2,150 ms without `mixes`, 2,051 with `mixes` and `mixonce`, which became the default. `mixalone` with its bits repaired took 2,052, slices of 1,024 rows 2,084, and the registers 2,062 against 2,051 of the staged product down. The stages at 4,000 tokens, one visit: norm 89 ms, down 103, up 103.
 - 2026-12-25 · New hypothesis. The norm waits for memory (about 25 GB at 4,000 tokens, by arithmetic) and the products for the units, so they could share the time. Slices alone do not do that, because the groups of the first dispatch start before those of the next. With `Mixes::piece` the norm and the products take turns in small dispatches. Prediction, an estimate: 20 to 60 ms less at 4,000 tokens. It is false if the arms `mixes-turns-…` do not beat `mixes-usual`.
 
+- 2026-12-25 · At `4a4eec6b`, 4,000 tokens, two visits: 2,150 ms without the forms, 2,062 with `mixes` and `mixonce`, 2,051 with the staged product down too, 2,052 with `mixalone`, and 2,084 with slices of 1,024 rows. `mixalone` now chooses the usual token. `mixnormed` gave 1,911 against 1,902 in a run with all the other forms.
+- 2026-12-25 · `mixes` and `mixonce` are the default. The staged product down is off: its 0.5% at 4,000 tokens is within the noise, and at 32,000 both take 15.75 s. The fidelity gate gives the same report with and without it.
+- 2026-12-25 · The staged product became faster by gathering its outputs in threadgroup memory ([QWEN4-74](qwen4-74.md)). Alone, 8 matrices by 2,048 rows: down 3.7 ms against 5.1 with registers, up 3.2 against 5.5. So the product up has a staged form too, `Mixes::staged_up`, which gates the gathered sums and adds the streams. Prediction, an estimate from those times: 60 ms less at 4,000 tokens with both.
+
 ## Next step
 
-Time the arms on the Mac mini.
+The five stages of 379 ms are now three of 294: 89 for the norm and 103 for each product. The target of 180 needs another idea for them.

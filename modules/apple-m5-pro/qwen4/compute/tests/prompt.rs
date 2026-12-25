@@ -24,7 +24,7 @@ const LIMIT: f64 = 2e-2;
 const MARGIN: f32 = 0.02;
 /// Chunks of 64 rows in groups of two, so a prompt has three and two groups.
 const OPTIONS: Options =
-    Options { width: 64, group: 2, products: product::Form::BEST, rooms: 2, ahead_from: 100, borrow: false, window: 100, prime: 0, hand_over: true, experts: ExpertForm::COPIED, apart: false,
+    Options { width: 64, group: 2, products: product::Selection::ByMatrix, rooms: 2, ahead_from: 100, borrow: false, window: 100, prime: 0, hand_over: true, experts: ExpertForm::COPIED, apart: false,
         forms: Forms::BEST, checks: false, mixes: Mixes::DEFAULT };
 
 fn text() -> Vec<u32> {
@@ -162,12 +162,12 @@ fn a_prompt_leaves_what_plain_steps_leave() {
     let mut own = engine(&device, &small, Settings::default());
     for (name, first, options) in [
         ("after three steps", 3, OPTIONS),
-        ("after one step", 1, Options { products: product::Form::Sets(1), group: 1, prime: 4, experts: ExpertForm::PAIR, ..OPTIONS }),
+        ("after one step", 1, Options { products: product::Selection::One(product::Form::Sets(1)), group: 1, prime: 4, experts: ExpertForm::PAIR, ..OPTIONS }),
         ("experts of a whole group", 2, Options { forms: Forms::GROUPED, experts: ROUNDED, ..OPTIONS }),
         ("whole group, read by routes", 2, Options { forms: Forms::GROUPED, ahead_from: 1000, experts: ExpertForm::PAIR, ..OPTIONS }),
-        ("one chunk, read by routes", 0, Options { width: 192, ahead_from: 1000, products: product::Form::Sets(2), apart: true, experts: ROUNDED, ..OPTIONS }),
-        ("products of held weights", 3, Options { products: product::Form::Held(product::Held { inputs: 64, once: true, ..product::Held::new(3) }), ..OPTIONS }),
-        ("staged products of small batches", 0, Options { products: product::Form::Staged(product::Staged { batch: 32, gather: true, ..product::Staged::new(48) }), ..OPTIONS }),
+        ("one chunk, read by routes", 0, Options { width: 192, ahead_from: 1000, products: product::Selection::One(product::Form::Sets(2)), apart: true, experts: ROUNDED, ..OPTIONS }),
+        ("products of held weights", 3, Options { products: product::Selection::One(product::Form::Held(product::Held { inputs: 64, once: true, ..product::Held::new(3) })), ..OPTIONS }),
+        ("staged products of small batches", 0, Options { products: product::Selection::One(product::Form::Staged(product::Staged { batch: 32, gather: true, ..product::Staged::new(48) })), ..OPTIONS }),
         ("joined mixes", 3, Options { width: 192, forms: Forms::MIXES, ..OPTIONS }),
         ("joined mixes, no operand kept, uneven tiles", 0, Options {
             width: 192, forms: Forms::MIXES | Forms::MIX_NORMED | Forms::MIX_ALONE,
@@ -178,6 +178,10 @@ fn a_prompt_leaves_what_plain_steps_leave() {
         ("staged mixes of small batches, in slices", 1, Options {
             width: 192, forms: Forms::MIXES | Forms::MIX_SLICES,
             mixes: Mixes { slice: 64, staged: Some(product::Staged { batch: 32, ..product::Staged::new(32) }), ..Mixes::DEFAULT }, ..OPTIONS
+        }),
+        ("both products of the mixes staged", 1, Options {
+            width: 192, forms: Forms::MIXES | Forms::MIX_ONCE,
+            mixes: Mixes { staged: Some(Mixes::STAGED), staged_up: Some(Mixes::STAGED), ..Mixes::DEFAULT }, ..OPTIONS
         }),
         ("mixes in slices", 1, Options {
             width: 192, forms: Forms::MIXES | Forms::MIX_ONCE | Forms::MIX_SLICES | Forms::MIX_ALONE, mixes: Mixes { slice: 64, ..Mixes::DEFAULT }, ..OPTIONS
@@ -291,7 +295,7 @@ fn every_form_of_the_kernels_gives_the_same_rows() {
         assert!(bits(&rows(forms)) == bits(&first), "{forms:?}");
     }
     let mut report = Report::default();
-    for form in [Forms::EXPERTS, Forms::ROUTER, Forms::ROUTER_STAGED, Forms::STATE_BLOCKS] {
+    for form in [Forms::EXPERTS, Forms::ROUTER, Forms::STATE_BLOCKS] {
         let found = rows(form | Forms::SORT);
         report.compare_rounded(format!("{form:?}"), LIMIT, &marked(&first, &clear), &marked(&found, &clear));
     }
@@ -319,7 +323,7 @@ fn mixes_in_slices_change_no_bit() {
     };
     // The first mix of a block gates the normed rows in every one of these.
     let registers = Mixes::DEFAULT;
-    let staged = Mixes { staged: Some(Mixes::STAGED), ..registers };
+    let staged = Mixes { staged: Some(Mixes::STAGED), staged_up: Some(Mixes::STAGED), ..registers };
     let (all, held) = (rows(Forms::MIXES, staged), rows(Forms::MIXES, registers));
     for (name, forms, mixes) in [
         ("no barrier in the norm", Forms::MIX_ALONE, staged),

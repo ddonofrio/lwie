@@ -16,9 +16,9 @@ One command for each chunk runs everything before the routed experts:
 2. The products of the mixer, for all rows.
 3. The recurrent state advances over the rows of the chunk in order, one group of threads for each part of the state. An attention block stores its keys and values, and then each row reads what it sees.
 4. The second mix, the router with the choice of eight experts, and the shared expert.
-5. The routes are sorted by expert.
+5. The routes are sorted by expert, those of a whole group together.
 
-The experts then run in parts, each over all the chunks of the group, in the order of their numbers. The absent experts arrive in that order in rooms of 32. A part has the experts of one room and those of the store up to the last number in it, and one more part has the rest. The experts of a room run in the order of the file, so they take no slot and need no conversion.
+The experts then run in parts, each over all the rows of the group, in the order of their numbers. The absent experts arrive in that order in rooms of 32. A part has the experts of one room and those of the store up to the last number in it, and one more part has the rest. The experts of a room run in the order of the file, so they take no slot and need no conversion.
 
 A kernel adds the eight outputs of a row in the order of the numbers too. So the bits of a prompt do not depend on what the store holds or on when a read ends, and a request with a seed gives the same reply again. A small group whose rows fit the memory of one chunk runs the experts of the store first, while the host reads the others, and adds all outputs at the end in the same order.
 
@@ -80,16 +80,22 @@ cargo run --release --example plain_step -- MODEL prompt TEXT --tokens 4000,3200
 
 `+sort` is the default with that form, `-sort` without it, and `+all` and `-all` have every form or none. The forms can follow any other arm. The arm `stages` ends a command after each stage and prints the time of the device in each, which costs 2% of the whole. So `best` decides, and `stages` shows where the time went.
 
+The rows past 2,051 tokens have three forms, and [QWEN4-75](../../../.agents/investigations/qwen4-75.md) has their evidence. `near_blocks`, the default, scores the blocks of tokens in the matrix units, and computes the exact score only where the rounding could change the choice. `pair_lists` and `four_lists` join the lists of two or four neighboring rows, and a mask keeps each row to its own blocks: both lost at 32,000 tokens. No form changes the blocks that a row chooses. The column `blocks a list` has the length of a joined list. This times each step of a chunk alone, without a model:
+
+```sh
+cargo run --release --example prompt_attention_time -- 2 0.5 4098 32000 100000 129000
+```
+
 The recurrent state has three forms beside the usual one, and [QWEN4-76](../../../.agents/investigations/qwen4-76.md) has their evidence. `state_sums`, the default, and `state_pairs` lay the same operations out so that a thread reads fewer keys, and keep every bit. `state_blocks` takes 16 rows at a time in the matrix units and rounds in other places. This prints how far the state and the last row of each arm are from those of the first:
 
 ```sh
 cargo run --release --example plain_step -- MODEL compare TEXT --tokens 4000 --arms best-state_sums,best,+state_pairs,+state_blocks,steps
 ```
 
-The routed experts have a set of forms with names of their own (`ExpertForm`), which follow an arm after `@`: `best@pair-4` is the default with that one. `+experts` takes the form that is meant to replace the present one, and `+grouped` runs any of them over the rows of a whole group. [QWEN4-79](../../../.agents/investigations/qwen4-79.md) lists the names, and a program times the kernels alone beside those of Splash:
+The routed experts have a set of forms with names of their own (`ExpertForm`), which follow an arm after `@`: `best@pair-4` is the default with that one. `-experts` goes back to the first form, and `-grouped` runs any of them over one chunk and not over a whole group. [QWEN4-79](../../../.agents/investigations/qwen4-79.md) lists the names, and a program times the kernels alone beside those of Splash:
 
 ```sh
-cargo run --release --example prompt_experts -- MODEL ROUTES --forms copied,pair,both-4
+cargo run --release --example prompt_experts -- MODEL ROUTES --forms copied,pair,pair-hold32-step32-once-bf16
 ```
 
 ### The mixes
@@ -104,4 +110,4 @@ The usual mix adds the output of the block before to the streams, norms them, mu
 | `mixnormed` | The second mix gates the normed rows in BF16, as the first does, and not the streams in f32. Needs `mixes` | Rounds once more |
 | `mixalone` | A SIMD group norms a whole stream of a row, without a barrier | The same, because it adds in the same order |
 
-`mixes` and `mixonce` are the default. `Options::mixes` holds the sizes of the two products and of a slice. With `Mixes::staged` the product down takes [`staged.metal`](compute/src/prompt/staged.metal), whose weights wait in threadgroup memory, with the small step of the mix after it. That is off, because whole prompts do not gain with it. The arms whose names begin with `mixes-` change one more form or size each.
+`mixes` and `mixonce` are the default. `Options::mixes` holds the sizes of the two products and of a slice. With `Mixes::staged` the product down takes [`staged.metal`](compute/src/prompt/staged.metal), whose weights wait in threadgroup memory, with the small step of the mix after it, and with `Mixes::staged_up` the product up does. Both are off until whole prompts gain with them. The arms whose names begin with `mixes-` change one more form or size each.

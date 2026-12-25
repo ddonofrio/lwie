@@ -6,7 +6,7 @@ use lwie_qwen4_metal::engine::{Engine, Prompt, Session};
 use lwie_qwen4_metal::memory::EXPERT_BYTES;
 use lwie_qwen4_metal::metal::footprint;
 use lwie_qwen4_metal::ngram::store::ROW_BYTES;
-use lwie_qwen4_metal::prompt::product::{Form, Held, Staged};
+use lwie_qwen4_metal::prompt::product::{Form, Held, Selection, Staged};
 use lwie_qwen4_metal::prompt::state::distance;
 use lwie_qwen4_metal::prompt::{Forms, Mixes, Options, Tile};
 use lwie_qwen4_metal::qwen4::{LAYERS, WIDTH};
@@ -34,10 +34,11 @@ fn arms() -> Vec<(String, Options)> {
         ("group-1", Options { group: 1, ..best }),
         ("group-2", Options { group: 2, ..best }),
         // Before the forms of issues 169 to 175 were the default.
-        ("first", Options { products: Form::Sets(4), forms: Forms::NONE, ..best }),
-        ("sets-4", Options { products: Form::Sets(4), ..best }),
-        ("sets-2", Options { products: Form::Sets(2), ..best }),
-        ("sets-8", Options { products: Form::Sets(8), ..best }),
+        ("first", Options { products: Form::Sets(4).into(), forms: Forms::NONE, ..best }),
+        ("one-form", Options { products: Selection::One(Form::BEST), ..best }),
+        ("sets-4", Options { products: Form::Sets(4).into(), ..best }),
+        ("sets-2", Options { products: Form::Sets(2).into(), ..best }),
+        ("sets-8", Options { products: Form::Sets(8).into(), ..best }),
         ("rooms-2", Options { rooms: 2, ..best }),
         ("rooms-4", Options { rooms: 4, ..best }),
         ("by-routes", Options { ahead_from: usize::MAX, ..best }),
@@ -55,17 +56,19 @@ fn arms() -> Vec<(String, Options)> {
     // Each has the name that `Form::name` gives it.
     let forms = [
         staged,
+        // The form before `by-matrix`.
         quick,
         Staged { step: 64, ..quick },
         Staged { step: 64, gather: true, ..quick },
         Staged { batch: 32, ..quick },
         Staged { batch: 32, gather: true, ..quick },
+        Staged { batch: 32, gather: true, simds: 1, ..quick },
     ].map(Form::Staged);
     let held = Held { decode: Decode::Subnormal, ..Held::new(2) };
     let forms = forms.into_iter().chain([held, Held { once: true, ..held }, Held { sets: 3, ..held }, Held { inputs: 64, ..held }, Held { sets: 3, inputs: 64, ..held }].map(Form::Held));
     named.map(|(name, options)| (name.to_owned(), options)).into_iter()
         .chain(forms.flat_map(|products| {
-            [("", false), ("stages-", true)].map(|(stages, apart)| (stages.to_owned() + &products.name(), Options { products, apart, ..best }))
+            [("", false), ("stages-", true)].map(|(stages, apart)| (stages.to_owned() + &products.name(), Options { products: products.into(), apart, ..best }))
         }))
         .chain(mixes().into_iter().flat_map(|(name, more, mixes)| {
             let forms = best.forms | Forms::MIXES | Forms::MIX_ONCE | more;
@@ -81,23 +84,26 @@ fn mixes() -> Vec<(&'static str, Forms, Mixes)> {
     let up = |sets, simds| Mixes { up: Tile { sets, simds }, ..usual };
     let staged = |own: Staged| Mixes { staged: Some(own), ..usual };
     let first = Mixes::STAGED;
+    let (both, taller) = (Mixes { staged: Some(first), staged_up: Some(first), ..usual }, Staged { height: 64, ..first });
     vec![
         ("mixes-usual", none, usual),
         ("mixes-alone", Forms::MIX_ALONE, usual),
         ("mixes-normed", Forms::MIX_NORMED, usual),
         ("mixes-staged", none, staged(first)),
-        ("mixes-down-1", none, staged(Staged { simds: 1, ..first })),
-        ("mixes-down-64", none, staged(Staged { height: 64, simds: 1, ..first })),
-        ("mixes-down-32", none, staged(Staged { batch: 32, step: 32, ..first })),
+        ("mixes-down-ungathered", none, staged(Staged { gather: false, ..first })),
+        ("mixes-staged-up", none, Mixes { staged_up: Some(first), ..usual }),
+        ("mixes-staged-both", none, both),
+        ("mixes-staged-both-64", none, Mixes { staged: Some(taller), staged_up: Some(taller), ..usual }),
+        ("mixes-staged-both-normed", Forms::MIX_NORMED, both),
         ("mixes-down-2", none, down(2, 1)),
         ("mixes-down-3", none, down(3, 1)),
         ("mixes-down-wide", none, down(4, 3)),
         ("mixes-slice-1024", Forms::MIX_SLICES, Mixes { piece: 1024, ..usual }),
         ("mixes-turns-512-128", Forms::MIX_SLICES, Mixes { slice: 512, ..usual }),
         ("mixes-turns-1024-128", Forms::MIX_SLICES, usual),
-        ("mixes-turns-512-64", Forms::MIX_SLICES, Mixes { slice: 512, piece: 64, ..usual }),
-        ("mixes-turns-512-256", Forms::MIX_SLICES, Mixes { slice: 512, piece: 256, ..usual }),
-        ("mixes-turns-staged", Forms::MIX_SLICES, Mixes { slice: 512, staged: Some(first), ..usual }),
+        ("mixes-turns-staged", Forms::MIX_SLICES, Mixes { slice: 512, ..both }),
+        ("mixes-turns-staged-1024", Forms::MIX_SLICES, both),
+        ("mixes-turns-staged-256", Forms::MIX_SLICES, Mixes { piece: 256, ..both }),
         ("mixes-copied", none, Mixes { hold: false, ..usual }),
         ("mixes-up-1", none, up(1, 1)),
         ("mixes-up-4", none, up(4, 1)),
