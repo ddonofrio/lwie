@@ -11,7 +11,7 @@ use lwie_qwen4_metal::stream_mix::{Half, Norm, StreamMixes};
 use lwie_qwen4_metal::gguf;
 use std::{collections::BTreeMap, error::Error, fs, io, path::Path, time::Instant};
 
-/// Tokens that the store leaves room for.
+/// Tokens that the first store leaves room for. It shrinks for a longer text.
 const CONTEXT: u64 = 4096;
 /// Passes at the start of a visit that no figure counts.
 pub const FIRST: usize = 8;

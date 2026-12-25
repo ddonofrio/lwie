@@ -102,6 +102,23 @@ cargo run --release --locked --example attention_time -- 6 1000 2000 4000 8000 3
 
 [The tests of the choice](tests/choice.rs) leave out a full context, which allocates 1.5 GB. Run it on the Mac mini with `cargo test --release --locked --test choice -- --ignored`.
 
+## Time a long context
+
+[The program](examples/long_context/time.rs) reads a text of the real model in passes of 16 tokens and stops at each length of `--at`. There it times passes of 1 and 8 rows, whole and then part by part. Run the stage check of the attention first, and leave the machine idle.
+
+```sh
+cargo run --release --locked --example long_context -- MODEL-00001-of-00002.gguf SEQUENCES --at 1000,32000,100000 > long.tsv
+```
+
+| Line | Columns |
+| --- | --- |
+| `room` | The tokens of the text when the store changed its size, its slots before and after, the milliseconds of the change, then the missing experts and the mean milliseconds of a pass of 16 rows, in the 256 tokens before the change and in those after it |
+| `pass` | The tokens before the visit, the visit, the rows, the median milliseconds in all and on the device, and the mean missing experts and waits |
+| `part` | The same visit with every part in its own command. `Choice` is the scores and the choice of blocks, and `Attention` the store and the reads |
+| `memory` | The tokens, the slots and the footprint of the process |
+
+After the last length a new text starts, so the store grows back and its passes are timed again. Every timed pass keeps its rows, so the text needs 2,304 tokens past the last length. [The tests of long texts](tests/long.rs) compare the chosen blocks and the rows with the scalar reference only in a release build: `cargo test --release --locked --test long -- --ignored`.
+
 ## Time the dense products
 
 [The program](examples/dense_time/run.rs) reads the weights of the real model. Stop Splash and `lwied` first, and leave the machine idle.
@@ -265,6 +282,28 @@ cargo run --release --locked --example verify_pass -- MODEL-00001-of-00002.gguf 
 `short-mixes` does the same with [the mixes](../dense-products.md#the-mixes). Its first arm, `long`, has the kernels before the short code, twice. `usual` has the engine's, and `up 8` and `up 16` change the split of the second half at 3 to 8 rows. [`core_groups`](examples/core_groups.rs) needs no model. It times 1 to 256 threadgroups of equal work. The time jumps where the cores hold no more of them.
 
 The times are medians in milliseconds with the columns of the plain step. The commit runs between two passes. `commit` is the time that the host waits for it as a command of its own, and no other figure includes it. `experts` is the mean of the different experts of a block, `missing` those read from the SSD in a pass, and `n-gram reads` the reads of its fetch.
+
+## Run the prompt pass
+
+[The tests](tests/prompt.rs) need the matrix units of the M5 and pass without a check on another chip. The example of the plain step runs the real model. Its file of sequences needs a text as long as the longest prompt.
+
+```sh
+cargo run --release --locked --example plain_step -- MODEL-00001-of-00002.gguf score sequences.txt NEW-FOLDER --chunks --prompts 49,38,42,43 --against REFERENCE-FOLDER
+cargo run --release --locked --example plain_step -- MODEL-00001-of-00002.gguf prompt long.txt --tokens 1000,8000,32000,100000 > prompt.tsv
+cargo run --release --locked --example plain_step -- MODEL-00001-of-00002.gguf prompt long.txt --tokens 8000 --arms best,again,width-1024,width-4096 > arms.tsv
+cargo run --release --locked --example plain_step -- MODEL-00001-of-00002.gguf prime sequences.txt > prime.tsv
+cargo run --release --locked --example plain_step -- MODEL-00001-of-00002.gguf repeat long.txt --tokens 8192 --visits 20 > repeat.tsv
+```
+
+`score --chunks` writes the same folder as `score`, so [the fidelity protocol](../../../../benchmarks/qwen4-fidelity.md) can compare the two routes. `prompt` prints a line for each prompt and arm. `span` goes from the first command to the end of the last, `busy` is the part of it with a command, and `waiting` is the time in which the host had nothing to encode until experts, routes or n-gram rows came. `GB read` counts experts and n-gram blocks.
+
+`prime` compares how many of the last tokens leave their experts in the store. `64-apart` reads them after the prompt instead of taking them from the pass. Every arm goes on over the text itself, so all of them run the same tokens.
+
+The arm `steps` of `prompt` reads the prompt by plain steps, and `no-borrow` leaves the store its slots. The second is for short prompts, because its memory has to fit beside the plan.
+
+`repeat` reads the same prompt many times, ahead of the routes and after them, and counts those of the last 2,048 rows whose bits change. Metal does not see the memory that a kernel reaches by address, so this is the check on the device that commands do not overlap there.
+
+`ngram_times reads` times the fetch of 2,048 and of 8,192 tokens with the rows in the order of the file and in that of the text, and `reads-busy` does it beside reads of experts.
 
 ## Measure the memory plan
 

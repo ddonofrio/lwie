@@ -34,7 +34,7 @@ See [development](DEVELOPMENT.md) for the checks. This private Rust package hold
 
 ## Memory plan
 
-The plan is a pure function of the ceiling, the reserve for an image model, the context and the size of each part. Experts take what the other parts leave. Keys and values grow by extents of 4,096 tokens, 45,219,840 bytes each, and every extent comes out of the expert store.
+The plan is a pure function of the ceiling, the reserve for an image model, the context and the size of each part. Experts take what the other parts leave. Keys and values grow by extents of 4,096 tokens, 45,219,840 bytes each, and every extent comes out of the expert store. [The engine](src/engine/room.rs) counts the extents of its texts before each pass. The store gives back whole chunks of 32 slots first, and takes them again once a text is gone.
 
 | Part | Bytes | Source |
 | --- | ---: | --- |
