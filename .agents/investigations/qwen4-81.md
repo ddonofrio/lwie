@@ -1,6 +1,6 @@
 # QWEN4-81 · Which form of the routed experts suits a prompt chunk of 32 to 512 rows?
 
-**Status.** Open · **Stage.** Prototype · **Scope.** Qwen4-35B-A3B UD-IQ4_XS on Apple M5 Pro, chunks of 32 to 2,048 rows · **Opened.** 2026-12-25
+**Status.** Open · **Stage.** Device test · **Scope.** Qwen4-35B-A3B UD-IQ4_XS on Apple M5 Pro, chunks of 32 to 2,048 rows · **Opened.** 2026-12-25
 
 ## Reason
 
@@ -17,17 +17,18 @@
 | Order, measurement | Kernels alone over recorded routes, two blocks and four chunks, six rounds. Then whole prompts with `plain_step MODEL prompt`, in mirrored visits |
 | Invariants | At 2,048 rows no time gets worse. The limits of the tests stay |
 | Falsifier | No size from 32 to 512 rows gains in the whole prompt |
-| Decision | Open. The form is on only at the sizes where the whole prompt gains |
+| Decision | `eights` is rejected and its kernels left the code. The variants under Next step are open |
 
 ## Forms
 
-| Form | What it does | State |
+| Form | What it does | Result |
 | --- | --- | --- |
-| `pair-1` | Tiles of 16 rows | Timed: no size gains more than 0.012 ms, and 128 to 512 rows lose |
-| `pair-4` | Tiles of 64 rows | Timed: as fast or slower at every size |
-| `both` | Both products in one dispatch, as Splash does for small steps | Timed: slower at every size |
-| `pair-eights` | A tile of at most eight rows runs products of eight rows | Written. Equal bits with steps of 16 in the emulator. Not timed |
-| The decode path's kernel for experts with one or two rows | | Not written: it takes about 7.3 µs for an expert at one row, and the tiles take 7.6 µs at 64 rows with 6.3 rows for an expert. *Quotients of measured times from two programs* |
+| `pair-1` | Tiles of 16 rows | No size gains more than 0.012 ms, and 128 to 512 rows lose |
+| `pair-4` | Tiles of 64 rows | As fast or slower at every size |
+| `both` | One SIMD group multiplies gate and up | Slower from 32 to 512 rows |
+| `pair-eights` | A tile of at most eight rows runs products of eight rows | Slower at every size |
+| Both products in one dispatch, as Splash does for small steps | | Not written. Splash's own figure is a gain of 1% at 24 to 128 rows |
+| The decode path's kernel for experts with one or two rows | | Not written. It takes about 7.3 µs for an expert at one row, and the tiles take 7.6 µs at 64 rows with 6.3 rows for an expert. *Quotients of measured times from two programs* |
 
 ## Evidence
 
@@ -53,12 +54,41 @@ Kernels alone on the Mac mini at `42195079`, milliseconds of the device for a bl
 | 256 | 1.018 | 1.133 | 1.236 | 1.208 | 0.948 | 0.486 |
 | 512 | 1.583 | 1.881 | 1.941 | 1.921 | 1.473 | 0.972 |
 
-In whole prompts at the same commit the routed experts take 35 of 103 ms of device time at 64 rows and 59 of 171 at 256. The prompt itself takes 226 and 336 ms, and much of the rest is waiting for the SSD.
+Products of eight rows at `1d5dd9e4`. The first columns are the same sum, the last two are the matrix units alone over the same number of rows:
+
+| Rows | Control | `eights`, steps of 32 | `eights`, steps of 16 | Units, 16 rows a product | Units, 8 rows a product |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 32 | 0.439 | 0.490 | 0.459 | 0.081 | 0.122 |
+| 64 | 0.607 | 0.686 | 0.640 | 0.122 | 0.254 |
+| 128 | 0.749 | 0.843 | 0.771 | 0.283 | 0.496 |
+| 256 | 1.020 | 1.124 | 1.048 | 0.486 | 0.981 |
+| 512 | 1.583 | 1.723 | 1.614 | 0.993 | 1.997 |
+| 2,048 | 4.828 | 5.162 | 4.868 | 3.935 | 7.842 |
+
+Whole prompts at the same commit, medians of eight visits in milliseconds. Both arms choose the same token at every length:
+
+| Rows | Device time, control | `eights` | First token, control | `eights` |
+| ---: | ---: | ---: | ---: | ---: |
+| 32 | 69.6 | 72.1 | 179.7 | 178.7 |
+| 64 | 85.9 | 89.9 | 224.1 | 224.4 |
+| 128 | 111.1 | 113.1 | 279.1 | 277.2 |
+| 256 | 152.7 | 159.8 | 335.3 | 338.0 |
+| 512 | 222.5 | 229.0 | 312.8 | 313.4 |
+| 2,048 | 802.6 | 816.1 | 846.4 | 859.6 |
+
+## Results
+
+- **A product of eight rows takes as long as one of 16.** The same number of rows takes the matrix units twice as long in products of eight, from 64 rows on. So the empty rows of a tile cost no time that a shorter product could save, and the prediction was wrong.
+- **`eights` then only adds work.** Apple's compiler refuses a product of eight rows whose operands both lie in registers, so the kernel copies the rows to threadgroup memory first.
+- **Only fewer tiles or a cheaper decode can shorten a short chunk**, and the tiles are already one for each expert up to 32 rows.
+- **Splash's first product is still faster**: 0.614 against 0.686 ms at 256 rows and 0.966 against 1.069 at 512. The second one is level.
 
 ## History
 
 - 2026-12-25 · Counted and the present forms timed. Opened with the form `eights` written and tested in the emulator, before its first run on the Mac.
+- 2026-12-25 · The first `eights` did not compile on the Mac: "M must be 16 or 32 if both inputs are cooperative tensors". The emulator had accepted it, and now refuses it too.
+- 2026-12-25 · Written again with its rows in threadgroup memory. It keeps every bit with steps of 16, passes its test on the Mac and loses. The code is commit `1d5dd9e4`, in the history of the pull request.
 
 ## Next step
 
-Time `eights` at 32 to 2,048 rows, then in whole prompts.
+Time the variants of the control that nobody ran below 2,048 rows: steps of 16 inputs, the scales of gate and up decoded by each lane, as Splash does for IQ4_XS, and weights that are not held.

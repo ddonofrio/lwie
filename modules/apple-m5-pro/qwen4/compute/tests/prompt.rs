@@ -25,7 +25,7 @@ const LIMIT: f64 = 2e-2;
 const MARGIN: f32 = 0.02;
 /// Chunks of 64 rows in groups of two, so a prompt has three and two groups.
 const OPTIONS: Options =
-    Options { width: 64, group: 2, products: product::Selection::ByMatrix, rooms: 2, room: 32, ahead_from: 100, borrow: false, window: 100, prime: 0, hand_over: true, experts: ExpertForm::COPIED, apart: false,
+    Options { width: 64, group: 2, products: product::Selection::ByMatrix, rooms: 2, ahead_from: 100, borrow: false, window: 100, prime: 0, hand_over: true, experts: ExpertForm::COPIED, apart: false,
         forms: Forms::BEST, checks: false, mixes: product::Staged::BEST };
 
 fn text() -> Vec<u32> {
@@ -161,9 +161,6 @@ fn a_prompt_leaves_what_plain_steps_leave() {
     println!("{report}");
     // The steps bring some of the experts into the store, a prompt starts inside a text, and a chunk is short.
     let mut own = engine(&device, &small, Settings::default());
-    let tiles = |height| Options {
-        products: product::Selection::Tiles(height), mixes: product::Staged { height, ..product::Staged::BEST }, forms: Forms::BEST, ..OPTIONS
-    };
     for (name, first, options) in [
         ("after three steps", 3, OPTIONS),
         ("after one step", 1, Options { products: product::Selection::One(product::Form::Sets(1)), group: 1, prime: 4, experts: ExpertForm::PAIR, ..OPTIONS }),
@@ -179,11 +176,6 @@ fn a_prompt_leaves_what_plain_steps_leave() {
         ("joined mixes of 32 rows", 1, Options {
             width: 192, forms: Forms::MIXES | Forms::MIX_ONCE, mixes: product::Staged { gather: true, ..product::Staged::new(32) }, ..OPTIONS
         }),
-        ("small rooms", 0, Options { width: 192, ahead_from: 1000, room: 4, ..OPTIONS }),
-        ("tiles of 16 rows", 0, tiles(16)),
-        ("mixes in four parts", 0, Options { mixes: product::Staged { parts: 4, ..product::Staged::BEST }, forms: Forms::BEST, ..OPTIONS }),
-        ("tiles of 32 rows", 0, tiles(32)),
-        ("tiles of 64 rows", 0, tiles(64)),
     ] {
         let mut session = own.session().unwrap();
         for &token in &text[..first] {

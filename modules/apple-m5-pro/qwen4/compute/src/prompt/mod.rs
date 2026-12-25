@@ -50,10 +50,8 @@ pub struct Options {
     pub products: product::Selection,
     /// How the products of the routed experts run.
     pub experts: ExpertForm,
-    /// Rooms of experts on their way from the SSD.
+    /// Rooms of 32 experts on their way from the SSD.
     pub rooms: usize,
-    /// Experts of a room, up to 32. The experts of a room run once the last of them is there.
-    pub room: usize,
     /// Groups of fewer rows wait for their routes and read only the experts that
     /// they use. Larger ones read every absent expert ahead.
     pub ahead_from: usize,
@@ -80,7 +78,7 @@ pub struct Options {
 
 impl Default for Options {
     fn default() -> Self {
-        Self { width: 2048, group: 4, products: product::Selection::ByMatrix, experts: ExpertForm::COPIED, rooms: 3, room: ROOM, ahead_from: 512, borrow: true, window: 2048, prime: 0, hand_over: true, apart: false, forms: Forms::BEST, checks: false, mixes: product::Staged::BEST }
+        Self { width: 2048, group: 4, products: product::Selection::ByMatrix, experts: ExpertForm::COPIED, rooms: 3, ahead_from: 512, borrow: true, window: 2048, prime: 0, hand_over: true, apart: false, forms: Forms::BEST, checks: false, mixes: product::Staged::BEST }
     }
 }
 
@@ -104,9 +102,6 @@ impl Options {
         }
         if self.group == 0 || self.rooms < 2 || self.window == 0 {
             return Some("A prompt needs a group, two rooms and a window");
-        }
-        if self.room == 0 || self.room > ROOM {
-            return Some("A room has 1 to 32 experts");
         }
         if !self.mixes.gather {
             return Some("The products of a mix gather their outputs");

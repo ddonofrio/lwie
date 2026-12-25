@@ -138,5 +138,5 @@ Add the note and its index entry with the change. Preserve previous decisions an
 - [Keep the weights of a prompt's router in the matrix units](2026-12-25-qwen4-prompt-router-operands.md)
 - [Hold each block of the Qwen4 engine to a limit of its own](2026-12-25-qwen4-blocks-alone.md)
 - [Leave expert rows of 8 bits out of the Qwen4 prompt](2026-12-25-qwen4-expert-codes.md)
-- [Try products of eight rows for the experts of short Qwen4 prompts](2026-12-25-qwen4-short-experts.md)
+- [Leave products of eight rows out of short Qwen4 prompts](2026-12-25-qwen4-short-experts.md)
 - [Take the early router of the Qwen4 experts out](2026-12-25-qwen4-early-router.md)
