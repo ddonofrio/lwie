@@ -3,7 +3,7 @@ use super::{Part, Room, Share};
 use crate::attention::choice::{chooses, Choice, Seen};
 use crate::attention::{self, Cache, INDEX_QUERY_WIDTH, KEY_WIDTH, OUTPUT_WIDTH, QUERY_WIDTH};
 use crate::dense::Weights;
-use crate::dense_product::{prepare, DenseProducts, Rows, Shape, MOST_ROWS};
+use crate::dense_product::{prepare, DenseProducts, Rows, Shape, Sizes, MOST_ROWS};
 use crate::embedding::{Embedding, ROW_BYTES};
 use crate::expert_step::{Chain, Conversion, ExpertStep, Finished, Matrices, Mechanism, Operands, Options, Output, Pass};
 use crate::expert_store::{Counters, ExpertFiles, Reading, Recent, SavedUses, Slots, CHUNK};
@@ -50,6 +50,9 @@ pub struct Settings {
     pub registers: bool,
     /// The same for these stages alone, to tell their share of a difference.
     pub register_stages: Vec<Stage>,
+    /// The numbers of rows that have kernels of their own, in every piece. That of
+    /// `experts` has no effect.
+    pub sizes: Sizes,
     pub experts: Options,
     /// The file with the uses of earlier replies, which [`Engine::load`] fills the
     /// store by and [`Engine::end_reply`] keeps. Without it, or if the file cannot
@@ -59,7 +62,10 @@ pub struct Settings {
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { keep: 20, captures: DRAFT_BLOCKS.to_vec(), registers: false, register_stages: Vec::new(), experts: Options::default(), uses: None }
+        Self {
+            keep: 20, captures: DRAFT_BLOCKS.to_vec(), registers: false, register_stages: Vec::new(), sizes: Sizes::default(),
+            experts: Options::default(), uses: None,
+        }
     }
 }
 
@@ -220,11 +226,41 @@ struct Work {
     best: View,
 }
 
+/// The kernels compiled for numbers of rows, but for the experts.
+struct ByRows {
+    products: DenseProducts,
+    /// The head can share a shape with another product, so it has its own kernels.
+    head_product: DenseProducts,
+    mixes: StreamMixes,
+    ngram: NgramKernels,
+    recurrent: Recurrent,
+}
+
+impl ByRows {
+    /// The first shape is that of the head.
+    fn new(device: &Device, shapes: &[(Shape, bool)], settings: &Settings) -> io::Result<Self> {
+        let sizes = settings.sizes;
+        let alike = |stage| settings.in_registers(stage);
+        let products = |stage, shapes: &[_]| {
+            if alike(stage) { DenseProducts::alike(device, shapes) } else { DenseProducts::with_sizes(device, shapes, sizes) }
+        };
+        Ok(Self {
+            products: products(Stage::Products, &shapes[1..])?,
+            head_product: products(Stage::Head, &shapes[..1])?,
+            mixes: if alike(Stage::Mixes) { StreamMixes::alike(device)? } else { StreamMixes::with_sizes(device, sizes)? },
+            ngram: if alike(Stage::Ngram) { NgramKernels::alike(device)? } else { NgramKernels::with_sizes(device, sizes)? },
+            recurrent: Recurrent::compile(device, 8, sizes)?,
+        })
+    }
+}
+
 /// What every step encodes, but for the experts.
 struct Kernels {
     vocabulary: usize,
     embedding: Embedding,
     embedding_matrix: View,
+    /// The shapes of the dense products, with whether a product adds.
+    shapes: Vec<(Shape, bool)>,
     products: DenseProducts,
     mixes: StreamMixes,
     recurrent: Recurrent,
@@ -339,16 +375,9 @@ impl Engine {
         arranged.extend([trunk.output_mix.down, trunk.output_mix.up, trunk.output]);
         // SAFETY: the caller's promise, and no tensor is named twice.
         unsafe { prepare(weights, &arranged)? };
-        let mut experts = settings.experts.clone();
-        if settings.in_registers(Stage::Experts) {
-            // An expert in the order of the file adds up in another order, so the
-            // bits of a row would depend on which experts it misses.
-            (experts.registers, experts.conversion) = (true, Conversion::First);
-        }
-
         Ok(Self {
             kernels: Kernels::new(device, weights, trunk, &settings)?,
-            experts: ExpertStep::new(device, &experts)?,
+            experts: Self::expert_step(device, &settings)?,
             form: Form::default(),
             room: None,
             settings, store, rows,
@@ -356,6 +385,31 @@ impl Engine {
             saved: None,
             device: device.clone(),
         })
+    }
+
+    fn expert_step(device: &Device, settings: &Settings) -> io::Result<ExpertStep> {
+        let mut experts = Options { sizes: settings.sizes, ..settings.experts.clone() };
+        if settings.in_registers(Stage::Experts) {
+            // An expert in the order of the file adds up in another order, so the
+            // bits of a row would depend on which experts it misses.
+            (experts.registers, experts.conversion) = (true, Conversion::First);
+        }
+        ExpertStep::new(device, &experts)
+    }
+
+    /// Compiles the kernels again for other numbers of rows, or with other tiles of
+    /// the experts, to compare them on one loaded model.
+    pub fn compile(&mut self, sizes: Sizes, wide_tiles: bool) -> io::Result<()> {
+        self.settings.sizes = sizes;
+        self.settings.experts.wide_tiles = wide_tiles;
+        let ByRows { products, head_product, mixes, ngram, recurrent } = ByRows::new(&self.device, &self.kernels.shapes, &self.settings)?;
+        self.kernels.products = products;
+        self.kernels.head_product = head_product;
+        self.kernels.mixes = mixes;
+        self.kernels.ngram = ngram;
+        self.kernels.recurrent = recurrent;
+        self.experts = Self::expert_step(&self.device, &self.settings)?;
+        Ok(())
     }
 
     /// From now on the store gives memory to the keys and values of the sessions
@@ -836,13 +890,8 @@ impl Kernels {
             shapes.extend([(added.shape, true), (added.shape, false)]);
         }
         let attention = attention::Kernels::new(device)?;
-        let alike = |stage| settings.in_registers(stage);
-        let products = |alike, shapes: &[_]| if alike { DenseProducts::alike(device, shapes) } else { DenseProducts::new(device, shapes) };
-        // The head can share a shape with another product, so it has its own kernels.
-        let (head_product, products) = (products(alike(Stage::Head), &shapes[..1])?, products(alike(Stage::Products), &shapes[1..])?);
-        let mixes = if alike(Stage::Mixes) { StreamMixes::alike(device)? } else { StreamMixes::new(device)? };
-        let attention = if alike(Stage::Attention) { attention.always(attention::Form::Registers { heads: 1 }) } else { attention };
-        let ngram = if alike(Stage::Ngram) { NgramKernels::alike(device)? } else { NgramKernels::new(device)? };
+        let attention = if settings.in_registers(Stage::Attention) { attention.always(attention::Form::Registers { heads: 1 }) } else { attention };
+        let ByRows { products, head_product, mixes, ngram, recurrent } = ByRows::new(device, &shapes, settings)?;
         let rows = |bytes: usize| io::Result::Ok(device.buffer(MOST_ROWS * bytes)?.whole());
         Ok(Self {
             vocabulary: head.outputs,
@@ -850,7 +899,7 @@ impl Kernels {
             embedding_matrix: weights.view(trunk.embedding)?.clone(),
             products,
             mixes,
-            recurrent: Recurrent::new(device)?,
+            recurrent,
             attention,
             choice: Choice::new(device)?,
             ngram,
@@ -860,6 +909,7 @@ impl Kernels {
             head: Head::new(device, head, MOST_ROWS)?,
             head_matrix: weights.view(trunk.output)?.clone(),
             head_product,
+            shapes,
             work: Work {
                 tokens: rows(size_of::<u32>())?,
                 streams: rows(ROW_BYTES)?,

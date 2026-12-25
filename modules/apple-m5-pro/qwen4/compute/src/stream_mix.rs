@@ -119,7 +119,7 @@ mod device {
     use super::{source, Half, Norm};
     use crate::decode::Format;
     use crate::dense::Weights;
-    use crate::dense_product::{row_class, Choice, Rows, Shape, MOST_ROWS};
+    use crate::dense_product::{Choice, Rows, Shape, Sizes, MOST_ROWS};
     use crate::metal::{Command, Device, Pipeline, View, HARDWARE};
     use crate::qwen4::{Mix, MIX_RANK, STREAMS, STREAM_WIDTH, WIDTH};
     use std::collections::HashMap;
@@ -253,8 +253,8 @@ mod device {
     #[derive(Debug)]
     pub struct StreamMixes {
         kernels: HashMap<(Half, Format, usize), Kernel>,
-        /// One kernel for passes of every size.
-        alike: bool,
+        /// None has one kernel for passes of every size.
+        sizes: Option<Sizes>,
         /// The dispatches of `Norm::Given` and `Norm::Before`, without and with the add.
         scales: [Pipeline; 2],
         norms: [Pipeline; 2],
@@ -262,9 +262,14 @@ mod device {
 
     impl StreamMixes {
         pub fn new(device: &Device) -> io::Result<Self> {
+            Self::with_sizes(device, Sizes::default())
+        }
+
+        /// The same with kernels for these numbers of rows.
+        pub fn with_sizes(device: &Device, sizes: Sizes) -> io::Result<Self> {
             let units = device.name() == HARDWARE;
-            let choose = |half: Half, norm, rows| if units { half.choice(norm, rows) } else { half.in_registers() };
-            Self::with(device, choose, Norm::of)
+            let choose = |half: Half, norm, rows| if units { half.choice(norm, sizes.form(rows)) } else { half.in_registers() };
+            Self::build(device, choose, Norm::of, |_| 1, Some(sizes))
         }
 
         /// With a choice for each half and class of rows, and a norm for each class.
@@ -275,7 +280,7 @@ mod device {
         /// In registers with one kernel for passes of every size, which then have the
         /// same bits.
         pub fn alike(device: &Device) -> io::Result<Self> {
-            Self::build(device, |half, _, _| half.in_registers(), |_| Norm::of(1), |_| 1, true)
+            Self::build(device, |half, _, _| half.in_registers(), |_| Norm::of(1), |_| 1, None)
         }
 
         /// `with`, and the groups over which the first half spreads the streams of an
@@ -283,13 +288,13 @@ mod device {
         pub fn split(
             device: &Device, choose: impl Fn(Half, Norm, usize) -> Choice, norm: impl Fn(usize) -> Norm, splits: impl Fn(usize) -> usize,
         ) -> io::Result<Self> {
-            Self::build(device, choose, norm, splits, false)
+            Self::build(device, choose, norm, splits, Some(Sizes::default()))
         }
 
         fn build(
-            device: &Device, choose: impl Fn(Half, Norm, usize) -> Choice, norm: impl Fn(usize) -> Norm, splits: impl Fn(usize) -> usize, alike: bool,
+            device: &Device, choose: impl Fn(Half, Norm, usize) -> Choice, norm: impl Fn(usize) -> Norm, splits: impl Fn(usize) -> usize, sizes: Option<Sizes>,
         ) -> io::Result<Self> {
-            let classes: &[usize] = if alike { &[MOST_ROWS] } else { &[1, 2, 4, 8, 16] };
+            let classes = sizes.map_or(&[MOST_ROWS][..], Sizes::all);
             let (rank, wide) = (MIX_RANK as usize, STREAM_WIDTH as usize);
             // The output mix has another format in its second half.
             let halves = [(Half::Down, Format::Q8_0, wide, rank), (Half::Up, Format::Q6_K, rank, wide), (Half::Up, Format::Q8_0, rank, wide)];
@@ -313,7 +318,7 @@ mod device {
             };
             let (plain, adding) = (library(0)?, library(1)?);
             let both = |name| io::Result::Ok([plain.pipeline(name, SCALES.simds * 32)?, adding.pipeline(name, SCALES.simds * 32)?]);
-            Ok(Self { kernels, alike, scales: both("lwie_mix_scale")?, norms: both("lwie_mix_norm")? })
+            Ok(Self { kernels, sizes, scales: both("lwie_mix_scale")?, norms: both("lwie_mix_norm")? })
         }
 
         /// Whether `encode_down` takes the output of the block before in a pass of
@@ -356,7 +361,7 @@ mod device {
         }
 
         fn class(&self, rows: usize) -> usize {
-            if self.alike { MOST_ROWS } else { row_class(rows) }
+            self.sizes.map_or(MOST_ROWS, |sizes| sizes.of(rows))
         }
 
         /// The kernel for matrices of a shape in passes of `rows` rows.

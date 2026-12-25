@@ -265,11 +265,13 @@ cargo run --release --locked --example verify_pass -- MODEL-00001-of-00002.gguf 
 cargo run --release --locked --example verify_pass -- MODEL-00001-of-00002.gguf forms sequences.txt > forms.tsv
 cargo run --release --locked --example verify_pass -- MODEL-00001-of-00002.gguf parts sequences.txt > parts.tsv
 cargo run --release --locked --example verify_pass -- MODEL-00001-of-00002.gguf mixes sequences.txt > mixes.tsv
+cargo run --release --locked --example verify_pass -- MODEL-00001-of-00002.gguf between sequences.txt > between.tsv
 ```
 
 `rows` times 1 to 16 rows upward and then downward, first in trees and then with copies of one token, and fits a line to the medians. A tree keeps three tokens of the text. Its other rows are tokens that the model finds likely and the text does not have, so they bring the experts of refused guesses. `forms` times the ways to run a pass at five sizes, in two rounds of mirrored order. `parts` gives each part of a pass commands of its own, at nine sizes. The parts add up to more than a pass, but they show which one grows from a size to the next.
 
 `mixes` compares the usual [mixes](../dense-products.md#the-mixes) with those that norm the streams first (`before`), inside the pass, and the plain rows that these add. `usual` is there twice, to show the noise.
+`between` compares five sets of kernels: those for 1, 2, 4, 8 and 16 rows (`powers`), those that `Sizes::Between` adds for 3, 5, 6 and 12 (`between`), expert tiles of up to 16 rows (`wide tiles`), both together, and `between` with the forms for 2 rows of the dense products and the mixes in a pass of 3 (`between, third`). It takes turns between them on one loaded model, twenty turns in mirrored order, and then times the parts with each. Passes of 8 rows run the same kernels in all five, so their difference is the noise. A line that begins with `#` gives the time to compile a set and the footprint after it.
 
 The times are medians in milliseconds with the columns of the plain step. The commit runs between two passes. `commit` is the time that the host waits for it as a command of its own, and no other figure includes it. `experts` is the mean of the different experts of a block, `missing` those read from the SSD in a pass, and `n-gram reads` the reads of its fetch.
 

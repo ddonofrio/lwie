@@ -239,6 +239,7 @@ fn the_step_agrees_with_the_reference_and_survives_a_failed_read() {
     // Its bits have to be those of the default.
     arms.extend(forms.iter().map(|options| Options { sharing: Sharing::NONE, ..options.clone() }));
     arms.push(Options { joined: false, chaining: Chaining::Always, ..Options::default() });
+    arms.extend(forms.iter().map(|options| Options { wide_tiles: true, ..options.clone() }));
 
     for guesses in [Guesses::SameBlock, Guesses::Both] {
         for options in &arms {

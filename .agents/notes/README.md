@@ -124,6 +124,7 @@ Add the note and its index entry with the change. Preserve previous decisions an
 - [Build the Qwen4 expert step](2026-12-24-qwen4-expert-step.md)
 - [Share the rows of a pass among the threadgroups of the Qwen4 expert step](2026-12-25-qwen4-rows-shared.md)
 - [Check a tree of guesses in one pass of Qwen4](2026-12-24-qwen4-verify-pass.md)
+- [Compile the Qwen4 kernels for sizes between the powers of two](2026-12-24-qwen4-rows-between.md)
 - [Run one token of Qwen4 through the whole model](2026-12-24-qwen4-plain-step.md)
 - [Copy guesses for Qwen4 from the request's own text](2026-12-24-qwen4-copied-guesses.md)
 - [Build the prompt pass of Qwen4](2026-12-24-qwen4-prompt-pass.md)
