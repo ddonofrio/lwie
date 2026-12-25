@@ -28,13 +28,19 @@ The scores of that choice grow with the history, and every row of a prompt pays 
 ## Evidence
 
 - Code: [the prompt pass](../../modules/apple-m5-pro/qwen4/compute/src/prompt/mod.rs) and [how it works](../../modules/apple-m5-pro/qwen4/prompt-pass.md)
-- **Missing.** Every measurement on the Mac mini.
+- [The report](../../benchmarks/results/qwen4-prompt/README.md), measured on the Mac mini at `e14b793d`:
+  - Fidelity by the prompt route passes: 95.68% of first choices and 96.16% of the odds, against 94.51% and 95.07%.
+  - The falsifier holds. The first token at 32,000 tokens takes 23.3 s, against Splash's 12.56. At 4,000 it takes 2.69 s, and at 99,000 80.3 with every stage timed apart.
+  - The first prediction holds: the device waits for the SSD under 0.1% of the time. The second holds too: chunks of 2,048 rows beat 1,024 by 7% and are 0.9% behind 4,096.
+  - The kernels set the time, not the memory traffic of the weights: groups of one chunk read the experts four times as often and lose 0.3%.
+- **Missing.** Fidelity past 2,051 tokens, the pass beside Splash in one session, the n-gram reads alone, and priming in a cold store.
 
 ## History
 
 - 2026-12-24 · Opened before the first run.
 - 2026-12-25 · The pass agrees with the scalar reference and with plain steps on a small made model, in an emulation of the device on Linux. The faster scores of QWEN4-64 are in.
+- 2026-12-25 · First run on the Mac mini. Fidelity passes, and the time is about twice Splash's.
 
 ## Next step
 
-Run the device tests and the fidelity gate on the Mac mini, and then time the arms there.
+Collect the faster kernels of issues 169 to 173 and 175 behind [their switches](../../modules/apple-m5-pro/qwen4/prompt-pass.md#forms-and-their-times), and time the whole prompt with all of them.
