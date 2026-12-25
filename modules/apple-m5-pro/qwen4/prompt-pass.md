@@ -44,7 +44,7 @@ A tile over the whole history has four rows, and the matrix units read the store
 | Reads | The absent experts of the next blocks, in one of three rooms |
 | Caller | Encodes the commands, and waits only for the other two |
 
-A room or a set is filled again once the commands that read it have ended. A group with fewer than `Options::ahead_from` rows waits for its routes and reads only the experts that it uses. A larger one uses nearly all of them, so the reads run ahead of the routes.
+A room or a set is filled again once the commands that read it have ended. A group with fewer than `Options::ahead_from` rows waits for its routes and reads only the experts that it uses. A larger one uses nearly all of them, so the reads run ahead of the routes. After its first two blocks a smaller group decides again (`Options::probe`): if they lacked so many experts that waiting would take longer, it reads all the absent experts of the later blocks ahead ([QWEN4-83](../../../.agents/investigations/qwen4-83.md)). The bits are the same either way.
 
 A pass that reads up to `Few::tokens` tokens takes rooms of 8 experts and not 32, so its experts run after fewer arrivals and less memory leaves the store. Two SIMD groups also share the inputs of the first product of a mix, because its few tiles leave GPU cores idle. The limit counts the tokens that the pass reads, not those of the conversation. The shared product adds in another order, so a row can have other bits than in a longer pass ([QWEN4-82](../../../.agents/investigations/qwen4-82.md)).
 

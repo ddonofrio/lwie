@@ -61,6 +61,8 @@ pub struct Options {
     /// Groups of fewer rows wait for their routes and read only the experts that
     /// they use. Larger ones read every absent expert ahead.
     pub ahead_from: usize,
+    /// Whether smaller ones may read ahead too, by the experts that their first blocks lacked.
+    pub probe: Probe,
     /// Takes the working memory from the expert store, and gives it back.
     pub borrow: bool,
     /// Tokens at the end of the prompt whose captured rows `Prompt::window` has.
@@ -102,9 +104,39 @@ impl Few {
     pub const NONE: Self = Self { tokens: 0, room: ROOM, parts: 1 };
 }
 
+/// How a group of fewer rows than `Options::ahead_from` finds out whether to read the
+/// absent experts of its later blocks ahead. The times are nanoseconds on the M5 Pro,
+/// fitted to those of QWEN4-82, and the pairs have a constant and a part for each row.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Probe {
+    /// Blocks that wait for their routes first. 0 leaves all of them to their routes.
+    pub blocks: usize,
+    /// What the device takes for a block.
+    pub block: [usize; 2],
+    /// An expert read while its block waits, and the work that hides a part of that.
+    pub waited: usize,
+    pub beside: [usize; 2],
+    /// An expert read ahead.
+    pub ahead: usize,
+}
+
+impl Probe {
+    pub const BEST: Self = Self { blocks: 2, block: [1_500_000, 9_000], waited: 285_000, beside: [400_000, 2_200], ahead: 270_000 };
+    pub const NONE: Self = Self { blocks: 0, ..Self::BEST };
+
+    /// Whether the `left` blocks of a group of `rows` rows end sooner if their `absent`
+    /// experts are read ahead. The blocks before used `lacked` absent experts.
+    pub fn reads_ahead(&self, rows: usize, left: usize, absent: usize, lacked: usize) -> bool {
+        let time = |[constant, row]: [usize; 2]| constant + row * rows;
+        let device = left * time(self.block);
+        let waits = left * (lacked * self.waited / self.blocks).saturating_sub(time(self.beside));
+        device + waits > device.max(absent * self.ahead)
+    }
+}
+
 impl Default for Options {
     fn default() -> Self {
-        Self { width: 2048, group: 4, products: product::Selection::ByMatrix, experts: ExpertForm::COPIED, rooms: 3, room: ROOM, ahead_from: 512, borrow: true, window: 2048, prime: 0, hand_over: true, apart: false, forms: Forms::BEST, checks: false, mixes: product::Staged::BEST, few: Few::BEST }
+        Self { width: 2048, group: 4, products: product::Selection::ByMatrix, experts: ExpertForm::COPIED, rooms: 3, room: ROOM, ahead_from: 512, probe: Probe::BEST, borrow: true, window: 2048, prime: 0, hand_over: true, apart: false, forms: Forms::BEST, checks: false, mixes: product::Staged::BEST, few: Few::BEST }
     }
 }
 

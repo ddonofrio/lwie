@@ -8,7 +8,7 @@ use lwie_qwen4_metal::metal::footprint;
 use lwie_qwen4_metal::ngram::store::ROW_BYTES;
 use lwie_qwen4_metal::prompt::product::{Form, Held, Selection, Staged};
 use lwie_qwen4_metal::prompt::state::distance;
-use lwie_qwen4_metal::prompt::{Few, Forms, Options};
+use lwie_qwen4_metal::prompt::{Few, Forms, Options, Probe};
 use lwie_qwen4_metal::qwen4::{LAYERS, WIDTH};
 use lwie_qwen4_metal::reference::DRAFT_BLOCKS;
 use std::error::Error;
@@ -28,6 +28,7 @@ fn arms() -> Vec<(String, Options)> {
     let best = Options::default();
     let parts = |parts| Few { tokens: usize::MAX, parts, ..Few::NONE };
     let room = |room| Few { tokens: usize::MAX, room, ..Few::NONE };
+    let probe = |blocks| Probe { blocks, ..Probe::NONE };
     let named = [
         ("best", best),
         ("again", best),
@@ -55,10 +56,15 @@ fn arms() -> Vec<(String, Options)> {
         // What prompts of few tokens take, for none and for all.
         ("few-0", Options { few: Few::NONE, ..best }),
         ("few-all", Options { few: Few { tokens: usize::MAX, ..Few::BEST }, ..best }),
-        ("few-all-routes", Options { few: Few { tokens: usize::MAX, ..Few::BEST }, ahead_from: usize::MAX, ..best }),
+        ("few-all-routes", Options { few: Few { tokens: usize::MAX, ..Few::BEST }, ahead_from: usize::MAX, probe: Probe::NONE, ..best }),
         // The experts of the last tokens stay in the store.
         ("prime-64", Options { prime: 64, ..best }),
-        ("by-routes", Options { ahead_from: usize::MAX, ..best }),
+        // A pass that waits for the routes of its first blocks, and then decides.
+        ("probe-0", Options { probe: probe(0), ..best }),
+        ("probe-0-few-0", Options { probe: probe(0), few: Few::NONE, ..best }),
+        ("probe-1", Options { probe: probe(1), ..best }),
+        ("probe-4", Options { probe: probe(4), ..best }),
+        ("by-routes", Options { ahead_from: usize::MAX, probe: Probe::NONE, ..best }),
         ("ahead", Options { ahead_from: 0, ..best }),
         // Its memory comes on top of the plan. Only for prompts of one short chunk.
         ("no-borrow", Options { borrow: false, ..best }),
@@ -183,7 +189,7 @@ pub fn run(engine: &mut Engine, texts: &[Vec<u32>], arguments: &[String]) -> Res
                 if options.checks {
                     println!("# {} of {} rows have other experts than sums in f64", read.strays, read.checked);
                 }
-                println!("# before {:.1} ms, memory {:.1} ms, after {:.1} ms", ms(read.before), ms(read.made), ms(read.after));
+                println!("# before {:.1} ms, memory {:.1} ms, after {:.1} ms, {} blocks read ahead", ms(read.before), ms(read.made), ms(read.after), read.ahead);
                 for (stage, time, commands) in &read.stages {
                     println!("# {stage}\t{:.1} ms\t{commands} commands", ms(*time));
                 }
