@@ -167,7 +167,7 @@ mod device {
             } = self;
             let result = match &mut self.draft {
                 Some(draft) => {
-                    let guesser = DFlash::new(draft);
+                    let guesser = DFlash::new(draft, sampling.temperature);
                     generate(
                         engine,
                         conversation,

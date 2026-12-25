@@ -47,11 +47,13 @@ struct Arm {
     filling: bool,
     /// The draft guesses from a leading range of the head and a list.
     listing: bool,
+    /// It guesses from Splash's ranges. Without either, the temperature decides.
+    ranging: bool,
 }
 
 impl Arm {
     fn read(name: &str) -> Outcome<Self> {
-        let plain = name.trim_end_matches(['a', 'e', 'f', 'l', 'p', 'r', 's', 'w', 'z']);
+        let plain = name.trim_end_matches(['a', 'e', 'f', 'k', 'l', 'p', 'r', 's', 'w', 'z']);
         let has = |mark| name[plain.len()..].contains(mark);
         let (drawn, lookup) = plain.split_once('+').map_or((plain, None), |(drawn, lookup)| (drawn, Some(lookup)));
         let (cut, children) = drawn.split_once('x').ok_or_else(|| format!("{name} is no arm such as 0.95x4+3"))?;
@@ -59,13 +61,16 @@ impl Arm {
         let arm = Self {
             name: name.into(), cut: cut.parse()?, children: children.parse()?, rows: rows.map_or(Ok(ROWS), str::parse)?,
             lookup: lookup.map(str::parse).transpose()?, always: has('a'), repeatable: has('r'), unplaced: has('z'),
-            sharp: has('s'), wide: has('w'), profiled: has('p'), early: has('e'), filling: has('f'), listing: has('l'),
+            sharp: has('s'), wide: has('w'), profiled: has('p'), early: has('e'), filling: has('f'), listing: has('l'), ranging: has('k'),
         };
         if !(arm.cut > 0.0 && arm.cut <= 1.0) || arm.children == 0 || !(1..=ROWS).contains(&arm.rows) {
             return Err(format!("{name} needs a cut above 0 and up to 1, a child, and 1 to {ROWS} rows").into());
         }
         if arm.lookup.is_some_and(|length| !(SHORTEST..=LONGEST).contains(&length)) {
             return Err(format!("{name} needs a match of {SHORTEST} to {LONGEST} tokens").into());
+        }
+        if arm.listing && arm.ranging {
+            return Err(format!("{name}: a draft guesses from a list or from the ranges").into());
         }
         if arm.early && arm.profiled {
             return Err(format!("{name}: commands before their turn have no profile").into());
@@ -303,7 +308,7 @@ pub fn main() -> Outcome<()> {
                 let before = engine.counters();
                 let joules = energy()?;
                 let done = match &mut draft {
-                    Some(draft) => reply(&device, &mut engine, guesser(draft, arm), prompt, arm, &setting, seed)?,
+                    Some(draft) => reply(&device, &mut engine, guesser(draft, arm, setting.sampler.temperature), prompt, arm, &setting, seed)?,
                     None => reply(&device, &mut engine, Nothing, prompt, arm, &setting, seed)?,
                 };
                 eprintln!("The process took {:.3} J for the reply", energy()? - joules);
@@ -329,7 +334,7 @@ pub fn main() -> Outcome<()> {
         // They bring experts of this text into memory, so they come after every reply.
         for (visit, arm, cycles) in profiles {
             let replayed = match &mut draft {
-                Some(draft) => profile::replay(&device, &mut engine, guesser(draft, arm), prompt, &cycles, measured.clone(), arm.wide)?,
+                Some(draft) => profile::replay(&device, &mut engine, guesser(draft, arm, setting.sampler.temperature), prompt, &cycles, measured.clone(), arm.wide)?,
                 None => profile::replay(&device, &mut engine, Nothing, prompt, &cycles, measured.clone(), arm.wide)?,
             };
             println!("{}", json!({ "prompt": index, "visit": visit, "arm": arm.name, "replays": replayed }));
@@ -391,8 +396,12 @@ fn plan(parts: Parts, reserve: Option<u64>, slots: Option<u64>) -> Outcome<Plan>
     Ok(found)
 }
 
-fn guesser<'a>(draft: &'a mut Draft, arm: &Arm) -> DFlash<'a> {
-    if arm.listing { DFlash::with_list(draft) } else { DFlash::new(draft) }
+fn guesser<'a>(draft: &'a mut Draft, arm: &Arm, temperature: f64) -> DFlash<'a> {
+    match (arm.listing, arm.ranging) {
+        (true, _) => DFlash::with_list(draft),
+        (_, true) => DFlash::with_ranges(draft),
+        _ => DFlash::new(draft, temperature),
+    }
 }
 
 fn reply(

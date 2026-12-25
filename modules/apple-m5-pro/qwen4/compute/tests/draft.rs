@@ -163,7 +163,7 @@ fn guesses_stay_in_the_vocabulary_of_the_last_tokens() {
     assert_eq!(Vocabulary::of(&after(other, 1)), Vocabulary::Whole);
     assert_eq!(Vocabulary::of(&[]), Vocabulary::Narrow);
     let all = [Vocabulary::Listed, Vocabulary::Narrow, Vocabulary::Middle, Vocabulary::Whole];
-    assert_eq!(all.map(Vocabulary::rows), [16_704, 96_064, 148_608, 248_320]);
+    assert_eq!(all.map(Vocabulary::rows), [33_088, 96_064, 148_608, 248_320]);
 }
 
 /// The listed tokens, which have to agree with the rows.
@@ -178,20 +178,20 @@ fn listed(list: &List) -> Vec<u32> {
 #[test]
 fn a_list_holds_what_the_range_lacks_once() {
     let mut list = List::default();
-    list.start(&[5, 16_383, 16_384, 20_000, 20_000, 248_000, 248_319]);
-    assert_eq!(listed(&list), [16_384, 20_000]);
+    list.start(&[5, 32_767, 32_768, 40_000, 40_000, 248_000, 248_319]);
+    assert_eq!(listed(&list), [32_768, 40_000]);
     assert_eq!(list.changes(), [0, 1]);
-    list.offer([20_000, 30_000, 7]);
-    assert_eq!((listed(&list), list.changes()), (vec![16_384, 20_000, 30_000], vec![2]));
+    list.offer([40_000, 50_000, 7]);
+    assert_eq!((listed(&list), list.changes()), (vec![32_768, 40_000, 50_000], vec![2]));
     // Another text leaves nothing behind.
-    list.start(&[40_000]);
-    assert_eq!((listed(&list), list.changes()), (vec![40_000], vec![0]));
-    assert!(!list.contains(20_000) && !list.contains(5));
+    list.start(&[60_000]);
+    assert_eq!((listed(&list), list.changes()), (vec![60_000], vec![0]));
+    assert!(!list.contains(40_000) && !list.contains(5));
 }
 
 #[test]
 fn a_full_list_drops_the_tokens_seen_longest_ago() {
-    let first = 20_000;
+    let first = 40_000;
     let mut list = List::default();
     list.start(&[]);
     for token in first..first + LISTED as u32 {
@@ -246,11 +246,11 @@ fn a_span_has_room_for_one_more_cycle() {
     list.start(&[]);
     let span = list.span();
     assert_eq!(span, Span { range: Vocabulary::Listed, tiles: 16 });
-    list.offer(20_000..20_328);
+    list.offer(40_000..40_328);
     assert!(list.fits(span));
-    list.offer(30_000..30_300);
+    list.offer(50_000..50_300);
     assert!(!list.fits(span) && list.fits(list.span()));
-    list.offer(30_000..36_000);
+    list.offer(50_000..56_000);
     assert_eq!(list.span().tiles * 32, LISTED);
     assert!(list.fits(list.span()));
 }
