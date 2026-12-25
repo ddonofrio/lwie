@@ -61,7 +61,7 @@ mod device {
     use super::{PARENTS, TOKENS};
     use lwie_qwen4_metal::check::difference;
     use lwie_qwen4_metal::dense_product::Sizes;
-    use lwie_qwen4_metal::engine::{Ahead, Encoded, Engine, Form, Rounded, Session, Settings, Stepped};
+    use lwie_qwen4_metal::engine::{Ahead, Encoded, Engine, Form, Grids, Rounded, Session, Settings, Stepped};
     use lwie_qwen4_metal::expert_step::{Mechanism, Options};
     use lwie_qwen4_metal::handoff::POLLS;
     use lwie_qwen4_metal::qwen4::Mixer;
@@ -258,6 +258,7 @@ mod device {
         let every: Vec<_> = (1..=16).collect();
         chains(&mut bench, &whole, &text, &every);
         an_early_route_keeps_the_bits(&mut bench, &small, &text);
+        grids_keep_the_bits(&mut bench, &text);
         a_block_without_a_part_is_noticed(&bench.device, &small, &whole, &text);
         let between = Settings { sizes: Sizes::BetweenAndThird, ..apart(Options { wide_tiles: true, ..Options::default() }) };
         let default = std::mem::replace(&mut bench.engine, engine(&bench.device, &small, between));
@@ -412,6 +413,17 @@ mod device {
             lost.engine.form = early;
             let mut session = lost.engine.session().unwrap();
             assert!(lost.engine.verify(&mut session, &text[..4], &chain(4)).unwrap().repeated, "a route that never looks has not lost the pass");
+        }
+    }
+
+    /// Another order of the products and other threadgroups change no sum.
+    fn grids_keep_the_bits(bench: &mut Bench, text: &[u32]) {
+        for rows in [1, 2, 4, 8, 16] {
+            let usual = read_in_chains(bench, text, rows);
+            println!("Chains of {rows} with other grids");
+            bench.engine.form = Form { grids: Grids { small_first: true, parted_add: true }, ..Form::default() };
+            assert!(read_in_chains(bench, text, rows) == usual, "another grid changes a bit at {rows} rows");
+            bench.engine.form = Form::default();
         }
     }
 

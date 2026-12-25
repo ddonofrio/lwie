@@ -94,10 +94,16 @@ using namespace metal;
 #error "Only the matrix units read rows from memory, in BF16"
 #endif
 
-#if SLIM && !(DIRECT && SPREAD && !BLOCKS && DECODE >= 8 && FORMAT >= 2)
+// The mixes have short code of their own over arranged codes (stream_mix.metal).
+#if defined(MIX_DOWN) || defined(MIX_UP)
+#define SLIM_MIX SLIM
+#else
+#define SLIM_MIX 0
+#endif
+#if SLIM && !((DIRECT || SLIM_MIX) && SPREAD && !BLOCKS && DECODE >= 8 && FORMAT >= 2)
 #error "Short code reads stored rows and arranged codes"
 #endif
-#if SHORT && (!(DIRECT || DECODE == 6 || DECODE == 7) || ROWS > 8)
+#if SHORT && (!(DIRECT || SLIM_MIX || DECODE == 6 || DECODE == 7) || ROWS > 8)
 #error "Tiles of 8 rows read up to 8 rows from memory"
 #endif
 #if ((BLOCKS || DECODE) && (!TILES || FORMAT < 2)) || ((BLOCKS || (DECODE && DECODE != 8)) && !MATRIX)
@@ -565,6 +571,7 @@ using Operand = remove_addrspace_t<T>;
 constant constexpr auto MATMUL =
     matmul2d_descriptor(TILE_ROWS, 32, STEP, false, true, false, matmul2d_descriptor::mode::multiply_accumulate);
 
+#if !SLIM_MIX
 kernel void lwie_dense(device const uchar *matrix [[buffer(0)]],
                        device const Value *input [[buffer(1)]],
                        device float *output [[buffer(2)]],
@@ -591,7 +598,7 @@ kernel void lwie_dense(device const uchar *matrix [[buffer(0)]],
 #pragma unroll
     for (uint e = 0; e < HELD; ++e) sums[ushort(e)] = 0.0f;
 
-#if SLIM
+#if SLIM && DIRECT
     // Every column of a lane is in one tile.
     constexpr uint HEADERS = 32 * 4 * (CODES + EXTRA);
     device const uchar *tile = matrix + (group * OUTPUTS + first) * (shape.inputs / 256) * BLOCK;
@@ -694,6 +701,7 @@ kernel void lwie_dense(device const uchar *matrix [[buffer(0)]],
     fold(partial, output, weights, shape, group, simd * 32 + lane);
 #endif
 }
+#endif
 
 #else
 // The units multiply the codes, which int8 holds as they are. A scale and a minimum

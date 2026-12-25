@@ -1459,7 +1459,7 @@ impl Pass<'_> {
         command.barrier();
         stage.gate(command, tensors, &state, &chunk.streams, rows);
         command.barrier();
-        stage.add(command, tensors, &state, &chunk.streams, rows);
+        stage.add(command, tensors, &state, &chunk.streams, rows, false);
         command.barrier();
         let mut keep = |to: [&View; 2], rows: usize| {
             // A thread for each four channels, and one for each four factors.

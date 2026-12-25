@@ -57,7 +57,7 @@ mod device {
     use super::{DOWN, UP};
     use lwie_qwen4_metal::check::Report;
     use lwie_qwen4_metal::decode::{to_bf16, Format};
-    use lwie_qwen4_metal::dense_product::{arrange::arrange, Choice, Rows, Shape, Sizes};
+    use lwie_qwen4_metal::dense_product::{arrange::arrange, Choice, Decode, Rows, Shape, Sizes};
     use lwie_qwen4_metal::metal::{Device, HARDWARE};
     use lwie_qwen4_metal::stream_mix::{Half, MixWeights, Norm, Scratch, StreamMixes};
 
@@ -270,6 +270,11 @@ mod device {
         for norm in NORMS {
             let report = run(&StreamMixes::with(&device, units, |_| norm).unwrap(), true, &device, &[1, 3, 8, 11, 16], true);
             assert!(report.passed(), "{norm:?}\n{report}");
+            let slim = |decode| move |half: Half, norm, rows: usize| Choice { decode, ..half.slim(norm, rows.max(4)) };
+            for decode in [Decode::Mantissa, Decode::Subnormal] {
+                let report = run(&StreamMixes::with(&device, slim(decode), |_| norm).unwrap(), true, &device, &[1, 3, 8, 11, 16], true);
+                assert!(report.passed(), "{norm:?} in short code, {decode:?}\n{report}");
+            }
         }
     }
 }
