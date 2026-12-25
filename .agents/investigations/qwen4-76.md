@@ -137,6 +137,21 @@
 - Fast math gains 0.4 to 0.6 ms a chunk, all in the inputs, about 1 ms of a prompt of 4,096 tokens. It changes the bits, so the fidelity runs of `844d5ca7` do not cover it. It waits for a fidelity run of its own
 - `every_form_of_the_kernels_gives_the_same_rows` passes with the new limits: the token in the middle is 2.5e-2 off and the worst one 0.10
 
+**Fidelity after long prompts**, Mac mini, `844d5ca7` over main at `98f3030d` with PR 181 and the attention of issue #177. A prompt, then 1,024 tokens in passes of 8 rows, four texts, first choices / odds against Splash:
+
+| Prompt | Without | With `state_rounded` | Mark |
+| --- | ---: | ---: | ---: |
+| 8,000 tokens, the reply | 95.53 / 96.07% | 96.12 / 96.11% | 95.25 / 95.36% |
+| 32,000 tokens, the reply | 94.17 / 94.01% | 94.34 / 94.10% | 94.03 / 93.93% |
+| 8,000 tokens, rows of the prompt pass | 96.12 / 96.13% | 95.95 / 96.13% | 95.25 / 95.36% |
+| 32,000 tokens, rows of the prompt pass | 93.75 / 93.88% | 93.65 / 93.93% | 94.03 / 93.93% |
+
+- The replies pass at both lengths. Paired, over 8,192 positions, first choices move by +0.38 points (-0.04 to +0.79) and the odds by +0.06 (-0.11 to +0.23), so no loss was found
+- At 32,000 tokens the first choices of the prompt pass are just under the mark with and without the form
+- The maintainer decides whether it becomes the default, because it changes numerical behavior
+
+At `2c7115c4` the 13 library tests of the prompt and the 8 of `tests/prompt.rs` pass on the Mac mini, `the_ends_of_the_chunks_change_no_bit` among them.
+
 ## History
 
 - 2026-12-25 · Opened before the first run, with the kernels proved in the emulation.
@@ -145,7 +160,8 @@
 - 2026-12-25 · Timed Splash's kernels beside ours, and wrote `state_rounded`, off, checked in the emulation.
 - 2026-12-25 · `state_rounded` won on the Mac mini and passed the usual gate. It is off until it passes after long prompts and copies of the state work with it.
 - 2026-12-25 · Timed the arms of the scan. None that keeps the bits wins, and the cause of the gap to Splash stays open.
+- 2026-12-25 · `state_rounded` passed after prompts of 8,000 and 32,000 tokens. Asked the maintainer whether it becomes the default.
 
 ## Next step
 
-Score `state_rounded` after prompts of 8,000 and 32,000 tokens, and ask the maintainer to approve it as the default if it passes. Look for the 4.3 ms of the scan behind Splash, and score fast math in the inputs with the next fidelity run.
+Turn `state_rounded` on if the maintainer approves it. Look for the 4.3 ms of the scan behind Splash, and score fast math in the inputs with the next fidelity run.
