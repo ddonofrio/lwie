@@ -284,7 +284,7 @@ mod device {
         assert!(mixers.rows == none.rows && all.rows == none.rows, "a plain row changes the result");
     }
 
-    /// 12 dispatches for a recurrent block, 15 for one with attention, and 12 around them.
+    /// 12 dispatches for a recurrent block, 15 for one with attention, and 16 around them.
     /// One or two of a block's are empty, because the route chooses the form of its passes.
     fn a_step_has_few_dispatches(engine: &mut Engine) {
         engine.form = form();
@@ -292,7 +292,7 @@ mod device {
         let stepped = engine.step(&mut session, TEXT[0]).unwrap();
         if engine.experts().mechanism() == Mechanism::Spin {
             assert_eq!(stepped.times.len(), 2);
-            assert_eq!(stepped.times.iter().map(|times| times.dispatches).sum::<usize>(), 3 * 12 + 15 + 12);
+            assert_eq!(stepped.times.iter().map(|times| times.dispatches).sum::<usize>(), 3 * 12 + 15 + 16);
         }
     }
 
@@ -316,7 +316,7 @@ mod device {
         let whole = Replay::WHOLE;
         let played = |order| Replay { played: Played { order, ..whole.played }, ..whole };
         let passes = 3 * BLOCKS;
-        let rest = 3 * 12 + 19 + 12 - 3 * BLOCKS;
+        let rest = 3 * 12 + 15 + 16 - 3 * BLOCKS;
         for (position, &token) in TEXT.iter().enumerate() {
             let stepped = engine.step(&mut session, token).unwrap();
             assert!(engine.hidden() == hidden[position * WIDTH..][..WIDTH], "position {position} differs after a replay");

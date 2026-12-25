@@ -51,7 +51,7 @@ pub fn best_of(scores: &[f32], admitted: Option<&[u32]>, keep: usize) -> Vec<Can
 }
 
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-pub use {device::Selection, head::{Head, Scored, MOST_SKIPPING}};
+pub use {device::Selection, head::{Head, Scored, MOST_SKIPPING, MOST_SOUGHT}};
 
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 mod device {

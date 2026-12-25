@@ -1,6 +1,6 @@
 # QWEN4-17 · Select the top 20 exactly without scoring the whole Q6_K head
 
-**Status.** Open · **Stage.** Prototype · **Scope.** Qwen4-35B-A3B, `output.weight` in Q6_K, top_k 20 · **Opened.** 2026-12-24
+**Status.** Confirmed · **Stage.** Device test · **Scope.** Qwen4-35B-A3B, `output.weight` in Q6_K, top_k 20 · **Opened.** 2026-12-24
 
 ## Reason
 
@@ -30,11 +30,11 @@
 - Raw output of the program: `.build/issue-51/out` in the checkout of the Mac mini, not in the repository
 - Tests of the kernels: [the two parts and the selection](../../modules/apple-m5-pro/qwen4/compute/tests/head_parts.rs)
 - Raw output of the timing on the Mac mini: `~/lwie-token-selection-results`
-- **Missing.** The fidelity with one copy, and its footprint after the repair.
+- Fidelity, footprint and the times of the head alone: [the table](../../modules/apple-m5-pro/qwen4/head.md#skipping-tokens)
 
 ## The trial on the device
 
-[Issue #97](https://github.com/ddonofrio/lwie/issues/97) timed the bound of the four high bits with the 20 best estimates as seeds. [The table](../../modules/apple-m5-pro/qwen4/head.md#skipping-tokens) has the times. The head with skipping is 0.31 to 0.35 ms shorter at one and two rows and 0.1 ms at 4 and 8, and 0.02 to 0.05 ms longer at 16. In every timed pass the selection had the bits that the same formula gives without skipping. By the mix of pass sizes that the loop runs, that is 0.19 ms a cycle, about 0.9%.
+[Issue #97](https://github.com/ddonofrio/lwie/issues/97) timed the bound of the four high bits with the 20 best estimates as seeds. In that first trial, with a second copy of the head, skipping was 0.31 to 0.35 ms shorter at one and two rows and 0.1 ms at 4 and 8, and 0.02 to 0.05 ms longer at 16. In every timed pass the selection had the bits that the same formula gives without skipping. By the mix of pass sizes that the loop runs, that was 0.19 ms a cycle, about 0.9%.
 
 A second copy of the head beside the whole one takes about 190 expert slots, which costs more than that. **Decision.** The head has one copy in two parts, the engine skips tokens up to 8 rows, and the draft reads the parts too. The condition was that the smaller passes gain more than the draft and the passes of 16 rows lose.
 
@@ -46,9 +46,8 @@ Whole passes confirm it: 0.41 ms less at one row, 0.33 at 4 and 0.28 at 8, again
 - 2026-12-24 · Counted on the real head at `d9fe5ed`. The falsifier did not occur: four high bits, alone or in a chain, read less than the whole head at every pass size. The prediction held for scales and norms. It failed for two high bits, which keep nearly every row, and 32 directions reduced the rows only from three bits on.
 - 2026-12-25 · Timed on the Mac mini with a second copy of the head, then written with one.
 - 2026-12-25 · Timed with one copy in whole passes and in the draft's run. It wins from 1 to 8 rows.
+- 2026-12-25 · The fidelity gate passes at 1 and 8 rows, the footprint is back, and no other kernel is faster at 16 rows. Passes that select more than 240 tokens in all score the whole head.
 
 ## Next step
-
-On the Mac mini, run `skip_time` over the recorded rows, which tries other kernels for each size and could remove the loss at 9 to 16 rows. Then read the footprint of the engine and run the fidelity check.
 
 A tighter bound is the only way to a larger gain, because ideal seeds save less than one point more in the long texts. Not tried: a separate three-bit copy of the head whose codes are chosen to make the remainder small. Its codes alone would take 191 MB beside the head, so its gain has to be weighed against that memory.

@@ -48,6 +48,10 @@ pub const SOURCE: &str = include_str!("skip.metal");
 /// and a product with the whole head is then faster.
 pub const MOST_SKIPPING: usize = 8;
 
+/// The most tokens that such a pass selects over all its rows, for the same reason. 160
+/// won on the Mac mini and 256 did not, and the limit lies between them.
+pub const MOST_SOUGHT: usize = 240;
+
 const WORD: usize = size_of::<u32>();
 /// SIMD groups in a threadgroup of the kernel for the tokens that stay.
 const SIMDS: usize = 4;
@@ -99,7 +103,8 @@ pub struct Head {
     block_norms: View,
     exact: Kernels,
     rounded: Option<Kernels>,
-    most_skipping: usize,
+    /// Whether the size of a pass chooses its formula.
+    by_size: bool,
     selection: Selection,
     scores: View,
     row_norms: View,
@@ -131,7 +136,7 @@ impl Head {
             block_norms: device.buffer_of(&norms.blocks)?.whole(),
             exact: Kernels::new(device, shape, sizes, false)?,
             rounded: rounded.map(|sizes| Kernels::new(device, shape, Some(sizes), true)).transpose()?,
-            most_skipping: if sizes.is_some() { MOST_SKIPPING } else { MOST_ROWS },
+            by_size: sizes.is_some(),
             selection: Selection::new(device, shape.outputs, rows)?,
             scores: device.buffer(rows * shape.outputs * WORD)?.whole(),
             row_norms: device.buffer(rows * NORMS * WORD)?.whole(),
@@ -151,7 +156,7 @@ impl Head {
         &self, command: &mut Command, hidden: Rows<'_>, rounded: bool, admitted: Option<&View>, keep: usize, best: &View, rows: usize,
         scored: Scored,
     ) {
-        if rows > self.most_skipping {
+        if self.by_size && (rows > MOST_SKIPPING || rows * keep > MOST_SOUGHT) {
             self.encode_scores(command, hidden, rounded, rows);
             command.barrier();
             return self.selection.encode(command, self.stored(), admitted, keep, best, rows);

@@ -122,7 +122,7 @@ Four bits in one stage read 0.6 to 0.8 points more than the best route at 8 and 
 
 [`Head`](compute/src/output/head.rs) turns the final rows of a pass into the best tokens of each. Journal entry [QWEN4-38](../../../.agents/investigations/qwen4-38.md), [issue #86](https://github.com/ddonofrio/lwie/issues/86).
 
-1. **Scores.** Up to 8 rows, estimates of all tokens and exact scores of [those that can be among the best](#skipping-tokens). With more rows, one [dense product](dense-products.md) with the whole head.
+1. **Scores.** Up to 8 rows and 240 selected tokens in all, estimates of all tokens and exact scores of [those that can be among the best](#skipping-tokens). Beyond that, one [dense product](dense-products.md) with the whole head.
 2. **Selection on the GPU.** [Two kernels](compute/src/output/select.metal) give the best `keep` tokens of each row with their scores, up to 128, with an optional mask of admitted tokens. The order is the one [above](#what-an-exact-selection-has-to-keep). The selection adds no error: it equals a full sort of the same scores.
 3. **Sampler on the CPU.** [`Settings::odds`](compute/src/output/sampler.rs) applies temperature, min_p, top_k and top_p, and `draw` takes a token with a uniform number. `Uniforms` gives that number from the seed, the position and the number of the draw, so a request repeats, and the draw of a row does not depend on the pass that computed it. The odds are those of Splash. Its random numbers and the order of its draw differ, so the same seed gives another text there.
 
@@ -137,20 +137,25 @@ The four high bits of each code with its scales are 70% of the head. A product w
 | Reader | What it reads |
 | --- | --- |
 | Passes of up to 8 rows | The high bits, and the low bits of the tokens that stay |
-| Passes of 9 to 16 rows, and `encode_scores` | Both parts in one product, with the bits that the arranged matrix gives |
+| Passes with more rows or tokens, and `encode_scores` | Both parts in one product, with the bits that the arranged matrix gives |
 | [The draft](draft.md) | Both parts. `Tuning::low_bits` leaves out the low ones, which makes its scores estimates. Without them the run takes 1.44 ms and not 1.55, but guesses change, and what that costs in kept tokens is not counted. So it stays on |
 
 `Engine::scores` needs `Form::scored` at `Scored::All`, which gives every token its exact score by the same formula and is slow.
 
-Milliseconds that the head adds behind 90 other products of a pass, at d545e843 with a second copy of the head, medians of 64 passes over recorded texts, two runs:
+Milliseconds that the head and its selection add behind 90 other products of a pass, on the Mac mini at f451b2c4, medians of 64 passes over recorded texts. "Whole head" is the arranged one in a copy of its own:
 
-| Rows | Whole head | Skipping |
-| ---: | ---: | ---: |
-| 1 | 1.43 | 1.08 |
-| 2 | 1.45 | 1.14 |
-| 4 | 1.73 | 1.63 · 1.64 |
-| 8 | 1.86 | 1.74 · 1.75 |
-| 16 | 2.12 | 2.14 · 2.17 |
+| Rows | Whole head | Two parts, skipping | Change | Reading the high bits alone |
+| ---: | ---: | ---: | ---: | ---: |
+| 1 | 1.43 | 1.08 | -0.35 | 0.97 |
+| 2 | 1.45 | 1.11 | -0.34 | 0.97 |
+| 4 | 1.47 | 1.17 | -0.30 | 0.97 |
+| 8 | 1.51 | 1.28 | -0.24 | 0.97 |
+| 16 | 1.60 | 1.63, without skipping | +0.04 | |
+
+- **Same selection.** On 256 passes at each size it had every bit of the one without skipping.
+- **Text matters.** At 8 rows one of the two prose records gains only 0.11 ms, because more tokens stay.
+- **The kernels stay.** No other one was faster at 16 rows. The best product over both parts takes 1.55 ms there and the selection about 0.09, which is what the head takes now. At 1 to 8 rows the estimate takes 0.98 to 1.03 ms, against 0.97 for reading its bytes.
+- **Many tokens cost more.** With the best 128 in place of 20, skipping gains 0.10 ms at one row and loses 0.02 at 2, 0.28 at 4 and 0.81 at 8. So a pass skips only while its rows times its tokens stay within 240, for example 30 tokens at 8 rows. That limit is interpolated between the two sizes, not timed.
 
 **Whole passes with one copy.** Milliseconds from the call to the result in the order of trees, medians on the Mac mini on 2026-12-25, fb58b260 against its base 6b7d04f6 with the arranged head. Each is the mean of a sweep up and one down:
 
@@ -175,7 +180,15 @@ Milliseconds that the head adds behind 90 other products of a pass, at d545e843 
 
 The runs went base, new, new, base. The first run of the base was slower as the machine warmed up, so the table takes the second, which gives the smaller gain. The draft's run takes 0.02 to 0.04 ms longer with two parts. In the replay of the loop over recorded texts ([issue #121](https://github.com/ddonofrio/lwie/issues/121)) these times give 1.7% to 1.8% less time a token. That is modeled, not a measured rate.
 
-Splitting the head takes 150 MB for a moment while the engine loads. In that run they stayed in the footprint, 18.88 against 18.73 GB, by all signs because the allocator of the process kept them. They are in a Metal buffer now, which goes back at once. The footprint has not been measured again.
+Splitting the head takes 150 MB for a moment while the engine loads, in a Metal buffer that goes back at once. When it was memory of the process, the allocator kept it, and the engine ended with 18.88 GB against 18.73. With the buffer it ends with 18.68 GB, with 9,349 expert slots.
+
+**Fidelity.** On the Mac mini at f451b2c4, over 4,096 positions, with the scores of the two parts. Both sizes pass [the gate](../../../benchmarks/qwen4-fidelity.md):
+
+| Rows of a pass | Same first choice | Overlap of the odds |
+| ---: | ---: | ---: |
+| 1 | 95.95% | 96.30% |
+| 8 | 95.51% | 96.12% |
+| Mark | 94.51% | 95.07% |
 
 ### Times
 
