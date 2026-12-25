@@ -22,7 +22,7 @@ LEVELS, CANDIDATES, BEST = 7, 16, 20
 NEVER = -1
 NO_SCORE = 65535
 FLATTER = 0.75  # What the loop multiplies the draft's scores by when sampling
-# Milliseconds of a run by the tokens it scores, from `draft time` on the Mac mini
+# Milliseconds of a run by the tokens it scores, from the first `draft time` on the Mac mini
 TIMED = ((16_384, 1.765), (WIDER, 2.327), (VOCABULARY, 3.414))
 LIST_WITH_ALL = 0.03  # What the list adds to a run over the whole head
 SHARES = (1, 0.85)  # Of the time saved in a run, what a cycle gets shorter
@@ -62,16 +62,16 @@ def lists(tokens, first, starts, best, lowest, misses):
         yield scored, missed[0][-1]
 
 
-def run_time(tokens, listed):
+def run_time(tokens, listed, timed=TIMED):
     """Milliseconds of a run, on the line between the timed ranges."""
     if tokens > SPECIAL:
-        return TIMED[-1][1] + LIST_WITH_ALL * listed
-    (few, short), (many, long) = TIMED[:2]
+        return timed[-1][1] + LIST_WITH_ALL * listed
+    (few, short), (many, long) = timed[:2]
     # The timed ranges had the special tokens beside them.
     return long + (tokens - many - (VOCABULARY - SPECIAL)) * (long - short) / (many - few)
 
 
-def score(record, out, draft, source, lowest, misses):
+def score(record, out, draft, source, lowest, misses, timed):
     description = json.loads((record / "record.json").read_text())
     out.mkdir(parents=True)
     shapes = {f"{size}_{most}": (size, most) for size, most in product(lowest, misses)}
@@ -89,13 +89,13 @@ def score(record, out, draft, source, lowest, misses):
         ids.tofile(out / f"{name}.ranges.ids.u32")
         scores.tofile(out / f"{name}.ranges.scores.u16")
         sizes = [splash_range(tokens[:first + start]) for start in range(starts)]
-        today = np.mean([run_time(size + (VOCABULARY - SPECIAL) * (size < SPECIAL), False) for size in sizes])
+        today = np.mean([run_time(size + (VOCABULARY - SPECIAL) * (size < SPECIAL), False, timed) for size in sizes])
         for shape, (size, most) in shapes.items():
             left, times, counts, misses_of_first = np.empty_like(scores), [], [], []
             for start, (scored, miss) in enumerate(lists(tokens, first, starts, best, size, most)):
                 left[start] = np.where(scored[ids[start]][:, None, :], scores[start], NO_SCORE)
                 counts.append(scored.sum())
-                times.append(run_time(counts[-1], True))
+                times.append(run_time(counts[-1], True, timed))
                 misses_of_first.append(miss)
             ids.tofile(out / f"{name}.{shape}.ids.u32")
             left.tofile(out / f"{name}.{shape}.scores.u16")
@@ -122,8 +122,11 @@ def main():
                         help="whose best 20 tokens enter the list; block where the record lacks the target's")
     parser.add_argument("--lowest", type=int, nargs="+", default=[8192, 16_384, 24_576, 32_768])
     parser.add_argument("--misses", type=int, nargs="+", default=[1])
+    parser.add_argument("--timed", type=float, nargs=6, metavar=("TOKENS", "MS") * 3,
+                        help="three timed runs: a first range with a list, Splash's first range and all tokens")
     options = parser.parse_args()
-    score(options.record, options.out, options.draft, options.best, options.lowest, options.misses)
+    timed = tuple(zip(options.timed[::2], options.timed[1::2])) if options.timed else TIMED
+    score(options.record, options.out, options.draft, options.best, options.lowest, options.misses, timed)
 
 
 if __name__ == "__main__":

@@ -52,7 +52,7 @@ The head keeps 32 tokens in one tile, and the bytes of one token lie between tho
 
 The list starts again with each request, so a seed gives the same text whatever ran before.
 
-**The time is measured, and the lost guesses are scored on recorded texts.** On the Mac mini a run takes 2.33 ms with Splash's first range, and 1.76 to 1.80 ms with the lowest 16,384 IDs and up to 4,096 listed tokens. A whole cycle of two to four rows is 0.45 ms shorter, and one of eight rows 0.1 to 0.3 ms. In the [replay](../../../.agents/investigations/qwen4-62.md) this list loses 1.7% of the tokens of a cycle, and that of 32,768 loses 0.9%. With the measured times, the replay models about 1.2% to 1.8% more tokens a second for both when sampling. The larger one is the default, because it loses fewer guesses for the same speed. Its time is the line between the ranges that were timed. Replies on the Mac are too few to show a gain of this size. Other languages and long replies are not covered.
+**The time is measured, and the lost guesses are scored on recorded texts.** On the Mac mini a run takes 1.53 ms with Splash's first range, and 1.09 to 1.14 ms with the lowest 32,768 IDs and up to 4,096 listed tokens. Whole cycles are 0.4 to 0.55 ms shorter. In the [replay](../../../.agents/investigations/qwen4-62.md) the list loses 0.9% of the tokens of a cycle. With the measured times, the replay models 1.4% to 1.7% more tokens a second when sampling. A first range of 16,384 IDs gave the same modeled speed and lost more guesses. Replies on the Mac are too few to show a gain of this size. Other languages and long replies are not covered.
 
 ## Memory
 

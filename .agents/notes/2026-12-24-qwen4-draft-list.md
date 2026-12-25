@@ -12,8 +12,8 @@
 
 ## Validation
 
-The host tests and Clippy 1.100 passed on Linux. The device tests of the draft passed in the emulation, also with the dispatches of a step in reverse order. No Metal compiler has seen the kernels.
+The host tests and Clippy 1.100 passed on Linux. The device tests of the draft passed in the emulation, also with the dispatches of a step in reverse order. On the Mac mini they pass too, at c66b1d9c. The times are in QWEN4-62.
 
 ## Open work
 
-Every measurement on the Mac mini. It decides whether the list stays the default.
+The gain in whole replies is modeled. About 100 pairs of replies would show it. Temperature 0 waits for records with the target's best tokens.
