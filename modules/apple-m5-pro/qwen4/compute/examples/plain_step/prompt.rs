@@ -2,6 +2,7 @@ use super::run::{number, option};
 use lwie_qwen4_metal::attention;
 use lwie_qwen4_metal::check::difference;
 use lwie_qwen4_metal::dense_product::Decode;
+use lwie_qwen4_metal::engine::beside::Order;
 use lwie_qwen4_metal::engine::{Engine, Prompt, Session};
 use lwie_qwen4_metal::memory::EXPERT_BYTES;
 use lwie_qwen4_metal::metal::footprint;
@@ -317,6 +318,39 @@ pub fn compare(engine: &mut Engine, texts: &[Vec<u32>], arguments: &[String]) ->
             "{name}\t{bits}\t{:.1}\t{:.1}\t{}\t{:.1}", distances.iter().sum::<f64>() / distances.len() as f64,
             distances.iter().fold(0.0_f64, |most, &one| most.max(one)), changed(expected_row, &row), away(expected_row, &row),
         );
+    }
+    Ok(())
+}
+
+/// Times the kernels outside the matrix units with a product of another chunk, one
+/// after the other and beside it, on the first 4,096 tokens of the longest text.
+pub fn beside(engine: &mut Engine, texts: &[Vec<u32>], arguments: &[String]) -> Result<(), Box<dyn Error>> {
+    let text = texts.iter().max_by_key(|text| text.len()).and_then(|text| text.get(..4096)).ok_or("Pass a text of 4,096 tokens")?;
+    let (repeats, rounds) = (number(arguments, "--repeats", 4)?, number(arguments, "--rounds", 12)?);
+    if repeats == 0 || rounds == 0 {
+        return Err("Pass at least one repeat and one round".into());
+    }
+    let mut session = engine.session()?;
+    let found = engine.time_beside(&mut session, text, repeats, rounds, true)?;
+    println!("kernel\tproduct\torder\tround\tms");
+    for one in &found {
+        println!("{}\t{}\t{:?}\t{}\t{:.3}", one.kernel, one.product, one.order, one.round, one.time.as_secs_f64() * 1e3);
+    }
+    println!("# kernel, product: median ms of each order, and the part that the best order without a barrier saves");
+    let mut pairs: Vec<_> = found.iter().map(|one| (one.kernel, one.product)).collect();
+    pairs.dedup();
+    pairs.sort_unstable();
+    pairs.dedup();
+    for (kernel, product) in pairs {
+        let medians = Order::ALL.map(|order| {
+            let mut times: Vec<_> = found.iter().filter(|one| (one.kernel, one.product, one.order) == (kernel, product, order))
+                .map(|one| one.time.as_secs_f64() * 1e3).collect();
+            times.sort_by(f64::total_cmp);
+            (times[(times.len() - 1) / 2] + times[times.len() / 2]) / 2.0
+        });
+        let best = medians[3..].iter().copied().fold(f64::INFINITY, f64::min);
+        let shown: Vec<_> = Order::ALL.iter().zip(medians).map(|(order, time)| format!("{order:?} {time:.3}")).collect();
+        println!("# {kernel}, {product}: {}, saves {:.1}%", shown.join(", "), 100.0 * (1.0 - best / medians[2]));
     }
     Ok(())
 }

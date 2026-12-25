@@ -6,7 +6,7 @@
 mod small;
 
 use lwie_qwen4_metal::check::{difference, Report};
-use lwie_qwen4_metal::engine::{Engine, Form, Session, Settings};
+use lwie_qwen4_metal::engine::{beside, Engine, Form, Session, Settings};
 use lwie_qwen4_metal::metal::{Device, HARDWARE};
 use lwie_qwen4_metal::prompt::{product, Cut, ExpertForm, Forms, Mixes, Options, Tile};
 use lwie_qwen4_metal::reference::{KeyValues, Reference, Run, Stage};
@@ -441,4 +441,30 @@ fn rows_that_choose_their_blocks_are_those_of_the_reference() {
         astray("stored values", &stored.values, &kept.values, &clear);
         astray("keys of the blocks", &stored.block_keys, &kept.block_keys, &marks);
     }
+}
+
+/// The measurement of kernels beside products of another chunk runs every order, and a
+/// new session reads a prompt after it as before.
+#[test]
+fn the_kernels_beside_products_run_in_every_order() {
+    let device = Device::open().unwrap();
+    if device.name() != HARDWARE {
+        println!("{} has no matrix units, so no prompt pass", device.name());
+        return;
+    }
+    let text = text();
+    let small = Small::new(&text);
+    let mut own = engine(&device, &small, Settings::default());
+    let read = |own: &mut Engine| {
+        let mut session = own.session().unwrap();
+        own.prompt(&mut session, &text[..PROMPT], &OPTIONS).unwrap();
+        go_on(own, &mut session, &text[PROMPT..]).hidden
+    };
+    let before = read(&mut own);
+    let tokens: Vec<u32> = text.iter().copied().cycle().take(2 * 512).collect();
+    let mut session = own.session().unwrap();
+    let found = own.time_beside(&mut session, &tokens, 1, 1, false).unwrap();
+    assert_eq!(found.len(), 4 * beside::Order::ALL.len());
+    assert!(own.time_beside(&mut session, &tokens, 1, 1, false).is_err());
+    assert!(before.iter().zip(read(&mut own)).all(|(a, b)| a.to_bits() == b.to_bits()));
 }

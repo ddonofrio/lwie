@@ -26,7 +26,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 mod prompt;
-pub use prompt::Prompt;
+pub use prompt::{beside, Prompt};
 
 const FLOAT: usize = size_of::<f32>();
 const ROW: usize = WIDTH as usize;
