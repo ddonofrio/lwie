@@ -63,6 +63,10 @@ pub struct Options {
     /// while the n-gram rows of the other half come from the SSD. A prompt of one chunk
     /// stays whole. 0 makes the whole group wait for all of them. It changes no bit.
     pub lead: usize,
+    /// Rows of the first chunk that go first with `lead`, in place of the first half of the
+    /// chunks. Their n-gram rows arrive sooner. It needs `Forms::GROUPED`, and a prompt of
+    /// one chunk has a lead too then. 0 cuts no chunk.
+    pub first: usize,
     /// The experts of the blocks after the first are read only once the n-gram rows are
     /// there that those blocks wait for. So the rows have the SSD almost for themselves.
     pub rows_first: bool,
@@ -97,7 +101,7 @@ pub struct Options {
 
 impl Default for Options {
     fn default() -> Self {
-        Self { width: 2048, group: 4, products: product::Selection::ByMatrix, experts: ExpertForm::COPIED, rooms: 3, ahead_from: 512, lead: 6, rows_first: true, rows_early: true, row_readers: 96, borrow: true, grow_later: true, window: 2048, prime: 0, hand_over: true, apart: false, forms: Forms::BEST, checks: false, mixes: product::Staged::BEST }
+        Self { width: 2048, group: 4, products: product::Selection::ByMatrix, experts: ExpertForm::COPIED, rooms: 3, ahead_from: 512, lead: 6, first: 0, rows_first: true, rows_early: true, row_readers: 96, borrow: true, grow_later: true, window: 2048, prime: 0, hand_over: true, apart: false, forms: Forms::BEST, checks: false, mixes: product::Staged::BEST }
     }
 }
 
