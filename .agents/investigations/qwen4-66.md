@@ -1,4 +1,4 @@
-# QWEN4-56 · Where does a decode cycle of LWIE spend its time on Qwen4?
+# QWEN4-66 · Where does a decode cycle of LWIE spend its time on Qwen4?
 
 **Status.** Open · **Stage.** Prototype · **Scope.** Qwen4-35B-A3B UD-IQ4_XS on Apple M5 Pro, one sequence, 1 to 16 rows · **Opened.** 2026-12-24
 

@@ -1,6 +1,6 @@
 # Where a cycle of LWIE spends its time
 
-[Back to the module](README.md) · Journal entry [QWEN4-56](../../../.agents/investigations/qwen4-56.md) · [Issue #128](https://github.com/ddonofrio/lwie/issues/128)
+[Back to the module](README.md) · Journal entry [QWEN4-66](../../../.agents/investigations/qwen4-66.md) · [Issue #128](https://github.com/ddonofrio/lwie/issues/128)
 
 This profile takes a decode cycle of LWIE apart as [the profile of Splash](splash-profile.md) does with the reference engine. [The figures](#figures) are of 08d10a2 on the Mac mini.
 
