@@ -1,6 +1,6 @@
 # QWEN4-65 · What does a pass pay for changing from one kernel to the next?
 
-**Status.** Open · **Stage.** Prototype · **Scope.** Whole passes of Qwen4-35B-A3B UD-IQ4_XS on Apple M5 Pro, 1, 4 and 8 rows · **Opened.** 2026-12-25
+**Status.** Confirmed · **Stage.** Prototype · **Scope.** Whole passes of Qwen4-35B-A3B UD-IQ4_XS on Apple M5 Pro, 1, 4 and 8 rows · **Opened.** 2026-12-25
 
 ## Reason
 
@@ -40,18 +40,59 @@ The expert step was the only place with code of forms that are off. The mixes an
 
 ## Results
 
-None yet. The replays and variants pass their tests in the Linux emulation: the same numbers of dispatches and barriers in every order, and the same bits from every variant. The emulation says nothing about time.
+On 2026-12-25 on the Mac mini, twice: commits `11dffa66` and `0a204833`, 9,348 experts, 64 passes for each size, none with a missing expert. Splash and `lwied` were stopped. Milliseconds of the device that an arm saves against `as run` in the same pass: the mean of the first run, then of the second. The standard error is 0.02 to 0.03. A minus is a loss.
+
+| Arm | 1 row | 4 rows | 8 rows |
+| --- | ---: | ---: | ---: |
+| Median of `as run`, ms | 11.92 · 11.94 | 16.26 · 16.32 | 19.36 · 19.31 |
+| `again` | 0.02 · -0.01 | -0.02 · 0.00 | 0.01 · 0.02 |
+| **`by kernel`** | **0.93 · 0.92** | **1.12 · 1.06** | **1.12 · 1.10** |
+| `in blocks` | 0.14 · 0.12 | 0.01 · 0.01 | 0.05 · 0.04 |
+| `apart` | -0.18 · -0.21 | -0.24 · -0.26 | -0.20 · -0.24 |
+| `apart, by kernel` | 0.77 · 0.75 | 0.95 · 0.93 | 0.92 · 0.91 |
+| `no empty` | 0.02 · 0.04 | -0.01 · -0.03 | 0.08 · 0.01 |
+| `small` | 0.01 · 0.00 | 0.01 · -0.06 | -0.02 · -0.02 |
+| `small, by kernel` | 0.90 · 0.93 | 1.12 · 1.15 | 1.12 · 1.13 |
+| `lean` | 0.05 · 0.03 | -0.05 · -0.08 | -0.12 · -0.08 |
+| `lean, one down` | -0.01 · 0.01 | -0.12 · -0.12 | -0.14 · -0.15 |
+| `lean, one row` | 0.07 · 0.05 | | |
+| `lean, one row, one down` | 0.03 · 0.04 | | |
+| `warm 1` | -0.63 | -1.04 | -0.94 |
+| `warm 20` | -0.34 | -1.12 | -0.73 |
+| `warm 40` | -0.53 | -1.74 | -1.43 |
+
+| Dispatches of a pass | 1 row | 4 rows | 8 rows |
+| --- | ---: | ---: | ---: |
+| All, and those with no threadgroup | 521, 80 | 531, 80 | 531, 80 |
+| Changes of kernel `as run` | 509 | 519 | 519 |
+| Changes `in blocks` | 429 | 508 | 508 |
+| Changes `by kernel` | 187 | 190 | 190 |
+
+- **A pass pays 0.9 ms at one row and 1.1 ms at 4 and 8 for its order**, 6% to 8% of its time. The falsifier is not met. The prediction was right at one row, and at the low end at four.
+- **That is about 3 µs for each change that the sorted order avoids.** It fits [the law](qwen4-51.md), 1.5 to 2.2 µs a dispatch for kernels of 256 statements. The neighbours are not the cause: with a barrier after every dispatch the sorted order gains as much, 0.95 to 1.19 ms over `apart`.
+- **No order that a real pass could take gets it back.** Inside a block hardly any dispatches can stand together.
+- **An empty dispatch costs nothing that shows.**
+- **The compiler option does not make these kernels smaller.** Their files are equal or larger with it, so `small` tests nothing about size.
+- **Code that never runs seems to cost nothing.** `lean, one row` cuts the file of the chained expert kernel from 336 to 107 KB and gains 0.05 to 0.07 ms at one row. `lean` loses at 4 and 8 rows, for no known cause.
+- **A kernel that starts early makes the pass slower.** Its threadgroups also do work of their own, so the arm does not separate that work from the load of the code.
+
+The bits of `small` and of every `lean` form are the usual ones, in 16 of 16 passes at each size.
+
+**Decision.** No kernel changes. The cost is real, and none of these arms gets it back. What is left is less code on the path that runs, as in the short dense kernels of [QWEN4-51](qwen4-51.md). The mixes with 162 dispatches a pass and the recurrent step with 30 are the next candidates, and that work belongs to their own entries.
 
 ## Evidence
 
 - Code: [the orders](../../modules/apple-m5-pro/qwen4/compute/src/order.rs), `Engine::replay`, `Command::hold` and `Device::compile_variants` of [the device layer](../../modules/apple-m5-pro/qwen4/compute/src/metal/mod.rs), and [the program](../../modules/apple-m5-pro/qwen4/compute/examples/verify_pass/kernels.rs)
 - [How to run it](../../modules/apple-m5-pro/qwen4/compute/DEVELOPMENT.md#time-the-verify-pass)
-- **Missing.** Any time on the device. The law of the cost comes from `kernel_change`, which belongs to [QWEN4-51](qwen4-51.md). It shows that the bytes of code decide and not the number of kernels: a dispatch of 16 threadgroups gains 0.11 µs with four kernels of 64 statements in turn, and 1.61 with four of 256. That favours the arms with less code.
+- Raw output on the Mac mini: `~/lwie-handoffs-results/turn-2/kernels.tsv` and `kernels-warm.tsv`
+- The law of the cost: `kernel_change` in [QWEN4-51](qwen4-51.md). A dispatch of 16 threadgroups gains 0.11 µs with four kernels of 64 statements in turn, and 1.61 with four of 256.
+- **Missing.** How many instructions of each kernel run, and why `lean` loses at 4 and 8 rows.
 
 ## History
 
 - 2026-12-25 · Opened, with the replays and the first variants written.
+- 2026-12-25 · Measured twice. The cost is confirmed, and no arm gets it back.
 
 ## Next step
 
-`verify_pass kernels` on the Mac mini, about 5 minutes.
+None here. Shorter code for the mixes and the recurrent step is open.
