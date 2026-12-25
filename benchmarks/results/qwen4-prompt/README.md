@@ -79,14 +79,16 @@ First token against the default at that commit, two visits but for the lists. [T
 
 ### Attention in tiles
 
-[Issue #177](https://github.com/ddonofrio/lwie/issues/177), at `311643fb`, first token in milliseconds, two mirrored visits in one process. All arms store the values in runs of four tokens, which main does not. The times in the order of main are not measured yet. [QWEN4-80](../../../.agents/investigations/qwen4-80.md) explains the forms.
+[Issue #177](https://github.com/ddonofrio/lwie/issues/177), at `6186c3a5`, which is main at `98f3030d` with this kernel. First token in milliseconds, mean of two mirrored visits in one process. [QWEN4-80](../../../.agents/investigations/qwen4-80.md) explains the forms.
 
-| Tokens | Before | `attention_tiles` | with lists of two rows | of four rows |
+| Tokens | Forms of main | `attention_tiles` with `pair_lists` | Change | with `split_lists` |
 | ---: | ---: | ---: | ---: | ---: |
-| 4,000 | 1,887 | 1,810 | | 1,781 |
-| 32,000 | 15,583 | 14,663 | **14,393** | |
+| 4,000 | 1,692 | **1,585** | -6.3% | 1,586 |
+| 32,000 | 14,373 | **13,111** | -8.8% | 13,255 |
 
-The attention without its products falls from 165 to 60 ms at 4,000 tokens and from 1,984 to 825 at 32,000. Lists of two rows are the default. The fidelity gate has not run with them. [Every visit](attention-tiles.tsv) and [every stage](attention-tiles-stages.tsv).
+The fidelity gate by the prompt route passes: 95.43% of first choices against a mark of 94.51%, and 96.07% of the odds against 95.07%. Its texts have fewer than 2,051 tokens, so it does not run the lists of blocks. At 4,000 tokens the new default gives another first token than main, by a margin of 1.36. The fidelity of long texts is not measured yet. [Every visit](attention-tiles-main.tsv).
+
+An earlier run, at `311643fb`, stored the values in runs of four tokens in every arm: [its visits](attention-tiles.tsv) and [its stages](attention-tiles-stages.tsv).
 
 ## The first run
 
