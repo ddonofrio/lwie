@@ -17,6 +17,36 @@ struct Chunk {
 // and the betas of the value heads.
 constant constexpr uint FACTORS = KEY_HEADS + 2 * HEADS;
 
+// The four rows that the taps of a row of the chunk read.
+inline Taps chunk_taps(device const float *tape, device const float *projected, constant Chunk &chunk, uint row) {
+    Taps taps;
+    for (uint tap = 0; tap < 4; ++tap) {
+        const uint before = 3 - tap;
+        const uint place = row >= before ? 0 : chunk.last[row + tap];
+        taps.none[tap] = place == NOTHING;
+        taps.source[tap] = row >= before ? projected + (row - before) * PROJECTED : tape + place % PLACES * RAW;
+    }
+    return taps;
+}
+
+// The part of a normed query or key that a lane holds.
+inline float4 unit(float4 x) { return x * precise::rsqrt(simd_sum(dot(x, x)) + EPSILON); }
+
+// The values and the gates of the value heads of a key head, for one row.
+inline void keep_values(thread const Taps &taps, device const float *gates, device const float4 *convolution,
+                        device const float *a, device const float *bias, device float *values, device float *factors,
+                        uint key_head, uint lane) {
+    for (uint head = key_head; head < HEADS; head += KEY_HEADS) {
+        const uint value_at = head * HEAD + 4 * lane;
+        keep(values + value_at, taps.at(2 * KEYS + value_at, convolution));
+        if (lane == 0) {
+            const float x = gates[HEADS + head] + bias[head];
+            factors[KEY_HEADS + head] = exponential(softplus(x) * a[head]);
+            factors[KEY_HEADS + HEADS + head] = 1.0f / (1.0f + exponential(-gates[head]));
+        }
+    }
+}
+
 // The convolution and the norm. A SIMD group takes one key head of a row, with its
 // two value heads.
 kernel void lwie_prompt_recurrent_inputs(device const float *tape [[buffer(0)]],
@@ -33,31 +63,15 @@ kernel void lwie_prompt_recurrent_inputs(device const float *tape [[buffer(0)]],
                                          uint group [[threadgroup_position_in_grid]],
                                          uint lane [[thread_index_in_simdgroup]]) {
     const uint row = group / KEY_HEADS, key_head = group % KEY_HEADS, channel = 4 * lane;
-    Taps taps;
-    for (uint tap = 0; tap < 4; ++tap) {
-        const uint before = 3 - tap;
-        const uint place = row >= before ? 0 : chunk.last[row + tap];
-        taps.none[tap] = place == NOTHING;
-        taps.source[tap] = row >= before ? projected + (row - before) * PROJECTED : tape + place % PLACES * RAW;
-    }
-    const uint query_at = key_head * HEAD + channel, key_at = KEYS + query_at;
-    float4 query = taps.at(query_at, convolution), key = taps.at(key_at, convolution);
-    query *= precise::rsqrt(simd_sum(dot(query, query)) + EPSILON);
-    key *= precise::rsqrt(simd_sum(dot(key, key)) + EPSILON);
+    const Taps taps = chunk_taps(tape, projected, chunk, row);
+    const uint query_at = key_head * HEAD + channel;
+    const float4 query = unit(taps.at(query_at, convolution)), key = unit(taps.at(KEYS + query_at, convolution));
     const float cross = simd_sum(dot(query, key));
     keep(queries + row * KEYS + query_at, query);
     keep(keys + row * KEYS + query_at, key);
     device float *own = factors + row * FACTORS;
     if (lane == 0) own[key_head] = cross;
-    for (uint head = key_head; head < HEADS; head += KEY_HEADS) {
-        const uint value_at = head * HEAD + channel;
-        keep(values + row * VALUES + value_at, taps.at(2 * KEYS + value_at, convolution));
-        if (lane == 0) {
-            const float x = gates[row * 2 * HEADS + HEADS + head] + bias[head];
-            own[KEY_HEADS + head] = exponential(softplus(x) * a[head]);
-            own[KEY_HEADS + HEADS + head] = 1.0f / (1.0f + exponential(-gates[row * 2 * HEADS + head]));
-        }
-    }
+    keep_values(taps, gates + row * 2 * HEADS, convolution, a, bias, values + row * VALUES, own, key_head, lane);
 }
 
 // Walks one value head through the chunk. Each value gives way to the output of
