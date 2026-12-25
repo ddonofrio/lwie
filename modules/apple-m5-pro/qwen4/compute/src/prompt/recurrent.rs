@@ -113,7 +113,8 @@ pub struct StateRows<'a> {
     /// In the format that `StateForm::rounds` tells.
     pub projected: &'a View,
     pub gates: &'a View,
-    /// Views with the bytes of `bytes`, in its order.
+    /// Views with the bytes of `bytes`, in its order. `StateForm::Joined` leaves `values`
+    /// and `factors` alone, and they are small then.
     pub pairs: &'a View,
     pub values: &'a View,
     pub factors: &'a View,

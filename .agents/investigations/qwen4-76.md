@@ -208,7 +208,7 @@ On the Mac mini, `305662c2`, medians of a chunk of 2,048 rows, two runs. The lib
 | Splash | 19.49 / 19.47 | 39.54 / 39.57 |
 
 - `-carry` gains 2.1 ms a chunk, all in the scan, and is now the form itself: 99.1 ms for 4,096 tokens. `-gather` loses 1.6 ms and is taken out, so the barrier is not what holds the scan back
-- About 7 of the 11 ms over the scan of `state_blocks` still have no known cause
+- About 7 of the 11 ms over the scan of `state_blocks` still have no known cause ([issue #205](https://github.com/ddonofrio/lwie/issues/205))
 
 **The usual fidelity gate**, same commit, 4,096 positions, first choices / odds against Splash. Marks 94.51 / 95.07%:
 
