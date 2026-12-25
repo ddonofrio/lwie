@@ -122,3 +122,4 @@ Add the note and its index entry with the change. Preserve previous decisions an
 - [Weigh the shared expert in the device test of the Qwen4 expert step](2026-12-24-qwen4-expert-step-test.md)
 - [Run one token of Qwen4 through the whole model](2026-12-24-qwen4-plain-step.md)
 - [Let the engine of Qwen4 read long contexts](2026-12-24-qwen4-long-context.md)
+- [Lift the cap on the Qwen4 expert store: the device has to write it as it fills](2026-12-25-qwen4-store-fill.md)
