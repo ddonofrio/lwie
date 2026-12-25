@@ -1,7 +1,7 @@
 //! The selection of the best tokens and the sampler.
 
 use lwie_qwen4_metal::output::sampler::{draw, Settings, Share, Uniforms};
-use lwie_qwen4_metal::output::{best_of, MOST_KEPT, Candidate};
+use lwie_qwen4_metal::output::{best_of, Candidate, MOST_KEPT};
 
 /// Scores with ties, zeros of both signs, infinities and NaNs.
 fn scores(count: usize, seed: u64) -> Vec<f32> {
@@ -132,23 +132,6 @@ fn temperature_and_min_p_shape_the_odds() {
 fn a_row_without_a_finite_best_score_is_an_error() {
     for best in [vec![], vec![Candidate { id: 0, score: f32::NEG_INFINITY }], vec![Candidate { id: 0, score: f32::INFINITY }]] {
         assert!(Settings::LAUNCH.odds(&best).is_err());
-    }
-}
-
-#[test]
-fn a_request_reads_the_whole_vocabulary_when_the_device_selected_too_few() {
-    let row = scores(500, 11);
-    let selected = best_of(&row, None, 20);
-    let with = |temperature, top_k| Settings { temperature, top_k, top_p: 1.0, min_p: 0.0 };
-    for settings in [with(1.0, 20), with(1.0, 3), with(0.0, 0)] {
-        let found = settings.odds_among(&selected, || panic!("the selection is enough")).unwrap();
-        assert_eq!(found, settings.odds(&selected).unwrap());
-    }
-    for (top_k, most) in [(21, 21), (128, 128), (0, 500)] {
-        let settings = with(1.0, top_k);
-        let found = settings.odds_among(&selected, || row.clone()).unwrap();
-        assert!(found.len() > 20 && found.len() <= most, "{} shares", found.len());
-        assert_eq!(found, settings.odds(&best_of(&row, None, 500)).unwrap());
     }
 }
 

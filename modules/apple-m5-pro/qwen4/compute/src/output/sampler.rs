@@ -1,6 +1,6 @@
 //! Draws a token from the best scores of a row, as Splash does (`../../../head.md`).
 
-use super::{best_of, Candidate, MOST_KEPT};
+use super::{Candidate, MOST_KEPT};
 use std::io;
 
 /// What a request asks of the sampler.
@@ -80,16 +80,6 @@ impl Settings {
         let sum = total(&shares);
         shares.iter_mut().for_each(|share| share.odds /= sum);
         Ok(shares)
-    }
-
-    /// The same for a row whose `selected` tokens the device chose before it knew
-    /// the request. `scores` gives the scores of the vocabulary if they are too few.
-    pub fn odds_among(&self, selected: &[Candidate], scores: impl FnOnce() -> Vec<f32>) -> io::Result<Vec<Share>> {
-        if self.kept().is_some_and(|kept| kept <= selected.len()) {
-            return self.odds(selected);
-        }
-        let most = if self.top_k == 0 { usize::MAX } else { self.top_k };
-        self.odds(&best_of(&scores(), None, most))
     }
 }
 
