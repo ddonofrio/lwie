@@ -1,5 +1,7 @@
 # SPLASH-07 · GPU-ordered weights
 
+> **Speeds on this page are provisional.** [Why](../../benchmarks/results/README.md#speed-is-being-measured-again)
+
 [Back to the Splash study](README.md)
 
 **Verdict: open, kernel shapes first.** The [measurement](baseline.md#results-on-the-m5-pro) bounds the gain at 1.4% to 1.6% of the projections of a plain step and 2.5% to 2.9% in passes of 2 and 4 positions. In a pass of 4 the tiled feed-forward down tensor reads no faster than the tensors in GGUF order, so the order alone does not explain the gap.

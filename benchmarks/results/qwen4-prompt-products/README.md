@@ -1,5 +1,7 @@
 # Dense products of a Qwen4 prompt
 
+> **Speeds on this page are provisional.** [Why](../README.md#speed-is-being-measured-again)
+
 Measured on 25 December 2026 for [issue #169](https://github.com/ddonofrio/lwie/issues/169), on the Mac mini with M5 Pro and 24 GiB, at commit `dc53fe68`. [QWEN4-74](../../../.agents/investigations/qwen4-74.md) holds the investigation and names the forms.
 
 **The products of a prompt with the dense matrices run at the speed of Splash's kernels, and whole prompts take 10% less time.** The form before took about 40% longer than Splash's.

@@ -17,7 +17,7 @@ All 48 parallel visits matched their per-lane reference IDs and bytes. The cause
 
 ## Evidence
 
-- [Report, scalability](../../benchmarks/results/omnicoder-m5-pro-v2/report.md#scalability) and [single vs. parallel](../../benchmarks/results/omnicoder-m5-pro-v2/report.md#single-vs-parallel)
+- [Report, scalability](../../benchmarks/results/omnicoder-m5-pro-v2/README.md) and [single vs. parallel](../../benchmarks/results/omnicoder-m5-pro-v2/README.md)
 - [Parallel driver](../../benchmarks/results/omnicoder-m5-pro-v2/parallel/series.py) and [stock lane handling](../../benchmarks/results/omnicoder-m5-pro-v2/parallel/stock/README.md)
 - [Sequence code](../../modules/apple-m5-pro/qwen3.5/compute/src/sequences.rs)
 - **Missing.** Replication (n = 1 per lane count), a per-layer timing split by lane count, and any hypothesis record.
@@ -26,7 +26,7 @@ All 48 parallel visits matched their per-lane reference IDs and bytes. The cause
 
 - 2026-12-21 · Measured as part of the v0.0.1 study.
 - 2026-12-23 · Backfilled into the journal as its own question.
-- 2026-12-24 · [STOCK-02](stock-02.md) measured 0.5.0-alpha. Eight 10K lanes with MTP generate 87.06 tokens/s against 197.51 published for stock, so the gap remains. [Report](../../benchmarks/results/omnicoder-m5-pro-v3/report.md#scalability)
+- 2026-12-24 · [STOCK-02](stock-02.md) measured 0.5.0-alpha. Eight 10K lanes with MTP generate 87.06 tokens/s against 197.51 published for stock, so the gap remains. [Report](../../benchmarks/results/omnicoder-m5-pro-v3/README.md)
 
 ## Next step
 

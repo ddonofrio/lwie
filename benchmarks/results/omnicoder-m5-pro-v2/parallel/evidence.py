@@ -143,10 +143,8 @@ def reproduce(source, dest):
     expected, actual = inventory(source / "results"), inventory(dest)
     require(expected.keys() == actual.keys(), "Match the complete output tree")
     for path in expected:
-        if path.endswith((".json", ".csv", ".md")):
-            require(expected[path] == actual[path], "Numerical reproduction " + path)
-    print(f"Verified the parallel bundle. {sum(expected[k]==actual[k] for k in expected)}"
-          f" of {len(expected)} files are byte-identical.")
+        require(expected[path] == actual[path], "Numerical reproduction " + path)
+    print(f"Verified the parallel bundle. All {len(expected)} data files are byte-identical.")
 
 
 if __name__ == "__main__":

@@ -1,5 +1,7 @@
 # What the waits between dispatches cost
 
+> **Speeds on this page are provisional.** [Why](../README.md#speed-is-being-measured-again)
+
 Measured on 24 and 25 December 2026 for [issue #116](https://github.com/ddonofrio/lwie/issues/116), on the Mac mini with M5 Pro and 24 GiB, at the commits `64cf5cd5` and `010bfbe8`. [The note on tails](../../../modules/apple-m5-pro/qwen4/tails.md) explains each wait and each form. [QWEN4-50](../../../.agents/investigations/qwen4-50.md) holds the investigation. None of these forms is in the code. The commits are in the history of the branch of the issue.
 
 ## The waits

@@ -1,5 +1,7 @@
 # The plain step
 
+> **Speeds on this page are provisional.** [Why](../../../benchmarks/results/README.md#speed-is-being-measured-again)
+
 A plain step reads one token and gives the best ones to follow it. [The engine](compute/src/engine/device.rs) joins the kernels of the other notes into one chain, and [its tests](compute/tests/engine.rs) compare it with the scalar reference on a small made model. On the M5 Pro they pass, the real model gives [Splash's predictions](../../../benchmarks/results/qwen4-plain-step/README.md#predictions) within the project's mark, and a step takes 12.8 ms.
 
 ## What a step runs

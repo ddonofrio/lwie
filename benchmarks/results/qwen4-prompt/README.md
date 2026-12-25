@@ -1,5 +1,7 @@
 # Prompts of Qwen4-35B-A3B in LWIE
 
+> **Speeds on this page are provisional.** [Why](../README.md#speed-is-being-measured-again)
+
 Measured on 25 December 2026 for [issue #91](https://github.com/ddonofrio/lwie/issues/91), on the Mac mini with M5 Pro and 24 GiB. [The prompt pass](../../../modules/apple-m5-pro/qwen4/prompt-pass.md) reads many tokens at once. [QWEN4-43](../../../.agents/investigations/qwen4-43.md) holds the investigation. The numbers come from the engine itself, without a server.
 
 **Beside Splash in one session, LWIE is slower at 100,000 tokens: 45.5 s against 42.9. At 32,000 it takes 13.6 s against 12.5 and at 4,000 1.76 against 1.60, where four pairs do not settle the difference. Up to 1,024 tokens LWIE's median is about half of Splash's.** The later parts of this report hold the steps on the way, measured without Splash beside them.

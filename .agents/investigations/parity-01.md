@@ -14,7 +14,7 @@ A score probe read both candidate rows after the same 10,000 prompt IDs and 770 
 
 ## Evidence
 
-- [Report, conversation parity diagnostic](../../benchmarks/results/omnicoder-m5-pro-v2/report.md#conversation-parity-diagnostic)
+- [Report, conversation parity diagnostic](../../benchmarks/results/omnicoder-m5-pro-v2/README.md#output-checks)
 - [Diagnostic procedure](../../benchmarks/results/omnicoder-m5-pro-v2/diagnostic/README.md) and [replay record](../../benchmarks/results/omnicoder-m5-pro-v2/data/results/conversation-replay.json)
 - [Study closure note](../notes/2026-12-21-omnicoder-v0-0-1-benchmarks.md)
 - **Missing.** A per-layer comparison of hidden states between the two engines.
@@ -23,7 +23,7 @@ A score probe read both candidate rows after the same 10,000 prompt IDs and 770 
 
 - 2026-12-21 · Reproduced and localized to the candidate scores. Performance comparison for this workload withheld.
 - 2026-12-23 · Backfilled into the journal.
-- 2026-12-24 · The 10K conversation still differs from stock on 0.5.0-alpha, in both rounds and visits of [STOCK-02](stock-02.md). [Report](../../benchmarks/results/omnicoder-m5-pro-v3/report.md#output-parity)
+- 2026-12-24 · The 10K conversation still differs from stock on 0.5.0-alpha, in both rounds and visits of [STOCK-02](stock-02.md). [Report](../../benchmarks/results/omnicoder-m5-pro-v3/README.md#output-checks)
 
 ## Next step
 

@@ -44,6 +44,8 @@ The [build](protocol/build.sh) makes both versions with the same compiler and re
 
 ## Publish
 
+The report and the README section of this study were [withdrawn](../README.md#speed-is-being-measured-again). These commands wrote them.
+
 ```sh
 "$BENCHPY" -B "$PROTO/publish.py" package "$WORK" "$SERIES/data"
 "$BENCHPY" -B "$PROTO/publish.py" report "$SERIES" "$SERIES/report.md"
@@ -54,10 +56,10 @@ The last command replaces the Performance section of the repository README. When
 
 ## Rebuild the figures offline
 
-After publication, this command checks every published file, replays the output validation and regenerates the tables and figures on any machine.
+After publication, this command checks every published file, replays the output validation and regenerates the tables and charts on any machine.
 
 ```sh
 "$BENCHPY" -B "$PROTO/publish.py" reproduce "$SERIES/data" "$(mktemp -d)/offline"
 ```
 
-It requires byte-identical JSON and CSV. Image bytes can vary with the rendering libraries, so it reports their matches separately.
+It requires byte-identical JSON and CSV. The charts appear in the output folder. The release holds none.

@@ -1,5 +1,7 @@
 # Every kind of dense kernel
 
+> **Speeds on this page are provisional.** [Why](../../../benchmarks/results/README.md#speed-is-being-measured-again)
+
 [Back to the dense products](dense-products.md) · Journal entry [QWEN4-31](../../../.agents/investigations/qwen4-31.md)
 
 The fastest arm of each kind in one screen on the M5 Pro, at commit 0aa3adf. The products of a command ran at once, in two rounds, so differences of 1% to 2% and families under 0.03 ms are ties. Groups of 16 and 32 SIMD groups and rows in threadgroup memory came later, so the choices of the module are not all here.

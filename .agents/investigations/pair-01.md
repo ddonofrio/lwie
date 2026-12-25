@@ -16,7 +16,7 @@ The precision rule failed: measured noise reached 0.419 s against a 0.259 s limi
 
 ## Evidence
 
-- [Report](../../benchmarks/results/paired-0.0.1/report.md) and [reproduction](../../benchmarks/results/paired-0.0.1/reproduce.md)
+- [Report](../../benchmarks/results/paired-0.0.1/README.md) and [reproduction](../../benchmarks/results/paired-0.0.1/reproduce.md)
 - [Defaults and switches](../../modules/apple-m5-pro/qwen3.5/compute/README.md#paired-generation-defaults), [device checks](../../modules/apple-m5-pro/qwen3.5/compute/DEVELOPMENT.md#check-paired-generation-defaults)
 - Code: [first_projection.rs](../../modules/apple-m5-pro/qwen3.5/compute/src/first_projection.rs), [paired_sampling.rs](../../modules/apple-m5-pro/qwen3.5/compute/src/paired_sampling.rs)
 - Development notes: [defaults](../notes/2026-12-21-paired-defaults.md), [qualification](../notes/2026-12-21-qualify-pairs.md). Pull requests [#14](https://github.com/ddonofrio/lwie/pull/14) and [#16](https://github.com/ddonofrio/lwie/pull/16)
@@ -25,6 +25,7 @@ The precision rule failed: measured noise reached 0.419 s against a 0.259 s limi
 
 - 2026-12-21 · Measured. Inconclusive on precision. Defaults retained by maintainer decision.
 - 2026-12-23 · Backfilled into the journal as PAIR-01.
+- 2026-12-25 · The maintainer withdrew the speed report, because the GPU clock depends on what ran before a process. [Withdrawal](../notes/2026-12-25-withdraw-speed-reports.md) The decision about the defaults stays.
 
 ## Next step
 

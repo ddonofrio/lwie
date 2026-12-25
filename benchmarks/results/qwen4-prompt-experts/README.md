@@ -1,5 +1,7 @@
 # Routed experts of a Qwen4 prompt
 
+> **Speeds on this page are provisional.** [Why](../README.md#speed-is-being-measured-again)
+
 Measured on 25 December 2026 for [issue #170](https://github.com/ddonofrio/lwie/issues/170), on the Mac mini with M5 Pro and 24 GiB. [QWEN4-79](../../../.agents/investigations/qwen4-79.md) holds the investigation and names the forms.
 
 **The two products of the experts take half their time, and a prompt gives its first token 12% earlier.** They are 5% slower than Splash's, where the first form was twice as slow.

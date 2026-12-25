@@ -1,5 +1,7 @@
 # SPLASH-05 · Qwen4 on 24 GiB
 
+> **Speeds on this page are provisional.** [Why](../../benchmarks/results/README.md#speed-is-being-measured-again)
+
 [Back to the Splash study](README.md)
 
 **Verdict: postpone to a Qwen4 module.** Qwen3.5-9B is dense and fits in memory, so keeping experts on the SSD has nothing to act on there. Qwen4-35B-A3B needs it: its smallest useful files are larger than the device's memory. This note records the architecture and the storage design so a `modules/apple-m5-pro/qwen4/` module can start from it.

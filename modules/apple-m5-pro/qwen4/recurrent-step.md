@@ -1,5 +1,7 @@
 # The recurrent step
 
+> **Speeds on this page are provisional.** [Why](../../../benchmarks/results/README.md#speed-is-being-measured-again)
+
 Thirty of the 40 blocks carry a recurrent state: 32 heads of 128 by 128 values in f32, 62.9 MB together. This note explains how one pass checks up to 16 rows of a tree against it. [The plan of a pass](compute/src/recurrent.rs) runs on the host, and [the kernel](compute/src/recurrent.metal) on the device. The formulas are in [the reference](compute/REFERENCE.md), and [the tests](compute/tests/recurrent.rs) hold the kernel to them.
 
 ## One read of the state for a pass

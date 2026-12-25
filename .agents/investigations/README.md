@@ -1,5 +1,7 @@
 # Investigation journal
 
+> **Speeds in these entries are provisional.** [Why](../../benchmarks/results/README.md#speed-is-being-measured-again) The decisions stand as recorded until the new figures arrive.
+
 Read this index before starting an investigation. It lists every question the project has studied, why, and how it ended. Rejected and inconclusive work stays here so that the next contributor builds on it.
 
 An investigation is any work whose purpose is to answer a question before a decision: a performance hypothesis, a comparison with another engine, a feasibility study or a diagnostic. The [research method](../../modules/research.md) explains how to design and measure one. This journal is where its record lives. The [development log](../notes/README.md) records each change that landed.
