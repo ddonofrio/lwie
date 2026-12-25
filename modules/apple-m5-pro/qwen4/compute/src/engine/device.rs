@@ -447,7 +447,7 @@ impl Engine {
         // SAFETY: the caller's promise, and no tensor is named twice.
         unsafe {
             prepare(weights, &arranged)?;
-            parts::prepare(weights.view(trunk.output)?, Shape::of(trunk.output).inputs)?;
+            parts::prepare(device, weights.view(trunk.output)?, Shape::of(trunk.output).inputs)?;
         }
         Ok(Self {
             kernels: Kernels::new(device, weights, trunk, &settings)?,

@@ -411,7 +411,7 @@ pub fn main() -> Outcome<()> {
     println!("# {} bytes arranged in {:.2} s", shape.bytes(), start.elapsed().as_secs_f64());
     let (start, matrix) = (Instant::now(), weights.view(output)?.clone());
     // SAFETY: as above.
-    unsafe { parts::prepare(&matrix, shape.inputs)? };
+    unsafe { parts::prepare(&device, &matrix, shape.inputs)? };
     println!("# split in {:.2} s", start.elapsed().as_secs_f64());
     let start = Instant::now();
     // SAFETY: as above.

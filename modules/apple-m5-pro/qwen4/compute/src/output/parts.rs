@@ -35,15 +35,31 @@ fn check(matrix: &[u8], inputs: usize) -> io::Result<usize> {
     Ok(inputs / BLOCK)
 }
 
-/// Rewrites a matrix from the order of the file, over `threads` threads. The low bits
-/// wait in memory until the high ones have moved.
-pub fn split(matrix: &mut [u8], inputs: usize, threads: usize) -> io::Result<()> {
+/// Bytes that `split_through` needs beside a matrix.
+pub fn scratch_bytes(matrix: &[u8], inputs: usize, threads: usize) -> io::Result<usize> {
     let blocks = check(matrix, inputs)?;
+    let tokens = matrix.len() / (blocks * BLOCK_BYTES);
+    Ok((tokens * LOW_BYTES + (SHARE * LANES * threads.max(1)).min(tokens) * HIGH_BYTES) * blocks)
+}
+
+/// Rewrites a matrix from the order of the file, over `threads` threads.
+pub fn split(matrix: &mut [u8], inputs: usize, threads: usize) -> io::Result<()> {
+    let mut scratch = vec![0; scratch_bytes(matrix, inputs, threads)?];
+    split_through(matrix, inputs, threads, &mut scratch)
+}
+
+/// The same with the caller's memory, where the low bits wait until the high ones have
+/// moved.
+pub fn split_through(matrix: &mut [u8], inputs: usize, threads: usize, scratch: &mut [u8]) -> io::Result<()> {
+    let blocks = check(matrix, inputs)?;
+    if scratch.len() != scratch_bytes(matrix, inputs, threads)? {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "The memory beside the matrix has another size"));
+    }
     let [row, high_row, low_row] = [BLOCK_BYTES, HIGH_BYTES, LOW_BYTES].map(|bytes| bytes * blocks);
     let tokens = matrix.len() / row;
     let (share, group) = (SHARE * LANES, SHARE * LANES * threads.max(1));
-    let mut low = vec![0; tokens * low_row];
-    let mut high = vec![0; group.min(tokens) * high_row];
+    let (low, high) = scratch.split_at_mut(tokens * low_row);
+    low.fill(0);
     for (index, low) in low.chunks_mut(group * low_row).enumerate() {
         let (first, own) = (index * group, low.len() / low_row);
         let (source, high) = (&matrix[first * row..][..own * row], &mut high[..own * high_row]);
@@ -60,7 +76,7 @@ pub fn split(matrix: &mut [u8], inputs: usize, threads: usize) -> io::Result<()>
         // The high bits end before the first token that is still in the order of the file.
         matrix[first * high_row..][..own * high_row].copy_from_slice(high);
     }
-    matrix[tokens * high_row..].copy_from_slice(&low);
+    matrix[tokens * high_row..].copy_from_slice(low);
     Ok(())
 }
 
@@ -164,23 +180,28 @@ pub use device::prepare;
 
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 mod device {
-    use crate::metal::{ByteOrder, View};
+    use crate::metal::{ByteOrder, Device, View};
     use std::io;
 
     /// Splits the head, in the order of the file, and marks it. One that has the mark
-    /// stays as it is.
+    /// stays as it is. The memory for it is a buffer of the device: the allocator of the
+    /// process would keep 150 MB after the call, and they would count as its footprint.
     ///
     /// # Safety
     /// No command and no other thread uses the matrix during the call.
-    pub unsafe fn prepare(matrix: &View, inputs: usize) -> io::Result<()> {
+    pub unsafe fn prepare(device: &Device, matrix: &View, inputs: usize) -> io::Result<()> {
         match matrix.order() {
             Some(ByteOrder::Parts) => return Ok(()),
             Some(ByteOrder::Tiles) => return Err(io::Error::new(io::ErrorKind::InvalidInput, "The head has the order of the dense products")),
             _ => {}
         }
         let threads = std::thread::available_parallelism().map_or(1, usize::from);
-        // SAFETY: the caller leaves the matrix to this call.
-        super::split(unsafe { matrix.bytes_mut() }, inputs, threads)?;
+        // SAFETY: the caller leaves the matrix to this call, and nothing else has the buffer.
+        unsafe {
+            let bytes = matrix.bytes_mut();
+            let scratch = device.buffer(super::scratch_bytes(bytes, inputs, threads)?)?.whole();
+            super::split_through(bytes, inputs, threads, scratch.bytes_mut())?;
+        }
         matrix.mark(ByteOrder::Parts);
         Ok(())
     }

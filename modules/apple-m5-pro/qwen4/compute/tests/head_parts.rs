@@ -1,7 +1,7 @@
 //! The two parts of the head, and the selection over them.
 
 use lwie_qwen4_metal::decode::Format;
-use lwie_qwen4_metal::output::parts::{split, Norms, HIGH_BYTES, LOW_BYTES, NORMS};
+use lwie_qwen4_metal::output::parts::{scratch_bytes, split, split_through, Norms, HIGH_BYTES, LOW_BYTES, NORMS};
 
 struct Random(u64);
 
@@ -98,6 +98,9 @@ fn a_matrix_of_another_size_has_no_parts() {
         assert!(split(&mut vec![0; bytes], inputs, 1).is_err());
         assert!(Norms::new(&vec![0; bytes], inputs, 1).is_err());
     }
+    let mut matrix = vec![0; 210 * 40];
+    let bytes = scratch_bytes(&matrix, 256, 2).unwrap();
+    assert!(split_through(&mut matrix, 256, 2, &mut vec![0; bytes - 1]).is_err());
 }
 
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]

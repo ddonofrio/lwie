@@ -9,9 +9,12 @@
 - Passes of more than 8 rows score the whole head. The trial lost 0.02 to 0.05 ms at 16.
 - `Engine::scores` panics unless `Form::scored` asks for every score, because a skipped token has an estimate. The programs that compare scores ask for them. They get the formula of the selection, so both agree bit for bit.
 - An engine with the head in registers uses that formula at every size of a pass, so the rows beside a row still change no bit of it.
-- The draft reads the low bits too. Leaving them out reads 30% less, but changes some guesses, so a timing and a count of these have to decide.
+- The draft reads the low bits too. Leaving them out reads 30% less, but changes some guesses, so it stays on. It would take 0.1 ms off a run, and nobody has counted the tokens that it loses.
 - The rows can be in BF16, as the engine stores them from three rows on. The norm of a row and the exact scores read the same rounded values as the estimate.
 
 ## Validation and open work
 
-The tests pass in the emulation of the GPU on Linux. It says nothing about speed, and **no device has run this form**. [QWEN4-17](../investigations/qwen4-17.md#next-step) has the plan for the Mac mini.
+- On the Mac mini whole passes of 1 to 8 rows are 0.25 to 0.41 ms shorter, passes of 9 to 16 rows 0.06 to 0.09 ms longer, and the draft's run 0.02 to 0.04 ms longer. [The table](../../modules/apple-m5-pro/qwen4/head.md#skipping-tokens) has the times.
+- The tests of the head, the draft, the prompt and the verify pass pass there. Three tests of `speculation_device` and one of `engine` failed, on the build before this change too.
+- The run ended with 150 MB more in the footprint. The memory for the split is a Metal buffer since then. That repair passes in the emulation of the GPU on Linux and has not run on the Mac.
+- Open: the footprint, the fidelity of the reply, and other kernels for 9 to 16 rows.

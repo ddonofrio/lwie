@@ -33,7 +33,7 @@ pub fn check(setup: &Setup<'_>, kind: Kind) -> io::Result<Box<dyn Check>> {
     let (matrix, shape) = (setup.weights.view(setup.model.trunk.output)?, Shape::of(setup.model.trunk.output));
     // SAFETY: no command uses the weights yet.
     let head = unsafe {
-        parts::prepare(matrix, shape.inputs)?;
+        parts::prepare(setup.device, matrix, shape.inputs)?;
         if kind == Kind::Mixed {
             let high = shape.outputs * shape.inputs / 256 * parts::HIGH_BYTES;
             matrix.bytes_mut()[high..].rotate_left(shape.inputs / 256 * parts::LOW_BYTES);

@@ -138,7 +138,7 @@ The four high bits of each code with its scales are 70% of the head. A product w
 | --- | --- |
 | Passes of up to 8 rows | The high bits, and the low bits of the tokens that stay |
 | Passes of 9 to 16 rows, and `encode_scores` | Both parts in one product, with the bits that the arranged matrix gives |
-| [The draft](draft.md) | Both parts. `Tuning::low_bits` leaves out the low ones, which makes its scores estimates. It is on until a timing decides |
+| [The draft](draft.md) | Both parts. `Tuning::low_bits` leaves out the low ones, which makes its scores estimates. Without them the run takes 1.44 ms and not 1.55, but guesses change, and what that costs in kept tokens is not counted. So it stays on |
 
 `Engine::scores` needs `Form::scored` at `Scored::All`, which gives every token its exact score by the same formula and is slow.
 
@@ -152,7 +152,24 @@ Milliseconds that the head adds behind 90 other products of a pass, at d545e843 
 | 8 | 1.86 | 1.74 · 1.75 |
 | 16 | 2.12 | 2.14 · 2.17 |
 
-**The form with one copy has not run on a device yet.** The products have since become faster in both, so [the timing](compute/DEVELOPMENT.md#time-the-output-head) has to be repeated.
+**Whole passes with one copy.** Milliseconds from the call to the result in the order of trees, medians on the Mac mini on 2026-12-25, fb58b260 against its base 6b7d04f6 with the arranged head. Each is the mean of a sweep up and one down:
+
+| Rows | Arranged head | Two parts | Change |
+| ---: | ---: | ---: | ---: |
+| 1 | 12.07 | 11.67 | -0.41 |
+| 2 | 13.71 | 13.37 | -0.34 |
+| 3 | 15.03 | 14.70 | -0.32 |
+| 4 | 15.88 | 15.55 | -0.33 |
+| 5 | | | -0.32 |
+| 6 | | | -0.31 |
+| 7 | | | -0.25 |
+| 8 | 18.55 | 18.27 | -0.28 |
+| 9 | | | +0.06 |
+| 16 | 23.02 | 23.11 | +0.09 |
+
+The runs went base, new, new, base. The first run of the base was slower as the machine warmed up, so the table takes the second, which gives the smaller gain. The draft's run takes 0.02 to 0.04 ms longer with two parts. In the replay of the loop over recorded texts ([issue #121](https://github.com/ddonofrio/lwie/issues/121)) these times give 1.7% to 1.8% less time a token. That is modeled, not a measured rate.
+
+Splitting the head takes 150 MB for a moment while the engine loads. In that run they stayed in the footprint, 18.88 against 18.73 GB, by all signs because the allocator of the process kept them. They are in a Metal buffer now, which goes back at once. The footprint has not been measured again.
 
 ### Times
 
