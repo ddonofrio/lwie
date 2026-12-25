@@ -18,6 +18,7 @@ pub const ROWS_SOURCE: &str = include_str!("rows.metal");
 pub const PRODUCT_SOURCE: &str = include_str!("product.metal");
 pub const RECURRENT_SOURCE: &str = include_str!("recurrent.metal");
 /// Follows `RECURRENT_SOURCE`.
+pub const RECURRENT_SUMS_SOURCE: &str = include_str!("recurrent_sums.metal");
 pub const RECURRENT_BLOCKS_SOURCE: &str = include_str!("recurrent_blocks.metal");
 pub const EXPERTS_SOURCE: &str = include_str!("experts.metal");
 pub const ATTENTION_SOURCE: &str = include_str!("attention.metal");
@@ -28,6 +29,11 @@ pub enum StateForm {
     /// One row after another, with the operations of a plain step.
     #[default]
     Rows,
+    /// The operations and the bits of `Rows`, laid out so that a thread reads fewer
+    /// keys and queries.
+    Sums,
+    /// The same with two value heads in a SIMD group, those that share their keys.
+    PairedSums,
     /// In blocks of 16 rows in the matrix units, with keys and queries as two FP16
     /// parts. The state differs from that of `Rows` by rounding.
     Blocks,
@@ -59,14 +65,18 @@ pub struct Options {
     /// Takes them from the memory where the pass reads them, if experts of earlier
     /// blocks can leave. The others, or all without this, are read after the prompt.
     pub hand_over: bool,
+    /// How the recurrent state goes through the rows.
     pub state: StateForm,
+    /// Ends a command after each stage, so that `Prompt::stages` tells their times.
+    /// For measurements.
+    pub apart: bool,
 }
 
 impl Default for Options {
     fn default() -> Self {
         Self {
             width: 2048, group: 4, sets: 4, rooms: 3, ahead_from: 512, borrow: true, window: 2048, prime: 0, hand_over: true,
-            state: StateForm::Rows,
+            state: StateForm::Rows, apart: false,
         }
     }
 }

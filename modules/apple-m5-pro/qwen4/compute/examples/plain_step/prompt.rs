@@ -4,7 +4,7 @@ use lwie_qwen4_metal::engine::{Engine, Prompt, Session};
 use lwie_qwen4_metal::memory::EXPERT_BYTES;
 use lwie_qwen4_metal::metal::footprint;
 use lwie_qwen4_metal::ngram::store::ROW_BYTES;
-use lwie_qwen4_metal::prompt::Options;
+use lwie_qwen4_metal::prompt::{Options, StateForm};
 use lwie_qwen4_metal::qwen4::WIDTH;
 use lwie_qwen4_metal::reference::DRAFT_BLOCKS;
 use std::error::Error;
@@ -37,6 +37,17 @@ fn arms() -> Vec<(&'static str, Options)> {
         ("ahead", Options { ahead_from: 0, ..best }),
         // Its memory comes on top of the plan. Only for prompts of one short chunk.
         ("no-borrow", Options { borrow: false, ..best }),
+        // The recurrent state: the same operations laid out in two other ways, then in
+        // blocks of rows, which rounds in other places.
+        ("state-sums", Options { state: StateForm::Sums, ..best }),
+        ("state-paired", Options { state: StateForm::PairedSums, ..best }),
+        ("state-blocks", Options { state: StateForm::Blocks, ..best }),
+        ("state-rounded", Options { state: StateForm::RoundedBlocks, ..best }),
+        // Print the time of each stage of the pass too.
+        ("stages", Options { apart: true, ..best }),
+        ("stages-sums", Options { apart: true, state: StateForm::Sums, ..best }),
+        ("stages-paired", Options { apart: true, state: StateForm::PairedSums, ..best }),
+        ("stages-blocks", Options { apart: true, state: StateForm::Blocks, ..best }),
         (STEPS, best),
     ]
 }
@@ -97,6 +108,10 @@ pub fn run(engine: &mut Engine, texts: &[Vec<u32>], arguments: &[String]) -> Res
                     ms(read.reading), read.ngram_reads, ms(read.fetching), bytes as f64 / 1e9, read.memory as f64 / 1e6,
                     footprint()? as f64 / 1e9,
                 );
+                println!("# before {:.1} ms, after {:.1} ms", ms(read.before), ms(read.after));
+                for (stage, time, commands) in &read.stages {
+                    println!("# {stage}\t{:.1} ms\t{commands} commands", ms(*time));
+                }
             }
         }
     }
