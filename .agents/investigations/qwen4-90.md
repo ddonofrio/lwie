@@ -1,0 +1,54 @@
+# QWEN4-90 · Where can the routed experts of a long prompt still save time?
+
+**Status.** Open · **Stage.** Device test · **Scope.** Qwen4-35B-A3B UD-IQ4_XS on Apple M5 Pro, prompt chunks of 256 to 2,048 rows · **Opened.** 2026-12-25
+
+## Question
+
+Splash reads a prompt of 100,000 tokens in 42.9 s and LWIE in 45.5 ([the report](../../benchmarks/results/qwen4-prompt/README.md)). How much of the difference lies in the routed experts, and can they take it back with the same bits?
+
+| | |
+| --- | --- |
+| Observation | At 2,048 rows both products take 4.82 ms for a block and chunk, and Splash's 4.58 ([QWEN4-81](qwen4-81.md)). Over 40 blocks and 49 chunks that is 0.4 to 0.5 s (*arithmetic*), less than a fifth of the difference |
+| Hypothesis 1 | Splash's lead is a fixed time for each threadgroup. Every threadgroup walks the same 64 groups of inputs. Our kernel computes the places of four outputs again at each of them, and Splash's adds to pointers that it made once |
+| Hypothesis 2 | The sum reads eight outputs of a row four values at a time, and looks up the same weights again for each four |
+| Hypothesis 3 | A block with experts from the SSD runs in parts, and each part adds its experts apart. A single sum after the last part reads and writes the output of the block once |
+| Prediction | 1 takes most of 0.24 ms, 2 up to 0.1 ms, and 3 up to 0.24 ms where half of the experts come from rooms |
+| Control | `ExpertForm::BEST` in the same process, and once more as the last arm |
+| Invariants | The same bits in every form |
+
+## Forms
+
+| Form | What it does |
+| --- | --- |
+| `advance` | A lane finds its place in a matrix once, for experts of the store and of rooms |
+| `advance` without `once` | Also, each lane decodes the scales of its four outputs, as Splash's kernel does |
+| `eights` | The sum loads eight values at once, and the weights of a row once |
+| `one_sum` | The experts of a block are added once, after the last part. The outputs of all of them have memory already, because the experts of a group run together |
+
+## Evidence
+
+Kernels alone at `9dc8d9f0`, two blocks and four chunks, medians of eight rounds, milliseconds of the device for a block and a chunk. The two runs of 2,048 rows are given one after the other.
+
+| Rows | From rooms | Stage | Control | `advance` | `eights` | Both | Splash |
+| ---: | --- | --- | ---: | ---: | ---: | ---: | ---: |
+| 2,048 | none | Gate and up | 3.266, 3.270 | 3.231, 3.225 | 3.258, 3.272 | 3.222, 3.219 | 3.059, 3.183 |
+| | | Down | 1.554, 1.559 | 1.530, 1.543 | 1.561, 1.563 | 1.540, 1.542 | 1.530, 1.598 |
+| | | Sum | 0.364, 0.360 | 0.358, 0.359 | 0.354, 0.355 | 0.355, 0.356 | |
+| 2,048 | half | Gate and up | 3.425, 3.419 | 3.380, 3.379 | 3.411, 3.418 | 3.377, 3.380 | |
+| | | Down | 1.686, 1.686 | 1.660, 1.662 | 1.677, 1.680 | 1.668, 1.673 | |
+| | | Sum | 0.604, 0.610 | 0.604, 0.611 | 0.591, 0.597 | 0.594, 0.600 | |
+| 256 | none | Gate and up | 0.687 | 0.680 | 0.690 | 0.679 | 0.612 |
+| 256 | half | Gate and up | 0.808 | 0.801 | 0.810 | 0.801 | |
+
+- The control again differs from itself by up to 1.0% over all stages together, so the stages decide and not the totals.
+- In a prompt of 99,000 tokens 20.7% of the tiles come from rooms, and a block runs in 2.1 parts on average (*counts of one run*). The first product takes 5.58 s there, the second one 2.72 and the sum 0.93.
+
+## Results
+
+- **`advance` takes 1.0% to 1.5% off both products** at 2,048 rows, in both runs. That is a fifth of Splash's lead on gate and up. The rest is not explained.
+- **`eights` takes 1% to 3% off the sum.**
+- **Parts make the sum longer:** 0.60 against 0.36 ms with half of the experts in rooms. `one_sum` has no time yet.
+
+## Next step
+
+Whole prompts of 4,000, 32,000 and 99,000 tokens with the stages timed, `one_sum` and the form in which each lane decodes its scales among them. The estimate for all together is 0.2 to 0.3 s of a prompt of 99,000 tokens.
