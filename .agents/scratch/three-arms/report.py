@@ -67,6 +67,15 @@ def main(folder):
             middles = [statistics.median(group) for group in own]
             if own:
                 print(f"| {name} | {title} | {len(own)} | {sum(map(len, own))} | {statistics.median(middles):.3f} ({min(middles):.3f} to {max(middles):.3f}) |")
+    print("\nWhere LWIE's first token goes, medians of the visits in s. The engine's own time is `prompt_ms`, inside the first token:\n")
+    print("| Tokens | Arm | First token | Engine reads the prompt | Makes the state | The rest |\n| --- | --- | --- | --- | --- | --- |")
+    for prompt, name in PROMPTS.items():
+        for key, title in ARMS.items():
+            own = [(row["ttft_s"], row["result"]["prompt_ms"] / 1e3, row["result"]["session_ms"] / 1e3) for row in read("visits.jsonl")
+                   if row["prompt"] == prompt and row["stage"] != "discarded" and arm(row["process"]) == key and "prompt_ms" in row["result"] and row.get("ttft_s")]
+            if own:
+                parts = [*zip(*own), [first - engine - state for first, engine, state in own]]
+                print(f"| {name} | {title} | " + " | ".join(f"{statistics.median(part):.3f}" for part in parts) + " |")
     print("\n| Tokens | Difference | s, 95% interval | Share |\n| --- | --- | --- | --- |")
     for prompt, name in PROMPTS.items():
         of = fit([{"arm": arm(process), "after": before[process], "s": statistics.median(group)} for process, group in visits.get(prompt, {}).items()])
