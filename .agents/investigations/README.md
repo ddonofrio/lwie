@@ -130,7 +130,7 @@ Entries dated before 23 December 2026 were backfilled from the repository at `ea
 | [QWEN4-34](qwen4-34.md) | How fast can the rows of a pass attend over int8 keys and values without a step that joins partial sums? | Confirmed | Qwen4-35B-A3B on Apple M5 Pro, up to 2,051 tokens |
 | [QWEN4-35](qwen4-35.md) | How long does a missing expert take from the SSD to its slot? | Confirmed | Routed experts of Qwen4-35B-A3B, the store alone |
 | [QWEN4-36](qwen4-36.md) | Can the device run the expert step without waiting for the host? | Confirmed | Expert step of Qwen4-35B-A3B, 40 blocks as a chain |
-| [QWEN4-50](qwen4-50.md) | How much time do the ends of heavy dispatches lose, and can the next dispatch start inside them? | Open | Qwen4-35B-A3B UD-IQ4_XS on Apple M5 Pro, passes of 1 to 8 rows |
+| [QWEN4-50](qwen4-50.md) | How much time do the ends of heavy dispatches lose, and can the next dispatch start inside them? | Rejected | Qwen4-35B-A3B UD-IQ4_XS on Apple M5 Pro, passes of 1 to 8 rows |
 | [QWEN4-67](qwen4-67.md) | What keeps the chained expert pass from the bandwidth? | Confirmed | Routed and shared experts of Qwen4-35B-A3B, 1 to 8 rows |
 | [QWEN4-71](qwen4-71.md) | Do the dispatches of a pass lose time because they end on few cores? | Rejected | Qwen4-35B-A3B UD-IQ4_XS on Apple M5 Pro, passes of 1 to 16 rows |
 | [QWEN4-37](qwen4-37.md) | Do the n-gram rows arrive before the pass that needs them, and how large a cache do they need? | Confirmed | Qwen4-35B-A3B UD-IQ4_XS, n-gram stage on Apple M5 Pro |
@@ -148,5 +148,6 @@ Entries dated before 23 December 2026 were backfilled from the repository at `ea
 | [QWEN4-44](qwen4-44.md) | What does a pass pay to choose 512 blocks in a long context? | Open | Qwen4-35B-A3B on Apple M5 Pro, 2,052 to 131,072 tokens |
 | [QWEN4-51](qwen4-51.md) | Do LWIE's dense products lose to Splash's from 4 rows, and would BF16 rows close the gap? | Confirmed | Qwen4-35B-A3B UD-IQ4_XS, isolated kernels and whole passes |
 | [QWEN4-64](qwen4-64.md) | Can the choice of 512 blocks cost little more than reading its keys? | Open | Qwen4-35B-A3B on Apple M5 Pro, 2,052 to 131,072 tokens |
-| [QWEN4-74](qwen4-74.md) | How far are the dense products of a prompt from the matrix units' peak? | Confirmed | Qwen4-35B-A3B UD-IQ4_XS on Apple M5 Pro, chunks of 2,048 rows |
+| [QWEN4-74](qwen4-74.md) | How far are the dense products of a prompt from the matrix units' peak? | Open | Qwen4-35B-A3B UD-IQ4_XS on Apple M5 Pro, chunks of 2,048 rows |
+| [QWEN4-80](qwen4-80.md) | Do rows of 8 bits make the routed experts of a prompt faster than BF16 allows? | Rejected | Qwen4-35B-A3B UD-IQ4_XS on Apple M5 Pro, chunks of 2,048 rows |
 | [QWEN4-68](qwen4-68.md) | Can the weights of the next product be read while the small kernels before it run? | Rejected | Qwen4-35B-A3B UD-IQ4_XS, passes of 1, 2, 4 and 8 rows |

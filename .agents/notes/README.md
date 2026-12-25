@@ -134,3 +134,6 @@ Add the note and its index entry with the change. Preserve previous decisions an
 - [Time the prompt pass of Qwen4, and collect its faster kernels](2026-12-25-qwen4-prompt-times.md)
 - [Bring the dense products of a Qwen4 prompt to the rate of the matrix units](2026-12-25-qwen4-prompt-products.md)
 - [Read Qwen4 prompts with faster kernels](2026-12-25-qwen4-prompt-forms.md)
+- [Hold each block of the Qwen4 engine to a limit of its own](2026-12-25-qwen4-blocks-alone.md)
+- [Leave expert rows of 8 bits out of the Qwen4 prompt](2026-12-25-qwen4-expert-codes.md)
+- [Take the early router of the Qwen4 experts out](2026-12-25-qwen4-early-router.md)
