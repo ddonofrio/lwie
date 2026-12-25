@@ -109,10 +109,7 @@ struct Step {
     // Of a chained pass, for each tile: the parts of gate and up that ended, and
     // a mark for each part of down. All are zero between passes.
     atomic_uint states[(MOST_USED + 2) * (1 + CHAINED_DOWN)];
-    atomic_uint crumbs[32];
 };
-#define CRUMB(step, i) atomic_fetch_add_explicit(&(step)->crumbs[i], 1u, memory_order_relaxed)
-#define FIRST(step, i) if (thread_index == 0) CRUMB(step, i)
 
 // The guesses of a row, in words: the expert of this block or LWIE_ABSENT, its
 // score and the score of the row's last chosen expert, and then the experts of
@@ -836,8 +833,6 @@ struct Chained {
         const uint first = (part * SIMDS + simd) * 32, thread_index = simd * 32 + lane;
         const HiddenRows source{hidden + tile.first_route * INNER, tile.rows};
         const OutputRows rows = (OutputRows)(outputs + tile.first_route * WIDTH);
-        CRUMB(step, 25);
-        if (tile.shared) CRUMB(step, 26);
         // Without LATER, threadgroups of this dispatch convert a missing expert.
         constexpr uint Weights = Missing && !LATER ? Q4_K | FRESH : Q4_K;
         threadgroup RowSums &sums = memory.sums[simd];
@@ -856,15 +851,10 @@ struct Chained {
             threadgroup_barrier(mem_flags::mem_threadgroup);
             if (thread_index == 0) leave_room(freed, step, *pass, tile.slot & ~WAITING);
         }
-        FIRST(step, 5);
-        CRUMB(step, 27);
 #if JOINED
-        if (ends(step->summed[part], step->tiles, thread_index, before)) {
+        if (ends(step->summed[part], step->tiles, thread_index, before))
             add_outputs(step, outputs, stream_weights, streams, pass->rows, part * SIMDS * 32 + thread_index);
-            FIRST(step, 13);
-        }
 #endif
-        FIRST(step, 8);
     }
 };
 
@@ -883,13 +873,10 @@ inline void chained_in(Chained at, Tile tile, uint part, device atomic_uint *sta
                        threadgroup ChainedMemory &memory, threadgroup uint4 *copy) {
     const uint thread_index = at.simd * 32 + at.lane;
     bool found = true;
-    FIRST(at.step, 0);
-    CRUMB(at.step, 16);
     if (Missing) {
         const FromHost arrival = at.arrivals + (tile.slot & ~WAITING) * ARRIVAL_WORDS;
         found = arrives(arrival, at.step, *at.pass, thread_index, memory.found);
     }
-    FIRST(at.step, 1);
     if (found) {
         for (uint i = thread_index; i < 256; i += SIMDS * 32) memory.pairs[i] = pairs[i];
         threadgroup_barrier(mem_flags::mem_threadgroup);
@@ -901,16 +888,9 @@ inline void chained_in(Chained at, Tile tile, uint part, device atomic_uint *sta
                        missing, part, thread_index, copy);
         }
 #endif
-        FIRST(at.step, 2);
         at.gate_up<Missing>(tile, part, memory.pairs, memory.exchange);
-        FIRST(at.step, 3);
     }
-    CRUMB(at.step, 17);
-    if (!ends(*state, GATE_UP_GROUPS, thread_index, memory.before)) {
-        CRUMB(at.step, 18);
-        return;
-    }
-    FIRST(at.step, 4);
+    if (!ends(*state, GATE_UP_GROUPS, thread_index, memory.before)) return;
     if (thread_index < DOWN_GROUPS) {
         const uint mark = atomic_exchange_explicit(state + 1 + thread_index, READY, memory_order_relaxed);
         if (mark == LEFT) atomic_store_explicit(state + 1 + thread_index, 0u, memory_order_relaxed);
@@ -918,15 +898,8 @@ inline void chained_in(Chained at, Tile tile, uint part, device atomic_uint *sta
     }
     for (uint down = 0; down < DOWN_GROUPS; ++down) {
         threadgroup_barrier(mem_flags::mem_threadgroup);
-        if (memory.marks[down] == LEFT) {
-            FIRST(at.step, 6);
-#if V_LEFT
-            at.down<Missing>(tile, down, found, memory.down, memory.before);
-#endif
-            FIRST(at.step, 7);
-        }
+        if (memory.marks[down] == LEFT) at.down<Missing>(tile, down, found, memory.down, memory.before);
     }
-    CRUMB(at.step, 19);
 }
 
 // A threadgroup of down. It polls its mark a bounded number of times, and then
@@ -935,21 +908,9 @@ template <bool Missing>
 inline void chained_down(Chained at, Tile tile, uint part, device atomic_uint *state, threadgroup ChainedMemory &memory) {
     const uint thread_index = at.simd * 32 + at.lane;
     device atomic_uint *own = state + 1 + part;
-    FIRST(at.step, 9);
-    CRUMB(at.step, 20);
     if (thread_index == 0) {
         uint mark = 0;
-#if V_LOOK == 1
-        for (uint poll = 0; poll < POLLS && mark != READY; ++poll) {
-            atomic_thread_fence(mem_flags::mem_device, memory_order_seq_cst, thread_scope_device);
-            mark = atomic_load_explicit(own, memory_order_relaxed);
-        }
-#elif V_LOOK == 2
-        for (uint poll = 0; poll < POLLS && mark != READY; ++poll) mark = atomic_fetch_or_explicit(own, 0u, memory_order_relaxed);
-#else
         for (uint poll = 0; poll < POLLS && mark != READY; ++poll) mark = atomic_load_explicit(own, memory_order_relaxed);
-#endif
-        CRUMB(at.step, 10);
         if (mark != READY) mark = atomic_exchange_explicit(own, LEFT, memory_order_relaxed);
         if (mark == READY) atomic_store_explicit(own, 0u, memory_order_relaxed);
         memory.marks[0] = mark;
@@ -957,25 +918,11 @@ inline void chained_down(Chained at, Tile tile, uint part, device atomic_uint *s
         memory.found = !Missing || !atomic_load_explicit(&at.step->stalled, memory_order_relaxed);
     }
     threadgroup_barrier(mem_flags::mem_threadgroup);
-    CRUMB(at.step, 21);
-    if (memory.marks[0] != READY) {
-        CRUMB(at.step, 22);
-        FIRST(at.step, 11);
-        return;
-    }
+    if (memory.marks[0] != READY) return;
     atomic_thread_fence(mem_flags::mem_device, memory_order_seq_cst, thread_scope_device);
     if (Missing) fence_with_host();
-#if V_BARRIER == 0
     threadgroup_barrier(mem_flags::mem_device);
-#elif V_BARRIER == 1
-    threadgroup_barrier(mem_flags::mem_device | mem_flags::mem_threadgroup);
-#endif
-    CRUMB(at.step, 24);
-#if V_READY
     at.down<Missing>(tile, part, memory.found, memory.down, memory.before);
-#endif
-    FIRST(at.step, 12);
-    CRUMB(at.step, 23);
 }
 
 #define CHAINED_ARGUMENTS                                       \
@@ -1006,7 +953,6 @@ inline void chained_down(Chained at, Tile tile, uint part, device atomic_uint *s
 // tile and then those of down. The idea is Splash's.
 kernel void lwie_expert_step_resident(CHAINED_ARGUMENTS) {
     CHAINED_VALUES;
-    if (simd * 32 + lane == 0) CRUMB(step, 14);
     threadgroup ChainedMemory memory;
     const uint all_in = step->resident * CHAINED_IN;
     const uint index = group < all_in ? group / CHAINED_IN : (group - all_in) / CHAINED_DOWN;
@@ -1021,7 +967,6 @@ kernel void lwie_expert_step_resident(CHAINED_ARGUMENTS) {
 // before those of the next: a later turn waits for the rooms of an earlier one.
 kernel void lwie_expert_step_missing(CHAINED_ARGUMENTS) {
     CHAINED_VALUES;
-    if (simd * 32 + lane == 0) CRUMB(step, 15);
     constexpr uint each = CHAINED_IN + CHAINED_DOWN + (LATER ? CONVERTERS : 0);
     const uint tiles = step->tiles - step->resident, all_in = tiles * CHAINED_IN, products = all_in + tiles * CHAINED_DOWN;
     uint index, part;  // the tile, or without turns the expert to convert

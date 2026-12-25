@@ -235,7 +235,7 @@ impl Scratch {
             rounded: device.buffer(MOST_ROWS * ROW * 2)?,
             // Those of the next block come after those of this one.
             scores: device.buffer(MOST_ROWS * (2 * EXPERTS + 1) * 4)?,
-            hidden: device.buffer((places + SPARE_ROWS) * INNER * 4)?,
+            hidden: device.buffer((places + SPARE_ROWS) * INNER * 2)?,
             outputs: device.buffer(places * ROW * 4)?,
         })
     }
@@ -326,9 +326,6 @@ fn compile(device: &Device, system: bool, options: &Options, rows: usize, chaine
         ("ONE_FORM", options.registers.into()),
         ("NIBBLE_FROM", if alike { 0 } else if !units { 9 } else if rows == 1 { 2 } else { 1 }),
     ];
-    let of = |name: &str, usual: i64| std::env::var(name).ok().map_or(usual, |text| text.parse().expect("a number"));
-    let mut macros = macros.to_vec();
-    macros.extend([("HIDDEN_BF16", of("V_H16", (device.name() == HARDWARE).into())), ("CHAIN_POLLS", of("CHAIN_POLLS", 4096)), ("V_LOOK", of("V_LOOK", 0)), ("V_LEFT", of("V_LEFT", 1)), ("V_READY", of("V_READY", 1)), ("V_PLAIN", of("V_PLAIN", 0)), ("V_LOAD", of("V_LOAD", 0)), ("V_BARRIER", of("V_BARRIER", 0))]);
     device.library(&format!("{SLOTS_SOURCE}{PASS_SOURCE}{SOURCE}"), &macros)
 }
 
@@ -427,11 +424,6 @@ impl ExpertStep {
             unfinished: false,
             device: device.clone(),
         })
-    }
-
-    /// The counts that the kernels of a block leave behind, also while they run.
-    pub fn crumbs(&self, block: usize) -> View {
-        self.scratch(block).step.whole().part(Step::CRUMBS, 128).expect("the step has them")
     }
 
     pub fn mechanism(&self) -> Mechanism {

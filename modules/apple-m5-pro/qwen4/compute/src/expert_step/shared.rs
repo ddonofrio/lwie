@@ -48,7 +48,6 @@ pub struct Step {
     weights: [f32; MOST_ROWS * PLACES],
     chosen: [u32; MOST_USED],
     states: [u32; (MOST_USED + 2) * 33],
-    crumbs: [u32; 32],
 }
 
 impl Step {
@@ -63,7 +62,6 @@ impl Step {
     /// the one of the shared expert.
     pub const WEIGHTS: usize = offset_of!(Self, weights);
     pub const STALLED: usize = offset_of!(Self, stalled);
-    pub const CRUMBS: usize = offset_of!(Self, crumbs);
 }
 
 /// The record of a block, which the host reads while the pass runs.

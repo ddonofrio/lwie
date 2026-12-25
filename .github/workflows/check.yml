@@ -10,11 +10,15 @@ permissions:
 jobs:
   hang:
     runs-on: macos-latest
-    timeout-minutes: 17
+    timeout-minutes: 14
     steps:
       - uses: actions/checkout@v4
         with:
           ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
           persist-credentials: false
-      - run: system_profiler SPDisplaysDataType; sysctl hw.model machdep.cpu.brand_string hw.ncpu
-      - run: cargo test --locked --manifest-path modules/apple-m5-pro/qwen4/compute/Cargo.toml --test hang_probe -- --nocapture 2>&1
+      - run: |
+          cp .github/issue-143.patch /tmp/fix.patch
+          git checkout --detach 619b4bfaa12083a572ce7857b2699709d818e51c
+          git apply /tmp/fix.patch
+      - run: cargo test --locked --manifest-path modules/apple-m5-pro/qwen4/compute/Cargo.toml --test expert_step -- --nocapture 2>&1
