@@ -68,7 +68,7 @@ PYTHONPATH=benchmarks python3 -B -m tools.splash summary details.jsonl
 
 ## Run it
 
-First make the file of expert uses, once. `RECORDS` are the folders of the routes that issue #49 recorded.
+First make the file of expert uses, once. `RECORDS` are the folders of the routes that issue #49 recorded. Pass them as `code-1 prose-1 code-2 prose-2`, because the order can change the last bits of the file.
 
 ```sh
 cargo build --release --locked --manifest-path modules/apple-m5-pro/qwen4/compute/Cargo.toml --example expert_store
