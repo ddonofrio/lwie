@@ -10,7 +10,7 @@ use lwie_qwen4_metal::engine::{beside, Engine, Form, Session, Settings};
 use lwie_qwen4_metal::metal::{Device, HARDWARE};
 use lwie_qwen4_metal::prompt::{product, Cut, ExpertForm, Forms, Mixes, Options, Tile};
 use lwie_qwen4_metal::reference::{KeyValues, Reference, Run, Stage};
-use small::{engine, Small, CAPTURES, SLOTS, VOCABULARY};
+use small::{engine, Small, BLOCKS, CAPTURES, SLOTS, VOCABULARY};
 use std::fs::OpenOptions;
 
 const WIDTH: usize = 2048;
@@ -19,6 +19,9 @@ const PROMPT: usize = 150;
 const STEPS: usize = 4;
 /// Twice that of the plain step, because every product rounds its rows to BF16.
 const LIMIT: f64 = 2e-2;
+/// How far what one mixer gives may be from the reference over the same rows. In the
+/// emulation the usual forms give up to 3.0e-3, and `state_rounded` up to 3.8e-3.
+const MIXER_LIMIT: f64 = 6e-3;
 /// Between the last expert of a row and the one after it, over the best score. The
 /// rounding of a chunk has swapped two experts that were 0.019 apart.
 const MARGIN: f32 = 0.02;
@@ -262,6 +265,35 @@ fn no_bit_depends_on_the_store_or_on_the_time_of_a_read() {
     }
 }
 
+/// The recurrent state or the attention of each block alone: the reference starts from
+/// the rows that the kernels read, so no rounding goes from one block into the next.
+/// Chunks of 64 rows hand the state on.
+#[test]
+fn each_mixer_alone_agrees() {
+    let device = Device::open().unwrap();
+    if device.name() != HARDWARE {
+        println!("{} has no matrix units, so no prompt pass", device.name());
+        return;
+    }
+    let text = text();
+    let small = Small::new(&text);
+    let reference = small.reference();
+    let mut own = engine(&device, &small, Settings::default());
+    own.trace_mixers(text.len()).unwrap();
+    let mut report = Report::default();
+    for (name, forms) in [("usual", Forms::BEST), ("state_blocks", Forms::BEST | Forms::STATE_BLOCKS), ("state_rounded", Forms::BEST | Forms::STATE_ROUNDED)] {
+        let mut session = own.session().unwrap();
+        own.score_prompt(&mut session, &text, &Options { forms, ..OPTIONS }, 0, &mut |_, _, _| {}).unwrap();
+        for block in 0..BLOCKS {
+            let [input, output] = own.mixer_rows(block, text.len());
+            let expected = reference.mixer(block, &input, KeyValues::Int8).unwrap();
+            report.compare_rounded(format!("{name}, block {block}"), MIXER_LIMIT, &expected, &output);
+        }
+    }
+    println!("{report}");
+    assert!(report.passed(), "{report}");
+}
+
 /// The other sort, the other layouts of the recurrent state and the
 /// experts over a whole group change no bit. The other experts and routers and the state in blocks of
 /// rows sum in another order, and stay within the limit of the pass.
@@ -293,7 +325,8 @@ fn every_form_of_the_kernels_gives_the_same_rows() {
     let mut report = Report::default();
     for form in [Forms::EXPERTS, Forms::ROUTER, Forms::STATE_BLOCKS, Forms::STATE_ROUNDED] {
         let found = rows(form | Forms::SORT);
-        // Its rounding alone, put into the reference, moves these rows by 2.2e-2.
+        // Its rounding alone, put into the reference, moves these rows by 2.2e-2. So this
+        // finds only rows in a wrong place, and `each_mixer_alone_agrees` holds its arithmetic.
         let limit = if form == Forms::STATE_ROUNDED { 2.0 * LIMIT } else { LIMIT };
         report.compare_rounded(format!("{form:?}"), limit, &marked(&first, &clear), &marked(&found, &clear));
     }

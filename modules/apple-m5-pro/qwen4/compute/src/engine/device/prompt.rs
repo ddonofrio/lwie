@@ -10,7 +10,7 @@ use crate::attention::choice::{Scoring, Seen};
 use crate::attention::{
     self, ATTENDED, INDEX_QUERY_WIDTH, INDEX_WIDTH, KEY_WIDTH, OUTPUT_WIDTH, QUERY_WIDTH,
 };
-use crate::decode::Format;
+use crate::decode::{from_bf16, Format};
 use crate::dense_product::{self, Choice, Decode, Rows, MOST_ROWS};
 use crate::embedding::ROW_BYTES;
 use crate::expert_step::Matrices;
@@ -273,6 +273,38 @@ fn strays(router: &[f32], rows: &[f32], chosen: &[u16]) -> usize {
 /// Rounds `values` values to BF16.
 fn round(kernel: &Pipeline, command: &mut Command, from: &View, to: &View, values: usize) {
     command.dispatch::<u32>(kernel, &[from, to], &[], values.div_ceil(4 * 256));
+}
+
+/// What the mixer of each block reads and gives for the first rows of a prompt.
+pub struct MixerTrace {
+    copy: Pipeline,
+    inputs: View,
+    outputs: View,
+    rows: usize,
+}
+
+const COPY: &str = "
+#include <metal_stdlib>
+kernel void lwie_trace_mixer(device const uint4 *from [[buffer(0)]], device uint4 *to [[buffer(1)]],
+                             uint at [[thread_position_in_grid]]) { to[at] = from[at]; }";
+const COPY_THREADS: usize = 256;
+
+impl MixerTrace {
+    fn new(device: &Device, blocks: usize, rows: usize) -> io::Result<Self> {
+        let view = |value: usize| device.buffer(blocks * rows * ROW * value).map(|buffer| buffer.whole());
+        let copy = device.library(COPY, &[])?.pipeline("lwie_trace_mixer", COPY_THREADS)?;
+        Ok(Self { copy, inputs: view(ROUNDED)?, outputs: view(FLOAT)?, rows })
+    }
+
+    fn encode(&self, command: &mut Command, from: &View, to: &View, block: usize, span: &Span, value: usize) -> io::Result<()> {
+        let rows = span.rows.len().min(self.rows.saturating_sub(span.rows.start));
+        if rows > 0 {
+            let bytes = rows * ROW * value;
+            let to = to.part((block * self.rows + span.rows.start) * ROW * value, bytes)?;
+            command.dispatch::<u32>(&self.copy, &[from, &to], &[], bytes / 16 / COPY_THREADS);
+        }
+        Ok(())
+    }
 }
 
 /// How the recurrent state takes the products of its rows.
@@ -676,6 +708,27 @@ impl Engine {
     /// session goes on with a step or with another prompt.
     pub fn prompt(&mut self, session: &mut Session, tokens: &[u32], options: &Options) -> io::Result<Prompt> {
         self.read_prompt(session, tokens, options, None)
+    }
+
+    /// Every later prompt keeps what the mixers of its first `rows` tokens read and give,
+    /// for `mixer_rows`. It takes 12 KB for each token and block. For tests.
+    pub fn trace_mixers(&mut self, rows: usize) -> io::Result<()> {
+        self.kernels.mixers = Some(MixerTrace::new(&self.device, self.kernels.blocks.len(), rows)?);
+        Ok(())
+    }
+
+    /// The input rows of a block's mixer and its output rows, for the first `rows` tokens of the
+    /// last prompt. A block that stops at its keys and values leaves the outputs of an
+    /// earlier prompt. Panics without `trace_mixers`.
+    pub fn mixer_rows(&self, block: usize, rows: usize) -> [Vec<f32>; 2] {
+        let trace = self.kernels.mixers.as_ref().expect("`trace_mixers` comes first");
+        assert!(rows <= trace.rows, "The trace has {} rows", trace.rows);
+        let first = block * trace.rows * ROW;
+        // SAFETY: a prompt waits for its commands.
+        unsafe {
+            let inputs = trace.inputs.read::<u16>(first, rows * ROW).into_iter().map(from_bf16).collect();
+            [inputs, trace.outputs.read(first, rows * ROW)]
+        }
     }
 
     /// As `prompt`, and shows the scores after each row from `first` on.
@@ -1461,6 +1514,9 @@ impl Pass<'_> {
         if let Some(capture) = capture {
             self.capture(command, capture, span, scratch);
         }
+        if let Some(trace) = &self.own.mixers {
+            trace.encode(command, &scratch.mixed, &trace.inputs, block, span, ROUNDED)?;
+        }
         Ok(())
     }
 
@@ -1473,6 +1529,10 @@ impl Pass<'_> {
     /// the shared expert.
     fn expert_input(&self, command: &mut Command, block: usize, span: &Span, chunk: &Chunk, scratch: &Scratch) -> io::Result<()> {
         let (own, rows) = (&self.own.blocks[block], span.rows.len());
+        if let Some(trace) = &self.own.mixers {
+            trace.encode(command, &scratch.added, &trace.outputs, block, span, FLOAT)?;
+            command.barrier();
+        }
         // The shared expert writes over the first output only after this.
         let outputs = [(&chunk.output, &chunk.weights), (&scratch.added, &scratch.weights)];
         let own_rows = MixRows {
