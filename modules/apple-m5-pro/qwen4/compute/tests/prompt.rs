@@ -291,7 +291,7 @@ fn every_form_of_the_kernels_gives_the_same_rows() {
         assert!(bits(&rows(forms)) == bits(&first), "{forms:?}");
     }
     let mut report = Report::default();
-    for form in [Forms::EXPERTS, Forms::ROUTER, Forms::ROUTER_STAGED, Forms::STATE_BLOCKS] {
+    for form in [Forms::EXPERTS, Forms::ROUTER, Forms::STATE_BLOCKS] {
         let found = rows(form | Forms::SORT);
         report.compare_rounded(format!("{form:?}"), LIMIT, &marked(&first, &clear), &marked(&found, &clear));
     }

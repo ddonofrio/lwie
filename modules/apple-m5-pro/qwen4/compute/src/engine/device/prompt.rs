@@ -358,8 +358,8 @@ struct Kernels {
     mix: Pipeline,
     route: Pipeline,
     /// Scores the routed experts, and then `route` only scores the shared one.
-    route_tiles: Option<RouteTiles>,
-    /// For each block, the factors of `Router::Units`: of the weights, of the rows, and back.
+    route_tiles: Option<Pipeline>,
+    /// For each block, the factors of that kernel: of the weights, of the rows, and back.
     scales: Vec<[f32; 3]>,
     choose: Pipeline,
     activate: Pipeline,
@@ -378,37 +378,6 @@ pub(super) struct Reader {
     forms: Forms,
     mixes: Mixes,
     kernels: Kernels,
-}
-
-/// How the router scores the rows of a chunk. Each sums in FP32.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Router {
-    /// Eight rows by one expert in a SIMD group.
-    Rows,
-    /// 64 rows by 32 experts in the matrix units, with each value as the sum of two
-    /// FP16 values. `staged` has the weights in threadgroup memory and the rows in
-    /// buffers, not both in registers.
-    Units { staged: bool },
-}
-
-/// The kernels of `router.metal`.
-struct RouteTiles {
-    /// Splits the rows for the kernel below, where it reads them from buffers.
-    halves: Option<Pipeline>,
-    scores: Pipeline,
-}
-
-impl Router {
-    /// The first of these forms that the set has.
-    fn of(forms: Forms) -> Self {
-        if forms.has(Forms::ROUTER_STAGED) {
-            Self::Units { staged: true }
-        } else if forms.has(Forms::ROUTER) {
-            Self::Units { staged: false }
-        } else {
-            Self::Rows
-        }
-    }
 }
 
 /// The largest power of two that keeps values up to `most` in FP16.
@@ -465,7 +434,7 @@ impl Reader {
 
         let forms = options.forms;
         let rows = device.library(prompt::ROWS_SOURCE, &[])?;
-        let units = matches!(Router::of(forms), Router::Units { .. });
+        let units = forms.has(Forms::ROUTER);
         let scales = if units { own.blocks.iter().map(|block| factors(&block.experts.router, &block.expert_mix.norm)).collect() } else { Vec::new() };
         let kernels = Kernels {
             products: Products::new(device, options.products, products)?,
@@ -477,7 +446,7 @@ impl Reader {
             low: rows.pipeline("lwie_prompt_low", 64)?,
             mix: rows.pipeline("lwie_prompt_mix", 128)?,
             route: rows.pipeline("lwie_prompt_route", 256)?,
-            route_tiles: route_tiles(device, Router::of(forms))?,
+            route_tiles: units.then(|| route_tiles(device)).transpose()?,
             scales,
             choose: rows.pipeline("lwie_prompt_choose", 256)?,
             activate: rows.pipeline("lwie_prompt_activate", 128)?,
@@ -493,35 +462,15 @@ impl Reader {
     }
 }
 
-/// The kernels of `router.metal`, if the router uses them.
-fn route_tiles(device: &Device, router: Router) -> io::Result<Option<RouteTiles>> {
-    let Router::Units { staged } = router else { return Ok(None) };
-    let library = device.library(prompt::ROUTER_SOURCE, &[("STAGED", staged.into())])?;
-    Ok(Some(RouteTiles {
-        halves: staged.then(|| library.pipeline("lwie_prompt_halves", 256)).transpose()?,
-        scores: library.pipeline("lwie_prompt_route_tiles", if staged { 64 } else { 256 })?,
-    }))
-}
-
-/// Splits `rows` rows for the kernel that scores them, if it reads them so.
-fn encode_halves(command: &mut Command, kernels: &RouteTiles, scales: &[f32; 3], inputs: &View, halves: &[View; 2], rows: usize) {
-    if let Some(kernel) = &kernels.halves {
-        let [weights, factor, back] = scales.map(f32::to_bits);
-        command.dispatch(kernel, &[inputs, &halves[0], &halves[1]], &[rows as u32, weights, factor, back], (rows * ROW / 4).div_ceil(256));
-    }
+/// The kernel of `router.metal`.
+fn route_tiles(device: &Device) -> io::Result<Pipeline> {
+    device.library(prompt::ROUTER_SOURCE, &[])?.pipeline("lwie_prompt_route_tiles", 256)
 }
 
 /// Scores the routed experts of `rows` rows. `views` has the weights, the rows and the scores.
-fn encode_route_tiles(command: &mut Command, kernels: &RouteTiles, scales: &[f32; 3], views: &[&View; 3], halves: &[View; 2], rows: usize) {
-    let (kernel, tiles) = (&kernels.scores, rows.div_ceil(64));
+fn encode_route_tiles(command: &mut Command, kernel: &Pipeline, scales: &[f32; 3], views: &[&View; 3], rows: usize) {
     let [weights, factor, back] = scales.map(f32::to_bits);
-    let constants = [rows as u32, weights, factor, back];
-    if kernels.halves.is_some() {
-        // A threadgroup scores 64 experts.
-        command.dispatch(kernel, &[views[0], &halves[0], &halves[1], views[2]], &constants, tiles * EXPERTS as usize / 64);
-    } else {
-        command.dispatch(kernel, views, &constants, tiles);
-    }
+    command.dispatch(kernel, views, &[rows as u32, weights, factor, back], rows.div_ceil(64));
 }
 
 fn recurrent_library(device: &Device) -> io::Result<Library> {
@@ -670,8 +619,6 @@ struct Scratch {
     attended: View,
     /// The router and the shared expert.
     router_scores: View,
-    /// The large and the small parts of the rows, for `Router::Units` with `staged`.
-    router_halves: [View; 2],
     shared_gate: View,
     shared_up: View,
     shared_hidden: View,
@@ -750,8 +697,7 @@ impl Work {
             float * QUERY_WIDTH, float * KEY_WIDTH, float * KEY_WIDTH, float * INDEX_WIDTH, float * INDEX_QUERY_WIDTH,
             float * OUTPUT_WIDTH, rounded * OUTPUT_WIDTH, ATTENTION_BATCH / 3 * 2, ATTENTION_BATCH / 3, rounded * OUTPUT_WIDTH,
         ]);
-        let halves = Self::halves_bytes(options.forms, rows).max(FLOAT);
-        spans.take(start, [float * SCORES, halves, halves, float * INNER, float * INNER, rounded * INNER]);
+        spans.take(start, [float * SCORES, float * INNER, float * INNER, rounded * INNER]);
         spans.take(start, [routes * INNER * ROUNDED, routes * ROW * options.expert_form().output_bytes()]);
         let mut views = made(&spans)?;
         let mut take = || next(&mut views);
@@ -763,7 +709,7 @@ impl Work {
             state_factors: take(), state_output: take(), state_solved: take(),
             queries: take(), keys: take(), values: take(), index_keys: take(),
             index_queries: take(), rotated: take(), rounded: take(), scores: take(), entry_weights: take(), attended: take(),
-            router_scores: take(), router_halves: [take(), take()], shared_gate: take(), shared_up: take(), shared_hidden: take(),
+            router_scores: take(), shared_gate: take(), shared_up: take(), shared_hidden: take(),
             hidden: take(), outputs: take(),
         };
 
@@ -786,11 +732,6 @@ impl Work {
         if options.grouped() { rows * count } else { rows }
     }
 
-    /// The bytes of each of the two parts of the rows that the router reads.
-    fn halves_bytes(forms: Forms, rows: usize) -> usize {
-        if Router::of(forms) == (Router::Units { staged: true }) { rows * ROW * 2 } else { 0 }
-    }
-
     /// The bytes that `new` takes, within 1%.
     fn bytes(options: &Options, rows: usize, count: usize) -> usize {
         let routes = Self::expert_rows(options, rows, count) * USED;
@@ -800,7 +741,7 @@ impl Work {
         let recurrent = rows * (Recurrent::PROJECTED_BYTES + Recurrent::GATE_BYTES
             + (2 * STATE_KEYS + STATE_VALUES + STATE_FACTORS) * FLOAT + STATE_VALUES * ROUNDED)
             + StateKernels::solved_bytes(StateForm::of(options.forms), rows);
-        let router = rows * ((SCORES + 2 * INNER) * FLOAT + INNER * ROUNDED) + 2 * Self::halves_bytes(options.forms, rows);
+        let router = rows * ((SCORES + 2 * INNER) * FLOAT + INNER * ROUNDED);
         let experts = routes * (INNER * ROUNDED + ROW * options.expert_form().output_bytes());
         let attention = rows * ((QUERY_WIDTH + 2 * KEY_WIDTH + INDEX_WIDTH + INDEX_QUERY_WIDTH + OUTPUT_WIDTH) * FLOAT
             + 2 * OUTPUT_WIDTH * ROUNDED) + ATTENTION_BATCH;
@@ -1775,23 +1716,17 @@ impl Pass<'_> {
     /// Chooses the experts of each row, sorts them, and runs the shared expert.
     fn route(&self, command: &mut Command, block: usize, experts: &Matrices, chunk: &Chunk, rows: usize) -> io::Result<()> {
         let (kernels, scratch) = (self.kernels, &self.work.scratch);
-        let Scratch { exact, router_scores, router_halves, shared_gate, shared_up, shared_hidden, .. } = scratch;
+        let Scratch { exact, router_scores, shared_gate, shared_up, shared_hidden, .. } = scratch;
         let count = [rows as u32];
         let shared = |view, inputs, outputs| Operand { shape: shared_shape(inputs, outputs), view, arranged: false };
         let (first, scored) = if kernels.route_tiles.is_some() { (EXPERTS as usize, 1) } else { (0, SCORES) };
         let tiles = rows.div_ceil(8) * scored;
-        let tiled = kernels.route_tiles.as_ref().zip(kernels.scales.get(block));
-        if let Some((tiles, scales)) = tiled.filter(|(tiles, _)| tiles.halves.is_some()) {
-            encode_halves(command, tiles, scales, exact, router_halves, rows);
-            command.barrier();
-            self.ends(command, "router, rows in halves")?;
-        }
         command.dispatch(
             &kernels.route, &[&experts.router, &experts.shared_router, exact, router_scores],
             &[rows, first, scored].map(|value| value as u32), tiles.div_ceil(8),
         );
-        if let Some((tiles, scales)) = tiled {
-            encode_route_tiles(command, tiles, scales, &[&experts.router, exact, router_scores], router_halves, rows);
+        if let Some((kernel, scales)) = kernels.route_tiles.as_ref().zip(kernels.scales.get(block)) {
+            encode_route_tiles(command, kernel, scales, &[&experts.router, exact, router_scores], rows);
         }
         self.ends(command, "router")?;
         self.product(command, shared(&experts.shared_gate, ROW, INNER), &chunk.input, shared_gate, rows);
@@ -2194,17 +2129,13 @@ mod tests {
         let scales = [power(largest), power(bound), 1.0 / (power(largest) * power(bound))];
         let first = device.library(prompt::ROWS_SOURCE, &[]).unwrap().pipeline("lwie_prompt_route", 256).unwrap();
         let mut errors = Vec::new();
-        let halves = [0; 2].map(|_: u8| device.buffer(ROWS.next_multiple_of(64) * ROW * 2).unwrap().whole());
-        for form in [Router::Rows, Router::Units { staged: false }, Router::Units { staged: true }] {
+        for tiled in [false, true] {
             let scores = device.buffer(ROWS.next_multiple_of(64) * SCORES * FLOAT).unwrap().whole();
             let mut command = device.command().unwrap();
-            match route_tiles(&device, form).unwrap() {
-                None => command.dispatch(&first, &[router, shared, rows, &scores], &[ROWS as u32, 0, SCORES as u32], (ROWS.div_ceil(8) * SCORES).div_ceil(8)),
-                Some(tiles) => {
-                    encode_halves(&mut command, &tiles, &scales, rows, &halves, ROWS);
-                    command.barrier();
-                    encode_route_tiles(&mut command, &tiles, &scales, &[router, rows, &scores], &halves, ROWS);
-                }
+            if tiled {
+                encode_route_tiles(&mut command, &route_tiles(&device).unwrap(), &scales, &[router, rows, &scores], ROWS);
+            } else {
+                command.dispatch(&first, &[router, shared, rows, &scores], &[ROWS as u32, 0, SCORES as u32], (ROWS.div_ceil(8) * SCORES).div_ceil(8));
             }
             command.commit().wait().unwrap();
             // SAFETY: the command has ended.
@@ -2212,7 +2143,7 @@ mod tests {
             let error = |at: usize| (f64::from(found[at / EXPERTS as usize * SCORES + at % EXPERTS as usize]) - exact[at].0).abs() / exact[at].1;
             let all: Vec<f64> = (0..exact.len()).map(error).collect();
             let (mean, most) = (all.iter().sum::<f64>() / all.len() as f64, all.iter().copied().fold(0.0, f64::max));
-            println!("{form:?}: mean error {mean:.2e} of the sum of sizes, largest {most:.2e}");
+            println!("{}: mean error {mean:.2e} of the sum of sizes, largest {most:.2e}", if tiled { "The router in tiles" } else { "The first router" });
             errors.push((mean, most));
         }
         // Each form has 32 short chains of sums. One chain over all inputs loses more.
@@ -2256,8 +2187,8 @@ mod tests {
     #[test]
     fn the_work_takes_the_bytes_that_the_store_gives() {
         let device = Device::open().unwrap();
-        for (width, count, rooms, forms) in [(64, 1, 2, Forms::BEST), (512, 2, 3, Forms::BEST), (512, 1, 2, Forms::ROUTER_STAGED)] {
-            let options = Options { width, rooms, forms, ..Options::default() };
+        for (width, count, rooms) in [(64, 1, 2), (512, 2, 3)] {
+            let options = Options { width, rooms, ..Options::default() };
             let (taken, planned) = (Work::new(&device, &options, width, count).unwrap().memory, Work::bytes(&options, width, count));
             assert!(taken.abs_diff(planned) * 100 <= taken, "{taken} bytes, and {planned} in the plan");
         }

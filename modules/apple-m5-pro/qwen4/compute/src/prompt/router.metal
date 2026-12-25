@@ -1,5 +1,8 @@
 #include <metal_stdlib>
+#include <metal_tensor>
+#include <MetalPerformancePrimitives/MetalPerformancePrimitives.h>
 using namespace metal;
+using namespace mpp::tensor_ops;
 
 // The scores of the 256 routed experts for the rows of a prompt chunk, as exact as
 // sums in FP32. rows.metal has the first form of this product, which reads 72 KB
@@ -8,20 +11,12 @@ using namespace metal;
 // The matrix units of the M5 multiply. Each run of 64 inputs has a sum of its own,
 // and those sums are added at its end: in one sum over all inputs, each addition
 // after a large product would lose the bits below it.
-//
-//   STAGED  1 has the weights in threadgroup memory, and reads rows that
-//           lwie_prompt_halves split. 0 has both operands in registers
 
 constant constexpr uint WIDTH = 2048, EXPERT_COUNT = 256, SCORES = EXPERT_COUNT + 1, SET = 16, SETS = 4, TILE = SETS * SET;
-
-#include <metal_tensor>
-#include <MetalPerformancePrimitives/MetalPerformancePrimitives.h>
-using namespace mpp::tensor_ops;
+constant constexpr uint RUN = 64;
 
 template <typename T>
 using Operand = remove_addrspace_t<T>;
-
-constant constexpr uint RUN = 64;
 
 struct Pass {
     uint count;
@@ -41,99 +36,6 @@ inline Halves halves(float4 value) {
     const half4 large = half4(value);
     return {large, half4(value - float4(large))};
 }
-
-#if STAGED
-
-// Splits the rows of the chunk for the kernel below.
-kernel void lwie_prompt_halves(device const float4 *rows [[buffer(0)]],
-                               device half4 *large [[buffer(1)]],
-                               device half4 *small [[buffer(2)]],
-                               constant Pass &pass [[buffer(3)]],
-                               uint index [[thread_position_in_grid]]) {
-    if (index >= pass.count * (WIDTH / 4)) return;
-    const Halves value = halves(rows[index] * pass.rows);
-    large[index] = value.large;
-    small[index] = value.small;
-}
-
-constant constexpr uint STEP = 32, STAGE = 32 * RUN;  // the weights of a run for 32 experts
-// The scores of a tile that a thread holds, at most.
-constant constexpr uint HELD = 128;
-constant constexpr auto MATMUL = matmul2d_descriptor(TILE, 32, STEP, false, true, false, matmul2d_descriptor::mode::multiply_accumulate);
-typedef tensor<device half, extents<int, STEP, TILE>, tensor_inline> RowsOperand;
-typedef tensor<threadgroup half, extents<int, STEP, 32>, tensor_inline> WeightsOperand;
-
-// The run of weights of one expert, as a thread reads it.
-struct Run {
-    float4 values[RUN / 4];
-};
-
-inline Run load_run(device const float4 *weights, uint run) {
-    Run result;
-#pragma unroll
-    for (uint w = 0; w < RUN / 4; ++w) result.values[w] = weights[run * (RUN / 4) + w];
-    return result;
-}
-
-// A SIMD group multiplies TILE rows, which the matrix units read from the buffer, by
-// 32 experts. Each thread splits the weights of one of them, a run at a time, and
-// loads the next run while the units multiply this one.
-kernel void lwie_prompt_route_tiles(device const float4 *router [[buffer(0)]],
-                                    device half *large [[buffer(1)]],
-                                    device half *small [[buffer(2)]],
-                                    device float *scores [[buffer(3)]],
-                                    constant Pass &pass [[buffer(4)]],
-                                    uint group [[threadgroup_position_in_grid]],
-                                    uint simd [[simdgroup_index_in_threadgroup]],
-                                    uint lane [[thread_index_in_simdgroup]]) {
-    // For each SIMD group two runs, each with its large and its small parts.
-    threadgroup half4 stage[2][2][2][STAGE / 4];
-    // Memory for whole tiles exists, and the rows past the last store nothing.
-    const uint tiles = (pass.count + TILE - 1) / TILE;
-    const uint first_row = group % tiles * TILE, first = (group / tiles * 2 + simd) * 32;
-    device const float4 *own = router + (first + lane) * (WIDTH / 4);
-    matmul2d<MATMUL, execution_simdgroup> op;
-    auto sums = op.template get_destination_cooperative_tensor<RowsOperand, WeightsOperand, float>();
-    float totals[HELD];
-#pragma unroll
-    for (ushort e = 0; e < HELD; ++e) totals[e] = 0.0f;
-    Run next = load_run(own, 0);
-    for (uint run = 0; run < WIDTH / RUN; ++run) {
-        threadgroup half4 *weights_large = stage[simd][run % 2][0], *weights_small = stage[simd][run % 2][1];
-#pragma unroll
-        for (uint w = 0; w < RUN / 4; ++w) {
-            const Halves value = halves(next.values[w] * pass.weights);
-            weights_large[lane * (RUN / 4) + w] = value.large;
-            weights_small[lane * (RUN / 4) + w] = value.small;
-        }
-        simdgroup_barrier(mem_flags::mem_threadgroup);
-        if (run + 1 < WIDTH / RUN) next = load_run(own, run + 1);
-#pragma unroll
-        for (ushort e = 0; e < sums.get_capacity(); ++e) sums[e] = 0.0f;
-#pragma unroll
-        for (uint s = 0; s < RUN / STEP; ++s) {
-            const uint at = first_row * WIDTH + run * RUN + s * STEP;
-            RowsOperand rows_large(large + at, extents<int, STEP, TILE>(), array<int, 2>{1, int(WIDTH)});
-            RowsOperand rows_small(small + at, extents<int, STEP, TILE>(), array<int, 2>{1, int(WIDTH)});
-            WeightsOperand by_large((threadgroup half *)weights_large + s * STEP, extents<int, STEP, 32>(), array<int, 2>{1, int(RUN)});
-            WeightsOperand by_small((threadgroup half *)weights_small + s * STEP, extents<int, STEP, 32>(), array<int, 2>{1, int(RUN)});
-            op.run(rows_small, by_large, sums);
-            op.run(rows_large, by_small, sums);
-            op.run(rows_large, by_large, sums);
-        }
-#pragma unroll
-        for (ushort e = 0; e < sums.get_capacity(); ++e) totals[e] += float(sums[e]);
-    }
-#pragma unroll
-    for (ushort e = 0; e < sums.get_capacity(); ++e) {
-        if (!sums.is_valid_element(e)) continue;
-        const auto where = sums.get_multidimensional_index(e);
-        const uint row = first_row + uint(where[1]);
-        if (row < pass.count) scores[row * SCORES + first + uint(where[0])] = totals[e] * pass.back;
-    }
-}
-
-#else
 
 constant constexpr uint STEP = 16, STEPS = RUN / STEP, HELD = 16;
 constant constexpr auto MATMUL = matmul2d_descriptor(SET, 32, STEP, false, true, false, matmul2d_descriptor::mode::multiply_accumulate);
@@ -214,4 +116,3 @@ kernel void lwie_prompt_route_tiles(device const float4 *router [[buffer(0)]],
         }
     }
 }
-#endif

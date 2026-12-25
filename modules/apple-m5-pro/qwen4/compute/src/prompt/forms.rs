@@ -38,7 +38,7 @@ impl Forms {
     /// what the form changes.
     pub const NAMES: &'static [(&'static str, Self)] = &[
         ("experts", Self::EXPERTS), ("grouped", Self::GROUPED),
-        ("sort", Self::SORT), ("router", Self::ROUTER), ("router_staged", Self::ROUTER_STAGED),
+        ("sort", Self::SORT), ("router", Self::ROUTER),
         ("state_sums", Self::STATE_SUMS), ("state_pairs", Self::STATE_PAIRS), ("state_blocks", Self::STATE_BLOCKS),
         ("near_blocks", Self::NEAR_BLOCKS), ("pair_lists", Self::PAIR_LISTS), ("four_lists", Self::FOUR_LISTS),
         ("mixes", Self::MIXES), ("mixonce", Self::MIX_ONCE), ("mixslices", Self::MIX_SLICES), ("mixnormed", Self::MIX_NORMED),
@@ -65,9 +65,6 @@ impl Forms {
     pub const SORT: Self = Self(1 << 18);
     /// Scores 64 rows by 32 experts at a time in the matrix units.
     pub const ROUTER: Self = Self(1 << 19);
-    /// The same with the weights in threadgroup memory and the rows in a buffer. It goes
-    /// before `ROUTER`.
-    pub const ROUTER_STAGED: Self = Self(1 << 20);
 
     /// Whether every form of `other` is in this set.
     pub const fn has(self, other: Self) -> bool {
