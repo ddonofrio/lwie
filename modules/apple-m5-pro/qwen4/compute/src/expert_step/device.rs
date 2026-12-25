@@ -2,10 +2,9 @@
 
 use super::shared::{Arrival, Guess, Guesses, Product, Record, Step, Tiles, MOST_USED, PLACES};
 use super::{probe, Mechanism, SOURCE};
-use crate::decode::{Format, IQ4_VALUES};
+use crate::decode::IQ4_VALUES;
 use crate::dense::Weights;
 use crate::dense_product::{row_class, MOST_ROWS};
-use crate::expert::{arrange_shared, Matrix};
 use crate::expert_store::{Placed, Slots, SLOTS_SOURCE, STAGED, STAGE_BYTES};
 use crate::metal::{now, Buffer, Command, Device, Event, Library, Pipeline, Running, Times, View, HARDWARE};
 use crate::qwen4::{Experts, EXPERT_WIDTH, STREAMS, WIDTH};
@@ -70,9 +69,6 @@ pub struct Form {
     pub narrow: bool,
     /// Lanes load the next codes early (`AHEAD`).
     pub ahead: bool,
-    /// The shared expert has 32 rows side by side (`SHARED_TILES`). Its matrices
-    /// need `Matrices::tile_shared`. Not timed in a whole pass.
-    pub tiled_shared: bool,
     /// The matrix units take 32 inputs at a time (`STEP`).
     pub wide: bool,
     /// The outputs of the experts are BF16 until their sum (`OUTPUT_BF16`).
@@ -82,12 +78,12 @@ pub struct Form {
 
 impl Form {
     /// Without any of these changes. For comparisons.
-    pub const PLAIN: Self = Self { narrow: false, ahead: false, tiled_shared: false, wide: false, rounded: false };
+    pub const PLAIN: Self = Self { narrow: false, ahead: false, wide: false, rounded: false };
 }
 
 impl Default for Form {
     fn default() -> Self {
-        Self { narrow: true, ahead: true, wide: true, rounded: true, ..Self::PLAIN }
+        Self { narrow: true, ahead: true, wide: true, rounded: true }
     }
 }
 
@@ -179,7 +175,7 @@ impl Default for Options {
 }
 
 /// The dense matrices of a block's step, all in the order of the file:
-/// `dense_product::prepare` must not get them. Only `tile_shared` may change it.
+/// `dense_product::prepare` must not get them.
 #[derive(Debug, Clone)]
 pub struct Matrices {
     pub router: View,
@@ -189,8 +185,6 @@ pub struct Matrices {
     pub shared_down: View,
     /// The router of the next block, for `Guesses::Both`.
     pub next_router: Option<View>,
-    /// Whether the shared expert has the order of `expert::arrange_shared`.
-    pub tiled_shared: bool,
 }
 
 impl Matrices {
@@ -203,27 +197,7 @@ impl Matrices {
             shared_up: view(experts.shared_up)?,
             shared_down: view(experts.shared_down)?,
             next_router: None,
-            tiled_shared: false,
         })
-    }
-
-    /// Rewrites the shared expert where it lies, in the order of `Form::tiled_shared`.
-    ///
-    /// # Safety
-    /// No command, no other thread and no other `Matrices` uses it.
-    pub unsafe fn tile_shared(&mut self) -> io::Result<()> {
-        if self.tiled_shared {
-            return Ok(());
-        }
-        let (inner, width) = (EXPERT_WIDTH as usize, WIDTH as usize);
-        for (view, inputs, rows) in [(&self.shared_gate, width, inner), (&self.shared_up, width, inner), (&self.shared_down, inner, width)] {
-            // SAFETY: the caller leaves the matrix to this call.
-            let bytes = unsafe { view.bytes_mut() };
-            let tiled = arrange_shared(Matrix { format: Format::Q8_0, inputs, rows }, bytes)?;
-            bytes.copy_from_slice(&tiled);
-        }
-        self.tiled_shared = true;
-        Ok(())
     }
 
     /// Adds the router of the next block, to guess its experts.
@@ -431,7 +405,6 @@ fn compile(device: &Device, system: bool, options: &Options, rows: usize, chaine
     let macros = [
         ("NARROW", (form.narrow && alike).into()),
         ("AHEAD", form.ahead.into()),
-        ("SHARED_TILES", form.tiled_shared.into()),
         ("STEP", if form.wide && alike { 32 } else { 16 }),
         ("OUTPUT_BF16", form.rounded.into()),
         ("ROWS", rows as i64),
@@ -509,7 +482,7 @@ impl Kernels {
 }
 
 /// The two code values of each byte of IQ4_XS, in FP16.
-fn pairs() -> Vec<u16> {
+pub(crate) fn pairs() -> Vec<u16> {
     let half = |value: i8| {
         let size = u16::from(value.unsigned_abs());
         let top = size.ilog2() as u16; // No value is zero.
@@ -727,7 +700,6 @@ impl ExpertStep {
             own.into_iter().chain(&matrices.next_router).all(|matrix| matrix.arranged() != Some(true)),
             "The expert step reads the matrices of block {block} in the order of the file",
         );
-        assert_eq!(matrices.tiled_shared, self.form.tiled_shared, "The shared expert of block {block} has another order");
         self.ticket += 1;
         let ticket = self.ticket;
         chain.steps.push((block, ticket));
@@ -760,7 +732,6 @@ impl ExpertStep {
     /// The passes of a block whose route is still there from an earlier chain and
     /// missed nothing. For measurements.
     pub fn encode_again(&self, chain: &mut Chain, store: &Slots, block: usize, matrices: &Matrices, operands: Operands<'_>) {
-        assert_eq!(matrices.tiled_shared, self.form.tiled_shared, "The shared expert of block {block} has another order");
         let at = At { block, scratch: block, polls: POLLS, ticket: 0, rows: chain.pass.rows, matrices, operands };
         self.encode_products(&mut chain.command, store, at, Tiles::All);
         self.encode_sum(&mut chain.command, at);

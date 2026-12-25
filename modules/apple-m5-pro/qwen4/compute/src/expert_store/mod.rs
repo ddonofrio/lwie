@@ -12,8 +12,11 @@ mod residency;
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 mod slots;
 
+/// Slots that share a buffer. The last chunk can have fewer.
+pub const CHUNK: usize = 32;
+
 pub use files::{Arrived, ExpertFiles, Place, Reading, PAGE, STAGE_BYTES};
 pub use replacement::{Recent, Replacement};
 pub use residency::{first_fill, Admission, Counters, Move, Placed, Release, Residency, ABSENT};
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-pub use slots::{Filled, Served, Slots, CHUNK, SLOTS_SOURCE, STAGED};
+pub use slots::{Filled, Served, Slots, SLOTS_SOURCE, STAGED};

@@ -237,6 +237,30 @@ fn every_policy_gives_slots_back_and_takes_them_again() {
 }
 
 #[test]
+fn only_the_experts_that_may_leave_make_room() {
+    let mut store = Store::new(8, Box::new(Recent::new(8)));
+    for (block, experts) in [(5, [0, 1, 2]), (2, [0, 1, 2])] {
+        let (first, uses) = load(block, &experts);
+        store.load(&first, &uses);
+    }
+    // Two slots are free. Block 3 may take those of the blocks before it too.
+    let (own, uses) = load(3, &[4, 5, 6, 7]);
+    let before = |key| key < (3 * EXPERTS) as u32;
+    let change = store.residency.admit_among(&own, &uses, &before);
+    let key = |block: usize, expert: usize| (block * EXPERTS + expert) as u32;
+    assert_eq!((change.evicted.clone(), change.reads.len()), (vec![key(2, 0), key(2, 1)], 4));
+    store.write(&change.reads);
+    store.check();
+    // One expert of block 2 is left, so the last of these three stays absent.
+    let (own, uses) = load(3, &[4, 8, 9, 10]);
+    let change = store.residency.admit_among(&own, &uses, &before);
+    assert_eq!((change.evicted, change.reads.iter().map(|one| one.key).collect::<Vec<_>>()), (vec![key(2, 2)], vec![key(3, 8)]));
+    store.write(&change.reads);
+    store.check();
+    assert_eq!(store.held(), [(5, 0), (5, 1), (5, 2), (3, 4), (3, 5), (3, 6), (3, 7), (3, 8)].map(|(block, expert)| key(block, expert)).into());
+}
+
+#[test]
 fn an_expert_whose_read_failed_is_read_again() {
     let mut store = Store::new(256, Box::new(Recent::new(256)));
     let (first, uses) = load(3, &[1, 2, 3]);

@@ -24,12 +24,16 @@
 
 - [Protocol](../../benchmarks/qwen4-drafts.md), [scoring tool](../../benchmarks/drafts.py), [DFlash2 in FP32](../../benchmarks/dflash.py) and their tests ([scoring](../../benchmarks/tests/test_drafts.py), [DFlash2](../../benchmarks/tests/test_dflash.py))
 - [Cost of a guess](../../modules/apple-m5-pro/qwen4/prediction-block.md), from tensor sizes and Splash's code
-- **Missing.** Every acceptance figure. The sampled replies, Splash's capture on them and the block's guesses need the Mac. Splash's own draft has to confirm the FP32 one on a few starts.
+- [Guesses kept by the block and by two DFlash2 drafts](../../modules/apple-m5-pro/qwen4/prediction-block.md#guesses-kept), RadixArk's and incoai's, on eight replies, and [what they mean in time](../../modules/apple-m5-pro/qwen4/prediction-block.md#what-it-means-in-time). Splash's own draft confirms the FP32 one on eight starts ([check](../../benchmarks/check_dflash.py))
+- **Missing.** Text after the reasoning closes, and times in an engine of LWIE.
 
 ## History
 
 - 2026-12-24 · Opened from issue #50. The accounting, the DFlash2 reference and the cost table were written without the Mac.
+- 2026-12-24 · Both DFlash2 drafts measured on the Mac. incoai's keeps more guesses than RadixArk's when sampling, 1.5% to 2.1% more tokens per pass, and costs the same. At temperature 0 there is no clear difference.
+- 2026-12-24 · The block measured on the same replies. The first half of the prediction holds: it keeps more first guesses, 75% against 71%. Its later guesses fail much more often, so it gives 16% fewer tokens per pass as a chain of seven and 12% fewer with trees. With Splash's times it would only equal incoai's draft if its guesses were free, so the falsifier is met.
+- 2026-12-24 · The block beside DFlash2 scored, after the review of pull request 75. It keeps up to 82% of the first guesses with two tries. The gain in speed is between -1.5% and +1.9% by an estimate that favors the block, so it stays open.
 
 ## Next step
 
-On the Mac, record the replies and rows that the protocol lists, check `dflash.py` against Splash's `teacher-logits --draft yes` on eight starts, and score both drafts.
+The maintainer chooses the draft. The figures favor incoai's DFlash2. Once LWIE can time one block, time the block's first guess beside DFlash2 and decide whether to build it.
