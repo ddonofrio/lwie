@@ -22,7 +22,8 @@ bundle() { git -C "$repo" show "$1:.mac-turn/$2.bundle" > "/tmp/$2.bundle" && gi
 bundle aa936dca376301ee3ca969c16060cf760b5e69fa joined-rows
 bundle ce577f6bfcdb5790a03348b718499d631ef46eab joined-rows-2
 passes() {  # COMMIT TEST...
-    git -C "$work" checkout --detach "$1" && shift
+    git -C "$work" checkout --detach "$1" || return 1
+    shift
     (cd "$work/modules/apple-m5-pro/qwen4/compute" && cargo test --release --locked $(printf ' --test %s' "$@"))
 }
 if passes 57facddb079a8731ded13cd3b4098162f0b352e2 prompt prefix expert_slots long; then tree=57facddb079a8731ded13cd3b4098162f0b352e2
@@ -43,7 +44,12 @@ build usual
 if cmp -s "$out/usual.dylib" "$out/joined.dylib"; then echo "both builds are the same"; exit 1; fi
 cp "$work/target/release/lwied" "$out/lwied"
 rm -rf "$work/target" "$work/modules/apple-m5-pro/qwen4/compute/target"  # This script built it. Splash gives up slots when little disk is free
-df -g / | tail -1
+# Two threads delete old dumps of theirs today. Nothing is timed before that ends, or after ten minutes.
+for _ in $(seq 60); do
+    if [ "$(df -g "$HOME" | awk 'NR==2 {print $4}')" -ge 17 ] && [ ! -e "$HOME/lwie-long-results/splash-32k-1024" ]; then break; fi
+    sleep 10
+done
+df -g "$HOME" | tail -1
 python3 -B "$here/plan.py" "$tools/benchmarks/results/qwen4-m5-pro/long-prompts.json" "$out/three-arms.json"
 python3 -B "$here/plan.py" "$tools/benchmarks/results/qwen4-m5-pro/long-prompts.json" "$out/alone.json" alone
 sysctl vm.swapusage
