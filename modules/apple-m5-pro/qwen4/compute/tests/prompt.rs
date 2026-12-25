@@ -263,8 +263,9 @@ fn no_bit_depends_on_the_store_or_on_the_time_of_a_read() {
 }
 
 /// The other sort, the other layouts of the recurrent state and the
-/// experts over a whole group change no bit. The other experts and routers and the state in blocks of
-/// rows sum in another order, and stay within the limit of the pass.
+/// experts over a whole group change no bit. The other experts and routers and the state in
+/// blocks of rows sum in another order. That can swap two experts with nearly the same score,
+/// which changes the later rows too, so the reference takes the experts of each form.
 #[test]
 fn every_form_of_the_kernels_gives_the_same_rows() {
     let device = Device::open().unwrap();
@@ -274,7 +275,7 @@ fn every_form_of_the_kernels_gives_the_same_rows() {
     }
     let text = text();
     let small = Small::new(&text);
-    let clear = clear(&small.reference(), &text);
+    let reference = small.reference();
     let mut own = engine(&device, &small, Settings::default());
     let mut rows = |forms: Forms| {
         let mut session = own.session().unwrap();
@@ -283,17 +284,21 @@ fn every_form_of_the_kernels_gives_the_same_rows() {
         let read = own.score_prompt(&mut session, &text, &options, 0, &mut |_, hidden, _| found.extend_from_slice(hidden)).unwrap();
         println!("{forms:?}: {} of {} rows have other experts than sums in f64", read.strays, read.checked);
         assert!(read.checked > 0 && read.strays <= 1);
-        found
+        (found, read.chosen)
+    };
+    let mut report = Report::default();
+    let mut compare = |forms: Forms, (found, chosen): &(Vec<f32>, Vec<Vec<u32>>)| {
+        let expected = reference.run_through(&text, KeyValues::Int8, &[], chosen, |_| Ok(())).unwrap();
+        report.compare_rounded(format!("{forms:?}"), LIMIT, &expected.hidden, found);
     };
     let first = rows(Forms::NONE);
+    compare(Forms::NONE, &first);
     let bits = |rows: &[f32]| rows.iter().map(|value| value.to_bits()).collect::<Vec<_>>();
     for forms in [Forms::SORT, Forms::GROUPED, Forms::STATE_SUMS, Forms::STATE_PAIRS, Forms::GROUPED | Forms::SORT | Forms::STATE_SUMS] {
-        assert!(bits(&rows(forms)) == bits(&first), "{forms:?}");
+        assert!(bits(&rows(forms).0) == bits(&first.0), "{forms:?}");
     }
-    let mut report = Report::default();
-    for form in [Forms::EXPERTS, Forms::ROUTER, Forms::STATE_BLOCKS] {
-        let found = rows(form | Forms::SORT);
-        report.compare_rounded(format!("{form:?}"), LIMIT, &marked(&first, &clear), &marked(&found, &clear));
+    for form in [Forms::EXPERTS, Forms::ROUTER, Forms::STATE_BLOCKS, Forms::BEST] {
+        compare(form, &rows(form | Forms::SORT));
     }
     println!("{report}");
     assert!(report.passed(), "{report}");
