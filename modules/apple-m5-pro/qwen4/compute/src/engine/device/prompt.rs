@@ -146,11 +146,15 @@ fn second_half(exact: bool) -> [(&'static str, i64); 2] {
 
 impl MixProducts {
     /// `lwie_prompt_product` with the small step of a mix after it.
-    fn kernel(device: &Device, format: Format, form: Staged, half: [(&'static str, i64); 2]) -> io::Result<Pipeline> {
+    fn library(device: &Device, format: Format, form: Staged, half: [(&'static str, i64); 2]) -> io::Result<Library> {
         const BF16_RESULT: i64 = 2;
         let (source, mut macros) = Form::Staged(form).source(format, true, form.simds, BF16_RESULT);
         macros.extend(half);
-        device.library(&source, &macros)?.pipeline("lwie_prompt_product", form.simds * 32)
+        device.library(&source, &macros)
+    }
+
+    fn kernel(device: &Device, format: Format, form: Staged, half: [(&'static str, i64); 2]) -> io::Result<Pipeline> {
+        Self::library(device, format, form, half)?.pipeline("lwie_prompt_product", form.simds * 32)
     }
 
     fn new<'a>(device: &Device, form: Staged, mixes: impl IntoIterator<Item = &'a MixWeights>) -> io::Result<Self> {
@@ -1838,7 +1842,7 @@ mod tests {
         device.library(prompt::ROWS_SOURCE, &[]).unwrap();
         for form in [Staged::BEST, Staged { gather: true, ..Staged::new(32) }] {
             for (format, half) in [(Format::Q8_0, FIRST_HALF), (Format::Q6_K, second_half(false)), (Format::Q6_K, second_half(true))] {
-                MixProducts::kernel(&device, format, form, half).unwrap();
+                MixProducts::library(&device, format, form, half).unwrap();
             }
         }
         for layout in [4, 0] {
