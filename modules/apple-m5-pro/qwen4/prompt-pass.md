@@ -24,6 +24,8 @@ A kernel adds the eight outputs of a row in the order of the numbers too. So the
 
 The last block only stores its keys and values, because nothing reads its rows. A pass that has to give scores runs it whole for the groups that need them.
 
+The router reads its rows in FP32, and the matrix units take no such numbers. So `router.metal` splits each weight and each row value into two FP16 values that add up to it within 2^-24, and multiplies three of the four pairs. The sums are in FP32, and the experts are those of sums in f64. The sort runs on 32 threadgroups with eight experts each. [Both together](../../../.agents/investigations/qwen4-77.md) save 5% of the time to the first token at 4,000 tokens.
+
 ## Attention
 
 **Fidelity past 2,051 tokens is not measured with the real model yet.** A row attends to the whole history up to 2,051 tokens. Past that, [the choice of blocks](attention.md) gives each row a list of 512 blocks of four tokens, for up to 64 rows at a time. The matrix units take the stored int8 codes as they are when the history is whole. For a list, each SIMD group first gathers the codes of 32 entries in its threadgroup memory, 32 dimensions at a time.

@@ -13,12 +13,12 @@ impl Forms {
     /// None of them: the pass as its first measurement found it.
     pub const NONE: Self = Self(0);
     /// Those that won on whole prompts.
-    pub const BEST: Self = Self::NONE;
+    pub const BEST: Self = Self(Self::SORT.0 | Self::ROUTER.0);
     /// Every form with the name that `plain_step prompt --arms` takes. A name says
     /// what the form changes.
     pub const NAMES: &'static [(&'static str, Self)] = &[
-        ("sort", Self::SORT), ("router", Self::ROUTER), ("router_apart", Self::ROUTER_APART), ("router_blocks", Self::ROUTER_BLOCKS),
-        ("lists", Self::LISTS), ("state_sums", Self::STATE_SUMS), ("state_pairs", Self::STATE_PAIRS), ("state_blocks", Self::STATE_BLOCKS),
+        ("sort", Self::SORT), ("router", Self::ROUTER), ("router_staged", Self::ROUTER_STAGED), ("router_blocks", Self::ROUTER_BLOCKS),
+        ("state_sums", Self::STATE_SUMS), ("state_pairs", Self::STATE_PAIRS), ("state_blocks", Self::STATE_BLOCKS),
         ("near_blocks", Self::NEAR_BLOCKS), ("pair_lists", Self::PAIR_LISTS), ("four_lists", Self::FOUR_LISTS),
     ];
 
@@ -42,12 +42,11 @@ impl Forms {
     pub const SORT: Self = Self(1 << 18);
     /// Scores 64 rows by 32 experts at a time in the matrix units.
     pub const ROUTER: Self = Self(1 << 19);
-    /// The same for 32 rows, with the small parts of the products in sums of their own.
-    pub const ROUTER_APART: Self = Self(1 << 20);
+    /// The same with the weights in threadgroup memory and the rows in a buffer. It goes
+    /// before `ROUTER`.
+    pub const ROUTER_STAGED: Self = Self(1 << 20);
     /// Scores 64 rows by eight experts at a time with SIMD group matrices.
     pub const ROUTER_BLOCKS: Self = Self(1 << 21);
-    /// Lists the tiles of all the chunks of a part at once, not each before its passes.
-    pub const LISTS: Self = Self(1 << 22);
 
     /// Whether every form of `other` is in this set.
     pub const fn has(self, other: Self) -> bool {
