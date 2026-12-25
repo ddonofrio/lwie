@@ -16,7 +16,21 @@ impl Forms {
     pub const BEST: Self = Self::NONE;
     /// Every form with the name that `plain_step prompt --arms` takes. A name says
     /// what the form changes.
-    pub const NAMES: &'static [(&'static str, Self)] = &[];
+    pub const NAMES: &'static [(&'static str, Self)] = &[
+        ("sort", Self::SORT), ("router", Self::ROUTER), ("router_apart", Self::ROUTER_APART), ("router_blocks", Self::ROUTER_BLOCKS),
+        ("lists", Self::LISTS),
+    ];
+
+    /// Sorts the routes on 32 threadgroups, and not on one.
+    pub const SORT: Self = Self(1 << 18);
+    /// Scores 64 rows by 32 experts at a time in the matrix units.
+    pub const ROUTER: Self = Self(1 << 19);
+    /// The same for 32 rows, with the small parts of the products in sums of their own.
+    pub const ROUTER_APART: Self = Self(1 << 20);
+    /// Scores 64 rows by eight experts at a time with SIMD group matrices.
+    pub const ROUTER_BLOCKS: Self = Self(1 << 21);
+    /// Lists the tiles of all the chunks of a part at once, not each before its passes.
+    pub const LISTS: Self = Self(1 << 22);
 
     /// Whether every form of `other` is in this set.
     pub const fn has(self, other: Self) -> bool {

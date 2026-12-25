@@ -37,6 +37,8 @@ fn arms() -> Vec<(&'static str, Options)> {
         ("ahead", Options { ahead_from: 0, ..best }),
         // Its memory comes on top of the plan. Only for prompts of one short chunk.
         ("no-borrow", Options { borrow: false, ..best }),
+        // Counts the rows whose experts are not those of sums in f64. No times.
+        ("checks", Options { checks: true, group: 1, ..best }),
         // Prints the time of each stage of the pass too.
         ("stages", Options { apart: true, ..best }),
         (STEPS, best),
@@ -46,7 +48,7 @@ fn arms() -> Vec<(&'static str, Options)> {
 /// An arm of `arms`, or `best`, `stages` or another one with forms: `+sort` is the
 /// best one with that form too, `stages-sort` is `stages` without it, `+all` has every
 /// form and `-all` none.
-fn arm(name: &str) -> Result<Options, String> {
+pub fn arm(name: &str) -> Result<Options, String> {
     let known = arms();
     // The longest name, because `sets-8` is an arm of its own.
     let base = known.iter().filter(|(known, _)| name.strip_prefix(known).is_some_and(|rest| rest.is_empty() || rest.starts_with(['+', '-'])))
@@ -126,6 +128,9 @@ pub fn run(engine: &mut Engine, texts: &[Vec<u32>], arguments: &[String]) -> Res
                     ms(read.reading), read.ngram_reads, ms(read.fetching), bytes as f64 / 1e9, read.memory as f64 / 1e6,
                     footprint()? as f64 / 1e9,
                 );
+                if options.checks {
+                    println!("# {} of {} rows have other experts than sums in f64", read.strays, read.checked);
+                }
                 println!("# before {:.1} ms, after {:.1} ms", ms(read.before), ms(read.after));
                 for (stage, time, commands) in &read.stages {
                     println!("# {stage}\t{:.1} ms\t{commands} commands", ms(*time));
