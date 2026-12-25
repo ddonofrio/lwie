@@ -21,6 +21,8 @@ using namespace metal;
 //   SHORT    1 multiplies tiles of 8 rows in place of 16. With DIRECT or DECODE 6 or 7
 //   BLOCKS   1 gives a part 256 inputs at a time, so that the place of each scale
 //            in a header is known when the kernel compiles
+//   SLIM     1 takes 32 inputs at a time in short code, and a part every PARTS-th 32.
+//            With DIRECT, SPREAD and DECODE 8 or 9, over whole tiles of 32 outputs
 //   DECODE   how the matrix units get a weight from its code. 0 takes the zero
 //            point off the code, 1 leaves it to the minimum, 2 is 1 with four codes
 //            unpacked at once, 3 is 1 in FP16, which rounds the scale too. Only
@@ -68,6 +70,9 @@ using namespace metal;
 #ifndef BLOCKS
 #define BLOCKS 0
 #endif
+#ifndef SLIM
+#define SLIM 0
+#endif
 #ifndef DECODE
 #define DECODE 0
 #endif
@@ -89,6 +94,9 @@ using namespace metal;
 #error "Only the matrix units read rows from memory, in BF16"
 #endif
 
+#if SLIM && !(DIRECT && SPREAD && !BLOCKS && DECODE >= 8 && FORMAT >= 2)
+#error "Short code reads stored rows and arranged codes"
+#endif
 #if SHORT && (!(DIRECT || DECODE == 6 || DECODE == 7) || ROWS > 8)
 #error "Tiles of 8 rows read up to 8 rows from memory"
 #endif
@@ -291,8 +299,7 @@ inline half4 code(Place at, uint w) {
 
 #if MATRIX
 // Four weights, for an operand of the matrix units.
-inline half4 weights_of(Place at, uint w, thread const Scales &scaled) {
-    const float scale = scaled.scale[w / GROUP], minimum = scaled.minimum[w / GROUP];
+inline half4 weights_of(Place at, uint w, float scale, float minimum) {
 #if DECODE == 5
     return half4(as_type<char4>(((device const uint *)at.codes)[w % (CODES / 4)]));
 #elif DECODE == 0 || DECODE == 4
@@ -310,7 +317,8 @@ inline half4 weights_of(Place at, uint w, thread const Scales &scaled) {
 #if DECODE == 8
     return half4(fma(float4(as_type<half4>(pairs | 0x64006400u).xzyw), float4(scale), float4(-(minimum + (1024.0f + zero) * scale))));
 #else
-    // The value of a subnormal is its code times 2^-24.
+    // The value of a subnormal is its code times 2^-24. A GPU that takes subnormal FP16
+    // numbers for zero loses the code here. The M5 Pro keeps them.
     return half4(fma(float4(as_type<half4>(pairs).xzyw), float4(scale * 0x1p24f), float4(-(minimum + zero * scale))));
 #endif
 #elif FORMAT == 2
@@ -328,6 +336,25 @@ inline half4 weights_of(Place at, uint w, thread const Scales &scaled) {
 #endif
 #endif
 }
+
+#if SLIM
+// The scale and the minimum of the `next` half of a group of 32 inputs in 256.
+inline float2 scale_of(Place at, uint group, uint next) {
+#if FORMAT == 2
+    return float2(half_at(at.header + group * 2), 0.0f);
+#elif FORMAT == 3
+    const uint4 header = *(device const uint4 *)at.header;
+    const uint shift = group % 4 * 8;
+    const uint high = header.w >> shift, top = shift + 6;
+    const uint2 low(header.y, header.z);
+    const uint2 codes = group < 4 ? (low >> shift) & 63u : uint2(high & 15u, (high >> 4) & 15u) | ((low >> top & 3u) << 4);
+    const float scale = float(as_type<half>(ushort(header.x & 0xFFFFu))) * float(codes.x);
+    return float2(scale, float(as_type<half>(ushort(header.x >> 16))) * float(codes.y) - 16.0f * scale);
+#else
+    return float2(half_at(at.scale) * float(((device const char *)at.header)[group * 2 + next]), 0.0f);
+#endif
+}
+#endif
 #endif
 #else
 inline float4 weight(Place at, uint w) {
@@ -564,6 +591,41 @@ kernel void lwie_dense(device const uchar *matrix [[buffer(0)]],
 #pragma unroll
     for (uint e = 0; e < HELD; ++e) sums[ushort(e)] = 0.0f;
 
+#if SLIM
+    // Every column of a lane is in one tile.
+    constexpr uint HEADERS = 32 * 4 * (CODES + EXTRA);
+    device const uchar *tile = matrix + (group * OUTPUTS + first) * (shape.inputs / 256) * BLOCK;
+    for (uint half_run = part; half_run < shape.inputs / 32; half_run += PARTS) {
+        device const uchar *block = tile + half_run / 8 * (32 * BLOCK);
+        const uint group_of = half_run % 8, line = group_of / 2 * 32 + at.y;
+        half4 values[2][4];
+#pragma unroll
+        for (uint j = 0; j < 4; ++j) {
+            const uint column = line + 8 * j, within = at.y + 8 * j;
+            const Place from = {block + column * CODES, block + 32 * 4 * CODES + column * EXTRA,
+                                block + HEADERS + within * 16, block + HEADERS + 32 * 16 + within * 2};
+#if FORMAT != 4
+            const float2 scaled = scale_of(from, group_of, 0);
+#endif
+#pragma unroll
+            for (uint s = 0; s < 2; ++s) {
+#if FORMAT == 4
+                const float2 scaled = scale_of(from, group_of, s);
+#endif
+                values[s][j] = weights_of(from, group_of % 2 * 8 + s * 4 + at.x / 4, scaled.x, scaled.y);
+            }
+        }
+#pragma unroll
+        for (uint s = 0; s < 2; ++s) {
+#pragma unroll
+            for (uint j = 0; j < 4; ++j)
+#pragma unroll
+                for (uint i = 0; i < 4; ++i) right[ushort(4 * j + i)] = values[s][j][i];
+            Left left(rows + half_run * 32 + s * STEP, extents<int, STEP, TILE_ROWS>(), array<int, 2>{1, int(shape.input_stride)});
+            op.run(left, right, sums);
+        }
+    }
+#else
     // Runs that follow each other in the part.
     constexpr uint together = BLOCKS ? 4 : 1;
     const Span runs = runs_of(part, shape.inputs / together);
@@ -585,7 +647,7 @@ kernel void lwie_dense(device const uchar *matrix [[buffer(0)]],
 #if FLOATS
                 values[s][j] = half4(weight(from, w));
 #else
-                values[s][j] = weights_of(from, w, scaled);
+                values[s][j] = weights_of(from, w, scaled.scale[w / GROUP], scaled.minimum[w / GROUP]);
 #endif
             }
         }
@@ -616,6 +678,7 @@ kernel void lwie_dense(device const uchar *matrix [[buffer(0)]],
             op.run(left, right, sums);
         }
     }
+#endif
 #pragma unroll
     for (uint e = 0; e < HELD; ++e) {
         const uint row = at.y + e / 4 % 2 * 8, column = at.x + e / 8 * 16 + e % 4;

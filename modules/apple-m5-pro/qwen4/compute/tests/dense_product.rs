@@ -286,14 +286,14 @@ mod device {
                 };
                 let same = output(base).1;
                 for decode in [Decode::Centred, Decode::Offset, Decode::Unpacked, Decode::Half, Decode::Late, Decode::LateHeld, Decode::Mantissa, Decode::Subnormal] {
-                    for (short, blocks) in [(false, false), (true, false), (false, true)] {
+                    for (short, blocks, slim) in [(false, false, false), (true, false, false), (false, true, false), (false, false, true), (true, false, true)] {
                         let parts = if blocks && case.shape.inputs == 256 { 1 } else { base.parts };
-                        let choice = Choice { decode, short, blocks, parts, spread: parts > 1, ..base };
+                        let choice = Choice { decode, short, blocks, slim, parts, spread: parts > 1, ..base };
                         if !choice.valid(case.shape) || !choice.fits(case.shape, row_class(rows)) {
                             continue;
                         }
                         let (expected, found) = output(choice);
-                        let name = format!("{:?} {} {rows} {decode:?} {short} {blocks}", case.shape.format, case.shape.inputs);
+                        let name = format!("{:?} {} {rows} {decode:?} {short} {blocks} {slim}", case.shape.format, case.shape.inputs);
                         report.compare_rounded(name, 5e-3, &expected, &found);
                         // Another order of the parts changes the sums.
                         let exact = decode == Decode::Centred || case.shape.format == super::Format::Q8_0 && decode == Decode::Half;

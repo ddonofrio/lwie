@@ -76,7 +76,7 @@ inline void multiply(device const uchar *matrix, Rows input, device const float 
                 if (WITH_NORM) {
                     values[s][j] = half4(float4(code(from, w)) * scaled.scale[w / GROUP] * ((device const float4 *)norm)[run * WORDS + w]);
                 } else {
-                    values[s][j] = weights_of(from, w, scaled);
+                    values[s][j] = weights_of(from, w, scaled.scale[w / GROUP], scaled.minimum[w / GROUP]);
                 }
             }
         }

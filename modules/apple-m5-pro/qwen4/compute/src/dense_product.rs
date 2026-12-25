@@ -76,6 +76,8 @@ pub struct Choice {
     pub short: bool,
     /// Whether a part takes 256 inputs at a time.
     pub blocks: bool,
+    /// Whether a part takes 32 inputs at a time, in the shortest code.
+    pub slim: bool,
     pub decode: Decode,
 }
 
@@ -103,7 +105,9 @@ pub enum Decode {
     /// Puts each code into the mantissa of an FP16 value, which converts no integer. In
     /// registers too.
     Mantissa,
-    /// The same with the code as a subnormal value.
+    /// The same with the code as a subnormal value. The GPU has to keep subnormal FP16
+    /// numbers. The M5 Pro does. One that takes them for zero gives wrong weights, so a port
+    /// to another GPU has to check this first, or take `Mantissa`.
     Subnormal,
 }
 
@@ -148,7 +152,7 @@ pub struct Operands {
 impl Choice {
     /// In registers, with rows of f32.
     pub const fn lanes(simds: usize, parts: usize) -> Self {
-        Self { tiles: true, matrix: false, simds, parts, spread: false, rounded: false, direct: false, ahead: 0, short: false, blocks: false, decode: Decode::Centred }
+        Self { tiles: true, matrix: false, simds, parts, spread: false, rounded: false, direct: false, ahead: 0, short: false, blocks: false, slim: false, decode: Decode::Centred }
     }
 
     /// In the matrix units, with rows of f32.
@@ -170,7 +174,7 @@ impl Choice {
             |choice, to| choice.decode = to.decode,
             |choice, to| choice.short = to.short,
         ];
-        let mut choice = Self { direct: false, blocks: false, decode: Decode::Centred, short: false, ..self };
+        let mut choice = Self { direct: false, blocks: false, slim: false, decode: Decode::Centred, short: false, ..self };
         for change in changes {
             let mut next = choice;
             change(&mut next, operands);
@@ -200,6 +204,11 @@ impl Choice {
 
     const fn short(self) -> Self {
         Self { short: true, ..self }
+    }
+
+    /// Short code over stored rows that the units read themselves.
+    const fn slim(self) -> Self {
+        Self { slim: true, ..self.direct() }
     }
 
     const fn blocks(self) -> Self {
@@ -249,39 +258,41 @@ impl Choice {
     }
 
     /// The fastest choice over rows stored in BF16, from the modes `decode`,
-    /// `mantissa` and `cold` of `dense_time`. Up to two rows it is the kernel of `new`, whose
-    /// registers then lose precision.
+    /// `mantissa`, `cold` and `slim` of `dense_time`. At one row, and
+    /// at two for a matrix that gains nothing, it is the kernel of `new`, whose registers
+    /// then lose precision.
     pub fn over_bf16(shape: Shape, rows: usize) -> Self {
         use Decode::{Late, LateHeld, Mantissa, Subnormal};
         use Format::{Q5_K, Q6_K, Q8_0};
         const fn units(simds: usize, parts: usize) -> Choice {
             Choice::units(simds, parts).spread()
         }
-        // For 4, 8 and 16 rows.
+        let before = Self::new(shape, rows);
+        // For 2, 4, 8 and 16 rows.
         let choices = match (shape.format, shape.inputs, shape.outputs) {
-            (Q8_0, 8192, 260) => [units(32, 32).decode(Subnormal), units(32, 32).decode(Subnormal), units(16, 16).direct().decode(Subnormal)],
-            (Q6_K, 256, 8192) => [Self::units(4, 1).direct().short().blocks().decode(LateHeld), Self::units(4, 1).direct().short().decode(LateHeld), units(4, 4).direct().decode(Subnormal)],
-            (Q5_K, 2048, 12288) => [units(8, 2).direct().short().decode(Late), units(8, 2).direct().short().blocks().decode(Late), units(8, 2).direct().blocks().decode(LateHeld)],
-            (Q8_0, 2048, 64) => [Self::lanes(8, 32).spread().ahead(1).decode(Mantissa), units(16, 16).direct().short().decode(Late), units(16, 16).direct().decode(Subnormal)],
-            (Q8_0, 4096, 2048) => [units(8, 4).direct().short().blocks().decode(Late), units(8, 4).direct().short().blocks().decode(LateHeld), units(8, 4).direct().blocks().decode(Late)],
-            (Q8_0, 2048, 512) => [Self::units(16, 16).direct().short().decode(Late), Self::units(16, 16).direct().decode(Late), Self::units(8, 8).direct().decode(Late)],
-            (Q8_0, 512, 2048) => [Self::units(4, 4).direct().decode(LateHeld), units(8, 8).direct().short().decode(LateHeld), Self::units(4, 4).direct().decode(Late)],
-            (Q8_0, 2048, 8192) => [units(4, 4).direct().decode(Late), units(4, 4).direct().short().decode(Late), units(8, 8).direct().decode(Late)],
-            (Q8_0, 8192, 256) => [Self::lanes(32, 64).spread().ahead(1).decode(Mantissa), units(16, 16).direct().short().blocks().decode(Late), units(16, 16).direct().decode(Subnormal)],
-            (Q8_0, 256, 8192) => [units(8, 2).direct().short().decode(Late), units(4, 2).direct().decode(Late), units(8, 4).direct().decode(LateHeld)],
-            (Q6_K, 2048, 248_320) => [units(4, 4).decode(Subnormal), units(4, 4).direct().short().decode(Late), units(4, 4).direct().decode(Mantissa)],
-            _ => [Self::new(shape, rows); 3],
+            (Q8_0, 8192, 260) => [before, units(32, 32).decode(Subnormal), units(32, 32).decode(Subnormal), units(16, 16).direct().decode(Subnormal)],
+            (Q6_K, 256, 8192) => [before, Self::units(4, 1).direct().short().blocks().decode(LateHeld), Self::units(4, 1).direct().short().decode(LateHeld), units(4, 4).direct().decode(Subnormal)],
+            (Q5_K, 2048, 12288) => [units(16, 16).slim().decode(Subnormal), units(16, 16).slim().decode(Subnormal), units(16, 16).slim().decode(Subnormal), units(8, 8).slim().decode(Subnormal)],
+            (Q8_0, 2048, 64) => [before, units(16, 16).slim().short().decode(Subnormal), units(16, 16).slim().short().decode(Subnormal), units(16, 16).slim().decode(Subnormal)],
+            (Q8_0, 4096, 2048) => [units(4, 4).slim().short().decode(Subnormal), units(16, 4).slim().decode(Subnormal), units(4, 4).slim().short().decode(Subnormal), units(8, 4).slim().decode(Mantissa)],
+            (Q8_0, 2048, 512) => [units(16, 16).slim().short().decode(Subnormal), units(16, 16).slim().short().decode(Subnormal), units(16, 16).slim().decode(Subnormal), units(16, 16).slim().decode(Subnormal)],
+            (Q8_0, 512, 2048) => [units(4, 4).slim().short().decode(Subnormal), units(4, 4).slim().decode(Subnormal), units(8, 8).slim().decode(Subnormal), units(8, 8).slim().decode(Mantissa)],
+            (Q8_0, 2048, 8192) => [units(8, 8).slim().short().decode(Mantissa), units(8, 8).slim().short().decode(Subnormal), units(8, 8).slim().short().decode(Subnormal), units(8, 8).slim().decode(Subnormal)],
+            (Q8_0, 8192, 256) => [before, Self::lanes(32, 64).spread().ahead(1).decode(Mantissa), units(16, 16).direct().short().blocks().decode(Late), units(16, 16).direct().decode(Subnormal)],
+            (Q8_0, 256, 8192) => [units(4, 4).slim().short().decode(Mantissa), units(4, 4).slim().short().decode(Mantissa), units(4, 4).slim().short().decode(Mantissa), units(16, 4).slim().decode(Mantissa)],
+            (Q6_K, 2048, 248_320) => [before, units(8, 8).slim().short().decode(Mantissa), units(8, 8).slim().short().decode(Mantissa), units(4, 4).slim().decode(Mantissa)],
+            _ => [before; 4],
         };
         match row_class(rows) {
-            1 | 2 => Self::new(shape, rows),
-            class => choices[class.ilog2() as usize - 2],
+            1 => before,
+            class => choices[class.ilog2() as usize - 1],
         }.rounded()
     }
 
     /// The same without the matrix units, for devices that lack them. Such a device
     /// can also refuse groups of more than 256 threads.
     pub fn in_registers(self) -> Self {
-        Self { matrix: false, direct: false, short: false, blocks: false, decode: self.decode.in_registers(), simds: self.simds.min(8), ..self }
+        Self { matrix: false, direct: false, short: false, blocks: false, slim: false, decode: self.decode.in_registers(), simds: self.simds.min(8), ..self }
     }
 
     /// One choice for passes of every size, in registers. The size then changes
@@ -324,6 +335,7 @@ impl Choice {
             && (!self.matrix || self.parts <= self.simds)
             && (!self.direct || self.matrix && self.rounded)
             && (!self.short || self.direct || self.decode.late())
+            && (!self.slim || self.direct && self.spread && !self.blocks && matches!(self.decode, Decode::Mantissa | Decode::Subnormal) && shape.outputs.is_multiple_of(32))
             && (!self.blocks || (shape.inputs / 256).is_multiple_of(self.parts))
             && (!self.blocks && self.decode == Decode::Centred
                 || (self.matrix || !self.blocks && self.decode == Decode::Mantissa) && self.tiles && !matches!(shape.format, Format::F32 | Format::BF16))
@@ -337,7 +349,7 @@ impl Choice {
     }
 
     /// The macros of the source for passes of up to `rows` rows.
-    pub fn macros(&self, format: Format, rows: usize, add: bool) -> [(&'static str, i64); 14] {
+    pub fn macros(&self, format: Format, rows: usize, add: bool) -> [(&'static str, i64); 15] {
         let format = match format {
             Format::F32 => 0,
             Format::BF16 => 1,
@@ -359,6 +371,7 @@ impl Choice {
             ("AHEAD", self.ahead.into()),
             ("SHORT", self.short.into()),
             ("BLOCKS", self.blocks.into()),
+            ("SLIM", self.slim.into()),
             ("DECODE", self.decode as i64),
             ("ADD", add.into()),
         ]
@@ -438,6 +451,11 @@ mod device {
             let library = device.library(SOURCE, &choice.macros(shape.format, rows, add))?;
             let pipeline = library.pipeline("lwie_dense", choice.simds * 32)?;
             Ok(Self { pipeline, choice, rows, add })
+        }
+
+        /// How large its code is, to compare choices (`Library::code_bytes`).
+        pub fn code_bytes(device: &Device, shape: Shape, choice: Choice, rows: usize, add: bool) -> io::Result<u64> {
+            device.library(SOURCE, &choice.macros(shape.format, rows, add))?.code_bytes("lwie_dense", &[])
         }
 
         pub fn choice(&self) -> Choice {

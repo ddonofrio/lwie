@@ -51,7 +51,7 @@ mod device {
     use small::{CAPTURES, SLOTS};
     use lwie_qwen4_metal::dense::Layout;
     use lwie_qwen4_metal::dense_product::Choice;
-    use lwie_qwen4_metal::engine::{state_bytes, Engine, Form, Part, Plain, Replay, Session, Settings};
+    use lwie_qwen4_metal::engine::{state_bytes, Ahead, Engine, Form, Part, Plain, Replay, Session, Settings};
     use lwie_qwen4_metal::expert_step::{Mechanism, Options};
     use lwie_qwen4_metal::expert_store::{STAGED, STAGE_BYTES};
     use lwie_qwen4_metal::metal::{Device, Played, Variant};
@@ -166,6 +166,7 @@ mod device {
             ("one command", Form { early: false, ..Form::default() }),
             ("parts apart", Form { apart: true, ..Form::default() }),
             ("host step", Form { host_step: true, ..Form::default() }),
+            ("weights ahead", Form { ahead: Ahead::ALL, ..Form::default() }),
         ] {
             engine.form = form;
             assert!(read(&mut engine, &TEXT) == resident.rows, "{name} differs");

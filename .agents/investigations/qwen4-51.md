@@ -74,6 +74,17 @@ The families in a chain, LWIE over BF16 rows · Splash:
 | Q8_0 2,048 to 64 | 0.082 · 0.111 | 0.097 · 0.132 | 0.125 · 0.120 | 0.137 · 0.122 | 0.160 · 0.138 |
 | Q6_K head | 1.602 · 1.630 | 1.615 · 1.642 | 1.770 · 1.695 | 1.819 · 1.723 | 1.974 · 1.786 |
 
+**Where the gap of 0.87 ms at four rows is.** The projections here hold the 160 matrices of the stream mixes, as Splash's profile counts them. In a pass the engine multiplies those with other kernels ([the mixes](../../modules/apple-m5-pro/qwen4/dense-products.md#the-mixes)).
+
+| Part, at four rows | LWIE less Splash, ms |
+| --- | ---: |
+| Q8_0 8,192 to 260, first half of the mixes. LWIE's kernel here has 9 groups for 16 cores, and Splash's has 8 parts of the inputs for each output group | +0.245 |
+| Q5_K 2,048 to 12,288, the recurrent in-projection | +0.198 |
+| The other families together | -0.013 |
+| The order of a pass instead of one family after another | +0.44 |
+
+So only the in-projection and the order concern the products of the engine. Splash's groups are smaller there: 384 of 256 threads, each with 32 outputs and the inputs in 8 parts, against 96 with 128 outputs in 2 parts.
+
 ### Whole passes
 
 `verify_pass bf16`, trees, at 0bf54ae. Two runs at older commits gave the same signs, and in each run every round agreed.
@@ -92,6 +103,17 @@ The families in a chain, LWIE over BF16 rows · Splash:
 - The passes gain less than the products alone promise: 0.38 ms at four rows against 1.03 in the chain above. The cause is unknown.
 - **Fidelity** against Splash, over the texts of the protocol: at 4 rows 95.75% of first choices and 96.22% of the odds, at 8 rows 95.63% and 96.00%. With f32 rows it was 95.65% and 96.00% at 8 rows. The marks are 94.51% and 95.07%.
 - The process peaked at 17.97 GB.
+
+**With the short kernels** ([below](#short-code-with-small-groups)), 1171eeb0, four rounds that all agree, the f32 arm of the same run:
+
+| Rows | f32 rows | BF16 rows | Difference |
+| ---: | ---: | ---: | ---: |
+| 2 | 14.810 | 14.924 | +0.11 |
+| 4 | 18.335 | 17.270 | -1.06 |
+| 8 | 22.264 | 20.562 | -1.75 |
+| 16 | 28.448 | 26.229 | -2.25 |
+
+The process peaked at 18.79 GB with 9,349 expert slots. The fidelity with these kernels has not run yet.
 
 ### The kernels that write the rows
 
@@ -249,7 +271,26 @@ One idea is not built: another order of the header of Q5_K in the arranged matri
 - **Loading the next kernel early does not pay.** `warmed` ran the next kernel on a few numbers beside the product before it. Against eight copies alone, at four rows over BF16, it saves up to 0.08 ms for some families and costs up to 0.14 for others.
 - **What the code costs in a pass, by the copies:** eight copies add 0.29 ms to all projections at four rows over BF16. The products stand 1.7 ms above their read there, so most of that has another cause.
 
+### Short code with small groups
+
+`Choice::slim` splits the work as Splash does: few outputs in a group and the inputs in as many parts as it has SIMD groups. A part takes every so many-th 32 inputs, in short code whose addresses are computed once for each step. It decodes as `Subnormal` or `Mantissa`, and the units read the stored rows from memory. `dense_time slim` timed it in a chain, without the matrices of the mixes, in the order of a pass (91f0ef66, 12 rounds, GPU ms):
+
+| Rows | Module before | Splash | Slim | Read |
+| ---: | ---: | ---: | ---: | ---: |
+| 4 | 5.389 | 5.052 | **4.826** | 4.561 |
+| 8 | 5.486 | 5.104 | **4.888** | 4.566 |
+| 16 | 5.790 | 5.259 | **5.039** | 4.554 |
+
+- It beats the module's kernel in all eight families at 4, 8 and 16 rows, in the medians. Splash's stays level or ahead only for Q8_0 2,048 to 8,192, by 0.007 ms at 16 rows.
+- The in-projection takes 1.90, 1.93 and 1.98 ms, against 2.15, 2.21 and 2.38 before, and 1.95, 1.98 and 2.04 with Splash's kernel. That meets the target of the issue, 2.09.
+- The order of a pass costs it 0.07 ms at four rows more than one family after another. The kernels before lost 0.19 and Splash's 0.02.
+- The files of the code are smaller, 38 to 41 KB against 40 to 51. Splash's have 42 to 46.
+- **At two rows it wins as well.** A second run (1171eeb0) has 4.748 ms with slim kernels in the order of a pass, 5.467 with the module's registers over f32 rows and 5.001 with Splash's kernels, in every round. Only the head (+0.02 ms) and Q8_0 2,048 to 64 (+0.017) lose, and keep their registers. So the rows of the blocks go to BF16 from two rows on. **Whole passes confirm it** (78ba216a, trees, four rounds that all agree): 14.724 ms with f32 rows and 14.441 with the engine's default at 2 rows, 17.270 and 16.191 at 3. That is 0.28 and 1.07 ms, so at two rows the pass keeps less than half of what the products gain alone. The cause is not known. BF16 for the head too gives 14.463 at 2 rows, which is level.
+- At one row there is no gain: -0.07 ms in the order of a pass, with rounds that differ, and +0.03 and +0.05 in the two other orders.
+- Which part of the change gives how much has not been separated: the short code, the split, or the decoding.
+
 ## Next step
 
-1. Libraries compiled for size, over a whole pass (issue 160).
-2. Q8_0 8,192 to 260 with its inputs split over several threadgroups.
+1. The fidelity against Splash with the short kernels.
+2. The same form for the two halves of the mixes (issue 80's thread).
+3. Libraries compiled for size, over a whole pass (issue 160).

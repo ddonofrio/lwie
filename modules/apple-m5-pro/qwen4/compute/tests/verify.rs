@@ -59,7 +59,7 @@ mod device {
     use super::small::{engine, Small, BLOCKS, CAPTURES, VOCABULARY};
     use super::{PARENTS, TOKENS};
     use lwie_qwen4_metal::check::difference;
-    use lwie_qwen4_metal::engine::{Engine, Form, Rounded, Session, Settings};
+    use lwie_qwen4_metal::engine::{Ahead, Engine, Form, Rounded, Session, Settings};
     use lwie_qwen4_metal::expert_step::{Mechanism, Options};
     use lwie_qwen4_metal::qwen4::Mixer;
     use lwie_qwen4_metal::recurrent::ROWS;
@@ -235,7 +235,8 @@ mod device {
         let expected: Vec<_> = texts.iter().map(|text| expected(text)).collect();
         for form in [Form::default(), Form { early: false, ..Form::default() },
                      Form { early: true, blocks: 1, ..Form::default() }, Form { patience: 0, ..Form::default() },
-                     Form { host_step: true, ..Form::default() }, Form { apart: true, ..Form::default() }] {
+                     Form { host_step: true, ..Form::default() }, Form { apart: true, ..Form::default() },
+                     Form { ahead: Ahead::ALL, ..Form::default() }] {
             bench.engine.form = form;
             for (row, expected) in expected.iter().enumerate() {
                 println!("{form:?}, the path of row {row}");

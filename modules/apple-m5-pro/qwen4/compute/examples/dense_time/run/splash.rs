@@ -8,7 +8,7 @@ use lwie_qwen4_metal::decode::Format;
 use lwie_qwen4_metal::dense::Weights;
 use lwie_qwen4_metal::dense_product::{Shape, MOST_ROWS};
 use lwie_qwen4_metal::gguf::Tensor;
-use lwie_qwen4_metal::metal::{Buffer, Command, Device, Pipeline, View};
+use lwie_qwen4_metal::metal::{Buffer, Command, Device, Library, Pipeline, View};
 use std::collections::{BTreeMap, HashMap};
 use std::io;
 
@@ -71,6 +71,7 @@ struct Matrix {
 }
 
 pub struct Splash {
+    library: Library,
     /// By whether the column kernel runs, whether it writes f32, and the format.
     pipelines: HashMap<(bool, bool, u32), Pipeline>,
     matrices: BTreeMap<String, Matrix>,
@@ -126,7 +127,13 @@ impl Splash {
                 }
             }
         }
-        Ok(Self { pipelines, matrices, partials: device.buffer(PLACES * PARTIALS)? })
+        Ok(Self { library, pipelines, matrices, partials: device.buffer(PLACES * PARTIALS)? })
+    }
+
+    /// How large the code of the matrix kernel is for a format (`Library::code_bytes`).
+    pub fn code_bytes(&self, format: Format) -> io::Result<u64> {
+        let (format, _) = planes(format).ok_or_else(|| io::Error::other("Splash has no such kernel"))?;
+        self.library.code_bytes("gguf_matrix_a_m16", &[format; 3])
     }
 
     /// `input` has 16 rows of BF16. The output is BF16, and f32 for the head.

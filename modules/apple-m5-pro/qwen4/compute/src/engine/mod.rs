@@ -37,4 +37,6 @@ pub enum Part {
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 mod device;
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+pub use crate::weights_ahead::Ahead;
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 pub use device::{Engine, Form, Plain, Replay, Rounded, Session, Settings, Stage, Stepped};
