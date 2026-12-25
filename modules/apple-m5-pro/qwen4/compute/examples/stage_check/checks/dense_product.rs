@@ -1,5 +1,6 @@
 use super::{Check, Setup};
 use lwie_qwen4_metal::check::{best_share, difference, largest_share, Report};
+use lwie_qwen4_metal::decode::to_bf16;
 use lwie_qwen4_metal::dense_product::{matrices, prepare, row_class, Choice, Kernel, Rows, Shape, MOST_ROWS};
 use lwie_qwen4_metal::gguf::Tensor;
 use lwie_qwen4_metal::qwen4::{Mix, Mixer, WIDTH};
@@ -23,6 +24,9 @@ pub(super) const TERM: f64 = 1.0 / 256.0 + 1.0 / 2048.0;
 pub enum Kind {
     /// The choices of the module.
     Best,
+    /// The same over rows stored in BF16. Where they run in the matrix units, the same
+    /// kernel over rows of f32 has to give the same bits.
+    Stored,
     /// Each product in registers.
     Registers,
     /// The matrix units, over rows of f32.
@@ -66,6 +70,10 @@ struct Products {
     worst: BTreeMap<(String, usize), Worst>,
     /// The scores of the head whose first tokens differ most, for each size of a pass.
     scores: BTreeMap<usize, (f64, Vec<f32>, Vec<f32>)>,
+    /// The first outputs of each matrix whose bits depend on how the rows are stored.
+    moved: BTreeMap<(String, usize), (Vec<f32>, Vec<f32>)>,
+    /// The products compared bit by bit.
+    equal: usize,
 }
 
 pub fn check(setup: &Setup<'_>, kind: Kind) -> io::Result<Box<dyn Check>> {
@@ -73,7 +81,9 @@ pub fn check(setup: &Setup<'_>, kind: Kind) -> io::Result<Box<dyn Check>> {
         // SAFETY: no command uses the weights yet.
         unsafe { prepare(setup.weights, &matrices(&setup.model.trunk))? };
     }
-    Ok(Box::new(Products { kind, kernels: HashMap::new(), worst: BTreeMap::new(), scores: BTreeMap::new() }))
+    Ok(Box::new(Products {
+        kind, kernels: HashMap::new(), worst: BTreeMap::new(), scores: BTreeMap::new(), moved: BTreeMap::new(), equal: 0,
+    }))
 }
 
 impl Products {
@@ -85,7 +95,9 @@ impl Products {
         let scalar = setup.reference.multiply(tensor, values)?;
         let (sums, terms) = exact(setup, tensor, values)?;
         let exact: Vec<f32> = sums.iter().map(|sum| *sum as f32).collect();
-        let (stored, matrix) = (setup.device.buffer_of(values)?.whole(), setup.weights.view(tensor)?);
+        let matrix = setup.weights.view(tensor)?;
+        let halves: Vec<_> = values.iter().copied().map(to_bf16).collect();
+        let stored = [setup.device.buffer_of(values)?.whole(), setup.device.buffer_of(&halves)?.whole()];
         // A kernel refuses the marked view, and this check has to reach the comparison.
         let copy = if self.kind == Kind::Unprepared {
             // SAFETY: no command writes the weights.
@@ -99,21 +111,38 @@ impl Products {
             let class = row_class(rows);
             let choice = Choice::new(shape, class);
             let choice = match self.kind {
+                Kind::Stored => Choice::over_bf16(shape, class),
                 Kind::Registers => choice.in_registers(),
                 Kind::Matrix => Choice::units(4, 4),
                 _ => choice,
             };
-            let kernel = match self.kernels.entry((choice, shape, class)) {
-                std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
-                std::collections::hash_map::Entry::Vacant(entry) => entry.insert(Kernel::new(setup.device, shape, choice, class, false)?),
+            // `short` changes no bit, and only late codes allow it without `direct`.
+            let plain = Choice { rounded: false, direct: false, short: choice.short && choice.decode.late(), ..choice };
+            let units = (choice.matrix && plain.valid(shape) && plain.fits(shape, class)).then_some(plain);
+            // The part of the name after the block.
+            let name = tensor.name.splitn(3, '.').last().unwrap_or(&tensor.name).trim_end_matches(".weight");
+            let name = if tensor.name.starts_with("blk.") { name } else { tensor.name.as_str() };
+            let mut run = |choice: Choice| -> io::Result<Vec<f32>> {
+                let kernel = match self.kernels.entry((choice, shape, class)) {
+                    std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
+                    std::collections::hash_map::Entry::Vacant(entry) => entry.insert(Kernel::new(setup.device, shape, choice, class, false)?),
+                };
+                let output = setup.device.buffer(rows * shape.outputs * 4)?.whole();
+                let mut command = setup.device.command()?;
+                let input = Rows { view: &stored[usize::from(choice.rounded)], stride: shape.inputs };
+                kernel.encode(&mut command, shape, matrix, input, Rows { view: &output, stride: shape.outputs }, None, rows);
+                command.commit().wait()?;
+                // SAFETY: the only command that uses the output has ended.
+                Ok(unsafe { output.read(0, rows * shape.outputs) })
             };
-            let output = setup.device.buffer(rows * shape.outputs * 4)?.whole();
-            let mut command = setup.device.command()?;
-            let input = Rows { view: &stored, stride: shape.inputs };
-            kernel.encode(&mut command, shape, matrix, input, Rows { view: &output, stride: shape.outputs }, None, rows);
-            command.commit().wait()?;
-            // SAFETY: the only command that uses the output has ended.
-            let mut found = unsafe { output.read(0, rows * shape.outputs) };
+            let mut found = run(choice)?;
+            if let (Kind::Stored, Some(units)) = (self.kind, units) {
+                let exact = run(units)?;
+                self.equal += 1;
+                if exact.iter().zip(&found).any(|(exact, stored)| exact.to_bits() != stored.to_bits()) {
+                    self.moved.entry((tensor.name.clone(), rows)).or_insert((exact, found.clone()));
+                }
+            }
             let mut expected = exact[..rows * shape.outputs].to_vec();
             let mut bounds: Vec<f32> = terms[..rows * shape.outputs].iter().map(|terms| (terms * TERM) as f32).collect();
             by_row(&mut expected, &mut found, &mut bounds, shape.outputs);
@@ -129,9 +158,6 @@ impl Products {
             } else {
                 error.largest / EXACT
             };
-            // The part of the name after the block.
-            let name = tensor.name.splitn(3, '.').last().unwrap_or(&tensor.name).trim_end_matches(".weight");
-            let name = if tensor.name.starts_with("blk.") { name } else { tensor.name.as_str() };
             let key = (name.to_owned(), rows);
             if self.worst.get(&key).is_none_or(|worst| error > worst.error) {
                 let place = place(tensor, &sums, &terms, &scalar, &expected, &found);
@@ -259,6 +285,12 @@ impl Check for Products {
                 let scores = setup.model.trunk.output.dimensions[1] as usize;
                 for (rows, (_, expected, found)) in std::mem::take(&mut self.scores) {
                     report.compare_best(format!("first {BEST} tokens x{rows}"), scores, BEST, &expected, &found);
+                }
+                if self.kind == Kind::Stored {
+                    println!("# {} products over both forms of the rows, {} with other bits", self.equal, self.moved.len());
+                }
+                for ((name, rows), (exact, stored)) in std::mem::take(&mut self.moved) {
+                    report.equal_bits(format!("{name} x{rows}"), &exact, &stored);
                 }
                 println!("# Largest errors: matrix, rows, row, output, value, sum of term sizes, error of the scalar product, of the kernel");
                 for ((name, rows), worst) in std::mem::take(&mut self.worst) {

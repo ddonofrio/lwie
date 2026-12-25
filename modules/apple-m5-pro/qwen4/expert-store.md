@@ -90,12 +90,17 @@ It takes these times on the Mac mini, in milliseconds of 40 blocks:
 
 | Rows | Every expert in memory | 8,866 slots | Host step, every expert in memory |
 | ---: | ---: | ---: | ---: |
-| 1 | 3.48 | 4.0 | 9.48 |
-| 2 | 5.28 | | 7.98 |
-| 4 | 7.33 | 9.4 | 10.33 |
-| 8 | 11.00 | | 15.84 |
+| 1 | 3.51 | 4.0 | 9.48 |
+| 2 | 5.14 | | 7.98 |
+| 4 | 7.15 | 9.4 | 10.33 |
+| 8 | 10.18 | | 15.84 |
+| 16 | 15.24 | | |
 
-The column of 8,866 slots includes the reads of the experts that miss, 1.4 in a pass of 1 row and 5.8 in one of 4.
+The first column has every form of [QWEN4-56](../../../.agents/investigations/qwen4-56.md). The other two were timed before those, in [QWEN4-36](../../../.agents/investigations/qwen4-36.md), on slightly other routes. The column of 8,866 slots includes the reads of the experts that miss, 1.4 in a pass of 1 row and 5.8 in one of 4.
+
+`Options::sharing` divides the rows of a pass among threadgroups. From three rows on, a row goes into its streams once its last expert has ended. From five on, the router has threadgroups for each four rows, and up to eight rows it has 64 in all. On the M5 Pro this takes about 0.15 ms off a pass of 4 rows, 0.6 off one of 8 and 1.6 off one of 16, and changes no bit.
+
+`Operands::output` says for each block whether the step adds a row into the four streams or writes it as it is for the next mix to add. Adding is as fast up to 8 rows.
 
 `Options::chaining` sets which blocks take the single dispatch. `Resident` is the default, because `Always` was slower with many misses. `Always` also runs the missing experts that way, in a dispatch beside that of the resident ones. `Never` keeps the two passes.
 
@@ -110,7 +115,7 @@ Both ways take `Options::conversion`. `First` is the default and does what the t
 
 While a kernel runs, a plain pointer can read old bytes after the host has rewritten them. On the M5 Pro that happened in more than 98% of the vectors of the load test. So the kernels read the staging memory only through the same memory scope as the cell.
 
-`Spin` needs a memory scope that Metal's public headers leave out. So a new step first checks that a running kernel sees what the host writes, and takes `HostStep` if it does not. It does so on every device but the Apple M5 Pro, and there no block runs both products in one dispatch: the virtual GPU of GitHub's runners passed the check and then hung in such a pass, for a reason that is not known. `mechanism` and `reason` tell which one and why. A wait that reaches its bound loses the whole pass. `Finished::stalled` says so, and the caller runs the pass again with `HostStep`, from the state and the streams of before the pass: the kernels of the other stages have run on wrong rows.
+`Spin` needs a memory scope that Metal's public headers leave out. So a new step first checks that a running kernel sees what the host writes, and takes `HostStep` if it does not. `mechanism` and `reason` tell which one and why. A wait that reaches its bound loses the whole pass. `Finished::stalled` says so, and the caller runs the pass again with `HostStep`, from the state and the streams of before the pass: the kernels of the other stages have run on wrong rows.
 
 ```text
 chain = begin(pass, mechanism)
