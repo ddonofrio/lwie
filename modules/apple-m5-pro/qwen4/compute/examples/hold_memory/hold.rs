@@ -37,12 +37,13 @@ pub fn main() -> Result<(), Box<dyn Error>> {
     let path = arguments.next().ok_or("Pass the first file of the model")?;
     let (mut context, mut slots, mut seconds) = (0_u64, None, 600);
     let mut fill = Fill { engine: true, ..Fill::default() };
-    let (mut warm, mut forget) = (0, false);
+    let (mut warm, mut forget, mut limits) = (0, false, Limits::default());
     while let Some(option) = arguments.next() {
         let value: u64 = arguments.next().ok_or_else(|| format!("{option} needs a number"))?.parse()?;
         match option.as_str() {
             "--context" => context = value,
             "--slots" => slots = Some(value),
+            "--image-reserve" => limits.image_reserve = value,
             "--seconds" => seconds = value,
             "--step" => fill.step = Some(value.max(1) as usize),
             "--pages" => fill.pages = value > 0,
@@ -63,7 +64,7 @@ pub fn main() -> Result<(), Box<dyn Error>> {
     println!("# before: pressure {}, swap {swap}, {:?}", pressure()?, memory_use()?);
     let start = Instant::now();
     let dense = Layout::new(&qwen4::bind(&directory)?.trunk).total();
-    let plan = Plan::new(Limits::default(), Parts::planned(dense))?;
+    let plan = Plan::new(limits, Parts::planned(dense))?;
     let model = Model::load(directory, plan)?;
     println!("# load {:.2} s", start.elapsed().as_secs_f64());
     let dense: u64 = Part::ALL.iter().map(|&part| {

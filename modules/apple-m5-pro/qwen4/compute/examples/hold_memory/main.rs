@@ -6,6 +6,7 @@
 //! | --- | --- | --- |
 //! | `--context N` | Tokens whose keys and values are held | 0 |
 //! | `--slots N` | Expert slots | Those of the plan at that context |
+//! | `--image-reserve N` | Bytes left for the image model | Those of the plan |
 //! | `--seconds N` | Length of the hold | 600 |
 //! | `--engine 0` | Write the slots from the processor, in place of the engine's own store | The engine's store |
 //! | `--pages 1` | Read whole pages, which leave no copy in the file cache | Off |
