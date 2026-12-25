@@ -2,14 +2,17 @@
 //! `turns MODEL.gguf PROMPTS.json CELLS ROUNDS turn [SETTINGS.json]` times the first
 //! token of a second turn that goes on from the first one, of one whose first reply was
 //! edited, and of the same turn read from its start.
-//! `turns MODEL.gguf PROMPTS.json CELLS ROUNDS generate [SETTINGS.json]` compares the
-//! rate of replies with 0 to 3 copies of the state, forth and back. Its prompts are long,
-//! because one of fewer than 256 tokens makes no copy.
+//! `turns MODEL.gguf PROMPTS.json CELLS ROUNDS generate [SETTINGS.json]` times whole
+//! prompts and the rate of their replies. Each round has a seed of its own, so processes
+//! with another `prefix_snapshots` give the same replies and only their cost differs.
+//! The first line, `first visit`, belongs to no comparison. The prompts are long, because
+//! one of fewer than 256 tokens makes no copy.
 //!
 //! PROMPTS.json is an object of texts by name. CELLS is a list of names with commas.
 //! `NAME:COUNT` takes the first COUNT characters of a text. Both print JSON lines.
 use lwie::{Engine, Result};
 use serde_json::{json, Value};
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::{env, fs, time::Instant};
 
 /// Tokens of the first reply, and of a reply whose rate counts.
@@ -32,11 +35,21 @@ fn assistant(text: &str) -> Value {
     json!({"role":"assistant","content":text})
 }
 
-fn ask(engine: &mut Engine, messages: &[Value], count: usize) -> Result<Reply> {
-    let request = json!({"messages":messages,"overrides":{"max_tokens":count}});
+fn ask(
+    engine: &mut Engine,
+    messages: &[Value],
+    count: usize,
+    seed: Option<usize>,
+) -> Result<Reply> {
+    let mut request = json!({"messages":messages,"overrides":{"max_tokens":count}});
+    if let Some(seed) = seed {
+        request["overrides"]["seed"] = json!(seed);
+    }
+    let mut digest = DefaultHasher::new();
     let (mut bytes, mut times) = (Vec::new(), Vec::new());
     let start = Instant::now();
-    let stats = engine.run(&request, &[], &mut |_, piece| {
+    let stats = engine.run(&request, &[], &mut |id, piece| {
+        id.hash(&mut digest);
         times.push(start.elapsed().as_secs_f64());
         bytes.extend_from_slice(piece);
         true
@@ -45,7 +58,7 @@ fn ask(engine: &mut Engine, messages: &[Value], count: usize) -> Result<Reply> {
     let last = times.last().copied().unwrap_or_default();
     Ok(Reply {
         text: String::from_utf8_lossy(&bytes).into_owned(),
-        line: json!({"prompt_tokens":stats["prompt_tokens"],"cached_tokens":stats["cached_tokens"],"tokens":times.len(),
+        line: json!({"prompt_tokens":stats["prompt_tokens"],"cached_tokens":stats["cached_tokens"],"tokens":times.len(),"reply":format!("{:016x}", digest.finish()),
             "first_seconds":first,"seconds":last - first,"session_ms":stats["session_ms"],"prompt_ms":stats["prompt_ms"],
             "slots":stats["experts"]["slots"],"speculation":stats["speculation"]}),
     })
@@ -66,8 +79,8 @@ fn turns(engine: &mut Engine, cells: &[(String, String)], rounds: usize) -> Resu
                 arms.reverse();
             }
             for arm in arms {
-                ask(engine, &[user(OTHER)], 8)?;
-                let first = ask(engine, &[user(text)], REPLY)?;
+                ask(engine, &[user(OTHER)], 8, None)?;
+                let first = ask(engine, &[user(text)], REPLY, None)?;
                 print(first.line, name, round, json!("first turn"));
                 let reply = if arm == "edited" {
                     "It is fine."
@@ -75,9 +88,9 @@ fn turns(engine: &mut Engine, cells: &[(String, String)], rounds: usize) -> Resu
                     &first.text
                 };
                 if arm == "whole" {
-                    ask(engine, &[user(OTHER)], 8)?;
+                    ask(engine, &[user(OTHER)], 8, None)?;
                 }
-                let next = ask(engine, &[user(text), assistant(reply), user(NEXT)], 8)?;
+                let next = ask(engine, &[user(text), assistant(reply), user(NEXT)], 8, None)?;
                 print(next.line, name, round, json!(arm));
             }
         }
@@ -100,17 +113,24 @@ fn parts(text: &str) -> [Value; 4] {
     ]
 }
 
+/// `copies` is the number of the settings, which every line repeats.
 fn generate(
     engine: &mut Engine,
     cells: &[(String, String)],
-    round: usize,
-    copies: u64,
+    rounds: usize,
+    copies: &Value,
 ) -> Result<()> {
-    for (name, text) in cells {
-        // Every arm reads the whole prompt, so the store has the same past.
-        ask(engine, &[user(OTHER)], 8)?;
-        let reply = ask(engine, &parts(text), LONG)?;
-        print(reply.line, name, round, json!(copies));
+    if let Some((name, text)) = cells.first() {
+        let first = ask(engine, &parts(text), LONG, Some(rounds))?;
+        print(first.line, name, 0, json!("first visit"));
+    }
+    for round in 0..rounds {
+        for (name, text) in cells {
+            // Every visit reads the whole prompt.
+            ask(engine, &[user(OTHER)], 8, Some(round))?;
+            let reply = ask(engine, &parts(text), LONG, Some(round))?;
+            print(reply.line, name, round, copies.clone());
+        }
     }
     Ok(())
 }
@@ -151,22 +171,10 @@ fn main() -> Result<()> {
         settings["expert_uses"] = json!("off");
     }
     let mut engine = Engine::discover()?;
+    eprintln!("{}", engine.load(model, &settings)?["device"]);
     match mode.as_str() {
-        "turn" => {
-            eprintln!("{}", engine.load(model, &settings)?["device"]);
-            turns(&mut engine, &cells, rounds)?;
-        }
-        "generate" => {
-            for round in 0..rounds {
-                for copies in [3, 2, 1, 0, 0, 1, 2, 3] {
-                    // One model at a time fits in memory.
-                    engine.eject();
-                    settings["prefix_snapshots"] = json!(copies);
-                    eprintln!("{}", engine.load(model, &settings)?["device"]);
-                    generate(&mut engine, &cells, round, copies)?;
-                }
-            }
-        }
+        "turn" => turns(&mut engine, &cells, rounds)?,
+        "generate" => generate(&mut engine, &cells, rounds, &settings["prefix_snapshots"])?,
         _ => return Err("Use turn or generate".into()),
     }
     engine.eject();

@@ -18,7 +18,7 @@
 | Inputs | The prompt of 32,000 tokens of [issue #42](https://github.com/ddonofrio/lwie/issues/42) and its first part of about 8,000 tokens. Its short prompts make no copy |
 | Invariants | A request with a seed gives the reply of a fresh process. The footprint stays under 20.03 GB and swap does not grow |
 | Falsifier | Generation with three copies is slower than without by more than the spread of the visits, or a resumed prompt changes a bit of a whole one |
-| Measurement | Host time to the first token of the second turn, `cached_tokens`, time of whole prompts of about 4,000 and 32,000 tokens and rate of their replies of 1,024 tokens with 3, 2, 1, 0, 0, 1, 2 and 3 copies, slots, footprint and swap. The time of a copy and of a return, against the time of the tokens that it saves, sets the distance between copies |
+| Measurement | Host time to the first token of the second turn, `cached_tokens`, time of whole prompts of about 4,000 and 32,000 tokens and rate of their replies of up to 1,024 tokens with 3 copies and with none, slots, footprint and swap. Each process has one number of copies, in the order 3003 0330, with the fan at its maximum and an accepted verdict of its own. Its first visit does not count. Equal seeds give both arms equal replies, so they differ in cost alone. Only if 3 copies lose do 1 and 2 follow. The time of a copy and of a return, against the time of the tokens that it saves, sets the distance between copies |
 | Decision | The default number is the largest that costs generation nothing measurable, weighed against what each copy saves a second turn. If one copy already costs, a copy is allocated later, when a second prompt first needs it, and the runs repeat |
 
 ## Evidence
@@ -33,6 +33,7 @@
 ## History
 
 - 2026-12-24 · Opened before the first run on the device.
+- 2026-12-26 · The measurement follows the rule for a steady Mac, still before the first run. Copies stand at multiples of 64 tokens, with the new default form of the recurrent state.
 
 ## Next step
 

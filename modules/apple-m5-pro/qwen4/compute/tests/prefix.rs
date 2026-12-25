@@ -14,12 +14,15 @@ use lwie_qwen4_metal::speculation::conversation::{Conversation, Prompt};
 use lwie_qwen4_metal::speculation::{Costs, Generation, Joined, Nothing, Reply, Seeded, Shape};
 use small::{engine, Small, VOCABULARY};
 
-/// Chunks of 64 rows in groups of two.
+/// Chunks of 64 rows in groups of two. The state goes row by row, so that a copy can
+/// stand at any multiple of four. `BLOCKS` has the default forms.
 const OPTIONS: Options = Options {
     width: 64, group: 2, products: Selection::ByMatrix, rooms: 2, ahead_from: 100, borrow: false, window: 100, prime: 0, hand_over: true,
-    experts: ExpertForm::COPIED, apart: false, forms: Forms::BEST, checks: false, mixes: Staged::BEST, room: ROOM,
+    experts: ExpertForm::COPIED, apart: false, forms: Forms::BEST.without(Forms::STATE_JOINED), checks: false, mixes: Staged::BEST, room: ROOM,
     few: Few::NONE,
 };
+/// The state goes by 16 rows, and a copy stands at a multiple of 64.
+const BLOCKS: Options = Options { forms: Forms::BEST, ..OPTIONS };
 
 fn text(tokens: u32) -> Vec<u32> {
     // Some n-grams come twice.
@@ -144,8 +147,8 @@ fn a_short_last_chunk_leaves_what_a_long_one_leaves() {
 /// copies are inside a chunk of 128 rows, at its end and in the last chunk.
 #[test]
 fn a_state_in_blocks_goes_back_to_copies_too() {
-    for form in [Forms::STATE_BLOCKS, Forms::STATE_ROUNDED] {
-        let options = Options { width: 128, forms: Forms::BEST | form, ..OPTIONS };
+    for form in [Forms::STATE_JOINED, Forms::STATE_BLOCKS, Forms::STATE_ROUNDED] {
+        let options = Options { width: 128, forms: OPTIONS.forms | form, ..OPTIONS };
         assert_eq!(options.copy_step(), 64);
         resumes_with(&options, &[64, 128, 192], &[(0, 134), (1, 5), (2, 6)]);
     }
@@ -160,19 +163,22 @@ fn a_state_in_blocks_stops_where_a_prompt_started_between_blocks() {
     let text = text(TOKENS as u32);
     let small = Small::new(&text);
     let mut engine = engine(&device, &small, Settings::default());
-    let options = Options { width: 256, forms: Forms::BEST | Forms::STATE_ROUNDED, ..OPTIONS };
     let mut session = engine.session().unwrap();
     let mut copies = engine.copies(&mut session, 2, TOKENS as u64).unwrap();
     copies.iter_mut().zip([64, 128]).for_each(|(copy, position)| copy.position = position);
-    for &token in &text[..11] {
-        engine.step(&mut session, token).unwrap();
-    }
-    engine.prompt_with_copies(&mut session, &text[11..150], &options, &copies).unwrap();
-    let expected = finish(&mut engine, &mut session, &text[150..152], &options);
-    for copy in copies.iter().rev() {
-        engine.resume(&mut session, copy, &text[..copy.position], TOKENS as u64).unwrap();
-        let found = finish(&mut engine, &mut session, &text[copy.position..152], &options);
-        (0..2).for_each(|step| assert_same(&format!("from {}, step {step}", copy.position), &expected[step], &found[step]));
+    for form in [Forms::STATE_JOINED, Forms::STATE_ROUNDED] {
+        let options = Options { width: 256, forms: OPTIONS.forms | form, ..OPTIONS };
+        engine.restart(&mut session, 0);
+        for &token in &text[..11] {
+            engine.step(&mut session, token).unwrap();
+        }
+        engine.prompt_with_copies(&mut session, &text[11..150], &options, &copies).unwrap();
+        let expected = finish(&mut engine, &mut session, &text[150..152], &options);
+        for copy in copies.iter().rev() {
+            engine.resume(&mut session, copy, &text[..copy.position], TOKENS as u64).unwrap();
+            let found = finish(&mut engine, &mut session, &text[copy.position..152], &options);
+            (0..2).for_each(|step| assert_same(&format!("{form:?} from {}, step {step}", copy.position), &expected[step], &found[step]));
+        }
     }
 }
 
@@ -182,8 +188,17 @@ fn a_state_in_blocks_stops_where_a_prompt_started_between_blocks() {
 /// so what it gives shows only in the rows of the prompt itself.
 #[test]
 fn a_resumed_prompt_that_chooses_blocks_gives_the_rows_of_the_whole_prompt() {
+    resumes_past_the_whole_history(OPTIONS, &[1984, 2048, 2052, 2056, 2116, 2180, 2224]);
+}
+
+/// The same with the default forms, whose copies stand at multiples of 64.
+#[test]
+fn a_resumed_prompt_in_the_default_forms_gives_the_rows_of_the_whole_prompt() {
+    resumes_past_the_whole_history(BLOCKS, &[1984, 2048, 2112, 2176]);
+}
+
+fn resumes_past_the_whole_history(options: Options, positions: &[usize]) {
     const END: usize = 2231;
-    let positions = [1984, 2048, 2052, 2056, 2116, 2180, 2224];
     let Some(device) = device() else { return };
     let text = text(END as u32);
     let mut engine = engine(&device, &Small::new(&text), Settings::default());
@@ -191,21 +206,21 @@ fn a_resumed_prompt_that_chooses_blocks_gives_the_rows_of_the_whole_prompt() {
     // The rows after the last block, from a position on, of a pass that starts at another.
     let rows = |engine: &mut Engine, session: &mut Session, start: usize, from: usize, width: usize| {
         let mut rows = Vec::new();
-        let options = Options { width, ..OPTIONS };
+        let options = Options { width, ..options };
         engine.score_prompt(session, &text[start..], &options, from - start, &mut |_, hidden, _| rows.push(bits(hidden))).unwrap();
         assert_eq!(rows.len(), END - from);
         rows
     };
     let expected = rows(&mut engine, &mut session, 0, positions[0], 512);
     let mut copies = engine.copies(&mut session, positions.len(), END as u64).unwrap();
-    copies.iter_mut().zip(positions).for_each(|(copy, position)| copy.position = position);
+    copies.iter_mut().zip(positions).for_each(|(copy, &position)| copy.position = position);
     engine.restart(&mut session, 0);
-    engine.prompt_with_copies(&mut session, &text, &OPTIONS, &copies).unwrap();
+    engine.prompt_with_copies(&mut session, &text, &options, &copies).unwrap();
     // A copy goes back over what the one after it read.
-    for position in positions.into_iter().rev() {
+    for &position in positions.iter().rev() {
         let copy = copies.iter().find(|copy| copy.position == position).unwrap();
         engine.resume(&mut session, copy, &text[..position], END as u64).unwrap();
-        let found = rows(&mut engine, &mut session, position, position, OPTIONS.width);
+        let found = rows(&mut engine, &mut session, position, position, options.width);
         let changed = found.iter().zip(&expected[position - positions[0]..]).filter(|(a, b)| a != b).count();
         assert_eq!(changed, 0, "from {position}: rows with other bits");
     }
@@ -233,6 +248,8 @@ fn copies_change_nothing_and_have_their_places() {
         assert!(engine.prompt_with_copies(&mut session, &text, &OPTIONS, &copies[..2]).is_err());
         assert_eq!(session.tokens(), 0);
     }
+    copies.iter_mut().zip([60, 128]).for_each(|(copy, position)| copy.position = position);
+    assert!(engine.prompt_with_copies(&mut session, &text, &BLOCKS, &copies[..2]).is_err());
 }
 
 struct Bench {
@@ -269,7 +286,7 @@ fn bench() -> Option<(Bench, Vec<u32>)> {
     let device = device()?;
     let text = text(660);
     let engine = engine(&device, &Small::new(&text), Settings::default());
-    Some((Bench { device, engine, options: OPTIONS }, text))
+    Some((Bench { device, engine, options: BLOCKS }, text))
 }
 
 fn ask(tokens: &[u32], exact: bool) -> Prompt<'_> {
@@ -281,14 +298,14 @@ fn a_conversation_goes_on_from_its_text() {
     let Some((mut bench, text)) = bench() else { return };
     let mut own = Conversation::new(3);
     let (reused, _, replied) = bench.turn(&mut own, ask(&text[..310], false), 6);
-    assert_eq!((reused, replied.len(), own.copies().collect::<Vec<_>>()), (0, 316, vec![300]));
+    assert_eq!((reused, replied.len(), own.copies().collect::<Vec<_>>()), (0, 316, vec![256]));
 
     // The next turn repeats the reply. All of it but its last token was read already.
     let next = [&replied[..], &text[320..400]].concat();
     let (reused, live, _) = bench.turn(&mut own, ask(&next, false), 3);
     assert_eq!(reused, 315);
     let mut control = bench.engine.session().unwrap();
-    bench.engine.prompt(&mut control, &replied[..309], &OPTIONS).unwrap();
+    bench.engine.prompt(&mut control, &replied[..309], &BLOCKS).unwrap();
     // `turn` looks at the state after the prompt, and the rounding of an output depends on
     // the kept rows that still wait for the state.
     bench.engine.step(&mut control, replied[309]).unwrap();
@@ -296,13 +313,13 @@ fn a_conversation_goes_on_from_its_text() {
     for &token in &replied[310..315] {
         bench.engine.step(&mut control, token).unwrap();
     }
-    bench.engine.prompt(&mut control, &next[315..next.len() - 1], &OPTIONS).unwrap();
+    bench.engine.prompt(&mut control, &next[315..next.len() - 1], &BLOCKS).unwrap();
     bench.engine.step(&mut control, next[next.len() - 1]).unwrap();
     assert_same("a live text", &left(&mut bench.engine, &mut control), &live);
 
     // An exact request goes back to what the first prompt left, before the replies.
     let (reused, exact, warm) = bench.turn(&mut own, ask(&next, true), 4);
-    assert_eq!(reused, 300);
+    assert_eq!(reused, 256);
     let (reused, cold, fresh) = bench.turn(&mut Conversation::new(3), ask(&next, true), 4);
     assert_eq!((reused, &warm), (0, &fresh));
     assert_same("an exact request", &cold, &exact);
@@ -320,10 +337,10 @@ fn a_conversation_goes_back_to_a_copy_or_starts_anew() {
     let (reused, found, _) = bench.turn(&mut own, ask(&other, false), 2);
     let mut plain = Conversation::new(0);
     let (none, expected, _) = bench.turn(&mut plain, ask(&other, false), 2);
-    assert_eq!((reused, none), (300, 0));
+    assert_eq!((reused, none), (256, 0));
     assert_same("another end", &expected, &found);
     let (reused, again, _) = bench.turn(&mut own, ask(&text[..310], false), 2);
-    assert_eq!(reused, 300);
+    assert_eq!(reused, 256);
     assert_same("the first prompt again", &first, &again);
 
     // Without copies the same text is read again, in the memory of the session.
@@ -332,7 +349,7 @@ fn a_conversation_goes_back_to_a_copy_or_starts_anew() {
     assert_same("no reuse", &expected, &found);
 
     // A reply that has not ended leaves nothing to go on from.
-    own.read(&bench.device, &mut bench.engine, &mut Nothing, ask(&text[..310], false), &OPTIONS).unwrap();
+    own.read(&bench.device, &mut bench.engine, &mut Nothing, ask(&text[..310], false), &BLOCKS).unwrap();
     let (reused, found, _) = bench.turn(&mut own, ask(&text[..310], false), 2);
     assert_eq!(reused, 0);
     assert_same("after an error", &first, &found);
@@ -343,7 +360,7 @@ fn a_conversation_goes_back_to_a_copy_or_starts_anew() {
 #[test]
 fn the_few_tokens_after_a_copy_have_the_bits_of_a_whole_prompt() {
     let Some((mut bench, text)) = bench() else { return };
-    bench.options.few = Few { tokens: 100, ..Few::BEST };
+    bench.options.few = Few { tokens: 110, ..Few::BEST };
     let next = [&text[..305], &text[400..455]].concat();
     let (_, cold, _) = bench.turn(&mut Conversation::new(3), ask(&next, true), 2);
     let mut own = Conversation::new(3);
@@ -352,10 +369,10 @@ fn the_few_tokens_after_a_copy_have_the_bits_of_a_whole_prompt() {
         bench.turn(&mut own, ask(&next, exact), 2)
     };
     let (reused, found, _) = again(true);
-    assert_eq!(reused, 300);
+    assert_eq!(reused, 256);
     assert_same("an exact request", &cold, &found);
     // Another request takes the form of few tokens, which is faster.
     let (reused, found, _) = again(false);
-    assert_eq!(reused, 300);
+    assert_eq!(reused, 256);
     assert!(found != cold, "the form of few tokens rounds as the other one, so this test shows nothing");
 }

@@ -321,7 +321,7 @@ The arm `steps` of `prompt` reads the prompt by plain steps, and `no-borrow` lea
 
 `repeat` reads the same prompt many times, ahead of the routes and after them, and counts those of the last 2,048 rows whose bits change. Metal does not see the memory that a kernel reaches by address, so this is the check on the device that commands do not overlap there.
 
-`resume` goes back to [copies](../prefix-reuse.md) inside a prompt, before and after the 2,051 tokens from which rows choose their blocks, and reads the rest anew. It counts the keys, values, state and scores whose bits differ from those of the whole prompt, and fails if there is one. `--cuts` sets the positions, which are multiples of four.
+`resume` goes back to [copies](../prefix-reuse.md) inside a prompt, before and after the 2,051 tokens from which rows choose their blocks, and reads the rest anew. It counts the keys, values, state and scores whose bits differ from those of the whole prompt, and fails if there is one. `--cuts` sets the positions, which are multiples of 64.
 
 `ngram_times reads` times the fetch of 2,048 and of 8,192 tokens with the rows in the order of the file and in that of the text, and `reads-busy` does it beside reads of experts.
 ## Check the draft

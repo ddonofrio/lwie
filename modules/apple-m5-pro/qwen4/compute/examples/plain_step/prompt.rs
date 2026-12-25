@@ -287,7 +287,7 @@ pub fn resume(engine: &mut Engine, texts: &[Vec<u32>], arguments: &[String]) -> 
     let tokens = number(arguments, "--tokens", 9000)?;
     let text = texts.iter().max_by_key(|text| text.len()).and_then(|text| text.get(..=tokens)).ok_or("Pass a longer text")?;
     let (last, before) = text.split_last().expect("a text with a token more");
-    let cuts = list(arguments, "--cuts", "1024,2048,2052,2056,2500,4100,6148,8000,8980")?;
+    let cuts = list(arguments, "--cuts", "1024,2048,2112,2176,2560,4160,6208,8000,8960")?;
     let cuts = cuts.iter().map(|cut| cut.parse()).collect::<Result<Vec<usize>, _>>()?;
     let options = Options::default();
     let left = |engine: &mut Engine, session: &mut Session| -> Result<[Vec<f32>; 3], Box<dyn Error>> {
@@ -348,7 +348,7 @@ pub fn compare(engine: &mut Engine, texts: &[Vec<u32>], arguments: &[String]) ->
     let width = DRAFT_BLOCKS.len() * WIDTH as usize;
     let mut first: Option<(Vec<Vec<f32>>, Vec<f32>)> = None;
     println!("arm\tstate values with other bits\tmean distance of a block's state, 2^-24\tlargest\tlast row with other bits\tits distance, 2^-24\tbest tokens after the next one");
-    for name in list(arguments, "--arms", "best-state_sums,best,+state_pairs,+state_blocks,+state_rounded,steps")? {
+    for name in list(arguments, "--arms", "best-state_joined,best,+state_pairs,+state_blocks,+state_rounded,steps")? {
         let mut session = engine.session()?;
         let row: Vec<f32> = if name == STEPS {
             for &token in text {
