@@ -795,6 +795,10 @@ pub struct Played {
     pub apart: bool,
     /// Leaves out the dispatches that have no threadgroup.
     pub without_empty: bool,
+    /// Runs this many threadgroups of each kernel already beside the dispatches before
+    /// it, so that its code is there when its turn comes. Kernels that count their
+    /// threadgroups, which are those of the expert step, take no part.
+    pub warm: usize,
 }
 
 /// The kernel of a dispatch that `Command::play` encoded.
@@ -968,25 +972,39 @@ impl Command {
         let kernels: Vec<(usize, Vec<Raw>)> =
             groups.iter().map(|group| (group.block, group.dispatches.iter().map(|one| one.pipeline).collect())).collect();
         let mut ran = Vec::new();
-        for (place, index) in played.order.arrange(&kernels).into_iter().enumerate() {
+        let order = played.order.arrange(&kernels);
+        for (place, &index) in order.iter().enumerate() {
             if place > 0 {
                 self.barrier();
             }
             for one in &groups[index].dispatches {
-                self.name_addressed();
-                self.dispatches += 1;
-                let object = one.studied.as_deref().and_then(|studied| studied.now(&self.device)).unwrap_or(one.pipeline);
-                // SAFETY: `hold` says that every object lives, and `encode` checked the rest.
-                unsafe {
-                    lwie_qwen4_dispatch(
-                        self.encoder.0.0, object, one.bindings.as_ptr(), one.bindings.len(),
-                        one.constants.as_ptr(), one.constants.len(), one.groups, one.threads, one.lines,
-                    );
+                ran.push(self.play_one(one, one.groups, one.lines));
+            }
+            let Some(&next) = order.get(place + 1).filter(|_| played.warm > 0) else { continue };
+            for one in &groups[next].dispatches {
+                let counts = !one.groups.buffer.is_null() || one.studied.as_deref().is_none_or(|studied| studied.name.contains("expert"));
+                if !counts && !kernels[index].1.contains(&one.pipeline) {
+                    let some = Binding { buffer: ptr::null(), offset: one.groups.offset.min(played.warm) };
+                    ran.push(self.play_one(one, some, 1));
                 }
-                ran.push(Kernel { pipeline: one.pipeline, studied: one.studied.clone(), empty: one.empty });
             }
         }
         ran
+    }
+
+    /// Encodes `groups` groups in each of `lines` lines of a dispatch that was held.
+    fn play_one(&mut self, one: &Dispatch, groups: Binding, lines: usize) -> Kernel {
+        self.name_addressed();
+        self.dispatches += 1;
+        let object = one.studied.as_deref().and_then(|studied| studied.now(&self.device)).unwrap_or(one.pipeline);
+        // SAFETY: `hold` says that every object lives, and `encode` checked the rest.
+        unsafe {
+            lwie_qwen4_dispatch(
+                self.encoder.0.0, object, one.bindings.as_ptr(), one.bindings.len(),
+                one.constants.as_ptr(), one.constants.len(), groups, one.threads, lines,
+            );
+        }
+        Kernel { pipeline: one.pipeline, studied: one.studied.clone(), empty: one.empty }
     }
 
     pub fn commit(self) -> Running {

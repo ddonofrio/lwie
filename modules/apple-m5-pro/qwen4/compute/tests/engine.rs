@@ -335,7 +335,7 @@ mod device {
             variant("lean", false, &[("LEAN", 1), ("ONE_DOWN", 1)]),
             variant("lean, one row", false, &[("LEAN", 1), ("MOST_TILE", 1), ("ONE_DOWN", 1)]),
         ]);
-        let mut engine = engine(&device, small, Options::default());
+        let mut engine = engine(&device, small, Options { scratches: 2 * BLOCKS, ..Options::default() });
         let chain: Vec<_> = (0..8).map(|row: usize| row.checked_sub(1)).collect();
         let mut run = |variant: Option<usize>| {
             device.use_variant(variant);
@@ -350,6 +350,15 @@ mod device {
         for index in 0..3 {
             assert!(run(Some(index)) == usual, "variant {index}");
         }
+
+        // Kernels have names on this device, so a replay can warm them.
+        let (mut session, mut spare) = (engine.session().unwrap(), engine.session().unwrap());
+        while engine.step(&mut session, TEXT[0]).unwrap().reads > 0 {}
+        let whole = Replay::WHOLE;
+        let [usual, warm] = [0, 1].map(|warm| {
+            engine.replay(&session, &mut spare, Replay { played: Played { warm, ..whole.played }, ..whole }).unwrap().0
+        });
+        assert!(warm.dispatches > usual.dispatches && warm.barriers == usual.barriers);
     }
 
     fn an_unknown_token_leaves_the_session_as_it_was(engine: &mut Engine) {

@@ -38,7 +38,7 @@ struct Arm {
 fn arms(rows: usize) -> Vec<Arm> {
     let whole = Replay::WHOLE;
     let arm = |name, order, apart, without_empty, variant| {
-        Arm { name, replay: Replay { played: Played { order, apart, without_empty }, ..whole }, variant }
+        Arm { name, replay: Replay { played: Played { order, apart, without_empty, warm: 0 }, ..whole }, variant }
     };
     let mut arms = vec![
         arm("as run", Order::AsRun, false, false, None),
@@ -51,6 +51,9 @@ fn arms(rows: usize) -> Vec<Arm> {
         // Tells the price of the kernels alone from that of their changes.
         arm("small, by kernel", Order::ByKernel, false, false, Some(0)),
     ];
+    arms.extend([("warm 1", 1), ("warm 20", 20), ("warm 40", 40)].map(|(name, warm)| {
+        Arm { name, replay: Replay { played: Played { warm, ..whole.played }, ..whole }, variant: None }
+    }));
     arms.extend(usable(rows).map(|index| arm(VARIANTS[index].name, Order::AsRun, false, false, Some(index))));
     arms
 }

@@ -30,6 +30,7 @@
 | `in blocks` | The blocks in their order, and `by kernel` inside each. It tells whether the number of changes counts or how far apart the uses of a kernel are |
 | `apart`, `apart, by kernel` | A barrier after every dispatch, so that nothing runs side by side. The same comparison without the effect of the neighbours |
 | `no empty` | The pass without its dispatches of no threadgroup, two in each block when no expert is missing. Only a replay knows them before, so this is a ceiling |
+| `warm 1`, `warm 20`, `warm 40` | That many threadgroups of the next kernel already run beside the dispatch before it. It tells whether its code can come early. The expert step takes no part, because its kernels count their threadgroups |
 | `small`, `small, by kernel` | Every library compiled with `MTLLibraryOptimizationLevelSize`. By kernel, the cost of slower code shows without the changes |
 | `lean` | The expert passes without the forms in registers that no tile takes, because the matrix units have those tiles |
 | `lean, one down` | Also with one copy of the product of down in a chained kernel, where the usual one has two |
