@@ -323,13 +323,21 @@ fn every_form_of_the_kernels_gives_the_same_rows() {
         assert!(bits(&rows(forms)) == bits(&first), "{forms:?}");
     }
     let mut report = Report::default();
-    for form in [Forms::EXPERTS, Forms::ROUTER, Forms::STATE_BLOCKS, Forms::STATE_ROUNDED] {
+    for form in [Forms::EXPERTS, Forms::ROUTER, Forms::STATE_BLOCKS] {
         let found = rows(form | Forms::SORT);
-        // Its rounding alone, put into the reference, moves these rows by 2.2e-2. So this
-        // finds only rows in a wrong place, and `each_mixer_alone_agrees` holds its arithmetic.
-        let limit = if form == Forms::STATE_ROUNDED { 2.0 * LIMIT } else { LIMIT };
-        report.compare_rounded(format!("{form:?}"), limit, &marked(&first, &clear), &marked(&found, &clear));
+        report.compare_rounded(format!("{form:?}"), LIMIT, &marked(&first, &clear), &marked(&found, &clear));
     }
+    // One value that rounds the other way can carry a token far off. The roundings of this
+    // form alone, put into the reference with 16 seeds, move the token in the middle by
+    // up to 2.3e-2 and the worst one by up to 0.20. A row from a wrong place is off by one or
+    // more. `each_mixer_alone_agrees` holds the arithmetic.
+    let found = rows(Forms::STATE_ROUNDED | Forms::SORT);
+    let (expected, found) = (marked(&first, &clear), marked(&found, &clear));
+    let mut apart: Vec<_> = expected.chunks(WIDTH).zip(found.chunks(WIDTH)).map(|(expected, found)| difference(expected, found).mean).collect();
+    apart.sort_by(f64::total_cmp);
+    let (middle, worst) = (apart[apart.len() / 2], apart[apart.len() - 1]);
+    println!("{:?}: the token in the middle is {middle:.1e} off, the worst one {worst:.1e}", Forms::STATE_ROUNDED);
+    assert!(middle <= 2.0 * LIMIT && worst <= 0.4);
     println!("{report}");
     assert!(report.passed(), "{report}");
 }

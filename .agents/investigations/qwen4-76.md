@@ -85,7 +85,7 @@
 - **Prediction.** Between 75 and 95 ms for the state of 4,096 tokens, which is 135 to 155 ms less than today's form
 - **Falsifier.** The whole prompt gains less than 30 ms over `state_blocks`, or the gate fails
 - In the emulation, over chunks of 130, 64, 16, 1 and 5 rows, its state is 34,814 units from f64 and its rows 50,146, as BF16 leaves them. After 2,048 rows its outputs are 3.7e-3 from ours, and Splash's 5.5e-3
-- Whole prompt pass on the small model in the emulation: the rows differ by 2.8e-2 from those of the present kernels, against 9.8e-3 with `state_blocks`. The limit of 2e-2 did not foresee BF16 in this stage. The reference on the processor, with the same roundings and nothing else changed, moves by 2.2e-2: the products alone give 9.5e-3, the keys and queries 1.6e-2, the values 9.1e-3 and what the rows read 1.9e-2. So the rounding explains it, and the limit of this form is 4e-2. The largest value moves by 0.37 in the kernels and 0.35 in the reference
+- Whole prompt pass on the small model in the emulation: the rows differ by 2.8e-2 from those of the present kernels, against 9.8e-3 with `state_blocks`. The limit of 2e-2 did not foresee BF16 in this stage. The reference on the processor, with the same roundings and nothing else changed, moves by 2.2e-2: the products alone give 9.5e-3, the keys and queries 1.6e-2, the values 9.1e-3 and what the rows read 1.9e-2. The largest value moves by 0.37 in the kernels and 0.35 in the reference
 - Block by block, the reference starts from the rows that the kernels read, so no rounding goes from one block into the next. Over 154 tokens in chunks of 64 rows a recurrent block gives 1.6e-3 to 1.7e-3 with the usual forms and with `state_blocks`, and 3.2e-3 to 3.8e-3 with `state_rounded`. The attention gives 3.0e-3 to 3.1e-3 with all three. The limit is 6e-3 (`each_mixer_alone_agrees`)
 - **The error stops growing.** Distance from f64 on the processor with every rounding of the form, for the state and for the rows of the last chunk, over made rows with near keys and decays from 0.99999 to 1, the slowest of four sets. In thousandths of the value:
 
@@ -95,7 +95,29 @@
 | Rows | 3.00 | 3.09 | 3.18 | 3.30 | 3.32 | 3.32 | 3.33 | 3.33 |
 
   Each new row rounds afresh, and the gates replace old content even where the decay is slow. The other three sets stay under 2.4 and 3.3 at every length. These are made rows, so the gate after long prompts still decides
+- One value that rounds the other way can carry a token far off, so a limit for the whole does not hold: with 16 seeds that nudge each value by less than half a unit before it rounds, the reference moves by 1.0e-2 to 4.1e-2, and its largest value by 0.07 to 0.96. The token in the middle moves by 2.3e-2 at most, and the worst token by 0.20. So the test holds the token in the middle to 4e-2 and the worst one to 0.4, which a row from a wrong place passes. The kernels give 2.2e-2 and 9.0e-2 in the emulation
 - If the gate fails, what the rows read goes back to FP32 first, because it adds the most error for 17 MB of a chunk of a block
+
+**`state_rounded` on the Mac mini**, `844d5ca7`, swap flat, footprint 19.07 GB at most:
+
+| Form, ms for 4,096 tokens, two runs | Inputs | Solve | Scan | Outputs | Whole |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `state_sums` | 30.5 | | 182.3 | 18.7 | 231.4 |
+| `state_blocks` | 32.6 | 26.7 | 62.7 | 19.9 | 141.9 |
+| `state_rounded` | 18.6 | 10.7 | 47.7 | 11.7 | 88.4 |
+| Splash | 17.4 | 11.8 | 38.9 | 11.8 | 79.2 |
+
+| First token, ms | `best` | `state_blocks` | `state_rounded` |
+| --- | ---: | ---: | ---: |
+| 4,000 tokens, median of four visits | 1,953.8 | 1,883.4 | 1,842.0 |
+| 32,000 tokens, mean of two visits | 15,809.5 | 15,202.9 | 14,851.7 |
+
+- The order of the arms turned around at each visit. Every arm got slower from the first visit to the last at 4,000 tokens, `best` from 1,907 to 1,993 ms. In each visit `state_rounded` is 86 to 151 ms ahead of `best`
+- The usual fidelity gate passes: 95.56% of first choices and 96.13% of the odds, against 95.34% and 96.12% with `best`. Largest KL 4.50 and 6.61
+- After a real prompt of 4,000 tokens the state is 1.59e6 units of 2^-24 from that of `best`, `state_blocks` 1.50e6, and plain steps 3.81e6. So BF16 adds little to what any change of rounding does
+- Block by block the largest error is 3.9e-3, within 6e-3
+- The inputs and outputs fell by 39% and 37% with half the bytes, which agrees with a bound by memory
+- The scan is 9 ms behind Splash's. Differences left: safe math against fast math, zeros before the first product, and the scales set anew every 64 rows. `Tuning` makes arms of them for `prompt_state`; in the emulation they give the same bits, but for the scales
 
 ## History
 
@@ -103,7 +125,8 @@
 - 2026-12-25 · Timed on the Mac mini. `state_sums` is the default.
 - 2026-12-25 · Wrote the program that runs Splash's kernels over the same rows, as the design asked, and checked it in the emulation.
 - 2026-12-25 · Timed Splash's kernels beside ours, and wrote `state_rounded`, off, checked in the emulation.
+- 2026-12-25 · `state_rounded` won on the Mac mini and passed the usual gate. It is off until it passes after long prompts and copies of the state work with it.
 
 ## Next step
 
-Time `state_rounded` beside `state_blocks` and Splash's kernels, alone and in whole prompts of 4,000 and 32,000 tokens. Then score both forms after prompts of 8,000 and 32,000 tokens. The faster one that passes becomes the default.
+Score `state_rounded` after prompts of 8,000 and 32,000 tokens, and turn it on if it passes. Time the arms of the scan.
