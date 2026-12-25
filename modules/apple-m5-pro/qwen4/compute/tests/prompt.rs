@@ -550,7 +550,6 @@ fn rows_that_choose_their_blocks_are_those_of_the_reference() {
 
 #[test]
 fn a_probe_reads_ahead_where_the_mac_mini_gained() {
-    let probe = Probe { blocks: 4, ..Probe::BEST };
     // Rows, experts used that were absent over 40 blocks, absent experts, and whether reading
     // all of them ahead took less time than waiting for the routes (QWEN4-82).
     // The cases at 384 rows are from QWEN4-83.
@@ -558,6 +557,10 @@ fn a_probe_reads_ahead_where_the_mac_mini_gained() {
         (64, 430, 1064, false), (128, 562, 1064, false), (384, 683, 1064, true), (384, 99, 1024, false),
         (512, 775, 1064, true), (512, 221, 1024, false), (1024, 929, 1127, true),
     ] {
-        assert_eq!(probe.reads_ahead(rows, 36, absent * 36 / 40, lacked * 4 / 40), ahead, "{rows} rows, {lacked} experts");
+        for probe in [Probe::BEST, Probe { blocks: 4, ..Probe::BEST }] {
+            let left = 40 - probe.blocks;
+            let found = probe.reads_ahead(rows, left, absent * left / 40, lacked * probe.blocks / 40);
+            assert_eq!(found, ahead, "{rows} rows, {lacked} experts, {} blocks", probe.blocks);
+        }
     }
 }

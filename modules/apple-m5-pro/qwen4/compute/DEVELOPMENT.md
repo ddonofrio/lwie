@@ -288,7 +288,7 @@ The times are medians in milliseconds with the columns of the plain step. The co
 
 ## Run the prompt pass
 
-[The tests](tests/prompt.rs) need the matrix units of the M5 and pass without a check on another chip. The example of the plain step runs the real model. Its file of sequences needs a text as long as the longest prompt.
+[The tests](tests/prompt.rs) need the matrix units of the M5 and pass without a check on another chip. The example of the plain step runs the real model. Its file of sequences needs a text as long as the longest prompt. `prompt --after 1024` reads that many tokens of another text of the file before each prompt, so that the store holds the experts of another conversation.
 
 ```sh
 cargo run --release --locked --example plain_step -- MODEL-00001-of-00002.gguf score sequences.txt NEW-FOLDER --chunks --prompts 49,38,42,43 --against REFERENCE-FOLDER
