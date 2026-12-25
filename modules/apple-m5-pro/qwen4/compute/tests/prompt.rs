@@ -342,6 +342,37 @@ fn every_form_of_the_kernels_gives_the_same_rows() {
     assert!(report.passed(), "{report}");
 }
 
+/// A prompt that goes on from a copy of the state starts a chunk at a multiple of 64
+/// tokens, and has to leave what the whole prompt leaves.
+#[test]
+fn the_ends_of_the_chunks_change_no_bit() {
+    let device = Device::open().unwrap();
+    if device.name() != HARDWARE {
+        println!("{} has no matrix units, so no prompt pass", device.name());
+        return;
+    }
+    let text = text();
+    let small = Small::new(&text);
+    let mut own = engine(&device, &small, Settings::default());
+    for form in [Forms::STATE_BLOCKS, Forms::STATE_ROUNDED] {
+        // Chunks of 64, 64 and 22 rows, of 128 and 22, and one of 150.
+        let [short, long, whole] = [64, 128, 192].map(|width| {
+            let mut session = own.session().unwrap();
+            let options = Options { width, forms: Forms::BEST | form, ..OPTIONS };
+            let window = own.prompt(&mut session, &text[..PROMPT], &options).unwrap().window.unwrap();
+            // SAFETY: the prompt has ended.
+            let rows = unsafe { window.read::<u32>(0, 100 * CAPTURES.len() * WIDTH) };
+            let state: Vec<u32> = (0..3).flat_map(|index| session.state(index)).map(f32::to_bits).collect();
+            (rows, state)
+        });
+        for (width, found) in [(64, short), (128, long)] {
+            let changed = |one: &[u32], other: &[u32]| one.iter().zip(other).filter(|(one, other)| one != other).count();
+            let changed = (changed(&whole.0, &found.0), changed(&whole.1, &found.1));
+            assert_eq!(changed, (0, 0), "{form:?}, chunks of {width}: values of the rows and of the state");
+        }
+    }
+}
+
 /// Storing the streams once a block, going in slices and the norm without barriers
 /// only move work, so they change no bit.
 #[test]
