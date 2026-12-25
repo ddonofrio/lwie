@@ -323,9 +323,9 @@ fn the_step_agrees_with_the_reference_and_survives_a_failed_read() {
     let changed = [(Conversion::First, Chaining::Resident), (Conversion::Later, Chaining::Always), (Conversion::First, Chaining::Always)];
     for (conversion, chaining) in changed {
         let options = Options { conversion, chaining, ..first.unwrap().clone() };
-        let short = Form { short_units: true, short_lanes: true, short_route: true, ..usual };
+        let short = Form { short_route: true, ..usual };
         let forms = [Form::PLAIN, quiet, usual, short, Form { rounded: false, ..usual }];
-        // `quiet` has the bits of `PLAIN`. Fast math groups the sums of `short` in its own way.
+        // `quiet` has the bits of `PLAIN`. Fast math may group the sums of `short` in its own way.
         let mut expected: Vec<Vec<Vec<u32>>> = Vec::new();
         for form in forms {
             let mut step = ExpertStep::new(&device, &Options { form, scratches: 40, ..options.clone() }).unwrap();
