@@ -1,6 +1,6 @@
 # QWEN4-30 · Is the memory plan of the first Qwen4 version livable?
 
-**Status.** Open · **Stage.** Prototype · **Scope.** Qwen4-35B-A3B UD-IQ4_XS on Apple M5 Pro with 24 GiB, resident memory without inference · **Opened.** 2026-12-24
+**Status.** Confirmed · **Stage.** Prototype · **Scope.** Qwen4-35B-A3B UD-IQ4_XS on Apple M5 Pro with 24 GiB, resident memory without inference, with the engine's own expert store · **Opened.** 2026-12-24
 
 ## Reason
 
@@ -78,19 +78,53 @@ An arm holds when swap is not above its start in any of its reads. The engine's 
 
 These holds read the store once a second. A store that rests for minutes between two requests is another question, because the system may then compress what nothing has used.
 
+### Results of the second turn
+
+The same Mac, 25 December 2026, commit `be08e3c`, 02:22 to 02:56 local time. Neither Splash nor `lwied` ran. The Claude app and a remote desktop host stayed open. Swap was 653 MiB before the first arm. Metal advises to keep at most 20.43 GB resident.
+
+| Arm | Rounds | Swap growth | Own bytes compressed during the fill | Wired at its end | Wait of the first read for residency |
+| --- | --- | ---: | ---: | ---: | ---: |
+| `plain-warm` | Failed twice | 326 and 234 MB | 11.4 and 3.2 GB | 3.4 and 3.7 GB | 1.2 and 2.6 s |
+| `pages-warm` | Failed twice | 583 and 329 MB | 11.6 and 12.2 GB | 3.4 and 4.1 GB | 1.5 and 1.5 s |
+| `context-warm` | Failed twice | 224 and 170 MB | 11.6 and 12.3 GB | 3.2 and 3.3 GB | 1.8 and 1.4 s |
+| `empty-warm` | Held twice | None | 630 and 18 MB | 2.9 and 2.9 GB | 0.2 and 0.1 s |
+| `plain-cold` | Held twice | None | None | 3.4 and 3.4 GB | 0.1 and 0.1 s |
+| `step-warm` | Held twice | None | 17 and 17 MB | 21.7 and 19.7 GB | None |
+| `engine-warm` | Held twice | None | 17 and 17 MB | 21.8 and 21.8 GB | None |
+| `engine-cold` | Held twice | None | 16 and 0 MB | 21.9 and 21.8 GB | None |
+
+**The cause is B, and C decides when it shows.** Memory that the processor writes is not wired until a command of the device needs it. While the store filled, the system compressed up to 12 GB of it to make room, which freed almost nothing, because experts do not compress. The first command then waited 1.2 to 2.6 s for the whole store to become resident, and most of the swapping happened there. With an empty file cache the same fill found room and held. When the device writes or reads each part of the store as it fills, its pages are wired at once, and swap stays level with a full file cache too.
+
+- **A is refuted.** Whole pages failed like the other reads, with as many file pages in memory.
+- **The size is not the cause.** The full context with 8,265 slots held the bytes of the arm that had held before, and failed twice after a full file cache. The first turn did not control the cache.
+- **D is the effect.** What went to swap belongs at least in part to other programs: the compressed memory of the Claude app rose in five of the six failures.
+- **F and G are refuted at this size.** The engine's store leaves room for the other programs, and Metal's advice is above the 19.04 GB of all the buffers.
+- **E was not run.** No arm needed it.
+
+| Hold of the engine's store, 600 s | Slots | Buffers | Largest footprint | Swap at the start, highest and at the end | Median read |
+| --- | ---: | ---: | ---: | --- | ---: |
+| Empty context | 9,349 | 19.03 GB | 19,113,282,512 | 1,764, 1,764 and 1,588 MB | 56.8 ms |
+| 131,072 tokens | 8,500 | 19.03 GB | 19,114,201,024 | 1,571, 1,571 and 1,512 MB | 51.6 ms |
+
+Pressure stayed normal, and the system swapped nothing out during either hold. Between seconds 200 and 300 the tool's own compressed bytes rose from 13 to about 700 MB and stayed there. The read times did not change. The tool holds the parts of the plan beside the store without using them, which is the likely source.
+
+**The process.** The footprint is 86 MB above the buffers of the plan, 14 MB of them the staging memory of the store. The tokenizer adds 11 MB (issue #93). The plan now gives the process 100 MB, and the cap on the slots is gone. The pipelines of the other stages are not in this figure. The plan of main gives 9,375 and 8,526 slots with the state that the engine measured since, for the bytes held here.
+
 ## Evidence
 
 - Code: [the plan](../../modules/apple-m5-pro/qwen4/compute/src/memory.rs), [the dense weights](../../modules/apple-m5-pro/qwen4/compute/src/dense.rs) and [the device layer](../../modules/apple-m5-pro/qwen4/compute/src/metal/mod.rs)
 - Tests: [the plan](../../modules/apple-m5-pro/qwen4/compute/tests/memory.rs) and [the placement](../../modules/apple-m5-pro/qwen4/compute/tests/dense.rs)
 - Raw output: `~/lwie-qwen4-base/.build` on the Mac mini
-- **Missing.** The owner of the swapped memory, a load wholly from the SSD, and a hold of more than 8,866 slots.
+- Raw output of the second turn: `~/lwie-qwen4-base/.build/issue-108` on the Mac mini
+- **Missing.** The footprint of the whole engine with its draft and prefix copies, a store that rests between two requests, and a load wholly from the SSD.
 
 ## History
 
 - 2026-12-24 · Opened with the plan and its tests. No measurement yet.
 - 2026-12-24 · Measured. The full context holds as planned. At an empty context the plan keeps to 8,866 slots, the most that held.
 - 2026-12-24 · The causes listed against the logs, and the trial written. The claim on residency withdrawn, because the tool did not time the request.
+- 2026-12-25 · Confirmed with the engine's store. The device has to write the store as it fills. The cap of 8,866 slots is lifted, and the process gets 100 MB in place of 500.
 
 ## Next step
 
-[Issue #108](https://github.com/ddonofrio/lwie/issues/108) holds this work. Run the protocol of the second turn on the Mac mini.
+Read the footprint and swap of the whole engine, with the draft, three prefix copies and a full context, in the runs of issue #95. Reopen this entry if the process takes more than its 100 MB, if swap grows, or if a request after minutes of rest finds its store compressed.

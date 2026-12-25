@@ -7,14 +7,14 @@
 //! | `--context N` | Tokens whose keys and values are held | 0 |
 //! | `--slots N` | Expert slots | Those of the plan at that context |
 //! | `--seconds N` | Length of the hold | 600 |
-//! | `--engine 1` | Fill the engine's own store, as a load does | Off |
+//! | `--engine 0` | Write the slots from the processor, in place of the engine's own store | The engine's store |
 //! | `--pages 1` | Read whole pages, which leave no copy in the file cache | Off |
 //! | `--step N` | Buffers of 32 slots that the device reads before the next are allocated | All at once |
 //! | `--free N` | Megabytes that have to be free, at normal pressure, for the fill to go on | No pause |
 //! | `--forget 1` | Take the model out of the file cache first | Off |
 //! | `--warm N` | Megabytes of the first file put into the file cache first, after `--forget` | 0 |
 //!
-//! `--pages`, `--step` and `--free` have no effect with `--engine 1`. During the
+//! `--pages`, `--step` and `--free` need `--engine 0`. During the
 //! fill, ten lines a second say where the memory of the process and of the
 //! system is. The hold prints the same beside the times of each read.
 //!

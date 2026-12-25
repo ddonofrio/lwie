@@ -53,7 +53,7 @@ fn the_plan_of_the_file() {
     let directory = gguf::open(&files.first()).unwrap();
     let bound = qwen4::bind(&directory).unwrap();
     let plan = Plan::new(Limits::default(), Parts::planned(Layout::new(&bound.trunk).total())).unwrap();
-    assert_eq!((plan.slots(0), plan.slots(131_072)), (8866, 8265));
+    assert_eq!((plan.slots(0), plan.slots(131_072)), (9375, 8526));
 }
 
 #[test]

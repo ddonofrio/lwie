@@ -36,7 +36,7 @@ pub fn main() -> Result<(), Box<dyn Error>> {
     let mut arguments = std::env::args().skip(1);
     let path = arguments.next().ok_or("Pass the first file of the model")?;
     let (mut context, mut slots, mut seconds) = (0_u64, None, 600);
-    let mut fill = Fill::default();
+    let mut fill = Fill { engine: true, ..Fill::default() };
     let (mut warm, mut forget) = (0, false);
     while let Some(option) = arguments.next() {
         let value: u64 = arguments.next().ok_or_else(|| format!("{option} needs a number"))?.parse()?;
@@ -138,7 +138,8 @@ pub fn main() -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
-/// How the store is filled. Without options, all at once and as fast as the SSD gives it.
+/// How the store is filled. Without `engine`, the tool writes the slots from the
+/// processor, all at once and as fast as the SSD gives them.
 #[derive(Default)]
 struct Fill {
     /// Buffers that the device reads before the next are allocated.

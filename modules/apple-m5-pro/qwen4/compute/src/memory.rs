@@ -3,7 +3,8 @@
 //! The ceiling is a bound on the footprint of the process. Keys and values grow
 //! with the context, and the expert store gives them the room.
 
-use crate::qwen4::{EXPERTS, LAYERS};
+use crate::engine::state_bytes;
+use crate::qwen4::{ATTENTION_INTERVAL, EXPERTS, LAYERS};
 use std::{fmt, io};
 
 /// Process footprint that the engine stays under: the peak of Splash's processes
@@ -18,10 +19,6 @@ pub const CONTEXT: u64 = 131_072;
 pub const EXPERT_BYTES: u64 = 1_703_936;
 /// All the routed experts of the trunk.
 pub const ALL_EXPERTS: u64 = LAYERS as u64 * EXPERTS;
-/// The largest store that stayed for ten minutes with swap level on the Mac mini,
-/// beside no keys and values. Swap grew while larger ones were filled (QWEN4-30).
-/// Issue 108 is to lift this.
-pub const MOST_SLOTS: u64 = 8866;
 /// A prompt goes through all the experts of a block, so the store never holds fewer.
 pub const FEWEST_SLOTS: u64 = EXPERTS;
 
@@ -36,12 +33,13 @@ pub struct Limits {
     pub image_reserve: u64,
     /// Tokens that the context can reach.
     pub context: u64,
+    /// A smaller store than the bytes allow, for a model with fewer experts or a test.
     pub most_slots: u64,
 }
 
 impl Default for Limits {
     fn default() -> Self {
-        Self { ceiling: CEILING, image_reserve: IMAGE_RESERVE, context: CONTEXT, most_slots: MOST_SLOTS }
+        Self { ceiling: CEILING, image_reserve: IMAGE_RESERVE, context: CONTEXT, most_slots: ALL_EXPERTS }
     }
 }
 
@@ -71,11 +69,11 @@ impl Parts {
         Self {
             dense,
             draft: 406_208_512,
-            state: 169_672_704,
+            state: state_bytes((LAYERS - LAYERS / ATTENTION_INTERVAL) as u64),
             ngram_cache: 32 << 20,
             head: 16_389_120,
             choice: 8_455_168,
-            process: 500_000_000,
+            process: 100_000_000,
         }
     }
 

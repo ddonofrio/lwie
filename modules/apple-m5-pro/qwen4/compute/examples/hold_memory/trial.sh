@@ -1,5 +1,6 @@
 #!/bin/sh
-# Runs the arms of QWEN4-30 on an idle Mac, with Splash and lwied stopped.
+# Runs the arms of QWEN4-30 on an idle Mac, with Splash and lwied stopped. The
+# slots fill the plan that main had on 24 December 2026, with 100 MB for the process.
 #
 #     trial.sh MODEL-00001-of-00002.gguf RESULTS arms
 #     trial.sh MODEL-00001-of-00002.gguf RESULTS hold NAME [options of hold_memory]
@@ -36,20 +37,20 @@ run() {
     sleep 30
 }
 
-# The slots of the plan with 100 MB for the process, and arms of the same bytes
-# as the store of 9,016 slots that failed.
+# 9,349 slots fill the plan. 9,114, and 8,265 beside a full context, have the bytes
+# of the store of 9,016 slots that failed before.
 arm() {
     round=$1 name=$2
     set -- --seconds 10 --forget 1
     case $name in
-        plain-warm)   set -- "$@" --slots 9349 --warm 7000 ;;
-        pages-warm)   set -- "$@" --slots 9349 --warm 7000 --pages 1 ;;
-        step-warm)    set -- "$@" --slots 9349 --warm 7000 --step 1 ;;
-        engine-warm)  set -- "$@" --slots 9349 --warm 7000 --engine 1 ;;
-        plain-cold)   set -- "$@" --slots 9349 ;;
-        engine-cold)  set -- "$@" --slots 9349 --engine 1 ;;
-        empty-warm)   set -- "$@" --slots 9114 --warm 7000 ;;
-        context-warm) set -- "$@" --slots 8265 --warm 7000 --context 131072 ;;
+        plain-warm)   set -- "$@" --engine 0 --slots 9349 --warm 7000 ;;
+        pages-warm)   set -- "$@" --engine 0 --slots 9349 --warm 7000 --pages 1 ;;
+        step-warm)    set -- "$@" --engine 0 --slots 9349 --warm 7000 --step 1 ;;
+        engine-warm)  set -- "$@" --slots 9349 --warm 7000 ;;
+        plain-cold)   set -- "$@" --engine 0 --slots 9349 ;;
+        engine-cold)  set -- "$@" --slots 9349 ;;
+        empty-warm)   set -- "$@" --engine 0 --slots 9114 --warm 7000 ;;
+        context-warm) set -- "$@" --engine 0 --slots 8265 --warm 7000 --context 131072 ;;
     esac
     run "$round-$name" "$@"
 }
