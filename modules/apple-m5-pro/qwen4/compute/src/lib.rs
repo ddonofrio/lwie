@@ -33,8 +33,6 @@ pub mod qwen4;
 pub mod recurrent;
 pub mod reference;
 pub mod routing;
-#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-pub mod signals;
 pub mod speculation;
 pub mod stream_mix;
 pub mod tokenizer;

@@ -19,34 +19,24 @@ impl Forms {
     pub const GROUPED: Self = Self(1 << 6);
     /// Those that won on whole prompts.
     pub const BEST: Self = Self(
-        Self::SORT.0 | Self::ROUTER.0 | Self::EXPERTS.0 | Self::GROUPED.0
+        Self::SORT.0 | Self::ROUTER.0 | Self::ROUTER_TWO.0 | Self::EXPERTS.0 | Self::GROUPED.0
             | Self::STATE_SUMS.0 | Self::NEAR_BLOCKS.0 | Self::MIXES.0 | Self::MIX_ONCE.0,
     );
     /// A mix takes three dispatches: the small step after each product runs in its
-    /// kernel (`mixes.metal`). The next three forms need this one.
+    /// kernel, `staged.metal` with `MIX`.
     pub const MIXES: Self = Self(1 << 23);
     /// A block stores its streams once, at the second mix. The first one only reads
-    /// them with the output of the block before.
+    /// them with the output of the block before. It needs `MIXES`.
     pub const MIX_ONCE: Self = Self(1 << 24);
-    /// A chunk goes through a mix in slices, with the norm of one beside the products
-    /// of those before.
-    pub const MIX_SLICES: Self = Self(1 << 25);
-    /// The gates of the second mix, whose rows the router reads, multiply the normed
-    /// rows in BF16 as those of the first do, and not the streams in FP32.
-    pub const MIX_NORMED: Self = Self(1 << 26);
-    /// A SIMD group norms a whole stream of a row, so the threads of a group do not
-    /// wait for each other. Issue 173 has it for the other small kernels.
-    pub const MIX_ALONE: Self = Self(1 << 27);
     /// Every form with the name that `plain_step prompt --arms` takes. A name says
     /// what the form changes.
     pub const NAMES: &'static [(&'static str, Self)] = &[
         ("experts", Self::EXPERTS), ("grouped", Self::GROUPED),
-        ("sort", Self::SORT), ("router", Self::ROUTER), ("router_two", Self::ROUTER_TWO), ("router_four", Self::ROUTER_FOUR),
+        ("sort", Self::SORT), ("router", Self::ROUTER), ("router_two", Self::ROUTER_TWO), ("router_staged", Self::ROUTER_STAGED),
         ("state_sums", Self::STATE_SUMS), ("state_pairs", Self::STATE_PAIRS), ("state_blocks", Self::STATE_BLOCKS),
         ("state_rounded", Self::STATE_ROUNDED),
         ("near_blocks", Self::NEAR_BLOCKS), ("pair_lists", Self::PAIR_LISTS), ("four_lists", Self::FOUR_LISTS),
-        ("mixes", Self::MIXES), ("mixonce", Self::MIX_ONCE), ("mixslices", Self::MIX_SLICES), ("mixnormed", Self::MIX_NORMED),
-        ("mixalone", Self::MIX_ALONE),
+        ("mixes", Self::MIXES), ("mixonce", Self::MIX_ONCE),
     ];
 
     /// Scores the blocks of tokens in the matrix units first, where rows choose among them.
@@ -75,8 +65,9 @@ impl Forms {
     /// The weights of the router wait in the operands of the matrix units for two sets of
     /// 16 rows. It needs `ROUTER`.
     pub const ROUTER_TWO: Self = Self(1 << 20);
-    /// For four sets. It goes before `ROUTER_TWO`.
-    pub const ROUTER_FOUR: Self = Self(1 << 21);
+    /// They go through threadgroup memory for 48 rows, and the units read the rows from
+    /// buffers. It goes before `ROUTER_TWO` and needs `ROUTER` too.
+    pub const ROUTER_STAGED: Self = Self(1 << 21);
 
     /// Whether every form of `other` is in this set.
     pub const fn has(self, other: Self) -> bool {
@@ -93,17 +84,6 @@ impl Forms {
         if self.has(Self::FOUR_LISTS) {
             4
         } else if self.has(Self::PAIR_LISTS) {
-            2
-        } else {
-            0
-        }
-    }
-
-    /// Sets of 16 rows for which the weights of the router wait in the operands, or 0.
-    pub fn router_sets(self) -> usize {
-        if self.has(Self::ROUTER_FOUR) {
-            4
-        } else if self.has(Self::ROUTER_TWO) {
             2
         } else {
             0

@@ -71,9 +71,27 @@ impl StateForm {
     }
 }
 
+/// Choices inside `StateForm::Rounded`, to time them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Tuning {
+    /// Fast math without other orders of a sum, in place of safe math.
+    pub fast: bool,
+    /// The first product of a block writes what its rows read, and not zeros before it.
+    pub first: bool,
+    /// SIMD groups of a threadgroup that scans: 1, 2, 4 or 8.
+    pub walk: usize,
+    /// Rows after which a scan sets its scales anew. A prompt needs 64.
+    pub fresh: usize,
+}
+
+impl Tuning {
+    pub const USUAL: Self = Self { fast: false, first: false, walk: 2, fresh: 64 };
+}
+
 /// The recurrent state over the rows of a chunk.
 pub struct PromptState {
     form: StateForm,
+    walk: usize,
     inputs: Pipeline,
     /// Only for the forms in blocks.
     solve: Option<Pipeline>,
@@ -104,8 +122,13 @@ pub struct StateRows<'a> {
 
 impl PromptState {
     pub fn new(device: &Device, form: StateForm) -> io::Result<Self> {
+        Self::tuned(device, form, Tuning::USUAL)
+    }
+
+    /// `tuning` counts for `StateForm::Rounded`.
+    pub fn tuned(device: &Device, form: StateForm, tuning: Tuning) -> io::Result<Self> {
         let usual = Self::library(device, StateForm::Rows)?;
-        let own = Self::library(device, form)?;
+        let own = Self::tuned_library(device, form, tuning)?;
         let ([inputs, scan, outputs], solve) = match form {
             StateForm::Rows => ([("lwie_prompt_recurrent_inputs", 32), ("lwie_prompt_recurrent_scan", 512), ("lwie_prompt_recurrent_outputs", 32)], None),
             StateForm::Sums | StateForm::Pairs => ([
@@ -116,13 +139,13 @@ impl PromptState {
                 Some(own.pipeline("lwie_prompt_blocks_solve", 128)?),
             ),
             StateForm::Rounded => (
-                [("lwie_prompt_blocks_inputs", GROUP), ("lwie_prompt_blocks_scan", 64), ("lwie_prompt_blocks_outputs", GROUP)],
+                [("lwie_prompt_blocks_inputs", GROUP), ("lwie_prompt_blocks_scan", 32 * tuning.walk), ("lwie_prompt_blocks_outputs", GROUP)],
                 Some(own.pipeline("lwie_prompt_blocks_solve", 64)?),
             ),
         };
         let kernel = |(name, threads)| own.pipeline(name, threads);
         Ok(Self {
-            form, inputs: kernel(inputs)?, solve, scan: kernel(scan)?, outputs: kernel(outputs)?,
+            form, walk: tuning.walk, inputs: kernel(inputs)?, solve, scan: kernel(scan)?, outputs: kernel(outputs)?,
             keep: if form.rounds() { own.pipeline("lwie_prompt_blocks_keep", 256)? } else { usual.pipeline("lwie_prompt_recurrent_keep", 256)? },
             copy: usual.pipeline("lwie_prompt_copy", COPIED / 16)?,
         })
@@ -195,8 +218,8 @@ impl PromptState {
             StateForm::Blocks | StateForm::Rounded => {
                 let blocks = rows.div_ceil(BLOCK);
                 // The rounded form puts eight SIMD groups in a threadgroup of the inputs and
-                // of the outputs, and two in one of the scan.
-                let (crowd, scanning) = if self.form.rounds() { (8, 2) } else { (1, 8) };
+                // of the outputs, and `Tuning::walk` in one of the scan.
+                let (crowd, scanning) = if self.form.rounds() { (8, self.walk) } else { (1, 8) };
                 last = rows * HEADS / crowd;
                 inputs(&[pairs, values, factors], blocks * BLOCK * KEY_HEADS / crowd)?;
                 let solve = self.solve.as_ref().expect("the forms in blocks solve them");
@@ -230,14 +253,26 @@ impl PromptState {
 
     /// The kernels of a form. Those of `StateForm::Rows` are in each of them.
     pub fn library(device: &Device, form: StateForm) -> io::Result<Library> {
+        Self::tuned_library(device, form, Tuning::USUAL)
+    }
+
+    fn tuned_library(device: &Device, form: StateForm, tuning: Tuning) -> io::Result<Library> {
         let own = match form {
             StateForm::Rows => "",
             StateForm::Sums | StateForm::Pairs => RECURRENT_SUMS_SOURCE,
             StateForm::Blocks | StateForm::Rounded => RECURRENT_BLOCKS_SOURCE,
         };
-        device.safe_library(&[recurrent::SOURCE, RECURRENT_SOURCE, own].join("\n"), &[
+        let source = [recurrent::SOURCE, RECURRENT_SOURCE, own].join("\n");
+        let macros = [
             ("ROWS", 8), ("SIMD_GROUPS", 16), ("PAIRED", (form == StateForm::Pairs).into()), ("SHORT", form.rounds().into()),
-        ])
+            ("WALK", tuning.walk as i64), ("FIRST", tuning.first.into()), ("FRESH_ROWS", tuning.fresh as i64),
+        ];
+        if form.rounds() && tuning.fast {
+            // The two parts of an operand and what the decays round off need the written order.
+            device.library(&format!("#pragma clang fp reassociate(off)\n{source}"), &macros)
+        } else {
+            device.safe_library(&source, &macros)
+        }
     }
 }
 

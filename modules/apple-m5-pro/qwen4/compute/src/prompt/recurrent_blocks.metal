@@ -11,8 +11,20 @@
 //   SHORT  1 keeps the keys, the queries, the values and what the rows read in BF16,
 //          and takes the products of the chunk in BF16. A key is then one operand, and
 //          every stage moves half the bytes. 0 keeps two FP16 parts of a key, and FP32
+//   WALK   SIMD groups of a threadgroup that scans, with SHORT
+//   FIRST  1 lets the first product write what the rows read, 0 adds it to zeros
+//   FRESH_ROWS  after so many rows a scan sets its scales anew. For measurements only
 #ifndef SHORT
 #define SHORT 0
+#endif
+#ifndef WALK
+#define WALK 2
+#endif
+#ifndef FIRST
+#define FIRST 0
+#endif
+#ifndef FRESH_ROWS
+#define FRESH_ROWS 64
 #endif
 #include <metal_tensor>
 #include <MetalPerformancePrimitives/MetalPerformancePrimitives.h>
@@ -20,7 +32,7 @@ using namespace mpp::tensor_ops;
 
 // SIMD groups of a threadgroup that solves, and of one that scans.
 #if SHORT
-constant constexpr uint BLOCK = 16, SOLVING = 2, SCANNING = 2, PARTS = 1;
+constant constexpr uint BLOCK = 16, SOLVING = 2, SCANNING = WALK, PARTS = 1;
 typedef bfloat Key;
 typedef bfloat Line;
 constant constexpr float LIFT = 1.0f;
@@ -34,7 +46,7 @@ constant constexpr float LIFT = 16384.0f;
 
 // A scan sets the scales of its state anew every so many rows, as one that starts there
 // does. So a chunk may end at any multiple of this and leave the same bits.
-constant constexpr uint FRESH = 64;
+constant constexpr uint FRESH = FRESH_ROWS;
 
 // The keys and then the queries of a block for one key head.
 struct Pair {
@@ -419,14 +431,20 @@ kernel void lwie_prompt_blocks_scan(device float *states [[buffer(0)]],
         device Solved &own = solved[first / BLOCK * HEADS + head];
         // What the keys and the queries read of the state.
         auto read = add.template get_destination_cooperative_tensor<Operand<decltype(high)>, Along, float>();
+#if !FIRST
 #pragma unroll
         for (uint e = 0; e < 16; ++e) read[ushort(e)] = 0.0f;
+#endif
         each([&](uint g, thread auto &s) __attribute__((always_inline)) {
 #pragma unroll
             for (uint h = 0; h < 2; ++h) {
 #pragma unroll
                 for (uint r = 0; r < 2; ++r) split(high, low, r, four(s, 8 * h + 4 * r) * (1.0f / LIFT));
                 Along large(&pair.rows[0][0][32 * g + 16 * h], extents<int, 16, 2 * BLOCK>(), array<int, 2>{1, int(HEAD)});
+#if FIRST
+                if (g == 0 && h == 0) multiply.run(low, large, read);
+                else
+#endif
                 add.run(low, large, read);
 #if !SHORT
                 Along small(&pair.rows[1][0][32 * g + 16 * h], extents<int, 16, 2 * BLOCK>(), array<int, 2>{1, int(HEAD)});

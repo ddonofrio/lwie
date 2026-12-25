@@ -2,7 +2,7 @@ use super::splash::Splash;
 use lwie_qwen4_metal::decode::{from_bf16, to_bf16};
 use lwie_qwen4_metal::metal::{Command, Device, Running, View, HARDWARE};
 use lwie_qwen4_metal::prompt::attention::Ends;
-use lwie_qwen4_metal::prompt::recurrent::{PromptState, StateForm, StateRows};
+use lwie_qwen4_metal::prompt::recurrent::{PromptState, StateForm, StateRows, Tuning};
 use lwie_qwen4_metal::recurrent::{Recurrent, Weights};
 use std::cell::RefCell;
 use std::error::Error;
@@ -80,12 +80,12 @@ struct Own {
 }
 
 impl Own {
-    fn new(device: &Device, form: StateForm, rows: &Rows) -> io::Result<Self> {
+    fn new(device: &Device, form: StateForm, tuning: Tuning, rows: &Rows) -> io::Result<Self> {
         let made = |values: &[f32]| device.buffer_of(values).map(|buffer| buffer.whole());
         let view = |bytes: usize| device.buffer(bytes.max(4)).map(|buffer| buffer.whole());
         let [pairs, values, factors, solved] = PromptState::bytes(form, rows.count);
         Ok(Self {
-            kernels: PromptState::new(device, form)?,
+            kernels: PromptState::tuned(device, form, tuning)?,
             rows: rows.count,
             weights: Weights { convolution: made(&rows.convolution)?, a: made(&rows.a)?, bias: made(&rows.bias)?, norm: made(&rows.norm)? },
             projected: if form.rounds() {
@@ -225,7 +225,8 @@ pub fn main() -> Result<(), Box<dyn Error>> {
 
     let rows = Rows::new(count);
     let forms = names.split(',').map(|name| {
-        let own = |form| Ok::<_, Box<dyn Error>>(Form::Own(Box::new(Own::new(&device, form, &rows)?)));
+        let tuned = |form, tuning| Ok::<_, Box<dyn Error>>(Form::Own(Box::new(Own::new(&device, form, tuning, &rows)?)));
+        let own = |form| tuned(form, Tuning::USUAL);
         let form = match name {
             "rows" => own(StateForm::Rows)?,
             "sums" => own(StateForm::Sums)?,
@@ -233,6 +234,19 @@ pub fn main() -> Result<(), Box<dyn Error>> {
             "blocks" => own(StateForm::Blocks)?,
             "rounded" => own(StateForm::Rounded)?,
             "splash" => Form::Splash(Box::new(Splash::new(&device, library.ok_or("Pass --splash with the path of splash.metallib")?, &rows)?)),
+            other if other.starts_with("rounded-") => {
+                let mut tuning = Tuning::USUAL;
+                for part in other.split('-').skip(1) {
+                    match part {
+                        "fast" => tuning.fast = true,
+                        "first" => tuning.first = true,
+                        "stale" => tuning.fresh = 1 << 20,
+                        "1" | "2" | "4" | "8" => tuning.walk = part.parse()?,
+                        _ => return Err(format!("`rounded` takes -fast, -first, -stale, and -1, -2, -4 or -8, not -{part}").into()),
+                    }
+                }
+                tuned(StateForm::Rounded, tuning)?
+            }
             _ => return Err(format!("Unknown form {name}. There are rows, sums, pairs, blocks, rounded and splash").into()),
         };
         Ok((name, form))

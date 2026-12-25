@@ -166,7 +166,7 @@ impl<'a> Bench<'a> {
                 let output = if let Way::Mixed(_, output) = way { output } else { Output::Streams };
                 let plain = output == Output::Row;
                 let streams = if plain { &self.row } else { &self.streams };
-                let operands = Operands { input, stream_weights: &self.stream_weights, streams, output, beside: None };
+                let operands = Operands { input, stream_weights: &self.stream_weights, streams, output };
                 match way {
                     Way::Whole | Way::Mixed(..) => step.encode(&mut chain, store, block, &self.matrices[block], operands)?,
                     Way::PassesAlone => step.encode_again(&mut chain, store, block, &self.matrices[block], operands),

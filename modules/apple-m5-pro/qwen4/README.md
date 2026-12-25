@@ -25,4 +25,4 @@ This module is in development. The SDK can reach its engine, which **no device h
 - [The prompt Splash feeds the model](prompt.md) · Template, reasoning, stop tokens and tokenizer, with [reference prompts](fixtures/prompts.json)
 - [The fastest way to run a routed expert](expert-pass.md) · Layouts, kernels, their times and what they cost to prepare
 - [The ends of heavy dispatches](tails.md) · Every wait of a block, and which dispatch gains from starting inside it
-- [The prediction block against DFlash2](prediction-block.md) · What a guess of each draft costs. Their acceptance is not measured yet
+- [The prediction block against DFlash2](prediction-block.md) · What a guess of each draft costs and how many guesses are kept
