@@ -8,7 +8,7 @@ use lwie_qwen4_metal::metal::footprint;
 use lwie_qwen4_metal::ngram::store::ROW_BYTES;
 use lwie_qwen4_metal::prompt::product::{Form, Held, Selection, Staged};
 use lwie_qwen4_metal::prompt::state::distance;
-use lwie_qwen4_metal::prompt::{Forms, Mixes, Options, Tile};
+use lwie_qwen4_metal::prompt::{Forms, Options};
 use lwie_qwen4_metal::qwen4::{LAYERS, WIDTH};
 use lwie_qwen4_metal::reference::DRAFT_BLOCKS;
 use std::error::Error;
@@ -39,6 +39,8 @@ fn arms() -> Vec<(String, Options)> {
         ("sets-4", Options { products: Form::Sets(4).into(), ..best }),
         ("sets-2", Options { products: Form::Sets(2).into(), ..best }),
         ("sets-8", Options { products: Form::Sets(8).into(), ..best }),
+        // The products of the mixes with other sizes.
+        ("mixes-64", Options { mixes: Staged { height: 64, ..Staged::BEST }, ..best }),
         ("rooms-2", Options { rooms: 2, ..best }),
         ("rooms-4", Options { rooms: 4, ..best }),
         ("by-routes", Options { ahead_from: usize::MAX, ..best }),
@@ -70,45 +72,7 @@ fn arms() -> Vec<(String, Options)> {
         .chain(forms.flat_map(|products| {
             [("", false), ("stages-", true)].map(|(stages, apart)| (stages.to_owned() + &products.name(), Options { products: products.into(), apart, ..best }))
         }))
-        .chain(mixes().into_iter().flat_map(|(name, more, mixes)| {
-            let forms = best.forms | Forms::MIXES | Forms::MIX_ONCE | more;
-            [("", false), ("stages-", true)].map(|(stages, apart)| (stages.to_owned() + name, Options { mixes, apart, forms, ..best }))
-        }))
         .collect()
-}
-
-/// `+mixes+mixonce` with other forms or sizes.
-fn mixes() -> Vec<(&'static str, Forms, Mixes)> {
-    let (usual, none) = (Mixes::DEFAULT, Forms::NONE);
-    let down = |sets, simds| Mixes { down: Tile { sets, simds }, ..usual };
-    let up = |sets, simds| Mixes { up: Tile { sets, simds }, ..usual };
-    let staged = |own: Staged| Mixes { staged: Some(own), ..usual };
-    let first = Mixes::STAGED;
-    let (both, taller) = (Mixes { staged: Some(first), staged_up: Some(first), ..usual }, Staged { height: 64, ..first });
-    vec![
-        ("mixes-usual", none, usual),
-        ("mixes-alone", Forms::MIX_ALONE, usual),
-        ("mixes-normed", Forms::MIX_NORMED, usual),
-        ("mixes-staged", none, staged(first)),
-        ("mixes-down-ungathered", none, staged(Staged { gather: false, ..first })),
-        ("mixes-staged-up", none, Mixes { staged_up: Some(first), ..usual }),
-        ("mixes-staged-both", none, both),
-        ("mixes-staged-both-64", none, Mixes { staged: Some(taller), staged_up: Some(taller), ..usual }),
-        ("mixes-staged-both-normed", Forms::MIX_NORMED, both),
-        ("mixes-down-2", none, down(2, 1)),
-        ("mixes-down-3", none, down(3, 1)),
-        ("mixes-down-wide", none, down(4, 3)),
-        ("mixes-slice-1024", Forms::MIX_SLICES, Mixes { piece: 1024, ..usual }),
-        ("mixes-turns-512-128", Forms::MIX_SLICES, Mixes { slice: 512, ..usual }),
-        ("mixes-turns-1024-128", Forms::MIX_SLICES, usual),
-        ("mixes-turns-staged", Forms::MIX_SLICES, Mixes { slice: 512, ..both }),
-        ("mixes-turns-staged-1024", Forms::MIX_SLICES, both),
-        ("mixes-turns-staged-256", Forms::MIX_SLICES, Mixes { piece: 256, ..both }),
-        ("mixes-copied", none, Mixes { hold: false, ..usual }),
-        ("mixes-up-1", none, up(1, 1)),
-        ("mixes-up-4", none, up(4, 1)),
-        ("mixes-up-wide", none, up(2, 4)),
-    ]
 }
 
 /// An arm of `arms`, or `best`, `stages` or another one with forms: `+sort` is the

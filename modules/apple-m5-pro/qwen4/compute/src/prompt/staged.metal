@@ -19,9 +19,11 @@
 //   RESULT   stores the outputs in 0 FP32, 1 FP16, 2 BF16
 //   DECODE   0, 8 or 9, as in dense_product.metal
 //   MIX      1 is the first product of a mix. It gives the low rows and the weights of
-//            the streams, as `lwie_prompt_mix_down` in mixes.metal does
-//            2 is the second one, and gives the mean of the gated streams, as
-//            `lwie_prompt_mix_up` there does. EXACT is the one of that file
+//            the streams, silu(sum / 4) and 2 sigmoid(sum / 4)
+//            2 is the second one, and gives the mean of the streams, each normed and
+//            gated with sigmoid(sum)
+//   EXACT    what those gates multiply: 1 the streams in FP32, with their scales and
+//            the norm, 0 the normed rows in BF16
 //   PEAK     only measurements use it, and the outputs are then wrong.
 //            1 decodes one batch and multiplies it in place of all the others
 //            2 also multiplies the same rows, the first ones of the chunk
