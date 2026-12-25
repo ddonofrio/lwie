@@ -82,6 +82,11 @@ def main(folder):
     print("\nProcess by process, first token in s:")
     for process in starts:
         print(process, "after", before[process], *(f"{prompt} " + " ".join(f"{s:.3f}" for s in visits[prompt][process]) for prompt in PROMPTS if process in visits.get(prompt, {})))
+    long = [row for row in read("visits.jsonl") if row["prompt"] in PROMPTS]
+    bodies = [json.loads(row["request_body"])["messages"][0]["content"] for row in long]
+    print(f"\nLong visits: {len(bodies)}, different texts among them: {len(set(bodies))}")
+    for prompt in PROMPTS:
+        print(prompt, "tokens:", sorted({(row.get("usage") or {}).get("prompt_tokens") for row in long if row["prompt"] == prompt}, key=str))
     print("\nLeft out:", left or "nothing")
     print("Swap, MB:", *(round(row["swap_after_bytes"] / 1e6) for row in ends))
     free = [row["before"]["free_disk_bytes"] / 2**30 for row in ends]

@@ -13,6 +13,7 @@ tools=$HOME/lwie-versus-tools
 splash=/Users/diego/code/splash
 export PATH=$repo/.build/qwen4-drafts-evidence/venv/bin:$PATH PYTHONPATH=$tools/benchmarks
 git -C "$tools" checkout --detach "${TOOLS:-dbe8e807d}"
+[ -d "$work" ] || git -C "$repo" worktree add --detach "$work" "$tree"
 [ -z "$(git -C "$work" status --porcelain --untracked-files=no)" ] || { echo "$work has changes"; exit 1; }
 git -C "$work" checkout --detach "$tree"
 mkdir -p "$out"
@@ -34,7 +35,7 @@ python3 -B "$here/plan.py" "$tools/benchmarks/results/qwen4-m5-pro/long-prompts.
 python3 -B "$here/plan.py" "$tools/benchmarks/results/qwen4-m5-pro/long-prompts.json" "$out/alone.json" alone
 sysctl vm.swapusage
 session() {  # FOLDER PLAN
-    python3 -B "$here/arms.py" "$out/joined.dylib" "${LIMIT:-1080}" run "$out/$1" --plan "$out/$2" --prompts "$HOME/lwie-versus-trial/prompts.json" --splash "$splash" \
+    python3 -B "$here/arms.py" "$out/joined.dylib" "$out/texts.json" "${LIMIT:-1080}" run "$out/$1" --plan "$out/$2" --prompts "$HOME/lwie-versus-trial/prompts.json" --splash "$splash" \
         --lwied "$out/lwied" --module "$out/usual.dylib" \
         --model "$splash/models/gguf/Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf" \
         --set prefix_snapshots=0 --set "draft=$repo/.build/qwen4-drafts-evidence/incoai"
