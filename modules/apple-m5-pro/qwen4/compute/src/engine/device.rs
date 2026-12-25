@@ -18,7 +18,6 @@ use crate::qwen4::{bind, Mixer, Trunk, NGRAM_BLOCK, WIDTH};
 use crate::recurrent::{self, Memory, Recurrent, Step, Tape};
 use crate::reference::DRAFT_BLOCKS;
 use crate::stream_mix::{MixWeights, Scratch, StreamMixes};
-use crate::weights_ahead::{Ahead, Reader};
 use std::io;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
@@ -141,8 +140,6 @@ pub struct Form {
     pub host_step: bool,
     pub plain: Plain,
     pub rounded: Rounded,
-    /// Weights that a pass reads beside its small kernels.
-    pub ahead: Ahead,
     /// Runs each part in a command of its own, to time it. A step then takes longer.
     pub apart: bool,
 }
@@ -151,7 +148,7 @@ impl Default for Form {
     fn default() -> Self {
         Self {
             early: true, blocks: 0, patience: recurrent::PATIENCE, host_step: false, plain: Plain::Mixers,
-            rounded: Rounded::FASTEST, ahead: Ahead::NONE, apart: false,
+            rounded: Rounded::FASTEST, apart: false,
         }
     }
 }
@@ -208,14 +205,6 @@ enum Mix {
 }
 
 impl Mix {
-    /// The matrix of the largest product that starts the block.
-    fn first(&self) -> &View {
-        match self {
-            Self::Recurrent { projection, .. } => &projection.view,
-            Self::Attention { queries, .. } => &queries.view,
-        }
-    }
-
     /// The matrices whose outputs stay apart, and the one that adds into the streams.
     fn matrices(&self) -> (Vec<&Matrix>, &Matrix) {
         match self {
@@ -264,7 +253,6 @@ struct Kernels {
     embedding_matrix: View,
     exact: Pieces,
     rounded: Option<Pieces>,
-    reader: Reader,
     ngram: NgramKernels,
     ngram_tensors: NgramTensors,
     blocks: Vec<Block>,
@@ -813,7 +801,6 @@ impl Kernels {
             embedding_matrix: weights.view(trunk.embedding)?.clone(),
             exact,
             rounded,
-            reader: Reader::new(device)?,
             ngram,
             ngram_tensors: NgramTensors::new(weights, &trunk.ngram)?,
             blocks,
@@ -847,7 +834,7 @@ impl Kernels {
         }
         encoder.end(if rows_ready { Part::Ngram } else { Part::Embedding })?;
 
-        let (hidden, Form { rounded, ahead, .. }) = (Rows { view: &work.mixed, stride: ROW }, plan.form);
+        let (hidden, rounded) = (Rows { view: &work.mixed, stride: ROW }, plan.form.rounded);
         // Every set of mixes norms alike.
         let plain = if self.exact.mixes.adds(count) { plan.form.plain } else { Plain::None };
         // The row of the experts that the next mix still has to add.
@@ -868,11 +855,8 @@ impl Kernels {
                     encoder.end(Part::Ngram)?;
                 }
                 self.ngram.gate(encoder.command(), &self.ngram_tensors, ngram, &work.streams, count);
-                self.reader.encode(encoder.command(), &block.mixer_mix.down, ahead.ngram);
-                self.reader.encode(encoder.command(), &block.mixer_mix.up, ahead.ngram);
                 encoder.end(Part::Ngram)?;
                 self.ngram.add(encoder.command(), &self.ngram_tensors, ngram, &work.streams, count);
-                self.reader.encode(encoder.command(), block.mixer.first(), ahead.ngram);
                 encoder.end(Part::Ngram)?;
             }
 
@@ -890,19 +874,13 @@ impl Kernels {
             };
             let mixed = Rows { view: &mixed.0, stride: mixed.1 };
             let before = if captured.is_some() { &self.exact } else { self.pieces(rounded.mixed, count) };
-            self.mix(encoder, &before.mixes, &block.mixer_mix, left, mixed, count, ahead.second, Some((block.mixer.first(), ahead.input)))?;
+            self.mix(encoder, &before.mixes, &block.mixer_mix, left, mixed, count)?;
             // The mixer has read its row by the time it writes this one.
             let branch = (plain != Plain::None).then_some(&work.mixed);
             self.mixer(encoder, plan, &block.mixer, &before.products, mixed, branch)?;
 
             // The router reads these in f32, and rounds them for the experts itself.
-            let router = &block.experts.router;
-            self.mix(encoder, &self.exact.mixes, &block.expert_mix, branch, hidden, count, ahead.second, Some((router, ahead.router)))?;
-            let shared = [&block.experts.shared_gate, &block.experts.shared_up, &block.experts.shared_down];
-            shared.into_iter().for_each(|matrix| self.reader.encode(encoder.command(), matrix, ahead.shared));
-            if let Some(next) = self.blocks.get(index + 1) {
-                [&next.mixer_mix.down, &next.mixer_mix.up].into_iter().for_each(|matrix| self.reader.encode(encoder.command(), matrix, ahead.next));
-            }
+            self.mix(encoder, &self.exact.mixes, &block.expert_mix, branch, hidden, count)?;
             left = (plain == Plain::All && index + 1 != NGRAM_BLOCK).then_some(&work.gated);
             self.experts(encoder, experts, store, index, left)?;
             if plan.ends_command(index) {
@@ -916,7 +894,7 @@ impl Kernels {
             encoder.beside(Part::Attention)?;
         }
         let last = self.pieces(rounded.head, count);
-        self.mix(encoder, &last.mixes, &self.output_mix, left, hidden, count, ahead.second, None)?;
+        self.mix(encoder, &last.mixes, &self.output_mix, left, hidden, count)?;
         self.head.encode(encoder.command(), &last.head, &self.head_matrix, hidden, None, settings.keep, &work.best, count);
         if encoder.apart {
             encoder.parts.push(Part::Head);
@@ -945,22 +923,13 @@ impl Kernels {
         Ok(())
     }
 
-    /// Both halves, of which the first adds the output `added` of a mixer into the
-    /// streams. Beside the first it reads `second` bytes of the matrix of the other
-    /// ahead, and beside that one as many as `next` says of the matrix that follows.
+    /// Both halves, of which the first adds the output `added` of a mixer into the streams.
     #[allow(clippy::too_many_arguments)]
-    fn mix(
-        &self, encoder: &mut Encoder<'_>, mixes: &StreamMixes, weights: &MixWeights, added: Option<&View>, mixed: Rows<'_>, rows: usize,
-        second: usize, next: Option<(&View, usize)>,
-    ) -> io::Result<()> {
+    fn mix(&self, encoder: &mut Encoder<'_>, mixes: &StreamMixes, weights: &MixWeights, added: Option<&View>, mixed: Rows<'_>, rows: usize) -> io::Result<()> {
         let Work { streams, scratch, .. } = &self.work;
         mixes.encode_down(encoder.command(), weights, streams, added, scratch, rows);
-        self.reader.encode(encoder.command(), &weights.up, second);
         encoder.end(Part::Mixes)?;
         mixes.encode_up(encoder.command(), weights, streams, scratch, mixed, rows);
-        if let Some((matrix, bytes)) = next {
-            self.reader.encode(encoder.command(), matrix, bytes);
-        }
         encoder.end(Part::Mixes)
     }
 
@@ -1002,7 +971,6 @@ impl Kernels {
                 (Part::AttentionProducts, Part::Attention, output)
             }
         };
-        self.reader.encode(encoder.command(), &output.view, plan.form.ahead.output);
         encoder.end(own)?;
         let input = Rows { view: &work.gated, stride: output.shape.inputs };
         match branch {
