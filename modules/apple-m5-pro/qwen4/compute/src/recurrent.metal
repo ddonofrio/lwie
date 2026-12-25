@@ -11,8 +11,12 @@ using namespace metal;
 // are fused. The host compiles this source with `safe_library`.
 #pragma METAL fp contract(off)
 
-//   ROWS         the most rows of a pass, a multiple of 4 up to 16
+//   ROWS         the most rows of a pass, 8 or 16
 //   SIMD_GROUPS  of a group, 4 or 8. More need groups that not every Mac allows
+//   ROUNDED      1 stores the output rows in BF16. Everything else stays in f32
+#ifndef ROUNDED
+#define ROUNDED 0
+#endif
 
 constant constexpr uint HEAD = 128, HEADS = 32, KEY_HEADS = 16, WAITING = 16, PLACES = 32;
 constant constexpr uint KEYS = KEY_HEADS * HEAD, VALUES = HEADS * HEAD, RAW = 2 * KEYS + VALUES;
@@ -91,6 +95,13 @@ inline float4 load(device const float *values) { return *(device const float4 *)
 
 inline void keep(device float *values, float4 x) { *(device float4 *)values = x; }
 
+#if ROUNDED
+typedef bfloat Output;
+inline void keep(device bfloat *values, float4 x) { *(device bfloat4 *)values = bfloat4(x); }
+#else
+typedef float Output;
+#endif
+
 // Four taps over four channels of the raw rows, the oldest first, and silu.
 struct Taps {
     device const float *source[4];
@@ -116,7 +127,7 @@ kernel void lwie_recurrent_step(device float *states [[buffer(0)]],
                                 device const float *a [[buffer(5)]],
                                 device const float *bias [[buffer(6)]],
                                 device const float *norm [[buffer(7)]],
-                                device float *output [[buffer(8)]],
+                                device Output *output [[buffer(8)]],
                                 constant Step &step [[buffer(9)]],
                                 uint head [[threadgroup_position_in_grid]],
                                 uint lane [[thread_index_in_simdgroup]],

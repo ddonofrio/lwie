@@ -15,7 +15,7 @@ using namespace metal;
 // key 0 stands for no token. A NaN and a token that is not admitted have key 0.
 //
 //   SIMDS  SIMD groups in a threadgroup of the first kernel
-//   MOST   the most tokens that the second kernel selects, 32 or 64
+//   MOST   the most tokens that the second kernel selects, 32, 64 or 128
 #ifndef SIMDS
 #define SIMDS 4
 #endif
@@ -71,7 +71,11 @@ kernel void lwie_best_blocks(device const uint *scores [[buffer(0)]],
 
 // ---- the best tokens of a row ----
 
-constant constexpr uint THREADS = 256, SORTERS = THREADS / WIDTH, ENTRIES = MOST * WIDTH;
+constant constexpr uint THREADS = 256, SORTERS = THREADS / WIDTH;
+// The lists of 64 parents fill 24 of the 32 KiB of a threadgroup, so more parents
+// take turns: each part of them leaves its best `keep` entries, and a last turn
+// merges those.
+constant constexpr uint PART = MOST < 64 ? MOST : 64, PARTS = MOST / PART, ENTRIES = PART * WIDTH;
 
 struct Lists {
     uint keys[2][ENTRIES];
@@ -91,6 +95,10 @@ kernel void lwie_best_tokens(device const uint *scores [[buffer(0)]],
     threadgroup Lists lists;
     // What the last level chose, by rank and then by index.
     threadgroup uint chosen[MOST], parents[MOST];
+#if MOST > 64
+    threadgroup uint kept_keys[PARTS * MOST];
+    threadgroup ushort kept_places[PARTS * MOST];
+#endif
     const uint keep = shape.keep;
     device const uint *own = blocks + row * shape.blocks;
 
@@ -99,62 +107,89 @@ kernel void lwie_best_tokens(device const uint *scores [[buffer(0)]],
     // child. Parents are in the order of their index, so a lower place is a lower ID.
     for (uint level = 0; level < 3; ++level) {
         const uint groups = (shape.blocks + WIDTH - 1) / WIDTH;
-        uint runs = level == 0 ? (groups + WIDTH - 1) / WIDTH : keep;
-        uint length = min(WIDTH, keep);
-
-        // Each SIMD group sorts the children of a parent.
-        for (uint run = simd; run < runs; run += SORTERS) {
-            uint key = NO_KEY;
-            if (level == 0) {
-                const uint first = (run * WIDTH + lane) * WIDTH;
-                for (uint block = first; block < min(first + WIDTH, shape.blocks); ++block) key = max(key, own[block]);
-            } else if (parents[run] != NO_TOKEN) {
-                if (level == 2)
-                    key = token_key(scores, mask, shape, row, parents[run], lane);
-                else if (parents[run] * WIDTH + lane < shape.blocks)
-                    key = own[parents[run] * WIDTH + lane];
-            }
-            uint rank = 0;
-            for (uint step = 1; step < WIDTH; ++step) {
-                const uint from = (lane + step) % WIDTH, other = simd_shuffle(key, ushort(from));
-                rank += other > key || (other == key && from < lane);
-            }
-            if (rank < length) {
-                lists.keys[0][run * length + rank] = key;
-                lists.places[0][run * length + rank] = ushort(run * WIDTH + lane);
-            }
-        }
-        threadgroup_barrier(mem_flags::mem_threadgroup);
-
-        // Pairs of sorted runs become one, cut at `keep`.
-        uint now = 0;
-        while (runs > 1) {
-            const uint merged = min(2 * length, keep), next = 1 - now;
-            for (uint i = thread_index; i < runs * length; i += THREADS) {
-                const uint run = i / length, place = i % length, other = run ^ 1, to = run / 2 * merged;
-                const uint key = lists.keys[now][i];
-                uint low = 0;
-                if (other < runs) {
-                    // The entries of the other run that come before this one.
-                    uint high = length;
-                    while (low < high) {
-                        const uint middle = (low + high) / 2, there = lists.keys[now][other * length + middle];
-                        if (other < run ? there >= key : there > key) low = middle + 1;
-                        else high = middle;
-                    }
-                } else if (place + length < merged) {
-                    lists.keys[next][to + place + length] = NO_KEY;
-                    lists.places[next][to + place + length] = 0;
+        const uint total = level == 0 ? (groups + WIDTH - 1) / WIDTH : keep, parts = (total + PART - 1) / PART;
+        uint now = 0, length = 0;
+        for (uint part = 0; part < (parts > 1 ? parts + 1 : 1); ++part) {
+            uint runs;
+            now = 0;
+#if MOST > 64
+            if (part == parts) {
+                runs = parts;
+                length = keep;
+                for (uint i = thread_index; i < runs * length; i += THREADS) {
+                    lists.keys[0][i] = kept_keys[i];
+                    lists.places[0][i] = kept_places[i];
                 }
-                if (place + low < merged) {
-                    lists.keys[next][to + place + low] = key;
-                    lists.places[next][to + place + low] = lists.places[now][i];
+            } else
+#endif
+            {
+                const uint before = part * PART;
+                runs = min(PART, total - before);
+                length = min(WIDTH, keep);
+                // Each SIMD group sorts the children of a parent.
+                for (uint at = simd; at < runs; at += SORTERS) {
+                    const uint run = before + at;
+                    uint key = NO_KEY;
+                    if (level == 0) {
+                        const uint first = (run * WIDTH + lane) * WIDTH;
+                        for (uint block = first; block < min(first + WIDTH, shape.blocks); ++block) key = max(key, own[block]);
+                    } else if (parents[run] != NO_TOKEN) {
+                        if (level == 2)
+                            key = token_key(scores, mask, shape, row, parents[run], lane);
+                        else if (parents[run] * WIDTH + lane < shape.blocks)
+                            key = own[parents[run] * WIDTH + lane];
+                    }
+                    uint rank = 0;
+                    for (uint step = 1; step < WIDTH; ++step) {
+                        const uint from = (lane + step) % WIDTH, other = simd_shuffle(key, ushort(from));
+                        rank += other > key || (other == key && from < lane);
+                    }
+                    if (rank < length) {
+                        lists.keys[0][at * length + rank] = key;
+                        lists.places[0][at * length + rank] = ushort(run * WIDTH + lane);
+                    }
                 }
             }
             threadgroup_barrier(mem_flags::mem_threadgroup);
-            runs = (runs + 1) / 2;
-            length = merged;
-            now = next;
+
+            // Pairs of sorted runs become one, cut at `keep`.
+            while (runs > 1) {
+                const uint merged = min(2 * length, keep), next = 1 - now;
+                for (uint i = thread_index; i < runs * length; i += THREADS) {
+                    const uint run = i / length, place = i % length, other = run ^ 1, to = run / 2 * merged;
+                    const uint key = lists.keys[now][i];
+                    uint low = 0;
+                    if (other < runs) {
+                        // The entries of the other run that come before this one.
+                        uint high = length;
+                        while (low < high) {
+                            const uint middle = (low + high) / 2, there = lists.keys[now][other * length + middle];
+                            if (other < run ? there >= key : there > key) low = middle + 1;
+                            else high = middle;
+                        }
+                    } else if (place + length < merged) {
+                        lists.keys[next][to + place + length] = NO_KEY;
+                        lists.places[next][to + place + length] = 0;
+                    }
+                    if (place + low < merged) {
+                        lists.keys[next][to + place + low] = key;
+                        lists.places[next][to + place + low] = lists.places[now][i];
+                    }
+                }
+                threadgroup_barrier(mem_flags::mem_threadgroup);
+                runs = (runs + 1) / 2;
+                length = merged;
+                now = next;
+            }
+#if MOST > 64
+            if (parts > 1 && part < parts) {
+                for (uint i = thread_index; i < keep; i += THREADS) {
+                    kept_keys[part * keep + i] = i < length ? lists.keys[now][i] : NO_KEY;
+                    kept_places[part * keep + i] = i < length ? lists.places[now][i] : 0;
+                }
+                threadgroup_barrier(mem_flags::mem_threadgroup);
+            }
+#endif
         }
 
         if (thread_index < keep) {

@@ -24,7 +24,9 @@ pub mod metal;
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 pub mod model;
 pub mod ngram;
+pub mod order;
 pub mod output;
+pub mod prompt;
 pub mod qwen4;
 pub mod recurrent;
 pub mod reference;

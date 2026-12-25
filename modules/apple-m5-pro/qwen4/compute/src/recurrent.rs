@@ -145,6 +145,22 @@ impl Tape {
         (!self.waiting.is_empty()).then(|| self.step(true))
     }
 
+    /// Where the raw inputs of the last three tokens are, the oldest first, 255 for
+    /// none, and whether the state is still the empty one. The state is up to date.
+    #[cfg_attr(not(all(target_os = "macos", target_arch = "aarch64")), allow(dead_code))]
+    pub(crate) fn last(&self) -> ([u8; BEFORE], bool) {
+        assert!(self.pass.is_empty() && self.waiting.is_empty(), "Kept rows still wait for the state");
+        (self.last, self.empty)
+    }
+
+    /// A prompt has brought the state up to date, and left the raw inputs of the
+    /// last three tokens in the first places.
+    #[cfg_attr(not(all(target_os = "macos", target_arch = "aarch64")), allow(dead_code))]
+    pub(crate) fn restart(&mut self) {
+        self.last();
+        (self.last, self.empty) = ([0, 1, 2], false);
+    }
+
     /// The part of a pass that brings the state up to date.
     fn step(&mut self, store: bool) -> Step {
         let store = store && !self.waiting.is_empty();
@@ -168,7 +184,7 @@ impl Tape {
 }
 
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-pub use device::{Memory, Recurrent, Weights};
+pub use device::{Memory, Recurrent, Weights, SOURCE};
 
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 mod device {
@@ -176,7 +192,6 @@ mod device {
     use crate::metal::{Buffer, Command, Device, Pipeline, View};
     use crate::qwen4::{self, RECURRENT_HEAD, RECURRENT_QKV, RECURRENT_RANK, RECURRENT_VALUES};
     use crate::dense;
-    use crate::dense_product::Sizes;
     use std::io;
 
     pub const SOURCE: &str = include_str!("recurrent.metal");
@@ -189,14 +204,8 @@ mod device {
     const PLACE: usize = (RECURRENT_QKV + RECURRENT_QKV / 4 + RECURRENT_VALUES) as usize + GATES;
     const TAPE: usize = PLACES * PLACE * VALUE;
     const STATE: usize = (RECURRENT_VALUES * RECURRENT_HEAD) as usize * VALUE;
-    /// The rows that kernels are compiled for, multiples of four. The loops of a
-    /// kernel end at the rows of the pass, so its size only sets its memory.
-    const fn compiled(sizes: Sizes) -> &'static [usize] {
-        match sizes {
-            Sizes::Powers => &[8, ROWS],
-            Sizes::Between | Sizes::BetweenAndThird => &[4, 8, 12, ROWS],
-        }
-    }
+    /// Rows that the smaller of the two kernels takes.
+    const FEW: usize = ROWS / 2;
 
     /// The state and the tape of each recurrent block for one sequence.
     #[derive(Debug)]
@@ -217,7 +226,7 @@ mod device {
             self.0[index].view(0, STATE).expect("the buffer starts with the state")
         }
 
-        fn tape(&self, index: usize) -> View {
+        pub(crate) fn tape(&self, index: usize) -> View {
             self.0[index].view(STATE, TAPE).expect("the tape follows the state")
         }
     }
@@ -243,9 +252,9 @@ mod device {
         }
     }
 
-    /// Kernels, each with the most rows that it takes.
+    /// Kernels for up to `FEW` and up to `ROWS` rows.
     #[derive(Debug)]
-    pub struct Recurrent(Vec<(usize, Pipeline)>);
+    pub struct Recurrent([Pipeline; 2]);
 
     impl Recurrent {
         /// The bytes of the rows of the products of `attn_qkv_gate` and `ssm_beta_alpha`,
@@ -256,19 +265,27 @@ mod device {
         pub const STATE_BYTES: usize = STATE;
 
         pub fn new(device: &Device) -> io::Result<Self> {
-            Self::compile(device, 8, Sizes::default())
+            Self::compile(device, 8, &[])
         }
 
-        /// With `simd_groups` in each group, 4 or 8, and kernels for these numbers of rows.
-        pub fn compile(device: &Device, simd_groups: usize, sizes: Sizes) -> io::Result<Self> {
-            compiled(sizes).iter().map(|&rows| {
-                let macros = [("ROWS", rows as i64), ("SIMD_GROUPS", simd_groups as i64)];
-                Ok((rows, device.safe_library(SOURCE, &macros)?.pipeline("lwie_recurrent_step", 32 * simd_groups)?))
-            }).collect::<io::Result<_>>().map(Self)
+        /// The same with the output rows stored in BF16.
+        pub fn into_bf16(device: &Device) -> io::Result<Self> {
+            Self::compile(device, 8, &[("ROUNDED", 1)])
+        }
+
+        /// With `simd_groups` in each group, 4 or 8, and the macros that the source lists.
+        pub fn compile(device: &Device, simd_groups: usize, macros: &[(&str, i64)]) -> io::Result<Self> {
+            let build = |rows: usize| {
+                let mut all = vec![("ROWS", rows as i64), ("SIMD_GROUPS", simd_groups as i64)];
+                all.extend_from_slice(macros);
+                device.safe_library(SOURCE, &all)?.pipeline("lwie_recurrent_step", 32 * simd_groups)
+            };
+            Ok(Self([build(FEW)?, build(ROWS)?]))
         }
 
         /// Runs `step` in the recurrent block `index` of `memory`. `projected` and
-        /// `gates` hold one row for each row of the step, and so does `output`.
+        /// `gates` hold one row for each row of the step, and so does `output`,
+        /// with room for f32 in either form.
         #[allow(clippy::too_many_arguments)]
         pub fn encode(
             &self, command: &mut Command, step: &Step, memory: &Memory, index: usize, weights: &Weights,
@@ -279,7 +296,7 @@ mod device {
                 rows * Self::PROJECTED_BYTES <= projected.length() && rows * Self::GATE_BYTES <= gates.length()
                     && rows * Self::OUTPUT_BYTES <= output.length()
             );
-            let (_, pipeline) = self.0.iter().find(|(size, _)| *size >= rows).expect("the last one takes every pass");
+            let pipeline = &self.0[usize::from(rows > FEW)];
             let (state, tape) = (memory.state(index), memory.tape(index));
             let views = [
                 &state, &tape, projected, gates, &weights.convolution, &weights.a, &weights.bias, &weights.norm, output,

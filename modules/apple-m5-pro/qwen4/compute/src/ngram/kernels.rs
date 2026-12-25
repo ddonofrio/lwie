@@ -1,10 +1,9 @@
 //! The stage on the device: the gated n-gram rows and their convolution, added
 //! into the streams.
 
-use super::history::{History, Slots, TAPS};
+use super::history::{History, Slots, REACH, TAPS};
 use super::store::TOKEN_BYTES;
 use crate::dense::Weights;
-use crate::dense_product::{Sizes, MOST_ROWS};
 use crate::metal::{Command, Device, Pipeline, View};
 use crate::qwen4::{Ngram, NGRAM_HEADS, NGRAM_WIDTH, STREAMS, STREAM_WIDTH, WIDTH};
 use std::io;
@@ -15,7 +14,9 @@ const FLOAT: usize = size_of::<f32>();
 const ROW: usize = WIDTH as usize;
 const WIDE: usize = STREAM_WIDTH as usize;
 /// The gate and the scale of each stream.
-const FACTORS: usize = 2 * STREAMS as usize;
+pub(crate) const FACTORS: usize = 2 * STREAMS as usize;
+/// Rows that one product takes at once. The matrix is read once for each such part of a pass.
+const PRODUCT_ROWS: [usize; 5] = [1, 2, 4, 8, 16];
 /// Matrix rows of one group of `lwie_ngram_product`.
 const GROUP_ROWS: usize = 16;
 
@@ -79,6 +80,38 @@ impl State {
         })
     }
 
+    /// The value row and the factors of each of the last committed tokens, the oldest first.
+    ///
+    /// # Safety
+    /// No committed command that uses this state is still running.
+    pub(crate) unsafe fn committed(&self) -> [Vec<f32>; 2] {
+        // SAFETY: the caller has the memory alone.
+        [(&self.values, ROW), (&self.factors, FACTORS)].map(|(view, width)| unsafe {
+            self.history.committed().iter().flat_map(|&slot| view.read(slot as usize * width, width)).collect()
+        })
+    }
+
+    /// Goes on from the rows that `committed` of another state gave.
+    ///
+    /// # Safety
+    /// No committed command that uses this state is still running.
+    pub(crate) unsafe fn restart(&mut self, [values, factors]: &[Vec<f32>; 2]) {
+        assert!(values.len() == REACH * ROW && factors.len() == REACH * FACTORS);
+        self.history.restart();
+        // SAFETY: the caller has the memory alone. Slot 0 keeps its zeros.
+        unsafe {
+            self.values.write(ROW, values);
+            self.factors.write(FACTORS, factors);
+        }
+    }
+
+    /// The memory for a chunk of a prompt, whose rows follow each other. The value
+    /// rows and the factors of the `REACH` tokens before the chunk come before its own.
+    pub(crate) fn chunk([packed, slots, embedded, keys, values, factors]: [&View; 6], rows: usize) -> Self {
+        let [packed, slots, embedded, keys, values, factors] = [packed, slots, embedded, keys, values, factors].map(View::clone);
+        Self { history: History::new(rows), packed, slots, embedded, keys, values, factors, rows }
+    }
+
     /// Places the rows of a pass, as `History::place` does. The commands of the
     /// pass can already be encoded.
     ///
@@ -96,34 +129,28 @@ impl State {
 #[derive(Debug)]
 pub struct Kernels {
     decode: Pipeline,
-    /// Each with the most rows that it takes. The matrix is read once for each such
-    /// part of a pass.
-    products: Vec<(usize, Pipeline)>,
+    products: Vec<Pipeline>,
     gate: Pipeline,
     add: Pipeline,
 }
 
 impl Kernels {
     pub fn new(device: &Device) -> io::Result<Self> {
-        Self::with_sizes(device, Sizes::default())
-    }
-
-    /// The same with product kernels for these numbers of rows.
-    pub fn with_sizes(device: &Device, sizes: Sizes) -> io::Result<Self> {
-        Self::with(device, sizes.all())
+        Self::with(device, PRODUCT_ROWS)
     }
 
     /// With the same product kernel for passes of every size, which then have the same bits.
     pub fn alike(device: &Device) -> io::Result<Self> {
-        Self::with(device, &[MOST_ROWS])
+        Self::with(device, [PRODUCT_ROWS[PRODUCT_ROWS.len() - 1]; PRODUCT_ROWS.len()])
     }
 
-    fn with(device: &Device, rows: &[usize]) -> io::Result<Self> {
+    /// `rows` are those that the kernel for each of `PRODUCT_ROWS` is compiled for.
+    fn with(device: &Device, rows: [usize; PRODUCT_ROWS.len()]) -> io::Result<Self> {
         let library = device.library(SOURCE, &[])?;
         Ok(Self {
             decode: library.pipeline("lwie_ngram_decode", 64)?,
             products: rows.iter().map(|&rows| {
-                Ok((rows, device.library(SOURCE, &[("ROWS", rows as i64)])?.pipeline("lwie_ngram_product", 128)?))
+                device.library(SOURCE, &[("ROWS", rows as i64)])?.pipeline("lwie_ngram_product", 128)
             }).collect::<io::Result<_>>()?,
             gate: library.pipeline("lwie_ngram_gate", 256)?,
             add: library.pipeline("lwie_ngram_add", 256)?,
@@ -139,15 +166,16 @@ impl Kernels {
     /// The keys, and the values in the slots of their rows.
     pub fn products(&self, command: &mut Command, tensors: &Tensors, state: &State, rows: usize) {
         assert!(rows <= state.rows);
-        for first in (0..rows).step_by(MOST_ROWS) {
-            let count = MOST_ROWS.min(rows - first);
-            let (_, product) = self.products.iter().find(|(size, _)| *size >= count).expect("the last one takes them all");
+        let most = PRODUCT_ROWS[PRODUCT_ROWS.len() - 1];
+        for first in (0..rows).step_by(most) {
+            let count = most.min(rows - first);
+            let size = PRODUCT_ROWS.iter().position(|&size| size >= count).expect("`most` is the largest");
             for (matrix, output, outputs, in_slots) in [
                 (&tensors.key, &state.keys, WIDE, 0),
                 (&tensors.value, &state.values, ROW, 1),
             ] {
                 command.dispatch(
-                    product, &[matrix, &state.embedded, &state.slots, output],
+                    &self.products[size], &[matrix, &state.embedded, &state.slots, output],
                     &[first as u32, count as u32, outputs as u32, in_slots], outputs / GROUP_ROWS,
                 );
             }

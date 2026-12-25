@@ -97,9 +97,9 @@ fn a_fetch_brings_the_bytes_of_the_file() {
     assert!(groups.len() < 2 * TEXT.len());
     for reads in [
         Reads::default(),
-        Reads { readers: 1, block: 1, file_cache: true },
-        Reads { readers: 3, block: 16_384, file_cache: false },
-        Reads { readers: 40, block: 1, file_cache: false },
+        Reads { readers: 1, block: 1, file_cache: true, sorted: false },
+        Reads { readers: 3, block: 16_384, file_cache: false, sorted: true },
+        Reads { readers: 40, block: 1, file_cache: false, sorted: true },
     ] {
         let mut store = RowStore::open(&directory, &ngram, 1 << 20, reads).unwrap();
         for read in [groups.len(), 0] {
@@ -153,7 +153,7 @@ fn unusable_settings_are_refused() {
     let (_files, directory) = files(&[]);
     let ngram = bind(&directory).unwrap().trunk.ngram;
     for (readers, block) in [(0, 4096), (1, 0), (1, 5000), (1, 32_768)] {
-        assert!(RowStore::open(&directory, &ngram, 0, Reads { readers, block, file_cache: false }).is_err());
+        assert!(RowStore::open(&directory, &ngram, 0, Reads { readers, block, file_cache: false, sorted: true }).is_err());
     }
 }
 
@@ -204,7 +204,6 @@ fn each_row_reads_its_own_past() {
 mod device {
     use super::*;
     use lwie_qwen4_metal::check::Report;
-    use lwie_qwen4_metal::dense_product::Sizes;
     use lwie_qwen4_metal::metal::{Device, View};
     use lwie_qwen4_metal::ngram::kernels::{Kernels, State, Tensors};
     use lwie_qwen4_metal::qwen4::STREAM_WIDTH;
@@ -264,6 +263,7 @@ mod device {
         unchanged.compare("streams before the stage", LIMIT, &after, &before);
         assert!(!unchanged.passed());
 
+        let kernels = Kernels::new(&device).unwrap();
         let mut store = RowStore::open(&directory, ngram, 1 << 20, Reads::default()).unwrap();
         let mut report = Report::default();
         // The rows of each pass, by their place in the text. A row twice in a pass
@@ -272,9 +272,7 @@ mod device {
         let chain = vec![(0..TEXT.len()).collect()];
         let parts = vec![vec![0, 1, 2], (3..8).collect(), (8..14).collect()];
         let trees = vec![vec![0, 0, 1, 1, 2, 3, 4, 2, 3, 4], vec![5, 6, 7, 8, 9, 10, 6, 7, 8, 9, 10, 11, 12, 13]];
-        let kinds = [("steps", steps), ("chain", chain), ("parts", parts), ("trees", trees)];
-        let sizes = [Sizes::Powers, Sizes::Between].map(|sizes| (sizes, Kernels::with_sizes(&device, sizes).unwrap()));
-        for ((sizes, kernels), (name, passes)) in sizes.iter().flat_map(|kernels| kinds.iter().map(move |kind| (kernels, kind))) {
+        for (name, passes) in [("steps", steps), ("chain", chain), ("parts", parts), ("trees", trees)] {
             let mut state = State::new(&device, 20).unwrap();
             let all = windows(&TEXT);
             for rows in passes {
@@ -302,7 +300,7 @@ mod device {
                 command.commit().wait().unwrap();
                 // SAFETY: the only command that uses the streams has ended.
                 let found: Vec<f32> = unsafe { streams.read(0, count * WIDE) };
-                report.compare(format!("{sizes:?}, {name}, {count} rows from {}", rows[0]), LIMIT, &take(&after), &found);
+                report.compare(format!("{name}, {count} rows from {}", rows[0]), LIMIT, &take(&after), &found);
                 // Keeps the last branch.
                 let mut kept = vec![count - 1];
                 while let Some(parent) = parents[kept[0]] {
