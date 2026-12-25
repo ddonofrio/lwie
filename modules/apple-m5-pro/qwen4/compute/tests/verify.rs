@@ -85,6 +85,7 @@ mod device {
         scores: Vec<f32>,
         /// For each block. Empty if the blocks share a scratch.
         experts: Vec<Vec<u32>>,
+        routed: Vec<Vec<f32>>,
     }
 
     impl Row {
@@ -102,11 +103,15 @@ mod device {
         hidden: Vec<f32>,
         scores: Vec<f32>,
         experts: Vec<Vec<u32>>,
+        routed: Vec<Vec<f32>>,
     }
 
     impl Rows {
         fn new() -> Self {
-            Self { captures: vec![Vec::new(); CAPTURES.len()], hidden: Vec::new(), scores: Vec::new(), experts: vec![Vec::new(); BLOCKS] }
+            Self {
+                captures: vec![Vec::new(); CAPTURES.len()], hidden: Vec::new(), scores: Vec::new(),
+                experts: vec![Vec::new(); BLOCKS], routed: vec![Vec::new(); BLOCKS],
+            }
         }
 
         fn push(&mut self, row: &Row) {
@@ -114,11 +119,12 @@ mod device {
             self.hidden.extend(&row.hidden);
             self.scores.extend(&row.scores);
             self.experts.iter_mut().zip(&row.experts).for_each(|(all, one)| all.extend(one));
+            self.routed.iter_mut().zip(&row.routed).for_each(|(all, one)| all.extend(one));
         }
 
         fn agree(&self, expected: &Expected<'_>) -> bool {
-            let Self { captures, hidden, scores, experts } = self;
-            expected.agrees(Found { experts, captures, hidden, scores })
+            let Self { captures, hidden, scores, experts, routed } = self;
+            expected.agrees(Found { experts, routed, captures, hidden, scores })
         }
     }
 
@@ -136,10 +142,16 @@ mod device {
         fn row(&self, session: &Session, row: usize, place: usize) -> Row {
             let width = CAPTURES.len() * WIDTH;
             let experts = self.engine.experts();
+            let blocks = if experts.scratches() >= BLOCKS { BLOCKS } else { 0 };
             Row {
-                experts: (0..if experts.scratches() >= BLOCKS { BLOCKS } else { 0 }).map(|block| {
+                experts: (0..blocks).map(|block| {
                     // SAFETY: the pass has ended, and each block has a scratch of its own.
                     let all = unsafe { experts.routes(block, row + 1) }.0;
+                    all[all.len() / (row + 1) * row..].to_vec()
+                }).collect(),
+                routed: (0..blocks).map(|block| {
+                    // SAFETY: as above.
+                    let all = unsafe { experts.scores(block, row + 1) };
                     all[all.len() / (row + 1) * row..].to_vec()
                 }).collect(),
                 // SAFETY: the pass has ended.
@@ -282,8 +294,8 @@ mod device {
                 Mixer::Attention(own) => own.output,
             };
             for (part, tensor) in [
-                ("mixer", mixer), ("shared expert", layer.experts.shared_down), ("mix before the mixer", layer.mixer_mix.up),
-                ("mix before the experts", layer.expert_mix.up),
+                ("mixer", mixer), ("router", layer.experts.router), ("shared expert", layer.experts.shared_down),
+                ("mix before the mixer", layer.mixer_mix.up), ("mix before the experts", layer.expert_mix.up),
             ] {
                 let before = small.erase(tensor);
                 let engine = engine(device, small, apart(Options::default()));

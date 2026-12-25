@@ -192,7 +192,7 @@ With `--passes` and `--choices`, `score` replays the passes that a generation re
 
 ## Time the verify pass
 
-[The tests](tests/verify.rs) compare every row of chains and trees with the scalar reference, on the same small model. They also compare the passes after the commit. Engines that lack one mixer, shared expert or mix have to fail that comparison. [The program](examples/verify_pass/main.rs) times passes on the real model. Stop Splash and `lwied` first.
+[The tests](tests/verify.rs) compare every row of chains and trees with the scalar reference, on the same small model. They also compare the passes after the commit. Engines that lack one mixer, router, shared expert or mix have to fail that comparison. [The program](examples/verify_pass/main.rs) times passes on the real model. Stop Splash and `lwied` first.
 
 ```sh
 cargo run --release --locked --example verify_pass -- MODEL-00001-of-00002.gguf rows sequences.txt > rows.tsv
