@@ -17,6 +17,8 @@ using namespace metal;
 //            keys go to their places at once
 //   RING     positions whose rotations the memory holds
 //   CHOSEN   1 attends to the blocks of tokens that choice.metal lists for a row
+//   LINED    1 gives a SIMD group 32 dimensions of its own tokens, and 0 all the tokens
+//            of fewer dimensions. The bits are the same
 //   PRECISE  1 takes the exact exponential in `lwie_attention`, and attention.rs
 //            compiles that kernel in safe math
 //   TILE     queries that one group of `lwie_attention_units` computes, 8 or 16.
@@ -43,6 +45,9 @@ using namespace metal;
 #endif
 #ifndef CHOSEN
 #define CHOSEN 0
+#endif
+#ifndef LINED
+#define LINED CHOSEN
 #endif
 #ifndef PRECISE
 #define PRECISE 0
@@ -645,8 +650,14 @@ kernel void lwie_attention(
     }
     threadgroup_barrier(mem_flags::mem_threadgroup);
 
-    // Each lane adds its share of every page for one dimension.
+    // Each lane adds its share of every page for one dimension. The four values of a
+    // block lie together for all the dimensions, so there a SIMD group reads 32
+    // neighbors of them, and other groups have the other shares.
+#if LINED
+    const uint dimension = simd / SPLIT * LANES + lane, part = simd % SPLIT;
+#else
     const uint dimension = simd * (LANES / SPLIT) + lane / SPLIT, part = lane % SPLIT;
+#endif
     float4 added[QUERIES];
     for (uint q = 0; q < QUERIES; ++q) {
         added[q] = 0;
@@ -686,12 +697,35 @@ kernel void lwie_attention(
             }
         }
     }
+#if LINED
+    // The shares of a dimension meet where the weights were.
+    static_assert(SPLIT * HEAD <= PAGES * PAGE, "the shares fit in the place of the weights");
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    for (uint q = 0; q < QUERIES; ++q) {
+        ((threadgroup float *)weights[q])[part * HEAD + dimension] = (added[q].x + added[q].y) + (added[q].z + added[q].w);
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+#endif
     for (uint q = 0; q < QUERIES; ++q) {
         const float all = simd_sum(lane < SIMDS ? shared[q][lane % SIMDS] : 0.0f);
+#if LINED
+        // In the order of the sums below, so that a row has the same bits.
+        float parts[SPLIT];
+        for (uint i = 0; i < SPLIT; ++i) {
+            parts[i] = ((threadgroup const float *)weights[q])[i * HEAD + dimension];
+        }
+        for (uint step = 1; step < SPLIT; step *= 2) {
+            for (uint i = 0; i < SPLIT; i += 2 * step) {
+                parts[i] += parts[i + step];
+            }
+        }
+        const float value = parts[0];
+#else
         float value = (added[q].x + added[q].y) + (added[q].z + added[q].w);
         for (uint step = 1; step < SPLIT; step *= 2) {
             value += simd_shuffle_xor(value, ushort(step));
         }
+#endif
         if (part == 0) {
             const uint index = row * HEADS + head + q;
             const float gate = queries_in[(2 * index + 1) * HEAD + dimension];

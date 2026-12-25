@@ -55,7 +55,7 @@ impl Forms {
     /// what the form changes.
     pub const NAMES: &'static [(&'static str, Self)] = &[
         ("experts", Self::EXPERTS), ("grouped", Self::GROUPED),
-        ("sort", Self::SORT), ("router", Self::ROUTER),
+        ("sort", Self::SORT), ("router", Self::ROUTER), ("router_two", Self::ROUTER_TWO), ("router_four", Self::ROUTER_FOUR),
         ("state_sums", Self::STATE_SUMS), ("state_pairs", Self::STATE_PAIRS), ("state_blocks", Self::STATE_BLOCKS),
         ("near_blocks", Self::NEAR_BLOCKS), ("pair_lists", Self::PAIR_LISTS), ("four_lists", Self::FOUR_LISTS),
         ("attention_tiles", Self::ATTENTION_TILES), ("split_lists", Self::SPLIT_LISTS),
@@ -88,6 +88,11 @@ impl Forms {
     pub const SORT: Self = Self(1 << 18);
     /// Scores 64 rows by 32 experts at a time in the matrix units.
     pub const ROUTER: Self = Self(1 << 19);
+    /// The weights of the router wait in the operands of the matrix units for two sets of
+    /// 16 rows. It needs `ROUTER`.
+    pub const ROUTER_TWO: Self = Self(1 << 20);
+    /// For four sets. It goes before `ROUTER_TWO`.
+    pub const ROUTER_FOUR: Self = Self(1 << 21);
 
     /// Whether every form of `other` is in this set.
     pub const fn has(self, other: Self) -> bool {
@@ -111,6 +116,17 @@ impl Forms {
             (1, false)
         };
         self.has(Self::ATTENTION_TILES).then_some(Lists { rows, split })
+    }
+
+    /// Sets of 16 rows for which the weights of the router wait in the operands, or 0.
+    pub fn router_sets(self) -> usize {
+        if self.has(Self::ROUTER_FOUR) {
+            4
+        } else if self.has(Self::ROUTER_TWO) {
+            2
+        } else {
+            0
+        }
     }
 
     /// All the forms.
