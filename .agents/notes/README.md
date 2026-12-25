@@ -111,6 +111,7 @@ Add the note and its index entry with the change. Preserve previous decisions an
 - [Turn the final rows of Qwen4 into tokens](2026-12-24-qwen4-head.md)
 - [Mix the streams of Qwen4 in two dispatches](2026-12-24-qwen4-stream-mixes.md)
 - [Build the recurrent step of Qwen4 for the rows of a tree, with bit comparisons across its kernels](2026-12-24-qwen4-recurrent-step.md)
+- [Select up to 128 tokens on the GPU for Qwen4](2026-12-24-qwen4-top-k.md)
 - [Add the attention of Qwen4 over int8 keys and values](2026-12-24-qwen4-attention.md)
 - [Choose 512 blocks of tokens in long Qwen4 contexts](2026-12-24-qwen4-block-choice.md)
 - [Report the expert routes of Qwen4: wide use, recency, and 36% fewer reads for one more GiB](2026-12-24-qwen4-routing-results.md)

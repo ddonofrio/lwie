@@ -245,6 +245,10 @@ pub fn main() -> Outcome<()> {
         start.elapsed().as_secs_f64(), engine.slots(), engine.experts().mechanism(), plan.limits.image_reserve,
     );
 
+    if let Some(start) = engine.uses_at_start() {
+        eprintln!("The file of uses named {} experts{}", start.experts, start.refused.as_ref().map_or(String::new(), |why| format!(": {why}")));
+    }
+
     for (index, prompt) in prompts.iter().enumerate() {
         let mut profiles = Vec::new();
         for visit in 0..visits {
@@ -261,7 +265,7 @@ pub fn main() -> Outcome<()> {
                 if named("--learn") {
                     let start = Instant::now();
                     engine.end_reply()?;
-                    eprintln!("Added the reply to the uses in {:.3} ms", start.elapsed().as_secs_f64() * 1e3);
+                    eprintln!("Gave the uses of the reply away in {:.3} ms", start.elapsed().as_secs_f64() * 1e3);
                 }
                 let checked = if check { Some(compare(&mut engine, &done.text, prompt.len())?) } else { None };
                 let own = json!({ "prompt": index, "visit": visit, "seed": seed, "arm": arm.name, "registers": registers, "experts": experts, "footprint": footprint()? });

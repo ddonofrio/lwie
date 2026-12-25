@@ -49,10 +49,13 @@ A new process does not know which experts a reply will ask for, and a store that
 
 - An expert ranks by that chance and not by its number of uses, because only the first use reads it.
 - Replies shorter than 256 tokens weigh less. Beyond a weight of 64 replies the earlier ones count half.
-- Without the file, or with a damaged one, the store starts as before. A result never depends on it.
+- Without the file, or with a damaged one or one of another model, the store starts as before, and the next reply replaces the file. `Engine::uses_at_start` tells how many experts the file named, and why a file was refused. `model_mark` tells the models apart.
+- A thread of its own writes the file, so no reply waits for it, and dropping the engine finishes the last write. A failed write is no failure of a reply. A later `end_reply` returns its error once, and nothing is written any more.
+- Two processes can share a file. The last to write wins, and the replies that only the other had counted are lost from it.
+- What the store holds changes the time of a cycle, and the time chooses the rows of the next one. So with the file or without it the same start of the random numbers can give another text, unless the request is [`repeatable`](speculation.md), as one whose client chose a seed is.
 - The file has no text. It does tell which experts the replies used, and so roughly what kind of text they were.
 
-Counted on eight recorded replies, each with a file of the other seven and with one-row passes: 185 experts read in the first 256 tokens instead of 1,092. With the experts of the prompt's last 64 tokens in the store it is 142 instead of 650 ([issue #131](https://github.com/ddonofrio/lwie/issues/131#issuecomment-8045465959)). [On the Mac mini](../../../benchmarks/results/qwen4-miss-cost/README.md) the first 256 tokens of a new process run 6% to 12% faster on the four measured prompts, and the prompt takes 0.11 to 0.17 s less. The file had seen only texts that answer other prompts. Its write comes after the reply and takes 0.3 to 0.6 ms, once 5.2 ms.
+Counted on eight recorded replies, each with a file of the other seven and with one-row passes: 185 experts read in the first 256 tokens instead of 1,092. With the experts of the prompt's last 64 tokens in the store it is 142 instead of 650 ([issue #131](https://github.com/ddonofrio/lwie/issues/131#issuecomment-8045465959)). [On the Mac mini](../../../benchmarks/results/qwen4-miss-cost/README.md) the first 256 tokens of a new process ran 6% to 12% faster on the four measured prompts, in two visits each, and the prompt took 0.11 to 0.17 s less. The file had seen only texts that answer other prompts. Its write took 0.3 to 0.6 ms, once 5.2 ms, and no longer holds up the reply.
 
 `encode_from` lets a prompt pass keep an expert that it has already read into a room of its own: `begin` gives the slot, the pass converts the expert into it, and `publish` names it.
 

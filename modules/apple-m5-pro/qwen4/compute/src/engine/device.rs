@@ -6,7 +6,7 @@ use crate::dense::Weights;
 use crate::dense_product::{prepare, DenseProducts, Rows, Shape, MOST_ROWS};
 use crate::embedding::{Embedding, ROW_BYTES};
 use crate::expert_step::{Chain, ExpertStep, Finished, Matrices, Mechanism, Operands, Options, Pass};
-use crate::expert_store::{Counters, ExpertFiles, Reading, Recent, SavedUses, Slots, CHUNK};
+use crate::expert_store::{model_mark, Counters, ExpertFiles, Reading, Recent, Slots, UsesAtStart, UsesFile, CHUNK};
 use crate::gguf::Tensor;
 use crate::memory;
 use crate::metal::{now, Command, Device, Times, View};
@@ -233,7 +233,7 @@ pub struct Engine {
     /// What reads prompts, from the first one on.
     reader: Option<prompt::Reader>,
     /// The uses of earlier replies, if the settings name a file for them.
-    saved: Option<SavedUses>,
+    saved: Option<UsesFile>,
     device: Device,
 }
 
@@ -350,8 +350,11 @@ impl Engine {
         let files = ExpertFiles::open(&directory, &trunk, Reading::default())?;
         let mut store = Slots::new(&device, files, slots, Box::new(Recent::new(slots)))?;
         // The file saves reads and is no part of a result, so a damaged one is as none.
-        let saved = settings.uses.as_ref().map(|path| SavedUses::read(path).unwrap_or_default());
-        store.fill(&saved.as_ref().map(SavedUses::best).unwrap_or_default())?;
+        let saved = settings.uses.as_ref().map(|path| {
+            let model = model_mark(&directory, &trunk)?;
+            UsesFile::open(path.clone(), model)
+        }).transpose()?;
+        store.fill(&saved.as_ref().map(|saved| saved.uses().best()).unwrap_or_default())?;
         let rows = RowStore::open(&directory, &trunk.ngram, plan.parts.ngram_cache, Reads::default())?;
         // SAFETY: the model was loaded for this engine and has run nothing.
         let engine = unsafe { Self::new(&device, &dense, &trunk, store, rows, settings)?.with_plan(plan) };
@@ -618,11 +621,18 @@ impl Engine {
     /// Adds what the steps since the last call used to the file of the settings,
     /// for the next process. Without such a file it only forgets it. The text of a
     /// reply is not in the file, but which experts it used is.
+    ///
+    /// It returns before the file is written, and dropping the engine finishes the
+    /// last write. The reply is complete whatever this returns: an error is that of
+    /// an earlier write, comes once, and ends the writing.
     pub fn end_reply(&mut self) -> io::Result<()> {
         let reply = self.store.take_uses();
-        let (Some(path), Some(saved)) = (&self.settings.uses, &mut self.saved) else { return Ok(()) };
-        saved.add(&reply);
-        saved.write(path)
+        self.saved.as_mut().map_or(Ok(()), |saved| saved.add(&reply))
+    }
+
+    /// What the file of uses held at the load, if the settings name one.
+    pub fn uses_at_start(&self) -> Option<&UsesAtStart> {
+        self.saved.as_ref().map(UsesFile::start)
     }
 
     /// For the commands of `keep`.
