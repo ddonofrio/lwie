@@ -215,7 +215,16 @@ mod device {
             engine.form = Form { plain, ..Form::default() };
             read_noting(engine, &TEXT)
         });
+        // The same for a pass of eight rows.
+        let chain: Vec<_> = (0..8).map(|row: usize| row.checked_sub(1)).collect();
+        let [apart, joined, whole] = [Plain::None, Plain::Mixers, Plain::All].map(|plain| {
+            engine.form = Form { plain, ..Form::default() };
+            let mut session = engine.session().unwrap();
+            engine.verify(&mut session, &TEXT[..8], &chain).unwrap();
+            (0..8).map(|row| engine.hidden_after(row)).collect::<Vec<_>>()
+        });
         engine.replace_mixes(usual);
+        assert!(joined == apart && whole == apart, "a plain row changes a pass of eight rows");
         assert!(agrees(&none));
         assert!(mixers.rows == none.rows && all.rows == none.rows, "a plain row changes the result");
     }
