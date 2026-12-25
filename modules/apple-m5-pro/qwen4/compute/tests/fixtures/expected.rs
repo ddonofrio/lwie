@@ -6,9 +6,13 @@ use lwie_qwen4_metal::check::Report;
 use lwie_qwen4_metal::qwen4::WIDTH;
 use lwie_qwen4_metal::reference::{KeyValues, Reference, Run, Stage};
 
-/// The experts round their rows to BF16, and the error goes through the
-/// blocks after them.
-const LIMIT: f64 = 1e-2;
+/// The experts and the mixes round their rows to BF16, and the error goes through the blocks after
+/// them. The same rounding in the reference alone, over 40 texts of 14 tokens, gives
+/// root mean squares of up to 1.2e-2, and a largest error of up to 1.9e-1.
+///
+/// So this limit finds blocks that are joined wrongly, or a pass that takes the wrong rows. The
+/// arithmetic of a block is held by `BLOCK_LIMIT`.
+const LIMIT: f64 = 2e-2;
 const ROW: usize = WIDTH as usize;
 const EXPERTS: usize = 256;
 
@@ -20,6 +24,33 @@ pub struct Expected<'a> {
     pub limit: f64,
     text: Vec<u32>,
     captures: Vec<usize>,
+}
+
+/// How far what a block adds may be from the reference, when both start from the same
+/// streams. In passes of 1 to 14 rows, rounding to BF16 gives up to 5.9e-3 on
+/// the M5 Pro and 5.8e-3 in the emulation. GitHub's Mac has shown less than 8e-3.
+const BLOCK_LIMIT: f64 = 9e-3;
+/// The same for the final mix alone, which gives up to 1.7e-3 on both.
+const HEAD_LIMIT: f64 = 3e-3;
+
+/// Compares each block alone: the reference starts it from the engine's own streams, so
+/// no error goes from one block into the next. `streams` has those before each block and
+/// after the last one, and `experts` the choices of each block, both for every token from
+/// the start of the text on.
+pub fn blocks_agree(reference: &Reference<'_>, text: &[u32], streams: &[Vec<f32>], experts: &[Vec<u32>], hidden: &[f32]) -> bool {
+    let mut report = Report::default();
+    report.compare("streams of the embedding", 0.0, &reference.embed(text).unwrap(), &streams[0]);
+    for (block, (pair, experts)) in streams.windows(2).zip(experts).enumerate() {
+        let mut expected = pair[0].clone();
+        reference.block(block, text, &mut expected, KeyValues::Int8, Some(experts), |_| Ok(())).unwrap();
+        // What the block adds, because the streams that it only passes on hide an error.
+        let added = |after: &[f32]| after.iter().zip(&pair[0]).map(|(after, before)| after - before).collect::<Vec<_>>();
+        report.compare_rounded(format!("what block {block} adds"), BLOCK_LIMIT, &added(&expected), &added(&pair[1]));
+    }
+    let last = streams.last().expect("there are blocks");
+    report.compare_rounded("rows of the head", HEAD_LIMIT, &reference.output_mix(last).unwrap(), hidden);
+    println!("{report}");
+    report.passed()
 }
 
 /// What an engine gives for the same text, a row for each token.

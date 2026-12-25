@@ -4,7 +4,9 @@
 //! text has left behind. `../../plain-step.md` explains the chain of a step.
 
 mod pass;
+mod room;
 pub use pass::Tree;
+pub use room::{Room, Share};
 
 /// Bytes of the state and the tape of a recurrent block.
 const RECURRENT_BYTES: u64 = 3_940_352;
@@ -30,6 +32,8 @@ pub enum Part {
     /// The products before and after the attention.
     AttentionProducts,
     Attention,
+    /// The scores and the choice of blocks in a long context.
+    Choice,
     Experts,
     Head,
 }
@@ -37,4 +41,4 @@ pub enum Part {
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 mod device;
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-pub use device::{Engine, Form, Plain, Replay, Rounded, Session, Settings, Stage, Stepped};
+pub use device::{Engine, Form, Plain, Prompt, Replay, Rounded, Session, Settings, Stage, Stepped};

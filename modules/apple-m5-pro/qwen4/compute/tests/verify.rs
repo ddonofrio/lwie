@@ -6,8 +6,8 @@ mod expected;
 #[path = "fixtures/small.rs"]
 mod small;
 
-use lwie_qwen4_metal::attention::ATTENDED;
 use lwie_qwen4_metal::engine::Tree;
+use lwie_qwen4_metal::memory::CONTEXT;
 use lwie_qwen4_metal::ngram::store::{Window, END_TOKEN};
 
 /// Two branches from the first row, one of them with a branch of its own, and a
@@ -48,9 +48,10 @@ fn a_pass_without_a_place_for_its_rows_is_refused() {
     assert!(new(0, &[Some(0)]).is_err());
     assert!(new(0, &[None, Some(2), Some(0)]).is_err());
     assert!(Tree::new(0, Window::START, &[5, 5], &[None]).is_err());
-    // The length of the longest path counts, not the number of rows.
-    assert!(new(ATTENDED - 2, &[None, Some(0), Some(0), Some(0)]).is_ok());
-    assert!(new(ATTENDED - 2, &[None, Some(0), Some(1)]).is_err());
+    // Every row takes a place, also beside another one.
+    let context = CONTEXT as u32;
+    assert!(new(context - 4, &[None, Some(0), Some(0), Some(0)]).is_ok());
+    assert!(new(context - 3, &[None, Some(0), Some(0), Some(0)]).is_err());
 }
 
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
@@ -418,6 +419,20 @@ mod device {
         bench.engine.form = Form::default();
     }
 
+    /// An engine that loses a pass at `block`. While the GPU is busy with other commands,
+    /// the probe of a new engine can wait too long and choose the host's step, which loses
+    /// no pass. Then this tries again.
+    fn losing(device: &Device, small: &Small, block: usize) -> Engine {
+        for _ in 0..5 {
+            let engine = engine(device, small, apart(Options { loses_at: Some(block), ..Options::default() }));
+            if engine.experts().mechanism() == Mechanism::Spin {
+                return engine;
+            }
+            println!("The GPU was busy: {:?}", engine.experts().reason());
+        }
+        panic!("five engines in a row do not wait in their kernels");
+    }
+
     /// A pass whose expert comes too late runs twice. The first run can already have
     /// written the state with the kept rows that waited, and wrong rows everywhere else.
     fn a_lost_pass_leaves_no_trace(bench: &mut Bench, small: &Small) {
@@ -430,7 +445,7 @@ mod device {
         for block in 0..BLOCKS {
             for patience in [0, ROWS] {
                 // The store of a new engine is empty, so its passes miss experts.
-                let mut losing = engine(&bench.device, small, apart(Options { loses_at: Some(block), ..Options::default() }));
+                let mut losing = losing(&bench.device, small, block);
                 bench.engine.form.patience = patience;
                 losing.form.patience = patience;
                 let name = format!("block {block}, patience {patience}");

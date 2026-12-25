@@ -9,7 +9,7 @@ mod fixture;
 use lwie_qwen4_metal::check::difference;
 use lwie_qwen4_metal::decode::Format;
 use lwie_qwen4_metal::expert::MATRICES;
-use lwie_qwen4_metal::expert_step::{Chain, Chaining, Conversion, ExpertStep, Finished, Guesses, Matrices, Mechanism, Operands, Options, Output, Pass, Sharing};
+use lwie_qwen4_metal::expert_step::{Chain, Chaining, Conversion, ExpertStep, Finished, Form, Guesses, Matrices, Mechanism, Operands, Options, Output, Pass, Sharing};
 use lwie_qwen4_metal::expert_store::{ExpertFiles, Reading, Recent, Slots, ABSENT, STAGED};
 use lwie_qwen4_metal::files::ModelFiles;
 use lwie_qwen4_metal::gguf::{self, Directory, Tensor};
@@ -315,6 +315,33 @@ fn the_step_agrees_with_the_reference_and_survives_a_failed_read() {
         let mut step = ExpertStep::new(&device, options).unwrap();
         let (_, streams) = bench.run(&mut step, &mut store(), &cases[3], Mechanism::HostStep).unwrap();
         bench.check(&step, &BLOCKS[1..], &cases[3], &streams, "host step");
+    }
+    // The forms that change no arithmetic keep the bits, with the experts missing and there.
+    let quiet = Form { narrow: true, ahead: true, ..Form::PLAIN };
+    let usual = Form::default();
+    let first = arms.iter().rfind(|options| options.joined && options.chaining == Chaining::Resident && options.conversion == Conversion::First);
+    let changed = [(Conversion::First, Chaining::Resident), (Conversion::Later, Chaining::Always), (Conversion::First, Chaining::Always)];
+    for (conversion, chaining) in changed {
+        let options = Options { conversion, chaining, ..first.unwrap().clone() };
+        let forms = [Form::PLAIN, quiet, usual, Form { rounded: false, ..usual }];
+        let mut expected: Vec<Vec<Vec<u32>>> = Vec::new();
+        for form in forms {
+            let mut step = ExpertStep::new(&device, &Options { form, scratches: 40, ..options.clone() }).unwrap();
+            let mechanism = step.mechanism();
+            let mut store = store();
+            for index in [4, 0, 2, 3, 3] {
+                let case = &cases[index];
+                let label = format!("{options:?} with {form:?}, {} rows", case.rows);
+                let (_, streams) = bench.run(&mut step, &mut store, case, mechanism).unwrap();
+                bench.check(&step, &BLOCKS, case, &streams, &label);
+                let found = bits(case, &streams);
+                if form == Form::PLAIN {
+                    expected.push(found);
+                } else if form == quiet {
+                    assert!(expected.remove(0) == found, "{label}: other bits");
+                }
+            }
+        }
     }
     // The kernels of one block do not look for its missing experts, so the pass is lost.
     if default.mechanism() == Mechanism::Spin {

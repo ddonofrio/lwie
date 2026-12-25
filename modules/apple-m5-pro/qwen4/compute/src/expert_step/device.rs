@@ -61,6 +61,32 @@ pub enum Chaining {
     Always,
 }
 
+/// How the products of the experts compute. Only `rounded` changes a bit on an Apple
+/// M5 Pro. Whole passes take 0.2 to 0.6 ms less with the default than with `PLAIN`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Form {
+    /// Codes and scales take less arithmetic (`NARROW` of the source).
+    pub narrow: bool,
+    /// Lanes load the next codes early (`AHEAD`).
+    pub ahead: bool,
+    /// The matrix units take 32 inputs at a time (`STEP`).
+    pub wide: bool,
+    /// The outputs of the experts are BF16 until their sum (`OUTPUT_BF16`).
+    /// Passes of 1, 2, 4 and 8 rows stay within the fidelity marks with it.
+    pub rounded: bool,
+}
+
+impl Form {
+    /// Without any of these changes. For comparisons.
+    pub const PLAIN: Self = Self { narrow: false, ahead: false, wide: false, rounded: false };
+}
+
+impl Default for Form {
+    fn default() -> Self {
+        Self { narrow: true, ahead: true, wide: true, rounded: true }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct Options {
     /// `None` takes `Spin` where it works.
@@ -84,6 +110,7 @@ pub struct Options {
     /// A copy of all slots, one after another, which the passes read in place of
     /// the store. For measurements without misses only.
     pub one_buffer: Option<View>,
+    pub form: Form,
 }
 
 /// How the threadgroups share the rows of a pass around its products. No choice
@@ -142,6 +169,7 @@ impl Default for Options {
         Self {
             mechanism: None, joined: true, registers: false, scratches: 1, loses_at: None, guesses: Guesses::Off, conversion: Conversion::First,
             chaining: Chaining::Resident, sharing: Sharing::default(), one_buffer: None,
+            form: Form::default(),
         }
     }
 }
@@ -352,6 +380,7 @@ pub struct ExpertStep {
     /// The threadgroups for a slice of the router, for each of `CLASSES`.
     route_groups: [usize; CLASSES.len()],
     one_buffer: Option<View>,
+    form: Form,
 }
 
 /// `chained` gives the library of the chained kernels, which serve one and two
@@ -362,7 +391,12 @@ fn compile(device: &Device, system: bool, options: &Options, rows: usize, chaine
     let units = known && !options.registers;
     // The arithmetic of the chained kernels, whichever way a block takes.
     let alike = chained || options.rounds_alike();
+    let form = options.form;
     let macros = [
+        ("NARROW", (form.narrow && alike).into()),
+        ("AHEAD", form.ahead.into()),
+        ("STEP", if form.wide && alike { 32 } else { 16 }),
+        ("OUTPUT_BF16", form.rounded.into()),
         ("ROWS", rows as i64),
         ("SYSTEM", system.into()),
         ("JOINED", options.joined.into()),
@@ -438,7 +472,7 @@ impl Kernels {
 }
 
 /// The two code values of each byte of IQ4_XS, in FP16.
-fn pairs() -> Vec<u16> {
+pub(crate) fn pairs() -> Vec<u16> {
     let half = |value: i8| {
         let size = u16::from(value.unsigned_abs());
         let top = size.ilog2() as u16; // No value is zero.
@@ -493,6 +527,7 @@ impl ExpertStep {
             sharing: options.sharing,
             route_groups: CLASSES.map(|class| options.sharing.route_groups(options.compiled(class))),
             one_buffer: options.one_buffer.clone(),
+            form: options.form,
             scratches: (0..options.scratches.max(1)).map(|_| Scratch::new(device)).collect::<io::Result<_>>()?,
             pairs: device.buffer_of(&pairs())?,
             records: device.buffer(BLOCKS * RECORD_STRIDE)?,
@@ -506,6 +541,10 @@ impl ExpertStep {
             unfinished: false,
             device: device.clone(),
         })
+    }
+
+    pub fn form(&self) -> Form {
+        self.form
     }
 
     pub fn mechanism(&self) -> Mechanism {
