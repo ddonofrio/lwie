@@ -33,6 +33,7 @@ use lwie_qwen4_metal::routing::store::{run, Policy, Replay};
 use lwie_qwen4_metal::{gguf, qwen4};
 use std::error::Error;
 use std::path::Path;
+use std::time::Instant;
 
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 mod time;
@@ -142,6 +143,9 @@ fn uses(arguments: impl Iterator<Item = String>) -> Result<(), Box<dyn Error>> {
     }
     saved.write(file.as_ref())?;
     println!("{} experts in {file}", saved.best().len());
+    let start = Instant::now();
+    let read = SavedUses::read(file.as_ref(), model_mark(&directory, &qwen4::bind(&directory)?.trunk)?)?.best();
+    println!("A load takes {:.3} ms to know the model, read the file and rank {} experts", start.elapsed().as_secs_f64() * 1e3, read.len());
     Ok(())
 }
 

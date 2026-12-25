@@ -1,6 +1,6 @@
 # QWEN4-42 · Does the speculation loop generate faster than Splash with the text the target would give?
 
-**Status.** Open · **Stage.** Prototype · **Scope.** Qwen4-35B-A3B UD-IQ4_XS on Apple M5 Pro, one sequence, sampled and greedy · **Opened.** 2026-12-24
+**Status.** Confirmed · **Stage.** Prototype · **Scope.** Qwen4-35B-A3B UD-IQ4_XS on Apple M5 Pro, one sequence, sampled and greedy · **Opened.** 2026-12-24
 
 ## Reason
 
@@ -27,7 +27,8 @@
 - Tests: [every draw of small models](../../modules/apple-m5-pro/qwen4/compute/tests/speculation.rs)
 - Device: [the join with the engine and the draft](../../modules/apple-m5-pro/qwen4/compute/src/speculation/device.rs), [its test](../../modules/apple-m5-pro/qwen4/compute/tests/speculation_device.rs) and [the program that measures](../../modules/apple-m5-pro/qwen4/compute/examples/speculate/main.rs)
 - [The note on the loop](../../modules/apple-m5-pro/qwen4/speculation.md)
-- **Missing.** The comparisons, and Splash beside LWIE.
+- [The report](../../benchmarks/results/qwen4-speculation/README.md) with every reply of the comparison
+- **Missing.** The same comparison on main and with one client for both engines, which is issue #95.
 
 ## History
 
@@ -41,6 +42,11 @@
 - 2026-12-24 · First run on the Mac mini, at b67ee5a5, with 8,866 slots, 18.54 GB at most and swap flat. Launch sampling, 1,024 tokens, two visits a prompt in ABBA: `1x4` gives 128.2, 139.0, 104.8 and 116.1 tokens/s on code, code-new, prose and prose-new, and `1x4r` 136.0, 146.6, 106.1 and 112.8. Splash's 112.2, 113.1, 101.7 and 104.3 are from another session, so this is no comparison yet. Median cycles take 15.2, 17.3, 19.8, 21.2 and 25.5 ms for 1, 2, 3, 4 and 8 rows.
 - 2026-12-24 · Strict check on the same commit: 124 of 4,092 tokens differ from plain steps, and 99 of the control. The limit fixed before the run, twice the largest shift, came out at 7.7 to 13.0 and none passes it. It is so wide that it proves nothing. What speaks for the loop: the first token of a pass differs in 44 of 1,490 cases (3.0%) and the later ones in 80 of 2,602 (3.1%), so the rows of a tree add no error of their own. Half of the gaps are below 0.26 and five of them above 2. The control now records its gaps too, and the next run compares the two.
 - 2026-12-24 · The device test failed first on the Mac and passes at 08d10a2c. It counted right guesses over the whole reply, and the reply of the small model left the text of the plain steps after 49 of 59 tokens, at two tokens that are nearly tied.
+- 2026-12-25 · With the faster mixes of issue #80 (PR 145), a one-row reply of the small model leaves the plain steps in the Linux emulator: the best token leads the reply's by 0.59, over the test's limit of 0.1. The cause is rounding. The scalar reference, given the engine's experts, finds the kept rows within 0.8% (root mean square), and the engine's experts are exactly the best of its own scores. Two choices of 236 differ from the reference's, both between nearly tied experts. The device test now compares with that reference, at the limit of the verify pass's test, in place of the plain steps' scores. It passes in the emulator. It has yet to run on the Mac.
+- 2026-12-25 · Confirmed at `beedbd15`, which joins every open piece of the engine. In six alternating processes LWIE gives 160.6, 172.5, 132.7 and 144.5 tokens/s on code, code-new, prose and prose-new, and Splash 108.8, 114.8, 99.9 and 105.1 (medians of 12 replies). The same passes agree with Splash's reference in 96.09% of first choices and 96.26% of the odds. The highest footprint is 19.20 GB, with swap flat.
+- 2026-12-25 · Strict check: 126 of 4,092 tokens differ from plain steps and 145 of the control, with gaps of the same size. So nothing beyond rounding shows. A seed gives equal replies in two processes. The device test in its earlier form passes on the Mac at the same commit.
+- 2026-12-25 · Up to four children, up to two, two cuts of the odds, a fixed first rate, the draft's own odds and Splash's ranges ran beside the default. One child loses 2% to 8%, both cuts are slower, and the rest is within the spread of the replies. With 6,614 slots the loop reads 4 to 26 experts a cycle and loses 7% to 25%.
+- 2026-12-25 · The recorded size of a pass costs little: with equal rows, cycles whose limit was 16 rows take 0.01 to 0.09 ms more than those with 8, and 0.30 at eight rows. A pass runs the rows of its tree, not those of its size.
 
 ## Plan of the runs, fixed before the first
 
@@ -60,4 +66,4 @@ An arm wins when it is faster on the median of the four prompts and slower on no
 
 ## Next step
 
-Run the strict check again with the gaps of the control, then the comparisons. Read-ahead stays off in these figures, because it is the question of issue 107. The check of PR 105 with 587 slots fewer joins the comparisons. One more compares `repeatable` with the free choice of rows.
+Issue #95 repeats the comparison on main, through the service and with one client. The arms `1x4x8`, `1x4z`, `--row 0.86` and the floor fixed at 0.3 of the plan did not run: their modeled effects are below what four replies can tell. The profile of a cycle ([QWEN4-66](qwen4-66.md)) shows what is left to win.

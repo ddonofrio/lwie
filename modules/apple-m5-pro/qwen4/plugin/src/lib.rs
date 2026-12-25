@@ -106,7 +106,7 @@ impl Settings {
             ceiling: self.memory_ceiling,
             image_reserve: self.image_reserve,
             context: self.context,
-            most_slots: memory::MOST_SLOTS,
+            ..Limits::default()
         }
     }
 }

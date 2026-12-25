@@ -39,7 +39,7 @@ fn experts_rank_by_the_replies_that_use_them() {
 fn later_replies_outweigh_old_ones() {
     let (old, new) = (reply(1000, &[(1, 1000)]), reply(1000, &[(2, 1000)]));
     let mut uses = saved(&vec![old; 200]);
-    (0..60).for_each(|_| uses.add(&new));
+    (0..15).for_each(|_| uses.add(&new));
     assert_eq!(uses.best(), [2, 1]);
 }
 

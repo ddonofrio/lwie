@@ -59,7 +59,7 @@ mod device {
     use super::small::{engine, Small, BLOCKS, CAPTURES, VOCABULARY};
     use super::{PARENTS, TOKENS};
     use lwie_qwen4_metal::check::difference;
-    use lwie_qwen4_metal::engine::{Engine, Form, Session, Settings};
+    use lwie_qwen4_metal::engine::{Engine, Form, Rounded, Session, Settings};
     use lwie_qwen4_metal::expert_step::{Mechanism, Options};
     use lwie_qwen4_metal::qwen4::Mixer;
     use lwie_qwen4_metal::recurrent::ROWS;
@@ -71,9 +71,6 @@ mod device {
     /// The products of several rows round their rows to BF16 too. Noise of that size on
     /// every product of the reference gives errors of 1.2e-2 to 1.9e-2 in the head's rows.
     const LIMIT: f64 = 3e-2;
-    /// The most tokens of a text that may have a swap of two experts with almost the
-    /// same score. Kernels that round move the scores.
-    const SWAPS: usize = 3;
 
     struct Bench {
         device: Device,
@@ -88,6 +85,7 @@ mod device {
         scores: Vec<f32>,
         /// For each block. Empty if the blocks share a scratch.
         experts: Vec<Vec<u32>>,
+        routed: Vec<Vec<f32>>,
     }
 
     impl Row {
@@ -105,11 +103,15 @@ mod device {
         hidden: Vec<f32>,
         scores: Vec<f32>,
         experts: Vec<Vec<u32>>,
+        routed: Vec<Vec<f32>>,
     }
 
     impl Rows {
         fn new() -> Self {
-            Self { captures: vec![Vec::new(); CAPTURES.len()], hidden: Vec::new(), scores: Vec::new(), experts: vec![Vec::new(); BLOCKS] }
+            Self {
+                captures: vec![Vec::new(); CAPTURES.len()], hidden: Vec::new(), scores: Vec::new(),
+                experts: vec![Vec::new(); BLOCKS], routed: vec![Vec::new(); BLOCKS],
+            }
         }
 
         fn push(&mut self, row: &Row) {
@@ -117,11 +119,12 @@ mod device {
             self.hidden.extend(&row.hidden);
             self.scores.extend(&row.scores);
             self.experts.iter_mut().zip(&row.experts).for_each(|(all, one)| all.extend(one));
+            self.routed.iter_mut().zip(&row.routed).for_each(|(all, one)| all.extend(one));
         }
 
         fn agree(&self, expected: &Expected<'_>) -> bool {
-            let Self { captures, hidden, scores, experts } = self;
-            expected.agrees(Found { experts, captures, hidden, scores }, SWAPS)
+            let Self { captures, hidden, scores, experts, routed } = self;
+            expected.agrees(Found { experts, routed, captures, hidden, scores })
         }
     }
 
@@ -139,10 +142,16 @@ mod device {
         fn row(&self, session: &Session, row: usize, place: usize) -> Row {
             let width = CAPTURES.len() * WIDTH;
             let experts = self.engine.experts();
+            let blocks = if experts.scratches() >= BLOCKS { BLOCKS } else { 0 };
             Row {
-                experts: (0..if experts.scratches() >= BLOCKS { BLOCKS } else { 0 }).map(|block| {
+                experts: (0..blocks).map(|block| {
                     // SAFETY: the pass has ended, and each block has a scratch of its own.
                     let all = unsafe { experts.routes(block, row + 1) }.0;
+                    all[all.len() / (row + 1) * row..].to_vec()
+                }).collect(),
+                routed: (0..blocks).map(|block| {
+                    // SAFETY: as above.
+                    let all = unsafe { experts.scores(block, row + 1) };
                     all[all.len() / (row + 1) * row..].to_vec()
                 }).collect(),
                 // SAFETY: the pass has ended.
@@ -217,8 +226,9 @@ mod device {
             expected.limit = LIMIT;
             expected
         };
-        chains(&mut bench, &expected(&text), &text);
-        a_block_without_a_part_is_noticed(&bench.device, &small, &expected(&text), &text);
+        let whole = expected(&text);
+        chains(&mut bench, &whole, &text, &(1..=16).collect::<Vec<_>>());
+        a_block_without_a_part_is_noticed(&bench.device, &small, &whole, &text);
         let texts: Vec<Vec<u32>> = (0..TOKENS.len()).map(|row| {
             TEXT.into_iter().chain(path(row).into_iter().map(|row| TOKENS[row])).chain(TEXT).collect()
         }).collect();
@@ -240,6 +250,15 @@ mod device {
         wrong_calls_are_refused(&mut bench);
         a_lost_pass_leaves_no_trace(&mut bench, &small);
         blocks_can_share_a_scratch(&mut bench, &small);
+
+        bench.engine = engine(&bench.device, &small, apart(Options::default()));
+        // Rows of BF16 from the first size on, and rows of f32 in every size.
+        for (rounded, sizes) in [(Rounded::from(1), &[1, 2][..]), (Rounded::NEVER, &[1, 2, 3, 4, 8, 16])] {
+            println!("{rounded:?}");
+            bench.engine.form.rounded = rounded;
+            chains(&mut bench, &whole, &text, sizes);
+        }
+        bench.engine.form = Form::default();
 
         // Without the matrix units, the rows beside a path do not change a bit of it.
         bench.engine = engine(&bench.device, &small, Settings { registers: true, ..apart(Options::default()) });
@@ -268,8 +287,8 @@ mod device {
         read
     }
 
-    fn chains(bench: &mut Bench, expected: &Expected<'_>, text: &[u32]) {
-        for rows in 1..=16 {
+    fn chains(bench: &mut Bench, expected: &Expected<'_>, text: &[u32], sizes: &[usize]) {
+        for &rows in sizes {
             println!("Chains of {rows}");
             assert!(read_in_chains(bench, text, rows).agree(expected));
         }
@@ -284,8 +303,8 @@ mod device {
                 Mixer::Attention(own) => own.output,
             };
             for (part, tensor) in [
-                ("mixer", mixer), ("shared expert", layer.experts.shared_down), ("mix before the mixer", layer.mixer_mix.up),
-                ("mix before the experts", layer.expert_mix.up),
+                ("mixer", mixer), ("router", layer.experts.router), ("shared expert", layer.experts.shared_down),
+                ("mix before the mixer", layer.mixer_mix.up), ("mix before the experts", layer.expert_mix.up),
             ] {
                 let before = small.erase(tensor);
                 let engine = engine(device, small, apart(Options::default()));
@@ -399,6 +418,20 @@ mod device {
         bench.engine.form = Form::default();
     }
 
+    /// An engine that loses a pass at `block`. While the GPU is busy with other commands,
+    /// the probe of a new engine can wait too long and choose the host's step, which loses
+    /// no pass. Then this tries again.
+    fn losing(device: &Device, small: &Small, block: usize) -> Engine {
+        for _ in 0..5 {
+            let engine = engine(device, small, apart(Options { loses_at: Some(block), ..Options::default() }));
+            if engine.experts().mechanism() == Mechanism::Spin {
+                return engine;
+            }
+            println!("The GPU was busy: {:?}", engine.experts().reason());
+        }
+        panic!("five engines in a row do not wait in their kernels");
+    }
+
     /// A pass whose expert comes too late runs twice. The first run can already have
     /// written the state with the kept rows that waited, and wrong rows everywhere else.
     fn a_lost_pass_leaves_no_trace(bench: &mut Bench, small: &Small) {
@@ -411,7 +444,7 @@ mod device {
         for block in 0..BLOCKS {
             for patience in [0, ROWS] {
                 // The store of a new engine is empty, so its passes miss experts.
-                let mut losing = engine(&bench.device, small, apart(Options { loses_at: Some(block), ..Options::default() }));
+                let mut losing = losing(&bench.device, small, block);
                 bench.engine.form.patience = patience;
                 losing.form.patience = patience;
                 let name = format!("block {block}, patience {patience}");
