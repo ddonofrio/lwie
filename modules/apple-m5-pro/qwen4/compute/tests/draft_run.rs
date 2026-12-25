@@ -273,6 +273,8 @@ fn the_window_does_not_depend_on_how_its_rows_arrive() {
 fn the_odds_are_those_of_the_scores() {
     let _alone = MEMORY.write().unwrap_or_else(PoisonError::into_inner);
     let Some(setup) = setup() else { return };
+    // The device keeps a few MB of its own after the first load of a process.
+    drop(setup.load(Tuning::default()));
     let before = setup.device.allocated();
     let mut draft = setup.load(Tuning::default());
     let held = setup.device.allocated() - before;
@@ -280,10 +282,10 @@ fn the_odds_are_those_of_the_scores() {
     // Each of the five buffers may round up to a page.
     assert!((planned..planned + 5 * 16_384 + (1 << 20)).contains(&held), "{held} of {planned}");
 
-    // Ten for each layer, four for the rows that join, one of them for each
+    // Eleven for each layer, four for the rows that join, one of them for each
     // layer, and four at the end.
     let plan = draft.dispatches(&setup.captures, 1, Vocabulary::Narrow);
-    assert_eq!((plan.len(), plan.iter().map(Vec::len).sum::<usize>()), (14, 18));
+    assert_eq!((plan.len(), plan.iter().map(Vec::len).sum::<usize>()), (14, 19));
 
     let found = setup.guesses(&mut draft, ROWS, 5, Vocabulary::Middle);
     for level in 0..LEVELS {
