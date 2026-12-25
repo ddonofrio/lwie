@@ -11,7 +11,7 @@
 //   MATRIX, SIMDS, PARTS and AHEAD (0 or 1) are as in dense_product.metal
 //   SPREAD  1 gives a part every n-th run of its stream, 0 consecutive runs
 //   ROUNDED 1 the second kernel stores the mixed row in BF16. All other rows stay in f32
-//   NORMED  1 reads rows that a kernel has normed already, for a comparison
+//   NORMED  1 reads the rows that lwie_mix_norm has normed
 //   GIVEN   1 lwie_mix_scale has left the scales, and the first kernel applies them
 //   LATE    0 every group of the first kernel sums the squares of all the streams
 //             and applies the scales
@@ -140,6 +140,46 @@ kernel void lwie_mix_scale(device float *streams [[buffer(0)]],
 #pragma unroll
     for (uint i = 0; i < SIMDS; ++i) total += squares[i];
     scales_out[group] = scale_of(total);
+}
+
+// The normed streams, one group for each stream. With ADDS it adds as above.
+kernel void lwie_mix_norm(device float *streams [[buffer(0)]],
+                          device const float *branch [[buffer(1)]],
+                          device const float *weights [[buffer(2)]],
+                          device const float *norm [[buffer(3)]],
+                          device float *normed [[buffer(4)]],
+                          uint group [[threadgroup_position_in_grid]],
+                          uint simd [[simdgroup_index_in_threadgroup]],
+                          uint lane [[thread_index_in_simdgroup]]) {
+    constexpr uint OWN = WIDTH / 4 / THREADS;
+    threadgroup float squares[SIMDS];
+    const uint thread_index = simd * 32 + lane;
+    device float4 *from = (device float4 *)(streams + group * WIDTH);
+    float4 values[OWN];
+    float sum = 0.0f;
+#pragma unroll
+    for (uint i = 0; i < OWN; ++i) {
+        const uint at = thread_index + i * THREADS;
+        values[i] = from[at];
+#if ADDS
+        values[i] += ((device const float4 *)(branch + group / STREAMS * WIDTH))[at] * weights[group];
+        from[at] = values[i];
+#endif
+        sum += dot(values[i], values[i]);
+    }
+    sum = simd_sum(sum);
+    if (lane == 0) squares[simd] = sum;
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    float total = 0.0f;
+#pragma unroll
+    for (uint i = 0; i < SIMDS; ++i) total += squares[i];
+    const float scale = scale_of(total);
+    device const float4 *trained = (device const float4 *)(norm + group % STREAMS * WIDTH);
+#pragma unroll
+    for (uint i = 0; i < OWN; ++i) {
+        const uint at = thread_index + i * THREADS;
+        ((device float4 *)(normed + group * WIDTH))[at] = values[i] * scale * trained[at];
+    }
 }
 #endif
 
