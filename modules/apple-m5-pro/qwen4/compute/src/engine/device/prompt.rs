@@ -336,7 +336,13 @@ impl Reader {
             tail: rows.pipeline("lwie_prompt_tail", 32)?,
             recurrent: PromptState::new(device, StateForm::of(forms))?,
             experts: PromptExperts::new(device, options.expert_form(), forms.has(Forms::SORT))?,
-            attention: Attention::new(device, options.width, options.forms.together())?,
+            attention: {
+                let attention = Attention::new(device, options.width)?;
+                match forms.listed() {
+                    Some(rows) => attention.with_tiles(device, rows)?,
+                    None => attention,
+                }
+            },
         };
         Ok(Self { width: options.width, forms, mixes: [options.mixes, options.at(0).mixes], kernels })
     }
@@ -786,7 +792,7 @@ impl Engine {
         let rows = spans.iter().map(|span| span.rows.len()).max().unwrap_or(0).next_multiple_of(64);
         let slots = self.store.slots();
         let window = self.window_bytes(options, end);
-        self.kernels.choice.set_scoring(if options.forms.has(Forms::NEAR_BLOCKS) { Scoring::Near } else { Scoring::Exact });
+        self.kernels.choice.set_scoring(Some(if options.forms.has(Forms::NEAR_BLOCKS) { Scoring::Near } else { Scoring::Exact }));
         let borrowed = match options.borrow {
             // SAFETY: no command of this engine is running.
             true => unsafe { self.borrow(self.needed(options, rows, count, tokens.len(), end)) },
@@ -799,7 +805,7 @@ impl Engine {
             self.read_groups(session, tokens, options, copies, &spans, rows, count, see)
         });
         let ended = start.elapsed();
-        self.kernels.choice.set_scoring(Scoring::Exact);
+        self.kernels.choice.set_scoring(None);
         // The caller has the window until the next pass, whose `make_room` takes
         // these slots back. A store without a plan does not wait for that.
         let lent = match (&read, &self.room) {
@@ -2060,7 +2066,6 @@ mod tests {
     /// their rotations go around the ring.
     #[test]
     fn the_rows_of_a_chunk_attend_as_those_of_steps_do() {
-        const FIRST: usize = 2030;
         const ROWS: usize = 64;
         let device = Device::open().unwrap();
         if device.name() != HARDWARE {
@@ -2069,73 +2074,100 @@ mod tests {
         }
         let options = Options { width: ROWS, rooms: 2, ..Options::default() };
         let norm = device.buffer_of(&noise(3, 256).iter().map(|value| 1.0 + value / 4.0).collect::<Vec<_>>()).unwrap().whole();
-        let mut plain = Cache::new(&device).unwrap();
-        let expected = steps(&device, &mut plain, &norm, 0..FIRST + ROWS).split_off(FIRST * OUTPUT_WIDTH);
+        // The first chunk has rows on both sides of the choice, with nearly all blocks in
+        // their lists. The rows of the second leave out half of the blocks, and
+        // neighbors choose different ones.
+        for first in [2030, 3935] {
+            let mut plain = Cache::new(&device).unwrap();
+            let expected = steps(&device, &mut plain, &norm, 0..first + ROWS).split_off(first * OUTPUT_WIDTH);
 
-        // Near scores or not, and the rows that share a list. The first arm gives the
-        // lists that all the others have to choose too.
-        let mut listed: Option<Vec<Vec<u16>>> = None;
-        for (scoring, together) in [
-            (Scoring::Exact, 0), (Scoring::Near, 0), (Scoring::Exact, 1), (Scoring::Exact, 2), (Scoring::Exact, 4), (Scoring::Near, 4),
-        ] {
-            let mut cache = Cache::new(&device).unwrap();
-            steps(&device, &mut cache, &norm, 0..FIRST);
-            let extents = cache.reserve(&device, (FIRST + ROWS) as u64).unwrap();
-            let addresses: Vec<_> = extents.iter().map(|extent| extent.address().unwrap()).collect();
-            let addresses = device.buffer_of(&addresses).unwrap().whole();
-            let work = Work::new(&device, &options, ROWS, 1).unwrap();
-            let (scratch, rotations) = (&work.scratch, &work.host[0][0].rotations);
-            let kernels = Attention::new(&device, ROWS, together).unwrap();
-            let mut choice = BlockChoice::new(&device).unwrap().always(scoring);
-            choice.prepare(&device, Seen::Prompt { first: (FIRST + ROWS - 1) as u32, rows: 1, rotations }).unwrap();
-            // SAFETY: no command uses the work yet.
-            unsafe {
-                for position in FIRST - 3..FIRST + ROWS {
-                    rotations.write(position % kernels.ring() * ROTATION, &attention::rotation(position as u32));
+            // The first arm gives the lists that all the others have to choose too.
+            let mut listed: Option<Vec<Vec<u16>>> = None;
+            // Tiles of rows have their lists and the macros of their kernels. With little room
+            // for their weights to grow the rows take new references often.
+            type Tiles = Option<(usize, &'static [(&'static str, i64)])>;
+            let arms: [(Scoring, Tiles); 7] = [
+                (Scoring::Exact, None), (Scoring::Near, None),
+                (Scoring::Exact, Some((1, &[]))), (Scoring::Exact, Some((1, &[("ROOM", 1), ("LOADS", 1)]))),
+                (Scoring::Near, Some((2, &[]))), (Scoring::Exact, Some((2, &[("ROOM", 1), ("SIDES_APART", 0)]))),
+                (Scoring::Near, Some((4, &[]))),
+            ];
+            for (scoring, tiles) in arms {
+                let together = tiles.map_or(1, |(rows, ..)| rows);
+                let mut cache = Cache::new(&device).unwrap();
+                steps(&device, &mut cache, &norm, 0..first);
+                let extents = cache.reserve(&device, (first + ROWS) as u64).unwrap();
+                let addresses: Vec<_> = extents.iter().map(|extent| extent.address().unwrap()).collect();
+                let addresses = device.buffer_of(&addresses).unwrap().whole();
+                let work = Work::new(&device, &options, ROWS, 1).unwrap();
+                let (scratch, rotations) = (&work.scratch, &work.host[0][0].rotations);
+                let mut kernels = Attention::new(&device, ROWS).unwrap();
+                if let Some((rows, macros)) = tiles {
+                    kernels = kernels.with_tiles_of(&device, rows, macros).unwrap();
                 }
-                let views = [&scratch.queries, &scratch.keys, &scratch.values, &scratch.index_keys, &scratch.index_queries];
-                views.into_iter().zip(products(FIRST..FIRST + ROWS)).for_each(|(view, values)| view.write(0, &values));
-            }
-            let mut command = device.command().unwrap();
-            let norms = [(); 3].map(|()| norm.clone());
-            let chunk = prompt_attention::Chunk {
-                cache: &cache, choice: &choice, extents: &extents, addresses: &addresses, rotations, memory: scratch.attention(), block: BLOCK,
-                position: FIRST, rows: ROWS, norms: &norms, index_query_norm: &norm,
-            };
-            kernels.encode(&mut command, &chunk, true, &|_, _| Ok(())).unwrap();
-            command.commit().wait().unwrap();
-            // SAFETY: every command has ended.
-            let (found, [expected_cache, found_cache]) = unsafe {
-                let found = scratch.attended.read::<u16>(0, ROWS * OUTPUT_WIDTH);
-                (found, [&plain, &cache].map(|cache| cache.read(BLOCK, FIRST + ROWS).unwrap()))
-            };
-            assert!(expected_cache.keys == found_cache.keys && expected_cache.values == found_cache.values);
-            assert!(expected_cache.block_keys == found_cache.block_keys);
-
-            let all = ATTENDED as usize - FIRST;
-            let lists: Vec<Vec<u16>> = (all..ROWS).map(|row| {
-                let seen = FIRST + row + 1;
-                let count = BUDGET + usize::from(!seen.is_multiple_of(4));
-                // SAFETY: as above.
+                let mut choice = BlockChoice::new(&device).unwrap().always(scoring);
+                choice.prepare(&device, Seen::Prompt { first: (first + ROWS - 1) as u32, rows: 1, rotations }).unwrap();
+                // SAFETY: no command uses the work yet.
                 unsafe {
-                    if together == 0 {
-                        return choice.lists().read((row - all) * LIST, count);
+                    for position in first - 3..first + ROWS {
+                        rotations.write(position % kernels.ring() * ROTATION, &attention::rotation(position as u32));
                     }
-                    let joined: Vec<u32> = scratch.scores.read((row - all) / together * together * LIST, together * LIST);
-                    let own = |place: &&u32| **place >> ((row - all) % together) & 1 == 1;
-                    joined[1..][..joined[0] as usize].iter().filter(own).map(|place| (place >> 4) as u16).collect()
+                    let views = [&scratch.queries, &scratch.keys, &scratch.values, &scratch.index_keys, &scratch.index_queries];
+                    views.into_iter().zip(products(first..first + ROWS)).for_each(|(view, values)| view.write(0, &values));
                 }
-            }).collect();
-            assert!(*listed.get_or_insert_with(|| lists.clone()) == lists, "{scoring:?}, {together} rows with a list");
+                let mut command = device.command().unwrap();
+                let norms = [(); 3].map(|()| norm.clone());
+                let chunk = prompt_attention::Chunk {
+                    cache: &cache, choice: &choice, extents: &extents, addresses: &addresses, rotations, memory: scratch.attention(), block: BLOCK,
+                    position: first, rows: ROWS, norms: &norms, index_query_norm: &norm,
+                };
+                kernels.encode(&mut command, &chunk, true, &|_, _| Ok(())).unwrap();
+                command.commit().wait().unwrap();
+                // SAFETY: every command has ended.
+                let (found, [expected_cache, found_cache]) = unsafe {
+                    let found = scratch.attended.read::<u16>(0, ROWS * OUTPUT_WIDTH);
+                    (found, [&plain, &cache].map(|cache| cache.read(BLOCK, first + ROWS).unwrap()))
+                };
+                assert!(expected_cache.keys == found_cache.keys && expected_cache.values == found_cache.values);
+                assert!(expected_cache.block_keys == found_cache.block_keys);
 
-            let found: Vec<_> = found.into_iter().map(|bits| f32::from_bits(u32::from(bits) << 16)).collect();
-            let mut report = Report::default();
-            for (name, rows) in [("every token", 0..all), ("chosen blocks", all..ROWS)] {
-                let part = rows.start * OUTPUT_WIDTH..rows.end * OUTPUT_WIDTH;
-                report.compare_rounded(name, 1e-2, &expected[part.clone()], &found[part]);
+                let all = (ATTENDED as usize).saturating_sub(first);
+                // The row before the first whole set reads a list apart, which the later ones replace.
+                let sets = (first + all).next_multiple_of(together) - first;
+                let lists: Vec<Vec<u16>> = (all..ROWS).map(|row| {
+                    let seen = first + row + 1;
+                    let count = BUDGET + usize::from(!seen.is_multiple_of(4));
+                    // SAFETY: as above.
+                    unsafe {
+                        if tiles.is_none() {
+                            return choice.lists().read((row - all) * LIST, count);
+                        }
+                        if together == 1 || row < sets {
+                            return scratch.entry_weights.read(row * LIST, count);
+                        }
+                        let joined: Vec<u32> = scratch.scores.read((row - sets) / together * together * LIST, together * LIST);
+                        let own = |place: &&u32| **place >> ((row - sets) % together) & 1 == 1;
+                        let blocks: Vec<_> = joined[1..][..joined[0] as usize].iter().filter(own).map(|place| (place >> 4) as u16).collect();
+                        blocks
+                    }
+                }).collect();
+                // The kernels apart take many rows in batches, whose lists replace each other.
+                if tiles.is_some() || all > 0 {
+                    assert!(*listed.get_or_insert_with(|| lists.clone()) == lists, "{scoring:?}, tiles {tiles:?}");
+                }
+
+                let found: Vec<_> = found.into_iter().map(|bits| f32::from_bits(u32::from(bits) << 16)).collect();
+                let mut report = Report::default();
+                for (name, rows) in [("every token", 0..all), ("chosen blocks", all..ROWS)] {
+                    if rows.is_empty() {
+                        continue;
+                    }
+                    let part = rows.start * OUTPUT_WIDTH..rows.end * OUTPUT_WIDTH;
+                    report.compare_rounded(name, 1e-2, &expected[part.clone()], &found[part]);
+                }
+                println!("From {first}, {scoring:?}, tiles {tiles:?}\n{report}");
+                assert!(report.passed(), "{report}");
             }
-            println!("{scoring:?}, {together} rows with a list\n{report}");
-            assert!(report.passed(), "{report}");
         }
     }
 }

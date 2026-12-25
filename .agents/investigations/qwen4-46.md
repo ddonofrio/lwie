@@ -36,4 +36,4 @@
 
 ## Next step
 
-Run the device tests, the check of seeds and the two series on the Mac mini.
+Run the device tests, the bits of a resumed prompt on the real model past 2,051 tokens (`plain_step … resume`), the check of seeds and the two series on the Mac mini.
