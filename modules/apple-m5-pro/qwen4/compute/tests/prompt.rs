@@ -291,9 +291,11 @@ fn every_form_of_the_kernels_gives_the_same_rows() {
         assert!(bits(&rows(forms)) == bits(&first), "{forms:?}");
     }
     let mut report = Report::default();
-    for form in [Forms::EXPERTS, Forms::ROUTER, Forms::STATE_BLOCKS] {
+    for form in [Forms::EXPERTS, Forms::ROUTER, Forms::STATE_BLOCKS, Forms::STATE_ROUNDED] {
         let found = rows(form | Forms::SORT);
-        report.compare_rounded(format!("{form:?}"), LIMIT, &marked(&first, &clear), &marked(&found, &clear));
+        // Its rounding alone, put into the reference, moves these rows by 2.2e-2.
+        let limit = if form == Forms::STATE_ROUNDED { 2.0 * LIMIT } else { LIMIT };
+        report.compare_rounded(format!("{form:?}"), limit, &marked(&first, &clear), &marked(&found, &clear));
     }
     println!("{report}");
     assert!(report.passed(), "{report}");
