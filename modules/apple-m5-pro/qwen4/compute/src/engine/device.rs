@@ -142,7 +142,8 @@ pub struct Form {
     pub plain: Plain,
     pub rounded: Rounded,
     /// Starts the route of the experts beside the mix that writes its rows, in passes of
-    /// 3 or 4 rows. Other sizes gain nothing.
+    /// 3 or 4 rows. Other sizes gain nothing. Off, because the route then reads rows of a
+    /// dispatch that still runs, and only the small model has shown equal bits.
     pub early_route: bool,
     /// Runs each part in a command of its own, to time it. A step then takes longer.
     pub apart: bool,
@@ -154,7 +155,7 @@ impl Default for Form {
     fn default() -> Self {
         Self {
             early: true, blocks: 0, patience: recurrent::PATIENCE, host_step: false, plain: Plain::Mixers,
-            rounded: Rounded::FASTEST, early_route: true, apart: false,
+            rounded: Rounded::FASTEST, early_route: false, apart: false,
         }
     }
 }

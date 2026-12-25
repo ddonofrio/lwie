@@ -1,6 +1,6 @@
 # QWEN4-50 · How much time do the ends of heavy dispatches lose, and can the next dispatch start inside them?
 
-**Status.** Confirmed · **Stage.** Integration · **Scope.** Qwen4-35B-A3B UD-IQ4_XS on Apple M5 Pro, passes of 1 to 8 rows · **Opened.** 2026-12-24
+**Status.** Open · **Stage.** Integration · **Scope.** Qwen4-35B-A3B UD-IQ4_XS on Apple M5 Pro, passes of 1 to 8 rows · **Opened.** 2026-12-24
 
 ## Reason
 
@@ -51,8 +51,9 @@
 - 2026-12-25 · The device tests found three errors that the emulation had not: `early_inputs` changes bits, one cut of the early mix needs 33,028 bytes of threadgroup memory against 32,768, and so the claim that every form but the early mix keeps the bits was wrong.
 - 2026-12-25 · `early_route` again on four texts, 160 passes each: 0.10, 0.08, 0.05 and 0.07 ms at 4 rows, and nothing at 1, 2 and 8. The signs agree on every text. It is not five times the largest difference of the repeated arm, 0.02, on each of them, so more passes decided, as the rule says.
 - 2026-12-25 · All forms but `early_route` left the code. It is written again for 3 and 4 rows only, on the router of 64 threadgroups. There it is not timed.
-- 2026-12-25 · On the tree with the later pieces the router saves 0.00 to 0.04 ms at 3 and 4 rows beside the default, and 0.03 to 0.09 beside expert outputs in f32. Three texts, 150 to 159 passes each. The gain is smaller than before and close to the noise, but it has the same sign in all twelve comparisons, and nothing else gets slower. It is on at 3 and 4 rows.
+- 2026-12-25 · On the tree with the later pieces the router saves 0.00 to 0.04 ms at 3 and 4 rows beside the default, and 0.03 to 0.09 beside expert outputs in f32. Three texts, 150 to 159 passes each. The gain is smaller than before and close to the noise, but it has the same sign in all twelve comparisons, and nothing else gets slower.
+- 2026-12-25 · The review of [PR 168](https://github.com/ddonofrio/lwie/pull/168) asks for more before it goes on, because a fault of the coherent rows would be silent: the gain on top of the short mixes, the lost passes over 100,000 passes, also beside another program, and equal bits on the real model over that run. Off until then.
 
 ## Next step
 
-None for the forms of this entry. The hypothesis holds for the router alone, and is rejected for every other wait. Reopen for those only with a way to read rows of a running dispatch without coherent memory.
+One run on the M5 Pro with the three figures of the review. If the gain is gone, the router leaves the code too. For every other wait the hypothesis is rejected. Reopen for those only with a way to read rows of a running dispatch without coherent memory.

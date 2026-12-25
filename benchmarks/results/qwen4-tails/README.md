@@ -60,7 +60,7 @@ The form that stays, for 3 and 4 rows only, on a tree with the router of 64 thre
 | Expert outputs in f32 | -0.09, -0.07, -0.07 | -0.07, -0.11, -0.12 |
 | The same with the early router | -0.04, 0.01, -0.04 | -0.04, -0.05, -0.04 |
 
-The gain is 0.00 to 0.04 ms beside the default and 0.03 to 0.09 beside the form in f32. That is less than on the older engine and close to the noise. But all twelve signs agree, and no pass ran again. So it is on at 3 and 4 rows.
+The gain is 0.00 to 0.04 ms beside the default and 0.03 to 0.09 beside the form in f32. That is less than on the older engine and close to the noise. But all twelve signs agree, and no pass ran again. It stays off until a long run on the real model has compared its bits ([the guide](../../../modules/apple-m5-pro/qwen4/tails.md#the-early-route) lists what decides).
 
 ## The forms at one row
 
