@@ -1,0 +1,163 @@
+{
+  "commit": "c66ced3",
+  "against": {
+    "splash run-4": {
+      "overall": {
+        "positions": 4096,
+        "same_top": 0.958251953125,
+        "overlap": 0.9620716584943436,
+        "kl_mean": 0.023042188292327515,
+        "kl_median": 0.0009517981795184716,
+        "kl_max": 3.9582318760142856,
+        "reference_top_is_next": 0.9560546875
+      },
+      "kinds": {
+        "code": {
+          "positions": 2048,
+          "same_top": 0.9775390625,
+          "overlap": 0.979963403336443,
+          "kl_mean": 0.007206386472241797,
+          "kl_median": 7.538324872034471e-05,
+          "kl_max": 0.4788742931979823,
+          "reference_top_is_next": 0.9765625
+        },
+        "prose": {
+          "positions": 2048,
+          "same_top": 0.93896484375,
+          "overlap": 0.9441799136522443,
+          "kl_mean": 0.03887799011241323,
+          "kl_median": 0.003786083559730265,
+          "kl_max": 3.9582318760142856,
+          "reference_top_is_next": 0.935546875
+        }
+      },
+      "texts": {
+        "g-code": {
+          "positions": 1024,
+          "same_top": 0.9765625,
+          "overlap": 0.9774286880147756,
+          "kl_mean": 0.007568376214681895,
+          "kl_median": 0.0004089357441123284,
+          "kl_max": 0.4788742931979823,
+          "reference_top_is_next": 0.9775390625,
+          "first_different_top": 95
+        },
+        "g-code-new": {
+          "positions": 1024,
+          "same_top": 0.978515625,
+          "overlap": 0.9824981186581105,
+          "kl_mean": 0.0068443967298017,
+          "kl_median": 8.994605497965385e-06,
+          "kl_max": 0.37761654467684674,
+          "reference_top_is_next": 0.9755859375,
+          "first_different_top": 82
+        },
+        "g-prose": {
+          "positions": 1024,
+          "same_top": 0.9365234375,
+          "overlap": 0.9430231623417716,
+          "kl_mean": 0.03449904243421653,
+          "kl_median": 0.004248938010248833,
+          "kl_max": 2.397147883306772,
+          "reference_top_is_next": 0.939453125,
+          "first_different_top": 82
+        },
+        "g-prose-new": {
+          "positions": 1024,
+          "same_top": 0.94140625,
+          "overlap": 0.945336664962717,
+          "kl_mean": 0.04325693779060994,
+          "kl_median": 0.003198599329193934,
+          "kl_max": 3.9582318760142856,
+          "reference_top_is_next": 0.931640625,
+          "first_different_top": 66
+        }
+      },
+      "enough_positions": true,
+      "marks": {
+        "same_top": 0.945068359375,
+        "overlap": 0.9507125435023305
+      },
+      "passes": true
+    },
+    "scalar reference, int8": {
+      "overall": {
+        "positions": 4096,
+        "same_top": 0.968505859375,
+        "overlap": 0.9683844950732343,
+        "kl_mean": 0.01620567604757791,
+        "kl_median": 0.0005535696527209965,
+        "kl_max": 1.764931533440416,
+        "reference_top_is_next": 0.964599609375
+      },
+      "kinds": {
+        "code": {
+          "positions": 2048,
+          "same_top": 0.984375,
+          "overlap": 0.985305276082507,
+          "kl_mean": 0.004276474234142505,
+          "kl_median": 4.705222563307527e-05,
+          "kl_max": 0.3543328761086869,
+          "reference_top_is_next": 0.9833984375
+        },
+        "prose": {
+          "positions": 2048,
+          "same_top": 0.95263671875,
+          "overlap": 0.9514637140639617,
+          "kl_mean": 0.028134877861013315,
+          "kl_median": 0.002727086330158771,
+          "kl_max": 1.764931533440416,
+          "reference_top_is_next": 0.94580078125
+        }
+      },
+      "texts": {
+        "g-code": {
+          "positions": 1024,
+          "same_top": 0.9775390625,
+          "overlap": 0.9828829561167133,
+          "kl_mean": 0.004625436147240652,
+          "kl_median": 0.00024267887245280875,
+          "kl_max": 0.3543328761086869,
+          "reference_top_is_next": 0.9794921875,
+          "first_different_top": 95
+        },
+        "g-code-new": {
+          "positions": 1024,
+          "same_top": 0.9912109375,
+          "overlap": 0.9877275960483006,
+          "kl_mean": 0.003927512321044357,
+          "kl_median": 6.62682729464043e-06,
+          "kl_max": 0.28578573814313324,
+          "reference_top_is_next": 0.9873046875,
+          "first_different_top": 132
+        },
+        "g-prose": {
+          "positions": 1024,
+          "same_top": 0.958984375,
+          "overlap": 0.9514148746694884,
+          "kl_mean": 0.02445243411817885,
+          "kl_median": 0.003346363121330078,
+          "kl_max": 0.9831799134444208,
+          "reference_top_is_next": 0.9501953125,
+          "first_different_top": 82
+        },
+        "g-prose-new": {
+          "positions": 1024,
+          "same_top": 0.9462890625,
+          "overlap": 0.951512553458435,
+          "kl_mean": 0.03181732160384778,
+          "kl_median": 0.002302530037905897,
+          "kl_max": 1.764931533440416,
+          "reference_top_is_next": 0.94140625,
+          "first_different_top": 91
+        }
+      },
+      "enough_positions": true,
+      "marks": {
+        "same_top": 0.945068359375,
+        "overlap": 0.9507125435023305
+      },
+      "passes": true
+    }
+  }
+}
