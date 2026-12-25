@@ -162,6 +162,23 @@ Two kernels that do the same work, in turn over the in-projections, cost 0.16 ms
 
 So neither other code, nor another size of group, nor the change itself is what costs. Two copies are free, and four are not. That is how a cache of limited size behaves, and the likely one is that of the instructions. Eight copies add 6 µs to a dispatch of the first family at four rows and 0.9 µs to one of the second. A pass runs about ten kernels in each block, so there every kernel finds its code gone. A timing that repeats one kernel cannot see that, and it flatters kernels with much code. `cold` ranks them again, with other code before every product.
 
+**The bytes of code set the limit, not the number of kernels.** `examples/kernel_change` generates kernels of straight code (06cea51b, 8 rounds, 96 dispatches of 16 groups in a chain, GPU µs a dispatch above one kernel in turn with itself):
+
+| Statements | File of the code | Alone | 2 in turn | 3 | 4 | 6 | 8 | 16 | 24 |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 8 | 14.3 KB | 1.10 | 0.00 | 0.01 | 0.01 | 0.02 | 0.02 | 0.04 | 0.05 |
+| 64 | 20.5 KB | 1.83 | 0.01 | 0.03 | 0.11 | 0.39 | 0.43 | 0.49 | 0.53 |
+| 256 | 42.6 KB | 3.39 | 1.49 | 1.57 | 1.61 | 1.65 | 1.71 | 1.95 | 2.19 |
+| 1,024 | 136.9 KB | 15.63 | 0.19 | 0.26 | 0.39 | 0.62 | 0.87 | 1.82 | 2.81 |
+| 2,048 | 261.9 KB | 29.94 | 0.30 | 0.56 | 0.79 | 1.30 | 1.80 | 3.78 | 5.77 |
+| 4,096 | 515.6 KB | 58.51 | 0.52 | 0.97 | 1.54 | 2.51 | 3.53 | 7.71 | 38.90 |
+
+- Kernels of 64 statements start to pay between 4 and 6 in turn, and those of 256 at 2. That is 256 to 384 statements in both cases.
+- A kernel above that size pays also when it repeats itself: a statement takes 9 ns in the kernel of 256 alone, 15 in eight of them, and 14 in the kernel of 1,024 alone.
+- Kernels with other constants in their code cost the same as copies. With 512 groups the extra is smaller, 1.18 µs for 24 kernels of 256, and with one group it is as with 16.
+- 24 kernels of 4,096 statements jump again, so there is probably a second and larger cache behind the first. With 512 groups they are 3 to 5% faster than one, and nothing explains that.
+- The file holds more than machine code, so these sizes compare kernels and do not give the size of the cache.
+
 ### What is left to Splash
 
 About 0.87 ms at four rows, in a chain. The parts that are known:
@@ -217,7 +234,22 @@ One idea is not built: another order of the header of Q5_K in the arranged matri
 - 2026-12-24 · Added the arms `late` and `late-held`, which decode nothing. They ran in the emulation only.
 - 2026-12-25 · The turn on the Mac mini. BF16 rows win from four rows on in whole passes. Added the decoding without a conversion, new tables of choices, and BF16 rows as the engine's default from three rows on.
 
+**The kernels ranked with other code before each product** (`dense_time cold`, 14adce03, 7.4 minutes, all 11 families). The winners then ran in the order of a pass without that other code. 12 rounds, GPU ms:
+
+| Rows | Projections: f32 | BF16 as before | BF16, cold winners | Read | With the mixes' matrices: BF16 as before | Cold winners |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 6.420 | 6.433 | 6.423 | 5.862 | 8.421 | 8.382 |
+| 2 | 7.253 | 7.448 | 7.351 | 5.873 | 9.464 | 9.402 |
+| 4 | 8.677 | 7.614 | 7.581 | 5.876 | 9.785 | 9.707 |
+| 8 | 8.850 | 7.672 | 7.618 | 5.870 | 9.970 | 9.875 |
+| 16 | 10.031 | 8.256 | 8.243 | 5.866 | 10.576 | 10.583 |
+
+- At 4 and 8 rows the winners take 0.03 to 0.05 ms off the projections and 0.08 to 0.10 with the mixes' matrices. They are the choices of `over_bf16` for these sizes now. The arms were paired with the f32 kernels only, so this is a difference of medians. At 16 rows nothing is gained, and at 1 and 2 rows f32 stays, whose winners gain nothing either (0.00 and +0.04 ms).
+- **Cold screens overstate.** Q6_K 256 to 8,192 at four rows takes 3.45 ms with `Subnormal` in 4 by 4 and 3.23 with `LateHeld` in 4 by 1. When eight copies take turns the two are 0.03 ms apart, and with the code loaded the winner is slower, 0.81 against 0.73. The other code takes more from a kernel than a pass does.
+- **Loading the next kernel early does not pay.** `warmed` ran the next kernel on a few numbers beside the product before it. Against eight copies alone, at four rows over BF16, it saves up to 0.08 ms for some families and costs up to 0.14 for others.
+- **What the code costs in a pass, by the copies:** eight copies add 0.29 ms to all projections at four rows over BF16. The products stand 1.7 ms above their read there, so most of that has another cause.
+
 ## Next step
 
-1. `dense_time cold`: rank the kernels with their code not loaded, and run the winners in the order of a pass. It also tries to load the code of the next kernel beside the product before it (`warmed`).
+1. Libraries compiled for size, over a whole pass (issue 160).
 2. Q8_0 8,192 to 260 with its inputs split over several threadgroups.
