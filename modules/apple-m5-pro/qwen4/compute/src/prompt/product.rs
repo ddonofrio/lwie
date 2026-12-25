@@ -74,11 +74,14 @@ impl Staged {
 
 impl Default for Form {
     fn default() -> Self {
-        Self::Sets(4)
+        Self::BEST
     }
 }
 
 impl Form {
+    /// The one that won on whole prompts.
+    pub const BEST: Self = Self::Staged(Staged { decode: Decode::Subnormal, ..Staged::new(48) });
+
     /// Why no kernel has this form, if none has.
     pub fn problem(&self) -> Option<&'static str> {
         match *self {

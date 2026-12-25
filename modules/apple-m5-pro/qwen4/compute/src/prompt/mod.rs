@@ -8,6 +8,9 @@
 //! The experts of a block that are absent run from the memory that the SSD filled,
 //! in the order of the file. They take no slot, but for those that `Options::prime` keeps.
 
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+pub mod experts;
+mod form;
 mod forms;
 mod plan;
 pub mod product;
@@ -15,8 +18,9 @@ pub mod state;
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 pub mod attention;
 
+pub use form::{Cut, ExpertForm};
 pub use forms::Forms;
-pub use plan::{chunks, places, Part, ATTENTION_BATCH, NOT_NOW, ROOM, TILE_SETS};
+pub use plan::{chunks, places, Part, ATTENTION_BATCH, NOT_NOW, ROOM};
 
 /// The kernels, in the order in which `engine` compiles them.
 pub const ROWS_SOURCE: &str = include_str!("rows.metal");
@@ -31,6 +35,7 @@ pub const RECURRENT_SOURCE: &str = include_str!("recurrent.metal");
 pub const RECURRENT_SUMS_SOURCE: &str = include_str!("recurrent_sums.metal");
 pub const RECURRENT_BLOCKS_SOURCE: &str = include_str!("recurrent_blocks.metal");
 pub const EXPERTS_SOURCE: &str = include_str!("experts.metal");
+pub const EXPERT_TILES_SOURCE: &str = include_str!("expert_tiles.metal");
 pub const ATTENTION_SOURCE: &str = include_str!("attention.metal");
 /// Goes after `ATTENTION_SOURCE`.
 pub const SHARED_SOURCE: &str = include_str!("shared.metal");
@@ -44,6 +49,8 @@ pub struct Options {
     pub group: usize,
     /// How the products with the dense matrices divide their work.
     pub products: product::Form,
+    /// How the products of the routed experts run.
+    pub experts: ExpertForm,
     /// Rooms of 32 experts on their way from the SSD.
     pub rooms: usize,
     /// Groups of fewer rows wait for their routes and read only the experts that
@@ -72,11 +79,23 @@ pub struct Options {
 
 impl Default for Options {
     fn default() -> Self {
-        Self { width: 2048, group: 4, products: product::Form::Sets(4), rooms: 3, ahead_from: 512, borrow: true, window: 2048, prime: 0, hand_over: true, apart: false, forms: Forms::BEST, checks: false, mixes: Mixes::DEFAULT }
+        Self { width: 2048, group: 4, products: product::Form::BEST, experts: ExpertForm::COPIED, rooms: 3, ahead_from: 512, borrow: true, window: 2048, prime: 0, hand_over: true, apart: false, forms: Forms::BEST, checks: false, mixes: Mixes::DEFAULT }
     }
 }
 
 impl Options {
+    /// The form of the routed experts: `experts`, or in place of the first one the newer
+    /// one of `Forms::EXPERTS`.
+    pub fn expert_form(&self) -> ExpertForm {
+        if self.experts == ExpertForm::COPIED && self.forms.has(Forms::EXPERTS) { ExpertForm::BEST } else { self.experts }
+    }
+
+    /// Whether the experts run over the rows of a whole group. Larger groups run them
+    /// for each chunk.
+    pub fn grouped(&self) -> bool {
+        self.forms.has(Forms::GROUPED) && self.width * self.group <= MOST_WIDTH
+    }
+
     /// Why the options cannot run, if they cannot.
     pub fn problem(&self) -> Option<&'static str> {
         if self.width == 0 || !self.width.is_multiple_of(64) || self.width > MOST_WIDTH {
@@ -99,7 +118,7 @@ impl Options {
                 return Some(problem);
             }
         }
-        self.products.problem()
+        self.products.problem().or_else(|| self.experts.problem())
     }
 }
 
@@ -125,14 +144,16 @@ pub struct Mixes {
     pub slice: usize,
 }
 
+const STAGED_DOWN: product::Staged = product::Staged { step: 64, decode: crate::dense_product::Decode::Subnormal, ..product::Staged::new(48) };
+
 impl Mixes {
     pub const DEFAULT: Self =
-        Self { down: Tile { sets: 4, simds: 1 }, staged: None, up: Tile { sets: 2, simds: 1 }, hold: true, slice: 256 };
+        Self { down: Tile { sets: 4, simds: 1 }, staged: Some(STAGED_DOWN), up: Tile { sets: 2, simds: 1 }, hold: true, slice: 1024 };
 
     fn tiles(&self) -> [Tile; 2] {
         [self.down, self.up]
     }
 }
 
-/// Routes of a chunk are numbered in 16 bits.
+/// Routes of the rows whose experts run at once are numbered in 16 bits.
 const MOST_WIDTH: usize = 8192;

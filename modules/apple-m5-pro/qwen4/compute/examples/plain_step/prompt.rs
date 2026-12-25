@@ -33,6 +33,9 @@ fn arms() -> Vec<(String, Options)> {
         ("width-4096", Options { width: 4096, group: 2, ..best }),
         ("group-1", Options { group: 1, ..best }),
         ("group-2", Options { group: 2, ..best }),
+        // Before the forms of issues 169 to 175 were the default.
+        ("first", Options { products: Form::Sets(4), forms: Forms::NONE, ..best }),
+        ("sets-4", Options { products: Form::Sets(4), ..best }),
         ("sets-2", Options { products: Form::Sets(2), ..best }),
         ("sets-8", Options { products: Form::Sets(8), ..best }),
         ("rooms-2", Options { rooms: 2, ..best }),
@@ -64,39 +67,46 @@ fn arms() -> Vec<(String, Options)> {
         .chain(forms.flat_map(|products| {
             [("", false), ("stages-", true)].map(|(stages, apart)| (stages.to_owned() + &products.name(), Options { products, apart, ..best }))
         }))
-        .chain(mixes().into_iter().flat_map(|(name, mixes)| {
-            let forms = best.forms | Forms::MIXES | Forms::MIX_ONCE | Forms::MIX_SLICES | Forms::MIX_ALONE;
+        .chain(mixes().into_iter().flat_map(|(name, more, mixes)| {
+            let forms = best.forms | Forms::MIXES | Forms::MIX_ONCE | more;
             [("", false), ("stages-", true)].map(|(stages, apart)| (stages.to_owned() + name, Options { mixes, apart, forms, ..best }))
         }))
         .collect()
 }
 
-/// The mixes with all their forms but `mixnormed`, each arm with one choice of another size.
-fn mixes() -> Vec<(&'static str, Mixes)> {
-    let all = Mixes::DEFAULT;
-    let (down, up) = (|sets, simds| Mixes { down: Tile { sets, simds }, ..all }, |sets, simds| Mixes { up: Tile { sets, simds }, ..all });
+/// `+mixes+mixonce` with other forms or sizes.
+fn mixes() -> Vec<(&'static str, Forms, Mixes)> {
+    let (usual, none) = (Mixes::DEFAULT, Forms::NONE);
+    let up = |sets, simds| Mixes { up: Tile { sets, simds }, ..usual };
+    let staged = |own: Staged| Mixes { staged: Some(own), ..usual };
+    let first = Staged { step: 64, decode: Decode::Subnormal, ..Staged::new(48) };
     vec![
-        ("mixes-all", all),
-        ("mixes-copied", Mixes { hold: false, ..all }),
-        ("mixes-slice-128", Mixes { slice: 128, ..all }),
-        ("mixes-slice-512", Mixes { slice: 512, ..all }),
-        ("mixes-down-2", down(2, 1)),
-        ("mixes-down-3", down(3, 1)),
-        ("mixes-down-wide", down(4, 3)),
-        ("mixes-staged", Mixes { staged: Some(Staged::new(48)), ..all }),
-        ("mixes-staged-step-64", Mixes { staged: Some(Staged { step: 64, ..Staged::new(48) }), ..all }),
-        ("mixes-staged-batch-32", Mixes { staged: Some(Staged { batch: 32, decode: Decode::Subnormal, ..Staged::new(48) }), ..all }),
-        ("mixes-staged-subnormal", Mixes { staged: Some(Staged { step: 64, decode: Decode::Subnormal, ..Staged::new(48) }), ..all }),
-        ("mixes-up-1", up(1, 1)),
-        ("mixes-up-4", up(4, 1)),
-        ("mixes-up-wide", up(2, 4)),
+        ("mixes-usual", none, usual),
+        ("mixes-alone", Forms::MIX_ALONE, usual),
+        ("mixes-normed", Forms::MIX_NORMED, usual),
+        ("mixes-registers", none, Mixes { staged: None, ..usual }),
+        ("mixes-down-1", none, staged(Staged { simds: 1, ..first })),
+        ("mixes-down-64", none, staged(Staged { height: 64, simds: 1, ..first })),
+        ("mixes-down-32", none, staged(Staged { batch: 32, step: 32, ..first })),
+        ("mixes-slice-512", Forms::MIX_SLICES, Mixes { slice: 512, ..usual }),
+        ("mixes-slice-1024", Forms::MIX_SLICES, usual),
+        ("mixes-copied", none, Mixes { hold: false, ..usual }),
+        ("mixes-up-1", none, up(1, 1)),
+        ("mixes-up-4", none, up(4, 1)),
+        ("mixes-up-wide", none, up(2, 4)),
     ]
 }
 
 /// An arm of `arms`, or `best`, `stages` or another one with forms: `+sort` is the
 /// best one with that form too, `stages-sort` is `stages` without it, `+all` has every
 /// form and `-all` none.
+/// `@pair-4` at the end runs the routed experts in that form (`ExpertForm`).
 pub fn arm(name: &str) -> Result<Options, String> {
+    if let Some((name, form)) = name.split_once('@') {
+        let options = arm(name)?;
+        // The switch would put its own form in the place of `copied`.
+        return Ok(Options { experts: form.parse()?, forms: options.forms - Forms::EXPERTS, ..options });
+    }
     let known = arms();
     // The longest name, because `sets-8` is an arm of its own.
     let base = known.iter().filter(|(known, _)| name.strip_prefix(known.as_str()).is_some_and(|rest| rest.is_empty() || rest.starts_with(['+', '-'])))
@@ -283,7 +293,7 @@ pub fn compare(engine: &mut Engine, texts: &[Vec<u32>], arguments: &[String]) ->
     let width = DRAFT_BLOCKS.len() * WIDTH as usize;
     let mut first: Option<(Vec<Vec<f32>>, Vec<f32>)> = None;
     println!("arm\tstate values with other bits\tmean distance of a block's state, 2^-24\tlargest\tlast row with other bits\tits distance, 2^-24");
-    for name in list(arguments, "--arms", "best,+state_sums,+state_pairs,+state_blocks,steps")? {
+    for name in list(arguments, "--arms", "best-state_sums,best,+state_pairs,+state_blocks,steps")? {
         let mut session = engine.session()?;
         let row: Vec<f32> = if name == STEPS {
             for &token in text {
