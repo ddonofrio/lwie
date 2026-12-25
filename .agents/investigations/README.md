@@ -25,6 +25,7 @@ Begin the file with its heading and one status line.
 
 Follow it with these sections.
 
+| [QWEN4-64](qwen4-64.md) | Can the choice of 512 blocks cost little more than reading its keys? | Open | Qwen4-35B-A3B on Apple M5 Pro, 2,052 to 131,072 tokens |
 | Section | What belongs here |
 | --- | --- |
 | Reason | The observation or request that raised the question, and who asked |
