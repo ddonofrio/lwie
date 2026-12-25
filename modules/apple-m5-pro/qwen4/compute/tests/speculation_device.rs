@@ -503,6 +503,9 @@ fn replies_follow_the_plain_steps() {
 #[test]
 fn a_reply_goes_on_from_the_prompt_pass() {
     const TOKENS: usize = 12;
+    // The rows are up to 9.1e-3 off in the emulation, and 2.7e-2 with the experts that
+    // plain steps take for the prompt.
+    const LIMIT: f64 = 1.5e-2;
     let device = Device::open().unwrap();
     if device.name() != HARDWARE {
         println!("{} has no matrix units, so no prompt pass", device.name());
@@ -524,9 +527,10 @@ fn a_reply_goes_on_from_the_prompt_pass() {
     for window in [2048, 7] {
         // Passes of several rows round the state in another way than plain steps, and the two
         // best tokens can be 2e-3 apart. After such a swap the guesses are wrong, so the
-        // reply runs again with its own text to guess from.
+        // reply runs a second time with its own text to guess from. That is also the check
+        // that guesses change no token.
         let mut known = expected.clone();
-        let counts = (0..3).find_map(|_| {
+        let counts = (0..2).find_map(|_| {
             let mut session = engine.session().unwrap();
             let mut guesser = Told { read: (PROMPT.len() - 1).saturating_sub(window), ..Told::new(&known) };
             let best = read_prompt(&device, &mut engine, &mut session, &mut guesser, &PROMPT, Some(&options(window)), &[]).unwrap();
@@ -558,7 +562,7 @@ fn a_reply_goes_on_from_the_prompt_pass() {
             let same = text == known;
             known = text;
             same.then_some(counts)
-        }).expect("a reply repeats its own text");
+        }).expect("right guesses give the reply its own text again");
         assert!(counts.tokens >= 3 * counts.cycles, "right guesses stay: {counts:?}");
     }
 }
