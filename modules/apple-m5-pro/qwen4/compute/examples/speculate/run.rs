@@ -38,7 +38,7 @@ struct Arm {
     /// Checks every row that a tree has.
     wide: bool,
     profiled: bool,
-    /// Leaves out the small reads that keep the SSD awake.
+    /// Leaves out the small reads of `--awake`.
     quiet: bool,
 }
 

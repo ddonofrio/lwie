@@ -5,7 +5,8 @@
 
 `log` writes a line of seconds since 1970 and watts, 20 times a second. The watts
 are the key PSTR of the system's sensor controller, which a normal user may read.
-They hold everything in the case, the SSD too.
+They hold everything in the case, the SSD too. The M5 Pro gives a new value only
+once a second, so a pair right after a pause reads too low: warm up first.
 
 `compare` reads the lines of JSON that `speculate` prints. It pairs the two arms
 within each file, prompt and visit, and gives the mean difference in percent with
