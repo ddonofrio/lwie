@@ -34,4 +34,4 @@
 
 ## Results
 
-No run on the device yet. In C++ stand-ins for the kernels, 14 forms equal the scalar products over 1 to 130 rows of eight matrices, and those that only divide the work in another way agree in every bit.
+No run on the device yet. In C++ stand-ins for the kernels, 14 forms equal the scalar products over 1 to 130 rows of eight matrices, and those that only divide the work in another way agree in every bit. A whole prompt of the small made model with two of the staged forms stays within the limits of the other forms.
