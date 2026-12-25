@@ -1,7 +1,6 @@
 //! The expert step against the scalar reference, on any Mac with Apple silicon.
-//! Only the M5 Pro runs `Spin`, the passes that run both products in one dispatch and
-//! lost passes, so GitHub's job does not cover them (issue 143). A change to those
-//! kernels needs a run on the Mac mini.
+//! GitHub's Mac runs every form, but no product in the matrix units, which only the
+//! M5 Pro has. A change to those needs a run on the Mac mini.
 #![cfg(all(target_os = "macos", target_arch = "aarch64"))]
 
 #[path = "fixtures/qwen4.rs"]

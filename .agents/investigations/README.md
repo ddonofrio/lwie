@@ -136,3 +136,4 @@ Entries dated before 23 December 2026 were backfilled from the repository at `ea
 | [QWEN4-58](qwen4-58.md) | Does the residency set on the queue delay every command? | Open | Qwen4-35B-A3B on Apple M5 Pro, commands of a plain step |
 | [QWEN4-36](qwen4-36.md) | Can the device run the expert step without waiting for the host? | Confirmed | Expert step of Qwen4-35B-A3B, 40 blocks as a chain |
 | [QWEN4-51](qwen4-51.md) | Do LWIE's dense products lose to Splash's from 4 rows, and would BF16 rows close the gap? | Confirmed | Qwen4-35B-A3B UD-IQ4_XS, isolated kernels and whole passes |
+| [QWEN4-56](qwen4-56.md) | Do the route and the sum of the expert step cost less when threadgroups share the rows? | Confirmed | Expert step of Qwen4-35B-A3B, 40 blocks as a chain |

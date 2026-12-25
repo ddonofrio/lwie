@@ -47,6 +47,8 @@ It prints one sorted line per tensor, then binds the model. Expect `912 tensors 
 3. Test it in `tests/` on synthetic weights against the scalar decoders. A test for Apple silicon runs in the CI, whose Mac is another chip, so a kernel that needs the matrix units of the M5 Pro asks for the device first.
 4. Add a stage check for the real model.
 
+Do not read or write `bfloat` in memory that is `coherent(device)`. The Mac that runs GitHub's checks is a virtual Apple M1, and a kernel of a few lines that does so hangs there ([QWEN4-36](../../../../.agents/investigations/qwen4-36.md)). `ushort`, `half` and `uint2` work, so share the same bits as `ushort` and convert them with `as_type`, as `COHERENT_BF16` of `src/expert_pass.metal` does. After a hang that Mac has no usable device for some minutes, and the tests that follow fail too.
+
 A command runs its dispatches at the same time unless `barrier` stands between them. Commands run in the order of their commits, so a chain of several can be committed before the host waits for the last. Metal orders them by whole buffers, so memory that two commands should use at the same time belongs in two buffers.
 
 Kernels compile in fast math. Compile a kernel that has to give the bits of another one with `safe_library`, and compare it with `Report::equal_bits`.
