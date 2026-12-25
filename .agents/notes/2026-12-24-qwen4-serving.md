@@ -11,8 +11,9 @@
 - **A request without a seed draws a random one**, as Splash does, and reports it. [Issue #93](https://github.com/ddonofrio/lwie/issues/93) decides this, because visits that share a seed are not independent samples. The SDK accepts a profile without a seed. The profiles that set one keep it.
 - **Only a seed that the application sends makes a reply repeat.** The loop of issue #90 needs a fixed choice of rows for that, and expects the free choice to be faster. The SDK says in each request whether someone chose the seed.
 - **The context follows the memory plan**, up to 131,056 tokens at the default setting, since the prompt pass and the choice of blocks joined the engine. The module reports that figure.
-- **The store takes the slots of that context** and gives none back while one grows. When issue #92 raises the limit, the store has to give slots back, or it starts with those of the full context, 677 fewer.
-- **A top_k above 20 reads all the scores.** The engine selects 20 tokens because the launch asks for 20. The odds of a larger request stay exact and its rows take longer.
+- **The store gives slots back** as a conversation grows into its context.
+- **The device selects as many tokens as top_k asks**, up to the 128 that the SDK accepts, so a request with the launch's 20 does not pay for more.
+- **The file of expert uses is on by default.** It gave 6% to 12% more speed at the start of a process in [issue #131](https://github.com/ddonofrio/lwie/issues/131). It lies in the private directory of the service, because it tells roughly what the replies were about, and a machine without that directory keeps none.
 - **Calls are found by their control token**, so a message that only spells `<tool_call>` is no call.
 
 ## Validation and open work
