@@ -8,7 +8,7 @@
 //!     cargo run --release --example verify_pass -- MODEL between SEQUENCES [--line 0] [--from 800] [--passes 64]
 //!     cargo run --release --example verify_pass -- MODEL short-mixes SEQUENCES [--line 0] [--from 800] [--passes 64] [--rows 1,2,4,8,16]
 //!     cargo run --release --example verify_pass -- MODEL short SEQUENCES [--line 0] [--from 800] [--passes 64] [--rows 1,2,4,8,16]
-//!     cargo run --release --example verify_pass -- MODEL experts SEQUENCES [--line 0] [--from 800] [--passes 64] [--rows 1,2,4,8,16] [--short]
+//!     cargo run --release --example verify_pass -- MODEL experts SEQUENCES [--line 0] [--from 800] [--passes 64] [--rows 1,2,4,8,16]
 //!     cargo run --release --example verify_pass -- MODEL kernels SEQUENCES [--line 0] [--from 800] [--passes 64]
 //!
 //! MODEL is the first file of the model, and SEQUENCES has a line of token IDs for
@@ -16,11 +16,10 @@
 //! `forms` times the ways to run a pass, `parts` each part of it at some sizes, and
 //! `bf16` the rows of the dense products in both forms. `between` compares the kernels
 //! with and without the sizes between the powers of two.
-//! `experts` runs each pass once with every form of the expert products, or `--short`
-//! with those of less code, `short-mixes` with the mixes in short code and in the longer
-//! code before it, and `short` with the recurrent step in short code. `mixes` times other
-//! mixes, and `kernels` runs finished passes again in other orders, to tell what a change
-//! of kernel costs.
+//! `experts` runs each pass once with every form of the expert products, `short-mixes`
+//! with the mixes in short code and in the longer code before it, and `short` with the
+//! recurrent step in short code. `mixes` times other mixes, and `kernels` runs finished
+//! passes again in other orders, to tell what a change of kernel costs.
 //! `../../DEVELOPMENT.md` explains them.
 
 #[cfg_attr(not(all(target_os = "macos", target_arch = "aarch64")), allow(dead_code))]
