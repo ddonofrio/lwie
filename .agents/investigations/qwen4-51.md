@@ -74,6 +74,17 @@ The families in a chain, LWIE over BF16 rows · Splash:
 | Q8_0 2,048 to 64 | 0.082 · 0.111 | 0.097 · 0.132 | 0.125 · 0.120 | 0.137 · 0.122 | 0.160 · 0.138 |
 | Q6_K head | 1.602 · 1.630 | 1.615 · 1.642 | 1.770 · 1.695 | 1.819 · 1.723 | 1.974 · 1.786 |
 
+**Where the gap of 0.87 ms at four rows is.** The projections here hold the 160 matrices of the stream mixes, as Splash's profile counts them. In a pass the engine multiplies those with other kernels ([the mixes](../../modules/apple-m5-pro/qwen4/dense-products.md#the-mixes)).
+
+| Part, at four rows | LWIE less Splash, ms |
+| --- | ---: |
+| Q8_0 8,192 to 260, first half of the mixes. LWIE's kernel here has 9 groups for 16 cores, and Splash's has 8 parts of the inputs for each output group | +0.245 |
+| Q5_K 2,048 to 12,288, the recurrent in-projection | +0.198 |
+| The other families together | -0.013 |
+| The order of a pass instead of one family after another | +0.44 |
+
+So only the in-projection and the order concern the products of the engine. Splash's groups are smaller there: 384 of 256 threads, each with 32 outputs and the inputs in 8 parts, against 96 with 128 outputs in 2 parts.
+
 ### Whole passes
 
 `verify_pass bf16`, trees, at 0bf54ae. Two runs at older commits gave the same signs, and in each run every round agreed.
@@ -251,5 +262,5 @@ One idea is not built: another order of the header of Q5_K in the arranged matri
 
 ## Next step
 
-1. Libraries compiled for size, over a whole pass (issue 160).
-2. Q8_0 8,192 to 260 with its inputs split over several threadgroups.
+1. `dense_time slim`: a kernel in short code with Splash's split of the work, against the module's and Splash's, without the matrices of the mixes. It has not run yet.
+2. Libraries compiled for size, over a whole pass (issue 160).

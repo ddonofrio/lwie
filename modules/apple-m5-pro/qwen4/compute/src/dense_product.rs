@@ -76,6 +76,8 @@ pub struct Choice {
     pub short: bool,
     /// Whether a part takes 256 inputs at a time.
     pub blocks: bool,
+    /// Whether a part takes 32 inputs at a time, in the shortest code.
+    pub slim: bool,
     pub decode: Decode,
 }
 
@@ -148,7 +150,7 @@ pub struct Operands {
 impl Choice {
     /// In registers, with rows of f32.
     pub const fn lanes(simds: usize, parts: usize) -> Self {
-        Self { tiles: true, matrix: false, simds, parts, spread: false, rounded: false, direct: false, ahead: 0, short: false, blocks: false, decode: Decode::Centred }
+        Self { tiles: true, matrix: false, simds, parts, spread: false, rounded: false, direct: false, ahead: 0, short: false, blocks: false, slim: false, decode: Decode::Centred }
     }
 
     /// In the matrix units, with rows of f32.
@@ -281,7 +283,7 @@ impl Choice {
     /// The same without the matrix units, for devices that lack them. Such a device
     /// can also refuse groups of more than 256 threads.
     pub fn in_registers(self) -> Self {
-        Self { matrix: false, direct: false, short: false, blocks: false, decode: self.decode.in_registers(), simds: self.simds.min(8), ..self }
+        Self { matrix: false, direct: false, short: false, blocks: false, slim: false, decode: self.decode.in_registers(), simds: self.simds.min(8), ..self }
     }
 
     /// One choice for passes of every size, in registers. The size then changes
@@ -324,6 +326,7 @@ impl Choice {
             && (!self.matrix || self.parts <= self.simds)
             && (!self.direct || self.matrix && self.rounded)
             && (!self.short || self.direct || self.decode.late())
+            && (!self.slim || self.direct && self.spread && !self.blocks && matches!(self.decode, Decode::Mantissa | Decode::Subnormal) && shape.outputs.is_multiple_of(32))
             && (!self.blocks || (shape.inputs / 256).is_multiple_of(self.parts))
             && (!self.blocks && self.decode == Decode::Centred
                 || (self.matrix || !self.blocks && self.decode == Decode::Mantissa) && self.tiles && !matches!(shape.format, Format::F32 | Format::BF16))
@@ -337,7 +340,7 @@ impl Choice {
     }
 
     /// The macros of the source for passes of up to `rows` rows.
-    pub fn macros(&self, format: Format, rows: usize, add: bool) -> [(&'static str, i64); 14] {
+    pub fn macros(&self, format: Format, rows: usize, add: bool) -> [(&'static str, i64); 15] {
         let format = match format {
             Format::F32 => 0,
             Format::BF16 => 1,
@@ -359,6 +362,7 @@ impl Choice {
             ("AHEAD", self.ahead.into()),
             ("SHORT", self.short.into()),
             ("BLOCKS", self.blocks.into()),
+            ("SLIM", self.slim.into()),
             ("DECODE", self.decode as i64),
             ("ADD", add.into()),
         ]
@@ -438,6 +442,11 @@ mod device {
             let library = device.library(SOURCE, &choice.macros(shape.format, rows, add))?;
             let pipeline = library.pipeline("lwie_dense", choice.simds * 32)?;
             Ok(Self { pipeline, choice, rows, add })
+        }
+
+        /// How large its code is, to compare choices (`Library::code_bytes`).
+        pub fn code_bytes(device: &Device, shape: Shape, choice: Choice, rows: usize, add: bool) -> io::Result<u64> {
+            device.library(SOURCE, &choice.macros(shape.format, rows, add))?.code_bytes("lwie_dense", &[])
         }
 
         pub fn choice(&self) -> Choice {
