@@ -171,8 +171,8 @@ pub struct Form {
     pub plain: Plain,
     pub rounded: Rounded,
     /// Starts the route of the experts beside the mix that writes its rows, in passes of
-    /// 3 or 4 rows. Other sizes gain nothing. Off until long runs of the real model show
-    /// that no pass is lost and no bit changes.
+    /// 3 or 4 rows. Other sizes gain nothing. Off, because the route then reads rows of a
+    /// dispatch that still runs, and only the small model has shown equal bits.
     pub early_route: bool,
     /// Runs each part in a command of its own, to time it. A step then takes longer.
     pub apart: bool,
@@ -727,7 +727,7 @@ impl Engine {
         unsafe { spare.ngram.place(parents) };
         let step = spare.tape.pass(parents);
         let arrived = AtomicBool::new(true);
-        // A replay starts no route early.
+        // A replay can run in another order, so no route may start beside its mix.
         let form = Form { early: false, early_route: false, apart: false, ..*form };
         let plan = Plan { form, settings, session: spare, step: &step, attended, rows, keeps: plain, arrived: &arrived, later: None };
         // SAFETY: the chain before has finished.
@@ -890,36 +890,9 @@ impl Engine {
     }
 
     /// Takes another expert step of the same device and gives its own, to compare
-    /// their forms on one pass. Both read the shared expert in the same order.
+    /// their forms on one pass.
     pub fn exchange_experts(&mut self, other: &mut ExpertStep) {
         std::mem::swap(&mut self.experts, other);
-    }
-
-    /// Copies of what the experts of every block read, with the shared expert in the
-    /// order of `expert_step::Form::tiled_shared`. For `exchange_matrices`.
-    pub fn tiled_shared(&self) -> io::Result<Vec<Matrices>> {
-        self.kernels.blocks.iter().map(|block| {
-            let copy = |view: &View| -> io::Result<View> {
-                // SAFETY: nothing writes the weights after the engine has them.
-                Ok(self.device.buffer_of(&unsafe { view.read::<u8>(0, view.length()) })?.whole())
-            };
-            let from = &block.experts;
-            let mut own = Matrices {
-                shared_gate: copy(&from.shared_gate)?, shared_up: copy(&from.shared_up)?, shared_down: copy(&from.shared_down)?, ..from.clone()
-            };
-            // SAFETY: nothing else knows the copies.
-            unsafe { own.tile_shared()? };
-            Ok(own)
-        }).collect()
-    }
-
-    /// Takes other matrices of every block and gives its own. They have to go with
-    /// the expert step that `exchange_experts` brings.
-    pub fn exchange_matrices(&mut self, others: &mut [Matrices]) {
-        assert_eq!(others.len(), self.kernels.blocks.len());
-        for (block, other) in self.kernels.blocks.iter_mut().zip(others) {
-            std::mem::swap(&mut block.experts, other);
-        }
     }
 
     pub fn experts(&self) -> &ExpertStep {

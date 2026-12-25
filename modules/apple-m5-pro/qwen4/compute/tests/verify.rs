@@ -407,6 +407,7 @@ mod device {
             println!("Chains of {rows} with an early route");
             assert!(read_in_chains(bench, text, rows) == usual, "an early route changes a bit at {rows} rows");
         }
+        bench.engine.form = Form::default();
         if bench.engine.experts().mechanism() == Mechanism::Spin {
             let mut lost = Bench { ahead: None, device: bench.device.clone(), engine: losing(&bench.device, small, 1) };
             lost.engine.form = early;

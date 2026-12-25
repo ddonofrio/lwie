@@ -6,7 +6,7 @@
 //! are random blocks of the same formats.
 
 use lwie_qwen4_metal::decode::Format;
-use lwie_qwen4_metal::expert::{arrange, arrange_shared, Layout, Matrix, BYTES, MATRICES};
+use lwie_qwen4_metal::expert::{arrange, Layout, Matrix, BYTES, MATRICES};
 use lwie_qwen4_metal::{gguf, qwen4};
 use std::error::Error;
 use std::fs::{self, File};
@@ -171,13 +171,6 @@ fn main() -> Result<(), Box<dyn Error>> {
         fs::write(folder.join(format!("experts.{}", layout.name())), bytes)?;
     }
     fs::write(folder.join("shared.file"), &shared)?;
-    let (mut tiles, mut rest) = (Vec::with_capacity(shared.len()), &shared[..]);
-    for matrix in SHARED {
-        let (bytes, after) = rest.split_at(matrix.bytes());
-        tiles.extend(arrange_shared(matrix, bytes)?);
-        rest = after;
-    }
-    fs::write(folder.join("shared.tiles"), tiles)?;
     for (name, rounded) in [("output.f32", Rounded::Nothing), ("output-bf16.f32", Rounded::Hidden), ("output-splash.f32", Rounded::Everything)] {
         let mut output = Vec::new();
         for expert in &experts {
