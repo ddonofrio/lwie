@@ -112,6 +112,7 @@ Add the note and its index entry with the change. Preserve previous decisions an
 - [Turn the final rows of Qwen4 into tokens](2026-12-24-qwen4-head.md)
 - [Mix the streams of Qwen4 in two dispatches](2026-12-24-qwen4-stream-mixes.md)
 - [Build the recurrent step of Qwen4 for the rows of a tree, with bit comparisons across its kernels](2026-12-24-qwen4-recurrent-step.md)
+- [Select up to 128 tokens on the GPU for Qwen4](2026-12-24-qwen4-top-k.md)
 - [Add the attention of Qwen4 over int8 keys and values](2026-12-24-qwen4-attention.md)
 - [Choose 512 blocks of tokens in long Qwen4 contexts](2026-12-24-qwen4-block-choice.md)
 - [Report the expert routes of Qwen4: wide use, recency, and 36% fewer reads for one more GiB](2026-12-24-qwen4-routing-results.md)
@@ -124,3 +125,4 @@ Add the note and its index entry with the change. Preserve previous decisions an
 - [Run one token of Qwen4 through the whole model](2026-12-24-qwen4-plain-step.md)
 - [Serve Qwen4 through the SDK and HTTP: tokenizer, prompt, delivery, profile and the connection to the engine](2026-12-24-qwen4-serving.md)
 - [Cut what a missing Qwen4 expert costs, with a store that starts with the experts of earlier replies](2026-12-24-qwen4-miss-cost.md)
+- [Weigh the shared expert in the device test of the Qwen4 expert step](2026-12-24-qwen4-expert-step-test.md)

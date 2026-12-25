@@ -185,15 +185,18 @@ mod device {
             min_p: sampling.min_p,
         };
         settings.validate()?;
-        // A top_k above this reads the scores of the whole vocabulary for each row.
-        engine.set_keep(settings.kept().unwrap_or(MOST_KEPT))?;
+        let keep = settings.kept().ok_or_else(|| {
+            let message = format!("Set top_k between 1 and {MOST_KEPT}");
+            io::Error::new(io::ErrorKind::InvalidInput, message)
+        })?;
+        engine.set_keep(keep)?;
         let device = engine.device().clone();
         let start = Instant::now();
         let mut session = engine.session()?;
         let made = start.elapsed();
         let best = read_prompt(&device, engine, &mut session, &mut guesser, prompt)?;
         let read = start.elapsed() - made;
-        let odds = settings.odds_among(&best, || engine.scores())?;
+        let odds = settings.odds(&best)?;
         let weights: Vec<_> = odds.iter().map(|share| share.odds).collect();
         let mut draws = Seeded::new(sampling.seed);
         let first = odds[draws.pick(&weights)].id;
