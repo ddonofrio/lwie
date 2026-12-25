@@ -98,6 +98,8 @@ What is best for one guess is not best for a tree. One guess wants the scores ti
 | 1.2 | −1.0% | | Product with the block | +2.9% |
 | 1.5 | −2.2% | | Product with the block and 0.75 | +3.9% |
 
+**The row after a refused guess adds nothing.** The pass also computes the target's odds after a guess that it refuses, and the loop throws them away. They stand at the place of the next cycle's first guess, but after another token. At 80 such places of the four texts, the draft alone keeps 56.6% of one guess with its best factor. With those odds mixed in, fitted on the other texts, it keeps 56.1%. Alone they keep 23.4%, and in 58% of the places they do not list the text's token at all. 80 places cannot show a gain under about 3 points, and even the best mix in hindsight has only 1.1 points over the draft.
+
 At temperature 0 the odds only order the guesses, and 0.75 loses 0.7%. The loop therefore takes 0.75 at temperature 1, less of it below, and none at 0. The part for temperatures between 0 and 1 is a choice that no record tests.
 
 The block's gain is before its cost. It breaks even at 0.65 ms more a cycle, its run and the experts it displaces together.

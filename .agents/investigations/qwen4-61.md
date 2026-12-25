@@ -24,7 +24,8 @@
 
 - [Scores of every source and factor](../../modules/apple-m5-pro/qwen4/guessing.md#better-odds-for-the-guesses), modeled in the replay, with [the arms](../../benchmarks/replay/arms-odds.json)
 - Code: [the odds of a level](../../modules/apple-m5-pro/qwen4/compute/src/speculation/tree.rs) and [their test](../../modules/apple-m5-pro/qwen4/compute/tests/speculation.rs)
-- **Missing.** The target's odds after a refused guess, and a measurement on the Mac
+- **Refused guesses.** 80 rows of the scalar reference (`refused-rows.txt`, SHA-256 `d65672d81c742ae4fda3dbc6b2c6d114ca2311a4d5b47b0c3a0702ba5a1f8b91`). They add nothing: 56.1% kept with them, 56.6% without
+- **Missing.** A measurement on the Mac, with the factor and without
 
 | Prediction | Result |
 | --- | --- |
@@ -37,7 +38,8 @@
 
 - 2026-12-24 · Opened before the first count.
 - 2026-12-24 · Ceiling, fits and replay done. Factor 0.75 goes into the loop when sampling.
+- 2026-12-25 · Scored the target's odds after 80 refused guesses. No gain, so the loop goes on without them.
 
 ## Next step
 
-Score the target's odds after a refused guess on the 80 recorded places. Then one arm on the Mac with the factor and one without.
+One arm on the Mac with the factor and one without, in the comparisons of issue 90.
