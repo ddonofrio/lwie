@@ -38,7 +38,7 @@ The arms at 1, 2, 4, 8 and 16 rows:
 - Tests: [passes against plain steps on a small made model](../../modules/apple-m5-pro/qwen4/compute/tests/verify.rs)
 - Guide: [the verify pass](../../modules/apple-m5-pro/qwen4/verify-pass.md)
 - Results: [times, forms and the first fidelity runs](../../benchmarks/results/qwen4-verify-pass/README.md)
-- **Missing.** The fidelity of passes of 2, 4 and 16 rows and of trees.
+- **Missing.** The stage that moves the choices between two sizes.
 
 ## Fidelity by size
 
@@ -57,7 +57,8 @@ The issue asks for every compiled size apart since 24 December 2026: all positio
 - 2026-12-25 · The limit of 3e-2 hid a missing part. An engine without the shared expert of a block passed the comparison: the small model's random weights had one scale, so that expert, the later mixers and the n-gram rows added less than 1% of a row, about the rounding of the kernels. The model now weighs them, and in the emulator the test notices each of 20 engines that lack the mixer, the router, the shared expert or one of the mixes of a block. The complete engine passes there with the new weights too.
 - 2026-12-25 · `plain_step score --registers` computes single stages without the matrix units, to find which one moves 3.5% of the first choices between 8 rows and one. The control is every stage in registers at both sizes: what still differs then comes from the order of the recurrent sums alone, and says how much the model amplifies a change of the last bits.
 - 2026-12-25 · With the model weighed, a near-tie of two experts changes the rows of later tokens too, through the recurrent state and the attention. The emulator showed it with the matrix units on: two experts 0.002 apart swapped at token 4, and tokens 5 to 15 differed. The comparison used to leave out only the token with the swap. It now runs the reference with the experts that the engine took, so every row counts. These have to be exactly the best eight of the engine's own router scores, and the scores of all experts are held to the limit of the rows, so a swap needs no limit of its own ([issue #120](https://github.com/ddonofrio/lwie/issues/120) brought this form).
+- 2026-12-25 · Scored the other sizes and trees at `7a614541`. All pass: 95.58% to 95.92% of the first choices and 96.06% to 96.21% of the odds against Splash. Against the scalar reference all sizes agree in 96.3% to 97.0% of the first choices, so no size is clearly further from the model. Passes of 2 rows differ from those of one as much as passes of 16 do. The commit of the kept rows takes 0.2 ms.
 
 ## Next step
 
-The fidelity of passes of 2, 4 and 16 rows and of trees, the comparison of both sizes with the scalar reference, and the stage that moves the choices.
+The stage that moves 3% of the choices between two sizes. Seven runs of 8 rows compute one stage at a time in registers.
