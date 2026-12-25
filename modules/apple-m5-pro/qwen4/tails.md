@@ -28,6 +28,6 @@ It served passes of 3 and 4 rows. The groups of [the second half of the mix](com
 
 **It saves device time and loses more elsewhere.** [On the engine of 25 December](../../../benchmarks/results/qwen4-tails/README.md#the-router-on-the-engine-of-25-december), with the short code of [the mixes](dense-products.md#the-mixes), the device takes 0.02 to 0.07 ms less. From the call to the result the pass takes 0.01 to 0.08 ms more, in all six comparisons. Where that time goes was not looked for.
 
-It also rested on one thing that reading the code cannot show: that a kernel sees rows which another dispatch wrote a moment ago, with no barrier between them. If that failed, the rows would be wrong and nothing would say so. A form without a gain does not justify the long run that would test it.
+It also rested on one thing that reading the code cannot show: that a kernel sees rows which another dispatch wrote a moment ago, with no barrier between them. If that failed, the rows would be wrong and nothing would say so. And on GitHub's virtual Mac a test of the small model lost a pass of 3 rows, so the engine ran it again. The poll does give up where the mix gets no cores in time. A form without a gain does not justify the long run that would test it.
 
 **No order between the two dispatches keeps the overlap.** A barrier is that order, and it is the wait. The groups of the mix could route the columns that they finish last, inside one dispatch. That was not built: it would put both kernels into one, for less than 0.1 ms.
