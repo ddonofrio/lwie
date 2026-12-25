@@ -180,8 +180,8 @@ impl Default for Form {
     /// so at no size. A size that starts to needs its own run of the fidelity gate.
     fn default() -> Self {
         Self {
-            early: true, blocks: 0, patience: recurrent::PATIENCE, host_step: false, plain: Plain::Mixers, rounded: Rounded::FASTEST, apart: false,
-            clocked: false,
+            early: true, blocks: 0, patience: recurrent::PATIENCE, host_step: false, plain: Plain::Mixers,
+            rounded: Rounded::FASTEST, apart: false, clocked: false,
         }
     }
 }
