@@ -267,6 +267,13 @@ mod device {
         for norm in NORMS {
             let report = run(&StreamMixes::with(&device, units, |_| norm).unwrap(), true, &device, &[1, 3, 8, 11, 16], true);
             assert!(report.passed(), "{norm:?}\n{report}");
+            // Only `Before` leaves room in a group for more SIMD groups at 16 rows.
+            let splits: &[_] = if norm == Norm::Before { &[(8, 8, 2), (16, 16, 4)] } else { &[(8, 8, 2)] };
+            for &(down, simds, parts) in splits {
+                let slim = |half: Half, norm, rows| if half == Half::Down { half.slim(down, down, norm, rows) } else { half.slim(simds, parts, norm, rows) };
+                let report = run(&StreamMixes::with(&device, slim, |_| norm).unwrap(), true, &device, &[1, 3, 8, 11, 16], true);
+                assert!(report.passed(), "{norm:?} in short code, {down} parts\n{report}");
+            }
         }
     }
 }
