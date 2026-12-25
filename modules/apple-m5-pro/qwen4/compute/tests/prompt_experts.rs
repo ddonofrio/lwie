@@ -231,6 +231,7 @@ fn every_form_gives_the_scalar_products() {
         ("pair, holds 32, scales of gate and up once", ExpertForm { holds: 32, in_scales_once: true, ..pair }),
         ("pair, holds 32, advances", ExpertForm { holds: 32, in_scales_once: true, advances: true, ..pair }),
         ("pair, holds 32, advances, wide, four sets", ExpertForm { holds: 32, in_scales_once: true, advances: true, narrow: false, sets: 4, ..pair }),
+        ("pair, holds 32, advances, each lane its scales", ExpertForm { holds: 32, scales_once: false, advances: true, ..pair }),
         ("both, holds 32, advances", ExpertForm { cut: Cut::Both, holds: 32, in_scales_once: true, advances: true, ..pair }),
         ("pair, holds 32, advances, rounded, sum of eights", ExpertForm { holds: 32, in_scales_once: true, advances: true, rounded: true, sum_eights: true, ..pair }),
         ("pair, holds 32, steps of 32", ExpertForm { holds: 32, step: 32, ..pair }),

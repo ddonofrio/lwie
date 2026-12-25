@@ -62,8 +62,8 @@ impl ExpertForm {
         if ![0, 32, 64].contains(&self.holds) {
             return Some("An expert form holds the weights of 32 or 64 inputs, or none");
         }
-        if self.advances && (self.holds != 32 || !self.scales_once || !self.in_scales_once) {
-            return Some("An expert form advances with the weights of 32 inputs held and all scales decoded once");
+        if self.advances && self.holds != 32 {
+            return Some("An expert form advances with the weights of 32 inputs held");
         }
         if self.sum_eights && !self.rounded {
             return Some("An expert form adds eight outputs at a time in BF16 only");

@@ -136,13 +136,20 @@ template <uint F>
 struct Lane {
     static constant constexpr bool BYTES = (F & 3) == Q4_K, FILE = (F & STORED) != 0;
     static constant constexpr uint HEADER = BYTES ? 16 : 8, BLOCK = HEADER + 128;
-    device const uchar *codes, *header;
+    device const uchar *codes, *header, *headers;
     uint output;  // bytes from an output to the next
 
     Lane(device const uchar *matrix, uint outputs, uint inputs, uint first, uint2 at, uint lane) {
         codes = place<F>(matrix, outputs, inputs, first + at.y, 0).codes + (BYTES && !FILE ? at.x / 2 : at.x);
         header = place<F>(matrix, outputs, inputs, first + lane, 0).header;
+        headers = place<F>(matrix, outputs, inputs, first + at.y, 0).header;
         output = FILE ? inputs / 256 * BLOCK : BYTES ? 16 : 32;
+    }
+
+    // The scale and the minimum of output 8 * j for a group of 32 inputs.
+    float2 scale(uint group, uint j) const thread {
+        device const uchar *own = headers + size_t(group / 8) * (FILE ? BLOCK : 32 * HEADER) + 8 * j * (FILE ? output : HEADER);
+        return group_scale<F>(header_of<F>(Place<F>{own, own}), group);
     }
 
     // The word of output 8 * j for a group of 32 inputs.
@@ -166,8 +173,8 @@ inline void held_weights(device const uchar *matrix, uint rows, uint inputs, uin
 #else
 #pragma unroll
     for (uint j = 0; j < 4; ++j) {
-        if (STAGES_SCALES && ADVANCES) {
-            const float2 scale = staged[0][unit % 8][at.y + 8 * j];
+        if (ADVANCES) {
+            const float2 scale = STAGES_SCALES ? staged[0][unit % 8][at.y + 8 * j] : own.scale(unit, j);
             device const uchar *from = own.word(unit, j);
             half4 codes[2];
             if ((F & 3) == IQ4_XS) {
