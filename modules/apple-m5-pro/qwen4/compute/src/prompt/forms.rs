@@ -37,7 +37,8 @@ impl Forms {
     pub const NAMES: &'static [(&'static str, Self)] = &[
         ("experts", Self::EXPERTS), ("grouped", Self::GROUPED),
         ("sort", Self::SORT), ("router", Self::ROUTER), ("router_two", Self::ROUTER_TWO), ("router_staged", Self::ROUTER_STAGED),
-        ("router_shared", Self::ROUTER_SHARED),
+        ("router_shared", Self::ROUTER_SHARED), ("router_near", Self::ROUTER_NEAR), ("router_direct", Self::ROUTER_DIRECT),
+        ("router_joined", Self::ROUTER_JOINED), ("router_rounded", Self::ROUTER_ROUNDED),
         ("state_sums", Self::STATE_SUMS), ("state_pairs", Self::STATE_PAIRS), ("state_blocks", Self::STATE_BLOCKS),
         ("state_rounded", Self::STATE_ROUNDED),
         ("near_blocks", Self::NEAR_BLOCKS), ("pair_lists", Self::PAIR_LISTS), ("four_lists", Self::FOUR_LISTS),
@@ -78,6 +79,16 @@ impl Forms {
     /// The same for four SIMD groups with 16 rows each, which share the weights. It goes
     /// before `ROUTER_STAGED` and needs `ROUTER` too.
     pub const ROUTER_SHARED: Self = Self(1 << 22);
+    /// The tiles of the same rows run side by side, so they can find the rows in the cache.
+    /// This form and the next three need `ROUTER_SHARED`. This one and the next keep its bits.
+    pub const ROUTER_NEAR: Self = Self(1 << 25);
+    /// A tile splits its rows into FP16 values itself, and no kernel writes them before.
+    pub const ROUTER_DIRECT: Self = Self(1 << 26);
+    /// Both products with a small part take one run of the matrix units.
+    pub const ROUTER_JOINED: Self = Self(1 << 27);
+    /// The rows are one FP16 value, and two products remain of three. It rounds the rows, as
+    /// Splash's router does, and goes before `ROUTER_JOINED`.
+    pub const ROUTER_ROUNDED: Self = Self(1 << 28);
 
     /// Whether every form of `other` is in this set.
     pub const fn has(self, other: Self) -> bool {

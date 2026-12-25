@@ -342,7 +342,9 @@ fn every_form_of_the_kernels_gives_the_same_rows() {
     for forms in [Forms::SORT, Forms::GROUPED, Forms::STATE_SUMS, Forms::STATE_PAIRS, Forms::GROUPED | Forms::SORT | Forms::STATE_SUMS] {
         assert!(bits(&rows(forms).0) == bits(&first.0), "{forms:?}");
     }
-    let routers = [Forms::ROUTER, Forms::ROUTER | Forms::ROUTER_TWO, Forms::ROUTER | Forms::ROUTER_STAGED, Forms::ROUTER | Forms::ROUTER_SHARED];
+    let routers = [Forms::ROUTER, Forms::ROUTER | Forms::ROUTER_TWO, Forms::ROUTER | Forms::ROUTER_STAGED, Forms::ROUTER | Forms::ROUTER_SHARED,
+        Forms::ROUTER | Forms::ROUTER_SHARED | Forms::ROUTER_NEAR | Forms::ROUTER_DIRECT | Forms::ROUTER_JOINED,
+        Forms::ROUTER | Forms::ROUTER_SHARED | Forms::ROUTER_ROUNDED];
     for form in [Forms::EXPERTS, Forms::STATE_BLOCKS, Forms::STATE_ROUNDED, Forms::ATTENTION_TILES, Forms::BEST].into_iter().chain(routers) {
         compare(form, &rows(form | Forms::SORT));
     }
