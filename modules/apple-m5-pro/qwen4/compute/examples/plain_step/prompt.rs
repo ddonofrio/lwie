@@ -1,11 +1,13 @@
 use super::run::{number, option};
+use lwie_qwen4_metal::attention;
 use lwie_qwen4_metal::check::difference;
 use lwie_qwen4_metal::engine::{Engine, Prompt, Session};
 use lwie_qwen4_metal::memory::EXPERT_BYTES;
 use lwie_qwen4_metal::metal::footprint;
 use lwie_qwen4_metal::ngram::store::ROW_BYTES;
+use lwie_qwen4_metal::prompt::state::distance;
 use lwie_qwen4_metal::prompt::{Forms, Options};
-use lwie_qwen4_metal::qwen4::WIDTH;
+use lwie_qwen4_metal::qwen4::{LAYERS, WIDTH};
 use lwie_qwen4_metal::reference::DRAFT_BLOCKS;
 use std::error::Error;
 use std::time::Instant;
@@ -223,6 +225,42 @@ pub fn repeat(engine: &mut Engine, texts: &[Vec<u32>], arguments: &[String]) -> 
             let changed = rows.chunks(width).zip(first.chunks(width)).filter(|(row, first)| bits(row) != bits(first)).count();
             println!("{}\t{visit}\t{:.1}\t{changed}", ["ahead", "by-routes"][arm], read.total.as_secs_f64() * 1e3);
         }
+    }
+    Ok(())
+}
+
+/// Reads the start of a text by the pass in each arm, and compares the recurrent state
+/// and the last rows with those of the first arm.
+pub fn compare(engine: &mut Engine, texts: &[Vec<u32>], arguments: &[String]) -> Result<(), Box<dyn Error>> {
+    let tokens = number(arguments, "--tokens", 4000)?;
+    let text = texts.iter().max_by_key(|text| text.len()).and_then(|text| text.get(..tokens)).ok_or("Pass a longer text")?;
+    let width = DRAFT_BLOCKS.len() * WIDTH as usize;
+    let mut first: Option<(Vec<Vec<f32>>, Vec<f32>)> = None;
+    println!("arm\tstate values with other bits\tmean distance of a block's state, 2^-24\tlargest\tlast row with other bits\tits distance, 2^-24");
+    for name in list(arguments, "--arms", "best,+state_sums,+state_pairs,+state_blocks,steps")? {
+        let mut session = engine.session()?;
+        let row: Vec<f32> = if name == STEPS {
+            for &token in text {
+                engine.step(&mut session, token)?;
+            }
+            // SAFETY: the steps have ended.
+            unsafe { session.captures().read(Session::place(tokens as u32 - 1) * width, width) }
+        } else {
+            let options = arm(&name)?;
+            let window = engine.prompt(&mut session, text, &options)?.window.ok_or("The engine captures no rows")?;
+            // SAFETY: the prompt has ended.
+            unsafe { window.read((tokens - 1) % options.window.min(tokens) * width, width) }
+        };
+        let states: Vec<_> = (0..LAYERS - attention::BLOCKS).map(|index| session.state(index)).collect();
+        let (expected, expected_row) = first.get_or_insert_with(|| (states.clone(), row.clone()));
+        let changed = |a: &[f32], b: &[f32]| a.iter().zip(b).filter(|(a, b)| a.to_bits() != b.to_bits()).count();
+        let away = |expected: &[f32], found: &[f32]| distance(&expected.iter().map(|&value| f64::from(value)).collect::<Vec<_>>(), found);
+        let bits: usize = expected.iter().zip(&states).map(|(a, b)| changed(a, b)).sum();
+        let distances: Vec<f64> = expected.iter().zip(&states).map(|(a, b)| away(a, b)).collect();
+        println!(
+            "{name}\t{bits}\t{:.1}\t{:.1}\t{}\t{:.1}", distances.iter().sum::<f64>() / distances.len() as f64,
+            distances.iter().fold(0.0_f64, |most, &one| most.max(one)), changed(expected_row, &row), away(expected_row, &row),
+        );
     }
     Ok(())
 }

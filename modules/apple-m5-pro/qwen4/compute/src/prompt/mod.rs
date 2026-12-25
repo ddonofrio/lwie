@@ -10,6 +10,7 @@
 
 mod forms;
 mod plan;
+pub mod state;
 
 pub use forms::Forms;
 pub use plan::{chunks, places, Part, ATTENTION_BATCH, NOT_NOW, ROOM, TILE_SETS};
@@ -19,6 +20,9 @@ pub const ROWS_SOURCE: &str = include_str!("rows.metal");
 pub const PRODUCT_SOURCE: &str = include_str!("product.metal");
 pub const ROUTER_SOURCE: &str = include_str!("router.metal");
 pub const RECURRENT_SOURCE: &str = include_str!("recurrent.metal");
+/// Follows `RECURRENT_SOURCE`.
+pub const RECURRENT_SUMS_SOURCE: &str = include_str!("recurrent_sums.metal");
+pub const RECURRENT_BLOCKS_SOURCE: &str = include_str!("recurrent_blocks.metal");
 pub const EXPERTS_SOURCE: &str = include_str!("experts.metal");
 pub const ATTENTION_SOURCE: &str = include_str!("attention.metal");
 
