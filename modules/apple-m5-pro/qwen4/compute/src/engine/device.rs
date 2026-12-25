@@ -5,7 +5,7 @@ use crate::attention::{self, Cache, INDEX_QUERY_WIDTH, KEY_WIDTH, OUTPUT_WIDTH, 
 use crate::dense::Weights;
 use crate::dense_product::{prepare, DenseProducts, Rows, Shape, MOST_ROWS};
 use crate::embedding::{Embedding, ROW_BYTES};
-use crate::expert_step::{Chain, ExpertStep, Finished, Matrices, Mechanism, Operands, Options, Pass};
+use crate::expert_step::{Chain, ExpertStep, Finished, Matrices, Mechanism, Operands, Options, Output, Pass};
 use crate::expert_store::{Counters, ExpertFiles, Reading, Recent, Slots, CHUNK};
 use crate::gguf::Tensor;
 use crate::memory;
@@ -842,7 +842,7 @@ impl Kernels {
     /// The expert step of a block, added into the streams.
     fn experts(&self, encoder: &mut Encoder<'_>, experts: &mut ExpertStep, store: &mut Slots, index: usize) -> io::Result<()> {
         let (work, matrices) = (&self.work, &self.blocks[index].experts);
-        let operands = Operands { input: &work.mixed, stream_weights: &work.scratch.weights, streams: &work.streams };
+        let operands = Operands { input: &work.mixed, stream_weights: &work.scratch.weights, streams: &work.streams, output: Output::Streams };
         let Some(replay) = encoder.replay else {
             // SAFETY: a session steps alone, and the engine changes the store here only.
             unsafe { experts.encode(encoder.chain, store, index, matrices, operands)? };
