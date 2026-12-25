@@ -6,7 +6,7 @@ use lwie_qwen4_metal::gguf;
 use lwie_qwen4_metal::metal::{footprint, Command, Device, Pipeline, View, HARDWARE};
 use lwie_qwen4_metal::output::sampler::Settings;
 use lwie_qwen4_metal::engine::Rounded;
-use lwie_qwen4_metal::output::{parts, Candidate, Head, Scored, Selection, MOST_KEPT};
+use lwie_qwen4_metal::output::{parts, Candidate, Head, Scored, Selection, MOST_KEPT, MOST_SKIPPING};
 use lwie_qwen4_metal::qwen4;
 use std::collections::HashMap;
 use std::error::Error;
@@ -160,7 +160,12 @@ fn usual(shape: Shape, rows: usize) -> Choice {
     if rounds(rows) { Choice::over_bf16(shape, rows) } else { Choice::new(shape, rows) }
 }
 
-/// What the screen tries for a class of rows, over the first part and over both.
+/// In short code over stored rows, and with tiles of 8 rows if `short`.
+fn slim(choice: Choice, short: bool) -> Choice {
+    Choice { direct: true, slim: true, short, ..choice.rounded() }
+}
+
+/// What the screen tries for a class of rows, over the parts that such a pass reads.
 fn choices(shape: Shape, rows: usize) -> Vec<Choice> {
     let (lanes, units) = (Choice::lanes, Choice::units);
     let own: Vec<_> = if rows <= 2 {
@@ -169,10 +174,12 @@ fn choices(shape: Shape, rows: usize) -> Vec<Choice> {
     } else {
         [units(4, 4), units(4, 4).spread(), units(8, 8).spread(), units(8, 4).spread(), units(4, 2).spread()].into_iter()
             .flat_map(|choice| [Decode::Mantissa, Decode::Subnormal].map(|decode| choice.decode(decode)))
-            .flat_map(|choice| [choice.rounded(), Choice { direct: true, ..choice.rounded() }]).collect()
+            .flat_map(|choice| [choice.rounded(), Choice { direct: true, ..choice.rounded() }, slim(choice, false), slim(choice, true)]).collect()
     };
     let mut all = vec![Choice::estimating(shape, rows, rounds(rows)), usual(shape, rows).bits(Bits::Apart)];
-    all.extend([Bits::High, Bits::Apart].into_iter().flat_map(|bits| own.iter().map(move |choice| choice.bits(bits))));
+    // A pass that skips tokens estimates from the high bits, and a larger one reads both parts.
+    let bits = if rows <= MOST_SKIPPING { Bits::High } else { Bits::Apart };
+    all.extend(own.into_iter().map(|choice| choice.bits(bits)));
     let mut seen = Vec::new();
     all.retain(|choice| choice.valid(shape) && choice.fits(shape, rows) && !seen.contains(choice) && { seen.push(*choice); true });
     all
