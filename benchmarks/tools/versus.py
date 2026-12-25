@@ -325,12 +325,13 @@ def timed(held, file, verdicts, visits, again, prompts, process, *rest, **common
     for one in visits:
         for left in reversed(range(TRIES)):
             record, = splash.measure(file, [one], prompts, process, *rest, **common)
-            if held is None or not isinstance(one[0], int):
+            long = one[:2] == ("warm-up", "D")  # The report shows this one apart
+            if held is None or not (isinstance(one[0], int) or long):
                 break
             verdict = judged(held, record)
             with verdicts.open("a", encoding="utf-8") as notes:
                 notes.write(json.dumps({"process": process, "start_ns": record["start_ns"], **verdict}) + "\n")
-            if verdict["accepted"]:
+            if verdict["accepted"] or long:  # A second one would not be the first
                 break
             reason = f"The Mac was not steady during a visit: {'; '.join(verdict['reasons'])}"
             if not again:

@@ -441,7 +441,7 @@ def reduce(rows, processes, plan, fidelity, bets, extended=()):
     return {"rows": rows, "counted": counted, "processes": processes, "main": main, "depth": depth, "goals": goals,
             "result": joined([mark for mark, _ in goals.values()]), "fidelity": fidelity, "bets": bets, "plan": plan, "wanted": wanted, "extended": list(extended),
             "start": starts([row for row in counted if length_of(row) == "start"], processes),
-            "repeat": repeats(counted), "steadiness": steadiness(rows),
+            "first_long": first_long(rows), "repeat": repeats(counted), "steadiness": steadiness(rows),
             "shipped": shipped([row for row in counted if length_of(row) == "shipped"]),
             "shipped_cached": [row["left_out"].count("cached prompt tokens") for row in rows if length_of(row) == "shipped"]}
 
@@ -907,6 +907,12 @@ def deep(cells):
     return text or ["Not measured."]
 
 
+def first_long(rows):
+    """The first long visit of each process of `depth`, by prompt. It enters no other figure."""
+    own = [row for row in rows if (row["round"], row["series"]) == ("warm-up", "D") and length_of(row) == "depth" and not row["left_out"]]
+    return [(("D", prompt), {"ttft_s": compare([row for row in own if row["prompt"] == prompt], "ttft_s")}) for prompt in DEPTH if any(row["prompt"] == prompt for row in own)]
+
+
 def first_token(found):
     """The time of the first token, and the engine's own part of it."""
     body = []
@@ -945,6 +951,9 @@ def write(found, title, warning=None):
     if depth:
         for metric in ("tok_s", "ttft_s", "tokens_per_cycle", "ms_per_cycle"):
             text += [f"**{METRICS[metric][0]}**", "", *comparison(depth, metric), ""]
+        if found["first_long"]:
+            text += ["**First token of the first long prompt after a load, s**", "", *comparison(found["first_long"], "ttft_s"), "",
+                     "Each process begins with this visit. It is what a user gets on the first long prompt, takes longer than the later ones even at a steady clock, and is in no other table.", ""]
         text += ["**Where LWIE's first token goes, s**", "", *first_token(found), ""]
     text += ["A long prompt slower than Splash's does not fail the version. The `code` row is the short prompt in the same processes. LWIE runs without prefix reuse. By default its copies of a long prompt's state take the place of up to 117 experts, so these rows can be a little faster than a user sees." + (" [LWIE as it ships](#lwie-as-it-ships) measures that." if "shipped" in found["plan"]["stages"] else ""), "", "## Memory", "", *memory_table(found), "",
              f"The ceiling is {found['plan']['memory_ceiling_bytes'] / 1e9:.2f} GB and holds for the highest visit. Each figure is the median peak of the visits, with the lowest and the highest and their number. The last column decides nothing.{fresh_note(found)}", "", "## Fidelity", "", *fidelity_part(found["fidelity"]), "",

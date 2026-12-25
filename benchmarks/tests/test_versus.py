@@ -466,6 +466,12 @@ class Trial(unittest.TestCase):
             text = versus_report.write(found, "T")
             self.assertIn("## Prompts by length", text)
             self.assertIn("The clock was read during", text)
+            (key, one), = found["first_long"]
+            self.assertEqual((key, one["ttft_s"]["lwie"]["visits"], one["ttft_s"]["splash"]["visits"]), (("D", "code-32k"), 2, 2))
+            self.assertIn("**First token of the first long prompt after a load, s**", text)
+            self.assertNotIn(("D", "code-32k"), found["depth"])
+            noted = [(row["process"], row["start_ns"]) for row in versus.lines(out / "verdicts.jsonl")]
+            self.assertTrue(all((row["process"], row["start_ns"]) in noted for row in visits if row["round"] == "warm-up"))
             self.assertEqual(text.count("Visits without a steady Mac"), 1)
             self.assertIn("one engine. It left out none in `main` and `depth`.", text)
             self.assertIn("| 60 | 1620 (1620) of 1620 | 0 |", text)
@@ -695,6 +701,13 @@ class Runs(unittest.TestCase):
         with mock.patch.object(versus, "wanted", lambda _: {"code-64": (64, 1)}):
             self.assertEqual(steadily(self.out, plan, {"code": "x"}, {"splash": 4000, "lwie": 1000}, slow={1}), 2)
         self.assertIn("No new text of code-64 is left after 1", self.rows("processes.jsonl")[-1]["reason"])
+
+    def test_a_first_long_visit_without_a_steady_mac_is_left_out_and_not_made_again(self):
+        plan = SMALL | {"testbed": True, "new_texts": {"code-32k": 32000}, "stages": {"depth": {"warm_up": "D:code-32k", "processes": ["splash"], "cells": ["G:code"], "rounds": 1, "rotate": False, "new_texts": True}}}
+        self.assertEqual(steadily(self.out, plan, PROMPTS, {"splash": 4000, "lwie": 1000}, slow={0}), 0)
+        rows, _ = versus_report.read(self.out)
+        self.assertEqual([(row["prompt"], bool(row["left_out"])) for row in rows if row["round"] != "check"], [("code-32k", True), ("code", False)])
+        self.assertEqual(versus_report.first_long(rows), [])
 
     def test_a_mac_that_stays_slow_stops_the_run(self):
         self.assertEqual(steadily(self.out, SMALL | {"testbed": True}, PROMPTS, {"splash": 4000, "lwie": 1000}, slow=range(99)), 2)
