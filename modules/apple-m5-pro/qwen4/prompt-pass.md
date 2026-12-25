@@ -26,6 +26,8 @@ The last block only stores its keys and values, because nothing reads its rows. 
 
 The router reads its rows in FP32, and the matrix units take no such numbers. So `router.metal` splits each weight and each row value into two FP16 values that add up to it within 2^-24, and multiplies three of the four pairs. The sums are in FP32, and the experts are those of sums in f64. The sort runs on 32 threadgroups with eight experts each. [Both together](../../../.agents/investigations/qwen4-77.md) save 5% of the time to the first token at 4,000 tokens.
 
+`router_two` and `router_four` write the weights of the router into the operands of the matrix units once for two or four sets of 16 rows. They are off until a whole prompt is timed with them.
+
 ## Attention
 
 **Fidelity past 2,051 tokens is not measured with the real model yet.** A row attends to the whole history up to 2,051 tokens. Past that, [the choice of blocks](attention.md) gives each row a list of 512 blocks of four tokens, for up to 64 rows at a time. The matrix units take the stored int8 codes as they are when the history is whole. For a list, each SIMD group first gathers the codes of 32 entries in its threadgroup memory, 32 dimensions at a time.
@@ -97,6 +99,18 @@ The routed experts have a set of forms with names of their own (`ExpertForm`), w
 ```sh
 cargo run --release --example prompt_experts -- MODEL ROUTES --forms copied,pair,pair-hold32-step32-once-bf16
 ```
+
+### The dense products
+
+The products of the mixers, of the shared expert and of the n-gram stage take the fastest form of each matrix (`Selection::ByMatrix`). [QWEN4-74](../../../.agents/investigations/qwen4-74.md) has the evidence, and [a report](../../../benchmarks/results/qwen4-prompt-products/README.md) the times:
+
+| Form | Where | How |
+| --- | --- | --- |
+| [`staged.metal`](compute/src/prompt/staged.metal) | Quantized matrices | A SIMD group decodes 32 inputs of 32 outputs into threadgroup memory, and the matrix units multiply them by 48 rows that they read from the buffer. In the end the sums meet in threadgroup memory, and each lane stores four neighbors at once |
+| [`held.metal`](compute/src/prompt/held.metal) | BF16 matrices, and up to 256 outputs | The weights of 32 inputs wait in the operands of the matrix units while two sets of 16 rows take them |
+| [`product.metal`](compute/src/prompt/product.metal) | Only an arm of the timing program | The first form, with weights and sums in registers |
+
+An arm with the name of a form, such as `held-2-1-subnormal`, gives it to all matrices. Whole tiles read rows past the last one, so the memory of a chunk has rows up to a multiple of 64.
 
 ### The mixes
 
