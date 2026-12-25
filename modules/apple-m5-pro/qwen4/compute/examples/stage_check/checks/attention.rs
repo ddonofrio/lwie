@@ -315,7 +315,7 @@ impl Check for Blocks {
             }
 
             // SAFETY: every command has ended.
-            let found = unsafe { cache.read(place, tokens, 32)? };
+            let found = unsafe { cache.read(place, tokens)? };
             report.compare(format!("block {block} keys"), 0.0, &stored.keys, &found.keys);
             report.compare(format!("block {block} values"), 0.0, &stored.values, &found.values);
             if tokens >= 4 {

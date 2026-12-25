@@ -45,12 +45,16 @@ A step divides its work by the position of a token and never by the shape of the
 
 | Rows | Tokens | Form |
 | --- | --- | --- |
-| 1 | Up to 1,024 | Registers, one query head for each group |
-| 2 | Up to 512 | Registers, two query heads for each group |
-| 3, 4 | Up to 128 | Registers, two query heads for each group |
+| 1 | Up to 950 | Registers, one query head for each group |
+| 2 | Up to 95 | Registers, one query head for each group |
+| 2 | Up to 790 | Registers, two query heads for each group |
+| 3 | Up to 340 | Registers, two query heads for each group |
+| 4 | Up to 300 | Registers, two query heads for each group |
 | The others | | Matrix units |
 
-The boundaries lie between the three histories that were timed, so they are not exact. Close to them the forms differ by a few hundredths of a millisecond.
+The matrix units take one part for each 256 tokens, rounded up to a power of two. Up to 4 rows take at most 8 parts, 5 to 12 at most 4, and more rows at most 2.
+
+[The sweep](#where-the-forms-cross) of eleven histories gives these limits. Between two histories they are read from a straight line.
 
 **Registers.** A group of 1,024 threads computes one or two query heads from the scores to the gated row, in three phases:
 
@@ -85,6 +89,19 @@ GPU time of the ten blocks in ms, store and attention in a chain, on Apple M5 Pr
 | 2,000 | 4 | 1.284 | 0.861 | 0.744 | 0.472 | 0.338 | **0.315** |
 | 2,000 | 8 | 2.398 | 1.540 | 0.756 | 0.482 | **0.374** | 0.427 |
 | 2,000 | 16 | 4.591 | 2.867 | 0.759 | **0.533** | 0.555 | - |
+
+### Where the forms cross
+
+Two runs of 6 rounds each on 25 December 2026, 11 histories from 64 to 2,000 tokens. The runs agree within 0.004 ms on every difference here, and so do the two copies of the first arm. Each cell is registers minus the best form in the matrix units, so a positive one means that the units win.
+
+| Rows | 192 | 256 | 384 | 512 | 768 | 1,000 | 1,280 |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | -0.042 | -0.063 | -0.058 | -0.051 | -0.021 | +0.006 | +0.022 |
+| 2 | -0.039 | -0.054 | -0.048 | -0.039 | -0.004 | +0.034 | +0.053 |
+| 3 | -0.014 | -0.015 | +0.008 | +0.047 | +0.128 | +0.222 | +0.288 |
+| 4 | -0.007 | -0.011 | +0.016 | +0.049 | +0.137 | +0.227 | +0.297 |
+
+At 2 rows and 64 tokens one head for each group beats two by 0.003 ms, and at 128 tokens two win by 0.002. From 6 rows on the units win at every history. With 12 rows, 4 parts win over 2 from 512 tokens on, by 0.016 ms there and by 0.042 at 2,000. With 16 rows 2 parts win at every history from 256 tokens on. With 6 rows 8 parts win over 4 only at 1,280 tokens, by 0.004 ms, and lose 0.018 at 2,000, so 4 stay.
 
 The store alone is 0.036 ms at 1 to 3 rows, 0.054 at 8 and 0.059 at 16. `lwie_attention_keep` takes 0.005 ms at one row, 0.018 at 8 and 0.031 at 16. An empty command takes 0.002.
 
@@ -128,17 +145,30 @@ So a block has one more wait than in a short context. The scores need no step be
 
 **The attention counts places in the list, not positions.** So a row whose list holds every block gives the bits of the short form in registers, and a row of a tree gives those of its plain step.
 
-**A second form in the matrix units.** Each row has a list of its own, so a group of `lwie_attention_chosen` takes the eight query heads of one row that share a key head, and a part of the list. It copies the keys of 16 blocks into threadgroup memory, scores them, copies their values to the same place and adds them. Queries and weights are in BF16, as in the short form. Nothing depends on the other rows, so a row of a tree has the bits of its plain step when both take as many parts. The number of parts follows the rows and the tokens of a pass, so by default the two can differ within the rounding of BF16, as in the short form. Only `Kernels::always` promises equal bits: it keeps one form for every pass. It is not timed yet, so `Form::new` still takes registers. Two rows that share most of their blocks could read them once, as Splash's do. How many they share is not measured.
+**A second form in the matrix units.** Each row has a list of its own, so a group of `lwie_attention_chosen` takes the eight query heads of one row that share a key head, and a part of the list. It copies the keys of 16 blocks into threadgroup memory, scores them, copies their values to the same place and adds them. Queries and weights are in BF16, as in the short form. Nothing depends on the other rows, so a row of a tree has the bits of its plain step when both take as many parts. The number of parts follows the rows and the tokens of a pass, so by default the two can differ within the rounding of BF16, as in the short form. Only `Kernels::always` promises equal bits: it keeps one form for every pass. Two rows that share most of their blocks could read them once, as Splash's do. How many they share is not measured.
 
 **Extents by address.** A full context has 32 extents, more than a kernel can bind. The kernels of this way read their addresses from a list. Metal does not see such reads. The store and the scores bind the raw index keys that `lwie_attention_keep` writes, so their command waits for the one before. What stores a prompt's keys has to write them too. A command does not keep those extents alive either, so the cache has to outlive it.
 
 **Room.** The scores take 64 bytes for each block of four tokens, 2.1 MB at 131,072 tokens, and the lists 67 KB. All ten blocks share them. A prompt takes up to 64 rows at a time and four times the room for scores. The memory plan has no line for them yet.
 
-**The order of the values.** A page of 32 tokens holds the values of one dimension together. That suits a row that reads every token. A chosen block is four tokens of a page, and its values lie in every eighth part of the page's lines. With `RUN` at 4 they lie together. The timing compares both. The order is that of the stored bytes, so one has to serve short and long contexts.
+**The order of the values.** A page of 32 tokens holds the values of one dimension together. That suits a row that reads every token. A chosen block is four tokens of a page, and its values lie in every eighth part of the page's lines. Values that lie together by fours were timed too. They lose at 1 to 4 rows, by 0.12 ms at one row, and do not pay at more, so the kernels no longer have that order.
 
-**The short form keeps its own read.** It reads whole pages of committed values, and the long form reads four tokens at a time. The macro `FOURS` gives the short form the other read, for the timing.
+**The short form keeps its own reads.** It reads whole pages of committed values, and the long form reads four tokens at a time. It also takes the addresses of its one extent once. With the address computed at each read, as the long form has to, the attention alone took 2% longer at 1 and 2 rows and 1,000 tokens (0.2118 ms against 0.2078 at one row).
 
-**In registers, for now.** The matrix units win from about 1,100 tokens in the short form, so they may win here too. There two rows share one read of the history, and here each row has blocks of its own.
+**Which form.** `Form::new` takes the fastest one for the rows of the pass. The order of the forms is the same at 4,000 and at 32,000 tokens, because a row always attends to 512 blocks.
+
+| Rows | Form | 4,000 tokens | One head in registers | 32,000 tokens | One head in registers |
+| ---: | --- | ---: | ---: | ---: | ---: |
+| 1 | Registers, one query head for each group | 0.664 | 0.664 | 1.117 | 1.117 |
+| 2 | Registers, two query heads for each group | 0.774 | 1.204 | 1.568 | 1.993 |
+| 3 | Matrix units, 8 parts | 0.919 | 1.719 | 2.061 | 2.850 |
+| 4 | Matrix units, 8 parts | 1.000 | 2.221 | 2.473 | 3.692 |
+| 6 | Matrix units, 4 parts | 1.432 | 3.250 | 3.680 | 5.493 |
+| 8 | Matrix units, 4 parts | 1.619 | 4.258 | 4.548 | 7.185 |
+| 12 | Matrix units, 2 parts | 2.377 | 6.103 | 6.769 | 10.593 |
+| 16 | Matrix units, 2 parts | 2.704 | 7.966 | 8.620 | 13.841 |
+
+GPU time of the ten blocks in ms, store, choice and attention in a chain, on Apple M5 Pro with macOS 27.2.1 on 25 December 2026, 4 rounds on synthetic histories. Five rows were not timed and take 4 parts. The choice costs most of it at 32,000 tokens: without the attention it leaves 0.59 ms at 1 row, 1.73 at 4 and 3.35 at 8, store included.
 
 ### A conversation that starts again
 
