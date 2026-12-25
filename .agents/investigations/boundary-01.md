@@ -15,7 +15,7 @@ Median overhead was 2.257 µs per request, range 1.101 to 3.982 µs. That is abo
 ## Evidence
 
 - [Procedure](../../module-api/README.md#measure-the-call-boundary) and [example](../../module-api/examples/boundary.rs)
-- [Results](../../benchmarks/results/sdk-2026-12-20/boundary.csv), summarized in the [SDK report](../../benchmarks/results/sdk-2026-12-20.md#isolated-call)
+- [Results](../../benchmarks/results/sdk-2026-12-20/boundary.csv), summarized in the [SDK report](../../benchmarks/results/sdk-2026-12-20/README.md)
 - [Development note](../notes/2026-12-20-boundary-cost.md)
 
 ## History

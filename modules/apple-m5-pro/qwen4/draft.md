@@ -1,5 +1,7 @@
 # The DFlash2 draft
 
+> **Speeds on this page are provisional.** [Why](../../../benchmarks/results/README.md#speed-is-being-measured-again)
+
 [Back to the module](README.md) · Investigations [QWEN4-41](../../../.agents/investigations/qwen4-41.md) and [QWEN4-62](../../../.agents/investigations/qwen4-62.md) · [What each draft costs](prediction-block.md) · [How to check it](compute/DEVELOPMENT.md#check-the-draft)
 
 The draft guesses seven tokens in one run, and the target then checks them in one pass. The [scalar form](../../../benchmarks/dflash.py) defines the result. [The run](compute/src/draft/run.rs) and [its kernels](compute/src/draft/kernels.metal) compute it on the device. On the Mac mini a run takes **1.53 ms** ([QWEN4-72](../../../.agents/investigations/qwen4-72.md)) and shares **99.8%** of the odds with the scalar form. It guesses as many tokens a pass.
@@ -15,7 +17,7 @@ A run takes the last token of the text, the target's rows of the tokens before i
 3. The target's head scores the last seven rows. It reads [part of the rows](#fewer-tokens-to-score). Splash takes the first of three ranges that holds the last 64 tokens: 95,744 rows, 148,288 or all, the first two with the 320 special ones ([`DFlashDraft.hpp:316-329`](https://github.com/incoai/splash/blob/4250b8664936b2cfb21d556bea517c9dfe1961a8/runtime/model/DFlashDraft.hpp#L316-L329)).
 4. The best 16 tokens of each row are its candidates. The table of rank 256 scores each one after each candidate of the level before, and gives their odds at the temperature of the request. The cut keeps the best candidates up to that share, and 1 keeps all.
 
-The candidates are those of the scalar form in 97.4% of the rows, and the first one in 99.8%. The window in BF16 without its seven oldest tokens changes most of the others. This [costs no tokens a pass](../../../.agents/investigations/qwen4-72.md#results) on the recorded texts. The two forms have different checks. The default is judged by the time a token, because the target tests every guess. The exact window (`Window::Fp32`) shows that the kernels compute the draft. It has the same candidates in 99.5% of the rows. The rest differ because the matrix units round the head's weights to FP16.
+The candidates are those of the scalar form in 97.4% of the rows, and the first one in 99.8%. The window in BF16 without its seven oldest tokens changes most of the others. This [costs no tokens a pass](../../../.agents/investigations/qwen4-72.md#results) on the recorded texts. **The check of every form is the tokens a pass, within 0.1% of the scalar form's**, because the target tests every guess. The time a token then chooses among the forms. The exact window (`Window::Fp32`) also shows that the kernels compute the draft: it has to share 99.9% of the odds on average. It has the same candidates in 99.5% of the rows. The rest differ because the matrix units round the head's weights to FP16.
 
 The check that decides is the record of [the example](compute/examples/draft/main.rs) on the real draft, level by level against the scalar form. The device tests use one layer with random weights. One of them compares a run past the end of the window with the scalar form, and the others compare the kernels with each other.
 
