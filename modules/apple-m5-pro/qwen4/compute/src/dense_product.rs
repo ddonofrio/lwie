@@ -204,6 +204,11 @@ impl Choice {
         Self { short: true, ..self }
     }
 
+    /// Short code over stored rows that the units read themselves.
+    const fn slim(self) -> Self {
+        Self { slim: true, ..self.direct() }
+    }
+
     const fn blocks(self) -> Self {
         Self { blocks: true, ..self }
     }
@@ -251,7 +256,7 @@ impl Choice {
     }
 
     /// The fastest choice over rows stored in BF16, from the modes `decode`,
-    /// `mantissa` and `cold` of `dense_time`. Up to two rows it is the kernel of `new`, whose
+    /// `mantissa`, `cold` and `slim` of `dense_time`. Up to two rows it is the kernel of `new`, whose
     /// registers then lose precision.
     pub fn over_bf16(shape: Shape, rows: usize) -> Self {
         use Decode::{Late, LateHeld, Mantissa, Subnormal};
@@ -263,15 +268,15 @@ impl Choice {
         let choices = match (shape.format, shape.inputs, shape.outputs) {
             (Q8_0, 8192, 260) => [units(32, 32).decode(Subnormal), units(32, 32).decode(Subnormal), units(16, 16).direct().decode(Subnormal)],
             (Q6_K, 256, 8192) => [Self::units(4, 1).direct().short().blocks().decode(LateHeld), Self::units(4, 1).direct().short().decode(LateHeld), units(4, 4).direct().decode(Subnormal)],
-            (Q5_K, 2048, 12288) => [units(8, 2).direct().short().decode(Late), units(8, 2).direct().short().blocks().decode(Late), units(8, 2).direct().blocks().decode(LateHeld)],
-            (Q8_0, 2048, 64) => [Self::lanes(8, 32).spread().ahead(1).decode(Mantissa), units(16, 16).direct().short().decode(Late), units(16, 16).direct().decode(Subnormal)],
-            (Q8_0, 4096, 2048) => [units(8, 4).direct().short().blocks().decode(Late), units(8, 4).direct().short().blocks().decode(LateHeld), units(8, 4).direct().blocks().decode(Late)],
-            (Q8_0, 2048, 512) => [Self::units(16, 16).direct().short().decode(Late), Self::units(16, 16).direct().decode(Late), Self::units(8, 8).direct().decode(Late)],
-            (Q8_0, 512, 2048) => [Self::units(4, 4).direct().decode(LateHeld), units(8, 8).direct().short().decode(LateHeld), Self::units(4, 4).direct().decode(Late)],
-            (Q8_0, 2048, 8192) => [units(4, 4).direct().decode(Late), units(4, 4).direct().short().decode(Late), units(8, 8).direct().decode(Late)],
+            (Q5_K, 2048, 12288) => [units(16, 16).slim().decode(Subnormal), units(16, 16).slim().decode(Subnormal), units(8, 8).slim().decode(Subnormal)],
+            (Q8_0, 2048, 64) => [units(16, 16).slim().short().decode(Subnormal), units(16, 16).slim().short().decode(Subnormal), units(16, 16).slim().decode(Subnormal)],
+            (Q8_0, 4096, 2048) => [units(16, 4).slim().decode(Subnormal), units(4, 4).slim().short().decode(Subnormal), units(8, 4).slim().decode(Mantissa)],
+            (Q8_0, 2048, 512) => [units(16, 16).slim().short().decode(Subnormal), units(16, 16).slim().decode(Subnormal), units(16, 16).slim().decode(Subnormal)],
+            (Q8_0, 512, 2048) => [units(4, 4).slim().decode(Subnormal), units(8, 8).slim().decode(Subnormal), units(8, 8).slim().decode(Mantissa)],
+            (Q8_0, 2048, 8192) => [units(8, 8).slim().short().decode(Subnormal), units(8, 8).slim().short().decode(Subnormal), units(8, 8).slim().decode(Subnormal)],
             (Q8_0, 8192, 256) => [Self::lanes(32, 64).spread().ahead(1).decode(Mantissa), units(16, 16).direct().short().blocks().decode(Late), units(16, 16).direct().decode(Subnormal)],
-            (Q8_0, 256, 8192) => [units(8, 2).direct().short().decode(Late), units(4, 2).direct().decode(Late), units(8, 4).direct().decode(LateHeld)],
-            (Q6_K, 2048, 248_320) => [units(4, 4).decode(Subnormal), units(4, 4).direct().short().decode(Late), units(4, 4).direct().decode(Mantissa)],
+            (Q8_0, 256, 8192) => [units(4, 4).slim().short().decode(Mantissa), units(4, 4).slim().short().decode(Mantissa), units(16, 4).slim().decode(Mantissa)],
+            (Q6_K, 2048, 248_320) => [units(8, 8).slim().short().decode(Mantissa), units(8, 8).slim().short().decode(Mantissa), units(4, 4).slim().decode(Mantissa)],
             _ => [Self::new(shape, rows); 3],
         };
         match row_class(rows) {
