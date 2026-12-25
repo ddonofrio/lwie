@@ -303,8 +303,8 @@ mod device {
                 Mixer::Attention(own) => own.output,
             };
             for (part, tensor) in [
-                ("mixer", mixer), ("shared expert", layer.experts.shared_down), ("mix before the mixer", layer.mixer_mix.up),
-                ("mix before the experts", layer.expert_mix.up),
+                ("mixer", mixer), ("router", layer.experts.router), ("shared expert", layer.experts.shared_down),
+                ("mix before the mixer", layer.mixer_mix.up), ("mix before the experts", layer.expert_mix.up),
             ] {
                 let before = small.erase(tensor);
                 let engine = engine(device, small, apart(Options::default()));
