@@ -729,7 +729,7 @@ inline uint token_of(constant HeadShape &shape, device const uint *listed, uint 
 // Bytes of 32 rows of the head: eight blocks of 256 inputs. A block has the low
 // bits of the codes, the high ones, the factors and the scales.
 constant constexpr uint HEAD_BLOCK = 32 * 210, HEAD_TILE = WIDTH / 256 * HEAD_BLOCK;
-constant constexpr uint HIGH = 4096, FACTORS = 6144, SCALES = 6656;
+constant constexpr uint HIGH = 4096, FACTORS = 6144, HEAD_SCALES = 6656;
 
 // Copies the head's rows of new listed tokens into the table. A lane takes a row,
 // and a threadgroup of one SIMD group a tile.
@@ -753,7 +753,7 @@ kernel void lwie_draft_list(
             ((device uint4 *)(target + HIGH))[b] = ((device const uint4 *)(source + HIGH))[a];
         }
         ((device uint4 *)(target + FACTORS))[lane] = ((device const uint4 *)(source + FACTORS))[from];
-        ((device ushort *)(target + SCALES))[lane] = ((device const ushort *)(source + SCALES))[from];
+        ((device ushort *)(target + HEAD_SCALES))[lane] = ((device const ushort *)(source + HEAD_SCALES))[from];
     }
 }
 
@@ -806,7 +806,7 @@ kernel void lwie_draft_head(
 #pragma unroll
         for (uint j = 0; j < 4; ++j) {
             const uint output = y + 8 * j;
-            const float scale = float(*(device const half *)(block + SCALES + output * 2));
+            const float scale = float(*(device const half *)(block + HEAD_SCALES + output * 2));
             device const char *factors = (device const char *)(block + FACTORS + output * 16 + half_index * 8);
 #pragma unroll
             for (uint run = 0; run < 2; ++run) {
