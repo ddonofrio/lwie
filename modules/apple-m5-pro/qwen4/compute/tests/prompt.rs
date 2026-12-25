@@ -159,6 +159,8 @@ fn a_prompt_leaves_what_plain_steps_leave() {
     for (name, first, options) in [
         ("after three steps", 3, OPTIONS),
         ("after one step", 1, Options { products: product::Form::Sets(1), group: 1, prime: 4, ..OPTIONS }),
+        ("staged products", 3, Options { products: product::Form::Staged(product::Staged::new(48)), ..OPTIONS }),
+        ("staged products over shared weights", 0, Options { products: product::Form::Staged(product::Staged { share: true, ..product::Staged::new(32) }), ..OPTIONS }),
         ("one chunk, read by routes", 0, Options { width: 192, ahead_from: 1000, products: product::Form::Sets(2), ..OPTIONS }),
     ] {
         let mut session = own.session().unwrap();
