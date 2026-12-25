@@ -128,6 +128,12 @@ fn forms_of_the_chained_pass_agree() {
         // On an Apple M5 Pro they do not.
         let steps = run(&[("STEP", 32)], rows);
         assert!(run(&DEFAULT, rows) == steps, "The default changes more than its steps do at {rows} rows");
+        // Turns of 32 inputs hold less code, and the same operations.
+        for short in [&[("SHORT_LANES", 1)][..], &[("SHORT_UNITS", 1)], &[("SHORT_LANES", 1), ("SHORT_UNITS", 1)]] {
+            for others in [&[("STEP", 32)][..], &DEFAULT, &[("STEP", 32), ("SHARED_TILES", 1), ("AHEAD", 1)]] {
+                assert!(run(&[short, others].concat(), rows) == steps, "{short:?} with {others:?} changes a bit at {rows} rows");
+            }
+        }
         let (mut error, mut size) = (0.0, 0.0);
         for (found, wanted) in steps.iter().zip(&expected) {
             let (found, wanted) = (f64::from(f32::from_bits(*found)), f64::from(f32::from_bits(*wanted)));
