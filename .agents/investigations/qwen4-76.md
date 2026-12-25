@@ -66,6 +66,8 @@
 
 - **The largest KL is no fault of the blocks.** In a second run, at `d5bed4d7`, the largest one without them is 6.61, at prefix 632 of new prose, where it is 0.44 with them. With them it is 3.46, at prefix 631, where it is 4.21 without. The peaks come with both forms and move, as near ties do
 
+- **A prompt that goes on from a copy of the state.** A form in blocks carried two things past a stop: the scale of the state and what the decays round off. So a prompt cut in another place got other bits. Both forms now set them anew every 64 rows, as a walk that starts there does. In the emulation 216 rows in one chunk leave the bits of chunks of 128, 64 and 24, and without the change they do not. So the walk can stop for a copy at any multiple of 64 tokens. [Issue #94](https://github.com/ddonofrio/lwie/issues/94) needs this
+
 **Splash's kernels beside ours.** [This program](../../modules/apple-m5-pro/qwen4/compute/examples/prompt_state/main.rs) runs the four kernels of Splash's build at `4250b866` over the same made rows, 30 blocks in a chain. Mac mini, `ab0be6e9`, medians of eight rounds in ms for a prompt of 4,096 tokens. A second run differs by 0.4% at most:
 
 | Form | Inputs | Solve | Scan | Outputs | Whole |

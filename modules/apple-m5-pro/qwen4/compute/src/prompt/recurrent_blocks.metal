@@ -32,6 +32,10 @@ typedef float Line;
 constant constexpr float LIFT = 16384.0f;
 #endif
 
+// A scan sets the scales of its state anew every so many rows, as one that starts there
+// does. So a chunk may end at any multiple of this and leave the same bits.
+constant constexpr uint FRESH = 64;
+
 // The keys and then the queries of a block for one key head.
 struct Pair {
     Key rows[PARTS][2 * BLOCK][HEAD];
@@ -393,6 +397,23 @@ kernel void lwie_prompt_blocks_scan(device float *states [[buffer(0)]],
     });
 
     for (uint first = 0; first < chunk.rows; first += BLOCK) {
+        if (first > 0 && first % FRESH == 0) {
+            float2 most = 0.0f;
+            each([&](uint g, thread auto &s) __attribute__((always_inline)) {
+#pragma unroll
+                for (uint e = 0; e < 4; ++e) most[e % 2] = max(most[e % 2], largest(four(s, 4 * e)));
+            });
+            bound = across_most(most) * (inverse * (1.0f / LIFT));
+            carry = 0.0f;
+            // Powers of two, so the state keeps its bits.
+            float2 after;
+            const float2 scale = lift(bound, after) * inverse;
+            each([&](uint g, thread auto &s) __attribute__((always_inline)) {
+#pragma unroll
+                for (uint e = 0; e < 16; ++e) s[ushort(e)] *= scale[e / 4 % 2];
+            });
+            inverse = after;
+        }
         device Pair &pair = pairs[first / BLOCK * KEY_HEADS + head % KEY_HEADS];
         device Solved &own = solved[first / BLOCK * HEADS + head];
         // What the keys and the queries read of the state.
