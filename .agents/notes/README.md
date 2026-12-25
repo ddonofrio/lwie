@@ -140,6 +140,7 @@ Add the note and its index entry with the change. Preserve previous decisions an
 - [Hold each block of the Qwen4 engine to a limit of its own](2026-12-25-qwen4-blocks-alone.md)
 - [Leave expert rows of 8 bits out of the Qwen4 prompt](2026-12-25-qwen4-expert-codes.md)
 - [Keep one form of the experts for every length of a Qwen4 prompt](2026-12-25-qwen4-short-experts.md)
-- [Splash's order of the codes for the Qwen4 experts](2026-12-25-qwen4-wide-store.md)
+- [Leave Splash's order of the codes out of the Qwen4 expert store](2026-12-25-qwen4-wide-store.md)
 - [Take the early router of the Qwen4 experts out](2026-12-25-qwen4-early-router.md)
+- [Shorten the choice of blocks in long Qwen4 texts](2026-12-25-qwen4-shorter-choice.md)
 - [Read the recurrent state of a Qwen4 prompt in BF16](2026-12-25-qwen4-prompt-state.md)

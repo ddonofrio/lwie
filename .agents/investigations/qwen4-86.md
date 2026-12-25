@@ -1,6 +1,6 @@
 # QWEN4-86 · Do the routed experts run faster from Splash's order of the codes?
 
-**Status.** Open · **Stage.** Written · **Scope.** Qwen4-35B-A3B UD-IQ4_XS on Apple M5 Pro, replies of 1 to 8 rows and prompt chunks of 64 to 2,048 rows · **Opened.** 2026-12-25
+**Status.** Rejected · **Stage.** Device test · **Scope.** Qwen4-35B-A3B UD-IQ4_XS on Apple M5 Pro, replies of 1 to 8 rows and prompt chunks of 64 to 2,048 rows · **Opened.** 2026-12-25
 
 ## Reason
 
@@ -11,26 +11,61 @@
 | Field | Record |
 | --- | --- |
 | Observation | At 256 rows gate and up take 0.694 ms for a block and chunk, and Splash's 0.616. At 2,048 rows, 3.266 and 3.050 |
-| Mechanism | Splash keeps 64 outputs side by side for each 32 inputs, 16 bytes each. Our store keeps 32 outputs for each 64 inputs, 32 bytes each. So the threadgroups of two neighboring sets of 32 outputs share a stretch of 1,024 bytes in Splash, and a lane finds the bytes of one step nearer together. Competing explanation: the difference lies in the code that the compiler makes, and then the order changes nothing |
+| Mechanism | Splash keeps 64 rows side by side for each 32 inputs, 16 bytes each. Our store keeps 32 rows for each 64 inputs, 32 bytes each. So two neighboring threadgroups share a stretch of 1,024 bytes in Splash, and a lane finds the bytes of one step nearer together. Competing explanation: the difference lies in the code that the compiler makes, and then the order changes nothing |
 | Prediction | `wide` takes 5% or more off gate and up of a prompt at 256 to 2,048 rows. No prediction for replies |
-| Control | `Layout::Tiles`, in the same process and command order |
+| Control | The `tiles` order, in the same process and command order |
 | Invariants | Every bit of the result. The store keeps its number of slots |
 | Falsifier | Gate and up of a prompt gain less than two equal arms differ |
-| Measurement | `prompt_experts` with `@wide` beside the control and Splash's kernels, then `expert_step_time` over the chain of 40 blocks with every expert in memory and with missing ones. If one gains, whole prompts and replies with `plain_step --wide` |
-| Decision | The order goes in if prompts or replies gain in the whole and neither loses |
+| Measurement | `prompt_experts` beside the control and Splash's kernels, and `expert_step_time` over the chain of 40 blocks with every expert in memory and with missing ones |
+| Decision | An order goes in if prompts or replies gain and neither loses. Neither order does, so `tiles` stays |
+
+## Orders of gate and up
+
+| Order | Rows side by side | Inputs of a row together | Result |
+| --- | ---: | ---: | --- |
+| `tiles` | 32 | 64, in 32 bytes | The control |
+| `wide`, Splash's | 64 | 32, in 16 bytes | Prompts gain, replies of one row lose |
+| `broad` | 64 | 64, in 32 bytes | Level in both |
 
 ## Evidence
 
-- **A missing expert pays no extra byte for the order (count).** The device already rewrites the 1,114,112 bytes of gate and up from the order of the file, which is a third one. `wide` has the same loads and stores of 8 bytes, to other addresses. An expert that runs from the staging memory runs in the order of the file, as before.
-- `arrange` and the kernel that rewrites agree on every byte ([the test](../../modules/apple-m5-pro/qwen4/compute/tests/expert_slots.rs)), in the emulator.
-- The kernels of a prompt and of the chained pass give the same bits from both orders, in the emulator ([prompt](../../modules/apple-m5-pro/qwen4/compute/tests/prompt_experts.rs), [reply](../../modules/apple-m5-pro/qwen4/compute/tests/expert_forms.rs)).
+- **A missing expert pays no extra byte for another order (count).** The device already rewrites the 1,114,112 bytes of gate and up from the order of the file, which is one more. All orders have the same loads and stores of 8 bytes, to other addresses.
+- Every bit is equal in the kernels of a prompt, in the chained pass and in the whole expert step, in the emulator and on the Mac mini. The code and its tests are commit `dd9c0a32`, in the history of the pull request.
+
+Gate and up of a prompt on the Mac mini, milliseconds of the device for a block and a chunk. The first three columns are the run at `dd9c0a32`, and the last two that at `ae64fbfa`:
+
+| Rows | `tiles`, twice | `broad` | `wide` | `wide` | Splash |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 64 | 0.403, 0.398 | 0.398 | 0.376 | 0.382 | 0.376 |
+| 256 | 0.689, 0.687 | 0.687 | 0.665 | 0.664 | 0.614 |
+| 2,048 | 3.271, 3.261 | 3.270 | 3.238 | 3.236 | 3.052 |
+
+The expert step of 40 blocks, every expert in memory: milliseconds against the control of the same round, medians of 32 rounds (`wide` also has the 16 rounds of the first run):
+
+| Rows | Control | The control again | `broad` | `wide` |
+| ---: | ---: | ---: | ---: | ---: |
+| 1 | 3.345 | -0.004 | +0.005 | +0.072 and +0.053 |
+| 2 | 4.633 | +0.001 | +0.014 | +0.010 and +0.040 |
+| 4 | 6.534 | +0.003 | -0.010 | +0.001 and +0.009 |
+| 8 | 9.125 | -0.000 | +0.022 | -0.011 and -0.007 |
+
+With 8,866 slots and missing experts, one row takes 3.795 and 3.786 ms with `tiles` and 3.865 and 3.850 with `wide`.
+
+## Results
+
+- **`wide` helps a prompt, by less than predicted:** 6% of gate and up at 64 rows, 3% at 256 and 1% at 2,048. That is about 0.9 ms of a prompt of 256 tokens and 1.1 ms for each chunk of 2,048 (*arithmetic over 40 blocks*). The first token takes 335 ms at 256 tokens.
+- **A reply loses with it at one row:** 0.05 to 0.07 ms of 40 blocks in each of three comparisons. The other sizes are level.
+- **The store has one order for both**, and the two effects are of the same size: a reply with 15 passes of one row loses what its prompt gained.
+- **`broad` tells which half of the change matters.** With 64 rows side by side and the 32 bytes of a run together, nothing changes. So both effects come from cutting a run into two groups of 32 inputs.
+- **The order explains most of Splash's lead at 64 rows, a third at 256 and an eighth at 2,048.** The rest is not explained.
 
 ## History
 
-- 2026-12-25 · Opened with the order written and no time measured.
-- 2026-12-25 · First run on the Mac, at `ae64fbfa`. Every test passes and every bit is equal. Gate and up of a prompt take 0.382 ms with `wide` against 0.401 at 64 rows, 0.664 against 0.686 at 256 and 3.236 against 3.262 at 2,048. Splash takes 0.376, 0.614 and 3.052. A reply loses at one row: 0.053 ms of 40 blocks with every expert in memory, and 0.07 with missing ones, in both visits. At 4 and 8 rows it is level.
-- 2026-12-25 · New hypothesis. At one row a lane reads the 32 bytes of a run, and `wide` keeps them in two places 1,024 bytes apart. `broad` keeps 64 rows side by side with those 32 bytes together. If the prompt gains because neighbors share a stretch of memory, `broad` keeps that gain, and replies are level with the control.
+- 2026-12-25 · Opened with `wide` written and no time measured.
+- 2026-12-25 · First run at `ae64fbfa`: `wide` gains in prompts and loses in replies of one row.
+- 2026-12-25 · New hypothesis: the reply loses because a lane reads a run from two places, and the prompt gains because neighbors share a stretch of memory. `broad` would then keep the gain without the loss. The run at `dd9c0a32` refuted the second half.
+- 2026-12-25 · `expert_step_time --arms 0,4,1,6` stopped with an error at `ae64fbfa`. Its passes alone ran over routes that still had missing experts. The program now runs a pass twice before them.
 
 ## Next step
 
-`broad` on the Mac.
+None. Another order pays only if the kernel of one row reads groups of 32 inputs without a loss, and the prize is about 1 ms of a prompt.

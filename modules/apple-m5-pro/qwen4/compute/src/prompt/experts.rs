@@ -2,7 +2,6 @@
 //! tiles of a part, the two products and the sum. `experts.metal` explains them.
 
 use super::{places, ExpertForm, Part, EXPERTS_SOURCE, EXPERT_TILES_SOURCE};
-use crate::expert::Layout;
 use crate::expert_step::pairs;
 use crate::expert_store::SLOTS_SOURCE;
 use crate::metal::{Buffer, Command, Device, Library, Pipeline, View};
@@ -58,12 +57,11 @@ pub enum Stage {
 
 impl PromptExperts {
     /// `spread_sort` shares the sort among 32 threadgroups, with the same result.
-    /// `layout` is the order of the store.
-    pub fn new(device: &Device, form: ExpertForm, spread_sort: bool, layout: Layout) -> io::Result<Self> {
+    pub fn new(device: &Device, form: ExpertForm, spread_sort: bool) -> io::Result<Self> {
         if let Some(problem) = form.problem() {
             return Err(io::Error::new(io::ErrorKind::InvalidInput, problem));
         }
-        let [stored, staged] = [Self::library(device, form, layout)?, Self::library(device, form, Layout::File)?];
+        let [stored, staged] = [Self::library(device, form, 4)?, Self::library(device, form, 0)?];
         let products = |library: &Library| {
             let [(inputs, input_threads), (outputs, output_threads)] = form.kernels();
             io::Result::Ok(Products {
@@ -81,10 +79,10 @@ impl PromptExperts {
         })
     }
 
-    /// The kernels over the order of the store, or of the file.
-    pub(crate) fn library(device: &Device, form: ExpertForm, layout: Layout) -> io::Result<Library> {
+    /// The kernels over the order of the store, 4, or of the file, 0.
+    pub(crate) fn library(device: &Device, form: ExpertForm, layout: i64) -> io::Result<Library> {
         let source = format!("{SLOTS_SOURCE}{}\n{EXPERTS_SOURCE}\n{EXPERT_TILES_SOURCE}", include_str!("../expert_pass.metal"));
-        let mut macros = vec![("LAYOUT", layout.code())];
+        let mut macros = vec![("LAYOUT", layout)];
         macros.extend(form.macros());
         device.library(&source, &macros)
     }

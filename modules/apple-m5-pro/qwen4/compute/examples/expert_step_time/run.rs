@@ -1,5 +1,4 @@
 use lwie_qwen4_metal::dense::{Layout, Weights};
-use lwie_qwen4_metal::expert;
 use lwie_qwen4_metal::dense_product::{prepare, Rows};
 use lwie_qwen4_metal::expert_step::{Chaining, Conversion, ExpertStep, Finished, Matrices, Mechanism, Operands, Options, Output, Pass, Sharing};
 use lwie_qwen4_metal::expert_store::{ExpertFiles, Reading, Recent, Slots};
@@ -19,12 +18,8 @@ use std::time::Instant;
 
 const ROW: usize = WIDTH as usize;
 const NOT_SHARED: &str = "spin, no rows shared";
-const WIDE_STORE: &str = "spin, wide store";
-const BROAD_STORE: &str = "spin, broad store";
 /// The step whose passes read one buffer.
 const ONE_BUFFER: usize = 3;
-/// The steps whose passes read a store of their own, in another order.
-const OTHERS: [(usize, expert::Layout); 2] = [(13, expert::Layout::Wide), (14, expert::Layout::Broad)];
 /// Commands before the timed ones of a visit, and those.
 const VISIT: (usize, usize) = (1, 3);
 
@@ -217,9 +212,9 @@ struct Setup<'a> {
 }
 
 impl Setup<'_> {
-    fn store(&self, slots: usize, layout: expert::Layout) -> io::Result<Slots> {
+    fn store(&self, slots: usize) -> io::Result<Slots> {
         let files = ExpertFiles::open(self.directory, &self.model.trunk, Reading::default())?;
-        let mut store = Slots::ordered(self.device, files, slots, Box::new(Recent::new(slots)), layout)?;
+        let mut store = Slots::new(self.device, files, slots, Box::new(Recent::new(slots)))?;
         store.fill()?;
         Ok(store)
     }
@@ -244,13 +239,23 @@ fn copy_used(store: &Slots, session: &Session, pass: Pass, one_buffer: &View) ->
     Ok(())
 }
 
-/// The store that a form reads.
-fn of_form<'a>(form: usize, store: &'a mut Slots, others: &'a mut [(usize, Slots)]) -> &'a mut Slots {
-    others.iter_mut().find(|(own, _)| *own == form).map_or(store, |(_, other)| other)
-}
-
 /// Every arm of a round runs the same pass, whose experts are all in the store.
 fn resident(setup: &Setup<'_>, bench: &Bench<'_>, session: &Session, all_rows: &[usize], rounds: usize, slots: usize, chosen: &[usize]) -> Result<(), Box<dyn Error>> {
+    let mut store = setup.store(slots)?;
+    let one_buffer = setup.device.buffer(slots * EXPERT_BYTES as usize)?.whole();
+    let options = |mechanism| Options { mechanism: Some(mechanism), scratches: BLOCKS, ..Options::default() };
+    let shared = |each_row, packed, sliced| Options { sharing: Sharing { each_row, sliced, packed, spread: false }, ..options(Mechanism::Spin) };
+    let forms = [
+        options(Mechanism::Spin),
+        Options { joined: false, ..options(Mechanism::Spin) },
+        options(Mechanism::HostStep),
+        Options { one_buffer: Some(one_buffer.clone()), ..options(Mechanism::Spin) },
+        Options { chaining: Chaining::Never, ..options(Mechanism::Spin) },
+        Options { chaining: Chaining::Always, ..options(Mechanism::Spin) },
+        Options { scratches: 1, ..options(Mechanism::Spin) },
+        shared(false, false, false), shared(true, false, false), shared(false, true, false), shared(false, false, true), shared(true, true, false),
+        Options { sharing: Sharing { spread: false, ..Sharing::default() }, ..options(Mechanism::Spin) },
+    ];
     let arms = [
         ("spin", 0, Way::Whole), ("the passes alone", 0, Way::PassesAlone), ("spin, choice and sum apart", 1, Way::Whole),
         ("host step", 2, Way::Whole), ("spin again", 0, Way::Whole),
@@ -267,29 +272,6 @@ fn resident(setup: &Setup<'_>, bench: &Bench<'_>, session: &Session, all_rows: &
         ("with the mix, scales before with a plain row", 0, Way::Mixed(Norm::Given, Output::Row)),
         ("with the mix again", 0, Way::Mixed(Norm::Once, Output::Streams)),
         ("spin, router in 16 threadgroups a slice", 12, Way::Whole),
-        (WIDE_STORE, 13, Way::Whole), ("the passes alone, wide store", 13, Way::PassesAlone),
-        (BROAD_STORE, 14, Way::Whole), ("the passes alone, broad store", 14, Way::PassesAlone),
-    ];
-    let made = |form| chosen.is_empty() || chosen.iter().any(|&arm| arms.get(arm).is_some_and(|own| own.1 == form));
-    let mut store = setup.store(slots, expert::Layout::STORE)?;
-    // Memory for the arms that read it, and none for the others.
-    let mut others = OTHERS.into_iter().filter(|&(form, _)| made(form))
-        .map(|(form, layout)| Ok((form, setup.store(slots, layout)?))).collect::<io::Result<Vec<_>>>()?;
-    let one_buffer = setup.device.buffer(if made(ONE_BUFFER) { slots * EXPERT_BYTES as usize } else { 16 })?.whole();
-    let options = |mechanism| Options { mechanism: Some(mechanism), scratches: BLOCKS, ..Options::default() };
-    let shared = |each_row, packed, sliced| Options { sharing: Sharing { each_row, sliced, packed, spread: false }, ..options(Mechanism::Spin) };
-    let forms = [
-        options(Mechanism::Spin),
-        Options { joined: false, ..options(Mechanism::Spin) },
-        options(Mechanism::HostStep),
-        Options { one_buffer: Some(one_buffer.clone()), ..options(Mechanism::Spin) },
-        Options { chaining: Chaining::Never, ..options(Mechanism::Spin) },
-        Options { chaining: Chaining::Always, ..options(Mechanism::Spin) },
-        Options { scratches: 1, ..options(Mechanism::Spin) },
-        shared(false, false, false), shared(true, false, false), shared(false, true, false), shared(false, false, true), shared(true, true, false),
-        Options { sharing: Sharing { spread: false, ..Sharing::default() }, ..options(Mechanism::Spin) },
-        Options { layout: expert::Layout::Wide, ..options(Mechanism::Spin) },
-        Options { layout: expert::Layout::Broad, ..options(Mechanism::Spin) },
     ];
     if chosen.iter().any(|&arm| arm >= arms.len()) {
         return Err("There is no such arm".into());
@@ -324,7 +306,7 @@ fn resident(setup: &Setup<'_>, bench: &Bench<'_>, session: &Session, all_rows: &
                     copy_used(&store, session, pass, &one_buffer)?;
                 }
                 for _ in 0..2 {
-                    bench.pass(step, of_form(index, &mut store, &mut others), &inputs, pass, Way::Whole)?;
+                    bench.pass(step, &mut store, &inputs, pass, Way::Whole)?;
                 }
             }
             let mut order = chosen.clone();
@@ -335,7 +317,7 @@ fn resident(setup: &Setup<'_>, bench: &Bench<'_>, session: &Session, all_rows: &
                 let (_, step, way) = arms[arm];
                 let mut seen = Vec::new();
                 for index in 0..VISIT.0 + VISIT.1 {
-                    let finished = bench.pass(steps[step].as_mut().expect("it has an arm"), of_form(step, &mut store, &mut others), &inputs, pass, way)?;
+                    let finished = bench.pass(steps[step].as_mut().expect("it has an arm"), &mut store, &inputs, pass, way)?;
                     if finished.reads != 0 {
                         return Err("A pass of the resident case missed an expert".into());
                     }
@@ -378,8 +360,6 @@ fn missing(setup: &Setup<'_>, bench: &Bench<'_>, sessions: &[Session], slots: us
         ("spin, always chained", Mechanism::Spin, Conversion::First, Chaining::Always),
         ("spin, always chained, converts later", Mechanism::Spin, Conversion::Later, Chaining::Always),
         (NOT_SHARED, Mechanism::Spin, Conversion::First, Chaining::Resident),
-        (WIDE_STORE, Mechanism::Spin, Conversion::First, Chaining::Resident),
-        (BROAD_STORE, Mechanism::Spin, Conversion::First, Chaining::Resident),
     ];
     let chosen = if misses.arms.is_empty() { (0..arms.len()).collect() } else { misses.arms.clone() };
     for &rows in &misses.rows {
@@ -387,14 +367,9 @@ fn missing(setup: &Setup<'_>, bench: &Bench<'_>, sessions: &[Session], slots: us
         for turn in chosen.iter().chain(chosen.iter().rev()) {
             let (name, mechanism, conversion, chaining) = *arms.get(*turn).ok_or("There is no such arm")?;
             let sharing = if name == NOT_SHARED { Sharing::NONE } else { Sharing::default() };
-            let layout = match name {
-                WIDE_STORE => expert::Layout::Wide,
-                BROAD_STORE => expert::Layout::Broad,
-                _ => expert::Layout::STORE,
-            };
-            let options = Options { mechanism: Some(mechanism), conversion, chaining, sharing, layout, ..Options::default() };
+            let options = Options { mechanism: Some(mechanism), conversion, chaining, sharing, ..Options::default() };
             let mut step = ExpertStep::new(setup.device, &options)?;
-            let mut store = setup.store(slots, layout)?;
+            let mut store = setup.store(slots)?;
             for load in replay.loads.iter().filter(|load| !load.counted) {
                 // SAFETY: no command uses the store.
                 unsafe { store.serve(load, &replay.uses[load.uses.clone()])? };

@@ -15,8 +15,6 @@ const CODES: usize = 128;
 const RUN: usize = 32;
 /// Rows that `Layout::Columns` interleaves, one for each lane of a SIMD group.
 const LANES: usize = 32;
-/// Rows that `Layout::Wide` interleaves.
-const WIDE: usize = 64;
 
 /// One matrix of an expert.
 #[derive(Debug, Clone, Copy)]
@@ -61,17 +59,10 @@ pub enum Layout {
     Nibbles,
     /// `Columns` for gate and up, `Nibbles` for down.
     Tiles,
-    /// `Tiles`, but with 64 rows of gate and up side by side, and their codes by row
-    /// tile, group of 32 inputs and row. It is the order of Splash.
-    Wide,
-    /// `Wide`, but by run of 64 inputs, so a row keeps the 32 bytes of a run together.
-    Broad,
 }
 
 impl Layout {
-    pub const ALL: [Self; 7] = [Self::File, Self::Planes, Self::Columns, Self::Nibbles, Self::Tiles, Self::Wide, Self::Broad];
-    /// The order of the store unless a caller asks for another.
-    pub const STORE: Self = Self::Tiles;
+    pub const ALL: [Self; 5] = [Self::File, Self::Planes, Self::Columns, Self::Nibbles, Self::Tiles];
 
     pub const fn name(self) -> &'static str {
         match self {
@@ -80,14 +71,7 @@ impl Layout {
             Self::Columns => "columns",
             Self::Nibbles => "nibbles",
             Self::Tiles => "tiles",
-            Self::Wide => "wide",
-            Self::Broad => "broad",
         }
-    }
-
-    /// `LAYOUT` of `expert_pass.metal`.
-    pub const fn code(self) -> i64 {
-        self as i64
     }
 }
 
@@ -111,7 +95,6 @@ fn arrange_matrix(layout: Layout, matrix: Matrix, source: &[u8], output: &mut [u
         Layout::Nibbles if matrix.format != Format::Q4_K => Layout::File,
         Layout::Tiles if matrix.format != Format::Q4_K => Layout::Columns,
         Layout::Tiles => Layout::Nibbles,
-        Layout::Wide | Layout::Broad if matrix.format == Format::Q4_K => Layout::Nibbles,
         _ => layout,
     };
     if layout == Layout::File {
@@ -133,21 +116,12 @@ fn arrange_matrix(layout: Layout, matrix: Matrix, source: &[u8], output: &mut [u
         let (row, block) = (index / blocks, index % blocks);
         let header_index = match layout {
             Layout::Columns => (row / LANES * blocks + block) * LANES + row % LANES,
-            Layout::Wide | Layout::Broad => (row / WIDE * blocks + block) * WIDE + row % WIDE,
             _ => index,
         };
         headers[header_index * header..][..header].copy_from_slice(stored_header);
-        if layout == Layout::Wide {
-            for (group, bytes) in stored_codes.as_chunks::<{ RUN / 2 }>().0.iter().enumerate() {
-                let place = ((row / WIDE * blocks + block) * 8 + group) * WIDE + row % WIDE;
-                codes[place * RUN / 2..][..RUN / 2].copy_from_slice(bytes);
-            }
-            continue;
-        }
         for (run, bytes) in stored_codes.as_chunks::<RUN>().0.iter().enumerate() {
             let run_index = match layout {
                 Layout::Columns => ((row / LANES * blocks + block) * 4 + run) * LANES + row % LANES,
-                Layout::Broad => ((row / WIDE * blocks + block) * 4 + run) * WIDE + row % WIDE,
                 _ => index * 4 + run,
             };
             codes[run_index * RUN..][..RUN].copy_from_slice(bytes);

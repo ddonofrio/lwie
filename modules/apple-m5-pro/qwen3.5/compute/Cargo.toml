@@ -1,6 +1,6 @@
 [package]
 name = "lwie-qwen35-metal"
-version = "0.38.1-alpha"
+version = "0.38.3-alpha"
 edition = "2021"
 license = "AGPL-3.0-only"
 publish = false

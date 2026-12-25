@@ -327,7 +327,7 @@ impl Reader {
             ngram_keep: rows.pipeline("lwie_prompt_ngram_keep", 32)?,
             tail: rows.pipeline("lwie_prompt_tail", 32)?,
             recurrent: PromptState::new(device, StateForm::of(forms))?,
-            experts: PromptExperts::new(device, options.expert_form(), forms.has(Forms::SORT), engine.store.layout())?,
+            experts: PromptExperts::new(device, options.expert_form(), forms.has(Forms::SORT))?,
             attention: Attention::new(device, options.width, options.forms.together())?,
         };
         Ok(Self { width: options.width, forms, mixes: options.mixes, kernels })
@@ -761,7 +761,7 @@ impl Engine {
         let rows = spans.iter().map(|span| span.rows.len()).max().unwrap_or(0).next_multiple_of(64);
         let slots = self.store.slots();
         let window = self.window_bytes(options, end);
-        self.kernels.choice.set_scoring(if options.forms.has(Forms::NEAR_BLOCKS) { Scoring::Near } else { Scoring::Exact });
+        self.kernels.choice.set_scoring(Some(if options.forms.has(Forms::NEAR_BLOCKS) { Scoring::Near } else { Scoring::Exact }));
         let borrowed = match options.borrow {
             // SAFETY: no command of this engine is running.
             true => unsafe { self.borrow(self.needed(options, rows, count, tokens.len(), end)) },
@@ -774,7 +774,7 @@ impl Engine {
             self.read_groups(session, tokens, options, &spans, rows, count, see)
         });
         let ended = start.elapsed();
-        self.kernels.choice.set_scoring(Scoring::Exact);
+        self.kernels.choice.set_scoring(None);
         // The caller has the window until the next pass, whose `make_room` takes
         // these slots back. A store without a plan does not wait for that.
         let lent = match (&read, &self.room) {
@@ -1721,7 +1721,6 @@ mod tests {
     use crate::attention::choice::{Choice as BlockChoice, LIST};
     use crate::attention::{Cache, Kernels as StepKernels, Products as StepProducts, Rows as StepRows, Step};
     use crate::check::Report;
-    use crate::expert::Layout;
     use crate::metal::{Event, HARDWARE};
 
     const BLOCK: usize = 7;
@@ -1802,7 +1801,7 @@ mod tests {
                 MixProducts::library(&device, format, form, half).unwrap();
             }
         }
-        for layout in [Layout::Tiles, Layout::Wide, Layout::Broad, Layout::File] {
+        for layout in [4, 0] {
             PromptExperts::library(&device, prompt::ExpertForm::BEST, layout).unwrap();
         }
         for form in (0..=4).map(RouterForm::Held).chain([RouterForm::Staged]) {
@@ -1973,7 +1972,7 @@ mod tests {
             println!("{} has no matrix units, so no prompt pass", device.name());
             return;
         }
-        let sorts = [false, true].map(|spread| PromptExperts::new(&device, prompt::ExpertForm::COPIED, spread, Layout::STORE).unwrap());
+        let sorts = [false, true].map(|spread| PromptExperts::new(&device, prompt::ExpertForm::COPIED, spread).unwrap());
         for (rows, few) in [(1, false), (7, false), (33, true), (64, false), (100, true), (2048, false), (2048, true), (8192, false)] {
             let chosen: Vec<u16> = (0..rows).flat_map(|row| {
                 let first = (noise(row, 1)[0].abs() * if few { 9.0 } else { 256.0 }) as u16;

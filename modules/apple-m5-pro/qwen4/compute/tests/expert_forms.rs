@@ -14,10 +14,7 @@ const CHOSEN: [(&str, i64); 10] = [
     ("LAYOUT", 4), ("METHOD", 1), ("LOCAL_TABLE", 1), ("SHARED", 1), ("CHAINED", 2), ("PIECES", 2),
     ("SIMDS", 2), ("STAGED", 1), ("ROW_ONCE", 1), ("JOINED", 0),
 ];
-const SAME_BITS: [&[(&str, i64)]; 6] = [
-    &[("LAYOUT", 6)],
-    &[("LAYOUT", 5)],
-    &[("LAYOUT", 5), ("NARROW", 1), ("AHEAD", 1)],
+const SAME_BITS: [&[(&str, i64)]; 3] = [
     &[("NARROW", 1)],
     &[("AHEAD", 1)],
     &[("NARROW", 1), ("AHEAD", 1)],
@@ -77,12 +74,10 @@ fn forms_of_the_chained_pass_agree() {
     };
     let mut numbers = Numbers(7);
     let expert: Vec<Vec<u8>> = (0..EXPERTS).map(|_| MATRICES.iter().flat_map(|m| numbers.blocks(*m)).collect()).collect();
-    let [store, wide, broad] = [Layout::Tiles, Layout::Wide, Layout::Broad].map(|layout| {
-        let bytes: Vec<u8> = expert.iter().flat_map(|bytes| arrange(layout, bytes).unwrap()).collect();
-        assert_eq!(bytes.len(), EXPERTS * BYTES);
-        device.buffer_of(&bytes).unwrap()
-    });
+    let store: Vec<u8> = expert.iter().flat_map(|bytes| arrange(Layout::Tiles, bytes).unwrap()).collect();
+    assert_eq!(store.len(), EXPERTS * BYTES);
     let shared: Vec<u8> = SHARED.iter().flat_map(|matrix| numbers.blocks(*matrix)).collect();
+    let store = device.buffer_of(&store).unwrap();
     let shared = device.buffer_of(&shared).unwrap();
     let input: Vec<u16> = (0..8 * 2048).map(|_| numbers.input()).collect();
     let input = device.buffer_of(&input).unwrap();
@@ -103,7 +98,7 @@ fn forms_of_the_chained_pass_agree() {
         // Other chips have no matrix units, and their compiler can refuse the products.
         let known = device.name() == HARDWARE;
         let own = [("MATRIX_FROM", if known { 3 } else { 9 }), ("COHERENT_BF16", known.into())];
-        let all: Vec<(&str, i64)> = CHOSEN.iter().filter(|(name, _)| macros.iter().all(|(own, _)| own != name)).chain(macros).copied().chain(own).collect();
+        let all: Vec<(&str, i64)> = CHOSEN.iter().chain(macros).copied().chain(own).collect();
         let pipeline = device.library_alike(SOURCE, &all).unwrap().pipeline("lwie_expert_pass", 64).unwrap();
         let hidden = device.buffer((routes.len() + 15) * 512 * 2).unwrap();
         let narrow = macros.contains(&("OUTPUT_BF16", 1));
@@ -112,9 +107,7 @@ fn forms_of_the_chained_pass_agree() {
         let tiles_buffer = device.buffer_of(&tiles).unwrap();
         let routes = device.buffer_of(&routes).unwrap();
         let mut command = device.command().unwrap();
-        let has = |layout: Layout| macros.contains(&("LAYOUT", layout.code()));
-        let store = if has(Layout::Wide) { &wide } else if has(Layout::Broad) { &broad } else { &store };
-        let views = [store, &shared, &tiles_buffer, &routes, &input, &hidden, &pairs, &output, &states].map(|b| b.whole());
+        let views = [&store, &shared, &tiles_buffer, &routes, &input, &hidden, &pairs, &output, &states].map(|b| b.whole());
         command.dispatch(&pipeline, &views.each_ref(), &[(tiles.len() / 4) as u32], tiles.len() / 4 * (16 + 32));
         command.commit().wait().unwrap();
         output.whole().words().iter().map(|word| word.load(std::sync::atomic::Ordering::Relaxed)).collect()

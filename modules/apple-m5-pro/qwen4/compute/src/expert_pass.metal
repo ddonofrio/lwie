@@ -9,7 +9,7 @@ using namespace mpp::tensor_ops;
 // of each kernel covers every tile, an expert with its rows. The journal
 // entries QWEN4-18 to QWEN4-21 compare the choices below.
 //
-//   LAYOUT       0 file, 1 planes, 2 columns, 3 nibbles, 4 tiles, 5 wide, 6 broad
+//   LAYOUT       0 file, 1 planes, 2 columns, 3 nibbles, 4 tiles
 //                (src/expert.rs). With nibbles and tiles, the matrix units read
 //                the codes of down from memory
 //   NIBBLE_ROWS  rows of that product, 8 or 16: matmul2d refuses fewer
@@ -132,7 +132,8 @@ using namespace mpp::tensor_ops;
 #pragma METAL internals : enable
 #endif
 
-#define NIBBLES (LAYOUT == 3 || LAYOUT >= 4)
+#define COLUMNS (LAYOUT == 2 || LAYOUT == 4)
+#define NIBBLES (LAYOUT == 3 || LAYOUT == 4)
 // matmul2d reads operands from memory only where that memory is not coherent.
 #define DOWN_FROM_MEMORY (NIBBLES && CHAINED != 2 && NIBBLE_FROM >= 1 && NIBBLE_FROM <= 8)
 
@@ -204,13 +205,6 @@ constant constexpr uint FRESH = 8;
 // Whether a matrix has its 4-bit codes in tiles.
 template <uint F>
 constant constexpr bool TILED = (F & 3) == Q4_K && !(F & STORED);
-constant constexpr uint WIDE_ROWS = 64, WIDE_BYTES = LAYOUT == 6 ? 32 : 16;
-// Whether a matrix has that many rows side by side, WIDE_BYTES each.
-template <uint F>
-constant constexpr bool WIDE = LAYOUT >= 5 && (F & 3) == IQ4_XS && !(F & STORED);
-// From the codes of the first 32 inputs of a run to those of the other 32.
-template <uint F>
-constant constexpr uint NEXT_GROUP = TILED<F> ? 512 : WIDE<F> && WIDE_BYTES == 16 ? WIDE_ROWS * 16 : 16;
 constant constexpr uint GATE_BYTES = 557056, EXPERT_BYTES = 1703936, SHARED_GATE_BYTES = 1114112;
 
 struct Tile {
@@ -285,11 +279,6 @@ inline Place<F> place(Bytes<F> matrix, uint rows, uint inputs, uint row, uint ru
         return {tile + (run * 64 + row % 32) * 16, tile + DOWN_CODES + (block * 32 + row % 32) * 16};
     }
 #endif
-    if (WIDE<F>) {
-        const uint tile = row / WIDE_ROWS * blocks, lane = row % WIDE_ROWS;
-        return {matrix + ((tile * 4 + run) * (32 / WIDE_BYTES) * WIDE_ROWS + lane) * WIDE_BYTES,
-                matrix + rows * blocks * 128 + ((tile + block) * WIDE_ROWS + lane) * header};
-    }
 #if LAYOUT == 0 || LAYOUT == 3
     const Bytes<F> start = matrix + index * (header + 128);
     return {start + header + (run % 4) * 32, start};
@@ -407,7 +396,7 @@ template <uint F>
 inline Words words(Place<F> at) {
     Words result;
     result.v[0] = uint4(load<F, packed_uint4>(at.codes));
-    result.v[1] = uint4(load<F, packed_uint4>(at.codes + NEXT_GROUP<F>));
+    result.v[1] = uint4(load<F, packed_uint4>(at.codes + (TILED<F> ? 512 : 16)));
     return result;
 }
 
@@ -836,7 +825,7 @@ inline Steps steps(Place<F> at, uint x, Pairs pairs) {
         return result;
     }
 #endif
-    const uint a = load<F, uint>(at.codes + x), b = load<F, uint>(at.codes + (WIDE<F> ? NEXT_GROUP<F> : 16) + x);
+    const uint a = load<F, uint>(at.codes + x), b = load<F, uint>(at.codes + 16 + x);
     if ((F & 3) == IQ4_XS) {
         iq4_pairs(a, pairs, result.v[0], result.v[1]);
         iq4_pairs(b, pairs, result.v[2], result.v[3]);
@@ -1525,8 +1514,8 @@ inline void convert_down_rows(Stored stored_tile, Out tile, threadgroup uint4 *c
 }
 
 // Rewrites 32 rows of gate or up from the file's order to that of `columns` and
-// `tiles`, or of `wide`, from other bytes: 32 rows exceed the memory of a threadgroup.
-// `from` is the first of the rows, and `to` the matrix. The threads share the work.
+// `tiles`, from other bytes: 32 rows exceed the memory of a threadgroup. `from`
+// is the first of the rows, and `to` the matrix. The threads share the work.
 template <uint THREADS = 128, typename Stored>
 inline void convert_gate_up_rows(Stored from, device uchar *to, uint tile, uint thread_index) {
     constexpr uint blocks = WIDTH / 256, codes = INNER * blocks * 128;
@@ -1534,18 +1523,10 @@ inline void convert_gate_up_rows(Stored from, device uchar *to, uint tile, uint 
     for (uint item = thread_index / 32; item < blocks * 4; item += THREADS / 32) {
         const uint block = item / 4, run = item % 4;
         const Stored stored = from + (row * blocks + block) * (136 / 8);
-#if LAYOUT >= 5
-        const uint column = tile % 2 * 32 + row, first = tile / 2 * blocks + block;
-        device packed_uint2 *out = (device packed_uint2 *)(to + ((first * 4 + run) * (32 / WIDE_BYTES) * WIDE_ROWS + column) * WIDE_BYTES);
-#pragma unroll
-        for (uint part = 0; part < 4; ++part) out[part / 2 * (WIDE_BYTES == 16 ? 2 * WIDE_ROWS : 2) + part % 2] = stored[1 + run * 4 + part];
-        if (run == 0) *(device packed_uint2 *)(to + codes + (first * WIDE_ROWS + column) * 8) = stored[0];
-#else
         device packed_uint2 *out = (device packed_uint2 *)(to + (((tile * blocks + block) * 4 + run) * 32 + row) * 32);
 #pragma unroll
         for (uint part = 0; part < 4; ++part) out[part] = stored[1 + run * 4 + part];
         if (run == 0) *(device packed_uint2 *)(to + codes + ((tile * blocks + block) * 32 + row) * 8) = stored[0];
-#endif
     }
 }
 

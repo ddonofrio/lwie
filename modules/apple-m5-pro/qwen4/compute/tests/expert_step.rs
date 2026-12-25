@@ -8,7 +8,7 @@ mod fixture;
 
 use lwie_qwen4_metal::check::difference;
 use lwie_qwen4_metal::decode::Format;
-use lwie_qwen4_metal::expert::{Layout, MATRICES};
+use lwie_qwen4_metal::expert::MATRICES;
 use lwie_qwen4_metal::expert_step::{Chain, Chaining, Conversion, ExpertStep, Finished, Form, Guesses, Matrices, Mechanism, Operands, Options, Output, Pass, Sharing};
 use lwie_qwen4_metal::expert_store::{ExpertFiles, Reading, Recent, Slots, ABSENT, STAGED};
 use lwie_qwen4_metal::files::ModelFiles;
@@ -216,9 +216,9 @@ fn the_step_agrees_with_the_reference_and_survives_a_failed_read() {
         assert!(rows < 9 || expected[1].chosen.iter().any(|expert| shared_by(expert) > 8), "no expert has more than 8 rows");
         Case { rows, inputs, expected }
     });
-    let store = |layout| {
+    let store = || {
         let files = ExpertFiles::open(&directory, &model.trunk, Reading::default()).unwrap();
-        let mut store = Slots::ordered(&device, files, SLOTS, Box::new(Recent::new(SLOTS)), layout).unwrap();
+        let mut store = Slots::new(&device, files, SLOTS, Box::new(Recent::new(SLOTS))).unwrap();
         store.fill().unwrap();
         store
     };
@@ -238,9 +238,6 @@ fn the_step_agrees_with_the_reference_and_survives_a_failed_read() {
     }
     // Its bits have to be those of the default.
     arms.extend(forms.iter().map(|options| Options { sharing: Sharing::NONE, ..options.clone() }));
-    for layout in [Layout::Wide, Layout::Broad] {
-        arms.extend(forms.iter().map(|options| Options { layout, ..options.clone() }));
-    }
     arms.push(Options { joined: false, chaining: Chaining::Always, ..Options::default() });
 
     for guesses in [Guesses::SameBlock, Guesses::Both] {
@@ -249,7 +246,7 @@ fn the_step_agrees_with_the_reference_and_survives_a_failed_read() {
             let mut step = ExpertStep::new(&device, &options).unwrap();
             for case in &cases {
                 let label = format!("{options:?}, {} rows", case.rows);
-                let mut store = store(options.layout);
+                let mut store = store();
                 // SAFETY: no command uses the store.
                 let table = unsafe { store.table().read::<u32>(0, 40 * 256) };
                 let mechanism = step.mechanism();
@@ -288,7 +285,7 @@ fn the_step_agrees_with_the_reference_and_survives_a_failed_read() {
         let mechanism = step.mechanism();
         // The widest pass comes first in one order, and misses more than one turn reads.
         for order in [[0, 1, 2, 3, 4], [4, 3, 2, 1, 0]] {
-            let mut store = store(options.layout);
+            let mut store = store();
             for index in order {
                 let case = &cases[index];
                 let label = format!("{options:?}, {} rows", case.rows);
@@ -316,7 +313,7 @@ fn the_step_agrees_with_the_reference_and_survives_a_failed_read() {
         }
         // A step that waits can also run a pass with host steps, and one scratch serves every block.
         let mut step = ExpertStep::new(&device, options).unwrap();
-        let (_, streams) = bench.run(&mut step, &mut store(options.layout), &cases[3], Mechanism::HostStep).unwrap();
+        let (_, streams) = bench.run(&mut step, &mut store(), &cases[3], Mechanism::HostStep).unwrap();
         bench.check(&step, &BLOCKS[1..], &cases[3], &streams, "host step");
     }
     // The forms that change no arithmetic keep the bits, with the experts missing and there.
@@ -331,7 +328,7 @@ fn the_step_agrees_with_the_reference_and_survives_a_failed_read() {
         for form in forms {
             let mut step = ExpertStep::new(&device, &Options { form, scratches: 40, ..options.clone() }).unwrap();
             let mechanism = step.mechanism();
-            let mut store = store(options.layout);
+            let mut store = store();
             for index in [4, 0, 2, 3, 3] {
                 let case = &cases[index];
                 let label = format!("{options:?} with {form:?}, {} rows", case.rows);
@@ -352,7 +349,7 @@ fn the_step_agrees_with_the_reference_and_survives_a_failed_read() {
             let options = Options { loses_at: Some(lost_at), chaining, scratches: 40, ..Options::default() };
             let mut step = ExpertStep::new(&device, &options).unwrap();
             for case in &cases {
-                let mut store = store(options.layout);
+                let mut store = store();
                 let label = format!("a pass lost at block {lost_at}, {chaining:?}, {} rows", case.rows);
                 let resident = |store: &Slots| (0..40 * 256).filter(|&key| store.expert(key).is_some()).count();
                 let full = resident(&store);
@@ -380,7 +377,7 @@ fn the_step_agrees_with_the_reference_and_survives_a_failed_read() {
 
     // The file loses its bytes under a store that is open.
     drop(reference);
-    let mut stores: Vec<_> = arms.iter().take(2).map(|options| store(options.layout)).collect();
+    let mut stores: Vec<_> = arms.iter().take(2).map(|_| store()).collect();
     OpenOptions::new().write(true).open(files.first()).unwrap().set_len(0).unwrap();
     for (options, store) in arms.iter().zip(&mut stores) {
         let mut step = ExpertStep::new(&device, options).unwrap();
