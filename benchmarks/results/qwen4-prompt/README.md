@@ -77,6 +77,19 @@ First token against the default at that commit, two visits but for the lists. [T
 | `state_pairs` | 172 | 4,000 | -0.1% | off |
 | `state_blocks` | 172 | 4,000 | -4.7% | off until the maintainer decides, because it changes a numerical condition |
 
+### Attention in tiles
+
+[Issue #177](https://github.com/ddonofrio/lwie/issues/177), at `6186c3a5`, which is main at `98f3030d` with this kernel. First token in milliseconds, mean of two mirrored visits in one process. [QWEN4-84](../../../.agents/investigations/qwen4-84.md) explains the forms.
+
+| Tokens | Forms of main | `attention_tiles` with `pair_lists` | Change | with `split_lists` |
+| ---: | ---: | ---: | ---: | ---: |
+| 4,000 | 1,692 | **1,585** | -6.3% | 1,586 |
+| 32,000 | 14,373 | **13,111** | -8.8% | 13,255 |
+
+The fidelity gate by the prompt route passes: 95.43% of first choices against a mark of 94.51%, and 96.07% of the odds against 95.07%. Its texts have fewer than 2,051 tokens, so it does not run the lists of blocks. At 4,000 tokens the new default gives another first token than main, by a margin of 1.36. In a run on long texts the forms do no harm at 32,000 tokens: 95.70% of the first choices of replies with them and 95.39% without, against a mark of 94.59%. [Every visit](attention-tiles-main.tsv).
+
+An earlier run, at `311643fb`, stored the values in runs of four tokens in every arm: [its visits](attention-tiles.tsv) and [its stages](attention-tiles-stages.tsv).
+
 ### The mixes over staged weights
 
 Later, for [issue #175](https://github.com/ddonofrio/lwie/issues/175), at `5d11f61b`, which has the [faster dense products](../qwen4-prompt-products/README.md) already. Both products of a mix take the kernel of those products, and the small step after each runs inside it. Mean first token in milliseconds, all arms in one process:
@@ -100,7 +113,7 @@ The rest is from commit `e14b793d`, whose kernels are those of [pull request 118
 
 ## Predictions
 
-The four texts of [the fidelity protocol](../../qwen4-fidelity.md), 4,096 scored positions. Each text is read as a prompt in chunks. The texts have about 1,000 tokens, so **this says nothing about contexts past 2,051 tokens**.
+The four texts of [the fidelity protocol](../../qwen4-fidelity.md), 4,096 scored positions. Each text is read as a prompt in chunks. The texts have about 1,000 tokens, so **this says nothing about contexts past 2,051 tokens**. [Another report](../qwen4-long-context/README.md) does.
 
 | | Same top token as Splash | Overlap of the odds |
 | --- | ---: | ---: |
@@ -196,7 +209,7 @@ At 4,000 tokens, three visits: 2,689 ms as it is, 3,321 with a decode for 128 ro
 
 ## What is missing
 
-Fidelity past 2,051 tokens, the pass beside Splash in one session, a prompt of 100,000 tokens without the marks, the n-gram reads alone, and priming in a cold store.
+The pass beside Splash in one session, a prompt of 100,000 tokens without the marks, the n-gram reads alone, and priming in a cold store.
 
 ## How to repeat
 

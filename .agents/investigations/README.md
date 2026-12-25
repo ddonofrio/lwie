@@ -142,6 +142,7 @@ Entries dated before 23 December 2026 were backfilled from the repository at `ea
 | [QWEN4-43](qwen4-43.md) | Can LWIE read a prompt as fast as Splash? | Open | Qwen4-35B-A3B UD-IQ4_XS on Apple M5 Pro, one prompt |
 | [QWEN4-75](qwen4-75.md) | What does the long history cost a Qwen4 prompt, and how much of it can go? | Open | Prompt pass of Qwen4-35B-A3B UD-IQ4_XS on Apple M5 Pro, rows that see more than 2,051 tokens |
 | [QWEN4-79](qwen4-79.md) | Can the routed experts of a prompt chunk run at the rate of the matrix units? | Confirmed | Qwen4-35B-A3B UD-IQ4_XS on Apple M5 Pro, chunks of 2,048 rows |
+| [QWEN4-84](qwen4-84.md) | Can the attention of a prompt run without stored scores, near the rate of the matrix units? | Confirmed | Prompt pass of Qwen4-35B-A3B UD-IQ4_XS on Apple M5 Pro, chunks of 2,048 rows |
 | [QWEN4-76](qwen4-76.md) | How fast can the recurrent state of a Qwen4 prompt go through its rows? | Open | Qwen4-35B-A3B UD-IQ4_XS, prompt pass on Apple M5 Pro |
 | [QWEN4-77](qwen4-77.md) | What do the router and the sort of the routes cost a Qwen4 prompt? | Confirmed | Prompt pass of Qwen4-35B-A3B UD-IQ4_XS on Apple M5 Pro, chunks of 2,048 rows |
 | [QWEN4-78](qwen4-78.md) | Can the mixes of a Qwen4 prompt take half their time? | Confirmed | Qwen4-35B-A3B UD-IQ4_XS on Apple M5 Pro, prompts of 4,000 and 32,000 tokens |
