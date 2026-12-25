@@ -344,6 +344,8 @@ struct Kernels {
     head: Head,
     head_matrix: View,
     work: Work,
+    /// Only after `Engine::trace_mixers`.
+    mixers: Option<prompt::MixerTrace>,
 }
 
 pub struct Engine {
@@ -1073,6 +1075,7 @@ impl Kernels {
                 signals: Signals::new(device)?,
                 best: rows(Selection::bytes(MOST_KEPT, 1))?,
             },
+            mixers: None,
         })
     }
 

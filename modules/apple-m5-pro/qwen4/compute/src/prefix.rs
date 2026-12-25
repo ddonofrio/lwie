@@ -43,6 +43,9 @@ pub struct Request<'a> {
     pub exact: bool,
     /// Rows before the end of the prompt that its draft reads.
     pub window: usize,
+    /// Copies go to a multiple of this, which `BLOCK` divides. A prompt that goes on
+    /// from one has the bits of a whole prompt.
+    pub step: usize,
     /// The most copies, and 0 reuses nothing.
     pub limit: usize,
 }
@@ -71,12 +74,12 @@ pub struct Plan {
 
 /// The last place for a copy at or before `position` of a prompt of `tokens`
 /// tokens. The last token takes a plain step, which gives the first scores.
-fn boundary(position: usize, tokens: usize) -> usize {
-    position.min(tokens.saturating_sub(1)) / BLOCK * BLOCK
+fn boundary(position: usize, tokens: usize, step: usize) -> usize {
+    position.min(tokens.saturating_sub(1)) / step * step
 }
 
 pub fn plan(held: &Held<'_>, request: &Request<'_>) -> Plan {
-    let Request { prompt, stable, exact, window, limit } = *request;
+    let Request { prompt, stable, exact, window, step, limit } = *request;
     let tokens = prompt.len();
     let last = tokens.saturating_sub(1);
     let common = held.text.iter().zip(&prompt[..last]).take_while(|(old, new)| old == new).count();
@@ -108,7 +111,7 @@ pub fn plan(held: &Held<'_>, request: &Request<'_>) -> Plan {
     let near = |a: usize, b: usize| a.abs_diff(b) < NEAR;
     let mut chosen: Vec<(usize, Option<usize>)> = Vec::new();
     for position in std::iter::once(tokens).chain(stable.iter().copied()) {
-        let at = boundary(position, tokens);
+        let at = boundary(position, tokens, step);
         let own = held.copies[..valid].iter().rposition(|&held| held <= at && near(held, at));
         if at < NEAR || (at <= reused && own.is_none()) {
             continue;
@@ -155,7 +158,7 @@ mod tests {
     }
 
     fn request<'a>(prompt: &'a [u32], stable: &'a [usize]) -> Request<'a> {
-        Request { prompt, stable, exact: false, window: WINDOW, limit: COPIES }
+        Request { prompt, stable, exact: false, window: WINDOW, step: BLOCK, limit: COPIES }
     }
 
     const NOTHING: Held<'_> = Held { text: &[], whole: 0, copies: &[], window: 0..0 };
@@ -184,6 +187,13 @@ mod tests {
         assert_eq!(plan(&NOTHING, &request(&prompt, &[7976, 300])).make, [300, 7976]);
         assert_eq!(plan(&NOTHING, &request(&prompt, &[7976, 100])).make, [7976]);
         assert_eq!(plan(&NOTHING, &Request { limit: 1, ..request(&prompt, &[5000, 1000]) }).make, [7996]);
+    }
+
+    #[test]
+    fn copies_go_where_the_state_can_stop() {
+        let prompt = text(8002);
+        let plan = plan(&NOTHING, &Request { step: 64, ..request(&prompt, &[7700, 1203]) });
+        assert_eq!(plan.make, [1152, 7680, 8000]);
     }
 
     #[test]
@@ -276,20 +286,20 @@ mod tests {
             (state >> 20) as usize % below
         };
         for _ in 0..20_000 {
-            let old = text(next(5000));
+            let (step, old) = ([BLOCK, 64][next(2)], text(next(5000)));
             let new = changed(1 + next(6000), next(6000));
-            let mut copies: Vec<_> = (0..next(9)).map(|_| next(old.len() + 1) / BLOCK * BLOCK).filter(|&at| at >= NEAR).collect();
+            let mut copies: Vec<_> = (0..next(9)).map(|_| next(old.len() + 1) / step * step).filter(|&at| at >= NEAR).collect();
             copies.sort_unstable();
             copies.dedup();
             let stable = [next(7000), next(7000)];
             let held = Held { text: &old, whole: next(old.len() + 1), copies: &copies, window: old.len().saturating_sub(WINDOW)..old.len() };
-            let request = Request { prompt: &new, stable: &stable, exact: next(2) == 0, window: WINDOW, limit: next(9) };
+            let request = Request { prompt: &new, stable: &stable, exact: next(2) == 0, window: WINDOW, step, limit: next(9) };
             let plan = plan(&held, &request);
             assert!(plan.reused < new.len() && plan.whole < new.len());
             assert!(old[..plan.reused] == new[..plan.reused]);
             assert!(plan.keep.len() + plan.make.len() <= request.limit);
             assert!(plan.keep.iter().all(|&index| copies[index] <= plan.reused) && plan.keep.is_sorted());
-            assert!(plan.make.iter().all(|&at| at > plan.reused && at < new.len() && at.is_multiple_of(BLOCK) && at >= NEAR));
+            assert!(plan.make.iter().all(|&at| at > plan.reused && at < new.len() && at.is_multiple_of(step) && at >= NEAR));
             assert!(plan.make.windows(2).all(|pair| pair[1] - pair[0] >= NEAR));
             assert!(!request.exact || plan.reused <= held.whole);
         }
