@@ -8,38 +8,23 @@
 //! The experts of a block that are absent run from the memory that the SSD filled,
 //! in the order of the file. They take no slot, but for those that `Options::prime` keeps.
 
+mod forms;
 mod plan;
 pub mod state;
 
+pub use forms::Forms;
 pub use plan::{chunks, places, Part, ATTENTION_BATCH, NOT_NOW, ROOM, TILE_SETS};
 
 /// The kernels, in the order in which `engine` compiles them.
 pub const ROWS_SOURCE: &str = include_str!("rows.metal");
 pub const PRODUCT_SOURCE: &str = include_str!("product.metal");
+pub const ROUTER_SOURCE: &str = include_str!("router.metal");
 pub const RECURRENT_SOURCE: &str = include_str!("recurrent.metal");
 /// Follows `RECURRENT_SOURCE`.
 pub const RECURRENT_SUMS_SOURCE: &str = include_str!("recurrent_sums.metal");
 pub const RECURRENT_BLOCKS_SOURCE: &str = include_str!("recurrent_blocks.metal");
 pub const EXPERTS_SOURCE: &str = include_str!("experts.metal");
 pub const ATTENTION_SOURCE: &str = include_str!("attention.metal");
-
-/// How the recurrent state goes through the rows of a chunk.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum StateForm {
-    /// One row after another, with the operations of a plain step.
-    #[default]
-    Rows,
-    /// The operations and the bits of `Rows`, laid out so that a thread reads fewer
-    /// keys and queries.
-    Sums,
-    /// The same with two value heads in a SIMD group, those that share their keys.
-    PairedSums,
-    /// In blocks of 16 rows in the matrix units, with keys and queries as two FP16
-    /// parts. The state differs from that of `Rows` by rounding.
-    Blocks,
-    /// The same with keys and queries rounded to BF16, as Splash takes them.
-    RoundedBlocks,
-}
 
 /// How the engine reads a prompt. The results do not depend on it beyond rounding.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -65,19 +50,18 @@ pub struct Options {
     /// Takes them from the memory where the pass reads them, if experts of earlier
     /// blocks can leave. The others, or all without this, are read after the prompt.
     pub hand_over: bool,
-    /// How the recurrent state goes through the rows.
-    pub state: StateForm,
     /// Ends a command after each stage, so that `Prompt::stages` tells their times.
     /// For measurements.
     pub apart: bool,
+    /// The newer forms of the kernels that the pass takes.
+    pub forms: Forms,
+    /// Counts for `Prompt::strays`. For measurements.
+    pub checks: bool,
 }
 
 impl Default for Options {
     fn default() -> Self {
-        Self {
-            width: 2048, group: 4, sets: 4, rooms: 3, ahead_from: 512, borrow: true, window: 2048, prime: 0, hand_over: true,
-            state: StateForm::Rows, apart: false,
-        }
+        Self { width: 2048, group: 4, sets: 4, rooms: 3, ahead_from: 512, borrow: true, window: 2048, prime: 0, hand_over: true, apart: false, forms: Forms::BEST, checks: false }
     }
 }
 

@@ -67,3 +67,19 @@ This is off until it is measured. `Options::hand_over` off reads all of them aft
 ## Numbers
 
 Each product rounds its operand rows to BF16 and sums in f32. On the small model a row differs from the reference by about 1.5 times as much as a plain step does, measured in the emulator that [the note](../../../.agents/notes/2026-12-24-qwen4-prompt-pass.md) describes. The fidelity gate on the real model decides whether that is enough.
+
+## Forms and their times
+
+`Options::forms` has a switch for each newer form of a kernel, listed in [`Forms`](compute/src/prompt/forms.rs). A new one gets a constant with its own bit and a line in `Forms::NAMES`, and `Forms::BEST` takes it once it wins on whole prompts. The form and the kernel that it replaces stay in one program, so they take turns in one process:
+
+```sh
+cargo run --release --example plain_step -- MODEL prompt TEXT --tokens 4000,32000 --arms best,+sort,stages+sort --visits 2
+```
+
+`+sort` is the default with that form, `-sort` without it, and `+all` and `-all` have every form or none. The forms can follow any other arm. The arm `stages` ends a command after each stage and prints the time of the device in each, which costs 2% of the whole. So `best` decides, and `stages` shows where the time went.
+
+The recurrent state has three forms beside the usual one, and [QWEN4-76](../../../.agents/investigations/qwen4-76.md) has their evidence. `state_sums` and `state_pairs` lay the same operations out so that a thread reads fewer keys, and keep every bit. `state_blocks` takes 16 rows at a time in the matrix units and rounds in other places. This prints how far the state and the last row of each arm are from those of the first:
+
+```sh
+cargo run --release --example plain_step -- MODEL compare TEXT --tokens 4000 --arms best,+state_sums,+state_pairs,+state_blocks,steps
+```

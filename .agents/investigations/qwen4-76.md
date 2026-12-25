@@ -1,0 +1,48 @@
+# QWEN4-76 · How fast can the recurrent state of a Qwen4 prompt go through its rows?
+
+**Status.** Open · **Stage.** Prototype · **Scope.** Prompt pass of Qwen4-35B-A3B UD-IQ4_XS on Apple M5 Pro, chunks of 2,048 rows · **Opened.** 2026-12-25
+
+## Reason
+
+[Issue #172](https://github.com/ddonofrio/lwie/issues/172). [The split of a prompt by stage](https://github.com/ddonofrio/lwie/issues/54#issuecomment-8062392537) gives the chain of rows 221 ms and the kernels before and after it 51 ms, of the 2,690 ms to the first token at 4,000 tokens. The target is about 70 ms for the three. Splash takes blocks of 16 rows with BF16 keys and queries in the matrix units (`docs/internals.md:667-705` at `4250b866`).
+
+## Explanation
+
+| Field | Record |
+| --- | --- |
+| Observation | The chain takes 3.7 ms for a chunk of a block. Its sums need about 1 ms at the rate that we estimate for the ALUs |
+| Mechanism | A lane has four of the 16 sums of a state row. So it reads 32 values of the key, 32 of the query and the key once more for the update, for 32 state values. A lane that has one sum of four state rows needs eight of each, which stay in registers. Competing explanation: the threads wait for the sums of the row before, and then the layout wins nothing |
+| Second form | Two value heads share their keys. With both in a SIMD group the 32 heads take 16 cores once and not twice, and each read serves twice the sums. It needs about 100 registers a thread, which can cost more than it wins |
+| Prediction | The chain falls from 221 ms to between 80 and 140 at 4,000 tokens. The inputs and outputs fall too, because a SIMD group reads each row once for the four taps, and threadgroups have 256 threads and not 32 |
+| Control | The present kernels in the same process, twice (`best` and `again`) |
+| Inputs | `long.txt` of [QWEN4-43](qwen4-43.md), 4,000 and 32,000 tokens |
+| Invariants | `state_sums` and `state_pairs` have every operation in the same order, so state, rows and outputs keep their bits. `state_blocks` rounds in other places |
+| Falsifier | The whole prompt gains less than the spread between `best` and `again` |
+| Decision | The faster of the two forms with the same bits joins `Forms::BEST` if the whole prompt gains at both lengths. `state_blocks` changes a numerical condition, so it stays off unless it is clearly faster than both, and then the maintainer decides |
+
+**The form in blocks.** For 16 rows a kernel first solves how each row depends on the ones before it, from the keys, queries and gates alone. The state then meets the block in three matrix products. The matrix units take no FP32, so each operand enters as two FP16 parts and the product of the two small parts is left out.
+
+## Evidence
+
+- Code: [recurrent_sums.metal](../../modules/apple-m5-pro/qwen4/compute/src/prompt/recurrent_sums.metal), [recurrent_blocks.metal](../../modules/apple-m5-pro/qwen4/compute/src/prompt/recurrent_blocks.metal) and [the switches](../../modules/apple-m5-pro/qwen4/compute/src/prompt/forms.rs) `state_sums`, `state_pairs` and `state_blocks`
+- In the emulation of the device, over chunks of 130, 64, 16, 1 and 5 rows of made inputs, `state_sums` and `state_pairs` leave every bit of the state, the rows and the outputs of the present kernels
+- Distance from the recurrence in f64, as the root mean square of the error over that of the state, in units of 2^-24. Made inputs on the processor:
+
+| Keys | Present form: 700 rows | 32,768 rows | Blocks, two FP16 parts: 700 rows | 8,192 rows | Blocks, BF16 keys as in Splash: 700 rows |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Near one another, slow decay | 6.4 | 7.5 to 9.5 | 11.4 | 13.1 to 15.8 | 26,972 |
+| Unrelated, fast decay | 1.0 | 1.5 | 2.1 | 2.5 | 28,367 |
+
+- Kernels in the emulation, worst of 32 heads after 216 rows: present form 4.3 for the state and 3.7 for the rows, blocks 3.8 and 3.8. 208 of 884,736 output values differ, which are BF16
+- Whole prompt pass on the small model in the emulation: `state_sums` and `state_pairs` give the bits of the present kernels in every row. With `state_blocks` the rows differ by 4.7e-3 (limit 2e-2), because the products round their rows to BF16 and any change of a state moves some of them
+- The error does not grow with the length of the text, because the decay forgets it
+- BF16 keys put the state about 4,000 times further from f64 than two FP16 parts, so LWIE does not take that form
+- **Missing.** Every time and every check on the Mac mini, and the distances on a real prompt.
+
+## History
+
+- 2026-12-25 · Opened before the first run, with the kernels proved in the emulation.
+
+## Next step
+
+On the Mac mini, time `best,again,+state_sums,+state_pairs,+state_blocks` at 4,000 and 32,000 tokens, with `stages` for the parts, and compare the states of a real prompt with `plain_step MODEL compare`.

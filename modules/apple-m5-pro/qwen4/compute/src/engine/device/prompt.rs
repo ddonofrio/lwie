@@ -20,7 +20,7 @@ use crate::metal::{Buffer, Command, Device, Library, Pipeline, Running, Times, V
 use crate::ngram::history::REACH;
 use crate::ngram::kernels::{State as NgramState, FACTORS};
 use crate::ngram::store::{Window, TOKEN_BYTES};
-use crate::prompt::{self, chunks, places, Options, Part, StateForm, ATTENTION_BATCH, ROOM, TILE_SETS};
+use crate::prompt::{self, chunks, places, Forms, Options, Part, ATTENTION_BATCH, ROOM, TILE_SETS};
 use crate::qwen4::{EXPERTS, EXPERT_WIDTH, HEADS, KV_HEADS, MIX_RANK, NGRAM_BLOCK, STREAMS};
 use crate::recurrent::{self, Recurrent};
 use crate::routing::store::{Load, Use};
@@ -85,6 +85,10 @@ pub struct Prompt {
     /// The time before the pass, for the room and the memory, and after it.
     pub before: Duration,
     pub after: Duration,
+    /// Rows whose experts are not those of sums in f64, and the rows that
+    /// `Options::checks` compared.
+    pub strays: usize,
+    pub checked: usize,
     /// Experts that `Options::prime` brought into the store.
     pub primed: usize,
     /// Those of them that were read from the SSD after the prompt, and the time of
@@ -192,6 +196,36 @@ struct Attention {
     ring: usize,
 }
 
+/// How the recurrent state goes through the rows of a chunk.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum StateForm {
+    /// One row after another, with the operations of a plain step.
+    Rows,
+    /// The same operations and bits, laid out so that a thread reads fewer keys and
+    /// queries.
+    Sums,
+    /// The same with two value heads in a SIMD group, those that share their keys.
+    Pairs,
+    /// In blocks of 16 rows in the matrix units, with keys and queries as two FP16
+    /// parts. The state differs from that of `Rows` by rounding.
+    Blocks,
+}
+
+impl StateForm {
+    /// The first of these forms that the set has.
+    fn of(forms: Forms) -> Self {
+        if forms.has(Forms::STATE_PAIRS) {
+            Self::Pairs
+        } else if forms.has(Forms::STATE_SUMS) {
+            Self::Sums
+        } else if forms.has(Forms::STATE_BLOCKS) {
+            Self::Blocks
+        } else {
+            Self::Rows
+        }
+    }
+}
+
 /// The recurrent state over the rows of a chunk.
 struct StateKernels {
     form: StateForm,
@@ -225,10 +259,10 @@ impl StateKernels {
         let own = own.as_ref().unwrap_or(&library);
         let ([inputs, scan, outputs], solve) = match form {
             StateForm::Rows => ([("lwie_prompt_recurrent_inputs", 32), ("lwie_prompt_recurrent_scan", 512), ("lwie_prompt_recurrent_outputs", 32)], None),
-            StateForm::Sums | StateForm::PairedSums => ([
+            StateForm::Sums | StateForm::Pairs => ([
                 ("lwie_prompt_sums_inputs", STATE_GROUP), ("lwie_prompt_sums_scan", STATE_GROUP), ("lwie_prompt_sums_outputs", STATE_GROUP),
             ], None),
-            StateForm::Blocks | StateForm::RoundedBlocks => (
+            StateForm::Blocks => (
                 [("lwie_prompt_blocks_inputs", 32), ("lwie_prompt_blocks_scan", 256), ("lwie_prompt_recurrent_outputs", 32)],
                 Some(own.pipeline("lwie_prompt_blocks_solve", 128)?),
             ),
@@ -257,7 +291,7 @@ impl StateKernels {
                 inputs(&[&queries, &keys, values, factors], rows * STATE_KEY_HEADS)?;
                 command.dispatch(&self.scan, &[state, &queries, &keys, values, factors], chunk, STATE_HEADS);
             }
-            StateForm::Sums | StateForm::PairedSums => {
+            StateForm::Sums | StateForm::Pairs => {
                 // Eight parts to a threadgroup. A part is one key head of 16 rows, eight
                 // rows of a state, and one value head of eight rows.
                 inputs(&[pairs, values, factors], rows.div_ceil(16) * STATE_KEY_HEADS / 8)?;
@@ -265,7 +299,7 @@ impl StateKernels {
                 command.dispatch(&self.scan, &[state, pairs, values, factors], chunk, heads * 16 / 8);
                 last = rows.div_ceil(8) * STATE_HEADS / 8;
             }
-            StateForm::Blocks | StateForm::RoundedBlocks => {
+            StateForm::Blocks => {
                 let blocks = rows.div_ceil(STATE_BLOCK);
                 inputs(&[pairs, values, factors], blocks * STATE_BLOCK * STATE_KEY_HEADS)?;
                 let solve = self.solve.as_ref().expect("the forms in blocks solve them");
@@ -291,7 +325,7 @@ impl StateKernels {
 
     /// Bytes of the solved blocks of `rows` rows.
     fn solved_bytes(form: StateForm, rows: usize) -> usize {
-        if matches!(form, StateForm::Blocks | StateForm::RoundedBlocks) { rows.div_ceil(STATE_BLOCK) * STATE_HEADS * SOLVED_BYTES } else { 0 }
+        if form == StateForm::Blocks { rows.div_ceil(STATE_BLOCK) * STATE_HEADS * SOLVED_BYTES } else { 0 }
     }
 }
 
@@ -301,6 +335,10 @@ struct Kernels {
     low: Pipeline,
     mix: Pipeline,
     route: Pipeline,
+    /// Scores the routed experts, and then `route` only scores the shared one.
+    route_tiles: Option<Pipeline>,
+    /// For each block, the factors of `Router::Units`: of the weights, of the rows, and back.
+    scales: Vec<[f32; 3]>,
     choose: Pipeline,
     activate: Pipeline,
     round: Pipeline,
@@ -320,7 +358,64 @@ struct Kernels {
 /// The kernels of a prompt, for one width of the chunks.
 pub(super) struct Reader {
     width: usize,
+    forms: Forms,
     kernels: Kernels,
+}
+
+/// How the router scores the rows of a chunk. Each sums in FP32.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Router {
+    /// Eight rows by one expert in a SIMD group.
+    Rows,
+    /// 64 rows by eight experts in a SIMD group, with its matrices.
+    Blocks,
+    /// `sets` times 16 rows by 32 experts in the matrix units, with each value as the
+    /// sum of two FP16 values. `apart` sums the small parts apart from the large ones.
+    Units { sets: usize, apart: bool },
+}
+
+impl Router {
+    /// The first of these forms that the set has.
+    fn of(forms: Forms) -> Self {
+        if forms.has(Forms::ROUTER) {
+            Self::Units { sets: 4, apart: false }
+        } else if forms.has(Forms::ROUTER_APART) {
+            Self::Units { sets: 2, apart: true }
+        } else if forms.has(Forms::ROUTER_BLOCKS) {
+            Self::Blocks
+        } else {
+            Self::Rows
+        }
+    }
+}
+
+/// The largest power of two that keeps values up to `most` in FP16.
+fn power(most: f32) -> f32 {
+    assert!(most > 0.0 && most.is_finite(), "The router has no weights");
+    (32_768.0 / most).log2().floor().exp2()
+}
+
+/// The factors of a block's router. Before the gates, whose values are below one, a
+/// normed row has values up to the root of its width, and the mean of the streams
+/// none above the largest of them.
+fn factors(router: &View, norm: &View) -> [f32; 3] {
+    // SAFETY: no command writes the weights.
+    let most = |view: &View| unsafe { view.read::<f32>(0, view.length() / FLOAT) }.iter().fold(0.0_f32, |most, value| most.max(value.abs()));
+    let (weights, rows) = (power(most(router)), power(most(norm) * (ROW as f32).sqrt()));
+    [weights, rows, 1.0 / (weights * rows)]
+}
+
+/// Rows of the first chunk of a group whose experts `Options::checks` compares.
+const CHECKED: usize = 64;
+
+/// How many rows do not have the best eight experts by sums in f64.
+fn strays(router: &[f32], rows: &[f32], chosen: &[u16]) -> usize {
+    rows.chunks(ROW).zip(chosen.chunks(USED)).filter(|(row, chosen)| {
+        let mut scores: Vec<(f64, u16)> = router.chunks(ROW).zip(0..)
+            .map(|(own, expert)| (row.iter().zip(own).map(|(a, b)| f64::from(*a) * f64::from(*b)).sum(), expert)).collect();
+        scores.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
+        !scores[..USED].iter().all(|(_, expert)| chosen.contains(expert))
+    }).count()
 }
 
 /// Positions whose rotations a chunk of up to `width` rows needs.
@@ -455,7 +550,10 @@ impl Reader {
             add(shape, false, Stored::Float);
         }
 
+        let forms = options.forms;
         let rows = device.library(prompt::ROWS_SOURCE, &[])?;
+        let units = matches!(Router::of(forms), Router::Units { .. });
+        let scales = if units { own.blocks.iter().map(|block| factors(&block.experts.router, &block.expert_mix.norm)).collect() } else { Vec::new() };
         let [stored, staged] = [experts_library(device, 4)?, experts_library(device, 0)?];
         let passes = |library: &Library| io::Result::Ok(Passes {
             inputs: library.pipeline("lwie_prompt_experts_in", 256)?,
@@ -467,21 +565,44 @@ impl Reader {
             low: rows.pipeline("lwie_prompt_low", 64)?,
             mix: rows.pipeline("lwie_prompt_mix", 128)?,
             route: rows.pipeline("lwie_prompt_route", 256)?,
+            route_tiles: route_tiles(device, Router::of(forms))?,
+            scales,
             choose: rows.pipeline("lwie_prompt_choose", 256)?,
             activate: rows.pipeline("lwie_prompt_activate", 128)?,
             round: rows.pipeline("lwie_prompt_round", 256)?,
             capture: rows.pipeline("lwie_prompt_capture", 128)?,
             ngram_keep: rows.pipeline("lwie_prompt_ngram_keep", 32)?,
             tail: rows.pipeline("lwie_prompt_tail", 32)?,
-            recurrent: StateKernels::new(device, options.state)?,
-            sort: stored.pipeline("lwie_prompt_sort", 256)?,
+            recurrent: StateKernels::new(device, StateForm::of(forms))?,
+            sort: stored.pipeline(if forms.has(Forms::SORT) { "lwie_prompt_sort_spread" } else { "lwie_prompt_sort" }, 256)?,
             tiles: stored.pipeline("lwie_prompt_tiles", 256)?,
             sum: stored.pipeline("lwie_prompt_experts_sum", 128)?,
             passes: [passes(&stored)?, passes(&staged)?],
             attention: Attention::new(device, options.width)?,
             pairs: device.buffer_of(&pairs())?,
         };
-        Ok(Self { width: options.width, kernels })
+        Ok(Self { width: options.width, forms, kernels })
+    }
+}
+
+/// The kernel of `router.metal`, if the router uses it.
+fn route_tiles(device: &Device, router: Router) -> io::Result<Option<Pipeline>> {
+    let macros = match router {
+        Router::Rows => return Ok(None),
+        Router::Blocks => [("UNITS", 0), ("SETS", 4), ("APART", 0)],
+        Router::Units { sets, apart } => [("UNITS", 1), ("SETS", sets as i64), ("APART", apart.into())],
+    };
+    device.library(prompt::ROUTER_SOURCE, &macros)?.pipeline("lwie_prompt_route_tiles", 256).map(Some)
+}
+
+/// Scores the routed experts of `rows` rows with that kernel.
+fn encode_route_tiles(command: &mut Command, kernel: &Pipeline, router: Router, scales: Option<&[f32; 3]>, views: &[&View; 3], rows: usize) {
+    match (router, scales) {
+        (Router::Units { sets, .. }, Some(scales)) => {
+            let [weights, inputs, back] = scales.map(f32::to_bits);
+            command.dispatch(kernel, views, &[rows as u32, weights, inputs, back], rows.div_ceil(16 * sets));
+        }
+        _ => command.dispatch(kernel, views, &[rows as u32], (rows.div_ceil(64) * EXPERTS as usize / 8).div_ceil(8)),
     }
 }
 
@@ -496,9 +617,8 @@ fn state_library(device: &Device, form: StateForm) -> io::Result<Option<Library>
     let (source, own) = match form {
         StateForm::Rows => return Ok(None),
         StateForm::Sums => (prompt::RECURRENT_SUMS_SOURCE, ("PAIRED", 0)),
-        StateForm::PairedSums => (prompt::RECURRENT_SUMS_SOURCE, ("PAIRED", 1)),
-        StateForm::Blocks => (prompt::RECURRENT_BLOCKS_SOURCE, ("KEY_PARTS", 2)),
-        StateForm::RoundedBlocks => (prompt::RECURRENT_BLOCKS_SOURCE, ("KEY_PARTS", 1)),
+        StateForm::Pairs => (prompt::RECURRENT_SUMS_SOURCE, ("PAIRED", 1)),
+        StateForm::Blocks => (prompt::RECURRENT_BLOCKS_SOURCE, ("PAIRED", 0)),
     };
     let source = [recurrent::SOURCE, prompt::RECURRENT_SOURCE, source].join("\n");
     device.safe_library(&source, &[("ROWS", 8), ("SIMD_GROUPS", 16), own]).map(Some)
@@ -678,7 +798,7 @@ impl Work {
         spans.take(start, [float * ROW, rounded * ROW, float * WIDE]);
         spans.take(start, [
             float * PROJECTED, rows * Recurrent::GATE_BYTES, 2 * float * STATE_KEYS, float * STATE_VALUES,
-            float * STATE_FACTORS, rounded * STATE_VALUES, StateKernels::solved_bytes(options.state, rows).max(FLOAT),
+            float * STATE_FACTORS, rounded * STATE_VALUES, StateKernels::solved_bytes(StateForm::of(options.forms), rows).max(FLOAT),
         ]);
         spans.take(start, [
             float * QUERY_WIDTH, float * KEY_WIDTH, float * KEY_WIDTH, float * INDEX_WIDTH, float * INDEX_QUERY_WIDTH,
@@ -722,7 +842,7 @@ impl Work {
         let shared = rows * (2 * ROW * FLOAT + ROW * ROUNDED + 2 * WEIGHTS);
         let recurrent = rows * (Recurrent::PROJECTED_BYTES + Recurrent::GATE_BYTES
             + (2 * STATE_KEYS + STATE_VALUES + STATE_FACTORS) * FLOAT + STATE_VALUES * ROUNDED)
-            + StateKernels::solved_bytes(options.state, rows);
+            + StateKernels::solved_bytes(StateForm::of(options.forms), rows);
         let experts = routes * (INNER * ROUNDED + ROW * FLOAT);
         let attention = rows * ((QUERY_WIDTH + 2 * KEY_WIDTH + INDEX_WIDTH + INDEX_QUERY_WIDTH + OUTPUT_WIDTH) * FLOAT
             + 2 * OUTPUT_WIDTH * ROUNDED) + ATTENTION_BATCH;
@@ -787,8 +907,7 @@ impl Engine {
         if let Some(problem) = options.problem() {
             return Err(invalid(problem.into()));
         }
-        let same = |reader: &Reader| reader.width == options.width && reader.kernels.products.sets == options.sets
-            && reader.kernels.recurrent.form == options.state;
+        let same = |reader: &Reader| reader.width == options.width && reader.forms == options.forms && reader.kernels.products.sets == options.sets;
         if !self.reader.as_ref().is_some_and(same) {
             self.reader = Some(Reader::new(self, options)?);
         }
@@ -1251,11 +1370,25 @@ impl Pass<'_> {
                 wait_for(&links.preparations, &mut read.waiting)?;
             }
             let routes = block < routed_blocks;
-            let first = commands.len();
+            let mut first = commands.len();
             for (index, span) in group.iter().enumerate() {
                 let mut command = self.device.command()?;
                 self.mixer(&mut command, block, span, &self.work.chunks[index], &host[index], routes)?;
                 commands.push(command.commit());
+                if self.options.checks && routes && index == 0 {
+                    commands.extend(self.split.take());
+                    finish(commands.drain(..), &mut self.waited.borrow_mut())?;
+                    let (count, router) = (CHECKED.min(span.rows.len()), &self.own.blocks[block].experts.router);
+                    // SAFETY: every command that writes these has ended.
+                    read.strays += unsafe {
+                        strays(
+                            &router.read(0, router.length() / FLOAT), &self.work.scratch.exact.read(0, count * ROW),
+                            &self.work.chunks[0].chosen.read(0, count * USED),
+                        )
+                    };
+                    read.checked += count;
+                    first = commands.len();
+                }
             }
             if !routes {
                 // The last commands that read this set.
@@ -1441,13 +1574,23 @@ impl Pass<'_> {
         let chunks = store.chunks();
         let pairs = kernels.pairs.whole();
         let mut command = self.device.command()?;
+        let lists = self.options.forms.has(Forms::LISTS);
+        let list = |command: &mut Command, chunk: &Chunk, rows: usize| {
+            command.dispatch(&kernels.tiles, &[&chunk.firsts, &chunk.work], &part.words(rows), 1);
+        };
+        if lists {
+            self.work.chunks.iter().zip(group).for_each(|(chunk, span)| list(&mut command, chunk, span.rows.len()));
+            command.barrier();
+        }
         for (index, (chunk, (rows, outputs))) in self.work.chunks.iter().zip(self.outputs(group, sums)?).enumerate() {
             let words = part.words(rows);
             if index > 0 {
                 command.barrier();
             }
-            command.dispatch(&kernels.tiles, &[&chunk.firsts, &chunk.work], &words, 1);
-            command.barrier();
+            if !lists {
+                list(&mut command, chunk, rows);
+                command.barrier();
+            }
             let kinds = [(0, stored), (1, room.is_some())];
             let groups = |kind: usize, product: usize| chunk.work.part((2 * kind + product) * 12, 12);
             for (kind, _) in kinds.into_iter().filter(|(_, runs)| *runs) {
@@ -1541,7 +1684,7 @@ impl Pass<'_> {
         }
         command.barrier();
         self.mix(command, &own.expert_mix, chunk, Some((&scratch.added, &scratch.weights)), &chunk.weights, &chunk.input, rows)?;
-        self.route(command, &own.experts, chunk, rows)?;
+        self.route(command, block, &own.experts, chunk, rows)?;
         self.keep_tail(command, block, chunk, span)
     }
 
@@ -1644,13 +1787,21 @@ impl Pass<'_> {
     }
 
     /// Chooses the experts of each row, sorts them, and runs the shared expert.
-    fn route(&self, command: &mut Command, experts: &Matrices, chunk: &Chunk, rows: usize) -> io::Result<()> {
+    fn route(&self, command: &mut Command, block: usize, experts: &Matrices, chunk: &Chunk, rows: usize) -> io::Result<()> {
         let (kernels, scratch) = (self.kernels, &self.work.scratch);
         let Scratch { exact, router_scores, shared_gate, shared_up, shared_hidden, .. } = scratch;
         let count = [rows as u32];
         let shared = |view, inputs, outputs| Operand { shape: shared_shape(inputs, outputs), view, arranged: false };
-        let tiles = rows.div_ceil(8) * SCORES;
-        command.dispatch(&kernels.route, &[&experts.router, &experts.shared_router, exact, router_scores], &count, tiles.div_ceil(8));
+        let (first, scored) = if kernels.route_tiles.is_some() { (EXPERTS as usize, 1) } else { (0, SCORES) };
+        let tiles = rows.div_ceil(8) * scored;
+        command.dispatch(
+            &kernels.route, &[&experts.router, &experts.shared_router, exact, router_scores],
+            &[rows, first, scored].map(|value| value as u32), tiles.div_ceil(8),
+        );
+        if let Some(kernel) = &kernels.route_tiles {
+            let views = [&experts.router, exact, router_scores];
+            encode_route_tiles(command, kernel, Router::of(self.options.forms), kernels.scales.get(block), &views, rows);
+        }
         self.ends(command, "router")?;
         self.product(command, shared(&experts.shared_gate, ROW, INNER), &chunk.input, shared_gate, rows);
         self.product(command, shared(&experts.shared_up, ROW, INNER), &chunk.input, shared_up, rows);
@@ -1660,7 +1811,7 @@ impl Pass<'_> {
         command.dispatch::<u32>(&kernels.activate, &[shared_gate, shared_up, shared_hidden], &[], rows);
         command.barrier();
         self.ends(command, "choice of experts")?;
-        command.dispatch(&kernels.sort, &[&chunk.chosen, &chunk.firsts, &chunk.routes], &count, 1);
+        command.dispatch(&kernels.sort, &[&chunk.chosen, &chunk.firsts, &chunk.routes], &count, if self.options.forms.has(Forms::SORT) { 32 } else { 1 });
         self.ends(command, "sort by expert")?;
         self.product(command, shared(&experts.shared_down, INNER, ROW), shared_hidden, &chunk.output, rows);
         command.name("shared expert, down");
@@ -1800,7 +1951,7 @@ mod tests {
         }
         device.library(prompt::ROWS_SOURCE, &[]).unwrap();
         recurrent_library(&device).unwrap();
-        for form in [StateForm::Sums, StateForm::PairedSums, StateForm::Blocks, StateForm::RoundedBlocks] {
+        for form in [StateForm::Sums, StateForm::Pairs, StateForm::Blocks] {
             state_library(&device, form).unwrap();
         }
         for layout in [4, 0] {
@@ -1889,8 +2040,8 @@ mod tests {
         let pick = |all: &[f32], width: usize, from: usize, count: usize| -> Vec<f32> {
             all.chunks(width).flat_map(|row| &row[from..from + count]).copied().collect()
         };
-        let forms = [StateForm::Rows, StateForm::Blocks, StateForm::RoundedBlocks].map(|form| (form, run(form)));
-        let mut worst = [[0.0_f64; 2]; 3];
+        let forms = [StateForm::Rows, StateForm::Blocks].map(|form| (form, run(form)));
+        let mut worst = [[0.0_f64; 2]; 2];
         for ((form, (state, lines, outputs, read)), worst) in forms.iter().zip(&mut worst) {
             assert!(state.iter().chain(lines).all(|value| value.is_finite()));
             assert!(outputs.len() == rows * STATE_VALUES);
@@ -1910,12 +2061,11 @@ mod tests {
         }
         for at in 0..2 {
             assert!(worst[1][at] <= (2.0 * worst[0][at]).max(24.0));
-            assert!(worst[2][at] <= 1e5);
         }
         // The other layouts of the same operations leave the same bits.
         let bits = |values: &[f32]| values.iter().map(|value| value.to_bits()).collect::<Vec<_>>();
         let expected = &forms[0].1;
-        for form in [StateForm::Sums, StateForm::PairedSums] {
+        for form in [StateForm::Sums, StateForm::Pairs] {
             let found = run(form);
             assert!(bits(&found.0) == bits(&expected.0), "{form:?} leaves another state");
             assert!(bits(&found.1) == bits(&expected.1), "{form:?} reads other rows");
@@ -2012,6 +2162,95 @@ mod tests {
                 preparing.join().unwrap().err().unwrap()
             });
             assert_eq!((error.to_string().as_str(), slow.ended.value()), ("a failed fetch", slow.sent));
+        }
+    }
+
+    /// Every form sums the exact products with the rounding of FP32. On average none may
+    /// err by more than that of one sum, and none by more than 16 of them.
+    #[test]
+    fn every_router_scores_as_exactly_as_the_first() {
+        const ROWS: usize = 130;
+        let device = Device::open().unwrap();
+        if device.name() != HARDWARE {
+            println!("{} has no matrix units, so no prompt pass", device.name());
+            return;
+        }
+        // Weights of different sizes, and one channel far above the others.
+        let mut weights: Vec<f32> = (0..EXPERTS as usize).flat_map(|expert| noise(expert, ROW)).collect();
+        weights.iter_mut().zip(noise(900, 7919).iter().cycle()).for_each(|(value, other)| *value *= 0.03 * other.powi(4));
+        let mut inputs: Vec<f32> = (0..ROWS).flat_map(|row| noise(1000 + row, ROW)).collect();
+        inputs.iter_mut().zip(noise(901, 6007).iter().cycle()).for_each(|(value, other)| *value *= 3.0 * other * other);
+        inputs.chunks_mut(ROW).for_each(|row| row[77] *= 40.0);
+        let shared = noise(3, ROW);
+        let products = |row: usize, expert: usize| {
+            let own = &weights[expert * ROW..][..ROW];
+            inputs[row * ROW..][..ROW].iter().zip(own).map(|(a, b)| f64::from(*a) * f64::from(*b))
+        };
+        let exact: Vec<(f64, f64)> = (0..ROWS * EXPERTS as usize)
+            .map(|at| products(at / EXPERTS as usize, at % EXPERTS as usize).fold((0.0, 0.0), |sum, one| (sum.0 + one, sum.1 + one.abs()))).collect();
+
+        inputs.resize(ROWS.next_multiple_of(64) * ROW, 0.0);
+        let views = [&weights, &shared, &inputs].map(|values| device.buffer_of(values).unwrap().whole());
+        let [router, shared, rows] = &views;
+        let bound = inputs.iter().fold(0.0_f32, |most, value| most.max(value.abs()));
+        let largest = weights.iter().fold(0.0_f32, |most, value| most.max(value.abs()));
+        let scales = [power(largest), power(bound), 1.0 / (power(largest) * power(bound))];
+        let first = device.library(prompt::ROWS_SOURCE, &[]).unwrap().pipeline("lwie_prompt_route", 256).unwrap();
+        let mut errors = Vec::new();
+        for form in [
+            Router::Rows, Router::Blocks, Router::Units { sets: 4, apart: false }, Router::Units { sets: 2, apart: true },
+            Router::Units { sets: 4, apart: true },
+        ] {
+            let scores = device.buffer(ROWS.next_multiple_of(64) * SCORES * FLOAT).unwrap().whole();
+            let mut command = device.command().unwrap();
+            match route_tiles(&device, form).unwrap() {
+                None => command.dispatch(&first, &[router, shared, rows, &scores], &[ROWS as u32, 0, SCORES as u32], (ROWS.div_ceil(8) * SCORES).div_ceil(8)),
+                Some(kernel) => encode_route_tiles(&mut command, &kernel, form, Some(&scales), &[router, rows, &scores], ROWS),
+            }
+            command.commit().wait().unwrap();
+            // SAFETY: the command has ended.
+            let found = unsafe { scores.read::<f32>(0, ROWS * SCORES) };
+            let error = |at: usize| (f64::from(found[at / EXPERTS as usize * SCORES + at % EXPERTS as usize]) - exact[at].0).abs() / exact[at].1;
+            let all: Vec<f64> = (0..exact.len()).map(error).collect();
+            let (mean, most) = (all.iter().sum::<f64>() / all.len() as f64, all.iter().copied().fold(0.0, f64::max));
+            println!("{form:?}: mean error {mean:.2e} of the sum of sizes, largest {most:.2e}");
+            errors.push((mean, most));
+        }
+        // The first form has 32 short chains of sums, and the others have longer ones.
+        for (mean, most) in &errors {
+            assert!(*mean <= 2.0_f64.powi(-24) && *most <= 2.0_f64.powi(-20));
+        }
+    }
+
+    /// The spread sort gives the lists of the first one, whatever the experts.
+    #[test]
+    fn both_sorts_give_the_same_lists() {
+        let device = Device::open().unwrap();
+        let library = experts_library(&device, 4);
+        if device.name() != HARDWARE {
+            println!("{} has no matrix units, so no prompt pass", device.name());
+            return;
+        }
+        let library = library.unwrap();
+        for (rows, few) in [(1, false), (7, false), (33, true), (64, false), (100, true), (2048, false), (2048, true)] {
+            let chosen: Vec<u16> = (0..rows).flat_map(|row| {
+                let first = (noise(row, 1)[0].abs() * if few { 9.0 } else { 256.0 }) as u16;
+                (0..USED as u16).map(move |k| (first + k * if few { 1 } else { 31 }) % EXPERTS as u16)
+            }).collect();
+            let chosen_view = device.buffer_of(&chosen).unwrap().whole();
+            let found = [("lwie_prompt_sort", 1), ("lwie_prompt_sort_spread", 32)].map(|(name, groups)| {
+                let (firsts, routes) = (device.buffer(SCORES * 4).unwrap().whole(), device.buffer(rows * USED * 2).unwrap().whole());
+                let mut command = device.command().unwrap();
+                command.dispatch(&library.pipeline(name, 256).unwrap(), &[&chosen_view, &firsts, &routes], &[rows as u32], groups);
+                command.commit().wait().unwrap();
+                // SAFETY: the command has ended.
+                unsafe { (firsts.read::<u32>(0, SCORES), routes.read::<u16>(0, rows * USED)) }
+            });
+            assert!(found[0] == found[1], "{rows} rows");
+            assert!(found[1].1.windows(2).all(|two| {
+                let key = |route: u16| (chosen[usize::from(route)], route);
+                key(two[0]) < key(two[1])
+            }));
         }
     }
 

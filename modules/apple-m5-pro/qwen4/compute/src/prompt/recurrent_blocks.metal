@@ -2,8 +2,6 @@
 // The host compiles it after recurrent.metal. state.rs has the formulas and the same
 // operations for the processor.
 //
-//   KEY_PARTS  2 takes the keys and queries as two FP16 parts, 1 rounds them to BF16
-//
 // The matrix units multiply no FP32. So an operand enters as two FP16 parts, the
 // value and what that rounding left, after a power of two has brought its row to the
 // top of FP16's range. The product of the two small parts is under the last place of
@@ -13,25 +11,16 @@
 #include <MetalPerformancePrimitives/MetalPerformancePrimitives.h>
 using namespace mpp::tensor_ops;
 
-#ifndef KEY_PARTS
-#define KEY_PARTS 2
-#endif
-
 // SIMD groups of a threadgroup that solves, and of one that scans.
 constant constexpr uint BLOCK = 16, SOLVING = 4, SCANNING = 8;
 
-#if KEY_PARTS == 2
 typedef half Key;
 // Brings a normed row, whose values are at most one, to the top of FP16's range.
 constant constexpr float LIFT = 16384.0f;
-#else
-typedef bfloat Key;
-constant constexpr float LIFT = 1.0f;
-#endif
 
 // The keys and then the queries of a block for one key head.
 struct Pair {
-    Key rows[KEY_PARTS][2 * BLOCK][HEAD];
+    Key rows[2][2 * BLOCK][HEAD];
 };
 
 // A block solved for one value head: the factors of a unit residual in each row, in
@@ -105,9 +94,7 @@ inline void keep_pair(device Pair *pairs, uint row, uint key_head, uint query, u
     typedef vec<Key, 4> Four;
     const Four high = Four(x);
     *(device Four *)&pair.rows[0][query * BLOCK + row % BLOCK][channel] = high;
-#if KEY_PARTS == 2
     *(device Four *)&pair.rows[1][query * BLOCK + row % BLOCK][channel] = Four(x - float4(high));
-#endif
 }
 
 // As lwie_prompt_recurrent_inputs, with the keys and queries as operands of the
@@ -155,9 +142,7 @@ kernel void lwie_prompt_blocks_solve(device const Pair *pairs [[buffer(0)]],
     const auto value = [&](uint row, uint channel) {
         typedef vec<Key, 4> Four;
         float4 x = float4(*(device const Four *)&pair.rows[0][row][channel]);
-#if KEY_PARTS == 2
         x += float4(*(device const Four *)&pair.rows[1][row][channel]);
-#endif
         return x / LIFT;
     };
     // Only the keys up to a row count: 136 pairs, for keys and for queries.
@@ -275,14 +260,10 @@ kernel void lwie_prompt_blocks_scan(device float *states [[buffer(0)]],
             for (uint h = 0; h < 2; ++h) {
 #pragma unroll
                 for (uint r = 0; r < 2; ++r) split(high, low, r, four(s, 8 * h + 4 * r) * (1.0f / LIFT));
-#if KEY_PARTS == 2
                 Along small(&pair.rows[1][0][32 * g + 16 * h], extents<int, 16, 2 * BLOCK>(), array<int, 2>{1, int(HEAD)});
-#endif
                 Along large(&pair.rows[0][0][32 * g + 16 * h], extents<int, 16, 2 * BLOCK>(), array<int, 2>{1, int(HEAD)});
                 add.run(low, large, read);
-#if KEY_PARTS == 2
                 add.run(high, small, read);
-#endif
                 add.run(high, large, read);
             }
         });
@@ -341,10 +322,8 @@ kernel void lwie_prompt_blocks_scan(device float *states [[buffer(0)]],
             for (uint e = 0; e < 16; ++e) s[ushort(e)] *= kept[e / 4 % 2];
             Across large_keys(&pair.rows[0][0][32 * g], extents<int, 32, BLOCK>(), array<int, 2>{1, int(HEAD)});
             update.run(low, large_keys, s);
-#if KEY_PARTS == 2
             Across small_keys(&pair.rows[1][0][32 * g], extents<int, 32, BLOCK>(), array<int, 2>{1, int(HEAD)});
             update.run(high, small_keys, s);
-#endif
             update.run(high, large_keys, s);
         });
         inverse = after;
