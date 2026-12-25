@@ -115,3 +115,7 @@ For `--reference`, serve the same GGUF with the pinned stock `llama-server`, sta
 [SDK and service overhead, 20 December 2026](results/sdk-2026-12-20.md) records the standalone Metal, embedded and HTTP delivery timings for OmniCoder at 102,400 capacity. It reports 32 real visits and their resolution limits. The stock comparison uses its own protocol and evidence.
 
 [Paired generation, 21 December 2026](results/paired-0.0.1/report.md) records the first projection cache and five-bit vocabulary screen on one native two-sequence session. The report separates exact output checks, observed timings and the maintainer's decision to keep both defaults.
+
+## Power of the machine
+
+[system_power.py](system_power.py) logs the power of the whole Mac 20 times a second without administrator rights, and compares the energy of paired Qwen4 replies. [QWEN4-57](../.agents/investigations/qwen4-57.md) is its first use.
