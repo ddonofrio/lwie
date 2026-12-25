@@ -138,6 +138,7 @@ Entries dated before 23 December 2026 were backfilled from the repository at `ea
 | [QWEN4-39](qwen4-39.md) | Does the plain step give Splash's predictions, and in what time? | Confirmed | Qwen4-35B-A3B UD-IQ4_XS on Apple M5 Pro, one token a pass |
 | [QWEN4-58](qwen4-58.md) | Does the residency set on the queue delay every command? | Confirmed | Qwen4-35B-A3B on Apple M5 Pro, commands of a plain step |
 | [QWEN4-43](qwen4-43.md) | Can LWIE read a prompt as fast as Splash? | Open | Qwen4-35B-A3B UD-IQ4_XS on Apple M5 Pro, one prompt |
+| [QWEN4-75](qwen4-75.md) | What does the long history cost a Qwen4 prompt, and how much of it can go? | Open | Prompt pass of Qwen4-35B-A3B UD-IQ4_XS on Apple M5 Pro, rows that see more than 2,051 tokens |
 | [QWEN4-76](qwen4-76.md) | How fast can the recurrent state of a Qwen4 prompt go through its rows? | Open | Qwen4-35B-A3B UD-IQ4_XS, prompt pass on Apple M5 Pro |
 | [QWEN4-77](qwen4-77.md) | What do the router and the sort of the routes cost a Qwen4 prompt? | Open | Prompt pass of Qwen4-35B-A3B UD-IQ4_XS on Apple M5 Pro, chunks of 2,048 rows |
 | [QWEN4-44](qwen4-44.md) | What does a pass pay to choose 512 blocks in a long context? | Open | Qwen4-35B-A3B on Apple M5 Pro, 2,052 to 131,072 tokens |

@@ -41,7 +41,7 @@ mod timing {
     /// Rows of a chunk.
     const ROWS: usize = 2048;
     const FLOAT: usize = 4;
-    const HISTORIES: [usize; 4] = [4_000, 32_000, 100_000, 129_000];
+    const HISTORIES: [usize; 4] = [4_098, 32_000, 100_000, 129_000];
 
     /// How the blocks are scored, and the rows that share a list.
     type Arm = (&'static str, Scoring, usize);

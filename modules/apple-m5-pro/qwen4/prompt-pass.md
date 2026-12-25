@@ -78,6 +78,12 @@ cargo run --release --example plain_step -- MODEL prompt TEXT --tokens 4000,3200
 
 `+sort` is the default with that form, `-sort` without it, and `+all` and `-all` have every form or none. The forms can follow any other arm. The arm `stages` ends a command after each stage and prints the time of the device in each, which costs 2% of the whole. So `best` decides, and `stages` shows where the time went.
 
+The rows past 2,051 tokens have three forms, and [QWEN4-75](../../../.agents/investigations/qwen4-75.md) has their evidence. `near_blocks` scores the blocks of tokens in the matrix units, and computes the exact score only where the rounding could change the choice. `pair_lists` and `four_lists` join the lists of two or four neighboring rows, and a mask keeps each row to its own blocks. No form changes the blocks that a row chooses. The column `blocks a list` has the length of a joined list. This times each step of a chunk alone, without a model:
+
+```sh
+cargo run --release --example prompt_attention_time -- 2 0.5 4098 32000 100000 129000
+```
+
 The recurrent state has three forms beside the usual one, and [QWEN4-76](../../../.agents/investigations/qwen4-76.md) has their evidence. `state_sums` and `state_pairs` lay the same operations out so that a thread reads fewer keys, and keep every bit. `state_blocks` takes 16 rows at a time in the matrix units and rounds in other places. This prints how far the state and the last row of each arm are from those of the first:
 
 ```sh
