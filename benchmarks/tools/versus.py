@@ -151,8 +151,11 @@ class Lwie(Engine):
         # A short path, because the control socket lies in it.
         self.home = Path(tempfile.mkdtemp(prefix="lwie-versus-", dir="/tmp"))
         (self.home / "config.json").write_text(json.dumps({"listen": f"127.0.0.1:{self.args.port}", "embeddings": {"enabled": False}}))
-        env = {**os.environ, "LWIE_HOME": str(self.home), "LWIE_MODULE_PATH": str(self.args.module), "LWIE_PROFILE_DIR": str(self.args.profiles)}
-        env.pop("LWIE_API_KEY", None)
+        env = {**os.environ, "LWIE_HOME": str(self.home), "LWIE_MODULE_PATH": str(self.args.module)}
+        for name in ("LWIE_API_KEY", "LWIE_PROFILE_DIR"):
+            env.pop(name, None)
+        if self.args.profiles:
+            env["LWIE_PROFILE_DIR"] = str(self.args.profiles)
         self.spawn([str(self.args.lwied)], log, cwd=self.home, env=env)
         wait((self.home / "control.sock").exists, self.process, log)
         chosen, own = dict(self.chosen), None
@@ -555,7 +558,7 @@ def main(argv=None):
     one.add_argument("--splash", type=Path, required=True, help="folder of serve.sh")
     one.add_argument("--lwied", type=Path, required=True)
     one.add_argument("--module", type=Path, required=True, help="library of the Qwen4 module")
-    one.add_argument("--profiles", type=Path, required=True)
+    one.add_argument("--profiles", type=Path, help="folder of profiles, for a build that does not hold the one of Qwen4")
     one.add_argument("--model", type=Path, required=True)
     one.add_argument("--set", action="append", default=[], metavar="KEY=VALUE", help="a load setting of LWIE")
     one.add_argument("--uses", type=Path, help="the file of expert uses for the second figure of LWIE. The main figure is loaded with it off")
