@@ -97,6 +97,21 @@ The smallest lower end of a margin is +0.14 points on first choices and +0.52 on
 
 `run.sh more-texts` cuts the texts, `run.sh more more-1` runs a batch, and `run.sh more-report` applies the rule ([more.py](more.py)).
 
+## Two more forms, to be run
+
+**Not run yet. This rule is committed before the run.** It judges `state_joined` (issue #172), the recurrent state in two kernels, and `rounded_blocks` (issue #91), which chooses the blocks of a long prompt by near scores alone, as Splash does.
+
+- **Texts.** The twelve of the longer run, at 32,000 tokens. Splash reads them again, and its agreement with itself is taken from that run if its dumps are the same to the bit.
+- **Arms.** The default forms, each new form alone, and both together, on one engine. Each arm gives replies and prompt rows.
+- **The effect of a form** is its mean over both routes, with the other form off and on. So all four arms and both routes speak for each form. If their rounding is independent, the interval gets narrower than that of one pair, which left `state_rounded` open.
+
+1. **The gate** is the one above, for every arm and route.
+2. **Each form** gets its effect by both counts, with intervals of 97.5% for the two tests. Harm is one of them wholly under zero. No harm is both lower ends over -0.5 points. Anything else is open and gets a ticket.
+3. **Harm keeps a form off past 2,051 tokens**, and so does a miss of the gate with it, alone or with the other, where the default forms pass. Open does not.
+4. The effects by route, both forms against neither, and what they do only together stand beside this and decide nothing.
+
+`run.sh forms more-1` runs a batch, with the results of the longer run in `FIRST` and a new folder in `OUT`. `run.sh forms-report` applies the rule ([forms.py](forms.py)).
+
 ## Times and memory
 
 Whole passes from the call to the result, medians, over one text of code. The first visits of [passes.tsv](passes.tsv) are in upward order.

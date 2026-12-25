@@ -5,6 +5,7 @@
 #   LONG   tokens of `code-100k`         OUT     folder for the results
 #   SPLASH_BIN, SPLASH_LIB, MODEL_ROOT   what fidelity.py capture takes
 #   BASE   the arm that the others change, or best
+#   FIRST  for `forms`, the results of the longer run; OUT is another folder then
 #   PYTHON a Python 3.11 or later with numpy
 set -euo pipefail
 : "${MODEL:?}" "${E:?}" "${LONG:?}" "${OUT:?}" "${PYTHON:?}"
@@ -55,6 +56,27 @@ case "$1" in
     rm "$OUT/splash-$2-1024"/*/logits.f32
     touch "$OUT/scores-$2/whole" ;;
   more-report) "$PYTHON" "$here/more.py" report "$OUT" | tee "$OUT/more.tsv" ;;
+  # The same twelve texts for two more forms, each alone and both together. Splash's
+  # agreement with itself is the longer run's, if Splash gives the same dump again.
+  forms)
+    if [ ! -e "$OUT/scores-$2/splash.json" ]; then
+      mkdir -p "$OUT/texts" "$OUT/scores-$2"
+      cp -R "${FIRST:?}/texts/$2" "$OUT/texts/"
+      capture "$2" 1024
+      if "$PYTHON" "$here/forms.py" same "$FIRST/splash-$2-1024.jsonl" "$OUT/splash-$2-1024.jsonl"; then
+        cp "$FIRST/scores-$2/splash.json" "$OUT/scores-$2/"
+      else
+        "$0" splash "$2"
+      fi
+    fi
+    for form in base joined:+state_joined rounded:+rounded_blocks both:+state_joined+rounded_blocks; do
+      name=${form%%:*} changes=${form#"$name"}
+      lwie "$2" "$name" "$REPLY" "${changes#:}"
+      lwie "$2" "chunks_$name" --chunks "${changes#:}"
+    done
+    rm "$OUT/splash-$2-1024"/*/logits.f32
+    touch "$OUT/scores-$2/whole" ;;
+  forms-report) "$PYTHON" "$here/forms.py" report "$OUT" | tee "$OUT/forms.tsv" ;;
   # The fidelity after prompts of one length, 8k or 32k: Splash by two routes, then a
   # reply's route in LWIE, the prompt pass and then passes of 8 rows, in four forms.
   splash)
