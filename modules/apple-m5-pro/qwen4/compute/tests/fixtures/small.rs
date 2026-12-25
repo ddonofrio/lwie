@@ -236,19 +236,26 @@ impl Small {
 }
 
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-pub use device::engine;
+#[allow(unused_imports)] // Not every test asks for the form.
+pub use device::{engine, form};
 
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 mod device {
     use super::{Small, CAPTURES, SLOTS};
     use lwie_qwen4_metal::dense::{Layout, Weights};
-    use lwie_qwen4_metal::engine::{Engine, Settings};
+    use lwie_qwen4_metal::engine::{Engine, Form, Settings};
     use lwie_qwen4_metal::expert_store::{ExpertFiles, Reading, Recent, Slots};
     use lwie_qwen4_metal::files::ModelFiles;
     use lwie_qwen4_metal::metal::Device;
     use lwie_qwen4_metal::ngram::store::{Reads, RowStore};
+    use lwie_qwen4_metal::output::Scored;
 
-    /// The captured blocks are `CAPTURES`, whatever `settings` say.
+    /// The usual form with the scores of all tokens, for `Engine::scores`.
+    pub fn form() -> Form {
+        Form { scored: Scored::All, ..Form::default() }
+    }
+
+    /// The captured blocks are `CAPTURES`, whatever `settings` say. Has the form above.
     pub fn engine(device: &Device, small: &Small, settings: Settings) -> Engine {
         let trunk = small.trunk();
         let files = ModelFiles::open(&small.directory).unwrap();
@@ -259,6 +266,8 @@ mod device {
         let rows = RowStore::open(&small.directory, &trunk.ngram, 1 << 20, Reads::default()).unwrap();
         let settings = Settings { captures: CAPTURES.to_vec(), ..settings };
         // SAFETY: the weights are new and only this engine has them.
-        unsafe { Engine::new(device, &weights, &trunk, store, rows, settings).unwrap() }
+        let mut engine = unsafe { Engine::new(device, &weights, &trunk, store, rows, settings).unwrap() };
+        engine.form = form();
+        engine
     }
 }

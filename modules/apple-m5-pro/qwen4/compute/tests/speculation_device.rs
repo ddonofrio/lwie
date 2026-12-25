@@ -515,6 +515,11 @@ fn a_reply_goes_on_from_the_prompt_pass() {
     let mut engine = small::engine(&device, &small, settings(true));
     let options = |window| Options { width: 64, group: 1, rooms: 2, borrow: false, window, ..Options::default() };
 
+    let reply = || Reply {
+        shape: Shape::new(0.0), costs: Costs::line(1e-6, 0.1), repeatable: true,
+        tokens: TOKENS - 1, stops: Vec::new(),
+    };
+
     let mut session = engine.session().unwrap();
     let mut best = read_prompt(&device, &mut engine, &mut session, &mut Nothing, &PROMPT, Some(&options(1)), &[]).unwrap();
     let mut expected = PROMPT.to_vec();
@@ -535,12 +540,8 @@ fn a_reply_goes_on_from_the_prompt_pass() {
             let mut guesser = Told { read: (PROMPT.len() - 1).saturating_sub(window), ..Told::new(&known) };
             let best = read_prompt(&device, &mut engine, &mut session, &mut guesser, &PROMPT, Some(&options(window)), &[]).unwrap();
             assert_eq!((guesser.read, session.tokens() as usize), (PROMPT.len(), PROMPT.len()));
-            let reply = Reply {
-                shape: Shape::new(0.0), costs: Costs::line(1e-6, 0.1), repeatable: true,
-                tokens: TOKENS - 1, stops: Vec::new(),
-            };
             let joined = Watched::new(Joined::new(&device, &mut engine, &mut session, guesser, GREEDY).unwrap());
-            let mut generation = Generation::start(joined, [&PROMPT[..], &[best[0].id]].concat(), reply, Seeded::new(0)).unwrap();
+            let mut generation = Generation::start(joined, [&PROMPT[..], &[best[0].id]].concat(), reply(), Seeded::new(0)).unwrap();
             while generation.next_tokens().unwrap().is_some() {}
             let (Watched { stayed, .. }, text, counts) = generation.end().unwrap();
             let rows = with_ends(&mut engine, &mut session, &PROMPT, &stayed.borrow(), *text.last().unwrap());
@@ -564,6 +565,17 @@ fn a_reply_goes_on_from_the_prompt_pass() {
             same.then_some(counts)
         }).expect("right guesses give the reply its own text again");
         assert!(counts.tokens >= 3 * counts.cycles, "right guesses stay: {counts:?}");
+
+        // As a request has it, where the head skips tokens and nobody reads all the scores.
+        engine.form = engine::Form::default();
+        let mut session = engine.session().unwrap();
+        let mut guesser = Told { read: (PROMPT.len() - 1).saturating_sub(window), ..Told::new(&known) };
+        let best = read_prompt(&device, &mut engine, &mut session, &mut guesser, &PROMPT, Some(&options(window)), &[]).unwrap();
+        let joined = Joined::new(&device, &mut engine, &mut session, guesser, GREEDY).unwrap();
+        let mut generation = Generation::start(joined, [&PROMPT[..], &[best[0].id]].concat(), reply(), Seeded::new(0)).unwrap();
+        while generation.next_tokens().unwrap().is_some() {}
+        assert_eq!(generation.end().unwrap().1, known, "skipping tokens changes the reply");
+        engine.form = small::form();
     }
 }
 
