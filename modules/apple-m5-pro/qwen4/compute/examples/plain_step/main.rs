@@ -3,8 +3,12 @@
 //!     cargo run --release --example plain_step -- MODEL score SEQUENCES FOLDER --prompts 49,38,42,43 [--rows 1] [--against FOLDER]
 //!         [--passes REPLIES --choices CHOICES] [--head-registers]
 //!     cargo run --release --example plain_step -- MODEL generate SEQUENCES COUNT [--seed N]
-//!     cargo run --release --example plain_step -- MODEL time SEQUENCES [--line 0] [--other 2] [--from 850] [--steps 200] [--rounds 3]
+//!     cargo run --release --example plain_step -- MODEL time SEQUENCES [--line 0] [--other 2] [--from 850] [--steps 200] [--rounds 4]
 //!     cargo run --release --example plain_step -- MODEL waits SEQUENCES [--line 0] [--from 850] [--steps 200]
+//!
+//!     cargo run --release --example plain_step -- MODEL handoffs SEQUENCES [--line 0] [--from 850] [--steps 100] [--rounds 4] [--pause 60] [--squeeze 0]
+//!
+//! `--slots N` holds fewer experts than the plan has room for.
 //!
 //! MODEL is the first file of the model, and SEQUENCES has a line of token IDs for
 //! each text. `score` writes a new folder that `benchmarks/fidelity.py` reads, and
@@ -12,10 +16,12 @@
 //! `--rows` it reads the text in chains of that many tokens, and with `--passes` in
 //! the passes that a generation recorded. `generate`
 //! continues each line, with the best token or with the launch's sampler and a
-//! seed. `time` and `waits` print a table. `../../DEVELOPMENT.md` explains its columns.
+//! seed. `time`, `waits` and `handoffs` print a table. `../../DEVELOPMENT.md` explains its columns.
 
 #[cfg(any(test, all(target_os = "macos", target_arch = "aarch64")))]
 mod replay;
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+mod handoffs;
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 mod score;
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
@@ -33,7 +39,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 mod run {
-    use super::{score, time};
+    use super::{handoffs, score, time};
     use lwie_qwen4_metal::dense::Layout;
     use lwie_qwen4_metal::engine::{Engine, Settings};
     use lwie_qwen4_metal::memory::{Limits, Parts, Plan};
@@ -60,7 +66,7 @@ mod run {
     pub fn main() -> Result<(), Box<dyn Error>> {
         let arguments: Vec<_> = std::env::args().skip(1).collect();
         let [path, mode, sequences, rest @ ..] = arguments.as_slice() else {
-            return Err("Pass the first file of the model, `score`, `generate`, `time` or `waits`, and a file of sequences".into());
+            return Err("Pass the first file of the model, `score`, `generate`, `time`, `waits` or `handoffs`, and a file of sequences".into());
         };
         let texts = fs::read_to_string(sequences)?.lines()
             .map(|line| line.split_whitespace().map(str::parse).collect())
@@ -72,7 +78,8 @@ mod run {
         let start = Instant::now();
         let directory = gguf::open(Path::new(path))?;
         let dense = Layout::new(&qwen4::bind(&directory)?.trunk).total();
-        let plan = Plan::new(Limits::default(), Parts::planned(dense))?;
+        let most_slots = option(rest, "--slots")?.map_or(Ok(Limits::default().most_slots), str::parse)?;
+        let plan = Plan::new(Limits { most_slots, ..Limits::default() }, Parts::planned(dense))?;
         let head_registers = rest.iter().any(|argument| argument == "--head-registers");
         let mut settings = Settings { head_registers, ..Settings::default() };
         if mode == "waits" {
@@ -87,6 +94,7 @@ mod run {
             "score" => score::run(&mut engine, &texts, rest)?,
             "generate" => generate(&mut engine, &texts, rest)?,
             "time" => time::run(&mut engine, &texts, rest)?,
+            "handoffs" => handoffs::run(&mut engine, &texts, rest)?,
             "waits" => time::waits(&mut engine, &texts, rest)?,
             _ => return Err(format!("Unknown mode {mode}").into()),
         }

@@ -6,6 +6,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include <string.h>
+#include <time.h>
 
 typedef struct {
     const void *buffer;
@@ -56,6 +57,21 @@ const void *lwie_qwen4_residency(const void *device, const void *raw_queue) {
     return NULL;
 }
 
+// With the set on the queue, Metal checks all of its memory before every command.
+void lwie_qwen4_attach(const void *raw_queue, const void *raw_set, bool attached) {
+    if (@available(macOS 15.0, *)) {
+        @autoreleasepool {
+            id<MTLCommandQueue> queue = (__bridge id<MTLCommandQueue>)raw_queue;
+            id<MTLResidencySet> set = (__bridge id<MTLResidencySet>)raw_set;
+            if (attached) {
+                [queue addResidencySet:set];
+            } else {
+                [queue removeResidencySet:set];
+            }
+        }
+    }
+}
+
 void lwie_qwen4_residency_add(const void *raw_set, const void *buffer) {
     if (@available(macOS 15.0, *)) {
         @autoreleasepool {
@@ -64,6 +80,15 @@ void lwie_qwen4_residency_add(const void *raw_set, const void *buffer) {
             [set commit];
             // Without this the first command that commits would pay for it.
             [set requestResidency];
+        }
+    }
+}
+
+// Metal keeps this for about two seconds only.
+void lwie_qwen4_residency_request(const void *raw_set) {
+    if (@available(macOS 15.0, *)) {
+        @autoreleasepool {
+            [(__bridge id<MTLResidencySet>)raw_set requestResidency];
         }
     }
 }
@@ -189,10 +214,12 @@ void lwie_qwen4_dispatch(const void *raw_encoder, const void *pipeline, const Bi
     }
 }
 
-// Makes the dispatches that follow find the buffer through its address.
-void lwie_qwen4_use(const void *encoder, const void *buffer) {
-    [(__bridge id<MTLComputeCommandEncoder>)encoder useResource:(__bridge id<MTLBuffer>)buffer
-                                                          usage:MTLResourceUsageRead | MTLResourceUsageWrite];
+// Makes the dispatches that follow find the buffers through their addresses.
+void lwie_qwen4_use_all(const void *encoder, const void *const *buffers, size_t count) {
+    const __unsafe_unretained id<MTLResource> *resources = (const __unsafe_unretained id<MTLResource> *)(const void *)buffers;
+    [(__bridge id<MTLComputeCommandEncoder>)encoder useResources:resources
+                                                           count:count
+                                                           usage:MTLResourceUsageRead | MTLResourceUsageWrite];
 }
 
 void lwie_qwen4_barrier(const void *encoder) {
@@ -239,6 +266,18 @@ bool lwie_qwen4_wait(const void *raw_command, double *start, double *end, char *
         write_text(error, capacity, command.error.localizedDescription);
         return false;
     }
+}
+
+// When the host's part of Metal began and ended to schedule a command that has ended.
+void lwie_qwen4_scheduling(const void *raw_command, double *start, double *end) {
+    id<MTLCommandBuffer> command = (__bridge id<MTLCommandBuffer>)raw_command;
+    *start = command.kernelStartTime;
+    *end = command.kernelEndTime;
+}
+
+// Seconds on the clock of the times above, which does not run while the machine sleeps.
+double lwie_qwen4_now(void) {
+    return clock_gettime_nsec_np(CLOCK_UPTIME_RAW) * 1e-9;
 }
 
 // Zero when the system does not answer.

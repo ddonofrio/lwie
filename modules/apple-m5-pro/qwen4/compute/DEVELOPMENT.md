@@ -160,6 +160,7 @@ cargo run --release --locked --example plain_step -- MODEL-00001-of-00002.gguf s
 cargo run --release --locked --example plain_step -- MODEL-00001-of-00002.gguf generate prompts.txt 200 --seed 1
 cargo run --release --locked --example plain_step -- MODEL-00001-of-00002.gguf time sequences.txt > step.tsv
 cargo run --release --locked --example plain_step -- MODEL-00001-of-00002.gguf waits sequences.txt > waits.tsv
+cargo run --release --locked --example plain_step -- MODEL-00001-of-00002.gguf handoffs sequences.txt > handoffs.tsv
 ```
 
 `score` writes a folder for [the fidelity protocol](../../../../benchmarks/qwen4-fidelity.md). The prompts are those of `texts.json`. With `--against` it compares the captured rows and the row of the head with the folder that [the reference](REFERENCE.md#records) wrote for the same sequences with `--key-values int8`. It prints the median and the largest error of each text, the token of the largest, and the first token above 5%. An error that jumps from one block to the next marks a wrong kernel. Without `--seed`, `generate` takes the best token each time.
@@ -174,7 +175,7 @@ With `--passes` and `--choices`, `score` replays the passes that a generation re
 
 `parents` names for each row the one that it follows, with -1 for the first, and `kept` is the path that stays. The replies to prompt 0 serve text 0, in order. After the last pass comes the first again, and the replay starts at the last token of the prompt. The program prints how many positions passes of each size scored.
 
-`time` reads a text up to `--from` and times the `--steps` tokens after it. In the case `text` the text of `--line` goes on, a code text, and `other` does the same with that of `--other`, a prose text. In `repeated` the last four tokens come again and again, so their experts are in memory. The arms take turns from step to step, and a round reads the text once for each arm, so every arm runs every token. The arms whose names hold `state` take turns from reading to reading, because a session keeps that setting. Each line has the medians of a round in milliseconds.
+`time` reads a text up to `--from` and times the `--steps` tokens after it. In the case `text` the text of `--line` goes on, a code text, and `other` does the same with that of `--other`, a prose text. In `repeated` the last four tokens come again and again, so their experts are in memory. The arms take turns from step to step, and a round reads the text once for each arm, so every arm runs every token. Odd rounds go through the arms in the opposite order, because an arm may be slower after a certain other. The arms whose names hold `state` take turns from reading to reading, because a session keeps that setting. Each line has the medians of a round in milliseconds.
 
 | Column | Content |
 | --- | --- |
@@ -190,6 +191,21 @@ With `--passes` and `--choices`, `score` replays the passes that a generation re
 `one` and `again` are the same form, the whole step in one command, so their difference is the noise. `early` is the default form. Judge `early` by `total`, because it moves the wait for the n-gram rows, which `device` does not hold. A line that begins with `#` gives the dispatches of a step, or the time of a part when each runs in a command of its own. The parts add up to more than a step.
 
 `waits` shows what the barriers cost. After each step of the case `repeated` that missed no expert it runs the dispatches of that step again, with the experts that the step chose. `whole` has every barrier, and `whole-free` has none, so its outputs are wrong and only its time counts. The difference is the time in which cores wait for the end of a dispatch. `without-passes` leaves out the products of the experts, and `passes` runs only them. So `whole` less `without-passes` is what they take inside a step, to set beside `passes`. Compare `whole` with the step itself in the first line: they should agree.
+
+`handoffs` shows what passes between two commands. The `host` arms serve every block from the host, and the `usual` ones run the default form. In the `named` arms the queue has no residency set, and every command names the buffers that kernels reach by address. In the `kept` arms a thread asks twice a second for the memory to stay resident. The arms take turns from reading to reading, in both orders. `first` is the first command of a step, `served` those that wait for the host, and `behind` those that the host commits right after another. A line that begins with `#` has the memory after the reading. The other columns are medians in milliseconds, and `total` and `empty` also have their means:
+
+| Column | Content |
+| --- | --- |
+| `of a step` | Commands of this kind in a step |
+| `empty` | The device had no command |
+| `commit` | From the end of the command before until the host committed this one, negative if it was early |
+| `queue`, `schedule` | From the commit until Metal began to schedule it, and that work |
+| `start` | From the later of that and the end of the command before, until the device began |
+| `runs` | On the device |
+
+The arms ending in `8-rows` go on with passes of eight tokens. At the end come the first steps after a pause of 1 second and of `--pause` seconds, 60 by default. Memory that nothing keeps resident would show there. `processor` is the processor time of the process before and after the pause. `--squeeze 3` then takes 3 GiB more for 10 seconds, with the thread and without it, and shows whether swap grows and what the next steps cost.
+
+`--slots` holds fewer experts, for any of these programs.
 
 ## Time the verify pass
 
