@@ -206,7 +206,7 @@ index 7ee3986d..f8a0c2a5 100644
  #else
      const HiddenRows source{stored, tile.rows};
 diff --git a/modules/apple-m5-pro/qwen4/compute/src/expert_step/device.rs b/modules/apple-m5-pro/qwen4/compute/src/expert_step/device.rs
-index 42a5f1bd..cc57e526 100644
+index 42a5f1bd..4d68dfd7 100644
 --- a/modules/apple-m5-pro/qwen4/compute/src/expert_step/device.rs
 +++ b/modules/apple-m5-pro/qwen4/compute/src/expert_step/device.rs
 @@ -48,7 +48,6 @@ pub enum Conversion {
@@ -217,15 +217,37 @@ index 42a5f1bd..cc57e526 100644
  #[derive(Debug, Clone, Copy, PartialEq, Eq)]
  pub enum Chaining {
      Never,
-@@ -308,6 +307,7 @@ fn compile(device: &Device, system: bool, options: &Options, rows: usize, chaine
+@@ -287,7 +286,8 @@ pub struct ExpertStep {
+ /// `chained` gives the library of the chained kernels, for any number of rows.
+ fn compile(device: &Device, system: bool, options: &Options, rows: usize, chained: bool) -> io::Result<Library> {
+     // Other chips lack the matrix units, and registers then do every product.
+-    let units = device.name() == HARDWARE;
++    let known = device.name() == HARDWARE;
++    let units = known;
+     // The arithmetic of the chained kernels, whichever way a block takes.
+     let alike = chained || options.rounds_alike();
+     let macros = [
+@@ -308,10 +308,18 @@ fn compile(device: &Device, system: bool, options: &Options, rows: usize, chaine
          ("CHAINED", if chained { 2 } else { 0 }),
          ("STAGED", alike.into()),
          ("ROW_ONCE", alike.into()),
-+        ("COHERENT_BF16", (device.name() == HARDWARE).into()),
++        ("COHERENT_BF16", known.into()),
          ("MATRIX_FROM", if units { 3 } else { 9 }),
          ("NIBBLE_FROM", if alike { 0 } else if !units { 9 } else if rows == 1 { 2 } else { 1 }),
      ];
-@@ -380,12 +380,6 @@ fn until<T>(running: &Running, mut read: impl FnMut() -> Option<T>) -> Option<T>
+-    device.library(&format!("{SLOTS_SOURCE}{PASS_SOURCE}{SOURCE}"), &macros)
++    let source = format!("{SLOTS_SOURCE}{PASS_SOURCE}{SOURCE}");
++    if known {
++        device.library(&source, &macros)
++    } else {
++        // In fast math an Apple M1 rounds the chained passes and the two apart, so
++        // the bits of a row would tell whether its experts were in the store.
++        device.safe_library(&format!("#pragma METAL fp contract(off)\n{source}"), &macros)
++    }
+ }
+ 
+ impl Kernels {
+@@ -380,12 +388,6 @@ fn until<T>(running: &Running, mut read: impl FnMut() -> Option<T>) -> Option<T>
  impl ExpertStep {
      /// An error of `Spin` is one only when the options ask for it.
      pub fn new(device: &Device, options: &Options) -> io::Result<Self> {
@@ -238,7 +260,7 @@ index 42a5f1bd..cc57e526 100644
          let host_step = |reason| {
              let kernels = Kernels::new(device, false, options)?.0;
              io::Result::Ok((kernels, Mechanism::HostStep, reason))
-@@ -393,7 +387,6 @@ impl ExpertStep {
+@@ -393,7 +395,6 @@ impl ExpertStep {
          let (kernels, mechanism, reason) = match options.mechanism {
              Some(Mechanism::HostStep) => host_step(None)?,
              Some(Mechanism::Spin) => (Kernels::waiting(device, options)?, Mechanism::Spin, None),
@@ -247,7 +269,7 @@ index 42a5f1bd..cc57e526 100644
                  Ok(kernels) => (kernels, Mechanism::Spin, None),
                  Err(error) => host_step(Some(error.to_string()))?,
 diff --git a/modules/apple-m5-pro/qwen4/compute/tests/expert_step.rs b/modules/apple-m5-pro/qwen4/compute/tests/expert_step.rs
-index ad71b11e..5c22fdf9 100644
+index ad71b11e..eadbdaca 100644
 --- a/modules/apple-m5-pro/qwen4/compute/tests/expert_step.rs
 +++ b/modules/apple-m5-pro/qwen4/compute/tests/expert_step.rs
 @@ -114,6 +114,7 @@ impl Bench<'_> {
@@ -274,15 +296,6 @@ index ad71b11e..5c22fdf9 100644
          let mut step = ExpertStep::new(&device, &Options { scratches: 40, ..options.clone() }).unwrap();
          let mechanism = step.mechanism();
          // The widest pass comes first in one order, and misses more than one turn reads.
-@@ -282,7 +285,7 @@ fn the_step_agrees_with_the_reference_and_survives_a_failed_read() {
-                 assert_eq!((again.reads, again.waits), (0, 0), "{label}");
-                 bench.check(&step, &BLOCKS, case, &streams, &label);
-                 if options.conversion == Conversion::First {
--                    assert!(before == bits(case, &streams), "{label}: other bits once the store has the experts");
-+                    if before != bits(case, &streams) { eprintln!("OTHER BITS {label}"); }
-                 }
-                 let (_, streams) = bench.pass(&mut step, &mut store, case, mechanism, false).unwrap();
-                 bench.check(&step, &BLOCKS, case, &streams, &format!("{label}, the passes alone"));
 @@ -297,6 +300,7 @@ fn the_step_agrees_with_the_reference_and_survives_a_failed_read() {
      if default.mechanism() == Mechanism::Spin {
          for (lost_at, chaining) in BLOCKS.into_iter().flat_map(|block| [(block, Chaining::Resident), (block, Chaining::Always)]) {
