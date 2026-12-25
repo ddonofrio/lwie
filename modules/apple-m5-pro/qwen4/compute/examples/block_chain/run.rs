@@ -2,11 +2,11 @@ use crate::chain::{Chain, Count, Cut};
 use lwie_qwen4_metal::check::difference;
 use lwie_qwen4_metal::decode::Format;
 use lwie_qwen4_metal::dense::{Layout, Part, Weights};
-use lwie_qwen4_metal::dense_product::{matrices, prepare, Choice, Shape, MOST_ROWS};
+use lwie_qwen4_metal::dense_product::{matrices, prepare, Choice, Rows, Shape, MOST_ROWS};
 use lwie_qwen4_metal::files::ModelFiles;
 use lwie_qwen4_metal::gguf;
 use lwie_qwen4_metal::metal::{footprint, Buffer, Command, Device, Pipeline, HARDWARE};
-use lwie_qwen4_metal::qwen4::{self, STREAM_WIDTH};
+use lwie_qwen4_metal::qwen4::{self, STREAM_WIDTH, WIDTH};
 use lwie_qwen4_metal::stream_mix::{Half, Kernel, MixWeights, Norm, Scratch, StreamMixes};
 use std::error::Error;
 use std::io;
@@ -141,7 +141,7 @@ fn mixes(clock: &mut Clock, mixes: &[MixWeights], streams: &[f32], rounds: usize
                         }
                         match half {
                             Half::Down => kernels[arm].encode_down(command, mix, &streams, &scratch, rows),
-                            Half::Up => kernels[arm].encode_up(command, mix, &streams, &scratch, &mixed, rows),
+                            Half::Up => kernels[arm].encode_up(command, mix, &streams, &scratch, Rows { view: &mixed, stride: WIDTH as usize }, rows),
                         }
                     }
                 })?;
@@ -167,7 +167,7 @@ fn by_rows(clock: &mut Clock, mixes: &[MixWeights], streams: &[f32], rounds: usi
     let encode = |command: &mut Command, kernels: &StreamMixes, mix: &MixWeights, rows: usize| {
         kernels.encode_down(command, mix, &streams, &scratch, rows);
         command.barrier();
-        kernels.encode_up(command, mix, &streams, &scratch, &mixed, rows);
+        kernels.encode_up(command, mix, &streams, &scratch, Rows { view: &mixed, stride: WIDTH as usize }, rows);
     };
     for rows in BY_ROWS {
         let mut found = Vec::new();

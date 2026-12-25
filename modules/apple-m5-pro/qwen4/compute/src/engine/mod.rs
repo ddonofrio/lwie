@@ -1,7 +1,10 @@
-//! One token through the whole model.
+//! One pass through the whole model: a token, or a tree of up to 16.
 //!
 //! `Engine` holds the kernels, the weights and the experts, and `Session` what one
 //! text has left behind. `../../plain-step.md` explains the chain of a step.
+
+mod pass;
+pub use pass::Tree;
 
 /// Bytes of the state and the tape of a recurrent block.
 const RECURRENT_BYTES: u64 = 3_940_352;
@@ -34,4 +37,4 @@ pub enum Part {
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 mod device;
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-pub use device::{Engine, Form, Replay, Session, Settings, Stepped};
+pub use device::{Engine, Form, Replay, Session, Settings, Stage, Stepped};

@@ -48,32 +48,19 @@ fn the_small_model_has_rows_of_a_usual_size() {
 mod device {
     use super::*;
     use expected::{Expected, Found};
-    use lwie_qwen4_metal::dense::{Layout, Weights};
+    use small::{CAPTURES, SLOTS};
+    use lwie_qwen4_metal::dense::Layout;
     use lwie_qwen4_metal::engine::{state_bytes, Engine, Form, Part, Replay, Session, Settings};
     use lwie_qwen4_metal::expert_step::{Mechanism, Options};
-    use lwie_qwen4_metal::expert_store::{ExpertFiles, Reading, Recent, Slots, STAGED, STAGE_BYTES};
-    use lwie_qwen4_metal::files::ModelFiles;
+    use lwie_qwen4_metal::expert_store::{STAGED, STAGE_BYTES};
     use lwie_qwen4_metal::metal::{Device, HARDWARE};
-    use lwie_qwen4_metal::ngram::store::{Reads, RowStore};
     use lwie_qwen4_metal::memory::{extent_bytes, Parts, EXPERT_BYTES};
     use lwie_qwen4_metal::output::best_of;
 
     const WIDTH: usize = 2048;
-    const SLOTS: usize = 256;
-    /// The most tokens of the text that may have a swap of two experts. The Linux emulation has 2.
-    const SWAPS: usize = 3;
 
     fn engine(device: &Device, small: &Small, experts: Options) -> Engine {
-        let trunk = small.trunk();
-        let files = ModelFiles::open(&small.directory).unwrap();
-        let weights = Weights::load(device, &files, &Layout::new(&trunk)).unwrap();
-        // Empty, so the first steps miss every expert that they use.
-        let files = ExpertFiles::open(&small.directory, &trunk, Reading::default()).unwrap();
-        let store = Slots::new(device, files, SLOTS, Box::new(Recent::new(SLOTS))).unwrap();
-        let rows = RowStore::open(&small.directory, &trunk.ngram, 1 << 20, Reads::default()).unwrap();
-        let settings = Settings { captures: CAPTURES.to_vec(), experts, ..Settings::default() };
-        // SAFETY: the weights are new and only this engine has them.
-        unsafe { Engine::new(device, &weights, &trunk, store, rows, settings).unwrap() }
+        small::engine(device, small, Settings { experts, ..Settings::default() })
     }
 
     /// What a step gives, for each token of a text.
@@ -92,16 +79,19 @@ mod device {
         /// For each block, the experts of each token. Empty if the blocks share a
         /// scratch, which keeps the last one only.
         experts: Vec<Vec<u32>>,
+        /// The scores that they come from.
+        routed: Vec<Vec<f32>>,
     }
 
     fn read(engine: &mut Engine, text: &[u32]) -> Rows {
         let Read { rows, repeated, .. } = read_noting(engine, text);
-        assert_eq!(repeated, []);
+        assert_eq!(repeated, Vec::<usize>::new());
         rows
     }
 
     fn read_noting(engine: &mut Engine, text: &[u32]) -> Read {
         let mut experts = vec![Vec::new(); if engine.experts().scratches() >= BLOCKS { BLOCKS } else { 0 }];
+        let mut routed = vec![Vec::new(); experts.len()];
         let mut repeated = Vec::new();
         let mut session = engine.session().unwrap();
         let mut rows = Rows { captures: vec![Vec::new(); CAPTURES.len()], ..Rows::default() };
@@ -117,9 +107,11 @@ mod device {
                 // SAFETY: the step has ended.
                 all.extend(unsafe { session.captures().read::<f32>(first, WIDTH) });
             }
-            for (block, all) in experts.iter_mut().enumerate() {
+            for (block, (all, scores)) in experts.iter_mut().zip(&mut routed).enumerate() {
                 // SAFETY: the step has ended, and each block has a scratch of its own.
                 all.extend(unsafe { engine.experts().routes(block, 1) }.0);
+                // SAFETY: as above.
+                scores.extend(unsafe { engine.experts().scores(block, 1) });
             }
             rows.hidden.extend(engine.hidden());
             rows.scores.extend(scores);
@@ -127,7 +119,7 @@ mod device {
         assert_eq!(session.tokens() as usize, text.len());
         engine.settle(&mut session).unwrap();
         rows.state = (0..3).flat_map(|index| session.state(index)).collect();
-        Read { rows, repeated, experts }
+        Read { rows, repeated, experts, routed }
     }
 
     /// One test, because the model takes a while to write.
@@ -137,7 +129,7 @@ mod device {
         let expected = Expected::new(small.reference(), &TEXT, &CAPTURES);
         let agrees = |read: &Read| {
             let Rows { captures, hidden, scores, .. } = &read.rows;
-            expected.agrees(Found { experts: &read.experts, captures, hidden, scores }, SWAPS)
+            expected.agrees(Found { experts: &read.experts, routed: &read.routed, captures, hidden, scores })
         };
         let device = Device::open().unwrap();
         the_plan_has_room_for_the_buffers(&device, &small);
