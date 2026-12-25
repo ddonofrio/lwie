@@ -4,6 +4,7 @@
 //!         [--passes REPLIES --choices CHOICES] [--bf16 ROWS] [--registers STAGE,STAGE]
 //!     cargo run --release --example plain_step -- MODEL generate SEQUENCES COUNT [--seed N]
 //!     cargo run --release --example plain_step -- MODEL prompt SEQUENCES [--tokens 1000,8000] [--arms best,wide] [--visits 2]
+//!     cargo run --release --example plain_step -- MODEL compare SEQUENCES [--tokens 4000] [--arms best,+state_sums,steps]
 //!     cargo run --release --example plain_step -- MODEL prime SEQUENCES [--from 1000] [--steps 256] [--visits 2]
 //!     cargo run --release --example plain_step -- MODEL repeat SEQUENCES [--tokens 8192] [--visits 20]
 //!     cargo run --release --example plain_step -- MODEL time SEQUENCES [--line 0] [--other 2] [--from 850] [--steps 200] [--rounds 4]
@@ -23,7 +24,8 @@
 //! with the best token or with the launch's sampler and a seed. `score --chunks` reads
 //! the texts by the prompt pass, with `--arm +sort` for one of its arms. `prompt` times that pass and the first token after it,
 //! and `prime` the steps after it for several numbers of tokens whose experts enter the
-//! store. `repeat` checks that the pass gives the same bits each time. `time`, `waits`
+//! store. `compare` shows how far the recurrent state of each arm is from that of the
+//! first. `repeat` checks that the pass gives the same bits each time. `time`, `waits`
 //! and `handoffs` print a table. `../../DEVELOPMENT.md` explains its columns.
 
 #[cfg(any(test, all(target_os = "macos", target_arch = "aarch64")))]
@@ -77,7 +79,7 @@ mod run {
     pub fn main() -> Result<(), Box<dyn Error>> {
         let arguments: Vec<_> = std::env::args().skip(1).collect();
         let [path, mode, sequences, rest @ ..] = arguments.as_slice() else {
-            return Err("Pass the first file of the model, `score`, `generate`, `prompt`, `prime`, `repeat`, `time`, `waits` or `handoffs`, and a file of sequences".into());
+            return Err("Pass the first file of the model, `score`, `generate`, `prompt`, `compare`, `prime`, `repeat`, `time`, `waits` or `handoffs`, and a file of sequences".into());
         };
         let texts = fs::read_to_string(sequences)?.lines()
             .map(|line| line.split_whitespace().map(str::parse).collect())
@@ -109,6 +111,7 @@ mod run {
             "score" => score::run(&mut engine, &texts, rest)?,
             "generate" => generate(&mut engine, &texts, rest)?,
             "prompt" => prompt::run(&mut engine, &texts, rest)?,
+            "compare" => prompt::compare(&mut engine, &texts, rest)?,
             "prime" => prompt::prime(&mut engine, &texts, rest)?,
             "repeat" => prompt::repeat(&mut engine, &texts, rest)?,
             "time" => time::run(&mut engine, &texts, rest)?,

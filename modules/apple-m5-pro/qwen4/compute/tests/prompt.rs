@@ -237,10 +237,11 @@ fn no_bit_depends_on_the_store_or_on_the_time_of_a_read() {
     }
 }
 
-/// The other sort and the lists together change no bit. The other routers sum in
-/// another order, and stay within the limit of the pass.
+/// The other sort, the lists together and the other layouts of the recurrent state
+/// change no bit. The other routers and
+/// the state in blocks of rows sum in another order, and stay within the limit of the pass.
 #[test]
-fn every_form_of_the_router_and_the_sort_gives_the_same_rows() {
+fn every_form_of_the_kernels_gives_the_same_rows() {
     let device = Device::open().unwrap();
     if device.name() != HARDWARE {
         println!("{} has no matrix units, so no prompt pass", device.name());
@@ -261,13 +262,13 @@ fn every_form_of_the_router_and_the_sort_gives_the_same_rows() {
     };
     let first = rows(Forms::NONE);
     let bits = |rows: &[f32]| rows.iter().map(|value| value.to_bits()).collect::<Vec<_>>();
-    for forms in [Forms::SORT, Forms::LISTS] {
+    for forms in [Forms::SORT, Forms::LISTS, Forms::STATE_SUMS, Forms::STATE_PAIRS] {
         assert!(bits(&rows(forms)) == bits(&first), "{forms:?}");
     }
     let mut report = Report::default();
-    for router in [Forms::ROUTER_BLOCKS, Forms::ROUTER, Forms::ROUTER_APART] {
-        let found = rows(router | Forms::SORT | Forms::LISTS);
-        report.compare_rounded(format!("{router:?}"), LIMIT, &marked(&first, &clear), &marked(&found, &clear));
+    for form in [Forms::ROUTER_BLOCKS, Forms::ROUTER, Forms::ROUTER_APART, Forms::STATE_BLOCKS] {
+        let found = rows(form | Forms::SORT | Forms::LISTS);
+        report.compare_rounded(format!("{form:?}"), LIMIT, &marked(&first, &clear), &marked(&found, &clear));
     }
     println!("{report}");
     assert!(report.passed(), "{report}");
