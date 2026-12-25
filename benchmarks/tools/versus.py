@@ -540,7 +540,7 @@ def fidelity(args):
                   "passes" if route["report"]["passes"] else "fails", flush=True)
         shutil.rmtree(dump, ignore_errors=True)  # This program wrote it a moment ago. It takes 4 GB
         routes.append(route)
-        (args.out / "fidelity.json").write_text(json.dumps({"own": own["overall"], "routes": routes}, indent=2) + "\n")
+        (args.out / "fidelity.json").write_text(json.dumps({"own": own["overall"], "own_kinds": own["kinds"], "routes": routes}, indent=2) + "\n")
     return 0 if all(route.get("report", {}).get("passes") for route in routes if route["kind"] != "plain") else 1
 
 

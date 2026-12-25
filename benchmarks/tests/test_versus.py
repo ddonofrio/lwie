@@ -62,7 +62,8 @@ def processes(rows, growth=0):
 def fidelity(mix=True, prompt=True):
     count = {"same_top": 0.95, "overlap": 0.96, "positions": 4096}
     report = lambda passes: {"overall": count, "kinds": {"code": count, "prose": count}, "passes": passes}  # noqa: E731
-    return {"own": {"same_top": 0.9644, "overlap": 0.9701}, "routes": [
+    itself = {"code": {"same_top": 0.9829, "overlap": 0.9858}, "prose": {"same_top": 0.9458, "overlap": 0.9544}}
+    return {"own": {"same_top": 0.9644, "overlap": 0.9701}, "own_kinds": itself, "routes": [
         {"kind": "mix", "name": "replay 1", "sizes": {"1": 10, "2": 20, "16": 70}, "report": report(mix)},
         {"kind": "plain", "name": "plain steps", "sizes": {}, "report": report(False)},
         {"kind": "prompt", "name": "prompt pass", "sizes": {}, "report": report(prompt)},
@@ -251,6 +252,9 @@ class Acceptance(unittest.TestCase):
         self.assertTrue(versus_report.faithful(fidelity())[0])
         self.assertIs(versus_report.faithful(fidelity(prompt=False))[0], False)
         self.assertIsNone(versus_report.faithful(None)[0])
+        text = versus_report.fidelity_part(fidelity())
+        self.assertIn("| Splash with itself | 98.29% | 98.58% | 94.58% | 95.44% |", text)
+        self.assertIn("| replay 1 | 95.00% | 96.00% | 95.00% | 96.00% |", text)
         self.assertIsNone(versus_report.faithful({"routes": fidelity()["routes"][:2]})[0])
 
     def test_every_bet_has_a_row_and_no_estimate_becomes_a_result(self):

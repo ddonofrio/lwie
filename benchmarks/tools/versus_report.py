@@ -760,11 +760,15 @@ def fidelity_part(record):
         if not report:
             body.append([route["name"], "–", "–", "–", route["error"]])
             continue
-        kinds = report["kinds"]
-        both = lambda count: f"{report['overall'][count]:.2%} ({', '.join(f'{kind} {kinds[kind][count]:.2%}' for kind in kinds)})"  # noqa: E731
-        body.append([route["name"], report["overall"]["positions"], both("same_top"), both("overlap"), MARK[report["passes"]]])
+        overall = report["overall"]
+        body.append([route["name"], overall["positions"], f"{overall['same_top']:.2%}", f"{overall['overlap']:.2%}", MARK[report["passes"]]])
     text = table(["Route", "Positions", "Same first choice", "Shared odds", "Against the mark"], body)
     text += ["", f"The mark is {0.98 * record['own']['same_top']:.2%} of first choices or {0.98 * record['own']['overlap']:.2%} of shared odds, 98% of Splash's agreement with itself. Plain steps are shown for comparison and decide nothing."]
+    scored = [(route["name"], route["report"]["kinds"]) for route in record["routes"] if route.get("report")]
+    text += ["", "**Code and prose apart.** The mark holds for all positions together, and neither kind has one of its own. Agreement on prose is lower than on code for Splash with itself too, so read each beside that line:", ""]
+    kinds = list(record["own_kinds"])
+    text += table(["Route", *(f"{kind}, {name}" for kind in kinds for name in ("first choice", "shared odds"))],
+                  [[name, *(f"{own[kind][count]:.2%}" for kind in kinds for count in ("same_top", "overlap"))] for name, own in [("Splash with itself", record["own_kinds"]), *scored]])
     used = [(route["name"], route["sizes"]) for route in record["routes"] if route["sizes"]]
     if used:
         widths = sorted({size for _, own in used for size in own}, key=int)
