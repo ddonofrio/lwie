@@ -30,7 +30,7 @@ LWIE takes the tile, the FP16 weights and the rare new reference from it. The va
 | --- | --- | --- |
 | Tiles of 4 rows over the whole history | No stored scores, one load of a page for four rows | On by default |
 | Tiles of 1, 2 and 4 rows over lists | The same over a row's own list, or over the joined ones of `pair_lists` and `four_lists` | Two rows a list win at 32,000 tokens, and are on by default |
-| `split_lists` | Four rows with one list, whose two halves have products of their own and leave out the pages that only the other half chose | Loses. Off |
+| `split_lists` | Four rows with one list, whose two halves have products of their own and leave out the pages that only the other half chose | Loses in time, and at 32,000 tokens in fidelity. Out of the code since the review |
 | The same whose lanes load all codes (`LOADS`) | The whole history when its values do not lie in pages | 0.6 ms more for the one chunk of a prompt that sees the whole history. Off |
 | Keys held for 16 or 32 rows with the present kernels | The issue's first form | Not written: a tile of 32 heads already shares each load, and sums for more sets do not fit in the registers of a lane beside the running ones (arithmetic: 512 bytes) |
 | Scores in FP16 with the present kernels | The issue's third form | Not written: only of use if tiles miss the limits of the tests |
@@ -101,4 +101,4 @@ LWIE takes the tile, the FP16 weights and the rare new reference from it. The va
 
 ## Next step
 
-The longer run at 32,000 tokens with these forms and with those of main, and the trace of the one position. If they hold, `split_lists` leaves the code.
+The longer run at 32,000 tokens with these forms and with those of main, and the trace of the one position. The rule was fixed before the run in [pull request 150](https://github.com/ddonofrio/lwie/pull/150): the joined lists stay on past 2,051 tokens unless it shows harm.

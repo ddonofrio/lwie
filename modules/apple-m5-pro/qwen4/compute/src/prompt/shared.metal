@@ -7,16 +7,9 @@
 // its own.
 //
 //   TOGETHER   rows of a set, 1, 2 or 4
-//   SPLIT      1 puts the blocks that both the first and the second two of four rows
-//              chose before those of the first two alone, and these before those of the
-//              second two. Each part fills whole pages of 32 tokens with places that no
-//              row sees, and the pages where the first two parts end follow the last one
 
 #ifndef TOGETHER
 #define TOGETHER 4
-#endif
-#ifndef SPLIT
-#define SPLIT 0
 #endif
 
 // The heads of a set that share a key head.
@@ -34,11 +27,10 @@ struct Chosen {
     uint rows;
 };
 
-// Blocks for the parts of a list: a bit in each block's four for those that the rows of
-// the block's own four bits put in the part.
-inline uint3 parts_of(uint rows) {
-    const uint first = (rows | rows >> 1) & 0x11111111u, second = (rows >> 2 | rows >> 3) & 0x11111111u;
-    return SPLIT ? uint3(first & second, first & ~second, second & ~first) : uint3(first | second, 0, 0);
+// A bit for each block of a word that any row of the set chose, in the block's own four.
+inline uint chosen_in(uint rows) {
+    rows |= rows >> 2;
+    return (rows | rows >> 1) & 0x11111111u;
 }
 
 // Joins the lists of the rows of a set. A group takes a set.
@@ -53,7 +45,7 @@ kernel void lwie_prompt_join(device const ushort *lists [[buffer(0)]],
     // Four bits for each block of the longest history and the one after it.
     constexpr uint EACH = 8, WORDS = 131072 / POOL / EACH + 1;
     threadgroup atomic_uint chosen[WORDS];
-    threadgroup uint3 before[GROUP_SIMDS];
+    threadgroup uint before[GROUP_SIMDS];
     const uint first = group * TOGETHER, count = min(pass.rows - first, uint(TOGETHER));
     const uint words = (pass.first + first + count) / POOL / EACH + 1;
     for (uint word = index; word < words; word += THREADS) {
@@ -69,45 +61,29 @@ kernel void lwie_prompt_join(device const ushort *lists [[buffer(0)]],
     }
     threadgroup_barrier(mem_flags::mem_threadgroup);
     const uint share = (words + THREADS - 1) / THREADS, from = min(index * share, words), to = min(from + share, words);
-    uint3 found = uint3(0);
+    uint found = 0;
     for (uint word = from; word < to; ++word) {
-        const uint3 parts = parts_of(atomic_load_explicit(&chosen[word], memory_order_relaxed));
-        found += uint3(popcount(parts.x), popcount(parts.y), popcount(parts.z));
+        found += popcount(chosen_in(atomic_load_explicit(&chosen[word], memory_order_relaxed)));
     }
-    const uint3 all = simd_sum(found);
+    const uint all = simd_sum(found);
     if (lane == 0) before[simd] = all;
     threadgroup_barrier(mem_flags::mem_threadgroup);
-    uint3 earlier = uint3(0), total = uint3(0);
+    uint earlier = 0, total = 0;
     for (uint i = 0; i < GROUP_SIMDS; ++i) {
         if (i < simd) earlier += before[i];
         total += before[i];
     }
-    // Where each part begins, and the places of the whole list.
-    constexpr uint WHOLE = PAGE / POOL;
-    const uint3 places = SPLIT ? (total + (WHOLE - 1)) / WHOLE * WHOLE : total;
-    const uint3 begins = uint3(0, places.x, places.x + places.y);
     device uint *output = joined + group * JOINED;
     if (index == 0) {
-        const uint ends = begins.z + places.z;
-        output[0] = ends;
-        if (SPLIT) {
-            for (uint i = total.x; i < places.x; ++i) output[1 + i] = 0;
-            for (uint i = total.y; i < places.y; ++i) output[1 + begins.y + i] = 0;
-            for (uint i = total.z; i < places.z; ++i) output[1 + begins.z + i] = 0;
-            output[1 + ends] = begins.y / WHOLE | begins.z / WHOLE << 16;
-        }
+        output[0] = total;
         atomic_fetch_add_explicit(&counted[0], 1, memory_order_relaxed);
-        atomic_fetch_add_explicit(&counted[1], total.x + total.y + total.z, memory_order_relaxed);
+        atomic_fetch_add_explicit(&counted[1], total, memory_order_relaxed);
     }
-    uint3 place = 1 + begins + earlier + simd_prefix_exclusive_sum(found);
+    uint place = 1 + earlier + simd_prefix_exclusive_sum(found);
     for (uint word = from; word < to; ++word) {
-        const uint rows = atomic_load_explicit(&chosen[word], memory_order_relaxed);
-        const uint3 parts = parts_of(rows);
+        const uint rows = atomic_load_explicit(&chosen[word], memory_order_relaxed), blocks = chosen_in(rows);
         for (uint i = 0; i < EACH; ++i) {
-            const uint entry = (word * EACH + i) << 4 | (rows >> (4 * i) & 15);
-            if (parts.x >> (4 * i) & 1) output[place.x++] = entry;
-            else if (parts.y >> (4 * i) & 1) output[place.y++] = entry;
-            else if (parts.z >> (4 * i) & 1) output[place.z++] = entry;
+            if (blocks >> (4 * i) & 1) output[place++] = (word * EACH + i) << 4 | (rows >> (4 * i) & 15);
         }
     }
 }

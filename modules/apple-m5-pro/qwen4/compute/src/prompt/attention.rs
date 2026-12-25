@@ -6,7 +6,7 @@
 //! joined for neighboring rows. A mask then keeps each row to its own blocks, so every
 //! form attends to the same tokens. `../../../prompt-pass.md` has the order of the commands.
 
-use super::{Lists, ATTENTION_BATCH, ATTENTION_SOURCE, ATTENTION_TILE_SOURCE, ROWS_SOURCE, SHARED_SOURCE};
+use super::{ATTENTION_BATCH, ATTENTION_SOURCE, ATTENTION_TILE_SOURCE, ROWS_SOURCE, SHARED_SOURCE};
 use crate::attention::choice::{Choice, Seen, LIST};
 use crate::attention::{self, Cache, ATTENDED, BLOCKS, INDEX_QUERY_WIDTH, OUTPUT_WIDTH, QUERY_WIDTH};
 use crate::memory::EXTENT_TOKENS;
@@ -36,7 +36,8 @@ struct Attend {
 
 /// Kernels for tiles of rows that store no scores.
 struct Tiles {
-    lists: Lists,
+    /// Neighboring rows with one list of blocks: 1, 2 or 4.
+    listed_rows: usize,
     /// Of `WHOLE_TILE` rows, over the whole history.
     whole: Pipeline,
     whole_sides: Pipeline,
@@ -126,21 +127,22 @@ impl Attention {
     }
 
     /// The same attention in tiles of rows without stored scores (`attention_tile.metal`).
-    pub fn with_tiles(self, device: &Device, lists: Lists) -> io::Result<Self> {
-        self.with_tiles_of(device, lists, &[])
+    /// `rows` neighbors read one list of blocks: 1, 2 or 4.
+    pub fn with_tiles(self, device: &Device, rows: usize) -> io::Result<Self> {
+        self.with_tiles_of(device, rows, &[])
     }
 
     /// `with_tiles` whose kernels take other macros than the usual ones, for tests and timing.
-    pub fn with_tiles_of(mut self, device: &Device, lists: Lists, macros: &[(&str, i64)]) -> io::Result<Self> {
-        assert!([1, 2, 4].contains(&lists.rows) && (lists.rows == 4 || !lists.split));
+    pub fn with_tiles_of(mut self, device: &Device, rows: usize, macros: &[(&str, i64)]) -> io::Result<Self> {
+        assert!([1, 2, 4].contains(&rows));
         let source = format!("{ATTENTION_SOURCE}\n{SHARED_SOURCE}\n{ATTENTION_TILE_SOURCE}");
-        let kernels = |chosen, rows: usize, split| {
-            let own = [("CHOSEN", chosen), ("TOGETHER", rows as i64), ("SPLIT", i64::from(split))];
+        let kernels = |chosen, rows: usize| {
+            let own = [("CHOSEN", chosen), ("TOGETHER", rows as i64)];
             device.library(&source, &[&own, macros].concat())
         };
-        let (whole, listed) = (kernels(0, WHOLE_TILE, false)?, kernels(1, lists.rows, lists.split)?);
+        let (whole, listed) = (kernels(0, WHOLE_TILE)?, kernels(1, rows)?);
         self.tiles = Some(Tiles {
-            lists,
+            listed_rows: rows,
             whole: whole.pipeline("lwie_prompt_tile", 256)?,
             whole_sides: whole.pipeline("lwie_prompt_sides", 256)?,
             listed: listed.pipeline("lwie_prompt_tile", 256)?,
@@ -292,10 +294,10 @@ impl Attention {
 
     /// Joins the lists that `choose` made for each set of rows. Gives the joined ones.
     fn join(&self, tiles: &Tiles, command: &mut Command, chunk: &Chunk<'_>, rows: &Range<usize>) -> io::Result<View> {
-        let sets = rows.len().div_ceil(tiles.lists.rows);
+        let sets = rows.len().div_ceil(tiles.listed_rows);
         let constants = [chunk.block, chunk.position + rows.start, rows.len()].map(|value| value as u32);
         // One place of 32 bits for each place of the lists.
-        let joined = chunk.memory.scores.part(0, sets * tiles.lists.rows * LIST * size_of::<u32>())?;
+        let joined = chunk.memory.scores.part(0, sets * tiles.listed_rows * LIST * size_of::<u32>())?;
         let lists = part(chunk.memory.entry_weights, rows, LIST * ROUNDED)?;
         command.dispatch(&tiles.join, &[&lists, &joined, &self.joined.whole()], &constants, sets);
         Ok(joined)
@@ -311,7 +313,7 @@ impl Attention {
             }
             let chosen = rows.end > own;
             let (tile, sides, height) = if chosen {
-                (&tiles.listed, &tiles.listed_sides, tiles.lists.rows)
+                (&tiles.listed, &tiles.listed_sides, tiles.listed_rows)
             } else {
                 (&tiles.whole, &tiles.whole_sides, WHOLE_TILE)
             };
@@ -322,7 +324,7 @@ impl Attention {
             if chosen {
                 self.choose(command, chunk, rows.clone(), ends)?;
             }
-            let lists = if chosen && tiles.lists.rows > 1 {
+            let lists = if chosen && tiles.listed_rows > 1 {
                 self.join(tiles, command, chunk, &rows)?
             } else {
                 part(entry_weights, &rows, LIST * ROUNDED)?

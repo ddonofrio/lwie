@@ -244,13 +244,32 @@ def follow(draft, rows, ids, scores, tokens, starts):
     return np.take_along_axis(ids, order, -1), np.take_along_axis(scores, order, -1)
 
 
-def run(draft, embed, head, size, tokens, captures, starts):
-    """Candidate IDs and scores of each start and level, best first."""
+def chain(draft, rows, ids, scores, tokens, starts):
+    """The guesses of each start when each level follows the best guess before it."""
+    prefix = 'candidate_selector.'
+    keys = rows @ draft.matrix(prefix + 'hidden_projection').T
+    before, places, found = np.asarray(tokens)[np.asarray(starts) - 1], np.arange(len(starts)), []
+    for level in range(rows.shape[1]):
+        left = draft.tensor(prefix + 'predecessor_codebook', before) * keys[:, level]
+        right = draft.tensor(prefix + 'successor_codebook', ids[:, level])
+        best = np.argmax(scores[:, level] + np.einsum('sr,scr->sc', left, right), axis=1)
+        before = ids[places, level, best]
+        found.append(before)
+    return np.stack(found, axis=1)
+
+
+def candidates(draft, embed, head, size, tokens, captures, starts):
+    """The rows of each start's guesses, and the head's best tokens for them with their scores."""
     rows = guess_rows(draft, embed, tokens, captures, starts)
     limits = [vocabulary_limit(tokens, start) for start in starts for _ in range(ROWS - 1)]
     ids, scores = best_tokens(rows.reshape(-1, rows.shape[-1]), head, size, draft.flash['selector_top_k'], limits)
     shape = *rows.shape[:2], -1
-    return follow(draft, rows, ids.reshape(shape), scores.reshape(shape), tokens, starts)
+    return rows, ids.reshape(shape), scores.reshape(shape)
+
+
+def run(draft, embed, head, size, tokens, captures, starts):
+    """Candidate IDs and scores of each start and level, best first."""
+    return follow(draft, *candidates(draft, embed, head, size, tokens, captures, starts), tokens, starts)
 
 
 def open_target(path):
