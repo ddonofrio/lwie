@@ -21,7 +21,7 @@ const ROUTE_GROUPS: usize = 16;
 const SLICE: usize = 4;
 const SUM_GROUPS: usize = 16;
 /// The kernels of the router are compiled for these rows, and those of the
-/// passes for one row and for more.
+/// passes for the first three, of which the last serves all others.
 const CLASSES: [usize; 5] = [1, 2, 4, 8, 16];
 /// How often a threadgroup looks for its expert before the pass gives up. A look
 /// takes about 0.23 µs on this chip (Splash, `runtime/metal/MetalBackend.mm:165`),
@@ -242,8 +242,9 @@ struct Chained {
 
 struct Kernels {
     route: Vec<Pipeline>,
-    passes: [Passes; 2],
-    chained: Option<Chained>,
+    passes: [Passes; 3],
+    /// For one or two rows, and for more.
+    chained: Option<[Chained; 2]>,
     /// The kernels of their own when the step is not joined.
     apart: Option<(Vec<Pipeline>, Pipeline)>,
 }
@@ -326,7 +327,8 @@ pub struct ExpertStep {
     one_buffer: Option<View>,
 }
 
-/// `chained` gives the library of the chained kernels, for any number of rows.
+/// `chained` gives the library of the chained kernels, which serve one and two
+/// rows if compiled for two, and otherwise any larger number.
 fn compile(device: &Device, system: bool, options: &Options, rows: usize, chained: bool) -> io::Result<Library> {
     // Other chips lack the matrix units, and registers then do every product.
     let units = device.name() == HARDWARE;
@@ -339,7 +341,7 @@ fn compile(device: &Device, system: bool, options: &Options, rows: usize, chaine
         ("LATER", (options.conversion == Conversion::Later).into()),
         ("FORMS", options.chaining as i64),
         ("GUESSES", options.guesses as i64),
-        ("EACH_ROW", options.sharing.each_row.into()),
+        ("EACH_ROW", (options.sharing.each_row && rows > 2).into()),
         ("SLICED", options.sharing.sliced.into()),
         ("PACKED", options.sharing.packed.into()),
         ("ONE_BUFFER", options.one_buffer.is_some().into()),
@@ -364,15 +366,19 @@ impl Kernels {
     fn new(device: &Device, system: bool, options: &Options) -> io::Result<(Self, Library)> {
         let (libraries, chained) = std::thread::scope(|scope| {
             let chained = (options.chaining != Chaining::Never)
-                .then(|| scope.spawn(move || compile(device, system, options, MOST_ROWS, true)));
+                .then(|| [2, MOST_ROWS].map(|rows| scope.spawn(move || compile(device, system, options, rows, true))));
             let libraries = CLASSES.map(|rows| scope.spawn(move || compile(device, system, options, rows, false)))
                 .into_iter().map(|one| one.join().expect("compilation does not panic")).collect::<io::Result<Vec<_>>>();
-            io::Result::Ok((libraries?, chained.map(|one| one.join().expect("compilation does not panic")).transpose()?))
+            io::Result::Ok((libraries?, chained.map(|both| both.map(|one| one.join().expect("compilation does not panic")))))
         })?;
-        let chained = chained.map(|library| io::Result::Ok(Chained {
-            resident: library.pipeline("lwie_expert_step_resident", CHAINED_THREADS)?,
-            missing: library.pipeline("lwie_expert_step_missing", CHAINED_THREADS)?,
-        })).transpose()?;
+        let both = |library: io::Result<Library>| {
+            let library = library?;
+            io::Result::Ok(Chained {
+                resident: library.pipeline("lwie_expert_step_resident", CHAINED_THREADS)?,
+                missing: library.pipeline("lwie_expert_step_missing", CHAINED_THREADS)?,
+            })
+        };
+        let chained = chained.map(|[few, more]| io::Result::Ok([both(few)?, both(more)?])).transpose()?;
         let route = libraries.iter().map(|library| library.pipeline("lwie_expert_route", THREADS)).collect::<io::Result<_>>()?;
         let threads = if options.rounds_alike() { CHAINED_THREADS } else { THREADS };
         let passes = |library: &Library| io::Result::Ok(Passes {
@@ -385,7 +391,7 @@ impl Kernels {
             let choose = libraries.iter().map(|library| library.pipeline("lwie_expert_choose", THREADS)).collect::<io::Result<_>>()?;
             Some((choose, libraries[0].pipeline("lwie_expert_sum", THREADS)?))
         };
-        let kernels = Self { route, passes: [passes(&libraries[0])?, passes(&libraries[1])?], chained, apart };
+        let kernels = Self { route, passes: [passes(&libraries[0])?, passes(&libraries[1])?, passes(&libraries[2])?], chained, apart };
         Ok((kernels, libraries.into_iter().next().expect("there are five")))
     }
 
@@ -529,12 +535,13 @@ impl ExpertStep {
 
     fn encode_products(&self, command: &mut Command, store: &Slots, at: At<'_>, tiles: Tiles) {
         let scratch = self.scratch(at.block);
-        let passes = &self.kernels.passes[usize::from(at.rows > 1)];
+        let passes = &self.kernels.passes[at.rows.min(3) - 1];
         let constants = at.constants(tiles);
         let step = scratch.step.whole();
         let experts = &self.one_buffer.clone().unwrap_or_else(|| store.chunks());
         let groups = |tiles, product| step.part(Step::groups(tiles, product), 12).expect("the step has every size");
         if let Some(chained) = &self.kernels.chained {
+            let chained = &chained[usize::from(at.rows > 2)];
             // The two dispatches run beside each other, and beside the next one: the
             // route gives a block either these or the two passes below.
             for (own, pipeline) in [(Tiles::Resident, &chained.resident), (Tiles::Missing, &chained.missing)] {
@@ -753,6 +760,11 @@ impl ExpertStep {
         let gave_up = |scratch: &Scratch| unsafe { scratch.step.whole().read::<u32>(Step::STALLED / 4, 1) }[0] != 0;
         if !stalled && self.scratches.iter().any(gave_up) {
             return Err(io::Error::other("A kernel of the expert step did not find an expert that the host had read"));
+        }
+        // SAFETY: no command runs.
+        let left = |scratch: &Scratch| unsafe { scratch.step.whole().read::<u32>(Step::COUNTS.start / 4, Step::COUNTS.len() / 4) }.iter().any(|&count| count != 0);
+        if !stalled && self.scratches.iter().any(left) {
+            return Err(io::Error::other("The expert step did not add every row"));
         }
         self.unfinished = stalled;
         Ok(Finished { times, reads, waits, stalled })
