@@ -8,7 +8,7 @@ use lwie_qwen4_metal::check::Report;
 use lwie_qwen4_metal::decode::{to_bf16, Format};
 use lwie_qwen4_metal::dense_product::{arrange::arrange, Decode, Shape};
 use lwie_qwen4_metal::metal::{Device, HARDWARE};
-use lwie_qwen4_metal::prompt::product::{Form, Operand, Products, Staged, Stored, ROOM_ROWS};
+use lwie_qwen4_metal::prompt::product::{Form, Held, Operand, Products, Staged, Stored, ROOM_ROWS};
 use stored::{decode, matrix};
 
 const BASE: Staged = Staged::new(48);
@@ -33,6 +33,18 @@ const OTHER: [Staged; 6] = [
     Staged { decode: Decode::Subnormal, ..BASE },
     Staged { batch: 32, decode: Decode::Subnormal, ..BASE },
     Staged { batch: 32, decode: Decode::Mantissa, ..BASE },
+];
+
+const HOLD: Held = Held::new(2);
+/// Forms with the bits of `Sets`.
+const HELD: [Held; 7] = [
+    HOLD,
+    Held { sets: 1, simds: 2, ..HOLD },
+    Held { sets: 3, inputs: 64, ..HOLD },
+    Held { sets: 4, simds: 4, walk: 0, ..HOLD },
+    Held { direct: true, ..HOLD },
+    Held { sets: 3, inputs: 64, direct: true, walk: 1, ..HOLD },
+    Held { sets: 4, simds: 2, inputs: 64, ..HOLD },
 ];
 
 struct Case {
@@ -122,7 +134,12 @@ fn every_form_equals_the_scalar_products() {
                 report.compare_rounded(&name, 5e-3, expected, &found);
                 found.into_iter().map(f32::to_bits).collect::<Vec<_>>()
             };
-            check(Form::Sets(4));
+            let sets = check(Form::Sets(4));
+            for own in HELD {
+                assert!(check(Form::Held(own)) == sets, "{:?} {rows} {own:?}", case.shape);
+            }
+            check(Form::Held(Held { decode: Decode::Subnormal, ..HOLD }));
+            check(Form::Held(Held { decode: Decode::Mantissa, inputs: 64, ..HOLD }));
             let first = check(Form::Staged(ALIKE[0]));
             for own in &ALIKE[1..] {
                 assert!(check(Form::Staged(*own)) == first, "{:?} {rows} {own:?}", case.shape);
@@ -145,7 +162,7 @@ fn every_form_equals_the_scalar_products() {
 #[test]
 fn every_source_compiles() {
     let device = Device::open().unwrap();
-    let forms = [1, 2, 4, 8].map(Form::Sets).into_iter().chain(ALIKE.into_iter().chain(OTHER).map(Form::Staged));
+    let forms = [1, 2, 4, 8].map(Form::Sets).into_iter().chain(ALIKE.into_iter().chain(OTHER).map(Form::Staged)).chain(HELD.map(Form::Held));
     let peaks = [1, 2].map(|peak| Form::Staged(Staged { peak, ..BASE }));
     for form in forms.chain(peaks) {
         assert_eq!(form.problem(), None);
@@ -165,7 +182,7 @@ fn every_source_compiles() {
 fn a_form_without_a_kernel_is_refused() {
     let device = Device::open().unwrap();
     let shape = Shape { format: Format::Q8_0, inputs: 256, outputs: 64 };
-    for form in [Form::Sets(3), Form::Staged(Staged { height: 24, ..BASE }), Form::Staged(Staged { batch: 32, step: 64, ..BASE }), Form::Staged(Staged { decode: Decode::Late, ..BASE })] {
+    for form in [Form::Sets(3), Form::Held(Held { sets: 5, ..HOLD }), Form::Staged(Staged { height: 24, ..BASE }), Form::Staged(Staged { batch: 32, step: 64, ..BASE }), Form::Staged(Staged { decode: Decode::Late, ..BASE })] {
         assert!(form.problem().is_some());
         assert!(Products::new(&device, form, [(shape, true, Stored::Float)]).is_err());
     }

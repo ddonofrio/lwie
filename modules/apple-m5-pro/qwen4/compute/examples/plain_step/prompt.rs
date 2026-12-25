@@ -6,7 +6,7 @@ use lwie_qwen4_metal::engine::{Engine, Prompt, Session};
 use lwie_qwen4_metal::memory::EXPERT_BYTES;
 use lwie_qwen4_metal::metal::footprint;
 use lwie_qwen4_metal::ngram::store::ROW_BYTES;
-use lwie_qwen4_metal::prompt::product::{Form, Staged};
+use lwie_qwen4_metal::prompt::product::{Form, Held, Staged};
 use lwie_qwen4_metal::prompt::state::distance;
 use lwie_qwen4_metal::prompt::{Forms, Mixes, Options, Tile};
 use lwie_qwen4_metal::qwen4::{LAYERS, WIDTH};
@@ -58,8 +58,10 @@ fn arms() -> Vec<(String, Options)> {
         Staged { batch: 32, ..quick },
         Staged { batch: 32, gather: true, ..quick },
     ].map(Form::Staged);
+    let held = Held { decode: Decode::Subnormal, ..Held::new(2) };
+    let forms = forms.into_iter().chain([held, Held { sets: 3, ..held }, Held { inputs: 64, ..held }, Held { sets: 3, inputs: 64, ..held }].map(Form::Held));
     named.map(|(name, options)| (name.to_owned(), options)).into_iter()
-        .chain(forms.into_iter().flat_map(|products| {
+        .chain(forms.flat_map(|products| {
             [("", false), ("stages-", true)].map(|(stages, apart)| (stages.to_owned() + &products.name(), Options { products, apart, ..best }))
         }))
         .chain(mixes().into_iter().flat_map(|(name, mixes)| {

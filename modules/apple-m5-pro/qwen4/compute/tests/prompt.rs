@@ -160,7 +160,7 @@ fn a_prompt_leaves_what_plain_steps_leave() {
     for (name, first, options) in [
         ("after three steps", 3, OPTIONS),
         ("after one step", 1, Options { products: product::Form::Sets(1), group: 1, prime: 4, ..OPTIONS }),
-        ("staged products", 3, Options { products: product::Form::Staged(product::Staged::new(48)), ..OPTIONS }),
+        ("products of held weights", 3, Options { products: product::Form::Held(product::Held { inputs: 64, ..product::Held::new(3) }), ..OPTIONS }),
         ("staged products of small batches", 0, Options { products: product::Form::Staged(product::Staged { batch: 32, gather: true, ..product::Staged::new(48) }), ..OPTIONS }),
         ("one chunk, read by routes", 0, Options { width: 192, ahead_from: 1000, products: product::Form::Sets(2), apart: true, ..OPTIONS }),
         ("joined mixes", 3, Options { width: 192, forms: Forms::MIXES, ..OPTIONS }),

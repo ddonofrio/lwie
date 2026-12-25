@@ -23,6 +23,8 @@ pub const ROWS_SOURCE: &str = include_str!("rows.metal");
 pub const MIXES_SOURCE: &str = include_str!("mixes.metal");
 pub const PRODUCT_SOURCE: &str = include_str!("product.metal");
 pub const STAGED_SOURCE: &str = include_str!("staged.metal");
+/// `lwie_prompt_product` with weights in the operands of the matrix units.
+pub const HELD_SOURCE: &str = include_str!("held.metal");
 pub const ROUTER_SOURCE: &str = include_str!("router.metal");
 pub const RECURRENT_SOURCE: &str = include_str!("recurrent.metal");
 /// Follows `RECURRENT_SOURCE`.

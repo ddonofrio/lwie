@@ -15,6 +15,31 @@ pub enum Form {
     Sets(usize),
     /// Weights in threadgroup memory and rows read by the matrix units.
     Staged(Staged),
+    /// Weights that stay in the operands of the matrix units.
+    Held(Held),
+}
+
+/// The choices of `held.metal`, which explains each.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Held {
+    /// Sets of 16 rows that take the same weights, 1 to 4.
+    pub sets: usize,
+    /// SIMD groups of a threadgroup, 1, 2 or 4.
+    pub simds: usize,
+    /// Inputs whose weights wait in the operands, 32 or 64.
+    pub inputs: usize,
+    /// Whether the matrix units read the rows from the buffer.
+    pub direct: bool,
+    /// Threadgroups of rows side by side for the same outputs. 0 is all of them.
+    pub walk: usize,
+    /// As in `Staged`.
+    pub decode: Decode,
+}
+
+impl Held {
+    pub const fn new(sets: usize) -> Self {
+        Self { sets, simds: 1, inputs: 32, direct: false, walk: 2, decode: Decode::Centred }
+    }
 }
 
 /// The choices of `staged.metal`, which explains each.
@@ -64,6 +89,11 @@ impl Form {
                 (!whole || !decodes || own.peak > 2)
                     .then_some("A staged product has 16 to 64 rows, 1, 2 or 4 SIMD groups, and steps of 32 or 64 inputs, no more than it decodes")
             }
+            Self::Held(own) => {
+                let whole = matches!(own.sets, 1..=4) && matches!(own.simds, 1 | 2 | 4) && matches!(own.inputs, 32 | 64);
+                let decodes = matches!(own.decode, Decode::Centred | Decode::Mantissa | Decode::Subnormal);
+                (!whole || !decodes).then_some("A held product has 1 to 4 sets of rows, 1, 2 or 4 SIMD groups, and 32 or 64 inputs in its operands")
+            }
         }
     }
 
@@ -72,6 +102,7 @@ impl Form {
         match self {
             Self::Sets(_) => (shape.outputs / 32).clamp(1, 8),
             Self::Staged(own) => own.simds,
+            Self::Held(own) => own.simds,
         }
     }
 
@@ -81,6 +112,7 @@ impl Form {
         let tile = match self {
             Self::Sets(sets) => sets * 16,
             Self::Staged(own) => own.height,
+            Self::Held(own) => own.sets * 16,
         };
         rows.div_ceil(tile) * shape.outputs.div_ceil(simds * 32)
     }
@@ -106,6 +138,15 @@ impl Form {
                 ]);
                 (format!("{}\n{}", dense_product::SOURCE, super::STAGED_SOURCE), macros)
             }
+            Self::Held(own) => {
+                let codes = arranged && !matches!(format, Format::F32 | Format::BF16);
+                let choice = Choice { decode: if codes { own.decode } else { Decode::Centred }, direct: own.direct, ..choice };
+                let mut macros = choice.macros(format, MOST_ROWS, false).to_vec();
+                macros.extend([
+                    ("SETS", own.sets as i64), ("HELD_INPUTS", own.inputs as i64), ("WALK", own.walk as i64), ("RESULT", result),
+                ]);
+                (format!("{}\n{}", dense_product::SOURCE, super::HELD_SOURCE), macros)
+            }
         }
     }
 
@@ -125,6 +166,13 @@ impl Form {
                 };
                 name += own.decode.suffix();
                 name + ["", "-peak", "-peak-one-place"][own.peak]
+            }
+            Self::Held(own) => {
+                let mut name = format!("held-{}-{}", own.sets, own.simds);
+                name += if own.inputs == 64 { "-inputs-64" } else { "" };
+                name += if own.direct { "-direct" } else { "" };
+                name += &if own.walk == 2 { String::new() } else { format!("-walk-{}", own.walk) };
+                name + own.decode.suffix()
             }
         }
     }
@@ -205,11 +253,11 @@ mod device {
             self.form
         }
 
-        /// Multiplies `rows` consecutive rows in BF16. Past them, a staged product reads up
+        /// Multiplies `rows` consecutive rows in BF16. Past them, a staged or held product reads up
         /// to the next multiple of `ROOM_ROWS`, and the values there do not matter.
         pub fn encode(&self, command: &mut Command, matrix: Operand<'_>, input: &View, output: &View, stored: Stored, rows: usize) {
             let shape = matrix.shape;
-            let read = if matches!(self.form, Form::Staged(_)) { rows.next_multiple_of(ROOM_ROWS) } else { rows };
+            let read = if !matches!(self.form, Form::Sets(_)) { rows.next_multiple_of(ROOM_ROWS) } else { rows };
             assert!(read * shape.inputs * ROUNDED <= input.length() && rows * shape.outputs * stored.bytes() <= output.length());
             assert_eq!(matrix.view.length(), shape.bytes());
             let key = (shape.format, matrix.arranged, self.form.simds(shape), stored);

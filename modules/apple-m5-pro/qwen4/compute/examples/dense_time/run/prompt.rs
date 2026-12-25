@@ -6,7 +6,7 @@ use super::{median, Bench, Family};
 use lwie_qwen4_metal::decode::Format;
 use lwie_qwen4_metal::dense_product::{Decode, Shape};
 use lwie_qwen4_metal::metal::{Pipeline, View};
-use lwie_qwen4_metal::prompt::product::{Form, Operand, Products, Staged, Stored};
+use lwie_qwen4_metal::prompt::product::{Form, Held, Operand, Products, Staged, Stored};
 use std::collections::HashMap;
 use std::error::Error;
 use std::io;
@@ -62,6 +62,20 @@ fn forms() -> Vec<Form> {
         Staged { batch: 32, gather: true, height: 32, ..quick },
         Staged { batch: 32, gather: true, height: 64, ..quick },
     ].map(Form::Staged));
+    let held = Held { decode: Decode::Subnormal, ..Held::new(2) };
+    all.extend([
+        Held::new(2),
+        held,
+        Held { sets: 3, ..held },
+        Held { sets: 4, ..held },
+        Held { inputs: 64, ..held },
+        Held { sets: 3, inputs: 64, ..held },
+        Held { simds: 2, ..held },
+        Held { direct: true, ..held },
+        Held { sets: 3, direct: true, ..held },
+        Held { sets: 3, inputs: 64, direct: true, ..held },
+        Held { walk: 4, ..held },
+    ].map(Form::Held));
     all
 }
 
@@ -70,6 +84,7 @@ fn rounds_too(form: &Form) -> bool {
     match form {
         Form::Sets(sets) => *sets == 4,
         Form::Staged(own) => own.simds == 2 && own.height == 48 && own.decode == Decode::Subnormal,
+        Form::Held(own) => own.simds == 1 && own.walk == 2 && !own.direct && own.decode == Decode::Subnormal,
     }
 }
 
