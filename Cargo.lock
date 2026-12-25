@@ -474,7 +474,7 @@ checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
 
 [[package]]
 name = "lwie"
-version = "0.39.1-alpha"
+version = "0.39.2-alpha"
 dependencies = [
  "libc",
  "libloading",
@@ -487,7 +487,7 @@ dependencies = [
 
 [[package]]
 name = "lwie-cli"
-version = "0.39.1-alpha"
+version = "0.39.2-alpha"
 dependencies = [
  "clap",
  "ctrlc",
@@ -497,7 +497,7 @@ dependencies = [
 
 [[package]]
 name = "lwie-control"
-version = "0.39.1-alpha"
+version = "0.39.2-alpha"
 dependencies = [
  "libc",
  "serde",
@@ -506,7 +506,7 @@ dependencies = [
 
 [[package]]
 name = "lwie-module-api"
-version = "0.39.1-alpha"
+version = "0.39.2-alpha"
 dependencies = [
  "serde",
  "serde_json",
@@ -514,7 +514,7 @@ dependencies = [
 
 [[package]]
 name = "lwie-module-qwen35"
-version = "0.39.1-alpha"
+version = "0.39.2-alpha"
 dependencies = [
  "libc",
  "lwie-module-api",
@@ -526,7 +526,7 @@ dependencies = [
 
 [[package]]
 name = "lwie-module-qwen4"
-version = "0.39.1-alpha"
+version = "0.39.2-alpha"
 dependencies = [
  "lwie-module-api",
  "lwie-qwen4-metal",
@@ -537,15 +537,15 @@ dependencies = [
 
 [[package]]
 name = "lwie-qwen35-metal"
-version = "0.39.1-alpha"
+version = "0.39.2-alpha"
 
 [[package]]
 name = "lwie-qwen4-metal"
-version = "0.39.1-alpha"
+version = "0.39.2-alpha"
 
 [[package]]
 name = "lwie-test-fixture"
-version = "0.39.1-alpha"
+version = "0.39.2-alpha"
 dependencies = [
  "lwie-module-api",
  "serde_json",
@@ -553,7 +553,7 @@ dependencies = [
 
 [[package]]
 name = "lwied"
-version = "0.39.1-alpha"
+version = "0.39.2-alpha"
 dependencies = [
  "async-stream",
  "axum",
