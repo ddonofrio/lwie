@@ -1,5 +1,7 @@
 # The DFlash2 draft
 
+> **Speeds on this page are provisional.** [Why](../../../benchmarks/results/README.md#speed-is-being-measured-again)
+
 [Back to the module](README.md) · Investigation [QWEN4-41](../../../.agents/investigations/qwen4-41.md) · [What each draft costs](prediction-block.md) · [How to check it](compute/DEVELOPMENT.md#check-the-draft)
 
 The draft guesses seven tokens in one run, and the target then checks them in one pass. The [scalar form](../../../benchmarks/dflash.py) defines the result. [The run](compute/src/draft/run.rs) and [its kernels](compute/src/draft/kernels.metal) compute it on the device. On the Mac mini a run takes **1.53 ms** ([QWEN4-72](../../../.agents/investigations/qwen4-72.md)) and shares **99.8%** of the odds with the scalar form. It guesses as many tokens a pass.
