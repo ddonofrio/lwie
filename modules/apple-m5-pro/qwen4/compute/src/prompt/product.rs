@@ -157,6 +157,14 @@ impl Form {
         }
     }
 
+    /// Why the form cannot multiply a matrix, if it cannot.
+    pub fn problem_with(&self, shape: Shape) -> Option<&'static str> {
+        self.problem().or_else(|| match self {
+            Self::Staged(own) if own.parts > 1 && !shape.inputs.is_multiple_of(own.batch * own.parts) => Some("The parts of a product take equal numbers of batches"),
+            _ => None,
+        })
+    }
+
     /// Threads of a threadgroup for a matrix.
     pub fn threads(&self, shape: Shape) -> usize {
         let parts = if let Self::Staged(own) = self { own.parts } else { 1 };
@@ -293,6 +301,9 @@ mod device {
             let (forms, mut kernels) = (forms.into(), HashMap::new());
             for (shape, arranged, stored) in matrices {
                 let form = forms.of(shape);
+                if let Some(problem) = form.problem_with(shape) {
+                    return Err(io::Error::new(io::ErrorKind::InvalidInput, problem));
+                }
                 let key = (form, shape.format, arranged, form.simds(shape), stored);
                 if let Entry::Vacant(place) = kernels.entry(key) {
                     place.insert(Self::library(device, key)?.pipeline("lwie_prompt_product", form.threads(shape))?);
