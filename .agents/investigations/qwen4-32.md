@@ -140,6 +140,35 @@ The dense part of the 40 blocks, against `fused` in the same round. The repeat o
 - 0.1 to 0.3 ms of the figure in the pass stay without an explanation. The routed experts and real data are the parts that this chain lacks.
 - So the mixes of a real pass take less than the parts of issue #88 say. In the chain in one command they cost 1.9 ms at one row, 2.5 at 4 and 2.6 at 8.
 
+### Third runs: more groups in the first half
+
+25 December 2026, at 845bb96. The tests, `mixes`, `mixes-before` and the forms with split streams pass on the Mac mini, and `mixes-unnormed` fails as it has to. Swap stayed at 653 MB.
+
+The 80 mixes with the scales computed once, in milliseconds, two runs of 12 rounds. The change is the median of the paired differences, and the repeat of the module's choice was within 0.007 ms:
+
+| Rows | Until now, one group for the four streams | Fastest | Its form | Change |
+| ---: | ---: | ---: | --- | ---: |
+| 2 | 2.096, 2.101 | 2.054, 2.055 | Registers, 4 SIMD groups in 16 parts, 2 groups | -0.04, -0.04 |
+| 3 | 2.316, 2.318 | 2.121, 2.120 | Matrix units, 8 SIMD groups, 4 groups | -0.20, -0.20 |
+| 4 | 2.322, 2.331 | 2.115, 2.121 | The same | -0.21, -0.21 |
+| 6 | 2.387, 2.398 | 2.180, 2.177 | The same | -0.21, -0.22 |
+| 8 | 2.398, 2.401 | 2.292, 2.296 | The same | -0.11, -0.10 |
+
+- **The prediction holds** at 3 to 6 rows, and at 8 rows the gain is half of it. These forms are the default now. Larger groups lose, also when they are split.
+- In the chain of the dense parts, with `once` before this change, `splash` stays ahead at one row (0.10 ms) and at 16 (0.28). From two to 8 rows the two are within 0.05 ms, 3, 5 and 6 rows included. A split needs the scales computed once, so `once` should now lead there. *Not timed in the chain.*
+
+A last run at b463cb6, with these forms as the module's choice and more sizes, two runs:
+
+| Rows | The module's choice | Fastest | Its form | Change |
+| ---: | ---: | ---: | --- | ---: |
+| 1 | 1.873, 1.874 | 1.781, 1.774 | Registers, 4 SIMD groups in 8 parts, 4 groups | -0.10, -0.09 |
+| 2 | 2.046, 2.050 | 2.045, 2.043 | The same | 0.00, 0.00 |
+| 4 | 2.120, 2.119 | The module's | Matrix units, 8 SIMD groups, 4 groups | |
+| 8 | 2.287, 2.280 | The module's | The same | |
+| 16 | 2.660, 2.658 | 2.516, 2.515 | The same size, 2 groups | -0.15, -0.14 |
+
+- At one row `each` took 1.84 to 1.86 ms in every session, so `once` now leads there too, by 0.06 to 0.08. *From separate programs, not paired.* `Norm::Once` is the default at every number of rows. Its device tests and the check `mixes` pass on the Mac mini at d8b23a2.
+
 ### Causes of the first failed checks
 
 | Check | Cause, against sums in f64 on the real model |
@@ -158,7 +187,8 @@ The dense part of the 40 blocks, against `fused` in the same round. The repeat o
 - 2026-12-24 · First runs on the Mac mini. `once` became the default from two rows on. `splash` beat the fused chain, so the arm `given` was added: it adds the output in a small dispatch as `splash` does, but leaves only the scales there and no normed copy of the streams.
 - 2026-12-24 · Added the arms with a mix in one dispatch, before any run. In the emulator they agree with the halves in 6 mixes in a row, also when the groups run from last to first, so that groups leave their parts to others. That emulation found a read of a mark after its next write, now behind a barrier.
 - 2026-12-24 · Second runs. One dispatch lost everywhere and left the code. The norm of `splash` moved into the module, off by default until the whole pass confirms its gain. `place` explained half of the 0.6 ms by the way of timing.
+- 2026-12-25 · Third runs. The first half spreads its streams over two or four groups at every number of rows, and `once` is the default at one row too.
 
 ## Next step
 
-Check the norm of the module on the Mac mini. Then time `Before` in the whole pass, with last products that write a plain row, and make it the default at the numbers of rows where it wins. The thread of [issue #130](https://github.com/ddonofrio/lwie/issues/130) timed the mix that follows the expert step in each block. Once that step adds each row by itself, no norm is clearly ahead of `Once` up to 8 rows there, not even at one. So the gain has to show in the whole pass, half of whose mixes follow a mixer instead.
+Pair `each` with `once` at one row in one program. Time `Before` in the whole pass, with last products that write a plain row, and make it the default at the numbers of rows where it wins. The thread of [issue #130](https://github.com/ddonofrio/lwie/issues/130) timed the mix that follows the expert step in each block. Once that step adds each row by itself, no norm is clearly ahead of `Once` up to 8 rows there, not even at one. So the gain has to show in the whole pass, half of whose mixes follow a mixer instead.
