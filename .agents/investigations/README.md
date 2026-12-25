@@ -140,7 +140,6 @@ Entries dated before 23 December 2026 were backfilled from the repository at `ea
 | [QWEN4-46](qwen4-46.md) | What does reusing the start of a Qwen4 prompt save, and what do its copies cost? | Open | Qwen4-35B-A3B UD-IQ4_XS on Apple M5 Pro, one conversation |
 | [QWEN4-41](qwen4-41.md) | Does LWIE's DFlash2 run guess as the scalar reference, and in less time than Splash's? | Open | DFlash2 for Qwen4-35B-A3B, eight rows, one sequence |
 | [QWEN4-53](qwen4-53.md) | Do guesses copied from the request's own text make generation faster? | Open | Qwen4-35B-A3B UD-IQ4_XS, the host's part of the speculation loop |
-| [QWEN4-64](qwen4-64.md) | Can the choice of 512 blocks cost little more than reading its keys? | Open | Qwen4-35B-A3B on Apple M5 Pro, 2,052 to 131,072 tokens |
 | [QWEN4-45](qwen4-45.md) | What does serving a Qwen4 request through the SDK and HTTP cost over the engine alone? | Open | Qwen4-35B-A3B UD-IQ4_XS on Apple M5 Pro |
 | [QWEN4-54](qwen4-54.md) | Is a cycle shorter when the device has its commands before their turn? | Open | Qwen4-35B-A3B UD-IQ4_XS, one sequence with the DFlash2 draft |
 | [QWEN4-60](qwen4-60.md) | Why do the third and the ninth row of a pass cost more than the others? | Open | Qwen4-35B-A3B UD-IQ4_XS on Apple M5 Pro, passes of 1 to 16 rows |

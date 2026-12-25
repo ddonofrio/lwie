@@ -279,8 +279,9 @@ fn the_step_agrees_with_the_reference_and_survives_a_failed_read() {
     }
 
     let mut most = 0;
-    // The bits of each case, which are the same for every form that converts first.
-    let mut alike: Vec<Option<Vec<Vec<u32>>>> = vec![None; cases.len()];
+    // The bits of each case, which are the same for every form that converts first. Tiles
+    // of more than eight rows round in another way, alike among themselves.
+    let mut alike: Vec<[Option<Vec<Vec<u32>>>; 2]> = vec![[None, None]; cases.len()];
     for options in &arms {
         let mut step = ExpertStep::new(&device, &Options { scratches: 40, ..options.clone() }).unwrap();
         let mechanism = step.mechanism();
@@ -305,7 +306,7 @@ fn the_step_agrees_with_the_reference_and_survives_a_failed_read() {
                 if options.conversion == Conversion::First {
                     assert!(before == bits(case, &streams), "{label}: other bits once the store has the experts");
                     if options.chaining != Chaining::Never {
-                        assert!(*alike[index].get_or_insert_with(|| before.clone()) == before, "{label}: other bits than another form");
+                        assert!(*alike[index][usize::from(options.wide_tiles && case.rows > 8)].get_or_insert_with(|| before.clone()) == before, "{label}: other bits than another form");
                     }
                 }
                 let (_, streams) = bench.pass(&mut step, &mut store, case, mechanism, false).unwrap();

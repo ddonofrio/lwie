@@ -230,6 +230,9 @@ kernel void after(device const uint *input [[buffer(0)]], device uint *output [[
                 let rows = Rows::chain(start, ROWS.min((history - start) as usize));
                 cache.prepare(&bench.device, &rows)?;
                 bench.run(&all[0], &cache, &rows, Part::Store)?;
+                // Moves the index keys of the complete blocks to the extents. Without them
+                // every score of the choice is zero.
+                bench.run(&all[0], &cache, &rows, Part::Keep)?;
             }
             for count in COUNTS {
                 // Two rows follow the history, so a kept path moves its rows.
