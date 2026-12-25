@@ -24,7 +24,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 mod timing {
-    use lwie_qwen4_metal::attention::choice::{chooses, Choice, Seen};
+    use lwie_qwen4_metal::attention::choice::{chooses, Choice, Scoring, Seen};
     use lwie_qwen4_metal::attention::{
         Cache, Form, Kernels, Products, Rows, Step, BLOCKS, INDEX_QUERY_WIDTH, INDEX_WIDTH, KEY_WIDTH, OUTPUT_WIDTH, QUERY_WIDTH, ROWS,
     };
@@ -33,7 +33,7 @@ mod timing {
 
     /// A name, the macros of the kernels and their form.
     type Arm = (&'static str, &'static [(&'static str, i64)], Form);
-    const ARMS: [Arm; 13] = [
+    const ARMS: [Arm; 15] = [
         ("registers 1", &[], Form::Registers { heads: 1 }),
         ("registers 1 again", &[], Form::Registers { heads: 1 }),
         ("registers 2", &[], Form::Registers { heads: 2 }),
@@ -45,11 +45,16 @@ mod timing {
         ("runs of 128 blocks", &[("RUN_BLOCKS", 128)], Form::Registers { heads: 1 }),
         ("runs of 256 blocks", &[("RUN_BLOCKS", 256)], Form::Registers { heads: 1 }),
         ("runs of 512 blocks", &[("RUN_BLOCKS", 512)], Form::Registers { heads: 1 }),
+        ("near", &[("NEAR", 1)], Form::Registers { heads: 1 }),
+        ("near by 64 rows", &[("NEAR", 1), ("NEAR_ROWS", 64)], Form::Registers { heads: 1 }),
         ("sums crossed in registers", &[("CROSSED", 0)], Form::Registers { heads: 1 }),
         ("four scorers", &[("SCORERS", 4)], Form::Registers { heads: 1 }),
     ];
-    /// The macros that change the scores. Arms with them time that part alone.
-    const SCORING: [&str; 3] = ["SCORERS", "RUN_BLOCKS", "CROSSED"];
+    /// The macros that change the scores. Arms with them time that part alone, but
+    /// for `NEAR`, which takes the near scores of the matrix units.
+    const SCORING: [&str; 5] = ["SCORERS", "RUN_BLOCKS", "CROSSED", "NEAR", "NEAR_ROWS"];
+    /// Rows of a prompt that choose their blocks together.
+    const PROMPT: usize = 64;
     /// Rows times parts that the kernels have room for.
     const PARTED: usize = 64;
     const HISTORIES: [u32; 11] = [64, 128, 192, 256, 384, 512, 768, 1000, 1280, 1536, 2000];
@@ -66,13 +71,18 @@ mod timing {
         /// The scores of the blocks, past 2,051 tokens.
         Score,
         Select,
+        /// The scores for the last `PROMPT` tokens of the history, as rows of a prompt.
+        PromptScore,
+        PromptSelect,
         Attend,
         /// The commit of a path that moves its rows, once for all blocks.
         Keep,
         /// Nothing but the wait for the read before, which every time holds.
         Empty,
     }
-    const PARTS: [Part; 7] = [Part::Both, Part::Store, Part::Score, Part::Select, Part::Attend, Part::Keep, Part::Empty];
+    const PARTS: [Part; 9] = [
+        Part::Both, Part::Store, Part::Score, Part::Select, Part::PromptScore, Part::PromptSelect, Part::Attend, Part::Keep, Part::Empty,
+    ];
 
     fn has(macros: &[(&str, i64)], name: &str) -> bool {
         macros.iter().any(|(given, _)| *given == name)
@@ -82,8 +92,9 @@ mod timing {
     fn differs((_, macros, form): &Arm, part: Part, rows: &Rows) -> bool {
         let has = |name| has(macros, name);
         match (part, form) {
-            (Part::Score, _) => SCORING.into_iter().any(has),
-            (Part::Select | Part::Keep | Part::Empty, _) => false,
+            (Part::Score | Part::PromptScore, _) => SCORING.into_iter().any(has),
+            (Part::Select | Part::PromptSelect | Part::Keep | Part::Empty, _) => false,
+            (Part::Both, _) if has("NEAR") => !has("NEAR_ROWS") && chooses(rows),
             _ if SCORING.into_iter().any(has) => false,
             // The order of the queries.
             (Part::Store, _) => *form == Form::Units { parts: 1 },
@@ -115,6 +126,8 @@ kernel void after(device const uint *input [[buffer(0)]], device uint *output [[
         flushed: [Buffer; 3],
         products: [Buffer; 3],
         index_queries: Buffer,
+        /// Values in place of the rotations of a prompt.
+        turns: Buffer,
         norm: Buffer,
         queries: Buffer,
         output: Buffer,
@@ -138,7 +151,8 @@ kernel void after(device const uint *input [[buffer(0)]], device uint *output [[
                 after: device.library(FLUSH, &[])?.pipeline("after", 32)?,
                 flushed: [device.buffer(FLUSH_BYTES)?, device.buffer(128)?, device.buffer(128)?],
                 products: [row(1, QUERY_WIDTH)?, row(2, KEY_WIDTH)?, row(3, KEY_WIDTH)?],
-                index_queries: row(4, INDEX_QUERY_WIDTH)?,
+                index_queries: device.buffer_of(&noise(4, PROMPT * INDEX_QUERY_WIDTH))?,
+                turns: device.buffer_of(&noise(6, PROMPT * 64))?,
                 norm: device.buffer_of(&[1.0_f32; 256])?,
                 queries: device.buffer(ROWS * OUTPUT_WIDTH * 4)?,
                 output: device.buffer(ROWS * OUTPUT_WIDTH * 4)?,
@@ -157,7 +171,9 @@ kernel void after(device const uint *input [[buffer(0)]], device uint *output [[
             let views: [View; 3] = self.products.each_ref().map(Buffer::whole);
             let products = Products { queries: &views[0], keys: &views[1], values: &views[2] };
             let (norm, queries, output) = (self.norm.whole(), self.queries.whole(), self.output.whole());
-            let (seen, index_queries) = (Seen::Pass(rows), self.index_queries.whole());
+            let (turns, index_queries) = (self.turns.whole(), self.index_queries.whole());
+            let prompt = matches!(part, Part::PromptScore | Part::PromptSelect);
+            let seen = if prompt { prompt_of(rows, &turns) } else { Seen::Pass(rows) };
             let mut command = self.device.command()?;
             command.dispatch::<u32>(&self.after, &[&read, &copy], &[], 1);
             command.barrier();
@@ -170,11 +186,11 @@ kernel void after(device const uint *input [[buffer(0)]], device uint *output [[
                     kernels.store(&mut command, &step, [&norm; 3])?;
                 }
                 // The scores need nothing that the store writes.
-                if chooses(rows) && matches!(part, Part::Both | Part::Score) {
+                if chooses(rows) && matches!(part, Part::Both | Part::Score | Part::PromptScore) {
                     choice.score(&mut command, cache, block, seen, &index_queries, [&norm; 2])?;
                 }
                 command.barrier();
-                if chooses(rows) && matches!(part, Part::Both | Part::Select) {
+                if chooses(rows) && matches!(part, Part::Both | Part::Select | Part::PromptSelect) {
                     choice.select(&mut command, seen);
                     command.barrier();
                 }
@@ -199,6 +215,11 @@ kernel void after(device const uint *input [[buffer(0)]], device uint *output [[
         }
     }
 
+    /// The last tokens of the history as rows of a prompt.
+    fn prompt_of<'a>(rows: &Rows, rotations: &'a View) -> Seen<'a> {
+        Seen::Prompt { first: rows.committed() - PROMPT as u32, rows: PROMPT, rotations }
+    }
+
     fn median(values: &mut [f64]) -> f64 {
         values.sort_by(f64::total_cmp);
         (values[(values.len() - 1) / 2] + values[values.len() / 2]) / 2.0
@@ -215,7 +236,7 @@ kernel void after(device const uint *input [[buffer(0)]], device uint *output [[
         }
         let bench = Bench::new()?;
         let mut all = ARMS.iter()
-            .map(|&(_, macros, form)| Ok((Kernels::compile(&bench.device, macros)?.always(form), Choice::compile(&bench.device, macros)?)))
+            .map(|&(_, macros, form)| Ok((Kernels::compile(&bench.device, macros)?.always(form), Choice::compile(&bench.device, macros)?.always(if has(macros, "NEAR") { Scoring::Near } else { Scoring::Exact }))))
             .collect::<io::Result<Vec<_>>>()?;
         println!("history,rows,part,arm,median ms,lowest,highest,median difference from the first arm,lowest,highest,chosen");
         for history in histories {
@@ -242,22 +263,29 @@ kernel void after(device const uint *input [[buffer(0)]], device uint *output [[
                 if chooses(&rows) {
                     for (_, choice) in &mut all {
                         choice.prepare(&bench.device, Seen::Pass(&rows))?;
+                        choice.prepare(&bench.device, prompt_of(&rows, &bench.turns.whole()))?;
                     }
                     // Each arm lists the same blocks before the attention is timed alone.
-                    for part in [Part::Score, Part::Select] {
+                    for part in [Part::PromptScore, Part::PromptSelect, Part::Score, Part::Select] {
                         all.iter().try_for_each(|arm| bench.run(arm, &cache, &rows, part).map(drop))?;
                     }
+                    // The work after the scores depends on them, so they must not all be equal.
+                    // SAFETY: every command has ended.
+                    let scores = unsafe { all[0].1.scored(0, history as usize / 4) };
+                    assert!(scores.iter().any(|&score| score != scores[0]), "the history has no index keys");
                 }
                 let best = Form::new(&rows);
                 let apart = |part| match part {
                     Part::Store | Part::Attend | Part::Keep if choosing => false,
                     Part::Both => true,
                     Part::Score | Part::Select => chooses(&rows),
+                    // They do not depend on the rows of the pass.
+                    Part::PromptScore | Part::PromptSelect => chooses(&rows) && count == COUNTS[0],
                     _ => history == APART || chooses(&rows),
                 };
                 for part in PARTS.into_iter().filter(|&part| apart(part)) {
                     let arms: Vec<_> = ARMS.iter().zip(&all).enumerate()
-                        .filter(|(index, (arm, _))| *index < 2 || (differs(arm, part, &rows) && !(choosing && part == Part::Both)))
+                        .filter(|(index, (arm, _))| *index < 2 || (differs(arm, part, &rows) && !(choosing && part == Part::Both && !has(arm.1, "NEAR"))))
                         .map(|(_, arm)| arm).collect();
                     let mut found = vec![Vec::new(); arms.len()];
                     for _ in 0..rounds {

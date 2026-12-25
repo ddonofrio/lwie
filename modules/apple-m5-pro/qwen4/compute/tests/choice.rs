@@ -1,7 +1,7 @@
 //! The choice of 512 blocks of tokens on Apple silicon, against a scalar form.
 #![cfg(all(target_os = "macos", target_arch = "aarch64"))]
 
-use lwie_qwen4_metal::attention::choice::{chooses, Choice, Seen};
+use lwie_qwen4_metal::attention::choice::{chooses, Choice, Scoring, Seen};
 use lwie_qwen4_metal::attention::{
     Cache, Form, Kernels, Products, Rows, Step, INDEX_QUERY_WIDTH, INDEX_WIDTH, KEY_WIDTH, OUTPUT_WIDTH, QUERY_WIDTH, ROWS,
 };
@@ -85,9 +85,12 @@ fn history(noise: &mut Noise, blocks: usize) -> Vec<[u16; INDEX_WIDTH]> {
 
 /// Scores and lists the blocks of a pass of `count` rows, and of other rows as a
 /// prompt. The scores have the bits of the scalar ones.
-fn agrees_over(tokens: u32, count: usize, macros: &[(&str, i64)]) {
+fn agrees_over(tokens: u32, count: usize, scoring: Scoring, macros: &[(&str, i64)]) {
     let device = Device::open().unwrap();
-    let mut choice = Choice::compile(&device, macros).unwrap();
+    if scoring == Scoring::Near && device.name() != HARDWARE {
+        return;
+    }
+    let mut choice = Choice::compile(&device, macros).unwrap().always(scoring);
     let mut cache = Cache::new(&device).unwrap();
     let mut noise = Noise(7);
     let rows = Rows::new(tokens, &TREE[..count]);
@@ -137,7 +140,11 @@ fn agrees_over(tokens: u32, count: usize, macros: &[(&str, i64)]) {
         let expected = best(&scores);
         // SAFETY: every command has ended.
         let found = unsafe { choice.scored(row, scores.len()) };
-        let wrong: Vec<_> = (0..scores.len()).filter(|&block| found[block].to_bits() != scores[block].to_bits()).collect();
+        let largest = scores.iter().copied().fold(0.0, f32::max);
+        let wrong: Vec<_> = (0..scores.len()).filter(|&block| found[block].to_bits() != scores[block].to_bits())
+            // The near way leaves zero for a block that is out, and more than any score for one that is in.
+            .filter(|&block| scoring == Scoring::Exact || (found[block] != 0.0 && found[block] <= largest))
+            .collect();
         assert!(wrong.is_empty(), "row {row} of {count} after {tokens} tokens: {} scores differ, at {:?}, {:?}", wrong.len(), &wrong[..wrong.len().min(8)], wrong.first().map(|&block| (found[block], scores[block])));
         // SAFETY: every command has ended.
         assert_eq!(unsafe { choice.list(seen, row) }, expected, "row {row} after {tokens} tokens");
@@ -171,14 +178,81 @@ fn the_chosen_blocks_equal_the_scalar_choice() {
         (9994, 12, &[("COUNTERS", 8), ("RUN_BLOCKS", 512)]), (33_001, 1, &[]), (33_001, 5, &[]), (33_001, 12, &[]),
         (9994, 12, &[("CROSSED", 0)]), (33_001, 3, &[("CROSSED", 0)]),
     ] {
-        agrees_over(tokens, count, macros);
+        agrees_over(tokens, count, Scoring::Exact, macros);
+    }
+}
+
+#[test]
+fn the_matrix_units_leave_the_scalar_choice() {
+    for (tokens, count, macros) in [(2064, 12, &[][..]), (4095, 1, &[]), (9994, 12, &[]), (9994, 5, &[("NEAR_ROWS", 4)]), (33_001, 12, &[])] {
+        agrees_over(tokens, count, Scoring::Near, macros);
     }
 }
 
 #[test]
 #[ignore = "allocates 1.5 GB of keys and values"]
 fn the_chosen_blocks_equal_the_scalar_choice_in_a_full_context() {
-    agrees_over(131_060, 12, &[]);
+    for scoring in [Scoring::Exact, Scoring::Near] {
+        agrees_over(131_060, 12, scoring, &[]);
+    }
+}
+
+/// Metal states no bound for the error of the matrix units, and the choice allows
+/// them 2^-12 of the lengths of query and key. They have to stay far below it. The
+/// whole bound has to hold for every block, and to leave few of them open.
+#[test]
+fn near_scores_keep_their_bound() {
+    const ROWS_READ: usize = 64;
+    const BLOCKS: usize = 8192;
+    let device = Device::open().unwrap();
+    if device.name() != HARDWARE {
+        return;
+    }
+    let mut choice = Choice::compile(&device, &[("SETTLE", 0)]).unwrap().always(Scoring::Near);
+    let mut cache = Cache::new(&device).unwrap();
+    let mut noise = Noise(11);
+    let first = BLOCKS * 4 - ROWS_READ;
+    cache.prepare(&device, &Rows::chain(BLOCKS as u32 * 4 - 1, 1)).unwrap();
+    let keys: Vec<[u16; INDEX_WIDTH]> = (0..BLOCKS).map(|_| std::array::from_fn(|_| bf16(noise.next()))).collect();
+    let raw = noise.take(ROWS_READ * INDEX_QUERY_WIDTH);
+    // SAFETY: no command uses the cache yet.
+    unsafe { cache.write_block_keys(BLOCK, 0, &keys).unwrap() };
+    let norm = device.buffer_of(&[1.0_f32; INDEX_WIDTH]).unwrap().whole();
+    let turns: Vec<_> = (0..ROWS_READ).flat_map(|row| rotation(first + row)).collect();
+    let turns = device.buffer_of(&turns).unwrap().whole();
+    let seen = Seen::Prompt { first: first as u32, rows: ROWS_READ, rotations: &turns };
+    choice.prepare(&device, seen).unwrap();
+    let mut command = device.command().unwrap();
+    choice.score(&mut command, &cache, BLOCK, seen, &device.buffer_of(&raw).unwrap().whole(), [&norm; 2]).unwrap();
+    command.commit().wait().unwrap();
+
+    let value = |bits: u16| f64::from(f32::from_bits(u32::from(bits) << 16));
+    let length = |values: &mut dyn Iterator<Item = f64>| values.map(|value| value * value).sum::<f64>().sqrt();
+    let (mut units, mut whole, mut open) = (0.0_f64, 0.0_f64, 0);
+    for (row, raw) in raw.as_chunks::<INDEX_QUERY_WIDTH>().0.iter().enumerate().step_by(9) {
+        let mut queries = raw.to_vec();
+        queries.as_chunks_mut::<INDEX_WIDTH>().0.iter_mut().for_each(|query| norm_and_rotate(query, &[1.0; INDEX_WIDTH], first + row));
+        // SAFETY: the command has ended.
+        let (near, margins) = unsafe { choice.near_scores(row, BLOCKS) };
+        let mut last = near.clone();
+        last.sort_by(|a, b| b.total_cmp(a));
+        for (block, key) in keys.iter().enumerate() {
+            let key_length = length(&mut key.iter().map(|&bits| value(bits)));
+            let (mut expected, mut room) = (0.0, 0.0);
+            for query in queries.as_chunks::<INDEX_WIDTH>().0 {
+                let rounded = query.map(|query| value(bf16(query)));
+                expected += rounded.iter().zip(key).map(|(query, &key)| query * value(key)).sum::<f64>().max(0.0);
+                room += length(&mut rounded.into_iter()) * key_length;
+            }
+            let near = f64::from(near[block]);
+            units = units.max((near * 128.0_f64.sqrt() - expected).abs() / room);
+            whole = whole.max((near - f64::from(score(&queries, key))).abs() / f64::from(margins[block]));
+            open += usize::from((near - f64::from(last[BUDGET - 1])).abs() <= f64::from(2.0 * margins[block]));
+        }
+    }
+    println!("units: {units:.2e} of the lengths, whole bound: {whole:.3} of it, open: {} of {BLOCKS} blocks a row", open / 8);
+    assert!(units < 1.0 / 4096.0 / 16.0, "the matrix units err by {units} of the lengths");
+    assert!(whole < 0.5, "a near score is off by {whole} of its bound");
 }
 
 struct Bench {
