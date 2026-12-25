@@ -1,6 +1,6 @@
 # QWEN4-74 · How far are the dense products of a prompt from the matrix units' peak?
 
-**Status.** Open · **Stage.** Device test · **Scope.** Qwen4-35B-A3B UD-IQ4_XS on Apple M5 Pro, chunks of 2,048 rows · **Opened.** 2026-12-25
+**Status.** Confirmed · **Stage.** Device test · **Scope.** Qwen4-35B-A3B UD-IQ4_XS on Apple M5 Pro, chunks of 2,048 rows · **Opened.** 2026-12-25
 
 ## Reason
 
@@ -36,8 +36,10 @@
 
 | Form | Weights | Rows | Sums |
 | --- | --- | --- | --- |
-| `sets-N` ([code](../../modules/apple-m5-pro/qwen4/compute/src/prompt/product.metal)), the present one | 64 inputs in registers, written into the operand again for each of N sets of 16 rows | Loaded by the lanes | In and out of the matrix units for each set |
+| `sets-N` ([code](../../modules/apple-m5-pro/qwen4/compute/src/prompt/product.metal)), the first one | 64 inputs in registers, written into the operand again for each of N sets of 16 rows | Loaded by the lanes | In and out of the matrix units for each set |
 | `staged-H-S` ([code](../../modules/apple-m5-pro/qwen4/compute/src/prompt/staged.metal)) | In threadgroup memory, for one product of H rows by each of S SIMD groups | Read by the matrix units | Stay in the matrix units |
+| `staged` with `-batch-32` | 32 inputs at a time, in half the threadgroup memory | | |
+| `staged` with `-gather` | | | Meet in threadgroup memory, and a lane stores four neighbors at once |
 | `held-N-S` ([code](../../modules/apple-m5-pro/qwen4/compute/src/prompt/held.metal)) | 32 or 64 inputs written once into operands that N sets take | Loaded by the lanes, or `direct` | Stay in the matrix units |
 
 `held` came from [the routed experts](https://github.com/ddonofrio/lwie/issues/170), where the repeated write of the weights took a fifth of the time.
@@ -62,6 +64,24 @@ Milliseconds of eight matrices, and 1e12 products a second in brackets. The best
 - **A whole prompt of 4,000 tokens takes 2,564 ms with `staged-48-2-subnormal` against 2,678**, two visits, 11 ms between equal arms. The recurrent products give most of it, 551 to 450 ms. The second product of a mix and the n-gram table lose, so one form for all matrices is not the best choice.
 - `staged-48-2-subnormal` is the default since. It took 2,466 against 2,552 ms in another run, and the fidelity gate passes with it.
 
+### Second run, at dc53fe68
+
+[The report](../../benchmarks/results/qwen4-prompt-products/README.md) has the tables.
+
+- **Two changes close the gap: batches of 32 inputs and gathered outputs.** The products of nine blocks go from 104.2 to 75.8 ms, and to 74.3 with the best form of each matrix. Over the quantized ones, that takes 72.6 ms and Splash's kernels 72.8 in the same run.
+- **The prediction named the wrong cause.** The staged weights alone did not bring the rate of the units. Half the threadgroup memory takes off 15 ms and the store of the outputs 21, each on its own. Why was not measured. Smaller threadgroups can let more of them run at once, and a lane that stores what it holds writes scattered values.
+- **Held weights win only for BF16 matrices and for few outputs**, by 5% to 16%.
+- **Whole prompts take 1,658 against 1,856 ms at 4,000 tokens and 14.24 against 15.78 s at 32,000**, with one form for all matrices.
+- **Outputs in BF16 would take 3% off the products at most**, and the kernels after them would have to read them. They stay in FP32.
+
+`Selection::ByMatrix` is the default: `held-2-1-subnormal` for BF16 matrices and up to 256 outputs, `staged-48-1-batch-32-gather-subnormal` for the others.
+
+### Third run, at cffdf352
+
+- **The default passes the fidelity gate**: 95.34% of first choices and 96.12% of odds.
+- **It takes 1,700 ms at 4,000 tokens against 1,894** for `staged-48-2-subnormal`, two visits.
+- `mixes-staged` took 1,678 ms, but its two visits are 47 ms apart, so it stays open.
+
 ## Next step
 
-Time the forms that decode 32 inputs at once, gather the outputs, store them in BF16, or hold the weights in the operands. Then choose the form of each matrix.
+One form for all matrices against the choice by matrix, in whole prompts of one process at both lengths. More visits of `mixes-staged`. And the router with weights that wait in the operands (`router_two`, `router_four`), which [QWEN4-77](qwen4-77.md) left at 89 ms where its products need about 21 at the peak.
