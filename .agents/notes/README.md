@@ -132,4 +132,5 @@ Add the note and its index entry with the change. Preserve previous decisions an
 - [Let the engine of Qwen4 read long contexts](2026-12-24-qwen4-long-context.md)
 - [Score the blocks of a long Qwen4 context faster, with the same blocks chosen](2026-12-25-qwen4-block-choice.md)
 - [Time the prompt pass of Qwen4, and collect its faster kernels](2026-12-25-qwen4-prompt-times.md)
+- [Bring the dense products of a Qwen4 prompt to the rate of the matrix units](2026-12-25-qwen4-prompt-products.md)
 - [Read Qwen4 prompts with faster kernels](2026-12-25-qwen4-prompt-forms.md)
