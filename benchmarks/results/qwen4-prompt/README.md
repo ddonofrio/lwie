@@ -88,7 +88,7 @@ Later, for [issue #175](https://github.com/ddonofrio/lwie/issues/175), at `5d11f
 
 - Both staged was the fastest in every visit. Two equal arms differed by 2.7 ms at 4,000 tokens and by 59 at 32,000.
 - **The mixes now take 243 ms of a prompt of 4,000 tokens**, against 292 in the same run and 381 at first: 88 for the norm, 73 for the product down and 81 for the product up.
-- The fidelity gate passes with 95.34% of first choices and 96.12% of odds. The chosen tokens agree.
+- **The results keep every bit.** At `42195079` no captured row and no score of the four reference texts differs from those with products in registers. The fidelity gate passes with 95.34% of first choices and 96.12% of odds.
 - Peak footprint 19.04 GB. Swap stayed at 1,007 MB.
 - [mixes.tsv](mixes.tsv) has the first round, with the arms that lost: 64 rows at a time, other sizes in registers, and the norm in turns with the products.
 
