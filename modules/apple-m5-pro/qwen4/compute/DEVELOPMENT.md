@@ -261,6 +261,8 @@ cargo run --release --locked --example verify_pass -- MODEL-00001-of-00002.gguf 
 
 `kernels` runs each finished pass again in other orders, to tell [what a change of kernel costs](../../../../.agents/investigations/qwen4-65.md). Each line compares an arm with `as run` in the same pass, on the device's clock. The lines with a number and a name do so for one kernel: its dispatches run first, all together, and the others keep their order.
 
+`experts` runs each pass once with every form of [the expert products](../expert-pass.md#what-may-close-the-gap), and with [the early route](../tails.md#the-early-route), in a rotating order. Only passes with every expert in memory count. Each line has the medians of a form, and of what it saves against the first one: by device time with its quarters and both halves of the run, and by total time.
+
 The times are medians in milliseconds with the columns of the plain step. The commit runs between two passes. `commit` is the time that the host waits for it as a command of its own, and no other figure includes it. `experts` is the mean of the different experts of a block, `missing` those read from the SSD in a pass, and `n-gram reads` the reads of its fetch.
 
 ## Measure the memory plan
