@@ -1,5 +1,6 @@
 //! The forms of the chained expert pass that change no arithmetic return the same
-//! bits, and the others stay close. On any Mac with Apple silicon.
+//! bits, and the others stay close. On any Mac with Apple silicon, in the matrix units
+//! only on an Apple M5 Pro.
 #![cfg(all(target_os = "macos", target_arch = "aarch64"))]
 
 use lwie_qwen4_metal::decode::Format;
@@ -9,8 +10,8 @@ use lwie_qwen4_metal::metal::{Device, HARDWARE};
 const SOURCE: &str = include_str!("../src/expert_pass.metal");
 const EXPERTS: usize = 4;
 /// The chosen form. `STEP` and the others below change one thing in it.
-const CHOSEN: [(&str, i64); 11] = [
-    ("LAYOUT", 4), ("METHOD", 1), ("MATRIX_FROM", 3), ("LOCAL_TABLE", 1), ("SHARED", 1), ("CHAINED", 2), ("PIECES", 2),
+const CHOSEN: [(&str, i64); 10] = [
+    ("LAYOUT", 4), ("METHOD", 1), ("LOCAL_TABLE", 1), ("SHARED", 1), ("CHAINED", 2), ("PIECES", 2),
     ("SIMDS", 2), ("STAGED", 1), ("ROW_ONCE", 1), ("JOINED", 0),
 ];
 const SAME_BITS: [&[(&str, i64)]; 5] = [
@@ -97,8 +98,10 @@ fn forms_of_the_chained_pass_agree() {
             tiles.extend([slot as u32, routes.len() as u32, count as u32, 0]);
             routes.extend((0..count as u32).map(|row| (row + slot as u32) % rows as u32));
         }
-        let known = i64::from(device.name() == HARDWARE);
-        let all: Vec<(&str, i64)> = CHOSEN.iter().chain(macros).copied().chain([("COHERENT_BF16", known)]).collect();
+        // Other chips have no matrix units, and their compiler can refuse the products.
+        let known = device.name() == HARDWARE;
+        let own = [("MATRIX_FROM", if known { 3 } else { 9 }), ("COHERENT_BF16", known.into())];
+        let all: Vec<(&str, i64)> = CHOSEN.iter().chain(macros).copied().chain(own).collect();
         let pipeline = device.library_alike(SOURCE, &all).unwrap().pipeline("lwie_expert_pass", 64).unwrap();
         let tiled = macros.contains(&("SHARED_TILES", 1));
         let hidden = device.buffer((routes.len() + 15) * 512 * 2).unwrap();
