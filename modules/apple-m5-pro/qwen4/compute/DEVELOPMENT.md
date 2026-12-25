@@ -150,6 +150,38 @@ cargo run --release --locked --example head_time -- MODEL-00001-of-00002.gguf > 
 
 With the word `screen` at the end, the program times the product with every choice of the matrix units at 4, 8 and 16 rows. `after` runs it behind the read of the same command, as in a pass, and `alone` in a command of its own.
 
+## Run the plain step
+
+[The engine tests](tests/engine.rs) write [a small model](tests/fixtures/small.rs) with four blocks of the real shapes and made weights. On Apple silicon they compare each captured row, the row of the head and the scores with the scalar reference, and every form of a step with the first one, bit by bit. A step whose pass was lost and ran again has to give the same bits too.
+
+[The program](examples/plain_step/main.rs) runs the real model by plain steps. Run the stage checks of every kernel before it, because a wrong result here does not name its kernel. Stop Splash and `lwied` first.
+
+```sh
+cargo run --release --locked --example plain_step -- MODEL-00001-of-00002.gguf score sequences.txt NEW-FOLDER --prompts 49,38,42,43 --against REFERENCE-FOLDER
+cargo run --release --locked --example plain_step -- MODEL-00001-of-00002.gguf generate prompts.txt 200 --seed 1
+cargo run --release --locked --example plain_step -- MODEL-00001-of-00002.gguf time sequences.txt > step.tsv
+cargo run --release --locked --example plain_step -- MODEL-00001-of-00002.gguf waits sequences.txt > waits.tsv
+```
+
+`score` writes a folder for [the fidelity protocol](../../../../benchmarks/qwen4-fidelity.md). The prompts are those of `texts.json`. With `--against` it compares the captured rows and the row of the head with the folder that [the reference](REFERENCE.md#records) wrote for the same sequences with `--key-values int8`. It prints the median and the largest error of each text, the token of the largest, and the first token above 5%. An error that jumps from one block to the next marks a wrong kernel. Without `--seed`, `generate` takes the best token each time.
+
+`time` reads a text up to `--from` and times the `--steps` tokens after it. In the case `text` the text of `--line` goes on, a code text, and `other` does the same with that of `--other`, a prose text. In `repeated` the last four tokens come again and again, so their experts are in memory. The arms take turns from step to step, and a round reads the text once for each arm, so every arm runs every token. The arms whose names hold `state` take turns from reading to reading, because a session keeps that setting. Each line has the medians of a round in milliseconds.
+
+| Column | Content |
+| --- | --- |
+| `total` | From the call to the result |
+| `device` | From the start of the first command to the end of the last |
+| `empty` | The part of `device` without a command |
+| `encode` | Until the last command was committed |
+| `fetch` | The read of the n-gram rows |
+| `reads`, `waits` | Mean experts read in a step, and mean blocks that waited for one |
+| `total mean` | The mean of `total` |
+| `less total`, `less device` | How much shorter than the first arm of its group, as the median over the tokens of the difference for the same token |
+
+`one` and `again` are the same form, the whole step in one command, so their difference is the noise. `early` is the default form. Judge `early` by `total`, because it moves the wait for the n-gram rows, which `device` does not hold. A line that begins with `#` gives the dispatches of a step, or the time of a part when each runs in a command of its own. The parts add up to more than a step.
+
+`waits` shows what the barriers cost. After each step of the case `repeated` that missed no expert it runs the dispatches of that step again, with the experts that the step chose. `whole` has every barrier, and `whole-free` has none, so its outputs are wrong and only its time counts. The difference is the time in which cores wait for the end of a dispatch. `without-passes` leaves out the products of the experts, and `passes` runs only them. So `whole` less `without-passes` is what they take inside a step, to set beside `passes`. Compare `whole` with the step itself in the first line: they should agree.
+
 ## Measure the memory plan
 
 [The hold](examples/hold_memory/main.rs) loads the model, allocates every part of the plan, fills the expert store from the file and reads it on the device once a second. It prints the footprint, the memory pressure and the swap, and stops when swap grows or the footprint passes the plan.
