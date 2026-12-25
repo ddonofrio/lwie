@@ -8,9 +8,10 @@ use crate::embedding::{Embedding, ROW_BYTES};
 use crate::expert_step::{Chain, ExpertStep, Finished, Matrices, Mechanism, Operands, Options, Output, Pass};
 use crate::expert_store::{Counters, ExpertFiles, Reading, Recent, Slots};
 use crate::gguf::Tensor;
-use crate::metal::{Command, Device, Times, View, HARDWARE};
+use crate::metal::{Command, Device, Kernel, Played, Times, View, HARDWARE};
 use crate::ngram::kernels::{Kernels as NgramKernels, State as NgramState, Tensors as NgramTensors};
 use crate::model::Model;
+use crate::order::Order;
 use crate::ngram::store::{Reads, RowStore, Window, TOKEN_BYTES};
 use crate::output::{Candidate, Head, Selection};
 use crate::qwen4::{bind, Mixer, Trunk, NGRAM_BLOCK, WIDTH};
@@ -152,15 +153,23 @@ impl Default for Form {
     }
 }
 
-/// What of the last step `Engine::replay` runs again.
+/// What of the last pass `Engine::replay` runs again, and how.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Replay {
-    /// Whether each dispatch waits for those that it reads from.
+    /// Keeps the barriers.
     pub waits: bool,
     /// The products of the experts.
     pub passes: bool,
     /// Everything else.
     pub rest: bool,
+    pub played: Played,
+}
+
+impl Replay {
+    /// The pass as it ran.
+    pub const WHOLE: Self = Self {
+        waits: true, passes: true, rest: true, played: Played { order: Order::AsRun, apart: false, without_empty: false },
+    };
 }
 
 struct Matrix {
@@ -505,46 +514,59 @@ impl Engine {
         Ok((Stepped { best, total: start.elapsed(), encode, fetch, groups, times, parts, reads, waits, repeated: false }, stalled))
     }
 
-    /// Runs dispatches of the last step of `last` again and gives their time. The
-    /// experts are those that the step chose, whatever the rows hold now, so
-    /// nothing depends on a barrier but the outputs, which are of no use. They go
-    /// to `spare`. The step must have missed no expert, and the settings need two
-    /// scratches of the expert step for each block.
-    pub fn replay(&mut self, last: &Session, spare: &mut Session, replay: Replay) -> io::Result<Times> {
+    /// Runs dispatches of the last pass of `last` again and gives their time and their
+    /// kernels. After `verify` this comes before `keep`. The experts are those that the
+    /// pass chose, whatever the rows hold now, so nothing depends on a barrier or on the
+    /// order but the outputs, which are of no use. They go to `spare`. The pass must have
+    /// missed no expert, and the settings need two scratches of the expert step for each
+    /// block.
+    pub fn replay(&mut self, last: &Session, spare: &mut Session, replay: Replay) -> io::Result<(Times, Vec<Kernel>)> {
         let blocks = self.kernels.blocks.len();
-        if last.tokens == 0 || last.broken || self.experts.scratches() < 2 * blocks {
-            return Err(invalid("A replay needs a finished step and two scratches for each block".into()));
+        let plain = last.open.is_none();
+        if plain && last.tokens == 0 || last.broken || self.experts.scratches() < 2 * blocks {
+            return Err(invalid("A replay needs a finished pass and two scratches for each block".into()));
         }
-        let Self { settings, kernels, experts, store, device, head_rounded, .. } = self;
+        let Self { form, settings, kernels, experts, store, device, head_rounded, .. } = self;
         *head_rounded &= !replay.rest;
-        spare.tokens = last.tokens - 1;
+        spare.tokens = last.tokens - u32::from(plain);
         // No later step may read what this leaves.
         spare.broken = true;
-        let attended = attention::Rows::chain(spare.tokens, 1);
-        spare.cache.prepare(device, &attended)?;
+        let parents = last.open.as_ref().map_or(&[None][..], |tree| &tree.parents);
+        let chain = attention::Rows::chain(spare.tokens, 1);
+        let attended = last.open.as_ref().map_or(&chain, |tree| &tree.attended);
+        let rows = parents.len();
+        spare.cache.prepare(device, attended)?;
         // SAFETY: every earlier command has ended.
-        unsafe { spare.ngram.place(&[None]) };
-        let step = spare.tape.pass(&[None]);
+        unsafe { spare.ngram.place(parents) };
+        let step = spare.tape.pass(parents);
         let arrived = AtomicBool::new(true);
-        let plan = Plan { form: Form { early: false, ..Form::default() }, settings, session: spare, step: &step, attended: &attended, rows: 1, keeps: true, arrived: &arrived };
+        let form = Form { early: false, apart: false, ..*form };
+        let plan = Plan { form, settings, session: spare, step: &step, attended, rows, keeps: plain, arrived: &arrived };
         // SAFETY: the chain before has finished.
-        let mut chain = unsafe { experts.begin(Pass { rows: 1, session: 0, token: spare.tokens as usize }, experts.mechanism())? };
+        let mut chain = unsafe { experts.begin(Pass { rows, session: 0, token: spare.tokens as usize }, experts.mechanism())? };
         if !replay.waits {
             chain.command().without_barriers();
         }
+        // SAFETY: the engine and both sessions outlive this call, which plays them. The
+        // expert passes find their groups in the scratches of `last`, and the route of
+        // the replay writes to the others.
+        unsafe { chain.command().hold() };
         let mut encoder = Encoder { chain: &mut chain, device, parts: Vec::new(), apart: false, replay: Some(replay) };
         if replay.rest {
             kernels.encode(&mut encoder, experts, store, &plan)?;
         } else {
             for index in 0..blocks {
+                encoder.command().next_block();
                 kernels.experts(&mut encoder, experts, store, index, None)?;
             }
         }
+        let ran = chain.command().play(replay.played);
         // SAFETY: the chain only reads the store.
         let finished = unsafe { experts.finish(chain, store)? };
-        spare.tape.keep(&[0]);
-        spare.ngram.history.keep([0]);
-        Ok(finished.times[0])
+        let kept: &[usize] = if plain { &[0] } else { &[] };
+        spare.tape.keep(kept);
+        spare.ngram.history.keep(kept.iter().copied());
+        Ok((finished.times[0], ran))
     }
 
     /// Writes the recurrent state with every token of the session. A caller that
@@ -818,6 +840,7 @@ impl Kernels {
         // The row of the experts that the next mix still has to add.
         let mut left = None;
         for (index, block) in self.blocks.iter().enumerate() {
+            encoder.command().next_block();
             if index == 0 && rows_ready {
                 // The products read no stream.
                 self.ngram.products(encoder.command(), &self.ngram_tensors, ngram, count);

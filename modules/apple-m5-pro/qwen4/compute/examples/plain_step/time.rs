@@ -126,7 +126,7 @@ pub fn cases(texts: &[Vec<u32>], line: usize, steps: usize, arguments: &[String]
 /// them, after every step that missed no expert.
 pub fn waits(engine: &mut Engine, texts: &[Vec<u32>], arguments: &[String]) -> Result<(), Box<dyn Error>> {
     let Cases { steps, repeated: text, .. } = cases(texts, number(arguments, "--line", 0)?, 200, arguments)?;
-    let whole = Replay { waits: true, passes: true, rest: true };
+    let whole = Replay::WHOLE;
     let arms = [
         ("whole", whole),
         ("again", whole),
@@ -147,7 +147,7 @@ pub fn waits(engine: &mut Engine, texts: &[Vec<u32>], arguments: &[String]) -> R
         own.push((stepped.times[0].end - stepped.times[0].start) * 1e3);
         for place in 0..arms.len() {
             let arm = (index + place) % arms.len();
-            let ran = engine.replay(&session, &mut spare, arms[arm].1)?;
+            let (ran, _) = engine.replay(&session, &mut spare, arms[arm].1)?;
             times[arm].push((ran.end - ran.start) * 1e3);
             counts[arm] = (ran.dispatches, ran.barriers);
         }

@@ -11,9 +11,10 @@
 //! different views of one buffer wait for each other when either writes, so
 //! memory that two commands should use at the same time belongs in two buffers.
 
+use crate::order::Order;
 use std::ffi::{c_char, c_void, CStr};
 use std::marker::PhantomData;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 use std::thread::{self, Thread};
 use std::time::Duration;
@@ -35,7 +36,7 @@ const KEPT: f64 = 600.0;
 type Raw = *const c_void;
 
 #[repr(C)]
-#[derive(Clone, Copy)]
+#[derive(Debug, Clone, Copy)]
 struct Binding {
     buffer: Raw,
     offset: usize,
@@ -58,7 +59,7 @@ unsafe extern "C" {
     fn lwie_qwen4_address(buffer: Raw) -> u64;
     fn lwie_qwen4_library(
         device: Raw, source: *const u8, length: usize,
-        names: *const *const u8, lengths: *const usize, values: *const i64, count: usize, safe: bool,
+        names: *const *const u8, lengths: *const usize, values: *const i64, count: usize, safe: bool, small: bool,
         error: *mut c_char, capacity: usize,
     ) -> Raw;
     fn lwie_qwen4_compiled_library(
@@ -186,6 +187,10 @@ struct Opened {
     addressed: Mutex<AddressedBuffers>,
     /// The lengths of the live buffers.
     bytes: AtomicU64,
+    /// Other ways to compile every kernel, for measurements.
+    variants: OnceLock<Vec<Variant>>,
+    /// The one that dispatches take now, counted from one, or zero for the usual kernels.
+    variant: AtomicUsize,
     queue: Object,
     device: Object,
 }
@@ -276,7 +281,8 @@ impl Device {
                 thread: OnceLock::new(), used: AtomicU64::new(now().to_bits()), beats: AtomicBool::new(true), on: AtomicBool::new(true),
             };
             let opened = Arc::new(Opened {
-                residency, attached, keeper, addressed: Mutex::default(), bytes: AtomicU64::new(0), queue, device,
+                residency, attached, keeper, addressed: Mutex::default(), bytes: AtomicU64::new(0),
+                variants: OnceLock::new(), variant: AtomicUsize::new(0), queue, device,
             });
             if opened.residency.is_some() {
                 let weak = Arc::downgrade(&opened);
@@ -383,10 +389,19 @@ impl Device {
             lwie_qwen4_compiled_library(self.0.device.0, path.as_ptr(), path.len(), error.0.as_mut_ptr(), MESSAGE)
         };
         let object = Object::new(raw, || format!("Library {path}: {}", error.text()))?;
-        Ok(Library { object, device: self.0.clone() })
+        Ok(Library { object: Arc::new(object), variants: Vec::new(), device: self.0.clone() })
     }
 
     fn compile(&self, source: &str, macros: &[(&str, i64)], safe: bool) -> io::Result<Library> {
+        let object = self.compiled(source, macros, safe, false)?;
+        let variants = self.0.variants.get().map_or(&[][..], Vec::as_slice).iter().map(|variant| {
+            let macros = [macros, variant.macros].concat();
+            self.compiled(source, &macros, safe, variant.small)
+        }).collect::<io::Result<_>>()?;
+        Ok(Library { object, variants, device: self.0.clone() })
+    }
+
+    fn compiled(&self, source: &str, macros: &[(&str, i64)], safe: bool, small: bool) -> io::Result<Arc<Object>> {
         let names: Vec<_> = macros.iter().map(|(name, _)| name.as_ptr()).collect();
         let lengths: Vec<_> = macros.iter().map(|(name, _)| name.len()).collect();
         let values: Vec<_> = macros.iter().map(|(_, value)| *value).collect();
@@ -395,12 +410,23 @@ impl Device {
         let raw = unsafe {
             lwie_qwen4_library(
                 self.0.device.0, source.as_ptr(), source.len(),
-                names.as_ptr(), lengths.as_ptr(), values.as_ptr(), macros.len(), safe,
+                names.as_ptr(), lengths.as_ptr(), values.as_ptr(), macros.len(), safe, small,
                 error.0.as_mut_ptr(), MESSAGE,
             )
         };
-        let object = Object::new(raw, || format!("Metal source does not compile: {}", error.text()))?;
-        Ok(Library { object, device: self.0.clone() })
+        Object::new(raw, || format!("Metal source does not compile: {}", error.text())).map(Arc::new)
+    }
+
+    /// Compiles every later library in these ways too, so that `use_variant` can change
+    /// all kernels between two commands. For measurements, once for a device.
+    pub fn compile_variants(&self, variants: Vec<Variant>) {
+        self.0.variants.set(variants).expect("a device gets its variants once");
+    }
+
+    /// Makes the dispatches that follow take the kernels of a variant, or the usual ones.
+    /// A kernel that has no such variant stays as it is.
+    pub fn use_variant(&self, index: Option<usize>) {
+        self.0.variant.store(index.map_or(0, |index| index + 1), Ordering::Relaxed);
     }
 
     /// An event whose value is zero.
@@ -417,7 +443,7 @@ impl Device {
         }
         Ok(Command {
             encoder: Encoder(Object(encoder)), command: Object(command), device: self.0.clone(),
-            dispatches: 0, barriers: 0, waits: true, named: 0, thread: PhantomData,
+            dispatches: 0, barriers: 0, waits: true, held: None, named: 0, thread: PhantomData,
         })
     }
 }
@@ -617,9 +643,21 @@ impl View {
     }
 }
 
+/// Another way to compile the same kernels.
+#[derive(Debug, Clone)]
+pub struct Variant {
+    pub name: &'static str,
+    /// Asks the compiler for small code instead of fast code.
+    pub small: bool,
+    /// Set after the macros of the library, which they can replace.
+    pub macros: &'static [(&'static str, i64)],
+}
+
 #[derive(Debug)]
 pub struct Library {
-    object: Object,
+    object: Arc<Object>,
+    /// One for each variant of the device.
+    variants: Vec<Arc<Object>>,
     device: Arc<Opened>,
 }
 
@@ -631,36 +669,63 @@ impl Library {
 
     /// `pipeline` for a kernel whose function constants 0 and on take `values`.
     pub fn pipeline_with(&self, name: &str, values: &[u32], threads: usize) -> io::Result<Pipeline> {
+        let object = self.compute(&self.object, name, values, threads)?;
+        let studied = (!self.variants.is_empty()).then(|| Arc::new(Studied {
+            name: name.into(), values: values.into(),
+            // A variant that does not take groups of this size is left out.
+            pipelines: self.variants.iter().map(|library| self.compute(library, name, values, threads).ok()).collect(),
+            libraries: [&self.object].into_iter().chain(&self.variants).cloned().collect(),
+        }));
+        Ok(Pipeline { object, threads, studied })
+    }
+
+    fn compute(&self, library: &Object, name: &str, values: &[u32], threads: usize) -> io::Result<Object> {
         let mut error = Message::new();
         // SAFETY: both objects are live, and the name, the values and the message outlive the call.
         let raw = unsafe {
             lwie_qwen4_pipeline(
-                self.device.device.0, self.object.0, name.as_ptr(), name.len(), threads,
+                self.device.device.0, library.0, name.as_ptr(), name.len(), threads,
                 error.0.as_mut_ptr(), MESSAGE, values.as_ptr(), values.len(),
             )
         };
-        Ok(Pipeline { object: Object::new(raw, || format!("Kernel {name}: {}", error.text()))?, threads })
+        Object::new(raw, || format!("Kernel {name}: {}", error.text()))
     }
 
     /// The bytes of a file that holds the device's code of a kernel. The file has parts
     /// of its own, so only the difference between two kernels says how large they are.
     pub fn code_bytes(&self, name: &str, values: &[u32]) -> io::Result<u64> {
-        let mut error = Message::new();
-        // SAFETY: both objects are live, and the name, the values and the message outlive the call.
-        let bytes = unsafe {
-            lwie_qwen4_code_bytes(
-                self.device.device.0, self.object.0, name.as_ptr(), name.len(),
-                error.0.as_mut_ptr(), MESSAGE, values.as_ptr(), values.len(),
-            )
-        };
-        if bytes == 0 { Err(io::Error::other(format!("Kernel {name}: {}", error.text()))) } else { Ok(bytes) }
+        code_bytes(&self.device, &self.object, name, values)
     }
+}
+
+fn code_bytes(device: &Opened, library: &Object, name: &str, values: &[u32]) -> io::Result<u64> {
+    let mut error = Message::new();
+    // SAFETY: both objects are live, and the name, the values and the message outlive the call.
+    let bytes = unsafe {
+        lwie_qwen4_code_bytes(
+            device.device.0, library.0, name.as_ptr(), name.len(),
+            error.0.as_mut_ptr(), MESSAGE, values.as_ptr(), values.len(),
+        )
+    };
+    if bytes == 0 { Err(io::Error::other(format!("Kernel {name}: {}", error.text()))) } else { Ok(bytes) }
 }
 
 #[derive(Debug)]
 pub struct Pipeline {
     object: Object,
     threads: usize,
+    /// Only on a device that compiles variants.
+    studied: Option<Arc<Studied>>,
+}
+
+/// What a measurement needs to know of a kernel.
+#[derive(Debug)]
+struct Studied {
+    name: String,
+    values: Vec<u32>,
+    pipelines: Vec<Option<Object>>,
+    /// The usual one, and those of the variants.
+    libraries: Vec<Arc<Object>>,
 }
 
 impl Pipeline {
@@ -681,6 +746,86 @@ impl Drop for Encoder {
     }
 }
 
+/// The first of the numbers of groups of an indirect dispatch.
+///
+/// # Safety
+/// The buffer lives, and nothing writes the number.
+unsafe fn first_word(groups: Binding) -> u32 {
+    // SAFETY: `dispatch_indirect` checked the place, and the caller promises the rest.
+    unsafe { lwie_qwen4_contents(groups.buffer).add(groups.offset).cast::<u32>().read() }
+}
+
+impl Studied {
+    /// The pipeline of the variant that the device uses now.
+    fn now(&self, device: &Opened) -> Option<Raw> {
+        let index = device.variant.load(Ordering::Relaxed).checked_sub(1)?;
+        self.pipelines.get(index)?.as_ref().map(|object| object.0)
+    }
+}
+
+/// A dispatch that a command holds back.
+#[derive(Debug)]
+struct Dispatch {
+    pipeline: Raw,
+    studied: Option<Arc<Studied>>,
+    threads: usize,
+    bindings: Vec<Binding>,
+    constants: Vec<u8>,
+    groups: Binding,
+    lines: usize,
+    /// Whether it has no threadgroup.
+    empty: bool,
+}
+
+/// Dispatches without a barrier between them.
+#[derive(Debug)]
+struct Group {
+    block: usize,
+    dispatches: Vec<Dispatch>,
+}
+
+/// How a command encodes the dispatches that it held.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Played {
+    pub order: Order,
+    /// Puts a barrier after every dispatch, so that none runs beside another.
+    pub apart: bool,
+    /// Leaves out the dispatches that have no threadgroup.
+    pub without_empty: bool,
+}
+
+/// The kernel of a dispatch that `Command::play` encoded.
+#[derive(Debug, Clone)]
+pub struct Kernel {
+    pipeline: Raw,
+    studied: Option<Arc<Studied>>,
+    /// Whether the dispatch had no threadgroup.
+    pub empty: bool,
+}
+
+impl PartialEq for Kernel {
+    fn eq(&self, other: &Self) -> bool {
+        self.pipeline == other.pipeline
+    }
+}
+
+impl Kernel {
+    /// Its name in the source, on a device that compiles variants.
+    pub fn name(&self) -> &str {
+        self.studied.as_deref().map_or("", |studied| &studied.name)
+    }
+
+    /// `Library::code_bytes` of the usual kernel and of each variant. None where the
+    /// device does not take the variant.
+    pub fn code_bytes(&self, device: &Device) -> io::Result<Vec<Option<u64>>> {
+        let Some(studied) = &self.studied else { return Ok(Vec::new()) };
+        studied.libraries.iter().enumerate().map(|(index, library)| {
+            let there = index == 0 || studied.pipelines[index - 1].is_some();
+            there.then(|| code_bytes(&device.0, library, &studied.name, &studied.values)).transpose()
+        }).collect()
+    }
+}
+
 /// Dispatches that go to the device together. Without a barrier between them
 /// they may run at the same time. A command that is dropped does not run.
 #[derive(Debug)]
@@ -692,6 +837,8 @@ pub struct Command {
     barriers: usize,
     /// Whether `barrier` does anything.
     waits: bool,
+    /// The dispatches since `hold`, in groups with a barrier between them.
+    held: Option<Vec<Group>>,
     /// `joined` of the addressed buffers when the command last named them.
     named: u64,
     /// An encoder belongs to one thread at a time.
@@ -727,7 +874,32 @@ impl Command {
         for (binding, view) in bindings.iter_mut().zip(views) {
             *binding = Binding { buffer: view.buffer.0.object.0, offset: view.offset };
         }
+        if let Some(held) = &mut self.held {
+            // SAFETY: `hold` says that nothing writes this buffer now.
+            let empty = !groups.buffer.is_null() && unsafe { first_word(groups) } == 0;
+            held.last_mut().expect("`hold` opens a group").dispatches.push(Dispatch {
+                pipeline: pipeline.object.0, studied: pipeline.studied.clone(), threads: pipeline.threads, groups, lines, empty,
+                bindings: bindings[..views.len()].to_vec(),
+                // SAFETY: a `Plain` value is its bytes.
+                constants: unsafe { slice::from_raw_parts(constants.as_ptr().cast::<u8>(), length) }.to_vec(),
+            });
+            return;
+        }
+        let object = pipeline.studied.as_deref().and_then(|studied| studied.now(&self.device)).unwrap_or(pipeline.object.0);
+        self.name_addressed();
         self.dispatches += 1;
+        // SAFETY: every object is live and each offset is inside its buffer. The
+        // command keeps its own references, and Metal copies the constants.
+        unsafe {
+            lwie_qwen4_dispatch(
+                self.encoder.0.0, object, bindings.as_ptr(), views.len(),
+                constants.as_ptr().cast(), length, groups, pipeline.threads, lines,
+            );
+        }
+    }
+
+    /// Names the buffers that kernels reach by address, unless the queue has them all.
+    fn name_addressed(&mut self) {
         if !self.device.attached.load(Ordering::Relaxed) {
             let addressed = self.device.addressed();
             if self.named != addressed.joined {
@@ -737,19 +909,16 @@ impl Command {
                 unsafe { lwie_qwen4_use_all(self.encoder.0.0, addressed.buffers.as_ptr(), addressed.buffers.len()) }
             }
         }
-        // SAFETY: every object is live and each offset is inside its buffer. The
-        // command keeps its own references, and Metal copies the constants.
-        unsafe {
-            lwie_qwen4_dispatch(
-                self.encoder.0.0, pipeline.object.0, bindings.as_ptr(), views.len(),
-                constants.as_ptr().cast(), length, groups, pipeline.threads, lines,
-            );
-        }
     }
 
     /// Everything after this waits for everything before it.
     pub fn barrier(&mut self) {
         if !self.waits {
+            return;
+        }
+        if let Some(held) = &mut self.held {
+            let block = held.last().expect("`hold` opens a group").block;
+            held.push(Group { block, dispatches: Vec::new() });
             return;
         }
         self.barriers += 1;
@@ -760,6 +929,61 @@ impl Command {
     /// Leaves out every later barrier. The outputs are then wrong. For measurements.
     pub fn without_barriers(&mut self) {
         self.waits = false;
+    }
+
+    /// Keeps the dispatches and barriers that follow, until `play` encodes them. For
+    /// measurements.
+    ///
+    /// # Safety
+    /// Until then every pipeline and buffer of these dispatches lives, and nothing
+    /// writes the numbers of groups that they find in a buffer.
+    pub unsafe fn hold(&mut self) {
+        self.held = Some(vec![Group { block: 0, dispatches: Vec::new() }]);
+    }
+
+    /// Starts the next block of the dispatches that the command holds.
+    pub fn next_block(&mut self) {
+        if let Some(held) = &mut self.held {
+            let block = held.last().expect("`hold` opens a group").block + 1;
+            held.push(Group { block, dispatches: Vec::new() });
+        }
+    }
+
+    /// Encodes what the command holds. In another order the outputs are wrong. Gives
+    /// the kernels in the order in which they run.
+    pub fn play(&mut self, played: Played) -> Vec<Kernel> {
+        let mut groups = self.held.take().unwrap_or_default();
+        for group in &mut groups {
+            group.dispatches.retain(|one| !(one.empty && played.without_empty));
+        }
+        if played.apart {
+            groups = groups.into_iter().flat_map(|Group { block, dispatches }| {
+                dispatches.into_iter().map(move |one| Group { block, dispatches: vec![one] })
+            }).collect();
+        }
+        groups.retain(|group| !group.dispatches.is_empty());
+        let kernels: Vec<(usize, Vec<Raw>)> =
+            groups.iter().map(|group| (group.block, group.dispatches.iter().map(|one| one.pipeline).collect())).collect();
+        let mut ran = Vec::new();
+        for (place, index) in played.order.arrange(&kernels).into_iter().enumerate() {
+            if place > 0 {
+                self.barrier();
+            }
+            for one in &groups[index].dispatches {
+                self.name_addressed();
+                self.dispatches += 1;
+                let object = one.studied.as_deref().and_then(|studied| studied.now(&self.device)).unwrap_or(one.pipeline);
+                // SAFETY: `hold` says that every object lives, and `encode` checked the rest.
+                unsafe {
+                    lwie_qwen4_dispatch(
+                        self.encoder.0.0, object, one.bindings.as_ptr(), one.bindings.len(),
+                        one.constants.as_ptr(), one.constants.len(), one.groups, one.threads, one.lines,
+                    );
+                }
+                ran.push(Kernel { pipeline: one.pipeline, studied: one.studied.clone(), empty: one.empty });
+            }
+        }
+        ran
     }
 
     pub fn commit(self) -> Running {
