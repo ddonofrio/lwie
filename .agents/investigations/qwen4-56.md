@@ -108,6 +108,7 @@ Mac mini, 2026-12-24, one run of each program at 1987956 with the mixes of pull 
 - [The device test](../../modules/apple-m5-pro/qwen4/compute/tests/expert_step.rs) compares the bits of the default with those of `Sharing::NONE`. The final code passes it on the Mac mini (30 s), and the check of the real model on 29 rows, with a largest root mean square of 2.9e-3.
 - The kernels ran as C++ on a CPU, one block at 1 to 16 rows, with and without misses, threadgroups in three orders at 8 rows and in one at the others. The streams have the bits of the present form in every case that ran both. That run says nothing about time.
 - The device test notices a wrong shared expert: in the emulation it fails with the weight of that expert 1% too large, and passes with 0.1%, which is inside its bound for rounded rows.
+- GitHub's virtual M1 once ended a command as a hang (run 51716813678), in the part of the device test that loses a pass on purpose. The host waited for the lost block to leave its rooms, and the next block waited for the host, until its kernels gave up. The host now sees that the next route has run, and tells the later blocks at once. In the emulation with 64 times as many looks before giving up, that part takes 30 s, and before it did not end in 500.
 
 ## History
 
