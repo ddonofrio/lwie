@@ -2088,6 +2088,8 @@ mod tests {
                 assert!(expected_cache.block_keys == found_cache.block_keys);
 
                 let all = (ATTENDED as usize).saturating_sub(first);
+                // The row before the first whole set reads a list apart, which the later ones replace.
+                let sets = (first + all).next_multiple_of(together) - first;
                 let lists: Vec<Vec<u16>> = (all..ROWS).map(|row| {
                     let seen = first + row + 1;
                     let count = BUDGET + usize::from(!seen.is_multiple_of(4));
@@ -2096,11 +2098,11 @@ mod tests {
                         if tiles.is_none() {
                             return choice.lists().read((row - all) * LIST, count);
                         }
-                        if together == 1 {
+                        if together == 1 || row < sets {
                             return scratch.entry_weights.read(row * LIST, count);
                         }
-                        let joined: Vec<u32> = scratch.scores.read((row - all) / together * together * LIST, together * LIST);
-                        let own = |place: &&u32| **place >> ((row - all) % together) & 1 == 1;
+                        let joined: Vec<u32> = scratch.scores.read((row - sets) / together * together * LIST, together * LIST);
+                        let own = |place: &&u32| **place >> ((row - sets) % together) & 1 == 1;
                         let blocks: Vec<_> = joined[1..][..joined[0] as usize].iter().filter(own).map(|place| (place >> 4) as u16).collect();
                         blocks
                     }
