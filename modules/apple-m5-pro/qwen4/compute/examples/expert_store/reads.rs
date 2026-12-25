@@ -21,18 +21,14 @@ fn mean(values: &[f64]) -> (f64, f64) {
 /// Every arm reads the same experts in a round, in an order drawn anew, so the
 /// arms differ in nothing but how they divide a request.
 pub fn main(arguments: impl Iterator<Item = String>) -> Result<(), Box<dyn Error>> {
-    let arguments = Arguments::parse(arguments, &["--rounds", "--seed", "--pause", "--threads", "--pieces", "--awake", "--urgent"])?;
+    let arguments = Arguments::parse(arguments, &["--rounds", "--seed", "--pause", "--threads", "--pieces"])?;
     let rounds = arguments.get("--rounds", &[1000])[0];
     let pause = Duration::from_micros(arguments.get("--pause", &[0])[0] as u64);
     let default = Reading::default();
     let mut arms = Vec::new();
     for threads in arguments.get("--threads", &[default.threads]) {
         for piece in arguments.get("--pieces", &[default.piece >> 10]) {
-            for awake in arguments.get("--awake", &[default.awake]) {
-                for urgent in arguments.get("--urgent", &[usize::from(default.urgent)]) {
-                    arms.push(Reading { threads, piece: piece << 10, awake, urgent: urgent != 0 });
-                }
-            }
+            arms.push(Reading { threads, piece: piece << 10 });
         }
     }
     // Once more for the noise.
@@ -48,8 +44,8 @@ pub fn main(arguments: impl Iterator<Item = String>) -> Result<(), Box<dyn Error
     println!("Milliseconds from the request to the last byte of some experts, {} us after the read before.", pause.as_micros());
     println!("Means of {rounds} rounds at most, and the paired difference from the first line with 95% of its error.");
     println!("A round counts if no arm found an expert in memory.\n");
-    println!("| Experts | Threads | Piece, KiB | Awake | Urgent | Rounds | Mean | Difference |");
-    println!("| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |");
+    println!("| Experts | Threads | Piece, KiB | Rounds | Mean | Difference |");
+    println!("| ---: | ---: | ---: | ---: | ---: | ---: |");
     let mut times = [(); COUNTS.len()].map(|()| vec![Vec::new(); arms.len()]);
     for _ in 0..rounds {
         for (times, count) in times.iter_mut().zip(COUNTS) {
@@ -67,7 +63,6 @@ pub fn main(arguments: impl Iterator<Item = String>) -> Result<(), Box<dyn Error
             let mut round = vec![0.0; arms.len()];
             let mut cached = false;
             for arm in order {
-                let awake = files[arm].stay_awake();
                 // As the thread that serves a pass, this one stays awake.
                 let start = Instant::now();
                 while start.elapsed() < pause {
@@ -75,7 +70,6 @@ pub fn main(arguments: impl Iterator<Item = String>) -> Result<(), Box<dyn Error
                 }
                 // SAFETY: the room starts on a page and holds eight experts, and nothing else uses it.
                 let each = unsafe { files[arm].read(&keys, room)? };
-                drop(awake);
                 // A kernel that waits goes on with the last byte, not when `read` returns.
                 round[arm] = each.iter().max().expect("a request has an expert").as_secs_f64() * 1000.0;
                 cached |= each.iter().any(|&time| time < CACHED);
@@ -92,8 +86,8 @@ pub fn main(arguments: impl Iterator<Item = String>) -> Result<(), Box<dyn Error
         for (arm, own) in arms.iter().zip(times) {
             let differences: Vec<_> = own.iter().zip(&times[0]).map(|(own, control)| own - control).collect();
             let (difference, error) = mean(&differences);
-            println!("| {count} | {} | {} | {} | {} | {} | {:.4} | {difference:+.4} ± {error:.4} |",
-                arm.threads, arm.piece >> 10, arm.awake, arm.urgent, own.len(), mean(own).0);
+            println!("| {count} | {} | {} | {} | {:.4} | {difference:+.4} ± {error:.4} |",
+                arm.threads, arm.piece >> 10, own.len(), mean(own).0);
         }
     }
     Ok(())

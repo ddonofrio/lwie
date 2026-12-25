@@ -41,17 +41,12 @@ pub struct Reading {
     pub threads: usize,
     /// The most bytes of one read, in whole pages.
     pub piece: usize,
-    /// Of those threads, the ones that watch for a read during a pass instead of
-    /// sleeping. [`ExpertFiles::stay_awake`] says when a pass runs.
-    pub awake: usize,
-    /// Asks the system to run the threads at its highest class of service.
-    pub urgent: bool,
 }
 
 impl Default for Reading {
     /// A piece takes a whole span. More threads gain nothing, and fewer lose from two experts on.
     fn default() -> Self {
-        Self { threads: 8, piece: 1024 << 10, awake: 0, urgent: false }
+        Self { threads: 8, piece: 1024 << 10 }
     }
 }
 
@@ -76,19 +71,14 @@ impl ExpertFiles {
             return Err(io::Error::new(io::ErrorKind::InvalidData, "The experts of the file have another size"));
         }
         let source = Arc::new(Source { files: ModelFiles::open(directory)?, tensors });
-        Ok(Self { source, readers: Readers::new(reading)?, piece: Self::pages(reading.piece) })
+        Ok(Self { source, readers: Readers::new(reading.threads)?, piece: Self::pages(reading.piece) })
     }
 
     /// Changes how the next requests are divided.
     pub fn set_reading(&mut self, reading: Reading) -> io::Result<()> {
-        self.readers = Readers::new(reading)?;
+        self.readers = Readers::new(reading.threads)?;
         self.piece = Self::pages(reading.piece);
         Ok(())
-    }
-
-    /// Keeps `Reading::awake` threads from sleeping until the result drops.
-    pub fn stay_awake(&self) -> Awake {
-        self.readers.stay_awake()
     }
 
     fn pages(bytes: usize) -> usize {
@@ -170,17 +160,6 @@ impl Source {
     }
 }
 
-/// Until this drops, some threads watch for reads and do not sleep.
-pub struct Awake(Option<Arc<Shared>>);
-
-impl Drop for Awake {
-    fn drop(&mut self) {
-        if let Some(shared) = &self.0 {
-            shared.watched.fetch_sub(1, Ordering::Release);
-        }
-    }
-}
-
 struct Piece {
     expert: usize,
     part: usize,
@@ -250,48 +229,23 @@ struct Queue {
 struct Shared {
     queue: Mutex<Queue>,
     wake: Condvar,
-    /// Changes when a thread may find something new to do, for those that watch.
-    changes: AtomicUsize,
-    /// How many ask that some threads watch.
-    watched: AtomicUsize,
 }
 
 /// Threads that wait for reads. They end when this drops.
 struct Readers {
     shared: Arc<Shared>,
     threads: Vec<JoinHandle<()>>,
-    /// The first threads, which can watch.
-    awake: usize,
 }
 
 impl Readers {
-    fn new(reading: Reading) -> io::Result<Self> {
-        let mut readers = Self { shared: Arc::default(), threads: Vec::new(), awake: reading.awake.min(reading.threads) };
-        for index in 0..reading.threads {
+    fn new(threads: usize) -> io::Result<Self> {
+        let mut readers = Self { shared: Arc::default(), threads: Vec::new() };
+        for _ in 0..threads {
             let shared = readers.shared.clone();
-            let watches = index < readers.awake;
-            let work = move || {
-                if reading.urgent {
-                    serve_first();
-                }
-                while let Some(batch) = shared.next(watches) { batch.work() }
-            };
+            let work = move || while let Some(batch) = shared.next() { batch.work() };
             readers.threads.push(std::thread::Builder::new().name("lwie-expert-reader".into()).spawn(work)?);
         }
         Ok(readers)
-    }
-
-    fn stay_awake(&self) -> Awake {
-        if self.awake == 0 {
-            return Awake(None);
-        }
-        {
-            // Under the lock, so that no thread falls asleep between its look and this.
-            let _queue = lock(&self.shared.queue);
-            self.shared.watched.fetch_add(1, Ordering::Release);
-        }
-        self.shared.wake.notify_all();
-        Awake(Some(self.shared.clone()))
     }
 
     /// Runs `task` for every index below `count`, here and on the threads, and
@@ -306,10 +260,7 @@ impl Readers {
         let helpers = self.threads.len().min(count - 1);
         if helpers > 0 {
             lock(&self.shared.queue).batches.push_back(batch.clone());
-            self.shared.changes.fetch_add(1, Ordering::Release);
-            // To wake a thread takes a call of the system. Those that watch need none.
-            let watching = if self.shared.watched.load(Ordering::Acquire) > 0 { self.awake } else { 0 };
-            (watching..helpers).for_each(|_| self.shared.wake.notify_one());
+            (0..helpers).for_each(|_| self.shared.wake.notify_one());
         }
         batch.work();
         let mut ended = lock(&batch.ended);
@@ -324,25 +275,15 @@ impl Readers {
 
 impl Shared {
     /// The oldest batch with tasks left, or none when the readers stop.
-    /// `watches` keeps the thread awake as long as somebody asks for that.
-    fn next(&self, watches: bool) -> Option<Arc<Batch>> {
+    fn next(&self) -> Option<Arc<Batch>> {
         let mut queue = lock(&self.queue);
         loop {
-            let changes = self.changes.load(Ordering::Acquire);
             queue.batches.retain(|batch| batch.next.load(Ordering::Relaxed) < batch.count);
             if let Some(batch) = queue.batches.front() {
                 return Some(batch.clone());
             }
             if queue.stopping {
                 return None;
-            }
-            if watches && self.watched.load(Ordering::Acquire) > 0 {
-                drop(queue);
-                while self.changes.load(Ordering::Acquire) == changes && self.watched.load(Ordering::Acquire) > 0 {
-                    std::hint::spin_loop();
-                }
-                queue = lock(&self.queue);
-                continue;
             }
             queue = self.wake.wait(queue).unwrap_or_else(|poisoned| poisoned.into_inner());
         }
@@ -352,7 +293,6 @@ impl Shared {
 impl Drop for Readers {
     fn drop(&mut self) {
         lock(&self.shared.queue).stopping = true;
-        self.shared.changes.fetch_add(1, Ordering::Release);
         self.shared.wake.notify_all();
         for thread in self.threads.drain(..) {
             // A task never unwinds into its thread.
@@ -360,22 +300,6 @@ impl Drop for Readers {
         }
     }
 }
-
-/// Gives this thread the class of service of work that a person waits for. A
-/// system that refuses it runs the thread as any other.
-#[cfg(target_os = "macos")]
-fn serve_first() {
-    use std::ffi::{c_int, c_uint};
-    const QOS_CLASS_USER_INTERACTIVE: c_uint = 0x21;
-    unsafe extern "C" {
-        fn pthread_set_qos_class_self_np(class: c_uint, relative_priority: c_int) -> c_int;
-    }
-    // SAFETY: it changes only the calling thread.
-    unsafe { pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0) };
-}
-
-#[cfg(not(target_os = "macos"))]
-fn serve_first() {}
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -385,67 +309,24 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 mod tests {
     use super::*;
 
-    /// Readers that sleep between reads, and readers of which two watch.
-    fn both(threads: usize) -> [(Awake, Readers); 2] {
-        [0, 2].map(|awake| {
-            let readers = Readers::new(Reading { threads, awake, ..Reading::default() }).unwrap();
-            (readers.stay_awake(), readers)
-        })
-    }
-
     #[test]
     fn a_task_that_panics_is_an_error_and_the_readers_go_on() {
-        for (_awake, readers) in both(3) {
-            let ran = Arc::new(AtomicUsize::new(0));
-            let count = ran.clone();
-            let error = readers.run(64, Box::new(move |index| {
-                count.fetch_add(1, Ordering::Relaxed);
-                assert!(index % 7 != 3, "this message belongs to the test");
-                Ok(())
-            })).unwrap_err();
-            assert!(error.to_string().contains("panicked"));
-            assert_eq!(ran.load(Ordering::Relaxed), 64);
-            // A thread can still be about to drop the batch whose last task it ended.
-            let start = Instant::now();
-            while Arc::strong_count(&ran) > 1 {
-                assert!(start.elapsed() < Duration::from_secs(10), "no batch stays in the queue");
-                std::thread::yield_now();
-            }
-            readers.run(64, Box::new(|_| Ok(()))).unwrap();
-        }
-    }
-
-    #[test]
-    fn threads_that_watch_do_every_task_and_end() {
-        for (threads, awake) in [(1, 1), (4, 2), (3, 9)] {
-            let readers = Readers::new(Reading { threads, awake, urgent: true, ..Reading::default() }).unwrap();
-            for round in 0..300 {
-                // They watch in some rounds, and in some two passes overlap.
-                let _passes: Vec<_> = (0..round % 3).map(|_| readers.stay_awake()).collect();
-                let ran = Arc::new((0..9).map(|_| AtomicUsize::new(0)).collect::<Vec<_>>());
-                let each = ran.clone();
-                readers.run(9, Box::new(move |index| {
-                    each[index].fetch_add(1, Ordering::Relaxed);
-                    Ok(())
-                })).unwrap();
-                assert!(ran.iter().all(|count| count.load(Ordering::Relaxed) == 1));
-            }
-            assert_eq!(readers.shared.watched.load(Ordering::Relaxed), 0);
-            // The threads end while they watch.
-            let _awake = readers.stay_awake();
-            drop(readers);
-        }
-    }
-
-    #[test]
-    fn a_thread_that_watches_takes_part_without_being_woken() {
-        let readers = Readers::new(Reading { threads: 1, awake: 1, ..Reading::default() }).unwrap();
-        let _awake = readers.stay_awake();
-        // Each task waits for the other, so both threads have to take one.
-        let both = std::sync::Barrier::new(2);
-        readers.run(2, Box::new(move |_| {
-            both.wait();
+        let readers = Readers::new(3).unwrap();
+        let ran = Arc::new(AtomicUsize::new(0));
+        let count = ran.clone();
+        let error = readers.run(64, Box::new(move |index| {
+            count.fetch_add(1, Ordering::Relaxed);
+            assert!(index % 7 != 3, "this message belongs to the test");
             Ok(())
-        })).unwrap();
+        })).unwrap_err();
+        assert!(error.to_string().contains("panicked"));
+        assert_eq!(ran.load(Ordering::Relaxed), 64);
+        // A thread can still be about to drop the batch whose last task it ended.
+        let start = Instant::now();
+        while Arc::strong_count(&ran) > 1 {
+            assert!(start.elapsed() < Duration::from_secs(10), "no batch stays in the queue");
+            std::thread::yield_now();
+        }
+        readers.run(64, Box::new(|_| Ok(()))).unwrap();
     }
 }

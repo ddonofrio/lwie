@@ -21,11 +21,11 @@
 //! `reads` compares ways to divide a request, without a store: every arm reads
 //! the same experts. Options: `--rounds 1000`, `--seed 83`, `--pause 3000`, the
 //! microseconds without a read before each request, and the arms: every
-//! combination of `--threads 4,8,16`, `--pieces 304,512,1024` in KiB, `--awake 0,2`
-//! and `--urgent 0,1`. The first one is the control and runs twice.
+//! combination of `--threads 4,8,16` and `--pieces 304,512,1024` in KiB. The first one is the control and runs twice.
 //!
 //! `spans` times one read at a time of several sizes. Options: `--sizes 16,1024` in
-//! KiB, `--rounds`, `--seed` and `--pause 0,3000`.
+//! KiB, `--rounds`, `--seed`, `--pause 0,3000` and `--keep 0,100`: a second thread
+//! then reads one page every so many microseconds, also during the pause.
 
 use lwie_qwen4_metal::expert_store::{Recent, ReplyUses, Residency, SavedUses};
 use lwie_qwen4_metal::routing::read;

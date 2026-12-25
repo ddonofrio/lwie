@@ -52,7 +52,7 @@ A new process does not know which experts a reply will ask for, and a store that
 - Without the file, or with a damaged one, the store starts as before. A result never depends on it.
 - The file has no text. It does tell which experts the replies used, and so roughly what kind of text they were.
 
-Counted on eight recorded replies, each with a file of the other seven and with one-row passes: 185 experts read in the first 256 tokens instead of 1,092. With the experts of the prompt's last 64 tokens in the store it is 142 instead of 650 ([issue #131](https://github.com/ddonofrio/lwie/issues/131#issuecomment-8045465959)). The time that this saves is not measured yet.
+Counted on eight recorded replies, each with a file of the other seven and with one-row passes: 185 experts read in the first 256 tokens instead of 1,092. With the experts of the prompt's last 64 tokens in the store it is 142 instead of 650 ([issue #131](https://github.com/ddonofrio/lwie/issues/131#issuecomment-8045465959)). [On the Mac mini](../../../benchmarks/results/qwen4-miss-cost/README.md) the first 256 tokens of a new process run 6% to 12% faster on the four measured prompts, and the prompt takes 0.11 to 0.17 s less. The file had seen only texts that answer other prompts. Its write comes after the reply and takes 0.3 to 0.6 ms, once 5.2 ms.
 
 `encode_from` lets a prompt pass keep an expert that it has already read into a room of its own: `begin` gives the slot, the pass converts the expert into it, and `publish` names it.
 

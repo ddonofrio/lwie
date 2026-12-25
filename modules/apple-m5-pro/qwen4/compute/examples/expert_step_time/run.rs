@@ -25,8 +25,8 @@ struct Arguments {
 
 impl Arguments {
     fn parse() -> Result<Self, Box<dyn Error>> {
-        const KNOWN: [&str; 10] =
-            ["--awake", "--urgent", "--prompts", "--rows", "--rounds", "--resident-slots", "--slots", "--miss-rows", "--miss-arms", "--tokens"];
+        const KNOWN: [&str; 8] =
+            ["--prompts", "--rows", "--rounds", "--resident-slots", "--slots", "--miss-rows", "--miss-arms", "--tokens"];
         let (mut paths, mut options, mut arguments) = (Vec::new(), HashMap::new(), std::env::args().skip(1));
         while let Some(argument) = arguments.next() {
             if !argument.starts_with("--") {
@@ -173,8 +173,8 @@ struct Setup<'a> {
 }
 
 impl Setup<'_> {
-    fn store(&self, slots: usize, reading: Reading) -> io::Result<Slots> {
-        let files = ExpertFiles::open(self.directory, &self.model.trunk, reading)?;
+    fn store(&self, slots: usize) -> io::Result<Slots> {
+        let files = ExpertFiles::open(self.directory, &self.model.trunk, Reading::default())?;
         let mut store = Slots::new(self.device, files, slots, Box::new(Recent::new(slots)))?;
         store.fill(&[])?;
         Ok(store)
@@ -202,7 +202,7 @@ fn copy_used(store: &Slots, session: &Session, pass: Pass, one_buffer: &View) ->
 
 /// Every arm of a round runs the same pass, whose experts are all in the store.
 fn resident(setup: &Setup<'_>, bench: &Bench<'_>, session: &Session, all_rows: &[usize], rounds: usize, slots: usize) -> Result<(), Box<dyn Error>> {
-    let mut store = setup.store(slots, Reading::default())?;
+    let mut store = setup.store(slots)?;
     let one_buffer = setup.device.buffer(slots * EXPERT_BYTES as usize)?.whole();
     let options = |mechanism| Options { mechanism: Some(mechanism), scratches: BLOCKS, ..Options::default() };
     let mut steps = [
@@ -276,8 +276,6 @@ struct Misses {
     arms: Vec<usize>,
     rows: Vec<usize>,
     tokens: usize,
-    /// Every arm runs with each of them.
-    readings: Vec<Reading>,
 }
 
 /// Each arm starts from the same store and runs the same passes of the last sequence.
@@ -291,23 +289,19 @@ fn missing(setup: &Setup<'_>, bench: &Bench<'_>, sessions: &[Session], slots: us
         ("spin, always chained", Mechanism::Spin, Conversion::First, Chaining::Always),
         ("spin, always chained, converts later", Mechanism::Spin, Conversion::Later, Chaining::Always),
     ];
-    let places = if misses.arms.is_empty() { (0..arms.len()).collect() } else { misses.arms.clone() };
-    let chosen: Vec<_> = places.iter().flat_map(|&place| misses.readings.iter().map(move |&reading| (place, reading))).collect();
+    let chosen = if misses.arms.is_empty() { (0..arms.len()).collect() } else { misses.arms.clone() };
     for &rows in &misses.rows {
         let replay = Replay::new(sessions, last, rows, 2048);
-        // The time of every pass, for each arm the sum of its two visits.
-        let mut wholes = vec![Vec::new(); chosen.len()];
-        for at in (0..chosen.len()).chain((0..chosen.len()).rev()) {
-            let (turn, reading) = chosen[at];
-            let (name, mechanism, conversion, chaining) = *arms.get(turn).ok_or("There is no such arm")?;
+        for turn in chosen.iter().chain(chosen.iter().rev()) {
+            let (name, mechanism, conversion, chaining) = *arms.get(*turn).ok_or("There is no such arm")?;
             let options = Options { mechanism: Some(mechanism), conversion, chaining, ..Options::default() };
             let mut step = ExpertStep::new(setup.device, &options)?;
-            let mut store = setup.store(slots, reading)?;
+            let mut store = setup.store(slots)?;
             for load in replay.loads.iter().filter(|load| !load.counted) {
                 // SAFETY: no command uses the store.
                 unsafe { store.serve(load, &replay.uses[load.uses.clone()])? };
             }
-            let before = store.counters();
+            let before = store.counters().read_time;
             let (mut spans, mut reads, mut waits) = (Vec::new(), 0, 0);
             let end = session.tokens.len().min(session.prompt + misses.tokens);
             for token in (session.prompt..=end - rows).step_by(rows) {
@@ -318,23 +312,11 @@ fn missing(setup: &Setup<'_>, bench: &Bench<'_>, sessions: &[Session], slots: us
                 waits += finished.waits;
             }
             let count = spans.len();
-            wholes[at].resize(count, 0.0);
-            wholes[at].iter_mut().zip(&spans).for_each(|(sum, span)| *sum += span.whole);
-            println!("| {slots} | {rows} | {name} | {} | {} | {count} | {:.3} | {:.3} | {:.3} | {:.2} | {:.2} | {:.3} |", reading.awake, reading.urgent,
+            println!("| {slots} | {rows} | {name} | {count} | {:.3} | {:.3} | {:.3} | {:.2} | {:.2} | {:.3} |",
                 median(spans.iter().map(|span| span.whole).collect()), mean(spans.iter().map(|span| span.whole)),
                 mean(spans.iter().map(|span| span.idle)), reads as f64 / count as f64, waits as f64 / count as f64,
-                (store.counters().read_time - before.read_time).as_secs_f64() * 1000.0 / reads.max(1) as f64);
+                (store.counters().read_time - before).as_secs_f64() * 1000.0 / reads.max(1) as f64);
         }
-        println!("\nThe same passes with {slots} slots and {rows} rows, less those of the first arm:\n");
-        for (at, (turn, reading)) in chosen.iter().enumerate().skip(1) {
-            // Every arm misses the same experts in a pass.
-            let differences: Vec<_> = wholes[at].iter().zip(&wholes[0]).map(|(own, first)| (own - first) / 2.0).collect();
-            let difference = mean(differences.iter().copied());
-            let variance = mean(differences.iter().map(|value| (value - difference).powi(2)));
-            println!("- {}, awake {}, urgent {}: {difference:+.4} ± {:.4} ms", arms[*turn].0, reading.awake, reading.urgent,
-                1.96 * (variance / differences.len() as f64).sqrt());
-        }
-        println!();
     }
     Ok(())
 }
@@ -366,12 +348,9 @@ pub fn main() -> Result<(), Box<dyn Error>> {
         resident(&setup, &bench, sessions.last().expect("there is a sequence"), &all_rows[0], rounds, arguments.get("--resident-slots", &[3200])[0])?;
     }
     println!("\n## Experts that the routes miss\n\nMilliseconds of 40 blocks. Every arm twice, in mirrored order.\n");
-    println!("| Slots | Rows | Arm | Awake | Urgent | Passes | Median | Mean | Without a command | Read in a pass | Waits in a pass | Time of a read |");
-    println!("| ---: | ---: | --- | ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |");
-    let readings = arguments.get("--awake", &[0]).into_iter().flat_map(|awake| {
-        arguments.get("--urgent", &[0]).into_iter().map(move |urgent| Reading { awake, urgent: urgent != 0, ..Reading::default() })
-    }).collect();
-    let misses = Misses { readings, arms: arguments.get("--miss-arms", &[]), rows: all_rows[1].clone(), tokens: arguments.get("--tokens", &[240])[0] };
+    println!("| Slots | Rows | Arm | Passes | Median | Mean | Without a command | Read in a pass | Waits in a pass | Time of a read |");
+    println!("| ---: | ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |");
+    let misses = Misses { arms: arguments.get("--miss-arms", &[]), rows: all_rows[1].clone(), tokens: arguments.get("--tokens", &[240])[0] };
     for &slots in &slots {
         missing(&setup, &bench, &sessions, slots, &misses)?;
     }

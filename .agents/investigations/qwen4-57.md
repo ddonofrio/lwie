@@ -1,6 +1,6 @@
 # QWEN4-57 · What makes a missing Qwen4 expert cost 0.36 to 0.47 ms in a pass, and how much of it can go?
 
-**Status.** Open · **Stage.** Prototype · **Scope.** Routed experts of Qwen4-35B-A3B UD-IQ4_XS on Apple M5 Pro with 24 GiB, the expert step with the store · **Opened.** 2026-12-24
+**Status.** Open, two of three parts decided · **Stage.** Device · **Scope.** Routed experts of Qwen4-35B-A3B UD-IQ4_XS on Apple M5 Pro with 24 GiB, the expert step with the store · **Opened.** 2026-12-24
 
 ## Reason
 
@@ -46,15 +46,39 @@ The fill by uses reads fewer in all eight replies, so it is built: `SavedUses` r
 ## Evidence
 
 - Code: [the reads](../../modules/apple-m5-pro/qwen4/compute/src/expert_store/files.rs), [the store's program](../../modules/apple-m5-pro/qwen4/compute/examples/expert_store/main.rs) and [the timing of the step](../../modules/apple-m5-pro/qwen4/compute/examples/expert_step_time/main.rs)
-- Tests: in the file of the reads, every task with threads that sleep and with threads that watch
-- **Missing.** Every run of the plan.
+- Tests: [the file of uses](../../modules/apple-m5-pro/qwen4/compute/tests/expert_uses.rs)
+- Records: [every reply, and the tables of the reads and passes](../../benchmarks/results/qwen4-miss-cost/README.md)
+- **Missing.** The passes without misses, step 4, because no arm won. The program has no such arms either.
+
+## Results
+
+Run on 25 December 2026 at `a3247e1a`, on the Mac mini, without a change of the plan.
+
+| Prediction | Result |
+| --- | --- |
+| A read after a pause of 3 ms takes at least 0.03 ms longer | Holds. One expert takes 0.477 ms in place of 0.392, and one read of 16 KiB 0.170 in place of 0.110 |
+| Two threads that watch take at least 0.03 ms from it, and 0.1 ms from a pass of 4 rows | **Falsified.** The read changes by +0.002 and +0.005 ms (two seeds), the pass by +0.04 ± 0.05 ms |
+| A higher class of service adds nothing | Holds |
+| The file of uses saves at least 300 reads and 0.1 s in each reply | Holds. It saves 794 to 1,233 reads. The means are 0.13 to 0.25 s shorter, and the closest pair of visits 0.107 s. No prompt has a lower rate |
+| Keeping the file costs no speed | Holds for the replies with equal text, within 0.3%. The write takes 0.33 to 0.63 ms, once 5.2 ms |
+
+**The mechanism was wrong.** The thread of `spans` never sleeps and still pays 0.06 ms after a pause of 0.3 ms. So the pause slows the way to the SSD and not the wake of the threads.
+
+**Limits.** With the launch's sampling the clock chooses the rows, so only one reply with the file has the text of its control. It took 12.6% less time. Two visits of each arm do not give the gain of one prompt closely. At one row two arms look 0.08 to 0.09 ms faster, but the first visit of the control was slow and its second equals theirs.
+
+## Decision
+
+- **The file of uses is on for normal use.** The engine takes a path, and the service gives one by default. A comparison with Splash has its main figure without the file.
+- **Threads that watch and the higher class of service are out**, with their code. `a3247e1a` keeps it.
+- **Open: an SSD that never rests.** If the pause is what costs, a small read every 0.1 ms or so during a pass should take the 0.06 ms away. At 4.5 waits in a pass of 4 rows that is at most 0.27 ms of about 20 ms, and with the file of uses fewer blocks wait. `expert_store spans --pause 50,100,200,3000 --keep 0,50,100,200 --sizes 16,544` tests it in about a minute before anything is built into the step. Prediction: after 3 ms with a page read every 100 µs, 544 KiB takes at least 0.03 ms less than without. If not, the idea ends there.
 
 **Before the plan.** The thread of issue #84 read the store's own counters in its passes with 8,866 slots and pieces of 512 KiB, on commits `fff53e1` and `14b8d30`. A read took 0.498 and 0.506 ms in the two visits at 1 row, with 1.28 reads and 1.22 waits in a pass, and 0.533 and 0.525 ms at 4 rows, with 5.12 and 4.50. On an idle Mac the same setting reads one expert in 0.425 ms and two in 0.702. So a read inside a pass takes about 0.07 ms longer than back to back. The pause before it and the work of the device beside it can both be the cause, and the plan tells them apart: `reads --pause` has the pause without the device.
 
 ## History
 
 - 2026-12-24 · Opened with the arms, before any run.
+- 2026-12-25 · Every step but the fourth ran. The file of uses pays, the reader threads do not.
 
 ## Next step
 
-Run the plan on the Mac mini.
+The test of an SSD that never rests, a minute on the Mac mini.
