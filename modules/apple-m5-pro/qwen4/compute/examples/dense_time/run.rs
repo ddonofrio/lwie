@@ -1,5 +1,6 @@
 mod between;
 mod decoding;
+mod mantissa;
 mod paired;
 mod splash;
 
@@ -366,10 +367,10 @@ pub fn main() -> Result<(), Box<dyn Error>> {
         [path, mode] => (path, mode.as_str(), None, ""),
         [path, mode, rounds] => (path, mode.as_str(), Some(rounds.parse::<usize>()?), ""),
         [path, mode, rounds, only] => (path, mode.as_str(), Some(rounds.parse::<usize>()?), only.as_str()),
-        _ => return Err("Pass the first file of the model, a mode and optionally the rounds and the start of the names of the matrices. Modes: screen, chain, time, head, head-after, decode, between, and paired with the path of Splash's library before the rounds".into()),
+        _ => return Err("Pass the first file of the model, a mode and optionally the rounds and the start of the names of the matrices. Modes: screen, chain, time, head, head-after, decode, between, mantissa, and paired with the path of Splash's library before the rounds".into()),
     };
-    if !matches!(mode, "screen" | "chain" | "time" | "head" | "head-after" | "decode" | "between" | "paired") || rounds == Some(0) {
-        return Err("The modes are screen, chain, time, head, head-after, decode, between and paired, with at least one round".into());
+    if !matches!(mode, "screen" | "chain" | "time" | "head" | "head-after" | "decode" | "between" | "mantissa" | "paired") || rounds == Some(0) {
+        return Err("The modes are screen, chain, time, head, head-after, decode, between, mantissa and paired, with at least one round".into());
     }
     let directory = gguf::open(Path::new(path))?;
     let model = qwen4::bind(&directory)?;
@@ -430,14 +431,18 @@ pub fn main() -> Result<(), Box<dyn Error>> {
         .filter(|(_, matrix)| !matches!(matrix.shape.format, Format::F32 | Format::BF16) && matrix.tensor.name.starts_with("blk."))
         .map(|(at, _)| at).collect();
     println!("matrices\trows\torder\tarm\tms\tleast\tmost\tagainst_first\tleast\tmost\tgb_per_s");
-    if matches!(mode, "paired" | "decode" | "between") {
+    if matches!(mode, "paired" | "decode" | "between" | "mantissa") {
         let mut families: Vec<Family> = families.into_iter().map(|(shape, set)| (name(shape), shape, set)).collect();
         // First those whose time grows most with the rows of a pass.
         // Then the most bytes.
         families.sort_by_key(|(_, shape, set)| (RISING.iter().position(|rising| rising == shape).unwrap_or(RISING.len()), Reverse(set.len() * shape.bytes())));
         if mode != "paired" {
             families.retain(|(name, _, _)| name.starts_with(only));
-            let run = if mode == "decode" { decoding::run } else { between::run };
+            let run = match mode {
+                "decode" => decoding::run,
+                "between" => between::run,
+                _ => mantissa::run,
+            };
             run(&mut bench, families, projections, rounds.unwrap_or(12))?;
             println!("# footprint {}", footprint()?);
             return Ok(());

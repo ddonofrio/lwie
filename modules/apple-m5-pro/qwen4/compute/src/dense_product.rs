@@ -100,6 +100,11 @@ pub enum Decode {
     Late,
     /// The same with the codes in registers and not in threadgroup memory.
     LateHeld,
+    /// Puts each code into the mantissa of an FP16 value, which converts no integer. In
+    /// registers too.
+    Mantissa,
+    /// The same with the code as a subnormal value.
+    Subnormal,
 }
 
 impl Decode {
@@ -114,6 +119,8 @@ impl Decode {
             Self::Skipped => "-undecoded",
             Self::Late => "-late",
             Self::LateHeld => "-late-held",
+            Self::Mantissa => "-mantissa",
+            Self::Subnormal => "-subnormal",
         }
     }
 
@@ -287,7 +294,7 @@ impl Choice {
             && (!self.short || self.direct || self.decode.late())
             && (!self.blocks || (shape.inputs / 256).is_multiple_of(self.parts))
             && (!self.blocks && self.decode == Decode::Centred
-                || self.matrix && self.tiles && !matches!(shape.format, Format::F32 | Format::BF16))
+                || (self.matrix || !self.blocks && self.decode == Decode::Mantissa) && self.tiles && !matches!(shape.format, Format::F32 | Format::BF16))
             && (shape.format != Format::Q8_0 || !matches!(self.decode, Decode::Offset | Decode::Unpacked))
             // The units read whole tiles of 32 columns.
             && (!self.decode.late() || shape.outputs.is_multiple_of(32))

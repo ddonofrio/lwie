@@ -26,7 +26,9 @@ using namespace metal;
 //            unpacked at once, 3 is 1 in FP16, which rounds the scale too. Only
 //            measurements use 4, no product, and 5, a product of undecoded bytes.
 //            6 multiplies the codes as int8 and applies the scales to the sums,
-//            and 7 does it with the codes in registers, not in threadgroup memory
+//            and 7 does it with the codes in registers, not in threadgroup memory.
+//            8 converts no integer: a code becomes the mantissa of an FP16 value, also
+//            in registers. 9 is 8 with the code as a subnormal value
 //   AHEAD    how a lane loads the arranged codes of its run in registers. 0 four
 //            codes at a time, 1 all of them at once, 2 all of the next run while
 //            it multiplies this one, 3 four codes at a time, with the rows in
@@ -87,10 +89,10 @@ using namespace metal;
 #error "Only the matrix units read rows from memory, in BF16"
 #endif
 
-#if SHORT && (!(DIRECT || DECODE >= 6) || ROWS > 8)
+#if SHORT && (!(DIRECT || DECODE == 6 || DECODE == 7) || ROWS > 8)
 #error "Tiles of 8 rows read up to 8 rows from memory"
 #endif
-#if (BLOCKS || DECODE) && (!MATRIX || !TILES || FORMAT < 2)
+#if ((BLOCKS || DECODE) && (!TILES || FORMAT < 2)) || ((BLOCKS || (DECODE && DECODE != 8)) && !MATRIX)
 #error "Only the matrix units over arranged codes decode in another way"
 #endif
 
@@ -150,6 +152,17 @@ struct Scales {
     float minimum[GROUPS];
 };
 
+// Unsigned codes in the bytes of `codes`, less `zero`. Each is exact in FP16.
+inline half4 centred(uint codes, half zero) {
+#if DECODE == 8
+    // 0x6400 is 1024 in FP16, where the last bit of a mantissa is worth 1.
+    const uint2 pairs = (uint2(codes, codes >> 8) & 0x00FF00FFu) | 0x64006400u;
+    return as_type<half4>(pairs).xzyw - (1024.0h + zero);
+#else
+    return half4(as_type<uchar4>(codes)) - zero;
+#endif
+}
+
 #if AHEAD == 1 || AHEAD == 2
 // The stored bytes of a run. Nothing computes on them here, so a lane does not
 // wait for them until it uses them.
@@ -202,13 +215,17 @@ inline Scales scales(thread const Stored &from, uint run) {
 
 inline half4 code(thread const Stored &from, uint w) {
 #if FORMAT == 2
+#if DECODE == 8
+    return centred(from.codes[w / 4][w % 4] ^ 0x80808080u, 128.0h);
+#else
     return half4(as_type<char4>(from.codes[w / 4][w % 4]));
+#endif
 #else
     const uint low = (from.codes[w % 8 / 4][w % 4] >> (w / 8 * 4)) & 0x0F0F0F0Fu;
 #if FORMAT == 3
-    return half4(as_type<uchar4>(low | (((from.extra[w / 8] >> (w % 8)) & 0x01010101u) << 4))) - 16.0h;
+    return centred(low | (((from.extra[w / 8] >> (w % 8)) & 0x01010101u) << 4), 16.0h);
 #else
-    return half4(as_type<uchar4>(low | (((from.extra[w / 4] >> (w % 4 * 2)) & 0x03030303u) << 4))) - 32.0h;
+    return centred(low | (((from.extra[w / 4] >> (w % 4 * 2)) & 0x03030303u) << 4), 32.0h);
 #endif
 #endif
 }
@@ -259,14 +276,16 @@ inline uint raw_code(Place at, uint w) {
 // Four codes of a run, inputs 4 w to 4 w + 3. Each is exact in FP16.
 inline half4 code(Place at, uint w) {
 #if FORMAT == 2
-#if TILES
+#if DECODE == 8
+    return centred(((device const uint *)at.codes)[w] ^ 0x80808080u, 128.0h);
+#elif TILES
     return half4(as_type<char4>(((device const uint *)at.codes)[w]));
 #else
     device const ushort *halves = (device const ushort *)(at.codes + w / 8 * 34 + 2 + w % 8 * 4);
     return half4(as_type<char4>(uint(halves[0]) | (uint(halves[1]) << 16)));
 #endif
 #else
-    return half4(as_type<uchar4>(raw_code(at, w))) - (FORMAT == 3 ? 16.0h : 32.0h);
+    return centred(raw_code(at, w), FORMAT == 3 ? 16.0h : 32.0h);
 #endif
 }
 
@@ -278,6 +297,22 @@ inline half4 weights_of(Place at, uint w, thread const Scales &scaled) {
     return half4(as_type<char4>(((device const uint *)at.codes)[w % (CODES / 4)]));
 #elif DECODE == 0 || DECODE == 4
     return half4(float4(code(at, w)) * scale - minimum);
+#elif DECODE >= 8
+    // One product and one sum for each weight, which rounds once.
+#if FORMAT == 2
+    const uint codes = ((device const uint *)at.codes)[w] ^ 0x80808080u;
+    const float zero = 128.0f;
+#else
+    const uint codes = raw_code(at, w);
+    const float zero = FORMAT == 3 ? 16.0f : 32.0f;
+#endif
+    const uint2 pairs = uint2(codes, codes >> 8) & 0x00FF00FFu;
+#if DECODE == 8
+    return half4(fma(float4(as_type<half4>(pairs | 0x64006400u).xzyw), float4(scale), float4(-(minimum + (1024.0f + zero) * scale))));
+#else
+    // The value of a subnormal is its code times 2^-24.
+    return half4(fma(float4(as_type<half4>(pairs).xzyw), float4(scale * 0x1p24f), float4(-(minimum + zero * scale))));
+#endif
 #elif FORMAT == 2
     // An FP16 scale and a code of eight bits: the product rounds once either way.
     return code(at, w) * half(scale);
@@ -493,7 +528,7 @@ inline uint2 matrix_place(uint lane) {
     return uint2(((lane >> 3) & 1) * 8 + (lane & 1) * 4, ((lane >> 4) & 1) * 4 + ((lane >> 1) & 3));
 }
 
-#if DECODE < 6
+#if DECODE < 6 || DECODE >= 8
 constant constexpr uint STEP = 16, STEPS = RUN / STEP, HELD = 16;
 
 // `decltype` keeps the operand's address space, which matmul2d refuses.

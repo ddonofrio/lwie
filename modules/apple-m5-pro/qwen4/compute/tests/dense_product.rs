@@ -236,10 +236,11 @@ mod device {
             for rows in [1, 2, 3, 16] {
                 let best = Choice::new(case.shape, row_class(rows)).in_registers();
                 let every_load = (0..=3).map(|ahead| Choice::lanes(8, 4).ahead(ahead));
-                for choice in every_load.chain([best]).filter(|choice| choice.valid(case.shape) && choice.fits(case.shape, row_class(rows))) {
+                let mantissa = every_load.clone().map(|choice| Choice { decode: Decode::Mantissa, ..choice });
+                for choice in every_load.chain(mantissa).chain([best]).filter(|choice| choice.valid(case.shape) && choice.fits(case.shape, row_class(rows))) {
                     let kernel = Kernel::new(&device, case.shape, choice, row_class(rows), false).unwrap();
                     let (expected, found) = run(&device, &kernel, choice, &case, rows);
-                    let name = format!("{:?} {} {rows} {}", case.shape.format, case.shape.inputs, choice.ahead);
+                    let name = format!("{:?} {} {rows} {} {:?}", case.shape.format, case.shape.inputs, choice.ahead, choice.decode);
                     report.compare(name, 1e-5, &expected, &found);
                 }
             }
@@ -286,7 +287,7 @@ mod device {
                     run(&device, &kernel, choice, &case, rows)
                 };
                 let same = output(base).1;
-                for decode in [Decode::Centred, Decode::Offset, Decode::Unpacked, Decode::Half, Decode::Late, Decode::LateHeld] {
+                for decode in [Decode::Centred, Decode::Offset, Decode::Unpacked, Decode::Half, Decode::Late, Decode::LateHeld, Decode::Mantissa, Decode::Subnormal] {
                     for (short, blocks) in [(false, false), (true, false), (false, true)] {
                         let parts = if blocks && case.shape.inputs == 256 { 1 } else { base.parts };
                         let choice = Choice { decode, short, blocks, parts, spread: parts > 1, ..base };
@@ -297,7 +298,7 @@ mod device {
                         let name = format!("{:?} {} {rows} {decode:?} {short} {blocks}", case.shape.format, case.shape.inputs);
                         report.compare_rounded(name, 5e-3, &expected, &found);
                         // Another order of the parts changes the sums.
-                        let exact = decode == Decode::Centred || case.shape.format == super::Format::Q8_0 && !decode.late();
+                        let exact = decode == Decode::Centred || case.shape.format == super::Format::Q8_0 && decode == Decode::Half;
                         assert!(!exact || blocks || found == same, "{:?} x{rows} {choice:?}", case.shape);
                     }
                 }
