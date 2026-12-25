@@ -152,7 +152,7 @@
 
 At `2c7115c4` the 13 library tests of the prompt and the 8 of `tests/prompt.rs` pass on the Mac mini, `the_ends_of_the_chunks_change_no_bit` among them.
 
-**No limits of its own.** Since #188 the test of the forms runs the reference with the experts that each form took. In the emulation, 64045ec4 merged, `state_rounded` is then 1.4e-2 off, where `best` is 1.2e-2 and the usual limit is 2e-2. Its token in the middle is 1.2e-2 off and its worst 3.4e-2. So swaps of nearly tied experts made most of the earlier 2.5e-2 and 0.10, and the form is held to the same limit as the others.
+**No limits of its own.** Since #188 the test of the forms runs the reference with the experts that each form took. In the emulation, 64045ec4 merged, `state_rounded` is then 1.4e-2 off, where `best` is 1.2e-2 and the usual limit is 2e-2. Its token in the middle is 1.2e-2 off and its worst 3.4e-2. So swaps of nearly tied experts made most of the earlier 2.5e-2 and 0.10, and the form is held to the same limit as the others. The Mac mini gives the same 1.4e-2, and its 21 tests of the prompt pass at `7abbf419`.
 
 ## History
 
