@@ -172,7 +172,7 @@ impl Choice {
             |choice, to| choice.decode = to.decode,
             |choice, to| choice.short = to.short,
         ];
-        let mut choice = Self { direct: false, blocks: false, decode: Decode::Centred, short: false, ..self };
+        let mut choice = Self { direct: false, blocks: false, slim: false, decode: Decode::Centred, short: false, ..self };
         for change in changes {
             let mut next = choice;
             change(&mut next, operands);
