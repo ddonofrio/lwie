@@ -237,11 +237,8 @@ fn the_step_agrees_with_the_reference_and_survives_a_failed_read() {
     for chaining in [Chaining::Never, Chaining::Always] {
         arms.extend(forms.iter().map(|options| Options { chaining, ..options.clone() }));
     }
-    let each = Sharing { each_row: true, ..Sharing::default() };
-    let sharings = [each, Sharing { sliced: true, packed: true, ..each }, Sharing { packed: true, ..Sharing::default() }];
-    for options in forms.iter().flat_map(|options| [Chaining::Resident, Chaining::Always].map(|chaining| Options { chaining, ..options.clone() })) {
-        arms.extend(sharings.iter().map(|&sharing| Options { sharing, ..options.clone() }));
-    }
+    // Its bits have to be those of the default.
+    arms.extend(forms.iter().map(|options| Options { sharing: Sharing::NONE, ..options.clone() }));
     arms.push(Options { joined: false, chaining: Chaining::Always, ..Options::default() });
 
     for guesses in [Guesses::SameBlock, Guesses::Both] {

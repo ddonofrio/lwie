@@ -56,6 +56,7 @@ mod device {
     use lwie_qwen4_metal::metal::{Device, HARDWARE};
     use lwie_qwen4_metal::memory::{extent_bytes, Parts, EXPERT_BYTES};
     use lwie_qwen4_metal::output::best_of;
+    use lwie_qwen4_metal::stream_mix::{Norm, StreamMixes};
 
     const WIDTH: usize = 2048;
     /// The most tokens of the text that may have a swap of two experts. The Linux emulation has 2.
@@ -159,13 +160,12 @@ mod device {
             ("one command", Form { early: false, ..Form::default() }),
             ("parts apart", Form { apart: true, ..Form::default() }),
             ("host step", Form { host_step: true, ..Form::default() }),
-            ("no plain row", Form { plain: Plain::None, ..Form::default() }),
-            ("every plain row", Form { plain: Plain::All, ..Form::default() }),
         ] {
             engine.form = form;
             assert!(read(&mut engine, &TEXT) == resident.rows, "{name} differs");
         }
 
+        a_plain_row_changes_no_bit(&mut engine, &agrees);
         a_step_has_few_dispatches(&mut engine);
         parts_name_each_command(&mut engine);
         an_unknown_token_leaves_the_session_as_it_was(&mut engine);
@@ -206,7 +206,21 @@ mod device {
         assert!(held <= planned && held * 10 >= planned * 9, "{held} bytes are not within 10% below {planned}");
     }
 
-    /// 14 dispatches for a recurrent block, 17 for one with attention, and 13 around them.
+    /// The mixes that norm first can add the outputs of a block. Their kernels round in
+    /// another way than the others, so they are compared with each other.
+    fn a_plain_row_changes_no_bit(engine: &mut Engine, agrees: &impl Fn(&Read) -> bool) {
+        let mixes = StreamMixes::with(engine.device(), |half, _, _| half.in_registers(), |_| Norm::Before).unwrap();
+        let usual = engine.replace_mixes(mixes);
+        let [none, mixers, all] = [Plain::None, Plain::Mixers, Plain::All].map(|plain| {
+            engine.form = Form { plain, ..Form::default() };
+            read_noting(engine, &TEXT)
+        });
+        engine.replace_mixes(usual);
+        assert!(agrees(&none));
+        assert!(mixers.rows == none.rows && all.rows == none.rows, "a plain row changes the result");
+    }
+
+    /// 12 dispatches for a recurrent block, 15 for one with attention, and 12 around them.
     /// One or two of a block's are empty, because the route chooses the form of its passes.
     fn a_step_has_few_dispatches(engine: &mut Engine) {
         engine.form = Form::default();
@@ -214,7 +228,7 @@ mod device {
         let stepped = engine.step(&mut session, TEXT[0]).unwrap();
         if engine.experts().mechanism() == Mechanism::Spin {
             assert_eq!(stepped.times.len(), 2);
-            assert_eq!(stepped.times.iter().map(|times| times.dispatches).sum::<usize>(), 3 * 14 + 17 + 13);
+            assert_eq!(stepped.times.iter().map(|times| times.dispatches).sum::<usize>(), 3 * 12 + 15 + 12);
         }
     }
 
@@ -238,7 +252,7 @@ mod device {
         let whole = Replay { waits: true, passes: true, rest: true };
         // Another device never computes both products of an expert in one dispatch.
         let passes = if device.name() == HARDWARE { 3 * BLOCKS } else { 2 * BLOCKS };
-        let rest = 3 * 14 + 17 + 13 - 3 * BLOCKS;
+        let rest = 3 * 12 + 15 + 12 - 3 * BLOCKS;
         for (position, &token) in TEXT.iter().enumerate() {
             let stepped = engine.step(&mut session, token).unwrap();
             assert!(engine.hidden() == hidden[position * WIDTH..][..WIDTH], "position {position} differs after a replay");

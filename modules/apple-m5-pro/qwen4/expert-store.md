@@ -70,12 +70,17 @@ It takes these times on the Mac mini, in milliseconds of 40 blocks:
 
 | Rows | Every expert in memory | 8,866 slots | Host step, every expert in memory |
 | ---: | ---: | ---: | ---: |
-| 1 | 3.48 | 4.0 | 9.48 |
-| 2 | 5.28 | | 7.98 |
-| 4 | 7.33 | 9.4 | 10.33 |
-| 8 | 11.00 | | 15.84 |
+| 1 | 3.51 | 4.0 | 9.48 |
+| 2 | 5.14 | | 7.98 |
+| 4 | 7.15 | 9.4 | 10.33 |
+| 8 | 10.18 | | 15.84 |
+| 16 | 15.24 | | |
 
-The column of 8,866 slots includes the reads of the experts that miss, 1.4 in a pass of 1 row and 5.8 in one of 4.
+The first column has every form of [QWEN4-56](../../../.agents/investigations/qwen4-56.md). The other two were timed before those, in [QWEN4-36](../../../.agents/investigations/qwen4-36.md), on slightly other routes. The column of 8,866 slots includes the reads of the experts that miss, 1.4 in a pass of 1 row and 5.8 in one of 4.
+
+`Options::sharing` divides the rows of a pass among threadgroups. From three rows on, a row goes into its streams once its last expert has ended. From five on, the router has threadgroups for each four rows. This takes 0.09 ms off a pass of 4 rows, 0.56 off one of 8 and 1.68 off one of 16, and changes no bit.
+
+`Operands::output` says for each block whether the step adds a row into the four streams or writes it as it is for the next mix to add. Adding is as fast up to 8 rows.
 
 `Options::chaining` sets which blocks take the single dispatch. `Resident` is the default, because `Always` was slower with many misses. `Always` also runs the missing experts that way, in a dispatch beside that of the resident ones. `Never` keeps the two passes.
 

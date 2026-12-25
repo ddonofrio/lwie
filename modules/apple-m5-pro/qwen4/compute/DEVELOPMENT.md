@@ -204,7 +204,7 @@ cargo run --release --locked --example verify_pass -- MODEL-00001-of-00002.gguf 
 
 `rows` times 1 to 16 rows upward and then downward, first in trees and then with copies of one token, and fits a line to the medians. A tree keeps three tokens of the text. Its other rows are tokens that the model finds likely and the text does not have, so they bring the experts of refused guesses. `forms` times the ways to run a pass at five sizes, in two rounds of mirrored order. `parts` gives each part of a pass commands of its own, at nine sizes. The parts add up to more than a pass, but they show which one grows from a size to the next.
 
-`mixes` compares the [norms of the mixes](../dense-products.md#the-mixes) inside the pass, and the outputs that they add. `once` is there twice, to show the noise.
+`mixes` compares the usual [mixes](../dense-products.md#the-mixes) with those that norm the streams first (`before`), inside the pass, and the plain rows that these add. `usual` is there twice, to show the noise.
 
 The times are medians in milliseconds with the columns of the plain step. The commit runs between two passes. `commit` is the time that the host waits for it as a command of its own, and no other figure includes it. `experts` is the mean of the different experts of a block, `missing` those read from the SSD in a pass, and `n-gram reads` the reads of its fetch.
 

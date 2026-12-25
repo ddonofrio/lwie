@@ -18,10 +18,12 @@
 //           converting threadgroups free the room, while products of the same
 //           dispatch may still read it. The host has to refill a room only after
 //           the route of a later block, which runs after this dispatch
-//   EACH_ROW  1 adds a row into the streams once its last expert has ended, so that
-//           threadgroups share the rows. 0 adds all rows after the last expert
-//   SLICED  1 gives the router product threadgroups of its own for each four rows
-//   PACKED  1 adds the lanes of up to four rows in one reduction
+//   EACH_ROW  1 adds a row of a pass of three or more into the streams once its last
+//           expert has ended, so that threadgroups share the rows. 0 adds all rows
+//           after the last expert, as passes of one or two rows do, which gain nothing
+//   SLICED  1 gives the router product threadgroups of its own for each four rows,
+//           from five on
+//   PACKED  1 adds the lanes of four rows in one reduction, from three rows on
 //   JOINED  1 as in the title. 0 gives the choice of the experts and the sum
 //           dispatches of their own
 //   GUESSES 1 also writes, for each row, the best expert of the block that is
@@ -48,13 +50,13 @@
 #define GUESSES 0
 #endif
 #ifndef EACH_ROW
-#define EACH_ROW 0
+#define EACH_ROW 1
 #endif
 #ifndef SLICED
-#define SLICED 0
+#define SLICED 1
 #endif
 #ifndef PACKED
-#define PACKED 0
+#define PACKED 1
 #endif
 
 // The rows of down that a threadgroup converts. Others of a chained dispatch read them.
@@ -113,7 +115,7 @@ struct Step {
     atomic_uint stalled;       // 1 once an expert did not come. Later steps then do nothing
     atomic_uint routed;        // router parts that ended
     // For each part of the outputs, the experts of each row that ended. Without
-    // EACH_ROW the first count is of tiles.
+    // EACH_ROW, and in a pass of one or two rows, the first count is of tiles.
     atomic_uint summed[32][MOST_ROWS];
     // For each missing expert, the threadgroups that have not left it, and then its slot.
     atomic_uint converting[MOST_USED];
@@ -846,12 +848,10 @@ kernel void lwie_expert_step_out(
     threadgroup uint before;
     const uint thread_index = simd * 32 + lane;
     const uint column = part * SIMDS * 32 + thread_index;
-#if EACH_ROW
-    end_rows(step, tile, part, outputs, stream_weights, streams, pass.plain, simd, lane, column, before);
-#else
-    if (ends(step->summed[part][0], step->tiles, thread_index, before))
+    if (EACH_ROW && pass.rows > 2)
+        end_rows(step, tile, part, outputs, stream_weights, streams, pass.plain, simd, lane, column, before);
+    else if (ends(step->summed[part][0], step->tiles, thread_index, before))
         add_outputs(step, outputs, stream_weights, streams, pass.plain, pass.rows, column);
-#endif
 #endif
 }
 #else
@@ -938,12 +938,10 @@ struct Chained {
         }
 #if JOINED
         const uint column = part * SIMDS * 32 + thread_index;
-#if EACH_ROW
-        end_rows(step, tile, part, outputs, stream_weights, streams, pass->plain, simd, lane, column, before);
-#else
-        if (ends(step->summed[part][0], step->tiles, thread_index, before))
+        if (EACH_ROW && pass->rows > 2)
+            end_rows(step, tile, part, outputs, stream_weights, streams, pass->plain, simd, lane, column, before);
+        else if (ends(step->summed[part][0], step->tiles, thread_index, before))
             add_outputs(step, outputs, stream_weights, streams, pass->plain, pass->rows, column);
-#endif
 #endif
     }
 };

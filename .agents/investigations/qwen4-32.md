@@ -120,7 +120,7 @@ The dense part of the 40 blocks, against `fused` in the same round. The repeat o
 - Without waits, and with meaningless results, the 80 mixes take 1.32 ms at one row, 1.40 at two, 1.55 at 4 and 1.61 at 8. So the waits hold 0.5 to 0.9 ms, and polling inside one kernel does not get them back.
 - `given` never beats both `once` and `splash` by more than the noise.
 
-**Decision.** `splash` becomes the default (`Norm::Before`) at one row and from five rows on, and `once` stays from two to four. Against the defaults until now that saves 0.11 to 0.19 ms at one row, 0.04 to 0.08 at 8 and 0.2 to 0.3 at 16, over the four runs of both sessions. At 8 rows that is within the spread of single rounds, but all four runs agree in the sign.
+**Decision.** `splash` moves into the module as `Norm::Before`. In this chain it saves, against the defaults, 0.11 to 0.19 ms at one row, 0.04 to 0.08 at 8 and 0.2 to 0.3 at 16, over the four runs of both sessions. At 8 rows that is within the spread of single rounds, but all four runs agree in the sign.
 
 **`place`**, 81 mixes in milliseconds, two runs:
 
@@ -155,8 +155,8 @@ The dense part of the 40 blocks, against `fused` in the same round. The repeat o
 - 2026-12-24 · Added the mode `rows` and the arm `shared`. The second kernel now rounds the activation as the first does, so both places for the scales give the same bits in the emulator. Whether the device's fast math keeps them equal is for its test to show.
 - 2026-12-24 · First runs on the Mac mini. `once` became the default from two rows on. `splash` beat the fused chain, so the arm `given` was added: it adds the output in a small dispatch as `splash` does, but leaves only the scales there and no normed copy of the streams.
 - 2026-12-24 · Added the arms with a mix in one dispatch, before any run. In the emulator they agree with the halves in 6 mixes in a row, also when the groups run from last to first, so that groups leave their parts to others. That emulation found a read of a mark after its next write, now behind a barrier.
-- 2026-12-24 · Second runs. One dispatch lost everywhere and left the code. `splash` became the default where it won, with its norm in the module. `place` explained half of the 0.6 ms by the way of timing.
+- 2026-12-24 · Second runs. One dispatch lost everywhere and left the code. The norm of `splash` moved into the module, off by default until the whole pass confirms its gain. `place` explained half of the 0.6 ms by the way of timing.
 
 ## Next step
 
-Check the norm of the module on the Mac mini. Then the pass of the engine lets its last products write a plain row where `StreamMixes::adds` says so. There the choice at two and four rows has to be timed again, because the expert step pays for its adds too ([issue #130](https://github.com/ddonofrio/lwie/issues/130)).
+Check the norm of the module on the Mac mini. Then time `Before` in the whole pass, with last products that write a plain row, and make it the default at the numbers of rows where it wins. The thread of [issue #130](https://github.com/ddonofrio/lwie/issues/130) timed the mix that follows the expert step in each block. Once that step adds each row by itself, no norm is clearly ahead of `Once` up to 8 rows there, not even at one. So the gain has to show in the whole pass, half of whose mixes follow a mixer instead.

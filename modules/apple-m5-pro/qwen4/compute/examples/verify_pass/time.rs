@@ -246,33 +246,33 @@ fn parts(engine: &mut Engine, text: &Text) -> io::Result<()> {
 fn mixes(engine: &mut Engine, text: &Text, rounds: usize) -> io::Result<()> {
     let own = Form::default();
     let arms = [
-        ("once", Norm::Once, Plain::None),
-        ("once again", Norm::Once, Plain::None),
-        ("before", Norm::Before, Plain::None),
-        ("before, mixers plain", Norm::Before, Plain::Mixers),
-        ("before, all plain", Norm::Before, Plain::All),
+        ("usual", false, Plain::None),
+        ("usual again", false, Plain::None),
+        ("before", true, Plain::None),
+        ("before, mixers plain", true, Plain::Mixers),
+        ("before, all plain", true, Plain::All),
     ];
-    let build = |norm| StreamMixes::with(engine.device(), |half, norm, rows| half.choice(norm, rows), |_| norm);
-    // `other` holds the kernels that the engine does not.
-    let (mut other, first) = (build(Norm::Before)?, build(Norm::Once)?);
-    let mut norm = Norm::Once;
-    let usual = engine.replace_mixes(first);
+    // The kernels that the engine does not use at the moment.
+    let mut other = StreamMixes::with(engine.device(), |half, norm, rows| half.choice(norm, rows), |_| Norm::Before)?;
+    let mut norms_first = false;
     println!("rows\tround\tarm\t{COLUMNS}");
     for rows in [1, 4, 5, 8] {
         for round in 0..rounds {
             for turn in 0..arms.len() {
                 // Odd rounds go the other way.
                 let place = if round % 2 == 0 { turn } else { arms.len() - 1 - turn };
-                let (name, wanted, plain) = arms[(round / 2 + place) % arms.len()];
-                if norm != wanted {
+                let (name, first, plain) = arms[(round / 2 + place) % arms.len()];
+                if norms_first != first {
                     other = engine.replace_mixes(other);
-                    norm = wanted;
+                    norms_first = first;
                 }
                 println!("{rows}\t{round}\t{name}\t{}", visit(engine, text, Kind::Tree, rows, Form { plain, ..own })?);
             }
         }
     }
-    engine.replace_mixes(usual);
+    if norms_first {
+        engine.replace_mixes(other);
+    }
     engine.form = own;
     Ok(())
 }

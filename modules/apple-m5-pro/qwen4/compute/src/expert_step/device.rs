@@ -87,15 +87,27 @@ pub struct Options {
 
 /// How the threadgroups share the rows of a pass around its products. No choice
 /// changes a bit of the result.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Sharing {
-    /// A row goes into its streams once its last expert has ended, and not after
-    /// the last expert of the pass.
+    /// From three rows on, a row goes into its streams once its last expert has
+    /// ended, and not after the last expert of the pass.
     pub each_row: bool,
     /// The router product has threadgroups of its own for each four rows, from five on.
     pub sliced: bool,
     /// The router product adds the lanes of four rows in one reduction.
     pub packed: bool,
+}
+
+impl Sharing {
+    /// One threadgroup scores all rows, and one adds them all. For comparisons.
+    pub const NONE: Self = Self { each_row: false, sliced: false, packed: false };
+}
+
+impl Default for Sharing {
+    /// The fastest on an Apple M5 Pro at 4, 8 and 16 rows. At 1 and 2 nothing changes.
+    fn default() -> Self {
+        Self { each_row: true, sliced: true, packed: true }
+    }
 }
 
 impl Options {

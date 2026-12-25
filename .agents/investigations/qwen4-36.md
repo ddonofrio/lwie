@@ -119,4 +119,4 @@ With 8,866 slots `HostStep` took 9.37 and 7.36 ms at 1 row and 14.03 and 14.71 a
 
 ## Next step
 
-[Issue #130](https://github.com/ddonofrio/lwie/issues/130) works on what a further row costs in the route and in the sum. [Issue #87](https://github.com/ddonofrio/lwie/issues/87) times the step inside a whole pass, and [issue #116](https://github.com/ddonofrio/lwie/issues/116) looks at the waits that remain.
+[QWEN4-56](qwen4-56.md) shortens what a further row costs in the route and in the sum. [Issue #87](https://github.com/ddonofrio/lwie/issues/87) times the step inside a whole pass, and [issue #116](https://github.com/ddonofrio/lwie/issues/116) looks at the waits that remain.

@@ -16,8 +16,8 @@ use std::io;
 use std::path::Path;
 
 const ROW: usize = WIDTH as usize;
+const NOT_SHARED: &str = "spin, no rows shared";
 /// The step whose passes read one buffer.
-const EACH_ROW: &str = "spin, each row added alone";
 const ONE_BUFFER: usize = 3;
 /// Commands before the timed ones of a visit, and those.
 const VISIT: (usize, usize) = (1, 3);
@@ -252,7 +252,7 @@ fn resident(setup: &Setup<'_>, bench: &Bench<'_>, session: &Session, all_rows: &
         Options { chaining: Chaining::Never, ..options(Mechanism::Spin) },
         Options { chaining: Chaining::Always, ..options(Mechanism::Spin) },
         Options { scratches: 1, ..options(Mechanism::Spin) },
-        shared(true, false, false), shared(false, true, false), shared(false, false, true), shared(true, true, false), shared(true, true, true),
+        shared(false, false, false), shared(true, false, false), shared(false, true, false), shared(false, false, true), shared(true, true, false),
     ];
     let arms = [
         ("spin", 0, Way::Whole), ("the passes alone", 0, Way::PassesAlone), ("spin, choice and sum apart", 1, Way::Whole),
@@ -260,14 +260,13 @@ fn resident(setup: &Setup<'_>, bench: &Bench<'_>, session: &Session, all_rows: &
         ("the passes alone over one buffer", ONE_BUFFER, Way::PassesAlone), ("the passes alone again", 0, Way::PassesAlone),
         ("spin, two passes", 4, Way::Whole), ("the two passes alone", 4, Way::PassesAlone), ("spin, always chained", 5, Way::Whole),
         ("spin, one scratch", 6, Way::Whole),
-        (EACH_ROW, 7, Way::Whole), ("spin, lanes added for four rows at once", 8, Way::Whole),
-        ("spin, router in slices of four rows", 9, Way::Whole), ("spin, each row and four at once", 10, Way::Whole),
-        ("spin, all three", 11, Way::Whole),
+        (NOT_SHARED, 7, Way::Whole), ("spin, only each row added alone", 8, Way::Whole), ("spin, only lanes added for four rows at once", 9, Way::Whole),
+        ("spin, only the router in slices of four rows", 10, Way::Whole), ("spin, no slices", 11, Way::Whole),
         ("with the mix", 0, Way::Mixed(Norm::Once, Output::Streams)),
-        ("with the mix, each row added alone", 7, Way::Mixed(Norm::Once, Output::Streams)),
+        ("with the mix, no rows shared", 7, Way::Mixed(Norm::Once, Output::Streams)),
         ("with the mix, normed before", 0, Way::Mixed(Norm::Before, Output::Streams)),
         ("with the mix, normed before with a plain row", 0, Way::Mixed(Norm::Before, Output::Row)),
-        ("with the mix, normed before with plain rows written alone", 7, Way::Mixed(Norm::Before, Output::Row)),
+        ("with the mix, normed before with a plain row, no rows shared", 7, Way::Mixed(Norm::Before, Output::Row)),
         ("with the mix, scales before with a plain row", 0, Way::Mixed(Norm::Given, Output::Row)),
         ("with the mix again", 0, Way::Mixed(Norm::Once, Output::Streams)),
     ];
@@ -349,14 +348,14 @@ fn missing(setup: &Setup<'_>, bench: &Bench<'_>, sessions: &[Session], slots: us
         ("host step", Mechanism::HostStep, Conversion::First, Chaining::Resident),
         ("spin, always chained", Mechanism::Spin, Conversion::First, Chaining::Always),
         ("spin, always chained, converts later", Mechanism::Spin, Conversion::Later, Chaining::Always),
-        (EACH_ROW, Mechanism::Spin, Conversion::First, Chaining::Resident),
+        (NOT_SHARED, Mechanism::Spin, Conversion::First, Chaining::Resident),
     ];
     let chosen = if misses.arms.is_empty() { (0..arms.len()).collect() } else { misses.arms.clone() };
     for &rows in &misses.rows {
         let replay = Replay::new(sessions, last, rows, 2048);
         for turn in chosen.iter().chain(chosen.iter().rev()) {
             let (name, mechanism, conversion, chaining) = *arms.get(*turn).ok_or("There is no such arm")?;
-            let sharing = Sharing { each_row: name == EACH_ROW, ..Sharing::default() };
+            let sharing = if name == NOT_SHARED { Sharing::NONE } else { Sharing::default() };
             let options = Options { mechanism: Some(mechanism), conversion, chaining, sharing, ..Options::default() };
             let mut step = ExpertStep::new(setup.device, &options)?;
             let mut store = setup.store(slots)?;

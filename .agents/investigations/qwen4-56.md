@@ -1,6 +1,6 @@
 # QWEN4-56 · Do the route and the sum of the expert step cost less when threadgroups share the rows?
 
-**Status.** Open · **Stage.** Prototype · **Scope.** Expert step of Qwen4-35B-A3B UD-IQ4_XS on Apple M5 Pro with 24 GiB, 40 blocks as a chain without the rest of the model · **Opened.** 2026-12-24
+**Status.** Confirmed · **Stage.** Product · **Scope.** Expert step of Qwen4-35B-A3B UD-IQ4_XS on Apple M5 Pro with 24 GiB, 40 blocks as a chain without the rest of the model · **Opened.** 2026-12-24
 
 ## Reason
 
@@ -23,26 +23,60 @@
 
 ## Arms
 
-`Sharing` in the options of the step chooses them. Every arm is off by default until the runs.
+`Sharing` in the options of the step chooses them. The first three are on by default since the runs, and `Sharing::NONE` takes them off.
 
 - **Each row alone.** The last threadgroup of down used to add every row into its streams. Now a threadgroup counts the experts of a row that have ended, and the one that brings the last adds the row. Rows end at different times, so the sums overlap with products that still run.
 - **Four rows in one reduction.** The router product adds the 32 lanes of each output for four rows at once.
 - **Slices.** The router product gets threadgroups of its own for each four rows, from five rows on.
-
-- **Plain row.** `Operands::output` lets a block write the output of a row as it is, and the dispatch that norms the streams for the next mix adds it, as Splash does. A chain can hold both forms. The thread of the mixes measured that cut on the dense part of the chain, with the shared expert in place of the step: Splash's cut wins at one row and from five on, and at 2 to 4 rows the products of the mix add ([QWEN4-32](qwen4-32.md)). The sum of the step costs more than that of the shared expert, so arms 16 to 22 time each norm with the whole next mix after the step.
+- **Plain row.** `Operands::output` lets a block write the output of a row as it is, and the dispatch that norms the streams for the next mix adds it, as Splash does. A chain can hold both forms. The thread of the mixes measured that cut on the dense part of the chain, with the shared expert in place of the step: Splash's cut wins at one row and from five on, and at 2 to 4 rows the products of the mix add ([QWEN4-32](qwen4-32.md)). The sum of the step costs more than that of the shared expert, so the runs time each norm with the whole next mix after the step.
 
 The choice of the experts is left out. QWEN4-36 already shares it among the SIMD groups of a threadgroup.
 
+## Results
+
+Mac mini, 2026-12-24, one run of each program at 1987956 with the mixes of pull request 145 and these forms, recordings and routes of QWEN4-36. Swap stayed at 693 MB.
+
+**Every expert in memory.** The step alone, in milliseconds of 40 blocks. The arms give the median of the paired difference against the former form.
+
+| Rows | Experts in a block | Former form | Repeated | Each row alone | Four in one reduction | Slices | Each row and four in one | All three |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 8.0 | 3.490 | -0.000 | +0.031 | +0.012 | +0.009 | +0.035 | +0.019 |
+| 2 | 13.7 | 5.169 | -0.005 | -0.023 | -0.006 | +0.003 | -0.027 | -0.007 |
+| 4 | 21.1 | 7.307 | +0.012 | -0.095 | -0.004 | -0.020 | -0.093 | -0.089 |
+| 8 | 32.9 | 10.805 | -0.007 | -0.308 | -0.001 | -0.361 | -0.239 | -0.559 |
+| 16 | 48.6 | 16.957 | -0.050 | -0.663 | +0.023 | -0.960 | -0.700 | -1.682 |
+
+- **All three together win from 4 rows on**, and in every round. At 4 rows the gain is that of the rows added alone. At 8 and 16 the slices bring the larger part.
+- **At 1 and 2 rows no arm is ahead.** Passes of one and two rows keep the former sum, and the other two forms do not touch their kernels.
+- **One reduction for four rows gains nothing alone.** Slices without it were not timed, so its share in the last column is not known.
+
+**Experts missing**, 8,866 slots, means of the two visits: each row alone takes 9.59 and 9.59 ms at 4 rows against 9.62 and 9.65, and 14.97 and 15.01 at 8 against 15.34 and 15.33. All three together were not timed there.
+
+**With the next mix after each block**, paired against the mix whose products add the norm:
+
+| Rows | That form | Repeated | Each row alone | Normed before | Normed before, plain row | The same, each row alone | Scales before, plain row |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 4.496 | -0.004 | +0.020 | -0.014 | -0.022 | +0.001 | +0.036 |
+| 2 | 6.235 | -0.015 | -0.022 | +0.086 | -0.027 | +0.021 | +0.046 |
+| 4 | 8.626 | -0.009 | -0.109 | +0.052 | -0.095 | -0.106 | -0.094 |
+| 8 | 12.265 | -0.050 | -0.294 | +0.003 | -0.360 | -0.328 | -0.289 |
+| 16 | 18.559 | -0.026 | -0.775 | +0.020 | -0.522 | -0.861 | -0.587 |
+
+- **A plain row gains because it shortens the sum of the step.** Once each row is added alone, it brings nothing clear up to 8 rows and about 0.09 ms at 16. So the step adds into the streams by default.
+
+**Against the predictions.** Each row alone gains the 0.3 ms at 8 rows that was its lower end. One reduction for four rows misses its 0.1 to 0.3. Slices were expected to lose for reading the router again, and win from 8 rows on.
+
 ## Evidence
 
-- Code: [the kernels](../../modules/apple-m5-pro/qwen4/compute/src/expert_step.metal), [the options](../../modules/apple-m5-pro/qwen4/compute/src/expert_step/device.rs), [the timing program](../../modules/apple-m5-pro/qwen4/compute/examples/expert_step_time/run.rs), arms 0, 4 and 11 to 15, and 16 to 22 with the next mix
-- [The device test](../../modules/apple-m5-pro/qwen4/compute/tests/expert_step.rs) compares the bits of every form. It has not run on a device.
+- Code: [the kernels](../../modules/apple-m5-pro/qwen4/compute/src/expert_step.metal), [the options](../../modules/apple-m5-pro/qwen4/compute/src/expert_step/device.rs), [the timing program](../../modules/apple-m5-pro/qwen4/compute/examples/expert_step_time/run.rs), by default against `Sharing::NONE` and against each form alone, and with the next mix
+- [The device test](../../modules/apple-m5-pro/qwen4/compute/tests/expert_step.rs) compares the bits of the default with those of `Sharing::NONE`. With every form it passed on the Mac mini, where the check of the real model passed too on 29 rows. The sum by number of rows came after that run and has run in the emulation of the device only.
 - The kernels ran as C++ on a CPU, one block at 1 to 16 rows, with and without misses, threadgroups in three orders at 8 rows and in one at the others. The streams have the bits of the present form in every case that ran both. That run says nothing about time.
 
 ## History
 
 - 2026-12-24 · Opened with the kernels, before any run on a device.
+- 2026-12-24 · Timed. The three forms are the default, each at the rows where it can gain.
 
 ## Next step
 
-The timing on the Mac mini.
+The choice of the experts runs in the threadgroup that ends last, and [issue #116](https://github.com/ddonofrio/lwie/issues/116) found the wait behind the route to be the dearest at 4 rows. A form that reads and writes memory in fewer turns is written and waits for its timing.
