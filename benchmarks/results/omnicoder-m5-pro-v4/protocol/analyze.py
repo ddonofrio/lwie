@@ -1,0 +1,247 @@
+"""Turn the measured ledgers into the summary, the tables and the figures."""
+
+import csv
+
+from study import CANDIDATE, ROUNDS, SERVED, STOCK, STUDIES, VISITS, groups
+from tools.aggregate import source_key, summarize
+from tools.metrics import require
+from tools.plot import AXES, axis, point, render
+from tools.validate import HOME, digest, read, validate, write
+
+FIGURE_STUDY = {"sweep": "individual", "mtp": "individual",
+                "parallel": "pair", "scaling": "scale"}
+# 9 plots energy, which this study does not measure. 11 compares versions of LWIE.
+LEFT_OUT = (9, 11)
+METRICS = ("prefill_ns", "prefill_tps", "ttft_ns", "first_interval_ns", "generation_ns", "generation_tps",
+           "total_ns", "requests_hour", "speedup", "generation_peak_bytes", "gpu_allocated_bytes",
+           "tokens_per_gib", "metal_gib", "accepted_per_verification", "occupied_at_first")
+DRAFTS = ("verification_steps", "draft_tokens_proposed", "draft_tokens_accepted",
+          "draft_tokens_rejected", "fallback_tokens", "bonus_tokens")
+REPEATED = ("total_ns", "prefill_tps", "generation_tps")
+DEFAULT = (
+    ("prefill", "Prefill", "prefill_tps"),
+    ("generation", "Generation", "generation_tps"),
+    ("request", "Completed requests per hour", "requests_hour"),
+    ("memory", "Metal memory", "metal_gib"),
+)
+UNITS = {"metal_gib": ["Metal allocation / 2^30", "Metal allocation (GiB)"]}
+
+
+# Measured rounds ------------------------------------------------------------
+
+def usable(row):
+    return row["status"] in ("completed", "mismatch") and not row["excluded"]
+
+
+def complete_rounds(members, case_id, indexed):
+    """The first rounds in which every arm finished both visits on a quiet host."""
+    found = []
+    for i in sorted({key[3] for key in indexed if key[1] == case_id}):
+        rows = [indexed.get((owner, case_id, arm, i, v)) for owner, arm in members for v in VISITS]
+        if all(row is not None and usable(row) for row in rows):
+            found.append(i)
+    return found[:ROUNDS]
+
+
+def measured(bundles, records):
+    indexed = {(k, r["case_id"], r["engine"], r["iteration"], r["visit"]): r
+               for k, rows in records.items() for r in rows}
+    out = []
+    for study, case_id, members in groups():
+        rounds = complete_rounds(members, case_id, indexed)
+        for visit in VISITS:
+            for owner, arm in members:
+                own = [indexed[owner, case_id, arm, i, visit] for i in rounds]
+                wrong = [r for r in own if r["status"] == "mismatch"]
+                row = dict(study=study, owner=owner, case_id=case_id, arm=arm, visit=visit,
+                           rounds=rounds, experiment_id=STUDIES[owner], manifest_sha256=bundles[owner].sha,
+                           runs=[source_key(r) for r in own], stats={}, drafts=None, issues=[],
+                           diagnostic=[dict(source_key(r), first_mismatch=r["validation"]["first_mismatch"])
+                                       for r in wrong])
+                if len(rounds) < ROUNDS:
+                    row["issues"].append(f"{len(rounds)} of {ROUNDS} rounds completed")
+                if wrong:
+                    row["issues"].append("Output differs from the stock reference")
+                elif own:
+                    stats, _ = summarize(own, [], [], bundles[owner].p["noise_budget_ns"])
+                    row["stats"] = {k: stats[k] for k in METRICS if k in stats}
+                    if arm.endswith("-mtp"):
+                        row["drafts"] = {f: sum(q["mtp"][f] for r in own for q in r["requests"]) for f in DRAFTS}
+                out.append(row)
+    return out
+
+
+# Summary --------------------------------------------------------------------
+
+def middle(row, metric):
+    stat = (row or {}).get("stats", {}).get(metric)
+    return stat and stat.get("estimate", stat["median"])
+
+
+def finish(rows):
+    """Add the metrics that rest on the stock request time or on Metal memory."""
+    found = {(r["study"], r["case_id"], r["arm"], r["visit"]): r for r in rows}
+    for r in rows:
+        stats = r["stats"]
+        memory = stats.get("gpu_allocated_bytes")
+        if memory and memory["median"]:
+            stats["metal_gib"] = {k: v / 2**30 if k in ("median", "minimum", "maximum") else v
+                                  for k, v in memory.items()}
+        stock = middle(found.get((r["study"], r["case_id"], STOCK, r["visit"])), "total_ns")
+        if stock and "total_ns" in stats:
+            t = stats["total_ns"]
+            stats["speedup"] = dict(n=t["n"], median=stock / t["median"], minimum=stock / t["maximum"],
+                                    maximum=stock / t["minimum"], ci95=None)
+
+
+def repeatability(rows):
+    """How far the two rounds of each point lie apart, as a fraction of the smaller one."""
+    out = []
+    for r in rows:
+        for metric in REPEATED:
+            stat = r["stats"].get(metric)
+            if stat and stat["n"] > 1:
+                out.append(dict(study=r["study"], case_id=r["case_id"], arm=r["arm"], visit=r["visit"], metric=metric,
+                                spread=stat["maximum"] / stat["minimum"] - 1))
+    return out
+
+
+def summarize_all(bundles):
+    records = {k: validate(b) for k, b in bundles.items()}
+    rows = measured(bundles, records)
+    finish(rows)
+    engines = dict(bundles["individual"].m["engines"], **bundles["served"].m["engines"])
+    return dict(
+        schema_version=1, rounds=ROUNDS, synthetic=any(b.m["synthetic"] for b in bundles.values()),
+        dates=sorted({r["started_at"][:10] for rs in records.values() for r in rs}),
+        repeatability=repeatability(rows),
+        studies={k: dict(experiment_id=b.m["experiment_id"], manifest_sha256=b.sha,
+                         ledger_sha256=digest(b.root / "runs.jsonl"), visits=len(records[k]),
+                         excluded=sum(r["excluded"] for r in records[k]),
+                         statuses={s: sum(r["status"] == s for r in records[k])
+                                   for s in sorted({r["status"] for r in records[k]})})
+                 for k, b in bundles.items()},
+        versions={arm: engines[arm]["version"] for arm in (STOCK, CANDIDATE)},
+        revisions={arm: engines[arm]["commit"] for arm in (STOCK, CANDIDATE)},
+        results=rows)
+
+
+class Index:
+    """Values by study, case, arm and visit."""
+
+    def __init__(self, summary):
+        self.summary = summary
+        self.rows = {(r["study"], r["case_id"], r["arm"], r["visit"]): r for r in summary["results"]}
+
+    def row(self, study, case_id, arm, visit="first"):
+        return self.rows.get((study, case_id, arm, visit))
+
+    def value(self, study, case_id, arm, metric, visit="first"):
+        return middle(self.row(study, case_id, arm, visit), metric)
+
+    def change(self, study, case_id, new, old, metric, visit="first"):
+        a, b = (self.value(study, case_id, arm, metric, visit) for arm in (new, old))
+        return a / b - 1 if a and b else None
+
+
+def label(summary, arm):
+    base = arm.removesuffix("-mtp")
+    if base == STOCK:
+        return "llama.cpp" + (" · MTP" if arm != base else "")
+    return f"LWIE {summary['versions'][CANDIDATE]}" + (" · default load" if base == SERVED else " · MTP" if arm != base else "")
+
+
+# Figures --------------------------------------------------------------------
+
+def panels(definition):
+    """Every panel of the first study in its order and split, then the ordinary load."""
+    out = []
+    for spec in definition["figures"]:
+        if spec["number"] in LEFT_OUT:
+            continue
+        if spec["subset"] == "mtp":
+            out.append(dict(spec, mode=None, arms=(STOCK + "-mtp", CANDIDATE + "-mtp")))
+            continue
+        for name, suffix in (("off", ""), ("on", "-mtp")):
+            out.append(dict(spec, title=f"{spec['title']} · MTP {name}", output=f"{spec['output']}-mtp-{name}",
+                            mode=name, arms=(STOCK + suffix, CANDIDATE + suffix)))
+    for key, title, metric in DEFAULT:
+        out.append(dict(number=None, title=f"{title}, ordinary LWIE load", subset="sweep", metrics=[metric],
+                        axis="Input tokens (K)", output=f"default-{key}", mode=None, arms=(STOCK, STOCK + "-mtp", SERVED)))
+    return out
+
+
+def panel_records(bundles, index, spec, visit):
+    study = FIGURE_STUDY[spec["subset"]]
+    records, gaps = [], []
+    for (owner, case_id, arm, seen), r in index.rows.items():
+        if owner != study or seen != visit or arm not in spec["arms"]:
+            continue
+        b = bundles[r["owner"]]
+        case = b.cases[case_id]
+        if spec["subset"] not in case["subsets"] or (spec["subset"] != "mtp" and case["content_class"] != "code"):
+            continue
+        x = axis(case, spec["subset"])
+        for metric in spec["metrics"]:
+            stat = r["stats"].get(metric)
+            if r["issues"]:
+                gaps.append(dict(case=case_id, arm=arm, x=x, metric=metric, reason=" | ".join(r["issues"])))
+            if stat is None:
+                continue
+            borrowed = "generation_tps" if metric in UNITS else metric
+            q = point(b, dict(r, engine=arm, controls=[], stats=dict(r["stats"], **{borrowed: stat})), x, borrowed)
+            q.update(metric=metric, arm=arm, label=label(index.summary, arm), experiment=r["experiment_id"],
+                     manifest_sha256=r["manifest_sha256"], low=None, high=None,
+                     color="#006a96" if arm.removesuffix("-mtp") == STOCK else "#b74b09",
+                     unit=UNITS[metric][1] if metric in UNITS else q["unit"])
+            if stat["n"] > 1 and metric != "accepted_per_verification":
+                q.update(low=stat["minimum"], high=stat["maximum"])
+            records.append(q)
+    return records, gaps
+
+
+def sample_note(summary, records):
+    counts = " or ".join(map(str, sorted({r["n"] for r in records})))
+    return f"n = {counts}, " + " to ".join(dict.fromkeys(summary["dates"][:1] + summary["dates"][-1:]))
+
+
+def figures(bundles, summary, out):
+    definition = read(HOME / "schemas/figures-v1.json")
+    index = Index(summary)
+    units = dict(definition["definitions"], **UNITS)
+    order = [STOCK, STOCK + "-mtp", CANDIDATE, CANDIDATE + "-mtp", SERVED]
+    for visit in VISITS:
+        for spec in panels(definition):
+            records, gaps = panel_records(bundles, index, spec, visit)
+            require(records, f"Points for {spec['output']}")
+            note = sample_note(summary, records)
+            seen = {r["x"] for r in records}
+            labels = [x for x in AXES[spec["subset"]] if spec["subset"] != "mtp" or x in seen]
+            render(dict(spec, axis=f"{spec['axis']}\n{note}"), units, order, out / visit, records, gaps, labels,
+                   summary["synthetic"], "standard")
+            write(out / visit / (spec["output"] + ".missing.json"),
+                  dict(status="incomplete" if gaps else "observed", gaps=gaps, synthetic=summary["synthetic"],
+                       samples=note, whiskers="Smallest and largest observation"))
+
+
+def cells(summary, path):
+    """Every arm and visit in one flat table."""
+    parts = ("median", "minimum", "maximum")
+    with path.open("w", newline="", encoding="utf-8") as f:
+        writer = csv.writer(f, lineterminator="\n")
+        writer.writerow(["study", "case_id", "arm", "visit", "samples",
+                         *(f"{m}_{s}" for m in METRICS for s in parts), "issues", "experiment", "runs"])
+        for r in summary["results"]:
+            stats = [r["stats"].get(m, {}).get(s) for m in METRICS for s in parts]
+            writer.writerow([r["study"], r["case_id"], r["arm"], r["visit"], len(r["runs"]),
+                             *("" if v is None else v for v in stats), " | ".join(r["issues"]),
+                             r["experiment_id"], " ".join(x["run"] for x in r["runs"])])
+
+
+def generate(bundles, out):
+    out.mkdir(parents=True)
+    summary = summarize_all(bundles)
+    write(out / "summary.json", summary)
+    cells(summary, out / "cells.csv")
+    figures(bundles, summary, out / "figures")
+    return summary

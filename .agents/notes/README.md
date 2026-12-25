@@ -147,3 +147,4 @@ Add the note and its index entry with the change. Preserve previous decisions an
 - [Read the recurrent state of a Qwen4 prompt in BF16](2026-12-25-qwen4-prompt-state.md)
 - [Time Qwen4 prompts beside Splash](2026-12-25-qwen4-prompt-beside-splash.md)
 - [Read Qwen4 prompts of up to 511 tokens with their own sizes](2026-12-25-qwen4-short-prompts.md)
+- [Prepare Qwen3.5 beside llama.cpp again](2026-12-25-third-benchmark-study.md)

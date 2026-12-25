@@ -1,0 +1,9 @@
+# Prepare Qwen3.5 beside llama.cpp again
+
+The GPU clock of the test Mac falls under sustained work, so the earlier Qwen3.5 speed figures depended on what ran before. The maintainer asked for the whole set again, with the current version and llama.cpp only ([#210](https://github.com/ddonofrio/lwie/issues/210)).
+
+The [new study](../../benchmarks/results/omnicoder-m5-pro-v4/README.md) kept the inputs and points of the first one. Both engines run in every case of both rounds, with the starting arm rotated and the second round reversed. A [measuring rule](../../benchmarks/results/omnicoder-m5-pro-v4/protocol/conditions.py) prepares, records and judges each process, and a refused process repeats its case. The run can stop between processes and continue. The report gained a side by side table and the distance between rounds, and lost every comparison with values of another day.
+
+The study tests passed on Linux, and the rehearsal produced the report, the figures and the README section from synthetic values. Nothing ran on the Mac.
+
+Open work: install the measuring rule once it is proven, then measure, publish and update the README. [STOCK-03](../investigations/stock-03.md) follows it.

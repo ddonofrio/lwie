@@ -1,0 +1,270 @@
+"""Check the schedule, the resumable execution and the reported values without a device."""
+
+import contextlib
+import importlib.util
+import io
+import re
+import subprocess
+import tarfile
+import tempfile
+import unittest
+from collections import Counter
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
+
+import run
+from analyze import Index, summarize_all
+from publish import acceptance, replace_section
+from rehearse import FASTER, build
+from study import (CANDIDATE, ROUNDS, SERVED, SPARES, STOCK, STUDIES, Study, groups, process_count, round_events)
+from tools.metrics import require
+
+SHORT = "code-10000-1024-x1"
+ROOT = Path(__file__).resolve().parents[4]
+
+
+class Schedule(unittest.TestCase):
+    def test_both_engines_run_at_every_point(self):
+        seen = {(o, e["case_id"], e["engine"]) for o, e in round_events(1) if o != "served"}
+        for o, case, arm in seen:
+            other = arm.replace(CANDIDATE, STOCK) if arm.startswith(CANDIDATE) else arm.replace(STOCK, CANDIDATE)
+            self.assertIn((o, case, other), seen)
+        self.assertEqual(process_count(), 83)
+        self.assertEqual({e["engine"] for _, e in round_events(1)},
+                         {STOCK, CANDIDATE, STOCK + "-mtp", CANDIDATE + "-mtp", SERVED})
+
+    def test_second_round_reverses_the_first(self):
+        orders = []
+        for i in (1, 2):
+            found = {}
+            for owner, e in round_events(i):
+                key = "individual" if owner == "served" else owner, e["case_id"]
+                found.setdefault(key, []).append(e["engine"])
+            orders.append(found)
+        self.assertEqual(orders[0], {k: v[::-1] for k, v in orders[1].items()})
+
+    def test_engines_start_a_case_equally_often(self):
+        first = Counter(e["engine"].startswith(STOCK) for i in (1, 2) for _, e in round_events(i) if e["order"] == 1)
+        self.assertLessEqual(abs(first[True] - first[False]), 6)
+
+    def test_trials_are_unique(self):
+        ids = Counter((o, e["trial_id"]) for i in range(1, ROUNDS + SPARES + 1) for o, e in round_events(i))
+        self.assertEqual(set(ids.values()), {1})
+
+
+class Rule:
+    """A measuring rule for the tests. `broken` names the processes that break it."""
+
+    def __init__(self, broken=()):
+        self.broken, self.label = set(broken), None
+
+    def describe(self):
+        return dict(rule="test")
+
+    def before(self, label):
+        self.label = label
+        return dict(label=label)
+
+    @contextlib.contextmanager
+    def during(self, folder):
+        (folder / "samples.jsonl").write_text("{}\n")
+        yield
+
+    def verdict(self, folder):
+        return "Clock below the limit" if self.label in self.broken else None
+
+
+class Host:
+    """Stand in for the ledgers and the launcher. `fate` names the outcome of each process."""
+
+    def __init__(self, fate=lambda owner, ev: "completed"):
+        self.fate, self.rows, self.launched = fate, {k: [] for k in STUDIES}, []
+
+    def ledger(self, bundle):
+        host = self
+
+        class Fake:
+            started = {(r["trial_id"], r["visit"]): r for r in host.rows[bundle.key]}
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_):
+                pass
+
+            def recover(self):
+                pass
+
+            def decide(self, run_id, rule, reason):
+                for row in host.rows[bundle.key]:
+                    if row["run_id"] == run_id:
+                        row.update(excluded=True, exclusion_reason=rule)
+        return Fake()
+
+    def launch(self, bundle, ledger, ev, refs, base):
+        outcome = self.fate(bundle.key, ev)
+        require(outcome != "stop", "Operator stop")
+        self.launched.append((bundle.key, ev["case_id"], ev["engine"], ev["iteration"]))
+        self.excluded = outcome == "noisy"
+        pair = [dict(ev, run_id=f"{ev['trial_id']}-{v}", visit=v, excluded=False, exclusion_reason=None, error=None,
+                     status="completed" if outcome == "noisy" else outcome) for v in ("first", "reset")]
+        self.rows[bundle.key] += [dict(r, excluded=self.excluded) for r in pair]
+        return pair
+
+    def execute(self, rule=None, root=None, stop=False):
+        with contextlib.ExitStack() as stack, contextlib.redirect_stdout(io.StringIO()):
+            root = root or Path(stack.enter_context(tempfile.TemporaryDirectory()))
+            (root / "experiments").mkdir(exist_ok=True)
+            if stop:
+                (root / "stop").write_text("")
+            bundles = {}
+            for k in STUDIES:
+                (root / k).mkdir(exist_ok=True)
+                (root / k / "runs.jsonl").write_text("")
+                for name in ("host.json", "after.json"):
+                    (root / k / name).write_text("{}")
+                bundles[k] = SimpleNamespace(key=k, sha=k, root=root / k, p=dict(exclusion_rules=dict(noise="Noise", conditions="Rule")),
+                                             m=dict(experiment_id=k), cases={c: dict(concurrency=1) for _, c, _ in groups()},
+                                             directory=lambda row, k=k: root / k)
+            for name, fake in (("prepare", lambda work: bundles), ("Ledger", self.ledger),
+                               ("validate", lambda b: list(self.rows[b.key])), ("pins", lambda b: {}),
+                               ("room", lambda *a: None), ("launch", self.launch),
+                               ("exclusion", lambda a, b: "noise" if self.excluded else None)):
+                stack.enter_context(patch.object(run, name, fake))
+            run.execute(root, rule or Rule())
+            return (root / "complete.json").exists()
+
+
+class Execution(unittest.TestCase):
+    def test_quiet_run_needs_two_rounds(self):
+        host = Host()
+        self.assertTrue(host.execute())
+        self.assertEqual(len(host.launched), ROUNDS * process_count())
+
+    def test_no_process_starts_without_a_rule(self):
+        with self.assertRaisesRegex(ValueError, "Install the measuring rule"):
+            run.execute(Path("/nonexistent"))
+
+    def test_noisy_process_repeats_its_whole_case_once(self):
+        host = Host(lambda o, e: "noisy" if (o, e["case_id"], e["engine"], e["iteration"]) == ("served", SHORT, SERVED, 1)
+                    else "completed")
+        host.execute()
+        extra = host.launched[ROUNDS * process_count():]
+        self.assertEqual({(c, i) for _, c, _, i in extra}, {(SHORT, 3)})
+        self.assertEqual({a for _, _, a, _ in extra}, {STOCK, STOCK + "-mtp", CANDIDATE, CANDIDATE + "-mtp", SERVED})
+
+    def test_process_that_breaks_the_rule_repeats_its_case(self):
+        host = Host()
+        host.execute(Rule([f"individual {SHORT} {STOCK} 1"]))
+        self.assertEqual({(c, i) for _, c, _, i in host.launched[ROUNDS * process_count():]}, {(SHORT, 3)})
+
+    def test_divergent_output_completes_its_round(self):
+        host = Host(lambda o, e: "mismatch" if e["case_id"] == SHORT else "completed")
+        host.execute()
+        self.assertEqual(len(host.launched), ROUNDS * process_count())
+
+    def test_resume_skips_finished_processes(self):
+        host = Host(lambda o, e: "stop" if len(host.launched) == 20 else "completed")
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaisesRegex(ValueError, "Operator stop"):
+                host.execute(root=Path(tmp))
+            host.fate = lambda o, e: "completed"
+            self.assertTrue(host.execute(root=Path(tmp)))
+        self.assertEqual(len(host.launched), len(set(host.launched)))
+        self.assertEqual(len(host.launched), ROUNDS * process_count())
+
+    def test_process_without_its_check_is_excluded_on_resume(self):
+        host = Host(lambda o, e: "stop" if len(host.launched) == 20 else "completed")
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaisesRegex(ValueError, "Operator stop"):
+                host.execute(root=Path(tmp))
+            owner, case, arm, _ = host.launched[-1]
+            trial = next(r["trial_id"] for r in host.rows[owner] if (r["case_id"], r["engine"]) == (case, arm))
+            (Path(tmp) / "conditions" / owner / trial / "judged.json").unlink()
+            host.fate = lambda o, e: "completed"
+            host.execute(root=Path(tmp))
+        self.assertEqual({(c, i) for _, c, _, i in host.launched[ROUNDS * process_count():]}, {(case, 3)})
+
+    def test_stop_file_ends_between_processes(self):
+        host = Host()
+        self.assertFalse(host.execute(stop=True))
+        self.assertEqual(host.launched, [])
+
+    def test_three_failures_in_a_row_stop_the_run(self):
+        host = Host(lambda o, e: "failed")
+        with self.assertRaisesRegex(ValueError, "Three processes"):
+            host.execute()
+        self.assertEqual(len(host.launched), 3)
+
+
+class Values(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.folder = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(cls.folder.cleanup)
+        cls.bundles = build(Path(cls.folder.name))
+        cls.summary = summarize_all(cls.bundles)
+
+    def test_known_speedup_is_recovered(self):
+        """The rehearsal scales LWIE's first study by a known factor and leaves stock alone."""
+        index = Index(self.summary)
+        source = run.read(ROOT / "benchmarks/results/omnicoder-m5-pro-v2/data/results/summary.json")["results"]
+        for arm, factor in ((STOCK, 1), (CANDIDATE, FASTER)):
+            old = next(r for r in source if (r["case_id"], r["engine"], r["visit"]) == (SHORT, arm, "first"))["stats"]["total_ns"]
+            self.assertAlmostEqual(index.value("individual", SHORT, arm, "total_ns") / old["median"], factor, delta=0.02)
+
+    def test_repeatability_is_the_distance_between_rounds(self):
+        for row in self.summary["repeatability"]:
+            self.assertAlmostEqual(row["spread"], 0.004, delta=0.0005)
+
+    def test_divergent_output_leaves_the_values(self):
+        rows = [r for r in self.summary["results"] if r["diagnostic"]]
+        self.assertTrue(rows)
+        self.assertTrue(all(not r["stats"] for r in rows))
+
+    def test_draft_counts_stand_under_their_names(self):
+        lines = acceptance(self.summary)
+        for line in lines[2:-1]:
+            verified, proposed, accepted, rejected = (int(c.replace(",", "")) for c in re.split(r" *\| *", line)[5:9])
+            self.assertEqual(proposed, accepted + rejected)
+            self.assertLessEqual(proposed, 4 * verified)
+
+    def test_frozen_manifests_follow_the_schedule(self):
+        for key, bundle in self.bundles.items():
+            self.assertEqual(Study(bundle.root).key, key)
+
+
+class ParallelDriver(unittest.TestCase):
+    """The installer fits the sources of the checked-out version, the one that a merge would measure."""
+
+    @unittest.skipUnless((ROOT / "modules/apple-m5-pro/qwen3.5/compute/src/native_prefix.rs").is_file(),
+                         "The installer targets versions with prefix reuse")
+    def test_installs_into_this_version(self):
+        path = ROOT / "benchmarks/results/omnicoder-m5-pro-v3/parallel/install.py"
+        spec = importlib.util.spec_from_file_location("current_install", path)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        with tempfile.TemporaryDirectory() as tmp, contextlib.redirect_stdout(io.StringIO()):
+            tree = Path(tmp) / ("0" * 40)
+            tree.mkdir()
+            data = subprocess.check_output(["git", "-C", ROOT, "archive", "HEAD", "modules", "sdk"])
+            with tarfile.open(fileobj=io.BytesIO(data)) as archive:
+                archive.extractall(tree, filter="data")
+            module.install(tree)
+            metal = (tree / "modules/apple-m5-pro/qwen3.5/plugin/src/metal.rs").read_text()
+        self.assertIn("load_sequences(reader, len, s.context, s.sequences)", metal)
+        self.assertEqual(metal.count("self.batch(input, max, emit)"), 1)
+
+
+class Readme(unittest.TestCase):
+    def test_only_the_performance_section_changes(self):
+        text = (ROOT / "README.md").read_text(encoding="utf-8")
+        new = replace_section(text, "## Performance\n\nNew.\n")
+        self.assertEqual(new.split("## Performance\n")[0], text.split("## Performance\n")[0])
+        self.assertTrue(new.endswith(text[text.index("\n## Try a local model\n"):]))
+        self.assertIn("\nNew.\n\n## Try a local model\n", new)
+
+
+if __name__ == "__main__":
+    unittest.main()
