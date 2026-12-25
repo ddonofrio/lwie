@@ -1,6 +1,6 @@
 # QWEN4-68 · Can the weights of the next product be read while the small kernels before it run?
 
-**Status.** Open · **Stage.** Hypothesis · **Scope.** Qwen4-35B-A3B UD-IQ4_XS on Apple M5 Pro, passes of one row first · **Opened.** 2026-12-25
+**Status.** Open · **Stage.** Device test · **Scope.** Qwen4-35B-A3B UD-IQ4_XS on Apple M5 Pro, passes of one row first · **Opened.** 2026-12-25
 
 ## Reason
 
@@ -34,8 +34,46 @@ A search of Splash at `4250b866` for such a read, by the names of the caches and
 
 ## Results
 
-None yet.
+The Mac mini, 25 December 04:13 UTC, 57bd1362, 8 rounds, GPU time, swap flat. **The falsifier does not hold: weights that the device has just read come faster, and a product gains when they were read beside the small kernel before it.**
+
+### What stays near the GPU
+
+Rates of a span in a chain of up to 32, GB/s. *Again* reads the span a second time at once, *other* reads another span of its size, and *later* reads the span again after that one.
+
+| MiB | Again | Other | Later |
+| ---: | ---: | ---: | ---: |
+| 0.25 | 129 | 76 | 126 |
+| 0.5 | 255 | 140 | 252 |
+| 1 | 469 | 209 | 456 |
+| 2 | 711 | 244 | 425 |
+| 4 | 539 | 256 | 425 |
+| 8 | 473 | 278 | 437 |
+| 12 | 490 | 285 | 420 |
+| 16 | 489 | 283 | 331 |
+| 24 | 451 | 293 | 296 |
+| 32 | 338 | 298 | 291 |
+| 48 | 306 | 295 | 302 |
+| 64 | 304 | 301 | 290 |
+
+That is how a cache of 24 to 32 MiB behaves, with about 1.7 times the rate of the memory. Below 1 MiB the start of a dispatch rules the time. Which cache it is has not been looked at.
+
+### Products behind a small kernel
+
+30 products of one row in a chain, each behind a kernel of 6 threadgroups that reads nothing. Milliseconds of the chain. The repeated arm differs by 0.01 at most, and the shares are of the product's own weights.
+
+| Matrix | One small kernel | Nothing ahead | 1/4 | 2/4 | 4/4 | Best gain | Other weights, same share |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Q5_K 2,048 to 12,288, 17.3 MB | 8 µs | **2.096** | 2.174 | 2.488 | 3.118 | none | |
+| | 30 µs | 2.730 | 2.566 | **2.488** | 3.112 | -0.24 | +0.06 |
+| | 86 µs | 4.447 | 4.288 | 4.176 | **3.945** | -0.50 | +0.03 |
+| Q8_0 4,096 to 2,048, 8.9 MB | 8 µs | 1.210 | **1.056** | 1.197 | 1.563 | -0.15 | +0.03 |
+| | 30 µs | 1.847 | 1.683 | 1.574 | **1.564** | -0.28 | +0.08 |
+| | 86 µs | 3.566 | 3.407 | 3.298 | **3.220** | -0.35 | +0.02 |
+
+- **It is the weights and not the read.** As many other weights shorten nothing.
+- **Too large a share costs time**, because the product waits for the read too. The best share is about what the memory moves while the small kernel runs.
+- A product beside the small kernel, without the wait, ends earlier than the product alone: 1.852 against 2.050 ms for the first matrix, 0.982 against 1.163 for the second, at 8 µs. Nothing here explains that. It may be the start of a dispatch behind a wait.
 
 ## Next step
 
-Run the program on the Mac mini.
+The read beside the small kernels of a whole pass, at 1, 2, 4 and 8 rows, one link at a time. The small kernels there read weights themselves and take more cores, so these gains do not carry over by themselves.
