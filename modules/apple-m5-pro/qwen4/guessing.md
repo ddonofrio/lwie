@@ -17,7 +17,7 @@ Speed is tokens per millisecond. "The loop" is four children, every candidate of
 | **Which floor, cut and children?** | A fixed floor of 0.25 to 0.30 is the best one, and at most 0.9% better than the loop's own choice. The draft's odds need no cut. Two to six children give the same within 0.8%. One child gives the same when sampling and costs up to 2.7% at temperature 0 |
 | **Any number of rows, or a size before the draft?** | The same within 0.2% |
 | **What is one more point of the first guess worth?** | About 0.6% of speed when sampling and 0.95% at temperature 0. With Splash's line it is 0.9% and more, so the first guess carries less of the gain here |
-| **The model's own block for the first guess?** | 1.5% to 3.3% faster before its cost, for 4 to 5 points more of first guesses kept. It needs a run of the block in under about 0.5 ms a cycle and 594 MB. **No ticket** |
+| **The model's own block for the first guess?** | 3.4% faster when sampling and 4.3% at temperature 0 before its cost, for 5 points more of first guesses kept. It takes 594 MB. With 0.4 ms for its run nothing is left when sampling, and [cheaper forms](../../../benchmarks/results/qwen4-own-block/README.md) lose more than they save ([#144](https://github.com/ddonofrio/lwie/issues/144)) |
 | **Switching between the two drafts?** | −0.4% to +0.3%. **No ticket** |
 | **Leftover guesses, or no draft after poor cycles?** ([#124](https://github.com/ddonofrio/lwie/issues/124)) | Every rule loses or does nothing |
 | **Guesses copied from the text?** ([#122](https://github.com/ddonofrio/lwie/issues/122)) | A file written again with an edit: +44% to +49%. Prose with an edit: +18% to +24%. Nothing on text that does not repeat |

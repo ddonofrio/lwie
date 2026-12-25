@@ -1,6 +1,6 @@
 # QWEN4-64 · Does a cheap form of the model's own block pay as a second opinion?
 
-**Status.** Open · **Stage.** Analysis · **Scope.** Qwen4-35B-A3B UD-IQ4_XS with incoai's DFlash2, recorded replies of 1,024 tokens · **Opened.** 2026-12-24
+**Status.** Open · **Stage.** Step 1 done, step 2 to decide · **Scope.** Qwen4-35B-A3B UD-IQ4_XS with incoai's DFlash2, recorded replies of 1,024 tokens · **Opened.** 2026-12-24
 
 ## Reason
 
@@ -23,12 +23,17 @@
 ## Evidence
 
 - Code: [the forms on the reference](../../modules/apple-m5-pro/qwen4/compute/src/reference/opinion.rs), [the program](../../modules/apple-m5-pro/qwen4/compute/examples/second_opinion.rs) and [the tests](../../modules/apple-m5-pro/qwen4/compute/tests/reference.rs)
-- **Missing.** Every score. The Q4_K encoder is written for this study and is not llama.cpp's, so its loss is an upper bearing.
+- **Results:** [every form](../../benchmarks/results/qwen4-own-block/README.md), counted on the reference and modeled in the replay
+- **No form passes when sampling.** The issue's stand-in for the time of the block is 0.40 ms at three rows and 0.29 at one. With it the whole block ends between 0.2% slower and 0.4% faster when sampling, and 0.8% to 1.5% faster at temperature 0. The next best form, one row a cycle with 128 experts, ends within 0.3% of nothing when sampling.
+- **Predictions.** 1 holds: +5.10 points against +5.1 with the 20 best tokens. 2 holds for four experts (0.2 points lost) and fails for none: 4.2 points lost, not 1 to 2. 3 fails: 64 experts take 59% of the routes when sampling and 46% at temperature 0, and holding only those loses 2.2 points. 4 fails: one row a cycle loses 2.0 points. 5 holds: 0.1 points. 6 holds: 0.03 points.
+- **What the block knows is in its experts and in a row for each token**, the two parts that cost the most.
+- **Missing.** The time of the block beside the draft. If its run hid in the draft's dependent steps at no cost, the whole block would leave 2.0% to 2.6% when sampling and 3.0% to 3.6% at temperature 0. The Q4_K encoder is written for this study and is not llama.cpp's.
 
 ## History
 
 - 2026-12-24 · Opened before the first run.
+- 2026-12-25 · 34 forms scored on the Mac mini. Stop rule 1 is met when sampling.
 
 ## Next step
 
-Run the forms on the Mac's CPU, on a turn of its own, and score them.
+Decide whether step 2 is worth 10 minutes of the Mac: the whole block beside the draft has to add under about 0.2 ms to a cycle. Without it, close as not worth its cost.
