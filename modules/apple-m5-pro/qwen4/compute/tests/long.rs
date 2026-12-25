@@ -72,11 +72,12 @@ fn a_long_text_chooses_its_blocks_and_takes_memory_from_the_experts() {
         // changes the last bits, and a rounding after them makes that larger.
         a_tree_gives_what_its_path_gives(&mut exact, &text, before, 2, LIMIT);
     }
+    // In the matrix units a short attention has more dispatches than one over a choice,
+    // so the count holds for one form of both.
+    a_choice_adds_three_dispatches_and_one_wait(&mut exact, &text);
     drop(exact);
 
     let mut engine = engine(&device, &small, Settings::default());
-    a_choice_adds_three_dispatches_and_one_wait(&mut engine, &text);
-
     let mut session = engine.session().unwrap();
     let expected = read(&mut engine, &mut session, &text);
     drop(session);
