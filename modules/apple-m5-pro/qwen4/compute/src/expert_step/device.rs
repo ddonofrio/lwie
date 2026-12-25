@@ -10,6 +10,7 @@ use crate::expert_store::{Placed, Slots, SLOTS_SOURCE, STAGED, STAGE_BYTES};
 use crate::metal::{now, Buffer, Command, Device, Event, Library, Pipeline, Running, Times, View, HARDWARE};
 use crate::qwen4::{Experts, EXPERT_WIDTH, STREAMS, WIDTH};
 use crate::routing::store::Load;
+use crate::signals::{Signals, SOURCE as SIGNALS};
 use crate::routing::{BLOCKS, EXPERTS, USED};
 use std::io;
 use std::sync::atomic::Ordering;
@@ -263,6 +264,10 @@ pub struct Operands<'a> {
     /// `output` is `Output::Row`.
     pub streams: &'a View,
     pub output: Output,
+    /// The mix that writes `input` runs beside the route: its counts, and what they
+    /// reach with it. For 3 or 4 rows and kernels that wait. The caller asks
+    /// `Signals::lost` once the pass has ended.
+    pub beside: Option<(&'a Signals, u32)>,
 }
 
 /// What the replacement of experts knows of a pass, and its size.
@@ -363,6 +368,8 @@ struct Chained {
 
 struct Kernels {
     route: Vec<Pipeline>,
+    /// The route of 3 or 4 rows that starts beside the mix. Only kernels that wait have it.
+    early_route: Option<Pipeline>,
     /// For one row, for two, for more, and for passes with tiles of 16.
     passes: Vec<Passes>,
     /// For one or two rows, for more, and for passes with tiles of 16.
@@ -409,8 +416,8 @@ struct At<'a> {
 
 impl At<'_> {
     /// `Pass` of the source.
-    fn constants(&self, tiles: Tiles) -> [u32; 7] {
-        [self.ticket, self.rows as u32, (self.block * EXPERTS) as u32, self.polls, tiles as u32, self.matrices.next_router.is_some().into(), (self.operands.output == Output::Row).into()]
+    fn constants(&self, tiles: Tiles) -> [u32; 8] {
+        [self.ticket, self.rows as u32, (self.block * EXPERTS) as u32, self.polls, tiles as u32, self.matrices.next_router.is_some().into(), (self.operands.output == Output::Row).into(), self.operands.beside.map_or(0, |(_, wanted)| wanted)]
     }
 }
 
@@ -458,8 +465,8 @@ pub struct ExpertStep {
 
 /// `chained` gives the library of the chained kernels, which serve one and two
 /// rows if compiled for two, and otherwise any larger number that has tiles of the
-/// same size.
-fn compile(device: &Device, system: bool, options: &Options, rows: usize, chained: bool, wide: bool) -> io::Result<Library> {
+/// same size. `early` gives the one whose route awaits its rows.
+fn compile(device: &Device, system: bool, options: &Options, rows: usize, chained: bool, wide: bool, early: bool) -> io::Result<Library> {
     // Other chips lack the matrix units, and registers then do every product.
     let known = device.name() == HARDWARE;
     let units = known && !options.registers;
@@ -499,7 +506,8 @@ fn compile(device: &Device, system: bool, options: &Options, rows: usize, chaine
         ("ONE_FORM", options.registers.into()),
         ("NIBBLE_FROM", if alike { 0 } else if !units { 9 } else if rows == 1 { 2 } else { 1 }),
     ];
-    let source = format!("{SLOTS_SOURCE}{PASS_SOURCE}{SOURCE}");
+    let signals = if early { SIGNALS } else { "" };
+    let source = format!("{signals}{SLOTS_SOURCE}{PASS_SOURCE}{SOURCE}");
     if known {
         device.library(&source, &macros)
     } else {
@@ -515,25 +523,27 @@ impl Kernels {
         // One form for passes of every size, which then have the same bits.
         let size = |rows| options.compiled(rows);
         let wide = options.wide(device, MOST_ROWS);
-        let (libraries, chained) = std::thread::scope(|scope| {
+        let (libraries, chained, early) = std::thread::scope(|scope| {
             let forms: &[(usize, bool)] = match options.chaining {
                 Chaining::Never => &[],
                 _ if wide => &[(2, false), (MOST_ROWS, false), (MOST_ROWS, true)],
                 _ => &[(2, false), (MOST_ROWS, false)],
             };
-            let start = |rows, chained, wide| scope.spawn(move || compile(device, system, options, size(rows), chained, wide));
+            let start = |rows, chained, wide| scope.spawn(move || compile(device, system, options, size(rows), chained, wide, false));
+            let early = (system && options.joined).then(|| scope.spawn(move || compile(device, system, options, size(4), false, false, true)));
             let chained: Vec<_> = forms.iter().map(|&(rows, wide)| start(rows, true, wide)).collect();
             let libraries: Vec<_> = options.sizes.all().iter().map(|&rows| start(rows, false, options.wide(device, rows))).collect();
             let [libraries, chained] = [libraries, chained].map(|all| {
                 all.into_iter().map(|one| one.join().expect("compilation does not panic")).collect::<io::Result<Vec<_>>>()
             });
-            io::Result::Ok((libraries?, chained?))
+            io::Result::Ok((libraries?, chained?, early.map(|one| one.join().expect("compilation does not panic"))))
         })?;
         let chained = chained.iter().map(|library| io::Result::Ok(Chained {
             resident: library.pipeline("lwie_expert_step_resident", CHAINED_THREADS)?,
             missing: library.pipeline("lwie_expert_step_missing", CHAINED_THREADS)?,
         })).collect::<io::Result<_>>()?;
         let route = libraries.iter().map(|library| library.pipeline("lwie_expert_route", THREADS)).collect::<io::Result<_>>()?;
+        let early_route = early.map(|library| library?.pipeline("lwie_expert_route", THREADS)).transpose()?;
         let threads = if options.rounds_alike() { CHAINED_THREADS } else { THREADS };
         let passes = |library: &Library| io::Result::Ok(Passes {
             gate_up: library.pipeline("lwie_expert_step_in", threads)?,
@@ -546,7 +556,7 @@ impl Kernels {
             Some((choose, libraries[0].pipeline("lwie_expert_sum", THREADS)?))
         };
         let own = libraries[..3].iter().chain(libraries.last().filter(|_| wide));
-        let kernels = Self { route, passes: own.map(passes).collect::<io::Result<_>>()?, chained, apart };
+        let kernels = Self { route, early_route, passes: own.map(passes).collect::<io::Result<_>>()?, chained, apart };
         Ok((kernels, libraries.into_iter().next().expect("one row has a kernel")))
     }
 
@@ -622,6 +632,11 @@ impl ExpertStep {
         })
     }
 
+    /// Whether the route of a pass that waits in its kernels can start beside the mix.
+    pub fn early_route(&self, rows: usize) -> bool {
+        self.kernels.early_route.is_some() && matches!(rows, 3 | 4)
+    }
+
     pub fn mechanism(&self) -> Mechanism {
         self.mechanism
     }
@@ -677,10 +692,21 @@ impl ExpertStep {
             // The last block has no next one, and the kernel then reads none.
             views.extend([&guessed, at.matrices.next_router.as_ref().unwrap_or(&at.matrices.router)]);
         }
-        command.dispatch(&self.kernels.route[class], &views, &constants, groups);
+        let Some((signals, _)) = at.operands.beside else {
+            command.dispatch(&self.kernels.route[class], &views, &constants, groups);
+            return self.encode_choice(command, class, &views, &constants);
+        };
+        assert!(matches!(at.rows, 3 | 4), "Only a route of 3 or 4 rows starts beside the mix, and this one has {}", at.rows);
+        let counts = signals.view();
+        views.push(&counts);
+        command.dispatch(self.kernels.early_route.as_ref().expect("kernels that wait have it"), &views, &constants, groups);
+    }
+
+    /// The choice of the experts, if the route does not make it.
+    fn encode_choice(&self, command: &mut Command, class: usize, views: &[&View], constants: &[u32]) {
         if let Some((choose, _)) = &self.kernels.apart {
             command.barrier();
-            command.dispatch(&choose[class], &views, &constants, 1);
+            command.dispatch(&choose[class], views, constants, 1);
         }
     }
 
@@ -771,6 +797,7 @@ impl ExpertStep {
         let ticket = self.ticket;
         chain.steps.push((block, ticket));
         // After a host step the expert is there, so only a kernel that waits can lose it.
+        assert!(operands.beside.is_none() || chain.mechanism == Mechanism::Spin && self.early_route(rows), "This route waits for the whole mix");
         let loses = chain.mechanism == Mechanism::Spin && self.loses_at == Some(block);
         let at = At { block, scratch: block, polls: if loses { 0 } else { POLLS }, ticket, rows, matrices, operands };
         self.encode_route(&mut chain.command, store, at);

@@ -18,6 +18,7 @@ use crate::output::{Candidate, Head, Selection, MOST_KEPT};
 use crate::qwen4::{bind, Mixer, Trunk, NGRAM_BLOCK, WIDTH};
 use crate::recurrent::{self, Memory, Recurrent, Step, Tape};
 use crate::reference::DRAFT_BLOCKS;
+use crate::signals::Signals;
 use crate::stream_mix::{MixWeights, Scratch, StreamMixes};
 use std::io;
 use std::path::PathBuf;
@@ -167,6 +168,10 @@ pub struct Form {
     pub host_step: bool,
     pub plain: Plain,
     pub rounded: Rounded,
+    /// Starts the route of the experts beside the mix that writes its rows, in passes of
+    /// 3 or 4 rows. Other sizes gain nothing. Off until it is timed with the router of
+    /// 64 threadgroups.
+    pub early_route: bool,
     /// Runs each part in a command of its own, to time it. A step then takes longer.
     pub apart: bool,
     /// Notes when the host does its parts, in `Stepped::clock`.
@@ -176,7 +181,7 @@ pub struct Form {
 impl Default for Form {
     fn default() -> Self {
         Self {
-            early: true, blocks: 0, patience: recurrent::PATIENCE, host_step: false, plain: Plain::Mixers, rounded: Rounded::FASTEST, apart: false,
+            early: true, blocks: 0, patience: recurrent::PATIENCE, host_step: false, early_route: false, plain: Plain::Mixers, rounded: Rounded::FASTEST, apart: false,
             clocked: false,
         }
     }
@@ -259,6 +264,7 @@ struct Work {
     /// if the next mix adds that.
     gated: View,
     scratch: Scratch,
+    signals: Signals,
     best: View,
 }
 
@@ -630,9 +636,11 @@ impl Engine {
             session.ngram.place(&tree.parents);
             kernels.work.tokens.write(0, &tree.tokens);
         }
+        kernels.work.signals.reset();
+        let form = Form { early_route: form.early_route && !form.apart && mechanism == Mechanism::Spin && experts.early_route(count), ..*form };
         let step = session.tape.pass(&tree.parents);
         let arrived = AtomicBool::new(false);
-        let plan = Plan { form: *form, settings, session, step: &step, attended: &tree.attended, rows: count, keeps, arrived: &arrived, later: None };
+        let plan = Plan { form, settings, session, step: &step, attended: &tree.attended, rows: count, keeps, arrived: &arrived, later: None };
 
         let packed = session.ngram.packed.part(0, count * TOKEN_BYTES)?;
         let mut fetch = || {
@@ -675,6 +683,7 @@ impl Engine {
         let (fetch, groups) = fetched?;
         let Finished { times, reads, waits, served, stalled } = finished?;
         let clock = began.zip(encoded_at).zip(ready).map(|((began, encoded), ready)| Clock { began, encoded, ready, served });
+        let stalled = stalled || kernels.work.signals.lost();
         // SAFETY: the commands of the pass have ended.
         let best = (0..count).map(|row| unsafe { Selection::read(&kernels.work.best, settings.keep, row) }).collect();
         Ok((Stepped { best, total: start.elapsed(), encode, fetch, groups, times, parts, reads, waits, repeated: false, clock }, stalled))
@@ -713,7 +722,7 @@ impl Engine {
             kernels.encode(&mut encoder, experts, store, &plan)?;
         } else {
             for index in 0..blocks {
-                kernels.experts(&mut encoder, experts, store, index, None)?;
+                kernels.experts(&mut encoder, experts, store, index, None, None)?;
             }
         }
         // SAFETY: the chain only reads the store.
@@ -1000,6 +1009,7 @@ impl Kernels {
                 queries: rows(OUTPUT_WIDTH * FLOAT)?,
                 gated: rows(OUTPUT_WIDTH * FLOAT)?,
                 scratch: Scratch::new(device)?,
+                signals: Signals::new(device)?,
                 best: rows(Selection::bytes(MOST_KEPT, 1))?,
             },
         })
@@ -1076,9 +1086,18 @@ impl Kernels {
             self.mixer(encoder, plan, &block.mixer, &before.products, mixed, branch)?;
 
             // The router reads these in f32, and rounds them for the experts itself.
-            self.mix(encoder, &self.exact.mixes, &block.expert_mix, branch, hidden, count)?;
+            let beside = plan.form.early_route.then(|| (&work.signals, Signals::wanted(index + 1)));
+            if beside.is_some() {
+                let mixes = &self.exact.mixes;
+                mixes.encode_down(encoder.command(), &block.expert_mix, &work.streams, branch, &work.scratch, count);
+                encoder.end(Part::Mixes)?;
+                // No wait: the route looks for its columns itself.
+                mixes.encode_up_counted(encoder.command(), &block.expert_mix, &work.streams, &work.scratch, hidden, &work.signals, count);
+            } else {
+                self.mix(encoder, &self.exact.mixes, &block.expert_mix, branch, hidden, count)?;
+            }
             left = (plain == Plain::All && index + 1 != NGRAM_BLOCK).then_some(&work.gated);
-            self.experts(encoder, experts, store, index, left)?;
+            self.experts(encoder, experts, store, index, left, beside)?;
             if plan.ends_command(index) {
                 encoder.chain.split(encoder.device)?;
             }
@@ -1099,10 +1118,10 @@ impl Kernels {
     }
 
     /// The expert step of a block, added into the streams, or written to `branch`.
-    fn experts(&self, encoder: &mut Encoder<'_>, experts: &mut ExpertStep, store: &mut Slots, index: usize, branch: Option<&View>) -> io::Result<()> {
+    fn experts(&self, encoder: &mut Encoder<'_>, experts: &mut ExpertStep, store: &mut Slots, index: usize, branch: Option<&View>, beside: Option<(&Signals, u32)>) -> io::Result<()> {
         let (work, matrices) = (&self.work, &self.blocks[index].experts);
         let output = if branch.is_some() { Output::Row } else { Output::Streams };
-        let operands = Operands { input: &work.mixed, stream_weights: &work.scratch.weights, streams: branch.unwrap_or(&work.streams), output };
+        let operands = Operands { input: &work.mixed, stream_weights: &work.scratch.weights, streams: branch.unwrap_or(&work.streams), output, beside };
         let Some(replay) = encoder.replay else {
             // SAFETY: a session steps alone, and the engine changes the store here only.
             unsafe { experts.encode(encoder.chain, store, index, matrices, operands)? };

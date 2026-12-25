@@ -212,7 +212,8 @@ impl Engine {
         chain.command().barrier();
         let tables = tables.whole();
         let second = RowsGate { kernels: handoff, gate: second, place: tables.clone() };
-        let form = Form { early: false, blocks: 0, ..*form };
+        // The counts belong to one pass at a time.
+        let form = Form { early: false, blocks: 0, early_route: false, ..*form };
         let plan = Plan { form, settings, session, step: &step, attended: &tree.attended, rows, keeps: false, arrived: &arrived, later: Some(&tables) };
         let mut encoder = Encoder { chain: &mut chain, device, parts: Vec::new(), apart: false, replay: None };
         kernels.encode_with(&mut encoder, experts, store, &plan, Some(second))?;

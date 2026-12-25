@@ -21,6 +21,11 @@
 //             them writes the weights
 //   SPLITS  with LATE, over how many groups the first kernel spreads the streams of
 //           an output: 1, 2 or 4. The second kernel sums the streams anyway
+//   SIGNALS 1 the second kernel counts the columns that it has finished, for a
+//           dispatch that runs beside it (signals.metal)
+#ifndef SIGNALS
+#define SIGNALS 0
+#endif
 #ifndef NORMED
 #define NORMED 0
 #endif
@@ -32,6 +37,11 @@
 #endif
 #ifndef SPLITS
 #define SPLITS 1
+#endif
+#if SIGNALS
+#define MIXED_OUT device coherent(device) Value
+#else
+#define MIXED_OUT device Value
 #endif
 #if FORMAT != 2 && FORMAT != 4
 #error "The mixes of the trunk are Q8_0 and Q6_K"
@@ -356,6 +366,11 @@ kernel void lwie_mix_down(device const uchar *matrix [[buffer(0)]],
 #endif
 
 #ifdef MIX_UP
+#if SIGNALS
+#define MIX_SHAPE device Counts &counts [[buffer(7)]], constant Shape &shape [[buffer(8)]],
+#else
+#define MIX_SHAPE constant Shape &shape [[buffer(7)]],
+#endif
 #if ROUNDED
 inline Value as_value(float x) { return as_type<ushort>(bfloat(x)); }
 #else
@@ -413,9 +428,9 @@ kernel void lwie_mix_up(device const uchar *matrix [[buffer(0)]],
                         device const float *streams [[buffer(2)]],
                         device const float *norm [[buffer(3)]],
                         device const float *scales_in [[buffer(4)]],
-                        device Value *output [[buffer(5)]],
+                        MIXED_OUT *output [[buffer(5)]],
                         device float *weights [[buffer(6)]],
-                        constant Shape &shape [[buffer(7)]],
+                        MIX_SHAPE
                         uint group [[threadgroup_position_in_grid]],
                         uint simd [[simdgroup_index_in_threadgroup]],
                         uint lane [[thread_index_in_simdgroup]]) {
@@ -449,6 +464,9 @@ kernel void lwie_mix_up(device const uchar *matrix [[buffer(0)]],
         }
         output[row * shape.output_stride + column] = as_value(sum / STREAMS);
     }
+#if SIGNALS
+    finish(counts.mixed[group * 32 / COUNTED], 32, simd * 32 + lane);
+#endif
 }
 #else
 // The four lanes of a quad compute one value of the mixed row, a stream each.
@@ -457,9 +475,9 @@ kernel void lwie_mix_up(device const uchar *matrix [[buffer(0)]],
                         device const float *streams [[buffer(2)]],
                         device const float *norm [[buffer(3)]],
                         device const float *scales_in [[buffer(4)]],
-                        device Value *output [[buffer(5)]],
+                        MIXED_OUT *output [[buffer(5)]],
                         device float *weights [[buffer(6)]],
-                        constant Shape &shape [[buffer(7)]],
+                        MIX_SHAPE
                         uint group [[threadgroup_position_in_grid]],
                         uint quad [[quadgroup_index_in_threadgroup]],
                         uint stream [[thread_index_in_quadgroup]]) {
@@ -503,6 +521,9 @@ kernel void lwie_mix_up(device const uchar *matrix [[buffer(0)]],
         const float sum = quad_sum(gated(streams, norm, scales_in, r, stream, column, total[r]));
         if (stream == 0) output[r * shape.output_stride + column] = as_value(sum / STREAMS);
     }
+#if SIGNALS
+    finish(counts.mixed[column / COUNTED], THREADS / STREAMS, quad * STREAMS + stream);
+#endif
 }
 #endif
 #endif

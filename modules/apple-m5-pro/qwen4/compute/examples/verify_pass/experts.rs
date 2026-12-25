@@ -2,7 +2,7 @@
 
 use super::time::{keep, median, read, Text, FIRST};
 use super::trees::{pass, Kind};
-use lwie_qwen4_metal::engine::Engine;
+use lwie_qwen4_metal::engine::{self, Engine};
 use lwie_qwen4_metal::expert_step::{ExpertStep, Form, Options};
 use std::error::Error;
 
@@ -13,22 +13,24 @@ struct Times {
     total: f64,
 }
 
-/// A name and the expert step with that form.
-type Arm = (&'static str, ExpertStep);
+/// A name, the expert step and whether its route starts beside the mix.
+type Arm = (&'static str, ExpertStep, bool);
 
 /// Every form runs the same passes, one after the other, with every expert in memory.
 pub fn run(engine: &mut Engine, text: &Text, arguments: &[String]) -> Result<(), Box<dyn Error>> {
     let (plain, usual) = (Form::PLAIN, Form::default());
     let forms = [
-        ("plain", plain),
-        ("again", plain),
-        ("narrow", Form { narrow: true, ..plain }),
-        ("narrow-wide", Form { ahead: false, ..usual }),
-        ("usual", usual),
-        ("rounded", Form { rounded: true, ..usual }),
+        ("plain", plain, false),
+        ("again", plain, false),
+        ("narrow", Form { narrow: true, ..plain }, false),
+        ("narrow-wide", Form { ahead: false, ..usual }, false),
+        ("usual", usual, false),
+        ("rounded", Form { rounded: true, ..usual }, false),
+        // Does something at 3 and 4 rows only.
+        ("early route", usual, true),
     ];
     let mut arms = forms.into_iter()
-        .map(|(name, form)| Ok((name, ExpertStep::new(engine.device(), &Options { form, ..Options::default() })?)))
+        .map(|(name, form, early)| Ok((name, ExpertStep::new(engine.device(), &Options { form, ..Options::default() })?, early)))
         .collect::<Result<Vec<Arm>, std::io::Error>>()?;
     let sizes = arguments.iter().position(|argument| argument == "--rows").map(|at| {
         arguments.get(at + 1).ok_or("--rows needs sizes")?.split(',').map(|size| Ok(size.parse()?)).collect::<Result<Vec<usize>, Box<dyn Error>>>()
@@ -58,7 +60,9 @@ fn compare(engine: &mut Engine, text: &Text, rows: usize, arms: &mut [Arm]) -> R
             let arm = (place + index / 2) % arms.len();
             keep(engine, &mut session, &[])?;
             engine.exchange_experts(&mut arms[arm].1);
+            engine.form = engine::Form { early_route: arms[arm].2, ..engine::Form::default() };
             let stepped = engine.verify(&mut session, &own.tokens, &own.parents);
+            engine.form = engine::Form::default();
             engine.exchange_experts(&mut arms[arm].1);
             let stepped = stepped?;
             repeated[arm] += usize::from(stepped.repeated);
@@ -77,7 +81,7 @@ fn compare(engine: &mut Engine, text: &Text, rows: usize, arms: &mut [Arm]) -> R
     if found[0].len() < 4 {
         return Err(format!("Only {} passes of {rows} rows had every expert in memory", found[0].len()).into());
     }
-    for (arm, (name, _)) in arms.iter().enumerate() {
+    for (arm, (name, ..)) in arms.iter().enumerate() {
         let less = |part: fn(&Times) -> f64| found[0].iter().zip(&found[arm]).map(|(first, own)| part(first) - part(own)).collect::<Vec<_>>();
         let device = less(|times| times.device);
         let (first, second) = device.split_at(device.len() / 2);
