@@ -150,6 +150,11 @@ class Lwie(Engine):
             raise Refused(f"LWIE reports the file of expert uses {found} and not {own}")
         if refusal := re.search(r"^.*expert_uses: .*$", log.read_text(errors="replace"), re.M):  # LWIE then starts as if it had no file
             raise Refused(f"LWIE did not take the file of expert uses: {refusal[0]}")
+        remembered = experts_in(status).get("remembered")
+        if own and not remembered:
+            raise Refused(f"LWIE reports {remembered} experts from the file of expert uses, so it started as if it had none")
+        if not own and remembered:
+            raise Refused(f"LWIE filled its store by {remembered} experts of a file that it should not have")
         return splash.tree(self.process.pid), {"loaded": loaded, "status": status}
 
     def stop(self):
@@ -182,8 +187,12 @@ def serves(base):
 
 def uses_in(status):
     """The file of expert uses that LWIE says it reads and writes, or None."""
-    experts = ((status.get("model") or {}).get("device") or {}).get("experts") or {}
-    return experts.get("uses")
+    return experts_in(status).get("uses")
+
+
+def experts_in(status):
+    """What LWIE says about its expert store."""
+    return ((status.get("model") or {}).get("device") or {}).get("experts") or {}
 
 
 def slots_in(log):

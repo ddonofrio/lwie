@@ -99,12 +99,13 @@ def control(path):
                     uses = asked["settings"].get("expert_uses", "auto")
                     uses = str(path.parent / "uses") if uses == "auto" else uses
                     uses = os.environ.get("STUB_USES") or (None if uses == "off" else uses)
+                    remembered = None if uses is None else int(os.environ.get("STUB_REMEMBERS", 900)) if Path(uses).exists() else 0
                     if uses and Path(uses).exists():
                         Path(uses).write_text("It has seen a measured reply")
                     if os.environ.get("STUB_REFUSES") and uses:
                         print(f"expert_uses: {uses} does not hold the uses of this model's experts", file=sys.stderr, flush=True)
                     Handler.ready.set()
-                result = {"model": {"device": {"experts": {"slots": 8265, "uses": uses}, "settings": chosen}}} if op == "status" else {"profile": "stub"}
+                result = {"model": {"device": {"experts": {"slots": 8265, "uses": uses, "remembered": remembered}, "settings": chosen}}} if op == "status" else {"profile": "stub"}
                 file.write(json.dumps({"result": result}).encode() + b"\n")
 
 

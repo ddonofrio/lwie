@@ -471,6 +471,9 @@ class Runs(unittest.TestCase):
         last = self.rows("processes.jsonl")[-1]
         self.assertEqual((last["process"], last["event"]), ("start-lwie-uses-1", "failed"))
         self.assertIn("does not hold the uses", last["reason"])
+        silent = self.out.parent / "silent/run"  # An engine that says nothing, but fills its store by no expert
+        self.assertEqual(stub_engines.run(silent, self.STARTS, PROMPTS | {"prose": "c"}, {"splash": 4000, "lwie": 1000}, STUB_REMEMBERS="0"), 2)
+        self.assertIn("reports 0 experts", versus.lines(silent / "processes.jsonl")[-1]["reason"])
 
     def test_the_file_sees_the_texts_of_the_plan_and_no_other(self):
         folder = self.out.parent / "records"
