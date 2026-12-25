@@ -37,7 +37,8 @@ The arms at 1, 2, 4, 8 and 16 rows:
 - Code: [the pass](../../modules/apple-m5-pro/qwen4/compute/src/engine/device.rs), [its rows](../../modules/apple-m5-pro/qwen4/compute/src/engine/pass.rs) and [the timing program](../../modules/apple-m5-pro/qwen4/compute/examples/verify_pass/time.rs)
 - Tests: [passes against plain steps on a small made model](../../modules/apple-m5-pro/qwen4/compute/tests/verify.rs)
 - Guide: [the verify pass](../../modules/apple-m5-pro/qwen4/verify-pass.md)
-- **Missing.** Every run on a device.
+- Results: [times, forms and the first fidelity runs](../../benchmarks/results/qwen4-verify-pass/README.md)
+- **Missing.** The fidelity of passes of 2, 4 and 16 rows and of trees.
 
 ## Fidelity by size
 
@@ -49,7 +50,11 @@ The issue asks for every compiled size apart since 24 December 2026: all positio
 - 2026-12-24 · Added the scoring by size, the replay of recorded passes, and a test that loses a pass at each block with kept rows waiting. By reading, the second run applies them once: the tape drops them when it plans the write. The device has to confirm it.
 - 2026-12-24 · Ran the device tests in an emulator on Linux. The chains failed at a limit of 1e-2 for two reasons, and neither is a fault. Two experts whose router scores are 6e-5 to 7e-3 apart swap. And passes of several rows round to BF16: noise of that size on every product of the reference makes the same tokens jump, with 1.2e-2 to 1.9e-2 over the rows of the head, against at most 1.6e-2 in the passes. The test now compares with the reference, accepts at most three swaps, and has a limit of 3e-2.
 - 2026-12-24 · Equal bits hold for a path with and without other branches after it, and for a pass that is lost at any block. They do not hold between a chain and plain steps, also in registers. The recurrent step takes the rows before an output into its products, which differs in the last bits, and a BF16 rounding after it makes up to 7e-3 of a row from that.
+- 2026-12-24 · First times and fidelity on the M5 Pro at `b8d6bac`. Rows of 8 pass the gate with 95.65% and 96.00%, and differ from one-row passes in 3.5% of the first choices. **The prediction on the time failed.** A tree of 8 rows takes 22.5 ms, and 22.25 with the early start, against 17 to 20 predicted and a goal below 21.3. Copies of one token take 1.8 to 3.0 ms less than Splash's, so the excess is in the experts of different rows. The third and the ninth row cost about 2.4 ms each. The early start won every pair and is the default. Smaller commands after it gained nothing.
+- 2026-12-24 · On the device a longer chain first changed the last bits of the rows before it, also in registers: 1e-7 from block 2 on. Fast math orders the same sums differently in each compiled form, and two choices still followed the size of a pass: the kernels compiled for each number of rows, and inside the expert kernel the form for the rows of a tile. With `Settings::registers` both are now fixed, and every comparison of equal bits passes at `fc37c4b1`.
+- 2026-12-24 · Timed the parts. From 1 to 8 rows the experts grow by 6.7 ms and everything else by 3.2. At the ninth row the parts outside the experts add 1.1 ms at once, which fits their kernels for 16 rows. [Issue #139](https://github.com/ddonofrio/lwie/issues/139) tries kernels for more sizes.
+- 2026-12-24 · GitHub's Mac, a virtual device without the matrix units, passed every comparison with the reference, and failed the one of equal bits between chains of different lengths. That device takes another kernel for the last expert product, which still chose its form by the rows of a tile. `Settings::registers` now fixes it there too.
 
 ## Next step
 
-The test on the small model, then the fidelity gate by size and the times, after the plain step has passed its own gate.
+The fidelity of passes of 2, 4 and 16 rows and of trees.
