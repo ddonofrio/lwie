@@ -62,6 +62,7 @@ pub fn replay(
     read_prompt(device, engine, &mut session, &mut guesser, prompt)?;
     let mut text = prompt.to_vec();
     let mut kept: &[usize] = &[];
+    let mut best = Vec::new();
     let mut found = Vec::new();
     for (index, cycle) in cycles.iter().enumerate().take(measured.end) {
         text.push(cycle.tokens[0]);
@@ -69,6 +70,7 @@ pub fn replay(
             // SAFETY: the command ends before another pass.
             alone(device, |command| unsafe { engine.keep(command, &mut session, kept) })?
         };
+        guesser.follow(&text, &best);
         let draft = alone(device, |command| guesser.encode(command, &text, session.captures(), kept))?;
 
         let all = cycle.tokens.len();
@@ -108,6 +110,7 @@ pub fn replay(
                 return Err(io::Error::other(format!("Cycle {index} no longer finds the token after row {row}")));
             }
         }
+        best = stepped.best;
         text.extend(kept[1..].iter().map(|&row| cycle.tokens[row]));
     }
     engine.form = own;

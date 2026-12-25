@@ -14,6 +14,7 @@ This module is in development. The SDK can reach its engine, which **no device h
 - [The speculation loop](speculation.md) · Which guesses the target checks and why the text stays exact
 - [The draft](draft.md) · The DFlash2 kernels that guess seven tokens in one run
 - [The dense products](dense-products.md) · The matrices of a pass, the kernels that multiply them and the mixes of the streams
+- [Dispatches and the GPU's cores](grids.md) · The threadgroups of every dispatch, and those that end on few cores
 - [The n-gram embedding](ngram.md) · Its rows on the SSD, their cache and the kernels
 - [The output head](head.md) · How Splash selects the best tokens, the head and the sampler of the engine, and the bounds under study
 - [Splash decode profile](splash-profile.md) · Where the reference engine spends a cycle on this Mac, and what is left to gain

@@ -1,6 +1,6 @@
 use crate::profile;
 use lwie_qwen4_metal::dense::Layout;
-use lwie_qwen4_metal::draft::{Folder, Sizes};
+use lwie_qwen4_metal::draft::{Draft, Folder, Sizes};
 use lwie_qwen4_metal::engine::{self, Engine};
 use lwie_qwen4_metal::memory::{Limits, Parts, Plan, EXPERT_BYTES};
 use lwie_qwen4_metal::metal::{energy, footprint, Device};
@@ -40,20 +40,27 @@ struct Arm {
     profiled: bool,
     /// Leaves out the small reads that keep the SSD awake.
     quiet: bool,
+    /// The draft guesses from a leading range of the head and a list.
+    listing: bool,
+    /// It guesses from Splash's ranges. Without either, the temperature decides.
+    ranging: bool,
 }
 
 impl Arm {
     fn read(name: &str) -> Outcome<Self> {
-        let plain = name.trim_end_matches(['r', 'z', 's', 'w', 'p', 'q']);
+        let plain = name.trim_end_matches(['k', 'l', 'p', 'q', 'r', 's', 'w', 'z']);
         let has = |mark| name[plain.len()..].contains(mark);
         let (cut, children) = plain.split_once('x').ok_or_else(|| format!("{name} is no arm such as 0.95x4"))?;
         let (children, rows) = children.split_once('x').map_or((children, None), |(children, rows)| (children, Some(rows)));
         let arm = Self {
             name: name.into(), cut: cut.parse()?, children: children.parse()?, rows: rows.map_or(Ok(ROWS), str::parse)?,
-            repeatable: has('r'), unplaced: has('z'), sharp: has('s'), wide: has('w'), profiled: has('p'), quiet: has('q'),
+            repeatable: has('r'), unplaced: has('z'), sharp: has('s'), wide: has('w'), profiled: has('p'), listing: has('l'), ranging: has('k'), quiet: has('q'),
         };
         if !(arm.cut > 0.0 && arm.cut <= 1.0) || arm.children == 0 || !(1..=ROWS).contains(&arm.rows) {
             return Err(format!("{name} needs a cut above 0 and up to 1, a child, and 1 to {ROWS} rows").into());
+        }
+        if arm.listing && arm.ranging {
+            return Err(format!("{name}: a draft guesses from a list or from the ranges").into());
         }
         Ok(arm)
     }
@@ -263,7 +270,7 @@ pub fn main() -> Outcome<()> {
                 engine.set_awake(awake.filter(|_| !arm.quiet))?;
                 let (began, joules) = (SystemTime::now(), energy()?);
                 let done = match &mut draft {
-                    Some(draft) => reply(&device, &mut engine, DFlash { draft }, prompt, arm, &setting, seed)?,
+                    Some(draft) => reply(&device, &mut engine, guesser(draft, arm, setting.sampler.temperature), prompt, arm, &setting, seed)?,
                     None => reply(&device, &mut engine, Nothing, prompt, arm, &setting, seed)?,
                 };
                 let (joules, ended) = (energy()? - joules, SystemTime::now());
@@ -291,7 +298,7 @@ pub fn main() -> Outcome<()> {
         // They bring experts of this text into memory, so they come after every reply.
         for (visit, arm, cycles) in profiles {
             let replayed = match &mut draft {
-                Some(draft) => profile::replay(&device, &mut engine, DFlash { draft }, prompt, &cycles, measured.clone(), arm.wide)?,
+                Some(draft) => profile::replay(&device, &mut engine, guesser(draft, arm, setting.sampler.temperature), prompt, &cycles, measured.clone(), arm.wide)?,
                 None => profile::replay(&device, &mut engine, Nothing, prompt, &cycles, measured.clone(), arm.wide)?,
             };
             println!("{}", json!({ "prompt": index, "visit": visit, "arm": arm.name, "replays": replayed }));
@@ -337,6 +344,14 @@ fn plan(parts: Parts, reserve: Option<u64>, slots: Option<u64>) -> Outcome<Plan>
         return Err(format!("The plan gives {} slots in place of {slots}", found.slots(CONTEXT)).into());
     }
     Ok(found)
+}
+
+fn guesser<'a>(draft: &'a mut Draft, arm: &Arm, temperature: f64) -> DFlash<'a> {
+    match (arm.listing, arm.ranging) {
+        (true, _) => DFlash::with_list(draft),
+        (_, true) => DFlash::with_ranges(draft),
+        _ => DFlash::new(draft, temperature),
+    }
 }
 
 fn reply(

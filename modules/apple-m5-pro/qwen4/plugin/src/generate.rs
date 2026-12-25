@@ -211,7 +211,8 @@ mod device {
             let engine = &mut self.engine;
             let result = match &mut self.draft {
                 Some(draft) => {
-                    generate(engine, DFlash { draft }, prompt, sampling, budget, deliver)
+                    let guesser = DFlash::new(draft, sampling.temperature);
+                    generate(engine, guesser, prompt, sampling, budget, deliver)
                 }
                 None => generate(engine, Nothing, prompt, sampling, budget, deliver),
             };
