@@ -6,7 +6,7 @@ use lwie_qwen4_metal::check::Report;
 use lwie_qwen4_metal::qwen4::WIDTH;
 use lwie_qwen4_metal::reference::{KeyValues, Reference, Run, Stage};
 
-/// The experts round their rows to BF16, and the error goes through the blocks after
+/// The experts and the mixes round their rows to BF16, and the error goes through the blocks after
 /// them. The same rounding in the reference alone, over 40 texts of 14 tokens, gives
 /// root mean squares of up to 1.2e-2, and a largest error of up to 1.9e-1.
 const LIMIT: f64 = 2e-2;
