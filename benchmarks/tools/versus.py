@@ -111,16 +111,18 @@ class Splash(Engine):
 
 
 class Lwie(Engine):
-    """LWIE. `uses` is the frozen file of expert uses that a process of the second figure starts from."""
+    """LWIE. `uses` is the frozen file of expert uses that a process of the second figure starts from.
+    `shipped` loads it with no setting at all, as a user does."""
 
-    def __init__(self, args, plan, uses=None):
-        self.args, self.uses = args, uses
+    def __init__(self, args, plan, uses=None, shipped=False):
+        self.args, self.uses, self.chosen = args, uses, {} if shipped else settings(args.set)
+        self.shipped = shipped
         self.base = f"http://127.0.0.1:{args.port}"
 
     def identity(self):
         args = self.args
         return {"commit": commit(Path(__file__).parent), "lwied_sha256": protocol.digest(args.lwied), "module_sha256": protocol.digest(args.module),
-                "model": str(args.model), "settings": settings(args.set), "uses_sha256": protocol.digest(self.uses) if self.uses else None}
+                "model": str(args.model), "settings": self.chosen, "uses_sha256": protocol.digest(self.uses) if self.uses else None}
 
     def start(self, log):
         # A short path, because the control socket lies in it.
@@ -130,8 +132,8 @@ class Lwie(Engine):
         env.pop("LWIE_API_KEY", None)
         self.spawn([str(self.args.lwied)], log, cwd=self.home, env=env)
         wait((self.home / "control.sock").exists, self.process, log)
-        chosen, own = settings(self.args.set), None
-        if self.args.uses:  # Without the argument the module may be one that knows no such setting
+        chosen, own = dict(self.chosen), None
+        if self.args.uses and not self.shipped:  # Without the argument the module may be one that knows no such setting
             chosen["expert_uses"] = "off"
         if self.uses:
             # The engine adds every reply to its file. A copy that no other process loads keeps the measured prompts out.
@@ -297,11 +299,13 @@ def run(args):
     stages = args.stages or list(plan["stages"])
     if "expert_uses" in settings(args.set):
         raise Refused("Give the file of expert uses with --uses, which keeps it out of the main figure")
+    if any("lwie-default" in plan["stages"][stage]["processes"] for stage in stages) and settings(args.set).get("prefix_snapshots") != 0:
+        raise Refused("The stage of LWIE as it ships needs --set prefix_snapshots=0 for the other load, or both are the same")
     if args.uses:
         frozen(args.uses, plan)
     elif any("lwie-uses" in plan["stages"][stage]["processes"] for stage in stages):
         raise Refused("The second figure of LWIE needs --uses FILE. Make it with `versus uses`, or name the other stages with --stages")
-    args.engines = {"splash": Splash(args, plan), "lwie": Lwie(args, plan), "lwie-uses": Lwie(args, plan, args.uses)}
+    args.engines = {"splash": Splash(args, plan), "lwie": Lwie(args, plan), "lwie-uses": Lwie(args, plan, args.uses), "lwie-default": Lwie(args, plan, shipped=True)}
     args.bases = [args.engines[engine].base for engine in ("splash", "lwie")]
     copy = args.out / "plan.json"
     if copy.exists() and json.loads(copy.read_text()) != plan:
@@ -311,12 +315,13 @@ def run(args):
     done, checked = {row["process"].split("~")[0] for row in ends}, {row["engine"] for row in ends if row["checked"] is not None}
 
     def make(processes, chosen):
-        for name, stage, engine in processes:
+        for name, stage, arm in processes:
             if name in done:
                 print(name, "is done", flush=True)
                 continue
+            engine = "splash" if arm == "splash" else "lwie"
             first = engine not in checked and not chosen.get("fresh")
-            drive(engine, name, stage, chosen, plan, prompts, args, first)
+            drive(arm, name, stage, chosen, plan, prompts, args, first)
             done.add(name)
             if first:
                 checked.add(engine)

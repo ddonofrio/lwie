@@ -33,6 +33,8 @@ Expected precision, from the baseline: 64 visits show a difference of 2 to 3 tok
 - 2026-12-24 · Added the stage `start` for a second figure of LWIE, with a file of expert uses that Splash has no counterpart for. The coordinating session decided that the figure without the file decides the acceptance, and that the file sees only the long sessions of issue #49.
 - 2026-12-25 · The stage `depth` got the lengths 4,000 and 129,000, and eight processes of each engine in place of three. Before, nothing between 49 and 32,000 tokens was compared, although LWIE changes its attention at 2,051, and nothing reached the full context, where the memory ceiling is tested.
 
+- 2026-12-25 · Added the stage `shipped` after the peer review: LWIE with its default settings against LWIE as compared, on the four long prompts. The comparison turns prefix reuse off, so without it the report would only say in words what the default costs.
+
 ## Next step
 
 Run the protocol on the Mac once issues #91, #92 and #93 have generated there.

@@ -213,6 +213,8 @@ def visit(model, pids, series, name, prompt, limit, sampling=True, splash=True, 
     }
     if series != "L":
         body["temperature"] = 0
+    if series == "S":
+        body["seed"] = 1  # LWIE then repeats a reply, whatever its store holds
     if not splash and details:
         body["lwie_details"] = True  # Its result then has the seed, the cycles and the passes
     sent = json.dumps(body)

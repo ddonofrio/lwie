@@ -66,10 +66,11 @@ class Handler(BaseHTTPRequestHandler):
             self.wfile.write(b"data: " + json.dumps(event).encode() + b"\n\n")
             self.wfile.flush()
 
+        words = random.Random(body["seed"]) if "seed" in body else random
         start, field = time.perf_counter(), "reasoning_content" if self.splash else "content"
         for index in range(count):
             time.sleep(max(0, start + (index + 1) / rate - time.perf_counter()))
-            send({"choices": [{"delta": {field: f"{random.getrandbits(30)} "}, "finish_reason": None}]})
+            send({"choices": [{"delta": {field: f"{words.getrandbits(30)} "}, "finish_reason": None}]})
         cycles = count // 2
         Handler.batches += cycles
         last = {"choices": [{"delta": {}, "finish_reason": "length"}]}
@@ -77,7 +78,7 @@ class Handler(BaseHTTPRequestHandler):
             last |= {"timings": {"cache_n": 0}, "metrics": {"cache": {"deduplicated_tokens": 0}}}
         elif body.get("lwie_details"):
             seed = 5 if os.environ.get("STUB_SEED") == "fixed" else random.getrandbits(53)
-            last["lwie_result"] = {"seed": seed, "speculation": {"cycles": cycles}, "passes": [PASS] * cycles, "experts": {"read": count}}
+            last["lwie_result"] = {"seed": seed, "speculation": {"cycles": cycles}, "passes": [PASS] * cycles, "experts": {"read": count, "slots": 8265}}
         send(last)
         send({"choices": [], "usage": {"completion_tokens": count, "prompt_tokens_details": {"cached_tokens": 0}}})
         self.wfile.write(b"data: [DONE]\n\n")
@@ -94,12 +95,13 @@ def control(path):
                 asked = json.loads(file.readline())
                 op = asked["op"]
                 if op == "load":
+                    chosen = asked["settings"]
                     uses = asked["settings"].get("expert_uses", "off")
                     uses = os.environ.get("STUB_USES") or (None if uses == "off" else uses)
                     if uses and Path(uses).exists():
                         Path(uses).write_text("It has seen a measured reply")
                     Handler.ready.set()
-                result = {"model": {"device": {"experts": {"slots": 8265, "uses": uses}}}} if op == "status" else {"profile": "stub"}
+                result = {"model": {"device": {"experts": {"slots": 8265, "uses": uses}, "settings": chosen}}} if op == "status" else {"profile": "stub"}
                 file.write(json.dumps({"result": result}).encode() + b"\n")
 
 
@@ -138,7 +140,7 @@ def uses_file(folder, plan):
     return file
 
 
-def run(out, plan, prompts, rates, uses=True, **environment):
+def run(out, plan, prompts, rates, uses=True, chosen=("prefix_snapshots=0",), **environment):
     """`versus.py run` with a stub for each engine, on any system. Returns its exit code."""
     from tools import splash, versus
 
@@ -151,6 +153,7 @@ def run(out, plan, prompts, rates, uses=True, **environment):
     own = port()
     arguments = ["run", out, "--plan", files / "plan.json", "--prompts", files / "prompts.json", "--splash", files / "splash", "--lwied", daemon, "--module", daemon,
                  "--profiles", files, "--model", files / "model.gguf", "--port", port(), "--pause", 0]
+    arguments += [word for pair in chosen for word in ("--set", pair)]
     if uses and "uses_texts" in plan:
         arguments += ["--uses", uses_file(files, plan)]
     with (

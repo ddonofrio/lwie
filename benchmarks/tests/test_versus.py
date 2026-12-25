@@ -203,6 +203,20 @@ class Acceptance(unittest.TestCase):
             self.assertAlmostEqual(width, versus_report.half_widths(moved)[prompt])
         self.assertEqual(versus.wide({"code": 4.0, "code-new": 4.1, "prose": None}, dict.fromkeys(versus_report.SHORT, 4.0)), ["code-new"])
 
+    def test_the_default_load_is_compared_with_its_neighbor(self):
+        rows = [
+            versus_report.facts(visit("lwie", f"shipped-{arm}-{number}", "S", prompt, rate + number, stage="shipped", text="same", peak_footprint_bytes=peak))
+            for arm, slow, peak in (("lwie", 0, 1), ("lwie-default", 3, PLAN["memory_ceiling_bytes"])) for number in range(1, 7)
+            for prompt, rate in (("code", 100), ("code-4k", 100 - slow - number % 2))
+        ]
+        found = judge(rows)
+        self.assertEqual((found["main"], found["depth"]), ({}, {}))
+        text = versus_report.write(found, "T")
+        self.assertIn("| `code` | Tokens/s | 103.5 | 103.5 | +0.0 (+0.0 to +0.0), +0.0% | no difference shown |", text)
+        self.assertIn("| `code-4k` | Tokens/s | 100.0 | 103.0 | -3.0 (-3.0 to -3.0), -2.9% | **the default is worse** |", text)
+        self.assertIn("`code-4k` 6 of 6", text)
+        self.assertIs(found["goals"]["Memory"][0], False)  # What ships has to stay under the ceiling too
+
     def test_memory_needs_every_length_and_level_swap(self):
         rows = session({"splash": 100, "lwie": 110})
         self.assertIsNone(judge(rows)["goals"]["Memory"][0])
@@ -318,6 +332,10 @@ class Checks(unittest.TestCase):
         for stage in (PLAN["stages"][name] for name in ("main", "depth")):  # Processes with one number are neighbors
             order = stage["processes"]
             self.assertTrue(all(len(set(order[place:place + 2])) == 2 for place in range(0, len(order), 2)))
+        shipped = PLAN["stages"]["shipped"]
+        self.assertTrue(all(set(shipped["processes"][place:place + 2]) == {"lwie", "lwie-default"} for place in range(0, 12, 2)))
+        # The long prompts begin alike. A short one between them keeps the default from reusing one for the next.
+        self.assertEqual(shipped["cells"], [cell for prompt in versus_report.LONG.values() for cell in ("S:code", f"S:{prompt}")])
         for block in PLAN["extension"]["blocks"]:
             self.assertTrue(all(len(set(block[place:place + 2])) == 2 for place in range(0, len(block), 2)))
         places = [sum(place for place, engine in enumerate(PLAN["stages"]["main"]["processes"]) if engine == own) for own in ("splash", "lwie")]
@@ -405,6 +423,23 @@ class Runs(unittest.TestCase):
         text = versus_report.write(found, "T")
         self.assertIn("**LWIE has two figures.**", text)
         self.assertIn("| Figure | With the file less without |", text)
+
+    def test_the_default_load_has_no_setting_and_stays_out_of_the_comparison(self):
+        stage = {"processes": ["lwie", "lwie-default", "lwie-default", "lwie"], "cells": ["S:code", "S:code-32k"], "rounds": 1, "rotate": False}
+        plan = self.STARTS | {"stages": {"main": SMALL["stages"]["main"], "shipped": stage}}
+        self.assertEqual(stub_engines.run(self.out, plan, PROMPTS, {"splash": 4000, "lwie": 1000}), 0)
+        loads = {row["process"]: row["started"]["status"]["model"]["device"]["settings"] for row in self.rows("processes.jsonl") if row["event"] == "end" and row["stage"] == "shipped"}
+        self.assertEqual(loads["shipped-lwie-default-1"], {})
+        self.assertEqual(loads["shipped-lwie-1"], {"prefix_snapshots": 0, "expert_uses": "off"})
+        own = [row for row in self.rows("visits.jsonl") if row["stage"] == "shipped"]
+        self.assertEqual([row["prompt"] for row in own], ["code", "code", "code-32k"] * 4)  # A warm-up and the cells, without another check
+        bodies = [json.loads(row["request_body"]) for row in self.rows("visits.jsonl")]
+        self.assertEqual({body.get("seed") for body, row in zip(bodies, self.rows("visits.jsonl"), strict=True) if row["stage"] == "main"}, {None})
+        rows, processes = versus_report.read(self.out)
+        found = versus_report.reduce(rows, processes, plan, None, BETS)
+        self.assertEqual(found["main"]["G", "code"]["tok_s"]["lwie"]["visits"], 4)
+        self.assertEqual(found["shipped"]["same"], {"code": (2, 2), "code-32k": (2, 2)})
+        self.assertEqual(stub_engines.run(self.out.parent / "other/run", plan, PROMPTS, {"splash": 4000, "lwie": 1000}, chosen=()), 2)  # Both loads would be the same
 
     def test_a_file_in_the_main_figure_stops_the_run(self):
         """Also one that the engine chose by itself, with and without a second figure."""

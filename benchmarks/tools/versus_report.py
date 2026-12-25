@@ -4,6 +4,7 @@ Every figure has its number of visits, its median and its range. A difference be
 the engines counts only if its 95% interval leaves zero out. The interval follows the
 processes, which are the independent units, as the Splash baseline of issue #42 does.
 """
+import hashlib
 import json
 import re
 import statistics
@@ -84,6 +85,8 @@ def facts(visit):
         **{name: visit.get(name) for name in ("engine", "stage", "process", "round", "series", "prompt", "tok_s", "ttft_s", "request_s", "peak_footprint_bytes", "peak_metal_bytes", "finish")},
         "tokens": count,
         "seed": visit.get("result", {}).get("seed"),
+        "slots": (visit.get("result", {}).get("experts") or {}).get("slots"),
+        "reply_sha256": hashlib.sha256((visit["reasoning"] + visit["text"]).encode()).hexdigest(),
         "experts_read": (visit.get("result", {}).get("experts") or {}).get("read"),
         "eighth_s": eighth(visit),
         "early_misses": early_misses(visit),
@@ -115,7 +118,7 @@ def place(process):
     A plan alternates the engines, so that the processes with one number run one after the other.
     A process of another session has no place.
     """
-    found = re.fullmatch(r"(.+)-(?:lwie-uses|lwie|splash)(-\d+)(?:~\d+)?", process)
+    found = re.fullmatch(r"(.+)-(?:lwie-uses|lwie-default|lwie|splash)(-\d+)(?:~\d+)?", process)
     return found and found[1] + found[2]
 
 
@@ -373,8 +376,8 @@ def reduce(rows, processes, plan, fidelity, bets, extended=()):
     counted = [row for row in rows if counts(row)]
     cells = {}
     for row in counted:
-        if length_of(row) == "start":
-            continue  # Its processes are fresh, and one arm has the file of expert uses
+        if length_of(row) in APART:
+            continue
         cells.setdefault((row["series"], row["prompt"], length_of(row)), []).append(row)
     # The short visits of the depth stage are fewer and in fresh processes, so they stay apart.
     compared = {key: {metric: compare(own, metric) for metric in METRICS} for key, own in cells.items()}
@@ -386,11 +389,17 @@ def reduce(rows, processes, plan, fidelity, bets, extended=()):
     goals = {"Speed": speed(main, planned, waiting), "Fidelity": faithful(fidelity), "Memory": memory([row for row in rows if isinstance(row["round"], int) and not with_uses(row)], [row for row in processes if not with_uses(row)], plan["memory_ceiling_bytes"])}
     return {"rows": rows, "counted": counted, "processes": processes, "main": main, "depth": depth, "goals": goals,
             "result": joined([mark for mark, _ in goals.values()]), "fidelity": fidelity, "bets": bets, "plan": plan, "wanted": wanted, "extended": list(extended),
-            "start": starts([row for row in counted if length_of(row) == "start"], processes)}
+            "start": starts([row for row in counted if length_of(row) == "start"], processes),
+            "shipped": shipped([row for row in counted if length_of(row) == "shipped"])}
+
+
+# Stages outside the comparison of the engines: `start` has fresh processes and one arm with
+# the file of expert uses, and `shipped` compares two loads of LWIE.
+APART = ("start", "shipped")
 
 
 def length_of(row):
-    return next((name for name in ("depth", "start") if (row["stage"] or "").startswith(name)), "main")
+    return next((name for name in ("depth", *APART) if (row["stage"] or "").startswith(name)), "main")
 
 
 # The second figure of LWIE
@@ -410,7 +419,7 @@ STARTS = {  # The field, its heading, its digits, and whether more (1) or less (
 
 
 def arm_of(process):
-    found = re.search(r"-(lwie-uses|lwie|splash)-\d+(?:~\d+)?$", process)
+    found = re.search(r"-(lwie-uses|lwie-default|lwie|splash)-\d+(?:~\d+)?$", process)
     return found and found[1]
 
 
@@ -442,6 +451,32 @@ def paired(ours, theirs):
         return None
     center, error, t = spread([[gap] for gap in gaps])
     return {"value": center, "low": center - t * error**0.5, "high": center + t * error**0.5, "count": len(gaps)}
+
+
+# LWIE as it ships
+
+
+SHIPPED = {  # The field, its heading, its digits, and whether more (1) or less (-1) is better. 0 is neither
+    "tok_s": ("Tokens/s", 1, 1),
+    "ms_per_cycle": ("ms per cycle", 2, -1),
+    "ttft_s": ("First token, s", 3, -1),
+    "slots": ("Expert slots after the reply", 0, 0),
+    "experts_read": ("Experts read for the request", 0, -1),
+}
+
+
+def shipped(rows):
+    """Both loads of LWIE on each prompt: `{prompt: {field: {arm: {place: value}}}}`, and how many neighbors made the same reply."""
+    found, same = {}, {}
+    for prompt in ("code", *LONG.values()):
+        own = {arm: [row for row in rows if row["prompt"] == prompt and arm_of(row["process"]) == arm] for arm in ("lwie-default", "lwie")}
+        if not all(own.values()):
+            continue
+        found[prompt] = {field: {arm: {place(process): statistics.median(values) for process, values in by_process(side, field).items()} for arm, side in own.items()} for field in SHIPPED}
+        texts = [{(place(row["process"])): row["reply_sha256"] for row in side} for side in own.values()]
+        both = texts[0].keys() & texts[1].keys()
+        same[prompt] = (sum(texts[0][name] == texts[1][name] for name in both), len(both))
+    return {"prompts": found, "same": same}
 
 
 # Text
@@ -544,6 +579,36 @@ def start_part(found):
     return text
 
 
+def shipped_part(found):
+    """What LWIE's default settings cost beside the settings of the comparison."""
+    text = ["The comparison loads LWIE with prefix reuse off, so that every prompt is read whole. What ships keeps up to three copies of its state for a prompt of 256 tokens or more. They serve the next turn of a conversation, and hold memory that the expert store has here. "
+            "This section compares both loads of LWIE, without Splash. Both make the same request, at temperature 0 and with one fixed seed, so that the replies are the same and only their time differs. "
+            "Nothing is reused in either: a short prompt comes between the long ones. So this shows what the default costs and not what it gains on a second turn. It decides nothing in the acceptance, except that these visits also have to stay under the memory ceiling.", ""]
+    cells = found["shipped"]["prompts"]
+    if not cells:
+        return [*text, "Not measured."]
+    body = []
+    for prompt, fields in cells.items():
+        for field, (words, digits, better) in SHIPPED.items():
+            ours, theirs = fields[field]["lwie-default"], fields[field]["lwie"]
+            if not ours or not theirs:
+                continue
+            middle = [statistics.median(side.values()) for side in (ours, theirs)]
+            change = paired(ours, theirs)
+            if change is None:
+                body.append([f"`{prompt}`", words, *(number(value, digits) for value in middle), "–", "not decided"])
+                continue
+            clear = 1 if change["low"] > 0 else -1 if change["high"] < 0 else 0
+            word = "–" if not better else {1: "the default is better", -1: "**the default is worse**", 0: "no difference shown"}[clear * better]
+            share = f", {change['value'] / middle[1]:+.1%}" if middle[1] else ""
+            body.append([f"`{prompt}`", words, *(number(value, digits) for value in middle), signed(change, digits) + share, word])
+    text += ["Medians over the processes, and the mean difference between neighbors with its 95% interval by Student's t:", "",
+             *table(["Prompt", "Figure", "Default settings", "As compared", "Default less as compared", "What it shows"], body), ""]
+    same = [f"`{prompt}` {equal} of {count}" for prompt, (equal, count) in found["shipped"]["same"].items()]
+    return [*text, f"Neighbors with the same reply: {', '.join(same)}. Where the replies differ, the difference in time also holds that of the texts. "
+            "`code` is under 256 tokens and makes no copy, so a difference there is noise."]
+
+
 def paired_note(found):
     pairs = {cell["tok_s"]["difference"]["paired"] for part in ("main", "depth") for cell in found[part].values() if cell["tok_s"]["difference"]}
     if pairs == {True}:
@@ -584,7 +649,7 @@ def memory_table(found):
     body = []
     for name, prompts in LENGTHS.items():
         for engine, title in NAMES.items():
-            own = [row for row in found["counted"] if row["engine"] == engine and row["prompt"] in prompts and not with_uses(row)]
+            own = [row for row in found["counted"] if row["engine"] == engine and row["prompt"] in prompts and not with_uses(row) and length_of(row) != "shipped"]
             body.append([name, title, gigabytes([row["peak_footprint_bytes"] for row in own])])
     return table(["Request", "Engine", "Peak footprint, GB"], body)
 
@@ -640,16 +705,17 @@ def irregular(found):
         causes[(NAMES[row["engine"]], row["left_out"])] = causes.get((NAMES[row["engine"]], row["left_out"]), 0) + 1
     text += [f"- {count} visits of {engine} left out: {cause}." for (engine, cause), count in sorted(causes.items())] or ["- No visit is left out."]
     for engine, name in NAMES.items():
-        own = [row for row in found["counted"] if row["engine"] == engine and length_of(row) != "start"]
+        own = [row for row in found["counted"] if row["engine"] == engine and length_of(row) not in APART]
         for field, words in (("short", "ended before the limit"), ("reasoning", "have no reasoning")):
             where = {}
             for row in own:
                 if row[field] == (field == "short"):
                     where[f"{row['series']} `{row['prompt']}`"] = where.get(f"{row['series']} `{row['prompt']}`", 0) + 1
             text.append(f"- {name}: {sum(where.values())} of {len(own)} replies {words}" + (f" ({', '.join(f'{cell} {count}' for cell, count in sorted(where.items()))})." if where else ".") + (" They count like the others." if where else ""))
-    fresh = [row for row in found["counted"] if length_of(row) == "start"]
-    if fresh:
-        text.append(f"- New processes, all arms, counted apart: {sum(row['short'] for row in fresh)} of {len(fresh)} replies ended before the limit and {sum(not row['reasoning'] for row in fresh)} have no reasoning.")
+    for stage, words in (("start", "New processes, all arms"), ("shipped", "Both loads of LWIE with a fixed seed")):
+        own = [row for row in found["counted"] if length_of(row) == stage]
+        if own:
+            text.append(f"- {words}, counted apart: {sum(row['short'] for row in own)} of {len(own)} replies ended before the limit and {sum(not row['reasoning'] for row in own)} have no reasoning.")
     return text
 
 
@@ -700,17 +766,18 @@ def write(found, title, warning=None):
     if depth:
         for metric in ("tok_s", "ttft_s", "tokens_per_cycle", "ms_per_cycle"):
             text += [f"**{METRICS[metric][0]}**", "", *comparison(depth, metric), ""]
-    text += ["A long prompt slower than Splash's does not fail the version. The `code` row is the short prompt in the same processes. LWIE runs without prefix reuse. By default its copies of a long prompt's state take the place of up to 117 experts, so these rows can be a little faster than a user sees.", "", "## Memory", "", *memory_table(found), "",
+    text += ["A long prompt slower than Splash's does not fail the version. The `code` row is the short prompt in the same processes. LWIE runs without prefix reuse. By default its copies of a long prompt's state take the place of up to 117 experts, so these rows can be a little faster than a user sees." + (" [LWIE as it ships](#lwie-as-it-ships) measures that." if "shipped" in found["plan"]["stages"] else ""), "", "## Memory", "", *memory_table(found), "",
              f"The ceiling is {found['plan']['memory_ceiling_bytes'] / 1e9:.2f} GB and holds for the highest visit.{fresh_note(found)}", "", "## Fidelity", "", *fidelity_part(found["fidelity"]), "",
              *(["## LWIE with the file of expert uses", "", *start_part(found), ""] if "start" in found["plan"]["stages"] else []),
+             *(["## LWIE as it ships", "", *shipped_part(found), ""] if "shipped" in found["plan"]["stages"] else []),
              "## The bets of the design", "", *bets_table(found["bets"]), "", "## Conditions", ""]
     text += conditions(found) if any(not row.get("adopted") for row in found["processes"]) else ["Not recorded."]
-    text += ["", "No request carried a seed. LWIE reports the one it drew, which [visits.tsv](visits.tsv) lists. Splash draws one for each request and does not report it, so its check compares the texts alone.",
+    text += ["", "No request of the comparison carried a seed" + (", and those of [LWIE as it ships](#lwie-as-it-ships) carry one on purpose" if "shipped" in found["plan"]["stages"] else "") + ". LWIE reports the one it drew, which [visits.tsv](visits.tsv) lists. Splash draws one for each request and does not report it, so its check compares the texts alone.",
              "", "## Irregular replies", "", *irregular(found), "", "Every visit, counted or not, has a line in [visits.tsv](visits.tsv).", ""]
     return "\n".join(text)
 
 
-COLUMNS = ("engine", "stage", "process", "round", "series", "prompt", "seed", "tokens", "tok_s", "ttft_s", "request_s", "cycles", "experts_read", "peak_footprint_bytes", "peak_swap_bytes", "finish", "left_out")
+COLUMNS = ("engine", "stage", "process", "round", "series", "prompt", "seed", "tokens", "tok_s", "ttft_s", "request_s", "cycles", "experts_read", "slots", "peak_footprint_bytes", "peak_swap_bytes", "finish", "left_out")
 
 
 def tabulated(rows):

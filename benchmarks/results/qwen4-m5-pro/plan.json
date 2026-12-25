@@ -57,6 +57,15 @@
       "rounds": 1,
       "rotate": true,
       "fresh": true
+    },
+    "shipped": {
+      "processes": [
+        "lwie", "lwie-default", "lwie-default", "lwie", "lwie", "lwie-default",
+        "lwie-default", "lwie", "lwie", "lwie-default", "lwie-default", "lwie"
+      ],
+      "cells": ["S:code", "S:code-4k", "S:code", "S:code-32k", "S:code", "S:code-100k", "S:code", "S:code-129k"],
+      "rounds": 1,
+      "rotate": false
     }
   }
 }
