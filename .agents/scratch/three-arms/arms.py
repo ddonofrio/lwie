@@ -1,4 +1,4 @@
-"""`tools.versus` with one more arm, `lwie-rounded`: LWIE with another build of the module. arms.py MODULE SECONDS run ...
+"""`tools.versus` with one more arm, `lwie-joined`: LWIE with another build of the module. arms.py MODULE SECONDS run ...
 
 After SECONDS no process of the stage `four` starts any more.
 """
@@ -13,13 +13,13 @@ module, limit = Path(sys.argv[1]).resolve(), float(sys.argv[2])
 began, drive = time.monotonic(), versus.drive
 
 
-def with_rounded(arm, name, stage, chosen, plan, prompts, args, first):
+def with_joined(arm, name, stage, chosen, plan, prompts, args, first):
     if stage == "four" and time.monotonic() - began > limit:
         print("Time is up before", name, flush=True)
         sys.exit(0)
-    args.engines.setdefault("lwie-rounded", versus.Lwie(argparse.Namespace(**{**vars(args), "module": module}), plan))
+    args.engines.setdefault("lwie-joined", versus.Lwie(argparse.Namespace(**{**vars(args), "module": module}), plan))
     return drive(arm, name, stage, chosen, plan, prompts, args, first)
 
 
-versus.drive = with_rounded
+versus.drive = with_joined
 sys.exit(versus.main(sys.argv[3:]))

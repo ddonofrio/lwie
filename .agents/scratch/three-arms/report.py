@@ -9,12 +9,12 @@ import numpy as np
 
 from tools.versus_report import T
 
-ARMS = {"splash": "Splash", "lwie": "LWIE", "lwie-rounded": "LWIE, state_rounded (off by default)"}
+ARMS = {"splash": "Splash", "lwie": "LWIE", "lwie-joined": "LWIE, state_joined (off by default)"}
 PROMPTS = {"code-4k": "4,000", "code-32k": "32,000", "code-100k": "100,000"}
 
 
 def arm(process):
-    return re.search(r"-(lwie-rounded|lwie|splash)-\d+(?:~\d+)?$", process)[1]
+    return re.search(r"-(lwie-joined|lwie|splash)-\d+(?:~\d+)?$", process)[1]
 
 
 def fit(rows):
@@ -68,8 +68,8 @@ def main(folder):
         if of is None:
             print(f"| {name} | too few processes | | |")
             continue
-        for title, weights, base in (("LWIE less Splash", (-1, 1, 0, 0), (1, 0, 0, 0)), ("state_rounded less Splash", (-1, 0, 1, 0), (1, 0, 0, 0)),
-                                     ("state_rounded less LWIE", (0, -1, 1, 0), (0, 1, 0, 0)), ("A start right after Splash", (0, 0, 0, 1), (1, 0, 0, 0))):
+        for title, weights, base in (("LWIE less Splash", (-1, 1, 0, 0), (1, 0, 0, 0)), ("state_joined less Splash", (-1, 0, 1, 0), (1, 0, 0, 0)),
+                                     ("state_joined less LWIE", (0, -1, 1, 0), (0, 1, 0, 0)), ("A start right after Splash", (0, 0, 0, 1), (1, 0, 0, 0))):
             value, low, high = of(weights)
             print(f"| {name} | {title} | {value:+.3f} ({low:+.3f} to {high:+.3f}) | {value / of(base)[0]:+.1%} |")
     print("\nProcess by process, first token in s:")

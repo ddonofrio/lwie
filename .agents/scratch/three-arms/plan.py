@@ -3,8 +3,8 @@ import itertools
 import json
 import sys
 
-SPLASH, USUAL, ROUNDED = "splash", "lwie", "lwie-rounded"
-FIRST = [SPLASH, USUAL, USUAL, ROUNDED, ROUNDED, SPLASH, ROUNDED, USUAL, SPLASH]
+SPLASH, USUAL, JOINED = "splash", "lwie", "lwie-joined"
+FIRST = [SPLASH, USUAL, USUAL, JOINED, JOINED, SPLASH, JOINED, USUAL, SPLASH]
 AGAIN = [SPLASH, *FIRST[-2::-1]]  # The same way back, so that a slow drift of the machine cancels
 
 
