@@ -2,7 +2,7 @@ use crate::chain::{Chain, Count, Cut, Split, Work};
 use lwie_qwen4_metal::check::difference;
 use lwie_qwen4_metal::decode::Format;
 use lwie_qwen4_metal::dense::{Layout, Part, Weights};
-use lwie_qwen4_metal::dense_product::{matrices, prepare, Choice, Rows, Shape, MOST_ROWS};
+use lwie_qwen4_metal::dense_product::{matrices, prepare, row_class, Choice, Rows, Shape, MOST_ROWS};
 use lwie_qwen4_metal::files::ModelFiles;
 use lwie_qwen4_metal::gguf;
 use lwie_qwen4_metal::metal::{footprint, Buffer, Command, Device, Pipeline, HARDWARE};
@@ -208,6 +208,49 @@ fn by_rows(clock: &mut Clock, mixes: &[MixWeights], streams: &[f32], rounds: usi
     Ok(())
 }
 
+/// The first halves that `splits` compares in passes of up to `rows` rows, with the
+/// groups over which they spread the streams.
+fn spreads(rows: usize) -> Vec<(Choice, usize)> {
+    let sizes = if rows <= 2 {
+        vec![Choice::lanes(4, 32), Choice::lanes(8, 32), Choice::lanes(4, 16)]
+    } else {
+        vec![Choice::units(4, 4), Choice::units(8, 8), Choice::units(16, 16), Choice::units(32, 32)]
+    };
+    sizes.into_iter().flat_map(|choice| [2, 4].map(|splits| (choice.spread(), splits))).collect()
+}
+
+/// The 80 mixes, whose first halves spread the streams of an output over more groups.
+fn splits(clock: &mut Clock, mixes: &[MixWeights], streams: &[f32], rounds: usize) -> Result<(), Box<dyn Error>> {
+    let (scratch, streams) = (Scratch::new(&clock.device)?, clock.device.buffer_of(streams)?.whole());
+    let mixed = clock.device.buffer(MOST_ROWS * 2048 * 4)?.whole();
+    let (down, up) = (mixes[0].down_shape, mixes[0].up_shape);
+    println!("rows\tarm\tms\tleast\tmost\tagainst_module\tleast\tmost");
+    for rows in [2, 3, 4, 6, 8, 16] {
+        let (class, best) = (row_class(rows), Half::Down.choice(Norm::Once, rows));
+        // The second arm repeats the first, for the noise.
+        let arms: Vec<_> = [(best, 1), (best, 1)].into_iter().chain(spreads(rows)).collect();
+        let first = arms.iter()
+            .map(|&(choice, splits)| Kernel::split(&clock.device, Half::Down, down, choice, class, Norm::Once, splits))
+            .collect::<io::Result<Vec<_>>>()?;
+        let second = Kernel::new(&clock.device, Half::Up, up, Half::Up.choice(Norm::Once, rows), class, Norm::Once)?;
+        let times = clock.rounds(arms.len(), rounds, |arm, command| {
+            for (index, mix) in mixes.iter().enumerate() {
+                if index > 0 {
+                    command.barrier();
+                }
+                first[arm].encode_down(command, mix, &streams, &scratch, rows);
+                command.barrier();
+                second.encode_up(command, mix, &streams, &scratch, Rows { view: &mixed, stride: WIDTH as usize }, rows);
+            }
+        })?;
+        for (arm, own) in times.iter().enumerate() {
+            let label = match arm { 0 => format!("{}, module", name(best)), 1 => "again".into(), _ => format!("{}, {} groups", name(arms[arm].0), arms[arm].1) };
+            println!("{rows}\t{label}\t{}", summary(own, &times[0]));
+        }
+    }
+    Ok(())
+}
+
 /// The arms of `chain`, with whether a dispatch waits for the one before.
 const ARMS: [(&str, Cut, bool); 8] = [
     ("fused", Cut::Fused, true),
@@ -341,10 +384,10 @@ pub fn main() -> Result<(), Box<dyn Error>> {
     let (path, mode, rounds) = match arguments.as_slice() {
         [path, mode] => (path, mode.as_str(), None),
         [path, mode, rounds] => (path, mode.as_str(), Some(rounds.parse::<usize>()?)),
-        _ => return Err("Pass the first file of the model, a mode and optionally the rounds. Modes: mixes, rows, chain, place".into()),
+        _ => return Err("Pass the first file of the model, a mode and optionally the rounds. Modes: mixes, rows, splits, chain, place".into()),
     };
-    if !matches!(mode, "mixes" | "rows" | "chain" | "place") || rounds == Some(0) {
-        return Err("The modes are mixes, rows, chain and place, with at least one round".into());
+    if !matches!(mode, "mixes" | "rows" | "splits" | "chain" | "place") || rounds == Some(0) {
+        return Err("The modes are mixes, rows, splits, chain and place, with at least one round".into());
     }
     let directory = gguf::open(Path::new(path))?;
     let model = qwen4::bind(&directory)?;
@@ -384,6 +427,8 @@ pub fn main() -> Result<(), Box<dyn Error>> {
         debug_assert!(own.iter().all(|mix| mix.up_shape.format == Format::Q6_K));
         if mode == "mixes" {
             mixes(&mut clock, &own, &start, rounds.unwrap_or(8))?;
+        } else if mode == "splits" {
+            splits(&mut clock, &own, &start, rounds.unwrap_or(12))?;
         } else {
             by_rows(&mut clock, &own, &start, rounds.unwrap_or(12))?;
         }

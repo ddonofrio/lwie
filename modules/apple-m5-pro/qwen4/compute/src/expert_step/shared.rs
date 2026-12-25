@@ -62,6 +62,8 @@ impl Step {
     /// the one of the shared expert.
     pub const WEIGHTS: usize = offset_of!(Self, weights);
     pub const STALLED: usize = offset_of!(Self, stalled);
+    /// The counts of the ended work, one after another, which a pass leaves at zero.
+    pub const COUNTS: std::ops::Range<usize> = offset_of!(Self, routed)..offset_of!(Self, converting);
 }
 
 /// The record of a block, which the host reads while the pass runs.

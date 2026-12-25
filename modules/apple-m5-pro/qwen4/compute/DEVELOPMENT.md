@@ -49,6 +49,8 @@ It prints one sorted line per tensor, then binds the model. Expect `912 tensors 
 3. Test it in `tests/` on synthetic weights against the scalar decoders. A test for Apple silicon runs in the CI, whose Mac is another chip, so a kernel that needs the matrix units of the M5 Pro asks for the device first.
 4. Add a stage check for the real model.
 
+Do not read or write `bfloat` in memory that is `coherent(device)`. The Mac that runs GitHub's checks is a virtual Apple M1, and a kernel of a few lines that does so hangs there ([QWEN4-36](../../../../.agents/investigations/qwen4-36.md)). `ushort`, `half` and `uint2` work, so share the same bits as `ushort` and convert them with `as_type`, as `COHERENT_BF16` of `src/expert_pass.metal` does. After a hang that Mac has no usable device for some minutes, and the tests that follow fail too.
+
 A command runs its dispatches at the same time unless `barrier` stands between them. Commands run in the order of their commits, so a chain of several can be committed before the host waits for the last. Metal orders them by whole buffers, so memory that two commands should use at the same time belongs in two buffers.
 
 Kernels compile in fast math. Compile a kernel that has to give the bits of another one with `safe_library`, and compare it with `Report::equal_bits`.
@@ -66,7 +68,7 @@ It prints the root mean square and the largest error of each output, both over t
 
 The dense products have four checks. `dense` runs the choices of the module, `dense-registers` and `dense-matrix` one unit for all of them, and `dense-unprepared`, which reads matrices in the order of the file, has to fail. Each compares passes of 1, 2, 3, 4, 8, 11 and 16 rows and prints the worst block of each matrix.
 
-The mixes have seven in the same way: `mixes`, `mixes-registers`, `mixes-matrix`, `mixes-once`, which computes the scales of the streams once, `mixes-given`, which computes them with the add in a dispatch before, `mixes-before`, where that dispatch leaves normed streams, and `mixes-unnormed`, whose kernels expect normed streams and which has to fail. Each covers both mixes of every block, the output mix, the stream weights, and a product that adds into the streams with those weights.
+The mixes have eight in the same way: `mixes`, `mixes-registers`, `mixes-matrix`, `mixes-once`, which computes the scales of the streams once, `mixes-given`, which computes them with the add in a dispatch before, `mixes-before`, where that dispatch leaves normed streams, `mixes-split`, whose first half gives each stream of its outputs a group, and `mixes-unnormed`, whose kernels expect normed streams and which has to fail. Each covers both mixes of every block, the output mix, the stream weights, and a product that adds into the streams with those weights.
 
 The expert step has three checks: `expert-step` with the kernels that wait, `expert-guesses` with the guesses for reading ahead as well, and `expert-host-step`. All use a store of few slots, so that most passes miss experts. They list every row whose experts differ, with both scores, and fail if those do not tie.
 
@@ -140,11 +142,12 @@ cargo run --release --locked --example dense_time -- MODEL-00001-of-00002.gguf h
 ```sh
 cargo run --release --locked --example block_chain -- MODEL-00001-of-00002.gguf mixes > mixes.tsv
 cargo run --release --locked --example block_chain -- MODEL-00001-of-00002.gguf rows > rows.tsv
+cargo run --release --locked --example block_chain -- MODEL-00001-of-00002.gguf splits > splits.tsv
 cargo run --release --locked --example block_chain -- MODEL-00001-of-00002.gguf chain > chain.tsv
 cargo run --release --locked --example block_chain -- MODEL-00001-of-00002.gguf place > place.tsv
 ```
 
-`mixes` runs the choices for each half of a mix over the 80 mixes of the blocks. `rows` runs the whole mixes at 1, 2, 4, 8 and 16 rows and prints the rise over one row, with the scales computed by every group (`each`) or once (`once`, and `shared` with the choices of `each`), or by a dispatch before that leaves the scales (`given`) or normed streams (`before`). `chain` runs the dense part of the 40 blocks as [the journal entry](../../../../.agents/investigations/qwen4-32.md) cuts it. It first prints how far the last row of each cut is from that of `fused`. A large difference means that a cut computes something else. The last lines give the time of a wait. `place` looks for why the mixes take longer in a pass than alone: it times them in commands of their own, after a dispatch that rewrites the streams, and as the chain less the same chain without them.
+`mixes` runs the choices for each half of a mix over the 80 mixes of the blocks. `rows` runs the whole mixes at 1, 2, 4, 8 and 16 rows and prints the rise over one row, with the scales computed by every group (`each`) or once (`once`, and `shared` with the choices of `each`), or by a dispatch before that leaves the scales (`given`) or normed streams (`before`). `splits` spreads the streams of the first half over two or four groups. `chain` runs the dense part of the 40 blocks as [the journal entry](../../../../.agents/investigations/qwen4-32.md) cuts it. It first prints how far the last row of each cut is from that of `fused`. A large difference means that a cut computes something else. The last lines give the time of a wait. `place` looks for why the mixes take longer in a pass than alone: it times them in commands of their own, after a dispatch that rewrites the streams, and as the chain less the same chain without them.
 
 ## Time the expert step
 

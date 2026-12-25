@@ -47,7 +47,7 @@ Mac mini, 2026-12-24, one run of each program at 1987956 with the mixes of pull 
 | 16 | 48.6 | 16.957 | -0.050 | -0.663 | +0.023 | -0.960 | -0.700 | -1.682 |
 
 - **All three together win from 4 rows on**, and in every round. At 4 rows the gain is that of the rows added alone. At 8 and 16 the slices bring the larger part.
-- **At 1 and 2 rows no arm is ahead.** Passes of one and two rows keep the former sum, and the other two forms do not touch their kernels.
+- **At 1 and 2 rows no arm is ahead.** Passes of one and two rows now run kernels compiled with the former sum, and the other two forms do not touch their kernels.
 - **One reduction for four rows gains nothing alone.** Slices without it were not timed, so its share in the last column is not known.
 
 **Experts missing**, 8,866 slots, means of the two visits: each row alone takes 9.59 and 9.59 ms at 4 rows against 9.62 and 9.65, and 14.97 and 15.01 at 8 against 15.34 and 15.33. All three together were not timed there.
@@ -69,7 +69,7 @@ Mac mini, 2026-12-24, one run of each program at 1987956 with the mixes of pull 
 ## Evidence
 
 - Code: [the kernels](../../modules/apple-m5-pro/qwen4/compute/src/expert_step.metal), [the options](../../modules/apple-m5-pro/qwen4/compute/src/expert_step/device.rs), [the timing program](../../modules/apple-m5-pro/qwen4/compute/examples/expert_step_time/run.rs), by default against `Sharing::NONE` and against each form alone, and with the next mix
-- [The device test](../../modules/apple-m5-pro/qwen4/compute/tests/expert_step.rs) compares the bits of the default with those of `Sharing::NONE`. With every form it passed on the Mac mini, where the check of the real model passed too on 29 rows. The sum by number of rows came after that run and has run in the emulation of the device only.
+- [The device test](../../modules/apple-m5-pro/qwen4/compute/tests/expert_step.rs) compares the bits of the default with those of `Sharing::NONE`. With every form it passed on the Mac mini, where the check of the real model passed too on 29 rows. The kernels of their own for one and two rows came after that run and have run in the emulation of the device only.
 - The kernels ran as C++ on a CPU, one block at 1 to 16 rows, with and without misses, threadgroups in three orders at 8 rows and in one at the others. The streams have the bits of the present form in every case that ran both. That run says nothing about time.
 
 ## History

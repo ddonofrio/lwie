@@ -59,6 +59,8 @@ The prediction: `whole` takes at least 0.2 ms less than the better of `each` and
 
 The 0.6 ms hardly changes with the rows, which speaks for the first. The sum of all parts of a pass, only 0.2 to 0.3 ms above the whole pass, speaks against it.
 
+**`splits` gives the first half more groups.** Its 260 outputs make 9 groups in the matrix units, for 16 cores. Alone in a chain its 80 products take 1.26 ms at 4 rows and Splash's 0.88, whose kernel also spreads the inputs over up to 8 groups. Both times come from the thread of [issue #120](https://github.com/ddonofrio/lwie/issues/120). With the scales computed once, the second half sums the streams anyway, so a group can take one or two of the four streams of its outputs at no cost for a later sum. That makes 18 or 36 groups. The prediction: at 4 and 8 rows the 80 mixes take 0.2 to 0.4 ms less. The falsifier: no arm is 0.05 ms ahead in both halves of the rounds. At two rows the registers already have 65 groups, so nothing should change there.
+
 **Left out.** The routed experts, the recurrent step, the attention and the index. Copies of the rows that they read and write stand in for the recurrent step and the attention. The activation between the shared expert's products belongs to the kernel of the experts, so no arm runs it.
 
 ## Evidence

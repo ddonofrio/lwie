@@ -32,6 +32,14 @@ fn a_part_that_spans_two_streams_is_refused() {
 }
 
 #[test]
+fn only_the_first_half_with_late_scales_spreads_its_streams() {
+    let choice = Choice::units(32, 32).spread();
+    assert!([1, 2, 4].iter().all(|&splits| Half::Down.splits(choice, Norm::Once, splits)));
+    assert!(!Half::Down.splits(choice, Norm::Once, 3) && !Half::Down.splits(Choice::lanes(8, 64), Norm::Once, 4));
+    assert!(!Half::Down.splits(choice, Norm::Before, 2) && !Half::Up.splits(choice, Norm::Once, 2));
+}
+
+#[test]
 fn a_group_shares_no_more_than_32_kib() {
     // The sums of the parts fill the memory, and the squares of the streams need more.
     let choice = Choice::units(32, 32);
@@ -231,6 +239,19 @@ mod device {
         for norm in NORMS {
             let report = run(&StreamMixes::with(&device, units, |_| norm).unwrap(), true, &device, &[1, 3, 8, 11, 16], true);
             assert!(report.passed(), "{norm:?}\n{report}");
+        }
+    }
+
+    #[test]
+    fn streams_spread_over_groups_give_the_same_mix() {
+        let device = Device::open().unwrap();
+        for splits in [2, 4] {
+            let report = run(&StreamMixes::split(&device, |half, _, _| half.in_registers(), |_| Norm::Once, |_| splits).unwrap(), true, &device, &[1, 3, 16], false);
+            assert!(report.passed(), "{splits} groups\n{report}");
+            if device.name() == HARDWARE {
+                let report = run(&StreamMixes::split(&device, units, |_| Norm::Once, |_| splits).unwrap(), true, &device, &[3, 8, 11, 16], true);
+                assert!(report.passed(), "{splits} groups\n{report}");
+            }
         }
     }
 }

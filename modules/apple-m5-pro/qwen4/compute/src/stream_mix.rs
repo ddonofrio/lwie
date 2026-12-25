@@ -49,6 +49,12 @@ impl Half {
         }
     }
 
+    /// Whether a kernel can spread the streams of an output over `splits` groups.
+    pub fn splits(self, choice: Choice, norm: Norm, splits: usize) -> bool {
+        // A part takes at least 64 of the 2,048 inputs of a stream.
+        splits == 1 || self == Self::Down && norm == Norm::Once && [2, 4].contains(&splits) && choice.parts * splits <= 4 * 32
+    }
+
     /// Whether a kernel for up to `rows` rows can compute so. A rounded `Up` stores
     /// the mixed row in BF16.
     pub fn valid(self, choice: Choice, norm: Norm, shape: Shape, rows: usize) -> bool {
@@ -178,12 +184,20 @@ mod device {
         format: Format,
         rows: usize,
         norm: Norm,
+        splits: usize,
     }
 
     impl Kernel {
         /// For passes of up to `rows` rows. Both halves of a mix need the same `norm`.
         pub fn new(device: &Device, half: Half, shape: Shape, choice: Choice, rows: usize, norm: Norm) -> io::Result<Self> {
-            if !half.valid(choice, norm, shape, rows) {
+            Self::split(device, half, shape, choice, rows, norm, 1)
+        }
+
+        /// With the streams of each output spread over `splits` groups. More than one
+        /// needs the first half of `Norm::Once`.
+        #[allow(clippy::too_many_arguments)]
+        pub fn split(device: &Device, half: Half, shape: Shape, choice: Choice, rows: usize, norm: Norm, splits: usize) -> io::Result<Self> {
+            if !half.valid(choice, norm, shape, rows) || !half.splits(choice, norm, splits) {
                 return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("{choice:?} does not compute {half:?} of {shape:?} for {rows} rows with the norm {norm:?}")));
             }
             let (own, name) = match half {
@@ -191,16 +205,16 @@ mod device {
                 Half::Up => ("MIX_UP", "lwie_mix_up"),
             };
             let mut macros = choice.macros(shape.format, rows, false).to_vec();
-            macros.extend([(own, 1), ("LATE", (norm == Norm::Once).into()), ("GIVEN", (norm == Norm::Given).into()), ("NORMED", (norm == Norm::Before).into())]);
+            macros.extend([(own, 1), ("LATE", (norm == Norm::Once).into()), ("GIVEN", (norm == Norm::Given).into()), ("NORMED", (norm == Norm::Before).into()), ("SPLITS", splits as i64)]);
             let pipeline = device.library(&source(), &macros)?.pipeline(name, choice.simds * 32)?;
-            Ok(Self { pipeline, half, choice, format: shape.format, rows, norm })
+            Ok(Self { pipeline, half, choice, format: shape.format, rows, norm, splits })
         }
 
         /// `streams` holds the four streams of each row, in f32.
         pub fn encode_down(&self, command: &mut Command, mix: &MixWeights, streams: &View, scratch: &Scratch, rows: usize) {
             self.check(Half::Down, mix.down_shape, &mix.down, streams, rows);
             let shape = mix.down_shape;
-            let products = shape.outputs.div_ceil(self.choice.outputs());
+            let products = shape.outputs.div_ceil(self.choice.outputs()) * self.splits;
             let (low, scales) = if self.norm == Norm::Once { (&scratch.sums, rows * STREAMS as usize) } else { (&scratch.low, 0) };
             command.dispatch(
                 &self.pipeline,
@@ -255,16 +269,26 @@ mod device {
 
         /// With a choice for each half and class of rows, and a norm for each class.
         pub fn with(device: &Device, choose: impl Fn(Half, Norm, usize) -> Choice, norm: impl Fn(usize) -> Norm) -> io::Result<Self> {
-            Self::build(device, choose, norm, false)
+            Self::split(device, choose, norm, |_| 1)
         }
 
         /// In registers with one kernel for passes of every size, which then have the
         /// same bits.
         pub fn alike(device: &Device) -> io::Result<Self> {
-            Self::build(device, |half, _, _| half.in_registers(), |_| Norm::of(1), true)
+            Self::build(device, |half, _, _| half.in_registers(), |_| Norm::of(1), |_| 1, true)
         }
 
-        fn build(device: &Device, choose: impl Fn(Half, Norm, usize) -> Choice, norm: impl Fn(usize) -> Norm, alike: bool) -> io::Result<Self> {
+        /// `with`, and the groups over which the first half spreads the streams of an
+        /// output, for each class of rows.
+        pub fn split(
+            device: &Device, choose: impl Fn(Half, Norm, usize) -> Choice, norm: impl Fn(usize) -> Norm, splits: impl Fn(usize) -> usize,
+        ) -> io::Result<Self> {
+            Self::build(device, choose, norm, splits, false)
+        }
+
+        fn build(
+            device: &Device, choose: impl Fn(Half, Norm, usize) -> Choice, norm: impl Fn(usize) -> Norm, splits: impl Fn(usize) -> usize, alike: bool,
+        ) -> io::Result<Self> {
             let classes: &[usize] = if alike { &[MOST_ROWS] } else { &[1, 2, 4, 8, 16] };
             let (rank, wide) = (MIX_RANK as usize, STREAM_WIDTH as usize);
             // The output mix has another format in its second half.
@@ -274,9 +298,10 @@ mod device {
                     let &(half, format, inputs, outputs) = half;
                     let norm = norm(rows);
                     let choice = choose(half, norm, rows);
+                    let splits = if half == Half::Down { splits(rows) } else { 1 };
                     scope.spawn(move || {
                         let shape = Shape { format, inputs, outputs };
-                        Kernel::new(device, half, shape, choice, rows, norm).map(|kernel| ((half, format, rows), kernel))
+                        Kernel::split(device, half, shape, choice, rows, norm, splits).map(|kernel| ((half, format, rows), kernel))
                     })
                 }).collect();
                 compiling.into_iter().map(|one| one.join().expect("compilation does not panic")).collect::<io::Result<_>>()
