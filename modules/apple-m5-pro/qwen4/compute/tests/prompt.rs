@@ -8,7 +8,7 @@ mod small;
 use lwie_qwen4_metal::check::{difference, Report};
 use lwie_qwen4_metal::engine::{Engine, Form, Session, Settings};
 use lwie_qwen4_metal::metal::{Device, HARDWARE};
-use lwie_qwen4_metal::prompt::{product, Options};
+use lwie_qwen4_metal::prompt::{product, Forms, Options};
 use lwie_qwen4_metal::reference::{KeyValues, Reference, Run, Stage};
 use small::{engine, Small, CAPTURES, SLOTS, VOCABULARY};
 use std::fs::OpenOptions;
@@ -24,7 +24,8 @@ const LIMIT: f64 = 2e-2;
 const MARGIN: f32 = 0.02;
 /// Chunks of 64 rows in groups of two, so a prompt has three and two groups.
 const OPTIONS: Options =
-    Options { width: 64, group: 2, products: product::Form::Sets(4), rooms: 2, ahead_from: 100, borrow: false, window: 100, prime: 0, hand_over: true, apart: false };
+    Options { width: 64, group: 2, products: product::Form::Sets(4), rooms: 2, ahead_from: 100, borrow: false, window: 100, prime: 0, hand_over: true, apart: false,
+        forms: Forms::BEST, checks: false };
 
 fn text() -> Vec<u32> {
     // Some n-grams come twice.
@@ -234,6 +235,42 @@ fn no_bit_depends_on_the_store_or_on_the_time_of_a_read() {
             }
         }
     }
+}
+
+/// The other sort and the lists together change no bit. The other routers sum in
+/// another order, and stay within the limit of the pass.
+#[test]
+fn every_form_of_the_router_and_the_sort_gives_the_same_rows() {
+    let device = Device::open().unwrap();
+    if device.name() != HARDWARE {
+        println!("{} has no matrix units, so no prompt pass", device.name());
+        return;
+    }
+    let text = text();
+    let small = Small::new(&text);
+    let clear = clear(&small.reference(), &text);
+    let mut own = engine(&device, &small, Settings::default());
+    let mut rows = |forms: Forms| {
+        let mut session = own.session().unwrap();
+        let options = Options { width: 128, forms, checks: true, ..OPTIONS };
+        let mut found = Vec::new();
+        let read = own.score_prompt(&mut session, &text, &options, 0, &mut |_, hidden, _| found.extend_from_slice(hidden)).unwrap();
+        println!("{forms:?}: {} of {} rows have other experts than sums in f64", read.strays, read.checked);
+        assert!(read.checked > 0 && read.strays <= 1);
+        found
+    };
+    let first = rows(Forms::NONE);
+    let bits = |rows: &[f32]| rows.iter().map(|value| value.to_bits()).collect::<Vec<_>>();
+    for forms in [Forms::SORT, Forms::LISTS] {
+        assert!(bits(&rows(forms)) == bits(&first), "{forms:?}");
+    }
+    let mut report = Report::default();
+    for router in [Forms::ROUTER_BLOCKS, Forms::ROUTER, Forms::ROUTER_APART] {
+        let found = rows(router | Forms::SORT | Forms::LISTS);
+        report.compare_rounded(format!("{router:?}"), LIMIT, &marked(&first, &clear), &marked(&found, &clear));
+    }
+    println!("{report}");
+    assert!(report.passed(), "{report}");
 }
 
 /// The experts of the last rows come from the rooms of the pass. The steps after the

@@ -62,6 +62,37 @@ kernel void lwie_prompt_sort(device const ushort *chosen [[buffer(0)]],
         if (chosen[i] == expert) routes[at++] = ushort(i);
 }
 
+// The same on as many threadgroups as the device has places for. A group takes
+// eight experts, a SIMD group one of them, and a lane one of 32 pieces of the rows.
+kernel void lwie_prompt_sort_spread(device const ushort4 *chosen [[buffer(0)]],
+                                    device uint *firsts [[buffer(1)]],
+                                    device ushort *routes [[buffer(2)]],
+                                    constant uint &rows [[buffer(3)]],
+                                    uint group [[threadgroup_position_in_grid]],
+                                    uint simd [[simdgroup_index_in_threadgroup]],
+                                    uint lane [[thread_index_in_simdgroup]]) {
+    const uint expert = group * GROUP_SIMDS + simd, piece = (rows + LANES - 1) / LANES * (USED / 4);
+    const uint first = lane * piece, end = min(first + piece, rows * (USED / 4));
+    uint4 own = 0, lower = 0;
+    for (uint i = first; i < end; ++i) {
+        const uint4 four = uint4(chosen[i]);
+        own += select(uint4(0), uint4(1), four == expert);
+        lower += select(uint4(0), uint4(1), four < expert);
+    }
+    const uint count = own.x + own.y + own.z + own.w;
+    const uint start = simd_sum(lower.x + lower.y + lower.z + lower.w);
+    uint at = start + simd_prefix_exclusive_sum(count);
+    if (lane == 0) firsts[expert] = start;
+    if (lane == 0 && expert == EXPERT_COUNT - 1) firsts[EXPERT_COUNT] = rows * USED;
+    if (count == 0) return;
+    for (uint i = first; i < end; ++i) {
+        const uint4 four = uint4(chosen[i]);
+#pragma unroll
+        for (uint j = 0; j < 4; ++j)
+            if (four[j] == expert) routes[at++] = ushort(4 * i + j);
+    }
+}
+
 // Lists the tiles of a part, for the products of slots and of the room.
 kernel void lwie_prompt_tiles(device const uint *firsts [[buffer(0)]],
                               device Work *work [[buffer(1)]],

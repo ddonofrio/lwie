@@ -1,4 +1,5 @@
 use super::replay::{chains, choices, replay, Pass, Shape};
+use super::prompt::arm;
 use super::run::{number, option};
 use lwie_qwen4_metal::check::difference;
 use lwie_qwen4_metal::dense_product::MOST_ROWS;
@@ -49,7 +50,8 @@ pub fn run(engine: &mut Engine, texts: &[Vec<u32>], arguments: &[String]) -> Res
     let (mut sequences, mut records, mut logits) = (file("sequences.txt")?, file("records.txt")?, file("logits.f32")?);
     let mut rows = names().iter().map(|name| file(name)).collect::<io::Result<Vec<_>>>()?;
     let chunks = arguments.iter().any(|argument| argument == "--chunks");
-    let options = Options { window: texts.iter().map(Vec::len).max().unwrap_or(1), ..Options::default() };
+    let options = arm(option(arguments, "--arm")?.unwrap_or("best"))?;
+    let options = Options { window: texts.iter().map(Vec::len).max().unwrap_or(1), ..options };
     let mut repeated = 0;
     // Scored positions by the rows of their pass.
     let mut scored = [0; MOST_ROWS + 1];
