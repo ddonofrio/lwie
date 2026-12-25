@@ -38,6 +38,7 @@ Two blocks, four chunks of 2,048 rows and recorded routes, every expert in the s
 | **Weights held, `pair-hold32-step32-once-bf16`** | 3.26 | 1.56 | 4.82 | 10.7 |
 | Splash's kernels | 3.06 | 1.53 | 4.59 | 11.2 |
 | One decode for all rows, wrong results | | | 3.94 | 13.1 |
+| Rows of 8 bits, the best of three forms, [rejected](../../../.agents/investigations/qwen4-80.md) | 3.31 | 2.45 | 5.76 | 8.9 |
 
 - **Splash's row leaves out its sort and its sum**, which run in other kernels. Ours take 1.32 and 0.36 ms beside the products, and [a newer sort](../../../.agents/investigations/qwen4-77.md) replaces that one.
 - **Tiles of 32 rows win.** With held weights, tiles of 16 rows take 6.20 ms for both products and tiles of 64 take 5.85, against 4.85 in the same run.

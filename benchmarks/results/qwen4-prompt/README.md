@@ -79,7 +79,7 @@ First token against the default at that commit, two visits but for the lists. [T
 
 ### Attention in tiles
 
-[Issue #177](https://github.com/ddonofrio/lwie/issues/177), at `6186c3a5`, which is main at `98f3030d` with this kernel. First token in milliseconds, mean of two mirrored visits in one process. [QWEN4-80](../../../.agents/investigations/qwen4-80.md) explains the forms.
+[Issue #177](https://github.com/ddonofrio/lwie/issues/177), at `6186c3a5`, which is main at `98f3030d` with this kernel. First token in milliseconds, mean of two mirrored visits in one process. [QWEN4-84](../../../.agents/investigations/qwen4-84.md) explains the forms.
 
 | Tokens | Forms of main | `attention_tiles` with `pair_lists` | Change | with `split_lists` |
 | ---: | ---: | ---: | ---: | ---: |
