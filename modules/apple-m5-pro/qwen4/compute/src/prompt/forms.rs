@@ -34,9 +34,17 @@ impl Forms {
     pub const NAMES: &'static [(&'static str, Self)] = &[
         ("sort", Self::SORT), ("router", Self::ROUTER), ("router_apart", Self::ROUTER_APART), ("router_blocks", Self::ROUTER_BLOCKS),
         ("lists", Self::LISTS), ("state_sums", Self::STATE_SUMS), ("state_pairs", Self::STATE_PAIRS), ("state_blocks", Self::STATE_BLOCKS),
+        ("near_blocks", Self::NEAR_BLOCKS), ("pair_lists", Self::PAIR_LISTS), ("four_lists", Self::FOUR_LISTS),
         ("mixes", Self::MIXES), ("mixonce", Self::MIX_ONCE), ("mixslices", Self::MIX_SLICES), ("mixnormed", Self::MIX_NORMED),
         ("mixalone", Self::MIX_ALONE),
     ];
+
+    /// Scores the blocks of tokens in the matrix units first, where rows choose among them.
+    pub const NEAR_BLOCKS: Self = Self(1 << 10);
+    /// Two neighboring rows attend over one joined list of blocks.
+    pub const PAIR_LISTS: Self = Self(1 << 11);
+    /// Four of them do. It goes before `PAIR_LISTS`.
+    pub const FOUR_LISTS: Self = Self(1 << 12);
 
     /// Walks the recurrent state with a thread for each of the 16 sums of a row, so that
     /// it reads fewer keys. The bits are the same.
@@ -66,6 +74,17 @@ impl Forms {
     /// The form with this name.
     pub fn named(name: &str) -> Option<Self> {
         Self::NAMES.iter().find(|(known, _)| *known == name).map(|&(_, form)| form)
+    }
+
+    /// Rows that attend over one joined list of blocks, or 0 if each reads its own list.
+    pub fn together(self) -> usize {
+        if self.has(Self::FOUR_LISTS) {
+            4
+        } else if self.has(Self::PAIR_LISTS) {
+            2
+        } else {
+            0
+        }
     }
 
     /// All the forms.

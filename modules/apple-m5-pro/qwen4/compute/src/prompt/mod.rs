@@ -12,6 +12,8 @@ mod forms;
 mod plan;
 pub mod product;
 pub mod state;
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+pub mod attention;
 
 pub use forms::Forms;
 pub use plan::{chunks, places, Part, ATTENTION_BATCH, NOT_NOW, ROOM, TILE_SETS};
@@ -28,6 +30,8 @@ pub const RECURRENT_SUMS_SOURCE: &str = include_str!("recurrent_sums.metal");
 pub const RECURRENT_BLOCKS_SOURCE: &str = include_str!("recurrent_blocks.metal");
 pub const EXPERTS_SOURCE: &str = include_str!("experts.metal");
 pub const ATTENTION_SOURCE: &str = include_str!("attention.metal");
+/// Goes after `ATTENTION_SOURCE`.
+pub const SHARED_SOURCE: &str = include_str!("shared.metal");
 
 /// How the engine reads a prompt. The results do not depend on it beyond rounding.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
