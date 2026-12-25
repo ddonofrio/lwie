@@ -1,6 +1,6 @@
 # QWEN4-51 · Do LWIE's dense products lose to Splash's from 4 rows, and would BF16 rows close the gap?
 
-**Status.** Open · **Stage.** Prototype · **Scope.** Qwen4-35B-A3B UD-IQ4_XS on Apple M5 Pro, isolated kernels · **Opened.** 2026-12-24
+**Status.** Confirmed · **Stage.** Device test · **Scope.** Qwen4-35B-A3B UD-IQ4_XS on Apple M5 Pro, isolated kernels and whole passes · **Opened.** 2026-12-24
 
 ## Reason
 
@@ -35,17 +35,140 @@ What the comparison leaves out:
 - [The rows and the kernels that write and read them](../../modules/apple-m5-pro/qwen4/dense-products.md#rows-in-bf16), step 2 of the issue
 - [The timing of whole passes](../../modules/apple-m5-pro/qwen4/compute/examples/verify_pass/bf16.rs), step 4. For step 3, `block_chain` in the mode `mixes`, `recurrent_step` and `attention_time` have an arm that writes BF16
 
+## Results
+
+The Mac mini, 24 December 23:59 to 25 December 01:00 UTC. GPU milliseconds, medians of 12 rounds unless a table says otherwise, swap flat.
+
+**The falsifier did not hold.** Splash's kernels are faster from two rows in a chain and from four at once. With BF16 rows and the decoding below, LWIE is level or ahead at once, and more than half of the gap in a chain is gone. The engine takes these kernels from three rows on.
+
+### Against Splash's kernels
+
+The projections, in the order of a pass. *First* is LWIE before this work (fe0fbac), and the other columns come from one later run (0bf54ae). The repeated arm differed by at most 0.04 ms.
+
+| Rows | Order | First | f32 rows | BF16 rows | Splash | Read |
+| ---: | --- | ---: | ---: | ---: | ---: | ---: |
+| 1 | at once | 5.160 | 5.131 | 5.169 | 5.235 | 5.075 |
+| 2 | at once | 5.671 | 5.381 | 5.634 | 5.365 | 5.064 |
+| 4 | at once | 6.767 | 6.478 | 5.861 | 5.890 | 5.060 |
+| 8 | at once | 7.388 | 6.982 | 5.818 | 6.031 | 5.059 |
+| 16 | at once | 8.155 | 7.786 | 6.067 | 6.223 | 5.070 |
+| 1 | chain | 6.571 | 6.394 | 6.379 | 6.453 | 5.850 |
+| 2 | chain | 7.651 | 7.212 | 7.415 | 6.896 | 5.883 |
+| 4 | chain | 9.347 | 8.694 | 7.661 | 6.791 | 5.843 |
+| 8 | chain | 9.518 | 8.829 | 7.757 | 6.915 | 5.855 |
+| 16 | chain | 10.539 | 9.978 | 8.283 | 7.247 | 5.844 |
+
+The projections and the head in a chain take 7.771, 8.813, 9.224, 9.365 and 9.838 ms over BF16 rows, and 7.864, 8.415, 8.351, 8.521 and 8.743 with Splash's kernels. In that part of the run some rounds at 4, 8 and 16 rows took up to 2.8 ms more than the median in every arm, for no known cause.
+
+The families in a chain, LWIE over BF16 rows · Splash:
+
+| Family | 1 row | 2 rows | 4 rows | 8 rows | 16 rows |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Q5_K 2,048 to 12,288 | 1.863 · 1.881 | 2.118 · 1.983 | 2.213 · 2.015 | 2.351 · 2.087 | 2.618 · 2.196 |
+| Q8_0 4,096 to 2,048 | 1.277 · 1.307 | 1.319 · 1.327 | 1.332 · 1.359 | 1.336 · 1.369 | 1.370 · 1.383 |
+| Q8_0 8,192 to 260 | 0.774 · 0.852 | 0.825 · 0.893 | 1.123 · 0.878 | 1.119 · 0.887 | 1.202 · 0.945 |
+| Q6_K 256 to 8,192 | 0.652 · 0.687 | 0.705 · 0.744 | 0.732 · 0.729 | 0.761 · 0.755 | 0.824 · 0.808 |
+| Q8_0 2,048 to 8,192 | 0.615 · 0.626 | 0.638 · 0.636 | 0.646 · 0.631 | 0.650 · 0.634 | 0.662 · 0.644 |
+| Q8_0 2,048 to 512 | 0.573 · 0.612 | 0.614 · 0.643 | 0.652 · 0.674 | 0.644 · 0.680 | 0.686 · 0.719 |
+| Q8_0 512 to 2,048 | 0.230 · 0.237 | 0.243 · 0.263 | 0.257 · 0.244 | 0.257 · 0.248 | 0.264 · 0.256 |
+| Q8_0 2,048 to 64 | 0.082 · 0.111 | 0.097 · 0.132 | 0.125 · 0.120 | 0.137 · 0.122 | 0.160 · 0.138 |
+| Q6_K head | 1.602 · 1.630 | 1.615 · 1.642 | 1.770 · 1.695 | 1.819 · 1.723 | 1.974 · 1.786 |
+
+### Whole passes
+
+`verify_pass bf16`, trees, at 0bf54ae. Two runs at older commits gave the same signs, and in each run every round agreed.
+
+| Rows | f32 rows | BF16 rows | Difference |
+| ---: | ---: | ---: | ---: |
+| 2 | 14.747 | 14.870 | +0.12 |
+| 4 | 18.401 | 18.019 | -0.38 |
+| 6 | 20.941 | 20.023 | -0.92 |
+| 8 | 22.203 | 21.017 | -1.19 |
+| 12 | 26.340 | 25.014 | -1.33 |
+| 16 | 28.421 | 26.832 | -1.59 |
+
+- So BF16 rows start at three rows. Nothing timed three rows in a whole pass: the kernels are those of four.
+- The passes gain less than the products alone promise: 0.38 ms at four rows against 1.03 in the chain above. The cause is unknown.
+- **Fidelity** against Splash, over the texts of the protocol: at 4 rows 95.75% of first choices and 96.22% of the odds, at 8 rows 95.63% and 96.00%. With f32 rows it was 95.65% and 96.00% at 8 rows. The marks are 94.51% and 95.07%.
+- The process peaked at 17.97 GB.
+
+### The kernels that write the rows
+
+Storing BF16 costs nothing that counts. The recurrent step changed by -0.008 to +0.007 ms, the attention by -0.002 to +0.005 over 12 histories, and the second half of the 80 mixes by -0.009 to +0.013.
+
+### The in-projection
+
+The 30 in-projections in a chain, whose read takes 1.79 ms. The [target of the issue](#the-family-that-rises-most) is 2.09 ms.
+
+| Arm | 3 rows | 4 rows | 8 rows | 16 rows |
+| --- | ---: | ---: | ---: | ---: |
+| The module before | 2.40 | 2.72 | 2.82 | 3.00 |
+| `late`, BF16 rows read directly, tiles of 8 | **2.15** | **2.15** | **2.19 to 2.21** | |
+| `late-held` with `blocks` | | | | **2.37** |
+
+It misses the target by 0.06 ms. The arm at 3 and 4 rows is `8-2-spread-bf16-direct-short`. In the order of a pass, and beside other kernels, the same product takes 2.21 ms at four rows.
+
+`late` wins for this family only. With every matrix of a pass on its best late kernel, the pass takes 10.03, 10.11, 9.98 and 10.86 ms at 3, 4, 8 and 16 rows, against 11.12, 11.65, 11.98 and 13.16 before. But it loses for Q6_K 256 to 8,192, for Q8_0 8,192 to 260, for the head at 3 and 4 rows, for Q8_0 2,048 to 64 at 3, 4 and 16, and for Q8_0 8,192 to 256 at 16.
+
+### Decoding without a conversion
+
+Splash turns a code into the mantissa of an FP16 value, so nothing converts an integer to a float (`gguf_staged.h:18-31`). `mantissa` and `subnormal` do the same here. `mantissa` works in registers too and gives the same values there.
+
+Every dense product in a chain, the fastest arm of each family:
+
+| Rows | f32 rows, before | f32 rows | Either kind of row |
+| ---: | ---: | ---: | ---: |
+| 2 | 9.70 | 9.24 | |
+| 4 | 11.68 | 10.95 | 9.94 |
+| 8 | 12.04 | 11.69 | 9.97 |
+| 16 | 13.58 | 12.53 | 10.62 |
+
+The winners are the tables of `Choice::new` and `Choice::over_bf16`. So the two kinds of rows take different kernels and no longer give the same bits. Each stays within the limits.
+
+### Passes of three rows
+
+For [issue #139](https://github.com/ddonofrio/lwie/issues/139). A pass of three rows runs the kernels of four. `between` times kernels compiled for three, over f32 rows and before the new decoding (fe0fbac), in a chain:
+
+| Rows | 2 | 3 | 4 | 8 | 9 | 16 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Projections | 7.731 | 8.794 | 9.317 | 9.449 | 9.996 | 10.377 |
+| Every dense product | 9.859 | 11.141 | 11.750 | 11.903 | 12.717 | 13.125 |
+
+With the fastest kernel for three rows in each family the projections take 8.607 ms and every product 10.735. The head gives 0.15 of that, with `lanes-4-8-spread-ahead` (1.674 against 1.823). BF16 rows now give more at three rows than those kernels did.
+
+### A change of kernel costs time
+
+A chain is slower when a product follows one of another kernel. The projections, by shape and in the order of a pass (0bf54ae):
+
+| Rows | f32, by shape | f32, as in a pass | BF16, by shape | BF16, as in a pass |
+| ---: | ---: | ---: | ---: | ---: |
+| 1 | 6.134 | 6.406 | 6.179 | 6.444 |
+| 2 | 6.563 | 7.191 | 6.713 | 7.463 |
+| 4 | 7.839 | 8.624 | 7.077 | 7.655 |
+| 8 | 8.044 | 8.823 | 7.155 | 7.767 |
+
+Two kernels that do the same work, in turn over the in-projections, cost 0.16 ms more than one of them in the matrix units, 5 µs for each change, and nothing in registers. A kernel for each format lowers the cost of the order and loses more in the products. The mechanism is unknown. The size of the code and the instruction cache are a guess.
+
+### What is left to Splash
+
+About 0.87 ms at four rows, in a chain. The parts that are known:
+
+- Q8_0 8,192 to 260: 0.24 ms. Splash splits the inputs of a matrix with few outputs over up to eight threadgroups (`matrixSplits`, `KernelSelection.cpp:131`). LWIE splits them only over the lanes of one group.
+- Q5_K 2,048 to 12,288: 0.20 ms.
+- The head in a chain, 0.08 ms, comes on top.
+- The change of kernels. At four rows the projection families in the table above add up to 7.08 ms for LWIE and 6.65 for Splash. In the order of a pass they take 7.66 and 6.79, so the order costs LWIE 0.58 ms and Splash 0.14.
+
 ## The kernels before the products
 
 The mixes, the recurrent step and the attention can store their rows in BF16, and the expert step needs no change: no dense product reads its row, and its router already rounds a copy for the experts. A form that writes both f32 and BF16 would serve only the five blocks whose mixed row the draft reads, so it is not built.
 
-In the CPU emulation of Metal each kernel stores the rounded value of what it stores in f32, and the products in the matrix units give the same bits over both. On the small model of the tests, passes of 8 and 9 rows keep every bit of the scores, the captured rows, the recurrent state and the stored keys and values, for each kind of row alone and for all.
+Each kernel stores the rounded value of what it stores in f32. One and the same product in the matrix units gives the same bits over both, which `dense-bf16` checked on 2,283 products of the real model.
 
 ## The family that rises most
 
-[Issue #130](https://github.com/ddonofrio/lwie/issues/130) puts half of the rise with the rows of a pass in one family, the recurrent in-projection (Q5_K, 2,048 to 12,288). From 8 rows it runs in the matrix units, where [QWEN4-31](qwen4-31.md) found almost the same time at every number of rows. So the decoding of the codes should bind, which no run has shown yet.
+[Issue #130](https://github.com/ddonofrio/lwie/issues/130) puts half of the rise with the rows of a pass in one family, the recurrent in-projection (Q5_K, 2,048 to 12,288). From 8 rows it runs in the matrix units, where [QWEN4-31](qwen4-31.md) found almost the same time at every number of rows. So the decoding of the codes should bind, and the arms that decode less are faster.
 
-Splash's kernel for the same products differs from LWIE's in two ways that could matter, read in its source and not timed:
+Splash's kernel for the same products differed from LWIE's in two ways that could matter, read in its source:
 
 - It subtracts the zero point with the minimum in one fused operation (`gguf_staged.h:17`). LWIE takes 16 off each code first.
 - The units read its rows from memory in BF16 (`gguf_matrix_tile.h:57`), as LWIE's `direct` arms do. Its authors measured 10% to 39% more time with the rows loaded into registers and other changes together, on an M6 (`gguf_matrix_tile.h:36`).
@@ -69,9 +192,7 @@ In the emulation all of them stay within the limits of the matrix units, and `ha
 
 **Target**, from issue #120: the 30 in-projections within 0.3 ms of their read at 3 and 4 rows. They take 2.6 to 2.8 ms against 1.75 in [QWEN4-31](qwen4-31.md).
 
-The arms run for every family of coded weights, and then for all the matrices of a pass at once, so that a way that wins for one matrix and loses for others shows it. `operands` in `src/dense_product.rs` switches a winner on, by matrix, number of rows and kind of row. The second half of a mix takes the decoding too, and `block_chain` in the mode `mixes` times it there. The first half multiplies each weight by the norm, so it stays as it is.
-
-With `operands` changed for a trial, the small model of the tests stays within its limits in the emulation in each of three settings: `offset` with `direct` and `short`, `half` with `blocks`, and `unpacked` with `blocks` and `direct`. The last one swaps two experts whose scores are less than 1e-3 apart, which the test accepts.
+The arms run for every family of coded weights, and then for all the matrices of a pass at once, so that a way that wins for one matrix and loses for others shows it. The second half of a mix takes the decoding too, and `block_chain` in the mode `mixes` times it there. The first half multiplies each weight by the norm, so it stays as it is.
 
 One idea is not built: another order of the header of Q5_K in the arranged matrix, with the four fields of a run side by side. It needs a run first that shows how much of the time the headers take.
 
@@ -81,17 +202,10 @@ One idea is not built: another order of the header of Q5_K in the arranged matri
 - 2026-12-24 · Added the kernels that write BF16 and the option of the engine, off by default. They ran in the emulation only.
 - 2026-12-24 · Added the arms that decode in other ways, after issue #130. They ran in the emulation only.
 - 2026-12-24 · Added the arms `late` and `late-held`, which decode nothing. They ran in the emulation only.
+- 2026-12-25 · The turn on the Mac mini. BF16 rows win from four rows on in whole passes. Added the decoding without a conversion, new tables of choices, and BF16 rows as the engine's default from three rows on.
 
 ## Next step
 
-One turn of 55 minutes on the M5 Pro, in this order:
-
-1. The device tests and the check `dense-bf16`. The tests compare every arm with the scalar products, and with them the places where the late arms expect the units' values.
-2. The mode `decode` over the recurrent in-projection alone (`decode 12 Q5_K-2048-12288`), which answers the target.
-3. The paired mode, twice.
-4. The mode `decode` over the other matrices and the whole pass.
-5. The mode `between`, for [issue #139](https://github.com/ddonofrio/lwie/issues/139): which kernels a pass of three rows should take.
-6. The writers: `block_chain` in the mode `mixes`, `recurrent_step` and `attention_time`.
-7. `verify_pass` in the mode `bf16`, twice, and `plain_step score --rows 8` with and without `--bf16 8`, whose scores have to be equal.
-
-A winner has to fit the 32 KiB of a threadgroup over both kinds of row. In a trial, the late form of the output matrices fitted at 9 rows only with rows of BF16, so the two kinds took different kernels and some bits moved. With one kernel for both, every bit held.
+1. The cost of a change of kernel: vary the size of the code of two twins, and time the order of a pass with products of one kernel side by side.
+2. Q8_0 8,192 to 260 with its inputs split over several threadgroups.
+3. The rows of three in a whole pass.

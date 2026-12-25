@@ -33,7 +33,7 @@ A kernel that waits too long for an expert gives up, and what the pass computed 
 
 Two runs of a text give the same bits, whichever experts they miss, because the [expert step](expert-store.md#the-expert-step) rounds alike in both forms of its passes. Another `patience` changes the last bits, and with them can swap a near-tie.
 
-The test on the small model holds a token to the reference up to the block where rounding swaps two of its experts, and it holds the swap to scores that differ by at most 0.01. Two of its 14 tokens have one, at differences of 0.0017 and 0.0006. A reference that takes the same experts as the device there agrees with it: the relative error of the rows after block 2 falls from 0.17 and 0.29 to 0.0045 and 0.0092.
+The test on the small model compares every row with a reference that takes the experts that the device took. Rounding can swap two experts with almost the same router score, and the row then changes for the blocks and tokens after it, by up to 0.29 in relative error. The test holds each swap to scores that differ by at most the limit of the rows, 0.01, or 0.03 for [passes of several rows](verify-pass.md). An error of that size in a row moves the difference of two scores by 0.8 to 1.0 times as much. In the text of the verify test 28 of the 64 choices are within 0.03, and a pass of three rows swaps three of them.
 
 ## What a session keeps
 
