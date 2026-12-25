@@ -43,16 +43,20 @@ mod timing {
     const FLOAT: usize = 4;
     const HISTORIES: [usize; 4] = [4_098, 32_000, 100_000, 129_000];
 
-    /// How the blocks are scored, and the rows that share a list.
-    type Arm = (&'static str, Scoring, usize);
-    const ARMS: [Arm; 7] = [
-        ("exact apart", Scoring::Exact, 0),
-        ("exact apart again", Scoring::Exact, 0),
-        ("near apart", Scoring::Near, 0),
-        ("near with lists of 1", Scoring::Near, 1),
-        ("near with lists of 2", Scoring::Near, 2),
-        ("near with lists of 4", Scoring::Near, 4),
-        ("exact with lists of 4", Scoring::Exact, 4),
+    /// How the blocks are scored, the rows that share a list, and the tokens in a run of
+    /// stored values. The store writes runs of 32. The reads in runs of 4 take codes of
+    /// other places, which the time does not depend on.
+    type Arm = (&'static str, Scoring, usize, usize);
+    const ARMS: [Arm; 9] = [
+        ("exact apart", Scoring::Exact, 0, 32),
+        ("exact apart again", Scoring::Exact, 0, 32),
+        ("near apart", Scoring::Near, 0, 32),
+        ("near apart in fours", Scoring::Near, 0, 4),
+        ("near with lists of 1", Scoring::Near, 1, 32),
+        ("near with lists of 2", Scoring::Near, 2, 32),
+        ("near with lists of 4", Scoring::Near, 4, 32),
+        ("near with lists of 4 in fours", Scoring::Near, 4, 4),
+        ("exact with lists of 4", Scoring::Exact, 4, 32),
     ];
 
     #[derive(Debug, Clone, Copy, PartialEq)]
@@ -176,8 +180,8 @@ mod timing {
         }
         let bench = Bench::new(alike)?;
         println!("{}", bench.device.name());
-        let mut arms = ARMS.into_iter().map(|(_, scoring, together)| {
-            Ok((Attention::new(&bench.device, ROWS, together)?, Choice::new(&bench.device)?.always(scoring)))
+        let mut arms = ARMS.into_iter().map(|(_, scoring, together, run)| {
+            Ok((Attention::with_values_in(&bench.device, ROWS, together, run)?, Choice::new(&bench.device)?.always(scoring)))
         }).collect::<io::Result<Vec<_>>>()?;
         println!("history,part,arm,median ms,lowest,highest,median difference from the first arm,lowest,highest,blocks of a list");
         for history in histories {
