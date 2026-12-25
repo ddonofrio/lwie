@@ -24,7 +24,7 @@
 
 ## Evidence
 
-- [The kernel](../../modules/apple-m5-pro/qwen4/compute/src/recurrent.metal), with `SHORT`, and [the comparison](../../modules/apple-m5-pro/qwen4/compute/examples/verify_pass/short.rs)
+- [The kernel](../../modules/apple-m5-pro/qwen4/compute/src/recurrent.metal), with `SHORT_CODE`, and [the comparison](../../modules/apple-m5-pro/qwen4/compute/examples/verify_pass/short.rs)
 - The tests of [the step](../../modules/apple-m5-pro/qwen4/compute/tests/recurrent.rs) and of [the whole pass](../../modules/apple-m5-pro/qwen4/compute/tests/verify.rs). In the emulation of the GPU on Linux every bit is equal at 1 to 16 rows, in chains and trees, with 4, 8 and 16 SIMD groups. A copy of the kernel that drops one term fails.
 - **Missing.** Every run on a device, and the size of the compiled code.
 
