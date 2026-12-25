@@ -1,29 +1,31 @@
-"""Scores dumps against Splash and against each other, position by position.
+"""Scores dumps against Splash, position by position, and compares the scores.
 
-    python score.py FIDELITY.py REFERENCE OWN-OR-- OUT.json NAME=DUMP...
+    python score.py score FIDELITY.py REFERENCE DUMP OUT.json
+    python score.py report OWN.json BASE.json OTHER.json...
 
-OWN is Splash's other route, whose agreement sets the marks (98% of it). Every later
-dump is also compared with the first one, over the same positions. Intervals are 95%, from a
-bootstrap over runs of 64 positions, because neighbors are not independent.
+`score` writes the agreement at every position, so the dump, 4 GB, can go before the
+next one comes. OWN is the score of Splash's other route, and 98% of its agreement is
+the mark. `report` compares every other score with BASE over the same positions. Its
+intervals are 95%, from a bootstrap over runs of 64 positions, because neighbors are
+not independent.
 """
 import importlib.util, json, sys
 from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 import numpy as np
 
-tool, reference, own, out, *named = sys.argv[1:]
-spec = importlib.util.spec_from_file_location('fidelity', tool)
-fidelity = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(fidelity)
-reference = Path(reference)
-texts = json.loads((reference / 'texts.json').read_text())
-RUN, DRAWS = 64, 4000
+PASS, RUN, DRAWS = 0.98, 64, 4000
+COUNTS = {'same_top': 'first', 'overlap': 'odds'}
 
 
 def one(job):
-    name, folder = job
-    part = Path(folder) / name
-    return fidelity.compare_text(reference / name, part if part.is_dir() else Path(folder))
+    tool, reference, dump, name = job
+    spec = importlib.util.spec_from_file_location('fidelity', tool)
+    fidelity = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(fidelity)
+    assert fidelity.PASS == PASS
+    part = dump / name
+    return name, fidelity.compare_text(reference / name, part if part.is_dir() else dump)
 
 
 def interval(values):
@@ -32,27 +34,40 @@ def interval(values):
     return np.percentile(runs[draws].mean(1), [2.5, 97.5])
 
 
-if __name__ == '__main__':
-    dumps = ([('splash-own', own)] if own != '-' else []) + [tuple(item.split('=', 1)) for item in named]
+def every(scores, count):
+    return np.array([float(row[count]) for rows in scores.values() for row in rows])
+
+
+def score(tool, reference, dump, out):
+    reference, dump = Path(reference), Path(dump)
+    names = [text['name'] for text in json.loads((reference / 'texts.json').read_text())]
     with ProcessPoolExecutor(4) as pool:
-        scores = {name: list(pool.map(one, [(text['name'], folder) for text in texts])) for name, folder in dumps}
-    report = {name: {'overall': fidelity.summarize([item for text in found for item in text]),
-                     'texts': {text['name']: fidelity.summarize(rows) for text, rows in zip(texts, found)}}
-              for name, found in scores.items()}
-    if own != '-':
-        report['marks'] = {count: fidelity.PASS * report['splash-own']['overall'][count] for count in ('same_top', 'overlap')}
-    base = named[0].split('=', 1)[0]
-    for name, _ in [item.split('=', 1) for item in named[1:]]:
-        difference = {}
-        for count in ('same_top', 'overlap'):
-            values = np.array([float(a[count]) - float(b[count]) for x, y in zip(scores[name], scores[base]) for a, b in zip(x, y)])
-            difference[count] = {'mean': float(values.mean()), 'interval': interval(values).tolist()}
-        report[f'{name} less {base}'] = difference
-    Path(out).write_text(json.dumps(fidelity.finite({**report, 'positions': scores}), indent=1) + '\n')
-    for name, item in report.items():
-        if 'overall' not in item:
-            print(name, json.dumps(item))
+        scores = dict(pool.map(one, [(tool, reference, dump, name) for name in names]))
+    Path(out).write_text(json.dumps(scores) + '\n')
+
+
+def report(own, base, *others):
+    read = {Path(path).stem: json.loads(Path(path).read_text()) for path in (own, base, *others)}
+    print('score\ttext\tpositions\tfirst choices\todds\tKL mean\tKL largest')
+    for name, scores in read.items():
+        for part, rows in [('all', [row for rows in scores.values() for row in rows]), *scores.items()]:
+            first, odds, kl = (np.array([float(row[count]) for row in rows]) for count in ('same_top', 'overlap', 'kl'))
+            print(f'{name}\t{part}\t{len(rows)}\t{100 * first.mean():.2f}%\t{100 * odds.mean():.2f}%\t{kl.mean():.4f}\t{kl.max():.2f}')
+    own, base = Path(own).stem, Path(base).stem
+    marks = {count: PASS * every(read[own], count).mean() for count in COUNTS}
+    print('mark\t\t\t' + '\t'.join(f'{100 * mark:.2f}%' for mark in marks.values()))
+    for name in read:
+        if name == own:
             continue
-        for part, row in [('all', item['overall']), *item['texts'].items()]:
-            print(f"{name}\t{part}\t{row['positions']}\tfirst {100 * row['same_top']:.2f}%\todds {100 * row['overlap']:.2f}%"
-                  f"\tkl mean {row['kl_mean']:.4f} max {row['kl_max']:.2f}")
+        passed = [title for count, title in COUNTS.items() if every(read[name], count).mean() >= marks[count]]
+        print(f"{name}\t{'passes on ' + ' and '.join(passed) if passed else 'FAILS'}")
+        if name == base:
+            continue
+        for count, title in COUNTS.items():
+            values = every(read[name], count) - every(read[base], count)
+            low, high = interval(values)
+            print(f'{name} less {base}\t{title}\t{100 * values.mean():+.2f} points ({100 * low:+.2f} to {100 * high:+.2f})')
+
+
+if __name__ == '__main__':
+    {'score': score, 'report': report}[sys.argv[1]](*sys.argv[2:])

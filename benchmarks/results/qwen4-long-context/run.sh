@@ -4,12 +4,10 @@
 #   MODEL  first file of the model       E       folder of issue 43's evidence
 #   LONG   tokens of `code-100k`         OUT     folder for the results
 #   SPLASH_BIN, SPLASH_LIB, MODEL_ROOT   what fidelity.py capture takes
-#   STATE  the form of the recurrent state to compare with the default, or state_rounded
-#   BASE   the arm that both have, or best
+#   BASE   the arm that the others change, or best
 #   PYTHON a Python 3.11 or later with numpy
 set -euo pipefail
 : "${MODEL:?}" "${E:?}" "${LONG:?}" "${OUT:?}" "${PYTHON:?}"
-STATE=${STATE:-state_rounded}
 BASE=${BASE:-best}
 root=$(git rev-parse --show-toplevel)
 here=$root/benchmarks/results/qwen4-long-context
@@ -22,35 +20,48 @@ capture() { # LENGTH ROWS
   grep -h -i slots "$OUT/splash-$1-$2"/*/teacher-logits.log | sort | uniq -c
 }
 prompts() { "$PYTHON" -c 'import json,sys; print(",".join(str(t["prompt"]) for t in json.load(open(sys.argv[1]))))' "$OUT/texts/$1/texts.json"; }
-lwie() { # LENGTH NAME ARM MORE...
-  local length=$1 name=$2 arm=$3; shift 3
-  step score "$OUT/texts/$length/sequences.txt" "$OUT/$name-$length" --prompts "$(prompts "$length")" --arm "$arm" "$@" \
-    > "$OUT/$name-$length.tsv" 2> "$OUT/$name-$length.err"
-  rm "$OUT/$name-$length"/block-*.f32 "$OUT/$name-$length/hidden.f32"
+score() { # LENGTH NAME
+  "$PYTHON" "$here/score.py" score "$tool" "$OUT/splash-$1-1024" "$OUT/$2" "$OUT/scores-$1/${2%-$1}.json"
 }
+lwie() { # LENGTH NAME ROUTE CHANGES...  A reply after a prompt, or the prompt pass alone
+  local length=$1 name=$2 route=$3 changes=${4:-}
+  # shellcheck disable=SC2086
+  step score "$OUT/texts/$length/sequences.txt" "$OUT/$name-$length" --prompts "$(prompts "$length")" --arm "$BASE$changes" $route \
+    > "$OUT/$name-$length.tsv" 2> "$OUT/$name-$length.err"
+  score "$length" "$name-$length"
+  rm -r "$OUT/$name-$length"
+}
+REPLY='--after-prompt --rows 8'
 mkdir -p "$OUT"
-pgrep -fl 'splash|lwied' && { echo 'Something else is running'; exit 1; }
+# The path of the results or of Splash's folder may be in another command's line.
+pgrep -xl 'splash|lwied|teacher-logits' && { echo 'Something else is running'; exit 1; }
 note "start $*"
 case "$1" in
   build) cargo build --release --locked --example plain_step --example long_context --example attention_time ;;
   texts) "$PYTHON" "$here/texts.py" "$E/texts-issue-49" "$LONG" "$OUT/texts" ;;
   # The fidelity after prompts of one length, 8k or 32k: Splash by two routes, then a
-  # reply's route in LWIE (the prompt pass, then passes of 8 rows) with both states.
-  fidelity)
+  # reply's route in LWIE, the prompt pass and then passes of 8 rows, in four forms.
+  splash)
+    mkdir "$OUT/scores-$2"
     capture "$2" 1024
     capture "$2" 256
-    lwie "$2" best $BASE --after-prompt --rows 8
-    lwie "$2" state $BASE+$STATE --after-prompt --rows 8
-    "$PYTHON" "$here/score.py" "$tool" "$OUT/splash-$2-1024" "$OUT/splash-$2-256" "$OUT/fidelity-$2.json" \
-      best="$OUT/best-$2" "$STATE=$OUT/state-$2" | tee "$OUT/fidelity-$2.tsv"
-    rm "$OUT/splash-$2-256"/*/logits.f32 "$OUT/best-$2/logits.f32" "$OUT/state-$2/logits.f32" ;;
+    "$PYTHON" "$here/score.py" score "$tool" "$OUT/splash-$2-1024" "$OUT/splash-$2-256" "$OUT/scores-$2/splash.json"
+    rm "$OUT/splash-$2-256"/*/logits.f32 ;;
+  fidelity)
+    lwie "$2" base "$REPLY"
+    lwie "$2" state_rounded "$REPLY" +state_rounded
+    lwie "$2" old_attention "$REPLY" -attention_tiles-pair_lists
+    lwie "$2" split_lists "$REPLY" +split_lists
+    "$0" report "$2" ;;
   # The rows of the prompt pass itself, which then also reads the scored part.
   chunks)
-    lwie "$2" chunks $BASE --chunks
-    lwie "$2" chunks-state $BASE+$STATE --chunks
-    "$PYTHON" "$here/score.py" "$tool" "$OUT/splash-$2-1024" - "$OUT/chunks-$2.json" \
-      chunks="$OUT/chunks-$2" "chunks-$STATE=$OUT/chunks-state-$2" | tee "$OUT/chunks-$2.tsv"
-    rm "$OUT/chunks-$2/logits.f32" "$OUT/chunks-state-$2/logits.f32" ;;
+    lwie "$2" chunks --chunks
+    lwie "$2" chunks_rounded --chunks +state_rounded
+    lwie "$2" chunks_old --chunks -attention_tiles-pair_lists
+    "$0" report "$2" ;;
+  report)
+    cd "$OUT/scores-$2"
+    "$PYTHON" "$here/score.py" report splash.json base.json $(ls ./*.json | grep -v -e /splash.json -e /base.json) | tee "$OUT/fidelity-$2.tsv" ;;
   # Times of whole passes, the memory, and what a change of the store costs.
   passes) /usr/bin/time -l target/release/examples/long_context "$MODEL" "$LONG" --at 1000,8000,32000,97000 \
       > "$OUT/passes.tsv" 2> "$OUT/passes.err" ;;
