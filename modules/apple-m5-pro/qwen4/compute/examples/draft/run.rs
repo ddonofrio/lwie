@@ -197,9 +197,11 @@ fn choices() -> Vec<(&'static str, Tuning)> {
         ("units-int8-8", Tuning { window: Window::Int8, parts: 8, ..plain }),
         ("units-bf16", Tuning { window: Window::Bf16, ..plain }),
         ("pieces-8", Tuning { pieces: 8, ..plain }),
+        ("one-tile", Tuning { row_tiles: 1, ..plain }),
+        ("pieces-8-one-tile", Tuning { pieces: 8, row_tiles: 1, ..plain }),
         ("one-number", Tuning { remainder: false, ..plain }),
-        ("all", Tuning { window: Window::Int8, pieces: 8, remainder: false, ..plain }),
-        ("all-exact", Tuning { window: Window::Int8, pieces: 8, ..plain }),
+        ("all", Tuning { window: Window::Int8, pieces: 8, row_tiles: 1, remainder: false, ..plain }),
+        ("all-exact", Tuning { window: Window::Int8, pieces: 8, row_tiles: 1, ..plain }),
         ("gate-pieces-2", Tuning { gate_pieces: 2, ..plain }),
     ]
 }

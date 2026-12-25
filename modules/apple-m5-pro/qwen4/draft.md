@@ -38,6 +38,7 @@ These are the reasons for the design. Each one that has an alternative is an arm
 
 - **The window in the matrix units** (`Window::Int8`, `Window::Bf16`). Eight query heads share a key head, so two rows of the block are one product of 16 queries. The keys lie by slot, the values by dimension within pages of 32 slots, and a head's window is divided into parts that threadgroups take. The block's own keys and values take the slots of its positions. So in a full window its rows leave out the oldest seven tokens, and one mask serves the whole window.
 - **Eight SIMD groups for 32 outputs** (`pieces`), except for gate and up, which already take the time of their bytes. A lane adds the two halves of a sum before it leaves the registers, which halves the memory of a threadgroup and keeps every bit.
+- **One tile for each threadgroup** (`row_tiles: 1`) in the products that end with their rows. The convolution weights then have 16 groups for the 16 cores of the M5 Pro, and not 8.
 - **One BF16 number for each value** (`remainder: false`). The product then has 8 rows and not 16.
 
 ## Memory

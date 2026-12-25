@@ -17,6 +17,7 @@ using namespace mpp::tensor_ops;
 //                    needs a multiple of 32
 //   PIECES           SIMD groups that share 32 outputs of a product, 1, 2, 4 or 8
 //   GATE_PIECES      the same for gate and up, 1, 2 or 4
+//   ROW_TILES        tiles of 32 outputs that a threadgroup of lwie_draft_rows takes, 1 or 2
 //   HEAD_PIECES      the same for the output head, 1, 2, 4 or 8
 //   REMAINDER        0 keeps one BF16 number of each value, so a product has 8 rows and not 16
 #ifndef LAYERS
@@ -42,6 +43,9 @@ using namespace mpp::tensor_ops;
 #endif
 #ifndef PIECES
 #define PIECES 4
+#endif
+#ifndef ROW_TILES
+#define ROW_TILES 2
 #endif
 #ifndef GATE_PIECES
 #define GATE_PIECES 4
@@ -226,12 +230,14 @@ kernel void lwie_draft_rows(
     uint group [[threadgroup_position_in_grid]],
     uint simd [[simdgroup_index_in_threadgroup]],
     uint lane [[thread_index_in_simdgroup]]) {
-    threadgroup Sums sums[2 * PIECES];
-    const uint groups = shape.outputs / 64, part = group % groups, block = group / groups;
+    constexpr uint COLUMNS = 32 * ROW_TILES;
+    threadgroup Sums sums[ROW_TILES * PIECES];
+    const uint groups = shape.outputs / COLUMNS, part = group % groups, block = group / groups;
     if (shape.context && block * BLOCK >= step.rows) return;
-    multiply_piece<PIECES>(matrix, split + block * split_bytes(WIDTH), WIDTH, 2, part, simd, sums);
-    for (uint i = simd * 32 + lane; i < BLOCK * 64; i += 2 * PIECES * 32)
-        output[(block * BLOCK + i / 64) * shape.outputs + part * 64 + i % 64] = joined<PIECES>(sums, 2, 0, i / 64, i % 64);
+    multiply_piece<PIECES>(matrix, split + block * split_bytes(WIDTH), WIDTH, ROW_TILES, part, simd, sums);
+    for (uint i = simd * 32 + lane; i < BLOCK * COLUMNS; i += ROW_TILES * PIECES * 32)
+        output[(block * BLOCK + i / COLUMNS) * shape.outputs + part * COLUMNS + i % COLUMNS] =
+            joined<PIECES>(sums, ROW_TILES, 0, i / COLUMNS, i % COLUMNS);
 }
 
 // SiLU(gate x) * (up x). Two tiles of gate and the same two of up alternate.

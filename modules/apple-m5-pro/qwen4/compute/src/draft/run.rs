@@ -27,13 +27,15 @@ pub struct Tuning {
     pub step_columns: usize,
     pub pieces: usize,
     pub gate_pieces: usize,
+    /// Tiles of a threadgroup in the products that end with their rows.
+    pub row_tiles: usize,
     pub head_pieces: usize,
     pub remainder: bool,
 }
 
 impl Default for Tuning {
     fn default() -> Self {
-        Self { window: Window::default(), parts: 4, step_columns: 32, pieces: 4, gate_pieces: 4, head_pieces: 4, remainder: true }
+        Self { window: Window::default(), parts: 4, step_columns: 32, pieces: 4, gate_pieces: 4, row_tiles: 2, head_pieces: 4, remainder: true }
     }
 }
 
@@ -207,7 +209,7 @@ impl Draft {
     fn plan(&self, layers: usize, weights: &Weights, head: &View, cache: &Buffer, tuning: Tuning) -> io::Result<Vec<Vec<Planned>>> {
         let one = |name, kernel, views: Vec<View>, constants: Vec<u32>, groups| Planned { name, kernel, views, constants, groups };
         let rows = |name, matrix: &View, split: View, output: View, outputs: usize, context: bool| {
-            let groups = outputs / PART;
+            let groups = outputs / (TILE * tuning.row_tiles);
             let groups = if context { Groups::Block(groups) } else { Groups::Fixed(groups) };
             let views = vec![matrix.clone(), split, output, self.at(Work::Step)];
             one(name, Kernel::Rows, views, vec![outputs as u32, u32::from(context)], groups)
@@ -500,6 +502,7 @@ fn pipelines(device: &Device, folder: &Folder, tuning: Tuning) -> io::Result<Vec
         ("STEP_COLUMNS", tuning.step_columns as i64),
         ("PIECES", tuning.pieces as i64),
         ("GATE_PIECES", tuning.gate_pieces as i64),
+        ("ROW_TILES", tuning.row_tiles as i64),
         ("HEAD_PIECES", tuning.head_pieces as i64),
         ("REMAINDER", tuning.remainder.into()),
     ])?;
@@ -508,7 +511,7 @@ fn pipelines(device: &Device, folder: &Folder, tuning: Tuning) -> io::Result<Vec
     let attention = if units { "lwie_draft_attention_units" } else { "lwie_draft_attention" };
     // In the order of `Kernel`.
     let kernels = [
-        ("lwie_draft_rows", pair),
+        ("lwie_draft_rows", 32 * tuning.row_tiles * tuning.pieces),
         ("lwie_draft_gate_up", 128 * tuning.gate_pieces),
         ("lwie_draft_gather", 256),
         ("lwie_draft_context", pair),

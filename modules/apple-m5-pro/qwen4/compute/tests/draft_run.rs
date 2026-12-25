@@ -206,6 +206,7 @@ fn every_choice_of_kernels_gives_the_same_guesses() {
         ("fewer pieces", Tuning { pieces: 2, head_pieces: 8, ..plain }),
         ("wide steps", Tuning { step_columns: 64, head_pieces: 2, ..plain }),
         ("eight pieces", Tuning { pieces: 8, gate_pieces: 2, ..plain }),
+        ("one tile", Tuning { pieces: 8, row_tiles: 1, ..plain }),
         ("half precision window", Tuning { window: Window::Fp16, ..plain }),
     ] {
         let mut draft = setup.load(tuning);
