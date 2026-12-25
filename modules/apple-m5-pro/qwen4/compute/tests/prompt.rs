@@ -8,7 +8,7 @@ mod small;
 use lwie_qwen4_metal::check::{difference, Report};
 use lwie_qwen4_metal::engine::{Engine, Form, Session, Settings};
 use lwie_qwen4_metal::metal::{Device, HARDWARE};
-use lwie_qwen4_metal::prompt::Options;
+use lwie_qwen4_metal::prompt::{Options, StateForm};
 use lwie_qwen4_metal::reference::{KeyValues, Reference, Run, Stage};
 use small::{engine, Small, CAPTURES, SLOTS, VOCABULARY};
 use std::fs::OpenOptions;
@@ -24,7 +24,7 @@ const LIMIT: f64 = 2e-2;
 const MARGIN: f32 = 0.02;
 /// Chunks of 64 rows in groups of two, so a prompt has three and two groups.
 const OPTIONS: Options =
-    Options { width: 64, group: 2, sets: 4, rooms: 2, ahead_from: 100, borrow: false, window: 100, prime: 0, hand_over: true };
+    Options { width: 64, group: 2, sets: 4, rooms: 2, ahead_from: 100, borrow: false, window: 100, prime: 0, hand_over: true, state: StateForm::Rows };
 
 fn text() -> Vec<u32> {
     // Some n-grams come twice.

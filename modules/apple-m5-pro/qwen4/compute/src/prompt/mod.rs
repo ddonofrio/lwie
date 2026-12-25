@@ -9,6 +9,7 @@
 //! in the order of the file. They take no slot, but for those that `Options::prime` keeps.
 
 mod plan;
+pub mod state;
 
 pub use plan::{chunks, places, Part, ATTENTION_BATCH, NOT_NOW, ROOM, TILE_SETS};
 
@@ -16,8 +17,23 @@ pub use plan::{chunks, places, Part, ATTENTION_BATCH, NOT_NOW, ROOM, TILE_SETS};
 pub const ROWS_SOURCE: &str = include_str!("rows.metal");
 pub const PRODUCT_SOURCE: &str = include_str!("product.metal");
 pub const RECURRENT_SOURCE: &str = include_str!("recurrent.metal");
+/// Follows `RECURRENT_SOURCE`.
+pub const RECURRENT_BLOCKS_SOURCE: &str = include_str!("recurrent_blocks.metal");
 pub const EXPERTS_SOURCE: &str = include_str!("experts.metal");
 pub const ATTENTION_SOURCE: &str = include_str!("attention.metal");
+
+/// How the recurrent state goes through the rows of a chunk.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum StateForm {
+    /// One row after another, with the operations of a plain step.
+    #[default]
+    Rows,
+    /// In blocks of 16 rows in the matrix units, with keys and queries as two FP16
+    /// parts. The state differs from that of `Rows` by rounding.
+    Blocks,
+    /// The same with keys and queries rounded to BF16, as Splash takes them.
+    RoundedBlocks,
+}
 
 /// How the engine reads a prompt. The results do not depend on it beyond rounding.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -43,11 +59,15 @@ pub struct Options {
     /// Takes them from the memory where the pass reads them, if experts of earlier
     /// blocks can leave. The others, or all without this, are read after the prompt.
     pub hand_over: bool,
+    pub state: StateForm,
 }
 
 impl Default for Options {
     fn default() -> Self {
-        Self { width: 2048, group: 4, sets: 4, rooms: 3, ahead_from: 512, borrow: true, window: 2048, prime: 0, hand_over: true }
+        Self {
+            width: 2048, group: 4, sets: 4, rooms: 3, ahead_from: 512, borrow: true, window: 2048, prime: 0, hand_over: true,
+            state: StateForm::Rows,
+        }
     }
 }
 
