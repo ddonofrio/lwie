@@ -1,4 +1,4 @@
-use crate::profile;
+use crate::{profile, rest};
 use lwie_qwen4_metal::dense::Layout;
 use lwie_qwen4_metal::draft::{Draft, Folder, Sizes};
 use lwie_qwen4_metal::engine::{self, Engine};
@@ -91,9 +91,9 @@ impl Options {
 
     /// Refuses a misspelled option, which would otherwise measure the default.
     fn validate(&self) -> Outcome<()> {
-        const NAMES: [&str; 16] = [
+        const NAMES: [&str; 17] = [
             "--temperature", "--seed", "--arms", "--visits", "--slots", "--image-reserve", "--row", "--rate", "--stops", "--prompts",
-            "--check", "--registers", "--replays", "--uses", "--learn", "--awake",
+            "--check", "--registers", "--replays", "--uses", "--learn", "--awake", "--pauses",
         ];
         let mut place = 0;
         while let Some(name) = self.0.get(place) {
@@ -259,6 +259,10 @@ pub fn main() -> Outcome<()> {
     }
     let arms = options.text("--arms")?.unwrap_or("1x4").split(',').map(Arm::read).collect::<Outcome<Vec<_>>>()?;
     let visits: usize = options.number("--visits")?.unwrap_or(1);
+    // A pause ends in `u` if nothing keeps the buffers resident through it.
+    let pauses = options.text("--pauses")?.map_or(Ok(Vec::new()), |list| {
+        list.split(',').map(|pause| Ok((pause.trim_end_matches('u').parse()?, !pause.ends_with('u')))).collect::<Outcome<Vec<(u64, bool)>>>()
+    })?;
     let measured = FIRST..FIRST + options.number("--replays")?.unwrap_or(128);
 
     let start = Instant::now();
@@ -286,6 +290,9 @@ pub fn main() -> Outcome<()> {
         eprintln!("The file of uses named {} experts{}", start.experts, start.refused.as_ref().map_or(String::new(), |why| format!(": {why}")));
     }
 
+    if !pauses.is_empty() {
+        rest::state(&engine, "loaded")?;
+    }
     for (index, prompt) in prompts.iter().enumerate() {
         let mut profiles = Vec::new();
         for visit in 0..visits {
@@ -327,6 +334,10 @@ pub fn main() -> Outcome<()> {
             };
             println!("{}", json!({ "prompt": index, "visit": visit, "arm": arm.name, "replays": replayed }));
         }
+    }
+    if !pauses.is_empty() {
+        rest::state(&engine, "after the replies")?;
+        rest::run(&mut engine, &prompts[0], &pauses)?;
     }
     eprintln!("Footprint {} bytes, buffers {} bytes", footprint()?, device.buffers());
     Ok(())

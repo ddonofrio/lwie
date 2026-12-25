@@ -20,6 +20,9 @@
 //!                      does without that, `l` to let the draft guess from a list.
 //!     --replays N      Cycles that a profile runs again, 128 by default.
 //!     --uses FILE      Fills the store by the uses of earlier replies.
+//!     --pauses LIST    Seconds of rest after the replies, with the first steps after each and the
+//!                      memory during it. `u` behind one leaves the buffers without requests
+//!                      for residency.
 //!     --learn          Adds every reply to that file, or makes it.
 //!     --awake US       Microseconds between the small reads that keep the SSD awake. 0 for none.
 //!     --visits N       Visits of each arm to a prompt, in the order ABBA. 1 by default.
@@ -36,6 +39,8 @@
 
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 mod profile;
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+mod rest;
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 mod run;
 
