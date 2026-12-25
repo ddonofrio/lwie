@@ -83,13 +83,14 @@ fn history(noise: &mut Noise, blocks: usize) -> Vec<[u16; INDEX_WIDTH]> {
     (0..blocks).map(|block| if block % 2 == 0 { shared[block * 7919 % 40] } else { key() }).collect()
 }
 
-/// Scores and lists the blocks of a pass, and of the same rows as a prompt.
-fn agrees_over(tokens: u32, macros: &[(&str, i64)]) {
+/// Scores and lists the blocks of a pass of `count` rows, and of other rows as a
+/// prompt. The scores have the bits of the scalar ones.
+fn agrees_over(tokens: u32, count: usize, macros: &[(&str, i64)]) {
     let device = Device::open().unwrap();
     let mut choice = Choice::compile(&device, macros).unwrap();
     let mut cache = Cache::new(&device).unwrap();
     let mut noise = Noise(7);
-    let rows = Rows::new(tokens, &TREE);
+    let rows = Rows::new(tokens, &TREE[..count]);
     cache.prepare(&device, &rows).unwrap();
     let mut keys = history(&mut noise, tokens as usize / 4);
     let index = noise.take(TREE.len() * INDEX_WIDTH);
@@ -119,7 +120,7 @@ fn agrees_over(tokens: u32, macros: &[(&str, i64)]) {
     let seen = Seen::Pass(&rows);
     run(&mut choice, &cache, seen, &raw);
     let mut cut = 0;
-    for (row, raw) in raw.as_chunks::<INDEX_QUERY_WIDTH>().0.iter().enumerate() {
+    for (row, raw) in raw.as_chunks::<INDEX_QUERY_WIDTH>().0[..count].iter().enumerate() {
         // The blocks that the path completes. The raw keys before the pass are zeros.
         let mut seen_keys = keys.clone();
         for depth in (0..rows.path(row).len()).filter(|depth| (tokens as usize + depth) % 4 == 3) {
@@ -135,15 +136,19 @@ fn agrees_over(tokens: u32, macros: &[(&str, i64)]) {
         let scores: Vec<_> = seen_keys.iter().map(|key| score(&queries, key)).collect();
         let expected = best(&scores);
         // SAFETY: every command has ended.
+        let found = unsafe { choice.scored(row, scores.len()) };
+        let wrong: Vec<_> = (0..scores.len()).filter(|&block| found[block].to_bits() != scores[block].to_bits()).collect();
+        assert!(wrong.is_empty(), "row {row} of {count} after {tokens} tokens: {} scores differ, at {:?}, {:?}", wrong.len(), &wrong[..wrong.len().min(8)], wrong.first().map(|&block| (found[block], scores[block])));
+        // SAFETY: every command has ended.
         assert_eq!(unsafe { choice.list(seen, row) }, expected, "row {row} after {tokens} tokens");
         let last = expected[..BUDGET].iter().map(|&block| scores[usize::from(block)]).fold(f32::INFINITY, f32::min);
         let equal = |blocks: &mut dyn Iterator<Item = usize>| blocks.filter(|&block| scores[block] == last).count();
         cut += usize::from(equal(&mut (0..scores.len())) > equal(&mut expected[..BUDGET].iter().map(|&block| block.into())));
     }
-    assert!(cut > 0, "no group of equal scores stands across the last place");
+    assert!(count < TREE.len() || cut > 0, "no group of equal scores stands across the last place");
 
     // Rows of a prompt read all their blocks from the extents.
-    const COUNT: usize = 20;
+    const COUNT: usize = 21;
     keys.truncate(keys.len() - 3);
     let first = keys.len() * 4 - COUNT;
     let raw = noise.take(COUNT * INDEX_QUERY_WIDTH);
@@ -161,15 +166,19 @@ fn agrees_over(tokens: u32, macros: &[(&str, i64)]) {
 
 #[test]
 fn the_chosen_blocks_equal_the_scalar_choice() {
-    for (tokens, macros) in [(2064, &[][..]), (9994, &[]), (9994, &[("SCORERS", 4), ("COUNTERS", 16)]), (9994, &[("COUNTERS", 8)]), (33_001, &[])] {
-        agrees_over(tokens, macros);
+    for (tokens, count, macros) in [
+        (2064, 12, &[][..]), (4095, 1, &[]), (4097, 3, &[]), (9994, 12, &[]), (9994, 12, &[("SCORERS", 4), ("COUNTERS", 16)]),
+        (9994, 12, &[("COUNTERS", 8), ("RUN_BLOCKS", 512)]), (33_001, 1, &[]), (33_001, 5, &[]), (33_001, 12, &[]),
+        (9994, 12, &[("CROSSED", 0)]), (33_001, 3, &[("CROSSED", 0)]),
+    ] {
+        agrees_over(tokens, count, macros);
     }
 }
 
 #[test]
 #[ignore = "allocates 1.5 GB of keys and values"]
 fn the_chosen_blocks_equal_the_scalar_choice_in_a_full_context() {
-    agrees_over(131_060, &[]);
+    agrees_over(131_060, 12, &[]);
 }
 
 struct Bench {
@@ -189,6 +198,13 @@ impl Bench {
             norm: device.buffer_of(&weights).unwrap(),
             device,
         }
+    }
+
+    /// The scores and the list of a row of the last pass.
+    fn scored_and_listed(&self, rows: &Rows, row: usize) -> (Vec<f32>, Vec<u16>) {
+        let blocks = (rows.position(row) as usize + 1) / 4;
+        // SAFETY: every command has ended.
+        unsafe { (if blocks > BUDGET { self.choice.scored(row, blocks) } else { Vec::new() }, self.choice.list(Seen::Pass(rows), row)) }
     }
 
     /// A cache with the first `count` tokens of the text.
@@ -317,12 +333,20 @@ fn a_row_of_a_tree_has_the_bits_of_plain_steps_past_the_budget() {
             let (rows, read) = (Rows::new(start, &TREE), Vec::from_iter(9000_u64..9012));
             let mut cache = bench.fill(start);
             let tree = bench.pass(&mut cache, &rows, &read, true);
-            for row in [10, 11] {
+            let chosen = [10, 11].map(|row| bench.scored_and_listed(&rows, row));
+            for (row, chosen) in [10, 11].into_iter().zip(chosen) {
                 let (mut plain, mut output) = (bench.fill(start), Vec::new());
                 for (depth, &row) in rows.path(row).iter().enumerate() {
                     let step = Rows::chain(start + depth as u32, 1);
                     // The units attend to a whole history in another kernel.
                     output = bench.pass(&mut plain, &step, &read[row..=row], units || chooses(&step));
+                }
+                let step = Rows::chain(start + rows.path(row).len() as u32 - 1, 1);
+                if units || chooses(&step) {
+                    let (scores, list) = bench.scored_and_listed(&step, 0);
+                    let wrong: Vec<_> = (0..scores.len()).filter(|&block| scores[block].to_bits() != chosen.0[block].to_bits()).collect();
+                    assert!(wrong.is_empty(), "{form:?}, row {row} after {start} tokens: the scores of blocks {wrong:?} differ, {:?}", wrong.first().map(|&block| (chosen.0[block], scores[block])));
+                    assert_eq!(list, chosen.1, "{form:?}, row {row} after {start} tokens");
                 }
                 assert!(output == tree[row * OUTPUT_WIDTH..][..OUTPUT_WIDTH], "{form:?}, row {row} after {start} tokens");
             }

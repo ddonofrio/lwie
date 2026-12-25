@@ -128,3 +128,4 @@ Add the note and its index entry with the change. Preserve previous decisions an
 - [Lift the cap on the Qwen4 expert store: the device has to write it as it fills](2026-12-25-qwen4-store-fill.md)
 - [Keep the memory of Qwen4 resident through pauses](2026-12-25-qwen4-resident.md)
 - [Write forms that may bring the Qwen4 expert products closer to the bandwidth](2026-12-24-qwen4-expert-forms.md)
+- [Score the blocks of a long Qwen4 context faster, with the same blocks chosen](2026-12-25-qwen4-block-choice.md)
