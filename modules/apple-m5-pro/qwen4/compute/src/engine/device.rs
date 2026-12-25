@@ -45,8 +45,9 @@ pub struct Settings {
     /// be read, the store starts with as many experts of each block.
     pub uses: Option<PathBuf>,
     /// While passes run, one page of the model is read each time this has gone by,
-    /// so that the SSD does not rest and a missing expert arrives sooner. None
-    /// reads nothing but experts.
+    /// so that the SSD does not rest and a missing expert arrives sooner. A reply
+    /// takes about 1% less time and the process about 8% more energy. None reads
+    /// nothing but experts.
     pub awake: Option<Duration>,
 }
 

@@ -1,6 +1,6 @@
 # What missing experts cost a Qwen4 reply in LWIE, and what a file of uses saves
 
-Measured on 25 December 2026 for [issue #131](https://github.com/ddonofrio/lwie/issues/131), on the Mac mini with M5 Pro and 24 GiB, at commit `a3247e1a`, and for the small reads at `ece8b436` and `4611dff5`. [QWEN4-57](../../../.agents/investigations/qwen4-57.md) holds the plan and the decision. LWIE only, no run of Splash beside it.
+Measured on 25 December 2026 for [issue #131](https://github.com/ddonofrio/lwie/issues/131), on the Mac mini with M5 Pro and 24 GiB, at commit `a3247e1a`, and for the small reads at `ece8b436`, `4611dff5` and `ec9f0903`. [QWEN4-57](../../../.agents/investigations/qwen4-57.md) holds the plan and the decision. LWIE only, no run of Splash beside it.
 
 ## The first 256 tokens of a new process
 
@@ -81,10 +81,27 @@ Whole replies of 256 tokens in fresh processes, a `repeatable` request, so every
 
 - **A store that hardly misses does not lose.** Its gain is within the noise on `prose-new`, where the two pairs of processes disagree.
 - The time of the reads is shorter in all 16 pairs, by 17 to 22 ms in a first reply and by 4 ms in a later one.
-- **The energy is open.** The system counted 8% to 9% less for the process in the runs before, and here 1% more on `code` and 11% more on `prose-new`. The system's processor time is up to 0.3 s higher in 10 s of replies and loading. Whether the counter holds the SSD's energy is not known.
+- **The energy is unclear here.** The system counted 8% to 9% less for the process in the runs before, and here 1% more on `code` and 11% more on `prose-new`. The system's processor time is up to 0.3 s higher in 10 s of replies and loading. Whether the counter holds the SSD's energy is not known.
 - The prompt's time changes by less than 0.01 s. These prompts have 43 and 49 tokens, so long ones are not covered.
 
 [awake.tsv](awake.tsv) and [awake-passes.tsv](awake-passes.tsv) have every visit.
+
+### What the small reads cost in energy
+
+At `ec9f0903`, six processes, three for each of the two prompts, each with 12 visits of both arms in the order ABBA. Replies of 256 tokens, the two of a pair with equal texts. The power of the machine is the key PSTR of the sensor controller ([system_power.py](../../system_power.py)). Differences of the arm with the small reads, with 95% of their error:
+
+| Figure | All 72 pairs | Without the first of each process, 66 pairs |
+| --- | ---: | ---: |
+| Time of the reply | -0.9 ± 0.3% | -0.7 ± 0.2% |
+| Energy that the system counts for the process | +7.0 ± 1.9% | +7.8 ± 1.9% |
+| Energy of the machine | +6.9 ± 5.0% | +0.5 ± 0.6% |
+
+- **They stay on by default, with this known cost.** The machine shows no clear change. The rule fixed before the run asked for proof of at most +1% and did not get it; [QWEN4-57](../../../.agents/investigations/qwen4-57.md#the-energy-of-the-small-reads) says why it was set aside.
+- The sensor gives a new value only once a second. It had not followed yet in the first reply of each process, which read 32 to 36 W against about 65 later. So the second column was added after seeing the data, and the machine's energy is the less exact figure of the two.
+- A reply takes about 108 J from the whole machine and about 5 J by the counter of the process. The 7% to 8% are therefore about 0.4 J.
+- The figures of the machine use the mean power after 0.7 s and the time after the prompt, computed from the rounded values in [awake-energy.tsv](awake-energy.tsv).
+- The second reply of each pair repeats the text of the first and finds all its experts in the store, so in each pair only one arm reads. The alternating order evens this out.
+- Memory reached 19.25 GB with 9,335 slots, and swap did not change.
 
 ## Reader threads that stay awake
 
