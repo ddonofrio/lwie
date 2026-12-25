@@ -26,7 +26,8 @@
 - Tests: [cycles that wrote a text against its replay](../../modules/apple-m5-pro/qwen4/compute/tests/replay.rs)
 - [Every arm with its scores](../../modules/apple-m5-pro/qwen4/guessing.md#every-arm), the losing ones included, and [the check against drafts.py](../../modules/apple-m5-pro/qwen4/guessing.md#check-of-the-tool)
 - Records: `records.tgz`, 70,120,196 bytes, SHA-256 `8c811e2889a05fe4751b36c078e885426d46704ff7a2c2dbc01e7d9d4f60bc05`, copied from the Mac mini, and `replay-records.tgz`, packed from them, SHA-256 `b24b465621244ebef7b97e32691ffd4b9198753bc122617cfebbe85ecffccc41`. Both are in the project's files and not in the repository
-- **Missing.** The comparison with the loop on the Mac, and replies that repeat their prompt or themselves
+- [Replies that repeat](../../modules/apple-m5-pro/qwen4/guessing.md#copied-guesses). Their record `repeats.tgz`, 12,356,402 bytes, SHA-256 `61255fc18a2f3d897ba55a3e9ccca084b1b6e1f19e92ba605fe022fb24a08dd0`, stays on the Mac mini
+- **Missing.** The copied guesses on the device
 
 | Prediction | Result, modeled |
 | --- | --- |
@@ -42,7 +43,8 @@ Not predicted: the loop's chances were wrong when sampling. Chances by the place
 
 - 2026-12-24 · Opened with the tool. One count was made before this entry, because issue #122 waits for it: how often the last tokens of a text occurred earlier in it. It is in the note of this work.
 - 2026-12-24 · All arms scored. The new chances went to the loop's branch, #124 was closed without a build, and the first copied tokens got start values for sampling.
+- 2026-12-25 · Six replies that repeat recorded on the Mac mini and scored there. A fourth request was left out, because prompt and reply passed the 2,050 tokens that the capture takes. The capture also fails on a text that ends with the token of the turn's end, so that token was dropped.
 
 ## Next step
 
-Record four replies that repeat, sampled and at temperature 0, and score the copied guesses on them. After the loop has run on the Mac, compare its tokens and rows per cycle with the replay of the same prompts. If they differ beyond the noise, these scores do not count.
+Run the loop on the Mac with no copies, with the switch and with a match of 6, on an edit and on an ordinary reply (issue 122).

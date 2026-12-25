@@ -20,7 +20,7 @@ Speed is tokens per millisecond. "The loop" is four children, every candidate of
 | **The model's own block for the first guess?** | 1.5% to 3.3% faster before its cost, for 4 to 5 points more of first guesses kept. It needs a run of the block in under about 0.5 ms a cycle and 594 MB. **No ticket** |
 | **Switching between the two drafts?** | −0.4% to +0.3%. **No ticket** |
 | **Leftover guesses, or no draft after poor cycles?** ([#124](https://github.com/ddonofrio/lwie/issues/124)) | Every rule loses or does nothing |
-| **Guesses copied from the text?** ([#122](https://github.com/ddonofrio/lwie/issues/122)) | Nothing on these texts, which hardly repeat. A match of 6 tokens or more loses nothing. Text that repeats is not scored yet |
+| **Guesses copied from the text?** ([#122](https://github.com/ddonofrio/lwie/issues/122)) | A file written again with an edit: +44% to +49%. Prose with an edit: +18% to +24%. Nothing on text that does not repeat |
 
 ## A change that gains: the chances of a drawn guess
 
@@ -130,7 +130,22 @@ A sampled request [starts from them](compute/src/speculation/copies.rs). Speed a
 | 3, counts carried between replies | −0.4% | −0.1% | −0.6% |
 | 4, counts carried between replies | −0.2% | −0.1% | −0.4% |
 
-The 95% intervals are about 0.15% wide to each side when sampling and 0.5% at temperature 0. The loop pays for a copied row only when its chance pays, so where a text repeats it can use them. Whether that wins needs replies that repeat, and they are not recorded yet.
+The 95% intervals are about 0.15% wide to each side when sampling and 0.5% at temperature 0. The loop pays for a copied row only when its chance pays, so where a text repeats it can use them.
+
+**Replies that repeat.** Splash answered [three requests](../../../benchmarks/replay/repeats-requests.json) on the Mac mini on 2026-12-25, without reasoning: a code file with a small edit (605 tokens), prose with an edit (431) and a new table (934 and 1,000). Both edits have the same reply at temperature 1 and 0, so these are four texts. Speeds are modeled with [the loop's cycle times](../../../benchmarks/replay/costs-cycle.json) against no copies:
+
+| Rule | Code edit, sampled | Prose edit | Table | Code edit, temperature 0 | Prose edit | Table |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Match of 3, always | +49.1% | +22.8% | −0.9% | +47.7% | +21.8% | +0.3% |
+| Match of 6, always | +48.7% | +23.0% | −1.1% | +48.2% | +21.8% | −1.2% |
+| [Switch](speculation.md#guesses-copied-from-the-text), long match is 32 | +44.1% | +21.0% | +0.1% | +43.7% | +18.2% | −1.3% |
+| **Switch, long match is 16** | **+45.8%** | **+23.6%** | **−0.2%** | **+45.0%** | **+22.8%** | **−1.6%** |
+| Switch, long match is 8 | +48.1% | +22.4% | −1.2% | +47.7% | +21.8% | −1.4% |
+
+- On ordinary replies the three switches lie within 0.2% of no copies, inside the noise.
+- An edit fills passes of 14 rows and keeps 13 tokens of each. Passes that large had almost no cycles in the first run on the Mac, so the size of these gains rests on the times of the verify pass alone.
+- Trust after shorter trials (1 or 2 tokens) loses 1% to 3% on the sampled table. Counts carried between replies gain nothing clear.
+- 16 was chosen among 18 forms on these texts. Its lead over 32 is small, and the device has not confirmed any of this.
 
 ## Check of the tool
 
