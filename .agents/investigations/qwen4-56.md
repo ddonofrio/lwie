@@ -83,7 +83,8 @@ Mac mini, 2026-12-24, one run of each program at 1987956 with the mixes of pull 
 | 8 | 9.911 | -0.012 | -0.046 | +0.309 |
 | 16 | 15.150 | -0.001 | +0.380 | +1.144 |
 
-- **64 in all is the best or level at every number of rows**: 64 for up to four rows, 32 for each slice up to eight, and 16 beyond. More than 64 loses in every round. The gain is clear at 4 rows only. At 1, 2 and 8 rows it is within what single rounds move, and the median has the same side.
+- **64 in all is the best or level at every number of rows**: 64 for up to four rows, 32 for each slice up to eight, and 16 beyond. More than 64 loses in every round. In this run the gain is clear at 4 rows only.
+- **A second run at 28c05cb**, with 64 in all as the default: 16 a slice is 0.006, 0.039, 0.048 and 0.068 ms behind at 1, 2, 4 and 8 rows, and the repeated arm at most 0.003 off. So the gain at 2, 4 and 8 rows holds, and one row neither gains nor loses. The device test passed there with that default.
 - `Sharing::NONE` was 0.007 and 0.032 ms behind the default at 1 and 2 rows in this run, so neither loses.
 - Compiling the step took 369 ms in a new process before these forms, and 336 and 470 ms after them. The other forms took 296 to 330 before and 328 to 348 after. Later processes take 3 to 7 ms, because the system keeps the kernels.
 
@@ -112,8 +113,8 @@ Mac mini, 2026-12-24, one run of each program at 1987956 with the mixes of pull 
 - 2026-12-24 · Opened with the kernels, before any run on a device.
 - 2026-12-24 · Timed. The three forms are the default, each at the rows where it can gain.
 - 2026-12-25 · The final kernels timed, with experts missing too. A shorter choice of the experts gained nothing clear and was left out.
-- 2026-12-25 · The router product has 64 threadgroups in all, after the runs with 16, 32 and 64 a slice.
+- 2026-12-25 · The router product has 64 threadgroups in all, after the runs with 16, 32 and 64 a slice. A second run confirms the gain from 2 to 8 rows.
 
 ## Next step
 
-The next run on the Mac mini repeats the 64 threadgroups in all as they are now the default, against `spread: false`. [Issue #116](https://github.com/ddonofrio/lwie/issues/116) looks at the wait behind the route.
+[Issue #116](https://github.com/ddonofrio/lwie/issues/116) looks at the wait behind the route.
