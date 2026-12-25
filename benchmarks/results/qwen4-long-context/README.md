@@ -92,7 +92,7 @@ The smallest lower end of a margin is +0.14 points on first choices and +0.52 on
 
 - **The forms of #182 stay on** past 2,051 tokens.
 - **`state_rounded` shows no harm, but the texts do not exclude a loss of 0.5 points in replies.** The first run had +0.38 points over both lengths. By the rule its fidelity does not hold it off.
-- **Without the first 256 tokens** every margin is 1.8 points or more. This decides nothing.
+- **Without the first 256 tokens** every margin is 1.7 points or more. This decides nothing.
 - The highest footprint was 19.05 GB. [more.tsv](more.tsv) has every text.
 
 `run.sh more-texts` cuts the texts, `run.sh more more-1` runs a batch, and `run.sh more-report` applies the rule ([more.py](more.py)).
