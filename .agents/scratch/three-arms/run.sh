@@ -16,13 +16,18 @@ export PATH=$repo/.build/qwen4-drafts-evidence/venv/bin:$PATH PYTHONPATH=$tools/
 git -C "$tools" checkout --detach "${TOOLS:-dbe8e807d}"
 [ -d "$work" ] || git -C "$repo" worktree add --detach "$work" "$tree"
 [ -z "$(git -C "$work" status --porcelain --untracked-files=no)" ] || { echo "$work has changes"; exit 1; }
-# The tree with the rows of new texts read ahead (issue 201). Its device tests decide between it and TREE.
-rows=8a352a3f7ac84d88a83091d0e004c5b94988c79c
-git -C "$repo" fetch origin claude/qwen4-prompt-rows-179822716122300
-git -C "$repo" show aa936dca376301ee3ca969c16060cf760b5e69fa:.mac-turn/joined-rows.bundle > /tmp/joined-rows.bundle
-git -C "$repo" fetch /tmp/joined-rows.bundle joined-rows
-git -C "$work" checkout --detach "$rows"
-if (cd "$work/modules/apple-m5-pro/qwen4/compute" && cargo test --release --locked --test prompt); then tree=$rows; else echo "THE DEVICE TESTS FAIL AT $rows, so $tree is measured"; fi
+# The trees that read the rows of new texts ahead (issue 201), the newest first. The first whose device tests pass is measured, or else TREE.
+git -C "$repo" fetch origin claude/qwen4-prompt-rows-179822716122300 claude/qwen4-prompt-rows-early-179822883120552
+bundle() { git -C "$repo" show "$1:.mac-turn/$2.bundle" > "/tmp/$2.bundle" && git -C "$repo" fetch "/tmp/$2.bundle" "$2"; }
+bundle aa936dca376301ee3ca969c16060cf760b5e69fa joined-rows
+bundle ce577f6bfcdb5790a03348b718499d631ef46eab joined-rows-2
+passes() {  # COMMIT TEST...
+    git -C "$work" checkout --detach "$1" && shift
+    (cd "$work/modules/apple-m5-pro/qwen4/compute" && cargo test --release --locked $(printf ' --test %s' "$@"))
+}
+if passes 57facddb079a8731ded13cd3b4098162f0b352e2 prompt prefix expert_slots long; then tree=57facddb079a8731ded13cd3b4098162f0b352e2
+elif echo "THE DEVICE TESTS FAIL AT 57facddb" && passes 8a352a3f7ac84d88a83091d0e004c5b94988c79c prompt; then tree=8a352a3f7ac84d88a83091d0e004c5b94988c79c
+else echo "THE DEVICE TESTS FAIL AT 8a352a3f TOO, so $tree is measured"; fi
 git -C "$work" checkout --detach "$tree"
 mkdir -p "$out"
 options=modules/apple-m5-pro/qwen4/compute/src/prompt/mod.rs
