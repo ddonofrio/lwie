@@ -5,7 +5,7 @@
 //! the streams as they multiply them, or a dispatch before them does (`Norm`).
 
 use crate::decode::Format;
-use crate::dense_product::{row_class, Choice, Shape, MOST_ROWS, SOURCE as PRODUCTS};
+use crate::dense_product::{row_class, Choice, Decode, Shape, MOST_ROWS, SOURCE as PRODUCTS};
 use crate::qwen4::{MIX_RANK, STREAMS, STREAM_WIDTH};
 
 /// The most memory that the threads of a group share.
@@ -43,6 +43,16 @@ impl Half {
         }
     }
 
+    /// The same split in short code, for the sizes of a pass that use the matrix units.
+    pub fn slim(self, norm: Norm, rows: usize) -> Choice {
+        let choice = self.choice(norm, rows);
+        if !choice.matrix {
+            return choice;
+        }
+        let short = self == Self::Up && norm == Norm::Once && row_class(rows) <= 8;
+        Choice { slim: true, short, decode: Decode::Mantissa, ..choice.spread() }
+    }
+
     /// Without the matrix units, for devices that lack them.
     pub fn in_registers(self) -> Choice {
         match self {
@@ -69,14 +79,20 @@ impl Half {
     /// Whether a kernel for up to `rows` rows can compute so. A rounded `Up` stores
     /// the mixed row in BF16.
     pub fn valid(self, choice: Choice, norm: Norm, shape: Shape, rows: usize) -> bool {
-        let common = choice.tiles && !choice.direct && !choice.blocks && !choice.decode.late() && choice.ahead <= 1 && matches!(shape.format, Format::Q8_0 | Format::Q6_K)
+        // The short code of the mixes reads f32. In the second half with `Once` it reads
+        // low-rank rows that the group stores in BF16, by whole tiles.
+        let stored = self == Self::Up && norm == Norm::Once;
+        let slim = !choice.slim || choice.matrix && choice.spread && matches!(choice.decode, Decode::Mantissa | Decode::Subnormal);
+        let short = !choice.short || choice.slim && stored && rows <= 8;
+        let plain = Choice { slim: false, short: false, ..choice };
+        let common = slim && short && choice.tiles && !choice.direct && !choice.blocks && !choice.decode.late() && choice.ahead <= 1 && matches!(shape.format, Format::Q8_0 | Format::Q6_K)
             && (1..=MOST_ROWS).contains(&rows);
         let float = size_of::<f32>();
         // The sums of the parts, by row.
         let sums = choice.simds * 32 * rows * float;
         let (fits_shape, memory) = match self {
             Self::Down => (
-                shape.inputs == STREAM_WIDTH as usize && choice.valid(shape) && !choice.rounded
+                shape.inputs == STREAM_WIDTH as usize && plain.valid(shape) && !choice.rounded
                     && choice.parts.is_multiple_of(STREAMS as usize)
                     && [MIX_RANK, MIX_RANK + STREAMS].contains(&(shape.outputs as u64)),
                 sums + if norm == Norm::Each { rows * STREAMS as usize * choice.simds * float } else { 0 },
@@ -88,7 +104,11 @@ impl Half {
                     } else {
                         choice.parts == 1 && choice.simds.is_power_of_two() && choice.simds <= 8
                     },
-                if choice.matrix { sums } else { 0 } + if norm == Norm::Once { rows * MIX_RANK as usize * float } else { 0 },
+                if choice.matrix { sums } else { 0 } + match (norm, choice.slim) {
+                    (Norm::Once, true) => 2 * MIX_RANK as usize * if choice.short { 8 } else { MOST_ROWS },
+                    (Norm::Once, false) => rows * MIX_RANK as usize * float,
+                    _ => 0,
+                },
             ),
         };
         common && fits_shape && memory <= GROUP_MEMORY

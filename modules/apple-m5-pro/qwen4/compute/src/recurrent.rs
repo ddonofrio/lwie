@@ -303,14 +303,14 @@ mod device {
             Self::compile(device, 8, Sizes::default())
         }
 
-        /// With `simd_groups` in each group, 4 or 8, and kernels for these numbers of rows.
+        /// With `simd_groups` in each group, 4, 8 or 16, and kernels for these numbers of rows.
         pub fn compile(device: &Device, simd_groups: usize, sizes: Sizes) -> io::Result<Self> {
             Self::storing(device, simd_groups, sizes, false)
         }
 
-        /// As the engine's, with the output rows stored in BF16.
-        pub fn into_bf16(device: &Device, sizes: Sizes) -> io::Result<Self> {
-            Self::storing(device, 8, sizes, true)
+        /// The same with the output rows stored in BF16.
+        pub fn into_bf16(device: &Device, simd_groups: usize, sizes: Sizes) -> io::Result<Self> {
+            Self::storing(device, simd_groups, sizes, true)
         }
 
         fn storing(device: &Device, simd_groups: usize, sizes: Sizes, rounded: bool) -> io::Result<Self> {
