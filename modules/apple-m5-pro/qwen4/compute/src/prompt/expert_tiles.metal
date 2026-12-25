@@ -12,6 +12,7 @@
 //   SCALES_ONCE  1: a lane decodes the scales of one output of down, for the four
 //                lanes that use them. 0: each lane decodes those of its four outputs
 //   IN_SCALES_ONCE  the same for gate and up
+//   FILLS   1: a threadgroup computes its table of code pairs. 0: it copies one from memory
 //   HOLDS   inputs whose weights wait in operands of the matrix units while all sets of
 //           rows take them, 32 or 64. 0: each set writes the weights into the operand again
 
@@ -33,6 +34,17 @@
 #endif
 #ifndef HOLDS
 #define HOLDS 0
+#endif
+#ifndef FILLS
+#define FILLS 0
+#endif
+
+#if FILLS
+// What the 16 codes of IQ4_XS stand for.
+constant constexpr half IQ4_VALUES[16] = {-127, -104, -83, -65, -49, -35, -22, -10, 1, 13, 25, 38, 53, 69, 89, 113};
+#define PAIR_OF(pairs, i) half2(IQ4_VALUES[(i) & 15], IQ4_VALUES[(i) >> 4])
+#else
+#define PAIR_OF(pairs, i) pairs[i]
 #endif
 
 // How the matrices of a tile lie: those of a room as in the file.
@@ -267,7 +279,7 @@ kernel void lwie_prompt_tiles_in(device const LwieChunk *chunks [[buffer(0)]],
     const uint first = group % IN_BLOCKS * 32, sets = (tile.rows + SET - 1) / SET;
     const Matrices own = matrices(chunks, room, part, tile.source);
     const uint2 at = matrix_place(lane);
-    for (uint i = simd * LANES + lane; i < 256; i += IN_SIMDS * LANES) local_pairs[i] = pairs[i];
+    for (uint i = simd * LANES + lane; i < 256; i += IN_SIMDS * LANES) local_pairs[i] = PAIR_OF(pairs, i);
     threadgroup_barrier(mem_flags::mem_threadgroup);
     SetRows rows;
     for (uint t = 0; t < SETS; ++t)

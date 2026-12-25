@@ -23,6 +23,8 @@ pub struct ExpertForm {
     /// Inputs whose weights wait in the matrix units while every set of rows takes them:
     /// 32 or 64. With 0 each set writes them there again.
     pub holds: usize,
+    /// A threadgroup of gate and up computes its table of code pairs, and does not copy it.
+    pub fills: bool,
     /// Stores the output of each expert in BF16.
     pub rounded: bool,
 }
@@ -41,10 +43,10 @@ pub enum Cut {
 impl ExpertForm {
     /// The first one, the control of the others.
     pub const COPIED: Self =
-        Self { sets: 4, cut: Cut::Copied, out_simds: 8, out_turns: 1, step: 16, narrow: false, scales_once: false, in_scales_once: false, holds: 0, rounded: false };
+        Self { sets: 4, cut: Cut::Copied, out_simds: 8, out_turns: 1, step: 16, narrow: false, scales_once: false, in_scales_once: false, holds: 0, fills: false, rounded: false };
     /// The first form that reads the rows from where they lie, with the bits of `COPIED`.
     pub const PAIR: Self =
-        Self { sets: 2, cut: Cut::Pair, out_simds: 2, out_turns: 4, step: 16, narrow: true, scales_once: true, in_scales_once: false, holds: 0, rounded: false };
+        Self { sets: 2, cut: Cut::Pair, out_simds: 2, out_turns: 4, step: 16, narrow: true, scales_once: true, in_scales_once: false, holds: 0, fills: false, rounded: false };
 
     /// The fastest one on whole prompts.
     pub const BEST: Self = Self { step: 32, in_scales_once: true, holds: 32, rounded: true, ..Self::PAIR };
@@ -68,14 +70,14 @@ impl ExpertForm {
     }
 
     #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-    pub(super) fn macros(self) -> [(&'static str, i64); 20] {
+    pub(super) fn macros(self) -> [(&'static str, i64); 21] {
         let copied = self.cut == Cut::Copied;
         [
             ("SETS", self.sets as i64), ("METHOD", 1), ("LOCAL_TABLE", 1), ("PIECES", 4), ("MATRIX_FROM", 3),
             ("HIDDEN_BF16", 1), ("SCALE_FIRST", 1), ("ROW_ONCE", (self.step == 32).into()), ("STEP", self.step as i64),
             ("NARROW", self.narrow.into()), ("OUTPUT_BF16", self.rounded.into()), ("SCALES_ONCE", self.scales_once.into()),
             ("IN_SCALES_ONCE", self.in_scales_once.into()),
-            ("HOLDS", self.holds as i64), ("BOTH", (self.cut == Cut::Both).into()), ("OUT_SIMDS", self.out_simds as i64),
+            ("HOLDS", self.holds as i64), ("FILLS", self.fills.into()), ("BOTH", (self.cut == Cut::Both).into()), ("OUT_SIMDS", self.out_simds as i64),
             ("OUT_TURNS", self.out_turns as i64),
             // 0 keeps the codes of the second product in registers, as NARROW needs.
             ("NIBBLE_FROM", copied.into()),
@@ -103,7 +105,8 @@ impl ExpertForm {
 /// Reads the name of a form: `copied`, `pair` or `both`, and then after hyphens what
 /// differs from `COPIED` or `PAIR`. `pair-4-out8-turns1-step32` has four sets, eight SIMD
 /// groups and one turn in a threadgroup of the second product, and steps of 32 inputs. `wide` turns `narrow` off,
-/// `each` turns `scales_once` off, `once` turns `in_scales_once` on, `hold32` keeps the weights of 32 inputs, and `bf16` rounds the outputs.
+/// `each` turns `scales_once` off, `once` turns `in_scales_once` on, `hold32` keeps the weights of 32 inputs,
+/// `fill` computes the table of code pairs, and `bf16` rounds the outputs.
 impl FromStr for ExpertForm {
     type Err = String;
 
@@ -122,6 +125,7 @@ impl FromStr for ExpertForm {
                 "each" => form.scales_once = false,
                 "once" => form.in_scales_once = true,
                 "bf16" => form.rounded = true,
+                "fill" => form.fills = true,
                 _ => {
                     if let Some(simds) = part.strip_prefix("out") {
                         form.out_simds = number(simds)?;
@@ -153,7 +157,7 @@ mod tests {
         assert_eq!(form("copied-2-bf16"), Ok(ExpertForm { sets: 2, rounded: true, ..ExpertForm::COPIED }));
         assert_eq!(
             form("both-4-out8-turns2-step32-wide-each"),
-            Ok(ExpertForm { sets: 4, cut: Cut::Both, out_simds: 8, out_turns: 2, step: 32, narrow: false, scales_once: false, in_scales_once: false, holds: 0, rounded: false }),
+            Ok(ExpertForm { sets: 4, cut: Cut::Both, out_simds: 8, out_turns: 2, step: 32, narrow: false, scales_once: false, in_scales_once: false, holds: 0, fills: false, rounded: false }),
         );
         for wrong in ["", "pairs", "pair-3", "pair-out", "pair-turns3", "pair-step8", "copied-step32"] {
             assert!(form(wrong).is_err(), "{wrong}");

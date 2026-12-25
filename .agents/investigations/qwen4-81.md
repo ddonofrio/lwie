@@ -17,7 +17,7 @@
 | Order, measurement | Kernels alone over recorded routes, two blocks and four chunks, six rounds. Then whole prompts with `plain_step MODEL prompt`, in mirrored visits |
 | Invariants | At 2,048 rows no time gets worse. The limits of the tests stay |
 | Falsifier | No size from 32 to 512 rows gains in the whole prompt |
-| Decision | `eights` is rejected and its kernels left the code. The variants under Next step are open |
+| Decision | `eights` is rejected and its kernels left the code. The control stays on at every size. The form under Next step is open |
 
 ## Forms
 
@@ -65,6 +65,17 @@ Products of eight rows at `1d5dd9e4`. The first columns are the same sum, the la
 | 512 | 1.583 | 1.723 | 1.614 | 0.993 | 1.997 |
 | 2,048 | 4.828 | 5.162 | 4.868 | 3.935 | 7.842 |
 
+Variants of the control at the same commit, gate and up plus down:
+
+| Rows | Control | Steps of 16 | Scales by each lane | Both | Weights not held | Splash's kernels |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 32 | 0.445 | 0.435 | 0.437 | 0.443 | 0.490 | 0.432 |
+| 64 | 0.805 | 0.786 | 0.641 | 0.640 | 0.705 | 0.606 |
+| 128 | 0.750 | 0.767 | 0.760 | 0.768 | 0.886 | 0.708 |
+| 256 | 1.030 | 1.022 | 1.040 | 1.049 | 1.243 | 0.953 |
+| 512 | 1.581 | 1.593 | 1.623 | 1.622 | 1.967 | 1.473 |
+| 2,048 | 4.821 | 4.827 | 4.942 | 4.959 | 6.011 | 4.576 |
+
 Whole prompts at the same commit, medians of eight visits in milliseconds. Both arms choose the same token at every length:
 
 | Rows | Device time, control | `eights` | First token, control | `eights` |
@@ -81,14 +92,16 @@ Whole prompts at the same commit, medians of eight visits in milliseconds. Both 
 - **A product of eight rows takes as long as one of 16.** The same number of rows takes the matrix units twice as long in products of eight, from 64 rows on. So the empty rows of a tile cost no time that a shorter product could save, and the prediction was wrong.
 - **`eights` then only adds work.** Apple's compiler refuses a product of eight rows whose operands both lie in registers, so the kernel copies the rows to threadgroup memory first.
 - **Only fewer tiles or a cheaper decode can shorten a short chunk**, and the tiles are already one for each expert up to 32 rows.
-- **Splash's first product is still faster**: 0.614 against 0.686 ms at 256 rows and 0.966 against 1.069 at 512. The second one is level.
+- **The control stays the fastest of its variants at every size.** Steps of 16 inputs are level, scales decoded by each lane take up to 2.4% longer, and weights that are not held 12% to 19%. The table at 64 rows was disturbed: its control went from 0.878 to 0.666 ms between the first visits and the last.
+- **Splash's first product is still faster**: 0.616 against 0.694 ms at 256 rows, 0.968 against 1.070 at 512 and 3.050 against 3.266 at 2,048. The second one is level.
 
 ## History
 
 - 2026-12-25 · Counted and the present forms timed. Opened with the form `eights` written and tested in the emulator, before its first run on the Mac.
 - 2026-12-25 · The first `eights` did not compile on the Mac: "M must be 16 or 32 if both inputs are cooperative tensors". The emulator had accepted it, and now refuses it too.
 - 2026-12-25 · Written again with its rows in threadgroup memory. It keeps every bit with steps of 16, passes its test on the Mac and loses. The code is commit `1d5dd9e4`, in the history of the pull request.
+- 2026-12-25 · Four variants of the control timed beside Splash's kernels. None wins.
 
 ## Next step
 
-Time the variants of the control that nobody ran below 2,048 rows: steps of 16 inputs, the scales of gate and up decoded by each lane, as Splash does for IQ4_XS, and weights that are not held.
+Splash's first product takes about 0.45 µs of a core less for each threadgroup at 128 to 2,048 rows, whatever the rows of its tile. *Arithmetic from the tables, over 20 cores.* So the cause lies in the start of a threadgroup or in the decode. One difference there: each of our threadgroups copies its table of 256 code pairs from device memory, and Splash's computes it. `fill` computes ours too, with the same bits in the emulator. It is not timed.
