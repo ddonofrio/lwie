@@ -63,6 +63,19 @@ impl History {
         self.pass[row]
     }
 
+    /// The slots of the last committed rows, the oldest first. A slot of zeros
+    /// stands for a row before the text.
+    pub fn committed(&self) -> [u32; REACH] {
+        self.committed
+    }
+
+    /// Takes the first slots after the zeros for the last rows of a prompt, the
+    /// oldest first. The rows before them have to be in no use.
+    pub fn restart(&mut self) {
+        self.pass.clear();
+        self.committed = std::array::from_fn(|index| index as u32 + 1);
+    }
+
     /// Commits rows of the last pass, in the order of the text.
     pub fn keep(&mut self, rows: impl IntoIterator<Item = usize>) {
         for row in rows {

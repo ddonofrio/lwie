@@ -30,7 +30,7 @@ constant constexpr auto ADD_HELD =
 kernel void lwie_attention_chosen(device const Extent *kept [[buffer(0)]],
                                   device bfloat *queries [[buffer(1)]],
                                   device const float *queries_in [[buffer(2)]],
-                                  device float *output [[buffer(3)]],
+                                  device Attended *output [[buffer(3)]],
                                   device float *partial [[buffer(4)]],
                                   device const ushort *chosen [[buffer(5)]],
                                   constant uint *constants [[buffer(6)]],
@@ -170,7 +170,7 @@ kernel void lwie_attention_chosen(device const Extent *kept [[buffer(0)]],
         const uint index = row * HEADS + side * SHARED + at[1], dimension = simd * LANES + at[0];
         if (parts == 1) {
             const float gate = queries_in[(2 * index + 1) * HEAD + dimension];
-            output[index * HEAD + dimension] = ZEROS ? 0.0f : float(sums[e]) * factors[at[1]] / (1.0f + exp(-gate));
+            output[index * HEAD + dimension] = Attended(ZEROS ? 0.0f : float(sums[e]) * factors[at[1]] / (1.0f + exp(-gate)));
         } else {
             partial[(index * parts + part) * HEAD + dimension] = sums[e];
         }

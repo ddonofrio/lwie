@@ -5,7 +5,7 @@
 //! the streams as they multiply them, or a dispatch before them does (`Norm`).
 
 use crate::decode::Format;
-use crate::dense_product::{row_class, Choice, Shape, MOST_ROWS, SOURCE as PRODUCTS};
+use crate::dense_product::{row_class, Choice, Decode, Shape, MOST_ROWS, SOURCE as PRODUCTS};
 use crate::qwen4::{MIX_RANK, STREAMS, STREAM_WIDTH};
 
 /// The most memory that the threads of a group share.
@@ -26,13 +26,15 @@ pub enum Half {
 }
 
 impl Half {
-    /// How a pass of `rows` rows computes. These were the fastest in a chain of the
-    /// 80 mixes of the blocks on an Apple M5 Pro.
+    /// How a pass of `rows` rows computes. With `Once` these were the fastest in whole
+    /// passes on an Apple M5 Pro, and with the other norms in a chain of the 80 mixes of
+    /// the blocks.
     pub fn choice(self, norm: Norm, rows: usize) -> Choice {
         match (self, row_class(rows)) {
+            (Self::Down, _) if norm == Norm::Once => self.slim(8, 8, norm, rows),
+            (Self::Up, 4) if norm == Norm::Once => self.slim(16, 4, norm, rows),
+            (Self::Up, _) if norm == Norm::Once => self.slim(8, 2, norm, rows),
             (Self::Down, 1 | 2) if norm == Norm::Each => Choice::lanes(8, 32).spread(),
-            (Self::Down, 1 | 2) if norm == Norm::Once => Choice::lanes(4, 8).spread(),
-            (Self::Down, _) if norm == Norm::Once => Choice::units(8, 8).spread(),
             (Self::Down, 1 | 2) => Choice::lanes(4, 32).spread(),
             (Self::Down, 4) => Choice::units(32, 32).spread(),
             (Self::Down, 16) if norm == Norm::Each => Choice::units(8, 8).spread(),
@@ -41,6 +43,12 @@ impl Half {
             (Self::Up, 2) => Choice::lanes(8, 1),
             (Self::Up, _) => Choice::units(8, 2),
         }
+    }
+
+    /// A split of the matrix units in short code, for passes of up to `rows` rows.
+    pub fn slim(self, simds: usize, parts: usize, norm: Norm, rows: usize) -> Choice {
+        let short = self == Self::Up && norm == Norm::Once && rows <= 8;
+        Choice { slim: true, short, decode: Decode::Mantissa, ..Choice::units(simds, parts).spread() }
     }
 
     /// Without the matrix units, for devices that lack them.
@@ -69,14 +77,20 @@ impl Half {
     /// Whether a kernel for up to `rows` rows can compute so. A rounded `Up` stores
     /// the mixed row in BF16.
     pub fn valid(self, choice: Choice, norm: Norm, shape: Shape, rows: usize) -> bool {
-        let common = choice.tiles && !choice.direct && choice.ahead <= 1 && matches!(shape.format, Format::Q8_0 | Format::Q6_K)
+        // The short code of the mixes reads f32. In the second half with `Once` it reads
+        // low-rank rows that the group stores in BF16, by whole tiles.
+        let stored = self == Self::Up && norm == Norm::Once;
+        let slim = !choice.slim || choice.matrix && choice.spread && matches!(choice.decode, Decode::Mantissa | Decode::Subnormal);
+        let short = !choice.short || choice.slim && stored && rows <= 8;
+        let plain = Choice { slim: false, short: false, ..choice };
+        let common = slim && short && choice.tiles && !choice.direct && !choice.blocks && !choice.decode.late() && choice.ahead <= 1 && matches!(shape.format, Format::Q8_0 | Format::Q6_K)
             && (1..=MOST_ROWS).contains(&rows);
         let float = size_of::<f32>();
         // The sums of the parts, by row.
         let sums = choice.simds * 32 * rows * float;
         let (fits_shape, memory) = match self {
             Self::Down => (
-                shape.inputs == STREAM_WIDTH as usize && choice.valid(shape) && !choice.rounded
+                shape.inputs == STREAM_WIDTH as usize && plain.valid(shape) && !choice.rounded
                     && choice.parts.is_multiple_of(STREAMS as usize)
                     && [MIX_RANK, MIX_RANK + STREAMS].contains(&(shape.outputs as u64)),
                 sums + if norm == Norm::Each { rows * STREAMS as usize * choice.simds * float } else { 0 },
@@ -88,7 +102,11 @@ impl Half {
                     } else {
                         choice.parts == 1 && choice.simds.is_power_of_two() && choice.simds <= 8
                     },
-                if choice.matrix { sums } else { 0 } + if norm == Norm::Once { rows * MIX_RANK as usize * float } else { 0 },
+                if choice.matrix { sums } else { 0 } + match (norm, choice.slim) {
+                    (Norm::Once, true) => 2 * MIX_RANK as usize * if choice.short { 8 } else { MOST_ROWS },
+                    (Norm::Once, false) => rows * MIX_RANK as usize * float,
+                    _ => 0,
+                },
             ),
         };
         common && fits_shape && memory <= GROUP_MEMORY
@@ -217,7 +235,7 @@ mod device {
             };
             let mut macros = choice.macros(shape.format, rows, false).to_vec();
             macros.extend([(own, 1), ("LATE", (norm == Norm::Once).into()), ("GIVEN", (norm == Norm::Given).into()), ("NORMED", (norm == Norm::Before).into()), ("SPLITS", splits as i64)]);
-            let pipeline = device.library(&source(), &macros)?.pipeline(name, choice.simds * 32)?;
+            let pipeline = device.library_alike(&source(), &macros)?.pipeline(name, choice.simds * 32)?;
             Ok(Self { pipeline, half, choice, format: shape.format, rows, norm, splits })
         }
 
@@ -273,8 +291,20 @@ mod device {
 
     impl StreamMixes {
         pub fn new(device: &Device) -> io::Result<Self> {
+            Self::storing(device, false)
+        }
+
+        /// The same with the mixed rows stored in BF16.
+        pub fn into_bf16(device: &Device) -> io::Result<Self> {
+            Self::storing(device, true)
+        }
+
+        fn storing(device: &Device, rounded: bool) -> io::Result<Self> {
             let units = device.name() == HARDWARE;
-            let choose = |half: Half, norm, rows| if units { half.choice(norm, rows) } else { half.in_registers() };
+            let choose = |half: Half, norm, rows| {
+                let choice = if units { half.choice(norm, rows) } else { half.in_registers() };
+                Choice { rounded: rounded && half == Half::Up, ..choice }
+            };
             Self::with(device, choose, |_| Norm::DEFAULT)
         }
 
@@ -309,7 +339,7 @@ mod device {
             let library = |adds| {
                 let mut macros = SCALES.macros(Format::Q8_0, 1, false).to_vec();
                 macros.extend([("MIX_SCALE", 1), ("ADDS", adds)]);
-                device.library(&source(), &macros)
+                device.library_alike(&source(), &macros)
             };
             let (plain, adding) = (library(0)?, library(1)?);
             let both = |name| io::Result::Ok([plain.pipeline(name, SCALES.simds * 32)?, adding.pipeline(name, SCALES.simds * 32)?]);
@@ -343,8 +373,8 @@ mod device {
             kernel.encode_down(command, mix, Self::read(kernel, streams, scratch), scratch, rows);
         }
 
-        /// The second half, over the same streams. `mixed` takes 2,048 values of
-        /// f32 for each row.
+        /// The second half, over the same streams. `mixed` takes 2,048 values for
+        /// each row, of f32, or of BF16 after `into_bf16`.
         pub fn encode_up(&self, command: &mut Command, mix: &MixWeights, streams: &View, scratch: &Scratch, mixed: Rows<'_>, rows: usize) {
             let kernel = self.kernel(Half::Up, mix.up_shape, rows);
             kernel.encode_up(command, mix, Self::read(kernel, streams, scratch), scratch, mixed, rows);

@@ -97,9 +97,9 @@ fn a_fetch_brings_the_bytes_of_the_file() {
     assert!(groups.len() < 2 * TEXT.len());
     for reads in [
         Reads::default(),
-        Reads { readers: 1, block: 1, file_cache: true },
-        Reads { readers: 3, block: 16_384, file_cache: false },
-        Reads { readers: 40, block: 1, file_cache: false },
+        Reads { readers: 1, block: 1, file_cache: true, sorted: false },
+        Reads { readers: 3, block: 16_384, file_cache: false, sorted: true },
+        Reads { readers: 40, block: 1, file_cache: false, sorted: true },
     ] {
         let mut store = RowStore::open(&directory, &ngram, 1 << 20, reads).unwrap();
         for read in [groups.len(), 0] {
@@ -153,7 +153,7 @@ fn unusable_settings_are_refused() {
     let (_files, directory) = files(&[]);
     let ngram = bind(&directory).unwrap().trunk.ngram;
     for (readers, block) in [(0, 4096), (1, 0), (1, 5000), (1, 32_768)] {
-        assert!(RowStore::open(&directory, &ngram, 0, Reads { readers, block, file_cache: false }).is_err());
+        assert!(RowStore::open(&directory, &ngram, 0, Reads { readers, block, file_cache: false, sorted: true }).is_err());
     }
 }
 
