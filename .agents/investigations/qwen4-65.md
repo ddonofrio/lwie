@@ -45,4 +45,4 @@ The difference of BF16 at 2,090 rows comes with the seven oldest tokens that the
 
 ## Next step
 
-Time the arms on the Mac mini.
+Time the arms on the Mac mini, in this order: the device tests, `time` with every arm, `time` of `e9f51be2`, `time` again. Then `record` the seven texts with the arms that win and with the default, and score them.
