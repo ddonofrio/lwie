@@ -55,8 +55,8 @@ def concentration(experts):
     return np.mean(shares, axis=0)
 
 
-def write(record, folder, names, texts, forms):
-    """A record for the replay whose block entries are a form's scores of the 16 candidates."""
+def write(record, folder, names, texts, forms, weights, arm=None):
+    """A record for the replay whose block entries are a form's scores of the 16 candidates, and its arms."""
     folder.mkdir(parents=True)
     for path in record.iterdir():
         if '.block.' not in path.name:
@@ -68,6 +68,8 @@ def write(record, folder, names, texts, forms):
         padded[:, :CANDIDATES] = scores
         ids.tofile(folder / f'{name}.block.ids.u32')
         padded.tofile(folder / f'{name}.block.scores.f32')
+    arm = arm or {}
+    (folder / 'arms.json').write_text(json.dumps([{'name': 'draft alone', **arm}, {'name': 'joined', 'product': [*weights, 0.0], **arm}]))
 
 
 def main():
@@ -76,6 +78,8 @@ def main():
     parser.add_argument('forms', type=Path, help='output of the example second_opinion')
     parser.add_argument('--draft', default='incoai')
     parser.add_argument('--write', type=Path, help='new folder with a record for each form')
+    parser.add_argument('--arm', type=json.loads, default={'draft': 'incoai', 'rows': 'free'},
+                        help='the other fields of the arms that --write adds')
     args = parser.parse_args()
     record = json.loads((args.record / 'record.json').read_text())
     names = [text['name'] for text in record['texts']]
@@ -98,7 +102,7 @@ def main():
             experts = [np.fromfile(folder / f'{name}.experts.u32', '<u4') for name in names]
             print('  uses on the 16, 32, 64, 128 most used experts:', ' '.join(f'{share:.0%}' for share in concentration(experts)))
         if args.write:
-            write(args.record, args.write / folder.name, names, texts, forms)
+            write(args.record, args.write / folder.name, names, texts, forms, found['weights'], args.arm)
 
 
 if __name__ == '__main__':

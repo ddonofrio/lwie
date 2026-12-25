@@ -37,7 +37,7 @@ class SecondOpinion(unittest.TestCase):
 
     def test_a_written_record_holds_the_forms_scores(self):
         scores = [np.random.default_rng(seed).normal(size=(40, CANDIDATES)) for seed in range(3)]
-        write(self.record, self.folder / 'form', self.names, self.texts, scores)
+        write(self.record, self.folder / 'form', self.names, self.texts, scores, [0.4, 0.9])
         again = Text(self.folder / 'form', 'text-1', 5, 'incoai')
         np.testing.assert_array_equal(again.block_ids[:, :CANDIDATES], self.texts[1].ids[:, 0])
         np.testing.assert_allclose(again.block_scores[:, :CANDIDATES], scores[1], atol=1e-6)

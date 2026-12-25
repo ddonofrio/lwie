@@ -29,9 +29,9 @@ use std::{error::Error, fs, time::Instant};
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
-/// The share of cycles that give at least 1, 2, ... tokens. They average 2.42, as
-/// the modeled cycles of the loop do.
-const CYCLES: [f64; 7] = [1.0, 0.70, 0.39, 0.19, 0.09, 0.04, 0.01];
+/// The share of cycles that give at least 1, 2, ... tokens. They average 2.8, as
+/// the cycles of the loop do in the paired run of issue #90.
+const CYCLES: [f64; 7] = [1.0, 0.74, 0.46, 0.29, 0.17, 0.09, 0.05];
 const EXPERTS: usize = 256;
 
 struct Text {
