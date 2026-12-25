@@ -13,6 +13,8 @@ pub mod experts;
 mod form;
 mod forms;
 mod plan;
+pub mod product;
+pub mod state;
 
 pub use form::{Cut, ExpertForm};
 pub use forms::Forms;
@@ -21,7 +23,12 @@ pub use plan::{chunks, places, Part, ATTENTION_BATCH, NOT_NOW, ROOM};
 /// The kernels, in the order in which `engine` compiles them.
 pub const ROWS_SOURCE: &str = include_str!("rows.metal");
 pub const PRODUCT_SOURCE: &str = include_str!("product.metal");
+pub const STAGED_SOURCE: &str = include_str!("staged.metal");
+pub const ROUTER_SOURCE: &str = include_str!("router.metal");
 pub const RECURRENT_SOURCE: &str = include_str!("recurrent.metal");
+/// Follows `RECURRENT_SOURCE`.
+pub const RECURRENT_SUMS_SOURCE: &str = include_str!("recurrent_sums.metal");
+pub const RECURRENT_BLOCKS_SOURCE: &str = include_str!("recurrent_blocks.metal");
 pub const EXPERTS_SOURCE: &str = include_str!("experts.metal");
 pub const EXPERT_TILES_SOURCE: &str = include_str!("expert_tiles.metal");
 pub const ATTENTION_SOURCE: &str = include_str!("attention.metal");
@@ -33,8 +40,8 @@ pub struct Options {
     pub width: usize,
     /// The most chunks of a group.
     pub group: usize,
-    /// Sets of 16 rows that share one decode of a dense matrix: 1, 2, 4 or 8.
-    pub sets: usize,
+    /// How the products with the dense matrices divide their work.
+    pub products: product::Form,
     /// How the products of the routed experts run.
     pub experts: ExpertForm,
     /// Rooms of 32 experts on their way from the SSD.
@@ -57,11 +64,13 @@ pub struct Options {
     pub apart: bool,
     /// The newer forms of the kernels that the pass takes.
     pub forms: Forms,
+    /// Counts for `Prompt::strays`. For measurements.
+    pub checks: bool,
 }
 
 impl Default for Options {
     fn default() -> Self {
-        Self { width: 2048, group: 4, sets: 4, experts: ExpertForm::COPIED, rooms: 3, ahead_from: 512, borrow: true, window: 2048, prime: 0, hand_over: true, apart: false, forms: Forms::BEST }
+        Self { width: 2048, group: 4, products: product::Form::Sets(4), experts: ExpertForm::COPIED, rooms: 3, ahead_from: 512, borrow: true, window: 2048, prime: 0, hand_over: true, apart: false, forms: Forms::BEST, checks: false }
     }
 }
 
@@ -77,13 +86,13 @@ impl Options {
         if self.width == 0 || !self.width.is_multiple_of(64) || self.width > MOST_WIDTH {
             return Some("A chunk has a multiple of 64 rows, up to 8,192");
         }
-        if ![1, 2, 4, 8].contains(&self.sets) || self.group == 0 || self.rooms < 2 || self.window == 0 {
-            return Some("A prompt needs a group, two rooms, a window, and 1, 2, 4 or 8 sets of rows");
+        if self.group == 0 || self.rooms < 2 || self.window == 0 {
+            return Some("A prompt needs a group, two rooms and a window");
         }
         if self.forms.has(Forms::GROUPED) && self.width * self.group > MOST_WIDTH {
             return Some("The experts of a whole group run over at most 8,192 rows");
         }
-        self.experts.problem()
+        self.products.problem().or_else(|| self.experts.problem())
     }
 }
 

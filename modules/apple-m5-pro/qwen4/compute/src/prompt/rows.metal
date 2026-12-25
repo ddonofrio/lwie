@@ -105,20 +105,27 @@ kernel void lwie_prompt_mix(device const float4 *streams [[buffer(0)]],
     }
 }
 
+struct RoutePass {
+    uint count;    // rows
+    uint first;    // the first expert of this pass, and how many it has
+    uint experts;
+};
+
 // The scores of the experts in FP32, as the decode path computes them, because a
 // tie broken the other way changes the experts of a row. A SIMD group multiplies
 // eight rows by one expert's weights. The last place belongs to the shared expert.
+// router.metal has faster forms for the other places.
 kernel void lwie_prompt_route(device const float4 *router [[buffer(0)]],
                               device const float4 *shared_router [[buffer(1)]],
                               device const float4 *rows [[buffer(2)]],
                               device float *scores [[buffer(3)]],
-                              constant uint &count [[buffer(4)]],
+                              constant RoutePass &pass [[buffer(4)]],
                               uint group [[threadgroup_position_in_grid]],
                               uint simd [[simdgroup_index_in_threadgroup]],
                               uint simds [[simdgroups_per_threadgroup]],
                               uint lane [[thread_index_in_simdgroup]]) {
     constexpr uint TILE = 8, OWN = WIDTH / 4 / LANES;
-    const uint index = group * simds + simd, first = index / SCORES * TILE, expert = index % SCORES;
+    const uint index = group * simds + simd, first = index / pass.experts * TILE, expert = pass.first + index % pass.experts, count = pass.count;
     if (first >= count) return;
     device const float4 *weights = (expert < EXPERT_COUNT ? router + expert * (WIDTH / 4) : shared_router) + lane * OWN;
     float sums[TILE];

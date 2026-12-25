@@ -136,7 +136,7 @@ impl Chunk {
     /// The output of each route, and the sum of each row. `apart` runs the room in a
     /// part of its own.
     fn run(&self, device: &Device, form: ExpertForm, apart: bool) -> (Vec<f32>, Vec<f32>) {
-        let kernels = PromptExperts::new(device, form).unwrap();
+        let kernels = PromptExperts::new(device, form, false).unwrap();
         let made = |bytes| device.buffer(bytes).unwrap().whole();
         let [firsts, routes, work] = [made((EXPERTS + 1) * 4), made(ROWS * USED * 2), made(PromptExperts::work_bytes(form, ROWS))];
         let [hidden, outputs] = [made(ROWS * USED * INNER * 2), made(ROWS * USED * WIDTH * form.output_bytes())];

@@ -332,7 +332,7 @@ pub fn main() -> Result<(), Box<dyn Error>> {
             Arm::Peak(library.pipeline("peak", 32)?, device.buffer(groups.max(1) * 128)?.whole(), groups.max(1))
         }
         None if *name == "splash" => Arm::Splash,
-        None => Arm::Form(Box::new(PromptExperts::new(&device, name.parse::<ExpertForm>()?)?)),
+        None => Arm::Form(Box::new(PromptExperts::new(&device, name.parse::<ExpertForm>()?, false)?)),
     })).collect::<Result<Vec<_>, Box<dyn Error>>>()?;
 
     let directory = gguf::open(Path::new(&arguments.paths[0]))?;

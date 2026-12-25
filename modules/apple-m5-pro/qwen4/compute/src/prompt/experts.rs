@@ -19,6 +19,8 @@ struct Products {
 pub struct PromptExperts {
     form: ExpertForm,
     sort: Pipeline,
+    /// Threadgroups of the sort.
+    sort_groups: usize,
     tiles: Pipeline,
     sum: Pipeline,
     /// Of the store, and of a room.
@@ -54,7 +56,8 @@ pub enum Stage {
 }
 
 impl PromptExperts {
-    pub fn new(device: &Device, form: ExpertForm) -> io::Result<Self> {
+    /// `spread_sort` shares the sort among 32 threadgroups, with the same result.
+    pub fn new(device: &Device, form: ExpertForm, spread_sort: bool) -> io::Result<Self> {
         if let Some(problem) = form.problem() {
             return Err(io::Error::new(io::ErrorKind::InvalidInput, problem));
         }
@@ -67,7 +70,8 @@ impl PromptExperts {
         };
         Ok(Self {
             form,
-            sort: stored.pipeline("lwie_prompt_sort", 256)?,
+            sort: stored.pipeline(if spread_sort { "lwie_prompt_sort_spread" } else { "lwie_prompt_sort" }, 256)?,
+            sort_groups: if spread_sort { 32 } else { 1 },
             tiles: stored.pipeline("lwie_prompt_tiles", 256)?,
             sum: stored.pipeline("lwie_prompt_experts_sum", 128)?,
             products: [products(&stored)?, products(&staged)?],
@@ -93,7 +97,7 @@ impl PromptExperts {
 
     /// Sorts the routes of a chunk by expert.
     pub fn encode_sort(&self, command: &mut Command, chosen: &View, firsts: &View, routes: &View, rows: usize) {
-        command.dispatch(&self.sort, &[chosen, firsts, routes], &[rows as u32], 1);
+        command.dispatch(&self.sort, &[chosen, firsts, routes], &[rows as u32], self.sort_groups);
     }
 
     /// Runs the experts of a part: `chunks` finds those of the store, and `room` has
