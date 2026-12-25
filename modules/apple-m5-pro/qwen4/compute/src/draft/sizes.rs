@@ -97,11 +97,11 @@ const LAYER_VECTORS: usize = 2 * HEAD + 2 * WIDTH + 2 * 4 * WIDTH;
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Window {
     /// In the general registers. FP16 changes some of the last candidates.
-    #[default]
     Fp32,
     Fp16,
     /// In the matrix units. Once the window is full, every row of the block leaves
     /// out its oldest tokens, one less than the block has rows.
+    #[default]
     Bf16,
     Int8,
 }

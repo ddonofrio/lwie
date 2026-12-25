@@ -177,6 +177,6 @@ fn the_memory_of_a_draft_is_known_from_its_folder() {
     // 4.5 bits for each weight of the matrices.
     let weights = 2048 * 10_240 + 256 * 2048 + 5 * (2048 * (2 * 512 + 2560 + 2048) + 3 * 2048 * 6144);
     assert_eq!(wide.matrices, weights / 16 * 9);
-    assert_eq!(Sizes::planned(&folder), wide);
     assert_eq!(wide.total(), 439_400_192);
+    assert_eq!(Sizes::planned(&folder).total(), wide.total() - wide.cache / 2);
 }

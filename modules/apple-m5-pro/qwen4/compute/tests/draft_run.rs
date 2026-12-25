@@ -180,7 +180,7 @@ fn a_run_past_the_window_guesses_as_the_scalar_form() {
             after.push(fields.next().unwrap().parse::<f32>().unwrap());
         }
     }
-    let found = setup.guesses(&mut setup.load(Tuning::default()), LONG, MOST_ROWS, Vocabulary::Narrow);
+    let found = setup.guesses(&mut setup.load(Tuning { window: Window::Fp32, ..Tuning::default() }), LONG, MOST_ROWS, Vocabulary::Narrow);
     assert_close(&found, &expected, "scalar form");
     for level in 0..LEVELS {
         assert_eq!(found.ids[level][0], expected.ids[level][0]);
@@ -197,7 +197,7 @@ fn a_run_past_the_window_guesses_as_the_scalar_form() {
 fn every_choice_of_kernels_gives_the_same_guesses() {
     let _shared = MEMORY.read().unwrap_or_else(PoisonError::into_inner);
     let Some(setup) = setup() else { return };
-    let plain = Tuning::default();
+    let plain = Tuning { window: Window::Fp32, ..Tuning::default() };
     let expected = setup.guesses(&mut setup.load(plain), ROWS, MOST_ROWS, Vocabulary::Narrow);
     assert!(expected.scores.iter().all(|scores| scores.is_sorted_by(|a, b| a >= b) && scores[0].is_finite()));
     assert!(expected.ids.as_flattened().iter().all(|&id| id < Vocabulary::Narrow.limit() || id >= Vocabulary::SPECIAL));
@@ -205,8 +205,8 @@ fn every_choice_of_kernels_gives_the_same_guesses() {
         ("one piece", Tuning { pieces: 1, head_pieces: 1, ..plain }),
         ("fewer pieces", Tuning { pieces: 2, head_pieces: 8, ..plain }),
         ("wide steps", Tuning { step_columns: 64, head_pieces: 2, ..plain }),
-        ("eight pieces", Tuning { pieces: 8, gate_pieces: 2, ..plain }),
-        ("one tile", Tuning { pieces: 8, row_tiles: 1, ..plain }),
+        ("larger groups", Tuning { pieces: 4, gate_pieces: 2, row_tiles: 2, ..plain }),
+        ("two tiles", Tuning { row_tiles: 2, ..plain }),
         ("half precision window", Tuning { window: Window::Fp16, ..plain }),
     ] {
         let mut draft = setup.load(tuning);
@@ -219,7 +219,7 @@ fn every_choice_of_kernels_gives_the_same_guesses() {
 fn the_matrix_units_attend_to_the_window() {
     let _shared = MEMORY.read().unwrap_or_else(PoisonError::into_inner);
     let Some(setup) = setup() else { return };
-    let plain = Tuning::default();
+    let plain = Tuning { window: Window::Fp32, ..Tuning::default() };
     for rows in [1, ROWS, LONG] {
         let expected = setup.guesses(&mut setup.load(plain), rows, MOST_ROWS, Vocabulary::Narrow);
         for (window, parts) in [(Window::Bf16, 2), (Window::Int8, 4)] {

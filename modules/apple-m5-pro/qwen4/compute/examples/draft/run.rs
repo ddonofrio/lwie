@@ -189,19 +189,21 @@ fn odds(scores: &[f32; CANDIDATES]) -> [f32; CANDIDATES] {
 /// The choices of the kernels that `time` compares with the default.
 fn choices() -> Vec<(&'static str, Tuning)> {
     let plain = Tuning::default();
+    let exact = Tuning { window: Window::Fp32, ..plain };
     vec![
         ("again", plain),
-        ("window-fp16", Tuning { window: Window::Fp16, ..plain }),
-        ("units-int8", Tuning { window: Window::Int8, ..plain }),
-        ("units-int8-2", Tuning { window: Window::Int8, parts: 2, ..plain }),
-        ("units-int8-8", Tuning { window: Window::Int8, parts: 8, ..plain }),
-        ("units-bf16", Tuning { window: Window::Bf16, ..plain }),
-        ("pieces-8", Tuning { pieces: 8, ..plain }),
-        ("one-tile", Tuning { row_tiles: 1, ..plain }),
-        ("pieces-8-one-tile", Tuning { pieces: 8, row_tiles: 1, ..plain }),
+        // The exact window, and with it the first default of issue #89.
+        ("exact", exact),
+        ("exact-larger-groups", Tuning { pieces: 4, row_tiles: 2, ..exact }),
+        ("exact-fp16", Tuning { window: Window::Fp16, ..exact }),
+        ("parts-2", Tuning { parts: 2, ..plain }),
+        ("parts-8", Tuning { parts: 8, ..plain }),
+        ("int8", Tuning { window: Window::Int8, ..plain }),
+        ("pieces-4", Tuning { pieces: 4, ..plain }),
+        ("two-tiles", Tuning { row_tiles: 2, ..plain }),
         ("one-number", Tuning { remainder: false, ..plain }),
-        ("all", Tuning { window: Window::Int8, pieces: 8, row_tiles: 1, remainder: false, ..plain }),
-        ("all-exact", Tuning { window: Window::Int8, pieces: 8, row_tiles: 1, ..plain }),
+        ("head-8", Tuning { head_pieces: 8, ..plain }),
+        ("step-64", Tuning { step_columns: 64, ..plain }),
         ("gate-pieces-2", Tuning { gate_pieces: 2, ..plain }),
     ]
 }

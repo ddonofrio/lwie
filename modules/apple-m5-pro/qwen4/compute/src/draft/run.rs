@@ -35,7 +35,7 @@ pub struct Tuning {
 
 impl Default for Tuning {
     fn default() -> Self {
-        Self { window: Window::default(), parts: 4, step_columns: 32, pieces: 4, gate_pieces: 4, row_tiles: 2, head_pieces: 4, remainder: true }
+        Self { window: Window::default(), parts: 4, step_columns: 32, pieces: 8, gate_pieces: 4, row_tiles: 1, head_pieces: 4, remainder: true }
     }
 }
 
