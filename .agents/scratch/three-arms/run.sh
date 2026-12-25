@@ -15,6 +15,13 @@ export PATH=$repo/.build/qwen4-drafts-evidence/venv/bin:$PATH PYTHONPATH=$tools/
 git -C "$tools" checkout --detach "${TOOLS:-dbe8e807d}"
 [ -d "$work" ] || git -C "$repo" worktree add --detach "$work" "$tree"
 [ -z "$(git -C "$work" status --porcelain --untracked-files=no)" ] || { echo "$work has changes"; exit 1; }
+# The tree with the rows of new texts read ahead (issue 201). Its device tests decide between it and TREE.
+rows=8a352a3f7ac84d88a83091d0e004c5b94988c79c
+git -C "$repo" fetch origin claude/qwen4-prompt-rows-179822716122300
+git -C "$repo" show aa936dca376301ee3ca969c16060cf760b5e69fa:.mac-turn/joined-rows.bundle > /tmp/joined-rows.bundle
+git -C "$repo" fetch /tmp/joined-rows.bundle joined-rows
+git -C "$work" checkout --detach "$rows"
+if (cd "$work/modules/apple-m5-pro/qwen4/compute" && cargo test --release --locked --test prompt); then tree=$rows; else echo "THE DEVICE TESTS FAIL AT $rows, so $tree is measured"; fi
 git -C "$work" checkout --detach "$tree"
 mkdir -p "$out"
 options=modules/apple-m5-pro/qwen4/compute/src/prompt/mod.rs
