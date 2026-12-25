@@ -24,7 +24,7 @@ const LIMIT: f64 = 2e-2;
 const MARGIN: f32 = 0.02;
 /// Chunks of 64 rows in groups of two, so a prompt has three and two groups.
 const OPTIONS: Options =
-    Options { width: 64, group: 2, products: product::Form::Sets(4), rooms: 2, ahead_from: 100, borrow: false, window: 100, prime: 0, hand_over: true };
+    Options { width: 64, group: 2, products: product::Form::Sets(4), rooms: 2, ahead_from: 100, borrow: false, window: 100, prime: 0, hand_over: true, apart: false };
 
 fn text() -> Vec<u32> {
     // Some n-grams come twice.
@@ -161,7 +161,7 @@ fn a_prompt_leaves_what_plain_steps_leave() {
         ("after one step", 1, Options { products: product::Form::Sets(1), group: 1, prime: 4, ..OPTIONS }),
         ("staged products", 3, Options { products: product::Form::Staged(product::Staged::new(48)), ..OPTIONS }),
         ("staged products over shared weights", 0, Options { products: product::Form::Staged(product::Staged { share: true, ..product::Staged::new(32) }), ..OPTIONS }),
-        ("one chunk, read by routes", 0, Options { width: 192, ahead_from: 1000, products: product::Form::Sets(2), ..OPTIONS }),
+        ("one chunk, read by routes", 0, Options { width: 192, ahead_from: 1000, products: product::Form::Sets(2), apart: true, ..OPTIONS }),
     ] {
         let mut session = own.session().unwrap();
         for &token in &text[..first] {

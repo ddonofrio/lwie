@@ -39,6 +39,8 @@ fn arms() -> Vec<(String, Options)> {
         ("ahead", Options { ahead_from: 0, ..best }),
         // Its memory comes on top of the plan. Only for prompts of one short chunk.
         ("no-borrow", Options { borrow: false, ..best }),
+        // Prints the time of each stage of the pass too.
+        ("stages", Options { apart: true, ..best }),
         (STEPS, best),
     ];
     let staged = Staged::new(48);
@@ -54,7 +56,9 @@ fn arms() -> Vec<(String, Options)> {
         Staged { decode: Decode::Subnormal, ..staged },
     ].map(Form::Staged);
     named.map(|(name, options)| (name.to_owned(), options)).into_iter()
-        .chain(forms.map(|products| (products.name(), Options { products, ..best })))
+        .chain(forms.into_iter().flat_map(|products| {
+            [("", false), ("stages-", true)].map(|(stages, apart)| (stages.to_owned() + &products.name(), Options { products, apart, ..best }))
+        }))
         .collect()
 }
 
@@ -114,6 +118,10 @@ pub fn run(engine: &mut Engine, texts: &[Vec<u32>], arguments: &[String]) -> Res
                     ms(read.reading), read.ngram_reads, ms(read.fetching), bytes as f64 / 1e9, read.memory as f64 / 1e6,
                     footprint()? as f64 / 1e9,
                 );
+                println!("# before {:.1} ms, after {:.1} ms", ms(read.before), ms(read.after));
+                for (stage, time, commands) in &read.stages {
+                    println!("# {stage}\t{:.1} ms\t{commands} commands", ms(*time));
+                }
             }
         }
     }

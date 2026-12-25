@@ -433,7 +433,7 @@ impl Device {
         }
         Ok(Command {
             encoder: Encoder(Object(encoder)), command: Object(command), device: self.0.clone(),
-            dispatches: 0, barriers: 0, waits: true, held: None, named: 0, thread: PhantomData,
+            dispatches: 0, barriers: 0, stage: "", waits: true, held: None, named: 0, thread: PhantomData,
         })
     }
 }
@@ -742,6 +742,8 @@ pub struct Command {
     device: Arc<Opened>,
     dispatches: usize,
     barriers: usize,
+    /// What the command does, for a profile.
+    stage: &'static str,
     /// Whether `barrier` does anything.
     waits: bool,
     /// The dispatches since `hold`, in groups with a barrier between them.
@@ -830,6 +832,11 @@ impl Command {
         unsafe { lwie_qwen4_barrier(self.encoder.0.0) }
     }
 
+    /// Says what the command does, for `Times::stage`.
+    pub fn name(&mut self, stage: &'static str) {
+        self.stage = stage;
+    }
+
     /// Leaves out every later barrier. The outputs are then wrong. For measurements.
     pub fn without_barriers(&mut self) {
         self.waits = false;
@@ -896,7 +903,7 @@ impl Command {
     }
 
     fn end(self, signal: Option<(&Event, u64)>) -> Running {
-        let Self { encoder, command, device, dispatches, barriers, .. } = self;
+        let Self { encoder, command, device, dispatches, barriers, stage, .. } = self;
         drop(encoder);
         if let Some((event, value)) = signal {
             // SAFETY: both objects are live, and the encoder has ended.
@@ -906,7 +913,7 @@ impl Command {
         device.keeper.use_now();
         // SAFETY: the encoder has ended, and this is the only commit.
         unsafe { lwie_qwen4_commit(command.0) };
-        Running { command, committed, dispatches, barriers, _device: device }
+        Running { command, committed, dispatches, barriers, stage, _device: device }
     }
 }
 
@@ -932,6 +939,8 @@ pub struct Times {
     pub scheduled: f64,
     pub dispatches: usize,
     pub barriers: usize,
+    /// The name that `Command::name` gave it.
+    pub stage: &'static str,
 }
 
 impl Times {
@@ -947,6 +956,7 @@ pub struct Running {
     committed: f64,
     dispatches: usize,
     barriers: usize,
+    stage: &'static str,
     _device: Arc<Opened>,
 }
 
@@ -960,7 +970,7 @@ impl Running {
     pub fn wait(self) -> io::Result<Times> {
         let mut times = Times {
             start: 0.0, end: 0.0, committed: self.committed, scheduling: 0.0, scheduled: 0.0,
-            dispatches: self.dispatches, barriers: self.barriers,
+            dispatches: self.dispatches, barriers: self.barriers, stage: self.stage,
         };
         let mut error = Message::new();
         // SAFETY: the command is committed, and the places outlive the call.
