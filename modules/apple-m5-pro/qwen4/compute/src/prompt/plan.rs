@@ -5,8 +5,6 @@ use std::ops::Range;
 
 /// Experts of a room.
 pub const ROOM: usize = 32;
-/// Sets of 16 rows that share one decode of a routed expert.
-pub const TILE_SETS: usize = 4;
 /// The source of an expert that a part leaves to another one.
 pub const NOT_NOW: u32 = u32::MAX;
 /// Marks a source as a place in the room.
@@ -52,19 +50,19 @@ impl Part {
         self.sources.iter().any(|&source| source & IN_ROOM == 0)
     }
 
-    /// `Part` of experts.metal, for a chunk of `rows` rows.
-    pub fn words(&self, rows: usize) -> Vec<u32> {
-        let mut words = vec![rows as u32, self.first.into(), places(rows) as u32];
+    /// `Part` of experts.metal, for a chunk of `rows` rows in tiles of `sets` sets.
+    pub fn words(&self, rows: usize, sets: usize) -> Vec<u32> {
+        let mut words = vec![rows as u32, self.first.into(), places(rows, sets) as u32];
         words.extend(self.sources);
         words.extend(self.places.as_flattened());
         words
     }
 }
 
-/// The most tiles that the routes of a chunk of `rows` rows make: whole ones, and
-/// a smaller one for each expert.
-pub fn places(rows: usize) -> usize {
-    rows * crate::routing::USED / (16 * TILE_SETS) + EXPERTS
+/// The most tiles of `sets` sets of 16 rows that the routes of a chunk of `rows`
+/// rows make: whole ones, and a smaller one for each expert.
+pub fn places(rows: usize, sets: usize) -> usize {
+    rows * crate::routing::USED / (16 * sets) + EXPERTS
 }
 
 #[cfg(test)]
@@ -92,7 +90,7 @@ mod tests {
         let mut slots = [None; EXPERTS];
         (slots[0], slots[255]) = (Some(7), Some(9_000));
         let part = Part::new(true, &slots, &[(3, [10, 20, 30]), (4, [1, 2, 3])]);
-        let words = part.words(100);
+        let words = part.words(100, 4);
         assert_eq!(words.len(), 3 + 256 + 96);
         assert_eq!(words[..3], [100, 1, 12 + 256]);
         assert_eq!((words[3], words[3 + 255], words[4]), (7, 9_000, NOT_NOW));
@@ -100,7 +98,7 @@ mod tests {
         assert_eq!(words[259..265], [10, 20, 30, 1, 2, 3]);
         assert!(part.stored());
         let room = Part::new(false, &[None; EXPERTS], &[(3, [0; 3])]);
-        assert!(!room.stored() && room.words(1)[1] == 0);
-        assert_eq!(room.words(1)[3..259].iter().filter(|&&source| source != NOT_NOW).count(), 1);
+        assert!(!room.stored() && room.words(1, 1)[1] == 0);
+        assert_eq!(room.words(1, 1)[3..259].iter().filter(|&&source| source != NOT_NOW).count(), 1);
     }
 }

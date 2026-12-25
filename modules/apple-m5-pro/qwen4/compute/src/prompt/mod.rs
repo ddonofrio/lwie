@@ -8,15 +8,20 @@
 //! The experts of a block that are absent run from the memory that the SSD filled,
 //! in the order of the file. They take no slot, but for those that `Options::prime` keeps.
 
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+pub mod experts;
+mod form;
 mod plan;
 
-pub use plan::{chunks, places, Part, ATTENTION_BATCH, NOT_NOW, ROOM, TILE_SETS};
+pub use form::{Cut, ExpertForm};
+pub use plan::{chunks, places, Part, ATTENTION_BATCH, NOT_NOW, ROOM};
 
 /// The kernels, in the order in which `engine` compiles them.
 pub const ROWS_SOURCE: &str = include_str!("rows.metal");
 pub const PRODUCT_SOURCE: &str = include_str!("product.metal");
 pub const RECURRENT_SOURCE: &str = include_str!("recurrent.metal");
 pub const EXPERTS_SOURCE: &str = include_str!("experts.metal");
+pub const EXPERT_TILES_SOURCE: &str = include_str!("expert_tiles.metal");
 pub const ATTENTION_SOURCE: &str = include_str!("attention.metal");
 
 /// How the engine reads a prompt. The results do not depend on it beyond rounding.
@@ -28,6 +33,8 @@ pub struct Options {
     pub group: usize,
     /// Sets of 16 rows that share one decode of a dense matrix: 1, 2, 4 or 8.
     pub sets: usize,
+    /// How the products of the routed experts run.
+    pub experts: ExpertForm,
     /// Rooms of 32 experts on their way from the SSD.
     pub rooms: usize,
     /// Groups of fewer rows wait for their routes and read only the experts that
@@ -47,7 +54,7 @@ pub struct Options {
 
 impl Default for Options {
     fn default() -> Self {
-        Self { width: 2048, group: 4, sets: 4, rooms: 3, ahead_from: 512, borrow: true, window: 2048, prime: 0, hand_over: true }
+        Self { width: 2048, group: 4, sets: 4, experts: ExpertForm::COPIED, rooms: 3, ahead_from: 512, borrow: true, window: 2048, prime: 0, hand_over: true }
     }
 }
 
@@ -60,7 +67,7 @@ impl Options {
         if ![1, 2, 4, 8].contains(&self.sets) || self.group == 0 || self.rooms < 2 || self.window == 0 {
             return Some("A prompt needs a group, two rooms, a window, and 1, 2, 4 or 8 sets of rows");
         }
-        None
+        self.experts.problem()
     }
 }
 

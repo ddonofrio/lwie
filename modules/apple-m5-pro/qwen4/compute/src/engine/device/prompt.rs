@@ -13,14 +13,15 @@ use crate::attention::{
 use crate::decode::Format;
 use crate::dense_product::{self, Choice, Decode, Rows, MOST_ROWS};
 use crate::embedding::ROW_BYTES;
-use crate::expert_step::{pairs, Matrices};
-use crate::expert_store::{self, Placed, Slots, CHUNK, SLOTS_SOURCE, STAGE_BYTES};
+use crate::expert_step::Matrices;
+use crate::expert_store::{self, Placed, Slots, CHUNK, STAGE_BYTES};
 use crate::memory::EXPERT_BYTES;
 use crate::metal::{Buffer, Command, Device, Library, Pipeline, Running, Times, View};
 use crate::ngram::history::REACH;
 use crate::ngram::kernels::{State as NgramState, FACTORS};
 use crate::ngram::store::{Window, TOKEN_BYTES};
-use crate::prompt::{self, chunks, places, Options, Part, ATTENTION_BATCH, ROOM, TILE_SETS};
+use crate::prompt::experts::{Operands as ExpertOperands, PromptExperts};
+use crate::prompt::{self, chunks, Options, Part, ATTENTION_BATCH, ROOM};
 use crate::qwen4::{EXPERTS, EXPERT_WIDTH, HEADS, KV_HEADS, MIX_RANK, NGRAM_BLOCK, STREAMS};
 use crate::recurrent::{self, Recurrent};
 use crate::routing::store::{Load, Use};
@@ -48,8 +49,6 @@ const ROTATION: usize = 64;
 /// Tokens in a page of stored values.
 const PAGE: usize = 32;
 const SCORES: usize = EXPERTS as usize + 1;
-/// Words before the tiles of a `Work` of experts.metal.
-const TILE_COUNTS: usize = 12;
 /// Host memory sets. While the device reads one, the host fills the other.
 const SETS: usize = 2;
 
@@ -153,12 +152,6 @@ impl Products {
     }
 }
 
-/// The passes of the routed experts, for those of the store or those of a room.
-struct Passes {
-    inputs: Pipeline,
-    outputs: Pipeline,
-}
-
 /// The attention from the rows of a chunk.
 struct Attend {
     score: Pipeline,
@@ -189,13 +182,8 @@ struct Kernels {
     ngram_keep: Pipeline,
     tail: Pipeline,
     recurrent: [Pipeline; 4],
-    sort: Pipeline,
-    tiles: Pipeline,
-    sum: Pipeline,
-    /// Of the store, and of a room.
-    passes: [Passes; 2],
+    experts: PromptExperts,
     attention: Attention,
-    pairs: Buffer,
 }
 
 /// The kernels of a prompt, for one width of the chunks.
@@ -332,11 +320,6 @@ impl Reader {
 
         let rows = device.library(prompt::ROWS_SOURCE, &[])?;
         let recurrent = recurrent_library(device)?;
-        let [stored, staged] = [experts_library(device, 4)?, experts_library(device, 0)?];
-        let passes = |library: &Library| io::Result::Ok(Passes {
-            inputs: library.pipeline("lwie_prompt_experts_in", 256)?,
-            outputs: library.pipeline("lwie_prompt_experts_out", 256)?,
-        });
         let kernels = Kernels {
             products: Products::new(device, options.sets, keys)?,
             norm: rows.pipeline("lwie_prompt_norm", 256)?,
@@ -355,12 +338,8 @@ impl Reader {
                 recurrent.pipeline("lwie_prompt_recurrent_outputs", 32)?,
                 recurrent.pipeline("lwie_prompt_recurrent_keep", 256)?,
             ],
-            sort: stored.pipeline("lwie_prompt_sort", 256)?,
-            tiles: stored.pipeline("lwie_prompt_tiles", 256)?,
-            sum: stored.pipeline("lwie_prompt_experts_sum", 128)?,
-            passes: [passes(&stored)?, passes(&staged)?],
+            experts: PromptExperts::new(device, options.experts)?,
             attention: Attention::new(device, options.width)?,
-            pairs: device.buffer_of(&pairs())?,
         };
         Ok(Self { width: options.width, kernels })
     }
@@ -370,16 +349,6 @@ fn recurrent_library(device: &Device) -> io::Result<Library> {
     device.safe_library(
         &format!("{}\n{}", recurrent::SOURCE, prompt::RECURRENT_SOURCE), &[("ROWS", 8), ("SIMD_GROUPS", 16)],
     )
-}
-
-/// The passes of the routed experts, over the order of the store, 4, or of the file, 0.
-fn experts_library(device: &Device, layout: i64) -> io::Result<Library> {
-    let source = format!("{SLOTS_SOURCE}{}\n{}", include_str!("../../expert_pass.metal"), prompt::EXPERTS_SOURCE);
-    let macros = [
-        ("LAYOUT", layout), ("SETS", TILE_SETS as i64), ("METHOD", 1), ("LOCAL_TABLE", 1), ("PIECES", 4),
-        ("MATRIX_FROM", 3), ("HIDDEN_BF16", 1), ("SCALE_FIRST", 1),
-    ];
-    device.library(&source, &macros)
 }
 
 /// The key and the value matrix of the n-gram stage, in the order of the file.
@@ -526,7 +495,7 @@ impl Work {
         let routes = rows * USED;
         spans.take(0, [
             rows * ROW_BYTES, rows * ROW * FLOAT, rows * WEIGHTS, rows * ROW * ROUNDED,
-            routes * 2, rows * (USED + 1) * FLOAT, SCORES * 4, routes * 2, (TILE_COUNTS + 3 * places(rows)) * 4,
+            routes * 2, rows * (USED + 1) * FLOAT, SCORES * 4, routes * 2, PromptExperts::work_bytes(options.experts, rows),
         ]);
         let chunks = (0..count).map(|_| {
             let mut views = made(&spans)?;
@@ -552,7 +521,7 @@ impl Work {
             float * OUTPUT_WIDTH, rounded * OUTPUT_WIDTH, ATTENTION_BATCH / 3 * 2, ATTENTION_BATCH / 3, rounded * OUTPUT_WIDTH,
         ]);
         spans.take(start, [float * SCORES, float * INNER, float * INNER, rounded * INNER]);
-        spans.take(start, [routes * INNER * ROUNDED, routes * ROW * FLOAT]);
+        spans.take(start, [routes * INNER * ROUNDED, routes * ROW * options.experts.output_bytes()]);
         let mut views = made(&spans)?;
         let mut take = || next(&mut views);
         let scratch = Scratch {
@@ -589,7 +558,7 @@ impl Work {
         let shared = rows * (2 * ROW * FLOAT + ROW * ROUNDED + 2 * WEIGHTS);
         let recurrent = rows * (Recurrent::PROJECTED_BYTES + Recurrent::GATE_BYTES
             + (2 * STATE_KEYS + STATE_VALUES + STATE_FACTORS) * FLOAT + STATE_VALUES * ROUNDED);
-        let experts = routes * (INNER * ROUNDED + ROW * FLOAT);
+        let experts = routes * (INNER * ROUNDED + ROW * options.experts.output_bytes());
         let attention = rows * ((QUERY_WIDTH + 2 * KEY_WIDTH + INDEX_WIDTH + INDEX_QUERY_WIDTH + OUTPUT_WIDTH) * FLOAT
             + 2 * OUTPUT_WIDTH * ROUNDED) + ATTENTION_BATCH;
         let ngram = (REACH + rows) * (ROW + FACTORS) * FLOAT + rows * 16;
@@ -653,7 +622,8 @@ impl Engine {
         if let Some(problem) = options.problem() {
             return Err(invalid(problem.into()));
         }
-        let same = |reader: &Reader| reader.width == options.width && reader.kernels.products.sets == options.sets;
+        let same = |reader: &Reader| reader.width == options.width && reader.kernels.products.sets == options.sets
+            && reader.kernels.experts.form() == options.experts;
         if !self.reader.as_ref().is_some_and(same) {
             self.reader = Some(Reader::new(self, options)?);
         }
@@ -1214,7 +1184,7 @@ impl Pass<'_> {
         let all = Part::new(true, &[Some(0); EXPERTS as usize], &[]);
         let mut command = self.device.command()?;
         for (chunk, (rows, outputs)) in self.work.chunks.iter().zip(self.outputs(group, false)?) {
-            self.sum(&mut command, chunk, &all.words(rows), &outputs, rows);
+            self.kernels.experts.encode_sum(&mut command, &all, &self.expert_operands(chunk, &outputs, rows));
         }
         commands.push(command.commit());
         Ok(())
@@ -1239,14 +1209,18 @@ impl Pass<'_> {
         let mut first = 0;
         group.iter().map(|span| {
             let rows = span.rows.len();
-            let view = self.work.scratch.outputs.part(first * USED * ROW * FLOAT, rows * USED * ROW * FLOAT)?;
+            let bytes = USED * ROW * self.options.experts.output_bytes();
+            let view = self.work.scratch.outputs.part(first * bytes, rows * bytes)?;
             first += if shared { 0 } else { rows };
             Ok((rows, view))
         }).collect()
     }
 
-    fn sum(&self, command: &mut Command, chunk: &Chunk, words: &[u32], outputs: &View, rows: usize) {
-        command.dispatch(&self.kernels.sum, &[&chunk.chosen, &chunk.routed, outputs, &chunk.output], words, rows);
+    fn expert_operands<'b>(&'b self, chunk: &'b Chunk, outputs: &'b View, rows: usize) -> ExpertOperands<'b> {
+        ExpertOperands {
+            rows, input: &chunk.input, chosen: &chunk.chosen, weights: &chunk.routed, firsts: &chunk.firsts,
+            routes: &chunk.routes, work: &chunk.work, hidden: &self.work.scratch.hidden, outputs, output: &chunk.output,
+        }
     }
 
     /// Commits the experts of the store with the numbers `stored`, those of a room,
@@ -1262,35 +1236,15 @@ impl Pass<'_> {
         let placed: Vec<_> = room.iter().flat_map(|(_, keys)| *keys)
             .map(|&key| ((key - first) as usize, store.place(key))).collect();
         let part = Part::new(stored.start == 0, &slots, &placed);
-        let stored = part.stored();
         let staged = self.work.rooms[room.map_or(0, |(room, _)| room)].whole();
-        let kernels = self.kernels;
-        let hidden = &self.work.scratch.hidden;
         let chunks = store.chunks();
-        let pairs = kernels.pairs.whole();
         let mut command = self.device.command()?;
         for (index, (chunk, (rows, outputs))) in self.work.chunks.iter().zip(self.outputs(group, sums)?).enumerate() {
-            let words = part.words(rows);
             if index > 0 {
                 command.barrier();
             }
-            command.dispatch(&kernels.tiles, &[&chunk.firsts, &chunk.work], &words, 1);
-            command.barrier();
-            let kinds = [(0, stored), (1, room.is_some())];
-            let groups = |kind: usize, product: usize| chunk.work.part((2 * kind + product) * 12, 12);
-            for (kind, _) in kinds.into_iter().filter(|(_, runs)| *runs) {
-                let views = [&chunks, &staged, &chunk.input, &chunk.routes, &chunk.work, hidden, &pairs];
-                command.dispatch_indirect(&kernels.passes[kind].inputs, &views, &words, &groups(kind, 0)?);
-            }
-            command.barrier();
-            for (kind, _) in kinds.into_iter().filter(|(_, runs)| *runs) {
-                let views = [&chunks, &staged, hidden, &chunk.routes, &chunk.work, &outputs];
-                command.dispatch_indirect(&kernels.passes[kind].outputs, &views, &words, &groups(kind, 1)?);
-            }
-            if sums {
-                command.barrier();
-                self.sum(&mut command, chunk, &words, &outputs, rows);
-            }
+            let operands = self.expert_operands(chunk, &outputs, rows);
+            self.kernels.experts.encode(&mut command, &part, &chunks, room.map(|_| &staged), &operands, sums)?;
         }
         // They can run beside the passes, which only read the room and no slot that these write.
         for (place, key) in room.iter().flat_map(|(_, keys)| *keys).enumerate() {
@@ -1478,7 +1432,7 @@ impl Pass<'_> {
         command.dispatch(&kernels.choose, &[router_scores, &chunk.chosen, &chunk.routed], &count, rows.div_ceil(8));
         command.dispatch::<u32>(&kernels.activate, &[shared_gate, shared_up, shared_hidden], &[], rows);
         command.barrier();
-        command.dispatch(&kernels.sort, &[&chunk.chosen, &chunk.firsts, &chunk.routes], &count, 1);
+        kernels.experts.encode_sort(command, &chunk.chosen, &chunk.firsts, &chunk.routes, rows);
         self.product(command, shared(&experts.shared_down, INNER, ROW), shared_hidden, &chunk.output, rows);
     }
 
@@ -1615,9 +1569,6 @@ mod tests {
         }
         device.library(prompt::ROWS_SOURCE, &[]).unwrap();
         recurrent_library(&device).unwrap();
-        for layout in [4, 0] {
-            experts_library(&device, layout).unwrap();
-        }
         for chosen in [0, 1] {
             device.library(prompt::ATTENTION_SOURCE, &[("CHOSEN", chosen)]).unwrap();
         }
