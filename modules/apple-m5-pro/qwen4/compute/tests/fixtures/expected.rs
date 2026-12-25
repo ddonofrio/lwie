@@ -27,9 +27,10 @@ pub struct Expected<'a> {
 }
 
 /// How far what a block adds may be from the reference, when both start from the same
-/// streams. Rounding to BF16 gives up to 5.8e-3 in the emulation, in passes of 1 to 14 rows.
-const BLOCK_LIMIT: f64 = 8e-3;
-/// The same for the final mix alone, which gives up to 1.7e-3.
+/// streams. In passes of 1 to 14 rows, rounding to BF16 gives up to 5.9e-3 on
+/// the M5 Pro and 5.8e-3 in the emulation. GitHub's Mac has shown less than 8e-3.
+const BLOCK_LIMIT: f64 = 9e-3;
+/// The same for the final mix alone, which gives up to 1.7e-3 on both.
 const HEAD_LIMIT: f64 = 3e-3;
 
 /// Compares each block alone: the reference starts it from the engine's own streams, so

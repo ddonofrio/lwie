@@ -11,6 +11,10 @@ The review of [PR 163](https://github.com/ddonofrio/lwie/pull/163) accepted an e
 
 ## Validation and open work
 
-In the CPU emulation of Metal, blocks differ by 2.5e-3 to 5.8e-3 in passes of 1, 2, 4, 8 and 14 rows, and the final mix by up to 1.7e-3. The limits are 8e-3 and 3e-3. A sum of the experts that is 2% too large passes the old comparison, with 1.3e-2 at most, and fails the new one with 2.0e-2 in its first block.
+In passes of 1, 2, 4, 8 and 14 rows, blocks differ by 2.5e-3 to 5.9e-3 on the M5 Pro and by 2.5e-3 to 5.8e-3 in the CPU emulation of Metal, and the final mix by up to 1.7e-3 on both. The limits are 9e-3, one and a half times the worst device, and 3e-3. A sum of the experts that is 2% too large passes the old comparison, with 1.3e-2 at most, and fails the new one with 2.0e-2 in its first block.
 
-The errors on the M5 Pro and on GitHub's Mac are open until the test runs there. `tests/prompt.rs` still compares whole prompts only.
+GitHub's Mac passed with a block limit of 8e-3. Its log has no figures of a test that passes, so its own error is not known more closely.
+
+The run on the M5 Pro also showed that the memory check of this test failed on `main`. Its constant for the lists of chosen blocks was from before #179, which made them hold 512 rows in place of 64. Only a GPU with the matrix units holds enough memory to show it, so GitHub's Mac passed.
+
+`tests/prompt.rs` still compares whole prompts only.
