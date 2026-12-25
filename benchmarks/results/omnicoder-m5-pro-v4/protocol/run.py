@@ -93,7 +93,7 @@ def pin(work):
     models = {k: ref(work / k / "model.gguf") for k in ("plain", "served")}
     require(models["plain"]["sha256"] == models["served"]["sha256"]
             == published("individual")["model"]["gguf"]["sha256"], "The weights of the first study")
-    heads = {e["draft_model"]["sha256"] for e in published("individual")["engines"]
+    heads = {e["draft_model"]["sha256"] for e in published("individual")["engines"].values()
              if e["adapter"] == "lwie" and e["draft_model"]}
     require({ref(work / k)["sha256"] for k in ("heads/head.gguf", "served/nextn-only.gguf")} == heads,
             "The prediction head of the first study")

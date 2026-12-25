@@ -142,6 +142,40 @@ class Host:
             return (root / "complete.json").exists()
 
 
+class Identity(unittest.TestCase):
+    def pin(self, **wrong):
+        """Record the builds of a work folder whose files carry the published digests, but for the wrong ones."""
+        known = {}
+        for study in ("individual", "pair", "scale"):
+            m = run.published(study)
+            known["model.gguf"] = m["model"]["gguf"]["sha256"]
+            for e in m["engines"].values():
+                for item in [e["binary"], *e["libraries"], *filter(None, [e["draft_model"]])]:
+                    known[item["path"]] = item["sha256"]
+                    if e["adapter"] == "lwie" and item is e["draft_model"]:
+                        known["head.gguf"] = known["nextn-only.gguf"] = item["sha256"]
+        known.update({k.replace("_", "."): v for k, v in wrong.items()})
+        with tempfile.TemporaryDirectory() as tmp:
+            work = Path(tmp)
+            fact = dict(version="0", commit="c", revision_utc="t", compiler="r")
+            run.write(work / "revisions.json", dict(current=fact))
+            for name in ("plain", "served"):
+                (work / name).mkdir()
+            (work / "served/nextn-only.gguf").touch()
+            with patch.object(run, "digest", lambda p: known.get(str(p)) or known.get(Path(p).name, "0" * 64)):
+                run.pin(work)
+            return run.read(work / "builds.json")
+
+    def test_published_files_are_accepted(self):
+        self.assertEqual(self.pin()["engines"]["served"].keys(), {SERVED})
+
+    def test_another_head_or_model_is_refused(self):
+        with self.assertRaisesRegex(ValueError, "prediction head"):
+            self.pin(head_gguf="1" * 64)
+        with self.assertRaisesRegex(ValueError, "weights"):
+            self.pin(model_gguf="1" * 64)
+
+
 class Execution(unittest.TestCase):
     def test_quiet_run_needs_two_rounds(self):
         host = Host()
