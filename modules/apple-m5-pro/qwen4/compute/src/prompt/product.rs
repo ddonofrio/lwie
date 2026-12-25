@@ -67,6 +67,9 @@ pub struct Staged {
 }
 
 impl Staged {
+    /// The one that won on whole prompts.
+    pub const BEST: Self = Self { simds: 1, batch: 32, gather: true, decode: Decode::Subnormal, ..Self::new(48) };
+
     pub const fn new(height: usize) -> Self {
         Self { height, simds: 2, batch: 64, step: 32, gather: false, walk: 2, decode: Decode::Centred, peak: 0 }
     }
@@ -115,7 +118,7 @@ impl Default for Form {
 
 impl Form {
     /// The one that won on whole prompts.
-    pub const BEST: Self = Self::Staged(Staged { simds: 1, batch: 32, gather: true, decode: Decode::Subnormal, ..Staged::new(48) });
+    pub const BEST: Self = Self::Staged(Staged::BEST);
 
     /// The one for BF16 weights and for few outputs.
     pub const NARROW: Self = Self::Held(Held { decode: Decode::Subnormal, ..Held::new(2) });
