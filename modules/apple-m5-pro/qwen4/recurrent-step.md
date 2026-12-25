@@ -37,6 +37,10 @@ The tape has 32 places. A row takes a free one, and a place is free when its row
 
 The state and the tape of the 30 blocks take 118,210,560 bytes. [The memory plan](compute/README.md#memory-plan) counts them with the other buffers of a session.
 
+## Short code
+
+`Recurrent::short` builds the same step with loops in place of steps written out several times: one loop over queries, keys and values, one over the four taps, and one way back for a query at a time. Each sum keeps its order and its fused operations, so outputs and state have the same bits. A kernel with less code may start faster behind another one, as [the dense products](../../../.agents/investigations/qwen4-51.md) showed. It is off until [QWEN4-70](../../../.agents/investigations/qwen4-70.md) has times.
+
 ## Times
 
 GPU milliseconds of the 30 blocks on the M5 Pro, two runs of 100 rounds, the step alone:

@@ -294,6 +294,7 @@ cargo run --release --locked --example verify_pass -- MODEL-00001-of-00002.gguf 
 cargo run --release --locked --example verify_pass -- MODEL-00001-of-00002.gguf between sequences.txt > between.tsv
 cargo run --release --locked --example verify_pass -- MODEL-00001-of-00002.gguf experts sequences.txt > experts.tsv
 cargo run --release --locked --example verify_pass -- MODEL-00001-of-00002.gguf grids sequences.txt > grids.tsv
+cargo run --release --locked --example verify_pass -- MODEL-00001-of-00002.gguf short sequences.txt > short.tsv
 ```
 
 `rows` times 1 to 16 rows upward and then downward, first in trees and then with copies of one token, and fits a line to the medians. A tree keeps three tokens of the text. Its other rows are tokens that the model finds likely and the text does not have, so they bring the experts of refused guesses. `forms` times the ways to run a pass at five sizes, in two rounds of mirrored order. `bf16` times trees at six sizes with [the rows of the dense products in BF16](../dense-products.md#rows-in-bf16), each kind of row alone and all together. Its last lines for a size say how much less than `f32` each arm takes, as the median of four rounds, and whether the rounds agree in the sign. `parts` gives each part of a pass commands of its own, at nine sizes. The parts add up to more than a pass, but they show which one grows from a size to the next.
@@ -305,6 +306,8 @@ cargo run --release --locked --example verify_pass -- MODEL-00001-of-00002.gguf 
 `experts` runs each pass once with every form of [the expert products](../expert-pass.md#what-may-close-the-gap), and with [the early route](../tails.md#the-early-route), in a rotating order. Only passes with every expert in memory count. Each line has the medians of a form, and of what it saves against the first one: by device time with its quarters and both halves of the run, and by total time.
 
 `grids` does the same with [other sizes and orders of the threadgroups](../grids.md#candidates) and with mixes in short code. `usual` and `again` are the same form. [`core_groups`](examples/core_groups.rs) needs no model. It times 1 to 256 threadgroups of equal work. The time jumps where the cores hold no more of them.
+
+`short` does it with [the recurrent step in short code](../recurrent-step.md#short-code), with 8 and 16 SIMD groups, and with the usual code in 16 (`wide`).
 
 The times are medians in milliseconds with the columns of the plain step. The commit runs between two passes. `commit` is the time that the host waits for it as a command of its own, and no other figure includes it. `experts` is the mean of the different experts of a block, `missing` those read from the SSD in a pass, and `n-gram reads` the reads of its fetch.
 

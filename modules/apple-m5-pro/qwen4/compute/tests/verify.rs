@@ -65,7 +65,7 @@ mod device {
     use lwie_qwen4_metal::expert_step::{Mechanism, Options};
     use lwie_qwen4_metal::handoff::POLLS;
     use lwie_qwen4_metal::qwen4::Mixer;
-    use lwie_qwen4_metal::recurrent::ROWS;
+    use lwie_qwen4_metal::recurrent::{Recurrent, ROWS};
     use lwie_qwen4_metal::metal::Device;
     use lwie_qwen4_metal::output::{best_of, Candidate};
 
@@ -425,6 +425,20 @@ mod device {
             bench.engine.form = Form { grids: Grids { small_first: true, parted_add: true }, ..Form::default() };
             assert!(read_in_chains(bench, text, rows) == usual, "another grid changes a bit at {rows} rows");
             bench.engine.form = Form::default();
+        }
+    }
+
+    /// The recurrent step in less code takes the same steps.
+    #[test]
+    fn a_short_recurrent_step_keeps_the_bits() {
+        let (mut bench, _small, text) = bench(apart(Options::default()));
+        let mut short = Recurrent::short(&bench.device, 8, Sizes::default()).unwrap();
+        for rows in 1..=16 {
+            let usual = read_in_chains(&mut bench, &text, rows);
+            println!("Chains of {rows} with a short recurrent step");
+            bench.engine.exchange_recurrent(&mut short);
+            assert!(read_in_chains(&mut bench, &text, rows) == usual, "the short recurrent step changes a bit at {rows} rows");
+            bench.engine.exchange_recurrent(&mut short);
         }
     }
 
