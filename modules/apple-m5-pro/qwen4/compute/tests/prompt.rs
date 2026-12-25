@@ -28,7 +28,7 @@ const MIXER_LIMIT: f64 = 6e-3;
 const MARGIN: f32 = 0.02;
 /// Chunks of 64 rows in groups of two, so a prompt has three and two groups.
 const OPTIONS: Options =
-    Options { width: 64, group: 2, products: product::Selection::ByMatrix, rooms: 2, ahead_from: 100, lead: 0, rows_first: false, row_readers: 0, borrow: false, window: 100, prime: 0, hand_over: true, experts: ExpertForm::COPIED, apart: false,
+    Options { width: 64, group: 2, products: product::Selection::ByMatrix, rooms: 2, ahead_from: 100, lead: 0, rows_first: false, rows_early: false, row_readers: 0, borrow: false, window: 100, prime: 0, hand_over: true, experts: ExpertForm::COPIED, apart: false,
         forms: Forms::BEST, checks: false, mixes: product::Staged::BEST };
 
 fn text() -> Vec<u32> {
@@ -472,8 +472,8 @@ fn the_order_of_the_first_group_changes_no_bit() {
         ("the last experts stay", Options { group: 3, prime: 16, ..groups }, 0, false),
     ] {
         let usual = route(options, first, scored);
-        for (lead, rows_first, row_readers) in [(0, true, 0), (1, false, 64), (2, true, 8), (9, true, 0)] {
-            let found = route(Options { lead, rows_first, row_readers, ..options }, first, scored);
+        for (lead, rows_first, rows_early, row_readers) in [(0, true, false, 0), (1, false, true, 64), (2, true, true, 8), (9, true, false, 0)] {
+            let found = route(Options { lead, rows_first, rows_early, row_readers, ..options }, first, scored);
             let changed = usual.iter().zip(&found).filter(|(one, other)| one != other).count();
             assert_eq!((changed, found.len()), (0, usual.len()), "{name}, lead {lead}, rows first: {rows_first}");
         }

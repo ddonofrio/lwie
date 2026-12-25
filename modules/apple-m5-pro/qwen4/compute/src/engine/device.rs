@@ -22,6 +22,7 @@ use crate::reference::DRAFT_BLOCKS;
 use crate::stream_mix::{MixWeights, Scratch, StreamMixes};
 use std::io;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 mod prompt;
@@ -316,7 +317,8 @@ pub struct Engine {
     store: Slots,
     /// Without a plan the store keeps its size.
     room: Option<Room>,
-    rows: RowStore,
+    /// A prompt has it while it reads its rows.
+    rows: Arc<Mutex<RowStore>>,
     /// What reads prompts, from the first one on.
     reader: Option<prompt::Reader>,
     device: Device,
@@ -404,11 +406,17 @@ impl Engine {
             experts: ExpertStep::new(device, &experts)?,
             form: Form::default(),
             room: None,
-            settings, store, rows,
+            rows: Arc::new(Mutex::new(rows)),
+            settings, store,
             reader: None,
             device: device.clone(),
             head_rounded: false,
         })
+    }
+
+    /// The n-gram rows. Waits for the end of a fetch that a failed prompt left behind.
+    fn table(&self) -> MutexGuard<'_, RowStore> {
+        self.rows.lock().expect("a fetch does not panic")
     }
 
     /// From now on the store gives memory to the keys and values of the sessions
@@ -568,8 +576,9 @@ impl Engine {
         let plan = Plan { form: *form, settings, session, step: &step, attended: &tree.attended, rows: count, keeps, arrived: &arrived };
 
         let packed = session.ngram.packed.part(0, count * TOKEN_BYTES)?;
-        let mut fetch = || {
+        let fetch = || {
             let start = Instant::now();
+            let mut rows = rows.lock().expect("a fetch does not panic");
             // SAFETY: no command that reads the rows is committed before this ends.
             let fetched = rows.fetch(&tree.windows, unsafe { packed.bytes_mut() });
             fetched.map(|fetched| {

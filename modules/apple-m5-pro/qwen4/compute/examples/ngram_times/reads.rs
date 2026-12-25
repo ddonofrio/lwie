@@ -63,6 +63,58 @@ pub fn reads(directory: &Directory, ngram: &Ngram<'_>) -> Result<(), Box<dyn Err
     Ok(())
 }
 
+/// Times chunks of a prompt with fresh random tokens, and counts the bytes that this
+/// process read from the disk. Rows that the system still holds in its file cache cost
+/// none, and are faster. `filled` GB of memory in use leave that cache little room, as
+/// the engine does.
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+pub fn chunks(directory: &Directory, ngram: &Ngram<'_>, filled: usize) -> Result<(), Box<dyn Error>> {
+    const TOKENS: usize = 2048;
+    const ROUNDS: usize = 8;
+    let arms = [(48, 4096), (96, 4096), (192, 4096), (32, 4096), (48, 16_384)].map(|(readers, block)| Reads { readers, block, file_cache: false, sorted: true });
+    let mut state = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_nanos() as u64 | 1;
+    let mut next = || {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        state
+    };
+    let held: Vec<u64> = (0..(filled << 30) / 8).map(|_| next()).collect();
+    let mut stores = arms.iter().map(|&arm| RowStore::open(directory, ngram, 32 << 20, arm)).collect::<io::Result<Vec<_>>>()?;
+    let mut output = vec![0; TOKENS * TOKEN_BYTES];
+    println!("filled GB\treaders\tblock\tround\tms\tgroups\tMB from the disk\tMB asked for at least");
+    for round in 0..ROUNDS {
+        for turn in 0..arms.len() {
+            let arm = if round % 2 == 0 { turn } else { arms.len() - 1 - turn };
+            let windows: Vec<_> = (0..TOKENS).map(|_| (0..3).fold(Window::START, |window, _| window.then((next() % VOCABULARY) as u32))).collect();
+            let before = disk_reads()?;
+            let (time, groups) = timed(&mut stores[arm], &windows, &mut output)?;
+            let read = disk_reads()? - before;
+            println!("{filled}\t{}\t{}\t{round}\t{:.1}\t{groups}\t{:.1}\t{:.1}", arms[arm].readers, arms[arm].block, time / 1e3, read as f64 / 1e6, (groups * 8 * arms[arm].block) as f64 / 1e6);
+        }
+    }
+    std::hint::black_box(&held);
+    Ok(())
+}
+
+/// Bytes that this process has read from the disk.
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+fn disk_reads() -> io::Result<u64> {
+    // `rusage_info_v2`: a UUID, then 64-bit fields. The disk reads are the 17th of them.
+    const VERSION: i32 = 2;
+    const FIELDS: usize = 2 + 18;
+    const DISK_READS: usize = 2 + 16;
+    unsafe extern "C" {
+        fn proc_pid_rusage(process: i32, version: i32, usage: *mut u64) -> i32;
+    }
+    let mut usage = [0; FIELDS];
+    // SAFETY: the array has the size of the structure of this version.
+    match unsafe { proc_pid_rusage(std::process::id() as i32, VERSION, usage.as_mut_ptr()) } {
+        0 => Ok(usage[DISK_READS]),
+        _ => Err(io::Error::last_os_error()),
+    }
+}
+
 /// The same while four threads read the gates of experts, one after another.
 pub fn reads_beside_experts(directory: &Directory, trunk: &Trunk<'_>) -> Result<(), Box<dyn Error>> {
     let files = ModelFiles::open(directory)?;

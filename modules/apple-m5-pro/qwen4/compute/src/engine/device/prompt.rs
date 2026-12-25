@@ -19,7 +19,7 @@ use crate::memory::EXPERT_BYTES;
 use crate::metal::{Buffer, Command, Device, Library, Pipeline, Running, Times, View};
 use crate::ngram::history::REACH;
 use crate::ngram::kernels::{State as NgramState, FACTORS};
-use crate::ngram::store::{Window, TOKEN_BYTES};
+use crate::ngram::store::{RowStore, Window, TOKEN_BYTES};
 use crate::prompt::experts::{Operands as ExpertOperands, PromptExperts, Stage};
 use crate::prompt::attention::{self as prompt_attention, ring, Attention, Memory};
 use crate::prompt::product::{Form, Operand, Products, Staged, Stored};
@@ -34,7 +34,8 @@ use std::cell::RefCell;
 use std::collections::hash_map::{Entry, HashMap};
 use std::io;
 use std::ops::Range;
-use std::sync::mpsc::{channel, Receiver, Sender, TryRecvError};
+use std::sync::mpsc::{channel, sync_channel, Receiver, Sender, TryRecvError};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 const ROUNDED: usize = size_of::<u16>();
@@ -692,6 +693,52 @@ struct Span {
     position: usize,
 }
 
+/// The n-gram rows of a chunk, how many groups of them came from the SSD, and in what time.
+type ChunkRows = io::Result<(Vec<u8>, usize, Duration)>;
+
+/// The n-gram rows of a prompt. A thread reads chunk after chunk, and is one or two ahead
+/// of the pass. It ends early when this drops.
+struct RowsAhead(Receiver<ChunkRows>);
+
+impl RowsAhead {
+    /// `window` is that of the token before the first one.
+    fn start(table: Arc<Mutex<RowStore>>, tokens: Vec<u32>, mut window: Window, chunks: Vec<Range<usize>>, readers: usize) -> io::Result<Self> {
+        let (found, arrivals) = sync_channel(1);
+        let read = move || {
+            let mut table = table.lock().expect("a fetch does not panic");
+            let mut fetch = |chunk: Range<usize>| {
+                let start = Instant::now();
+                let windows: Vec<_> = tokens[chunk].iter().map(|&token| {
+                    window = window.then(token);
+                    window
+                }).collect();
+                let mut packed = vec![0; windows.len() * TOKEN_BYTES];
+                table.set_readers(readers)?;
+                let fetched = table.fetch(&windows, &mut packed);
+                // The decode steps read few rows.
+                table.set_readers(0)?;
+                Ok((packed, fetched?.read, start.elapsed()))
+            };
+            for chunk in chunks {
+                let rows = fetch(chunk);
+                let failed = rows.is_err();
+                if found.send(rows).is_err() || failed {
+                    return;
+                }
+            }
+        };
+        std::thread::Builder::new().name("ngram-prompt".into()).spawn(read)?;
+        Ok(Self(arrivals))
+    }
+
+    /// Writes the rows of the next chunk. Gives the groups read and the time that took.
+    fn next(&self, packed: &mut [u8]) -> io::Result<(usize, Duration)> {
+        let (rows, count, time) = self.0.recv().map_err(|_| io::Error::other("The n-gram rows of a prompt end early"))??;
+        packed.copy_from_slice(&rows);
+        Ok((count, time))
+    }
+}
+
 /// Experts of one block to read into the next room.
 struct Job(Vec<u32>);
 
@@ -737,7 +784,7 @@ impl Engine {
 
     /// Drops the cached n-gram rows, as a text that was never read finds them. For measurements.
     pub fn forget_rows(&mut self) {
-        self.rows.forget();
+        self.table().forget();
     }
 
     /// Every later prompt keeps what the mixers of its first `rows` tokens read and give,
@@ -785,6 +832,7 @@ impl Engine {
 
         let spans: Vec<_> = chunks(tokens.len(), options.width).into_iter()
             .map(|rows| Span { position: session.tokens as usize + rows.start, rows }).collect();
+        let ahead = options.rows_early.then(|| self.read_rows(session, tokens, options, &spans)).transpose()?;
         let count = options.group.min(spans.len());
         let rows = spans.iter().map(|span| span.rows.len()).max().unwrap_or(0).next_multiple_of(64);
         let slots = self.store.slots();
@@ -799,7 +847,7 @@ impl Engine {
         let read = borrowed.and_then(|()| {
             session.broken = true;
             begun = start.elapsed();
-            self.read_groups(session, tokens, options, &spans, rows, count, see)
+            self.read_groups(session, tokens, options, &spans, ahead, rows, count, see)
         });
         let ended = start.elapsed();
         self.kernels.choice.set_scoring(None);
@@ -822,6 +870,13 @@ impl Engine {
         (read.tokens, read.chunks, read.total) = (tokens.len(), spans.len(), start.elapsed());
         (read.before, read.after) = (begun, read.total - ended);
         Ok(read)
+    }
+
+    /// Starts to read the n-gram rows of a prompt.
+    fn read_rows(&self, session: &Session, tokens: &[u32], options: &Options, spans: &[Span]) -> io::Result<RowsAhead> {
+        let readers = if tokens.len() >= options.ahead_from { options.row_readers } else { 0 };
+        let chunks = spans.iter().map(|span| span.rows.clone()).collect();
+        RowsAhead::start(self.rows.clone(), tokens.to_vec(), session.window, chunks, readers)
     }
 
     /// Bytes of the captured rows that `Prompt::window` holds after `end` tokens.
@@ -858,7 +913,7 @@ impl Engine {
 
     #[allow(clippy::too_many_arguments)] // One call, apart so that its memory goes back before the store grows.
     fn read_groups(
-        &mut self, session: &mut Session, tokens: &[u32], options: &Options, spans: &[Span], rows: usize, count: usize,
+        &mut self, session: &mut Session, tokens: &[u32], options: &Options, spans: &[Span], ahead: Option<RowsAhead>, rows: usize, count: usize,
         see: Option<(usize, &mut See<'_>)>,
     ) -> io::Result<(Prompt, Vec<Vec<u16>>)> {
         let end = session.tokens as usize + tokens.len();
@@ -877,9 +932,8 @@ impl Engine {
         let prime = options.prime.min(tokens.len());
         let blocks = self.kernels.blocks.len() - 1;
         let tail = made(self.tail_bytes(options, tokens.len()))?;
-        let start = session.window;
-        let Self { rows: table, kernels: own, reader, store, device, settings, .. } = self;
-        table.set_readers(if tokens.len() >= options.ahead_from { options.row_readers } else { 0 })?;
+        let ahead = ahead.map_or_else(|| self.read_rows(session, tokens, options, spans), Ok)?;
+        let Self { kernels: own, reader, store, device, settings, .. } = self;
         let reader = reader.as_mut().expect("prepare_prompt makes it");
         if end > ATTENDED as usize {
             // Any rows that end where the prompt does take the most room.
@@ -906,8 +960,8 @@ impl Engine {
             let (done, used) = channel();
             let (arrive, arrivals) = channel();
             let (host, rooms, groups) = (&work.host, &work.rooms, &groups);
-            let fetch = |windows: &[Window], rows: &mut [u8]| table.fetch(windows, rows).map(|fetched| fetched.read);
-            let preparing = scope.spawn(move || prepare_groups(fetch, tokens, start, groups, host, options.width, &free, prepare));
+            let next = move |packed: &mut [u8]| ahead.next(packed);
+            let preparing = scope.spawn(move || prepare_groups(next, tokens, groups, host, options.width, &free, prepare));
             let files = &files;
             let load = |keys: &[u32], room: &Buffer| {
                 // SAFETY: the room has `ROOM` places, starts on a page, and no command reads it now.
@@ -918,8 +972,6 @@ impl Engine {
             let outcome = pass.run(groups, Links { freed, preparations, ask, done, arrivals }, see, &mut read);
             (outcome, preparing.join().expect("the preparation does not panic"), loading.join().expect("the reads do not panic"))
         });
-        // The decode steps that follow read few rows.
-        table.set_readers(0)?;
         let Pass { store, converted, .. } = pass;
         let (store, converted) = (store.into_inner(), converted.into_inner());
         read.memory += own.choice.bytes();
@@ -1035,19 +1087,19 @@ fn finish(commands: impl IntoIterator<Item = Running>, times: &mut Vec<Times>) -
 /// Every command that comes through `free` has ended when this returns.
 #[allow(clippy::too_many_arguments)] // The operands of one thread.
 fn prepare_groups(
-    fetch: impl FnMut(&[Window], &mut [u8]) -> io::Result<usize>, tokens: &[u32], window: Window, groups: &[&[Span]],
+    next: impl FnMut(&mut [u8]) -> io::Result<(usize, Duration)>, tokens: &[u32], groups: &[&[Span]],
     host: &[Vec<HostRows>], width: usize, free: &Receiver<Vec<Running>>, prepared: Sender<Prepared>,
 ) -> io::Result<Measured> {
     let mut measured = Measured::default();
     // This drops `prepared`, so after an error the pass ends and sends no more.
-    let outcome = fill_sets(fetch, tokens, window, groups, host, ring(width), free, prepared, &mut measured);
+    let outcome = fill_sets(next, tokens, groups, host, ring(width), free, prepared, &mut measured);
     let ended = finish(free.iter().flatten(), &mut measured.times);
     outcome.and(ended).map(|()| measured)
 }
 
 #[allow(clippy::too_many_arguments)] // As above.
 fn fill_sets(
-    mut fetch: impl FnMut(&[Window], &mut [u8]) -> io::Result<usize>, tokens: &[u32], mut window: Window, groups: &[&[Span]],
+    mut next: impl FnMut(&mut [u8]) -> io::Result<(usize, Duration)>, tokens: &[u32], groups: &[&[Span]],
     host: &[Vec<HostRows>], ring: usize, free: &Receiver<Vec<Running>>, prepared: Sender<Prepared>, measured: &mut Measured,
 ) -> io::Result<()> {
     for (index, group) in groups.iter().enumerate() {
@@ -1064,15 +1116,10 @@ fn fill_sets(
             return Ok(());
         }
         for (span, rows) in group.iter().zip(&host[set]) {
-            let start = Instant::now();
-            let windows: Vec<_> = tokens[span.rows.clone()].iter().map(|&token| {
-                window = window.then(token);
-                window
-            }).collect();
-            let packed = rows.packed.part(0, windows.len() * TOKEN_BYTES)?;
+            let packed = rows.packed.part(0, span.rows.len() * TOKEN_BYTES)?;
             // SAFETY: as above.
-            measured.count += fetch(&windows, unsafe { packed.bytes_mut() })?;
-            measured.time += start.elapsed();
+            let (count, time) = next(unsafe { packed.bytes_mut() })?;
+            (measured.count, measured.time) = (measured.count + count, measured.time + time);
             // A block of four that ends in the chunk rotates by its first position.
             for position in span.position.saturating_sub(3)..span.position + span.rows.len() {
                 // SAFETY: as above.
@@ -1963,14 +2010,13 @@ mod tests {
         for fails in 0..4 {
             let ((freed, free), (prepare, preparations)) = (channel(), channel());
             let mut fetches = 0;
-            let fetch = |_: &[Window], _: &mut [u8]| {
+            let next = |_: &mut [u8]| {
                 fetches += 1;
-                if fetches > fails { Err(io::Error::other("a failed fetch")) } else { Ok(1) }
+                if fetches > fails { Err(io::Error::other("a failed fetch")) } else { Ok((1, Duration::ZERO)) }
             };
             let error = std::thread::scope(|scope| {
                 let (groups, host) = (&groups, &host);
-                let window = Window::START;
-                let preparing = scope.spawn(move || prepare_groups(fetch, &[1; 256], window, groups, host, 64, &free, prepare));
+                let preparing = scope.spawn(move || prepare_groups(next, &[1; 256], groups, host, 64, &free, prepare));
                 while let Ok(prepared) = preparations.recv() {
                     if matches!(prepared, Prepared::Chunk) {
                         freed.send(vec![slow.command(), slow.command()]).unwrap();
