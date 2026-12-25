@@ -166,6 +166,7 @@ impl<G: Guesser> Joined<'_, G> {
 
     fn commit_draft(&mut self, text: &[u32], kept: &[usize], keep: [u32; KEPT_WORDS]) -> io::Result<()> {
         self.follows(text)?;
+        self.guesser.follow(text, &self.best);
         let Handoff { drafts, passes, draft, next, heard, .. } = self.handoff.as_mut().expect(THERE);
         let beside = self.engine.beside(self.session);
         let request = match next {

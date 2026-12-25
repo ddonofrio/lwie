@@ -477,15 +477,51 @@ CLOSE_KERNEL(lwie_draft_close_feed_forward, INNER)
 
 // ---- guesses ----
 
-// The head's rows in tiles of 32: `leading` tiles from token 0 on, and then
-// those from token `special` on.
+// The rows of the head that a run reads, in tiles of 32: `leading` tiles from
+// token 0 on, then `listed` tiles of the table of listed tokens, and then those
+// from token `special` on.
 struct HeadShape {
     uint tiles;
     uint leading;
+    uint listed;
     uint special;
 };
-inline uint token_of(constant HeadShape &shape, uint index) {
-    return index < shape.leading * 32 ? index : shape.special + index - shape.leading * 32;
+constant constexpr uint NOBODY = 0xFFFFFFFF;  // the token of an empty row of the table
+inline uint token_of(constant HeadShape &shape, device const uint *listed, uint index) {
+    const uint leading = shape.leading * 32, table = shape.listed * 32;
+    if (index < leading) return index;
+    return index < leading + table ? listed[index - leading] : shape.special + index - leading - table;
+}
+
+// Bytes of 32 rows of the head: eight blocks of 256 inputs. A block has the low
+// bits of the codes, the high ones, the factors and the scales.
+constant constexpr uint HEAD_BLOCK = 32 * 210, HEAD_TILE = WIDTH / 256 * HEAD_BLOCK;
+constant constexpr uint HIGH = 4096, FACTORS = 6144, SCALES = 6656;
+
+// Copies the head's rows of new listed tokens into the table. A lane takes a row,
+// and a threadgroup of one SIMD group a tile.
+kernel void lwie_draft_list(
+    device const uchar *head [[buffer(0)]],
+    device uchar *table [[buffer(1)]],
+    device const uint *changed [[buffer(2)]],
+    uint tile [[threadgroup_position_in_grid]],
+    uint lane [[thread_index_in_simdgroup]]) {
+    const uint token = changed[tile * 32 + lane];
+    if (token == NOBODY) return;
+    const uint from = token % 32;
+    for (uint part = 0; part < WIDTH / 256; ++part) {
+        device const uchar *source = head + ulong(token / 32) * HEAD_TILE + part * HEAD_BLOCK;
+        device uchar *target = table + tile * HEAD_TILE + part * HEAD_BLOCK;
+#pragma unroll
+        for (uint run = 0; run < 4; ++run) {
+            const uint a = run * 32 + from, b = run * 32 + lane;
+            ((device uint4 *)target)[2 * b] = ((device const uint4 *)source)[2 * a];
+            ((device uint4 *)target)[2 * b + 1] = ((device const uint4 *)source)[2 * a + 1];
+            ((device uint4 *)(target + HIGH))[b] = ((device const uint4 *)(source + HIGH))[a];
+        }
+        ((device uint4 *)(target + FACTORS))[lane] = ((device const uint4 *)(source + FACTORS))[from];
+        ((device ushort *)(target + SCALES))[lane] = ((device const ushort *)(source + SCALES))[from];
+    }
 }
 
 // `decltype` keeps the operand's address space, which matmul2d refuses.
@@ -505,11 +541,13 @@ kernel void lwie_draft_head(
     device float *logits [[buffer(2)]],
     device float *bests [[buffer(3)]],
     device const Step &step [[buffer(4)]],
-    constant HeadShape &shape [[buffer(5)]],
+    device const uchar *table [[buffer(5)]],
+    device const uint *listed [[buffer(6)]],
+    constant HeadShape &shape [[buffer(7)]],
     uint tile [[threadgroup_position_in_grid]],
     uint simd [[simdgroup_index_in_threadgroup]],
     uint lane [[thread_index_in_simdgroup]]) {
-    constexpr uint TILE_BYTES = 32 * 210, HIGH = 4096, FACTORS = 6144, SCALES = 6656, HALVES = WIDTH / 128 / HEAD_PIECES;
+    constexpr uint HALVES = WIDTH / 128 / HEAD_PIECES;
     threadgroup Sums sums[HEAD_PIECES];
     const uint x = ((lane >> 3) & 1) * 8 + (lane & 1) * 4, y = ((lane >> 4) & 1) * 4 + ((lane >> 1) & 3);
     constexpr auto descriptor =
@@ -520,11 +558,16 @@ kernel void lwie_draft_head(
     auto part = op.template get_destination_cooperative_tensor<Operand<decltype(left)>, Operand<decltype(right)>, float>();
 #pragma unroll
     for (uint e = 0; e < 16; ++e) part[ushort(e)] = 0.0f;
-    device const uchar *first = head + ulong(token_of(shape, tile * 32) / 32) * (WIDTH / 256 * TILE_BYTES);
+    const bool in_table = tile >= shape.leading && tile < shape.leading + shape.listed;
+    device const uchar *first = in_table ? table + (tile - shape.leading) * HEAD_TILE
+                                         : head + ulong(token_of(shape, listed, tile * 32) / 32) * HEAD_TILE;
+    // The leading tiles already have some of the listed tokens.
+    const uint token = token_of(shape, listed, tile * 32 + lane);
+    const bool counts = !in_table || (token != NOBODY && token >= shape.leading * 32);
     device const bfloat4 *rows = (device const bfloat4 *)split;
     for (uint part_half = simd * HALVES; part_half < (simd + 1) * HALVES; ++part_half) {
         // 128 inputs, eight steps of 16.
-        device const uchar *block = first + part_half / 2 * TILE_BYTES;
+        device const uchar *block = first + part_half / 2 * HEAD_BLOCK;
         const uint half_index = part_half % 2;
         half4 weights[8][4];
 #pragma unroll
@@ -573,7 +616,7 @@ kernel void lwie_draft_head(
 #pragma unroll
         for (uint piece = 0; piece < HEAD_PIECES; ++piece)
             total += sums[piece][level + 1][lane] + sums[piece][BLOCK + level + 1][lane];
-        total *= factor;
+        total = counts ? total * factor : NOTHING;
         logits[(level * shape.tiles + tile) * 32 + lane] = total;
         const float best = simd_max(total);
         if (lane == 0) bests[level * shape.tiles + tile] = best;
@@ -608,7 +651,8 @@ kernel void lwie_draft_select(
     device const float *tile_bests [[buffer(1)]],
     device uint *ids [[buffer(2)]],
     device float *scores [[buffer(3)]],
-    constant HeadShape &shape [[buffer(4)]],
+    device const uint *listed [[buffer(4)]],
+    constant HeadShape &shape [[buffer(5)]],
     uint level [[threadgroup_position_in_grid]],
     uint simd [[simdgroup_index_in_threadgroup]],
     uint lane [[thread_index_in_simdgroup]]) {
@@ -638,7 +682,7 @@ kernel void lwie_draft_select(
         }
         last = best_of(own, simd, lane, bests);
         if (thread_index == 0) {
-            ids[level * CANDIDATES + n] = token_of(shape, min(last.index, shape.tiles * 32 - 1));
+            ids[level * CANDIDATES + n] = token_of(shape, listed, min(last.index, shape.tiles * 32 - 1));
             scores[level * CANDIDATES + n] = last.score;
         }
     }

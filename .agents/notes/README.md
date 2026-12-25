@@ -133,3 +133,4 @@ Add the note and its index entry with the change. Preserve previous decisions an
 - [Score the blocks of a long Qwen4 context faster, with the same blocks chosen](2026-12-25-qwen4-block-choice.md)
 - [Reuse the start of a Qwen4 prompt](2026-12-24-qwen4-prefix-reuse.md)
 - [Serve Qwen4 through the SDK and HTTP: tokenizer, prompt, delivery, profile and the connection to the engine](2026-12-24-qwen4-serving.md)
+- [Let the Qwen4 draft guess from a short list of tokens](2026-12-24-qwen4-draft-list.md)
