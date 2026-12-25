@@ -86,16 +86,31 @@
   | 32,000 | +0.32 | +0.26 | +0.19 | +0.13 | −0.15 | −0.55 | −0.72 | −0.79 |
   | 128,000 | +0.64 | +0.26 | +0.12 | −0.47 | −0.78 | −1.30 | −2.14 | −3.04 |
 
-- **Missing.** Whole prompts and passes of the real text with the smaller plan and near scores, the values in fours with the reading order by dimensions, and `near_blocks` against the exact scores at 99,000 tokens and more
+- Passes of a real text past 32,000 tokens, main (`afc3e83d`) and `d1207240`, with near scores from 6 rows on. Median ms of 64 passes, four visits each, two of them after the store had been filled by the first text. The passes missed the same experts in both
+
+  | Rows | Main | Near scores |
+  | ---: | ---: | ---: |
+  | 1 | 13.14, 13.20, 13.11, 13.16 | 13.13, 13.24, 13.11, 13.10 |
+  | 8 | 24.86, 24.86, 25.02, 24.57 | **24.44, 24.19, 24.35, 24.25** |
+
+- The attention kernel of [issue #177](https://github.com/ddonofrio/lwie/issues/177) over values in pages (`1e110f63`) and in fours (`309c1120`, which has the second copy, the smaller plan and the shorter settle). First token of `long.txt` in ms, mirrored visits:
+
+  | Tokens | Pages | Fours | Means |
+  | ---: | ---: | ---: | ---: |
+  | 4,000 | 1,596, 1,621 | 1,619, 1,667 | +2.2% |
+  | 32,000 | 13,850, 13,622 | 13,972, 13,707 | +0.8% |
+  | 99,000 | 42,632, 42,573 | 42,492, 41,520 | −1.4% |
+
+- **Missing.** Passes with near scores at 4 rows past 96,000 tokens on a real text, and `near_blocks` against the exact scores at 99,000 tokens and more
 
 ## Conclusion so far
 
 - `near_blocks` is in `Forms::BEST`: 3.4% less time to the first token at 32,000 tokens.
 - `pair_lists` and `four_lists` lose there by 10% and 18%, although a list of four rows has 910 blocks and not 2,048. The prediction of a gain below 1,500 blocks was wrong. A joined list for one row takes 2.1 times as long as the kernels apart at 32,000 tokens, so the kernel itself is slow, and not only its lists. Both stay as switches, off.
 - Made inputs show too large a gain for values stored in fours: 28% of the attention of a chunk at 32,000 tokens. On the real text the stage of the values takes 15% less there, 0.22 of 16 s. A likely cause, not measured, is that real rows choose blocks that lie side by side, so pages waste less of each cache line.
-- Whole prompts did not gain at 32,000 tokens. The slots that the second copy takes can cost more than the order saves, because the store lends whole chunks of 32. So the values stay in pages until a new turn decides. The fours wait with a reading order by neighboring dimensions, which should help passes at 4,000 tokens and has no times yet.
+- Values in fours with a second copy of the first ones lose at 4,000 and 32,000 tokens and win at 99,000, so they stay out. At 32,000 the slots of the second copy cost more experts, and the kernel of issue #177 reads fewer blocks twice, so the order gains nothing there. At 99,000 one of the two visits carries most of the gain.
 - The plan now counts for the choice of blocks only what a pass needs, 5.1 MB less, since a prompt borrows its own room from the store. That gives three expert slots more.
-- A pass takes near scores from 6 rows on past 24,000 tokens, and from 4 rows on past 96,000. Both limits lie between measured lengths, and the times are those of made inputs.
+- A pass takes near scores from 6 rows on past 24,000 tokens, and from 4 rows on past 96,000. Passes of 8 rows of a real text past 32,000 tokens take 2.1% less time, 0.5 of 24.8 ms, as the made inputs said. The second limit rests on made inputs alone.
 - `lwie_choice_settle` was 95 of the 140 ms of the near choice at 129,000 tokens with made inputs. It now passes over words of blocks that cannot be among the 512, which takes 9% off the stage at 32,000 tokens of the real text.
 
 ## History
@@ -103,8 +118,9 @@
 - 2026-12-25 · Opened before the first run, with the kernels proved in the emulation.
 - 2026-12-25 · First times on the Mac mini. `near_blocks` becomes the default, and the joined lists lose.
 - 2026-12-25 · Each step alone. The values move to an order in fours.
-- 2026-12-25 · Whole prompts gain far less than the made inputs. They go back to pages for now. The plan is smaller, and passes choose their scores.
+- 2026-12-25 · Whole prompts gain far less than the made inputs. They go back to pages. The plan is smaller, and passes choose their scores.
+- 2026-12-25 · Passes of 8 rows of a real text gain 2.1%. Values in fours lose up to 32,000 tokens under the kernel of issue #177.
 
 ## Next step
 
-Time whole prompts of 4,000, 32,000 and 99,000 tokens against main, and passes of 8 rows of the real text past 32,000 tokens. Then time the values in fours under the kernel of [issue #177](https://github.com/ddonofrio/lwie/issues/177).
+Store in fours only the extents after the first 4,096 tokens. The rows that read whole pages never pass those, so no second copy is needed, no slots are lost, and short texts do not change. Time it at 32,000 and 99,000 tokens.
