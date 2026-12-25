@@ -52,6 +52,7 @@ Milliseconds of the stages of a prompt of 4,000 tokens:
 - 2026-12-25 · At `5d11f61b`, four visits at 4,000 tokens: both products staged took 1,668 ms against 1,722, and won in every visit. Eight more visits gave 1,639 against 1,692, and 32,000 tokens 13,660 against 14,084. The prediction of 60 ms held nearly, with 53.
 - 2026-12-25 · Taking turns lost: between 11 ms more and 16 less than the control with staged products, always behind the same products without turns, and 177 more with registers. More dispatches and barriers cost more than the overlap gives.
 - 2026-12-25 · Both products staged is the default. The forms that lost left the code.
+- 2026-12-25 · On the Mac mini, `42195079` against the default of `5d11f61b`, whose products are in registers, over the four reference texts of the gate: no value of 4,268 rows in the five captured blocks and after the last one differs in any bit, and none of 4,096 rows of scores. So the gate gives the same report, byte for byte: 95.34% and 96.12%.
 
 ## Next step
 
