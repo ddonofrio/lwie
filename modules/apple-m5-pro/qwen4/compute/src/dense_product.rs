@@ -105,7 +105,9 @@ pub enum Decode {
     /// Puts each code into the mantissa of an FP16 value, which converts no integer. In
     /// registers too.
     Mantissa,
-    /// The same with the code as a subnormal value.
+    /// The same with the code as a subnormal value. The GPU has to keep subnormal FP16
+    /// numbers. The M5 Pro does. One that takes them for zero gives wrong weights, so a port
+    /// to another GPU has to check this first, or take `Mantissa`.
     Subnormal,
 }
 

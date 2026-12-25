@@ -317,7 +317,8 @@ inline half4 weights_of(Place at, uint w, float scale, float minimum) {
 #if DECODE == 8
     return half4(fma(float4(as_type<half4>(pairs | 0x64006400u).xzyw), float4(scale), float4(-(minimum + (1024.0f + zero) * scale))));
 #else
-    // The value of a subnormal is its code times 2^-24.
+    // The value of a subnormal is its code times 2^-24. A GPU that takes subnormal FP16
+    // numbers for zero loses the code here. The M5 Pro keeps them.
     return half4(fma(float4(as_type<half4>(pairs).xzyw), float4(scale * 0x1p24f), float4(-(minimum + zero * scale))));
 #endif
 #elif FORMAT == 2

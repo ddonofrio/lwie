@@ -131,6 +131,12 @@ cargo run --release --locked --example kernel_change > kernel-change.tsv
 
 The column of the code's bytes is the size of a file with that code (`Library::code_bytes`). The file has parts of its own, so compare the sizes with that of the smallest kernel. If the number of kernels sets the limit, the extra time starts at the same count for every size. If the bytes do, it starts at fewer kernels as they grow.
 
+[Another program](examples/kernel_sets/run.rs) compiles the engine's kernels for rows of f32 and then those for rows of BF16. It gives the bytes that each set adds to the process and the seconds. Metal keeps compiled code between runs, so only the first run after a change shows the full time.
+
+```sh
+cargo run --release --locked --example kernel_sets -- MODEL-00001-of-00002.gguf
+```
+
 ## Time the chain of a block
 
 [The program](examples/block_chain/run.rs) needs the same idle machine as the dense products.
