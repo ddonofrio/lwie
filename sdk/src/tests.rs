@@ -265,12 +265,12 @@ fn a_profile_can_leave_the_seed_open() {
     assert!(e.set(&json!({"seed":null})).is_err());
 }
 
-/// The profile joins the bundled ones when its module generates.
 #[test]
 fn the_qwen4_profile_holds_the_launch_settings() {
-    let profile: Profile =
-        serde_json::from_str(include_str!("../../profiles/qwen4-35b-a3b.json")).unwrap();
-    assert!(profiles().iter().all(|bundled| bundled.id != profile.id));
+    let profile = profiles()
+        .into_iter()
+        .find(|bundled| bundled.id == "qwen4-35b-a3b")
+        .unwrap();
     let manifest =
         json!({"id":"apple-m5-pro/qwen4","options":{"context":{"scope":"load","default":131072}}});
     let config = configuration(&manifest, &profile).unwrap();
