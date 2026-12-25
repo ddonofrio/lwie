@@ -1,5 +1,7 @@
 # SPLASH-03 · 8-bit K/V cache
 
+> **Speeds on this page are provisional.** [Why](../../benchmarks/results/README.md#speed-is-being-measured-again)
+
 [Back to the Splash study](README.md)
 
 **Verdict: open for long contexts.** Reading the cache takes 4.4% of a plain step at 10K, 18.1% at 50K and 30.6% at 100K ([measured](baseline.md#results-on-the-m5-pro)), and int8 can return at most half of it. It changes attention scores, so equal output decides. The memory it saves also matters when several long sequences must share 24 GiB, or with a Qwen4 module, whose keys and values were trained for a 4-bit cache.

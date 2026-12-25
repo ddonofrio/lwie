@@ -1,5 +1,7 @@
 # Development log
 
+> **Speeds in these notes are provisional.** [Why](../../benchmarks/results/README.md#speed-is-being-measured-again) A link to a withdrawn report now leads to the data of its study.
+
 Each substantive change has one dated note in this folder. Use `YYYY-MM-DD-short-topic.md` and a descriptive heading. Write in English and in the past tense. Record the motivation, outcome, validation and open work. Link to the implementation, tests, decisions and relevant experiment. Use the commit containing the note as its revision and add the pull request link when available.
 
 Add the note and its index entry with the change. Preserve previous decisions and correct factual errors explicitly. Put current behavior in the relevant guide.
@@ -147,3 +149,5 @@ Add the note and its index entry with the change. Preserve previous decisions an
 - [Read the recurrent state of a Qwen4 prompt in BF16](2026-12-25-qwen4-prompt-state.md)
 - [Time Qwen4 prompts beside Splash](2026-12-25-qwen4-prompt-beside-splash.md)
 - [Read Qwen4 prompts of up to 511 tokens with their own sizes](2026-12-25-qwen4-short-prompts.md)
+- [Read the draft counts of the 0.5.0-alpha report by name](2026-12-25-draft-acceptance-columns.md)
+- [Withdraw the speed reports of Qwen3.5](2026-12-25-withdraw-speed-reports.md)
