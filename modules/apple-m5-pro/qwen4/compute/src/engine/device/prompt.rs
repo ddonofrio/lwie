@@ -21,8 +21,9 @@ use crate::ngram::history::REACH;
 use crate::ngram::kernels::{State as NgramState, FACTORS};
 use crate::ngram::store::{Window, TOKEN_BYTES};
 use crate::prompt::experts::{Operands as ExpertOperands, PromptExperts, Stage};
-use crate::prompt::attention::{self as prompt_attention, ring, Attention, Ends, Memory};
+use crate::prompt::attention::{self as prompt_attention, ring, Attention, Memory};
 use crate::prompt::product::{Form, Operand, Products, Staged, Stored};
+use crate::prompt::recurrent::{PromptState, StateForm, StateRows};
 use crate::prompt::{self, chunks, Forms, Mixes, Options, Part, Tile, ATTENTION_BATCH, ROOM};
 use crate::qwen4::{EXPERTS, EXPERT_WIDTH, MIX_RANK, NGRAM_BLOCK, STREAMS};
 use crate::recurrent::{self, Recurrent};
@@ -45,18 +46,8 @@ const INNER: usize = EXPERT_WIDTH as usize;
 const RANK: usize = MIX_RANK as usize;
 const WEIGHTS: usize = STREAMS as usize * FLOAT;
 const PROJECTED: usize = Recurrent::PROJECTED_BYTES / FLOAT;
-/// Widths of a row in recurrent.metal: the queries or keys, the values, and the factors.
-const STATE_KEYS: usize = 2048;
-const STATE_VALUES: usize = 4096;
-const STATE_FACTORS: usize = 80;
-/// Rows of a block in recurrent_blocks.metal, the heads, and the bytes of a block
-/// solved for a value head.
-const STATE_BLOCK: usize = prompt::state::BLOCK;
-const STATE_HEADS: usize = STATE_VALUES / prompt::state::HEAD;
-const STATE_KEY_HEADS: usize = STATE_KEYS / prompt::state::HEAD;
-/// Threads of a threadgroup of `StateForm::Sums`.
-const STATE_GROUP: usize = 256;
-const SOLVED_BYTES: usize = 2304;
+/// Values of an output row of the recurrent step.
+const STATE_VALUES: usize = Recurrent::OUTPUT_BYTES / FLOAT;
 /// Rotated values of a position.
 const ROTATION: usize = 64;
 const SCORES: usize = EXPERTS as usize + 1;
@@ -219,165 +210,6 @@ fn of_rows(view: &View, rows: &Range<usize>, bytes: usize) -> io::Result<View> {
     view.part(rows.start * bytes, rows.len() * bytes)
 }
 
-/// How the recurrent state goes through the rows of a chunk.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum StateForm {
-    /// One row after another, with the operations of a plain step.
-    Rows,
-    /// The same operations and bits, laid out so that a thread reads fewer keys and
-    /// queries.
-    Sums,
-    /// The same with two value heads in a SIMD group, those that share their keys.
-    Pairs,
-    /// In blocks of 16 rows in the matrix units, with keys and queries as two FP16
-    /// parts. The state differs from that of `Rows` by rounding.
-    Blocks,
-}
-
-impl StateForm {
-    /// The first of these forms that the set has.
-    fn of(forms: Forms) -> Self {
-        if forms.has(Forms::STATE_BLOCKS) {
-            Self::Blocks
-        } else if forms.has(Forms::STATE_PAIRS) {
-            Self::Pairs
-        } else if forms.has(Forms::STATE_SUMS) {
-            Self::Sums
-        } else {
-            Self::Rows
-        }
-    }
-}
-
-/// The recurrent state over the rows of a chunk.
-struct StateKernels {
-    form: StateForm,
-    inputs: Pipeline,
-    /// Only for the forms in blocks.
-    solve: Option<Pipeline>,
-    scan: Pipeline,
-    outputs: Pipeline,
-    keep: Pipeline,
-}
-
-/// What the recurrent state of a chunk reads and writes.
-#[derive(Clone, Copy)]
-struct StateRows<'a> {
-    state: &'a View,
-    tape: &'a View,
-    weights: &'a recurrent::Weights,
-    projected: &'a View,
-    gates: &'a View,
-    pairs: &'a View,
-    values: &'a View,
-    factors: &'a View,
-    solved: &'a View,
-    output: &'a View,
-}
-
-impl StateKernels {
-    fn new(device: &Device, form: StateForm) -> io::Result<Self> {
-        let library = recurrent_library(device)?;
-        let own = state_library(device, form)?;
-        let own = own.as_ref().unwrap_or(&library);
-        let ([inputs, scan, outputs], solve) = match form {
-            StateForm::Rows => ([("lwie_prompt_recurrent_inputs", 32), ("lwie_prompt_recurrent_scan", 512), ("lwie_prompt_recurrent_outputs", 32)], None),
-            StateForm::Sums | StateForm::Pairs => ([
-                ("lwie_prompt_sums_inputs", STATE_GROUP), ("lwie_prompt_sums_scan", STATE_GROUP), ("lwie_prompt_sums_outputs", STATE_GROUP),
-            ], None),
-            StateForm::Blocks => (
-                [("lwie_prompt_blocks_inputs", 32), ("lwie_prompt_blocks_scan", 256), ("lwie_prompt_recurrent_outputs", 32)],
-                Some(own.pipeline("lwie_prompt_blocks_solve", 128)?),
-            ),
-        };
-        let kernel = |(name, threads)| own.pipeline(name, threads);
-        Ok(Self {
-            form, inputs: kernel(inputs)?, solve, scan: kernel(scan)?, outputs: kernel(outputs)?,
-            keep: library.pipeline("lwie_prompt_recurrent_keep", 256)?,
-        })
-    }
-
-    /// Advances the state and gives the output rows, after a barrier.
-    fn encode(&self, command: &mut Command, views: &StateRows<'_>, chunk: &[u32; 5], rows: usize, ends: &Ends<'_>) -> io::Result<()> {
-        self.encode_inputs(command, views, chunk, rows, ends)?;
-        self.encode_scan(command, views, chunk, rows)?;
-        command.barrier();
-        ends(command, "recurrent step, scan")?;
-        self.encode_outputs(command, views, chunk, rows);
-        command.barrier();
-        ends(command, "recurrent step, outputs")
-    }
-
-    /// What the scan reads, and a barrier after it. The chunk before has left its last
-    /// rows in the tape.
-    fn encode_inputs(&self, command: &mut Command, views: &StateRows<'_>, chunk: &[u32; 5], rows: usize, ends: &Ends<'_>) -> io::Result<()> {
-        let StateRows { tape, weights, projected, gates, pairs, values, factors, solved, .. } = *views;
-        let products = [tape, projected, gates, &weights.convolution, &weights.a, &weights.bias];
-        let mut inputs = |own: &[&View], groups| {
-            command.dispatch(&self.inputs, &[&products[..], own].concat(), chunk, groups);
-            command.barrier();
-            ends(command, "recurrent step, inputs")
-        };
-        match self.form {
-            StateForm::Rows => {
-                let [queries, keys] = Self::halves(pairs, rows)?;
-                inputs(&[&queries, &keys, values, factors], rows * STATE_KEY_HEADS)
-            }
-            StateForm::Sums | StateForm::Pairs => {
-                // Eight parts to a threadgroup. A part is one key head of 16 rows, eight
-                // rows of a state, and one value head of eight rows.
-                inputs(&[pairs, values, factors], rows.div_ceil(16) * STATE_KEY_HEADS / 8)
-            }
-            StateForm::Blocks => {
-                let blocks = rows.div_ceil(STATE_BLOCK);
-                inputs(&[pairs, values, factors], blocks * STATE_BLOCK * STATE_KEY_HEADS)?;
-                let solve = self.solve.as_ref().expect("the forms in blocks solve them");
-                command.dispatch(solve, &[pairs, factors, solved], chunk, blocks * STATE_KEY_HEADS);
-                command.barrier();
-                ends(command, "recurrent step, solve")
-            }
-        }
-    }
-
-    /// Walks the state through the rows, and keeps the last ones in the tape.
-    fn encode_scan(&self, command: &mut Command, views: &StateRows<'_>, chunk: &[u32; 5], rows: usize) -> io::Result<()> {
-        let StateRows { state, tape, projected, pairs, values, factors, solved, .. } = *views;
-        match self.form {
-            StateForm::Rows => {
-                let [queries, keys] = Self::halves(pairs, rows)?;
-                command.dispatch(&self.scan, &[state, &queries, &keys, values, factors], chunk, STATE_HEADS);
-            }
-            StateForm::Sums | StateForm::Pairs => {
-                let heads = if self.form == StateForm::Sums { STATE_HEADS } else { STATE_KEY_HEADS };
-                command.dispatch(&self.scan, &[state, pairs, values, factors], chunk, heads * 16 / 8);
-            }
-            StateForm::Blocks => command.dispatch(&self.scan, &[state, pairs, solved, values], chunk, STATE_HEADS),
-        }
-        command.dispatch(&self.keep, &[tape, projected], chunk, 8);
-        Ok(())
-    }
-
-    fn encode_outputs(&self, command: &mut Command, views: &StateRows<'_>, chunk: &[u32; 5], rows: usize) {
-        let StateRows { weights, projected, values, output, .. } = *views;
-        let groups = match self.form {
-            StateForm::Rows | StateForm::Blocks => rows * STATE_HEADS,
-            StateForm::Sums | StateForm::Pairs => rows.div_ceil(8) * STATE_HEADS / 8,
-        };
-        command.dispatch(&self.outputs, &[values, projected, &weights.norm, output], chunk, groups);
-    }
-
-    /// The queries and the keys of `rows` rows for the form row by row.
-    fn halves(pairs: &View, rows: usize) -> io::Result<[View; 2]> {
-        let bytes = rows * STATE_KEYS * FLOAT;
-        Ok([pairs.part(0, bytes)?, pairs.part(bytes, bytes)?])
-    }
-
-    /// Bytes of the solved blocks of `rows` rows.
-    fn solved_bytes(form: StateForm, rows: usize) -> usize {
-        if form == StateForm::Blocks { rows.div_ceil(STATE_BLOCK) * STATE_HEADS * SOLVED_BYTES } else { 0 }
-    }
-}
-
 struct Kernels {
     products: Products,
     /// With `Forms::MIXES`.
@@ -396,7 +228,7 @@ struct Kernels {
     capture: Pipeline,
     ngram_keep: Pipeline,
     tail: Pipeline,
-    recurrent: StateKernels,
+    recurrent: PromptState,
     experts: PromptExperts,
     attention: Attention,
 }
@@ -443,6 +275,11 @@ fn round(kernel: &Pipeline, command: &mut Command, from: &View, to: &View, value
     command.dispatch::<u32>(kernel, &[from, to], &[], values.div_ceil(4 * 256));
 }
 
+/// How the recurrent state takes the products of its rows.
+fn projected_in(forms: Forms) -> Stored {
+    if StateForm::of(forms).rounds() { Stored::Bfloat } else { Stored::Float }
+}
+
 impl Reader {
     fn new(engine: &Engine, options: &Options) -> io::Result<Self> {
         let device = &engine.device;
@@ -456,6 +293,9 @@ impl Reader {
             }
             let (apart, last) = block.mixer.matrices();
             apart.into_iter().chain([last]).for_each(|matrix| add(matrix.shape, true, Stored::Float));
+            if let Mix::Recurrent { projection, .. } = &block.mixer {
+                add(projection.shape, true, projected_in(options.forms));
+            }
         }
         for shape in [ngram_shape(WIDE), ngram_shape(ROW), shared_shape(ROW, INNER), shared_shape(INNER, ROW)] {
             add(shape, false, Stored::Float);
@@ -483,7 +323,7 @@ impl Reader {
             capture: rows.pipeline("lwie_prompt_capture", 128)?,
             ngram_keep: rows.pipeline("lwie_prompt_ngram_keep", 32)?,
             tail: rows.pipeline("lwie_prompt_tail", 32)?,
-            recurrent: StateKernels::new(device, StateForm::of(forms))?,
+            recurrent: PromptState::new(device, StateForm::of(forms))?,
             experts: PromptExperts::new(device, options.expert_form(), forms.has(Forms::SORT))?,
             attention: Attention::new(device, options.width, options.forms.together())?,
         };
@@ -500,24 +340,6 @@ fn route_tiles(device: &Device) -> io::Result<Pipeline> {
 fn encode_route_tiles(command: &mut Command, kernel: &Pipeline, scales: &[f32; 3], views: &[&View; 3], rows: usize) {
     let [weights, factor, back] = scales.map(f32::to_bits);
     command.dispatch(kernel, views, &[rows as u32, weights, factor, back], rows.div_ceil(64));
-}
-
-fn recurrent_library(device: &Device) -> io::Result<Library> {
-    device.safe_library(
-        &format!("{}\n{}", recurrent::SOURCE, prompt::RECURRENT_SOURCE), &[("ROWS", 8), ("SIMD_GROUPS", 16)],
-    )
-}
-
-/// The kernels of a form that has its own.
-fn state_library(device: &Device, form: StateForm) -> io::Result<Option<Library>> {
-    let (source, own) = match form {
-        StateForm::Rows => return Ok(None),
-        StateForm::Sums => (prompt::RECURRENT_SUMS_SOURCE, ("PAIRED", 0)),
-        StateForm::Pairs => (prompt::RECURRENT_SUMS_SOURCE, ("PAIRED", 1)),
-        StateForm::Blocks => (prompt::RECURRENT_BLOCKS_SOURCE, ("PAIRED", 0)),
-    };
-    let source = [recurrent::SOURCE, prompt::RECURRENT_SOURCE, source].join("\n");
-    device.safe_library(&source, &[("ROWS", 8), ("SIMD_GROUPS", 16), own]).map(Some)
 }
 
 /// The key and the value matrix of the n-gram stage, in the order of the file.
@@ -667,9 +489,10 @@ impl Scratch {
         let start = spans.next;
         spans.take(start, [rounded * WIDE, float * (RANK + STREAMS as usize), rounded * RANK, rounded * WIDE]);
         spans.take(start, [float * ROW, rounded * ROW, float * WIDE]);
+        let [pairs, values, factors, solved] = PromptState::bytes(StateForm::of(options.forms), rows);
         spans.take(start, [
-            float * PROJECTED, rows * Recurrent::GATE_BYTES, 2 * float * STATE_KEYS, float * STATE_VALUES,
-            float * STATE_FACTORS, rounded * STATE_VALUES, StateKernels::solved_bytes(StateForm::of(options.forms), rows).max(FLOAT),
+            float * PROJECTED, rows * Recurrent::GATE_BYTES, rounded * STATE_VALUES,
+            pairs, values, factors, solved.max(FLOAT),
         ]);
         let attention = [
             float * QUERY_WIDTH, float * KEY_WIDTH, float * KEY_WIDTH, float * INDEX_WIDTH, float * INDEX_QUERY_WIDTH,
@@ -686,8 +509,8 @@ impl Scratch {
             exact: take(), mixed: take(), added: take(), weights: take(), scales: take(),
             normed: take(), down: take(), low: take(), gates: take(),
             embedded: take(), ngram_input: take(), ngram_keys: take(),
-            projected: take(), state_gates: take(), state_pairs: take(), state_values: take(),
-            state_factors: take(), state_output: take(), state_solved: take(),
+            projected: take(), state_gates: take(), state_output: take(),
+            state_pairs: take(), state_values: take(), state_factors: take(), state_solved: take(),
             queries: take(), keys: take(), values: take(), index_keys: take(),
             index_queries: take(), rotated: take(), rounded: take(), scores: take(), entry_weights: take(), attended: take(),
             router_scores: take(), shared_gate: take(), shared_up: take(), shared_hidden: take(),
@@ -786,9 +609,8 @@ impl Work {
         let host = ring(options.width) * ROTATION * FLOAT + rows * (TOKEN_BYTES + 4);
         let chunk = rows * (ROW_BYTES + ROW * FLOAT + ROW * ROUNDED + 128);
         let shared = rows * (2 * ROW * FLOAT + ROW * ROUNDED + 2 * WEIGHTS);
-        let recurrent = rows * (Recurrent::PROJECTED_BYTES + Recurrent::GATE_BYTES
-            + (2 * STATE_KEYS + STATE_VALUES + STATE_FACTORS) * FLOAT + STATE_VALUES * ROUNDED)
-            + StateKernels::solved_bytes(StateForm::of(options.forms), rows);
+        let recurrent = rows * (Recurrent::PROJECTED_BYTES + Recurrent::GATE_BYTES + STATE_VALUES * ROUNDED)
+            + PromptState::bytes(StateForm::of(options.forms), rows).iter().sum::<usize>();
         let router = rows * ((SCORES + 2 * INNER) * FLOAT + INNER * ROUNDED);
         let experts = routes * (INNER * ROUNDED + ROW * options.expert_form().output_bytes());
         let attention = rows * ((QUERY_WIDTH + 2 * KEY_WIDTH + INDEX_WIDTH + INDEX_QUERY_WIDTH + OUTPUT_WIDTH) * FLOAT
@@ -1574,7 +1396,8 @@ impl Pass<'_> {
         self.mixed_rows(command, block, span, chunk, host, scratch)?;
         match &own.mixer {
             Mix::Recurrent { index, projection, gates, weights, output } => {
-                self.product(command, projection.into(), &scratch.mixed, &scratch.projected, rows);
+                let stored = projected_in(self.options.forms);
+                self.kernels.products.encode(command, projection.into(), &scratch.mixed, &scratch.projected, stored, rows);
                 self.product(command, gates.into(), &scratch.mixed, &scratch.state_gates, rows);
                 command.barrier();
                 self.ends(command, "recurrent products")?;
@@ -1677,7 +1500,9 @@ impl Pass<'_> {
         let scratch = |chunk: usize| sets[chunk % 2];
         let multiply = |command: &mut Command, chunk: usize| {
             let scratch = scratch(chunk);
-            self.product(command, projection.into(), &scratch.mixed, &scratch.projected, rows(chunk));
+            self.kernels.products.encode(
+                command, projection.into(), &scratch.mixed, &scratch.projected, projected_in(self.options.forms), rows(chunk),
+            );
             self.product(command, gates.into(), &scratch.mixed, &scratch.state_gates, rows(chunk));
         };
         let give = |command: &mut Command, chunk: usize| {
@@ -2043,9 +1868,8 @@ mod tests {
         for layout in [4, 0] {
             PromptExperts::library(&device, prompt::ExpertForm::BEST, layout).unwrap();
         }
-        recurrent_library(&device).unwrap();
-        for form in [StateForm::Sums, StateForm::Pairs, StateForm::Blocks] {
-            state_library(&device, form).unwrap();
+        for form in StateForm::ALL {
+            PromptState::library(&device, form).unwrap();
         }
         for chosen in [0, 1] {
             device.library(prompt::ATTENTION_SOURCE, &[("CHOSEN", chosen)]).unwrap();
@@ -2054,119 +1878,6 @@ mod tests {
             device.library(&format!("{}\n{}", prompt::ATTENTION_SOURCE, prompt::SHARED_SOURCE), &[("TOGETHER", together)]).unwrap();
         }
         device.safe_library(attention::SOURCE, &[("CHAIN", 1), ("RING", 4096)]).unwrap();
-    }
-
-    /// The state after chunks of several lengths, and what every row read of it, against
-    /// the recurrence in f64 from the same keys, queries, values and gates.
-    #[test]
-    fn every_form_of_the_state_is_as_near_to_f64_as_row_by_row() {
-        use prompt::state::{exact, Rows, HEAD};
-        const CHUNKS: [usize; 5] = [130, 64, 16, 1, 5];
-        let device = Device::open().unwrap();
-        if device.name() != HARDWARE {
-            println!("{} has no matrix units, so no prompt pass", device.name());
-            return;
-        }
-        let rows: usize = CHUNKS.iter().sum();
-        // Neighbours are alike, so that a key reads much of what the ones before it wrote.
-        let mut projected = noise(0, rows * PROJECTED);
-        for at in PROJECTED..projected.len() {
-            projected[at] = 0.8 * projected[at - PROJECTED] + 0.6 * projected[at];
-        }
-        let gates: Vec<f32> = noise(1, rows * 2 * STATE_HEADS).iter().map(|gate| 2.0 * gate).collect();
-        let made = |values: Vec<f32>| device.buffer_of(&values).unwrap().whole();
-        let near = |token: usize, count: usize, base: f32, scale: f32| made(noise(token, count).iter().map(|value| base + scale * value).collect());
-        let weights = recurrent::Weights {
-            // From decays near one to fast ones.
-            convolution: near(2, 4 * (2 * STATE_KEYS + STATE_VALUES), 0.2, 0.5), a: near(3, STATE_HEADS, -0.5, 0.4),
-            bias: near(4, STATE_HEADS, -4.0, 4.0), norm: near(5, HEAD, 1.0, 0.25),
-        };
-        let view = |bytes: usize| device.buffer(bytes).unwrap().whole();
-
-        let run = |form: StateForm| {
-            let kernels = StateKernels::new(&device, form).unwrap();
-            let usual = StateKernels::new(&device, StateForm::Rows).unwrap();
-            let (state, tape) = (view(Recurrent::STATE_BYTES), view(32 * 2 * STATE_VALUES * FLOAT));
-            let (mut first, mut lines, mut outputs) = (0, Vec::new(), Vec::new());
-            let mut read = [const { Vec::<f32>::new() }; 4];
-            for count in CHUNKS {
-                let padded = count.next_multiple_of(64);
-                let [pairs, own_pairs] = [(); 2].map(|()| view(2 * padded * STATE_KEYS * FLOAT));
-                // Memory may hold anything, so a block that is short has to say so.
-                // SAFETY: no command uses the new memory.
-                unsafe { pairs.write(0, &vec![f32::NAN; 2 * padded * STATE_KEYS]) };
-                let [values, own_values] = [(); 2].map(|()| view(padded * STATE_VALUES * FLOAT));
-                let [factors, own_factors] = [(); 2].map(|()| view(padded * STATE_FACTORS * FLOAT));
-                let (solved, output) = (view(StateKernels::solved_bytes(StateForm::Blocks, padded)), view(padded * STATE_VALUES * ROUNDED));
-                let inputs = made(projected[first * PROJECTED..][..count * PROJECTED].to_vec());
-                let gates = made(gates[first * 2 * STATE_HEADS..][..count * 2 * STATE_HEADS].to_vec());
-                let last = if first == 0 { [u32::from(u8::MAX); 3] } else { [0, 1, 2] };
-                let chunk = [count as u32, u32::from(first == 0), last[0], last[1], last[2]];
-                let [queries, keys] = StateKernels::halves(&own_pairs, count).unwrap();
-                let mut command = device.command().unwrap();
-                command.dispatch(&usual.inputs, &[
-                    &tape, &inputs, &gates, &weights.convolution, &weights.a, &weights.bias, &queries, &keys, &own_values, &own_factors,
-                ], &chunk, count * STATE_KEY_HEADS);
-                command.barrier();
-                kernels.encode(&mut command, &StateRows {
-                    state: &state, tape: &tape, weights: &weights, projected: &inputs, gates: &gates, pairs: &pairs, values: &values,
-                    factors: &factors, solved: &solved, output: &output,
-                }, &chunk, count, &|_, _| Ok(())).unwrap();
-                command.commit().wait().unwrap();
-                // SAFETY: the command has ended.
-                unsafe {
-                    for (read, (view, width)) in read.iter_mut().zip([
-                        (&queries, STATE_KEYS), (&keys, STATE_KEYS), (&own_values, STATE_VALUES), (&own_factors, STATE_FACTORS),
-                    ]) {
-                        read.extend(view.read::<f32>(0, count * width));
-                    }
-                    lines.extend(values.read::<f32>(0, count * STATE_VALUES));
-                    outputs.extend(output.read::<u16>(0, count * STATE_VALUES));
-                }
-                first += count;
-            }
-            // SAFETY: as above.
-            let state = unsafe { state.read::<f32>(0, STATE_HEADS * HEAD * HEAD) };
-            (state, lines, outputs, read)
-        };
-
-        let pick = |all: &[f32], width: usize, from: usize, count: usize| -> Vec<f32> {
-            all.chunks(width).flat_map(|row| &row[from..from + count]).copied().collect()
-        };
-        let forms = [StateForm::Rows, StateForm::Blocks].map(|form| (form, run(form)));
-        let mut worst = [[0.0_f64; 2]; 2];
-        for ((form, (state, lines, outputs, read)), worst) in forms.iter().zip(&mut worst) {
-            assert!(state.iter().chain(lines).all(|value| value.is_finite()));
-            assert!(outputs.len() == rows * STATE_VALUES);
-            let [queries, keys, values, factors] = read;
-            for head in 0..STATE_HEADS {
-                let key_head = head % STATE_KEY_HEADS;
-                let [keys, queries] = [keys, queries].map(|all| pick(all, STATE_KEYS, key_head * HEAD, HEAD));
-                let own = pick(values, STATE_VALUES, head * HEAD, HEAD);
-                let [decays, betas] = [STATE_KEY_HEADS + head, STATE_KEY_HEADS + STATE_HEADS + head].map(|at| pick(factors, STATE_FACTORS, at, 1));
-                let mut expected = vec![0.0; HEAD * HEAD];
-                let expected_lines = exact(&Rows { keys: &keys, queries: &queries, values: &own, decays: &decays, betas: &betas }, &mut expected);
-                let found = pick(lines, STATE_VALUES, head * HEAD, HEAD);
-                worst[0] = worst[0].max(prompt::state::distance(&expected, &state[head * HEAD * HEAD..][..HEAD * HEAD]));
-                worst[1] = worst[1].max(prompt::state::distance(&expected_lines, &found));
-            }
-            println!("{form:?}: the worst head is {:.1} of 2^-24 off, its rows {:.1}", worst[0], worst[1]);
-        }
-        for at in 0..2 {
-            assert!(worst[1][at] <= (2.0 * worst[0][at]).max(24.0));
-        }
-        // The other layouts of the same operations leave the same bits.
-        let bits = |values: &[f32]| values.iter().map(|value| value.to_bits()).collect::<Vec<_>>();
-        let expected = &forms[0].1;
-        for form in [StateForm::Sums, StateForm::Pairs] {
-            let found = run(form);
-            assert!(bits(&found.0) == bits(&expected.0), "{form:?} leaves another state");
-            assert!(bits(&found.1) == bits(&expected.1), "{form:?} reads other rows");
-            assert!(found.2 == expected.2, "{form:?} gives other output rows");
-        }
-        let near = |a: &[u16], b: &[u16]| a.iter().zip(b).filter(|(a, b)| a != b).count();
-        println!("{} of {} output values have other bits", near(&forms[0].1.2, &forms[1].1.2), rows * STATE_VALUES);
-        assert!(near(&forms[0].1.2, &forms[1].1.2) * 100 <= rows * STATE_VALUES);
     }
 
     /// Commands that take a while, and the event that counts those that ended.

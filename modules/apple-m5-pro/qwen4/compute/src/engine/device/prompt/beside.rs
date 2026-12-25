@@ -4,9 +4,10 @@
 
 use super::{
     invalid, of_rows, prompt, recurrent, Command, Device, Engine, Forms, Mix, Options, Part, Pass, Pipeline, RefCell, Session, Span, Stage,
-    StateForm, Stored, Work, EXPERTS, FLOAT, PROJECTED, ROUNDED, ROW, STATE_GROUP, STATE_HEADS,
+    StateForm, Stored, Work, EXPERTS, FLOAT, PROJECTED, ROUNDED, ROW,
 };
 use crate::prompt::product::ROOM_ROWS;
+use crate::prompt::recurrent::{GROUP, HEADS};
 use std::io;
 use std::time::Duration;
 
@@ -77,14 +78,14 @@ type Encode<'a> = dyn Fn(&mut Command, Slice) -> io::Result<()> + 'a;
 
 /// The chain of the state cut into slices: each kernel starts at a later threadgroup.
 fn sliced_scan(device: &Device) -> io::Result<Vec<Pipeline>> {
-    const GROUP: &str = "const uint part = group * CROWD + simd, first_head";
-    assert_eq!(prompt::RECURRENT_SUMS_SOURCE.matches(GROUP).count(), 1);
-    let own = prompt::RECURRENT_SUMS_SOURCE.replace(GROUP, "const uint part = (group + FIRST_GROUP) * CROWD + simd, first_head");
+    const PART: &str = "const uint part = group * CROWD + simd, first_head";
+    assert_eq!(prompt::RECURRENT_SUMS_SOURCE.matches(PART).count(), 1);
+    let own = prompt::RECURRENT_SUMS_SOURCE.replace(PART, "const uint part = (group + FIRST_GROUP) * CROWD + simd, first_head");
     let source = [recurrent::SOURCE, prompt::RECURRENT_SOURCE, &own].join("\n");
     (0..SLICES).map(|slice| {
-        let first = (slice * STATE_HEADS * 2 / SLICES) as i64;
+        let first = (slice * HEADS * 2 / SLICES) as i64;
         let macros = [("ROWS", 8), ("SIMD_GROUPS", 16), ("PAIRED", 0), ("FIRST_GROUP", first)];
-        device.safe_library(&source, &macros)?.pipeline("lwie_prompt_sums_scan", STATE_GROUP)
+        device.safe_library(&source, &macros)?.pipeline("lwie_prompt_sums_scan", GROUP)
     }).collect()
 }
 
@@ -127,7 +128,7 @@ impl Engine {
             return Err(invalid("The first block of the model has no recurrent state".into()));
         };
         let kernels = &self.reader.as_ref().expect("prepare_prompt makes it").kernels;
-        if kernels.recurrent.form != StateForm::Sums {
+        if kernels.recurrent.form() != StateForm::Sums {
             return Err(invalid("Only the chain of `state_sums` can be cut".into()));
         }
         let scans = sliced_scan(device)?;
@@ -172,8 +173,8 @@ impl Engine {
         let views = [&state, &scratch.state_pairs, &scratch.state_values, &scratch.state_factors];
         let chain = |command: &mut Command, slice: Slice| {
             // A kernel for each start of a slice, and the one of a prompt for the whole.
-            let kernel = if slice.of == 1 { &kernels.recurrent.scan } else { &scans[slice.index * SLICES / slice.of] };
-            command.dispatch(kernel, &views, &constants, STATE_HEADS * 2 / slice.of);
+            let kernel = if slice.of == 1 { kernels.recurrent.scan() } else { &scans[slice.index * SLICES / slice.of] };
+            command.dispatch(kernel, &views, &constants, HEADS * 2 / slice.of);
             Ok(())
         };
         let chunk = &second.chunks[0];
@@ -215,7 +216,7 @@ impl Engine {
                     if repeat > 0 {
                         command.barrier();
                     }
-                    command.dispatch(&kernels.recurrent.scan, &views, &constants, groups);
+                    command.dispatch(kernels.recurrent.scan(), &views, &constants, groups);
                 }
                 let time = command.commit().wait()?.length() / repeats as u32;
                 if round > 0 {

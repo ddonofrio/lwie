@@ -291,9 +291,11 @@ fn every_form_of_the_kernels_gives_the_same_rows() {
         assert!(bits(&rows(forms)) == bits(&first), "{forms:?}");
     }
     let mut report = Report::default();
-    for form in [Forms::EXPERTS, Forms::ROUTER, Forms::STATE_BLOCKS] {
+    for form in [Forms::EXPERTS, Forms::ROUTER, Forms::STATE_BLOCKS, Forms::STATE_ROUNDED] {
         let found = rows(form | Forms::SORT);
-        report.compare_rounded(format!("{form:?}"), LIMIT, &marked(&first, &clear), &marked(&found, &clear));
+        // Its rounding alone, put into the reference, moves these rows by 2.2e-2.
+        let limit = if form == Forms::STATE_ROUNDED { 2.0 * LIMIT } else { LIMIT };
+        report.compare_rounded(format!("{form:?}"), limit, &marked(&first, &clear), &marked(&found, &clear));
     }
     println!("{report}");
     assert!(report.passed(), "{report}");
@@ -364,6 +366,7 @@ fn chunks_that_overlap_change_no_bit() {
     for (name, forms, group, first) in [
         ("two and one", Forms::BEST, 2, 0), ("three", Forms::BEST, 3, 0), ("after 20 tokens", Forms::BEST, 3, 20),
         ("without the other forms", Forms::NONE, 3, 0), ("the state in blocks", blocks, 3, 20),
+        ("the rounded state", Forms::BEST | Forms::STATE_ROUNDED, 3, 20),
     ] {
         let (apart, overlapped) = (route(forms - Forms::OVERLAP, group, first), route(forms | Forms::OVERLAP, group, first));
         let changed = apart.iter().zip(&overlapped).filter(|(one, other)| one != other).count();
