@@ -1,9 +1,10 @@
 //! Times the attention of the ten blocks over a synthetic history. It needs no model.
 //!
-//!     cargo run --release --example attention_time -- [rounds] [history ...]
+//!     cargo run --release --example attention_time -- [choice] [rounds] [history ...]
 //!
 //! Past 2,051 tokens a row chooses 512 blocks of tokens, and the parts of the
-//! choice are timed too. Without histories it takes those up to 2,000 tokens.
+//! choice are timed too, or only they with `choice`. Without histories it takes those up to 2,000
+//! tokens.
 //!
 //! Every visit is one unmeasured command and the median of three. Before each
 //! command another one reads 256 MB, so the history comes from memory as it does
@@ -32,18 +33,22 @@ mod timing {
 
     /// A name, the macros of the kernels and their form.
     type Arm = (&'static str, &'static [(&'static str, i64)], Form);
-    const ARMS: [Arm; 10] = [
+    const ARMS: [Arm; 12] = [
         ("registers 1", &[], Form::Registers { heads: 1 }),
         ("registers 1 again", &[], Form::Registers { heads: 1 }),
-        ("registers 2", &[("QUERIES", 2)], Form::Registers { heads: 2 }),
+        ("registers 2", &[], Form::Registers { heads: 2 }),
         ("units 1", &[], Form::Units { parts: 1 }),
         ("units 2", &[], Form::Units { parts: 2 }),
         ("units 4", &[], Form::Units { parts: 4 }),
         ("units 8", &[], Form::Units { parts: 8 }),
-        ("values stored in fours", &[("RUN", 4)], Form::Registers { heads: 1 }),
-        ("values read in fours", &[("FOURS", 1)], Form::Registers { heads: 1 }),
-        ("half a run of blocks", &[("SCORERS", 4)], Form::Registers { heads: 1 }),
+        ("runs of 64 blocks", &[("RUN_BLOCKS", 64)], Form::Registers { heads: 1 }),
+        ("runs of 128 blocks", &[("RUN_BLOCKS", 128)], Form::Registers { heads: 1 }),
+        ("runs of 256 blocks", &[("RUN_BLOCKS", 256)], Form::Registers { heads: 1 }),
+        ("runs of 512 blocks", &[("RUN_BLOCKS", 512)], Form::Registers { heads: 1 }),
+        ("four scorers", &[("SCORERS", 4)], Form::Registers { heads: 1 }),
     ];
+    /// The macros that change the scores. Arms with them time that part alone.
+    const SCORING: [&str; 2] = ["SCORERS", "RUN_BLOCKS"];
     /// Rows times parts that the kernels have room for.
     const PARTED: usize = 64;
     const HISTORIES: [u32; 11] = [64, 128, 192, 256, 384, 512, 768, 1000, 1280, 1536, 2000];
@@ -76,14 +81,13 @@ mod timing {
     fn differs((_, macros, form): &Arm, part: Part, rows: &Rows) -> bool {
         let has = |name| has(macros, name);
         match (part, form) {
+            (Part::Score, _) => SCORING.into_iter().any(has),
             (Part::Select | Part::Keep | Part::Empty, _) => false,
-            (Part::Score, _) => has("SCORERS"),
-            // The order of the values, or that of the queries.
-            (Part::Store, _) => has("RUN") || !chooses(rows) && *form == Form::Units { parts: 1 },
-            // A choice is attended to in registers, and always reads in fours.
-            (Part::Attend, _) if has("SCORERS") => false,
-            (_, Form::Units { parts }) => !chooses(rows) && parts * rows.count() <= PARTED,
-            _ => !has(if chooses(rows) { "FOURS" } else { "SCORERS" }),
+            _ if SCORING.into_iter().any(has) => false,
+            // The order of the queries.
+            (Part::Store, _) => *form == Form::Units { parts: 1 },
+            (_, Form::Units { parts }) => parts * rows.count() <= PARTED,
+            _ => true,
         }
     }
 
@@ -175,7 +179,7 @@ kernel void after(device const uint *input [[buffer(0)]], device uint *output [[
                 }
                 if matches!(part, Part::Both | Part::Attend) {
                     if chooses(rows) {
-                        choice.attend(&mut command, &step, &output);
+                        choice.attend(kernels, &mut command, &step, &output);
                     } else {
                         kernels.attend(&mut command, &step, &output);
                     }
@@ -200,7 +204,9 @@ kernel void after(device const uint *input [[buffer(0)]], device uint *output [[
     }
 
     pub fn main() -> Result<(), Box<dyn Error>> {
-        let mut arguments = std::env::args().skip(1);
+        let mut arguments = std::env::args().skip(1).peekable();
+        // `choice` before the rounds times the choice alone, and all parts in the first arm.
+        let choosing = arguments.next_if_eq("choice").is_some();
         let rounds: usize = arguments.next().map_or(Ok(6), |rounds| rounds.parse())?;
         let mut histories = arguments.map(|history| history.parse()).collect::<Result<Vec<u32>, _>>()?;
         if histories.is_empty() {
@@ -238,15 +244,16 @@ kernel void after(device const uint *input [[buffer(0)]], device uint *output [[
                         all.iter().try_for_each(|arm| bench.run(arm, &cache, &rows, part).map(drop))?;
                     }
                 }
-                let best = if chooses(&rows) { Form::Registers { heads: 1 } } else { Form::new(&rows) };
+                let best = Form::new(&rows);
                 let apart = |part| match part {
+                    Part::Store | Part::Attend | Part::Keep if choosing => false,
                     Part::Both => true,
                     Part::Score | Part::Select => chooses(&rows),
                     _ => history == APART || chooses(&rows),
                 };
                 for part in PARTS.into_iter().filter(|&part| apart(part)) {
                     let arms: Vec<_> = ARMS.iter().zip(&all).enumerate()
-                        .filter(|(index, (arm, _))| *index < 2 || differs(arm, part, &rows))
+                        .filter(|(index, (arm, _))| *index < 2 || (differs(arm, part, &rows) && !(choosing && part == Part::Both)))
                         .map(|(_, arm)| arm).collect();
                     let mut found = vec![Vec::new(); arms.len()];
                     for _ in 0..rounds {
@@ -262,7 +269,7 @@ kernel void after(device const uint *input [[buffer(0)]], device uint *output [[
                         println!(
                             "{history},{count},{part:?},{name},{middle:.4},{:.4},{:.4},{difference:+.4},{:+.4},{:+.4},{}",
                             times[0], times[times.len() - 1], differences[0], differences[differences.len() - 1],
-                            if *form == best && !["RUN", "FOURS", "SCORERS"].iter().any(|&name| has(macros, name)) { "chosen" } else { "" },
+                            if *form == best && macros.is_empty() { "chosen" } else { "" },
                         );
                     }
                 }

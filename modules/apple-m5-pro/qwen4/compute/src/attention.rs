@@ -118,6 +118,7 @@ mod device {
     use std::sync::LazyLock;
 
     pub const SOURCE: &str = include_str!("attention.metal");
+    const CHOSEN_UNITS: &str = include_str!("attention/chosen_units.metal");
 
     pub(super) const FLOAT: usize = size_of::<f32>();
     /// Tokens in a block of the index.
@@ -235,11 +236,11 @@ mod device {
         }
 
         /// What a block stores for the first `tokens` tokens, for comparisons.
-        /// `run` is the macro `RUN` of the kernels that stored them, 32 by default.
         ///
         /// # Safety
         /// No command that writes the cache runs during the call.
-        pub unsafe fn read(&self, block: usize, tokens: usize, run: usize) -> io::Result<Read> {
+        pub unsafe fn read(&self, block: usize, tokens: usize) -> io::Result<Read> {
+            const PAGE: usize = 32;
             let mut read = Read::default();
             let (extent, heads) = (EXTENT_TOKENS as usize, KV_HEADS as usize);
             let codes = heads * extent * HEAD as usize;
@@ -260,9 +261,9 @@ mod device {
                         let (place, scale) = (head * extent + token, |part: usize| scales[(part * heads + head) * extent + token]);
                         let key = &keys[place * HEAD as usize..][..HEAD as usize];
                         read.keys.extend(key.iter().map(|&code| f32::from(code) * scale(0)));
-                        // The values of `run` tokens lie together for each dimension.
-                        let page = &values[(head * extent + token / run * run) * HEAD as usize..];
-                        read.values.extend((0..HEAD as usize).map(|i| f32::from(page[i * run + token % run]) * scale(1)));
+                        // The values of a page's tokens lie together for each dimension.
+                        let page = &values[(head * extent + token / PAGE * PAGE) * HEAD as usize..];
+                        read.values.extend((0..HEAD as usize).map(|i| f32::from(page[i * PAGE + token % PAGE]) * scale(1)));
                     }
                 }
                 read.block_keys.extend(index_keys.iter().map(|&bits| f32::from_bits(u32::from(bits) << 16)));
@@ -347,14 +348,6 @@ mod device {
         }
     }
 
-    /// The attention in registers. Only its outputs may add in another order.
-    /// `Choice` takes it from here too, because a row has equal bits in both only
-    /// while both compile it in the same math.
-    pub(super) fn in_registers(device: &Device, macros: &[(&str, i64)], threads: usize) -> io::Result<Pipeline> {
-        let library = if macros.contains(&("PRECISE", 1)) { Device::safe_library } else { Device::library };
-        library(device, SOURCE, macros)?.pipeline("lwie_attention", threads)
-    }
-
     /// Rows times parts that the sums of a history's parts have room for.
     const PARTED: usize = 64;
     /// The most parts of a history.
@@ -379,22 +372,38 @@ mod device {
 
     impl Form {
         /// The form that takes the least time for the rows of a pass on an M5 Pro
-        /// (QWEN4-34).
+        /// (QWEN4-34, and QWEN4-44 for the choice of blocks).
         pub fn new(rows: &Rows) -> Self {
             let (count, tokens) = (rows.count(), rows.longest());
+            // Each row has its own 512 blocks, whatever the length of the history.
+            if tokens > ATTENDED {
+                return match count {
+                    1 | 2 => Self::Registers { heads: count },
+                    3 | 4 => Self::Units { parts: 8 },
+                    5..=8 => Self::Units { parts: 4 },
+                    _ => Self::Units { parts: 2 },
+                };
+            }
             let (heads, longest) = match count {
-                1 => (1, 1024),
-                2 => (2, 512),
-                3 | 4 => (2, 128),
+                1 => (1, 950),
+                2 if tokens <= 95 => (1, 95),
+                2 => (2, 790),
+                3 => (2, 340),
+                4 => (2, 300),
                 _ => (2, 0),
             };
             if tokens <= longest {
                 return Self::Registers { heads };
             }
-            // Enough parts for each to read its tokens at once, and no more than 16
-            // groups for a key head.
-            let parts = (tokens as usize).div_ceil(TURN).next_power_of_two().min(PARTS);
-            Self::Units { parts: parts.min(2 * TILE / count.next_power_of_two()) }
+            // Enough parts for each to read its tokens at once. More rows leave fewer
+            // groups for the parts: 8 take the least time up to 4 rows, 4 up to 12.
+            let most = match count {
+                0..=4 => 8,
+                5..=12 => 4,
+                _ => 2,
+            };
+            let parts = (tokens as usize).div_ceil(TURN).next_power_of_two().min(most);
+            Self::Units { parts }
         }
     }
 
@@ -403,23 +412,34 @@ mod device {
     struct Units {
         store: Pipeline,
         attend: Pipeline,
+        /// Attends to the blocks that `choice` lists.
+        chosen: Pipeline,
         join: Pipeline,
         /// The sums of each part, their highest score and their weight.
         partial: Buffer,
     }
 
     impl Units {
-        fn attend(&self, command: &mut Command, step: &Step<'_>, output: &View, parts: usize) {
+        /// With the lists of `choice`, a group takes one row and not two, because each
+        /// row has blocks of its own.
+        fn attend(&self, command: &mut Command, step: &Step<'_>, lists: Option<&View>, output: &View, parts: usize) {
             let Step { cache, block, rows, products, queries } = *step;
             let count = rows.count();
             assert!((1..=PARTS).contains(&parts) && count * parts <= PARTED);
             let partial = self.partial.whole();
             let constants: Vec<_> = constants(block, rows).into_iter().chain([parts as u32]).collect();
-            let tiles = (count * (HEADS / KV_HEADS) as usize).div_ceil(TILE);
-            command.dispatch(
-                &self.attend, &[&cache.extents[0].whole(), queries, products.queries, output, &partial], &constants,
-                tiles * parts * KV_HEADS as usize,
-            );
+            let groups = parts * KV_HEADS as usize;
+            if let Some(lists) = lists {
+                command.dispatch(
+                    &self.chosen, &[&cache.addresses.whole(), queries, products.queries, output, &partial, lists], &constants,
+                    count * groups,
+                );
+            } else {
+                command.dispatch(
+                    &self.attend, &[&cache.extents[0].whole(), queries, products.queries, output, &partial], &constants,
+                    (count * (HEADS / KV_HEADS) as usize).div_ceil(TILE) * groups,
+                );
+            }
             if parts > 1 {
                 command.barrier();
                 command.dispatch(&self.join, &[&partial, products.queries, output], &[parts as u32], count * HEADS as usize);
@@ -432,6 +452,8 @@ mod device {
         store: Pipeline,
         /// For groups of one and of two query heads.
         attend: [Pipeline; 2],
+        /// The same over the blocks that `Choice` lists.
+        chosen: [Pipeline; 2],
         /// Only where the GPU has the matrix units.
         units: Option<Units>,
         form: Option<Form>,
@@ -446,20 +468,28 @@ mod device {
         /// With the macros that the source lists. Without `SIMDS`, the attention takes
         /// the largest group that the GPU can run: 32 SIMD groups on an M5 Pro, fewer
         /// where a thread has fewer registers. A given `SIMDS` is the only one tried.
+        /// The attention to every token and the one to chosen blocks take the same size,
+        /// because the size changes the order of the sums and so the bits of a row.
         pub fn compile(device: &Device, macros: &[(&str, i64)]) -> io::Result<Self> {
             let value = |name| macros.iter().find(|(known, _)| *known == name).map(|(_, value)| *value);
-            let attend = in_largest_groups("SIMDS", macros, |macros, threads| {
-                let heads = |count| in_registers(device, &[macros, &[("QUERIES", count)]].concat(), threads);
-                Ok([heads(1)?, heads(2)?])
+            // Only the outputs of `attend` and `chosen` may add in another order.
+            let library = if value("PRECISE") == Some(1) { Device::safe_library } else { Device::library };
+            let [attend, chosen] = in_largest_groups("SIMDS", macros, |macros, threads| {
+                let build = |heads, chosen| {
+                    library(device, SOURCE, &[macros, &[("QUERIES", heads), ("CHOSEN", chosen)]].concat())?.pipeline("lwie_attention", threads)
+                };
+                Ok([[build(1, 0)?, build(2, 0)?], [build(1, 1)?, build(2, 1)?]])
             })?;
             let exact = device.safe_library(SOURCE, macros)?;
-            // The matrix units read values in pages.
-            let units = if device.name() == HARDWARE && value("RUN").unwrap_or(32) == 32 {
+            let units = if device.name() == HARDWARE {
                 let macros: Vec<_> = macros.iter().copied().chain([("TILE", TILE as i64)]).collect();
                 let library = device.library(SOURCE, &macros)?;
+                // One row has eight queries for each key head.
+                let chosen: Vec<_> = macros.iter().copied().filter(|(name, _)| *name != "TILE").chain([("TILE", 8), ("CHOSEN", 1)]).collect();
                 Some(Units {
                     store: device.safe_library(SOURCE, &macros)?.pipeline("lwie_attention_store", 32)?,
                     attend: library.pipeline("lwie_attention_units", 256)?,
+                    chosen: device.library(&format!("{SOURCE}\n{CHOSEN_UNITS}"), &chosen)?.pipeline("lwie_attention_chosen", 256)?,
                     join: library.pipeline("lwie_attention_join", 32)?,
                     partial: device.buffer(PARTED * HEADS as usize * (HEAD as usize + 2) * FLOAT)?,
                 })
@@ -469,6 +499,7 @@ mod device {
             Ok(Self {
                 store: exact.pipeline("lwie_attention_store", 32)?,
                 attend,
+                chosen,
                 units,
                 form: None,
                 keep: exact.pipeline("lwie_attention_keep", 32)?,
@@ -483,12 +514,9 @@ mod device {
             Self { form: Some(form), ..self }
         }
 
-        /// The form of a pass. A GPU without the matrix units takes registers, and so
-        /// does `Choice::attend`, which reads the queries that `store` writes.
+        /// The form of a pass. A GPU without the matrix units takes registers. `store`
+        /// writes the queries in the order that the form reads.
         fn choose(&self, rows: &Rows) -> Form {
-            if rows.longest() > ATTENDED {
-                return Form::Registers { heads: 1 };
-            }
             match self.form.unwrap_or_else(|| Form::new(rows)) {
                 Form::Units { .. } if self.units.is_none() => Form::Registers { heads: rows.count().min(2) },
                 form => form,
@@ -525,21 +553,29 @@ mod device {
         /// `output` takes `OUTPUT_WIDTH` values for each row. A form with parts has a
         /// barrier inside.
         pub fn attend(&self, command: &mut Command, step: &Step<'_>, output: &View) {
+            assert!(step.rows.longest() <= ATTENDED, "A row that sees {} tokens has to choose among them", step.rows.longest());
+            self.attend_to(command, step, None, output);
+        }
+
+        /// Attends to the blocks of `lists`, or to every token without them.
+        pub(super) fn attend_to(&self, command: &mut Command, step: &Step<'_>, lists: Option<&View>, output: &View) {
             let Step { cache, block, rows, products, queries } = *step;
             let count = rows.count();
-            assert!(rows.longest() <= ATTENDED, "A row that sees {} tokens has to choose among them", rows.longest());
             assert!(queries.length().min(output.length()) >= count * OUTPUT_WIDTH * FLOAT);
             assert!(products.queries.length() >= count * QUERY_WIDTH * FLOAT);
-            let extent = cache.extents[0].whole();
             let heads = match (self.choose(rows), &self.units) {
-                (Form::Units { parts }, Some(units)) => return units.attend(command, step, output, parts),
+                (Form::Units { parts }, Some(units)) => return units.attend(command, step, lists, output, parts),
                 (Form::Registers { heads }, _) => heads,
                 _ => unreachable!("The units were asked of a GPU that has none"),
             };
-            command.dispatch(
-                &self.attend[heads - 1], &[&extent, queries, products.queries, output], &constants(block, rows),
-                count * HEADS as usize / heads,
-            );
+            let (constants, groups) = (constants(block, rows), count * HEADS as usize / heads);
+            if let Some(lists) = lists {
+                let views = [&cache.addresses.whole(), queries, products.queries, output, lists];
+                command.dispatch(&self.chosen[heads - 1], &views, &constants, groups);
+            } else {
+                let views = [&cache.extents[0].whole(), queries, products.queries, output];
+                command.dispatch(&self.attend[heads - 1], &views, &constants, groups);
+            }
         }
 
         /// Makes `last` and its ancestors committed tokens in every block. The other

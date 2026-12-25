@@ -645,7 +645,7 @@ impl Session {
     /// The keys and values of an attention block, counted among those, for comparisons.
     pub fn stored(&self, block: usize) -> io::Result<attention::Read> {
         // SAFETY: a pass waits for its commands, and the caller has waited for `keep`.
-        unsafe { self.cache.read(block, self.tokens as usize, 32) }
+        unsafe { self.cache.read(block, self.tokens as usize) }
     }
 
     /// The bits of the recurrent state of each block, for comparisons.
@@ -925,7 +925,7 @@ impl Kernels {
                     encoder.end(Part::Choice)?;
                     self.choice.select(encoder.command(), seen);
                     encoder.end(Part::Choice)?;
-                    self.choice.attend(encoder.command(), &step, &work.gated);
+                    self.choice.attend(&self.attention, encoder.command(), &step, &work.gated);
                 } else {
                     encoder.end(Part::Attention)?;
                     self.attention.attend(encoder.command(), &step, &work.gated);
