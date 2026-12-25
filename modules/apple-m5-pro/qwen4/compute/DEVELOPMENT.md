@@ -218,7 +218,7 @@ With `--passes` and `--choices`, `score` replays the passes that a generation re
 
 ## Time the verify pass
 
-[The tests](tests/verify.rs) compare every row of chains and trees with the scalar reference, on the same small model. They also compare the passes after the commit. Engines that lack one mixer, shared expert or mix have to fail that comparison. [The program](examples/verify_pass/main.rs) times passes on the real model. Stop Splash and `lwied` first.
+[The tests](tests/verify.rs) compare every row of chains and trees with the scalar reference, on the same small model. They also compare the passes after the commit. Engines that lack one mixer, router, shared expert or mix have to fail that comparison. [The program](examples/verify_pass/main.rs) times passes on the real model. Stop Splash and `lwied` first.
 
 ```sh
 cargo run --release --locked --example verify_pass -- MODEL-00001-of-00002.gguf rows sequences.txt > rows.tsv
@@ -237,5 +237,7 @@ The times are medians in milliseconds with the columns of the plain step. The co
 ```sh
 cargo run --release --locked --example hold_memory -- MODEL-00001-of-00002.gguf --context 131072 --seconds 600
 ```
+
+Its options choose how the store is filled and what the file cache holds before. `--engine 0` writes the slots from the processor, the way that makes swap grow. [The trial](examples/hold_memory/trial.sh) runs the arms of [QWEN4-30](../../../../.agents/investigations/qwen4-30.md).
 
 It takes almost all the memory of the machine. Stop Splash and `lwied` first.

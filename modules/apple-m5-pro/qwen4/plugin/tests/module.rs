@@ -83,7 +83,7 @@ fn a_report_holds_the_parts_and_the_slots() {
     assert_eq!(found["key_value_extent_bytes"], 45_219_840);
     assert_eq!(
         found["expert_slots"],
-        json!({"empty_context":8866,"full_context":8291})
+        json!({"empty_context":9375,"full_context":8526})
     );
 }
 
