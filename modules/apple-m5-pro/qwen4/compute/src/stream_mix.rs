@@ -31,8 +31,8 @@ impl Half {
     pub fn choice(self, norm: Norm, rows: usize) -> Choice {
         match (self, row_class(rows)) {
             (Self::Down, 1 | 2) if norm == Norm::Each => Choice::lanes(8, 32).spread(),
-            (Self::Down, 2) if norm == Norm::Once => Choice::lanes(4, 16).spread(),
-            (Self::Down, 4 | 8) if norm == Norm::Once => Choice::units(8, 8).spread(),
+            (Self::Down, 1 | 2) if norm == Norm::Once => Choice::lanes(4, 8).spread(),
+            (Self::Down, _) if norm == Norm::Once => Choice::units(8, 8).spread(),
             (Self::Down, 1 | 2) => Choice::lanes(4, 32).spread(),
             (Self::Down, 4) => Choice::units(32, 32).spread(),
             (Self::Down, 16) if norm == Norm::Each => Choice::units(8, 8).spread(),
@@ -54,8 +54,8 @@ impl Half {
     /// Over how many groups `choice` spreads the four streams of an output.
     pub fn splits(self, norm: Norm, rows: usize) -> usize {
         match (self, norm, row_class(rows)) {
-            (Self::Down, Norm::Once, 2) => 2,
-            (Self::Down, Norm::Once, 4 | 8) => 4,
+            (Self::Down, Norm::Once, 16) => 2,
+            (Self::Down, Norm::Once, _) => 4,
             _ => 1,
         }
     }
@@ -110,11 +110,9 @@ pub enum Norm {
 }
 
 impl Norm {
-    /// How a pass of `rows` rows norms: the faster of the two forms without a dispatch
-    /// before the halves.
-    pub const fn of(rows: usize) -> Self {
-        if rows == 1 { Self::Each } else { Self::Once }
-    }
+    /// How the passes norm: only here can the first half spread its streams over more
+    /// groups. It was the fastest without a dispatch before the halves at 1 to 16 rows.
+    pub const DEFAULT: Self = Self::Once;
 
     /// Whether the mix can add the output of the block before.
     pub const fn adds(self) -> bool {
@@ -277,7 +275,7 @@ mod device {
         pub fn new(device: &Device) -> io::Result<Self> {
             let units = device.name() == HARDWARE;
             let choose = |half: Half, norm, rows| if units { half.choice(norm, rows) } else { half.in_registers() };
-            Self::with(device, choose, Norm::of)
+            Self::with(device, choose, |_| Norm::DEFAULT)
         }
 
         /// With a choice for each half and class of rows, and a norm for each class.
@@ -288,7 +286,7 @@ mod device {
         /// In registers with one kernel for passes of every size, which then have the
         /// same bits.
         pub fn alike(device: &Device) -> io::Result<Self> {
-            Self::build(device, |half, _, _| half.in_registers(), |_| Norm::of(1), true)
+            Self::build(device, |half, _, _| half.in_registers(), |_| Norm::DEFAULT, true)
         }
 
         fn build(device: &Device, choose: impl Fn(Half, Norm, usize) -> Choice, norm: impl Fn(usize) -> Norm, alike: bool) -> io::Result<Self> {
