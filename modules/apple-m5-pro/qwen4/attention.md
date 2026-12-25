@@ -130,6 +130,8 @@ The kernel is the closer of the two, and its errors lean to no side. Safe math a
 
 A pass takes this way when one of its rows sees more than 2,051 tokens.
 
+**Not measured yet with the real model:** the fidelity of its predictions past 2,051 tokens, the memory of the whole engine at a full context, and the time of its passes there. The tests that hold these passes to the scalar reference use a small made model.
+
 | Step of a block | Kernel | Waits for |
 | --- | --- | --- |
 | Store, as above | `lwie_attention_store` | The products |
