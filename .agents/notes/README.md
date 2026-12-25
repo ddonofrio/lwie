@@ -146,4 +146,5 @@ Add the note and its index entry with the change. Preserve previous decisions an
 - [Write forms that may bring the Qwen4 expert products closer to the bandwidth](2026-12-24-qwen4-expert-forms.md)
 - [Keep the memory of Qwen4 resident through pauses](2026-12-25-qwen4-resident.md)
 - [Time the prompt pass of Qwen4, and collect its faster kernels](2026-12-25-qwen4-prompt-times.md)
+- [Bring the dense products of a Qwen4 prompt to the rate of the matrix units](2026-12-25-qwen4-prompt-products.md)
 - [Read Qwen4 prompts with faster kernels](2026-12-25-qwen4-prompt-forms.md)

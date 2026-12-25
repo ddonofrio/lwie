@@ -92,6 +92,8 @@ pub struct Prompt {
     /// `Options::checks` compared.
     pub strays: usize,
     pub checked: usize,
+    /// With `Options::checks`, the experts of each row for each block that routes.
+    pub chosen: Vec<Vec<u32>>,
     /// Experts that `Options::prime` brought into the store.
     pub primed: usize,
     /// Those of them that were read from the SSD after the prompt, and the time of
@@ -406,7 +408,7 @@ pub(super) struct Kernels {
     mix: Pipeline,
     route: Pipeline,
     /// Scores the routed experts, and then `route` only scores the shared one.
-    route_tiles: Option<Pipeline>,
+    route_tiles: Option<RouteTiles>,
     /// For each block, the factors of that kernel: of the weights, of the rows, and back.
     scales: Vec<[f32; 3]>,
     choose: Pipeline,
@@ -494,7 +496,7 @@ impl Reader {
             low: rows.pipeline("lwie_prompt_low", 64)?,
             mix: rows.pipeline("lwie_prompt_mix", 128)?,
             route: rows.pipeline("lwie_prompt_route", 256)?,
-            route_tiles: units.then(|| route_tiles(device)).transpose()?,
+            route_tiles: units.then(|| RouteTiles::new(device, forms.router_sets())).transpose()?,
             scales,
             choose: rows.pipeline("lwie_prompt_choose", 256)?,
             activate: rows.pipeline("lwie_prompt_activate", 128)?,
@@ -510,15 +512,24 @@ impl Reader {
     }
 }
 
-/// The kernel of `router.metal`.
-fn route_tiles(device: &Device) -> io::Result<Pipeline> {
-    device.library(prompt::ROUTER_SOURCE, &[])?.pipeline("lwie_prompt_route_tiles", 256)
+/// The kernel of `router.metal`, and the rows that a threadgroup takes.
+struct RouteTiles {
+    kernel: Pipeline,
+    rows: usize,
 }
 
-/// Scores the routed experts of `rows` rows. `views` has the weights, the rows and the scores.
-fn encode_route_tiles(command: &mut Command, kernel: &Pipeline, scales: &[f32; 3], views: &[&View; 3], rows: usize) {
-    let [weights, factor, back] = scales.map(f32::to_bits);
-    command.dispatch(kernel, views, &[rows as u32, weights, factor, back], rows.div_ceil(64));
+impl RouteTiles {
+    /// `held` sets of 16 rows share the weights in the operands. With 0 each set writes its own.
+    fn new(device: &Device, held: usize) -> io::Result<Self> {
+        let kernel = device.library(prompt::ROUTER_SOURCE, &[("HELD_SETS", held as i64)])?.pipeline("lwie_prompt_route_tiles", 256)?;
+        Ok(Self { kernel, rows: if held == 0 { 64 } else { 16 * held } })
+    }
+
+    /// Scores the routed experts of `rows` rows. `views` has the weights, the rows and the scores.
+    fn encode(&self, command: &mut Command, scales: &[f32; 3], views: &[&View; 3], rows: usize) {
+        let [weights, factor, back] = scales.map(f32::to_bits);
+        command.dispatch(&self.kernel, views, &[rows as u32, weights, factor, back], rows.div_ceil(self.rows));
+    }
 }
 
 fn recurrent_library(device: &Device) -> io::Result<Library> {
@@ -836,7 +847,7 @@ impl Engine {
         if let Some(problem) = options.problem() {
             return Err(invalid(problem.into()));
         }
-        let same = |reader: &Reader| reader.width == options.width && (reader.forms, reader.mixes) == (options.forms, options.mixes) && reader.kernels.products.form() == options.products
+        let same = |reader: &Reader| reader.width == options.width && (reader.forms, reader.mixes) == (options.forms, options.mixes) && reader.kernels.products.forms() == options.products
             && reader.kernels.experts.form() == options.expert_form();
         if !self.reader.as_ref().is_some_and(same) {
             self.reader = Some(Reader::new(self, options)?);
@@ -1333,9 +1344,17 @@ impl Pass<'_> {
                 let mut command = self.device.command()?;
                 self.mixer(&mut command, block, span, &self.work.chunks[index], &host[index], routes)?;
                 commands.push(command.commit());
-                if self.options.checks && routes && index == 0 {
+                if self.options.checks && routes {
                     commands.extend(self.split.take());
                     finish(commands.drain(..), &mut self.waited.borrow_mut())?;
+                    first = commands.len();
+                    // SAFETY: every command that writes these has ended.
+                    let chosen = unsafe { self.work.chunks[index].chosen.read::<u16>(0, span.rows.len() * USED) };
+                    read.chosen.resize(read.chosen.len().max(block + 1), Vec::new());
+                    read.chosen[block].extend(chosen.into_iter().map(u32::from));
+                    if index > 0 {
+                        continue;
+                    }
                     let (count, router) = (CHECKED.min(span.rows.len()), &self.own.blocks[block].experts.router);
                     // SAFETY: every command that writes these has ended.
                     read.strays += unsafe {
@@ -1345,7 +1364,6 @@ impl Pass<'_> {
                         )
                     };
                     read.checked += count;
-                    first = commands.len();
                 }
             }
             if let (true, Some(whole)) = (routes, &self.work.whole) {
@@ -1811,8 +1829,8 @@ impl Pass<'_> {
             &kernels.route, &[&experts.router, &experts.shared_router, exact, router_scores],
             &[rows, first, scored].map(|value| value as u32), tiles.div_ceil(8),
         );
-        if let Some((kernel, scales)) = kernels.route_tiles.as_ref().zip(kernels.scales.get(block)) {
-            encode_route_tiles(command, kernel, scales, &[&experts.router, exact, router_scores], rows);
+        if let Some((tiles, scales)) = kernels.route_tiles.as_ref().zip(kernels.scales.get(block)) {
+            tiles.encode(command, scales, &[&experts.router, exact, router_scores], rows);
         }
         self.ends(command, "router")?;
         self.product(command, shared(&experts.shared_gate, ROW, INNER), &chunk.input, shared_gate, rows);
@@ -1965,11 +1983,14 @@ mod tests {
                 MixProducts::library(&device, format, Tile { sets, simds: 2 }, hold, exact).unwrap();
             }
         }
-        for staged in [Staged::new(48), Staged { batch: 32, ..Staged::new(32) }] {
+        for staged in [Staged::new(48), Mixes::STAGED, Staged { batch: 32, ..Staged::new(32) }] {
             MixProducts::staged(&device, Format::Q8_0, staged).unwrap();
         }
         for layout in [4, 0] {
             PromptExperts::library(&device, prompt::ExpertForm::BEST, layout).unwrap();
+        }
+        for held in 0..=4 {
+            device.library(prompt::ROUTER_SOURCE, &[("HELD_SETS", held)]).unwrap();
         }
         recurrent_library(&device).unwrap();
         for form in [StateForm::Sums, StateForm::Pairs, StateForm::Blocks] {
@@ -2218,11 +2239,11 @@ mod tests {
         let scales = [power(largest), power(bound), 1.0 / (power(largest) * power(bound))];
         let first = device.library(prompt::ROWS_SOURCE, &[]).unwrap().pipeline("lwie_prompt_route", 256).unwrap();
         let mut errors = Vec::new();
-        for tiled in [false, true] {
+        for held in [None, Some(0), Some(1), Some(2), Some(3), Some(4)] {
             let scores = device.buffer(ROWS.next_multiple_of(64) * SCORES * FLOAT).unwrap().whole();
             let mut command = device.command().unwrap();
-            if tiled {
-                encode_route_tiles(&mut command, &route_tiles(&device).unwrap(), &scales, &[router, rows, &scores], ROWS);
+            if let Some(held) = held {
+                RouteTiles::new(&device, held).unwrap().encode(&mut command, &scales, &[router, rows, &scores], ROWS);
             } else {
                 command.dispatch(&first, &[router, shared, rows, &scores], &[ROWS as u32, 0, SCORES as u32], (ROWS.div_ceil(8) * SCORES).div_ceil(8));
             }
@@ -2232,7 +2253,7 @@ mod tests {
             let error = |at: usize| (f64::from(found[at / EXPERTS as usize * SCORES + at % EXPERTS as usize]) - exact[at].0).abs() / exact[at].1;
             let all: Vec<f64> = (0..exact.len()).map(error).collect();
             let (mean, most) = (all.iter().sum::<f64>() / all.len() as f64, all.iter().copied().fold(0.0, f64::max));
-            println!("{}: mean error {mean:.2e} of the sum of sizes, largest {most:.2e}", if tiled { "The router in tiles" } else { "The first router" });
+            println!("Router, held sets {held:?}: mean error {mean:.2e} of the sum of sizes, largest {most:.2e}");
             errors.push((mean, most));
         }
         // Each form has 32 short chains of sums. One chain over all inputs loses more.

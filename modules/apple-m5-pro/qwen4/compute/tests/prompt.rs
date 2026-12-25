@@ -24,7 +24,7 @@ const LIMIT: f64 = 2e-2;
 const MARGIN: f32 = 0.02;
 /// Chunks of 64 rows in groups of two, so a prompt has three and two groups.
 const OPTIONS: Options =
-    Options { width: 64, group: 2, products: product::Form::BEST, rooms: 2, ahead_from: 100, borrow: false, window: 100, prime: 0, hand_over: true, experts: ExpertForm::COPIED, apart: false,
+    Options { width: 64, group: 2, products: product::Selection::ByMatrix, rooms: 2, ahead_from: 100, borrow: false, window: 100, prime: 0, hand_over: true, experts: ExpertForm::COPIED, apart: false,
         forms: Forms::BEST, checks: false, mixes: Mixes::DEFAULT };
 
 fn text() -> Vec<u32> {
@@ -162,12 +162,12 @@ fn a_prompt_leaves_what_plain_steps_leave() {
     let mut own = engine(&device, &small, Settings::default());
     for (name, first, options) in [
         ("after three steps", 3, OPTIONS),
-        ("after one step", 1, Options { products: product::Form::Sets(1), group: 1, prime: 4, experts: ExpertForm::PAIR, ..OPTIONS }),
+        ("after one step", 1, Options { products: product::Selection::One(product::Form::Sets(1)), group: 1, prime: 4, experts: ExpertForm::PAIR, ..OPTIONS }),
         ("experts of a whole group", 2, Options { forms: Forms::GROUPED, experts: ROUNDED, ..OPTIONS }),
         ("whole group, read by routes", 2, Options { forms: Forms::GROUPED, ahead_from: 1000, experts: ExpertForm::PAIR, ..OPTIONS }),
-        ("one chunk, read by routes", 0, Options { width: 192, ahead_from: 1000, products: product::Form::Sets(2), apart: true, experts: ROUNDED, ..OPTIONS }),
-        ("products of held weights", 3, Options { products: product::Form::Held(product::Held { inputs: 64, once: true, ..product::Held::new(3) }), ..OPTIONS }),
-        ("staged products of small batches", 0, Options { products: product::Form::Staged(product::Staged { batch: 32, gather: true, ..product::Staged::new(48) }), ..OPTIONS }),
+        ("one chunk, read by routes", 0, Options { width: 192, ahead_from: 1000, products: product::Selection::One(product::Form::Sets(2)), apart: true, experts: ROUNDED, ..OPTIONS }),
+        ("products of held weights", 3, Options { products: product::Selection::One(product::Form::Held(product::Held { inputs: 64, once: true, ..product::Held::new(3) })), ..OPTIONS }),
+        ("staged products of small batches", 0, Options { products: product::Selection::One(product::Form::Staged(product::Staged { batch: 32, gather: true, ..product::Staged::new(48) })), ..OPTIONS }),
         ("joined mixes", 3, Options { width: 192, forms: Forms::MIXES, ..OPTIONS }),
         ("joined mixes, no operand kept, uneven tiles", 0, Options {
             width: 192, forms: Forms::MIXES | Forms::MIX_NORMED | Forms::MIX_ALONE,
@@ -263,8 +263,9 @@ fn no_bit_depends_on_the_store_or_on_the_time_of_a_read() {
 }
 
 /// The other sort, the other layouts of the recurrent state and the
-/// experts over a whole group change no bit. The other experts and routers and the state in blocks of
-/// rows sum in another order, and stay within the limit of the pass.
+/// experts over a whole group change no bit. The other experts and routers and the state in
+/// blocks of rows sum in another order. That can swap two experts with nearly the same score,
+/// which changes the later rows too, so the reference takes the experts of each form.
 #[test]
 fn every_form_of_the_kernels_gives_the_same_rows() {
     let device = Device::open().unwrap();
@@ -274,7 +275,7 @@ fn every_form_of_the_kernels_gives_the_same_rows() {
     }
     let text = text();
     let small = Small::new(&text);
-    let clear = clear(&small.reference(), &text);
+    let reference = small.reference();
     let mut own = engine(&device, &small, Settings::default());
     let mut rows = |forms: Forms| {
         let mut session = own.session().unwrap();
@@ -283,17 +284,22 @@ fn every_form_of_the_kernels_gives_the_same_rows() {
         let read = own.score_prompt(&mut session, &text, &options, 0, &mut |_, hidden, _| found.extend_from_slice(hidden)).unwrap();
         println!("{forms:?}: {} of {} rows have other experts than sums in f64", read.strays, read.checked);
         assert!(read.checked > 0 && read.strays <= 1);
-        found
+        (found, read.chosen)
+    };
+    let mut report = Report::default();
+    let mut compare = |forms: Forms, (found, chosen): &(Vec<f32>, Vec<Vec<u32>>)| {
+        let expected = reference.run_through(&text, KeyValues::Int8, &[], chosen, |_| Ok(())).unwrap();
+        report.compare_rounded(format!("{forms:?}"), LIMIT, &expected.hidden, found);
     };
     let first = rows(Forms::NONE);
+    compare(Forms::NONE, &first);
     let bits = |rows: &[f32]| rows.iter().map(|value| value.to_bits()).collect::<Vec<_>>();
     for forms in [Forms::SORT, Forms::GROUPED, Forms::STATE_SUMS, Forms::STATE_PAIRS, Forms::GROUPED | Forms::SORT | Forms::STATE_SUMS] {
-        assert!(bits(&rows(forms)) == bits(&first), "{forms:?}");
+        assert!(bits(&rows(forms).0) == bits(&first.0), "{forms:?}");
     }
-    let mut report = Report::default();
-    for form in [Forms::EXPERTS, Forms::ROUTER, Forms::STATE_BLOCKS] {
-        let found = rows(form | Forms::SORT);
-        report.compare_rounded(format!("{form:?}"), LIMIT, &marked(&first, &clear), &marked(&found, &clear));
+    let routers = [Forms::ROUTER, Forms::ROUTER | Forms::ROUTER_TWO, Forms::ROUTER | Forms::ROUTER_FOUR];
+    for form in [Forms::EXPERTS, Forms::STATE_BLOCKS, Forms::BEST].into_iter().chain(routers) {
+        compare(form, &rows(form | Forms::SORT));
     }
     println!("{report}");
     assert!(report.passed(), "{report}");
