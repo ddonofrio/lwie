@@ -72,6 +72,11 @@ pub struct Prompt {
     /// the device ran one.
     pub span: Duration,
     pub busy: Duration,
+    /// The part of `busy` of each stage, and its commands, with `Options::apart`.
+    pub stages: Vec<(&'static str, Duration, usize)>,
+    /// The time before the pass, for the room and the memory, and after it.
+    pub before: Duration,
+    pub after: Duration,
     /// Experts that `Options::prime` brought into the store.
     pub primed: usize,
     /// Those of them that were read from the SSD after the prompt, and the time of
@@ -166,6 +171,9 @@ struct Attend {
     add: Pipeline,
 }
 
+/// `Pass::ends`.
+type Ends<'a> = dyn Fn(&mut Command, &'static str) -> io::Result<()> + 'a;
+
 struct Attention {
     store: Pipeline,
     open: Pipeline,
@@ -251,7 +259,7 @@ impl Attention {
 
     /// Stores the keys and values of the rows. With `attends` each row then reads
     /// what it sees.
-    fn encode(&self, command: &mut Command, chunk: &AttentionRows<'_>, attends: bool) -> io::Result<()> {
+    fn encode(&self, command: &mut Command, chunk: &AttentionRows<'_>, attends: bool, ends: &Ends<'_>) -> io::Result<()> {
         let AttentionRows { cache, choice, extents, addresses, rotations, scratch, block, position, rows, norms, index_query_norm } = *chunk;
         assert!(block < ATTENTION_BLOCKS);
         let Scratch { queries, keys, values, index_keys, index_queries, rotated, rounded, scores, entry_weights, attended, .. } = scratch;
@@ -269,6 +277,7 @@ impl Attention {
         }
         round(&self.round, command, rotated, rounded, rows * OUTPUT_WIDTH);
         command.barrier();
+        ends(command, "attention store")?;
 
         let mut first = 0;
         while first < rows {
@@ -282,8 +291,10 @@ impl Attention {
                 let index_queries = from(index_queries, INDEX_QUERY_WIDTH * FLOAT)?;
                 choice.score(command, cache, block, seen, &index_queries, [index_query_norm, &norms[2]])?;
                 command.barrier();
+                ends(command, "attention scores of blocks")?;
                 choice.select(command, seen);
                 command.barrier();
+                ends(command, "attention choice of blocks")?;
             }
             let pages = entries(start + count) / PAGE;
             let constants = [block, start, count, pages].map(|value| value as u32);
@@ -300,6 +311,7 @@ impl Attention {
             command.barrier();
             command.dispatch(add, &[addresses, entry_weights, &gated, &output, lists][..listed(4)], &constants, count * 2);
             command.barrier();
+            ends(command, "attention")?;
             first += count;
         }
         Ok(())
@@ -699,10 +711,13 @@ impl Engine {
             true => unsafe { self.borrow(self.needed(options, rows, count, tokens.len(), end)) },
             false => Ok(()),
         };
+        let mut begun = Duration::ZERO;
         let read = borrowed.and_then(|()| {
             session.broken = true;
+            begun = start.elapsed();
             self.read_groups(session, tokens, options, &spans, rows, count, see)
         });
+        let ended = start.elapsed();
         // The caller has the window until the next pass, whose `make_room` takes
         // these slots back. A store without a plan does not wait for that.
         let lent = match (&read, &self.room) {
@@ -720,6 +735,7 @@ impl Engine {
         session.tokens = end as u32;
         session.broken = false;
         (read.tokens, read.chunks, read.total) = (tokens.len(), spans.len(), start.elapsed());
+        (read.before, read.after) = (begun, read.total - ended);
         Ok(read)
     }
 
@@ -788,7 +804,7 @@ impl Engine {
         let groups: Vec<_> = spans.chunks(count).collect();
         let pass = Pass {
             own, kernels: &reader.kernels, store: RefCell::new(store), device, settings, session,
-            claimed: RefCell::default(), converted: RefCell::default(), waited: RefCell::default(),
+            claimed: RefCell::default(), converted: RefCell::default(), waited: RefCell::default(), split: RefCell::default(),
             options, work: &work, addresses: device.buffer_of(&addresses)?.whole(), extents, end,
             kept: kept.as_ref().map(|view| (view, window)), tail: tail.as_ref().map(|view| (view, prime)),
         };
@@ -832,6 +848,7 @@ impl Engine {
         (read.reads, read.reading) = (loaded.count, loaded.time);
         times.extend(prepared.times);
         times.extend(loaded.times);
+        read.stages = stages(&mut times);
         (read.span, read.busy) = busy(times);
         read.window = kept;
 
@@ -892,6 +909,23 @@ fn busy(mut times: Vec<Times>) -> (Duration, Duration) {
     }
     let span = times.first().map_or(0.0, |first| end - first.start);
     (Duration::from_secs_f64(span.max(0.0)), Duration::from_secs_f64(covered))
+}
+
+/// The time that each stage adds to the part covered by commands, and its commands.
+fn stages(times: &mut [Times]) -> Vec<(&'static str, Duration, usize)> {
+    times.sort_by(|a, b| a.start.total_cmp(&b.start));
+    let mut found: Vec<(&'static str, Duration, usize)> = Vec::new();
+    let mut end = f64::NEG_INFINITY;
+    for one in times.iter().filter(|one| !one.stage.is_empty()) {
+        let place = found.iter().position(|(stage, ..)| *stage == one.stage).unwrap_or_else(|| {
+            found.push((one.stage, Duration::ZERO, 0));
+            found.len() - 1
+        });
+        found[place].1 += Duration::from_secs_f64((one.end - one.start.max(end)).max(0.0));
+        found[place].2 += 1;
+        end = end.max(one.end);
+    }
+    found
 }
 
 /// Waits for every command, also after one that failed, and returns the first error.
@@ -1022,6 +1056,8 @@ struct Pass<'a> {
     converted: RefCell<Vec<Placed>>,
     /// The commands that `group` has waited for.
     waited: RefCell<Vec<Times>>,
+    /// The commands that `ends` has committed.
+    split: RefCell<Vec<Running>>,
     device: &'a Device,
     settings: &'a super::Settings,
     session: &'a Session,
@@ -1051,8 +1087,21 @@ impl Pass<'_> {
         });
         drop(links);
         let mut times = self.waited.take();
+        commands.extend(self.split.take());
         let ended = finish(commands, &mut times);
         encoded.and(ended).map(|()| times)
+    }
+
+    /// Names what the command has done since the last call. With `Options::apart` it
+    /// commits that. The command that goes on reads what this one writes, so it also
+    /// ends later.
+    fn ends(&self, command: &mut Command, stage: &'static str) -> io::Result<()> {
+        command.name(stage);
+        if self.options.apart {
+            let done = std::mem::replace(command, self.device.command()?);
+            self.split.borrow_mut().push(done.commit());
+        }
+        Ok(())
     }
 
     #[allow(clippy::too_many_arguments)] // Both ends of the channels, and what the caller collects.
@@ -1281,16 +1330,19 @@ impl Pass<'_> {
             for (kind, _) in kinds.into_iter().filter(|(_, runs)| *runs) {
                 let views = [&chunks, &staged, &chunk.input, &chunk.routes, &chunk.work, hidden, &pairs];
                 command.dispatch_indirect(&kernels.passes[kind].inputs, &views, &words, &groups(kind, 0)?);
+                self.ends(&mut command, ["experts in, store", "experts in, room"][kind])?;
             }
             command.barrier();
             for (kind, _) in kinds.into_iter().filter(|(_, runs)| *runs) {
                 let views = [&chunks, &staged, hidden, &chunk.routes, &chunk.work, &outputs];
                 command.dispatch_indirect(&kernels.passes[kind].outputs, &views, &words, &groups(kind, 1)?);
+                self.ends(&mut command, ["experts out, store", "experts out, room"][kind])?;
             }
             if sums {
                 command.barrier();
                 self.sum(&mut command, chunk, &words, &outputs, rows);
             }
+            command.name("experts sum");
         }
         // They can run beside the passes, which only read the room and no slot that these write.
         for (place, key) in room.iter().flat_map(|(_, keys)| *keys).enumerate() {
@@ -1313,11 +1365,13 @@ impl Pass<'_> {
         if block == 0 {
             self.own.embedding.encode(command, &self.own.embedding_matrix, &host.tokens, &chunk.streams, rows);
             command.barrier();
+            self.ends(command, "embedding")?;
         }
         if block == NGRAM_BLOCK {
             self.norm(command, None, chunk, Some((&chunk.output, &chunk.weights)), rows);
             waiting = false;
             self.ngram(command, chunk, host, rows)?;
+            self.ends(command, "n-gram")?;
         }
 
         let added = waiting.then_some((&chunk.output, &chunk.weights));
@@ -1325,13 +1379,17 @@ impl Pass<'_> {
         if let Some(capture) = self.settings.captures.iter().position(|&before| before + 1 == block) {
             self.capture(command, capture, span);
         }
+        self.ends(command, "mixes")?;
         match &own.mixer {
             Mix::Recurrent { index, projection, gates, weights, output } => {
                 self.product(command, projection.into(), &scratch.mixed, &scratch.projected, rows);
                 self.product(command, gates.into(), &scratch.mixed, &scratch.state_gates, rows);
                 command.barrier();
+                self.ends(command, "recurrent products")?;
                 self.recurrent(command, *index, weights, span);
+                self.ends(command, "recurrent step")?;
                 self.product(command, output.into(), &scratch.state_output, &scratch.added, rows);
+                self.ends(command, "recurrent products")?;
             }
             Mix::Attention { index, queries, keys, values, index_keys, index_queries, norms, index_query_norm, output } => {
                 for (matrix, output) in [
@@ -1343,15 +1401,18 @@ impl Pass<'_> {
                     self.product(command, index_queries.into(), &scratch.mixed, &scratch.index_queries, rows);
                 }
                 command.barrier();
+                self.ends(command, "attention products")?;
                 let chunk = AttentionRows {
                     cache: &self.session.cache, choice: &self.own.choice, extents: &self.extents, addresses: &self.addresses, rotations: &host.rotations,
                     scratch, block: *index, position: span.position, rows, norms, index_query_norm,
                 };
-                self.kernels.attention.encode(command, &chunk, routes)?;
+                self.kernels.attention.encode(command, &chunk, routes, &|command, stage| self.ends(command, stage))?;
                 if !routes {
+                    command.name("attention store");
                     return Ok(());
                 }
                 self.product(command, output.into(), &scratch.attended, &scratch.added, rows);
+                self.ends(command, "attention products")?;
             }
         }
         if !routes {
@@ -1359,6 +1420,8 @@ impl Pass<'_> {
         }
         command.barrier();
         self.mix(command, &own.expert_mix, chunk, Some((&scratch.added, &scratch.weights)), &chunk.weights, &chunk.input, rows)?;
+        self.ends(command, "mixes")?;
+        command.name("router and shared expert");
         self.route(command, &own.experts, chunk, rows);
         self.keep_tail(command, block, chunk, span)
     }
@@ -1770,7 +1833,7 @@ mod tests {
             cache: &cache, choice: &choice, extents: &extents, addresses: &addresses, rotations, scratch, block: BLOCK, position: FIRST, rows: ROWS,
             norms: &norms, index_query_norm: &norm,
         };
-        kernels.encode(&mut command, &chunk, true).unwrap();
+        kernels.encode(&mut command, &chunk, true, &|_, _| Ok(())).unwrap();
         command.commit().wait().unwrap();
         // SAFETY: every command has ended.
         let (found, [expected_cache, found_cache]) = unsafe {
