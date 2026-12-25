@@ -31,7 +31,7 @@ pub struct Tuning {
 
 impl Default for Tuning {
     fn default() -> Self {
-        Self { cache_bits: CACHE_BITS, step_columns: 64, pieces: 2, head_pieces: 4, remainder: true }
+        Self { cache_bits: CACHE_BITS, step_columns: 32, pieces: 4, head_pieces: 4, remainder: true }
     }
 }
 

@@ -7,6 +7,7 @@
 - [The Qwen4 scalar reference against Splash](qwen4-reference/README.md) gives the agreement of LWIE's exact calculation with Splash, and what rounding alone changes.
 - [The first plain step of Qwen4 in LWIE](qwen4-plain-step/README.md) gives its agreement with Splash, the time of a step by parts and what the waits between dispatches cost.
 - [Passes of 1 to 16 rows of Qwen4 in LWIE](qwen4-verify-pass/README.md) gives the cost of a checked row, the agreement of rows of 8 with Splash, and the forms of a pass.
+- [What missing experts cost a Qwen4 reply in LWIE](qwen4-miss-cost/README.md) gives the first 256 tokens of a new process with and without a store filled by earlier replies, and the reads.
 - [SDK and service overhead](sdk-2026-12-20.md) compares the standalone Metal path, embedded SDK and HTTP delivery.
 - [Splash's predictions on Qwen4](qwen4-splash-baseline/reference.md) are the reference for LWIE's fidelity, with the noise of Splash against itself and the pass mark.
 - [OmniCoder MTP weight identity](omnicoder-mtp-identity.json) records the tensor and tokenizer checks behind the [MTP protocol](../omnicoder-mtp.md).

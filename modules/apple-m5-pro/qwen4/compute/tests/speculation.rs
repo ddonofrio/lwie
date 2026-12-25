@@ -146,14 +146,14 @@ fn text_follows_the_target_under_the_loops_choice_of_rows() {
     for seed in 1..=4 {
         let models = Models::new(seed);
         for (most, floor, children, cut) in [(4, 0.0, 2, 1.0), (4, 0.3, 2, 1.0), (2, 0.0, 2, 0.7), (3, 0.2, 1, 1.0), (1, 0.0, 2, 1.0)] {
-            for by_place in [true, false] {
-                let shape = Shape { children, cut, by_place, ..small() };
+            for (by_place, less) in [(true, 0.0), (false, 0.0), (true, 0.15)] {
+                let shape = Shape { children, cut, by_place, beside: [less; ROWS], ..small() };
                 let found = decode(&models, shape, 3, |tree| tree.cut(most, &[floor; ROWS]), |_, kept| {
                     without_row += usize::from(kept.guesses == kept.rows.len());
                     kept_rows[kept.rows.len()] += 1;
                 });
                 let error = largest_difference(&found, &models.texts(3));
-                assert!(error < 1e-12, "seed {seed}, up to {most} rows from {floor}, by place {by_place}: {error}");
+                assert!(error < 1e-12, "seed {seed}, up to {most} rows from {floor}, by place {by_place}, siblings {less} lower: {error}");
             }
         }
     }
@@ -350,11 +350,44 @@ fn the_cost_line_follows_the_cycles() {
         }
     }
     assert!((0.86 * pace.factor() - 1.5).abs() < 0.05, "{}", pace.factor());
-    assert!((pace.rate() - 3.0 / 20.75).abs() < 0.01, "{}", pace.rate());
+    assert!((pace.rate() - 0.9 * 3.0 / 20.75).abs() < 0.01, "{}", pace.rate());
     near(fixed.floors()[15], 0.86 * 0.11);
     // A cycle that the machine holds up counts as twice the line at most.
     pace.observe(&cycle(2), 8, 3, 5000.0);
-    assert!(pace.rate() > 0.12, "{}", pace.rate());
+    assert!(pace.rate() > 0.9 * 0.12, "{}", pace.rate());
+}
+
+/// A second child brings fewer new experts, so it pays from a lower chance and comes
+/// before a deeper row that is a little more likely.
+#[test]
+fn a_row_beside_a_sibling_costs_less() {
+    let costs = Costs { alone: [0.5; ROWS], beside: [-0.5; ROWS], ..Costs::line(1.0, 0.1) };
+    let pace = Pace::new(costs, true);
+    assert!(pace.floors()[1..].iter().all(|floor| (floor - 0.15).abs() < 1e-9) && pace.less().iter().all(|less| (less - 0.1).abs() < 1e-9));
+    let (ids, scores) = favoring(|_| 0);
+    let grow = |beside| {
+        let shape = Shape { beside, ..Shape::new(0.0) };
+        Tree::grow(7, &Lattice { ids: &ids, scores: &scores }, &shape, &Chances::new(0.0), 100, &[], &mut Seeded::new(1))
+    };
+    let siblings = |tree: &Tree| tree.nodes[..8].iter().filter(|node| node.beside).count();
+    let (flat, mut priced) = (grow([0.0; ROWS]), grow([0.3; ROWS]));
+    assert!(siblings(&priced) > siblings(&flat));
+    for (index, node) in priced.nodes.iter().enumerate() {
+        assert_eq!(node.beside, priced.nodes[..index].iter().any(|other| node.parent.is_some() && other.parent == node.parent));
+    }
+    // The time of a pass follows its shape.
+    priced.rows = 8;
+    let beside = siblings(&priced) as f64;
+    assert!((costs.of(&priced) - 7.0 - 0.5 * (7.0 - beside) + 0.5 * beside).abs() < 1e-9);
+    // The lower floor also decides where the pass ends.
+    let row = priced.nodes.iter().position(|node| node.beside).unwrap();
+    priced.nodes[..row].iter_mut().for_each(|node| node.chance = 1.0);
+    priced.nodes[row].chance = 0.5;
+    priced.nodes[row + 1..].iter_mut().for_each(|node| node.chance = 0.0);
+    priced.cut(16, &[0.7; ROWS]);
+    assert_eq!(priced.rows, row + 1);
+    priced.cut(16, &[0.9; ROWS]);
+    assert_eq!(priced.rows, row);
 }
 
 /// A dear row stops the tree, whatever the ones after it cost.
@@ -375,7 +408,7 @@ fn each_row_pays_for_what_it_adds() {
     let mut pace = Pace::new(Costs::MEASURED, false);
     for index in 0..200 {
         let rows = [2, 5, 3, 8][index % 4];
-        pace.observe(&cycle(rows), 8, 3, 5.0 + 2.0 * Costs::MEASURED.pass[rows - 1]);
+        pace.observe(&cycle(rows), 8, 3, 5.0 + 2.0 * Costs::MEASURED.of(&cycle(rows)));
     }
     assert!((pace.factor() - 2.0).abs() < 0.05, "{}", pace.factor());
 }
@@ -601,4 +634,23 @@ fn a_record_fills_each_cycle_with_the_parts_of_the_host() {
         host: vec![(Doing::Commit, (1.0, 1.5)), (Doing::Test, (1.5, 2.0))], ..Cycle::default()
     };
     assert_eq!(record.cycles(), [expected]);
+}
+
+#[test]
+fn the_draft_gets_flatter_odds_only_when_sampling() {
+    let mut scores = vec![f32::NEG_INFINITY; Lattice::SCORES];
+    scores[..2].copy_from_slice(&[1.0, 0.0]);
+    let ids = std::array::from_fn(|level| std::array::from_fn(|place| (100 * level + place) as u32));
+    let share = |temperature: f64, flat: f64| {
+        let shape = Shape { children: 1, levels: 1, rows: 1, flat, ..Shape::new(temperature) };
+        let node = &Tree::grow(7, &Lattice { ids: &ids, scores: &scores }, &shape, &Chances::new(temperature), 9, &[], &mut Seeded::new(1)).nodes[0];
+        node.odds[0] / node.odds[1]
+    };
+    let near = |found: f64, power: f64| assert!((found.ln() - power).abs() < 1e-6, "{found} is not e^{power}");
+    near(share(1.0, 1.0), 1.0);
+    near(share(1.0, 0.75), 0.75);
+    // Half the temperature takes half of it, and a higher one no more.
+    near(share(0.5, 0.75), 2.0 * 0.875);
+    near(share(2.0, 0.75), 0.5 * 0.75);
+    assert!(share(0.0, 0.75).is_infinite() || share(0.0, 0.75) == share(0.0, 1.0));
 }

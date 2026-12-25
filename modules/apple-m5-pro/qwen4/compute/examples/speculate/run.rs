@@ -32,7 +32,9 @@ struct Arm {
     rows: usize,
     repeatable: bool,
     /// Judges sampled guesses by the chances that fit temperature 0.
-    flat: bool,
+    unplaced: bool,
+    /// Draws from the draft's own odds.
+    sharp: bool,
     /// Checks every row that a tree has.
     wide: bool,
     profiled: bool,
@@ -40,13 +42,13 @@ struct Arm {
 
 impl Arm {
     fn read(name: &str) -> Outcome<Self> {
-        let plain = name.trim_end_matches(['r', 'z', 'w', 'p']);
+        let plain = name.trim_end_matches(['r', 'z', 's', 'w', 'p']);
         let has = |mark| name[plain.len()..].contains(mark);
         let (cut, children) = plain.split_once('x').ok_or_else(|| format!("{name} is no arm such as 0.95x4"))?;
         let (children, rows) = children.split_once('x').map_or((children, None), |(children, rows)| (children, Some(rows)));
         let arm = Self {
             name: name.into(), cut: cut.parse()?, children: children.parse()?, rows: rows.map_or(Ok(ROWS), str::parse)?,
-            repeatable: has('r'), flat: has('z'), wide: has('w'), profiled: has('p'),
+            repeatable: has('r'), unplaced: has('z'), sharp: has('s'), wide: has('w'), profiled: has('p'),
         };
         if !(arm.cut > 0.0 && arm.cut <= 1.0) || arm.children == 0 || !(1..=ROWS).contains(&arm.rows) {
             return Err(format!("{name} needs a cut above 0 and up to 1, a child, and 1 to {ROWS} rows").into());
@@ -257,7 +259,9 @@ pub fn main() -> Outcome<()> {
                 };
                 let experts = format!("{before:?} to {:?}", engine.counters());
                 if named("--learn") {
+                    let start = Instant::now();
                     engine.end_reply()?;
+                    eprintln!("Added the reply to the uses in {:.3} ms", start.elapsed().as_secs_f64() * 1e3);
                 }
                 let checked = if check { Some(compare(&mut engine, &done.text, prompt.len())?) } else { None };
                 let own = json!({ "prompt": index, "visit": visit, "seed": seed, "arm": arm.name, "registers": registers, "experts": experts, "footprint": footprint()? });
@@ -330,7 +334,10 @@ fn reply(
     let prompted = start.elapsed().as_secs_f64();
 
     let start = Instant::now();
-    let shape = Shape { cut: arm.cut, children: arm.children, rows: arm.rows, by_place: !arm.flat, ..Shape::new(setting.sampler.temperature) };
+    let mut shape = Shape { cut: arm.cut, children: arm.children, rows: arm.rows, by_place: !arm.unplaced, ..Shape::new(setting.sampler.temperature) };
+    if arm.sharp {
+        shape.flat = 1.0;
+    }
     // Rows that cost nothing are all worth their time.
     let costs = if arm.wide { Costs::line(0.0, setting.costs.rate) } else { setting.costs };
     let asked = Reply {
@@ -353,7 +360,8 @@ fn reply(
 ///
 /// A tree sums in another order than plain steps, so its last bits differ and a token
 /// that is nearly tied can change. `control` shows how much that alone does: plain
-/// steps that write the recurrent state after every token sum in a third order.
+/// steps that write the recurrent state after every token sum in a third order. Its
+/// scores are also those of the first plain steps.
 fn compare(engine: &mut Engine, text: &[u32], prompt: usize) -> Outcome<Value> {
     let form = engine.form;
     let mut session = engine.session()?;
@@ -378,7 +386,11 @@ fn compare(engine: &mut Engine, text: &[u32], prompt: usize) -> Outcome<Value> {
             continue;
         }
         if best.id != plain[0].id {
-            control.push(position);
+            // The plain steps keep the best scores only.
+            let score = plain.iter().find(|one| one.id == best.id).map(|one| one.score);
+            control.push(json!({
+                "position": position, "plain": plain[0].id, "plain_score": plain[0].score, "control": best.id, "control_score": score,
+            }));
         }
         let scores = engine.scores();
         shift = plain.iter().map(|one| (scores[one.id as usize] - one.score).abs()).fold(shift, f32::max);
