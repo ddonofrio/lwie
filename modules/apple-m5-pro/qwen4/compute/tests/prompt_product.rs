@@ -19,18 +19,20 @@ const ALIKE: [Staged; 9] = [
     Staged { height: 16, simds: 1, ..BASE },
     Staged { height: 32, walk: 0, ..BASE },
     Staged { height: 64, simds: 4, walk: 1, ..BASE },
-    Staged { height: 32, share: true, ..BASE },
-    Staged { share: true, walk: 1, ..BASE },
-    Staged { height: 64, share: true, walk: 0, ..BASE },
-    Staged { height: 16, simds: 4, share: true, ..BASE },
-    Staged { height: 32, simds: 4, share: true, walk: 3, ..BASE },
+    Staged { batch: 32, ..BASE },
+    Staged { gather: true, ..BASE },
+    Staged { batch: 32, gather: true, ..BASE },
+    Staged { height: 32, simds: 1, batch: 32, walk: 3, ..BASE },
+    Staged { height: 64, simds: 4, batch: 32, gather: true, ..BASE },
 ];
 /// Forms that can round in another way.
-const OTHER: [Staged; 4] = [
+const OTHER: [Staged; 6] = [
     Staged { step: 64, ..BASE },
-    Staged { height: 32, share: true, step: 64, ..BASE },
+    Staged { step: 64, gather: true, ..BASE },
     Staged { decode: Decode::Mantissa, ..BASE },
     Staged { decode: Decode::Subnormal, ..BASE },
+    Staged { batch: 32, decode: Decode::Subnormal, ..BASE },
+    Staged { batch: 32, decode: Decode::Mantissa, ..BASE },
 ];
 
 struct Case {
@@ -80,20 +82,25 @@ fn cases() -> Vec<Case> {
     ]
 }
 
-fn run(device: &Device, form: Form, case: &Case, rows: usize) -> Vec<f32> {
+fn run(device: &Device, form: Form, case: &Case, rows: usize, stored: Stored) -> Vec<f32> {
     let Case { shape, arranged, .. } = *case;
     let mut input = case.input[..rows * shape.inputs].to_vec();
     // The values past the last row must not matter.
     input.resize(rows.next_multiple_of(ROOM_ROWS) * shape.inputs, 0x7fc0);
-    let products = Products::new(device, form, [(shape, arranged, Stored::Float)]).unwrap();
+    let products = Products::new(device, form, [(shape, arranged, stored)]).unwrap();
     let matrix = device.buffer_of(&case.bytes).unwrap().whole();
     let input = device.buffer_of(&input).unwrap().whole();
     let output = device.buffer((rows + 1) * shape.outputs * 4).unwrap().whole();
     let mut command = device.command().unwrap();
-    products.encode(&mut command, Operand { shape, view: &matrix, arranged }, &input, &output, Stored::Float, rows);
+    products.encode(&mut command, Operand { shape, view: &matrix, arranged }, &input, &output, stored, rows);
     command.commit().wait().unwrap();
     // SAFETY: the only command that uses the output has ended.
-    let mut found: Vec<f32> = unsafe { output.read(0, (rows + 1) * shape.outputs) };
+    let mut found: Vec<f32> = unsafe {
+        match stored {
+            Stored::Bfloat => output.read::<u16>(0, (rows + 1) * shape.outputs).into_iter().map(|bits| f32::from_bits(u32::from(bits) << 16)).collect(),
+            _ => output.read(0, (rows + 1) * shape.outputs),
+        }
+    };
     assert!(found.split_off(rows * shape.outputs).iter().all(|value| *value == 0.0), "{} wrote past the rows", form.name());
     found
 }
@@ -110,7 +117,7 @@ fn every_form_equals_the_scalar_products() {
         for rows in ROWS {
             let expected = &case.expected[..rows * case.shape.outputs];
             let mut check = |form: Form| {
-                let found = run(&device, form, &case, rows);
+                let found = run(&device, form, &case, rows, Stored::Float);
                 let name = format!("{:?} {} to {}, {rows} rows, {}", case.shape.format, case.shape.inputs, case.shape.outputs, form.name());
                 report.compare_rounded(&name, 5e-3, expected, &found);
                 found.into_iter().map(f32::to_bits).collect::<Vec<_>>()
@@ -122,6 +129,11 @@ fn every_form_equals_the_scalar_products() {
             }
             for own in OTHER {
                 check(Form::Staged(own));
+            }
+            for gather in [false, true] {
+                let found = run(&device, Form::Staged(Staged { gather, ..BASE }), &case, rows, Stored::Bfloat);
+                let rounded = first.iter().map(|bits| to_bf16(f32::from_bits(*bits)));
+                assert!(found.iter().map(|value| (value.to_bits() >> 16) as u16).eq(rounded), "{:?} {rows} {gather}", case.shape);
             }
         }
     }
@@ -141,7 +153,7 @@ fn every_source_compiles() {
             (Format::BF16, true), (Format::BF16, false), (Format::Q8_0, true), (Format::Q8_0, false), (Format::Q5_K, true),
             (Format::Q6_K, true),
         ] {
-            for result in [Stored::Float, Stored::Half] {
+            for result in [Stored::Float, Stored::Half, Stored::Bfloat] {
                 let (source, macros) = form.source(format, arranged, 2, result as i64);
                 device.library(&source, &macros).unwrap();
             }
@@ -153,7 +165,7 @@ fn every_source_compiles() {
 fn a_form_without_a_kernel_is_refused() {
     let device = Device::open().unwrap();
     let shape = Shape { format: Format::Q8_0, inputs: 256, outputs: 64 };
-    for form in [Form::Sets(3), Form::Staged(Staged { height: 24, ..BASE }), Form::Staged(Staged { decode: Decode::Late, ..BASE })] {
+    for form in [Form::Sets(3), Form::Staged(Staged { height: 24, ..BASE }), Form::Staged(Staged { batch: 32, step: 64, ..BASE }), Form::Staged(Staged { decode: Decode::Late, ..BASE })] {
         assert!(form.problem().is_some());
         assert!(Products::new(&device, form, [(shape, true, Stored::Float)]).is_err());
     }

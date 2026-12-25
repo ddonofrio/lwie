@@ -48,16 +48,15 @@ fn arms() -> Vec<(String, Options)> {
         (STEPS, best),
     ];
     let staged = Staged::new(48);
+    let quick = Staged { decode: Decode::Subnormal, ..staged };
     // Each has the name that `Form::name` gives it.
     let forms = [
         staged,
-        Staged { height: 32, ..staged },
-        Staged { height: 64, ..staged },
-        Staged { height: 32, share: true, ..staged },
-        Staged { height: 64, share: true, ..staged },
-        Staged { walk: 1, ..staged },
-        Staged { walk: 0, ..staged },
-        Staged { decode: Decode::Subnormal, ..staged },
+        quick,
+        Staged { step: 64, ..quick },
+        Staged { step: 64, gather: true, ..quick },
+        Staged { batch: 32, ..quick },
+        Staged { batch: 32, gather: true, ..quick },
     ].map(Form::Staged);
     named.map(|(name, options)| (name.to_owned(), options)).into_iter()
         .chain(forms.into_iter().flat_map(|products| {

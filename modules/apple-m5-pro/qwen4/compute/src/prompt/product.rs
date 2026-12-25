@@ -24,10 +24,12 @@ pub struct Staged {
     pub height: usize,
     /// SIMD groups of a threadgroup: 1, 2 or 4.
     pub simds: usize,
-    /// Whether they share the weights and have rows of their own, or the other way round.
-    pub share: bool,
-    /// Inputs of a product, 32 or 64.
+    /// Inputs that a decode takes, 64 or 32.
+    pub batch: usize,
+    /// Inputs of a product, 32 or 64, and no more than `batch`.
     pub step: usize,
+    /// Whether the outputs of a SIMD group meet in threadgroup memory before it stores them.
+    pub gather: bool,
     /// Threadgroups of rows side by side for the same outputs. 0 is all of them.
     pub walk: usize,
     /// `Centred`, `Mantissa` or `Subnormal`. The last two count only for arranged codes.
@@ -39,7 +41,7 @@ pub struct Staged {
 
 impl Staged {
     pub const fn new(height: usize) -> Self {
-        Self { height, simds: 2, share: false, step: 32, walk: 2, decode: Decode::Centred, peak: 0 }
+        Self { height, simds: 2, batch: 64, step: 32, gather: false, walk: 2, decode: Decode::Centred, peak: 0 }
     }
 }
 
@@ -56,10 +58,11 @@ impl Form {
             Self::Sets(1 | 2 | 4 | 8) => None,
             Self::Sets(_) => Some("A prompt product shares a decode among 1, 2, 4 or 8 sets of rows"),
             Self::Staged(own) => {
-                let whole = matches!(own.height, 16 | 32 | 48 | 64) && matches!(own.simds, 1 | 2 | 4) && matches!(own.step, 32 | 64);
+                let whole = matches!(own.height, 16 | 32 | 48 | 64) && matches!(own.simds, 1 | 2 | 4)
+                    && matches!((own.batch, own.step), (64, 32 | 64) | (32, 32));
                 let decodes = matches!(own.decode, Decode::Centred | Decode::Mantissa | Decode::Subnormal);
                 (!whole || !decodes || own.peak > 2)
-                    .then_some("A staged product has 16 to 64 rows, 1, 2 or 4 SIMD groups, and steps of 32 or 64 inputs")
+                    .then_some("A staged product has 16 to 64 rows, 1, 2 or 4 SIMD groups, and steps of 32 or 64 inputs, no more than it decodes")
             }
         }
     }
@@ -77,7 +80,7 @@ impl Form {
         let simds = self.simds(shape);
         let tile = match self {
             Self::Sets(sets) => sets * 16,
-            Self::Staged(own) => own.height * if own.share { own.simds } else { 1 },
+            Self::Staged(own) => own.height,
         };
         rows.div_ceil(tile) * shape.outputs.div_ceil(simds * 32)
     }
@@ -98,8 +101,8 @@ impl Form {
                 let choice = Choice { decode: if codes { own.decode } else { Decode::Centred }, ..choice };
                 let mut macros = choice.macros(format, MOST_ROWS, false).to_vec();
                 macros.extend([
-                    ("HEIGHT", own.height as i64), ("SHARE", own.share.into()), ("STEP_INPUTS", own.step as i64),
-                    ("WALK", own.walk as i64), ("PEAK", own.peak as i64), ("RESULT", result),
+                    ("HEIGHT", own.height as i64), ("BATCH", own.batch as i64), ("STEP_INPUTS", own.step as i64),
+                    ("WALK", own.walk as i64), ("GATHER", own.gather.into()), ("PEAK", own.peak as i64), ("RESULT", result),
                 ]);
                 (format!("{}\n{}", dense_product::SOURCE, super::STAGED_SOURCE), macros)
             }
@@ -112,8 +115,9 @@ impl Form {
             Self::Sets(sets) => format!("sets-{sets}"),
             Self::Staged(own) => {
                 let mut name = format!("staged-{}-{}", own.height, own.simds);
-                name += if own.share { "-shared" } else { "" };
+                name += if own.batch == 32 { "-batch-32" } else { "" };
                 name += if own.step == 64 { "-step-64" } else { "" };
+                name += if own.gather { "-gather" } else { "" };
                 name += &match own.walk {
                     2 => String::new(),
                     0 => "-rows-first".into(),
@@ -146,13 +150,14 @@ mod device {
     pub enum Stored {
         Float = 0,
         Half = 1,
+        Bfloat = 2,
     }
 
     impl Stored {
         const fn bytes(self) -> usize {
             match self {
                 Self::Float => 4,
-                Self::Half => 2,
+                Self::Half | Self::Bfloat => 2,
             }
         }
     }
