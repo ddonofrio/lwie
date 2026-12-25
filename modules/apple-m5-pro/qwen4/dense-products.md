@@ -140,7 +140,7 @@ A caller that always uses `encode_add` and passes `None` stays right with every 
 
 **The bits of a mixed row depend on the rows of its pass.** The forms of the norm multiply in another order, and from four rows on the matrix units round the rows. On the Mac mini the last row of the chain differs between `Each`, `Once` and `Before` at one row already, by 6 to 7 parts in 10 million of its size. So the same token in passes of one and of two rows can differ in its last bits.
 
-`Norm::of` holds the choice: `Each` at one row and `Once` from two on. `Before` is faster in the chain below at one row and at 8 and 16, but behind the expert step it was level. It becomes the choice where the whole pass confirms the gain. The dense part of the 40 blocks took these milliseconds, medians of 12 rounds in each of two runs ([journal](../../../.agents/investigations/qwen4-32.md)):
+`Norm::of` holds the choice: `Each` at one row and `Once` from two on. `Before` is faster in the chain below at one row and at 16, but behind the expert step it was level. It becomes the choice where the whole pass confirms the gain. The dense part of the 40 blocks took these milliseconds, medians of 12 rounds in each of two runs ([journal](../../../.agents/investigations/qwen4-32.md)):
 
 | Norm | 1 row | 2 rows | 4 rows | 8 rows | 16 rows |
 | --- | ---: | ---: | ---: | ---: | ---: |
@@ -148,6 +148,8 @@ A caller that always uses `encode_add` and passes `None` stays right with every 
 | `Once`: a few groups of the first half, applied in the second | 7.25, 7.30 | **8.18, 8.21** | **9.55, 9.57** | 9.91, 9.91 | 10.92, 10.97 |
 | `Given`: a dispatch before leaves the scales | 7.27, 7.32 | 8.32, 8.34 | 9.56, 9.58 | 9.91, 9.85 | 10.71, 10.64 |
 | `Before`: it leaves normed streams, as in Splash | **7.17, 7.19** | 8.26, 8.26 | 9.69, 9.58 | **9.86, 9.83** | **10.72, 10.68** |
+
+From two to 8 rows the first half of `Once` then spreads the four streams of its outputs over two or four groups (`Half::splits`), because its 260 outputs alone make only 9 groups in the matrix units, for 16 cores. The second half sums the streams anyway. That takes 0.04 ms off the 80 mixes at two rows, 0.2 at 3 to 6 and 0.1 at 8, and the table does not contain it yet.
 
 A mix in one dispatch, whose groups wait by polling, lost to these at every number of rows.
 

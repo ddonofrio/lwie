@@ -36,8 +36,6 @@ pub enum Kind {
     Given,
     /// The choices of the module, with normed streams from a dispatch before, which adds too.
     Before,
-    /// As `Once`, with a group for each stream of the outputs of the first half.
-    Split,
     /// Kernels that expect normed streams. This check has to fail.
     Unnormed,
 }
@@ -83,7 +81,6 @@ pub fn check(setup: &Setup<'_>, kind: Kind) -> io::Result<Box<dyn Check>> {
         Kind::Once => StreamMixes::with(device, |half, norm, rows| half.choice(norm, rows), |_| Norm::Once)?,
         Kind::Given => StreamMixes::with(device, |half, norm, rows| half.choice(norm, rows), |_| Norm::Given)?,
         Kind::Before => StreamMixes::with(device, |half, norm, rows| half.choice(norm, rows), |_| Norm::Before)?,
-        Kind::Split => StreamMixes::split(device, |half, norm, rows| half.choice(norm, rows), |_| Norm::Once, |_| 4)?,
         Kind::Unnormed => StreamMixes::with(device, |half, _, _| half.in_registers(), |_| Norm::Before)?,
     };
     let adding: Vec<_> = trunk.layers.iter()
@@ -179,7 +176,7 @@ impl Mixes {
             Kind::Registers | Kind::Unnormed => false,
             Kind::Matrix => true,
             Kind::Best => uses_units(Norm::of(rows), rows),
-            Kind::Once | Kind::Split => uses_units(Norm::Once, rows),
+            Kind::Once => uses_units(Norm::Once, rows),
             Kind::Given => uses_units(Norm::Given, rows),
             Kind::Before => uses_units(Norm::Before, rows),
         }
