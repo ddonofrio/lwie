@@ -44,18 +44,33 @@ Two counts moved this question to the start of a reply. Neither is a time.
 
 `next-block:misses=4` lies between the first two rows and the others. At 0.3 ms for each right guess, which is Splash's figure and not one of LWIE, it saves at most 65 ms and 40 ms of the first 256 tokens. That is 2% to 3% of their time.
 
+The runs of [issue #131](https://github.com/ddonofrio/lwie/issues/131) then measured the misses on the Mac, in fresh processes and after the first token of replies of 256 tokens:
+
+| Prompt | Experts read without a file of uses | With it |
+| --- | ---: | ---: |
+| code | 888 | 179 to 183 |
+| code-new | 1,089 | 169 to 236 |
+| prose | 552 | 77 to 99 |
+| prose-new | 715 to 754 | 209 to 227 |
+
+- **Without the file** a cycle misses 5 to 11 experts, so the rule would be on. A third of them at 0.3 ms each is at most 2% to 5% of the time of the reply.
+- **With the file**, the default for normal use, a cycle misses 0.8 to 2.5. The threshold keeps the rule off, and a rule without one can save at most about 1%.
+- The replies with the file were 0.13 to 0.25 s shorter for 464 to 890 fewer reads, which is 0.26 to 0.42 ms for each. Their texts differ, so this only agrees with the 0.3 ms and does not replace it.
+- What a store filled by the file misses after a reply of another kind is not measured. That is also normal use.
+
 ## Plan of the runs, fixed before the first
 
-One turn of about 35 minutes, after the runs of [issue #131](https://github.com/ddonofrio/lwie/issues/131), which decide what the store holds when a reply starts.
+One turn of about 35 minutes. The runs of issue #131 pass the condition set for it, 4 missing experts or more for each pass at a start without the file of uses. They also made the file the default, so the turn has both cases.
 
-1. **Whether to run.** The passes of the first 256 tokens in #131's fresh processes without a file of uses give the missing experts with the fill that LWIE then has. If they are fewer than 4 for each pass, the rule stays off, the turn is given up and this question is refuted for that store.
-2. **Tests on the device.** `expert_step` and `verify`. Nothing is timed before both pass.
-3. **The time at the start of a reply.** `speculate`, one process for each run, without a file of uses. Each process generates 256 tokens for one prompt and then 256 for a prompt of the other kind, under the same arm. The pairs are code with prose and code-new with prose-new, in both orders, so each of the four prompts is once the fresh start and once the start after another kind.
-   - The arms are `1x4r` without rooms, `1x4r+next-block:misses=4` with 8 rooms, and `1x4r+next-block:misses=4:most=2` with 16.
-   - The three arms of a round share a seed, and `r` keeps the rows of the passes from following the clock. Texts that differ inside a round stop the comparison.
-   - Rounds alternate the order of the arms, forward and backward. There are as many whole pairs of rounds as the turn allows, and at least four for each pair of prompts.
-4. **The figures.** The time of the 256 tokens after the first one, paired within a round, for the fresh start and for the start after another kind apart. Beside it: missing experts, guesses read, used and late, and bytes read ahead.
-5. **The decision.** An arm wins a case if the 95% interval of the paired difference lies below zero over the four prompts, and no prompt is slower with its own interval above zero. It then goes on by default. The threshold keeps it off elsewhere, and a last run of 1,024 tokens on each prompt against the control has to show no loss there. If no arm wins, the proposal is to close the issue.
+1. **Tests on the device.** `expert_step` and `verify`. Nothing is timed before both pass.
+2. **The time at the start of a reply.** `speculate`, one process for each run. Each process generates 256 tokens for one prompt and then 256 for a prompt of the other kind, under the same arm. The pairs are code with prose and code-new with prose-new, in both orders, so each of the four prompts is once the start of a process and once the start after another kind.
+   - With a copy of the file of uses from issue #131, which no run changes: `1x4r` without rooms, `1x4r+next-block` and `1x4r+next-block:misses=4` with 8 rooms.
+   - Without the file: `1x4r` without rooms, and `1x4r+next-block:misses=4` with 8 rooms.
+   - The arms of a round share a seed, and `r` keeps the rows of the passes from following the clock. Texts that differ inside a round stop the comparison.
+   - Rounds alternate the order of the arms, forward and backward. There are as many whole pairs of rounds as the turn allows, and at least two pairs.
+   - `next-block:misses=4:most=2` with 16 rooms joins only if time is left.
+3. **The figures.** The time of the 256 tokens after the first one, paired within a round, for the start of a process and for the start after another kind apart, with and without the file. Beside it: missing experts, guesses read, used and late, and bytes read ahead.
+4. **The decision.** An arm wins a case if the 95% interval of the paired difference lies below zero over the four prompts, and no prompt is slower with its own interval above zero. The rule that wins goes on by default where it wins. A last run of 1,024 tokens on each prompt against the control has to show no loss there. If no arm wins, the proposal is to close the issue.
 
 Guesses of the same block, `agreed`, `likely` and thresholds on the weight are not in this turn. No recording holds the scores that a count of `same-block` needs, so one process for each prompt also runs `1x4r` with `--guesses` after the timing, and `read_ahead` counts those rules later without the Mac.
 
@@ -64,7 +79,8 @@ Guesses of the same block, `agreed`, `likely` and thresholds on the weight are n
 - 2026-12-24 · Opened with the rules, the rooms, the priority of needed reads and the count, before any run on a Mac.
 - 2026-12-24 · The kernels ran as C++ on a CPU, with a host that answers while they wait. A small model gives the same bits with five rules as without read-ahead, and misses the same experts. This says nothing about speed, nor about the memory order of the chip.
 - 2026-12-24 · The first plan had a count of every rule on the Mac and then a comparison in steady replies. The profile of the cycle and the count on recorded routes replaced it, before any run: only the start of a reply misses enough.
+- 2026-12-25 · Issue #131 measured the misses at the start of a process. The plan got the file of uses as its main case, before any run.
 
 ## Next step
 
-Read the missing experts for each pass from the runs of issue #131. If there are 4 or more, merge the current base and run the plan on the Mac mini.
+Merge the current base with the file of uses ([PR #153](https://github.com/ddonofrio/lwie/pull/153)) and run the plan on the Mac mini.
