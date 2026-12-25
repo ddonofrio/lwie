@@ -22,7 +22,7 @@
 
 **How Splash does it** (`4250b866`). It pools the index keys and writes a mask of each row's blocks (`runtime/model/Qwen4ExpTarget.cpp:429-500`). Four rows share a list, each entry a block with a bit for each row (`runtime/metal/abi/PagedAttention.h:71-100`). A threadgroup scores 128 tokens at a time, weighs them against the largest score so far, and adds the values (`runtime/metal/kernels/common/sparse_chunk_tile.h`). LWIE takes the shared list and the running reference from it. LWIE's own parts are the near scores with a bound, and the choice in the same kernel.
 
-**Another cost of the values.** Values lie by dimension in pages of 32 tokens. A chosen block has four of those 32, so its values are an eighth of each cache line that they touch (arithmetic). Joined lists share those lines among rows. Values stored in fours would avoid the waste, but the dense attention of shorter histories reads whole pages. Issue #92 times that order.
+**Another cost of the values.** Values lie by dimension in pages of 32 tokens. A chosen block has four of those 32, so its values are an eighth of each cache line that they touch (arithmetic). Joined lists share those lines among rows. Values stored in fours avoid the waste. The dense attention reads whole pages, but only of the first 2,051 tokens, so a second copy of those serves it.
 
 ## Evidence
 
@@ -47,18 +47,64 @@
   | 4,000 | 126 | 9 | 2 | 6 | 50 | 24 | 100 |
   | 32,000 | 1,038 | 76 | 82 | 210 | 550 | 248 | 1,405 |
 
-- **Missing.** Each step of a chunk alone, `near_blocks` against the present form at 99,000 tokens and more, and values stored in fours
+- A chunk of 2,048 rows in the ten attention blocks, alone, at `ab137b27`, with made inputs. GPU time in ms, the median of two visits, which differ by 1.2 ms at most in the arms without joined lists. The arm in fours read the codes of other places, because the store still wrote pages
+
+  | Arm | 4,098 tokens | 32,000 | 129,000 |
+  | --- | ---: | ---: | ---: |
+  | Exact scores, a list for each row | 167.0 | 345.3 | 834.3 |
+  | Near scores | 155.9 | 262.0 | 436.8 |
+  | Near scores, values in fours | 156.2 | **187.4** | **318.9** |
+  | Near scores, joined lists of 1 row | 440.0 | 547.9 | 698.5 |
+  | Near scores, joined lists of 2 rows | 253.3 | 397.7 | 586.9 |
+  | Near scores, joined lists of 4 rows | 286.2 | 516.8 | 770.2 |
+  | The choice alone, exact | 15.9 | 117.9 | 533.3 |
+  | The choice alone, near | 6.7 | 33.7 | 139.9 |
+  | The near scores in it | 1.3 | 9.2 | 44.8 |
+
+- Whole prompts of `long.txt` with the values stored in fours and the shorter `lwie_choice_settle` (`1840c330`), against main (`72699d78`), in the order main, branch, branch, main. First token in ms:
+
+  | Tokens | Main | Branch |
+  | ---: | ---: | ---: |
+  | 4,000 | 1,901, 1,896 | 1,902, 1,937 |
+  | 32,000 | 15,819, 15,949 | 16,426, 16,038 |
+  | 99,000 | 52,030 | 51,205 |
+
+- The stages of the same two programs at 32,000 tokens, in ms, two visits each. The branch had 6 expert slots fewer, which the second copy of the first values takes. That left one chunk of 32 slots fewer while the prompt ran, and it read 6,744 experts and not 6,620
+
+  | Stage | Main | Branch |
+  | --- | ---: | ---: |
+  | Values | 1,412, 1,415 | 1,191, 1,201 |
+  | Choice of blocks | 208, 211 | 190, 192 |
+  | Scores of blocks | 83, 83 | 97, 98 |
+
+- The attention of a pass past 2,051 tokens in registers, alone, with made inputs. GPU time in ms for one row, in pages (`ab137b27`) and in fours (`1840c330`), in two sessions: 0.56 and 0.64 at 4,000 tokens, 0.79 and 0.71 at 32,000, 0.82 and 0.74 at 128,000
+- The near scores in a pass, with the shorter `lwie_choice_settle`. Difference in ms of the whole attention from the exact scores, both with one query head in a group:
+
+  | Tokens | 1 row | 2 | 3 | 4 | 6 | 8 | 12 | 16 |
+  | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+  | 4,000 | +0.14 | +0.15 | +0.15 | +0.11 | +0.07 | +0.03 | +0.11 | −0.09 |
+  | 32,000 | +0.32 | +0.26 | +0.19 | +0.13 | −0.15 | −0.55 | −0.72 | −0.79 |
+  | 128,000 | +0.64 | +0.26 | +0.12 | −0.47 | −0.78 | −1.30 | −2.14 | −3.04 |
+
+- **Missing.** Whole prompts and passes of the real text with the smaller plan and near scores, the values in fours with the reading order by dimensions, and `near_blocks` against the exact scores at 99,000 tokens and more
 
 ## Conclusion so far
 
 - `near_blocks` is in `Forms::BEST`: 3.4% less time to the first token at 32,000 tokens.
-- `pair_lists` and `four_lists` lose there by 10% and 18%, although a list of four rows has 910 blocks and not 2,048. The prediction of a gain below 1,500 blocks was wrong. Both stay as switches, off. [QWEN4-80](qwen4-80.md) found the kernel itself slow: joined lists of two rows win with another one.
+- `pair_lists` and `four_lists` lose there by 10% and 18%, although a list of four rows has 910 blocks and not 2,048. The prediction of a gain below 1,500 blocks was wrong. A joined list for one row takes 2.1 times as long as the kernels apart at 32,000 tokens, so the kernel itself is slow, and not only its lists. Both stay as switches, off. [QWEN4-80](qwen4-80.md) has a faster kernel, with which joined lists of two rows win.
+- Made inputs show too large a gain for values stored in fours: 28% of the attention of a chunk at 32,000 tokens. On the real text the stage of the values takes 15% less there, 0.22 of 16 s. A likely cause, not measured, is that real rows choose blocks that lie side by side, so pages waste less of each cache line.
+- Whole prompts did not gain at 32,000 tokens. The slots that the second copy takes can cost more than the order saves, because the store lends whole chunks of 32. So the values stay in pages until a new turn decides. The fours wait with a reading order by neighboring dimensions, which should help passes at 4,000 tokens and has no times yet.
+- The plan now counts for the choice of blocks only what a pass needs, 5.1 MB less, since a prompt borrows its own room from the store. That gives three expert slots more.
+- A pass takes near scores from 6 rows on past 24,000 tokens, and from 4 rows on past 96,000. Both limits lie between measured lengths, and the times are those of made inputs.
+- `lwie_choice_settle` was 95 of the 140 ms of the near choice at 129,000 tokens with made inputs. It now passes over words of blocks that cannot be among the 512, which takes 9% off the stage at 32,000 tokens of the real text.
 
 ## History
 
 - 2026-12-25 · Opened before the first run, with the kernels proved in the emulation.
 - 2026-12-25 · First times on the Mac mini. `near_blocks` becomes the default, and the joined lists lose.
+- 2026-12-25 · Each step alone. The values move to an order in fours.
+- 2026-12-25 · Whole prompts gain far less than the made inputs. They go back to pages for now. The plan is smaller, and passes choose their scores.
 
 ## Next step
 
-Time each step of a chunk alone with `prompt_attention_time` at 4,098 to 129,000 tokens. It also reads the values as if they lay in fours, which tells whether that order is worth a second copy or a change of the store.
+Time whole prompts of 4,000, 32,000 and 99,000 tokens against main, and passes of 8 rows of the real text past 32,000 tokens. Then time the values in fours under the kernel of [issue #177](https://github.com/ddonofrio/lwie/issues/177).
