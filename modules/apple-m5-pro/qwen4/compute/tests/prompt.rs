@@ -331,10 +331,18 @@ fn every_form_of_the_kernels_gives_the_same_rows() {
         let expected = reference.run_through(&text, KeyValues::Int8, &[], chosen, see).unwrap();
         println!("{forms:?}: a taken expert is at most {furthest:.4} of the best score below the eighth");
         assert!(furthest <= MARGIN, "{forms:?} takes experts that are not among the best");
-        // Its rounding alone, put into the reference, moves these rows by 2.2e-2. So this
-        // finds only rows in a wrong place, and `each_mixer_alone_agrees` holds its arithmetic.
-        let limit = if forms.has(Forms::STATE_ROUNDED) { 2.0 * LIMIT } else { LIMIT };
-        report.compare_rounded(format!("{forms:?}"), limit, &expected.hidden, found);
+        if !forms.has(Forms::STATE_ROUNDED) {
+            return report.compare_rounded(format!("{forms:?}"), LIMIT, &expected.hidden, found);
+        }
+        // One value that rounds the other way can carry a token far off. The roundings of this
+        // form alone, put into the reference with 16 seeds, move the token in the middle by
+        // up to 2.3e-2 and the worst one by up to 0.20. A row from a wrong place is off by one or
+        // more. `each_mixer_alone_agrees` holds the arithmetic.
+        let mut apart: Vec<_> = expected.hidden.chunks(WIDTH).zip(found.chunks(WIDTH)).map(|(expected, found)| difference(expected, found).mean).collect();
+        apart.sort_by(f64::total_cmp);
+        let (middle, worst) = (apart[apart.len() / 2], apart[apart.len() - 1]);
+        println!("{forms:?}: the token in the middle is {middle:.1e} off, the worst one {worst:.1e}");
+        assert!(middle <= 2.0 * LIMIT && worst <= 0.4);
     };
     let first = rows(Forms::NONE);
     compare(Forms::NONE, &first);
@@ -348,6 +356,37 @@ fn every_form_of_the_kernels_gives_the_same_rows() {
     }
     println!("{report}");
     assert!(report.passed(), "{report}");
+}
+
+/// A prompt that goes on from a copy of the state starts a chunk at a multiple of 64
+/// tokens, and has to leave what the whole prompt leaves.
+#[test]
+fn the_ends_of_the_chunks_change_no_bit() {
+    let device = Device::open().unwrap();
+    if device.name() != HARDWARE {
+        println!("{} has no matrix units, so no prompt pass", device.name());
+        return;
+    }
+    let text = text();
+    let small = Small::new(&text);
+    let mut own = engine(&device, &small, Settings::default());
+    for form in [Forms::STATE_BLOCKS, Forms::STATE_ROUNDED] {
+        // Chunks of 64, 64 and 22 rows, of 128 and 22, and one of 150.
+        let [short, long, whole] = [64, 128, 192].map(|width| {
+            let mut session = own.session().unwrap();
+            let options = Options { width, forms: Forms::BEST | form, ..OPTIONS };
+            let window = own.prompt(&mut session, &text[..PROMPT], &options).unwrap().window.unwrap();
+            // SAFETY: the prompt has ended.
+            let rows = unsafe { window.read::<u32>(0, 100 * CAPTURES.len() * WIDTH) };
+            let state: Vec<u32> = (0..3).flat_map(|index| session.state(index)).map(f32::to_bits).collect();
+            (rows, state)
+        });
+        for (width, found) in [(64, short), (128, long)] {
+            let changed = |one: &[u32], other: &[u32]| one.iter().zip(other).filter(|(one, other)| one != other).count();
+            let changed = (changed(&whole.0, &found.0), changed(&whole.1, &found.1));
+            assert_eq!(changed, (0, 0), "{form:?}, chunks of {width}: values of the rows and of the state");
+        }
+    }
 }
 
 /// Storing the streams once a block changes no bit.
