@@ -9,7 +9,7 @@ from pathlib import Path
 from study import CANDIDATE, ID, ISSUE, ROUNDS, SERVED, STOCK, STUDIES, VISITS, Study
 from analyze import Index, generate, label, panels
 from archive import pack, review, unpack
-from release import checksums, compress_records, inventory, restore_records
+from release import checksums, compare, compress_records, restore_records
 from tools.metrics import require
 from tools.validate import HOME, read, validate, write
 
@@ -77,12 +77,7 @@ def reproduce(release, destination):
             shutil.copyfile(evidence / name / "experiment.json", folder / "experiment.json")
             restore_records(evidence / name / "runs.jsonl.gz", folder / "runs.jsonl")
         generate({k: Study(work / "experiments" / v) for k, v in STUDIES.items()}, destination)
-    expected, actual = inventory(release / "results"), inventory(destination)
-    require(expected.keys() == actual.keys(), "Matching output tree")
-    for path in expected:
-        if path.endswith((".json", ".csv")):
-            require(expected[path] == actual[path], "Numerical reproduction " + path)
-    print(f"{sum(expected[k] == actual[k] for k in expected)} of {len(expected)} files are byte-identical.")
+    compare(release / "results", destination)
 
 
 # Text -----------------------------------------------------------------------
@@ -371,4 +366,5 @@ if __name__ == "__main__":
     elif args.action == "report":
         args.target.write_text(report(args.source), encoding="utf-8")
     else:
+        require((args.source / "report.md").is_file(), "The report that this section links to")
         args.target.write_text(replace_section(args.target.read_text(encoding="utf-8"), front(args.source)), encoding="utf-8")

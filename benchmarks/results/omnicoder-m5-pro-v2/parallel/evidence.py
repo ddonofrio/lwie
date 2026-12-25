@@ -9,7 +9,7 @@ from archive import pack, review, unpack
 from campaign import ID
 from descriptive import summarize_study
 from reference import verify_references
-from release import checksums, compress_records, inventory, restore_records, traces
+from release import checksums, compare, compress_records, restore_records, traces
 from series import SHORT_SCOPE, load_short_plan, parent_cut, verify_all
 from shapes import ARMS, SHAPES, check_schedule
 from tools.metrics import require
@@ -140,13 +140,7 @@ def reproduce(source, dest):
             shutil.copyfile(public / "experiment.json", folder / "experiment.json")
             restore_records(public / "runs.jsonl.gz", folder / "runs.jsonl")
         generate(root, dest)
-    expected, actual = inventory(source / "results"), inventory(dest)
-    require(expected.keys() == actual.keys(), "Match the complete output tree")
-    for path in expected:
-        if path.endswith((".json", ".csv", ".md")):
-            require(expected[path] == actual[path], "Numerical reproduction " + path)
-    print(f"Verified the parallel bundle. {sum(expected[k]==actual[k] for k in expected)}"
-          f" of {len(expected)} files are byte-identical.")
+    compare(source / "results", dest)
 
 
 if __name__ == "__main__":

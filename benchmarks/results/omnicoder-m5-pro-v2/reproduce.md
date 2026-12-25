@@ -1,10 +1,10 @@
 # Reproduce the OmniCoder measurements
 
-Read the [report](report.md) for scope, sample counts and interpretation. The release includes the instruments, original token IDs, references, observations, host traces, compressed ledgers and their SHA-256 digests. A reader can regenerate the published figures on a CPU. A new measurement needs the target hardware and locally supplied GGUF files.
+The release includes the instruments, original token IDs, references, observations, host traces, compressed ledgers and their SHA-256 digests. A reader can verify them and regenerate the data tables and charts on a CPU. A new measurement needs the target hardware and locally supplied GGUF files. The [speed report was withdrawn](../README.md#speed-is-being-measured-again).
 
 ## Rebuild the figures offline
 
-Use the checkout containing this report. Install the [pinned packages](../../requirements.txt) once with Python 3.13. The test and reproduction commands use the installed packages and the committed evidence.
+Install the [pinned packages](../../requirements.txt) once with Python 3.13. The test and reproduction commands use the installed packages and the committed evidence.
 
 ```sh
 python3.13 -m venv .build/benchmark-venv
@@ -19,15 +19,11 @@ out=$(mktemp -d)
 "$BENCHPY" -B "$PROTO/release.py" reproduce "$SERIES/data" "$out/regenerated"
 ( cd "$SERIES/parallel-data" && shasum -a 256 -c SHA256SUMS )
 "$BENCHPY" -B "$PAR/evidence.py" reproduce "$SERIES/parallel-data" "$out/parallel"
-"$BENCHPY" -B "$PROTO/closing.py" "$SERIES" "$out/report.md"
-cmp "$SERIES/report.md" "$out/report.md"
 ```
 
 The [reader](protocol/release.py) checks every release file before unpacking. The [archive reader](protocol/archive.py) checks each volume and restores regular files in an empty directory. Each `traces-*.tar.xz` is a complete tar archive. Read an individual ledger with `gzip -dc`. The absolute paths in each manifest identify the original binaries. Reproduction reads the relative inputs and the archived evidence.
 
-The reader replays output validation, recomputes summaries and regenerates the data tables, images and coverage files. It requires the complete set of paths and byte-identical JSON and CSV. It reports exact image matches separately because a platform's rendering libraries can affect pixels. The two visit directories keep first use and reset separate. Match CSV run IDs to ledger entries and then to `evidence/<run_id>/`. A reset directory links to the first visit for the shared process output, host samples and commands.
-
-The [report generator](protocol/closing.py) reads the two verified packages. It checks the parent cut and the short continuation's completion record, verifies the two parallel capacities and their parent digest, and matches each point to the experiment, manifest and exact run IDs in its CSV. The generated report takes its dates, sample counts, available intervals and draft counts from those packages.
+The reader replays output validation, recomputes summaries and regenerates the data tables, charts and coverage files in the output folder. It requires the complete set of data paths and equal JSON and CSV. Only the digests of the tools that a summary names may differ. The release holds no chart. The two visit directories keep first use and reset separate. Match CSV run IDs to ledger entries and then to `evidence/<run_id>/`. A reset directory links to the first visit for the shared process output, host samples and commands.
 
 ## Build a new run on the Mac
 
@@ -110,7 +106,7 @@ lockf -kt 0 "$LOCK" /usr/bin/caffeinate -i \
 
 The [installer](parallel/install.py) prepares a private measurement module and SDK example inside an extracted source tree. The [stock adapter](parallel/stock/adapter.cpp) links the pinned parent libraries. Source and binary hashes, prompts, admission snapshots and both native visits accompany the measurements. The [parallel evidence reader](parallel/evidence.py) validates native lane clocks and reference outputs before it renders figures 2, 5 and 7. The [individual view](protocol/scope.py) supplies figures 1, 3, 4, 6, 8, 10 and 11. Figures 1 through 8 keep MTP on and MTP off in separate panels. Each panel keeps first and reset visits in separate files.
 
-To generate a new report, place the validated original release in `data/` and the validated parallel release in `parallel-data/` under one report directory. Run `closing.py` with that directory. The report uses relative links and leaves the packages intact.
+The [report generator](protocol/closing.py) reads both packages with their charts, under `data/` and `parallel-data/` of one directory. It checks the parent cut, the two parallel capacities and the source of each point.
 
 ## Verify the instruments
 

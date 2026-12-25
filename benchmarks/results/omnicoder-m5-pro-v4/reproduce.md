@@ -60,4 +60,4 @@ After publication, this command checks every published file, replays the output 
 "$BENCHPY" -B "$PROTO/publish.py" reproduce "$SERIES/data" "$(mktemp -d)/offline"
 ```
 
-It requires byte-identical JSON and CSV. Image bytes can vary with the rendering libraries, so it reports their matches separately.
+It requires equal JSON and CSV. Only the digests of the tools that a summary names may differ. The charts stay out of the check, because their bytes vary with the rendering libraries.

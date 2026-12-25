@@ -6,4 +6,6 @@ The [new study](../../benchmarks/results/omnicoder-m5-pro-v4/README.md) kept the
 
 The study tests passed on Linux, and the rehearsal produced the report, the figures and the README section from synthetic values. Nothing ran on the Mac.
 
+The replay of the v0.0.1 packages stopped at a summary whose numbers were equal, because it also compared the digests of the tools. It now compares the values apart from those digests. The README command of the second study stops, because its report and charts are gone.
+
 Open work: install the measuring rule once it is proven, then measure, publish and update the README. [STOCK-03](../investigations/stock-03.md) follows it.
