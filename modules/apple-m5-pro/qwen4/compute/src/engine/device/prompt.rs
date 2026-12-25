@@ -812,6 +812,7 @@ impl Engine {
         }
         self.prepare_prompt(options)?;
         let options = &options.at(tokens.len());
+        self.lent = 0;
         self.make_room(session, end as u64)?;
         self.settle(session)?;
 

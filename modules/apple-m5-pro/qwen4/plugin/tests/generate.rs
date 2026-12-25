@@ -37,6 +37,10 @@ impl Counter {
 }
 
 impl Engine for Counter {
+    fn begin(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+
     fn draft(&mut self, text: &[u32], kept: &[usize]) -> io::Result<()> {
         self.keep(kept);
         assert_eq!(self.read, text[..text.len() - 1]);

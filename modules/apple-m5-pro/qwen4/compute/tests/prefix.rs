@@ -267,7 +267,7 @@ impl Bench {
         let text = [prompt.tokens, &[read.best[0].id]].concat();
         let settings = sampler::Settings { temperature: 0.0, ..sampler::Settings::LAUNCH };
         let session = conversation.session().unwrap();
-        let joined = Joined::new(&self.device, &mut self.engine, session, Nothing, settings).unwrap();
+        let joined = Joined::new(&self.device, &mut self.engine, session, Nothing, settings).unwrap().after(read.unread);
         let asked = Reply {
             shape: Shape::new(0.0), costs: Costs::line(1.0, 0.1), repeatable: true,
             tokens: reply - 1, stops: Vec::new(),

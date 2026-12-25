@@ -24,7 +24,7 @@ pub use chances::{Chances, Label};
 pub use copies::{Agreement, Copied, Copier, Copies};
 pub use cycle::{Engine, Generation, Guesses, Reply};
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-pub use device::{read_prompt, DFlash, Guesser, Joined, Nothing, Spent};
+pub use device::{read_prompt, start_prompt, Begun, DFlash, Guesser, Joined, Nothing, Spent, Unread};
 pub use lookup::{Lookup, Match, LONGEST, SHORTEST};
 pub use pace::{Costs, Pace, SIZES};
 pub use record::{Cycle, Doing, Recorder, Span};

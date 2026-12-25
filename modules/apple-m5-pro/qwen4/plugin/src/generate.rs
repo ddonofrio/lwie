@@ -312,8 +312,9 @@ mod device {
         let mut draws = Seeded::new(sampling.seed);
         let first = odds[draws.pick(&weights)].id;
         let session = conversation.session().expect("the prompt left it");
-        let joined = Joined::new(&device, engine, session, guesser, settings)?;
+        let joined = Joined::new(&device, engine, session, guesser, settings)?.after(read.unread);
         let (joined, text, counts) = reply(joined, prompt.tokens, first, asked, draws, deliver)?;
+        let window = joined.spent().window;
         drop(joined);
         conversation.end(text);
         let ms = |time: std::time::Duration| time.as_secs_f64() * 1e3;
@@ -321,6 +322,7 @@ mod device {
         Ok(
             json!({"cached_tokens":read.reused,"speculation":report(&counts),
             "session_ms":ms(read.before),"prompt_ms":ms(reading),
+            "pass_ms":ms(read.pass),"step_ms":ms(read.steps),"draft_window_ms":window * 1e3,
             "experts":{"slots":engine.slots(),"routed":now.routed - used.routed,
                 "read":now.read - used.read,"read_bytes":now.bytes - used.bytes,
                 "waits":now.waits - used.waits}}),
