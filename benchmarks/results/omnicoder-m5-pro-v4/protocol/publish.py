@@ -229,7 +229,7 @@ def report(root):
         "", f"[Method](method.md) · [Reproduction](reproduce.md) · [Evidence](#evidence) · [Issue #{ISSUE.rsplit('/', 1)[1]}]({ISSUE})", ""]
     lines += takeaways(summary, index)
     lines += ["## Scope", "",
-              f"The test host was a {head['hardware']['device']} with a 15-core Apple M5 Pro CPU, a 16-core GPU, 24 GiB of unified memory and {head['environment']['os']}. LWIE used {head['engines'][CANDIDATE]['compiler']}. Results apply to these frozen inputs, capacities, builds and settings.", ""]
+              f"The test host was a {head['hardware']['device']} with a 15-core Apple M5 Pro CPU, a 16-core GPU, 24 GiB of unified memory and {head['environment']['os']}. It ran in High Power mode with its fan at the maximum. LWIE used {head['engines'][CANDIDATE]['compiler']}. Results apply to these frozen inputs, capacities, builds and settings.", ""]
     rows = [[label(summary, arm), f"`{summary['revisions'][arm][:8]}`", dates, str(ROUNDS)] for arm in (STOCK, CANDIDATE)]
     lines += table(["Engine", "Revision", "Date (UTC)", "Rounds"], rows, 3)
     counts = [[TITLES[k], f"`{v['experiment_id']}`", str(v["visits"]), str(v["excluded"]), str(v["statuses"].get("mismatch", 0))]
@@ -250,11 +250,11 @@ def report(root):
                      f"{label(summary, top['arm'])}, {size(top['case_id'])}"])
     lines += table(["Metric", "Points", "Median", "Largest", "Largest at"], rows)
     lines += ["## The machine", "",
-              "Lowest and highest value over the accepted processes. The GPU temperature at the start is the one before the model loads. The clock is the mean of each request while the GPU is busy, and its slow part is the share of that time below the limit of the measuring rule.", ""]
-    lines += table(["Engine", "Request", "Requests", "GPU at the start (°C)", "GPU clock (MHz)", "Slow part", "Hottest GPU (°C)", "Slowest fan (rpm)"],
+              "Lowest and highest value over the accepted processes. The GPU temperature at the start is the one before the model loads. The clock is the mean of each request while the GPU is busy, and the share of the request that this reading covers stands beside it. The temperature and the fan cover the whole request.", ""]
+    lines += table(["Engine", "Request", "Requests", "GPU at the start (°C)", "GPU clock (MHz)", "Covered by the clock", "Hottest GPU (°C)", "Slowest fan (rpm)"],
                    [[r["engine"], VISIT_NAMES[r["visit"]], str(r["requests"]),
                      *(" to ".join(form(v) for v in r[name]) for name, form in (
-                         ("start_c", "{:.0f}".format), ("mhz", "{:,.0f}".format), ("slow_share", "{:.1%}".format),
+                         ("start_c", "{:.0f}".format), ("mhz", "{:,.0f}".format), ("clock_share", "{:.0%}".format),
                          ("gpu_c_max", "{:.0f}".format), ("rpm_min", "{:,.0f}".format)))] for r in summary["machine"]], 2)
     lines += ["## Excluded requests", ""]
     if summary["excluded"]:
@@ -346,7 +346,7 @@ def front(root, where="benchmarks/results/omnicoder-m5-pro-v4"):
              f"[Try a local model](#try-a-local-model) · [Full {now} report]({rep}) · [Data and reproduction](#benchmark-data-and-reproduction)", "",
              f"**OmniCoder-9B Q8_0 on Apple M5 Pro, 24 GiB.** With multi-token prediction (MTP) enabled in both engines, a 10K coding request took **{seconds(CANDIDATE + '-mtp')} s in LWIE** and **{seconds(STOCK + '-mtp')} s in llama.cpp** from prompt processing through response completion. An ordinary LWIE load, which chooses its draft depth, took {seconds(SERVED)} s.", "",
              f"With [eight concurrent 10K requests]({rep}#scalability), LWIE generated {number(eight[''][1])} tokens/s in total and llama.cpp {number(eight[''][0])} with MTP off, and {number(eight['-mtp'][1])} and {number(eight['-mtp'][0])} with MTP on.", "",
-             f"The charts compare [LWIE {now} at {rev[CANDIDATE][:8]}](https://github.com/ddonofrio/lwie/commit/{rev[CANDIDATE]}) and [stock llama.cpp at {rev[STOCK][:8]}](https://github.com/ggml-org/llama.cpp/commit/{rev[STOCK]}) on the first request after loading. Both ran side by side on {dates}, and every process started from the same [machine condition]({where}/method.md#starting-condition). Each run used one sequence with 131,072 positions, a 10K–110K coding prompt and 1,024 greedy output tokens. Here, 1K means 1,000 formatted input tokens. Points show the midpoint of {ROUNDS} rounds, which differ by at most {apart['prefill_tps']:.1%} in prefill, {apart['generation_tps']:.1%} in generation and {apart['total_ns']:.1%} in request time.", ""]
+             f"The charts compare [LWIE {now} at {rev[CANDIDATE][:8]}](https://github.com/ddonofrio/lwie/commit/{rev[CANDIDATE]}) and [stock llama.cpp at {rev[STOCK][:8]}](https://github.com/ggml-org/llama.cpp/commit/{rev[STOCK]}) on the first request after loading. Both ran side by side on {dates}, and every process started from the same [machine condition]({where}/method.md#starting-condition), in High Power mode with the fan at its maximum. Each run used one sequence with 131,072 positions, a 10K–110K coding prompt and 1,024 greedy output tokens. Here, 1K means 1,000 formatted input tokens. Points show the midpoint of {ROUNDS} rounds, which differ by at most {apart['prefill_tps']:.1%} in prefill, {apart['generation_tps']:.1%} in generation and {apart['total_ns']:.1%} in request time.", ""]
     notes = {
         "prefill_tps": "Prefill measures how many input tokens the engine processes per second. The timer ends at synchronized logits in llama.cpp and at fused greedy selection in LWIE.",
         "generation_tps": "Generation starts at the first output token. Each response contributes 1,023 intervals between tokens.",

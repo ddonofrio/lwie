@@ -114,7 +114,7 @@ def build(work):
             folder.mkdir(parents=True)
             write(folder / "judged.json", dict(
                 rule="conditions" if trial in slow else None, reason=SLOW if trial in slow else None, start=dict(gpu_c=60.0),
-                visits={v: dict(accepted=True, reasons=[], mhz=1600.0, slow_share=0.0, gpu_c_max=95.0, rpm_min=4890.0)
+                visits={v: dict(accepted=True, reasons=[], mhz=1600.0, clock_share=0.9, gpu_c_max=95.0, rpm_min=4890.0)
                         for v in VISITS}))
     require(shape_of("pair") == "parallel" and out["individual"].m["experiment_id"] == ID, "Study names")
     return out

@@ -121,7 +121,7 @@ def machine(bundles, records):
                 engine.append(dict(state["visits"][row["visit"]], start_c=state["start"]["gpu_c"]))
     return [dict(engine=engine, visit=visit, requests=len(rows), **{
         name: [min(r[name] for r in rows if name in r), max(r[name] for r in rows if name in r)]
-        for name in ("start_c", "mhz", "slow_share", "gpu_c_max", "rpm_min")})
+        for name in ("start_c", "mhz", "clock_share", "gpu_c_max", "rpm_min")})
         for (engine, visit), rows in sorted(found.items())]
 
 

@@ -20,11 +20,9 @@ With several requests, the parallel driver of LWIE runs one joint pass with MTP 
 
 ## Starting condition
 
-The GPU clock of this Mac falls under sustained work and recovers with rest. A process that starts after a long one is therefore slower, whichever engine it runs. Earlier studies left this uncontrolled.
+The GPU of this Mac slows down when it reaches about 101 °C, and the automatic fan rises too late to prevent it. A process that starts after a long one is therefore slower, whichever engine it runs. Earlier studies left this uncontrolled.
 
-This study applies one measuring rule to every process of both engines. Before the process, the rule waits until the machine meets the starting condition. During the process it records the GPU clock, its power and temperature, and the fan. Afterwards it judges the timed interval of each request. When either request breaks the rule, the process is excluded for the reason `conditions`, and its whole case repeats with all its arms. The run freezes the digest of the measuring tool, so the whole series uses one rule. The report gives the range of clock, temperature and fan for each engine.
-
-The [schedule](protocol/conditions.py) refuses to start while the measuring tool is missing from the benchmark tools.
+This study applies one measuring rule to every process of both engines, with [steady.py](../../tools/steady.py). The rule holds the fan at its maximum for the whole series, in High Power mode. Before the process, it waits until the GPU is at 65 °C or less. During the process it records the GPU clock, its power and temperature, and the fan. Afterwards it judges the timed interval of each request: the mean clock must reach 99% of the highest one, the GPU must stay at 99 °C or less, and the fan must keep its speed. When either request breaks the rule, the process is excluded for the reason `conditions`, and its whole case repeats with all its arms. The run freezes the digest of the measuring tool, so the whole series uses one rule. The report gives the range of clock, temperature and fan for each engine.
 
 Each process serves two requests. The first one follows the load of the model, so it can include work that an engine does once per process. It gives the main values, as in the earlier studies. The second one follows without a pause and is reported apart. Compare first with first and second with second.
 

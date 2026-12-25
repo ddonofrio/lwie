@@ -20,8 +20,8 @@ The prediction is a shorter request for LWIE at every point, except several simu
 
 ## History
 
-- 2026-12-25 · Opened with the schedule, analysis and report generator tested on synthetic values. The measuring rule is not installed.
+- 2026-12-25 · Opened with the schedule, analysis and report generator tested on synthetic values. The [steady testbed](../../benchmarks/tools/steady.py) is the measuring rule.
 
 ## Next step
 
-Install the measuring rule in [conditions.py](../../benchmarks/results/omnicoder-m5-pro-v4/protocol/conditions.py), then run the pilot and both rounds.
+Run the pilot and both rounds.
