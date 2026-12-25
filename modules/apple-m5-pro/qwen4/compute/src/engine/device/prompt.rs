@@ -11,7 +11,7 @@ use crate::attention::{
     self, ATTENDED, INDEX_QUERY_WIDTH, INDEX_WIDTH, KEY_WIDTH, OUTPUT_WIDTH, QUERY_WIDTH,
 };
 use crate::decode::Format;
-use crate::dense_product::{self, Choice, Decode, Rows, MOST_ROWS};
+use crate::dense_product::{self, Rows, Shape, MOST_ROWS};
 use crate::embedding::ROW_BYTES;
 use crate::expert_step::Matrices;
 use crate::expert_store::{self, Placed, Slots, CHUNK, STAGE_BYTES};
@@ -23,12 +23,12 @@ use crate::ngram::store::{Window, TOKEN_BYTES};
 use crate::prompt::experts::{Operands as ExpertOperands, PromptExperts, Stage};
 use crate::prompt::attention::{self as prompt_attention, ring, Attention, Ends, Memory};
 use crate::prompt::product::{Form, Operand, Products, Staged, Stored};
-use crate::prompt::{self, chunks, Forms, Mixes, Options, Part, Tile, ATTENTION_BATCH, ROOM};
+use crate::prompt::{self, chunks, Forms, Options, Part, ATTENTION_BATCH, ROOM};
 use crate::qwen4::{EXPERTS, EXPERT_WIDTH, MIX_RANK, NGRAM_BLOCK, STREAMS};
 use crate::recurrent::{self, Recurrent};
 use crate::routing::store::{Load, Use};
 use crate::routing::USED;
-use crate::stream_mix::{self, MixWeights};
+use crate::stream_mix::MixWeights;
 use std::cell::RefCell;
 use std::collections::hash_map::{Entry, HashMap};
 use std::io;
@@ -88,6 +88,8 @@ pub struct Prompt {
     /// `Options::checks` compared.
     pub strays: usize,
     pub checked: usize,
+    /// With `Options::checks`, the experts of each row for each block that routes.
+    pub chosen: Vec<Vec<u32>>,
     /// Experts that `Options::prime` brought into the store.
     pub primed: usize,
     /// Those of them that were read from the SSD after the prompt, and the time of
@@ -116,7 +118,7 @@ impl<'a> From<&'a Matrix> for Operand<'a> {
 struct MixProducts {
     down: HashMap<Format, Pipeline>,
     up: HashMap<(Format, bool), Pipeline>,
-    form: Mixes,
+    form: Staged,
 }
 
 /// What a mix is told beside its matrices.
@@ -135,85 +137,57 @@ struct MixRows<'a> {
     exact: bool,
 }
 
-impl MixProducts {
-    fn library(device: &Device, format: Format, tile: Tile, hold: bool, exact: bool) -> io::Result<Library> {
-        let choice = Choice {
-            tiles: true, matrix: true, simds: tile.simds, parts: 1, spread: true, rounded: true, direct: true, ahead: 0, short: false,
-            blocks: false, slim: true, decode: Decode::Mantissa,
-        };
-        let mut macros = choice.macros(format, MOST_ROWS, false).to_vec();
-        macros.extend([("SETS", tile.sets as i64), ("HOLD", hold.into()), ("EXACT", exact.into())]);
-        device.library(&format!("{}\n{}", stream_mix::source(), prompt::MIXES_SOURCE), &macros)
-    }
+/// What `staged.metal` makes of its sums for a mix.
+const FIRST_HALF: [(&str, i64); 2] = [("MIX", 1), ("EXACT", 0)];
 
+fn second_half(exact: bool) -> [(&'static str, i64); 2] {
+    [("MIX", 2), ("EXACT", exact.into())]
+}
+
+impl MixProducts {
     /// `lwie_prompt_product` with the small step of a mix after it.
-    fn staged(device: &Device, format: Format, staged: Staged) -> io::Result<Library> {
+    fn library(device: &Device, format: Format, form: Staged, half: [(&'static str, i64); 2]) -> io::Result<Library> {
         const BF16_RESULT: i64 = 2;
-        let (source, mut macros) = Form::Staged(staged).source(format, true, staged.simds, BF16_RESULT);
-        macros.push(("MIX", 1));
+        let (source, mut macros) = Form::Staged(form).source(format, true, form.simds, BF16_RESULT);
+        macros.extend(half);
         device.library(&source, &macros)
     }
 
-    fn new<'a>(device: &Device, form: Mixes, mixes: impl IntoIterator<Item = &'a MixWeights>) -> io::Result<Self> {
+    fn kernel(device: &Device, format: Format, form: Staged, half: [(&'static str, i64); 2]) -> io::Result<Pipeline> {
+        Self::library(device, format, form, half)?.pipeline("lwie_prompt_product", form.simds * 32)
+    }
+
+    fn new<'a>(device: &Device, form: Staged, mixes: impl IntoIterator<Item = &'a MixWeights>) -> io::Result<Self> {
         let (mut down, mut up) = (HashMap::new(), HashMap::new());
         for mix in mixes {
             let (first, second) = (mix.down_shape.format, mix.up_shape.format);
             if let Entry::Vacant(place) = down.entry(first) {
-                place.insert(match form.staged {
-                    Some(staged) => Self::staged(device, first, staged)?.pipeline("lwie_prompt_product", staged.simds * 32)?,
-                    None => Self::library(device, first, form.down, form.hold, false)?.pipeline("lwie_prompt_mix_down", form.down.simds * 32)?,
-                });
+                place.insert(Self::kernel(device, first, form, FIRST_HALF)?);
             }
             for exact in [false, true] {
                 if let Entry::Vacant(place) = up.entry((second, exact)) {
-                    let library = Self::library(device, second, form.up, form.hold, exact)?;
-                    place.insert(library.pipeline("lwie_prompt_mix_up", form.up.simds * 32)?);
+                    place.insert(Self::kernel(device, second, form, second_half(exact))?);
                 }
             }
         }
         Ok(Self { down, up, form })
     }
 
-    /// Threadgroups for the tiles of `rows` rows and blocks of the outputs.
-    fn groups(tile: Tile, rows: usize, outputs: usize) -> usize {
-        rows.div_ceil(16 * tile.sets) * outputs.div_ceil(tile.simds * 32)
-    }
-
-    /// The first half over some rows of the chunk.
-    fn encode_down(&self, command: &mut Command, mix: &MixWeights, own: &MixRows<'_>, scratch: &Scratch, rows: &Range<usize>) -> io::Result<()> {
+    fn encode_down(&self, command: &mut Command, mix: &MixWeights, own: &MixRows<'_>, scratch: &Scratch, rows: usize) {
         let shape = mix.down_shape;
-        let views = [
-            &mix.down, &of_rows(&scratch.normed, rows, WIDE * ROUNDED)?, &of_rows(&scratch.low, rows, RANK * ROUNDED)?,
-            &of_rows(own.weights, rows, WEIGHTS)?,
-        ];
-        let constants = [shape.inputs, shape.outputs, rows.len(), shape.inputs, 0].map(|value| value as u32);
-        let groups = match self.form.staged {
-            Some(staged) => Form::Staged(staged).groups(shape, rows.len()),
-            None => Self::groups(self.form.down, rows.len(), shape.outputs),
-        };
-        command.dispatch(&self.down[&shape.format], &views, &constants, groups);
-        Ok(())
+        let constants = [shape.inputs, shape.outputs, rows, shape.inputs, 0].map(|value| value as u32);
+        let views = [&mix.down, &scratch.normed, &scratch.low, own.weights];
+        command.dispatch(&self.down[&shape.format], &views, &constants, Form::Staged(self.form).groups(shape, rows));
     }
 
-    /// The second half over the same rows.
-    fn encode_up(
-        &self, command: &mut Command, mix: &MixWeights, own: &MixRows<'_>, streams: &View, scratch: &Scratch, rows: &Range<usize>,
-    ) -> io::Result<()> {
+    fn encode_up(&self, command: &mut Command, mix: &MixWeights, own: &MixRows<'_>, streams: &View, scratch: &Scratch, rows: usize) {
         let shape = mix.up_shape;
-        let views = [
-            &mix.up, &of_rows(&scratch.low, rows, RANK * ROUNDED)?, &of_rows(&scratch.normed, rows, WIDE * ROUNDED)?,
-            &of_rows(streams, rows, WIDE * FLOAT)?, &of_rows(&scratch.scales, rows, WEIGHTS)?, &mix.norm,
-            &of_rows(own.mixed, rows, ROW * ROUNDED)?, &of_rows(&scratch.exact, rows, ROW * FLOAT)?,
-        ];
-        let constants = [shape.inputs, shape.outputs, rows.len(), shape.inputs, ROW, own.keeps.into()].map(|value| value as u32);
-        command.dispatch(&self.up[&(shape.format, own.exact)], &views, &constants, Self::groups(self.form.up, rows.len(), ROW));
-        Ok(())
+        let views = [&mix.up, &scratch.low, &scratch.normed, streams, &scratch.scales, &mix.norm, own.mixed, &scratch.exact];
+        let constants = [shape.inputs, shape.outputs, rows, shape.inputs, ROW, own.keeps.into()].map(|value| value as u32);
+        // A threadgroup takes the same columns of every stream.
+        let groups = Form::Staged(self.form).groups(Shape { outputs: ROW, ..shape }, rows);
+        command.dispatch(&self.up[&(shape.format, own.exact)], &views, &constants, groups);
     }
-}
-
-/// Some rows of a view with `bytes` bytes for each.
-fn of_rows(view: &View, rows: &Range<usize>, bytes: usize) -> io::Result<View> {
-    view.part(rows.start * bytes, rows.len() * bytes)
 }
 
 /// How the recurrent state goes through the rows of a chunk.
@@ -376,7 +350,7 @@ struct Kernels {
 pub(super) struct Reader {
     width: usize,
     forms: Forms,
-    mixes: Mixes,
+    mixes: Staged,
     kernels: Kernels,
 }
 
@@ -442,7 +416,7 @@ impl Reader {
                 let mixes = own.blocks.iter().flat_map(|block| [&block.mixer_mix, &block.expert_mix]).chain([&own.output_mix]);
                 MixProducts::new(device, options.mixes, mixes)
             }).transpose()?,
-            norm: rows.pipeline(if options.forms.has(Forms::MIX_ALONE) { "lwie_prompt_norm_alone" } else { "lwie_prompt_norm" }, 256)?,
+            norm: rows.pipeline("lwie_prompt_norm", 256)?,
             low: rows.pipeline("lwie_prompt_low", 64)?,
             mix: rows.pipeline("lwie_prompt_mix", 128)?,
             route: rows.pipeline("lwie_prompt_route", 256)?,
@@ -1273,9 +1247,17 @@ impl Pass<'_> {
                 let mut command = self.device.command()?;
                 self.mixer(&mut command, block, span, &self.work.chunks[index], &host[index], routes)?;
                 commands.push(command.commit());
-                if self.options.checks && routes && index == 0 {
+                if self.options.checks && routes {
                     commands.extend(self.split.take());
                     finish(commands.drain(..), &mut self.waited.borrow_mut())?;
+                    first = commands.len();
+                    // SAFETY: every command that writes these has ended.
+                    let chosen = unsafe { self.work.chunks[index].chosen.read::<u16>(0, span.rows.len() * USED) };
+                    read.chosen.resize(read.chosen.len().max(block + 1), Vec::new());
+                    read.chosen[block].extend(chosen.into_iter().map(u32::from));
+                    if index > 0 {
+                        continue;
+                    }
                     let (count, router) = (CHECKED.min(span.rows.len()), &self.own.blocks[block].experts.router);
                     // SAFETY: every command that writes these has ended.
                     read.strays += unsafe {
@@ -1285,7 +1267,6 @@ impl Pass<'_> {
                         )
                     };
                     read.checked += count;
-                    first = commands.len();
                 }
             }
             if let (true, Some(whole)) = (routes, &self.work.whole) {
@@ -1527,7 +1508,7 @@ impl Pass<'_> {
             self.ends(command, "embedding")?;
         }
         if block == NGRAM_BLOCK {
-            self.norm(command, None, chunk, &[(&chunk.output, &chunk.weights)], true, &(0..rows))?;
+            self.norm(command, None, chunk, &[(&chunk.output, &chunk.weights)], true, rows);
             command.barrier();
             waiting = false;
             self.ngram(command, chunk, host, rows)?;
@@ -1535,9 +1516,8 @@ impl Pass<'_> {
         }
 
         let capture = self.settings.captures.iter().position(|&before| before + 1 == block);
-        let joined = |form| self.options.forms.has(Forms::MIXES | form);
         // The second mix of the block can add both outputs, unless there is none.
-        let once = joined(Forms::MIX_ONCE);
+        let once = self.options.forms.has(Forms::MIXES | Forms::MIX_ONCE);
         let outputs = [(&chunk.output, &chunk.weights), (&scratch.added, &scratch.weights)];
         let own_rows = MixRows {
             waiting: &outputs[..usize::from(waiting)], stores: !once, weights: &scratch.weights, mixed: &scratch.mixed, keeps: capture.is_some(),
@@ -1588,7 +1568,7 @@ impl Pass<'_> {
         // The shared expert writes over the first output only after this.
         let own_rows = MixRows {
             waiting: &outputs[usize::from(!(once && waiting))..], stores: true, weights: &chunk.weights, mixed: &chunk.input, keeps: true,
-            exact: !joined(Forms::MIX_NORMED),
+            exact: true,
         };
         self.mix(command, &own.expert_mix, chunk, &own_rows, rows)?;
         self.route(command, block, &own.experts, chunk, rows)?;
@@ -1599,57 +1579,34 @@ impl Pass<'_> {
         self.kernels.products.encode(command, matrix, input, output, Stored::Float, rows);
     }
 
-    /// Adds waiting outputs to the streams of some rows, and norms them if `norm` has
-    /// weights. Only with `stores` do the streams keep the sum.
-    fn norm(
-        &self, command: &mut Command, norm: Option<&View>, chunk: &Chunk, waiting: &[(&View, &View)], stores: bool, rows: &Range<usize>,
-    ) -> io::Result<()> {
+    /// Adds waiting outputs to the streams, and norms them if `norm` has weights. Only
+    /// with `stores` do the streams keep the sum.
+    fn norm(&self, command: &mut Command, norm: Option<&View>, chunk: &Chunk, waiting: &[(&View, &View)], stores: bool, rows: usize) {
         assert!(waiting.len() <= 2);
         let scratch = &self.work.scratch;
-        let outputs = [0, 1].map(|index| waiting.get(index).copied().unwrap_or((&chunk.output, &chunk.weights)));
-        let [first, second] = outputs.map(|(output, weights)| Ok::<_, io::Error>((of_rows(output, rows, ROW * FLOAT)?, of_rows(weights, rows, WEIGHTS)?)));
-        let (first, second) = (first?, second?);
-        let streams = of_rows(&chunk.streams, rows, WIDE * FLOAT)?;
+        let [first, second] = [0, 1].map(|index| waiting.get(index).copied().unwrap_or((&chunk.output, &chunk.weights)));
         let views = [
-            &streams, &first.0, &first.1, norm.unwrap_or(&chunk.streams), &of_rows(&scratch.normed, rows, WIDE * ROUNDED)?,
-            &of_rows(&scratch.scales, rows, WEIGHTS)?, &second.0, &second.1,
+            &chunk.streams, first.0, first.1, norm.unwrap_or(&chunk.streams), &scratch.normed, &scratch.scales, second.0, second.1,
         ];
-        let streams_of_rows = rows.len() * STREAMS as usize;
-        let constants = [waiting.len() as u32, (stores && !waiting.is_empty()).into(), norm.is_some().into(), streams_of_rows as u32];
-        // A group of 256 threads has eight SIMD groups.
-        let groups = if self.options.forms.has(Forms::MIX_ALONE) { streams_of_rows.div_ceil(8) } else { streams_of_rows };
-        command.dispatch(&self.kernels.norm, &views, &constants, groups);
-        Ok(())
+        let constants = [waiting.len() as u32, (stores && !waiting.is_empty()).into(), norm.is_some().into()];
+        command.dispatch(&self.kernels.norm, &views, &constants, rows * STREAMS as usize);
     }
 
     /// Mixes the streams with the outputs that wait.
     fn mix(&self, command: &mut Command, mix: &MixWeights, chunk: &Chunk, own: &MixRows<'_>, rows: usize) -> io::Result<()> {
         let (kernels, scratch) = (self.kernels, &self.work.scratch);
-        if let Some(products) = &kernels.mixes {
-            let sliced = self.options.forms.has(Forms::MIX_SLICES);
-            let slice = if sliced { self.options.mixes.slice } else { rows };
-            let slices: Vec<_> = (0..rows).step_by(slice).map(|first| first..rows.min(first + slice)).collect();
-            // One slice in the norm and the two before it in the products.
-            for turn in 0..slices.len() + 2 {
-                if let Some(rows) = slices.get(turn) {
-                    self.norm(command, Some(&mix.norm), chunk, own.waiting, own.stores, rows)?;
-                }
-                if let Some(rows) = turn.checked_sub(1).and_then(|turn| slices.get(turn)) {
-                    products.encode_down(command, mix, own, scratch, rows)?;
-                }
-                if let Some(rows) = turn.checked_sub(2).and_then(|turn| slices.get(turn)) {
-                    products.encode_up(command, mix, own, &chunk.streams, scratch, rows)?;
-                }
-                command.barrier();
-                let stage = ["mixes, norm", "mixes, down product with low rows", "mixes, up product with streams"];
-                self.ends(command, if slices.len() > 1 { "mixes, in slices" } else { stage[turn] })?;
-            }
-            return Ok(());
-        }
-        let operand = |shape, view| Operand { shape, view, arranged: true };
-        self.norm(command, Some(&mix.norm), chunk, own.waiting, own.stores, &(0..rows))?;
+        self.norm(command, Some(&mix.norm), chunk, own.waiting, own.stores, rows);
         command.barrier();
         self.ends(command, "mixes, norm")?;
+        if let Some(products) = &kernels.mixes {
+            products.encode_down(command, mix, own, scratch, rows);
+            command.barrier();
+            self.ends(command, "mixes, down product with low rows")?;
+            products.encode_up(command, mix, own, &chunk.streams, scratch, rows);
+            command.barrier();
+            return self.ends(command, "mixes, up product with streams");
+        }
+        let operand = |shape, view| Operand { shape, view, arranged: true };
         self.product(command, operand(mix.down_shape, &mix.down), &scratch.normed, &scratch.down, rows);
         command.barrier();
         self.ends(command, "mixes, down product")?;
@@ -1883,13 +1840,10 @@ mod tests {
     fn every_source_compiles() {
         let device = Device::open().unwrap();
         device.library(prompt::ROWS_SOURCE, &[]).unwrap();
-        for sets in 1..=4 {
-            for (format, hold, exact) in [(Format::Q8_0, true, false), (Format::Q6_K, true, true), (Format::Q6_K, false, false)] {
-                MixProducts::library(&device, format, Tile { sets, simds: 2 }, hold, exact).unwrap();
+        for form in [Staged::BEST, Staged { gather: true, ..Staged::new(32) }] {
+            for (format, half) in [(Format::Q8_0, FIRST_HALF), (Format::Q6_K, second_half(false)), (Format::Q6_K, second_half(true))] {
+                MixProducts::library(&device, format, form, half).unwrap();
             }
-        }
-        for staged in [Staged::new(48), Mixes::STAGED, Staged { batch: 32, ..Staged::new(32) }] {
-            MixProducts::staged(&device, Format::Q8_0, staged).unwrap();
         }
         for layout in [4, 0] {
             PromptExperts::library(&device, prompt::ExpertForm::BEST, layout).unwrap();
