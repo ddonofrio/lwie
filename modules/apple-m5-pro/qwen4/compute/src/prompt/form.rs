@@ -67,6 +67,7 @@ impl ExpertForm {
         None
     }
 
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
     pub(super) fn macros(self) -> [(&'static str, i64); 20] {
         let copied = self.cut == Cut::Copied;
         [
@@ -83,6 +84,7 @@ impl ExpertForm {
     }
 
     /// The kernels of the two products, and their threads.
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
     pub(super) fn kernels(self) -> [(&'static str, usize); 2] {
         let second = self.out_simds * 32;
         match self.cut {
