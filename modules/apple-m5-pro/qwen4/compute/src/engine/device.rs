@@ -691,8 +691,9 @@ impl Engine {
         [std::mem::replace(&mut self.kernels.exact.mixes, exact), rounded]
     }
 
-    /// Every later pass copies its streams between two blocks, for `streams_at`. A pass
-    /// then takes longer.
+    /// Every later pass copies its streams between two blocks, for `streams_at`. Such a
+    /// pass is not the default one: each copy stands behind a barrier, so no block
+    /// overlaps the next, and the pass takes longer.
     pub fn trace(&mut self) -> io::Result<()> {
         self.kernels.trace = Some(Trace::new(&self.device, self.kernels.blocks.len())?);
         Ok(())

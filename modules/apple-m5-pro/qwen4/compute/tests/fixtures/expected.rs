@@ -9,6 +9,9 @@ use lwie_qwen4_metal::reference::{KeyValues, Reference, Run, Stage};
 /// The experts and the mixes round their rows to BF16, and the error goes through the blocks after
 /// them. The same rounding in the reference alone, over 40 texts of 14 tokens, gives
 /// root mean squares of up to 1.2e-2, and a largest error of up to 1.9e-1.
+///
+/// So this limit finds blocks that are joined wrongly, or a pass that takes the wrong rows. The
+/// arithmetic of a block is held by `BLOCK_LIMIT`.
 const LIMIT: f64 = 2e-2;
 const ROW: usize = WIDTH as usize;
 const EXPERTS: usize = 256;
