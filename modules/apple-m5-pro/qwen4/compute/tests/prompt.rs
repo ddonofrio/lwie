@@ -275,7 +275,10 @@ fn each_mixer_alone_agrees() {
     let mut own = engine(&device, &small, Settings::default());
     own.trace_mixers(text.len()).unwrap();
     let mut report = Report::default();
-    for (name, forms) in [("usual", Forms::BEST), ("state_blocks", Forms::BEST | Forms::STATE_BLOCKS), ("state_rounded", Forms::BEST | Forms::STATE_ROUNDED)] {
+    for (name, forms) in [
+        ("usual", Forms::BEST), ("state_blocks", Forms::BEST | Forms::STATE_BLOCKS), ("state_rounded", Forms::BEST | Forms::STATE_ROUNDED),
+        ("state_joined", Forms::BEST | Forms::STATE_JOINED),
+    ] {
         let mut session = own.session().unwrap();
         own.score_prompt(&mut session, &text, &Options { forms, ..OPTIONS }, 0, &mut |_, _, _| {}).unwrap();
         for block in 0..BLOCKS {
@@ -340,7 +343,7 @@ fn every_form_of_the_kernels_gives_the_same_rows() {
         assert!(bits(&rows(forms).0) == bits(&first.0), "{forms:?}");
     }
     let routers = [Forms::ROUTER, Forms::ROUTER | Forms::ROUTER_TWO, Forms::ROUTER | Forms::ROUTER_STAGED];
-    for form in [Forms::EXPERTS, Forms::STATE_BLOCKS, Forms::STATE_ROUNDED, Forms::ATTENTION_TILES, Forms::BEST].into_iter().chain(routers) {
+    for form in [Forms::EXPERTS, Forms::STATE_BLOCKS, Forms::STATE_ROUNDED, Forms::STATE_JOINED, Forms::ATTENTION_TILES, Forms::BEST].into_iter().chain(routers) {
         compare(form, &rows(form | Forms::SORT));
     }
     println!("{report}");
@@ -359,7 +362,7 @@ fn the_ends_of_the_chunks_change_no_bit() {
     let text = text();
     let small = Small::new(&text);
     let mut own = engine(&device, &small, Settings::default());
-    for form in [Forms::STATE_BLOCKS, Forms::STATE_ROUNDED] {
+    for form in [Forms::STATE_BLOCKS, Forms::STATE_ROUNDED, Forms::STATE_JOINED] {
         // Chunks of 64, 64 and 22 rows, of 128 and 22, and one of 150.
         let [short, long, whole] = [64, 128, 192].map(|width| {
             let mut session = own.session().unwrap();
