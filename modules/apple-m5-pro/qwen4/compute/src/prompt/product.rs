@@ -100,6 +100,7 @@ impl Selection {
             Self::ByMatrix => match shape.format {
                 Format::BF16 => Form::NARROW,
                 _ if shape.outputs <= 256 => Form::NARROW,
+                Format::Q8_0 if shape.inputs == 4096 => Form::Staged(Staged { simds: 4, ..Staged::BEST }),
                 _ => Form::BEST,
             },
         }

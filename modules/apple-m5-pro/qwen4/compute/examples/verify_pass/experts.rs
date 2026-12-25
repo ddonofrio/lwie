@@ -18,7 +18,7 @@ pub fn run(engine: &mut Engine, text: &Text, arguments: &[String]) -> Result<(),
         ("unrounded", Form { rounded: false, ..usual }),
         ("usual", usual),
         ("usual-again", usual),
-        ("short-route", Form { short_route: true, ..usual }),
+        ("long-route", Form { short_route: false, ..usual }),
     ];
     let chosen = match arguments.iter().position(|argument| argument == "--forms") {
         Some(at) => arguments.get(at + 1).ok_or("--forms needs names")?.split(',')

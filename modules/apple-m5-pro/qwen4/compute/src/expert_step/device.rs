@@ -86,7 +86,7 @@ impl Form {
 
 impl Default for Form {
     fn default() -> Self {
-        Self { narrow: true, ahead: true, wide: true, rounded: true, ..Self::PLAIN }
+        Self { narrow: true, ahead: true, wide: true, rounded: true, short_route: true }
     }
 }
 

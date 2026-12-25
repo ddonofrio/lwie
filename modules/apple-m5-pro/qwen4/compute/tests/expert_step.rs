@@ -323,9 +323,8 @@ fn the_step_agrees_with_the_reference_and_survives_a_failed_read() {
     let changed = [(Conversion::First, Chaining::Resident), (Conversion::Later, Chaining::Always), (Conversion::First, Chaining::Always)];
     for (conversion, chaining) in changed {
         let options = Options { conversion, chaining, ..first.unwrap().clone() };
-        let short = Form { short_route: true, ..usual };
-        let forms = [Form::PLAIN, quiet, usual, short, Form { rounded: false, ..usual }];
-        // `quiet` has the bits of `PLAIN`. Fast math may group the sums of `short` in its own way.
+        let longer = Form { short_route: false, ..usual };
+        let forms = [Form::PLAIN, quiet, longer, usual, Form { rounded: false, ..usual }];
         let mut expected: Vec<Vec<Vec<u32>>> = Vec::new();
         for form in forms {
             let mut step = ExpertStep::new(&device, &Options { form, scratches: 40, ..options.clone() }).unwrap();
@@ -341,9 +340,10 @@ fn the_step_agrees_with_the_reference_and_survives_a_failed_read() {
                 if let Some((_, before)) = last.replace((index, found.clone())).filter(|(before, _)| *before == index) {
                     assert!(before == found, "{label}: other bits once the store has the experts");
                 }
-                if form == Form::PLAIN {
+                // `quiet` has the bits of `PLAIN`, and the shorter route those of the longer one.
+                if form == Form::PLAIN || form == longer {
                     expected.push(found);
-                } else if form == quiet {
+                } else if form == quiet || form == usual {
                     assert!(expected.remove(0) == found, "{label}: other bits");
                 }
             }
