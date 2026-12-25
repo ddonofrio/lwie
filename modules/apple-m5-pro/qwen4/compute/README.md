@@ -43,11 +43,11 @@ The plan is a pure function of the ceiling, the reserve for an image model, the 
 | Recurrent state, histories, captured rows and the rows between dispatches | 125,091,616 | [The engine](src/engine/mod.rs), compared with its buffers by a test |
 | N-gram row cache | 33,554,432 | The smallest size that found as many rows as Splash's 208,683,008 bytes on replies, in [QWEN4-37](../../../../.agents/investigations/qwen4-37.md) |
 | Scores and selection keys of the output head, for 16 rows | 16,389,120 | The buffers of the head in [issue #86](https://github.com/ddonofrio/lwie/issues/86) |
-| Scores and lists of the blocks that attention chooses in a long context | 8,455,168 | The buffers of [issue #92](https://github.com/ddonofrio/lwie/issues/92) |
+| Scores and lists of the blocks that attention chooses in a long context | 3,350,528 | The buffers for the 16 rows of a pass, with those of the near scores. A prompt takes room for more rows from the expert store while it runs |
 | Host process, pipelines, command memory, tokenizer, and experts and rows on their way from the SSD | 100,000,000 | [QWEN4-30](../../../../.agents/investigations/qwen4-30.md) measured 86 MB with the engine's store and its staging memory. The tokenizer adds 11 MB. The pipelines of the other stages are not measured yet |
 | Room of the image model, left empty | 901,939,200 | [The decision](https://github.com/ddonofrio/lwie/issues/78) |
 
-Under the ceiling of 20,030,000,000 bytes this leaves room for 9,369 expert slots at an empty context and 8,520 at 131,072 tokens. Stores with the same bytes held on the Mac mini for ten minutes with swap level. The store has to be filled by the device: when the processor wrote it, the system compressed what the device had not used yet, and swap grew. The store never has fewer than 256 slots, the experts of one block, because a prompt goes through all of them.
+Under the ceiling of 20,030,000,000 bytes this leaves room for 9,372 expert slots at an empty context and 8,523 at 131,072 tokens. Stores with the same bytes held on the Mac mini for ten minutes with swap level. The store has to be filled by the device: when the processor wrote it, the system compressed what the device had not used yet, and swap grew. The store never has fewer than 256 slots, the experts of one block, because a prompt goes through all of them.
 
 ## Two files
 
