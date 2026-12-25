@@ -28,10 +28,10 @@
 - In the emulation of the device, over chunks of 130, 64, 16, 1 and 5 rows of made inputs, `state_sums` and `state_pairs` leave every bit of the state, the rows and the outputs of the present kernels
 - Distance from the recurrence in f64, as the root mean square of the error over that of the state, in units of 2^-24. Made inputs on the processor:
 
-| Keys | Present form: 700 rows | 32,768 rows | Blocks, two FP16 parts: 700 rows | 8,192 rows | Blocks, BF16 keys as in Splash: 700 rows |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| Near one another, slow decay | 6.4 | 7.5 to 9.5 | 11.4 | 13.1 to 15.8 | 26,972 |
-| Unrelated, fast decay | 1.0 | 1.5 | 2.1 | 2.5 | 28,367 |
+| Keys | Present form: 700 rows | 32,768 rows | Blocks, two FP16 parts: 700 rows | 8,192 rows | 32,768 rows | Blocks, BF16 keys as in Splash: 700 rows |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Near one another, slow decay | 6.4 | 7.5 to 9.5 | 11.4 | 13.1 to 15.8 | 13.2 to 16.7 | 26,972 |
+| Unrelated, fast decay | 1.0 | 1.5 | 2.1 | 2.5 | 2.8 | 28,367 |
 
 - Kernels in the emulation, worst of 32 heads after 216 rows: present form 4.3 for the state and 3.7 for the rows, blocks 3.8 and 3.8. 208 of 884,736 output values differ, which are BF16
 - Whole prompt pass on the small model in the emulation: `state_sums` and `state_pairs` give the bits of the present kernels in every row. With `state_blocks` the rows differ by 4.7e-3 (limit 2e-2), because the products round their rows to BF16 and any change of a state moves some of them
@@ -55,7 +55,16 @@
 | `state_blocks` | 1,845 | 15,567 |
 
 - The three kernels fell from 272 to 227 ms at 4,000 tokens with `state_sums`, and the chain alone from 221 to 177. The prediction was 80 to 140 for the chain, so it does not hold
-- The fidelity gate passes with `state_blocks`: 95.90% of first choices and 96.10% of the odds. With `state_sums` they are 95.90% and 96.24%. The largest KL is 4.60 with blocks, at one position of new prose, and 2.10 without them. The dump is gone, so its cause is not known
+- The fidelity gate passes with `state_blocks`: 95.90% of first choices and 96.10% of the odds. With `state_sums` they are 95.90% and 96.24%. The largest KL is 4.60 with blocks, at one position of new prose, and 2.10 without them.
+
+| Stage, ms at 4,000 and 32,000 tokens, with the other faster forms | `state_sums` | `state_blocks` |
+| --- | ---: | ---: |
+| Inputs | 30.6 and 243.3 | 32.5 and 261.9 |
+| Solve | | 26.7 and 221.4 |
+| Scan | 177.2 and 1,435.7 | 60.1 and 494.4 |
+| Outputs | 19.2 and 154.3 | 20.4 and 162.2 |
+
+- **The largest KL is no fault of the blocks.** In a second run, at `d5bed4d7`, the largest one without them is 6.61, at prefix 632 of new prose, where it is 0.44 with them. With them it is 3.46, at prefix 631, where it is 4.21 without. The peaks come with both forms and move, as near ties do
 
 **Where the rest of the time goes, not measured yet.** At 4,000 tokens the inputs take 30.6 ms and the outputs 19.2 with `state_sums`. For a chunk of a block the inputs read 67 MB of FP32 products and write 67 MB of keys, queries and values. The outputs read 67 MB and write 17. Both times are what those bytes need at the 307 GB/s of the memory, 26 and 16 ms. So the kernels would only get faster with fewer bytes. Splash's products, values and keys are BF16, half of the bytes. If this holds, its inputs take about half of ours in [the program that times both](../../modules/apple-m5-pro/qwen4/compute/examples/prompt_state/main.rs). In the emulation Splash's kernels give our output rows within 5.5e-3 after 2,048 rows, which is the rounding to BF16, and `state_blocks` within 3.2e-5.
 
@@ -67,4 +76,4 @@
 
 ## Next step
 
-The maintainer decides about `state_blocks`, which saves 3% of a prompt and changes a numerical condition. It is off until then. Before more work on the forms, time Splash's kernels beside them, stage by stage, and find the cause of the largest KL with `state_blocks`.
+The maintainer decides about `state_blocks`, which saves 3% of a prompt and changes a numerical condition. It is off until then. Before more work on the forms, time Splash's kernels beside them, stage by stage, and score `state_blocks` after prompts of 8,000 and 32,000 tokens.
