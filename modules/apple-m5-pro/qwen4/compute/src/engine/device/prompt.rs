@@ -20,7 +20,7 @@ use crate::metal::{Buffer, Command, Device, Library, Pipeline, Running, Times, V
 use crate::ngram::history::REACH;
 use crate::ngram::kernels::{State as NgramState, FACTORS};
 use crate::ngram::store::{Window, TOKEN_BYTES};
-use crate::prompt::{self, chunks, places, Options, Part, ATTENTION_BATCH, ROOM, TILE_SETS};
+use crate::prompt::{self, chunks, places, Forms, Options, Part, ATTENTION_BATCH, ROOM, TILE_SETS};
 use crate::qwen4::{EXPERTS, EXPERT_WIDTH, HEADS, KV_HEADS, MIX_RANK, NGRAM_BLOCK, STREAMS};
 use crate::recurrent::{self, Recurrent};
 use crate::routing::store::{Load, Use};
@@ -209,6 +209,7 @@ struct Kernels {
 /// The kernels of a prompt, for one width of the chunks.
 pub(super) struct Reader {
     width: usize,
+    forms: Forms,
     kernels: Kernels,
 }
 
@@ -376,7 +377,7 @@ impl Reader {
             attention: Attention::new(device, options.width)?,
             pairs: device.buffer_of(&pairs())?,
         };
-        Ok(Self { width: options.width, kernels })
+        Ok(Self { width: options.width, forms: options.forms, kernels })
     }
 }
 
@@ -667,7 +668,7 @@ impl Engine {
         if let Some(problem) = options.problem() {
             return Err(invalid(problem.into()));
         }
-        let same = |reader: &Reader| reader.width == options.width && reader.kernels.products.sets == options.sets;
+        let same = |reader: &Reader| reader.width == options.width && reader.forms == options.forms && reader.kernels.products.sets == options.sets;
         if !self.reader.as_ref().is_some_and(same) {
             self.reader = Some(Reader::new(self, options)?);
         }
