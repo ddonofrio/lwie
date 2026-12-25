@@ -8,7 +8,7 @@ Read the [development guide](DEVELOPMENT.md) before changing this library. This 
 | `probe` | Binds the model and returns `header_sha256`, `tensor_count`, the bytes of both files and the quantization |
 | `validate` | Checks the settings and the template, `qwen4` |
 | `load` | Plans the memory, reads the tokenizer, the weights and the draft into memory, fills the expert store and returns the plan |
-| `run` | Checks the request, builds its prompt and generates with [the speculation loop](../speculation.md). **No device has run it yet** |
+| `run` | Checks the request, builds its prompt and generates with [the speculation loop](../speculation.md). [It gives the same tokens](../../../../.agents/investigations/qwen4-45.md) as the engine's own program, at the same rate within 1% |
 | `embed` | `This module does not provide embeddings` |
 
 | Load setting | Default | Meaning |
@@ -31,7 +31,7 @@ SDK `info` reports the plan in `device.plan`: the bytes of each part, the size o
 
 The context is one amount for keys and values, in extents of 4,096 tokens. A conversation takes an extent when it grows into it, and the expert store gives up the room. The last 16 places of the last extent belong to the rows of a pass, so a context of 131,072 tokens holds a conversation of 131,056. All but the last token of a prompt go through [the prompt pass](../prompt-pass.md). A client that leaves is noticed at the first token.
 
-The [fingerprint](../../../../profiles/README.md) covers the header region of the first file. The [development note](../../../../.agents/notes/2026-12-24-qwen4-module-base.md) records the one of the supported file. [The profile](../../../../profiles/qwen4-35b-a3b.json) names it and joins the SDK's bundled profiles once the module has generated on the device. Until then set `LWIE_PROFILE_DIR` to the `profiles` folder of the repository.
+The [fingerprint](../../../../profiles/README.md) covers the header region of the first file. The [development note](../../../../.agents/notes/2026-12-24-qwen4-module-base.md) records the one of the supported file. [The profile](../../../../profiles/qwen4-35b-a3b.json) names it, and the SDK includes it.
 
 ## A request
 

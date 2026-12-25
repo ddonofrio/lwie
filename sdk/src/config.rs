@@ -18,6 +18,7 @@ pub fn profiles() -> Vec<Profile> {
     [
         include_str!("../../profiles/omnicoder-9b.json"),
         include_str!("../../profiles/qwen3.5-9b.json"),
+        include_str!("../../profiles/qwen4-35b-a3b.json"),
     ]
     .map(|s| serde_json::from_str(s).expect("bundled model profile"))
     .into()
