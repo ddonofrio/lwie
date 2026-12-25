@@ -258,7 +258,7 @@ cargo run --release --locked --example verify_pass -- MODEL-00001-of-00002.gguf 
 
 `mixes` compares the usual [mixes](../dense-products.md#the-mixes) with those that norm the streams first (`before`), inside the pass, and the plain rows that these add. `usual` is there twice, to show the noise.
 
-`kernels` runs each finished pass again in other orders and with other kernels, to tell [what a change of kernel costs](../../../../.agents/investigations/qwen4-65.md). Each line compares an arm with `as run` in the same pass, on the device's clock. The lines with a number and a name do so for one kernel: its dispatches run first, all together, and the others keep their order. Then it says whether passes with other kernels give the same bits, and lists the kernels of a pass with their dispatches and the bytes of a file that holds one kernel. Every library is compiled six times, so the start takes longer.
+`kernels` runs each finished pass again in other orders, to tell [what a change of kernel costs](../../../../.agents/investigations/qwen4-65.md). Each line compares an arm with `as run` in the same pass, on the device's clock. The lines with a number and a name do so for one kernel: its dispatches run first, all together, and the others keep their order.
 
 The times are medians in milliseconds with the columns of the plain step. The commit runs between two passes. `commit` is the time that the host waits for it as a command of its own, and no other figure includes it. `experts` is the mean of the different experts of a block, `missing` those read from the SSD in a pass, and `n-gram reads` the reads of its fetch.
 

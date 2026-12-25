@@ -54,7 +54,7 @@ mod device {
     use lwie_qwen4_metal::engine::{state_bytes, Engine, Form, Part, Plain, Replay, Session, Settings};
     use lwie_qwen4_metal::expert_step::{Mechanism, Options};
     use lwie_qwen4_metal::expert_store::{STAGED, STAGE_BYTES};
-    use lwie_qwen4_metal::metal::{Device, Played, Variant};
+    use lwie_qwen4_metal::metal::{Device, Played};
     use lwie_qwen4_metal::memory::{extent_bytes, Parts, EXPERT_BYTES};
     use lwie_qwen4_metal::order::{changes, Order};
     use lwie_qwen4_metal::output::best_of;
@@ -181,7 +181,6 @@ mod device {
             a_lost_pass_runs_again(&device, &small, &missing);
         }
         a_replay_leaves_the_steps_as_they_are(&device, &small, &resident.rows.hidden);
-        a_variant_changes_no_bit(&small);
     }
 
     /// Block `LOST_AT` looks only once for each expert that it misses. The blocks after it
@@ -281,9 +280,9 @@ mod device {
             let mut count = |replay| {
                 let (times, ran) = engine.replay(&session, &mut spare, replay).unwrap();
                 assert_eq!(times.dispatches, ran.len());
-                (times.dispatches, times.barriers, changes(&ran), ran.iter().filter(|one| one.empty).count())
+                (times.dispatches, times.barriers, changes(&ran))
             };
-            let (dispatches, barriers, changed, empty) = count(whole);
+            let (dispatches, barriers, changed) = count(whole);
             assert_eq!(dispatches, rest + passes);
             let free = count(Replay { waits: false, ..whole });
             assert_eq!((free.0, free.1), (rest + passes, 0));
@@ -297,9 +296,7 @@ mod device {
             let together = count(played(Order::Together(1)));
             assert_eq!((together.0, together.1), (dispatches, barriers));
             let apart = Replay { played: Played { apart: true, ..whole.played }, ..whole };
-            assert_eq!(count(apart), (dispatches, dispatches - 1, changed, empty));
-            let full = count(Replay { played: Played { without_empty: true, ..whole.played }, ..whole });
-            assert_eq!((full.0, full.3), (dispatches - empty, 0));
+            assert_eq!(count(apart), (dispatches, dispatches - 1, changed));
         }
 
         // A pass of four rows, before its rows are kept.
@@ -328,40 +325,6 @@ mod device {
     }
 
     /// Kernels that leave out code which a pass does not run, compiled beside the usual ones.
-    fn a_variant_changes_no_bit(small: &Small) {
-        let device = Device::open().unwrap();
-        let variant = |name, small, macros| Variant { name, small, macros };
-        device.compile_variants(vec![
-            variant("small", true, &[]),
-            variant("lean", false, &[("LEAN", 1), ("ONE_DOWN", 1)]),
-            variant("lean, one row", false, &[("LEAN", 1), ("MOST_TILE", 1), ("ONE_DOWN", 1)]),
-        ]);
-        let mut engine = engine(&device, small, Options { scratches: 2 * BLOCKS, ..Options::default() });
-        let chain: Vec<_> = (0..8).map(|row: usize| row.checked_sub(1)).collect();
-        let mut run = |variant: Option<usize>| {
-            device.use_variant(variant);
-            let one = read(&mut engine, &TEXT);
-            // A kernel for one row does not serve this pass.
-            device.use_variant(variant.filter(|&index| index < 2));
-            let mut session = engine.session().unwrap();
-            let best = engine.verify(&mut session, &TEXT[..8], &chain).unwrap().best;
-            (one, best, (0..8).map(|row| engine.hidden_after(row)).collect::<Vec<_>>())
-        };
-        let usual = run(None);
-        for index in 0..3 {
-            assert!(run(Some(index)) == usual, "variant {index}");
-        }
-
-        // Kernels have names on this device, so a replay can warm them.
-        let (mut session, mut spare) = (engine.session().unwrap(), engine.session().unwrap());
-        while engine.step(&mut session, TEXT[0]).unwrap().reads > 0 {}
-        let whole = Replay::WHOLE;
-        let [usual, warm] = [0, 1].map(|warm| {
-            engine.replay(&session, &mut spare, Replay { played: Played { warm, ..whole.played }, ..whole }).unwrap().0
-        });
-        assert!(warm.dispatches > usual.dispatches && warm.barriers == usual.barriers);
-    }
-
     fn an_unknown_token_leaves_the_session_as_it_was(engine: &mut Engine) {
         let mut session = engine.session().unwrap();
         assert!(engine.step(&mut session, VOCABULARY).is_err());

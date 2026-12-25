@@ -152,7 +152,7 @@ pub fn main() -> Result<(), Box<dyn Error>> {
     let model = Model::load(directory, plan)?;
     let mut settings = Settings::default();
     if mode == "kernels" {
-        super::kernels::prepare(&model.device, &mut settings);
+        super::kernels::prepare(&mut settings);
     }
     let mut engine = Engine::load(model, CONTEXT, settings)?;
     println!("# {} expert slots, {:?} {:?}", engine.slots(), engine.experts().mechanism(), engine.experts().reason());

@@ -168,7 +168,7 @@ pub struct Replay {
 impl Replay {
     /// The pass as it ran.
     pub const WHOLE: Self = Self {
-        waits: true, passes: true, rest: true, played: Played { order: Order::AsRun, apart: false, without_empty: false, warm: 0 },
+        waits: true, passes: true, rest: true, played: Played { order: Order::AsRun, apart: false },
     };
 }
 

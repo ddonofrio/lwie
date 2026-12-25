@@ -45,9 +45,6 @@ using namespace mpp::tensor_ops;
 //   SYSTEM       1 lets a running kernel read a matrix that the host has just
 //                written, in the order STORED. It needs a memory scope that
 //                Metal's public headers leave out
-//   LEAN         1 leaves out the forms that no tile takes: those in registers from
-//                MATRIX_FROM on, and all for more rows than MOST_TILE. Same bits
-//   MOST_TILE    the most rows of a tile
 //   JOINED       1 lets other threadgroups of the dispatch read the output rows
 #ifndef LAYOUT
 #define LAYOUT 0
@@ -107,12 +104,6 @@ using namespace mpp::tensor_ops;
 #define SIMDS 4
 #endif
 
-#ifndef LEAN
-#define LEAN 0
-#endif
-#ifndef MOST_TILE
-#define MOST_TILE 8
-#endif
 #ifndef JOINED
 #define JOINED 0
 #endif
@@ -1069,11 +1060,6 @@ static_assert(!ONE_FORM || (MATRIX_FROM > 8 && (NIBBLE_FROM == 0 || NIBBLE_FROM 
 // The rows that choose the form of a product in registers.
 inline uint form_rows(uint rows) { return ONE_FORM ? 8 : rows; }
 
-// The largest tile in registers, 1, 2, 4 or 8 rows.
-constant constexpr uint IN_REGISTERS = MOST_TILE < MATRIX_FROM ? MOST_TILE : MATRIX_FROM - 1;
-constant constexpr uint BIGGEST = !LEAN || IN_REGISTERS > 4 ? 8 : IN_REGISTERS > 2 ? 4 : IN_REGISTERS;
-constant constexpr bool IN_UNITS = !LEAN || MOST_TILE >= MATRIX_FROM;
-
 template <uint F>
 inline void gate_up_tile(Bytes<F> gate, Bytes<F> up, GateRows source, HiddenOut hidden,
                          uint simd_group, Pairs pairs, uint lane, threadgroup GroupScales *staged,
@@ -1084,7 +1070,7 @@ inline void gate_up_tile(Bytes<F> gate, Bytes<F> up, GateRows source, HiddenOut 
     threadgroup Exchange *own = exchange + simd_group % SIMDS / PIECES * PIECES;
 #endif
 #if MATRIX_FROM <= 8
-    if (IN_UNITS && source.rows >= MATRIX_FROM) {
+    if (source.rows >= MATRIX_FROM) {
 #if PIECES > 1
         gate_up_pieces<F>(gate, up, source, hidden, shared_first, piece, pairs, lane, own);
 #else
@@ -1096,19 +1082,19 @@ inline void gate_up_tile(Bytes<F> gate, Bytes<F> up, GateRows source, HiddenOut 
 #if MATRIX_FROM > 1
     const uint rows = form_rows(source.rows);
 #if METHOD == 0
-    if (BIGGEST == 1 || rows == 1) gate_up_rows<F, 1>(gate, up, source, hidden, first, pairs, lane);
-    else if (BIGGEST == 2 || rows == 2) gate_up_rows<F, 2>(gate, up, source, hidden, first, pairs, lane);
-    else if (BIGGEST <= 4 || rows <= 4) gate_up_rows<F, 4>(gate, up, source, hidden, first, pairs, lane);
+    if (rows == 1) gate_up_rows<F, 1>(gate, up, source, hidden, first, pairs, lane);
+    else if (rows == 2) gate_up_rows<F, 2>(gate, up, source, hidden, first, pairs, lane);
+    else if (rows <= 4) gate_up_rows<F, 4>(gate, up, source, hidden, first, pairs, lane);
     else gate_up_rows<F, 8>(gate, up, source, hidden, first, pairs, lane);
 #elif PIECES > 1
-    if (BIGGEST == 1 || rows == 1) gate_up_walk_pieces<F, 1>(gate, up, source, hidden, shared_first, piece, pairs, lane, own);
-    else if (BIGGEST == 2 || rows == 2) gate_up_walk_pieces<F, 2>(gate, up, source, hidden, shared_first, piece, pairs, lane, own);
-    else if (BIGGEST <= 4 || rows <= 4) gate_up_walk_pieces<F, 4>(gate, up, source, hidden, shared_first, piece, pairs, lane, own);
+    if (rows == 1) gate_up_walk_pieces<F, 1>(gate, up, source, hidden, shared_first, piece, pairs, lane, own);
+    else if (rows == 2) gate_up_walk_pieces<F, 2>(gate, up, source, hidden, shared_first, piece, pairs, lane, own);
+    else if (rows <= 4) gate_up_walk_pieces<F, 4>(gate, up, source, hidden, shared_first, piece, pairs, lane, own);
     else gate_up_walk_pieces<F, 8>(gate, up, source, hidden, shared_first, piece, pairs, lane, own);
 #else
-    if (BIGGEST == 1 || rows == 1) gate_up_walk<F, 1>(gate, up, source, hidden, first + lane, pairs);
-    else if (BIGGEST == 2 || rows == 2) gate_up_walk<F, 2>(gate, up, source, hidden, first + lane, pairs);
-    else if (BIGGEST <= 4 || rows <= 4) gate_up_walk<F, 4>(gate, up, source, hidden, first + lane, pairs);
+    if (rows == 1) gate_up_walk<F, 1>(gate, up, source, hidden, first + lane, pairs);
+    else if (rows == 2) gate_up_walk<F, 2>(gate, up, source, hidden, first + lane, pairs);
+    else if (rows <= 4) gate_up_walk<F, 4>(gate, up, source, hidden, first + lane, pairs);
     else gate_up_walk<F, 8>(gate, up, source, hidden, first + lane, pairs);
 #endif
 #endif
@@ -1117,7 +1103,7 @@ inline void gate_up_tile(Bytes<F> gate, Bytes<F> up, GateRows source, HiddenOut 
 template <uint F>
 inline void down_tile(Bytes<F> down, HiddenRows source, OutputRows output, uint first, Pairs pairs, uint lane,
                       threadgroup RowSums &sums, threadgroup GroupScales *staged) {
-    const bool matrix = IN_UNITS && source.rows >= MATRIX_FROM;
+    const bool matrix = source.rows >= MATRIX_FROM;
     if ((F & 3) == Q4_K && (matrix ? !SCALE_FIRST : METHOD == 1)) hidden_sums(source, sums, lane);
 #if MATRIX_FROM <= 8
     if (matrix) {
@@ -1128,14 +1114,14 @@ inline void down_tile(Bytes<F> down, HiddenRows source, OutputRows output, uint 
 #if MATRIX_FROM > 1
     const uint rows = form_rows(source.rows);
 #if METHOD == 0
-    if (BIGGEST == 1 || rows == 1) down_rows<F, 1>(down, source, output, first, pairs, lane);
-    else if (BIGGEST == 2 || rows == 2) down_rows<F, 2>(down, source, output, first, pairs, lane);
-    else if (BIGGEST <= 4 || rows <= 4) down_rows<F, 4>(down, source, output, first, pairs, lane);
+    if (rows == 1) down_rows<F, 1>(down, source, output, first, pairs, lane);
+    else if (rows == 2) down_rows<F, 2>(down, source, output, first, pairs, lane);
+    else if (rows <= 4) down_rows<F, 4>(down, source, output, first, pairs, lane);
     else down_rows<F, 8>(down, source, output, first, pairs, lane);
 #else
-    if (BIGGEST == 1 || rows == 1) down_walk<F, 1>(down, source, output, first + lane, pairs, sums);
-    else if (BIGGEST == 2 || rows == 2) down_walk<F, 2>(down, source, output, first + lane, pairs, sums);
-    else if (BIGGEST <= 4 || rows <= 4) down_walk<F, 4>(down, source, output, first + lane, pairs, sums);
+    if (rows == 1) down_walk<F, 1>(down, source, output, first + lane, pairs, sums);
+    else if (rows == 2) down_walk<F, 2>(down, source, output, first + lane, pairs, sums);
+    else if (rows <= 4) down_walk<F, 4>(down, source, output, first + lane, pairs, sums);
     else down_walk<F, 8>(down, source, output, first + lane, pairs, sums);
 #endif
 #endif

@@ -16,9 +16,7 @@ const EXPERTS: usize = 256;
 pub struct Expected<'a> {
     pub reference: Reference<'a>,
     pub run: Run,
-    /// The root mean square that the errors of an output may have. Such an error
-    /// can also swap two experts whose router scores are this close, and the row
-    /// after them is then another. Scores of chosen experts are 0.1 to 1.5.
+    /// The root mean square that the errors of an output may have.
     pub limit: f64,
     text: Vec<u32>,
     captures: Vec<usize>,

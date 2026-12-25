@@ -132,7 +132,7 @@ static NSString *string(const uint8_t *bytes, size_t length) {
 
 const void *lwie_qwen4_library(const void *device, const uint8_t *source, size_t length,
                                const uint8_t *const *names, const size_t *lengths, const int64_t *values,
-                               size_t count, bool safe, bool small, char *error, size_t capacity) {
+                               size_t count, bool safe, char *error, size_t capacity) {
     @autoreleasepool {
         NSMutableDictionary<NSString *, NSObject *> *macros = [NSMutableDictionary new];
         for (size_t i = 0; i < count; ++i) {
@@ -145,14 +145,6 @@ const void *lwie_qwen4_library(const void *device, const uint8_t *source, size_t
         } else if (safe) {
             write_text(error, capacity, @"safe math needs macOS 15");
             return NULL;
-        }
-        if (small) {
-            if (@available(macOS 13.0, *)) {
-                options.optimizationLevel = MTLLibraryOptimizationLevelSize;
-            } else {
-                write_text(error, capacity, @"small code needs macOS 13");
-                return NULL;
-            }
         }
         // The default follows the SDK of the host program. Ask for the newest.
 #if __MAC_OS_X_VERSION_MAX_ALLOWED >= 260000

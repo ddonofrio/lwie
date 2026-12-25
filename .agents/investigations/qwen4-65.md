@@ -82,7 +82,8 @@ The bits of `small` and of every `lean` form are the usual ones, in 16 of 16 pas
 
 ## Evidence
 
-- Code: [the orders](../../modules/apple-m5-pro/qwen4/compute/src/order.rs), `Engine::replay`, `Command::hold` and `Device::compile_variants` of [the device layer](../../modules/apple-m5-pro/qwen4/compute/src/metal/mod.rs), and [the program](../../modules/apple-m5-pro/qwen4/compute/examples/verify_pass/kernels.rs)
+- Code: [the orders](../../modules/apple-m5-pro/qwen4/compute/src/order.rs), `Engine::replay` and `Command::hold` of [the device layer](../../modules/apple-m5-pro/qwen4/compute/src/metal/mod.rs), and [the program](../../modules/apple-m5-pro/qwen4/compute/examples/verify_pass/kernels.rs)
+- The arms that lost are out of the code: `no empty`, `small`, `lean` and `warm`. Commit `0a204833` has them.
 - [How to run it](../../modules/apple-m5-pro/qwen4/compute/DEVELOPMENT.md#time-the-verify-pass)
 - Raw output on the Mac mini: `~/lwie-handoffs-results/turn-2/kernels.tsv` and `kernels-warm.tsv`
 - The law of the cost: `kernel_change` in [QWEN4-51](qwen4-51.md). A dispatch of 16 threadgroups gains 0.11 µs with four kernels of 64 statements in turn, and 1.61 with four of 256.
@@ -91,7 +92,7 @@ The bits of `small` and of every `lean` form are the usual ones, in 16 of 16 pas
 ## History
 
 - 2026-12-25 · Opened, with the replays and the first variants written.
-- 2026-12-25 · Measured twice. The cost is confirmed, and no arm gets it back.
+- 2026-12-25 · Measured twice. The cost is confirmed, and no arm gets it back. The arms that lost leave the code.
 
 ## Next step
 
