@@ -7,7 +7,8 @@
 next one comes. OWN is the score of Splash's other route, and 98% of its agreement is
 the mark. `report` compares every other score with BASE over the same positions. Its
 intervals are 95%, from a bootstrap over runs of 64 positions, because neighbors are
-not independent.
+not independent. It draws the difference of two arms at the same positions, so in pairs.
+The intervals hold for these texts and say nothing of others.
 """
 import importlib.util, json, sys
 from concurrent.futures import ProcessPoolExecutor

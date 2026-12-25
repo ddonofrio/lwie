@@ -2,8 +2,9 @@
 
 Measured on 25 December 2026 for [issue #92](https://github.com/ddonofrio/lwie/issues/92), on the Mac mini with M5 Pro and 24 GiB. Past 2,051 tokens each row attends to its own best 512 blocks of four tokens, and nothing there had been compared with the real model.
 
-- **Replies pass at both lengths**, by 0.14 points at 32,000 tokens.
+- **Replies pass at 8,000 tokens, and at 32,000 by 0.14 points.**
 - **The rows of the prompt itself pass at 8,000 tokens and miss the mark at 32,000**, 93.75% against 94.03%. Of these rows only the last is ever used, for the first token of a reply.
+- **At 32,000 tokens LWIE sits on the mark.** That pass and that miss are both smaller than the error of the measurement, about 0.6 points between two arms at one length, and one text of the four decides the total.
 - **A pass of one row takes 13.8 ms at 97,000 tokens**, against 12.5 to 13.0 at the start. The process stays at 18.8 GB.
 
 The measured tree is commit `5dceb40c` of [PR #150](https://github.com/ddonofrio/lwie/pull/150): main at `98f3030d` with the forms of a prompt from #181 (`router_two`), #182 (`attention_tiles` and `pair_lists`) and issue #172 (`state_rounded`, off). It is not main, and the arms below need those changes.
@@ -36,9 +37,11 @@ The rows of the prompt pass were not scored with the first kernels. [fidelity.ts
 | `split_lists` | +0.09 (-0.37 to +0.51) | -0.09 (-0.25 to +0.06) |
 | First kernels | +0.00 (-0.43 to +0.44) | -0.01 (-0.18 to +0.16) |
 
-**The lower figures at 32,000 tokens come from one text.** `code-rust`, which only the longer set has, gives 88.38% for LWIE and 92.68% for Splash with itself. The other three texts score the same tokens at both lengths, after more context. There the replies change by +0.35 points (-0.31 to +1.05) from 8,000 to 32,000 tokens, over three arms, and Splash with itself by -0.16. So no error that grows with the length shows.
+**The lower figures at 32,000 tokens come from one text.** `code-rust`, which only the longer set has, gives 88.38% for LWIE and 92.68% for Splash with itself. The other three texts score the same tokens at both lengths, after more context. There the replies change by +0.35 points (-0.31 to +1.05) from 8,000 to 32,000 tokens, over three arms, and Splash with itself by -0.16. So on these three texts a fall of more than about 0.3 points in the replies is excluded, and none shows.
 
-**The mark is stricter than 98%.** Both routes of Splash read the first 256 scored tokens of each text the same way and agree there fully. This was noticed after the run, so the figures above stay the main ones. On the other 768 tokens of each text at 32,000, the replies have 94.11% / 93.90%, Splash with itself 94.60% / 94.47%, and 98% of that is 92.70% / 92.58%. The rows of the prompt pass have 93.68% / 93.76% there.
+**The mark is stricter than 98%.** Both routes of Splash read the first 256 scored tokens of each text the same way and agree there fully. This was noticed after the run, so the figures above stay the main ones, and it does not rescue the prompt's rows. Leaving those tokens out would be a change of the protocol, for every gate and before a run. On the other 768 tokens of each text at 32,000, the replies have 94.11% / 93.90%, Splash with itself 94.60% / 94.47%, and 98% of that is 92.70% / 92.58%. The rows of the prompt pass have 93.68% / 93.76% there.
+
+**The intervals cover these texts and no others.** They come from drawing runs of 64 neighboring positions, in pairs: both arms at the same positions.
 
 ## Why the prompt's own rows are lower
 
