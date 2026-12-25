@@ -8,7 +8,7 @@ mod small;
 use lwie_qwen4_metal::check::{difference, Report};
 use lwie_qwen4_metal::engine::{Engine, Form, Session, Settings};
 use lwie_qwen4_metal::metal::{Device, HARDWARE};
-use lwie_qwen4_metal::prompt::{product, Cut, ExpertForm, Forms, Mixes, Options, Tile};
+use lwie_qwen4_metal::prompt::{product, Cut, ExpertForm, Forms, Options};
 use lwie_qwen4_metal::reference::{KeyValues, Reference, Run, Stage};
 use small::{engine, Small, CAPTURES, SLOTS, VOCABULARY};
 use std::fs::OpenOptions;
@@ -25,7 +25,7 @@ const MARGIN: f32 = 0.02;
 /// Chunks of 64 rows in groups of two, so a prompt has three and two groups.
 const OPTIONS: Options =
     Options { width: 64, group: 2, products: product::Selection::ByMatrix, rooms: 2, ahead_from: 100, borrow: false, window: 100, prime: 0, hand_over: true, experts: ExpertForm::COPIED, apart: false,
-        forms: Forms::BEST, checks: false, mixes: Mixes::DEFAULT };
+        forms: Forms::BEST, checks: false, mixes: product::Staged::BEST };
 
 fn text() -> Vec<u32> {
     // Some n-grams come twice.
@@ -169,18 +169,9 @@ fn a_prompt_leaves_what_plain_steps_leave() {
         ("products of held weights", 3, Options { products: product::Selection::One(product::Form::Held(product::Held { inputs: 64, once: true, ..product::Held::new(3) })), ..OPTIONS }),
         ("staged products of small batches", 0, Options { products: product::Selection::One(product::Form::Staged(product::Staged { batch: 32, gather: true, ..product::Staged::new(48) })), ..OPTIONS }),
         ("joined mixes", 3, Options { width: 192, forms: Forms::MIXES, ..OPTIONS }),
-        ("joined mixes, no operand kept, uneven tiles", 0, Options {
-            width: 192, forms: Forms::MIXES | Forms::MIX_NORMED | Forms::MIX_ALONE,
-            mixes: Mixes { down: Tile { sets: 3, simds: 3 }, staged: None, up: Tile { sets: 4, simds: 2 }, hold: false, ..Mixes::DEFAULT }, ..OPTIONS
-        }),
         ("streams stored once", 0, Options { width: 192, forms: Forms::MIXES | Forms::MIX_ONCE, ..OPTIONS }),
-        ("mixes with the first product staged", 0, Options { width: 192, forms: Forms::MIXES, mixes: Mixes { staged: Some(Mixes::STAGED), ..Mixes::DEFAULT }, ..OPTIONS }),
-        ("staged mixes of small batches, in slices", 1, Options {
-            width: 192, forms: Forms::MIXES | Forms::MIX_SLICES,
-            mixes: Mixes { slice: 64, staged: Some(product::Staged { batch: 32, ..product::Staged::new(32) }), ..Mixes::DEFAULT }, ..OPTIONS
-        }),
-        ("mixes in slices", 1, Options {
-            width: 192, forms: Forms::MIXES | Forms::MIX_ONCE | Forms::MIX_SLICES | Forms::MIX_ALONE, mixes: Mixes { slice: 64, ..Mixes::DEFAULT }, ..OPTIONS
+        ("joined mixes of 32 rows", 1, Options {
+            width: 192, forms: Forms::MIXES | Forms::MIX_ONCE, mixes: product::Staged { gather: true, ..product::Staged::new(32) }, ..OPTIONS
         }),
     ] {
         let mut session = own.session().unwrap();
@@ -305,10 +296,9 @@ fn every_form_of_the_kernels_gives_the_same_rows() {
     assert!(report.passed(), "{report}");
 }
 
-/// Storing the streams once a block, going in slices and the norm without barriers
-/// only move work, so they change no bit.
+/// Storing the streams once a block changes no bit.
 #[test]
-fn mixes_in_slices_change_no_bit() {
+fn streams_stored_once_change_no_bit() {
     let device = Device::open().unwrap();
     if device.name() != HARDWARE {
         println!("{} has no matrix units, so no prompt pass", device.name());
@@ -317,29 +307,14 @@ fn mixes_in_slices_change_no_bit() {
     let text = text();
     let small = Small::new(&text);
     let mut own = engine(&device, &small, Settings::default());
-    let mut rows = |forms, mixes| {
-        let options = Options { width: 192, forms, mixes, ..OPTIONS };
+    let [twice, once] = [Forms::MIXES, Forms::MIXES | Forms::MIX_ONCE].map(|forms| {
+        let options = Options { width: 192, forms, ..OPTIONS };
         let (mut session, mut found) = (own.session().unwrap(), Vec::new());
         own.score_prompt(&mut session, &text[..PROMPT], &options, 0, &mut |_, hidden, _| found.extend(hidden.iter().map(|value| value.to_bits()))).unwrap();
         found
-    };
-    // The first mix of a block gates the normed rows in every one of these.
-    let registers = Mixes::DEFAULT;
-    let staged = Mixes { staged: Some(Mixes::STAGED), ..registers };
-    let (all, held) = (rows(Forms::MIXES, staged), rows(Forms::MIXES, registers));
-    for (name, forms, mixes) in [
-        ("no barrier in the norm", Forms::MIX_ALONE, staged),
-        ("stored once", Forms::MIX_ONCE, Mixes::DEFAULT),
-        ("in slices of 64", Forms::MIX_SLICES, Mixes { slice: 64, ..staged }),
-        ("both, in slices of 32", Forms::MIX_ONCE | Forms::MIX_SLICES, Mixes { slice: 32, ..registers }),
-        ("no operand kept", Forms::NONE, Mixes { hold: false, ..registers }),
-        ("other tiles", Forms::NONE, Mixes { down: Tile { sets: 1, simds: 3 }, up: Tile { sets: 4, simds: 8 }, ..registers }),
-    ] {
-        let found = rows(Forms::MIXES | forms, mixes);
-        let all = if mixes.staged.is_some() { &all } else { &held };
-        let changed = all.iter().zip(&found).filter(|(one, other)| one != other).count();
-        assert_eq!((changed, found.len()), (0, all.len()), "{name}");
-    }
+    });
+    let changed = twice.iter().zip(&once).filter(|(one, other)| one != other).count();
+    assert_eq!((changed, once.len()), (0, twice.len()));
 }
 
 /// The experts of the last rows come from the rooms of the pass. The steps after the
