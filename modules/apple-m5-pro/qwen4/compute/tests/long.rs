@@ -157,16 +157,14 @@ const LIMIT: f64 = 3e-2;
 /// The least share of the blocks that the reference leaves out which the engine leaves
 /// out too. Rounded rows can swap blocks with close scores.
 const SAME: f64 = 0.9;
-/// For the scores of two swapped experts. Their distance moves by about the error of
-/// the row, and the largest of 12,000 choices is more than four times the usual one.
-const CLOSE: f64 = 2.0 * LIMIT;
+const EXPERTS: usize = 256;
 
-/// How far the scores of two experts are apart that the engine swapped, or zero.
-/// `order` has every expert from the best to the worst.
-fn swapped(order: &[u32], scores: &[f32], used: &[u32]) -> f64 {
-    let lost = order.iter().position(|expert| !used.contains(expert)).unwrap();
-    let won = order.iter().rposition(|expert| used.contains(expert)).unwrap();
-    f64::from(scores[lost] - scores[won]).max(0.0)
+/// The best experts of a row of scores, from the best on.
+fn best(scores: &[f32]) -> Vec<u32> {
+    let mut order: Vec<_> = (0..EXPERTS as u32).collect();
+    order.sort_by(|&one, &other| scores[other as usize].total_cmp(&scores[one as usize]).then(one.cmp(&other)));
+    order.truncate(USED);
+    order
 }
 
 /// What the reference gives for each token of a text.
@@ -174,15 +172,15 @@ struct Expected {
     hidden: Vec<f32>,
     /// The positions that the attention block reads.
     selected: Vec<Vec<usize>>,
-    /// The largest distance of two swapped experts.
-    apart: f64,
+    /// For each block the router's scores of every expert.
+    routed: Vec<Vec<f32>>,
 }
 
-/// Runs the reference with the experts of the engine. A swap of two experts with close
-/// scores changes the rows of the later tokens too, by far more than the rounding.
+/// Runs the reference with the experts of the engine. Rounding can swap two experts with
+/// close scores, which changes the rows of the later tokens too, by far more than itself.
 fn reference(small: &Small, text: &[u32], used: &[Vec<u32>]) -> Expected {
     let reference = small.reference();
-    let (mut selected, mut apart) = (Vec::new(), 0.0_f64);
+    let (mut selected, mut routed) = (Vec::new(), Vec::new());
     let see = |stage: Stage<'_>| {
         match stage {
             Stage::MixerMix { block, mixed, .. } => {
@@ -191,17 +189,19 @@ fn reference(small: &Small, text: &[u32], used: &[Vec<u32>]) -> Expected {
                 }
             }
             Stage::ExpertMix { block, mixed, .. } => {
-                for (row, used) in mixed.output.chunks(WIDTH).zip(used[block].chunks(USED)) {
-                    let (order, scores) = reference.best_experts(block, row, SLOTS)?;
-                    apart = apart.max(swapped(&order, &scores, used));
+                let (order, sorted) = reference.best_experts(block, &mixed.output, EXPERTS)?;
+                let mut scores = vec![0.0; sorted.len()];
+                for (at, (expert, score)) in order.iter().zip(&sorted).enumerate() {
+                    scores[at / EXPERTS * EXPERTS + *expert as usize] = *score;
                 }
+                routed.push(scores);
             }
             _ => {}
         }
         Ok(())
     };
     let run = reference.run_through(text, KeyValues::Int8Bf16, &[], used, see).unwrap();
-    Expected { hidden: run.hidden, selected, apart }
+    Expected { hidden: run.hidden, selected, routed }
 }
 
 /// The scalar reference takes some minutes in a release build and far longer without.
@@ -214,12 +214,19 @@ fn a_long_text_gives_the_choices_and_the_rows_of_the_reference() {
     let experts = Options { scratches: BLOCKS, ..Options::default() };
     let mut engine = engine(&Device::open().unwrap(), &small, Settings { experts, ..Settings::default() });
     let mut session = engine.session().unwrap();
-    let (mut found, mut used, mut choices) = (Vec::new(), vec![Vec::new(); BLOCKS], Vec::new());
+    let (mut found, mut choices) = (Vec::new(), Vec::new());
+    let (mut used, mut routed) = (vec![Vec::new(); BLOCKS], vec![Vec::new(); BLOCKS]);
     for tokens in text.chunks(ROWS) {
         engine.verify(&mut session, tokens, &chain(tokens.len())).unwrap();
-        for (block, used) in used.iter_mut().enumerate() {
+        for (block, (used, routed)) in used.iter_mut().zip(&mut routed).enumerate() {
             // SAFETY: the pass has ended.
-            used.extend(unsafe { engine.experts().routes(block, tokens.len()) }.0);
+            let (chosen, scores) = unsafe {
+                (engine.experts().routes(block, tokens.len()).0, engine.experts().scores(block, tokens.len()))
+            };
+            // Whatever the rounding did to the scores, the choice is exact.
+            assert!(chosen.chunks(USED).zip(scores.chunks(EXPERTS)).all(|(chosen, scores)| best(scores) == chosen));
+            used.extend(chosen);
+            routed.extend(scores);
         }
         for row in 0..tokens.len() {
             found.extend(engine.hidden_after(row));
@@ -244,11 +251,12 @@ fn a_long_text_gives_the_choices_and_the_rows_of_the_reference() {
     }
     let share = |count: usize| count as f64 / left as f64;
     println!("The reference leaves out {left} blocks, the engine {:.4} of them, the latest 512 {:.4}", share(same), share(latest));
-    println!("The scores of swapped experts are up to {:.1e} apart", expected.apart);
     let mut report = Report::default();
+    for (block, (expected, found)) in expected.routed.iter().zip(&routed).enumerate() {
+        report.compare_rounded(format!("scores of the experts in block {block}"), LIMIT, expected, found);
+    }
     report.compare_rounded("rows of the head", LIMIT, &expected.hidden, &found);
     println!("{report}");
     assert!(left > 0 && share(same) > SAME && share(latest) < SAME);
-    assert!(expected.apart <= CLOSE);
     assert!(report.passed(), "{report}");
 }
