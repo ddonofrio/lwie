@@ -155,8 +155,19 @@ The 80 mixes with the scales computed once, in milliseconds, two runs of 12 roun
 | 8 | 2.398, 2.401 | 2.292, 2.296 | The same | -0.11, -0.10 |
 
 - **The prediction holds** at 3 to 6 rows, and at 8 rows the gain is half of it. These forms are the default now. Larger groups lose, also when they are split.
-- The mode stopped at 16 rows, on a size of group that does not fit there. It skips such sizes now. 16 rows and one row are not timed yet.
 - In the chain of the dense parts, with `once` before this change, `splash` stays ahead at one row (0.10 ms) and at 16 (0.28). From two to 8 rows the two are within 0.05 ms, 3, 5 and 6 rows included. A split needs the scales computed once, so `once` should now lead there. *Not timed in the chain.*
+
+A last run at b463cb6, with these forms as the module's choice and more sizes, two runs:
+
+| Rows | The module's choice | Fastest | Its form | Change |
+| ---: | ---: | ---: | --- | ---: |
+| 1 | 1.873, 1.874 | 1.781, 1.774 | Registers, 4 SIMD groups in 8 parts, 4 groups | -0.10, -0.09 |
+| 2 | 2.046, 2.050 | 2.045, 2.043 | The same | 0.00, 0.00 |
+| 4 | 2.120, 2.119 | The module's | Matrix units, 8 SIMD groups, 4 groups | |
+| 8 | 2.287, 2.280 | The module's | The same | |
+| 16 | 2.660, 2.658 | 2.516, 2.515 | The same size, 2 groups | -0.15, -0.14 |
+
+- At one row `each` took 1.84 to 1.86 ms in every session, so `once` now leads there too, by 0.06 to 0.08. *From separate programs, not paired.* `Norm::Once` is the default at every number of rows.
 
 ### Causes of the first failed checks
 
@@ -176,8 +187,8 @@ The 80 mixes with the scales computed once, in milliseconds, two runs of 12 roun
 - 2026-12-24 · First runs on the Mac mini. `once` became the default from two rows on. `splash` beat the fused chain, so the arm `given` was added: it adds the output in a small dispatch as `splash` does, but leaves only the scales there and no normed copy of the streams.
 - 2026-12-24 · Added the arms with a mix in one dispatch, before any run. In the emulator they agree with the halves in 6 mixes in a row, also when the groups run from last to first, so that groups leave their parts to others. That emulation found a read of a mark after its next write, now behind a barrier.
 - 2026-12-24 · Second runs. One dispatch lost everywhere and left the code. The norm of `splash` moved into the module, off by default until the whole pass confirms its gain. `place` explained half of the 0.6 ms by the way of timing.
-- 2026-12-25 · Third runs. The first half spreads its streams over two or four groups from two to 8 rows.
+- 2026-12-25 · Third runs. The first half spreads its streams over two or four groups at every number of rows, and `once` is the default at one row too.
 
 ## Next step
 
-Run the check `mixes` with the new default on the Mac mini, and `splits` at one and 16 rows. Then time `Before` in the whole pass, with last products that write a plain row, and make it the default at the numbers of rows where it wins. The thread of [issue #130](https://github.com/ddonofrio/lwie/issues/130) timed the mix that follows the expert step in each block. Once that step adds each row by itself, no norm is clearly ahead of `Once` up to 8 rows there, not even at one. So the gain has to show in the whole pass, half of whose mixes follow a mixer instead.
+Run the check `mixes` on the Mac mini with the last sizes, at one, two and 16 rows. Then time `Before` in the whole pass, with last products that write a plain row, and make it the default at the numbers of rows where it wins. The thread of [issue #130](https://github.com/ddonofrio/lwie/issues/130) timed the mix that follows the expert step in each block. Once that step adds each row by itself, no norm is clearly ahead of `Once` up to 8 rows there, not even at one. So the gain has to show in the whole pass, half of whose mixes follow a mixer instead.
