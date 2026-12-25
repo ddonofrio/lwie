@@ -378,6 +378,42 @@ fn the_ends_of_the_chunks_change_no_bit() {
     }
 }
 
+/// The same past the tokens that every row sees. There the rows choose blocks, and
+/// neighbors read one list, which has to join the same rows wherever a chunk starts.
+#[test]
+fn the_ends_of_the_chunks_change_no_bit_of_a_row_that_chooses() {
+    const TOKENS: usize = 2150;
+    const FROM: usize = 2040;
+    let device = Device::open().unwrap();
+    if device.name() != HARDWARE {
+        println!("{} has no matrix units, so no prompt pass", device.name());
+        return;
+    }
+    let text: Vec<u32> = (0..TOKENS as u64).map(|i| (i * i * 37 % u64::from(VOCABULARY)) as u32).collect();
+    let mut own = engine(&device, &Small::new(&text), Settings::default());
+    // The rows after the last block, from `FROM` or the second start on.
+    let mut read = |width: usize, second: usize| {
+        let mut session = own.session().unwrap();
+        let options = Options { width, ..OPTIONS };
+        if second > 0 {
+            own.prompt(&mut session, &text[..second], &options).unwrap();
+        }
+        let mut rows: Vec<Vec<u32>> = Vec::new();
+        let first = FROM.saturating_sub(second);
+        own.score_prompt(&mut session, &text[second..], &options, first, &mut |_, hidden, _| rows.push(hidden.iter().map(|value| value.to_bits()).collect())).unwrap();
+        assert_eq!(rows.len(), TOKENS - second - first);
+        rows
+    };
+    let whole = read(512, 0);
+    // The second start is one that a copy of the state can have.
+    for (width, second) in [(64, 0), (512, 2116)] {
+        let found = read(width, second);
+        let first = TOKENS - found.len();
+        let other: Vec<_> = (first..TOKENS).filter(|&position| whole[position - FROM] != found[position - first]).collect();
+        assert!(other.is_empty(), "chunks of {width}, second start {second}: {} rows have other bits, first {}", other.len(), other[0]);
+    }
+}
+
 /// Storing the streams once a block changes no bit.
 #[test]
 fn streams_stored_once_change_no_bit() {

@@ -307,7 +307,11 @@ impl Attention {
     /// the blocks that they choose.
     fn attend_tiles(&self, tiles: &Tiles, command: &mut Command, chunk: &Chunk<'_>, own: usize, ends: &Ends<'_>) -> io::Result<()> {
         let Memory { queries, rotated, rounded, entry_weights, attended, .. } = chunk.memory;
-        for rows in [0..own, own..chunk.rows] {
+        // The rows that share a list are the same ones wherever the chunk starts, because
+        // the order of a list changes how the sums of a row round.
+        let set = tiles.listed_rows;
+        let whole_sets = ((chunk.position + own).next_multiple_of(set) - chunk.position).min(chunk.rows);
+        for rows in [0..own, own..whole_sets, whole_sets..chunk.rows] {
             if rows.is_empty() {
                 continue;
             }

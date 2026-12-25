@@ -11,7 +11,9 @@
 // turn that has entries of a row sets the row's reference, which
 // makes its largest weight there 2^`HIGHEST`. If a later weight does not fit in FP16, that turn runs again,
 // and only the rows with such a weight take a new reference and shrink their sums.
-// So the bits of a row do not depend on the rows beside it.
+// So over the whole history the bits of a row do not depend on the rows beside it. A
+// joined list has the blocks of all its rows, and their places change how the sums
+// round. So attention.rs joins the rows of a set by their positions.
 //
 //   CHOSEN     0: the entries are the tokens of the history. 1: they are those of a list
 //              of blocks, the row's own with a TOGETHER of 1, or else the one of
