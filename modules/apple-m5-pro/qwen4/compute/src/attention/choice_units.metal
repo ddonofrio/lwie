@@ -28,6 +28,8 @@ constant constexpr uint NEAR_SIMDS = 8, NEAR_RUN = NEAR_SIMDS * LANES, NEAR_QUER
 // Words of 32 blocks in the longest history, with the block after the last one.
 constant constexpr uint NEAR_WORDS = 32768 / LANES + 1;
 constant constexpr uint PLACES = 2048;
+// Neighboring blocks that share their highest and their lowest possible score.
+constant constexpr uint NEIGHBORS = 8;
 constant constexpr uint QUERY = INDEX_HEADS * INDEX_HEAD;
 // What the matrix units may add to a product, and the exact score to its own, over
 // the lengths of the query and the key. Metal states no bound for the units. The
@@ -113,14 +115,17 @@ void nth_from_above(threadgroup const atomic_uint *bins, uint wanted, threadgrou
 }
 
 // Near scores of the stored blocks for all the rows. A SIMD group takes 32 blocks
-// and four rows at a time, and a lane finishes the scores of one block.
+// and four rows at a time, and a lane finishes the scores of one block. `peaks` gets
+// the highest of the highest possible scores of eight blocks, and the highest of the
+// lowest ones, so that `lwie_choice_settle` can pass over most of the blocks.
 kernel void lwie_choice_near(device bfloat *rounded [[buffer(0)]],
                              device const float *waited [[buffer(1)]],
                              device const Extent *kept [[buffer(2)]],
                              device float *scores [[buffer(3)]],
                              device float *sizes [[buffer(4)]],
-                             device float *peaks [[buffer(5)]],
-                             constant Choice &choice [[buffer(6)]],
+                             device float2 *peaks [[buffer(5)]],
+                             device const float *bounds [[buffer(6)]],
+                             constant Choice &choice [[buffer(7)]],
                              uint group [[threadgroup_position_in_grid]],
                              uint simd [[simdgroup_index_in_threadgroup]],
                              uint lane [[thread_index_in_simdgroup]]) {
@@ -139,16 +144,15 @@ kernel void lwie_choice_near(device bfloat *rounded [[buffer(0)]],
     device const uchar *region = kept[first / BLOCKS].bytes + choice.block * REGION + INDEX;
     device bfloat *keys = (device bfloat *)region + first % BLOCKS * INDEX_HEAD;
     const float scale = precise::divide(1.0f, precise::sqrt(float(INDEX_HEAD)));
-    if (from == 0) {
-        device const ushort4 *own = (device const ushort4 *)keys + lane * (INDEX_HEAD / 4);
-        float squares = 0;
-        for (uint i = 0; i < INDEX_HEAD / 4; ++i) {
-            const float4 four = wide(own[i]);
-            squares += dot(four, four);
-        }
-        if (block < choice.stored) {
-            sizes[block] = sqrt(squares) * scale * (1.0f + 1.0f / 1024);
-        }
+    device const ushort4 *own = (device const ushort4 *)keys + lane * (INDEX_HEAD / 4);
+    float squares = 0;
+    for (uint i = 0; i < INDEX_HEAD / 4; ++i) {
+        const float4 four = wide(own[i]);
+        squares += dot(four, four);
+    }
+    const float size = sqrt(squares) * scale * (1.0f + 1.0f / 1024);
+    if (from == 0 && block < choice.stored) {
+        sizes[block] = size;
     }
     matmul2d<NEAR_PRODUCT, execution_simdgroup> multiply;
     NearKeys right(keys, extents<int, INDEX_HEAD, LANES>(), array<int, 2>{1, int(INDEX_HEAD)});
@@ -172,13 +176,19 @@ kernel void lwie_choice_near(device bfloat *rounded [[buffer(0)]],
                 score += max(products[simd][i * INDEX_HEADS + head][lane], 0.0f);
             }
             score = block < choice.stored ? score * scale : 0;
-            const float peak = simd_max(score);
-            if (four + i < choice.rows) {
+            const uint row = four + i;
+            const float margin = row < choice.rows ? bounds[row] * size : 0;
+            float2 peak = block < choice.stored ? float2(score + margin, max(score - margin, 0.0f)) : float2(0);
+#pragma unroll
+            for (uint step = 1; step < NEIGHBORS; step *= 2) {
+                peak = max(peak, simd_shuffle_xor(peak, ushort(step)));
+            }
+            if (row < choice.rows) {
                 if (block < choice.stored) {
-                    scores[(four + i) * choice.stride + block] = score;
+                    scores[row * choice.stride + block] = score;
                 }
-                if (lane == 0) {
-                    peaks[(four + i) * (choice.stride / LANES) + first / LANES] = peak;
+                if (lane % NEIGHBORS == 0) {
+                    peaks[(row * choice.stride + block) / NEIGHBORS] = peak;
                 }
             }
         }
@@ -189,6 +199,12 @@ kernel void lwie_choice_near(device bfloat *rounded [[buffer(0)]],
 // The place of a score among `PLACES` of equal width.
 uint place_of(float score, float places_wide) {
     return uint(min(score * places_wide, float(PLACES - 1)));
+}
+
+// Whether a block of a word can have a score at `least` or above it. The last word can
+// hold blocks that the pass completes, which have no peaks.
+bool reaches(device const float2 *peaks, uint word, uint lane, uint stored, float places_wide, uint least) {
+    return (word + 1) * LANES > stored || simd_max(place_of(peaks[(word * LANES + lane) / NEIGHBORS].x, places_wide)) >= least;
 }
 
 // What decides about the exact score of an open block.
@@ -220,7 +236,7 @@ struct Exactly {
 kernel void lwie_choice_settle(device const float *exact [[buffer(0)]],
                                device const float *bounds [[buffer(1)]],
                                device const float *sizes [[buffer(2)]],
-                               device const float *peaks [[buffer(3)]],
+                               device const float2 *peaks [[buffer(3)]],
                                device const Extent *kept [[buffer(4)]],
                                device float *scores [[buffer(5)]],
                                device ushort *chosen [[buffer(6)]],
@@ -248,13 +264,14 @@ kernel void lwie_choice_settle(device const float *exact [[buffer(0)]],
         return;
     }
     device float *own_scores = scores + row * choice.stride;
+    device const float2 *own_peaks = peaks + row * choice.stride / NEIGHBORS;
     const float bound = bounds[row];
 
-    // The largest near score sets the width of a place. Scores above it share the last one.
+    // The highest possible score sets the width of a place.
     threadgroup atomic_uint *lows = (threadgroup atomic_uint *)shared, *highs = lows + PLACES;
     float largest = 0;
-    for (uint word = index; word * LANES < choice.stored; word += THREADS) {
-        largest = max(largest, peaks[row * (choice.stride / LANES) + word]);
+    for (uint i = index; i * NEIGHBORS < choice.stored; i += THREADS) {
+        largest = max(largest, own_peaks[i].x);
     }
     for (uint block = choice.stored + index; block < complete; block += THREADS) {
         largest = max(largest, own_scores[block]);
@@ -274,10 +291,39 @@ kernel void lwie_choice_settle(device const float *exact [[buffer(0)]],
     largest = as_type<float>(simd_max(lane < NEAR_SIMDS ? before[0][lane % NEAR_SIMDS] : 0));
     const float places_wide = precise::divide(float(PLACES), max(largest, 1e-20f));
 
-    for (uint block = index; block < complete; block += THREADS) {
-        const float near = own_scores[block], margin = (block < choice.stored ? bound * sizes[block] : 0.0f);
-        atomic_fetch_add_explicit(&lows[place_of(max(near - margin, 0.0f), places_wide)], 1, memory_order_relaxed);
-        atomic_fetch_add_explicit(&highs[place_of(near + margin, places_wide)], 1, memory_order_relaxed);
+    // With 512 groups of neighbors or more, the 512th of their lowest possible scores is
+    // no higher than that of the blocks. So the blocks below its place need no count.
+    uint least = 0;
+    const uint groups = min(choice.stored, complete) / NEIGHBORS;
+    if (groups >= BUDGET) {
+        for (uint i = index; i < groups; i += THREADS) {
+            atomic_fetch_add_explicit(&lows[place_of(own_peaks[i].y, places_wide)], 1, memory_order_relaxed);
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+        nth_from_above<PLACES>(lows, BUDGET, found, before[0], index, simd, lane);
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+        least = found[0];
+        for (uint i = index; i < PLACES; i += THREADS) {
+            atomic_store_explicit(&lows[i], 0, memory_order_relaxed);
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+    }
+
+    for (uint word = simd; word < words; word += NEAR_SIMDS) {
+        if (!reaches(own_peaks, word, lane, choice.stored, places_wide, least)) {
+            continue;
+        }
+        const uint block = word * LANES + lane;
+        if (block < complete) {
+            const float near = own_scores[block], margin = (block < choice.stored ? bound * sizes[block] : 0.0f);
+            const uint lowest = place_of(max(near - margin, 0.0f), places_wide), highest = place_of(near + margin, places_wide);
+            if (lowest >= least) {
+                atomic_fetch_add_explicit(&lows[lowest], 1, memory_order_relaxed);
+            }
+            if (highest >= least) {
+                atomic_fetch_add_explicit(&highs[highest], 1, memory_order_relaxed);
+            }
+        }
     }
     threadgroup_barrier(mem_flags::mem_threadgroup);
 #pragma unroll
@@ -309,18 +355,22 @@ kernel void lwie_choice_settle(device const float *exact [[buffer(0)]],
         }
     }
     threadgroup float4 (&crossed)[SUMS][LANES / 4] = *(threadgroup float4 (*)[SUMS][LANES / 4])(shared + simd * SUMS * LANES / 4);
-    for (uint word = simd; word < words; word += NEAR_SIMDS) {
+    // The open blocks of several words wait until eight get their scores at once, as in
+    // `lwie_choice_score`.
+    uint places[AT_ONCE], count = 0;
+    for (uint word = simd;; word += NEAR_SIMDS) {
+        const bool done = word >= words;
         const uint block = word * LANES + lane;
         bool in = false, open = false;
         float near = 0;
-        if (block < complete) {
+        if (!done && reaches(own_peaks, word, lane, choice.stored, places_wide, out_below) && block < complete) {
             near = own_scores[block];
             const float margin = (block < choice.stored ? bound * sizes[block] : 0.0f);
             in = place_of(max(near - margin, 0.0f), places_wide) > in_above;
             open = !in && place_of(near + margin, places_wide) >= out_below;
         }
         const uint ins = simd_or(uint(in) << lane), opens = simd_or(uint(open) << lane);
-        if (lane == 0) {
+        if (lane == 0 && !done) {
             atomic_store_explicit(&in_words[word], ins, memory_order_relaxed);
             atomic_store_explicit(&open_words[word], opens, memory_order_relaxed);
         }
@@ -331,18 +381,19 @@ kernel void lwie_choice_settle(device const float *exact [[buffer(0)]],
         }
         const uint past = choice.stored - min(choice.stored, word * LANES);
         uint left = past < LANES ? opens & ((1u << past) - 1) : opens;
-        // Eight open blocks at a time, as in `lwie_choice_score`.
-        while (left != 0) {
-            uint places[AT_ONCE], count = 0;
-#pragma unroll
-            for (uint i = 0; i < AT_ONCE; ++i) {
-                places[i] = left != 0 ? ctz(left) : places[0];
-                count += left != 0;
-                left &= left - 1;
+        while (true) {
+            for (; left != 0 && count < AT_ONCE; left &= left - 1) {
+                places[count++] = word * LANES + ctz(left);
+            }
+            if (count == 0 || (count < AT_ONCE && !done)) {
+                break;
+            }
+            for (uint i = count; i < AT_ONCE; ++i) {
+                places[i] = places[0];
             }
 #pragma unroll
             for (uint two = 0; two < AT_ONCE / 2; ++two) {
-                const uint scored = word * LANES + (second == 0 ? places[2 * two] : places[2 * two + 1]);
+                const uint scored = second == 0 ? places[2 * two] : places[2 * two + 1];
                 device const uchar *region = kept[scored / BLOCKS].bytes + choice.block * REGION + INDEX;
                 device const ushort *key = (device const ushort *)region + scored % BLOCKS * INDEX_HEAD + own;
                 float parts[STEPS];
@@ -363,10 +414,14 @@ kernel void lwie_choice_settle(device const float *exact [[buffer(0)]],
             const float score = finished(crossed, lane);
             const uint place = 2 * pair + second;
             if (own % INDEX_HEADS == 0 && place < count) {
-                const uint scored = word * LANES + (place < AT_ONCE ? places[place] : 0);
+                const uint scored = places[place % AT_ONCE];
                 own_scores[scored] = score;
                 exactly.enter(scored, score, in_words, open_words, bins);
             }
+            count = 0;
+        }
+        if (done) {
+            break;
         }
     }
     threadgroup_barrier(mem_flags::mem_threadgroup | mem_flags::mem_device);
