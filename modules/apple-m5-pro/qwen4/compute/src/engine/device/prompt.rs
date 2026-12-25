@@ -331,8 +331,8 @@ impl Reader {
             experts: PromptExperts::new(device, options.expert_form(), forms.has(Forms::SORT))?,
             attention: {
                 let attention = Attention::new(device, options.width)?;
-                match forms.lists() {
-                    Some(lists) => attention.with_tiles(device, lists)?,
+                match forms.listed() {
+                    Some(rows) => attention.with_tiles(device, rows)?,
                     None => attention,
                 }
             },
@@ -2077,12 +2077,12 @@ mod tests {
             let mut listed: Option<Vec<Vec<u16>>> = None;
             // Tiles of rows have their lists and the macros of their kernels. With little room
             // for their weights to grow the rows take new references often.
-            type Tiles = Option<(usize, bool, &'static [(&'static str, i64)])>;
-            let arms: [(Scoring, Tiles); 8] = [
+            type Tiles = Option<(usize, &'static [(&'static str, i64)])>;
+            let arms: [(Scoring, Tiles); 7] = [
                 (Scoring::Exact, None), (Scoring::Near, None),
-                (Scoring::Exact, Some((1, false, &[]))), (Scoring::Exact, Some((1, false, &[("ROOM", 1), ("LOADS", 1)]))),
-                (Scoring::Exact, Some((2, false, &[("ROOM", 1), ("SIDES_APART", 0)]))), (Scoring::Near, Some((4, false, &[]))),
-                (Scoring::Near, Some((4, true, &[]))), (Scoring::Exact, Some((4, true, &[("ROOM", 1)]))),
+                (Scoring::Exact, Some((1, &[]))), (Scoring::Exact, Some((1, &[("ROOM", 1), ("LOADS", 1)]))),
+                (Scoring::Near, Some((2, &[]))), (Scoring::Exact, Some((2, &[("ROOM", 1), ("SIDES_APART", 0)]))),
+                (Scoring::Near, Some((4, &[]))),
             ];
             for (scoring, tiles) in arms {
                 let together = tiles.map_or(1, |(rows, ..)| rows);
@@ -2094,8 +2094,8 @@ mod tests {
                 let work = Work::new(&device, &options, ROWS, 1).unwrap();
                 let (scratch, rotations) = (&work.scratch, &work.host[0][0].rotations);
                 let mut kernels = Attention::new(&device, ROWS).unwrap();
-                if let Some((rows, split, macros)) = tiles {
-                    kernels = kernels.with_tiles_of(&device, prompt::Lists { rows, split }, macros).unwrap();
+                if let Some((rows, macros)) = tiles {
+                    kernels = kernels.with_tiles_of(&device, rows, macros).unwrap();
                 }
                 let mut choice = BlockChoice::new(&device).unwrap().always(scoring);
                 choice.prepare(&device, Seen::Prompt { first: (first + ROWS - 1) as u32, rows: 1, rotations }).unwrap();
@@ -2137,9 +2137,7 @@ mod tests {
                         }
                         let joined: Vec<u32> = scratch.scores.read((row - all) / together * together * LIST, together * LIST);
                         let own = |place: &&u32| **place >> ((row - all) % together) & 1 == 1;
-                        let mut blocks: Vec<_> = joined[1..][..joined[0] as usize].iter().filter(own).map(|place| (place >> 4) as u16).collect();
-                        // A split list has its blocks in three parts.
-                        blocks.sort_unstable();
+                        let blocks: Vec<_> = joined[1..][..joined[0] as usize].iter().filter(own).map(|place| (place >> 4) as u16).collect();
                         blocks
                     }
                 }).collect();

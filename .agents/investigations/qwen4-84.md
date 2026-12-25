@@ -30,7 +30,7 @@ LWIE takes the tile, the FP16 weights and the rare new reference from it. The va
 | --- | --- | --- |
 | Tiles of 4 rows over the whole history | No stored scores, one load of a page for four rows | On by default |
 | Tiles of 1, 2 and 4 rows over lists | The same over a row's own list, or over the joined ones of `pair_lists` and `four_lists` | Two rows a list win at 32,000 tokens, and are on by default |
-| `split_lists` | Four rows with one list, whose two halves have products of their own and leave out the pages that only the other half chose | Loses. Off |
+| `split_lists` | Four rows with one list, whose two halves have products of their own and leave out the pages that only the other half chose | Loses in time, and at 32,000 tokens in fidelity. Out of the code since the review |
 | The same whose lanes load all codes (`LOADS`) | The whole history when its values do not lie in pages | 0.6 ms more for the one chunk of a prompt that sees the whole history. Off |
 | Keys held for 16 or 32 rows with the present kernels | The issue's first form | Not written: a tile of 32 heads already shares each load, and sums for more sets do not fit in the registers of a lane beside the running ones (arithmetic: 512 bytes) |
 | Scores in FP16 with the present kernels | The issue's third form | Not written: only of use if tiles miss the limits of the tests |
@@ -85,12 +85,13 @@ LWIE takes the tile, the FP16 weights and the rare new reference from it. The va
 
 - The text is a sensitive one: Splash and our plain steps differ clearly at 30 of the 513 positions. The position is too: with `split_lists`, seven more tokens after it only change the last joined list, and move the lead of 248044 from 0.56 to 5.56
 - The block where the rows first leave main's is not known. The states of the recurrent blocks do not show it, because plain steps leave their last rows on the tape. `plain_step trace` compares the rows after each block, and has not run
-- Texts of 8,000 and 32,000 tokens, measured in [pull request 150](https://github.com/ddonofrio/lwie/pull/150) with these forms on: replies pass the mark at both. The prompt's own rows pass at 8,000 and miss it at 32,000, 93.75% against 94.03%, where a run without these forms passes. The difference is inside the noise of four texts, and a run with four times the texts follows
+- Texts of 8,000 and 32,000 tokens, measured in [pull request 150](https://github.com/ddonofrio/lwie/pull/150) with these forms on: replies pass the mark at both. The prompt's own rows pass at 8,000 and miss it at 32,000, 93.75% against 94.03%, where a run without these forms passes. The difference is inside the noise of four texts
+- A longer run with four times the texts, by a rule fixed before it, shows no harm at 32,000 tokens: replies 95.70% of first choices with these forms and 95.39% without, against a mark of 94.59%, and the prompt's own rows 95.40% and 95.35%
 
 ## Conclusion so far
 
 - `attention_tiles` with `pair_lists` is the default: 8.8% less time to the first token at 32,000 tokens and 6.3% at 4,000, over main with its other faster forms. The targets of the issue, 80 ms and 1 s for the attention, are met with 60 and 825 ms.
-- The fidelity gate passes. The fidelity past 2,051 tokens is being measured, and it decides whether `pair_lists` stays.
+- The fidelity gate passes, and so does the longer run at 32,000 tokens. So both forms stay on at every length.
 
 ## History
 
@@ -101,4 +102,4 @@ LWIE takes the tile, the FP16 weights and the rare new reference from it. The va
 
 ## Next step
 
-The longer run at 32,000 tokens with these forms and with those of main, and the trace of the one position. If they hold, `split_lists` leaves the code.
+The trace of the one position by block, with `plain_step trace`.

@@ -38,7 +38,7 @@ mod timing {
     };
     use lwie_qwen4_metal::metal::{Device, View};
     use lwie_qwen4_metal::prompt::attention::{Attention, Chunk, Memory};
-    use lwie_qwen4_metal::prompt::{Lists, ATTENTION_BATCH};
+    use lwie_qwen4_metal::prompt::ATTENTION_BATCH;
     use std::error::Error;
     use std::io;
 
@@ -47,23 +47,21 @@ mod timing {
     const FLOAT: usize = 4;
     const HISTORIES: [usize; 4] = [4_098, 32_000, 100_000, 129_000];
 
-    /// How the blocks are scored. Tiles of rows have the rows that share a list, whether
-    /// the products of its halves are apart, and the macros of their kernels.
-    type Arm = (&'static str, Scoring, Option<(usize, bool, &'static [(&'static str, i64)])>);
-    const ARMS: [Arm; 13] = [
+    /// How the blocks are scored. Tiles of rows have the rows that share a list and
+    /// the macros of their kernels.
+    type Arm = (&'static str, Scoring, Option<(usize, &'static [(&'static str, i64)])>);
+    const ARMS: [Arm; 11] = [
         ("apart", Scoring::Near, None),
         ("apart again", Scoring::Near, None),
         ("apart, exact scores of blocks", Scoring::Exact, None),
-        ("tiles, lists of 1", Scoring::Near, Some((1, false, &[]))),
-        ("tiles, lists of 2", Scoring::Near, Some((2, false, &[]))),
-        ("tiles, lists of 4", Scoring::Near, Some((4, false, &[]))),
-        ("tiles, split lists", Scoring::Near, Some((4, true, &[]))),
-        ("tiles that load all codes", Scoring::Near, Some((1, false, &[("LOADS", 1)]))),
-        ("tiles, lists of 2, heads in turn", Scoring::Near, Some((2, false, &[("SIDES_APART", 0)]))),
-        ("tiles, lists of 1, no values", Scoring::Near, Some((1, false, &[("ADDS", 0)]))),
-        ("tiles, lists of 2, no values", Scoring::Near, Some((2, false, &[("ADDS", 0)]))),
-        ("tiles, lists of 4, no values", Scoring::Near, Some((4, false, &[("ADDS", 0)]))),
-        ("tiles, split lists, no values", Scoring::Near, Some((4, true, &[("ADDS", 0)]))),
+        ("tiles, lists of 1", Scoring::Near, Some((1, &[]))),
+        ("tiles, lists of 2", Scoring::Near, Some((2, &[]))),
+        ("tiles, lists of 4", Scoring::Near, Some((4, &[]))),
+        ("tiles that load all codes", Scoring::Near, Some((1, &[("LOADS", 1)]))),
+        ("tiles, lists of 2, heads in turn", Scoring::Near, Some((2, &[("SIDES_APART", 0)]))),
+        ("tiles, lists of 1, no values", Scoring::Near, Some((1, &[("ADDS", 0)]))),
+        ("tiles, lists of 2, no values", Scoring::Near, Some((2, &[("ADDS", 0)]))),
+        ("tiles, lists of 4, no values", Scoring::Near, Some((4, &[("ADDS", 0)]))),
     ];
 
     #[derive(Debug, Clone, Copy, PartialEq)]
@@ -191,8 +189,8 @@ mod timing {
         println!("{}", bench.device.name());
         let mut arms = ARMS.into_iter().map(|(_, scoring, tiles)| {
             let mut attention = Attention::new(&bench.device, ROWS)?;
-            if let Some((rows, split, macros)) = tiles {
-                attention = attention.with_tiles_of(&bench.device, Lists { rows, split }, macros)?;
+            if let Some((rows, macros)) = tiles {
+                attention = attention.with_tiles_of(&bench.device, rows, macros)?;
             }
             Ok((attention, Choice::new(&bench.device)?.always(scoring)))
         }).collect::<io::Result<Vec<_>>>()?;
