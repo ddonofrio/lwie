@@ -260,11 +260,13 @@ fn the_experts_of_the_last_rows_stay_without_another_read() {
     // The last 60 rows use more experts than the store has slots.
     for (prime, ahead_from) in [(12, 100), (12, 1000), (60, 100)] {
         let with = run(Options { prime, ahead_from, ..OPTIONS });
+        assert!(with[0].1.primed > 0);
         for ((left, _, reads), (own, read, own_reads)) in without.iter().zip(&with) {
             println!("{prime} rows, ahead from {ahead_from}: {} experts stay, {} of them read apart, then {own_reads} reads against {reads}",
                 read.primed, read.primed_apart);
             assert!(own.hidden == left.hidden && own.captures == left.captures && own.state == left.state);
-            assert!(prime > 12 || read.primed > 2 * read.primed_apart && own_reads < reads);
+            // The second prompt can find all of them in the store, and then none has to come.
+            assert!(prime > 12 || read.primed >= 2 * read.primed_apart && own_reads < reads);
         }
     }
 }
