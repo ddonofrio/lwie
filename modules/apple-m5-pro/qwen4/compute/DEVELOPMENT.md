@@ -163,6 +163,16 @@ cargo run --release --locked --example plain_step -- MODEL-00001-of-00002.gguf w
 
 `score` writes a folder for [the fidelity protocol](../../../../benchmarks/qwen4-fidelity.md). The prompts are those of `texts.json`. With `--against` it compares the captured rows and the row of the head with the folder that [the reference](REFERENCE.md#records) wrote for the same sequences with `--key-values int8`. It prints the median and the largest error of each text, the token of the largest, and the first token above 5%. An error that jumps from one block to the next marks a wrong kernel. Without `--seed`, `generate` takes the best token each time.
 
+With `--rows 8`, `score` reads each text in chains of 8 tokens a pass, for the gate of [the verify pass](../verify-pass.md). `fidelity.py compare --base` compares two sizes. `--registers` names stages to compute without the matrix units and in one way for every number of rows: `experts`, `products`, `mixes`, `attention`, `ngram`, `head`, or `all`. A stage in registers at 8 rows and at 1 row leaves only the other stages to differ.
+
+With `--passes` and `--choices`, `score` replays the passes that a generation recorded. The kept rows have the tokens of the text. The refused ones have the likeliest tokens of the reference that the text does not have at their place. `fidelity.py choices` writes those. Each line of the file of passes is a reply in JSON:
+
+```json
+{"prompt": 0, "passes": [{"parents": [-1, 0, 0, 1], "kept": [0, 1]}]}
+```
+
+`parents` names for each row the one that it follows, with -1 for the first, and `kept` is the path that stays. The replies to prompt 0 serve text 0, in order. After the last pass comes the first again, and the replay starts at the last token of the prompt. The program prints how many positions passes of each size scored.
+
 `time` reads a text up to `--from` and times the `--steps` tokens after it. In the case `text` the text of `--line` goes on, a code text, and `other` does the same with that of `--other`, a prose text. In `repeated` the last four tokens come again and again, so their experts are in memory. The arms take turns from step to step, and a round reads the text once for each arm, so every arm runs every token. The arms whose names hold `state` take turns from reading to reading, because a session keeps that setting. Each line has the medians of a round in milliseconds.
 
 | Column | Content |
@@ -179,6 +189,20 @@ cargo run --release --locked --example plain_step -- MODEL-00001-of-00002.gguf w
 `one` and `again` are the same form, the whole step in one command, so their difference is the noise. `early` is the default form. Judge `early` by `total`, because it moves the wait for the n-gram rows, which `device` does not hold. A line that begins with `#` gives the dispatches of a step, or the time of a part when each runs in a command of its own. The parts add up to more than a step.
 
 `waits` shows what the barriers cost. After each step of the case `repeated` that missed no expert it runs the dispatches of that step again, with the experts that the step chose. `whole` has every barrier, and `whole-free` has none, so its outputs are wrong and only its time counts. The difference is the time in which cores wait for the end of a dispatch. `without-passes` leaves out the products of the experts, and `passes` runs only them. So `whole` less `without-passes` is what they take inside a step, to set beside `passes`. Compare `whole` with the step itself in the first line: they should agree.
+
+## Time the verify pass
+
+[The tests](tests/verify.rs) compare every row of chains and trees with the scalar reference, on the same small model. They also compare the passes after the commit. Engines that lack one mixer, shared expert or mix have to fail that comparison. [The program](examples/verify_pass/main.rs) times passes on the real model. Stop Splash and `lwied` first.
+
+```sh
+cargo run --release --locked --example verify_pass -- MODEL-00001-of-00002.gguf rows sequences.txt > rows.tsv
+cargo run --release --locked --example verify_pass -- MODEL-00001-of-00002.gguf forms sequences.txt > forms.tsv
+cargo run --release --locked --example verify_pass -- MODEL-00001-of-00002.gguf parts sequences.txt > parts.tsv
+```
+
+`rows` times 1 to 16 rows upward and then downward, first in trees and then with copies of one token, and fits a line to the medians. A tree keeps three tokens of the text. Its other rows are tokens that the model finds likely and the text does not have, so they bring the experts of refused guesses. `forms` times the ways to run a pass at five sizes, in two rounds of mirrored order. `parts` gives each part of a pass commands of its own, at nine sizes. The parts add up to more than a pass, but they show which one grows from a size to the next.
+
+The times are medians in milliseconds with the columns of the plain step. The commit runs between two passes. `commit` is the time that the host waits for it as a command of its own, and no other figure includes it. `experts` is the mean of the different experts of a block, `missing` those read from the SSD in a pass, and `n-gram reads` the reads of its fetch.
 
 ## Measure the memory plan
 

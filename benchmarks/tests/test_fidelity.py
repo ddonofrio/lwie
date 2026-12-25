@@ -304,6 +304,41 @@ class CompareTest(unittest.TestCase):
         self.assertEqual(report['texts']['c']['first_different_top'], 1)
         self.assertEqual(report['texts']['p']['same_top'], 1)
 
+    def test_another_dump_can_take_the_place_of_the_reference_rows(self):
+        reference, whole = self.root / 'reference', self.root / 'whole'
+        self.compare(self.rows(5, (4, 0)), self.rows())
+        # One text ends otherwise, so that the base has to find each by its tokens.
+        for folder in (reference, self.root / 'candidate'):
+            (folder / 'p' / 'sequences.txt').write_text(' '.join(['1'] * 100 + ['0']) + '\n')
+        whole.mkdir()
+        (whole / 'sequences.txt').write_text(''.join((reference / name / 'sequences.txt').read_text() for name in 'pc'))
+        (whole / 'records.txt').write_text(''.join(f'{s} {p}\n' for s in (1, 0) for p in range(100, 0, -1)))
+        np.concatenate([self.rows(4, (4, 0))[::-1], self.rows()]).tofile(whole / 'logits.f32')
+        report = fidelity.compare(reference, self.root / 'candidate', 200, base=whole)
+        self.assertEqual(report['texts']['c']['same_top'], 0.99)
+        self.assertEqual(report['texts']['c']['first_different_top'], 5)
+        self.assertEqual(report['texts']['p']['same_top'], 1)
+        (whole / 'records.txt').write_text(''.join(f'{s} {p}\n' for s in (1, 0) for p in range(101, 1, -1)))
+        with self.assertRaises(ValueError):
+            fidelity.compare(reference, self.root / 'candidate', 200, base=whole)
+
+    def test_choices_have_the_likely_tokens_of_every_prefix(self):
+        row = np.arange(30, dtype='<f4')
+        row[3], row[5] = 50, 50
+        write_dump(self.root / 'reference', 'wide', [1, 2, 3], [2, 1], [row, -row])
+        (self.root / 'reference' / 'texts.json').write_text(
+            json.dumps([{'name': 'c', 'kind': 'code'}, {'name': 'wide', 'kind': 'prose'}]))
+        out = self.root / 'choices.txt'
+        fidelity.main(['choices', str(self.root / 'reference'), str(out)])
+        lines = [list(map(int, line.split())) for line in out.read_text().splitlines()]
+        self.assertEqual(lines[0], [0, 1, 1, 0])
+        self.assertEqual(len(lines), 102)
+        self.assertEqual(lines[100][:6], [1, 1, 0, 1, 2, 4])
+        self.assertEqual(lines[101][:6], [1, 2, 3, 5, 29, 28])
+        self.assertEqual(len(lines[101]), 22)
+        with self.assertRaises(FileExistsError):
+            fidelity.main(['choices', str(self.root / 'reference'), str(out)])
+
     def test_refuses_other_tokens_and_missing_positions(self):
         write_dump(self.root / 'x', 'c', [2] * 101, range(1, 101), self.rows())
         with self.assertRaisesRegex(ValueError, 'no sequence'):

@@ -45,7 +45,7 @@ mod device {
     use super::{DOWN, UP};
     use lwie_qwen4_metal::check::Report;
     use lwie_qwen4_metal::decode::Format;
-    use lwie_qwen4_metal::dense_product::{arrange::arrange, Choice, Shape};
+    use lwie_qwen4_metal::dense_product::{arrange::arrange, Choice, Rows, Shape};
     use lwie_qwen4_metal::metal::{Device, HARDWARE};
     use lwie_qwen4_metal::stream_mix::{Half, MixWeights, Norm, Scratch, StreamMixes};
 
@@ -142,7 +142,7 @@ mod device {
                 }
                 kernels.encode_down(&mut command, &mix, &stored, &scratch, rows);
                 command.barrier();
-                kernels.encode_up(&mut command, &mix, &stored, &scratch, &output, rows);
+                kernels.encode_up(&mut command, &mix, &stored, &scratch, Rows { view: &output, stride: 2048 }, rows);
                 command.commit().wait().unwrap();
                 // SAFETY: the only command that uses the buffers has ended.
                 let (found, inject): (Vec<f32>, Vec<f32>) = unsafe { (output.read(0, 16 * 2048), scratch.weights.read(0, 64)) };
