@@ -14,7 +14,7 @@ system_profiler SPDisplaysDataType
 df -h "$HOME"
 ```
 
-Look for `arm64`, Apple M5 Pro and Metal support. Reserve 9.53 GB for the GGUF plus space for developer tools, Cargo downloads and build products. Allow 20 GB of free space after installing the toolchain for a working copy with one GGUF. This is a planning allowance. Actual build size depends on the targets you build. Leave headroom for macOS and the application. The [100K memory table](../benchmarks/results/sdk-2026-12-20.md#peak-memory-by-process) shows device allocation and process footprint separately. Those measurements overlap in unified memory.
+Look for `arm64`, Apple M5 Pro and Metal support. Reserve 9.53 GB for the GGUF plus space for developer tools, Cargo downloads and build products. Allow 20 GB of free space after installing the toolchain for a working copy with one GGUF. This is a planning allowance. Actual build size depends on the targets you build. Leave headroom for macOS and the application. The [100K memory table](../benchmarks/results/sdk-2026-12-20/README.md#peak-memory-by-process) shows device allocation and process footprint separately. Those measurements overlap in unified memory.
 
 ## 2. Install build tools
 

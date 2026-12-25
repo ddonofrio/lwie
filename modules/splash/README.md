@@ -1,5 +1,7 @@
 # Splash study
 
+> **Speeds on this page are provisional.** [Why](../../benchmarks/results/README.md#speed-is-being-measured-again)
+
 This study answers [issue #21](https://github.com/ddonofrio/lwie/issues/21). It compares LWIE with [Splash][splash] and gives each candidate technique a verdict, a hypothesis record and an implementation plan. An implementer can start from these notes with the pinned sources open.
 
 **Numbers come from reading code and published reports unless a note marks them as measured.** The study ran on a machine without the model or the M5 Pro. Each note marks derived figures as estimates and names the measurement that confirms or refutes them. Follow the [research method](../research.md) before changing an execution path.
@@ -8,7 +10,7 @@ This study answers [issue #21](https://github.com/ddonofrio/lwie/issues/21). It 
 | --- | --- |
 | LWIE | `ea926523a3feeb57509998c94b5723f9ba70bbd6` |
 | Splash 1.9.1 | `4250b8664936b2cfb21d556bea517c9dfe1961a8` |
-| LWIE measurements | [v0.0.1 benchmark report](../../benchmarks/results/omnicoder-m5-pro-v2/report.md) |
+| LWIE measurements | [v0.0.1 study](../../benchmarks/results/omnicoder-m5-pro-v2/README.md) |
 
 ## Verdicts
 

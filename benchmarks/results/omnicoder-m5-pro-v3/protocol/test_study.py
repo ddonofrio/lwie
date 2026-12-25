@@ -15,7 +15,7 @@ from unittest.mock import patch
 
 import run
 from analyze import Index, summarize_all
-from publish import acceptance, replace_section, same_change, shift
+from publish import acceptance, front, replace_section, report, same_change, shift
 from rehearse import FASTER, SOURCES, build
 from study import (CANDIDATE, CONTROLS, PAST, REPEATED, ROUNDS, SERVED, SPARES, STOCK, STUDIES, Study, groups,
                    process_count, repeated, round_events)
@@ -225,11 +225,11 @@ class SlowMachine(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "only processes prompts faster"):
             shift(summary, "readme")
 
-    def test_published_report_states_the_measured_shift(self):
+    def test_generated_texts_state_the_measured_shift(self):
         series = ROOT / "benchmarks/results/omnicoder-m5-pro-v3"
         summary = read(series / "data/results/summary.json")
-        self.assertIn(shift(summary, "report"), (series / "report.md").read_text(encoding="utf-8"))
-        self.assertIn(shift(summary, "readme"), (ROOT / "README.md").read_text(encoding="utf-8"))
+        self.assertIn(shift(summary, "report"), report(series))
+        self.assertIn(shift(summary, "readme"), front(series))
 
 
 class ParallelDriver(unittest.TestCase):

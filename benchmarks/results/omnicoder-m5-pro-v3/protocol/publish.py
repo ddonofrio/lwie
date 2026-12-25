@@ -78,9 +78,8 @@ def reproduce(release, destination):
     expected, actual = inventory(release / "results"), inventory(destination)
     require(expected.keys() == actual.keys(), "Matching output tree")
     for path in expected:
-        if path.endswith((".json", ".csv")):
-            require(expected[path] == actual[path], "Numerical reproduction " + path)
-    print(f"{sum(expected[k] == actual[k] for k in expected)} of {len(expected)} files are byte-identical.")
+        require(expected[path] == actual[path], "Numerical reproduction " + path)
+    print(f"All {len(expected)} data files are byte-identical.")
 
 
 # Text -----------------------------------------------------------------------
@@ -261,7 +260,7 @@ def report(root):
     if summary["synthetic"]:
         lines += ["**Rehearsal on synthetic values. No number here is a measurement.**", ""]
     lines += [
-        f"**OmniCoder-9B Q8_0 on Apple M5 Pro.** This report repeats the [v0.0.1 study](../omnicoder-m5-pro-v2/report.md) on LWIE {now} and [compares it with v0.0.1](#compared-with-v001). It covers loaded, greedy requests through the public Rust SDK, with 1,024 output tokens per lane. Generated IDs and decoded bytes are checked against the stock llama.cpp reference. First use and native reset are reported separately.",
+        f"**OmniCoder-9B Q8_0 on Apple M5 Pro.** This report repeats the [v0.0.1 study](../omnicoder-m5-pro-v2/README.md) on LWIE {now} and [compares it with v0.0.1](#compared-with-v001). It covers loaded, greedy requests through the public Rust SDK, with 1,024 output tokens per lane. Generated IDs and decoded bytes are checked against the stock llama.cpp reference. First use and native reset are reported separately.",
         "", "[Method](method.md) · [Reproduction](reproduce.md) · [Evidence](#evidence) · [Issue #57](https://github.com/ddonofrio/lwie/issues/57)", ""]
     if not good:
         lines += [f"**Read the comparisons with this limit.** {shift(summary, 'report')} [Control points](#control-points)", ""]
@@ -293,7 +292,7 @@ def report(root):
     diverged = [r for r in summary["results"] if r["diagnostic"]]
     lines += ["## Output parity", ""]
     if diverged:
-        lines += ["These outputs differ from the stock reference. Their timings stay out of every panel, and their attempts remain in the ledger. The v0.0.1 study [examined the 10K conversation](../omnicoder-m5-pro-v2/report.md#conversation-parity-diagnostic), which diverged at output token 770.", ""]
+        lines += ["These outputs differ from the stock reference. Their timings stay out of every panel, and their attempts remain in the ledger. The v0.0.1 study [examined the 10K conversation](../omnicoder-m5-pro-v2/README.md#output-checks), which diverged at output token 770.", ""]
         rows = []
         for r in diverged:
             first = r["diagnostic"][0]["first_mismatch"]
@@ -308,7 +307,7 @@ def report(root):
         lines += [f"## {title}", "", f"**Figure {n}.** {text}", ""]
         lines += folded(root, [s for s in specs if s["number"] == n], title)
         if n == 10:
-            lines += [f"Draft counts of {now}. The published counts of the other arms are in the [v0.0.1 report](../omnicoder-m5-pro-v2/report.md#mtp-acceptance).", ""]
+            lines += [f"Draft counts of {now}. The published counts of the other arms are in the [v0.0.1 summary](../omnicoder-m5-pro-v2/data/results/summary.json).", ""]
             lines += acceptance(summary)
 
     lines += ["## Compared with v0.0.1", "",
@@ -350,7 +349,7 @@ def report(root):
     lines += table(["Study", "Manifest", "Ledger"], rows, 3)
     lines += ["- [Summary](data/results/summary.json) and [every value by arm and visit](data/results/cells.csv)",
               "- [Evidence volumes](data/evidence/volumes.json) and [checksums](data/SHA256SUMS)",
-              "- [Published v0.0.1 evidence](../omnicoder-m5-pro-v2/report.md#evidence-and-audit-tables), source of the llama.cpp and v0.0.1 values",
+              "- [Published v0.0.1 evidence](../omnicoder-m5-pro-v2/README.md#data-and-sources), source of the llama.cpp and v0.0.1 values",
               "- [Method](method.md) and [reproduction commands](reproduce.md)", ""]
     return "\n".join(lines)
 
@@ -423,7 +422,7 @@ def front(root, where="benchmarks/results/omnicoder-m5-pro-v3"):
             f"{r['label'].split(' · ')[0]} reached {quantity(r)}" for r in chosen) + "."
         lines += figure(output, alt, tag, "compared-with-v001")
     lines += ["### Benchmark data and reproduction", "",
-              f"The [{now} report]({rep}) covers first use and reset, [two 50K requests]({rep}#single-vs-parallel), [parallel prefill]({rep}#parallel-prefill), [requests per hour]({rep}#end-to-end-throughput), [scaling]({rep}#scalability), [memory efficiency]({rep}#memory-efficiency), [MTP acceptance]({rep}#mtp-acceptance), [output parity]({rep}#output-parity) and the [comparison with v{was}]({rep}#compared-with-v001). The [v{was} report](benchmarks/results/omnicoder-m5-pro-v2/report.md) holds the source of the llama.cpp values.", "",
+              f"The [{now} report]({rep}) covers first use and reset, [two 50K requests]({rep}#single-vs-parallel), [parallel prefill]({rep}#parallel-prefill), [requests per hour]({rep}#end-to-end-throughput), [scaling]({rep}#scalability), [memory efficiency]({rep}#memory-efficiency), [MTP acceptance]({rep}#mtp-acceptance), [output parity]({rep}#output-parity) and the [comparison with v{was}]({rep}#compared-with-v001). The [v{was} study](benchmarks/results/omnicoder-m5-pro-v2/README.md) holds the source of the llama.cpp values.", "",
               f"[Measurement method]({where}/method.md) · [Offline reproduction]({where}/reproduce.md#rebuild-the-figures-offline) · [Evidence and checksums]({rep}#evidence)", "",
               "<details>", "<summary>Source runs and evidence archives</summary>", ""]
     old = "benchmarks/results/omnicoder-m5-pro-v2"
