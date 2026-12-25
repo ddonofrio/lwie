@@ -13,4 +13,4 @@ The [kernels](../../modules/apple-m5-pro/qwen4/compute/src/draft/kernels.metal) 
 
 ## Validation and open work
 
-The device tests pass on the Mac mini. [QWEN4-70](../investigations/qwen4-70.md) has the times of every form and the tokens a pass. The run inside a cycle of the engine is still to be measured.
+The device tests pass on the Mac mini. [QWEN4-72](../investigations/qwen4-72.md) has the times of every form and the tokens a pass. The run inside a cycle of the engine is still to be measured.
