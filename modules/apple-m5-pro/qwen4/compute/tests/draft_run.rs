@@ -222,7 +222,7 @@ fn the_matrix_units_attend_to_the_window() {
     let plain = Tuning { window: Window::Fp32, ..Tuning::default() };
     for rows in [1, ROWS, LONG] {
         let expected = setup.guesses(&mut setup.load(plain), rows, MOST_ROWS, Vocabulary::Narrow);
-        for (window, parts) in [(Window::Bf16, 2), (Window::Int8, 4)] {
+        for (window, parts) in [(Window::Bf16, 8), (Window::Int8, 2)] {
             let mut draft = setup.load(Tuning { window, parts, ..plain });
             let found = setup.guesses(&mut draft, rows, MOST_ROWS, Vocabulary::Narrow);
             assert_near(&found, &expected, &format!("{window:?} in {parts}, {rows} rows"));

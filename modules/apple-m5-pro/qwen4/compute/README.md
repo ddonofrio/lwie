@@ -40,7 +40,7 @@ The plan is a pure function of the ceiling, the reserve for an image model, the 
 | Part | Bytes | Source |
 | --- | ---: | --- |
 | Dense weights, in the formats of the file | 2,463,085,056 | The shapes that the binder checks, plus less than 1 MB of alignment |
-| Draft | 406,208,512 | What Splash plans for its own. A load of the module takes the size of the folder it finds instead, 439,400,192 bytes for five layers, or none |
+| Draft | 406,208,512 | What Splash plans for its own. A load of the module takes the size of the folder it finds instead, 428,914,432 bytes for five layers, or none |
 | Recurrent state, histories and the rows of a cycle | 169,672,704 | What Splash plans for one request |
 | N-gram row cache | 33,554,432 | The smallest size that found as many rows as Splash's 208,683,008 bytes on replies, in [QWEN4-37](../../../../.agents/investigations/qwen4-37.md) |
 | Scores and selection keys of the output head, for 16 rows | 16,389,120 | The buffers of the head in [issue #86](https://github.com/ddonofrio/lwie/issues/86) |
