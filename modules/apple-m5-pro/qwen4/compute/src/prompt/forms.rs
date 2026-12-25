@@ -32,7 +32,7 @@ impl Forms {
     /// what the form changes.
     pub const NAMES: &'static [(&'static str, Self)] = &[
         ("experts", Self::EXPERTS), ("grouped", Self::GROUPED),
-        ("sort", Self::SORT), ("router", Self::ROUTER), ("router_two", Self::ROUTER_TWO), ("router_staged", Self::ROUTER_STAGED),
+        ("sort", Self::SORT), ("router", Self::ROUTER), ("router_two", Self::ROUTER_TWO), ("router_staged", Self::ROUTER_STAGED), ("router_split", Self::ROUTER_SPLIT),
         ("state_sums", Self::STATE_SUMS), ("state_pairs", Self::STATE_PAIRS), ("state_blocks", Self::STATE_BLOCKS),
         ("near_blocks", Self::NEAR_BLOCKS), ("pair_lists", Self::PAIR_LISTS), ("four_lists", Self::FOUR_LISTS),
         ("mixes", Self::MIXES), ("mixonce", Self::MIX_ONCE),
@@ -64,6 +64,9 @@ impl Forms {
     /// They go through threadgroup memory for 48 rows, and the units read the rows from
     /// buffers. It goes before `ROUTER_TWO` and needs `ROUTER` too.
     pub const ROUTER_STAGED: Self = Self(1 << 21);
+    /// With `ROUTER_TWO`, a threadgroup scores 32 experts and not all of them, so that
+    /// few rows keep more cores at work.
+    pub const ROUTER_SPLIT: Self = Self(1 << 22);
 
     /// Whether every form of `other` is in this set.
     pub const fn has(self, other: Self) -> bool {
