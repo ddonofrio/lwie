@@ -23,20 +23,11 @@ impl Forms {
             | Self::STATE_SUMS.0 | Self::NEAR_BLOCKS.0 | Self::MIXES.0 | Self::MIX_ONCE.0,
     );
     /// A mix takes three dispatches: the small step after each product runs in its
-    /// kernel (`mixes.metal`). The next three forms need this one.
+    /// kernel, `staged.metal` with `MIX`.
     pub const MIXES: Self = Self(1 << 23);
     /// A block stores its streams once, at the second mix. The first one only reads
-    /// them with the output of the block before.
+    /// them with the output of the block before. It needs `MIXES`.
     pub const MIX_ONCE: Self = Self(1 << 24);
-    /// A chunk goes through a mix in slices, with the norm of one beside the products
-    /// of those before.
-    pub const MIX_SLICES: Self = Self(1 << 25);
-    /// The gates of the second mix, whose rows the router reads, multiply the normed
-    /// rows in BF16 as those of the first do, and not the streams in FP32.
-    pub const MIX_NORMED: Self = Self(1 << 26);
-    /// A SIMD group norms a whole stream of a row, so the threads of a group do not
-    /// wait for each other. Issue 173 has it for the other small kernels.
-    pub const MIX_ALONE: Self = Self(1 << 27);
     /// Every form with the name that `plain_step prompt --arms` takes. A name says
     /// what the form changes.
     pub const NAMES: &'static [(&'static str, Self)] = &[
@@ -44,8 +35,7 @@ impl Forms {
         ("sort", Self::SORT), ("router", Self::ROUTER), ("router_two", Self::ROUTER_TWO), ("router_four", Self::ROUTER_FOUR),
         ("state_sums", Self::STATE_SUMS), ("state_pairs", Self::STATE_PAIRS), ("state_blocks", Self::STATE_BLOCKS),
         ("near_blocks", Self::NEAR_BLOCKS), ("pair_lists", Self::PAIR_LISTS), ("four_lists", Self::FOUR_LISTS),
-        ("mixes", Self::MIXES), ("mixonce", Self::MIX_ONCE), ("mixslices", Self::MIX_SLICES), ("mixnormed", Self::MIX_NORMED),
-        ("mixalone", Self::MIX_ALONE),
+        ("mixes", Self::MIXES), ("mixonce", Self::MIX_ONCE),
     ];
 
     /// Scores the blocks of tokens in the matrix units first, where rows choose among them.
