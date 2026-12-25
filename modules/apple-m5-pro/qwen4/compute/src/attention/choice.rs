@@ -175,14 +175,16 @@ impl Choice {
         };
         let near = if device.name() == HARDWARE {
             let library = device.safe_library(&format!("{source}\n{UNITS}\n{SIFT}"), macros)?;
-            let three = |names: [&str; 3]| -> io::Result<[Pipeline; 3]> {
+            // Blocks that a group of `lwie_sift_near` scores.
+            let run = 1024 / value("SET").unwrap_or(4);
+            let three = |names: [&str; 3], run: usize| -> io::Result<[Pipeline; 3]> {
                 let [queries, near, settle] = names;
-                Ok([library.pipeline(queries, 128)?, library.pipeline(near, 256)?, library.pipeline(settle, 256)?])
+                Ok([library.pipeline(queries, 128)?, library.pipeline(near, run)?, library.pipeline(settle, 256)?])
             };
             Some(Near {
                 kernels: [
-                    three(["lwie_choice_queries", "lwie_choice_near", "lwie_choice_settle"])?,
-                    three(["lwie_sift_queries", "lwie_sift_near", "lwie_sift_settle"])?,
+                    three(["lwie_choice_queries", "lwie_choice_near", "lwie_choice_settle"], NEAR_RUN)?,
+                    three(["lwie_sift_queries", "lwie_sift_near", "lwie_sift_settle"], run)?,
                 ],
                 beside: value("BESIDE").unwrap_or(8),
                 rows: value("NEAR_ROWS").unwrap_or(16),
@@ -341,7 +343,7 @@ impl Choice {
             command.dispatch(queries, &views[..6 + usize::from(sifted)], &constants, count);
             command.barrier();
             let views = [&rounded, &open, &cache.addresses.whole(), &scores, &sizes, &peaks, &bounds];
-            command.dispatch(scoring, &views[..7 - usize::from(sifted)], &constants, stored.div_ceil(NEAR_RUN) * count.div_ceil(near.rows));
+            command.dispatch(scoring, &views[..7 - usize::from(sifted)], &constants, stored.div_ceil(scoring.threads()) * count.div_ceil(near.rows));
             return Ok(());
         }
         let mut dispatch = |held: usize, start: usize, rows: usize| {

@@ -47,22 +47,28 @@ mod timing {
     const FLOAT: usize = 4;
     const HISTORIES: [usize; 4] = [4_098, 32_000, 100_000, 129_000];
 
-    /// How the blocks are scored. Tiles of rows have the rows that share a list and
+    /// How the blocks are scored, and the macros of its kernels. Tiles of rows have the rows that share a list and
     /// the macros of their kernels.
-    type Arm = (&'static str, Scoring, Option<(usize, &'static [(&'static str, i64)])>);
-    const ARMS: [Arm; 12] = [
-        ("apart", Scoring::Near, None),
-        ("apart again", Scoring::Near, None),
-        ("apart, exact scores of blocks", Scoring::Exact, None),
-        ("tiles, lists of 1", Scoring::Near, Some((1, &[]))),
-        ("tiles, lists of 2", Scoring::Near, Some((2, &[]))),
-        ("tiles, lists of 4", Scoring::Near, Some((4, &[]))),
-        ("tiles, lists of 2, sifted", Scoring::Sifted, Some((2, &[]))),
-        ("tiles that load all codes", Scoring::Near, Some((1, &[("LOADS", 1)]))),
-        ("tiles, lists of 2, heads in turn", Scoring::Near, Some((2, &[("SIDES_APART", 0)]))),
-        ("tiles, lists of 1, no values", Scoring::Near, Some((1, &[("ADDS", 0)]))),
-        ("tiles, lists of 2, no values", Scoring::Near, Some((2, &[("ADDS", 0)]))),
-        ("tiles, lists of 4, no values", Scoring::Near, Some((4, &[("ADDS", 0)]))),
+    type Macros = &'static [(&'static str, i64)];
+    type Arm = (&'static str, Scoring, Macros, Option<(usize, Macros)>);
+    const ARMS: [Arm; 17] = [
+        ("apart", Scoring::Near, &[], None),
+        ("apart again", Scoring::Near, &[], None),
+        ("apart, exact scores of blocks", Scoring::Exact, &[], None),
+        ("tiles, lists of 1", Scoring::Near, &[], Some((1, &[]))),
+        ("tiles, lists of 2", Scoring::Near, &[], Some((2, &[]))),
+        ("tiles, lists of 4", Scoring::Near, &[], Some((4, &[]))),
+        ("tiles that load all codes", Scoring::Near, &[], Some((1, &[("LOADS", 1)]))),
+        ("tiles, lists of 2, heads in turn", Scoring::Near, &[], Some((2, &[("SIDES_APART", 0)]))),
+        ("tiles, lists of 1, no values", Scoring::Near, &[], Some((1, &[("ADDS", 0)]))),
+        ("tiles, lists of 2, no values", Scoring::Near, &[], Some((2, &[("ADDS", 0)]))),
+        ("tiles, lists of 4, no values", Scoring::Near, &[], Some((4, &[("ADDS", 0)]))),
+        ("tiles, lists of 2, sifted", Scoring::Sifted, &[], Some((2, &[]))),
+        ("sifted by fours", Scoring::Sifted, &[("BESIDE", 4)], Some((2, &[]))),
+        ("sifted, products of 8 rows", Scoring::Sifted, &[("SET", 8)], Some((2, &[]))),
+        ("sifted, products of 8 rows, 32 a group", Scoring::Sifted, &[("SET", 8), ("NEAR_ROWS", 32)], Some((2, &[]))),
+        ("sifted, 32 rows a group", Scoring::Sifted, &[("NEAR_ROWS", 32)], Some((2, &[]))),
+        ("sifted, scores not stored", Scoring::Sifted, &[("KEEPS", 0)], Some((2, &[]))),
     ];
 
     #[derive(Debug, Clone, Copy, PartialEq)]
@@ -188,12 +194,12 @@ mod timing {
         }
         let bench = Bench::new(alike)?;
         println!("{}", bench.device.name());
-        let mut arms = ARMS.into_iter().map(|(_, scoring, tiles)| {
+        let mut arms = ARMS.into_iter().map(|(_, scoring, own, tiles)| {
             let mut attention = Attention::new(&bench.device, ROWS)?;
             if let Some((rows, macros)) = tiles {
                 attention = attention.with_tiles_of(&bench.device, rows, macros)?;
             }
-            Ok((attention, Choice::new(&bench.device)?.always(scoring)))
+            Ok((attention, Choice::compile(&bench.device, own)?.always(scoring)))
         }).collect::<io::Result<Vec<_>>>()?;
         println!("history,part,arm,median ms,lowest,highest,median difference from the first arm,lowest,highest,blocks of a list");
         for history in histories {
@@ -224,7 +230,17 @@ mod timing {
                 }
                 // The lists of an arm do not depend on the rows that share them.
                 let runs: Vec<_> = (0..ARMS.len())
-                    .filter(|&arm| arm < 2 || (part == Part::Whole && some.as_ref().is_none_or(|some| some.contains(&arm)))).collect();
+                    .filter(|&arm| {
+                        let wanted = some.as_ref().is_none_or(|some| some.contains(&arm));
+                        // Without its scores an arm has no choice to time.
+                        let has = match part {
+                            Part::Store => false,
+                            Part::Score => ARMS[arm].1 == Scoring::Sifted,
+                            Part::Choose => ARMS[arm].1 == Scoring::Sifted && !ARMS[arm].2.contains(&("KEEPS", 0)),
+                            Part::Whole => !ARMS[arm].2.contains(&("KEEPS", 0)),
+                        };
+                        arm < 2 || (wanted && has)
+                    }).collect();
                 let mut found = vec![Vec::new(); runs.len()];
                 // SAFETY: every command has ended.
                 let earlier: Vec<_> = runs.iter().map(|&arm| unsafe { arms[arm].0.joined() }).collect();

@@ -189,7 +189,9 @@ fn the_matrix_units_leave_the_scalar_choice() {
         agrees_over(tokens, count, Some(Scoring::Near), macros);
         agrees_over(tokens, count, Some(Scoring::Sifted), macros);
     }
-    agrees_over(33_001, 12, Some(Scoring::Sifted), &[("BESIDE", 4)]);
+    for (tokens, macros) in [(33_001, [("BESIDE", 4), ("SET", 4)]), (9994, [("BESIDE", 8), ("SET", 8)])] {
+        agrees_over(tokens, 12, Some(Scoring::Sifted), &macros);
+    }
     // Near scores for the pass, and then exact ones for the prompt.
     agrees_over(33_001, 12, None, &[]);
 }

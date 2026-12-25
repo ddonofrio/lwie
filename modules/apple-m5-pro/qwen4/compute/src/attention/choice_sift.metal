@@ -15,9 +15,17 @@
 //   open  if neither holds. Its exact score decides.
 //
 //   BESIDE   neighboring blocks that share their highest near score, 4 or 8
+//   SET      rows of one product of the matrix units, 4 or 8
+//   KEEPS    0 leaves out the store of the near scores, to time it. The choice is wrong then
 
 #ifndef BESIDE
 #define BESIDE 8
+#endif
+#ifndef SET
+#define SET 4
+#endif
+#ifndef KEEPS
+#define KEEPS 1
 #endif
 
 // As `UNITS`. A product of FP16 and BF16 is exact in FP32, and so 128 of them add
@@ -28,7 +36,11 @@ constant constexpr float FINE_UNITS = 1.0f / 65536;
 constant constexpr uint IN_FROM = 13, OPEN_FROM = IN_FROM + BESIDE, OF_EIGHT = (1u << BESIDE) - 1;
 constant constexpr uint SIFT_BITS = 11, SIFT_BINS = 1 << SIFT_BITS;
 constant constexpr uint AT_ONCE = 2 * SUMS / INDEX_HEADS;
-typedef tensor<device half, extents<int, INDEX_HEAD, NEAR_QUERIES>, tensor_inline> FineQueries;
+// SIMD groups that score one run of blocks. The products of 8 rows take twice the memory.
+constant constexpr uint SIFT_SIMDS = 32 / SET, SIFT_RUN = SIFT_SIMDS * LANES;
+typedef tensor<device half, extents<int, INDEX_HEAD, SET * INDEX_HEADS>, tensor_inline> FineQueries;
+constant constexpr auto FINE_PRODUCT =
+    matmul2d_descriptor(SET * INDEX_HEADS, LANES, INDEX_HEAD, false, true, false, matmul2d_descriptor::mode::multiply);
 
 // As `lwie_choice_queries`, with the queries in FP16. It also sets the longest key back.
 kernel void lwie_sift_queries(device const float *index_queries [[buffer(0)]],
@@ -83,14 +95,14 @@ kernel void lwie_sift_near(device half *rounded [[buffer(0)]],
                            uint group [[threadgroup_position_in_grid]],
                            uint simd [[simdgroup_index_in_threadgroup]],
                            uint lane [[thread_index_in_simdgroup]]) {
-    threadgroup float products[NEAR_SIMDS][NEAR_QUERIES][LANES];
+    threadgroup float products[SIFT_SIMDS][SET * INDEX_HEADS][LANES];
     if (choice.stored == 0) {
         // Never so. The read keeps the binding, for which the command waits for the one before.
         scores[0] = waited[0];
         return;
     }
-    const uint runs = (choice.stored + NEAR_RUN - 1) / NEAR_RUN, from = group / runs * NEAR_ROWS;
-    const uint first = group % runs * NEAR_RUN + simd * LANES, block = first + lane;
+    const uint runs = (choice.stored + SIFT_RUN - 1) / SIFT_RUN, from = group / runs * NEAR_ROWS;
+    const uint first = group % runs * SIFT_RUN + simd * LANES, block = first + lane;
     if (first >= choice.stored) {
         return;
     }
@@ -110,10 +122,10 @@ kernel void lwie_sift_near(device half *rounded [[buffer(0)]],
             atomic_fetch_max_explicit(longest, as_type<uint>(size), memory_order_relaxed);
         }
     }
-    matmul2d<NEAR_PRODUCT, execution_simdgroup> multiply;
+    matmul2d<FINE_PRODUCT, execution_simdgroup> multiply;
     NearKeys right(keys, extents<int, INDEX_HEAD, LANES>(), array<int, 2>{1, int(INDEX_HEAD)});
-    for (uint four = from; four < min(from + NEAR_ROWS, choice.rows); four += 4) {
-        FineQueries left(rounded + four * QUERY, extents<int, INDEX_HEAD, NEAR_QUERIES>(), array<int, 2>{1, int(INDEX_HEAD)});
+    for (uint set = from; set < min(from + NEAR_ROWS, choice.rows); set += SET) {
+        FineQueries left(rounded + set * QUERY, extents<int, INDEX_HEAD, SET * INDEX_HEADS>(), array<int, 2>{1, int(INDEX_HEAD)});
         auto found = multiply.template get_destination_cooperative_tensor<FineQueries, NearKeys, float>();
         multiply.run(left, right, found);
 #pragma unroll
@@ -125,7 +137,7 @@ kernel void lwie_sift_near(device half *rounded [[buffer(0)]],
         }
         simdgroup_barrier(mem_flags::mem_threadgroup);
 #pragma unroll
-        for (uint i = 0; i < 4; ++i) {
+        for (uint i = 0; i < SET; ++i) {
             float score = 0;
 #pragma unroll
             for (uint head = 0; head < INDEX_HEADS; ++head) {
@@ -137,9 +149,9 @@ kernel void lwie_sift_near(device half *rounded [[buffer(0)]],
             for (uint step = 1; step < BESIDE; step *= 2) {
                 peak = max(peak, simd_shuffle_xor(peak, ushort(step)));
             }
-            const uint row = four + i;
+            const uint row = set + i;
             if (row < choice.rows) {
-                if (block < choice.stored) {
+                if (KEEPS && block < choice.stored) {
                     scores[row * choice.stride + block] = score;
                 }
                 if (lane % BESIDE == 0) {
