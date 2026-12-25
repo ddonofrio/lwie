@@ -32,6 +32,35 @@
 - [Commands](../../modules/apple-m5-pro/qwen4/compute/DEVELOPMENT.md#time-a-change-of-kernel)
 - Splash at `4250b866`: `runtime/metal/kernels/shared/gguf_linear.metal:82-130` and `:249-335`, `runtime/ops/KernelSelection.cpp:524-565`
 
+## Forms
+
+| Form | Weights | Rows | Sums |
+| --- | --- | --- | --- |
+| `sets-N` ([code](../../modules/apple-m5-pro/qwen4/compute/src/prompt/product.metal)), the present one | 64 inputs in registers, written into the operand again for each of N sets of 16 rows | Loaded by the lanes | In and out of the matrix units for each set |
+| `staged-H-S` ([code](../../modules/apple-m5-pro/qwen4/compute/src/prompt/staged.metal)) | In threadgroup memory, for one product of H rows by each of S SIMD groups | Read by the matrix units | Stay in the matrix units |
+| `held-N-S` ([code](../../modules/apple-m5-pro/qwen4/compute/src/prompt/held.metal)) | 32 or 64 inputs written once into operands that N sets take | Loaded by the lanes, or `direct` | Stay in the matrix units |
+
+`held` came from [the routed experts](https://github.com/ddonofrio/lwie/issues/170), where the repeated write of the weights took a fifth of the time.
+
 ## Results
 
-No run on the device yet. In C++ stand-ins for the kernels, 14 forms equal the scalar products over 1 to 130 rows of eight matrices, and those that only divide the work in another way agree in every bit. A whole prompt of the small made model with two of the staged forms stays within the limits of the other forms.
+### First run, at d06a18b9
+
+Milliseconds of eight matrices, and 1e12 products a second in brackets. The best staged form had one product of 64 inputs (`step-64`).
+
+| Matrices | `sets-4` | Best staged form | The same without its decode | Splash |
+| --- | ---: | ---: | ---: | ---: |
+| Q5_K 2,048 to 12,288 | 55.64 (7.4) | 43.99 (9.4) | 34.63 (11.9) | 32.73 (12.6) |
+| Q8_0 4,096 to 2,048 | 17.71 (7.8) | 14.18 (9.7) | 11.62 (11.8) | 10.81 (12.7) |
+| Q8_0 2,048 to 8,192 | 34.39 (8.0) | 28.79 (9.6) | 23.94 (11.5) | 22.10 (12.4) |
+| Q8_0 8,192 to 260 | 5.14 (6.8) | 4.37 (8.0) | 3.68 (9.5) | 3.26 (10.5) |
+| Q6_K 256 to 8,192 | 5.38 (6.4) | 5.52 (6.2) | 4.46 (7.7) | 2.93 (11.7) |
+| Quantized products of nine blocks | 111.6 | 94.4 | | 71.8 |
+
+- **The falsifier does not hold.** The peak is about 12 to 12.7, not the 17 of the design, and Splash's kernel works at it.
+- **Weights shared by several SIMD groups lose** 13% to 390%, so that switch is gone. 64 rows lose 24% or more, and 32 rows gain nothing over registers.
+- **A whole prompt of 4,000 tokens takes 2,564 ms with `staged-48-2-subnormal` against 2,678**, two visits, 11 ms between equal arms. The recurrent products give most of it, 551 to 450 ms. The second product of a mix and the n-gram table lose, so one form for all matrices is not the best choice.
+
+## Next step
+
+Time the forms that decode 32 inputs at once, gather the outputs, store them in BF16, or hold the weights in the operands. Then choose the form of each matrix.

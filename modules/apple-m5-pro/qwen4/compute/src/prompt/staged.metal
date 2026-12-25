@@ -3,30 +3,34 @@
 // whose weights it decodes.
 //
 // A SIMD group multiplies HEIGHT rows, which the matrix units read from the buffer,
-// by the 32 outputs that its own threads decode, 64 inputs at a time. While they
-// multiply one run, the bytes of the next one come from memory. Two runs of weights
-// take turns, so no group waits for another.
+// by the 32 outputs that its own threads decode, BATCH inputs at a time. While they
+// multiply one batch, the bytes of the next one come from memory. Two batches of
+// weights take turns, so no group waits for another.
 //
 //   HEIGHT   rows of a product in the matrix units: 16, 32, 48 or 64
 //   SIMDS    SIMD groups in a threadgroup, 1, 2 or 4
-//   SHARE    0 every SIMD group has 32 outputs of its own and the same rows
-//            1 each has HEIGHT rows of its own, and all of them the outputs that all
-//            of them decode. A weight then serves SIMDS * HEIGHT rows
-//   STEP_INPUTS  inputs of a product, 32 or 64
+//            Each has 32 outputs of its own, and all of them the same rows
+//   BATCH    inputs that a decode takes, 64 or 32. 32 halves the threadgroup memory
+//   STEP_INPUTS  inputs of a product, 32 or 64, at most BATCH
+//   GATHER   how the outputs leave the matrix units. 0 each lane stores the ones it
+//            holds, 1 they meet in threadgroup memory, and a lane stores four at once
 //   WALK     threadgroups of rows that lie side by side for the same outputs, before
 //            the next outputs. 0 all of them
 //   RESULT   stores the outputs in 0 FP32, 1 FP16, 2 BF16
 //   DECODE   0, 8 or 9, as in dense_product.metal
 //   MIX      1 is the first product of a mix. It gives the low rows and the weights of
-//            the streams, as `lwie_prompt_mix_down` in mixes.metal does
+//            the streams, as `lwie_prompt_mix_down` in mixes.metal does. GATHER does not reach it
 //   PEAK     only measurements use it, and the outputs are then wrong.
-//            1 decodes one run and multiplies it in place of all the others
+//            1 decodes one batch and multiplies it in place of all the others
 //            2 also multiplies the same rows, the first ones of the chunk
 //
 // Whole products read rows past the last one, up to the next multiple of 64. That
 // memory has to exist.
-#ifndef SHARE
-#define SHARE 0
+#ifndef BATCH
+#define BATCH 64
+#endif
+#ifndef GATHER
+#define GATHER 0
 #endif
 #ifndef STEP_INPUTS
 #define STEP_INPUTS 32
@@ -53,6 +57,16 @@
 #error "The staged product has 16 to 64 rows and 1, 2 or 4 SIMD groups"
 #endif
 
+#if (BATCH != 64 && BATCH != 32) || STEP_INPUTS > BATCH
+#error "A decode takes 64 or 32 inputs, and a product no more than that"
+#endif
+
+// A mix makes other values of its outputs, one by one.
+#if MIX
+#undef GATHER
+#define GATHER 0
+#endif
+
 #if RESULT == 0
 typedef float Result;
 #elif RESULT == 1
@@ -63,32 +77,28 @@ typedef bfloat Result;
 
 // ---- weights ----
 
+constant constexpr uint PER_RUN = RUN / BATCH, VECTORS = BATCH / 4;  // batches of a run, and vectors of a batch
+
 #if FLOATS
-// The weights of a run for one output, as they are stored.
-struct Run {
+// The weights of a batch for one output, as they are stored.
 #if FORMAT == 0
-    float4 values[WORDS];
+typedef float4 Four;
 #else
-    ushort4 values[WORDS];
+typedef ushort4 Four;
 #endif
+struct Batch {
+    Four values[VECTORS];
 };
 
-inline Run load_run(Place at, uint) {
-    Run result;
+inline void load_batch(thread Batch &to, device const uchar *matrix, constant Shape &shape, uint output, uint batch, bool) {
+    device const Four *from = (device const Four *)place(matrix, shape, output, batch / PER_RUN).codes + batch % PER_RUN * VECTORS;
 #pragma unroll
-    for (uint w = 0; w < WORDS; ++w) {
-#if FORMAT == 0
-        result.values[w] = ((device const float4 *)at.codes)[w];
-#else
-        result.values[w] = ((device const ushort4 *)at.codes)[w];
-#endif
-    }
-    return result;
+    for (uint w = 0; w < VECTORS; ++w) to.values[w] = from[w];
 }
 
-inline void decode_run(thread const Run &from, uint, threadgroup half4 *to) {
+inline void decode_batch(thread const Batch &from, uint, threadgroup half4 *to) {
 #pragma unroll
-    for (uint w = 0; w < WORDS; ++w) {
+    for (uint w = 0; w < VECTORS; ++w) {
 #if FORMAT == 0
         to[w] = half4(from.values[w]);
 #else
@@ -96,31 +106,118 @@ inline void decode_run(thread const Run &from, uint, threadgroup half4 *to) {
 #endif
     }
 }
+#elif BATCH == 32
+// The bytes of 32 inputs for one output. Q5_K and Q6_K keep two batches in the
+// same bytes and have a header for eight, so a lane loads those only once.
+struct Batch {
+    uint4 codes[2];
+#if FORMAT == 2
+    ushort scale;
+#else
+    uint4 extra, header;
+    float scale;
+#endif
+};
+
+inline void load_batch(thread Batch &to, device const uchar *matrix, constant Shape &shape, uint output, uint batch, bool first) {
+    const Place at = place(matrix, shape, output, batch / 2);
+#if FORMAT == 2 && TILES
+    to.codes[0] = ((device const uint4 *)at.codes)[batch % 2 * 2];
+    to.codes[1] = ((device const uint4 *)at.codes)[batch % 2 * 2 + 1];
+    to.scale = ((device const ushort *)at.header)[batch % 8];
+#elif FORMAT == 2
+    // A block of the file: a scale and 32 codes, at an even address.
+    device const ushort *block = (device const ushort *)(at.codes + batch % 2 * 34);
+    to.scale = block[0];
+#pragma unroll
+    for (uint w = 0; w < 8; ++w) to.codes[w / 4][w % 4] = uint(block[1 + 2 * w]) | (uint(block[2 + 2 * w]) << 16);
+#else
+    if (batch % 2 == 0 || first) {
+        to.codes[0] = ((device const uint4 *)at.codes)[0];
+        to.codes[1] = ((device const uint4 *)at.codes)[1];
+#if FORMAT == 3
+        const uint2 extra = *(device const uint2 *)at.extra;
+        to.extra.x = extra.x;
+        to.extra.y = extra.y;
+#else
+        to.extra = *(device const uint4 *)at.extra;
+#endif
+    }
+    if (batch % 8 == 0 || first) {
+        to.header = *(device const uint4 *)at.header;
+#if FORMAT == 4
+        to.scale = half_at(at.scale);
+#endif
+    }
+#endif
+}
+
+inline void decode_batch(thread const Batch &from, uint batch, threadgroup half4 *to) {
+#if FORMAT == 2
+    // The product of the two is exact before it rounds once, as in FP32.
+    const half scale = as_type<half>(from.scale);
+#pragma unroll
+    for (uint w = 0; w < VECTORS; ++w) to[w] = half4(as_type<char4>(from.codes[w / 4][w % 4])) * scale;
+#else
+    const uint half_run = batch % 2;
+#if FORMAT == 3
+    const uint group = batch % 8, shift = 8 * (group % 4);
+    const uint high = from.header.w >> shift, both = from.header.y >> shift, others = from.header.z >> shift;
+    const uint code_scale = group < 4 ? both & 63u : (high & 15u) | (((both >> 6) & 3u) << 4);
+    const uint code_minimum = group < 4 ? others & 63u : ((high >> 4) & 15u) | (((others >> 6) & 3u) << 4);
+    const float scale = float(as_type<half>(ushort(from.header.x & 0xFFFFu))) * float(code_scale);
+    // The codes without a sign less 16, as in dense_product.metal.
+    const float minimum = float(as_type<half>(ushort(from.header.x >> 16))) * float(code_minimum) - 16.0f * scale;
+    const uint extra = half_run ? from.extra.y : from.extra.x;
+#else
+    const uint pair = from.header[batch % 8 / 2] >> (16 * half_run);
+    const float2 scales = from.scale * float2(float(as_type<char>(uchar(pair & 0xFFu))), float(as_type<char>(uchar((pair >> 8) & 0xFFu))));
+    const float minimum = 0.0f;
+    const uint2 extra = half_run ? uint2(from.extra.z, from.extra.w) : uint2(from.extra.x, from.extra.y);
+#endif
+#pragma unroll
+    for (uint w = 0; w < VECTORS; ++w) {
+        const uint low = (from.codes[w / 4][w % 4] >> (4 * half_run)) & 0x0F0F0F0Fu;
+#if FORMAT == 3
+        const uint raw = low | (((extra >> w) & 0x01010101u) << 4);
+#else
+        const uint raw = low | (((extra[w / 4] >> (w % 4 * 2)) & 0x03030303u) << 4);
+        const float scale = scales[w / 4];
+#endif
+#if DECODE == 0
+        to[w] = half4(float4(centred(raw, FORMAT == 3 ? 16.0h : 32.0h)) * scale - minimum);
+#else
+        to[w] = weights_of(raw, scale, minimum);
+#endif
+    }
+#endif
+}
 #else
 #if TILES
-typedef Stored Run;
+typedef Stored Batch;
 
-inline Run load_run(Place at, uint run) { return stored_run(at, run); }
+inline void load_batch(thread Batch &to, device const uchar *matrix, constant Shape &shape, uint output, uint run, bool) {
+    to = stored_run(place(matrix, shape, output, run), run);
+}
 #else
 // Two blocks of Q8_0 as the file has them: a scale and 32 codes each, at even addresses.
-struct Run {
+struct Batch {
     uint codes[WORDS];
     ushort scale[GROUPS];
 };
 
-inline Run load_run(Place at, uint) {
-    Run result;
+inline void load_batch(thread Batch &to, device const uchar *matrix, constant Shape &shape, uint output, uint run, bool) {
+    const Place at = place(matrix, shape, output, run);
 #pragma unroll
     for (uint g = 0; g < GROUPS; ++g) {
         device const ushort *block = (device const ushort *)(at.codes + g * 34);
-        result.scale[g] = block[0];
+        to.scale[g] = block[0];
 #pragma unroll
-        for (uint w = 0; w < GROUP; ++w) result.codes[g * GROUP + w] = uint(block[1 + 2 * w]) | (uint(block[2 + 2 * w]) << 16);
+        for (uint w = 0; w < GROUP; ++w) to.codes[g * GROUP + w] = uint(block[1 + 2 * w]) | (uint(block[2 + 2 * w]) << 16);
     }
-    return result;
 }
 
-inline Scales scales(thread const Run &from, uint) {
+inline Scales scales(thread const Batch &from, uint) {
     Scales result;
 #pragma unroll
     for (uint g = 0; g < GROUPS; ++g) {
@@ -130,10 +227,10 @@ inline Scales scales(thread const Run &from, uint) {
     return result;
 }
 
-inline half4 code(thread const Run &from, uint w) { return half4(as_type<char4>(from.codes[w])); }
+inline half4 code(thread const Batch &from, uint w) { return half4(as_type<char4>(from.codes[w])); }
 #endif
 
-inline void decode_run(thread const Run &from, uint run, threadgroup half4 *to) {
+inline void decode_batch(thread const Batch &from, uint run, threadgroup half4 *to) {
     const Scales scaled = scales(from, run);
 #pragma unroll
     for (uint w = 0; w < WORDS; ++w) {
@@ -151,8 +248,11 @@ inline void decode_run(thread const Run &from, uint run, threadgroup half4 *to) 
 
 // ---- the product ----
 
-constant constexpr uint COLUMNS = SIMDS * 32, GROUP_ROWS = SHARE ? SIMDS * HEIGHT : HEIGHT;
-constant constexpr uint STAGE = 32 * RUN;         // weights of 32 outputs
+constant constexpr uint COLUMNS = SIMDS * 32;
+constant constexpr uint STAGE = 32 * BATCH;  // weights of 32 outputs
+// Vectors of threadgroup memory of a SIMD group: two batches of weights, and in the end its outputs.
+constant constexpr uint STAGES = 2 * STAGE / 8, GATHERED = GATHER ? HEIGHT * 32 * sizeof(Result) / 16 : 0;
+constant constexpr uint ROOM = STAGES > GATHERED ? STAGES : GATHERED;
 
 constant constexpr auto STAGED =
     matmul2d_descriptor(HEIGHT, 32, STEP_INPUTS, false, true, false, matmul2d_descriptor::mode::multiply_accumulate);
@@ -161,7 +261,7 @@ typedef tensor<threadgroup half, extents<int, STEP_INPUTS, 32>, tensor_inline> W
 
 // Which outputs and which rows a threadgroup takes.
 inline uint2 walk(uint group, constant Shape &shape) {
-    const uint blocks = (shape.outputs + COLUMNS - 1) / COLUMNS, tiles = (shape.rows + GROUP_ROWS - 1) / GROUP_ROWS;
+    const uint blocks = (shape.outputs + COLUMNS - 1) / COLUMNS, tiles = (shape.rows + HEIGHT - 1) / HEIGHT;
     const uint beside = WALK == 0 ? tiles : min(uint(WALK), tiles);
     const uint band = group / (beside * blocks), within = group % (beside * blocks);
     const uint across = min(beside, tiles - band * beside);
@@ -198,100 +298,87 @@ kernel void lwie_prompt_product(device const uchar *matrix [[buffer(0)]],
                                 uint group [[threadgroup_position_in_grid]],
                                 uint simd [[simdgroup_index_in_threadgroup]],
                                 uint lane [[thread_index_in_simdgroup]]) {
-    // For each 32 outputs, two runs of weights.
-    threadgroup half4 stage[SIMDS * 2 * STAGE / 4];
+    threadgroup uint4 room[SIMDS * ROOM];
     const uint2 at = walk(group, shape);
-    const uint first = at.x * COLUMNS, first_row = at.y * GROUP_ROWS + (SHARE ? simd * HEIGHT : 0);
+    const uint first = at.x * COLUMNS + simd * 32, first_row = at.y * HEIGHT;
+    // Outputs that do not exist need no product, and no SIMD group waits for another.
+    if (first >= shape.outputs) return;
     // The last product takes rows of the one before it, to end where the memory does.
     const uint whole = (shape.rows + 63) / 64 * 64, from = min(first_row, whole - HEIGHT);
     // A thread decodes one output. Past the last one it repeats that and stores nothing.
-    const uint column = min(first + simd * 32 + lane, shape.outputs - 1);
-#if SHARE
-    const bool multiplies = first_row < shape.rows;
-#else
-    // Outputs that do not exist need no product, and nothing waits for them.
-    if (first + simd * 32 >= shape.outputs) return;
-    const bool multiplies = true;
-#endif
+    const uint column = min(first + lane, shape.outputs - 1);
     device bfloat *rows = (device bfloat *)const_cast<device Value *>(input) + from * shape.input_stride;
+    threadgroup half *stage = (threadgroup half *)(room + simd * ROOM);
 
     matmul2d<STAGED, execution_simdgroup> op;
     auto sums = op.template get_destination_cooperative_tensor<RowsOperand, WeightsOperand, float>();
 #pragma unroll
     for (ushort e = 0; e < sums.get_capacity(); ++e) sums[e] = 0.0f;
-#if SHARE && SIMDS > 1
-    auto second = op.template get_destination_cooperative_tensor<RowsOperand, WeightsOperand, float>();
-#pragma unroll
-    for (ushort e = 0; e < second.get_capacity(); ++e) second[e] = 0.0f;
-#endif
-#if SHARE && SIMDS > 2
-    auto third = op.template get_destination_cooperative_tensor<RowsOperand, WeightsOperand, float>();
-    auto fourth = op.template get_destination_cooperative_tensor<RowsOperand, WeightsOperand, float>();
-#pragma unroll
-    for (ushort e = 0; e < third.get_capacity(); ++e) {
-        third[e] = 0.0f;
-        fourth[e] = 0.0f;
-    }
-#endif
 
-    const uint runs = shape.inputs / RUN;
-    Run next = load_run(place(matrix, shape, column, 0), 0);
-    for (uint run = 0; run < runs; ++run) {
-        const uint turn = PEAK ? 0 : run % 2;
+    const uint batches = shape.inputs / BATCH;
+    Batch next;
+    load_batch(next, matrix, shape, column, 0, true);
+    for (uint batch = 0; batch < batches; ++batch) {
+        threadgroup half *staged = stage + (PEAK ? 0 : batch % 2) * STAGE;
 #if PEAK
-        if (run == 0)
+        if (batch == 0)
 #endif
         {
-            decode_run(next, run, stage + (simd * 2 + turn) * STAGE / 4 + lane * WORDS);
-#if SHARE
-            threadgroup_barrier(mem_flags::mem_threadgroup);
-#else
+            decode_batch(next, batch, (threadgroup half4 *)staged + lane * VECTORS);
             simdgroup_barrier(mem_flags::mem_threadgroup);
-#endif
         }
 #if !PEAK
-        if (run + 1 < runs) next = load_run(place(matrix, shape, column, run + 1), run + 1);
+        if (batch + 1 < batches) load_batch(next, matrix, shape, column, batch + 1, false);
 #endif
-        if (!multiplies) continue;
 #pragma unroll
-        for (uint s = 0; s < RUN / STEP_INPUTS; ++s) {
-            RowsOperand left(rows + (PEAK == 2 ? 0 : run * RUN) + s * STEP_INPUTS, extents<int, STEP_INPUTS, HEIGHT>(),
+        for (uint s = 0; s < BATCH / STEP_INPUTS; ++s) {
+            RowsOperand left(rows + (PEAK == 2 ? 0 : batch * BATCH) + s * STEP_INPUTS, extents<int, STEP_INPUTS, HEIGHT>(),
                              array<int, 2>{1, int(shape.input_stride)});
-            threadgroup half *staged = (threadgroup half *)stage + (SHARE ? 0 : simd * 2 * STAGE) + turn * STAGE + s * STEP_INPUTS;
-#define MULTIPLY(own, to)                                                                                                     \
-    {                                                                                                                         \
-        WeightsOperand right(staged + own * 2 * STAGE, extents<int, STEP_INPUTS, 32>(), array<int, 2>{1, int(RUN)});         \
-        op.run(left, right, to);                                                                                              \
-    }
-            MULTIPLY(0, sums)
-#if SHARE && SIMDS > 1
-            MULTIPLY(1, second)
-#endif
-#if SHARE && SIMDS > 2
-            MULTIPLY(2, third)
-            MULTIPLY(3, fourth)
-#endif
+            WeightsOperand right(staged + s * STEP_INPUTS, extents<int, STEP_INPUTS, 32>(), array<int, 2>{1, int(BATCH)});
+            op.run(left, right, sums);
         }
     }
-    if (!multiplies) return;
+
+    const uint left_out = first_row - from, live = min(shape.rows - from, uint(HEIGHT));
+    const uint live_columns = min(shape.outputs - first, 32u);
 #if !MIX
     device float *weights = nullptr;
 #endif
-    const uint left_out = first_row - from, live = min(shape.rows - from, uint(HEIGHT));
-    const uint own = first + (SHARE ? 0 : simd * 32);
+#if GATHER
+    device Result *own = output + from * shape.output_stride + first;
+    threadgroup Result *gathered = (threadgroup Result *)stage;
+    simdgroup_barrier(mem_flags::mem_threadgroup);
+#endif
 #pragma unroll
     for (ushort e = 0; e < sums.get_capacity(); ++e) {
         if (!sums.is_valid_element(e)) continue;
         const auto where = sums.get_multidimensional_index(e);
-        const uint c = own + uint(where[0]), r = uint(where[1]);
-        if (r < left_out || r >= live) continue;
-        if (c < shape.outputs) keep(output, weights, shape, from + r, c, sums[e]);
-#if SHARE && SIMDS > 1
-        if (c + 32 < shape.outputs) keep(output, weights, shape, from + r, c + 32, second[e]);
-#endif
-#if SHARE && SIMDS > 2
-        if (c + 64 < shape.outputs) keep(output, weights, shape, from + r, c + 64, third[e]);
-        if (c + 96 < shape.outputs) keep(output, weights, shape, from + r, c + 96, fourth[e]);
+        const uint c = uint(where[0]), r = uint(where[1]);
+#if GATHER
+        gathered[r * 32 + c] = Result(float(sums[e]));
+#else
+        if (r >= left_out && r < live && c < live_columns) keep(output, weights, shape, from + r, first + c, sums[e]);
 #endif
     }
+#if GATHER
+    simdgroup_barrier(mem_flags::mem_threadgroup);
+#if RESULT == 0
+    typedef uint4 Whole;
+    typedef packed_uint4 Packed;
+#else
+    typedef uint2 Whole;
+    typedef packed_uint2 Packed;
+#endif
+#pragma unroll
+    for (uint v = lane; v < HEIGHT * 8; v += 32) {
+        const uint r = v / 8, c = v % 8 * 4;
+        if (r < left_out || r >= live) continue;
+        device Result *to = own + r * shape.output_stride + c;
+        if (c + 4 <= live_columns) {
+            *(device Packed *)to = Packed(((threadgroup const Whole *)gathered)[v]);
+        } else {
+            for (uint i = c; i < live_columns; ++i) to[i - c] = gathered[r * 32 + i];
+        }
+    }
+#endif
 }

@@ -1,0 +1,20 @@
+# 156 of 200 passes missed no expert. The step itself: 12.524 ms
+arm	dispatches	barriers	median	least	most	less than whole
+whole	532	427	12.595	12.334	13.260	0.000
+again	532	427	12.561	12.335	13.251	0.050
+whole-free	532	0	9.881	9.643	10.600	2.754
+whole-listed	532	427	12.567	12.329	13.380	0.018
+without-passes	412	347	9.460	9.305	10.108	3.110
+passes	120	80	2.759	2.745	3.045	9.810
+passes-free	120	0	2.595	2.559	2.898	9.990
+without-MixDown	532	346	12.281	11.893	12.955	0.344
+without-MixUp	532	386	12.324	11.973	13.002	0.242
+without-ExpertMix	532	387	12.374	12.142	13.082	0.235
+without-Inputs	532	387	12.354	12.039	13.246	0.203
+without-Recurrent	532	397	12.429	12.173	13.206	0.174
+without-Store	532	417	12.520	12.269	13.336	0.081
+without-Attention	532	417	12.466	12.233	13.063	0.107
+without-Output	532	387	12.435	12.234	13.250	0.103
+without-Route	532	387	11.951	11.738	12.849	0.628
+without-Experts	532	387	12.544	12.306	13.350	0.062
+without-Ngram	532	424	12.577	12.317	13.405	0.047
