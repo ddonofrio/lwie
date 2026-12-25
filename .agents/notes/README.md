@@ -130,6 +130,7 @@ Add the note and its index entry with the change. Preserve previous decisions an
 - [Build the prompt pass of Qwen4](2026-12-24-qwen4-prompt-pass.md)
 - [Let the engine of Qwen4 read long contexts](2026-12-24-qwen4-long-context.md)
 - [Weigh the shared expert in the device test of the Qwen4 expert step](2026-12-24-qwen4-expert-step-test.md)
+- [Share the rows of a pass among the threadgroups of the Qwen4 expert step](2026-12-25-qwen4-rows-shared.md)
 - [Score the blocks of a long Qwen4 context faster, with the same blocks chosen](2026-12-25-qwen4-block-choice.md)
 - [Reuse the start of a Qwen4 prompt](2026-12-24-qwen4-prefix-reuse.md)
 - [Let the Qwen4 draft guess from a short list of tokens](2026-12-24-qwen4-draft-list.md)
