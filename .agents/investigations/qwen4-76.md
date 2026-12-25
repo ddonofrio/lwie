@@ -119,6 +119,24 @@
 - The inputs and outputs fell by 39% and 37% with half the bytes, which agrees with a bound by memory
 - The scan is 9 ms behind Splash's. Differences left: safe math against fast math, zeros before the first product, and the scales set anew every 64 rows. `Tuning` makes arms of them for `prompt_state`; in the emulation they give the same bits, but for the scales
 
+**The arms of the scan on the Mac mini**, `a2cbc85c`, medians of a chunk of 2,048 rows, two runs:
+
+| Arm | Inputs | Scan | Whole | Output rows from `rounded` |
+| --- | ---: | ---: | ---: | ---: |
+| `rounded`, 2 SIMD groups, safe math | 9.32 / 9.31 | 23.84 / 23.83 | 44.34 / 44.18 | |
+| Fast math | 9.04 / 9.03 | 23.80 / 23.82 | 43.74 / 43.79 | 1.2e-4 |
+| A first product that writes | 9.35 / 9.31 | 26.65 / 26.62 | 47.07 / 47.13 | the same bits |
+| Both | 8.99 / 9.00 | 26.59 / 26.73 | 46.76 / 46.73 | 1.2e-4 |
+| 1 SIMD group | 9.33 / 9.30 | 27.57 / 27.50 | 48.14 / 48.26 | the same bits |
+| 8 SIMD groups | 9.29 / 9.33 | 24.30 / 24.40 | 44.68 / 44.81 | the same bits |
+| Scales never set anew, a control | 9.32 / 9.32 | 23.37 / 23.48 | 43.89 / 43.96 | 3.1e-5 |
+| Splash | 8.68 / 8.68 | 19.50 / 19.49 | 39.57 / 39.73 | 6.3e-3 |
+
+- No arm that keeps the bits is faster, so the form stays as it was. Four SIMD groups were not run
+- None of these differences explains the 4.3 ms of the scan behind Splash. The new scales cost at most 0.5 ms of it. The cause is not known
+- Fast math gains 0.4 to 0.6 ms a chunk, all in the inputs, about 1 ms of a prompt of 4,096 tokens. It changes the bits, so the fidelity runs of `844d5ca7` do not cover it. It waits for a fidelity run of its own
+- `every_form_of_the_kernels_gives_the_same_rows` passes with the new limits: the token in the middle is 2.5e-2 off and the worst one 0.10
+
 ## History
 
 - 2026-12-25 · Opened before the first run, with the kernels proved in the emulation.
@@ -126,7 +144,8 @@
 - 2026-12-25 · Wrote the program that runs Splash's kernels over the same rows, as the design asked, and checked it in the emulation.
 - 2026-12-25 · Timed Splash's kernels beside ours, and wrote `state_rounded`, off, checked in the emulation.
 - 2026-12-25 · `state_rounded` won on the Mac mini and passed the usual gate. It is off until it passes after long prompts and copies of the state work with it.
+- 2026-12-25 · Timed the arms of the scan. None that keeps the bits wins, and the cause of the gap to Splash stays open.
 
 ## Next step
 
-Score `state_rounded` after prompts of 8,000 and 32,000 tokens, and turn it on if it passes. Time the arms of the scan.
+Score `state_rounded` after prompts of 8,000 and 32,000 tokens, and turn it on if it passes. Look for the 4.3 ms of the scan behind Splash, and score fast math in the inputs with the next fidelity run.
