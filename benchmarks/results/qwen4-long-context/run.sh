@@ -4,9 +4,11 @@
 #   MODEL  first file of the model       E       folder of issue 43's evidence
 #   LONG   tokens of `code-100k`         OUT     folder for the results
 #   SPLASH_BIN, SPLASH_LIB, MODEL_ROOT   what fidelity.py capture takes
+#   STATE  the form of the recurrent state to compare with the default, or state_blocks
 #   PYTHON a Python 3.11 or later with numpy
 set -euo pipefail
 : "${MODEL:?}" "${E:?}" "${LONG:?}" "${OUT:?}" "${PYTHON:?}"
+STATE=${STATE:-state_blocks}
 root=$(git rev-parse --show-toplevel)
 here=$root/benchmarks/results/qwen4-long-context
 tool=$root/benchmarks/fidelity.py
@@ -36,17 +38,17 @@ case "$1" in
     capture "$2" 1024
     capture "$2" 256
     lwie "$2" best best --after-prompt --rows 8
-    lwie "$2" blocks best+state_blocks --after-prompt --rows 8
+    lwie "$2" state best+$STATE --after-prompt --rows 8
     "$PYTHON" "$here/score.py" "$tool" "$OUT/splash-$2-1024" "$OUT/splash-$2-256" "$OUT/fidelity-$2.json" \
-      best="$OUT/best-$2" blocks="$OUT/blocks-$2" | tee "$OUT/fidelity-$2.tsv"
-    rm "$OUT/splash-$2-256"/*/logits.f32 "$OUT/best-$2/logits.f32" "$OUT/blocks-$2/logits.f32" ;;
+      best="$OUT/best-$2" "$STATE=$OUT/state-$2" | tee "$OUT/fidelity-$2.tsv"
+    rm "$OUT/splash-$2-256"/*/logits.f32 "$OUT/best-$2/logits.f32" "$OUT/state-$2/logits.f32" ;;
   # The rows of the prompt pass itself, which then also reads the scored part.
   chunks)
     lwie "$2" chunks best --chunks
-    lwie "$2" chunks-blocks best+state_blocks --chunks
+    lwie "$2" chunks-state best+$STATE --chunks
     "$PYTHON" "$here/score.py" "$tool" "$OUT/splash-$2-1024" - "$OUT/chunks-$2.json" \
-      chunks="$OUT/chunks-$2" chunks-blocks="$OUT/chunks-blocks-$2" | tee "$OUT/chunks-$2.tsv"
-    rm "$OUT/chunks-$2/logits.f32" "$OUT/chunks-blocks-$2/logits.f32" ;;
+      chunks="$OUT/chunks-$2" "chunks-$STATE=$OUT/chunks-state-$2" | tee "$OUT/chunks-$2.tsv"
+    rm "$OUT/chunks-$2/logits.f32" "$OUT/chunks-state-$2/logits.f32" ;;
   # Times of whole passes, the memory, and what a change of the store costs.
   passes) /usr/bin/time -l target/release/examples/long_context "$MODEL" "$LONG" --at 1000,8000,32000,97000 \
       > "$OUT/passes.tsv" 2> "$OUT/passes.err" ;;
