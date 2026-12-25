@@ -2,7 +2,7 @@
 
 [Back to the module](README.md) · Investigation [QWEN4-42](../../../.agents/investigations/qwen4-42.md) · [What each draft costs](prediction-block.md) · [Tests](compute/DEVELOPMENT.md)
 
-A cycle checks several guesses of the draft in one pass of the target and keeps those that agree. [The host's part](compute/src/speculation.rs) decides which guesses get a row, which ones stay and how large the next pass is. It runs on every machine. [The device's part](compute/src/speculation/device.rs) joins it to the engine and the draft and needs Apple silicon. The [first run on the Mac](../../../.agents/investigations/qwen4-42.md) used the measured pass times below, and the comparison with Splash is still to come. Where a figure comes from a replay, the text says so.
+A cycle checks several guesses of the draft in one pass of the target and keeps those that agree. [The host's part](compute/src/speculation.rs) decides which guesses get a row, which ones stay and how large the next pass is. It runs on every machine. [The device's part](compute/src/speculation/device.rs) joins it to the engine and the draft and needs Apple silicon. **In alternating runs on the Mac mini it generates 33% to 50% faster than Splash** and passes the fidelity gate. [The report](../../../benchmarks/results/qwen4-speculation/README.md) has the figures, taken on a tree with every open piece of the engine. Where a figure below comes from a replay, the text says so.
 
 ## A cycle
 
@@ -36,17 +36,17 @@ A row adds one token if every guess up to it stays. Its chance is the product of
 
 When sampling, a guess is drawn first and then kept with min(1, p / q). So the first child of a row stays more often than its odds say, and a later one is tested only after every child before it was refused. The chance is therefore that of the guess's own test, from its odds among the candidates left to draw, with one slope for the first child, another for the later ones, and a constant for each place. The start values are fitted on four recorded sampled replies of this model. By the model of issue #121, this takes about 5% less time per token on those texts. That is not measured on the Mac. `Shape::by_place` turns it off.
 
-When sampling, the draft's scores are multiplied by 0.75 before they become odds, which makes the odds flatter. The same odds draw a guess and test it, so the text still follows the target. By the replay of issue #140, this gives 0.8% more speed (0.5% to 1.1%), and it is not measured on the Mac. A temperature below 1 takes the factor in part, `1 - 0.25 × temperature`, which no record tests. `Shape::flat` holds the factor.
+When sampling, the draft's scores are multiplied by 0.75 before they become odds, which makes the odds flatter. The same odds draw a guess and test it, so the text still follows the target. By the replay of issue #140, this gives 0.8% more speed (0.5% to 1.1%), and the Mac [does not resolve it](../../../benchmarks/results/qwen4-speculation/README.md#which-choices-win). A temperature below 1 takes the factor in part, `1 - 0.25 × temperature`, which no record tests. `Shape::flat` holds the factor.
 
 A row is checked when its chance is at least the time that this row adds to the pass, multiplied by 0.9 of the recent tokens per millisecond. The share of 0.9 is the best in the replay of issue #121. The time comes from the table of measured passes in `Costs::MEASURED`, multiplied by one factor fitted to the recent cycles. The tree ends at the first row that does not pay, so no choice depends on the draws of later rows. By the replay of issue #121, the table gives 1.2% more speed than a straight line when sampling and 1.9% more at temperature 0. That is not measured on the Mac. The rule is Splash's for experts that stream from the SSD ([`models.md`](https://github.com/incoai/splash/blob/4250b8664936b2cfb21d556bea517c9dfe1961a8/docs/models.md?plain=1#L1297-L1312)).
 
-These points differ from Splash. None is measured.
+These points differ from Splash. No run has measured one of them by itself.
 
 | Point | Splash | Here |
 | --- | --- | --- |
 | Children of a row | A later child never has a higher chance than an earlier one, so the first ones get the rows ([`sampling.metal`](https://github.com/incoai/splash/blob/4250b8664936b2cfb21d556bea517c9dfe1961a8/runtime/metal/kernels/decode/sampling.metal#L1570-L1582)) | Each child has its own chance, because every child is tested in any case |
 | A stop token, when sampling | Can get a row | Gets none, because no token is wanted after it |
-| The time of a row | The slope of a line, the same for every row | Its own step in a table, because the ninth row adds 2.4 ms and the eighth 0.5 ms |
+| The time of a row | The slope of a line, the same for every row | Its own step in a table, because the ninth row adds 1.4 ms and the eighth 0.6 ms |
 | Size of the pass | The class that holds the chances of the last tree above the floor | The size whose rows gave the most over the recent cycles, less what that size costs by itself |
 | Cycles that only keep the line honest | Every 32nd | Every 32nd, and only if the recent cycles had almost equal rows |
 | The chance of a drawn guess, when sampling | From the draft's odds before any draw | From its place among the children and the odds left to draw |
@@ -54,11 +54,11 @@ These points differ from Splash. None is measured.
 
 The time of a cycle leaves out the time in which the caller has the tokens, so a slow reader does not make rows look expensive.
 
-`Costs` holds the table, the first rate and an extra cost for each size of pass. It also says how much more or less a row costs with and without a sibling before it: a second child of a row brings 16% to 37% fewer new experts than a deeper row at the same place (counted for issue #138). The modeled gain is 0.2% to 0.4% when sampling, and it is not measured. The table is of whole passes over a code text with almost no missing expert (issue #88). The first rate comes from the replay, until this loop has run on the Mac.
+`Costs` holds the table, the first rate and an extra cost for each size of pass. It also says how much more or less a row costs with and without a sibling before it: a second child of a row brings 16% to 37% fewer new experts than a deeper row at the same place (counted for issue #138). The modeled gain is 0.2% to 0.4% when sampling, and it is not measured. The table is of whole passes over a code text with almost no missing expert, in the tree that joins the open pieces of the engine. The first rate comes from the replay with that table.
 
 ## Repeat a reply
 
-The time of a cycle changes between runs, and it decides rows, which decide what is drawn. A request whose client chose a seed sets `repeatable`. The loop takes the two apart: a request without a seed draws a fresh one, which only starts the random numbers. The floor of a repeatable request stays at the start values and no choice reads the clock. The chances of the guesses start from their start values in every request and learn from its own cycles, so nothing comes from earlier requests, and a pass that the engine gives up runs the same tree again. This costs speed when those values are not right, so other requests do not use it. How much it costs is not measured yet.
+The time of a cycle changes between runs, and it decides rows, which decide what is drawn. A request whose client chose a seed sets `repeatable`. The loop takes the two apart: a request without a seed draws a fresh one, which only starts the random numbers. The floor of a repeatable request stays at the start values and no choice reads the clock. The chances of the guesses start from their start values in every request and learn from its own cycles, so nothing comes from earlier requests, and a pass that the engine gives up runs the same tree again. This costs speed when those values are not right, so other requests do not use it. On the four texts of the baseline [no cost shows](../../../benchmarks/results/qwen4-speculation/README.md#which-choices-win). Two processes gave the same 1,024 tokens for each text.
 
 ## Cost on the host
 
