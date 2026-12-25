@@ -11,7 +11,7 @@ use lwie_qwen4_metal::metal::{Device, HARDWARE};
 use lwie_qwen4_metal::prompt::{product, Cut, ExpertForm, Few, Forms, Options};
 use lwie_qwen4_metal::reference::{KeyValues, Reference, Run, Stage};
 use lwie_qwen4_metal::routing::{EXPERTS, USED};
-use small::{engine, Small, CAPTURES, SLOTS, VOCABULARY};
+use small::{engine, Small, BLOCKS, CAPTURES, SLOTS, VOCABULARY};
 use std::fs::OpenOptions;
 
 const WIDTH: usize = 2048;
@@ -20,6 +20,9 @@ const PROMPT: usize = 150;
 const STEPS: usize = 4;
 /// Twice that of the plain step, because every product rounds its rows to BF16.
 const LIMIT: f64 = 2e-2;
+/// How far what one mixer gives may be from the reference over the same rows. In the
+/// emulation the usual forms give up to 3.0e-3, and `state_rounded` up to 3.8e-3.
+const MIXER_LIMIT: f64 = 6e-3;
 /// Between the last expert of a row and the one after it, over the best score. The
 /// rounding of a chunk has swapped two experts that were 0.019 apart.
 const MARGIN: f32 = 0.02;
@@ -265,6 +268,35 @@ fn no_bit_depends_on_the_store_or_on_the_time_of_a_read() {
     }
 }
 
+/// The recurrent state or the attention of each block alone: the reference starts from
+/// the rows that the kernels read, so no rounding goes from one block into the next.
+/// Chunks of 64 rows hand the state on.
+#[test]
+fn each_mixer_alone_agrees() {
+    let device = Device::open().unwrap();
+    if device.name() != HARDWARE {
+        println!("{} has no matrix units, so no prompt pass", device.name());
+        return;
+    }
+    let text = text();
+    let small = Small::new(&text);
+    let reference = small.reference();
+    let mut own = engine(&device, &small, Settings::default());
+    own.trace_mixers(text.len()).unwrap();
+    let mut report = Report::default();
+    for (name, forms) in [("usual", Forms::BEST), ("state_blocks", Forms::BEST | Forms::STATE_BLOCKS), ("state_rounded", Forms::BEST | Forms::STATE_ROUNDED)] {
+        let mut session = own.session().unwrap();
+        own.score_prompt(&mut session, &text, &Options { forms, ..OPTIONS }, 0, &mut |_, _, _| {}).unwrap();
+        for block in 0..BLOCKS {
+            let [input, output] = own.mixer_rows(block, text.len());
+            let expected = reference.mixer(block, &input, KeyValues::Int8).unwrap();
+            report.compare_rounded(format!("{name}, block {block}"), MIXER_LIMIT, &expected, &output);
+        }
+    }
+    println!("{report}");
+    assert!(report.passed(), "{report}");
+}
+
 /// The other sort, the other layouts of the recurrent state and the
 /// experts over a whole group change no bit. The other experts and routers and the state in
 /// blocks of rows sum in another order. That can swap two experts with nearly the same score,
@@ -317,11 +349,42 @@ fn every_form_of_the_kernels_gives_the_same_rows() {
         assert!(bits(&rows(forms).0) == bits(&first.0), "{forms:?}");
     }
     let routers = [Forms::ROUTER, Forms::ROUTER | Forms::ROUTER_TWO, Forms::ROUTER | Forms::ROUTER_STAGED];
-    for form in [Forms::EXPERTS, Forms::STATE_BLOCKS, Forms::BEST].into_iter().chain(routers) {
+    for form in [Forms::EXPERTS, Forms::STATE_BLOCKS, Forms::STATE_ROUNDED, Forms::BEST].into_iter().chain(routers) {
         compare(form, &rows(form | Forms::SORT));
     }
     println!("{report}");
     assert!(report.passed(), "{report}");
+}
+
+/// A prompt that goes on from a copy of the state starts a chunk at a multiple of 64
+/// tokens, and has to leave what the whole prompt leaves.
+#[test]
+fn the_ends_of_the_chunks_change_no_bit() {
+    let device = Device::open().unwrap();
+    if device.name() != HARDWARE {
+        println!("{} has no matrix units, so no prompt pass", device.name());
+        return;
+    }
+    let text = text();
+    let small = Small::new(&text);
+    let mut own = engine(&device, &small, Settings::default());
+    for form in [Forms::STATE_BLOCKS, Forms::STATE_ROUNDED] {
+        // Chunks of 64, 64 and 22 rows, of 128 and 22, and one of 150.
+        let [short, long, whole] = [64, 128, 192].map(|width| {
+            let mut session = own.session().unwrap();
+            let options = Options { width, forms: Forms::BEST | form, ..OPTIONS };
+            let window = own.prompt(&mut session, &text[..PROMPT], &options).unwrap().window.unwrap();
+            // SAFETY: the prompt has ended.
+            let rows = unsafe { window.read::<u32>(0, 100 * CAPTURES.len() * WIDTH) };
+            let state: Vec<u32> = (0..3).flat_map(|index| session.state(index)).map(f32::to_bits).collect();
+            (rows, state)
+        });
+        for (width, found) in [(64, short), (128, long)] {
+            let changed = |one: &[u32], other: &[u32]| one.iter().zip(other).filter(|(one, other)| one != other).count();
+            let changed = (changed(&whole.0, &found.0), changed(&whole.1, &found.1));
+            assert_eq!(changed, (0, 0), "{form:?}, chunks of {width}: values of the rows and of the state");
+        }
+    }
 }
 
 /// Storing the streams once a block changes no bit.

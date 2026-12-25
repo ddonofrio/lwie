@@ -35,7 +35,7 @@ pub enum Keys {
     Whole,
     /// As two numbers in FP16.
     Halves,
-    /// Rounded to BF16.
+    /// Rounded to BF16, as are the values and what the rows read.
     Rounded,
 }
 
@@ -171,6 +171,7 @@ fn product(sum: &mut f32, left: impl Iterator<Item = [f32; 2]> + Clone, right: i
 pub fn by_blocks(rows: &Rows<'_>, state: &mut [f32], form: Keys) -> Vec<f32> {
     let count = rows.decays.len();
     let mut lines = vec![0.0; count * HEAD];
+    let rounded = |value: f32| if form == Keys::Rounded { from_bf16(to_bf16(value)) } else { value };
     // What the products of the decays have lost, as a part of the state.
     let mut carry = 0.0_f32;
     for first in (0..count).step_by(BLOCK) {
@@ -179,7 +180,7 @@ pub fn by_blocks(rows: &Rows<'_>, state: &mut [f32], form: Keys) -> Vec<f32> {
             let mut block = [[0.0_f32; HEAD]; BLOCK];
             for (at, to) in block[..taken].iter_mut().enumerate() {
                 for (to, &from) in to.iter_mut().zip(row(values, first + at)) {
-                    *to = if form == Keys::Rounded { from_bf16(to_bf16(from)) } else { from };
+                    *to = rounded(from);
                 }
             }
             block
@@ -210,7 +211,7 @@ pub fn by_blocks(rows: &Rows<'_>, state: &mut [f32], form: Keys) -> Vec<f32> {
             };
             let mut residuals = [0.0_f32; BLOCK];
             for at in 0..taken {
-                residuals[at] = (-own.decays[at]).mul_add(read(&keys[at]), row(rows.values, first + at)[dimension]);
+                residuals[at] = (-own.decays[at]).mul_add(read(&keys[at]), rounded(row(rows.values, first + at)[dimension]));
             }
             let most = scale(largest(&residuals));
             let left = residuals.iter().map(|&residual| split(residual, most));
@@ -222,7 +223,7 @@ pub fn by_blocks(rows: &Rows<'_>, state: &mut [f32], form: Keys) -> Vec<f32> {
                 sum
             };
             for at in 0..taken {
-                lines[(first + at) * HEAD + dimension] = own.decays[at].mul_add(read(&queries[at]), solve(&own.reads, at));
+                lines[(first + at) * HEAD + dimension] = rounded(own.decays[at].mul_add(read(&queries[at]), solve(&own.reads, at)));
             }
             let updates: [f32; BLOCK] = std::array::from_fn(|at| solve(&own.updates, at));
             let most = scale(largest(&updates).max(largest(state)));
