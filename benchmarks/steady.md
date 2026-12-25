@@ -22,7 +22,7 @@ The highest clock is 1,620 MHz. Rest helps only the first prompt after it. The A
 1. holds the fan at its factory maximum from the start of a session to its end, and gives it back to macOS afterwards, also when the program that holds it dies.
 2. waits before each process until the hottest GPU sensor is at 65 °C or less and the fan at full speed. It refuses to start on battery, outside High Power (`powermode 2`), beside another engine or beside other heavy work.
 3. records the state of the Mac before each process and what ran before it (`LABEL.before.json`), and the GPU clock, power and temperature, the fan and the whole system's power during it (`LABEL.samples.jsonl`).
-4. judges the timed intervals (`LABEL.verdict.json`). It refuses a run whose GPU spent more than 5% of its busy time under 98% of its highest clock, whose fan slowed down, whose samples have a hole of over 3 s, or where no sample shows a busy GPU.
+4. judges the timed intervals (`LABEL.verdict.json`). It refuses a run whose GPU passed 99 °C or spent more than 5% of its busy time under 98% of its highest clock, whose fan slowed down, or whose samples have a hole of over 3 s. The clock is read only from half seconds in which the GPU never paused. `clock_share` says how much of the interval they cover: most of a long prompt, and little or none of a reply or a short prompt, where the temperature and the fan decide.
 
 It needs `sudo` without a password for the fan and `powermetrics`, and the Xcode command line tools. From the repository root:
 
@@ -47,12 +47,13 @@ Set High Power once in System Settings, Energy. The tool reads that setting and 
 
 ## The rule for a measurement
 
-1. Hold the testbed for the whole session. Keep the records of every run with its results, the refused ones included. Repeat a refused run and leave its times out of every figure.
-2. Compare only runs of one session, with the order mirrored, such as `ABBA BAAB`, so that each arm follows each other arm equally often. Take several processes of each arm.
+1. Hold the testbed for the whole session. Keep the records of every run with its results, the refused ones included. Repeat a refused run, leave its times out of every figure, and report the refused runs of each engine beside the counted ones.
+2. Compare only runs of one session, with the order mirrored, such as `ABBA BAAB`, so that each arm follows each other arm equally often. Take at least four processes of each arm.
 3. Compare a visit only with visits at the same place in its process. The first long visit of a process is slower at full clock: about 10% in Splash and 2% in LWIE at 32,000 tokens. Leave it out, or report it apart.
 4. Report the range of equal runs beside each difference. A difference inside that range is unresolved.
 5. Take a rate of generation from many replies. At constant clock the rate of one reply with speculation on went from 82 to 159 tokens/s in Splash and from 163 to 215 in LWIE, so the clock alone leaves it open.
 6. State whether the texts were new or had been read before, because Qwen4 reads missing experts from the SSD.
+7. Name the condition wherever a figure is published: fan at its maximum, High Power.
 
 With this rule the first token of ten processes of LWIE and Splash in mixed order varied by 0.6% to 1.3% for each engine, at 32,000 and 100,000 tokens. The [journal entry](../.agents/investigations/testbed-01.md#evidence) has the table.
 
@@ -60,4 +61,4 @@ With this rule the first token of ten processes of LWIE and Splash in mixed orde
 
 The settings and thresholds were checked on one Mac mini with M5 Pro. The fan is set through the undocumented keys `F0md` and `F0Tg` of the system controller, and `steady.c` reads the maximum from the machine. Check another model with a sustained run before trusting a verdict there. A Mac without a fan needs another method.
 
-The fan at its maximum is louder and is a condition of the measurement. A user's Mac with the automatic fan reaches the same speed in short requests and less in sustained work.
+The fan at its maximum is louder and is a condition of the measurement. With the automatic fan, sustained prompts took up to 8.6% longer. Speeds of both engines under that condition need their own comparison.
