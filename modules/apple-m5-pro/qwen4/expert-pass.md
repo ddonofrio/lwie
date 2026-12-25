@@ -215,13 +215,13 @@ Read side by side, Splash's chained kernel (`runtime/metal/kernels/shared/moe_gg
 | `narrow` | The 4-bit codes of down stay the low bits of FP16 numbers, which saves their conversion, and Q8_0 weights are scaled in FP16 | Yes | Same | **On** |
 | `wide`, arm `step32` | The matrix units take 32 inputs at a time, with half as many products | Not here | Same on the M5 Pro | **On**, counts from 3 rows |
 | `ahead` | A lane loads the next 64 codes before it multiplies | Yes | Same | **On** |
-| `rounded`, arm `output16` | The outputs are BF16: half the bytes to write and for the sum to read | Yes | Each output rounds once more | Off until it passes the fidelity gate |
-| `tiled_shared`, arm `shared-tiles` | The shared expert has 32 rows side by side, and a lane loads eight codes at once in place of four loads of two | Yes | Same | Off. Alone it wins 0.06 to 0.11 ms at 1 and 2 rows. No whole pass has timed it yet: `verify_pass experts` has the arm |
+| `rounded`, arm `output16` | The outputs are BF16: half the bytes to write and for the sum to read | Yes | Each output rounds once more | **On**. Passes of 1, 2, 4 and 8 rows stay within the fidelity marks |
+| `tiled_shared`, arm `shared-tiles` | The shared expert has 32 rows side by side, and a lane loads eight codes at once in place of four loads of two | Yes | Same | Off. It wins 0.05 to 0.15 ms of a whole pass at 2 and 4 rows and loses up to 0.08 at one. All sizes read the same matrices, and a second copy takes 134 MB |
 | `lean` | The parts of a pass share threadgroup memory: 4.2 KB a threadgroup in place of 8.3 | In part, 6 KB or less | Same | Out. It loses 0.1 to 0.2 ms from 4 rows on |
 | `turns2` | A threadgroup of down computes 128 outputs, so half as many start and wait | Only in two dispatches | Same | Out. It loses at every size |
 | `sorted` | The shared expert first, then the experts with most rows, so that short tiles end the block | No | Same | Not built into the route: no clear gain |
 
-**`narrow`, `wide`, `ahead` and `rounded` together save 0.20, 0.25, 0.54 and 0.71 ms of a whole pass at 1, 2, 4 and 8 rows.** Alone, with `tiled_shared`, the pass is 4% to 9% faster than Splash's chained kernel at every size. The engine's expert step has the forms in `Form`.
+**`narrow`, `wide`, `ahead` and `rounded` together save 0.21, 0.27, 0.53 and 0.62 ms of a whole pass at 1, 2, 4 and 8 rows, on the engine with every later piece.** Alone, with `tiled_shared`, the pass is 4% to 9% faster than Splash's chained kernel at every size. The engine's expert step has the forms in `Form`.
 
 ## Where the opening is
 

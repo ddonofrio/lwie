@@ -399,8 +399,7 @@ mod device {
     /// The route of 3 or 4 rows can start beside the mix that writes its rows. A wait that
     /// it gives up loses the pass, which then runs again.
     fn an_early_route_keeps_the_bits(bench: &mut Bench, small: &Small, text: &[u32]) {
-        let early = Form::default();
-        assert!(early.early_route);
+        let early = Form { early_route: true, ..Form::default() };
         for rows in [3, 4] {
             bench.engine.form = Form { early_route: false, ..early };
             let usual = read_in_chains(bench, text, rows);

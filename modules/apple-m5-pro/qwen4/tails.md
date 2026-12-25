@@ -28,4 +28,6 @@ Milliseconds that a pass saves without that kind of wait, and what the form that
 
 Metal does not promise that the mix gets the cores first. If the router took all of them, its polls would never end. So a poll gives up after about a quarter of a second and marks the pass as lost. The engine then runs it again with the host between the blocks, as it does when an expert comes too late. `Stepped::repeated` tells it. No pass was lost on the Mac.
 
-The bits are those of the usual route. It needs kernels that wait, so `Mechanism::HostStep` never uses it. **It is off** until whole passes have timed it with the router of 64 threadgroups, which is newer than the times above.
+The bits are those of the usual route. It needs kernels that wait, so `Mechanism::HostStep` never uses it.
+
+**It is off.** It takes 0.03 to 0.05 ms off a pass of 3 or 4 rows. But a kernel reads rows that another dispatch has just written, without a barrier, and nothing would tell if it read them too soon. It goes on if three things hold on the Mac mini: the gain on top of the short mixes, next to no lost pass in 100,000 passes, also while another program loads the GPU, and equal bits of the real model over that run.

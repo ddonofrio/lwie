@@ -34,9 +34,8 @@
 - 2026-12-25 · Two runs alone, one form at a time. `narrow` wins at every size and `wide` from 3 rows on. `ahead` and `lean` lose from 3 rows on when alone, and `turns2` everywhere. All six together beat Splash's kernel at every size, though the prediction only reached its noise. `wide` keeps every bit on the device, against what the table of forms said.
 - 2026-12-25 · Kernels cost more in the engine, where others run in between, so whole passes decide. Every form ran on the same pass, on three texts. There `ahead` wins at every size once `narrow`, `wide` and `rounded` are on, and `lean` still loses. The four together save 0.20, 0.25, 0.54 and 0.71 ms at 1, 2, 4 and 8 rows, while the repeated arm moves by 0.03 at most. Why `ahead` helps there from 3 rows on and not alone is not known.
 - 2026-12-25 · `narrow`, `wide` and `ahead` are on. `lean` and `turns2` are out of the kernel. `rounded` changes bits and stays off until its fidelity run.
+- 2026-12-25 · On the tree that joins the later pieces, the four forms save 0.21, 0.27, 0.52, 0.53 and 0.62 ms at 1, 2, 3, 4 and 8 rows. `rounded` passes the fidelity gate at 1, 2, 4 and 8 rows and wins over the other three on all three texts at each size, so it is on. `tiled_shared` wins at 2 and 4 rows and loses at one, also against a copy in the file's order, so the order is the cause and not the copy.
 
 ## Next step
 
-1. The fidelity gate with `rounded`, `plain_step score --rounded` at 1, 4 and 8 rows. It goes on if every size passes, and the entry then closes.
-2. `verify_pass experts` on the engine with the later router and mixes. The arm `usual` has the default without `rounded`, which no run has timed.
-3. `tiled_shared` in whole passes, the arm `shared tiles` of the same program. It goes on where it wins, with the shared experts in that order when the model loads, or it leaves the kernel.
+A kernel for one row that takes the shared expert in tiles without the loss. If one exists, `tiled_shared` goes on for every size. If none does, it leaves the kernel, and the entry closes. The loss may come from `ahead`, which acts on the shared expert only in this order.

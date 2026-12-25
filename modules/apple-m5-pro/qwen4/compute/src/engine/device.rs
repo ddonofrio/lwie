@@ -170,7 +170,8 @@ pub struct Form {
     pub plain: Plain,
     pub rounded: Rounded,
     /// Starts the route of the experts beside the mix that writes its rows, in passes of
-    /// 3 or 4 rows. Other sizes gain nothing.
+    /// 3 or 4 rows. Other sizes gain nothing. Off until long runs of the real model show
+    /// that no pass is lost and no bit changes.
     pub early_route: bool,
     /// Runs each part in a command of its own, to time it. A step then takes longer.
     pub apart: bool,
@@ -183,7 +184,7 @@ impl Default for Form {
     /// so at no size. A size that starts to needs its own run of the fidelity gate.
     fn default() -> Self {
         Self {
-            early: true, blocks: 0, patience: recurrent::PATIENCE, host_step: false, early_route: true, plain: Plain::Mixers, rounded: Rounded::FASTEST, apart: false,
+            early: true, blocks: 0, patience: recurrent::PATIENCE, host_step: false, early_route: false, plain: Plain::Mixers, rounded: Rounded::FASTEST, apart: false,
             clocked: false,
         }
     }
