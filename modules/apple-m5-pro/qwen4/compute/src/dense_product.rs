@@ -62,6 +62,8 @@ pub struct Choice {
     pub matrix: bool,
     pub simds: usize,
     pub parts: usize,
+    /// How often a threadgroup computes its outputs, each time the next ones.
+    pub turns: usize,
     pub spread: bool,
     /// Whether the rows are stored in BF16.
     pub rounded: bool,
@@ -152,7 +154,7 @@ pub struct Operands {
 impl Choice {
     /// In registers, with rows of f32.
     pub const fn lanes(simds: usize, parts: usize) -> Self {
-        Self { tiles: true, matrix: false, simds, parts, spread: false, rounded: false, direct: false, ahead: 0, short: false, blocks: false, slim: false, decode: Decode::Centred }
+        Self { tiles: true, matrix: false, simds, parts, turns: 1, spread: false, rounded: false, direct: false, ahead: 0, short: false, blocks: false, slim: false, decode: Decode::Centred }
     }
 
     /// In the matrix units, with rows of f32.
@@ -183,6 +185,12 @@ impl Choice {
             }
         }
         choice
+    }
+
+    /// With this many outputs in a threadgroup, or none if it computes more in one turn.
+    pub fn grouped(self, outputs: usize) -> Option<Self> {
+        let one = Self { turns: 1, ..self };
+        outputs.is_multiple_of(one.outputs()).then(|| Self { turns: outputs / one.outputs(), ..self })
     }
 
     pub const fn spread(self) -> Self {
@@ -325,12 +333,12 @@ impl Choice {
 
     /// Outputs that a threadgroup computes.
     pub const fn outputs(&self) -> usize {
-        self.simds * 32 / self.parts
+        self.simds * 32 / self.parts * self.turns
     }
 
     pub fn valid(&self, shape: Shape) -> bool {
         let threads = self.simds * 32;
-        self.simds.is_power_of_two() && self.simds <= 32 && self.parts.is_power_of_two() && self.parts <= threads
+        self.simds.is_power_of_two() && self.simds <= 32 && self.parts.is_power_of_two() && self.parts <= threads && self.turns > 0
             && shape.inputs.is_multiple_of(256) && self.parts <= shape.inputs / 64
             && (!self.matrix || self.parts <= self.simds)
             && (!self.direct || self.matrix && self.rounded)
@@ -349,7 +357,7 @@ impl Choice {
     }
 
     /// The macros of the source for passes of up to `rows` rows.
-    pub fn macros(&self, format: Format, rows: usize, add: bool) -> [(&'static str, i64); 15] {
+    pub fn macros(&self, format: Format, rows: usize, add: bool) -> [(&'static str, i64); 16] {
         let format = match format {
             Format::F32 => 0,
             Format::BF16 => 1,
@@ -364,6 +372,7 @@ impl Choice {
             ("ROWS", rows as i64),
             ("SIMDS", self.simds as i64),
             ("PARTS", self.parts as i64),
+            ("TURNS", self.turns as i64),
             ("SPREAD", self.spread.into()),
             ("MATRIX", self.matrix.into()),
             ("ROUNDED", self.rounded.into()),
@@ -476,6 +485,9 @@ mod device {
                 matrix.arranged().is_none_or(|arranged| arranged == self.choice.tiles),
                 "A kernel got a matrix of {shape:?} in an order that it does not read: is `prepare` missing?"
             );
+            // These forms read the tile of every output of a group.
+            let whole = self.choice.slim || self.choice.decode.late();
+            assert!(!whole || shape.outputs.is_multiple_of(self.choice.outputs()), "The last group of {:?} would read past {shape:?}", self.choice);
             let read = if !self.choice.direct { rows } else if self.choice.short { 8 } else { MOST_ROWS };
             input.check(read, shape.inputs, if self.choice.rounded { 2 } else { 4 });
             assert_eq!(self.add, weights.is_some(), "Only a kernel that adds takes stream weights");

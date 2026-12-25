@@ -1,6 +1,7 @@
 mod between;
 mod cold;
 mod decoding;
+mod heads;
 mod mantissa;
 mod paired;
 mod slim;
@@ -15,7 +16,7 @@ use lwie_qwen4_metal::gguf::{self, Tensor};
 use lwie_qwen4_metal::metal::{footprint, Buffer, Device, Pipeline, View, HARDWARE};
 use lwie_qwen4_metal::qwen4;
 use std::cmp::Reverse;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::error::Error;
 use std::io;
 use std::path::Path;
@@ -118,6 +119,13 @@ enum Arm {
     Warmed(usize),
     /// The choices of the module with these operands, and whether over rows of BF16.
     With(Operands, bool),
+    /// The choices of the engine, over rows of BF16 from two rows on.
+    Engine,
+    /// The same but for the matrices in this one of `Bench::placed`.
+    Placed(usize),
+    /// A choice for the matrix, and beside it once more for its first outputs, as many as a
+    /// recurrent block computes again when no two groups share a key head.
+    Twice(Choice),
     /// Reads the head in the order of its product.
     Tiles,
     /// The bytes of the head taken for a matrix of another format or size.
@@ -152,6 +160,9 @@ impl Arm {
                 name + operands.decode.suffix()
             }
             Self::Tiles => "read-tiles".into(),
+            Self::Engine => "engine".into(),
+            Self::Placed(index) => ["again", "recurrent-heads", "attention-heads", "both-heads"][index].into(),
+            Self::Twice(choice) => format!("{}-twice", Self::Own(choice).name()),
             Self::Share(choice, parts) => format!("{}-share-{parts}", Self::Own(choice).name()),
             Self::ReadShare(parts) => format!("read-share-{parts}"),
             Self::Taken(choice, format, inputs) => format!("{}-of-{format:?}-{inputs}", Self::Own(choice).name()),
@@ -166,7 +177,7 @@ impl Arm {
                 name += if choice.blocks { "-blocks" } else { "" };
                 name += if choice.slim { "-slim" } else { "" };
                 name += choice.decode.suffix();
-                name
+                if choice.turns > 1 { format!("{name}-x{}", choice.turns) } else { name }
             }
         }
     }
@@ -180,6 +191,10 @@ struct Bench<'a> {
     kernels: HashMap<(Choice, Format, usize), Kernel>,
     cycle: Vec<Choice>,
     copies: Vec<Kernel>,
+    /// Matrices, by their places, with a choice other than the engine's.
+    placed: Vec<HashMap<usize, Choice>>,
+    /// The places of the matrices that do not wait for the one before.
+    beside: HashSet<usize>,
     /// Code that takes the place of a kernel's own before each product, if set.
     evict: Option<Rc<Pipeline>>,
     read: Pipeline,
@@ -240,7 +255,7 @@ impl Bench<'_> {
         let mut command = self.device.command()?;
         for (index, &at) in set.iter().enumerate() {
             let Matrix { tensor, shape } = self.all[at];
-            if chain && index > 0 {
+            if chain && index > 0 && !self.beside.contains(&at) {
                 command.barrier();
             }
             if let Some(evict) = &self.evict {
@@ -297,10 +312,12 @@ impl Bench<'_> {
                 Arm::Turns(first, second) => if index % 2 == 0 { first } else { second },
                 Arm::Cycle(count) => self.cycle[index % count],
                 Arm::Copies(count) | Arm::Warmed(count) => self.copies[index % count].choice(),
-                Arm::Own(choice) => choice,
+                Arm::Engine => heads::engine(whole, rows),
+                Arm::Placed(index) => self.placed[index].get(&at).copied().unwrap_or_else(|| heads::engine(whole, rows)),
+                Arm::Own(choice) | Arm::Twice(choice) => choice,
             };
             // The module compiles for classes of rows. The others are compiled for these.
-            let class = if matches!(arm, Arm::Own(_) | Arm::Picked) { rows } else { row_class(rows) };
+            let class = if matches!(arm, Arm::Own(_) | Arm::Twice(_) | Arm::Picked) { rows } else { row_class(rows) };
             let kernel = if let Arm::Copies(count) | Arm::Warmed(count) = arm { &self.copies[index % count] } else { &self.kernels[&(choice, shape.format, class)] };
             let weights = if choice.tiles { &self.arranged } else { self.file.as_ref().expect("the mode loads both orders") };
             let view = if choice.rounded { &self.rounded } else { &self.rows };
@@ -308,6 +325,14 @@ impl Bench<'_> {
                 &mut command, shape, &weights.view(tensor)?.part(0, shape.bytes())?, Rows { view, stride: shape.inputs },
                 Rows { view: output, stride: shape.outputs }, None, rows,
             );
+            if let Arm::Twice(_) = arm {
+                let few = Shape { outputs: heads::AGAIN, ..shape };
+                let place = self.output.view((index + PLACES / 2) % PLACES * ROW_BYTES, ROW_BYTES)?;
+                kernel.encode(
+                    &mut command, few, &weights.view(tensor)?.part(0, few.bytes())?, Rows { view, stride: few.inputs },
+                    Rows { view: &place, stride: few.outputs }, None, rows,
+                );
+            }
             if let (Arm::Warmed(count), true) = (arm, index + 1 < set.len()) {
                 let next = &self.copies[(index + 1) % count];
                 // The least inputs that a kernel takes: whole blocks, if it reads those.
@@ -417,10 +442,10 @@ pub fn main() -> Result<(), Box<dyn Error>> {
         [path, mode] => (path, mode.as_str(), None, ""),
         [path, mode, rounds] => (path, mode.as_str(), Some(rounds.parse::<usize>()?), ""),
         [path, mode, rounds, only] => (path, mode.as_str(), Some(rounds.parse::<usize>()?), only.as_str()),
-        _ => return Err("Pass the first file of the model, a mode and optionally the rounds and the start of the names of the matrices. Modes: screen, chain, time, head, head-after, decode, between, mantissa, switches, cold, and paired and slim with the path of Splash's library before the rounds".into()),
+        _ => return Err("Pass the first file of the model, a mode and optionally the rounds and the start of the names of the matrices. Modes: screen, chain, time, head, head-after, decode, between, mantissa, switches, cold, heads, and paired and slim with the path of Splash's library before the rounds".into()),
     };
-    if !matches!(mode, "screen" | "chain" | "time" | "head" | "head-after" | "decode" | "between" | "mantissa" | "switches" | "cold" | "paired" | "slim") || rounds == Some(0) {
-        return Err("The modes are screen, chain, time, head, head-after, decode, between, mantissa, switches, cold, paired and slim, with at least one round".into());
+    if !matches!(mode, "screen" | "chain" | "time" | "head" | "head-after" | "decode" | "between" | "mantissa" | "switches" | "cold" | "heads" | "paired" | "slim") || rounds == Some(0) {
+        return Err("The modes are screen, chain, time, head, head-after, decode, between, mantissa, switches, cold, heads, paired and slim, with at least one round".into());
     }
     let directory = gguf::open(Path::new(path))?;
     let model = qwen4::bind(&directory)?;
@@ -462,6 +487,8 @@ pub fn main() -> Result<(), Box<dyn Error>> {
         kernels: HashMap::new(),
         cycle: Vec::new(),
         copies: Vec::new(),
+        placed: Vec::new(),
+        beside: HashSet::new(),
         evict: None,
         scrubbed: 0,
         all: tensors.iter().map(|tensor| Matrix { tensor, shape: Shape::of(tensor) }).collect(),
@@ -484,7 +511,7 @@ pub fn main() -> Result<(), Box<dyn Error>> {
         .filter(|(_, matrix)| !matches!(matrix.shape.format, Format::F32 | Format::BF16) && matrix.tensor.name.starts_with("blk."))
         .map(|(at, _)| at).collect();
     println!("matrices\trows\torder\tarm\tms\tleast\tmost\tagainst_first\tleast\tmost\tgb_per_s");
-    if matches!(mode, "paired" | "decode" | "between" | "mantissa" | "switches" | "cold" | "slim") {
+    if matches!(mode, "paired" | "decode" | "between" | "mantissa" | "switches" | "cold" | "heads" | "slim") {
         let mut families: Vec<Family> = families.into_iter().map(|(shape, set)| (name(shape), shape, set)).collect();
         // First those whose time grows most with the rows of a pass.
         // Then the most bytes.
@@ -501,6 +528,7 @@ pub fn main() -> Result<(), Box<dyn Error>> {
                 "between" => between::run,
                 "mantissa" => mantissa::run,
                 "cold" => cold::run,
+                "heads" => heads::run,
                 _ => switches::run,
             };
             run(&mut bench, families, projections, rounds.unwrap_or(12))?;

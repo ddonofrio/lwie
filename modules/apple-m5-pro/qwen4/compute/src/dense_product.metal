@@ -11,6 +11,8 @@ using namespace metal;
 //   SIMDS    SIMD groups in a threadgroup
 //   PARTS    parts of the inputs that the threads of a group share. The group
 //            computes SIMDS * 32 / PARTS outputs
+//   TURNS    how often a group does that, each time for the next outputs, as a group for
+//            a whole head of a mixer would. The sums keep their order
 //   SPREAD   1 gives a part every PARTS-th run of 64 inputs, 0 consecutive runs
 //   MATRIX   0 a lane multiplies one output in registers
 //            1 a SIMD group multiplies 32 outputs in the matrix units of the M5.
@@ -51,6 +53,9 @@ using namespace metal;
 #endif
 #ifndef PARTS
 #define PARTS 4
+#endif
+#ifndef TURNS
+#define TURNS 1
 #endif
 #ifndef SPREAD
 #define SPREAD 0
@@ -416,6 +421,13 @@ inline void fold(threadgroup const Partial *partial, device float *output, devic
     }
 }
 
+// The next turn writes the partial sums again.
+inline void next_turn() {
+#if TURNS > 1 && PARTS > 1
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+#endif
+}
+
 struct Span {
     uint first, last, step;
 };
@@ -459,7 +471,7 @@ kernel void lwie_dense(device const uchar *matrix [[buffer(0)]],
                        device float *output [[buffer(2)]],
                        device const float *weights [[buffer(3)]],
                        constant Shape &shape [[buffer(4)]],
-                       uint group [[threadgroup_position_in_grid]],
+                       uint position [[threadgroup_position_in_grid]],
                        uint thread_index [[thread_index_in_threadgroup]]) {
 #if PARTS > 1
     threadgroup Partial partial[PARTS];
@@ -476,6 +488,7 @@ kernel void lwie_dense(device const uchar *matrix [[buffer(0)]],
     }
     threadgroup_barrier(mem_flags::mem_threadgroup);
 #endif
+    for (uint group = position * TURNS; group < (position + 1) * TURNS; ++group) {
     const uint column = group * OUTPUTS + thread_index % OUTPUTS, part = thread_index / OUTPUTS;
     // Past the last output, a lane repeats it and stores nothing.
     const uint stored = min(column, shape.outputs - 1);
@@ -538,6 +551,8 @@ kernel void lwie_dense(device const uchar *matrix [[buffer(0)]],
 #pragma unroll
     for (uint r = 0; r < ROWS; ++r) store(output, weights, shape, r, column, total[r]);
 #endif
+    next_turn();
+    }
 }
 
 #else
@@ -577,12 +592,13 @@ kernel void lwie_dense(device const uchar *matrix [[buffer(0)]],
                        device float *output [[buffer(2)]],
                        device const float *weights [[buffer(3)]],
                        constant Shape &shape [[buffer(4)]],
-                       uint group [[threadgroup_position_in_grid]],
+                       uint position [[threadgroup_position_in_grid]],
                        uint simd [[simdgroup_index_in_threadgroup]],
                        uint lane [[thread_index_in_simdgroup]]) {
 #if PARTS > 1
     threadgroup Partial partial[PARTS];
 #endif
+    for (uint group = position * TURNS; group < (position + 1) * TURNS; ++group) {
     const uint part = simd * 32 / OUTPUTS, first = simd * 32 % OUTPUTS;
     const uint2 at = matrix_place(lane);
     matmul2d<MATMUL, execution_simdgroup> op;
@@ -700,6 +716,8 @@ kernel void lwie_dense(device const uchar *matrix [[buffer(0)]],
 #if PARTS > 1
     fold(partial, output, weights, shape, group, simd * 32 + lane);
 #endif
+    next_turn();
+    }
 }
 #endif
 
@@ -765,7 +783,7 @@ kernel void lwie_dense(device const uchar *matrix [[buffer(0)]],
                        device float *output [[buffer(2)]],
                        device const float *weights [[buffer(3)]],
                        constant Shape &shape [[buffer(4)]],
-                       uint group [[threadgroup_position_in_grid]],
+                       uint position [[threadgroup_position_in_grid]],
                        uint simd [[simdgroup_index_in_threadgroup]],
                        uint lane [[thread_index_in_simdgroup]]) {
 #if PARTS > 1
@@ -787,6 +805,7 @@ kernel void lwie_dense(device const uchar *matrix [[buffer(0)]],
     threadgroup float4 minimum[SIMDS][GROUPS][8];
 #endif
 
+    for (uint group = position * TURNS; group < (position + 1) * TURNS; ++group) {
     const uint part = simd * 32 / OUTPUTS, first = group * OUTPUTS + simd * 32 % OUTPUTS;
     const uint2 at = matrix_place(lane);
     matmul2d<MATMUL, execution_simdgroup> op;
@@ -893,6 +912,8 @@ kernel void lwie_dense(device const uchar *matrix [[buffer(0)]],
 #if PARTS > 1
     fold(partial, output, weights, shape, group, simd * 32 + lane);
 #endif
+    next_turn();
+    }
 }
 #endif
 #endif

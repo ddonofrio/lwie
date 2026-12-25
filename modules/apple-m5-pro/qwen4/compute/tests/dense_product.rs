@@ -268,6 +268,31 @@ mod device {
         assert!(report.passed(), "{report}");
     }
 
+    /// More outputs in a group, by more SIMD groups or by turns, change no bit: the parts
+    /// decide the order of a sum.
+    #[test]
+    fn a_group_that_takes_turns_keeps_every_bit() {
+        let device = Device::open().unwrap();
+        for case in cases() {
+            for rows in [1, 2, 4] {
+                let modules = [Choice::new(case.shape, rows), Choice::over_bf16(case.shape, rows)];
+                for module in modules.into_iter().filter(|choice| device.name() == HARDWARE || !choice.matrix) {
+                    let of = |choice: Choice| {
+                        let kernel = Kernel::new(&device, case.shape, choice, rows, false).unwrap();
+                        run(&device, &kernel, choice, &case, rows).1
+                    };
+                    let expected = of(module);
+                    let wider = [1, 2, 4].map(|times| Choice { simds: module.simds * times, ..module });
+                    let grouped = wider.into_iter().flat_map(|choice| [64, 256, 1024].map(|outputs| choice.grouped(outputs)));
+                    for choice in grouped.flatten().filter(|choice| choice.valid(case.shape) && choice.fits(case.shape, rows)
+                        && case.shape.outputs.is_multiple_of(choice.outputs())) {
+                        assert!(of(choice) == expected, "{:?} {rows} {choice:?}", case.shape);
+                    }
+                }
+            }
+        }
+    }
+
     /// Each way to decode a weight gives the same weight but for its last bits, and
     /// Q8_0 not even those.
     #[test]
