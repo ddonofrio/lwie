@@ -156,15 +156,21 @@ Milliseconds that the head adds behind 90 other products of a pass, at d545e843 
 
 | Rows | Arranged head | Two parts | Change |
 | ---: | ---: | ---: | ---: |
-| 1 | 12.07 | 11.67 | -0.41 |
+| 1 | 12.07 | 11.66 | -0.41 |
 | 2 | 13.71 | 13.37 | -0.34 |
-| 3 | 15.03 | 14.70 | -0.32 |
+| 3 | 15.03 | 14.71 | -0.32 |
 | 4 | 15.88 | 15.55 | -0.33 |
-| 5 | | | -0.32 |
-| 6 | | | -0.31 |
-| 7 | | | -0.25 |
+| 5 | 16.73 | 16.41 | -0.32 |
+| 6 | 17.58 | 17.26 | -0.32 |
+| 7 | 18.05 | 17.80 | -0.24 |
 | 8 | 18.55 | 18.27 | -0.28 |
-| 9 | | | +0.06 |
+| 9 | 19.84 | 19.89 | +0.06 |
+| 10 | 20.27 | 20.44 | +0.18 |
+| 11 | 20.73 | 20.77 | +0.04 |
+| 12 | 21.16 | 21.38 | +0.22 |
+| 13 | 21.75 | 21.79 | +0.04 |
+| 14 | 22.21 | 22.25 | +0.04 |
+| 15 | 22.61 | 22.69 | +0.08 |
 | 16 | 23.02 | 23.11 | +0.09 |
 
 The runs went base, new, new, base. The first run of the base was slower as the machine warmed up, so the table takes the second, which gives the smaller gain. The draft's run takes 0.02 to 0.04 ms longer with two parts. In the replay of the loop over recorded texts ([issue #121](https://github.com/ddonofrio/lwie/issues/121)) these times give 1.7% to 1.8% less time a token. That is modeled, not a measured rate.

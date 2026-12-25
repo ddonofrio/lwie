@@ -9,7 +9,7 @@ mod small;
 use lwie_qwen4_metal::engine::{Engine, Session, Settings};
 use lwie_qwen4_metal::metal::{Device, HARDWARE};
 use lwie_qwen4_metal::output::sampler;
-use lwie_qwen4_metal::prompt::{product::Selection, ExpertForm, Forms, Mixes, Options};
+use lwie_qwen4_metal::prompt::{product::{Selection, Staged}, ExpertForm, Few, Forms, Options, ROOM};
 use lwie_qwen4_metal::speculation::conversation::{Conversation, Prompt};
 use lwie_qwen4_metal::speculation::{Costs, Generation, Joined, Nothing, Reply, Seeded, Shape};
 use small::{engine, Small, VOCABULARY};
@@ -17,7 +17,8 @@ use small::{engine, Small, VOCABULARY};
 /// Chunks of 64 rows in groups of two.
 const OPTIONS: Options = Options {
     width: 64, group: 2, products: Selection::ByMatrix, rooms: 2, ahead_from: 100, borrow: false, window: 100, prime: 0, hand_over: true,
-    experts: ExpertForm::COPIED, apart: false, forms: Forms::BEST, checks: false, mixes: Mixes::DEFAULT,
+    experts: ExpertForm::COPIED, apart: false, forms: Forms::BEST, checks: false, mixes: Staged::BEST, room: ROOM,
+    few: Few::NONE,
 };
 
 fn text(tokens: u32) -> Vec<u32> {
@@ -72,10 +73,10 @@ fn assert_same(name: &str, expected: &Left, found: &Left) {
 
 /// Reads all but the last two tokens of `tokens` in a prompt, and those in steps. The
 /// second step reads what the first one left in every history.
-fn finish(engine: &mut Engine, session: &mut Session, tokens: &[u32]) -> [Left; 2] {
+fn finish(engine: &mut Engine, session: &mut Session, tokens: &[u32], options: &Options) -> [Left; 2] {
     let (steps, before) = tokens.split_last_chunk::<2>().map(|(before, steps)| (steps, before)).unwrap();
     if !before.is_empty() {
-        engine.prompt(session, before, &OPTIONS).unwrap();
+        engine.prompt(session, before, options).unwrap();
     }
     steps.map(|token| {
         engine.step(session, token).unwrap();
@@ -89,28 +90,32 @@ const POSITIONS: [usize; 5] = [60, 120, 124, 128, 180];
 
 /// Goes back to copies, given by their index, and reads some rows before the last two.
 fn resumes(cases: &[(usize, usize)]) {
+    resumes_with(&OPTIONS, &POSITIONS, cases);
+}
+
+fn resumes_with(options: &Options, positions: &[usize], cases: &[(usize, usize)]) {
     let Some(device) = device() else { return };
     let text = text(TOKENS as u32);
     let small = Small::new(&text);
     let mut engine = engine(&device, &small, Settings::default());
     let mut session = engine.session().unwrap();
-    let mut copies = engine.copies(&mut session, POSITIONS.len(), TOKENS as u64).unwrap();
-    copies.iter_mut().zip(POSITIONS).for_each(|(copy, position)| copy.position = position);
-    engine.prompt_with_copies(&mut session, &text, &OPTIONS, &copies).unwrap();
+    let mut copies = engine.copies(&mut session, positions.len(), TOKENS as u64).unwrap();
+    copies.iter_mut().zip(positions).for_each(|(copy, &position)| copy.position = position);
+    engine.prompt_with_copies(&mut session, &text, options, &copies).unwrap();
     let mut plain = engine.session().unwrap();
     for &(copy, rows) in cases {
-        let (position, end) = (POSITIONS[copy], POSITIONS[copy] + rows + 2);
+        let (position, end) = (positions[copy], positions[copy] + rows + 2);
         engine.restart(&mut plain, 0);
-        let expected = finish(&mut engine, &mut plain, &text[..end]);
+        let expected = finish(&mut engine, &mut plain, &text[..end], options);
         engine.resume(&mut session, &copies[copy], &text[..position], end as u64).unwrap();
-        let found = finish(&mut engine, &mut session, &text[position..end]);
+        let found = finish(&mut engine, &mut session, &text[position..end], options);
         for step in 0..2 {
             assert_same(&format!("{rows} rows from {position}, step {step}"), &expected[step], &found[step]);
         }
         // The next copy can lie past this text.
         if end < TOKENS {
             engine.restart(&mut session, 0);
-            engine.prompt(&mut session, &text, &OPTIONS).unwrap();
+            engine.prompt(&mut session, &text, options).unwrap();
         }
     }
 }
@@ -135,6 +140,77 @@ fn a_short_last_chunk_leaves_what_a_long_one_leaves() {
     resumes(&[(1, 9), (1, 10), (0, 5), (0, 6), (2, 65), (2, 66)]);
 }
 
+/// The forms that take 16 rows of the recurrent state at a time stop every 64 rows. The
+/// copies are inside a chunk of 128 rows, at its end and in the last chunk.
+#[test]
+fn a_state_in_blocks_goes_back_to_copies_too() {
+    for form in [Forms::STATE_BLOCKS, Forms::STATE_ROUNDED] {
+        let options = Options { width: 128, forms: Forms::BEST | form, ..OPTIONS };
+        assert_eq!(options.copy_step(), 64);
+        resumes_with(&options, &[64, 128, 192], &[(0, 134), (1, 5), (2, 6)]);
+    }
+}
+
+/// A prompt after a reply starts at any token. Its copies still have what it left, and
+/// the rows of its chunk after one go on as they did. A second chunk would end between
+/// two blocks of the resumed prompt, and round in other places.
+#[test]
+fn a_state_in_blocks_stops_where_a_prompt_started_between_blocks() {
+    let Some(device) = device() else { return };
+    let text = text(TOKENS as u32);
+    let small = Small::new(&text);
+    let mut engine = engine(&device, &small, Settings::default());
+    let options = Options { width: 256, forms: Forms::BEST | Forms::STATE_ROUNDED, ..OPTIONS };
+    let mut session = engine.session().unwrap();
+    let mut copies = engine.copies(&mut session, 2, TOKENS as u64).unwrap();
+    copies.iter_mut().zip([64, 128]).for_each(|(copy, position)| copy.position = position);
+    for &token in &text[..11] {
+        engine.step(&mut session, token).unwrap();
+    }
+    engine.prompt_with_copies(&mut session, &text[11..150], &options, &copies).unwrap();
+    let expected = finish(&mut engine, &mut session, &text[150..152], &options);
+    for copy in copies.iter().rev() {
+        engine.resume(&mut session, copy, &text[..copy.position], TOKENS as u64).unwrap();
+        let found = finish(&mut engine, &mut session, &text[copy.position..152], &options);
+        (0..2).for_each(|step| assert_same(&format!("from {}, step {step}", copy.position), &expected[step], &found[step]));
+    }
+}
+
+/// Past 2,051 tokens each row chooses the blocks that it reads, and neighbors read one
+/// list. The copies are before that, at its start and after it, and the last row has no
+/// neighbor. No cut may change a bit. The attention is the last block of the small model,
+/// so what it gives shows only in the rows of the prompt itself.
+#[test]
+fn a_resumed_prompt_that_chooses_blocks_gives_the_rows_of_the_whole_prompt() {
+    const END: usize = 2231;
+    let positions = [1984, 2048, 2052, 2056, 2116, 2180, 2224];
+    let Some(device) = device() else { return };
+    let text = text(END as u32);
+    let mut engine = engine(&device, &Small::new(&text), Settings::default());
+    let mut session = engine.session().unwrap();
+    // The rows after the last block, from a position on, of a pass that starts at another.
+    let rows = |engine: &mut Engine, session: &mut Session, start: usize, from: usize, width: usize| {
+        let mut rows = Vec::new();
+        let options = Options { width, ..OPTIONS };
+        engine.score_prompt(session, &text[start..], &options, from - start, &mut |_, hidden, _| rows.push(bits(hidden))).unwrap();
+        assert_eq!(rows.len(), END - from);
+        rows
+    };
+    let expected = rows(&mut engine, &mut session, 0, positions[0], 512);
+    let mut copies = engine.copies(&mut session, positions.len(), END as u64).unwrap();
+    copies.iter_mut().zip(positions).for_each(|(copy, position)| copy.position = position);
+    engine.restart(&mut session, 0);
+    engine.prompt_with_copies(&mut session, &text, &OPTIONS, &copies).unwrap();
+    // A copy goes back over what the one after it read.
+    for position in positions.into_iter().rev() {
+        let copy = copies.iter().find(|copy| copy.position == position).unwrap();
+        engine.resume(&mut session, copy, &text[..position], END as u64).unwrap();
+        let found = rows(&mut engine, &mut session, position, position, OPTIONS.width);
+        let changed = found.iter().zip(&expected[position - positions[0]..]).filter(|(a, b)| a != b).count();
+        assert_eq!(changed, 0, "from {position}: rows with other bits");
+    }
+}
+
 #[test]
 fn copies_change_nothing_and_have_their_places() {
     let Some(device) = device() else { return };
@@ -145,9 +221,9 @@ fn copies_change_nothing_and_have_their_places() {
     let mut copies = engine.copies(&mut session, POSITIONS.len(), TOKENS as u64).unwrap();
     copies.iter_mut().zip(POSITIONS).for_each(|(copy, position)| copy.position = position);
     let mut plain = engine.session().unwrap();
-    let expected = finish(&mut engine, &mut plain, &text);
+    let expected = finish(&mut engine, &mut plain, &text, &OPTIONS);
     engine.prompt_with_copies(&mut session, &text[..TOKENS - 2], &OPTIONS, &copies).unwrap();
-    let found = finish(&mut engine, &mut session, &text[TOKENS - 2..]);
+    let found = finish(&mut engine, &mut session, &text[TOKENS - 2..], &OPTIONS);
     (0..2).for_each(|step| assert_same("with copies", &expected[step], &found[step]));
 
     // A copy is taken at a multiple of four, within the prompt, and in order.
@@ -162,13 +238,14 @@ fn copies_change_nothing_and_have_their_places() {
 struct Bench {
     device: Device,
     engine: Engine,
+    options: Options,
 }
 
 impl Bench {
     /// Reads a prompt and gives a reply of some tokens. Returns the tokens that were
     /// reused, what the prompt left, and the text.
     fn turn(&mut self, conversation: &mut Conversation, prompt: Prompt<'_>, reply: usize) -> (usize, Left, Vec<u32>) {
-        let read = conversation.read(&self.device, &mut self.engine, &mut Nothing, prompt, &OPTIONS).unwrap();
+        let read = conversation.read(&self.device, &mut self.engine, &mut Nothing, prompt, &self.options).unwrap();
         let left = left(&mut self.engine, conversation.session().unwrap());
         let text = [prompt.tokens, &[read.best[0].id]].concat();
         let settings = sampler::Settings { temperature: 0.0, ..sampler::Settings::LAUNCH };
@@ -192,7 +269,7 @@ fn bench() -> Option<(Bench, Vec<u32>)> {
     let device = device()?;
     let text = text(660);
     let engine = engine(&device, &Small::new(&text), Settings::default());
-    Some((Bench { device, engine }, text))
+    Some((Bench { device, engine, options: OPTIONS }, text))
 }
 
 fn ask(tokens: &[u32], exact: bool) -> Prompt<'_> {
@@ -259,4 +336,26 @@ fn a_conversation_goes_back_to_a_copy_or_starts_anew() {
     let (reused, found, _) = bench.turn(&mut own, ask(&text[..310], false), 2);
     assert_eq!(reused, 0);
     assert_same("after an error", &first, &found);
+}
+
+/// The first mix product of a prompt of few tokens adds in another order. An exact
+/// request reads its last tokens as the whole prompt would, however few they are.
+#[test]
+fn the_few_tokens_after_a_copy_have_the_bits_of_a_whole_prompt() {
+    let Some((mut bench, text)) = bench() else { return };
+    bench.options.few = Few { tokens: 100, ..Few::BEST };
+    let next = [&text[..305], &text[400..455]].concat();
+    let (_, cold, _) = bench.turn(&mut Conversation::new(3), ask(&next, true), 2);
+    let mut own = Conversation::new(3);
+    let mut again = |exact| {
+        bench.turn(&mut own, ask(&text[..310], false), 2);
+        bench.turn(&mut own, ask(&next, exact), 2)
+    };
+    let (reused, found, _) = again(true);
+    assert_eq!(reused, 300);
+    assert_same("an exact request", &cold, &found);
+    // Another request takes the form of few tokens, which is faster.
+    let (reused, found, _) = again(false);
+    assert_eq!(reused, 300);
+    assert!(found != cold, "the form of few tokens rounds as the other one, so this test shows nothing");
 }

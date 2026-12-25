@@ -8,9 +8,10 @@ mod small;
 use lwie_qwen4_metal::check::{difference, Report};
 use lwie_qwen4_metal::engine::{Engine, Form, Session, Settings};
 use lwie_qwen4_metal::metal::{Device, HARDWARE};
-use lwie_qwen4_metal::prompt::{product, Cut, ExpertForm, Forms, Mixes, Options, Tile};
+use lwie_qwen4_metal::prompt::{product, Cut, ExpertForm, Few, Forms, Options};
 use lwie_qwen4_metal::reference::{KeyValues, Reference, Run, Stage};
-use small::{engine, Small, CAPTURES, SLOTS, VOCABULARY};
+use lwie_qwen4_metal::routing::{EXPERTS, USED};
+use small::{engine, Small, BLOCKS, CAPTURES, SLOTS, VOCABULARY};
 use std::fs::OpenOptions;
 
 const WIDTH: usize = 2048;
@@ -19,13 +20,16 @@ const PROMPT: usize = 150;
 const STEPS: usize = 4;
 /// Twice that of the plain step, because every product rounds its rows to BF16.
 const LIMIT: f64 = 2e-2;
+/// How far what one mixer gives may be from the reference over the same rows. In the
+/// emulation the usual forms give up to 3.0e-3, and `state_rounded` up to 3.8e-3.
+const MIXER_LIMIT: f64 = 6e-3;
 /// Between the last expert of a row and the one after it, over the best score. The
 /// rounding of a chunk has swapped two experts that were 0.019 apart.
 const MARGIN: f32 = 0.02;
 /// Chunks of 64 rows in groups of two, so a prompt has three and two groups.
 const OPTIONS: Options =
-    Options { width: 64, group: 2, products: product::Selection::ByMatrix, rooms: 2, ahead_from: 100, borrow: false, window: 100, prime: 0, hand_over: true, experts: ExpertForm::COPIED, apart: false,
-        forms: Forms::BEST, checks: false, mixes: Mixes::DEFAULT };
+    Options { width: 64, group: 2, products: product::Selection::ByMatrix, rooms: 2, room: 32, ahead_from: 100, borrow: false, window: 100, prime: 0, hand_over: true, experts: ExpertForm::COPIED, apart: false,
+        forms: Forms::BEST, checks: false, mixes: product::Staged::BEST, few: Few::NONE };
 
 fn text() -> Vec<u32> {
     // Some n-grams come twice.
@@ -169,19 +173,15 @@ fn a_prompt_leaves_what_plain_steps_leave() {
         ("products of held weights", 3, Options { products: product::Selection::One(product::Form::Held(product::Held { inputs: 64, once: true, ..product::Held::new(3) })), ..OPTIONS }),
         ("staged products of small batches", 0, Options { products: product::Selection::One(product::Form::Staged(product::Staged { batch: 32, gather: true, ..product::Staged::new(48) })), ..OPTIONS }),
         ("joined mixes", 3, Options { width: 192, forms: Forms::MIXES, ..OPTIONS }),
-        ("joined mixes, no operand kept, uneven tiles", 0, Options {
-            width: 192, forms: Forms::MIXES | Forms::MIX_NORMED | Forms::MIX_ALONE,
-            mixes: Mixes { down: Tile { sets: 3, simds: 3 }, staged: None, up: Tile { sets: 4, simds: 2 }, hold: false, ..Mixes::DEFAULT }, ..OPTIONS
-        }),
         ("streams stored once", 0, Options { width: 192, forms: Forms::MIXES | Forms::MIX_ONCE, ..OPTIONS }),
-        ("mixes with the first product staged", 0, Options { width: 192, forms: Forms::MIXES, mixes: Mixes { staged: Some(Mixes::STAGED), ..Mixes::DEFAULT }, ..OPTIONS }),
-        ("staged mixes of small batches, in slices", 1, Options {
-            width: 192, forms: Forms::MIXES | Forms::MIX_SLICES,
-            mixes: Mixes { slice: 64, staged: Some(product::Staged { batch: 32, ..product::Staged::new(32) }), ..Mixes::DEFAULT }, ..OPTIONS
+        // 128 rows end with a tile that takes 16 rows again, and 20 with one that most rows miss.
+        ("mixes whose tiles do not fit the rows", 0, Options { width: 128, forms: Forms::MIXES | Forms::MIX_ONCE, ..OPTIONS }),
+        ("joined mixes of 32 rows", 1, Options {
+            width: 192, forms: Forms::MIXES | Forms::MIX_ONCE, mixes: product::Staged { gather: true, ..product::Staged::new(32) }, ..OPTIONS
         }),
-        ("mixes in slices", 1, Options {
-            width: 192, forms: Forms::MIXES | Forms::MIX_ONCE | Forms::MIX_SLICES | Forms::MIX_ALONE, mixes: Mixes { slice: 64, ..Mixes::DEFAULT }, ..OPTIONS
-        }),
+        ("small rooms", 0, Options { width: 192, ahead_from: 1000, room: 4, ..OPTIONS }),
+        ("mixes in four parts", 0, Options { mixes: product::Staged { parts: 4, ..product::Staged::BEST }, forms: Forms::BEST, ..OPTIONS }),
+        ("the form of few tokens", 0, Options { few: Few { tokens: usize::MAX, ..Few::BEST }, forms: Forms::BEST, ..OPTIONS }),
     ] {
         let mut session = own.session().unwrap();
         for &token in &text[..first] {
@@ -262,10 +262,40 @@ fn no_bit_depends_on_the_store_or_on_the_time_of_a_read() {
     }
 }
 
+/// The recurrent state or the attention of each block alone: the reference starts from
+/// the rows that the kernels read, so no rounding goes from one block into the next.
+/// Chunks of 64 rows hand the state on.
+#[test]
+fn each_mixer_alone_agrees() {
+    let device = Device::open().unwrap();
+    if device.name() != HARDWARE {
+        println!("{} has no matrix units, so no prompt pass", device.name());
+        return;
+    }
+    let text = text();
+    let small = Small::new(&text);
+    let reference = small.reference();
+    let mut own = engine(&device, &small, Settings::default());
+    own.trace_mixers(text.len()).unwrap();
+    let mut report = Report::default();
+    for (name, forms) in [("usual", Forms::BEST), ("state_blocks", Forms::BEST | Forms::STATE_BLOCKS), ("state_rounded", Forms::BEST | Forms::STATE_ROUNDED)] {
+        let mut session = own.session().unwrap();
+        own.score_prompt(&mut session, &text, &Options { forms, ..OPTIONS }, 0, &mut |_, _, _| {}).unwrap();
+        for block in 0..BLOCKS {
+            let [input, output] = own.mixer_rows(block, text.len());
+            let expected = reference.mixer(block, &input, KeyValues::Int8).unwrap();
+            report.compare_rounded(format!("{name}, block {block}"), MIXER_LIMIT, &expected, &output);
+        }
+    }
+    println!("{report}");
+    assert!(report.passed(), "{report}");
+}
+
 /// The other sort, the other layouts of the recurrent state and the
 /// experts over a whole group change no bit. The other experts and routers and the state in
 /// blocks of rows sum in another order. That can swap two experts with nearly the same score,
 /// which changes the later rows too, so the reference takes the experts of each form.
+/// Each of these has to be one of its best too, but for a near tie.
 #[test]
 fn every_form_of_the_kernels_gives_the_same_rows() {
     let device = Device::open().unwrap();
@@ -288,7 +318,22 @@ fn every_form_of_the_kernels_gives_the_same_rows() {
     };
     let mut report = Report::default();
     let mut compare = |forms: Forms, (found, chosen): &(Vec<f32>, Vec<Vec<u32>>)| {
-        let expected = reference.run_through(&text, KeyValues::Int8, &[], chosen, |_| Ok(())).unwrap();
+        // How far under the best score of its row a taken expert lies below one left out.
+        let mut furthest = 0.0_f32;
+        let see = |stage: Stage<'_>| {
+            let Stage::Experts { block, input, .. } = stage else { return Ok(()) };
+            let (order, scores) = reference.best_experts(block, input, EXPERTS)?;
+            let rows = order.chunks(EXPERTS).zip(scores.chunks(EXPERTS));
+            for ((order, scores), taken) in rows.zip(chosen[block].as_chunks::<USED>().0) {
+                assert!(order.iter().filter(|expert| taken.contains(expert)).count() == USED, "a row takes an expert twice");
+                let lowest = order.iter().rposition(|expert| taken.contains(expert)).unwrap();
+                furthest = furthest.max((scores[USED - 1] - scores[lowest]) / scores[0].abs());
+            }
+            Ok(())
+        };
+        let expected = reference.run_through(&text, KeyValues::Int8, &[], chosen, see).unwrap();
+        println!("{forms:?}: a taken expert is at most {furthest:.4} of the best score below the eighth");
+        assert!(furthest <= MARGIN, "{forms:?} takes experts that are not among the best");
         report.compare_rounded(format!("{forms:?}"), LIMIT, &expected.hidden, found);
     };
     let first = rows(Forms::NONE);
@@ -297,18 +342,18 @@ fn every_form_of_the_kernels_gives_the_same_rows() {
     for forms in [Forms::SORT, Forms::GROUPED, Forms::STATE_SUMS, Forms::STATE_PAIRS, Forms::GROUPED | Forms::SORT | Forms::STATE_SUMS] {
         assert!(bits(&rows(forms).0) == bits(&first.0), "{forms:?}");
     }
-    let routers = [Forms::ROUTER, Forms::ROUTER | Forms::ROUTER_TWO, Forms::ROUTER | Forms::ROUTER_FOUR];
-    for form in [Forms::EXPERTS, Forms::STATE_BLOCKS, Forms::BEST].into_iter().chain(routers) {
+    let routers = [Forms::ROUTER, Forms::ROUTER | Forms::ROUTER_TWO, Forms::ROUTER | Forms::ROUTER_STAGED];
+    for form in [Forms::EXPERTS, Forms::STATE_BLOCKS, Forms::STATE_ROUNDED, Forms::ATTENTION_TILES, Forms::BEST].into_iter().chain(routers) {
         compare(form, &rows(form | Forms::SORT));
     }
     println!("{report}");
     assert!(report.passed(), "{report}");
 }
 
-/// Storing the streams once a block, going in slices and the norm without barriers
-/// only move work, so they change no bit.
+/// A prompt that goes on from a copy of the state starts a chunk at a multiple of 64
+/// tokens, and has to leave what the whole prompt leaves.
 #[test]
-fn mixes_in_slices_change_no_bit() {
+fn the_ends_of_the_chunks_change_no_bit() {
     let device = Device::open().unwrap();
     if device.name() != HARDWARE {
         println!("{} has no matrix units, so no prompt pass", device.name());
@@ -317,29 +362,80 @@ fn mixes_in_slices_change_no_bit() {
     let text = text();
     let small = Small::new(&text);
     let mut own = engine(&device, &small, Settings::default());
-    let mut rows = |forms, mixes| {
-        let options = Options { width: 192, forms, mixes, ..OPTIONS };
+    for form in [Forms::STATE_BLOCKS, Forms::STATE_ROUNDED] {
+        // Chunks of 64, 64 and 22 rows, of 128 and 22, and one of 150.
+        let [short, long, whole] = [64, 128, 192].map(|width| {
+            let mut session = own.session().unwrap();
+            let options = Options { width, forms: Forms::BEST | form, ..OPTIONS };
+            let window = own.prompt(&mut session, &text[..PROMPT], &options).unwrap().window.unwrap();
+            // SAFETY: the prompt has ended.
+            let rows = unsafe { window.read::<u32>(0, 100 * CAPTURES.len() * WIDTH) };
+            let state: Vec<u32> = (0..3).flat_map(|index| session.state(index)).map(f32::to_bits).collect();
+            (rows, state)
+        });
+        for (width, found) in [(64, short), (128, long)] {
+            let changed = |one: &[u32], other: &[u32]| one.iter().zip(other).filter(|(one, other)| one != other).count();
+            let changed = (changed(&whole.0, &found.0), changed(&whole.1, &found.1));
+            assert_eq!(changed, (0, 0), "{form:?}, chunks of {width}: values of the rows and of the state");
+        }
+    }
+}
+
+/// The same past the tokens that every row sees. There the rows choose blocks, and
+/// neighbors read one list, which has to join the same rows wherever a chunk starts.
+#[test]
+fn the_ends_of_the_chunks_change_no_bit_of_a_row_that_chooses() {
+    const TOKENS: usize = 2150;
+    const FROM: usize = 2040;
+    let device = Device::open().unwrap();
+    if device.name() != HARDWARE {
+        println!("{} has no matrix units, so no prompt pass", device.name());
+        return;
+    }
+    let text: Vec<u32> = (0..TOKENS as u64).map(|i| (i * i * 37 % u64::from(VOCABULARY)) as u32).collect();
+    let mut own = engine(&device, &Small::new(&text), Settings::default());
+    // The rows after the last block, from `FROM` or the second start on.
+    let mut read = |width: usize, second: usize| {
+        let mut session = own.session().unwrap();
+        let options = Options { width, ..OPTIONS };
+        if second > 0 {
+            own.prompt(&mut session, &text[..second], &options).unwrap();
+        }
+        let mut rows: Vec<Vec<u32>> = Vec::new();
+        let first = FROM.saturating_sub(second);
+        own.score_prompt(&mut session, &text[second..], &options, first, &mut |_, hidden, _| rows.push(hidden.iter().map(|value| value.to_bits()).collect())).unwrap();
+        assert_eq!(rows.len(), TOKENS - second - first);
+        rows
+    };
+    let whole = read(512, 0);
+    // The second start is one that a copy of the state can have.
+    for (width, second) in [(64, 0), (512, 2116)] {
+        let found = read(width, second);
+        let first = TOKENS - found.len();
+        let other: Vec<_> = (first..TOKENS).filter(|&position| whole[position - FROM] != found[position - first]).collect();
+        assert!(other.is_empty(), "chunks of {width}, second start {second}: {} rows have other bits, first {}", other.len(), other[0]);
+    }
+}
+
+/// Storing the streams once a block changes no bit.
+#[test]
+fn streams_stored_once_change_no_bit() {
+    let device = Device::open().unwrap();
+    if device.name() != HARDWARE {
+        println!("{} has no matrix units, so no prompt pass", device.name());
+        return;
+    }
+    let text = text();
+    let small = Small::new(&text);
+    let mut own = engine(&device, &small, Settings::default());
+    let [twice, once] = [Forms::MIXES, Forms::MIXES | Forms::MIX_ONCE].map(|forms| {
+        let options = Options { width: 192, forms, ..OPTIONS };
         let (mut session, mut found) = (own.session().unwrap(), Vec::new());
         own.score_prompt(&mut session, &text[..PROMPT], &options, 0, &mut |_, hidden, _| found.extend(hidden.iter().map(|value| value.to_bits()))).unwrap();
         found
-    };
-    // The first mix of a block gates the normed rows in every one of these.
-    let registers = Mixes::DEFAULT;
-    let staged = Mixes { staged: Some(Mixes::STAGED), ..registers };
-    let (all, held) = (rows(Forms::MIXES, staged), rows(Forms::MIXES, registers));
-    for (name, forms, mixes) in [
-        ("no barrier in the norm", Forms::MIX_ALONE, staged),
-        ("stored once", Forms::MIX_ONCE, Mixes::DEFAULT),
-        ("in slices of 64", Forms::MIX_SLICES, Mixes { slice: 64, ..staged }),
-        ("both, in slices of 32", Forms::MIX_ONCE | Forms::MIX_SLICES, Mixes { slice: 32, ..registers }),
-        ("no operand kept", Forms::NONE, Mixes { hold: false, ..registers }),
-        ("other tiles", Forms::NONE, Mixes { down: Tile { sets: 1, simds: 3 }, up: Tile { sets: 4, simds: 8 }, ..registers }),
-    ] {
-        let found = rows(Forms::MIXES | forms, mixes);
-        let all = if mixes.staged.is_some() { &all } else { &held };
-        let changed = all.iter().zip(&found).filter(|(one, other)| one != other).count();
-        assert_eq!((changed, found.len()), (0, all.len()), "{name}");
-    }
+    });
+    let changed = twice.iter().zip(&once).filter(|(one, other)| one != other).count();
+    assert_eq!((changed, once.len()), (0, twice.len()));
 }
 
 /// The experts of the last rows come from the rooms of the pass. The steps after the
@@ -427,7 +523,7 @@ fn rows_that_choose_their_blocks_are_those_of_the_reference() {
 
     // A block of tokens has a clear key if its four tokens are clear.
     let marks: Vec<_> = clear.as_chunks::<4>().0.iter().map(|four| four == &[true; 4]).collect();
-    for forms in [Forms::NONE, Forms::NEAR_BLOCKS | Forms::FOUR_LISTS] {
+    for forms in [Forms::NONE, Forms::NEAR_BLOCKS | Forms::ATTENTION_TILES, Forms::ATTENTION_TILES | Forms::PAIR_LISTS] {
         println!("{forms:?}");
         let mut own = engine(&device, &small, Settings::default());
         let mut session = own.session().unwrap();

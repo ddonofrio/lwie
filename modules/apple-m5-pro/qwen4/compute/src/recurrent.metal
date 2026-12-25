@@ -14,13 +14,13 @@ using namespace metal;
 //   ROWS         the most rows of a pass, a multiple of 4 up to 16
 //   SIMD_GROUPS  of a group, 4, 8 or 16. Not every Mac allows groups of 16
 //   ROUNDED      1 stores the output rows in BF16. Everything else stays in f32
-//   SHORT        1 takes the same steps, with the same bits, in less code: loops where
+//   SHORT_CODE   1 takes the same steps, with the same bits, in less code: loops where
 //                the usual code writes a step out several times
 #ifndef ROUNDED
 #define ROUNDED 0
 #endif
-#ifndef SHORT
-#define SHORT 0
+#ifndef SHORT_CODE
+#define SHORT_CODE 0
 #endif
 
 constant constexpr uint HEAD = 128, HEADS = 32, KEY_HEADS = 16, WAITING = 16, PLACES = 32;
@@ -107,7 +107,7 @@ inline void keep(device bfloat *values, float4 x) { *(device bfloat4 *)values = 
 typedef float Output;
 #endif
 
-#if !SHORT
+#if !SHORT_CODE
 // Four taps over four channels of the raw rows, the oldest first, and silu.
 struct Taps {
     device const float *source[4];
@@ -139,7 +139,7 @@ kernel void lwie_recurrent_step(device float *states [[buffer(0)]],
                                 uint head [[threadgroup_position_in_grid]],
                                 uint lane [[thread_index_in_simdgroup]],
                                 uint simd [[simdgroup_index_in_threadgroup]]) {
-#if SHORT
+#if SHORT_CODE
     // The queries, the keys and the values of the rows. The outputs take the place of
     // the keys.
     constexpr uint LINES = ROWS * HEAD / 4;
@@ -166,7 +166,7 @@ kernel void lwie_recurrent_step(device float *states [[buffer(0)]],
     const bool tapes_keys = head < KEY_HEADS;
     const uint rows = step.rows;
 
-#if SHORT
+#if SHORT_CODE
     const uint channel = 4 * lane;
 
     // 1. The inputs of each row, as in the usual code, one after another.
@@ -328,7 +328,7 @@ kernel void lwie_recurrent_step(device float *states [[buffer(0)]],
 
     // 3. The state: the kept rows that it takes now, then the products.
     const uint quarter = lane % 4;
-#if SHORT
+#if SHORT_CODE
 #pragma nounroll
     for (uint batch = 0; batch < BATCHES; ++batch) {
         const uint dimension = 8 * (batch * SIMD_GROUPS + simd) + lane / 4;
@@ -415,12 +415,12 @@ kernel void lwie_recurrent_step(device float *states [[buffer(0)]],
     threadgroup_barrier(mem_flags::mem_threadgroup);
 
     // 4. The norm and the gate of each output row, as in the first part.
-#if SHORT
+#if SHORT_CODE
 #pragma nounroll
 #endif
     for (uint row = simd; row < rows; row += SIMD_GROUPS) {
         const uint at = 4 * lane;
-#if SHORT
+#if SHORT_CODE
         const float4 x = keys[row * HEAD / 4 + lane] * ROOT;
 #else
         threadgroup const float *line = lines + row * HEAD + at;

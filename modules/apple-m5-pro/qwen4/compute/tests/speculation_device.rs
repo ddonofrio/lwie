@@ -9,6 +9,7 @@ mod small;
 mod profile;
 
 use expected::{Expected, Found};
+use lwie_qwen4_metal::check::Report;
 use lwie_qwen4_metal::engine::{self, Engine, Session};
 use lwie_qwen4_metal::expert_step::{Mechanism, Options as Experts};
 use lwie_qwen4_metal::handoff::POLLS;
@@ -17,6 +18,7 @@ use lwie_qwen4_metal::output::sampler::Settings;
 use lwie_qwen4_metal::output::Candidate;
 use lwie_qwen4_metal::prompt::Options;
 use lwie_qwen4_metal::qwen4::WIDTH;
+use lwie_qwen4_metal::reference::KeyValues;
 use lwie_qwen4_metal::speculation::{
     self, read_prompt, Costs, Counts, Cycle, Engine as _, Generation, Guesser, Guesses, Joined, Later, Lattice, Nothing, Reply, Seeded,
     Shape, Share, Spent, CANDIDATES, LEVELS, SIZES,
@@ -195,7 +197,7 @@ impl<G: Guesser> speculation::Engine for Watched<'_, G> {
 
     fn finish(&mut self) -> io::Result<u64> {
         let missing = self.joined.finish()?;
-        let (engine, session) = self.joined.parts();
+        let (engine, session) = self.joined.parts()?;
         self.pass.iter_mut().enumerate().for_each(|(row, rows)| rows.read(engine, session, row, row));
         Ok(missing)
     }
@@ -386,11 +388,16 @@ fn timeline_is_whole(cycles: &[Cycle], counts: &Counts) {
 /// Every token of a reply at temperature 0 after the first is the best one of the row
 /// before it, and the rows are right.
 fn is_greedy(small: &Small, Said { text, rows, .. }: &Said) {
-    for (at, scores) in rows.scores.chunks(small::VOCABULARY as usize).enumerate().take(text.len() - 1).skip(text.len() - COUNT) {
+    best_of_its_row(text, rows, COUNT);
+    is_right(small, text, rows);
+}
+
+/// Each of the last `count` tokens after the first of them is the best of the row before it.
+fn best_of_its_row(text: &[u32], rows: &Rows, count: usize) {
+    for (at, scores) in rows.scores.chunks(small::VOCABULARY as usize).enumerate().take(text.len() - 1).skip(text.len() - count) {
         let best = scores.iter().copied().fold(f32::NEG_INFINITY, f32::max);
         assert_eq!(scores[text[at + 1] as usize], best, "position {}", at + 1);
     }
-    is_right(small, text, rows);
 }
 
 /// A pass of 16 rows whose rows all stay, as a long copied run gives. No reply above
@@ -492,7 +499,7 @@ fn replies_follow_the_plain_steps() {
 }
 
 /// The prompt pass gives the draft each row of its window once, and the reply goes on
-/// from what the pass left. In registers every size of a pass gives the same bits.
+/// from what the pass left: its rows are those of the scalar reference.
 #[test]
 fn a_reply_goes_on_from_the_prompt_pass() {
     const TOKENS: usize = 12;
@@ -502,7 +509,7 @@ fn a_reply_goes_on_from_the_prompt_pass() {
         return;
     }
     let small = Small::new(&PROMPT);
-    let mut engine = small::engine(&device, &small, engine::Settings { registers: true, ..Default::default() });
+    let mut engine = small::engine(&device, &small, settings(true));
     // As a request has it, where the head skips tokens.
     engine.form = engine::Form::default();
     let options = |window| Options { width: 64, group: 1, rooms: 2, borrow: false, window, ..Options::default() };
@@ -517,19 +524,43 @@ fn a_reply_goes_on_from_the_prompt_pass() {
 
     // The second window begins after the start of the prompt.
     for window in [2048, 7] {
-        let mut session = engine.session().unwrap();
-        let mut guesser = Told { read: (PROMPT.len() - 1).saturating_sub(window), ..Told::new(&expected) };
-        let best = read_prompt(&device, &mut engine, &mut session, &mut guesser, &PROMPT, Some(&options(window)), &[]).unwrap();
-        assert_eq!((guesser.read, session.tokens() as usize), (PROMPT.len(), PROMPT.len()));
-        let reply = Reply {
-            shape: Shape::new(0.0), costs: Costs::line(1e-6, 0.1), repeatable: true,
-            tokens: TOKENS - 1, stops: Vec::new(),
-        };
-        let joined = Joined::new(&device, &mut engine, &mut session, guesser, GREEDY).unwrap();
-        let mut generation = Generation::start(joined, [&PROMPT[..], &[best[0].id]].concat(), reply, Seeded::new(0)).unwrap();
-        while generation.next_tokens().unwrap().is_some() {}
-        let (_, text, counts) = generation.end().unwrap();
-        assert_eq!(text, expected);
+        // Passes of several rows round the state in another way than plain steps, and the two
+        // best tokens can be 2e-3 apart. After such a swap the guesses are wrong, so the
+        // reply runs again with its own text to guess from.
+        let mut known = expected.clone();
+        let counts = (0..3).find_map(|_| {
+            let mut session = engine.session().unwrap();
+            let mut guesser = Told { read: (PROMPT.len() - 1).saturating_sub(window), ..Told::new(&known) };
+            let best = read_prompt(&device, &mut engine, &mut session, &mut guesser, &PROMPT, Some(&options(window)), &[]).unwrap();
+            assert_eq!((guesser.read, session.tokens() as usize), (PROMPT.len(), PROMPT.len()));
+            let reply = Reply {
+                shape: Shape::new(0.0), costs: Costs::line(1e-6, 0.1), repeatable: true,
+                tokens: TOKENS - 1, stops: Vec::new(),
+            };
+            let joined = Watched::new(Joined::new(&device, &mut engine, &mut session, guesser, GREEDY).unwrap());
+            let mut generation = Generation::start(joined, [&PROMPT[..], &[best[0].id]].concat(), reply, Seeded::new(0)).unwrap();
+            while generation.next_tokens().unwrap().is_some() {}
+            let (Watched { stayed, .. }, text, counts) = generation.end().unwrap();
+            let rows = with_ends(&mut engine, &mut session, &PROMPT, &stayed.borrow(), *text.last().unwrap());
+            best_of_its_row(&text, &rows, TOKENS);
+
+            // The prompt pass and the plain steps in `rows` can take different experts by
+            // rounding, so the reference takes those of the pass. It leaves out the last
+            // block, which no later row reads.
+            let mut again = engine.session().unwrap();
+            let read = engine.prompt(&mut again, &PROMPT[..PROMPT.len() - 1], &Options { checks: true, ..options(window) }).unwrap();
+            let mut experts = rows.experts.clone();
+            experts.iter_mut().zip(&read.chosen).for_each(|(all, chosen)| all[..chosen.len()].copy_from_slice(chosen));
+            let run = small.reference().run_through(&text, KeyValues::Int8, &[], &experts, |_| Ok(())).unwrap();
+            let after = PROMPT.len() * WIDTH as usize;
+            let mut report = Report::default();
+            report.compare_rounded("rows of the head after the prompt", LIMIT, &run.hidden[after..], &rows.hidden[after..]);
+            println!("{report}");
+            assert!(report.passed());
+            let same = text == known;
+            known = text;
+            same.then_some(counts)
+        }).expect("a reply repeats its own text");
         assert!(counts.tokens >= 3 * counts.cycles, "right guesses stay: {counts:?}");
     }
 }

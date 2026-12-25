@@ -10,6 +10,9 @@
 //   HEIGHT   rows of a product in the matrix units: 16, 32, 48 or 64
 //   SIMDS    SIMD groups in a threadgroup, 1, 2 or 4
 //            Each has 32 outputs of its own, and all of them the same rows
+//   SHARES   SIMD groups that share the inputs of the same 32 outputs, 1, 2 or 4. More than
+//            one needs SIMDS 1 and GATHER, and then adds their sums. A chunk of few rows
+//            has fewer threadgroups than cores, and each then ends sooner
 //   BATCH    inputs that a decode takes, 64 or 32. 32 halves the threadgroup memory
 //   STEP_INPUTS  inputs of a product, 32 or 64, at most BATCH
 //   GATHER   how the outputs leave the matrix units. 0 each lane stores the ones it
@@ -19,7 +22,11 @@
 //   RESULT   stores the outputs in 0 FP32, 1 FP16, 2 BF16
 //   DECODE   0, 8 or 9, as in dense_product.metal
 //   MIX      1 is the first product of a mix. It gives the low rows and the weights of
-//            the streams, as `lwie_prompt_mix_down` in mixes.metal does
+//            the streams, silu(sum / 4) and 2 sigmoid(sum / 4)
+//            2 is the second one, and gives the mean of the streams, each normed and
+//            gated with sigmoid(sum)
+//   EXACT    what those gates multiply: 1 the streams in FP32, with their scales and
+//            the norm, 0 the normed rows in BF16
 //   PEAK     only measurements use it, and the outputs are then wrong.
 //            1 decodes one batch and multiplies it in place of all the others
 //            2 also multiplies the same rows, the first ones of the chunk
@@ -32,6 +39,9 @@
 #ifndef GATHER
 #define GATHER 0
 #endif
+#ifndef SHARES
+#define SHARES 1
+#endif
 #ifndef STEP_INPUTS
 #define STEP_INPUTS 32
 #endif
@@ -43,6 +53,9 @@
 #endif
 #ifndef MIX
 #define MIX 0
+#endif
+#ifndef EXACT
+#define EXACT 0
 #endif
 #ifndef PEAK
 #define PEAK 0
@@ -59,6 +72,14 @@
 
 #if (BATCH != 64 && BATCH != 32) || STEP_INPUTS > BATCH
 #error "A decode takes 64 or 32 inputs, and a product no more than that"
+#endif
+
+#if SHARES != 1 && ((SHARES != 2 && SHARES != 4) || SIMDS != 1 || !GATHER || BATCH != 32 || MIX == 2)
+#error "2 or 4 shares take 32 outputs and gather their sums"
+#endif
+
+#if MIX == 2 && !GATHER
+#error "The second product of a mix gathers its gates"
 #endif
 
 #if RESULT == 0
@@ -242,8 +263,8 @@ inline void decode_batch(thread const Batch &from, uint run, threadgroup half4 *
 
 // ---- the product ----
 
-// A mix computes with its sums before it stores them.
-#if MIX
+// A mix computes with its sums before it stores them, and parts have to be added.
+#if MIX || SHARES > 1
 typedef float Kept;
 #else
 typedef Result Kept;
@@ -261,8 +282,8 @@ typedef tensor<device bfloat, extents<int, STEP_INPUTS, HEIGHT>, tensor_inline> 
 typedef tensor<threadgroup half, extents<int, STEP_INPUTS, 32>, tensor_inline> WeightsOperand;
 
 // Which outputs and which rows a threadgroup takes.
-inline uint2 walk(uint group, constant Shape &shape) {
-    const uint blocks = (shape.outputs + COLUMNS - 1) / COLUMNS, tiles = (shape.rows + HEIGHT - 1) / HEIGHT;
+inline uint2 walk(uint group, constant Shape &shape, uint outputs) {
+    const uint blocks = (outputs + COLUMNS - 1) / COLUMNS, tiles = (shape.rows + HEIGHT - 1) / HEIGHT;
     const uint beside = WALK == 0 ? tiles : min(uint(WALK), tiles);
     const uint band = group / (beside * blocks), within = group % (beside * blocks);
     const uint across = min(beside, tiles - band * beside);
@@ -272,7 +293,16 @@ inline uint2 walk(uint group, constant Shape &shape) {
 #if MIX
 constant constexpr uint MIX_RANK = 256;
 #endif
+#if MIX == 2
+constant constexpr uint MIX_WIDTH = 2048;
 
+struct MixPass {
+    Shape shape;
+    uint keeps;  // whether the mixed rows are needed in FP32 too
+};
+#endif
+
+#if MIX != 2
 // Stores one output of a row: the sum itself, or what a mix makes of it.
 inline void keep(device Result *output, device float *weights, constant Shape &shape, uint row, uint column, float sum) {
 #if MIX
@@ -286,43 +316,71 @@ inline void keep(device Result *output, device float *weights, constant Shape &s
     output[row * shape.output_stride + column] = Result(sum);
 #endif
 }
+#endif
 
 kernel void lwie_prompt_product(device const uchar *matrix [[buffer(0)]],
                                 device const Value *input [[buffer(1)]],
+#if MIX == 2
+                                device const bfloat4 *normed [[buffer(2)]],
+                                device const float4 *streams [[buffer(3)]],
+                                device const float *scales [[buffer(4)]],
+                                device const float4 *norm [[buffer(5)]],
+                                device bfloat4 *mixed [[buffer(6)]],
+                                device float4 *exact [[buffer(7)]],
+                                constant MixPass &pass [[buffer(8)]],
+#elif MIX
                                 device Result *output [[buffer(2)]],
-#if MIX
                                 device float *weights [[buffer(3)]],
                                 constant Shape &shape [[buffer(4)]],
 #else
+                                device Result *output [[buffer(2)]],
                                 constant Shape &shape [[buffer(3)]],
 #endif
                                 uint group [[threadgroup_position_in_grid]],
                                 uint simd [[simdgroup_index_in_threadgroup]],
                                 uint lane [[thread_index_in_simdgroup]]) {
-    threadgroup uint4 room[SIMDS * ROOM];
-    const uint2 at = walk(group, shape);
-    const uint first = at.x * COLUMNS + simd * 32, first_row = at.y * HEIGHT;
+    threadgroup uint4 room[SIMDS * SHARES * ROOM];
+#if MIX == 2
+    constant Shape &shape = pass.shape;
+    const uint outputs = MIX_WIDTH;
+#else
+    const uint outputs = shape.outputs;
+#endif
+    const uint2 at = walk(group, shape, outputs);
+    const uint first = at.x * COLUMNS + (SHARES > 1 ? 0 : simd * 32), first_row = at.y * HEIGHT;
     // Outputs that do not exist need no product, and no SIMD group waits for another.
-    if (first >= shape.outputs) return;
+    if (first >= outputs) return;
     // The last product takes rows of the one before it, to end where the memory does.
     const uint whole = (shape.rows + 63) / 64 * 64, from = min(first_row, whole - HEIGHT);
-    // A thread decodes one output. Past the last one it repeats that and stores nothing.
-    const uint column = min(first + lane, shape.outputs - 1);
     device bfloat *rows = (device bfloat *)const_cast<device Value *>(input) + from * shape.input_stride;
     threadgroup half *stage = (threadgroup half *)(room + simd * ROOM);
+    const uint left_out = first_row - from, live = min(shape.rows - from, uint(HEIGHT));
 
+#if MIX == 2
+    // The gates of the same 32 columns for one stream after another.
+    float4 mean[HEIGHT / 4];
+#pragma unroll
+    for (uint i = 0; i < HEIGHT / 4; ++i) mean[i] = 0.0f;
+    for (uint stream = 0; stream < STREAMS; ++stream) {
+    const uint column = stream * MIX_WIDTH + first + lane;
+    simdgroup_barrier(mem_flags::mem_threadgroup);
+#else
+    // A thread decodes one output. Past the last one it repeats that and stores nothing.
+    const uint column = min(first + lane, outputs - 1);
+#endif
     matmul2d<STAGED, execution_simdgroup> op;
     auto sums = op.template get_destination_cooperative_tensor<RowsOperand, WeightsOperand, float>();
 #pragma unroll
     for (ushort e = 0; e < sums.get_capacity(); ++e) sums[e] = 0.0f;
 
-    const uint batches = shape.inputs / BATCH;
+    // Each part has as many whole runs as the others.
+    const uint own_batches = shape.inputs / BATCH / SHARES, start = SHARES > 1 ? simd * own_batches : 0, batches = start + own_batches;
     Batch next;
-    load_batch(next, matrix, shape, column, 0, true);
-    for (uint batch = 0; batch < batches; ++batch) {
+    load_batch(next, matrix, shape, column, start, true);
+    for (uint batch = start; batch < batches; ++batch) {
         threadgroup half *staged = stage + (PEAK ? 0 : batch % 2) * STAGE;
 #if PEAK
-        if (batch == 0)
+        if (batch == start)
 #endif
         {
             decode_batch(next, batch, (threadgroup half4 *)staged + lane * VECTORS);
@@ -340,10 +398,11 @@ kernel void lwie_prompt_product(device const uchar *matrix [[buffer(0)]],
         }
     }
 
-    const uint left_out = first_row - from, live = min(shape.rows - from, uint(HEIGHT));
-    const uint live_columns = min(shape.outputs - first, 32u);
 #if !MIX
     device float *weights = nullptr;
+#endif
+#if MIX != 2
+    const uint live_columns = min(outputs - first, 32u);
 #endif
 #if GATHER
     threadgroup Kept *gathered = (threadgroup Kept *)stage;
@@ -362,12 +421,43 @@ kernel void lwie_prompt_product(device const uchar *matrix [[buffer(0)]],
     }
 #if GATHER
     simdgroup_barrier(mem_flags::mem_threadgroup);
+#if MIX == 2
 #pragma unroll
-    for (uint v = lane; v < HEIGHT * 8; v += 32) {
+    for (uint i = 0; i < HEIGHT / 4; ++i) {
+        const uint v = i * 32 + lane, r = v / 8, row = from + r;
+        if (r < left_out || r >= live) continue;
+        const uint own = stream * (MIX_WIDTH / 4) + first / 4 + v % 8, value = row * STREAMS * (MIX_WIDTH / 4) + own;
+#if EXACT
+        const float4 residual = streams[value] * scales[row * STREAMS + stream] * norm[own];
+#else
+        const float4 residual = float4(normed[value]);
+#endif
+        mean[i] += residual * (1.0f / (1.0f + exp(-((threadgroup const float4 *)gathered)[v])));
+    }
+    }
+#pragma unroll
+    for (uint i = 0; i < HEIGHT / 4; ++i) {
+        const uint v = i * 32 + lane, r = v / 8, value = (from + r) * (MIX_WIDTH / 4) + first / 4 + v % 8;
+        if (r < left_out || r >= live) continue;
+        mixed[value] = bfloat4(mean[i] / STREAMS);
+        if (pass.keeps) exact[value] = mean[i] / STREAMS;
+    }
+#else
+#if SHARES > 1
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+#endif
+    // The SIMD groups of all parts share the rows.
+#pragma unroll
+    for (uint v = (SHARES > 1 ? simd * 32 : 0) + lane; v < HEIGHT * 8; v += SHARES * 32) {
         const uint r = v / 8, c = v % 8 * 4;
         if (r < left_out || r >= live) continue;
+#if MIX || SHARES > 1
+        float4 sum = ((threadgroup const float4 *)(SHARES > 1 ? room : (threadgroup uint4 *)gathered))[v];
+#pragma unroll
+        for (uint part = 1; part < SHARES; ++part) sum += ((threadgroup const float4 *)(room + part * ROOM))[v];
+#endif
 #if MIX
-        const float4 mean = ((threadgroup const float4 *)gathered)[v] / STREAMS, gate = 1.0f / (1.0f + exp(-mean));
+        const float4 mean = sum / STREAMS, gate = 1.0f / (1.0f + exp(-mean));
         const uint column = first + c, row = from + r;
         if (column < MIX_RANK) {
             const float4 low = mean * gate;
@@ -375,6 +465,11 @@ kernel void lwie_prompt_product(device const uchar *matrix [[buffer(0)]],
             for (uint i = 0; i < 4; ++i) output[row * MIX_RANK + column + i] = Result(low[i]);
         } else if (column == MIX_RANK) {
             *(device float4 *)(weights + row * STREAMS) = 2.0f * gate;
+        }
+#elif SHARES > 1
+#pragma unroll
+        for (uint i = 0; i < 4; ++i) {
+            if (c + i < live_columns) output[(from + r) * shape.output_stride + first + c + i] = Result(sum[i]);
         }
 #else
         // The bits of four outputs.
@@ -393,5 +488,6 @@ kernel void lwie_prompt_product(device const uchar *matrix [[buffer(0)]],
         }
 #endif
     }
+#endif
 #endif
 }

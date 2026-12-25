@@ -48,13 +48,13 @@ A reply has 1,024 tokens. Every process starts with a warm-up visit, which is ke
 - **The load holds the fill.** LWIE fills its store before it takes requests, so `Load` includes it. Whether Splash has filled its own when it first answers is not checked.
 - **`off` hides one cost.** The engine counts the uses in every case, also without a file, so `off` leaves out only the write, which comes after the last token. Issue [#131](https://github.com/ddonofrio/lwie/issues/131) measured it on eight replies: 0.33 to 0.63 ms, and 5.2 ms once. The five replies with the same text took the same time with and without it, within 0.3%. A reply takes about nine seconds, so the main figure can use `off`.
 
-**Time on the Mac, an estimate: about nine and three quarter hours, and about seven without added visits.** The baseline's 512 short visits took about 1 hour and 40 minutes with reloads, so `main` takes about 3 hours and 30 minutes at Splash's speed in both engines. `depth` takes about 55 minutes, `start` about 40 with an assumed 20 seconds to load and stop an engine, `repeat` about 45, `shipped` about 45, and the six fidelity dumps about 25. A block takes about 25 minutes for each of its prompts and a few for its eight loads. The simulation needs two to three hours of them, most on `code` and `code-new`. With all four prompts at the limit the whole takes about 14 hours and a quarter. A slower LWIE adds its share.
+**Time on the Mac, an estimate: about eight hours, and about six without added visits.** It comes from the times of single visits and loads in the trial of 25 December 2026, which count for nothing else. `main` takes about 2 hours and 50 minutes, `depth` 1 hour, `start` 10 minutes, `repeat` 26, `shipped` 1 hour, and the six fidelity dumps about 25 minutes, which the trial did not run. Reading the prompts of 100,000 and 129,000 tokens is most of `depth` and `shipped`. A block takes about 20 minutes for each of its prompts, and the simulation needs about two hours of them, most on `code` and `code-new`. With all four prompts at the limit the whole takes about eleven and a half hours.
 
 ## Checks before a series
 
 The run stops with a reason if one of these does not hold.
 
-- 16 GiB of disk are free before every start. With less, Splash turns its SSD cache off and plans a smaller expert store.
+- 15 GiB of disk are free before every start. Below about 14.15 GiB Splash turns its SSD cache off and plans a smaller expert store, by its source. It kept its 6,614 slots at 15.98 GiB, the least seen in a run. This mark is right only together with the next check, which refuses any Splash without them.
 - Splash's log names 6,614 slots.
 - No other `lwied` or `serve-native` runs, and both ports are free. One engine is loaded at a time.
 - **Two visits of one prompt are independent.** The first process of each engine makes them before its series. The texts have to differ, no prompt token may come from a cache, and no request carries a seed. LWIE also has to report two different seeds and the passes of both replies. Splash draws a random seed for each request (`docs/api.md:82` at `4250b866`) and does not report it, so its check rests on the texts.
@@ -100,7 +100,9 @@ PYTHONPATH=benchmarks python3 -B -m tools.versus run $OUT --plan benchmarks/resu
   --set prefix_snapshots=0 --set draft=DRAFT --uses expert-uses
 ```
 
-**Try it first.** `trial.json` in place of `plan.json`, with an `OUT` of its own, makes one or two visits of each stage in eight processes. It takes about ten minutes, an estimate, and finds faults. No figure of it counts.
+**Try it first.** `trial.json` in place of `plan.json`, with an `OUT` of its own, makes one or two visits of each stage in nine processes. It takes about seven minutes and finds faults. No figure of it counts.
+
+**Long prompts alone.** `long-prompts.json` in place of `plan.json`, with an `OUT` of its own, gives four paired visits to each of 4,000, 32,000 and 100,000 tokens. It answers how long both engines take to read them, and is no part of the acceptance.
 
 `--stages main`, or another name, runs a part. Only `start` needs `--uses`. The same command continues a run that stopped: a complete process is not repeated, and an incomplete one starts again under a new name, with its visits kept and not counted. `--set KEY=VALUE` gives LWIE a load setting. The program stops only the engines that it started.
 

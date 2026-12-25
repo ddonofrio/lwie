@@ -14,7 +14,7 @@
 
 ## Validation and open work
 
-- On the Mac mini whole passes of 1 to 8 rows are 0.25 to 0.41 ms shorter, passes of 9 to 16 rows 0.06 to 0.09 ms longer, and the draft's run 0.02 to 0.04 ms longer. [The table](../../modules/apple-m5-pro/qwen4/head.md#skipping-tokens) has the times.
+- On the Mac mini whole passes of 1 to 8 rows are 0.24 to 0.41 ms shorter, passes of 9 to 16 rows 0.04 to 0.22 ms longer, and the draft's run 0.02 to 0.04 ms longer. [The table](../../modules/apple-m5-pro/qwen4/head.md#skipping-tokens) has the times.
 - The tests of the head, the draft, the prompt and the verify pass pass there. Three tests of `speculation_device` and one of `engine` failed, on the build before this change too.
 - The run ended with 150 MB more in the footprint. The memory for the split is a Metal buffer since then. That repair passes in the emulation of the GPU on Linux and has not run on the Mac.
 - Open: the footprint, the fidelity of the reply, and other kernels for 9 to 16 rows.

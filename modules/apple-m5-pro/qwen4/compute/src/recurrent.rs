@@ -322,7 +322,7 @@ mod device {
         fn storing(device: &Device, simd_groups: usize, sizes: Sizes, rounded: bool, short: bool) -> io::Result<Self> {
             compiled(sizes).iter().map(|&rows| {
                 let macros = [
-                    ("ROWS", rows as i64), ("SIMD_GROUPS", simd_groups as i64), ("ROUNDED", rounded.into()), ("SHORT", short.into()),
+                    ("ROWS", rows as i64), ("SIMD_GROUPS", simd_groups as i64), ("ROUNDED", rounded.into()), ("SHORT_CODE", short.into()),
                 ];
                 Ok((rows, device.safe_library(super::SOURCE, &macros)?.pipeline("lwie_recurrent_step", 32 * simd_groups)?))
             }).collect::<io::Result<_>>().map(Self)

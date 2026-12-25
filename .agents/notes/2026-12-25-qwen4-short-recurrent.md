@@ -4,7 +4,7 @@
 
 ## Decisions
 
-- **One source, one macro.** `SHORT` replaces the first three parts of the kernel by loops. The norm of the outputs, the plan, the tape and the state in memory stay.
+- **One source, one macro.** `SHORT_CODE` replaces the first three parts of the kernel by loops. The norm of the outputs, the plan, the tape and the state in memory stay.
 - **The bits stay.** Sums keep their order and their fused operations, so no limit or check changes.
 - **The number of SIMD groups is a separate choice**, because issue #161 times 16.
 - **It is off.** `Engine::exchange_recurrent` puts it into an engine for the timing.

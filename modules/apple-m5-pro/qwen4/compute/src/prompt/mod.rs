@@ -14,6 +14,8 @@ mod form;
 mod forms;
 mod plan;
 pub mod product;
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+pub mod recurrent;
 pub mod state;
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 pub mod attention;
@@ -24,7 +26,6 @@ pub use plan::{chunks, places, Part, ATTENTION_BATCH, NOT_NOW, ROOM};
 
 /// The kernels, in the order in which `engine` compiles them.
 pub const ROWS_SOURCE: &str = include_str!("rows.metal");
-pub const MIXES_SOURCE: &str = include_str!("mixes.metal");
 pub const PRODUCT_SOURCE: &str = include_str!("product.metal");
 pub const STAGED_SOURCE: &str = include_str!("staged.metal");
 /// `lwie_prompt_product` with weights in the operands of the matrix units.
@@ -39,6 +40,8 @@ pub const EXPERT_TILES_SOURCE: &str = include_str!("expert_tiles.metal");
 pub const ATTENTION_SOURCE: &str = include_str!("attention.metal");
 /// Goes after `ATTENTION_SOURCE`.
 pub const SHARED_SOURCE: &str = include_str!("shared.metal");
+/// Goes after `SHARED_SOURCE`.
+pub const ATTENTION_TILE_SOURCE: &str = include_str!("attention_tile.metal");
 
 /// How the engine reads a prompt. The results do not depend on it beyond rounding.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -51,8 +54,10 @@ pub struct Options {
     pub products: product::Selection,
     /// How the products of the routed experts run.
     pub experts: ExpertForm,
-    /// Rooms of 32 experts on their way from the SSD.
+    /// Rooms of experts on their way from the SSD.
     pub rooms: usize,
+    /// Experts of a room, up to 32. The experts of a room run once the last of them is there.
+    pub room: usize,
     /// Groups of fewer rows wait for their routes and read only the experts that
     /// they use. Larger ones read every absent expert ahead.
     pub ahead_from: usize,
@@ -73,17 +78,57 @@ pub struct Options {
     pub forms: Forms,
     /// Counts for `Prompt::strays`. For measurements.
     pub checks: bool,
-    /// The kernels of `Forms::MIXES`.
-    pub mixes: Mixes,
+    /// How `Forms::MIXES` divides both products of a mix. It has to gather the outputs.
+    pub mixes: product::Staged,
+    /// What a prompt of few tokens takes instead.
+    pub few: Few,
+}
+
+/// The part of `Options` that depends on the tokens of a prompt.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Few {
+    /// The most tokens of such a prompt.
+    pub tokens: usize,
+    /// Its `Options::room`. Its experts run after fewer arrivals, and less memory
+    /// leaves the store.
+    pub room: usize,
+    /// The `parts` of its `Options::mixes`, which keep more GPU cores busy.
+    pub parts: usize,
+}
+
+impl Few {
+    pub const BEST: Self = Self { tokens: 511, room: 8, parts: 2 };
+    /// Prompts of every length take the same form.
+    pub const NONE: Self = Self { tokens: 0, room: ROOM, parts: 1 };
 }
 
 impl Default for Options {
     fn default() -> Self {
-        Self { width: 2048, group: 4, products: product::Selection::ByMatrix, experts: ExpertForm::COPIED, rooms: 3, ahead_from: 512, borrow: true, window: 2048, prime: 0, hand_over: true, apart: false, forms: Forms::BEST, checks: false, mixes: Mixes::DEFAULT }
+        Self { width: 2048, group: 4, products: product::Selection::ByMatrix, experts: ExpertForm::COPIED, rooms: 3, room: ROOM, ahead_from: 512, borrow: true, window: 2048, prime: 0, hand_over: true, apart: false, forms: Forms::BEST, checks: false, mixes: product::Staged::BEST, few: Few::BEST }
     }
 }
 
 impl Options {
+    /// What a prompt of so many tokens takes.
+    pub fn at(self, tokens: usize) -> Self {
+        let Few { tokens: most, room, parts } = self.few;
+        if tokens > most { self } else { Self { room, mixes: product::Staged { parts, ..self.mixes }, ..self } }
+    }
+
+    /// The most tokens of a prompt whose rows have the bits of `few`, and not those of a
+    /// longer prompt.
+    pub fn own_bits(&self) -> usize {
+        if self.few.parts == self.mixes.parts { 0 } else { self.few.tokens }
+    }
+
+    /// The options for the last `rest` tokens of a prompt of `tokens` tokens, which give
+    /// them the bits that they have when it is read whole. The kernels are the same.
+    pub fn as_whole(self, tokens: usize, rest: usize) -> Self {
+        let Self { room, .. } = self.at(rest);
+        let few = Few { tokens: if tokens > self.few.tokens { 0 } else { usize::MAX }, room, ..self.few };
+        Self { room, few, ..self }
+    }
+
     /// The form of the routed experts: `experts`, or in place of the first one the newer
     /// one of `Forms::EXPERTS`.
     pub fn expert_form(&self) -> ExpertForm {
@@ -96,6 +141,13 @@ impl Options {
         self.forms.has(Forms::GROUPED) && self.width * self.group <= MOST_WIDTH
     }
 
+    /// A text can stop for a copy at each multiple of these tokens. What goes on from the
+    /// copy then has the bits of a text that did not stop.
+    pub fn copy_step(&self) -> usize {
+        let blocks = self.forms.has(Forms::STATE_BLOCKS) || self.forms.has(Forms::STATE_ROUNDED);
+        if blocks { state::FRESH } else { crate::prefix::BLOCK }
+    }
+
     /// Why the options cannot run, if they cannot.
     pub fn problem(&self) -> Option<&'static str> {
         if self.width == 0 || !self.width.is_multiple_of(64) || self.width > MOST_WIDTH {
@@ -104,56 +156,14 @@ impl Options {
         if self.group == 0 || self.rooms < 2 || self.window == 0 {
             return Some("A prompt needs a group, two rooms and a window");
         }
-        if self.mixes.tiles().iter().any(|tile| !(1..=4).contains(&tile.sets) || !(1..=8).contains(&tile.simds)) {
-            return Some("A product of a mix takes 1 to 4 sets of rows and 1 to 8 SIMD groups");
+        if [self.room, self.few.room].iter().any(|&room| room == 0 || room > ROOM) {
+            return Some("A room has 1 to 32 experts");
         }
-        if self.mixes.slice == 0 || !self.mixes.slice.is_multiple_of(16) {
-            return Some("A slice of a mix has a multiple of 16 rows");
+        if !self.mixes.gather {
+            return Some("The products of a mix gather their outputs");
         }
-        if let Some(staged) = self.mixes.staged {
-            if !self.mixes.slice.is_multiple_of(product::ROOM_ROWS) {
-                return Some("A slice before a staged product has a multiple of 64 rows");
-            }
-            if let Some(problem) = product::Form::Staged(staged).problem() {
-                return Some(problem);
-            }
-        }
-        self.products.problem().or_else(|| self.experts.problem())
-    }
-}
-
-/// The work of a threadgroup in a product of `mixes.metal`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Tile {
-    /// Sets of 16 rows that share one decode of the matrix.
-    pub sets: usize,
-    /// SIMD groups with 32 outputs each.
-    pub simds: usize,
-}
-
-/// The kernels of `Forms::MIXES`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Mixes {
-    pub down: Tile,
-    /// Takes `staged.metal` in this form for the first product, and not `down`.
-    pub staged: Option<product::Staged>,
-    pub up: Tile,
-    /// Keeps the sums of every set in the operands of the matrix units.
-    pub hold: bool,
-    /// Rows of a slice with `Forms::MIX_SLICES`.
-    pub slice: usize,
-}
-
-impl Mixes {
-    pub const DEFAULT: Self =
-        Self { down: Tile { sets: 4, simds: 1 }, staged: None, up: Tile { sets: 2, simds: 1 }, hold: true, slice: 1024 };
-
-    /// The form of `staged` that won, over the first product alone.
-    pub const STAGED: product::Staged =
-        product::Staged { simds: 1, batch: 32, gather: true, decode: crate::dense_product::Decode::Subnormal, ..product::Staged::new(48) };
-
-    fn tiles(&self) -> [Tile; 2] {
-        [self.down, self.up]
+        let mixes = [self.mixes, self.at(0).mixes].map(product::Form::Staged);
+        self.products.problem().or_else(|| mixes.iter().find_map(product::Form::problem)).or_else(|| self.experts.problem())
     }
 }
 

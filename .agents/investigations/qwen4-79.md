@@ -77,4 +77,4 @@ The issue's stop rule closes this if the present form is within 5% of the faster
 
 ## Next step
 
-Rows in int8, which M5 matrix units multiply faster than BF16 by Splash's documents. They cost some fidelity, so the gate decides.
+Rows of 8 bits were tried and lose: [QWEN4-80](qwen4-80.md).

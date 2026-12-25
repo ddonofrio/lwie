@@ -319,9 +319,12 @@ impl<'a, G: Guesser> Joined<'a, G> {
     }
 
     /// The engine and the session, which hold the rows of a finished pass until the
-    /// next one starts.
-    pub fn parts(&self) -> (&engine::Engine, &Session) {
-        (self.engine, self.session)
+    /// next one starts. With `ahead` the bell rings before the command of the pass has
+    /// ended, and until then the host may see old bytes of all but the results. So this
+    /// waits for its end.
+    pub fn parts(&mut self) -> io::Result<(&engine::Engine, &Session)> {
+        self.collect()?;
+        Ok((self.engine, self.session))
     }
 
     /// The session has read every token of `text` but the last.

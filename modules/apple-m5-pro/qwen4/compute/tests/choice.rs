@@ -84,13 +84,15 @@ fn history(noise: &mut Noise, blocks: usize) -> Vec<[u16; INDEX_WIDTH]> {
 }
 
 /// Scores and lists the blocks of a pass of `count` rows, and of other rows as a
-/// prompt. The scores have the bits of the scalar ones.
-fn agrees_over(tokens: u32, count: usize, scoring: Scoring, macros: &[(&str, i64)]) {
+/// prompt. Exact scores have the bits of the scalar ones. Without a `scoring` the
+/// pass chooses its own.
+fn agrees_over(tokens: u32, count: usize, scoring: Option<Scoring>, macros: &[(&str, i64)]) {
     let device = Device::open().unwrap();
-    if scoring == Scoring::Near && device.name() != HARDWARE {
+    if scoring != Some(Scoring::Exact) && device.name() != HARDWARE {
         return;
     }
-    let mut choice = Choice::compile(&device, macros).unwrap().always(scoring);
+    let mut choice = Choice::compile(&device, macros).unwrap();
+    choice.set_scoring(scoring);
     let mut cache = Cache::new(&device).unwrap();
     let mut noise = Noise(7);
     let rows = Rows::new(tokens, &TREE[..count]);
@@ -141,7 +143,7 @@ fn agrees_over(tokens: u32, count: usize, scoring: Scoring, macros: &[(&str, i64
         // SAFETY: every command has ended.
         let found = unsafe { choice.scored(row, scores.len()) };
         // The near way computes the exact scores of a few blocks alone.
-        let wrong: Vec<_> = (0..scores.len()).filter(|&block| scoring == Scoring::Exact && found[block].to_bits() != scores[block].to_bits()).collect();
+        let wrong: Vec<_> = (0..scores.len()).filter(|&block| scoring == Some(Scoring::Exact) && found[block].to_bits() != scores[block].to_bits()).collect();
         assert!(wrong.is_empty(), "row {row} of {count} after {tokens} tokens: {} scores differ, at {:?}, {:?}", wrong.len(), &wrong[..wrong.len().min(8)], wrong.first().map(|&block| (found[block], scores[block])));
         // SAFETY: every command has ended.
         assert_eq!(unsafe { choice.list(seen, row) }, expected, "row {row} after {tokens} tokens");
@@ -175,22 +177,24 @@ fn the_chosen_blocks_equal_the_scalar_choice() {
         (9994, 12, &[("COUNTERS", 8), ("RUN_BLOCKS", 512)]), (33_001, 1, &[]), (33_001, 5, &[]), (33_001, 12, &[]),
         (9994, 12, &[("CROSSED", 0)]), (33_001, 3, &[("CROSSED", 0)]),
     ] {
-        agrees_over(tokens, count, Scoring::Exact, macros);
+        agrees_over(tokens, count, Some(Scoring::Exact), macros);
     }
 }
 
 #[test]
 fn the_matrix_units_leave_the_scalar_choice() {
     for (tokens, count, macros) in [(2064, 12, &[][..]), (4095, 1, &[]), (9994, 12, &[]), (9994, 5, &[("NEAR_ROWS", 4)]), (33_001, 12, &[])] {
-        agrees_over(tokens, count, Scoring::Near, macros);
+        agrees_over(tokens, count, Some(Scoring::Near), macros);
     }
+    // Near scores for the pass, and then exact ones for the prompt.
+    agrees_over(33_001, 12, None, &[]);
 }
 
 #[test]
 #[ignore = "allocates 1.5 GB of keys and values"]
 fn the_chosen_blocks_equal_the_scalar_choice_in_a_full_context() {
     for scoring in [Scoring::Exact, Scoring::Near] {
-        agrees_over(131_060, 12, scoring, &[]);
+        agrees_over(131_060, 12, Some(scoring), &[]);
     }
 }
 

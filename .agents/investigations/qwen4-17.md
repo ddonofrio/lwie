@@ -38,7 +38,7 @@
 
 A second copy of the head beside the whole one takes about 190 expert slots, which costs more than that. **Decision.** The head has one copy in two parts, the engine skips tokens up to 8 rows, and the draft reads the parts too. The condition was that the smaller passes gain more than the draft and the passes of 16 rows lose.
 
-Whole passes confirm it: 0.41 ms less at one row, 0.33 at 4 and 0.28 at 8, against 0.09 ms more at 16 rows and 0.02 to 0.04 in the draft. The replay gives 1.7% to 1.8% less time a token, modeled. **So one copy in two parts stays, and it skips up to 8 rows.**
+Whole passes confirm it: 0.41 ms less at one row, 0.33 at 4 and 0.28 at 8, against 0.04 to 0.22 ms more at 9 to 16 rows and 0.02 to 0.04 in the draft. The replay gives 1.7% to 1.8% less time a token, modeled. **So one copy in two parts stays, and it skips up to 8 rows.**
 
 ## History
 
