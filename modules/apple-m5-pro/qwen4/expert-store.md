@@ -1,5 +1,7 @@
 # The expert store
 
+> **Speeds on this page are provisional.** [Why](../../../benchmarks/results/README.md#speed-is-being-measured-again)
+
 [Back to the module](README.md) · Journal entry [QWEN4-35](../../../.agents/investigations/qwen4-35.md) · [Issue #83](https://github.com/ddonofrio/lwie/issues/83)
 
 The model has 10,240 routed experts of 1,703,936 bytes, and the [memory plan](compute/README.md#memory-plan) sets how many of them fit. The store keeps them in device memory, tells kernels where each one is, and brings a missing one from the SSD. [QWEN4-35](../../../.agents/investigations/qwen4-35.md) holds the measurements.

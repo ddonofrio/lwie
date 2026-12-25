@@ -1,5 +1,7 @@
 # Forms of the expert products
 
+> **Speeds on this page are provisional.** [Why](../README.md#speed-is-being-measured-again)
+
 Measured on 25 December 2026 for [issue #130](https://github.com/ddonofrio/lwie/issues/130), on the Mac mini with M5 Pro and 24 GiB. [The note on the expert pass](../../../modules/apple-m5-pro/qwen4/expert-pass.md#what-may-close-the-gap) explains each form, and [QWEN4-67](../../../.agents/investigations/qwen4-67.md) holds the investigation.
 
 ## On the joined engine
