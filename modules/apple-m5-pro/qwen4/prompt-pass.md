@@ -26,7 +26,7 @@ The last block only stores its keys and values, because nothing reads its rows. 
 
 The router reads its rows in FP32, and the matrix units take no such numbers. So `router.metal` splits each weight and each row value into two FP16 values that add up to it within 2^-24, and multiplies three of the four pairs. The sums are in FP32, and the experts are those of sums in f64. The sort runs on 32 threadgroups with eight experts each. [Both together](../../../.agents/investigations/qwen4-77.md) save 5% of the time to the first token at 4,000 tokens.
 
-`router_two` and `router_four` write the weights of the router into the operands of the matrix units once for two or four sets of 16 rows. They are off until a whole prompt is timed with them.
+`router_two`, on by default, writes the weights of the router into the operands of the matrix units once for two sets of 16 rows. That takes 49 ms off a prompt of 4,000 tokens. `router_staged` puts them into threadgroup memory for 48 rows. It is off: it wins 5 to 10 ms for prompts of 65 to 257 tokens and loses from 1,025 on, so it needs a choice by the rows of a chunk.
 
 ## Attention
 
@@ -114,14 +114,11 @@ An arm with the name of a form, such as `held-2-1-subnormal`, gives it to all ma
 
 ### The mixes
 
-The usual mix adds the output of the block before to the streams, norms them, multiplies, and gates the sum of the streams, each in a dispatch of its own. The forms of [`mixes.metal`](compute/src/prompt/mixes.metal) join those steps, and [QWEN4-78](../../../.agents/investigations/qwen4-78.md) has their evidence:
+A mix adds the output of the block before to the streams, norms them, multiplies twice, and gates the mean of the streams. Its two forms are the default, and [QWEN4-78](../../../.agents/investigations/qwen4-78.md) has their evidence and the forms that lost:
 
 | Form | What it does | Bits |
 | --- | --- | --- |
-| `mixes` | One decode serves up to 64 rows. The product down gives the low rows and the weights of the streams, and the product up sums the gated streams itself | Within the limit of the pass |
+| `mixes` | Three dispatches and not five. Both products take [`staged.metal`](compute/src/prompt/staged.metal), and the small step after each runs in its kernel: the first gives the low rows and the weights of the streams, and the second the mean of the gated streams | Within the limit of the pass |
 | `mixonce` | A block stores its streams once, at the second mix, and the norms add the outputs that wait. Needs `mixes` | Those of `mixes` |
-| `mixslices` | A chunk goes through a mix in slices, with the norm of one beside the products of the slices before. Needs `mixes` | Those of `mixes` |
-| `mixnormed` | The second mix gates the normed rows in BF16, as the first does, and not the streams in f32. Needs `mixes` | Rounds once more |
-| `mixalone` | A SIMD group norms a whole stream of a row, without a barrier | The same, because it adds in the same order |
 
-`mixes` and `mixonce` are the default. `Options::mixes` holds the sizes of the two products and of a slice. With `Mixes::staged` the product down takes [`staged.metal`](compute/src/prompt/staged.metal), whose weights wait in threadgroup memory, with the small step of the mix after it. That is off, because whole prompts did not gain with it. Its outputs are gathered now, as those of the dense products are, and that form is not timed in whole prompts yet. The arms whose names begin with `mixes-` change one more form or size each.
+`Options::mixes` holds the size of the two products.
