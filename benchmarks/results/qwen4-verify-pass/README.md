@@ -1,5 +1,7 @@
 # Passes of 1 to 16 rows of Qwen4-35B-A3B in LWIE
 
+> **Speeds on this page are provisional.** [Why](../README.md#speed-is-being-measured-again)
+
 Measured on 24 December 2026 for [issue #88](https://github.com/ddonofrio/lwie/issues/88), on the Mac mini with M5 Pro and 24 GiB. [The verify pass](../../../modules/apple-m5-pro/qwen4/verify-pass.md) reads a tree of guesses at once. [QWEN4-40](../../../.agents/investigations/qwen4-40.md) holds the investigation. The numbers come from commit `b8d6bac`, except where a section names another.
 
 ## Predictions

@@ -1,5 +1,7 @@
 # Investigation journal
 
+> **Speeds in these entries are provisional.** [Why](../../benchmarks/results/README.md#speed-is-being-measured-again) The decisions stand as recorded until the new figures arrive.
+
 Read this index before starting an investigation. It lists every question the project has studied, why, and how it ended. Rejected and inconclusive work stays here so that the next contributor builds on it.
 
 An investigation is any work whose purpose is to answer a question before a decision: a performance hypothesis, a comparison with another engine, a feasibility study or a diagnostic. The [research method](../../modules/research.md) explains how to design and measure one. This journal is where its record lives. The [development log](../notes/README.md) records each change that landed.
@@ -152,4 +154,5 @@ Entries dated before 23 December 2026 were backfilled from the repository at `ea
 | [QWEN4-74](qwen4-74.md) | How far are the dense products of a prompt from the matrix units' peak? | Open | Qwen4-35B-A3B UD-IQ4_XS on Apple M5 Pro, chunks of 2,048 rows |
 | [QWEN4-80](qwen4-80.md) | Do rows of 8 bits make the routed experts of a prompt faster than BF16 allows? | Rejected | Qwen4-35B-A3B UD-IQ4_XS on Apple M5 Pro, chunks of 2,048 rows |
 | [QWEN4-81](qwen4-81.md) | Which form of the routed experts suits a prompt chunk of 32 to 512 rows? | Rejected | Qwen4-35B-A3B UD-IQ4_XS on Apple M5 Pro, chunks of 32 to 2,048 rows |
+| [QWEN4-82](qwen4-82.md) | What makes a prompt chunk of 17 to 512 rows slow outside its routed experts? | Confirmed | Qwen4-35B-A3B UD-IQ4_XS on Apple M5 Pro, chunks of 16 to 2,048 rows |
 | [QWEN4-68](qwen4-68.md) | Can the weights of the next product be read while the small kernels before it run? | Rejected | Qwen4-35B-A3B UD-IQ4_XS, passes of 1, 2, 4 and 8 rows |
