@@ -15,9 +15,9 @@ const RECURRENT_BYTES: u64 = 3_940_352;
 const ROW_BYTES: u64 = 6_881_056;
 
 /// Bytes of the buffers of an engine and of one session, beside the dense weights,
-/// the expert store, the output head, and the extents of keys and values.
+/// the expert store, the output head, and the keys and values.
 pub const fn state_bytes(recurrent_blocks: u64) -> u64 {
-    recurrent_blocks * RECURRENT_BYTES + ROW_BYTES + crate::attention::PAGED_BYTES
+    recurrent_blocks * RECURRENT_BYTES + ROW_BYTES
 }
 
 /// What a group of dispatches computes, to time a step by its parts.

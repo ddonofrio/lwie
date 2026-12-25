@@ -97,16 +97,10 @@ kernel void lwie_attention_chosen(device const Extent *kept [[buffer(0)]],
         }
         threadgroup_barrier(mem_flags::mem_threadgroup);
 
-        // The values of a block are four bytes for each dimension, one dimension after
-        // the other, so a SIMD group reads 128 bytes that lie together. Those of tokens
+        // The values of a block are four bytes for each dimension. Those of tokens
         // after the committed ones do not lie together.
         for (uint i = thread_index; i < HEAD * STEP; i += THREADS) {
-#if LINED
-            const uint own_block = i / HEAD, dimension = i % HEAD;
-#else
-            const uint own_block = i % STEP, dimension = i / STEP;
-#endif
-            const uint four = first + own_block * POOL;
+            const uint four = first + i % STEP * POOL, dimension = i / STEP;
             uint piece = 0;
             if (four < limit) {
                 const uint token = uint(list[four / POOL]) * POOL;
@@ -119,7 +113,7 @@ kernel void lwie_attention_chosen(device const Extent *kept [[buffer(0)]],
                     }
                 }
             }
-            ((threadgroup uint *)held)[dimension * STEP + own_block] = piece;
+            ((threadgroup uint *)held)[i] = piece;
         }
 
         // Each SIMD group weighs the tokens of one query, two for each lane.

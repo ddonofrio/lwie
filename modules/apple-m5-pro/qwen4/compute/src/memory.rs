@@ -72,7 +72,7 @@ impl Parts {
             state: state_bytes((LAYERS - LAYERS / ATTENTION_INTERVAL) as u64),
             ngram_cache: 32 << 20,
             head: 16_389_120,
-            choice: 3_350_528,
+            choice: 8_455_168,
             process: 100_000_000,
         }
     }

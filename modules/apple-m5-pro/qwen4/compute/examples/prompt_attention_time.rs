@@ -99,6 +99,7 @@ mod timing {
     struct Read<'a> {
         cache: &'a Cache,
         extents: &'a [View],
+        addresses: &'a View,
         attention: &'a Attention,
         choice: &'a Choice,
     }
@@ -136,11 +137,11 @@ mod timing {
         fn run(&self, read: &Read<'_>, position: usize, part: Part) -> io::Result<f64> {
             let [queries, keys, values, index_keys, index_queries, rotated, rounded, scores, entry_weights, attended] = &self.views;
             let memory = Memory { queries, keys, values, index_keys, index_queries, rotated, rounded, scores, entry_weights, attended };
-            let Read { cache, extents, attention, choice } = *read;
+            let Read { cache, extents, addresses, attention, choice } = *read;
             let mut command = self.device.command()?;
             for block in 0..BLOCKS {
                 let chunk = Chunk {
-                    cache, choice, extents, rotations: &self.rotations, memory, block, position, rows: ROWS,
+                    cache, choice, extents, addresses, rotations: &self.rotations, memory, block, position, rows: ROWS,
                     norms: &self.norms, index_query_norm: &self.norms[0],
                 };
                 match part {
@@ -199,9 +200,11 @@ mod timing {
         for history in histories {
             let mut cache = Cache::new(&bench.device)?;
             let extents = cache.reserve(&bench.device, history as u64)?;
+            let addresses = extents.iter().map(View::address).collect::<io::Result<Vec<_>>>()?;
+            let addresses = bench.device.buffer_of(&addresses)?.whole();
             let seen = Seen::Prompt { first: history as u32 - 1, rows: 1, rotations: &bench.rotations };
             arms.iter_mut().try_for_each(|(_, choice)| choice.prepare(&bench.device, seen))?;
-            let read = |arm: usize| Read { cache: &cache, extents: &extents, attention: &arms[arm].0, choice: &arms[arm].1 };
+            let read = |arm: usize| Read { cache: &cache, extents: &extents, addresses: &addresses, attention: &arms[arm].0, choice: &arms[arm].1 };
             // The chunks have the same products. The rotations still give each block of
             // tokens a key of its own.
             for first in (0..history - ROWS).step_by(ROWS).chain([history - ROWS]) {

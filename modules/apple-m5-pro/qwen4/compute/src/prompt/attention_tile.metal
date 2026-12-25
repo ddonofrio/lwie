@@ -16,9 +16,8 @@
 //   CHOSEN     0: the entries are the tokens of the history. 1: they are those of a list
 //              of blocks, the row's own with a TOGETHER of 1, or else the one of
 //              `lwie_prompt_join`
-//   LOADS      0: the matrix units read keys and values from where they lie, which
-//              needs the pages of the first values. 1: the lanes load them into the
-//              operands of the matrix units, as every list needs
+//   LOADS      0: the matrix units read keys and values from where they lie. 1: the lanes
+//              load them into the operands of the matrix units, as every list needs
 //   TOGETHER   rows of a tile, 1, 2 or 4
 //   SPLIT      1, with four rows over a joined list: each pair of rows has products of its
 //              own, which leave out the pages of blocks that only the other pair chose.
@@ -149,7 +148,12 @@ struct TileEntries {
     device const uchar *key(uint token) const thread {
         return of(token) + KEYS + (ulong(side) * EXTENT + token % EXTENT) * HEAD;
     }
-    device const uchar *values(uint token) const thread { return of(token) + VALUES + ulong(side) * EXTENT * HEAD; }
+    // The codes of a block's four tokens for one dimension of the values, or those of the
+    // whole page for the dimensions from there on. They lie together in the store.
+    device const uchar *values(uint token, uint dimension) const thread {
+        const uint slot = token % EXTENT;
+        return of(token) + VALUES + ulong(side) * EXTENT * HEAD + (slot / RUN * HEAD + dimension) * RUN + slot % RUN;
+    }
 };
 
 kernel void lwie_prompt_tile(device const Extent *extents_in [[buffer(0)]],
@@ -376,12 +380,11 @@ kernel void lwie_prompt_tile(device const Extent *extents_in [[buffer(0)]],
 #if LOADS
 #pragma unroll
             for (uint h = 0; h < 2; ++h) {
-                const uint token = at_entries.four((turn + p) * PAGE + 16 * h + place.x).token, slot = token % EXTENT;
-                device const uchar *own = at_entries.values(token) + ulong(slot / POOL * HEAD) * POOL;
+                const uint token = at_entries.four((turn + p) * PAGE + 16 * h + place.x).token;
+                device const uchar *own = at_entries.values(token, simd * LANES + place.y);
 #pragma unroll
                 for (uint j = 0; j < 4; ++j) {
-                    const uint dimension = simd * LANES + place.y + 8 * j;
-                    const char4 codes = as_type<char4>(*(device const uint *)(own + dimension * POOL));
+                    const char4 codes = as_type<char4>(*(device const uint *)(own + 8 * j * RUN));
 #pragma unroll
                     for (uint i = 0; i < 4; ++i) values[ushort(16 * h + 4 * j + i)] = codes[i];
                 }
@@ -392,8 +395,7 @@ kernel void lwie_prompt_tile(device const Extent *extents_in [[buffer(0)]],
                 if constexpr (decltype(needs)::two) add.run(left_two, values, total_two);
             });
 #else
-            device const uchar *own = extents_in[PAGED_PLACE].bytes + ulong(pass.block * KV_HEADS + side) * PAGED * HEAD
-                + ((turn + p) * HEAD + simd * LANES) * PAGE;
+            device const uchar *own = at_entries.values((turn + p) * PAGE, simd * LANES);
             TileValues right((device int8_t *)const_cast<device uchar *>(own), extents<int, PAGE, LANES>(), array<int, 2>{1, int(PAGE)});
             add.run(left, right, total_one);
 #endif

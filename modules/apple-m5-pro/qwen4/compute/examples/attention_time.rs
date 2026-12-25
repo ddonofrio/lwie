@@ -33,7 +33,7 @@ mod timing {
 
     /// A name, the macros of the kernels and their form.
     type Arm = (&'static str, &'static [(&'static str, i64)], Form);
-    const ARMS: [Arm; 19] = [
+    const ARMS: [Arm; 15] = [
         ("registers 1", &[], Form::Registers { heads: 1 }),
         ("registers 1 again", &[], Form::Registers { heads: 1 }),
         ("registers 2", &[], Form::Registers { heads: 2 }),
@@ -41,10 +41,6 @@ mod timing {
         ("units 2", &[], Form::Units { parts: 2 }),
         ("units 4", &[], Form::Units { parts: 4 }),
         ("units 8", &[], Form::Units { parts: 8 }),
-        ("registers 1 by tokens", &[("LINED", 0)], Form::Registers { heads: 1 }),
-        ("registers 2 by tokens", &[("LINED", 0)], Form::Registers { heads: 2 }),
-        ("units 4 by tokens", &[("LINED", 0)], Form::Units { parts: 4 }),
-        ("units 8 by tokens", &[("LINED", 0)], Form::Units { parts: 8 }),
         ("runs of 64 blocks", &[("RUN_BLOCKS", 64)], Form::Registers { heads: 1 }),
         ("runs of 128 blocks", &[("RUN_BLOCKS", 128)], Form::Registers { heads: 1 }),
         ("runs of 256 blocks", &[("RUN_BLOCKS", 256)], Form::Registers { heads: 1 }),
@@ -100,7 +96,6 @@ mod timing {
             (Part::Select | Part::PromptSelect | Part::Keep | Part::Empty, _) => false,
             (Part::Both, _) if has("NEAR") => !has("NEAR_ROWS") && chooses(rows),
             _ if SCORING.into_iter().any(has) => false,
-            _ if has("LINED") && (part == Part::Store || !chooses(rows)) => false,
             // The order of the queries.
             (Part::Store, _) => *form == Form::Units { parts: 1 },
             (_, Form::Units { parts }) => parts * rows.count() <= PARTED,
