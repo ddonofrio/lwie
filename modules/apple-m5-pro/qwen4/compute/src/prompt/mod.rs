@@ -48,7 +48,7 @@ pub struct Options {
     /// The most chunks of a group.
     pub group: usize,
     /// How the products with the dense matrices divide their work.
-    pub products: product::Form,
+    pub products: product::Selection,
     /// How the products of the routed experts run.
     pub experts: ExpertForm,
     /// Rooms of 32 experts on their way from the SSD.
@@ -79,7 +79,7 @@ pub struct Options {
 
 impl Default for Options {
     fn default() -> Self {
-        Self { width: 2048, group: 4, products: product::Form::BEST, experts: ExpertForm::COPIED, rooms: 3, ahead_from: 512, borrow: true, window: 2048, prime: 0, hand_over: true, apart: false, forms: Forms::BEST, checks: false, mixes: Mixes::DEFAULT }
+        Self { width: 2048, group: 4, products: product::Selection::ByMatrix, experts: ExpertForm::COPIED, rooms: 3, ahead_from: 512, borrow: true, window: 2048, prime: 0, hand_over: true, apart: false, forms: Forms::BEST, checks: false, mixes: Mixes::DEFAULT }
     }
 }
 
@@ -148,8 +148,9 @@ impl Mixes {
     pub const DEFAULT: Self =
         Self { down: Tile { sets: 4, simds: 1 }, staged: None, up: Tile { sets: 2, simds: 1 }, hold: true, slice: 1024 };
 
-    /// The form of `staged` that won. Whole prompts do not gain with it.
-    pub const STAGED: product::Staged = product::Staged { step: 64, decode: crate::dense_product::Decode::Subnormal, ..product::Staged::new(48) };
+    /// The form of `staged` that won, over the first product alone.
+    pub const STAGED: product::Staged =
+        product::Staged { simds: 1, batch: 32, gather: true, decode: crate::dense_product::Decode::Subnormal, ..product::Staged::new(48) };
 
     fn tiles(&self) -> [Tile; 2] {
         [self.down, self.up]

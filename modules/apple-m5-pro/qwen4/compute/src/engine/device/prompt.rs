@@ -788,7 +788,7 @@ impl Engine {
         if let Some(problem) = options.problem() {
             return Err(invalid(problem.into()));
         }
-        let same = |reader: &Reader| reader.width == options.width && (reader.forms, reader.mixes) == (options.forms, options.mixes) && reader.kernels.products.form() == options.products
+        let same = |reader: &Reader| reader.width == options.width && (reader.forms, reader.mixes) == (options.forms, options.mixes) && reader.kernels.products.forms() == options.products
             && reader.kernels.experts.form() == options.expert_form();
         if !self.reader.as_ref().is_some_and(same) {
             self.reader = Some(Reader::new(self, options)?);
@@ -1879,7 +1879,7 @@ mod tests {
                 MixProducts::library(&device, format, Tile { sets, simds: 2 }, hold, exact).unwrap();
             }
         }
-        for staged in [Staged::new(48), Staged { batch: 32, ..Staged::new(32) }] {
+        for staged in [Staged::new(48), Mixes::STAGED, Staged { batch: 32, ..Staged::new(32) }] {
             MixProducts::staged(&device, Format::Q8_0, staged).unwrap();
         }
         for layout in [4, 0] {

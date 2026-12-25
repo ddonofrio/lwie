@@ -24,7 +24,7 @@ const LIMIT: f64 = 2e-2;
 const MARGIN: f32 = 0.02;
 /// Chunks of 64 rows in groups of two, so a prompt has three and two groups.
 const OPTIONS: Options =
-    Options { width: 64, group: 2, products: product::Form::BEST, rooms: 2, ahead_from: 100, borrow: false, window: 100, prime: 0, hand_over: true, experts: ExpertForm::COPIED, apart: false,
+    Options { width: 64, group: 2, products: product::Selection::ByMatrix, rooms: 2, ahead_from: 100, borrow: false, window: 100, prime: 0, hand_over: true, experts: ExpertForm::COPIED, apart: false,
         forms: Forms::BEST, checks: false, mixes: Mixes::DEFAULT };
 
 fn text() -> Vec<u32> {
@@ -162,12 +162,12 @@ fn a_prompt_leaves_what_plain_steps_leave() {
     let mut own = engine(&device, &small, Settings::default());
     for (name, first, options) in [
         ("after three steps", 3, OPTIONS),
-        ("after one step", 1, Options { products: product::Form::Sets(1), group: 1, prime: 4, experts: ExpertForm::PAIR, ..OPTIONS }),
+        ("after one step", 1, Options { products: product::Selection::One(product::Form::Sets(1)), group: 1, prime: 4, experts: ExpertForm::PAIR, ..OPTIONS }),
         ("experts of a whole group", 2, Options { forms: Forms::GROUPED, experts: ROUNDED, ..OPTIONS }),
         ("whole group, read by routes", 2, Options { forms: Forms::GROUPED, ahead_from: 1000, experts: ExpertForm::PAIR, ..OPTIONS }),
-        ("one chunk, read by routes", 0, Options { width: 192, ahead_from: 1000, products: product::Form::Sets(2), apart: true, experts: ROUNDED, ..OPTIONS }),
-        ("products of held weights", 3, Options { products: product::Form::Held(product::Held { inputs: 64, once: true, ..product::Held::new(3) }), ..OPTIONS }),
-        ("staged products of small batches", 0, Options { products: product::Form::Staged(product::Staged { batch: 32, gather: true, ..product::Staged::new(48) }), ..OPTIONS }),
+        ("one chunk, read by routes", 0, Options { width: 192, ahead_from: 1000, products: product::Selection::One(product::Form::Sets(2)), apart: true, experts: ROUNDED, ..OPTIONS }),
+        ("products of held weights", 3, Options { products: product::Selection::One(product::Form::Held(product::Held { inputs: 64, once: true, ..product::Held::new(3) })), ..OPTIONS }),
+        ("staged products of small batches", 0, Options { products: product::Selection::One(product::Form::Staged(product::Staged { batch: 32, gather: true, ..product::Staged::new(48) })), ..OPTIONS }),
         ("joined mixes", 3, Options { width: 192, forms: Forms::MIXES, ..OPTIONS }),
         ("joined mixes, no operand kept, uneven tiles", 0, Options {
             width: 192, forms: Forms::MIXES | Forms::MIX_NORMED | Forms::MIX_ALONE,
