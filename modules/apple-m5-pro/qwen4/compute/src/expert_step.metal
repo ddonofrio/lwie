@@ -665,10 +665,11 @@ inline void stored_gate_up(FromStaging gate, FromStaging up, GateRows source, Hi
     }
 #endif
     const uint first = simd_group * (32 / PIECES);
-    if (source.rows == 1) gate_up_rows<F, 1>(gate, up, source, hidden, first, pairs, lane);
-    else if (source.rows == 2) gate_up_rows<F, 2>(gate, up, source, hidden, first, pairs, lane);
+    const uint rows = form_rows(source.rows);
+    if (rows == 1) gate_up_rows<F, 1>(gate, up, source, hidden, first, pairs, lane);
+    else if (rows == 2) gate_up_rows<F, 2>(gate, up, source, hidden, first, pairs, lane);
 #if MATRIX_FROM > 3
-    else if (source.rows <= 4) gate_up_rows<F, 4>(gate, up, source, hidden, first, pairs, lane);
+    else if (rows <= 4) gate_up_rows<F, 4>(gate, up, source, hidden, first, pairs, lane);
     else gate_up_rows<F, 8>(gate, up, source, hidden, first, pairs, lane);
 #endif
 }
@@ -682,10 +683,11 @@ inline void stored_down(FromStaging down, HiddenRows source, OutputRows output, 
         return;
     }
 #endif
-    if (source.rows == 1) down_rows<F, 1>(down, source, output, first, nullptr, lane);
-    else if (source.rows == 2) down_rows<F, 2>(down, source, output, first, nullptr, lane);
+    const uint rows = form_rows(source.rows);
+    if (rows == 1) down_rows<F, 1>(down, source, output, first, nullptr, lane);
+    else if (rows == 2) down_rows<F, 2>(down, source, output, first, nullptr, lane);
 #if MATRIX_FROM > 3
-    else if (source.rows <= 4) down_rows<F, 4>(down, source, output, first, nullptr, lane);
+    else if (rows <= 4) down_rows<F, 4>(down, source, output, first, nullptr, lane);
     else down_rows<F, 8>(down, source, output, first, nullptr, lane);
 #endif
 }

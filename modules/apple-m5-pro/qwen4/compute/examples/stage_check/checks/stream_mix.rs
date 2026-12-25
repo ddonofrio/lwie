@@ -206,11 +206,11 @@ impl Mixes {
             if self.kind == Kind::Unnormed {
                 self.kernels.kernel(Half::Down, weights.down_shape, rows).encode_down(&mut command, &weights, &stored, &self.scratch, rows);
                 command.barrier();
-                self.kernels.kernel(Half::Up, weights.up_shape, rows).encode_up(&mut command, &weights, &stored, &self.scratch, &output, rows);
+                self.kernels.kernel(Half::Up, weights.up_shape, rows).encode_up(&mut command, &weights, &stored, &self.scratch, Rows { view: &output, stride: width }, rows);
             } else {
                 self.kernels.encode_down(&mut command, &weights, &stored, None, &self.scratch, rows);
                 command.barrier();
-                self.kernels.encode_up(&mut command, &weights, &stored, &self.scratch, &output, rows);
+                self.kernels.encode_up(&mut command, &weights, &stored, &self.scratch, Rows { view: &output, stride: width }, rows);
             }
             // The output of a block that its product leaves to the next mix.
             let branch = self.kernels.adds(rows).then(|| device.buffer(rows * width * size_of::<f32>())).transpose()?.map(|buffer| buffer.whole());

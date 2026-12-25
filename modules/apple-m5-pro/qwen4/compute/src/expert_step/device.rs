@@ -68,6 +68,9 @@ pub struct Options {
     /// Whether the choice of the experts and the sum run inside the dispatches
     /// before them.
     pub joined: bool,
+    /// Leaves out the matrix units and takes the same kernels for passes of every
+    /// size, which then have the same bits.
+    pub registers: bool,
     /// Blocks that keep their routes apart. More than one serves measurements only.
     pub scratches: usize,
     /// A block whose kernels never look for a missing expert, so that the pass is
@@ -126,12 +129,18 @@ impl Options {
     fn rounds_alike(&self) -> bool {
         self.chaining == Chaining::Resident && self.conversion == Conversion::First
     }
+
+    /// The rows that the kernels for passes of `class` rows are compiled for. With
+    /// `registers` all have one form, so that a row has the same bits in every pass.
+    fn compiled(&self, class: usize) -> usize {
+        if self.registers { MOST_ROWS } else { class }
+    }
 }
 
 impl Default for Options {
     fn default() -> Self {
         Self {
-            mechanism: None, joined: true, scratches: 1, loses_at: None, guesses: Guesses::Off, conversion: Conversion::First,
+            mechanism: None, joined: true, registers: false, scratches: 1, loses_at: None, guesses: Guesses::Off, conversion: Conversion::First,
             chaining: Chaining::Resident, sharing: Sharing::default(), one_buffer: None,
         }
     }
@@ -340,6 +349,8 @@ pub struct ExpertStep {
     reason: Option<String>,
     chaining: Chaining,
     sharing: Sharing,
+    /// The threadgroups for a slice of the router, for each of `CLASSES`.
+    route_groups: [usize; CLASSES.len()],
     one_buffer: Option<View>,
 }
 
@@ -348,7 +359,7 @@ pub struct ExpertStep {
 fn compile(device: &Device, system: bool, options: &Options, rows: usize, chained: bool) -> io::Result<Library> {
     // Other chips lack the matrix units, and registers then do every product.
     let known = device.name() == HARDWARE;
-    let units = known;
+    let units = known && !options.registers;
     // The arithmetic of the chained kernels, whichever way a block takes.
     let alike = chained || options.rounds_alike();
     let macros = [
@@ -375,6 +386,7 @@ fn compile(device: &Device, system: bool, options: &Options, rows: usize, chaine
         ("ROW_ONCE", alike.into()),
         ("COHERENT_BF16", known.into()),
         ("MATRIX_FROM", if units { 3 } else { 9 }),
+        ("ONE_FORM", options.registers.into()),
         ("NIBBLE_FROM", if alike { 0 } else if !units { 9 } else if rows == 1 { 2 } else { 1 }),
     ];
     let source = format!("{SLOTS_SOURCE}{PASS_SOURCE}{SOURCE}");
@@ -392,8 +404,8 @@ impl Kernels {
     fn new(device: &Device, system: bool, options: &Options) -> io::Result<(Self, Library)> {
         let (libraries, chained) = std::thread::scope(|scope| {
             let chained = (options.chaining != Chaining::Never)
-                .then(|| [2, MOST_ROWS].map(|rows| scope.spawn(move || compile(device, system, options, rows, true))));
-            let libraries = CLASSES.map(|rows| scope.spawn(move || compile(device, system, options, rows, false)))
+                .then(|| [2, MOST_ROWS].map(|rows| scope.spawn(move || compile(device, system, options, options.compiled(rows), true))));
+            let libraries = CLASSES.map(|rows| scope.spawn(move || compile(device, system, options, options.compiled(rows), false)))
                 .into_iter().map(|one| one.join().expect("compilation does not panic")).collect::<io::Result<Vec<_>>>();
             io::Result::Ok((libraries?, chained.map(|both| both.map(|one| one.join().expect("compilation does not panic")))))
         })?;
@@ -473,6 +485,7 @@ impl ExpertStep {
             kernels, mechanism, reason,
             chaining: options.chaining,
             sharing: options.sharing,
+            route_groups: CLASSES.map(|class| options.sharing.route_groups(options.compiled(class))),
             one_buffer: options.one_buffer.clone(),
             scratches: (0..options.scratches.max(1)).map(|_| Scratch::new(device)).collect::<io::Result<_>>()?,
             pairs: device.buffer_of(&pairs())?,
@@ -534,7 +547,7 @@ impl ExpertStep {
         let class = CLASSES.iter().position(|&class| class == row_class(at.rows)).expect("every class has a kernel");
         let table = store.table().part(at.block * EXPERTS * 4, EXPERTS * 4).expect("the table has every block");
         let constants = at.constants(Tiles::All);
-        let groups = self.sharing.slices(at.rows) * self.sharing.route_groups(CLASSES[class]);
+        let groups = self.sharing.slices(at.rows) * self.route_groups[class];
         let (rounded, scores, step) = (scratch.rounded.whole(), scratch.scores.whole(), scratch.step.whole());
         let (record, guessed) = (self.record(at.block), self.guessed(at.block));
         let mut views = vec![
@@ -885,6 +898,18 @@ impl ExpertStep {
         let step = self.scratch(block).step.whole();
         // SAFETY: the caller's promise.
         unsafe { (step.read(Step::CHOSEN / 4, rows * USED), step.read(Step::WEIGHTS / 4, rows * PLACES)) }
+    }
+
+    /// The router's scores of every expert for each row of such a block, which the
+    /// choice of `routes` comes from.
+    ///
+    /// # Safety
+    /// As for `routes`.
+    pub unsafe fn scores(&self, block: usize, rows: usize) -> Vec<f32> {
+        // The score of the shared expert's gate follows those of a row.
+        // SAFETY: the caller's promise.
+        let all: Vec<f32> = unsafe { self.scratch(block).scores.whole().read(0, rows * (EXPERTS + 1)) };
+        all.chunks(EXPERTS + 1).flat_map(|row| &row[..EXPERTS]).copied().collect()
     }
 
     /// What the last route of a block guessed for each row. `next` says whether

@@ -1,5 +1,5 @@
 use lwie_qwen4_metal::dense::{Layout, Weights};
-use lwie_qwen4_metal::dense_product::prepare;
+use lwie_qwen4_metal::dense_product::{prepare, Rows};
 use lwie_qwen4_metal::expert_step::{Chaining, Conversion, ExpertStep, Finished, Matrices, Mechanism, Operands, Options, Output, Pass, Sharing};
 use lwie_qwen4_metal::expert_store::{ExpertFiles, Reading, Recent, Slots};
 use lwie_qwen4_metal::files::ModelFiles;
@@ -177,7 +177,7 @@ impl<'a> Bench<'a> {
                     let (command, mix) = (chain.command(), &self.mixes[block]);
                     kernels.encode_down(command, mix, &self.streams, plain.then_some(&self.row), &self.scratch, pass.rows);
                     command.barrier();
-                    kernels.encode_up(command, mix, &self.streams, &self.scratch, &self.mixed, pass.rows);
+                    kernels.encode_up(command, mix, &self.streams, &self.scratch, Rows { view: &self.mixed, stride: ROW }, pass.rows);
                     chain.command().barrier();
                 }
             }

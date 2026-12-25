@@ -36,6 +36,10 @@ The command prints JSON with the plain figures and the marks. It returns 0 when 
 
 Read the text as the reference does: prefill the prompt and decode the reply.
 
+`--base DUMP` puts the rows of another dump in the place of the reference's, at the same positions. It shows how far two ways to run one engine are from each other, such as passes of 1 and of 8 tokens.
+
+`python benchmarks/fidelity.py choices REFERENCE choices.txt` writes the 20 likeliest tokens after every prefix. A replay of recorded passes takes the tokens of its refused rows from them.
+
 ## Capture the reference
 
 This needs the Mac that holds the model. Use the Python environment of the Splash checkout, which has NumPy and the tokenizer library. Capture with no model loaded elsewhere.

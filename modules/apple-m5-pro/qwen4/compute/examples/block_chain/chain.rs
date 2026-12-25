@@ -292,7 +292,7 @@ impl<'a> Pass<'a> {
             self.dispatches += 1;
             self.end(true);
             self.link();
-            mixes.encode_up(self.command, mix, streams, scratch, mixed, rows);
+            mixes.encode_up(self.command, mix, streams, scratch, Rows { view: mixed, stride: mix.up_shape.outputs / STREAMS as usize }, rows);
             self.dispatches += 1;
             self.end(true);
             return;
@@ -305,7 +305,7 @@ impl<'a> Pass<'a> {
             self.dispatches += 2;
             self.links += 1;
             self.link();
-            mixes.encode_up(self.command, mix, streams, scratch, mixed, rows);
+            mixes.encode_up(self.command, mix, streams, scratch, Rows { view: mixed, stride: mix.up_shape.outputs / STREAMS as usize }, rows);
             self.dispatches += 1;
             return;
         }
