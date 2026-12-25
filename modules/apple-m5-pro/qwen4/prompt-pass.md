@@ -85,3 +85,17 @@ The recurrent state has three forms beside the usual one, and [QWEN4-76](../../.
 ```sh
 cargo run --release --example plain_step -- MODEL compare TEXT --tokens 4000 --arms best,+state_sums,+state_pairs,+state_blocks,steps
 ```
+
+### The mixes
+
+The usual mix adds the output of the block before to the streams, norms them, multiplies, and gates the sum of the streams, each in a dispatch of its own. The forms of [`mixes.metal`](compute/src/prompt/mixes.metal) join those steps, and [QWEN4-78](../../../.agents/investigations/qwen4-78.md) has their evidence:
+
+| Form | What it does | Bits |
+| --- | --- | --- |
+| `mixes` | One decode serves up to 64 rows. The product down gives the low rows and the weights of the streams, and the product up sums the gated streams itself | Within the limit of the pass |
+| `mixonce` | A block stores its streams once, at the second mix, and the norms add the outputs that wait. Needs `mixes` | Those of `mixes` |
+| `mixslices` | A chunk goes through a mix in slices, with the norm of one beside the products of the slices before. Needs `mixes` | Those of `mixes` |
+| `mixnormed` | The second mix gates the normed rows in BF16, as the first does, and not the streams in f32. Needs `mixes` | Rounds once more |
+| `mixalone` | A SIMD group norms a whole stream of a row, without a barrier | Within the limit of the pass |
+
+`Options::mixes` holds the tiles of the two products, the rows of a slice, and whether the matrix units keep their sums. The arms whose names begin with `mixes-` have every form but `mixnormed` and change one of those choices each.
