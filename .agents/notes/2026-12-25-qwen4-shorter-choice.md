@@ -9,4 +9,4 @@ Past 2,051 tokens each row chooses 512 blocks of tokens. A prompt already scored
 - **The plan counted the prompt's scores twice.** A prompt takes that room from the expert store. The part for the choice of blocks now holds what a pass needs, and the store has three slots more.
 - **Values stored in fours stay out.** With a second copy of the first values they win 1.4% at 99,000 tokens and lose at 4,000 and 32,000. Kept to the tokens after the first 4,096, they need no copy, but prompts still do not gain.
 
-Open: passes of 6 rows near 48,000 tokens of a real text, where the limit comes from a line between two lengths.
+Open: passes of 6 rows near 48,000 tokens of a real text, where the limit comes from a line between two lengths, and all of these times again with the GPU clock controlled.
