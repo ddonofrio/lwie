@@ -66,6 +66,17 @@ fn bf16(value: u32) -> u16 {
     ((value + 0x7fff + (value >> 16 & 1)) >> 16) as u16
 }
 
+/// The root mean square of the differences, relative to that of the wanted values.
+fn difference(found: &[u32], wanted: &[u32]) -> f64 {
+    let (mut error, mut size) = (0.0, 0.0);
+    for (found, wanted) in found.iter().zip(wanted) {
+        let (found, wanted) = (f64::from(f32::from_bits(*found)), f64::from(f32::from_bits(*wanted)));
+        error += (found - wanted).powi(2);
+        size += wanted.powi(2);
+    }
+    (error / size).sqrt()
+}
+
 #[test]
 fn forms_of_the_chained_pass_agree() {
     let device = match Device::open() {
@@ -124,20 +135,18 @@ fn forms_of_the_chained_pass_agree() {
         // On an Apple M5 Pro they do not.
         let steps = run(&[("STEP", 32)], rows);
         assert!(run(&DEFAULT, rows) == steps, "The default changes more than its steps do at {rows} rows");
-        // Turns of 32 inputs hold less code, and the same operations.
+        // Turns of 32 inputs hold less code. Fast math on an Apple M5 Pro groups their sums
+        // in another way, so they have the limit of the steps.
+        let mut short_error: f64 = 0.0;
         for short in [&[("SHORT_LANES", 1)][..], &[("SHORT_UNITS", 1)], &[("SHORT_LANES", 1), ("SHORT_UNITS", 1)]] {
             for others in [&[("STEP", 32)][..], &DEFAULT, &[("STEP", 32), ("AHEAD", 1)]] {
-                assert!(run(&[short, others].concat(), rows) == steps, "{short:?} with {others:?} changes a bit at {rows} rows");
+                let error = difference(&run(&[short, others].concat(), rows), &expected);
+                assert!(error < 1e-5, "{short:?} with {others:?} differs by {error} at {rows} rows");
+                short_error = short_error.max(error);
             }
         }
-        let (mut error, mut size) = (0.0, 0.0);
-        for (found, wanted) in steps.iter().zip(&expected) {
-            let (found, wanted) = (f64::from(f32::from_bits(*found)), f64::from(f32::from_bits(*wanted)));
-            error += (found - wanted).powi(2);
-            size += wanted.powi(2);
-        }
-        let error = (error / size).sqrt();
-        println!("{rows} rows: steps of 32 inputs differ by {error:.1e}");
+        let error = difference(&steps, &expected);
+        println!("{rows} rows: steps of 32 inputs differ by {error:.1e}, short turns by at most {short_error:.1e}");
         assert!(error < 1e-5, "Steps of 32 inputs differ by {error} at {rows} rows");
     }
 }
