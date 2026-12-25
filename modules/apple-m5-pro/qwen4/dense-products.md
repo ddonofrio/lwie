@@ -140,7 +140,7 @@ GPU milliseconds of the projections, medians of 12 rounds of one run ([QWEN4-51]
 | 8 | chain | 8.83 | **7.76** | 6.91 | 5.85 |
 | 16 | chain | 9.98 | **8.28** | 7.25 | 5.84 |
 
-The engine takes the bold ones. Whole passes over f32 and BF16 rows, trees without a draft, take 14.75 and 14.87 ms at 2 rows, 17.39 and 17.11 at 3, 18.40 and 18.02 at 4, 22.20 and 21.02 at 8, and 28.42 and 26.83 at 16. The fidelity against Splash stays: 95.63% of first choices at 8 rows, and 95.65% before.
+The engine takes the bold ones. Whole passes over f32 and BF16 rows, trees without a draft, take 14.75 and 14.87 ms at 2 rows, 18.34 and 17.27 at 4, 22.26 and 20.56 at 8, and 28.45 and 26.23 at 16. At 3 rows it was 17.39 and 17.11 with the kernels before `slim`. The fidelity against Splash with those was 95.63% of first choices at 8 rows, and 95.65% over f32. With `slim` it has not run yet.
 
 | Rows | Written by | Read by | In BF16 |
 | --- | --- | --- | --- |
@@ -157,7 +157,9 @@ Writing BF16 costs those kernels at most 0.013 ms a pass.
 `Choice::over_bf16` holds the choices over such rows, and `Choice::new` those over f32. They are different kernels, so the outputs do not have the same bits. Both stay within the limits below. Three ways to get the weights of a coded matrix are in use:
 
 - **`Mantissa` and `Subnormal`** put a code into the bits of an FP16 number, so that nothing converts an integer. `Mantissa` serves registers too.
-- **`Late`** multiplies the codes as int8, and applies the scales to sums of 32 inputs. Over f32 rows only the recurrent in-projection gains from it, and over BF16 most families do. The in-projection takes 2.15 ms at 4 rows in a chain of its own, against 2.72 before and 1.79 for the read.
+- **`Late`** multiplies the codes as int8, and applies the scales to sums of 32 inputs. Only the table's entry for the mixes' matrix of 8,192 to 256 still uses it, and the engine multiplies that one with the mixes' own kernels. `slim` is faster in every other family.
+
+**From three rows on every product over BF16 runs a `slim` kernel.** Its groups are small and share the inputs in many parts, as Splash's do, and its code is short. A pass's products without the mixes take 4.83, 4.89 and 5.04 ms at 4, 8 and 16 rows in a chain. Splash's kernels take 5.05, 5.10 and 5.26 in the same rounds, and the read 4.56. The table above is older and holds the matrices of the mixes too, which the engine multiplies with other kernels.
 
 **A change of kernel costs time in a chain:** at four rows the projections take 0.58 ms more in the order of a pass than sorted by shape. Even copies of one kernel lose time once more than two take turns, so the likely cause is that a kernel's code has to be loaded again.
 

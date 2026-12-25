@@ -104,6 +104,17 @@ So only the in-projection and the order concern the products of the engine. Spla
 - **Fidelity** against Splash, over the texts of the protocol: at 4 rows 95.75% of first choices and 96.22% of the odds, at 8 rows 95.63% and 96.00%. With f32 rows it was 95.65% and 96.00% at 8 rows. The marks are 94.51% and 95.07%.
 - The process peaked at 17.97 GB.
 
+**With the short kernels** ([below](#short-code-with-small-groups)), 1171eeb0, four rounds that all agree, the f32 arm of the same run:
+
+| Rows | f32 rows | BF16 rows | Difference |
+| ---: | ---: | ---: | ---: |
+| 2 | 14.810 | 14.924 | +0.11 |
+| 4 | 18.335 | 17.270 | -1.06 |
+| 8 | 22.264 | 20.562 | -1.75 |
+| 16 | 28.448 | 26.229 | -2.25 |
+
+The process peaked at 18.79 GB with 9,349 expert slots. The fidelity with these kernels has not run yet.
+
 ### The kernels that write the rows
 
 Storing BF16 costs nothing that counts. The recurrent step changed by -0.008 to +0.007 ms, the attention by -0.002 to +0.005 over 12 histories, and the second half of the 80 mixes by -0.009 to +0.013.
@@ -260,7 +271,24 @@ One idea is not built: another order of the header of Q5_K in the arranged matri
 - **Loading the next kernel early does not pay.** `warmed` ran the next kernel on a few numbers beside the product before it. Against eight copies alone, at four rows over BF16, it saves up to 0.08 ms for some families and costs up to 0.14 for others.
 - **What the code costs in a pass, by the copies:** eight copies add 0.29 ms to all projections at four rows over BF16. The products stand 1.7 ms above their read there, so most of that has another cause.
 
+### Short code with small groups
+
+`Choice::slim` splits the work as Splash does: few outputs in a group and the inputs in as many parts as it has SIMD groups. A part takes every so many-th 32 inputs, in short code whose addresses are computed once for each step. It decodes as `Subnormal` or `Mantissa`, and the units read the stored rows from memory. `dense_time slim` timed it in a chain, without the matrices of the mixes, in the order of a pass (91f0ef66, 12 rounds, GPU ms):
+
+| Rows | Module before | Splash | Slim | Read |
+| ---: | ---: | ---: | ---: | ---: |
+| 4 | 5.389 | 5.052 | **4.826** | 4.561 |
+| 8 | 5.486 | 5.104 | **4.888** | 4.566 |
+| 16 | 5.790 | 5.259 | **5.039** | 4.554 |
+
+- It beats the module's kernel in all eight families at 4, 8 and 16 rows, in the medians. Splash's stays level or ahead only for Q8_0 2,048 to 8,192, by 0.007 ms at 16 rows.
+- The in-projection takes 1.90, 1.93 and 1.98 ms, against 2.15, 2.21 and 2.38 before, and 1.95, 1.98 and 2.04 with Splash's kernel. That meets the target of the issue, 2.09.
+- The order of a pass costs it 0.07 ms at four rows more than one family after another. The kernels before lost 0.19 and Splash's 0.02.
+- The files of the code are smaller, 38 to 41 KB against 40 to 51. Splash's have 42 to 46.
+- Which part of the change gives how much has not been separated: the short code, the split, or the decoding.
+
 ## Next step
 
-1. `dense_time slim`: a kernel in short code with Splash's split of the work, against the module's and Splash's, without the matrices of the mixes. It has not run yet.
-2. Libraries compiled for size, over a whole pass (issue 160).
+1. The fidelity against Splash with the short kernels.
+2. The same form for the two halves of the mixes (issue 80's thread).
+3. Libraries compiled for size, over a whole pass (issue 160).
