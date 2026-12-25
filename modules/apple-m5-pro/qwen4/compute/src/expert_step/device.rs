@@ -451,13 +451,9 @@ fn compile(device: &Device, system: bool, options: &Options, rows: usize, chaine
         ("NIBBLE_FROM", if alike { 0 } else if !units { 9 } else if rows == 1 { 2 } else { 1 }),
     ];
     let source = format!("{SLOTS_SOURCE}{PASS_SOURCE}{SOURCE}");
-    if known {
-        device.library(&source, &macros)
-    } else {
-        // In fast math an Apple M1 rounds the chained passes and the two apart, so
-        // the bits of a row would tell whether its experts were in the store.
-        device.safe_library(&format!("#pragma METAL fp contract(off)\n{source}"), &macros)
-    }
+    // If the chained passes and the two rounded apart, the bits of a row would tell
+    // whether its experts were in the store.
+    device.library_alike(&source, &macros)
 }
 
 impl Kernels {
