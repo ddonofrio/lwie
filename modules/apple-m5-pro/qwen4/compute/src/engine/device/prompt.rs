@@ -66,6 +66,8 @@ pub struct Prompt {
     /// The time in which this thread had nothing to encode until experts, routes
     /// or n-gram rows came.
     pub waiting: Duration,
+    /// The part of it for n-gram rows.
+    pub rows_waiting: Duration,
     /// The time from the first command to the last, and the part of it in which
     /// the device ran one.
     pub span: Duration,
@@ -667,6 +669,21 @@ impl Work {
     }
 }
 
+/// Neighboring chunks of a group that run through a block together.
+struct Section<'a> {
+    spans: &'a [Span],
+    chunks: &'a [Chunk],
+    host: &'a [HostRows],
+    /// Their rows one after another, with `Forms::GROUPED`.
+    whole: Option<Chunk>,
+}
+
+impl Section<'_> {
+    fn rows(&self) -> usize {
+        self.spans.iter().map(|span| span.rows.len()).sum()
+    }
+}
+
 /// Rows of one chunk of the text.
 struct Span {
     /// In the prompt.
@@ -682,8 +699,8 @@ struct Job(Vec<u32>);
 enum Prepared {
     /// The tokens of the group are in this set.
     Tokens(usize),
-    /// And so is everything else.
-    All,
+    /// And so is everything else of its next chunk.
+    Chunk,
 }
 
 /// What each thread measured.
@@ -716,6 +733,11 @@ impl Engine {
     /// session goes on with a step or with another prompt.
     pub fn prompt(&mut self, session: &mut Session, tokens: &[u32], options: &Options) -> io::Result<Prompt> {
         self.read_prompt(session, tokens, options, None)
+    }
+
+    /// Drops the cached n-gram rows, as a text that was never read finds them. For measurements.
+    pub fn forget_rows(&mut self) {
+        self.rows.forget();
     }
 
     /// Every later prompt keeps what the mixers of its first `rows` tokens read and give,
@@ -761,7 +783,10 @@ impl Engine {
         self.make_room(session, end as u64)?;
         self.settle(session)?;
 
-        let spans: Vec<_> = chunks(tokens.len(), options.width).into_iter()
+        // Only a prompt of two chunks has a half that can go first.
+        let halves = options.lead > 0 && tokens.len() >= options.ahead_from && tokens.len() <= options.width;
+        let width = if halves { tokens.len().div_ceil(2).next_multiple_of(64) } else { options.width };
+        let spans: Vec<_> = chunks(tokens.len(), width).into_iter()
             .map(|rows| Span { position: session.tokens as usize + rows.start, rows }).collect();
         let count = options.group.min(spans.len());
         let rows = spans.iter().map(|span| span.rows.len()).max().unwrap_or(0).next_multiple_of(64);
@@ -857,6 +882,7 @@ impl Engine {
         let tail = made(self.tail_bytes(options, tokens.len()))?;
         let start = session.window;
         let Self { rows: table, kernels: own, reader, store, device, settings, .. } = self;
+        table.set_readers(options.row_readers)?;
         let reader = reader.as_mut().expect("prepare_prompt makes it");
         if end > ATTENDED as usize {
             // Any rows that end where the prompt does take the most room.
@@ -1038,8 +1064,8 @@ fn fill_sets(
         if prepared.send(Prepared::Tokens(set)).is_err() {
             return Ok(());
         }
-        let start = Instant::now();
         for (span, rows) in group.iter().zip(&host[set]) {
+            let start = Instant::now();
             let windows: Vec<_> = tokens[span.rows.clone()].iter().map(|&token| {
                 window = window.then(token);
                 window
@@ -1047,17 +1073,15 @@ fn fill_sets(
             let packed = rows.packed.part(0, windows.len() * TOKEN_BYTES)?;
             // SAFETY: as above.
             measured.count += fetch(&windows, unsafe { packed.bytes_mut() })?;
-        }
-        measured.time += start.elapsed();
-        for (span, rows) in group.iter().zip(&host[set]) {
+            measured.time += start.elapsed();
             // A block of four that ends in the chunk rotates by its first position.
             for position in span.position.saturating_sub(3)..span.position + span.rows.len() {
                 // SAFETY: as above.
                 unsafe { rows.rotations.write(position % ring * ROTATION, &attention::rotation(position as u32)) };
             }
-        }
-        if prepared.send(Prepared::All).is_err() {
-            return Ok(());
+            if prepared.send(Prepared::Chunk).is_err() {
+                return Ok(());
+            }
         }
     }
     Ok(())
@@ -1151,7 +1175,7 @@ impl Pass<'_> {
         let mut commands = Vec::new();
         let encoded = groups.iter().enumerate().try_for_each(|(index, group)| {
             // The device keeps few commands, and those that ended hold memory.
-            self.group(group, index + 1 == groups.len(), &links, &mut see, &mut commands, read)
+            self.group(group, index, index + 1 == groups.len(), &links, &mut see, &mut commands, read)
         });
         drop(links);
         let mut times = self.waited.take();
@@ -1174,7 +1198,7 @@ impl Pass<'_> {
 
     #[allow(clippy::too_many_arguments)] // Both ends of the channels, and what the caller collects.
     fn group(
-        &self, group: &[Span], last: bool, links: &Links, see: &mut Option<(usize, &mut See<'_>)>, commands: &mut Vec<Running>,
+        &self, group: &[Span], index: usize, last: bool, links: &Links, see: &mut Option<(usize, &mut See<'_>)>, commands: &mut Vec<Running>,
         read: &mut Prompt,
     ) -> io::Result<()> {
         let Prepared::Tokens(set) = wait_for(&links.preparations, &mut read.waiting)? else {
@@ -1185,92 +1209,34 @@ impl Pass<'_> {
         // The rows after the last mixer serve only the scores.
         let scored = see.as_ref().is_some_and(|(from, _)| group.last().is_some_and(|span| *from < span.rows.end));
         let routed_blocks = if scored { blocks } else { blocks - 1 };
-        let ahead = group.iter().map(|span| span.rows.len()).sum::<usize>() >= self.options.ahead_from;
-        if ahead {
-            for block in 0..routed_blocks {
-                self.ask(block, None, &links.ask);
+        let all = self.section(group, host, 0..group.len())?;
+        let ahead = all.rows() >= self.options.ahead_from;
+        // The first chunks of a prompt go on alone, while the n-gram rows of the others
+        // arrive. A later group has its rows long before it starts.
+        let lead = if index == 0 && ahead && group.len() > 1 { self.options.lead.min(routed_blocks - 1) } else { 0 };
+        let middle = group.len() / 2;
+        let halves = if lead > 0 { vec![0..middle, middle..group.len()] } else { Vec::new() };
+        let halves = halves.into_iter().map(|half| self.section(group, host, half)).collect::<io::Result<Vec<_>>>()?;
+        // The blocks in the order in which they run, each with the rows that take it.
+        let steps: Vec<_> = std::iter::once((0, &all))
+            .chain(halves.iter().flat_map(|half| (1..=lead).map(move |block| (block, half))))
+            .chain((1 + lead..blocks).map(|block| (block, &all))).collect();
+        // The experts of a run of blocks are asked for at once. With `rows_first` a run
+        // starts where the pass waits for n-gram rows, and not only at the start.
+        let runs = steps.chunk_by(|_, (block, _)| !(index == 0 && self.options.rows_first && *block == NGRAM_BLOCK));
+        for run in runs {
+            let ask = || run.iter().filter(|(block, _)| ahead && *block < routed_blocks).for_each(|(block, _)| self.ask(*block, None, &links.ask));
+            let waits = run[0].0 == NGRAM_BLOCK;
+            if !waits {
+                ask();
             }
-        }
-        for block in 0..blocks {
-            if block == NGRAM_BLOCK {
-                wait_for(&links.preparations, &mut read.waiting)?;
-            }
-            let routes = block < routed_blocks;
-            let mut first = commands.len();
-            for (index, span) in group.iter().enumerate() {
-                let mut command = self.device.command()?;
-                self.mixer(&mut command, block, span, &self.work.chunks[index], &host[index], routes)?;
-                commands.push(command.commit());
-                if self.options.checks && routes {
-                    commands.extend(self.split.take());
-                    finish(commands.drain(..), &mut self.waited.borrow_mut())?;
-                    first = commands.len();
-                    // SAFETY: every command that writes these has ended.
-                    let chosen = unsafe { self.work.chunks[index].chosen.read::<u16>(0, span.rows.len() * USED) };
-                    read.chosen.resize(read.chosen.len().max(block + 1), Vec::new());
-                    read.chosen[block].extend(chosen.into_iter().map(u32::from));
-                    if index > 0 {
-                        continue;
-                    }
-                    let (count, router) = (CHECKED.min(span.rows.len()), &self.own.blocks[block].experts.router);
-                    // SAFETY: every command that writes these has ended.
-                    read.strays += unsafe {
-                        strays(
-                            &router.read(0, router.length() / FLOAT), &self.work.scratch.exact.read(0, count * ROW),
-                            &self.work.chunks[0].chosen.read(0, count * USED),
-                        )
-                    };
-                    read.checked += count;
+            for (step, &(block, section)) in run.iter().enumerate() {
+                let ends = section.spans.last().map(|span| span.rows.end) == group.last().map(|span| span.rows.end);
+                let first = self.mixers(block, section, block < routed_blocks, links, commands, read)?;
+                if waits && step == 0 {
+                    ask();
                 }
-            }
-            if let (true, Some(whole)) = (routes, &self.work.whole) {
-                let mut command = self.device.command()?;
-                let rows = group.iter().map(|span| span.rows.len()).sum();
-                self.kernels.experts.encode_sort(&mut command, &whole.chosen, &whole.firsts, &whole.routes, rows);
-                command.name("sort by expert");
-                commands.push(command.commit());
-            }
-            if !routes {
-                // The last commands that read this set.
-                let _ = links.freed.send(commands.split_off(first));
-                break;
-            }
-            let claims = last && self.options.hand_over && self.tail.is_some() && block + 1 < blocks;
-            if ahead {
-                if claims {
-                    let start = Instant::now();
-                    finish(commands.split_off(first), &mut self.waited.borrow_mut())?;
-                    read.waiting += start.elapsed();
-                    self.claim(block);
-                }
-                self.experts(block, group, None, links, commands, read)?;
-            } else {
-                let start = Instant::now();
-                let routed = commands.split_off(first);
-                // The residents run while the host waits for the routes and reads. The
-                // outputs of every expert then need memory until the last one is there.
-                let together = self.work.whole.is_some() || group.iter().map(|span| span.rows.len()).sum::<usize>() <= self.work.rows;
-                if together {
-                    self.part(block, group, 0..EXPERTS as usize, None, false, commands)?;
-                }
-                // All of them end, also when one fails.
-                finish(routed, &mut self.waited.borrow_mut())?;
-                let mut used = [false; EXPERTS as usize];
-                for (chunk, span) in self.work.chunks.iter().zip(group) {
-                    // SAFETY: the commands that write the routes have ended.
-                    let chosen = unsafe { chunk.chosen.read::<u16>(0, span.rows.len() * USED) };
-                    chosen.into_iter().for_each(|expert| used[usize::from(expert)] = true);
-                }
-                read.waiting += start.elapsed();
-                self.ask(block, Some(&used), &links.ask);
-                if claims {
-                    self.claim(block);
-                }
-                if together {
-                    self.experts_apart(block, group, &used, links, commands, read)?;
-                } else {
-                    self.experts(block, group, Some(&used), links, commands, read)?;
-                }
+                self.routed(block, section, block < routed_blocks, ahead, last && ends, first, links, commands, read)?;
             }
         }
         if let (true, Some((from, see))) = (scored, see) {
@@ -1279,6 +1245,111 @@ impl Pass<'_> {
                 self.scores(span, chunk, *from, *see)?;
             }
             let _ = links.freed.send(commands.split_off(first));
+        }
+        Ok(())
+    }
+
+    /// Some of the chunks of a group.
+    fn section<'b>(&'b self, group: &'b [Span], host: &'b [HostRows], chunks: Range<usize>) -> io::Result<Section<'b>> {
+        let rows = chunks.len() * self.work.rows;
+        let whole = self.work.whole.as_ref().map(|whole| whole.part(chunks.start * self.work.rows, rows)).transpose()?;
+        Ok(Section { spans: &group[chunks.clone()], chunks: &self.work.chunks[chunks.clone()], host: &host[chunks], whole })
+    }
+
+    /// Runs everything of a block before its routed experts, over a section. Gives the
+    /// number of the first command that still runs.
+    fn mixers(
+        &self, block: usize, section: &Section<'_>, routes: bool, links: &Links, commands: &mut Vec<Running>, read: &mut Prompt,
+    ) -> io::Result<usize> {
+        let mut first = commands.len();
+        for (index, span) in section.spans.iter().enumerate() {
+            if block == NGRAM_BLOCK {
+                let start = Instant::now();
+                wait_for(&links.preparations, &mut read.waiting)?;
+                read.rows_waiting += start.elapsed();
+            }
+            let mut command = self.device.command()?;
+            self.mixer(&mut command, block, span, &section.chunks[index], &section.host[index], routes)?;
+            commands.push(command.commit());
+            if self.options.checks && routes {
+                commands.extend(self.split.take());
+                finish(commands.drain(..), &mut self.waited.borrow_mut())?;
+                first = commands.len();
+                // SAFETY: every command that writes these has ended.
+                let chosen = unsafe { section.chunks[index].chosen.read::<u16>(0, span.rows.len() * USED) };
+                read.chosen.resize(read.chosen.len().max(block + 1), Vec::new());
+                read.chosen[block].extend(chosen.into_iter().map(u32::from));
+                if index > 0 {
+                    continue;
+                }
+                let (count, router) = (CHECKED.min(span.rows.len()), &self.own.blocks[block].experts.router);
+                // SAFETY: every command that writes these has ended.
+                read.strays += unsafe {
+                    strays(
+                        &router.read(0, router.length() / FLOAT), &self.work.scratch.exact.read(0, count * ROW),
+                        &section.chunks[0].chosen.read(0, count * USED),
+                    )
+                };
+                read.checked += count;
+            }
+        }
+        if let (true, Some(whole)) = (routes, &section.whole) {
+            let mut command = self.device.command()?;
+            self.kernels.experts.encode_sort(&mut command, &whole.chosen, &whole.firsts, &whole.routes, section.rows());
+            command.name("sort by expert");
+            commands.push(command.commit());
+        }
+        Ok(first)
+    }
+
+    /// Runs the routed experts of a block after `mixers`, whose commands start at `first`.
+    #[allow(clippy::too_many_arguments)] // Those of `group`.
+    fn routed(
+        &self, block: usize, section: &Section<'_>, routes: bool, ahead: bool, last: bool, first: usize, links: &Links,
+        commands: &mut Vec<Running>, read: &mut Prompt,
+    ) -> io::Result<()> {
+        let blocks = self.own.blocks.len();
+        if !routes {
+            // The last commands that read this set.
+            let _ = links.freed.send(commands.split_off(first));
+            return Ok(());
+        }
+        let claims = last && self.options.hand_over && self.tail.is_some() && block + 1 < blocks;
+        if ahead {
+            if claims {
+                let start = Instant::now();
+                finish(commands.split_off(first), &mut self.waited.borrow_mut())?;
+                read.waiting += start.elapsed();
+                self.claim(block);
+            }
+            self.experts(block, section, None, links, commands, read)?;
+        } else {
+            let start = Instant::now();
+            let routed = commands.split_off(first);
+            // The residents run while the host waits for the routes and reads. The
+            // outputs of every expert then need memory until the last one is there.
+            let together = section.whole.is_some() || section.rows() <= self.work.rows;
+            if together {
+                self.part(block, section, 0..EXPERTS as usize, None, false, commands)?;
+            }
+            // All of them end, also when one fails.
+            finish(routed, &mut self.waited.borrow_mut())?;
+            let mut used = [false; EXPERTS as usize];
+            for (chunk, span) in section.chunks.iter().zip(section.spans) {
+                // SAFETY: the commands that write the routes have ended.
+                let chosen = unsafe { chunk.chosen.read::<u16>(0, span.rows.len() * USED) };
+                chosen.into_iter().for_each(|expert| used[usize::from(expert)] = true);
+            }
+            read.waiting += start.elapsed();
+            self.ask(block, Some(&used), &links.ask);
+            if claims {
+                self.claim(block);
+            }
+            if together {
+                self.experts_apart(block, section, &used, links, commands, read)?;
+            } else {
+                self.experts(block, section, Some(&used), links, commands, read)?;
+            }
         }
         Ok(())
     }
@@ -1318,7 +1389,7 @@ impl Pass<'_> {
     /// Runs the experts of a block in the order of their numbers, up to the last one
     /// of each room as it arrives. `used` leaves out absent ones that no row uses.
     fn experts(
-        &self, block: usize, group: &[Span], used: Option<&[bool; EXPERTS as usize]>, links: &Links,
+        &self, block: usize, section: &Section<'_>, used: Option<&[bool; EXPERTS as usize]>, links: &Links,
         commands: &mut Vec<Running>, read: &mut Prompt,
     ) -> io::Result<()> {
         // The experts before this one have run.
@@ -1333,32 +1404,32 @@ impl Pass<'_> {
             };
             if !arrived {
                 if next < first {
-                    self.part(block, group, next..first, None, true, commands)?;
+                    self.part(block, section, next..first, None, true, commands)?;
                     next = first;
                 }
                 wait_for(&links.arrivals, &mut read.waiting)?;
             }
-            self.room(block, group, next..last + 1, keys, true, links, commands, read)?;
+            self.room(block, section, next..last + 1, keys, true, links, commands, read)?;
             next = last + 1;
         }
         if next < EXPERTS as usize {
-            self.part(block, group, next..EXPERTS as usize, None, true, commands)?;
+            self.part(block, section, next..EXPERTS as usize, None, true, commands)?;
         }
         Ok(())
     }
 
     /// Runs the rooms of a block after the experts of the store, and then adds all.
     fn experts_apart(
-        &self, block: usize, group: &[Span], used: &[bool; EXPERTS as usize], links: &Links, commands: &mut Vec<Running>, read: &mut Prompt,
+        &self, block: usize, section: &Section<'_>, used: &[bool; EXPERTS as usize], links: &Links, commands: &mut Vec<Running>, read: &mut Prompt,
     ) -> io::Result<()> {
         for keys in &self.absent(block, Some(used)) {
             wait_for(&links.arrivals, &mut read.waiting)?;
-            self.room(block, group, 0..0, keys, false, links, commands, read)?;
+            self.room(block, section, 0..0, keys, false, links, commands, read)?;
         }
         // The sum asks only whether an expert is in the part.
         let all = Part::new(true, &[Some(0); EXPERTS as usize], &[]);
         let mut command = self.device.command()?;
-        for (chunk, rows, outputs) in self.outputs(group, false)? {
+        for (chunk, rows, outputs) in self.outputs(section, false)? {
             self.kernels.experts.encode_sum(&mut command, &all, &self.expert_operands(chunk, &outputs, rows));
         }
         commands.push(command.commit());
@@ -1368,12 +1439,12 @@ impl Pass<'_> {
     /// Runs the next room. Its command goes to the thread that fills the room again.
     #[allow(clippy::too_many_arguments)] // Those of `part`, and both ends of the channels.
     fn room(
-        &self, block: usize, group: &[Span], stored: Range<usize>, keys: &Vec<u32>, sums: bool, links: &Links,
+        &self, block: usize, section: &Section<'_>, stored: Range<usize>, keys: &Vec<u32>, sums: bool, links: &Links,
         commands: &mut Vec<Running>, read: &mut Prompt,
     ) -> io::Result<()> {
         let room = read.reads % self.work.rooms.len();
         read.reads += 1;
-        self.part(block, group, stored, Some((room, keys)), sums, commands)?;
+        self.part(block, section, stored, Some((room, keys)), sums, commands)?;
         let _ = links.done.send(commands.pop().expect("the part is the last command"));
         Ok(())
     }
@@ -1381,11 +1452,11 @@ impl Pass<'_> {
     /// The rows whose experts run at once, those of a chunk or of the whole group, and
     /// the memory for the outputs of their experts. The chunks share it if each adds its
     /// experts before the next one starts.
-    fn outputs(&self, group: &[Span], shared: bool) -> io::Result<Vec<(&Chunk, usize, View)>> {
-        let own = group.iter().map(|span| span.rows.len());
-        let sets: Vec<_> = match &self.work.whole {
+    fn outputs<'b>(&self, section: &'b Section<'_>, shared: bool) -> io::Result<Vec<(&'b Chunk, usize, View)>> {
+        let own = section.spans.iter().map(|span| span.rows.len());
+        let sets: Vec<_> = match &section.whole {
             Some(whole) => vec![(whole, own.sum())],
-            None => self.work.chunks.iter().zip(own).collect(),
+            None => section.chunks.iter().zip(own).collect(),
         };
         let bytes = USED * ROW * self.options.expert_form().output_bytes();
         let mut first = 0;
@@ -1407,7 +1478,7 @@ impl Pass<'_> {
     /// or both, for every chunk. With `sums` it adds them, and no expert with a
     /// smaller number may be left.
     fn part(
-        &self, block: usize, group: &[Span], stored: Range<usize>, room: Option<(usize, &Vec<u32>)>, sums: bool,
+        &self, block: usize, section: &Section<'_>, stored: Range<usize>, room: Option<(usize, &Vec<u32>)>, sums: bool,
         commands: &mut Vec<Running>,
     ) -> io::Result<()> {
         let first = block as u32 * EXPERTS as u32;
@@ -1419,7 +1490,7 @@ impl Pass<'_> {
         let staged = self.work.rooms[room.map_or(0, |(room, _)| room)].whole();
         let chunks = store.chunks();
         let mut command = self.device.command()?;
-        let outputs = self.outputs(group, sums)?;
+        let outputs = self.outputs(section, sums)?;
         let from = room.map(|_| &staged);
         for (index, (chunk, rows, outputs)) in outputs.into_iter().enumerate() {
             if index > 0 {
@@ -1902,7 +1973,7 @@ mod tests {
                 let window = Window::START;
                 let preparing = scope.spawn(move || prepare_groups(fetch, &[1; 256], window, groups, host, 64, &free, prepare));
                 while let Ok(prepared) = preparations.recv() {
-                    if matches!(prepared, Prepared::All) {
+                    if matches!(prepared, Prepared::Chunk) {
                         freed.send(vec![slow.command(), slow.command()]).unwrap();
                     }
                 }

@@ -144,6 +144,16 @@ impl RowStore {
         std::array::from_fn(|head| groups[head / GROUP_ROWS][head % GROUP_ROWS])
     }
 
+    /// Lets this many threads read at once from now on. 0 is the number of `Reads::default`.
+    pub fn set_readers(&mut self, count: usize) -> io::Result<()> {
+        self.readers.set(if count == 0 { Reads::default().readers } else { count })
+    }
+
+    /// Drops every cached row, so that the next fetch reads all of its own. For measurements.
+    pub fn forget(&mut self) {
+        self.cache.keys.fill([0; WAYS]);
+    }
+
     /// Writes `TOKEN_BYTES` for each window, and returns when all are there.
     pub fn fetch(&mut self, windows: &[Window], output: &mut [u8]) -> io::Result<Fetched> {
         assert_eq!(output.len(), windows.len() * TOKEN_BYTES, "The output holds the rows of each window");
@@ -317,6 +327,8 @@ struct Readers {
     sorted: bool,
     blocks: Box<Blocks>,
     helpers: Vec<(mpsc::Sender<Work>, JoinHandle<()>)>,
+    /// Those that take part in a batch.
+    used: usize,
 }
 
 /// A batch, and where a thread sends what it read.
@@ -324,10 +336,17 @@ type Work = (Arc<Batch>, mpsc::Sender<Found>);
 
 impl Readers {
     fn new(table: Table, reads: Reads) -> io::Result<Self> {
-        let table = Arc::new(table);
-        let helpers = (1..reads.readers).map(|index| {
+        let mut readers = Self { table: Arc::new(table), sorted: reads.sorted, blocks: Blocks::new(), helpers: Vec::new(), used: 0 };
+        readers.set(reads.readers)?;
+        Ok(readers)
+    }
+
+    /// Lets `count` threads take part, the calling one included, and starts those that lack.
+    fn set(&mut self, count: usize) -> io::Result<()> {
+        self.used = count - 1;
+        for index in self.helpers.len() + 1..count {
             let (sender, batches) = mpsc::channel::<Work>();
-            let table = table.clone();
+            let table = self.table.clone();
             let run = move || {
                 let mut blocks = Blocks::new();
                 while let Ok((batch, found)) = batches.recv() {
@@ -335,9 +354,9 @@ impl Readers {
                     let _ = found.send(batch.work(&table, &mut blocks));
                 }
             };
-            Ok((sender, thread::Builder::new().name(format!("ngram-{index}")).spawn(run)?))
-        }).collect::<io::Result<_>>()?;
-        Ok(Self { table, sorted: reads.sorted, blocks: Blocks::new(), helpers })
+            self.helpers.push((sender, thread::Builder::new().name(format!("ngram-{index}")).spawn(run)?));
+        }
+        Ok(())
     }
 
     /// Reads every row and shows each one with its place in `rows`.
@@ -349,7 +368,7 @@ impl Readers {
         let (sender, found) = mpsc::channel();
         let batch = Arc::new(Batch::new(rows, &self.table, self.sorted));
         // The calling thread reads too.
-        for (helper, _) in self.helpers.iter().take(batch.runs.len() - 1) {
+        for (helper, _) in self.helpers.iter().take(self.used.min(batch.runs.len() - 1)) {
             // The others read the rows of a thread that is gone.
             let _ = helper.send((batch.clone(), sender.clone()));
         }
