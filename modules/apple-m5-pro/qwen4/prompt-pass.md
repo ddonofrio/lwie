@@ -16,9 +16,9 @@ One command for each chunk runs everything before the routed experts:
 2. The products of the mixer, for all rows.
 3. The recurrent state advances over the rows of the chunk in order, one group of threads for each part of the state. An attention block stores its keys and values, and then each row reads what it sees.
 4. The second mix, the router with the choice of eight experts, and the shared expert.
-5. The routes are sorted by expert.
+5. The routes are sorted by expert, those of a whole group together.
 
-The experts then run in parts, each over all the chunks of the group, in the order of their numbers. The absent experts arrive in that order in rooms of 32. A part has the experts of one room and those of the store up to the last number in it, and one more part has the rest. The experts of a room run in the order of the file, so they take no slot and need no conversion.
+The experts then run in parts, each over all the rows of the group, in the order of their numbers. The absent experts arrive in that order in rooms of 32. A part has the experts of one room and those of the store up to the last number in it, and one more part has the rest. The experts of a room run in the order of the file, so they take no slot and need no conversion.
 
 A kernel adds the eight outputs of a row in the order of the numbers too. So the bits of a prompt do not depend on what the store holds or on when a read ends, and a request with a seed gives the same reply again. A small group whose rows fit the memory of one chunk runs the experts of the store first, while the host reads the others, and adds all outputs at the end in the same order.
 
@@ -86,11 +86,12 @@ The recurrent state has three forms beside the usual one, and [QWEN4-76](../../.
 cargo run --release --example plain_step -- MODEL compare TEXT --tokens 4000 --arms best,+state_sums,+state_pairs,+state_blocks,steps
 ```
 
-The routed experts have a set of forms with names of their own (`ExpertForm`), which follow an arm after `@`: `best@pair-4` is the default with that one. `+experts` takes the form that is meant to replace the present one, and `+grouped` runs any of them over the rows of a whole group. [QWEN4-79](../../../.agents/investigations/qwen4-79.md) lists the names, and a program times the kernels alone beside those of Splash:
+The routed experts have a set of forms with names of their own (`ExpertForm`), which follow an arm after `@`: `best@pair-4` is the default with that one. `-experts` goes back to the first form, and `-grouped` runs any of them over one chunk and not over a whole group. [QWEN4-79](../../../.agents/investigations/qwen4-79.md) lists the names, and a program times the kernels alone beside those of Splash:
 
 ```sh
-cargo run --release --example prompt_experts -- MODEL ROUTES --forms copied,pair,both-4
+cargo run --release --example prompt_experts -- MODEL ROUTES --forms copied,pair,pair-hold32-step32-once-bf16
 ```
+
 ### The mixes
 
 The usual mix adds the output of the block before to the streams, norms them, multiplies, and gates the sum of the streams, each in a dispatch of its own. The forms of [`mixes.metal`](compute/src/prompt/mixes.metal) join those steps, and [QWEN4-78](../../../.agents/investigations/qwen4-78.md) has their evidence:
