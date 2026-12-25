@@ -2,9 +2,56 @@
 
 Measured on 25 December 2026 for [issue #91](https://github.com/ddonofrio/lwie/issues/91), on the Mac mini with M5 Pro and 24 GiB. [The prompt pass](../../../modules/apple-m5-pro/qwen4/prompt-pass.md) reads many tokens at once. [QWEN4-43](../../../.agents/investigations/qwen4-43.md) holds the investigation. The numbers come from the engine itself, without a server.
 
-**With the faster kernels a prompt of 32,000 tokens takes 15.8 s, 31% less than in the first version. Splash takes 12.56 s, measured in another session, so it is still faster.** The faster kernels are from issues 169 to 173 and 175. The second part of this report is the first run, at `e14b793d`, before them.
+**Beside Splash in one session, LWIE is slower at 100,000 tokens: 45.5 s against 42.9. At 32,000 it takes 13.6 s against 12.5 and at 4,000 1.76 against 1.60, where four pairs do not settle the difference. Up to 1,024 tokens LWIE's median is about half of Splash's.** The later parts of this report hold the steps on the way, measured without Splash beside them.
+
+## Beside Splash
+
+First token in seconds, through the server of each engine, with the same client. Medians, and the lowest and highest visit in brackets. The prompts are source code, with one visit in each of four processes of each engine, in the order S L L S S L L S.
+
+| Tokens | LWIE | Splash | LWIE less Splash, 95% interval |
+| ---: | ---: | ---: | ---: |
+| 4,000 | 1.757 (1.726 to 1.767) | 1.602 (1.592 to 1.863) | +0.155 (-0.119 to +0.293) |
+| 32,000 | 13.619 (13.242 to 13.996) | 12.487 (12.337 to 14.339) | +1.133 (-0.596 to +2.010) |
+| 100,000 | 45.515 (44.223 to 46.527) | 42.919 (41.843 to 44.331) | **+2.596 (+0.132 to +4.752)** |
+
+- **No difference shown is not the same as equal.** LWIE's medians are 10% and 9% behind at 4,000 and 32,000 tokens. Four pairs cannot tell that from the spread of the processes.
+- **LWIE ran at two levels.** Its first and third processes took 13.99 s for the prompt of 32,000 tokens, and the other two 13.24. The same two were the slower ones at 100,000. Splash's third process was slower as well, 14.34 s against 12.34 to 12.49. All three started right after a process of Splash, and no other process of this run is known to have. But in an earlier run, stopped after one pair, LWIE came after Splash and took 13.28 s. So the order is a lead and not a cause. LWIE's prompt pass takes no decision from a clock when it starts, by reading its code.
+- LWIE's peak footprint was 19.24 GB, under the ceiling of 20.03, and Splash's 19.06. Swap did not grow.
+
+Short prompts, in milliseconds, 16 visits each: four texts, two rounds, two processes, in the order S L L S.
+
+| Tokens | LWIE | Splash |
+| ---: | ---: | ---: |
+| 64 | 172 (143 to 220) | 359 (94 to 507) |
+| 256 | 283 (233 to 331) | 584 (535 to 695) |
+| 1,024 | 500 (457 to 539) | 949 (877 to 1,005) |
+
+At 64 tokens Splash's fastest visit, 94 ms, is under every visit of LWIE.
+
+The run is of the joined tree `3faf4c52`: main at 0.37.0-alpha with pull requests that were still open, among them [182](https://github.com/ddonofrio/lwie/pull/182) for the attention of a prompt, and those of the draft, the speculation and the service. **Main alone has not run beside Splash.** Temperature 0, no reuse of prefixes, no file of expert uses. Splash is at `4250b866`, as its launch script loads it, with 6,614 slots in every process. This is not the series that decides [issue #95](https://github.com/ddonofrio/lwie/issues/95).
+
+## By stage beside Splash's kernels
+
+Where the time of a long prompt goes in each engine, in seconds. These are not one session. LWIE read 99,000 tokens of code on the joined tree `4ad31677`, which has [182](https://github.com/ddonofrio/lwie/pull/182), without a server, one visit, each stage timed apart. Splash's times are those of its own profile of [issue #44](https://github.com/ddonofrio/lwie/issues/44), 99,885 tokens of another text, where every kernel ran alone. So the table shows where to look and measures no lead.
+
+| Part | LWIE, one visit | Splash, its profile |
+| --- | ---: | ---: |
+| Recurrent state | 5.67 | 2.11 |
+| Router | 1.28 | at most 0.53 |
+| Dense products: recurrent, attention, mixes, shared expert | 15.16 | 14.67 |
+| Scores of the blocks of tokens | 0.86 | 0.72 |
+| Choice of the blocks | 1.22 | 0.36 |
+| Norms of the mixes | 2.14 | 2.73 |
+| Routed experts, both products and the sum | 9.23 | 12.17, one chunk at a time |
+
+- **Outside the table** lie 5.1 of LWIE's 40.7 s and 7.7 of the 41.0 s that Splash's kernels add up to. The attention over the chosen blocks takes 4.2 in LWIE and about 4.3 in Splash. In Splash another 3.1 load experts, which LWIE's stages do not show apart.
+- **The recurrent state is the largest gap.** With `state_rounded`, which is off, the same prompt spent 2.22 s there.
+- **Splash chooses the blocks by scores of rounded queries.** LWIE settles the open ones by exact scores after that.
+- The whole prompt took 40.67 s in LWIE's engine, and 37.39 with `state_rounded` and a router that is not in main. That is another text and no server, so it does not replace the 45.5 s above.
 
 ## With the faster kernels
+
+The kernels of issues 169 to 173 and 175. With them a prompt of 32,000 tokens took 15.8 s, 31% less than in [the first run](#the-first-run).
 
 First token in milliseconds, two visits, with a text of code of 99,885 tokens cut at each length. The old kernels ran in the same process.
 
@@ -77,6 +124,19 @@ First token against the default at that commit, two visits but for the lists. [T
 | `state_pairs` | 172 | 4,000 | -0.1% | off |
 | `state_blocks` | 172 | 4,000 | -4.7% | off until the maintainer decides, because it changes a numerical condition |
 
+### Attention in tiles
+
+[Issue #177](https://github.com/ddonofrio/lwie/issues/177), at `6186c3a5`, which is main at `98f3030d` with this kernel. First token in milliseconds, mean of two mirrored visits in one process. [QWEN4-84](../../../.agents/investigations/qwen4-84.md) explains the forms.
+
+| Tokens | Forms of main | `attention_tiles` with `pair_lists` | Change | with `split_lists` |
+| ---: | ---: | ---: | ---: | ---: |
+| 4,000 | 1,692 | **1,585** | -6.3% | 1,586 |
+| 32,000 | 14,373 | **13,111** | -8.8% | 13,255 |
+
+The fidelity gate by the prompt route passes: 95.43% of first choices against a mark of 94.51%, and 96.07% of the odds against 95.07%. Its texts have fewer than 2,051 tokens, so it does not run the lists of blocks. At 4,000 tokens the new default gives another first token than main, by a margin of 1.36. In a run on long texts the forms do no harm at 32,000 tokens: 95.70% of the first choices of replies with them and 95.39% without, against a mark of 94.59%. [Every visit](attention-tiles-main.tsv).
+
+An earlier run, at `311643fb`, stored the values in runs of four tokens in every arm: [its visits](attention-tiles.tsv) and [its stages](attention-tiles-stages.tsv).
+
 ### The mixes over staged weights
 
 Later, for [issue #175](https://github.com/ddonofrio/lwie/issues/175), at `5d11f61b`, which has the [faster dense products](../qwen4-prompt-products/README.md) already. Both products of a mix take the kernel of those products, and the small step after each runs inside it. Mean first token in milliseconds, all arms in one process:
@@ -100,7 +160,7 @@ The rest is from commit `e14b793d`, whose kernels are those of [pull request 118
 
 ## Predictions
 
-The four texts of [the fidelity protocol](../../qwen4-fidelity.md), 4,096 scored positions. Each text is read as a prompt in chunks. The texts have about 1,000 tokens, so **this says nothing about contexts past 2,051 tokens**.
+The four texts of [the fidelity protocol](../../qwen4-fidelity.md), 4,096 scored positions. Each text is read as a prompt in chunks. The texts have about 1,000 tokens, so **this says nothing about contexts past 2,051 tokens**. [Another report](../qwen4-long-context/README.md) does.
 
 | | Same top token as Splash | Overlap of the odds |
 | --- | ---: | ---: |
@@ -196,7 +256,7 @@ At 4,000 tokens, three visits: 2,689 ms as it is, 3,321 with a decode for 128 ro
 
 ## What is missing
 
-Fidelity past 2,051 tokens, the pass beside Splash in one session, a prompt of 100,000 tokens without the marks, the n-gram reads alone, and priming in a cold store.
+Main alone beside Splash with more pairs, the cause of the two levels, a prompt of 100,000 tokens without the marks, the n-gram reads alone, and priming in a cold store.
 
 ## How to repeat
 

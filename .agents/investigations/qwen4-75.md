@@ -26,7 +26,7 @@
 
 ## Evidence
 
-- Code: [choice_units.metal](../../modules/apple-m5-pro/qwen4/compute/src/attention/choice_units.metal), [shared.metal](../../modules/apple-m5-pro/qwen4/compute/src/prompt/shared.metal), [attention.rs](../../modules/apple-m5-pro/qwen4/compute/src/prompt/attention.rs), and the switches `near_blocks`, `pair_lists` and `four_lists`
+- Code: [choice_units.metal](../../modules/apple-m5-pro/qwen4/compute/src/attention/choice_units.metal), [shared.metal](../../modules/apple-m5-pro/qwen4/compute/src/prompt/shared.metal), [attention.rs](../../modules/apple-m5-pro/qwen4/compute/src/prompt/attention.rs), and the switches `near_blocks`, `pair_lists` and `four_lists`. The kernel over joined lists left the code: [QWEN4-84](qwen4-84.md) has a faster one
 - In the emulation of the device, the near form lists the blocks of the scalar scores for histories of 2,064 to 33,001 tokens, with groups of equal scores across the last place. 220 of 8,192 blocks a row need an exact score with made keys
 - There, rows over joined lists of one, two and four rows have the lists of the exact choice, and differ from plain steps by an rms of 1.7e-3, as the present kernels do
 - On the small model past 2,051 tokens, the new forms leave as many rows over the limit as the present ones, 1 of 15
@@ -122,7 +122,7 @@
 ## Conclusion so far
 
 - `near_blocks` is in `Forms::BEST`: 3.4% less time to the first token at 32,000 tokens.
-- `pair_lists` and `four_lists` lose there by 10% and 18%, although a list of four rows has 910 blocks and not 2,048. The prediction of a gain below 1,500 blocks was wrong. A joined list for one row takes 2.1 times as long as the kernels apart at 32,000 tokens, so the kernel itself is slow, and not only its lists. Both stay as switches, off.
+- `pair_lists` and `four_lists` lose there by 10% and 18%, although a list of four rows has 910 blocks and not 2,048. The prediction of a gain below 1,500 blocks was wrong. A joined list for one row takes 2.1 times as long as the kernels apart at 32,000 tokens, so the kernel itself is slow, and not only its lists. Both stay as switches, off. [QWEN4-84](qwen4-84.md) has a faster kernel, with which joined lists of two rows win.
 - Made inputs show too large a gain for values stored in fours: 28% of the attention of a chunk at 32,000 tokens. On the real text the stage of the values takes 15% less there, 0.22 of 16 s. A likely cause, not measured, is that real rows choose blocks that lie side by side, so pages waste less of each cache line.
 - Values in fours with a second copy of the first ones lose at 4,000 and 32,000 tokens and win at 99,000, so they stay out. At 32,000 the slots of the second copy cost more experts, and the kernel of issue #177 reads fewer blocks twice, so the order gains nothing there. At 99,000 one of the two visits carries most of the gain.
 - The plan now counts for the choice of blocks only what a pass needs, 5.1 MB less, since a prompt borrows its own room from the store. That gives three expert slots more.
