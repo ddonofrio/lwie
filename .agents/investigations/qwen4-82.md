@@ -1,6 +1,6 @@
 # QWEN4-82 · What makes a prompt chunk of 17 to 512 rows slow outside its routed experts?
 
-**Status.** Open · **Stage.** Prototype · **Scope.** Qwen4-35B-A3B UD-IQ4_XS on Apple M5 Pro, chunks of 16 to 2,048 rows · **Opened.** 2026-12-25
+**Status.** Confirmed · **Stage.** Prototype · **Scope.** Qwen4-35B-A3B UD-IQ4_XS on Apple M5 Pro, chunks of 16 to 2,048 rows · **Opened.** 2026-12-25
 
 ## Reason
 
@@ -17,13 +17,13 @@
 | Order, measurement | Whole prompts with `plain_step MODEL prompt`, 17 to 513 tokens, in mirrored visits. The last token is a plain step |
 | Invariants | At 2,048 rows nothing changes. The limits of the tests stay. Parts add in another order, so their choice needs the fidelity gate |
 | Falsifier | No size from 16 to 512 rows gains in the whole prompt |
-| Decision | Open. Each form is on only at the sizes where the whole prompt gains |
+| Decision | `room-8` with `parts-2` up to 384 tokens, off above. The other forms stay out |
 
 ## Forms
 
 | Form | What it does | State |
 | --- | --- | --- |
-| `tiles-16` | The products take tiles of 16 rows | Timed: faster only at 16 rows |
+| `tiles-16` | The products take tiles of 16 rows. The code of the three tiles is at `dc438edb` | Timed: faster only at 16 rows |
 | `tiles-32` | Tiles of 32 rows | Timed: 1 to 6 ms faster, which is about the noise |
 | `tiles-64` | Tiles of 64 rows | Timed: slowest at every size |
 | `parts-2` | Two SIMD groups share the inputs of the same outputs in the first product of a mix, and add their sums | 4 to 8 ms less until the first token at 17 to 257 tokens, level at 513 |
@@ -32,7 +32,7 @@
 | `room-4`, `room-16` | Rooms of 4 and 16 | Slower than `room-8` from 65 to 257 tokens. At 513 tokens 55 ms more and 2 ms less |
 | `prime-64` | The experts of the last 64 tokens stay in the store | Gains nothing within a prompt |
 | `ahead` | The pass reads all absent experts of every block from its start, as it does from 512 rows | Loses at every size: about 1,000 experts read and 291 to 299 ms |
-| Guessed reads | The pass starts to read the absent experts that recorded replies use most, a block after another, while the device computes. A block's routes then ask only for the rest | Not written. The timing through the servers comes first, because it shows how many experts a short prompt lacks in a store that has served replies |
+| Guessed reads | The pass starts to read the absent experts that recorded replies use most, a block after another, while the device computes. A block's routes then ask only for the rest | Not written. The servers do not count the experts that a prompt reads, so what it can gain in use is not known |
 
 ## Evidence
 
@@ -80,6 +80,8 @@ Both forms together (`few-all`) at `dc438edb`, medians of six visits in ms until
 
 The rule in the code, `Few::BEST`: a prompt of up to 384 tokens takes both, and longer ones keep their forms. The pass gets one token less than the prompt, because the last one is a plain step. The sizes between 385 and 511 tokens are not timed.
 
+The fidelity gate by the prompt route, with both forms at every length (`few-all`), agrees with Splash on 95.39% of first choices and 96.16% of the odds. The marks are 94.51% and 95.07%, so it passes. The peak footprint is 18.77 GB and swap stayed flat.
+
 **Reading by routes from 512 tokens depends on the store.** With both forms it takes 280.5 ms at 513 tokens from the warm store, against 310.8 for the control that reads ahead, and 408.8 against 315.9 from the cold one. At 1,025 tokens it loses in both. So `ahead_from` stays at 512 until the pass can tell the two stores apart.
 
 LWIE beside Splash through their servers, on the joined tree `3faf4c52`, which has neither form. Median time to the first text of 16 visits in ms, four texts at each length:
@@ -90,10 +92,10 @@ LWIE beside Splash through their servers, on the joined tree `3faf4c52`, which h
 | 256 | 283.3 | 584.2 |
 | 1,024 | 499.9 | 949.1 |
 
-LWIE was faster on every text and in both pairs of processes. Its times at 64 and 256 tokens lie between those of the cold and the warm store above, so in this series a part of the experts was there.
+LWIE was faster on every text and in both pairs of processes. Its times at 64 and 256 tokens lie between those of the cold and the warm store above. The servers do not count the experts that a prompt reads, so how many were in the store is not known.
 
 ## History
 
 - 2026-12-25 · First timing by size, by stage and by tile height. Opened with parts and small rooms written and tested in the emulator, before their first run on the Mac.
 - 2026-12-25 · The forms timed at 17 to 513 tokens. `room-8` and `parts-2` win up to 257 tokens, and the pass takes both by the length of the prompt.
-- 2026-12-25 · Both forms timed together from a cold and a warm store. They win up to 385 tokens, so the limit went from 256 to 384. Splash timed beside LWIE through the servers.
+- 2026-12-25 · Both forms timed together from a cold and a warm store. They win up to 385 tokens, so the limit went from 256 to 384. The fidelity gate passes. Splash timed beside LWIE through the servers.

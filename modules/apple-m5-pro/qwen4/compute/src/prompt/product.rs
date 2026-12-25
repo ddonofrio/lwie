@@ -83,8 +83,6 @@ pub enum Selection {
     One(Form),
     /// The fastest one of each matrix, as QWEN4-74 timed them.
     ByMatrix,
-    /// The same with this many rows in the tiles of `Staged`: 16, 32, 48 or 64.
-    Tiles(usize),
 }
 
 impl Selection {
@@ -93,7 +91,6 @@ impl Selection {
         match self {
             Self::One(form) => form.problem(),
             Self::ByMatrix => None,
-            Self::Tiles(height) => Form::Staged(Staged { height, ..Staged::BEST }).problem(),
         }
     }
 
@@ -104,10 +101,6 @@ impl Selection {
                 Format::BF16 => Form::NARROW,
                 _ if shape.outputs <= 256 => Form::NARROW,
                 _ => Form::BEST,
-            },
-            Self::Tiles(height) => match Self::ByMatrix.of(shape) {
-                Form::Staged(own) => Form::Staged(Staged { height, ..own }),
-                form => form,
             },
         }
     }

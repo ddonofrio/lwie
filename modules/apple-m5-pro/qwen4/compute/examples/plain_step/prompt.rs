@@ -26,7 +26,6 @@ const EARLY: usize = 64;
 /// The forms of the pass. Each differs from `best` in one thing.
 fn arms() -> Vec<(String, Options)> {
     let best = Options::default();
-    let tiles = |height| Options { products: Selection::Tiles(height), mixes: Staged { height, ..Staged::BEST }, ..best };
     let parts = |parts| Few { tokens: usize::MAX, parts, ..Few::NONE };
     let room = |room| Few { tokens: usize::MAX, room, ..Few::NONE };
     let named = [
@@ -44,13 +43,9 @@ fn arms() -> Vec<(String, Options)> {
         ("sets-8", Options { products: Form::Sets(8).into(), ..best }),
         // The products of the mixes with other sizes.
         ("mixes-64", Options { mixes: Staged { height: 64, ..Staged::BEST }, ..best }),
-        // Every product in tiles of fewer or more rows, for chunks that do not fill those of 48.
         // The first product of a mix with its inputs shared among SIMD groups.
         ("parts-2", Options { few: parts(2), ..best }),
         ("parts-4", Options { few: parts(4), ..best }),
-        ("tiles-16", tiles(16)),
-        ("tiles-32", tiles(32)),
-        ("tiles-64", tiles(64)),
         ("rooms-2", Options { rooms: 2, ..best }),
         ("rooms-4", Options { rooms: 4, ..best }),
         // Fewer experts wait for each other, and less memory leaves the store.
