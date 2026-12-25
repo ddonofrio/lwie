@@ -18,7 +18,7 @@ Read the [development guide](DEVELOPMENT.md) before changing this library. This 
 | `image_reserve` | 901939200 | Bytes left empty for an image model |
 | `prefix_snapshots` | 3 | Copies of the recurrent state, 0 to 8, from which the next prompt can start. Each takes 66 MB. 0 reads every prompt from its first token |
 | `draft` | `auto` | `auto` loads the folder `dflash2` beside the model, or beside the target of its link. A path loads that folder. `off` loads none |
-| `expert_uses` | `off` | A path names [a small file](../expert-store.md#the-uses-of-earlier-replies) that remembers which experts the replies used, and a load puts those in memory first. The file has no text, but it tells roughly what kind of text the replies were. What it saves is not measured yet |
+| `expert_uses` | `off` | A path names [a small file](../expert-store.md#the-uses-of-earlier-replies) that remembers which experts the replies used, and a load puts those in memory first. The file has no text, but it tells roughly what kind of text the replies were. [Measured](../../../../benchmarks/results/qwen4-miss-cost/README.md) on four prompts, the first 256 tokens of a new process run 6% to 12% faster with it |
 
 A [draft folder](../draft.md) holds `config.json` and the weights. A missing `dflash2` gives a load without a draft, and its room goes to the experts. A damaged folder, or a named one that is missing, fails the load. SDK `info` reports the draft or the reason for its absence in `device.speculation`, and `lwie status` prints it.
 

@@ -57,12 +57,13 @@ mod device {
     use compute::dense_product::MOST_ROWS;
     use compute::draft::Draft;
     use compute::engine::{self, Settings};
-    use compute::expert_store::SavedUses;
+    use compute::expert_store::{model_mark, SavedUses};
     use compute::gguf::Directory;
     use compute::memory::{Plan, EXTENT_TOKENS};
     use compute::model::Model;
     use compute::output::{sampler, MOST_KEPT};
     use compute::prompt::Options;
+    use compute::qwen4;
     use compute::speculation::conversation::{Conversation, Prompt};
     use compute::speculation::{DFlash, Draws, Guesser, Joined, Nothing, Seeded};
     use lwie_module_api::Result;
@@ -92,9 +93,12 @@ mod device {
             uses: Option<PathBuf>,
         ) -> io::Result<Self> {
             // The engine then starts without the file, which only costs reads.
-            if let Some(Err(error)) = uses.as_ref().map(|path| SavedUses::read(path)) {
-                if error.kind() != io::ErrorKind::NotFound {
-                    eprintln!("expert_uses: {error}");
+            if let Some(path) = &uses {
+                let model = model_mark(&directory, &qwen4::bind(&directory)?.trunk)?;
+                if let Err(error) = SavedUses::read(path, model) {
+                    if error.kind() != io::ErrorKind::NotFound {
+                        eprintln!("expert_uses: {error}");
+                    }
                 }
             }
             let mut model = Model::load(directory, plan)?;
