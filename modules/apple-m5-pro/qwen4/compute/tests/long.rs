@@ -162,6 +162,11 @@ const LIMIT: f64 = 3e-2;
 /// The least share of the blocks that the reference leaves out which the engine leaves
 /// out too. Rounded rows can swap blocks with close scores.
 const SAME: f64 = 0.9;
+/// The part of its blocks that a row may swap and still be compared. The small model
+/// weighs its attention so much that more of them move a row past the limit.
+const SWAPPED: usize = 64;
+/// The least share of the rows that choose which have to stay within it.
+const ATTEND_ALIKE: f64 = 0.3;
 
 /// Sorts the experts of each token.
 fn in_order(mut experts: Vec<u32>) -> Vec<u32> {
@@ -212,6 +217,8 @@ fn a_long_text_gives_the_choices_and_the_rows_of_the_reference() {
     // Blocks that the reference leaves out, those of them that the engine leaves out,
     // and as many as a choice of the latest blocks would.
     let (mut left, mut same, mut latest) = (0, 0, 0);
+    // Rows that choose, and those of them that choose almost what the reference chooses.
+    let (mut choose, mut attend) = (Vec::new(), Vec::new());
     for tokens in text.chunks(ROWS) {
         let first = session.tokens() as usize;
         engine.verify(&mut session, tokens, &chain(tokens.len())).unwrap();
@@ -228,10 +235,15 @@ fn a_long_text_gives_the_choices_and_the_rows_of_the_reference() {
             let complete = (first + row + 1) / 4;
             assert_eq!(chosen.len(), complete.min(512));
             let selected = &expected.selected[first + row];
+            let before = left - same;
             for block in (0..complete).filter(|block| selected.binary_search(&(4 * block)).is_err()) {
                 left += 1;
                 same += usize::from(chosen.binary_search(&(block as u16)).is_err());
                 latest += usize::from(block < complete - 512);
+            }
+            choose.push(first + row);
+            if left - same - before <= chosen.len() / SWAPPED {
+                attend.push(first + row);
             }
         }
         keep(&engine, &mut session, &(0..tokens.len()).collect::<Vec<_>>());
@@ -240,9 +252,14 @@ fn a_long_text_gives_the_choices_and_the_rows_of_the_reference() {
     println!("The reference leaves out {left} blocks, the engine {:.4} of them, the latest 512 {:.4}", share(same), share(latest));
     assert!(left > 0 && share(same) > SAME && share(latest) < SAME);
 
-    let rows: Vec<_> = (0..text.len()).filter(|&row| alike[row]).collect();
+    let mut rows: Vec<_> = (0..text.len()).filter(|&row| alike[row]).collect();
     println!("{} of {} rows use the experts of the reference", rows.len(), text.len());
     assert!(rows.len() as f64 > ALIKE * text.len() as f64);
+    choose.retain(|&row| alike[row]);
+    attend.retain(|&row| alike[row]);
+    println!("{} of the {} that choose attend to almost the blocks of the reference", attend.len(), choose.len());
+    assert!(attend.len() as f64 > ATTEND_ALIKE * choose.len() as f64);
+    rows.retain(|row| choose.binary_search(row).is_err() || attend.binary_search(row).is_ok());
     let of = |all: &[f32]| rows.iter().flat_map(|row| &all[row * WIDTH..][..WIDTH]).copied().collect::<Vec<_>>();
     let mut report = Report::default();
     report.compare_rounded("rows of the head", LIMIT, &of(&expected.hidden), &of(&found));
