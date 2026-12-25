@@ -37,8 +37,10 @@ The issue's stop rule closes this if the present form is within 5% of the faster
 | `1` to `8` | Sets of 16 rows that share one decode |
 | `step32` | Products of 32 inputs in place of 16 |
 | `outN`, `turnsN` | SIMD groups, and turns, of a threadgroup of the second product |
-| `each` | Each lane decodes the scales of its four outputs of the second product, and no lane does it for others |
+| `each` | Each lane decodes the scales of its four outputs of the second product. Otherwise a lane does it once for the four that use them |
+| `once` | The same for gate and up, where each lane decodes those of its four outputs otherwise |
 | `wide` | The longer decode of 4-bit codes |
+| `grouped` (a switch of the pass) | Tiles over the rows of all the chunks of a group, so fewer are not full and the kernels start once for the group |
 | `bf16` | Outputs in BF16, half the bytes to write and to add |
 
 ## Evidence

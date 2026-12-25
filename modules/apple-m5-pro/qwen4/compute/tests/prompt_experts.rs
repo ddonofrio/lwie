@@ -227,6 +227,8 @@ fn every_form_gives_the_scalar_products() {
         ("pair, eight sets", ExpertForm { sets: 8, scales_once: false, ..pair }),
         ("pair, steps of 32", ExpertForm { step: 32, ..pair }),
         ("pair, rounded", ExpertForm { rounded: true, ..pair }),
+        ("pair, scales of gate and up once", ExpertForm { in_scales_once: true, ..pair }),
+        ("both, scales of gate and up once", ExpertForm { cut: Cut::Both, in_scales_once: true, ..pair }),
         ("both", ExpertForm { cut: Cut::Both, ..pair }),
         ("both, four sets, steps of 32, rounded", ExpertForm { cut: Cut::Both, sets: 4, step: 32, rounded: true, ..pair }),
     ];

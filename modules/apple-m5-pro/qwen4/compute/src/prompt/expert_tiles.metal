@@ -11,6 +11,7 @@
 //   NARROW       as in ../expert_pass.metal
 //   SCALES_ONCE  1: a lane decodes the scales of one output of down, for the four
 //                lanes that use them. 0: each lane decodes those of its four outputs
+//   IN_SCALES_ONCE  the same for gate and up
 
 #ifndef BOTH
 #define BOTH 0
@@ -23,6 +24,10 @@
 #endif
 #ifndef SCALES_ONCE
 #define SCALES_ONCE 0
+#endif
+
+#ifndef IN_SCALES_ONCE
+#define IN_SCALES_ONCE 0
 #endif
 
 // How the matrices of a tile lie: those of a room as in the file.
@@ -110,6 +115,12 @@ kernel void lwie_prompt_tiles_in(device const LwieChunk *chunks [[buffer(0)]],
                                  uint simd [[simdgroup_index_in_threadgroup]],
                                  uint lane [[thread_index_in_simdgroup]]) {
     threadgroup half2 local_pairs[256];
+#if IN_SCALES_ONCE
+    threadgroup GroupScales staged[2];
+    threadgroup GroupScales *scales_at = staged + simd, *up_scales_at = staged + 1;
+#else
+    threadgroup GroupScales *scales_at = nullptr, *up_scales_at = nullptr;
+#endif
 #if !BOTH
     threadgroup half gates[TILE][32];
 #endif
@@ -135,13 +146,18 @@ kernel void lwie_prompt_tiles_in(device const LwieChunk *chunks [[buffer(0)]],
         if (BOTH) clear(second_sums);
     });
     for (uint run = 0; run < WIDTH / 64; ++run) {
+        device const uchar *matrix = simd == 0 ? own.gate : own.up;
+#if IN_SCALES_ONCE
+        if (run % 4 == 0) {
+            stage_scales(Header<GATE_FORMAT>{matrix, INNER, WIDTH, first + lane}, run / 4, *scales_at, lane);
+            if (BOTH) stage_scales(Header<GATE_FORMAT>{own.up, INNER, WIDTH, first + lane}, run / 4, *up_scales_at, lane);
+        }
+#endif
         half4 weights[4][4];
+        tile_weights<GATE_FORMAT, IN_SCALES_ONCE>(matrix, INNER, WIDTH, first, run, at, local_pairs, scales_at, weights);
 #if BOTH
         half4 up_weights[4][4];
-        tile_weights<GATE_FORMAT, false>(own.gate, INNER, WIDTH, first, run, at, local_pairs, nullptr, weights);
-        tile_weights<GATE_FORMAT, false>(own.up, INNER, WIDTH, first, run, at, local_pairs, nullptr, up_weights);
-#else
-        tile_weights<GATE_FORMAT, false>(simd == 0 ? own.gate : own.up, INNER, WIDTH, first, run, at, local_pairs, nullptr, weights);
+        tile_weights<GATE_FORMAT, IN_SCALES_ONCE>(own.up, INNER, WIDTH, first, run, at, local_pairs, up_scales_at, up_weights);
 #endif
         each_set([&](uint t, thread auto &first_sums, thread auto &second_sums) __attribute__((always_inline)) {
 #pragma unroll
