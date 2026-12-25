@@ -204,7 +204,7 @@ fn every_form_gives_the_scalar_products() {
     }
     let chosen: Vec<u16> = own.iter().map(|&index| names[index] as u16).collect();
     let weights: Vec<f32> = (0..ROWS).flat_map(|row| (0..USED).map(move |k| 0.05 + (row + k) as f32 * 1e-3).chain([SHARED])).collect();
-    let [chunk, wide] = [Layout::Tiles, Layout::Wide].map(|layout| Chunk::new(&device, &experts, &names, &rows, &chosen, &weights, layout));
+    let [chunk, others @ ..] = [Layout::Tiles, Layout::Wide, Layout::Broad].map(|layout| Chunk::new(&device, &experts, &names, &rows, &chosen, &weights, layout));
 
     let expected: Vec<f32> = own.iter().enumerate()
         .flat_map(|(route, &index)| experts[index].run(&rows[route / USED * WIDTH..][..WIDTH])).collect();
@@ -244,9 +244,11 @@ fn every_form_gives_the_scalar_products() {
             let (outputs, sums) = chunk.run(&device, form, apart);
             let name = format!("{name}{}", if apart { ", apart" } else { "" });
             if [ExpertForm::PAIR, ExpertForm::BEST].contains(&form) {
-                let other = wide.run(&device, form, apart);
-                report.equal_bits(format!("{name}, outputs of a wide store"), &outputs, &other.0);
-                report.equal_bits(format!("{name}, sums of a wide store"), &sums, &other.1);
+                for other in &others {
+                    let (store, found) = (other.layout.name(), other.run(&device, form, apart));
+                    report.equal_bits(format!("{name}, outputs of a {store} store"), &outputs, &found.0);
+                    report.equal_bits(format!("{name}, sums of a {store} store"), &sums, &found.1);
+                }
             }
             if form.step == 32 {
                 // The matrix units add 32 products at once, in an order of their own.

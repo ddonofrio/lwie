@@ -64,10 +64,12 @@ pub enum Layout {
     /// `Tiles`, but with 64 rows of gate and up side by side, and their codes by row
     /// tile, group of 32 inputs and row. It is the order of Splash.
     Wide,
+    /// `Wide`, but by run of 64 inputs, so a row keeps the 32 bytes of a run together.
+    Broad,
 }
 
 impl Layout {
-    pub const ALL: [Self; 6] = [Self::File, Self::Planes, Self::Columns, Self::Nibbles, Self::Tiles, Self::Wide];
+    pub const ALL: [Self; 7] = [Self::File, Self::Planes, Self::Columns, Self::Nibbles, Self::Tiles, Self::Wide, Self::Broad];
     /// The order of the store unless a caller asks for another.
     pub const STORE: Self = Self::Tiles;
 
@@ -79,6 +81,7 @@ impl Layout {
             Self::Nibbles => "nibbles",
             Self::Tiles => "tiles",
             Self::Wide => "wide",
+            Self::Broad => "broad",
         }
     }
 
@@ -108,7 +111,7 @@ fn arrange_matrix(layout: Layout, matrix: Matrix, source: &[u8], output: &mut [u
         Layout::Nibbles if matrix.format != Format::Q4_K => Layout::File,
         Layout::Tiles if matrix.format != Format::Q4_K => Layout::Columns,
         Layout::Tiles => Layout::Nibbles,
-        Layout::Wide if matrix.format == Format::Q4_K => Layout::Nibbles,
+        Layout::Wide | Layout::Broad if matrix.format == Format::Q4_K => Layout::Nibbles,
         _ => layout,
     };
     if layout == Layout::File {
@@ -130,7 +133,7 @@ fn arrange_matrix(layout: Layout, matrix: Matrix, source: &[u8], output: &mut [u
         let (row, block) = (index / blocks, index % blocks);
         let header_index = match layout {
             Layout::Columns => (row / LANES * blocks + block) * LANES + row % LANES,
-            Layout::Wide => (row / WIDE * blocks + block) * WIDE + row % WIDE,
+            Layout::Wide | Layout::Broad => (row / WIDE * blocks + block) * WIDE + row % WIDE,
             _ => index,
         };
         headers[header_index * header..][..header].copy_from_slice(stored_header);
@@ -144,6 +147,7 @@ fn arrange_matrix(layout: Layout, matrix: Matrix, source: &[u8], output: &mut [u
         for (run, bytes) in stored_codes.as_chunks::<RUN>().0.iter().enumerate() {
             let run_index = match layout {
                 Layout::Columns => ((row / LANES * blocks + block) * 4 + run) * LANES + row % LANES,
+                Layout::Broad => ((row / WIDE * blocks + block) * 4 + run) * WIDE + row % WIDE,
                 _ => index * 4 + run,
             };
             codes[run_index * RUN..][..RUN].copy_from_slice(bytes);

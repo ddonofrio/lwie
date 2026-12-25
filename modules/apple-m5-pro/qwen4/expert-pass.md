@@ -25,7 +25,7 @@ A block routes each row to 8 of 256 experts and adds a shared one. A routed expe
 
 ## Layouts
 
-[The arrangement](compute/src/expert.rs) and [its test](compute/tests/expert.rs) run on any machine. All six hold the same bytes, so none changes how many experts fit in memory. The question of the issue about a layout that is faster and larger does not arise.
+[The arrangement](compute/src/expert.rs) and [its test](compute/tests/expert.rs) run on any machine. All seven hold the same bytes, so none changes how many experts fit in memory. The question of the issue about a layout that is faster and larger does not arise.
 
 | Layout | Order | Conversion on a miss |
 | --- | --- | --- |
@@ -34,7 +34,8 @@ A block routes each row to 8 of 256 experts and adds a shared one. A routed expe
 | `columns` | 32 rows side by side, then the headers in the same order | Yes |
 | `nibbles` | Gate and up as in the file. In down, each 32 rows keep the 32 codes of a group in 16 consecutive bytes, side by side, and then their headers | Of down, 35% of the bytes, inside the slot |
 | `tiles` | `columns` for gate and up, `nibbles` for down | Yes, from a staging buffer |
-| `wide` | `tiles`, but gate and up with 64 rows side by side for each 32 inputs, as Splash keeps them. Off, and [not timed yet](../../../.agents/investigations/qwen4-86.md) | Yes, with the loads and stores of `tiles` |
+| `wide` | `tiles`, but gate and up with 64 rows side by side for each 32 inputs, as Splash keeps them. Off: [a prompt gains and a reply loses](../../../.agents/investigations/qwen4-86.md) | Yes, with the loads and stores of `tiles` |
+| `broad` | `wide`, but for each 64 inputs, 32 bytes together. Off | The same |
 
 In both formats, 64 consecutive inputs of a row lie in 32 consecutive bytes of codes. That is why the file's order needs no preparation.
 

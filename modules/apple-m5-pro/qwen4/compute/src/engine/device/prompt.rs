@@ -1802,7 +1802,7 @@ mod tests {
                 MixProducts::library(&device, format, form, half).unwrap();
             }
         }
-        for layout in [Layout::Tiles, Layout::Wide, Layout::File] {
+        for layout in [Layout::Tiles, Layout::Wide, Layout::Broad, Layout::File] {
             PromptExperts::library(&device, prompt::ExpertForm::BEST, layout).unwrap();
         }
         for form in (0..=4).map(RouterForm::Held).chain([RouterForm::Staged]) {

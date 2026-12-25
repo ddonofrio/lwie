@@ -28,7 +28,9 @@
 ## History
 
 - 2026-12-25 · Opened with the order written and no time measured.
+- 2026-12-25 · First run on the Mac, at `ae64fbfa`. Every test passes and every bit is equal. Gate and up of a prompt take 0.382 ms with `wide` against 0.401 at 64 rows, 0.664 against 0.686 at 256 and 3.236 against 3.262 at 2,048. Splash takes 0.376, 0.614 and 3.052. A reply loses at one row: 0.053 ms of 40 blocks with every expert in memory, and 0.07 with missing ones, in both visits. At 4 and 8 rows it is level.
+- 2026-12-25 · New hypothesis. At one row a lane reads the 32 bytes of a run, and `wide` keeps them in two places 1,024 bytes apart. `broad` keeps 64 rows side by side with those 32 bytes together. If the prompt gains because neighbors share a stretch of memory, `broad` keeps that gain, and replies are level with the control.
 
 ## Next step
 
-The first run on the Mac.
+`broad` on the Mac.

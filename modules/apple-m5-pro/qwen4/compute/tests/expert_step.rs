@@ -238,7 +238,9 @@ fn the_step_agrees_with_the_reference_and_survives_a_failed_read() {
     }
     // Its bits have to be those of the default.
     arms.extend(forms.iter().map(|options| Options { sharing: Sharing::NONE, ..options.clone() }));
-    arms.extend(forms.iter().map(|options| Options { layout: Layout::Wide, ..options.clone() }));
+    for layout in [Layout::Wide, Layout::Broad] {
+        arms.extend(forms.iter().map(|options| Options { layout, ..options.clone() }));
+    }
     arms.push(Options { joined: false, chaining: Chaining::Always, ..Options::default() });
 
     for guesses in [Guesses::SameBlock, Guesses::Both] {

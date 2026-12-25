@@ -15,7 +15,7 @@ fn address(layout: Layout, rows: usize, blocks: usize, header: usize, row: usize
     let index = row * blocks + block;
     let codes = rows * blocks * 128;
     match (layout, at.checked_sub(header)) {
-        (Layout::Tiles, _) | (Layout::Wide, _) | (Layout::Nibbles, Some(_)) => unreachable!("codes change their bytes"),
+        (Layout::Tiles, _) | (Layout::Wide | Layout::Broad, _) | (Layout::Nibbles, Some(_)) => unreachable!("codes change their bytes"),
         (Layout::Nibbles, None) => row / 32 * 9216 + 8192 + (block * 32 + row % 32) * header + at,
         (Layout::Columns, None) =>
             codes + ((row / 32 * blocks + block) * 32 + row % 32) * header + at,
@@ -91,9 +91,10 @@ fn tiles_join_columns_and_nibbles() {
 #[test]
 fn wide_puts_64_rows_side_by_side() {
     let expert = expert();
-    let [tiles, wide] = [Layout::Tiles, Layout::Wide].map(|layout| arrange(layout, &expert).unwrap());
+    let [tiles, wide, broad] = [Layout::Tiles, Layout::Wide, Layout::Broad].map(|layout| arrange(layout, &expert).unwrap());
     let (matrix, codes) = (MATRICES[0].bytes(), 512 * 1024);
     assert_eq!(wide[2 * matrix..], tiles[2 * matrix..]);
+    assert_eq!(broad[2 * matrix..], tiles[2 * matrix..]);
     for base in [0, matrix] {
         for row in 0..512 {
             let stored = &expert[base + row * 1088..][..1088];
@@ -101,9 +102,14 @@ fn wide_puts_64_rows_side_by_side() {
                 let place = ((row / 64 * 64 + group) * 64 + row % 64) * 16;
                 assert_eq!(wide[base + place..][..16], stored[group / 8 * 136 + 8 + group % 8 * 16..][..16], "row {row} group {group}");
             }
+            for run in 0..32 {
+                let place = ((row / 64 * 32 + run) * 64 + row % 64) * 32;
+                assert_eq!(broad[base + place..][..32], stored[run / 4 * 136 + 8 + run % 4 * 32..][..32], "row {row} run {run}");
+            }
             for block in 0..8 {
                 let place = codes + ((row / 64 * 8 + block) * 64 + row % 64) * 8;
                 assert_eq!(wide[base + place..][..8], stored[block * 136..][..8], "row {row} block {block}");
+                assert_eq!(broad[base + place..][..8], stored[block * 136..][..8], "row {row} block {block}");
             }
         }
     }

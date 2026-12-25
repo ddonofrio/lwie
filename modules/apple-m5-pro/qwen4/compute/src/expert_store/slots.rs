@@ -42,7 +42,7 @@ struct Convert {
 
 impl Convert {
     fn new(device: &Device, layout: Layout) -> io::Result<Self> {
-        if !matches!(layout, Layout::Tiles | Layout::Wide) {
+        if !matches!(layout, Layout::Tiles | Layout::Wide | Layout::Broad) {
             return Err(invalid(format!("An expert store has no order {}", layout.name())));
         }
         let library = device.library(CONVERT_SOURCE, &[("LAYOUT", layout.code())])?;
@@ -115,7 +115,7 @@ impl Slots {
         Self::ordered(device, files, slots, policy, Layout::STORE)
     }
 
-    /// As `new`, with the experts in `Layout::Tiles` or `Layout::Wide`. The kernels that
+    /// As `new`, with the experts in `Layout::Tiles`, `Wide` or `Broad`. The kernels that
     /// read them must know the same order.
     pub fn ordered(device: &Device, files: ExpertFiles, slots: usize, policy: Box<dyn Replacement>, layout: Layout) -> io::Result<Self> {
         if !(FEWEST_SLOTS as usize..=KEYS).contains(&slots) {

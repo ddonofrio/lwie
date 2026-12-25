@@ -174,8 +174,8 @@ struct Shared {
 }
 
 enum Arm {
-    /// A form, and whether it reads the store in `Layout::Wide`.
-    Form(Box<PromptExperts>, bool),
+    /// A form, and the order of the store that it reads.
+    Form(Box<PromptExperts>, Layout),
     /// The product with registers, and the threadgroups that do the work of a group.
     Peak(Pipeline, View, usize),
     /// Splash's products of every block. It has no sort, no list of tiles and no sum.
@@ -186,17 +186,16 @@ struct Bench<'a> {
     device: &'a Device,
     rows: usize,
     shared: Shared,
-    blocks: Vec<Block>,
-    /// The same experts in `Layout::Wide`, if a form reads them.
-    wide: Vec<Block>,
+    /// The experts in each order that a form reads.
+    blocks: Vec<(Layout, Vec<Block>)>,
     /// By block and then by chunk.
     chunks: Vec<Vec<Chunk>>,
     splash: Vec<Other>,
 }
 
 impl Bench<'_> {
-    fn blocks(&self, wide: bool) -> &[Block] {
-        if wide { &self.wide } else { &self.blocks }
+    fn blocks(&self, layout: Layout) -> &[Block] {
+        &self.blocks.iter().find(|(own, _)| *own == layout).expect("every form has its store").1
     }
 
     fn operands<'b>(&'b self, chunk: &'b Chunk) -> Operands<'b> {
@@ -222,8 +221,8 @@ impl Bench<'_> {
                     }
                 }
             }
-            Arm::Form(kernels, wide) => {
-                for (block, chunks) in self.blocks(*wide).iter().zip(&self.chunks) {
+            Arm::Form(kernels, layout) => {
+                for (block, chunks) in self.blocks(*layout).iter().zip(&self.chunks) {
                     for chunk in chunks {
                         // The pass sorts beside the shared expert, before the experts of the group.
                         kernels.encode_sort(&mut command, &chunk.chosen, &self.shared.firsts, &self.shared.routes, self.rows);
@@ -251,7 +250,7 @@ impl Bench<'_> {
         };
         let Shared { input, hidden, outputs, .. } = &self.shared;
         let (kernels, blocks) = match arm {
-            Arm::Form(kernels, wide) => (kernels, self.blocks(*wide)),
+            Arm::Form(kernels, layout) => (kernels, self.blocks(*layout)),
             Arm::Peak(..) => return Ok(times),
             Arm::Splash => {
                 for Other { kernels, routes } in &self.splash {
@@ -356,8 +355,10 @@ pub fn main() -> Result<(), Box<dyn Error>> {
         }
         None if *name == "splash" => Arm::Splash,
         None => {
-            let (form, layout) = name.strip_suffix("@wide").map_or((*name, Layout::Tiles), |form| (form, Layout::Wide));
-            Arm::Form(Box::new(PromptExperts::new(&device, form.parse::<ExpertForm>()?, false, layout)?), layout == Layout::Wide)
+            let (form, store) = name.split_once('@').unwrap_or((name, Layout::STORE.name()));
+            let layout = [Layout::Tiles, Layout::Wide, Layout::Broad].into_iter().find(|layout| layout.name() == store)
+                .ok_or_else(|| format!("A store has no order {store}"))?;
+            Arm::Form(Box::new(PromptExperts::new(&device, form.parse::<ExpertForm>()?, false, layout)?), layout)
         }
     })).collect::<Result<Vec<_>, Box<dyn Error>>>()?;
 
@@ -399,7 +400,7 @@ pub fn main() -> Result<(), Box<dyn Error>> {
             Ok(Chunk { chosen: device.buffer_of(chosen)?.whole(), output: made(rows * WIDTH * 4)? })
         }).collect::<io::Result<Vec<_>>>()?)
     }).collect::<Result<Vec<_>, Box<dyn Error>>>()?;
-    let mut bench = Bench { device: &device, rows, shared, blocks: Vec::new(), wide: Vec::new(), chunks, splash: Vec::new() };
+    let mut bench = Bench { device: &device, rows, shared, blocks: Vec::new(), chunks, splash: Vec::new() };
     if names.contains(&"splash") {
         let library = arguments.get("--splash", "");
         bench.splash = experts.iter().zip(&bench.chunks).map(|(experts, chunks)| {
@@ -415,10 +416,13 @@ pub fn main() -> Result<(), Box<dyn Error>> {
     eprintln!("{}: {} blocks, {count} chunks of {rows} rows, {:.1} GMAC a visit, {rounds} rounds", device.name(), blocks.len(), work as f64 / 1e9);
     println!("absent\tform\tms a block and chunk\tfirst visits\tlast visits\tover the first form\tTMAC/s\tdifference\tsort\ttiles\tgate and up\tdown\tsum");
     for &absent in &absent {
-        let made = |layout| experts.iter().map(|experts| Block::new(&device, experts, absent, layout)).collect::<io::Result<_>>();
-        bench.blocks = made(Layout::Tiles)?;
-        if forms.iter().any(|arm| matches!(arm, Arm::Form(_, true))) {
-            bench.wide = made(Layout::Wide)?;
+        bench.blocks.clear();
+        for arm in &forms {
+            let Arm::Form(_, layout) = *arm else { continue };
+            if bench.blocks.iter().all(|(own, _)| *own != layout) {
+                let made = experts.iter().map(|experts| Block::new(&device, experts, absent, layout)).collect::<io::Result<_>>()?;
+                bench.blocks.push((layout, made));
+            }
         }
         // The unmeasured visit also compares the outputs with those of the first form.
         let (mut control, mut errors) = (None, Vec::new());
