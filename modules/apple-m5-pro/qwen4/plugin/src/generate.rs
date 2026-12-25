@@ -1,18 +1,10 @@
 //! Joins a request to the speculation loop of the compute library.
 
 use crate::serve::Sampling;
-use compute::speculation::{Costs, Counts, Draws, Engine, Generation, Reply, Shape, SIZES};
+use compute::speculation::{Costs, Counts, Draws, Engine, Generation, Reply, Shape};
 use compute::tokenizer::{END_OF_TEXT, IM_END};
 use serde_json::{json, Value};
 use std::io;
-
-/// Splash's figures for this model until the runs of issues #88 and #90 give LWIE's: about
-/// 0.86 ms a row, and 2.49 tokens in a cycle of 22.4 ms (`../../speculation.md`).
-const COSTS: Costs = Costs {
-    row: 0.86,
-    rate: 0.111,
-    sizes: [0.0; SIZES.len()],
-};
 
 /// Gives `first` and the tokens after it to `deliver`, up to `budget` of them or until
 /// `deliver` returns false. The prompt's last row gave `first`, and no pass has read it.
@@ -31,7 +23,7 @@ pub fn reply<E: Engine, D: Draws>(
     let mut more = deliver(first);
     let asked = Reply {
         shape: Shape::new(sampling.temperature),
-        costs: COSTS,
+        costs: Costs::MEASURED,
         repeatable: sampling.repeatable,
         tokens: if more { budget - 1 } else { 0 },
         stops: vec![END_OF_TEXT, IM_END],
@@ -50,7 +42,7 @@ pub fn reply<E: Engine, D: Draws>(
 pub fn report(counts: &Counts) -> Value {
     json!({"cycles":counts.cycles,"tokens":counts.tokens,"rows":counts.rows,"pass_rows":counts.pass_rows,
         "kept":counts.kept,"missing_experts":counts.missing_experts,"milliseconds":counts.milliseconds,
-        "start_costs":{"row_ms":COSTS.row,"tokens_per_ms":COSTS.rate}})
+        "start_costs":{"pass_ms":Costs::MEASURED.pass,"tokens_per_ms":Costs::MEASURED.rate}})
 }
 
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
@@ -65,6 +57,7 @@ mod device {
     use compute::dense_product::MOST_ROWS;
     use compute::draft::Draft;
     use compute::engine::{self, Settings};
+    use compute::expert_store::SavedUses;
     use compute::gguf::Directory;
     use compute::memory::{Plan, EXTENT_TOKENS};
     use compute::model::Model;
@@ -74,7 +67,7 @@ mod device {
     use compute::speculation::{DFlash, Draws, Guesser, Joined, Nothing, Pass, Recorded, Seeded};
     use lwie_module_api::Result;
     use serde_json::{json, Value};
-    use std::{io, time::Instant};
+    use std::{io, path::PathBuf, time::Instant};
 
     /// The engine and the draft of a loaded model.
     pub struct Loaded {
@@ -86,6 +79,8 @@ mod device {
         capacity: usize,
         conversation: Conversation,
         snapshots: usize,
+        /// The file that keeps which experts the replies used.
+        uses: Option<PathBuf>,
     }
 
     impl Loaded {
@@ -94,7 +89,14 @@ mod device {
             plan: Plan,
             found: Found,
             snapshots: usize,
+            uses: Option<PathBuf>,
         ) -> io::Result<Self> {
+            // The engine then starts without the file, which only costs reads.
+            if let Some(Err(error)) = uses.as_ref().map(|path| SavedUses::read(path)) {
+                if error.kind() != io::ErrorKind::NotFound {
+                    eprintln!("expert_uses: {error}");
+                }
+            }
             let mut model = Model::load(directory, plan)?;
             let speculation = match found {
                 Ok((path, folder)) => {
@@ -111,7 +113,11 @@ mod device {
             let draft = model.draft.take();
             // The engine stores the head in the order that the draft reads, so it comes first.
             // The store starts with the slots of an empty context, and makes room for each text.
-            let mut engine = engine::Engine::load(model, 0, Settings::default())?;
+            let settings = Settings {
+                uses: uses.clone(),
+                ..Settings::default()
+            };
+            let mut engine = engine::Engine::load(model, 0, settings)?;
             engine.prepare_prompt(&Options::default())?;
             Ok(Self {
                 engine,
@@ -121,15 +127,18 @@ mod device {
                 capacity: capacity as usize,
                 conversation: Conversation::new(snapshots),
                 snapshots,
+                uses,
             })
         }
 
         pub fn status(&self) -> Value {
+            let used = self.engine.counters();
             json!({"context":self.capacity,"metal_bytes":self.engine.device().allocated(),
                 "plan":report_plan(&self.plan),"speculation":self.speculation,
                 "ngram_cache_bytes":self.plan.parts.ngram_cache,
                 "prefix":{"snapshots":self.snapshots,"snapshot_bytes":self.engine.copy_bytes()},
-                "experts":{"slots":self.engine.slots()}})
+                "experts":{"slots":self.engine.slots(),"routed":used.routed,"read":used.read,
+                    "read_bytes":used.bytes,"waits":used.waits,"uses":self.uses}})
         }
     }
 
@@ -156,7 +165,7 @@ mod device {
                 conversation,
                 ..
             } = self;
-            match &mut self.draft {
+            let result = match &mut self.draft {
                 Some(draft) => {
                     let guesser = DFlash { draft };
                     generate(
@@ -181,8 +190,12 @@ mod device {
                         deliver,
                     )
                 }
+            };
+            // Also after a failure, so that no reply counts the uses of an earlier one.
+            if let Err(error) = engine.end_reply() {
+                eprintln!("expert_uses: {error}");
             }
-            .map_err(|e| e.to_string())
+            result.map_err(|e| e.to_string())
         }
     }
 

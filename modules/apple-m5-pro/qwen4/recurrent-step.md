@@ -4,23 +4,32 @@ Thirty of the 40 blocks carry a recurrent state: 32 heads of 128 by 128 values i
 
 ## One read of the state for a pass
 
-A pass does not know which of its rows will be kept, so it leaves the state in memory as it was before them. Each row goes on a tape instead: its raw queries, keys and values, the key and value that the state reads, and its two gates. The next pass applies the kept rows from the tape and then reads the state for its own rows.
+A pass does not know which of its rows will be kept, so it leaves the state in memory as it was before them. Each row goes on a tape instead: its raw queries, keys and values, the key and value that the state reads, and its two gates. Later passes read the kept rows from the tape.
 
 A group of threads computes one value head.
 
 1. A SIMD group takes a row. It applies the four taps and silu, norms the query and the key, and computes the gates. It tapes the row.
-2. A SIMD group holds eight rows of the head's state in registers, a row over four lanes. It applies the kept rows that wait, writes the state back if the plan says so, and walks the tree.
-3. A SIMD group norms and gates an output row.
+2. The same SIMD group takes the row's query back over the rows before it.
+3. A SIMD group holds eight rows of the head's state in registers, a row over four lanes. If the plan says so, it applies the kept rows that wait and writes the state back. Then it multiplies the state by the query of each row.
+4. A SIMD group norms and gates an output row.
 
-## The walk
+## Outputs from the state before the pass
 
-The update of a row is `S' = d S + β (v - d S k) kᵀ`, and its output is `S' q / sqrt(128)`. That equals `d (S q) + β (v - d S k) (k q)`, so a row's output comes from two products with the state before it. The order differs from the reference's, so the two agree within a limit and not in every bit. Only a row that another row follows has to update the registers.
+The update of a row is `S' = d S + β (v - d S k) kᵀ`. With `c = β (k · z)`, any product with the new state is one with the old state: `S' z = S (d (z - c k)) + c v`. So a query goes back over its own row and the rows before it in its branch, one after another. It ends as one query for the state before the pass and one factor for each value row on the way. The state is never updated for rows that may be refused, and a tree costs no more than a chain.
 
-The host orders the rows so that few states wait to be restored. At each node the rows without followers go first. Of the others, the one with the most rows below goes last, because nothing has to come back after it. A chain saves no state, a tree of eight rows at most one, and a tree of 16 at most two.
+## When the state is written
 
-## Equal bits
+A pass that does not write the state took as little as 0.30 ms at one row, against 0.53 for one that does. The rows that wait take most of that back in the passes that follow, so the mean falls by 0.04 to 0.07 ms. A pass stores it only when more than four kept rows wait, or when its own rows could fill the tape. Otherwise the queries go back over the waiting rows too. [QWEN4-48](../../../.agents/investigations/qwen4-48.md) has the measurements.
 
-A kept row has to leave the same state whether it was checked alone, in a chain or in a tree, and whether it is applied now or later. So the kernel compiles without fast arithmetic, fuses only the operations written as fused, and adds the four lanes of a product in a fixed order. The tape keeps f32.
+## Equal bits in the state
+
+A kept row has to leave the same state whether it was checked alone, in a chain or in a tree, and whenever it is applied. So the kernel compiles without fast arithmetic, fuses only the operations written as fused, and adds the four lanes of a product in a fixed order. The tape keeps f32. On the real model the state equals that of plain steps in every bit, in all 30 blocks.
+
+The outputs equal those of plain steps within rounding, up to about 1.1e-5 of the root mean square of the rows. They are not equal in every bit. They also depend, in the last bits, on how many rows wait when the pass runs. So two runs of a sequence give the same outputs only with the same passes and the same waiting rows, and a copy of a sequence needs its waiting rows too.
+
+## The decay
+
+The decay of a row is `exp(a log(1 + e^x))`. It multiplies the whole state once for every token, so an error in it adds up. Where `x` is far below zero the sum `1 + e^x` keeps few digits of `e^x`. The kernel therefore computes the logarithm from `e^x` itself, by a series, and has its own exponential. On the real model its rows are then as close to f64 as those of the reference in f32: at most 1.0e-5 of the root mean square in a single value, against 1.4e-5.
 
 ## The tape
 
@@ -28,6 +37,18 @@ The tape has 32 places. A row takes a free one, and a place is free when its row
 
 The state and the tape of the 30 blocks take 118,210,560 bytes. [The memory plan](compute/README.md#memory-plan) counts them with the other buffers of a session.
 
-## Open measurements
+## Times
 
-[QWEN4-33](../../../.agents/investigations/qwen4-33.md) compares the walk with a copy of the state for each row. [QWEN4-48](../../../.agents/investigations/qwen4-48.md) asks how many kept rows should wait before the state is written.
+GPU milliseconds of the 30 blocks on the M5 Pro, two runs of 100 rounds, the step alone:
+
+| Rows of the pass | State stored in every pass, mean | Up to four rows wait, mean |
+| --- | --- | --- |
+| 1 | 0.54 | 0.47 |
+| 2 | 0.59 | 0.54 |
+| 4 | 0.63 | 0.58 |
+| 8 | 0.75 | 0.71 |
+| 8, tree | 0.74 | 0.70 |
+| 16 | 1.06 to 1.07 | 1.06 to 1.08 |
+| 16, tree | 1.03 to 1.04 | 1.01 to 1.02 |
+
+[QWEN4-33](../../../.agents/investigations/qwen4-33.md) compares this form with a walk of the tree in registers and with a copy of the state for each row. It also records the errors of single values against the reference and their cause.

@@ -18,7 +18,7 @@
 | Inputs | The prompts of [issue #42](https://github.com/ddonofrio/lwie/issues/42) with about 1,000, 8,000, 32,000 and 100,000 tokens, and the texts of [issue #43](https://github.com/ddonofrio/lwie/issues/43) |
 | Invariants | Keys, values, the recurrent state and the final rows equal those of plain steps within the limits of the kernels. The footprint stays under 20.03 GB and swap does not grow |
 | Falsifier | The first token at 32,000 tokens takes longer than 12.56 s by more than the spread of the repetitions |
-| Measurement | Host time to the first token, tokens a second, bytes read, peak footprint, and the time in which the device had no command. Arms: chunks of 1,024, 2,048 and 4,096 rows, groups of 1, 2 and 4 chunks, product tiles of 32, 64 and 128 rows, rooms of the reads, reads ahead of the routes and after them, n-gram reads sorted and not, priming on and off |
+| Measurement | Host time to the first token, tokens a second, bytes read, peak footprint, and the time in which the device had no command. Arms: chunks of 1,024, 2,048 and 4,096 rows, groups of 1, 2 and 4 chunks, product tiles of 32, 64 and 128 rows, rooms of the reads, reads ahead of the routes and after them, n-gram reads sorted and not, priming off, with the experts of the pass, and with a second read |
 | Decision | The fastest arm that passes the fidelity mark becomes the default. An arm that wins only for some lengths is used only for those |
 
 Past 2,051 tokens a row chooses among the blocks of its history as in [issue #92](https://github.com/ddonofrio/lwie/issues/92), so its times are comparable with Splash's. Operands in FP16 are left for the case that BF16 fails the fidelity gate.

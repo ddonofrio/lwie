@@ -10,9 +10,9 @@
 //! 4. `Choice::attend` reads them.
 //!
 //! The rows of the pass that see fewer tokens take the same way and give the same
-//! bits as `Kernels::attend`.
+//! bits as `Kernels::attend` in registers.
 
-use super::device::{constants, in_largest_groups, Cache, Step, FLOAT, OPEN_BYTES, SOURCE as ATTENTION};
+use super::device::{constants, in_largest_groups, in_registers, Cache, Step, FLOAT, OPEN_BYTES, SOURCE as ATTENTION};
 use super::{Rows, ATTENDED, BLOCKS, INDEX_QUERY_WIDTH, OUTPUT_WIDTH, QUERY_WIDTH, ROWS};
 use crate::memory::EXTENT_TOKENS;
 use crate::metal::{Buffer, Command, Device, Pipeline, View};
@@ -100,12 +100,12 @@ impl Choice {
         let source = format!("{ATTENTION}\n{SOURCE}");
         // Equal scores have to be equal bits, and the reference states their sums.
         let choice = device.safe_library(&source, macros)?;
-        // As `Kernels::compile` builds its attention: a row has to have the same bits in both.
-        let chosen = [macros, &[("CHOSEN", 1)]].concat();
         Ok(Self {
             score: choice.pipeline("lwie_choice_score", 32 * scorers)?,
-            select: in_largest_groups(|macros| device.safe_library(&source, macros), "lwie_choice_select", "COUNTERS", macros)?,
-            attend: in_largest_groups(|macros| device.library(ATTENTION, macros), "lwie_attention", "SIMDS", &chosen)?,
+            select: in_largest_groups("COUNTERS", macros, |macros, threads| {
+                device.safe_library(&source, macros)?.pipeline("lwie_choice_select", threads)
+            })?,
+            attend: in_largest_groups("SIMDS", &[macros, &[("CHOSEN", 1)]].concat(), |macros, threads| in_registers(device, macros, threads))?,
             queries: value("QUERIES", 1),
             run: 32 * scorers,
             scores: None,

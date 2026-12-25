@@ -19,11 +19,12 @@ const PROMPT: usize = 150;
 const STEPS: usize = 4;
 /// Twice that of the plain step, because every product rounds its rows to BF16.
 const LIMIT: f64 = 2e-2;
-/// Between the last expert of a row and the one after it, over the best score.
-const MARGIN: f32 = 0.01;
+/// Between the last expert of a row and the one after it, over the best score. The
+/// rounding of a chunk has swapped two experts that were 0.019 apart.
+const MARGIN: f32 = 0.02;
 /// Chunks of 64 rows in groups of two, so a prompt has three and two groups.
 const OPTIONS: Options =
-    Options { width: 64, group: 2, sets: 4, rooms: 2, ahead_from: 100, borrow: false, window: 100, prime: 0 };
+    Options { width: 64, group: 2, sets: 4, rooms: 2, ahead_from: 100, borrow: false, window: 100, prime: 0, hand_over: true };
 
 fn text() -> Vec<u32> {
     // Some n-grams come twice.
@@ -116,7 +117,7 @@ fn a_prompt_leaves_what_plain_steps_leave() {
     let clear = clear(&reference, &text);
     let count = clear.iter().filter(|&&clear| clear).count();
     println!("{count} of {} tokens choose by a clear margin", text.len());
-    assert!(count * 3 >= text.len() && clear[PROMPT..].contains(&true));
+    assert!(count * 5 >= text.len() && clear[PROMPT..].contains(&true));
     let mut report = Report::default();
 
     // Nothing is in the store, so every expert that a row uses goes through a room.
@@ -188,10 +189,11 @@ fn a_prompt_leaves_what_plain_steps_leave() {
     let mut own = engine(&device, &small, Settings::default());
     let gate = small.trunk().layers[2].experts.gate;
     OpenOptions::new().write(true).open(&small.directory.parts[gate.part].path).unwrap().set_len(gate.offset).unwrap();
-    for options in [OPTIONS, Options { ahead_from: 1000, ..OPTIONS }] {
+    for options in [Options { prime: 12, ..OPTIONS }, Options { prime: 12, ahead_from: 1000, ..OPTIONS }] {
         let mut session = own.session().unwrap();
         println!("{}", own.prompt(&mut session, &text[..PROMPT], &options).unwrap_err());
         assert!(own.step(&mut session, text[0]).is_err());
+        assert_eq!(own.slots(), SLOTS);
     }
 }
 
@@ -228,6 +230,41 @@ fn no_bit_depends_on_the_store_or_on_the_time_of_a_read() {
                 println!("{name}, ahead from {ahead_from} rows, after {steps} steps: {changed} of {} values changed", found.len());
                 assert_eq!(changed, 0);
             }
+        }
+    }
+}
+
+/// The experts of the last rows come from the rooms of the pass. The steps after the
+/// prompt find them in the store, and give the same bits as if they had read them.
+#[test]
+fn the_experts_of_the_last_rows_stay_without_another_read() {
+    let device = Device::open().unwrap();
+    if device.name() != HARDWARE {
+        println!("{} has no matrix units, so no prompt pass", device.name());
+        return;
+    }
+    let text = text();
+    let small = Small::new(&text);
+    // The second prompt finds a full store, so experts have to leave.
+    let run = |options: Options| {
+        let mut own = engine(&device, &small, Settings::default());
+        [&text[..PROMPT], &text[7..PROMPT - 20]].map(|prompt| {
+            let mut session = own.session().unwrap();
+            let read = own.prompt(&mut session, prompt, &options).unwrap();
+            let before = own.counters().read;
+            let left = go_on(&mut own, &mut session, &prompt[prompt.len() - 6..]);
+            (left, read, own.counters().read - before)
+        })
+    };
+    let without = run(OPTIONS);
+    // The last 60 rows use more experts than the store has slots.
+    for (prime, ahead_from) in [(12, 100), (12, 1000), (60, 100)] {
+        let with = run(Options { prime, ahead_from, ..OPTIONS });
+        for ((left, _, reads), (own, read, own_reads)) in without.iter().zip(&with) {
+            println!("{prime} rows, ahead from {ahead_from}: {} experts stay, {} of them read apart, then {own_reads} reads against {reads}",
+                read.primed, read.primed_apart);
+            assert!(own.hidden == left.hidden && own.captures == left.captures && own.state == left.state);
+            assert!(prime > 12 || read.primed > 2 * read.primed_apart && own_reads < reads);
         }
     }
 }

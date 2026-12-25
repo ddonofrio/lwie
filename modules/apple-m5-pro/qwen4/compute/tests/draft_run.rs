@@ -10,6 +10,10 @@ use lwie_qwen4_metal::dense_product::arrange::arrange;
 use lwie_qwen4_metal::draft::pack::round_bf16;
 use lwie_qwen4_metal::draft::{Draft, Folder, Guesses, Request, Sizes, Tuning, Vocabulary, CANDIDATES, LEVELS, MOST_ROWS, SOURCE};
 use lwie_qwen4_metal::metal::{Device, View, HARDWARE};
+use std::sync::{Mutex, MutexGuard, PoisonError};
+
+/// One test at a time, because one of them counts the memory of the device.
+static TURN: Mutex<()> = Mutex::new(());
 
 const WIDTH: usize = 2048;
 const VOCABULARY: usize = 248_320;
@@ -51,6 +55,8 @@ struct Setup {
     head: View,
     captures: View,
     _files: fixture::Folder,
+    /// The last field, so it ends after the memory of the others.
+    _turn: MutexGuard<'static, ()>,
 }
 
 fn setup() -> Option<Setup> {
@@ -59,6 +65,7 @@ fn setup() -> Option<Setup> {
         eprintln!("skipped: the draft needs the matrix units of {HARDWARE}");
         return None;
     }
+    let turn = TURN.lock().unwrap_or_else(PoisonError::into_inner);
     let mut part = 0;
     let files = fixture::Folder::filled(&fixture::draft(1), |name, shape| {
         part += 1;
@@ -88,7 +95,7 @@ fn setup() -> Option<Setup> {
     let mut random = Random::new(103);
     let captures: Vec<f32> = (0..LONG * TARGETS * WIDTH).map(|_| random.value()).collect();
     let captures = device.buffer_of(&captures).unwrap().whole();
-    Some(Setup { folder: Folder::open(&files.0).unwrap(), device, embedding, head, captures, _files: files })
+    Some(Setup { folder: Folder::open(&files.0).unwrap(), device, embedding, head, captures, _files: files, _turn: turn })
 }
 
 impl Setup {

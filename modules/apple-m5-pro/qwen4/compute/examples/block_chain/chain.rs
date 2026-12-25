@@ -27,6 +27,9 @@ pub enum Cut {
     /// A mix as Splash cuts it: the norm, which adds the output of the block
     /// before, then the two products with the arithmetic around them.
     Splash,
+    /// As Splash cuts it, but the dispatch that adds leaves the scales alone, and
+    /// the first product norms.
+    Given,
     /// Adds, norms, activations, gates and products apart.
     Split,
 }
@@ -79,6 +82,7 @@ pub struct Chain {
     products: DenseProducts,
     mixes: StreamMixes,
     once: StreamMixes,
+    given: StreamMixes,
     normed: StreamMixes,
     parts: Parts,
     memory: Memory,
@@ -149,6 +153,7 @@ impl Chain {
             // The machine is the one that the choices are for.
             mixes: StreamMixes::with(device, |half, norm, rows| half.choice(norm, rows), |_| Norm::Each)?,
             once: StreamMixes::with(device, |half, norm, rows| half.choice(norm, rows), |_| Norm::Once)?,
+            given: StreamMixes::with(device, |half, norm, rows| half.choice(norm, rows), |_| Norm::Given)?,
             normed: StreamMixes::with(device, |half, norm, rows| half.choice(norm, rows), |_| Norm::Before)?,
             parts: Parts {
                 norm: plain.pipeline("part_norm", THREADS)?,
@@ -231,6 +236,16 @@ impl<'a> Pass<'a> {
             self.dispatches += 1;
             return;
         }
+        if self.cut == Cut::Given {
+            let added = std::mem::take(&mut self.branch).then_some(branch);
+            chain.given.encode_scales(self.command, streams, added, scratch, rows);
+            self.link_after_product();
+            chain.given.encode_down(self.command, mix, streams, scratch, rows);
+            self.link_after_product();
+            chain.given.encode_up(self.command, mix, streams, scratch, Rows { view: mixed, stride: mix.up_shape.outputs / STREAMS as usize }, rows);
+            self.dispatches += 1;
+            return;
+        }
         let norm = if std::mem::take(&mut self.branch) { &chain.parts.add_norm } else { &chain.parts.norm };
         self.part(norm, &[streams, &mix.norm, normed, branch, &scratch.weights], &[], rows * STREAMS as usize);
         self.link();
@@ -253,7 +268,7 @@ impl<'a> Pass<'a> {
         self.part(&chain.parts.gate, &[normed, gates, mixed], &[], rows * WIDE / THREADS);
     }
 
-    /// Counts the first half of a mix and waits for it.
+    /// Counts a dispatch and waits for it.
     fn link_after_product(&mut self) {
         self.dispatches += 1;
         self.link();
@@ -271,7 +286,7 @@ impl<'a> Pass<'a> {
             return;
         }
         self.product(matrix, input, branch);
-        if self.cut == Cut::Splash {
+        if let Cut::Splash | Cut::Given = self.cut {
             self.branch = true;
             return;
         }

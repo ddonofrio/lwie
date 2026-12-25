@@ -14,7 +14,7 @@ fn every_mix_of_the_trunk_has_a_valid_choice() {
             (Half::Down, DOWN), (Half::Down, Shape { outputs: 256, ..DOWN }),
             (Half::Up, UP), (Half::Up, Shape { format: Format::Q8_0, ..UP }),
         ] {
-            for norm in [Norm::Each, Norm::Once, Norm::Before] {
+            for norm in [Norm::Each, Norm::Once, Norm::Given, Norm::Before] {
                 let class = row_class(rows);
                 assert!(half.valid(half.choice(norm, class), norm, shape, class), "{half:?} {norm:?} {shape:?} {rows}");
                 assert!(half.valid(half.in_registers(), norm, shape, class) && !half.in_registers().matrix);
@@ -48,6 +48,10 @@ mod device {
     use lwie_qwen4_metal::dense_product::{arrange::arrange, Choice, Rows, Shape};
     use lwie_qwen4_metal::metal::{Device, HARDWARE};
     use lwie_qwen4_metal::stream_mix::{Half, MixWeights, Norm, Scratch, StreamMixes};
+
+    /// What a gate may move when its product rounds. Rounding alone, computed in f64,
+    /// moves a value of these rows by up to a third of what this allows.
+    const GATE: f64 = 1.0 / 16.0;
 
     /// Values between -1 and 1.
     fn values(seed: u64, count: usize) -> Vec<f32> {
@@ -83,8 +87,8 @@ mod device {
         weights.chunks_exact(row.len()).map(|weights| weights.iter().zip(row).map(|(a, b)| f64::from(*a) * b).sum()).collect()
     }
 
-    /// The mixed row and the stream weights of one row of streams.
-    fn expected(streams: &[f32], norm: &[f32], down: &[f32], up: &[f32]) -> (Vec<f32>, Vec<f32>) {
+    /// The mixed row, its bounds in the matrix units and the stream weights of one row of streams.
+    fn expected(streams: &[f32], norm: &[f32], down: &[f32], up: &[f32]) -> [Vec<f32>; 3] {
         let normed: Vec<f64> = streams.as_chunks::<2048>().0.iter().zip(norm.as_chunks::<2048>().0).flat_map(|(stream, norm)| {
             let mean = stream.iter().map(|x| f64::from(*x).powi(2)).sum::<f64>() / 2048.0;
             let scale = (mean + 1e-6).sqrt().recip();
@@ -97,7 +101,9 @@ mod device {
         let mixed = (0..2048)
             .map(|column| ((0..4).map(|s| normed[s * 2048 + column] * sigmoid(gates[s * 2048 + column])).sum::<f64>() / 4.0) as f32)
             .collect();
-        (mixed, weights)
+        // A gate is a sigmoid, so it may move by GATE however far the terms of its sum cancel.
+        let bounds = (0..2048).map(|column| (0..4).map(|s| normed[s * 2048 + column].abs() * GATE).sum::<f64>() as f32 / 4.0).collect();
+        [mixed, bounds, weights]
     }
 
     /// The choice of the module for four rows or more, which uses the matrix units.
@@ -107,28 +113,33 @@ mod device {
 
     /// Compares passes of several sizes and reports the kernels in registers or
     /// in the matrix units.
-    fn run(kernels: &StreamMixes, device: &Device, passes: &[usize], rounded: bool) -> Report {
+    fn run(kernels: &StreamMixes, norm: Norm, device: &Device, passes: &[usize], rounded: bool) -> Report {
         let mut report = Report::default();
         for (down_shape, up_shape) in [(DOWN, UP), (Shape { outputs: 256, ..DOWN }, Shape { format: Format::Q8_0, ..UP })] {
             let ((down, down_weights), (up, up_weights)) = (matrix(down_shape), matrix(up_shape));
-            let norm: Vec<f32> = values(3, 8192).iter().map(|x| 1.0 + x / 4.0).collect();
+            let trained: Vec<f32> = values(3, 8192).iter().map(|x| 1.0 + x / 4.0).collect();
             // Every stream has its own size.
             let streams: Vec<f32> = values(5, 16 * 8192).iter().enumerate()
                 .map(|(index, x)| x * [1.0, 7.0, 0.1, 40.0][index / 2048 % 4]).collect();
-            let (mut mixed, mut weights) = (Vec::new(), Vec::new());
+            let (mut mixed, mut bounds, mut weights) = (Vec::new(), Vec::new(), Vec::new());
             for row in streams.as_chunks::<8192>().0.iter().take(passes.iter().copied().max().unwrap()) {
-                let (own, inject) = expected(row, &norm, &down_weights, &up_weights);
+                let [own, most, inject] = expected(row, &trained, &down_weights, &up_weights);
                 mixed.extend(own);
+                bounds.extend(most);
                 weights.extend(inject);
             }
             let held = |bytes: &[u8]| device.buffer_of(bytes).unwrap().whole();
             let mix = MixWeights {
-                norm: device.buffer_of(&norm).unwrap().whole(), down: held(&down), down_shape, up: held(&up), up_shape,
+                norm: device.buffer_of(&trained).unwrap().whole(), down: held(&down), down_shape, up: held(&up), up_shape,
             };
             let stored = device.buffer_of(&streams).unwrap().whole();
             for &rows in passes {
                 let (scratch, output) = (Scratch::new(device).unwrap(), device.buffer(16 * 2048 * 4).unwrap().whole());
                 let mut command = device.command().unwrap();
+                if norm == Norm::Given {
+                    kernels.encode_scales(&mut command, &stored, None, &scratch, rows);
+                    command.barrier();
+                }
                 kernels.encode_down(&mut command, &mix, &stored, &scratch, rows);
                 command.barrier();
                 kernels.encode_up(&mut command, &mix, &stored, &scratch, Rows { view: &output, stride: 2048 }, rows);
@@ -138,17 +149,17 @@ mod device {
                 assert!(found[rows * 2048..].iter().all(|value| *value == 0.0), "{rows} rows write more");
                 let written = if down_shape.outputs == 260 { rows * 4 } else { 0 };
                 assert!(inject[written..].iter().all(|value| *value == 0.0), "{rows} rows write more weights");
-                let mut compare = |name: &str, expected: &[f32], found: &[f32]| {
-                    let name = format!("{name} {} x{rows}", down_shape.outputs);
-                    if rounded {
-                        report.compare_rounded(name, 5e-3, expected, found);
-                    } else {
-                        report.compare(name, 1e-5, expected, found);
-                    }
-                };
-                compare("mixed", &mixed[..rows * 2048], &found[..rows * 2048]);
-                if written > 0 {
-                    compare("weights", &weights[..written], &inject[..written]);
+                let (name, mixed, found) = (format!("mixed {} x{rows}", down_shape.outputs), &mixed[..rows * 2048], &found[..rows * 2048]);
+                let (weights, inject) = (&weights[..written], &inject[..written]);
+                if rounded {
+                    report.compare_bounded(name, 5e-3, mixed, found, &bounds[..rows * 2048]);
+                } else {
+                    report.compare(name, 1e-5, mixed, found);
+                }
+                if written > 0 && rounded {
+                    report.compare_rounded(format!("weights x{rows}"), 5e-3, weights, inject);
+                } else if written > 0 {
+                    report.compare(format!("weights x{rows}"), 1e-5, weights, inject);
                 }
             }
         }
@@ -158,12 +169,40 @@ mod device {
     #[test]
     fn mixes_in_registers_equal_the_scalar_ones_and_kernels_without_the_norm_do_not() {
         let device = Device::open().unwrap();
-        for norm in [Norm::Each, Norm::Once] {
-            let report = run(&StreamMixes::with(&device, |half, _, _| half.in_registers(), |_| norm).unwrap(), &device, &[1, 2, 3, 16], false);
+        for norm in [Norm::Each, Norm::Once, Norm::Given] {
+            let report = run(&StreamMixes::with(&device, |half, _, _| half.in_registers(), |_| norm).unwrap(), norm, &device, &[1, 2, 3, 16], false);
             assert!(report.passed(), "{norm:?}\n{report}");
         }
-        let report = run(&StreamMixes::with(&device, |half, _, _| half.in_registers(), |_| Norm::Before).unwrap(), &device, &[1], false);
+        let report = run(&StreamMixes::with(&device, |half, _, _| half.in_registers(), |_| Norm::Before).unwrap(), Norm::Before, &device, &[1], false);
         assert!(!report.passed(), "{report}");
+    }
+
+    #[test]
+    fn the_scales_follow_the_added_output() {
+        let device = Device::open().unwrap();
+        let kernels = StreamMixes::new(&device).unwrap();
+        let (streams, added, weights) = (values(5, 16 * 8192), values(11, 16 * 2048), values(13, 64));
+        for rows in [1, 3, 16] {
+            let (stored, scratch) = (device.buffer_of(&streams).unwrap().whole(), Scratch::new(&device).unwrap());
+            // SAFETY: no command uses the weights yet.
+            unsafe { scratch.weights.write(0, &weights) };
+            let mut command = device.command().unwrap();
+            kernels.encode_scales(&mut command, &stored, Some(&device.buffer_of(&added).unwrap().whole()), &scratch, rows);
+            command.commit().wait().unwrap();
+            // SAFETY: the only command that uses the buffers has ended.
+            let (after, scales): (Vec<f32>, Vec<f32>) = unsafe { (stored.read(0, streams.len()), scratch.scales.read(0, 64)) };
+            let mut expected = streams.clone();
+            for (at, value) in expected.iter_mut().take(rows * 8192).enumerate() {
+                *value = (f64::from(*value) + f64::from(added[at / 8192 * 2048 + at % 2048]) * f64::from(weights[at / 2048])) as f32;
+            }
+            let expected_scales: Vec<f32> = expected.as_chunks::<2048>().0.iter().take(rows * 4)
+                .map(|stream| (stream.iter().map(|x| f64::from(*x).powi(2)).sum::<f64>() / 2048.0 + 1e-6).sqrt().recip() as f32)
+                .collect();
+            let mut report = Report::default();
+            report.compare("streams", 1e-6, &expected, &after);
+            report.compare("scales", 1e-6, &expected_scales, &scales[..rows * 4]);
+            assert!(report.passed() && scales[rows * 4..].iter().all(|scale| *scale == 0.0), "{rows} rows\n{report}");
+        }
     }
 
     #[test]
@@ -172,8 +211,8 @@ mod device {
         if device.name() != HARDWARE {
             return;
         }
-        for norm in [Norm::Each, Norm::Once] {
-            let report = run(&StreamMixes::with(&device, units, |_| norm).unwrap(), &device, &[1, 3, 8, 11, 16], true);
+        for norm in [Norm::Each, Norm::Once, Norm::Given] {
+            let report = run(&StreamMixes::with(&device, units, |_| norm).unwrap(), norm, &device, &[1, 3, 8, 11, 16], true);
             assert!(report.passed(), "{norm:?}\n{report}");
         }
     }

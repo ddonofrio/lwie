@@ -1,4 +1,3 @@
-use super::convert;
 use lwie_qwen4_metal::expert_step::{Chaining, Conversion, ExpertStep, Finished, Matrices, Mechanism, Operands, Options, Pass};
 use lwie_qwen4_metal::expert_store::{ExpertFiles, Reading, Recent, Slots};
 use lwie_qwen4_metal::files::ModelFiles;
@@ -177,7 +176,7 @@ impl Setup<'_> {
     fn store(&self, slots: usize) -> io::Result<Slots> {
         let files = ExpertFiles::open(self.directory, &self.model.trunk, Reading::default())?;
         let mut store = Slots::new(self.device, files, slots, Box::new(Recent::new(slots)))?;
-        store.fill()?;
+        store.fill(&[])?;
         Ok(store)
     }
 }
@@ -212,14 +211,14 @@ fn resident(setup: &Setup<'_>, bench: &Bench<'_>, session: &Session, all_rows: &
         options(Mechanism::HostStep),
         Options { one_buffer: Some(one_buffer.clone()), ..options(Mechanism::Spin) },
         Options { chaining: Chaining::Never, ..options(Mechanism::Spin) },
-        Options { chaining: Chaining::Resident, ..options(Mechanism::Spin) },
+        Options { chaining: Chaining::Always, ..options(Mechanism::Spin) },
         Options { scratches: 1, ..options(Mechanism::Spin) },
     ].iter().map(|options| ExpertStep::new(setup.device, options)).collect::<io::Result<Vec<_>>>()?;
     let arms = [
         ("spin", 0, Way::Whole), ("the passes alone", 0, Way::PassesAlone), ("spin, choice and sum apart", 1, Way::Whole),
         ("host step", 2, Way::Whole), ("spin again", 0, Way::Whole),
         ("the passes alone over one buffer", ONE_BUFFER, Way::PassesAlone), ("the passes alone again", 0, Way::PassesAlone),
-        ("spin, two passes", 4, Way::Whole), ("the two passes alone", 4, Way::PassesAlone), ("spin, chained without misses only", 5, Way::Whole),
+        ("spin, two passes", 4, Way::Whole), ("the two passes alone", 4, Way::PassesAlone), ("spin, always chained", 5, Way::Whole),
         ("spin, one scratch", 6, Way::Whole),
     ];
     println!("\n## Every expert in memory\n\nMilliseconds of 40 blocks: medians of {rounds} rounds, and the least and most of the paired difference.\n");
@@ -283,14 +282,12 @@ struct Misses {
 fn missing(setup: &Setup<'_>, bench: &Bench<'_>, sessions: &[Session], slots: usize, misses: &Misses) -> Result<(), Box<dyn Error>> {
     let (last, session) = (sessions.len() - 1, sessions.last().expect("there is a sequence"));
     let arms = [
-        ("spin", Mechanism::Spin, Conversion::First, Chaining::Always),
-        ("spin, converts later", Mechanism::Spin, Conversion::Later, Chaining::Always),
+        ("spin", Mechanism::Spin, Conversion::First, Chaining::Resident),
+        ("spin, converts later", Mechanism::Spin, Conversion::Later, Chaining::Resident),
         ("spin, two passes", Mechanism::Spin, Conversion::First, Chaining::Never),
-        ("host step", Mechanism::HostStep, Conversion::First, Chaining::Always),
-        ("spin, chained without misses only", Mechanism::Spin, Conversion::First, Chaining::Resident),
-        ("spin, chained without misses only, converts later", Mechanism::Spin, Conversion::Later, Chaining::Resident),
-        ("spin, the host converts", Mechanism::Spin, Conversion::Host(convert::on_the_host), Chaining::Always),
-        ("spin, nothing converts", Mechanism::Spin, Conversion::Host(convert::never), Chaining::Always),
+        ("host step", Mechanism::HostStep, Conversion::First, Chaining::Resident),
+        ("spin, always chained", Mechanism::Spin, Conversion::First, Chaining::Always),
+        ("spin, always chained, converts later", Mechanism::Spin, Conversion::Later, Chaining::Always),
     ];
     let chosen = if misses.arms.is_empty() { (0..arms.len()).collect() } else { misses.arms.clone() };
     for &rows in &misses.rows {
@@ -298,18 +295,13 @@ fn missing(setup: &Setup<'_>, bench: &Bench<'_>, sessions: &[Session], slots: us
         for turn in chosen.iter().chain(chosen.iter().rev()) {
             let (name, mechanism, conversion, chaining) = *arms.get(*turn).ok_or("There is no such arm")?;
             let options = Options { mechanism: Some(mechanism), conversion, chaining, ..Options::default() };
-            let mut step = match ExpertStep::new(setup.device, &options) {
-                Err(error) if error.kind() == io::ErrorKind::Unsupported => {
-                    println!("| {slots} | {rows} | {name}: {error} |");
-                    continue;
-                }
-                step => step?,
-            };
+            let mut step = ExpertStep::new(setup.device, &options)?;
             let mut store = setup.store(slots)?;
             for load in replay.loads.iter().filter(|load| !load.counted) {
                 // SAFETY: no command uses the store.
                 unsafe { store.serve(load, &replay.uses[load.uses.clone()])? };
             }
+            let before = store.counters().read_time;
             let (mut spans, mut reads, mut waits) = (Vec::new(), 0, 0);
             let end = session.tokens.len().min(session.prompt + misses.tokens);
             for token in (session.prompt..=end - rows).step_by(rows) {
@@ -320,9 +312,10 @@ fn missing(setup: &Setup<'_>, bench: &Bench<'_>, sessions: &[Session], slots: us
                 waits += finished.waits;
             }
             let count = spans.len();
-            println!("| {slots} | {rows} | {name} | {count} | {:.3} | {:.3} | {:.3} | {:.2} | {:.2} |",
+            println!("| {slots} | {rows} | {name} | {count} | {:.3} | {:.3} | {:.3} | {:.2} | {:.2} | {:.3} |",
                 median(spans.iter().map(|span| span.whole).collect()), mean(spans.iter().map(|span| span.whole)),
-                mean(spans.iter().map(|span| span.idle)), reads as f64 / count as f64, waits as f64 / count as f64);
+                mean(spans.iter().map(|span| span.idle)), reads as f64 / count as f64, waits as f64 / count as f64,
+                (store.counters().read_time - before).as_secs_f64() * 1000.0 / reads.max(1) as f64);
         }
     }
     Ok(())
@@ -347,9 +340,6 @@ pub fn main() -> Result<(), Box<dyn Error>> {
     if shortest.is_none_or(|tokens| tokens <= 16) || all_rows.iter().flatten().any(|rows| !(1..=16).contains(rows)) {
         return Err(format!("Pass 1 to 16 rows, and sequences with more than 16 generated tokens of {USED} experts").into());
     }
-    if !convert::is_right() {
-        return Err("The conversion on the host is wrong".into());
-    }
     let bench = Bench::new(&device, &directory, &model)?;
     let setup = Setup { directory: &directory, model: &model, device: &device };
     let slots = arguments.get("--slots", &[6614, 8866]);
@@ -358,8 +348,8 @@ pub fn main() -> Result<(), Box<dyn Error>> {
         resident(&setup, &bench, sessions.last().expect("there is a sequence"), &all_rows[0], rounds, arguments.get("--resident-slots", &[3200])[0])?;
     }
     println!("\n## Experts that the routes miss\n\nMilliseconds of 40 blocks. Every arm twice, in mirrored order.\n");
-    println!("| Slots | Rows | Arm | Passes | Median | Mean | Without a command | Read in a pass | Waits in a pass |");
-    println!("| ---: | ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: |");
+    println!("| Slots | Rows | Arm | Passes | Median | Mean | Without a command | Read in a pass | Waits in a pass | Time of a read |");
+    println!("| ---: | ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |");
     let misses = Misses { arms: arguments.get("--miss-arms", &[]), rows: all_rows[1].clone(), tokens: arguments.get("--tokens", &[240])[0] };
     for &slots in &slots {
         missing(&setup, &bench, &sessions, slots, &misses)?;

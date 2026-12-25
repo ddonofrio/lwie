@@ -160,9 +160,11 @@ impl Tree {
         tree
     }
 
-    /// Keeps the rows whose chance is at least `floor`, up to `most`.
-    pub fn cut(&mut self, most: usize, floor: f64) {
-        self.rows = 1 + self.nodes[1..].iter().take(most.saturating_sub(1)).take_while(|node| node.chance >= floor).count();
+    /// Keeps the rows up to the first whose chance is below its floor, and at most
+    /// `most`. No later row counts, because its draws would then decide this one.
+    pub fn cut(&mut self, most: usize, floors: &[f64; ROWS]) {
+        let paying = self.nodes.iter().zip(floors).skip(1).take(most.saturating_sub(1)).take_while(|(node, floor)| node.chance >= **floor);
+        self.rows = 1 + paying.count();
     }
 
     /// The token of each row.

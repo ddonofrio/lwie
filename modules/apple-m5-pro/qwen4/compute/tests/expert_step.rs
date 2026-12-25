@@ -193,7 +193,7 @@ fn the_step_agrees_with_the_reference_and_survives_a_failed_read() {
     let store = || {
         let files = ExpertFiles::open(&directory, &model.trunk, Reading::default()).unwrap();
         let mut store = Slots::new(&device, files, SLOTS, Box::new(Recent::new(SLOTS))).unwrap();
-        store.fill().unwrap();
+        store.fill(&[]).unwrap();
         store
     };
 
@@ -207,10 +207,10 @@ fn the_step_agrees_with_the_reference_and_survives_a_failed_read() {
     let (apart, first, forms) = (arms.clone(), arms.clone(), arms.clone());
     arms.extend(apart.into_iter().map(|options| Options { joined: false, ..options }));
     arms.extend(first.into_iter().map(|options| Options { conversion: Conversion::Later, ..options }));
-    for chaining in [Chaining::Never, Chaining::Resident] {
+    for chaining in [Chaining::Never, Chaining::Always] {
         arms.extend(forms.iter().map(|options| Options { chaining, ..options.clone() }));
     }
-    arms.push(Options { joined: false, chaining: Chaining::Resident, ..Options::default() });
+    arms.push(Options { joined: false, chaining: Chaining::Always, ..Options::default() });
 
     for guesses in [Guesses::SameBlock, Guesses::Both] {
         for options in &arms {
@@ -268,7 +268,7 @@ fn the_step_agrees_with_the_reference_and_survives_a_failed_read() {
                 let (again, streams) = bench.run(&mut step, &mut store, case, mechanism).unwrap();
                 assert_eq!((again.reads, again.waits), (0, 0), "{label}");
                 bench.check(&step, &BLOCKS, case, &streams, &label);
-                if matches!(options.conversion, Conversion::First) {
+                if options.conversion == Conversion::First {
                     assert!(before == bits(case, &streams), "{label}: other bits once the store has the experts");
                 }
                 let (_, streams) = bench.pass(&mut step, &mut store, case, mechanism, false).unwrap();
@@ -288,13 +288,20 @@ fn the_step_agrees_with_the_reference_and_survives_a_failed_read() {
             for case in &cases {
                 let mut store = store();
                 let label = format!("a pass lost at block {lost_at}, {chaining:?}, {} rows", case.rows);
+                let resident = |store: &Slots| (0..40 * 256).filter(|&key| store.expert(key).is_some()).count();
+                let full = resident(&store);
                 let (lost, _) = bench.run(&mut step, &mut store, case, Mechanism::Spin).unwrap();
                 assert!(lost.stalled, "{label}");
+                // The lost experts have left, and their slots are free.
+                let free = full - resident(&store);
+                assert!(free > 0, "{label}");
                 let mut before = None;
                 for mechanism in [Mechanism::HostStep, Mechanism::Spin] {
                     let (again, streams) = bench.run(&mut step, &mut store, case, mechanism).unwrap();
                     assert!(!again.stalled, "{label}, {mechanism:?}");
                     bench.check(&step, &BLOCKS, case, &streams, &format!("{label}, again with {mechanism:?}"));
+                    assert!(before.is_some() || again.reads >= free, "{label}: read {} of {free}", again.reads);
+                    assert_eq!(resident(&store), full, "{label}: a slot is gone");
                     // The first of them reads what the lost pass did not keep.
                     let found = bits(case, &streams);
                     assert!(*before.get_or_insert(found.clone()) == found, "{label}: other bits");

@@ -111,18 +111,22 @@ pub fn prime(engine: &mut Engine, texts: &[Vec<u32>], arguments: &[String]) -> R
     if texts.len() < 2 || from < 2 || steps < 2 || texts.iter().any(|text| text.len() < from + steps) {
         return Err(format!("Pass two texts of at least {} tokens", from + steps).into());
     }
-    let arms = list(arguments, "--prime", "0,16,64,256")?.iter().map(|count| count.parse()).collect::<Result<Vec<usize>, _>>()?;
-    println!("text\tvisit\tprimed tokens\tfirst token ms\tpriming ms\texperts primed\tms a step\treads a step\tfirst 64: ms a step\treads a step");
+    // `64-apart` reads the experts of 64 tokens after the prompt, and `64` takes them from the pass.
+    let arms = list(arguments, "--prime", "0,16,64,64-apart,256")?.iter().map(|arm| {
+        let count = arm.strip_suffix("-apart");
+        Ok(Options { prime: count.unwrap_or(arm).parse()?, hand_over: count.is_none(), ..Options::default() })
+    }).collect::<Result<Vec<_>, std::num::ParseIntError>>()?;
+    println!("text\tvisit\tprimed tokens\thanded over\tfirst token ms\tpriming ms\texperts primed\tread apart\tms a step\treads a step\tfirst 64: ms a step\treads a step");
     for visit in 0..=visits {
         let mut order = arms.clone();
         if visit % 2 == 1 {
             order.reverse();
         }
-        for prime in order {
+        for options in order {
             for (index, text) in texts.iter().enumerate() {
                 let mut session = engine.session()?;
                 let start = Instant::now();
-                let read = engine.prompt(&mut session, &text[..from - 1], &Options { prime, ..Options::default() })?;
+                let read = engine.prompt(&mut session, &text[..from - 1], &options)?;
                 engine.step(&mut session, text[from - 1])?;
                 let first = start.elapsed().as_secs_f64() * 1e3;
                 let stepped = text[from..from + steps].iter().map(|&token| {
@@ -138,8 +142,8 @@ pub fn prime(engine: &mut Engine, texts: &[Vec<u32>], arguments: &[String]) -> R
                 };
                 let (all, early) = (mean(&stepped), mean(&stepped[..steps.min(EARLY)]));
                 println!(
-                    "{index}\t{visit}\t{prime}\t{first:.1}\t{:.1}\t{}\t{:.3}\t{:.2}\t{:.3}\t{:.2}",
-                    read.priming.as_secs_f64() * 1e3, read.primed, all.0, all.1, early.0, early.1,
+                    "{index}\t{visit}\t{}\t{}\t{first:.1}\t{:.1}\t{}\t{}\t{:.3}\t{:.2}\t{:.3}\t{:.2}",
+                    options.prime, options.hand_over, read.priming.as_secs_f64() * 1e3, read.primed, read.primed_apart, all.0, all.1, early.0, early.1,
                 );
             }
         }

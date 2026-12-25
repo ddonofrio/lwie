@@ -73,10 +73,11 @@ PYTHONPATH=benchmarks python3 -B -m tools.versus uses expert-uses --plan benchma
   --program modules/apple-m5-pro/qwen4/compute/target/release/examples/expert_store --records RECORDS
 ```
 
-The baseline's prompts have 32,000 and 100,000 tokens. Add the other two lengths once, with Splash running, from the same source folders. The command changes no prompt that exists, and stops if the source is another one.
+The baseline's prompts have 32,000 and 100,000 tokens. Add the other two lengths once, with Splash running, from the same folder, `modules/apple-m5-pro/qwen3.5/compute/src`. Its files on main at 0.17.0-alpha still give the text of both. The command changes no prompt that exists, and stops if the source is another one.
 
 ```sh
-PYTHONPATH=benchmarks python3 -B -m tools.splash prompts prompts.json --keep BASELINE-PROMPTS.json --lengths 4000 129000 --source DIR [DIR ...]
+PYTHONPATH=benchmarks python3 -B -m tools.splash prompts prompts.json --keep BASELINE-PROMPTS.json --lengths 4000 129000 \
+  --source modules/apple-m5-pro/qwen3.5/compute/src
 ```
 
 Stop every other engine and leave the machine idle. `SPLASH` is the folder of `serve.sh`, `OUT` a new folder outside the repository, and `prompts.json` the prompts with the four lengths.

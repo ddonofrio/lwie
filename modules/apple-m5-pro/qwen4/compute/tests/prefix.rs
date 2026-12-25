@@ -11,12 +11,12 @@ use lwie_qwen4_metal::metal::{Device, HARDWARE};
 use lwie_qwen4_metal::output::sampler;
 use lwie_qwen4_metal::prompt::Options;
 use lwie_qwen4_metal::speculation::conversation::{Conversation, Prompt};
-use lwie_qwen4_metal::speculation::{Costs, Generation, Joined, Nothing, Reply, Seeded, Shape, SIZES};
+use lwie_qwen4_metal::speculation::{Costs, Generation, Joined, Nothing, Reply, Seeded, Shape};
 use small::{engine, Small, VOCABULARY};
 
 /// Chunks of 64 rows in groups of two.
 const OPTIONS: Options =
-    Options { width: 64, group: 2, sets: 4, rooms: 2, ahead_from: 100, borrow: false, window: 100, prime: 0 };
+    Options { width: 64, group: 2, sets: 4, rooms: 2, ahead_from: 100, borrow: false, window: 100, prime: 0, hand_over: true };
 
 fn text(tokens: u32) -> Vec<u32> {
     // Some n-grams come twice.
@@ -173,7 +173,7 @@ impl Bench {
         let session = conversation.session().unwrap();
         let joined = Joined::new(&self.device, &mut self.engine, session, Nothing, settings).unwrap();
         let asked = Reply {
-            shape: Shape::new(0.0), costs: Costs { row: 1.0, rate: 0.1, sizes: [0.0; SIZES.len()] }, repeatable: true,
+            shape: Shape::new(0.0), costs: Costs::line(1.0, 0.1), repeatable: true,
             tokens: reply - 1, stops: Vec::new(),
         };
         let mut generation = Generation::start(joined, text, asked, Seeded::new(0)).unwrap();
@@ -210,7 +210,11 @@ fn a_conversation_goes_on_from_its_text() {
     assert_eq!(reused, 315);
     let mut control = bench.engine.session().unwrap();
     bench.engine.prompt(&mut control, &replied[..309], &OPTIONS).unwrap();
-    for &token in &replied[309..315] {
+    // `turn` looks at the state after the prompt, and the rounding of an output depends on
+    // the kept rows that still wait for the state.
+    bench.engine.step(&mut control, replied[309]).unwrap();
+    bench.engine.settle(&mut control).unwrap();
+    for &token in &replied[310..315] {
         bench.engine.step(&mut control, token).unwrap();
     }
     bench.engine.prompt(&mut control, &next[315..next.len() - 1], &OPTIONS).unwrap();

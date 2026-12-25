@@ -124,11 +124,15 @@ fn resident(app: &App) -> Option<Value> {
         .filter(|config| !(app.dedicated && config["embeddings"].is_null()))
         .map(describe)
 }
-/// The OpenAI model object plus the context capacity selected at load, under
-/// the names used by OpenRouter (`context_length`) and vLLM (`max_model_len`).
-fn describe(config: &Value) -> Value {
+/// The OpenAI model object plus the context capacity, under the names used by
+/// OpenRouter (`context_length`) and vLLM (`max_model_len`). What the loaded
+/// device holds comes before the setting, which can be a few tokens larger.
+pub fn describe(config: &Value) -> Value {
     let mut model = json!({"id":config["profile"],"object":"model","created":0,"owned_by":"local"});
-    if let Some(context) = config["settings"]["context"].as_u64() {
+    let context = config["device"]["context"]
+        .as_u64()
+        .or(config["settings"]["context"].as_u64());
+    if let Some(context) = context {
         model["context_length"] = json!(context);
         model["max_model_len"] = json!(context);
     }
