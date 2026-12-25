@@ -88,7 +88,12 @@ impl Own {
             kernels: PromptState::new(device, form)?,
             rows: rows.count,
             weights: Weights { convolution: made(&rows.convolution)?, a: made(&rows.a)?, bias: made(&rows.bias)?, norm: made(&rows.norm)? },
-            projected: made(&rows.projected)?,
+            projected: if form.rounds() {
+                let rounded: Vec<u16> = rows.projected.iter().map(|&value| to_bf16(value)).collect();
+                device.buffer_of(&rounded)?.whole()
+            } else {
+                made(&rows.projected)?
+            },
             gates: made(&rows.gates)?,
             between: [view(pairs)?, view(values)?, view(factors)?, view(solved)?],
             output: view(rows.count * VALUES * 2)?,
@@ -208,7 +213,7 @@ pub fn main() -> Result<(), Box<dyn Error>> {
         return Err(format!("Unknown option {unknown}. Options: {}", KNOWN.join(", ")).into());
     }
     let library = option(&arguments, "--splash")?;
-    let names = option(&arguments, "--forms")?.unwrap_or(if library.is_some() { "sums,blocks,splash" } else { "sums,blocks" });
+    let names = option(&arguments, "--forms")?.unwrap_or(if library.is_some() { "sums,blocks,rounded,splash" } else { "sums,blocks,rounded" });
     let (count, blocks, rounds) = (number(&arguments, "--rows", 2048)?, number(&arguments, "--blocks", 30)?, number(&arguments, "--rounds", 8)?);
     if count < 32 || !count.is_multiple_of(16) || blocks == 0 || rounds == 0 {
         return Err("Pass at least 32 rows, a multiple of 16, and at least one block and one round".into());
@@ -226,8 +231,9 @@ pub fn main() -> Result<(), Box<dyn Error>> {
             "sums" => own(StateForm::Sums)?,
             "pairs" => own(StateForm::Pairs)?,
             "blocks" => own(StateForm::Blocks)?,
+            "rounded" => own(StateForm::Rounded)?,
             "splash" => Form::Splash(Box::new(Splash::new(&device, library.ok_or("Pass --splash with the path of splash.metallib")?, &rows)?)),
-            _ => return Err(format!("Unknown form {name}. There are rows, sums, pairs, blocks and splash").into()),
+            _ => return Err(format!("Unknown form {name}. There are rows, sums, pairs, blocks, rounded and splash").into()),
         };
         Ok((name, form))
     }).collect::<Result<Vec<_>, Box<dyn Error>>>()?;

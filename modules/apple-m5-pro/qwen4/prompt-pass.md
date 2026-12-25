@@ -86,10 +86,10 @@ The rows past 2,051 tokens have three forms, and [QWEN4-75](../../../.agents/inv
 cargo run --release --example prompt_attention_time -- 2 0.5 4098 32000 100000 129000
 ```
 
-The recurrent state has three forms beside the usual one, and [QWEN4-76](../../../.agents/investigations/qwen4-76.md) has their evidence. `state_sums`, the default, and `state_pairs` lay the same operations out so that a thread reads fewer keys, and keep every bit. `state_blocks` takes 16 rows at a time in the matrix units and rounds in other places. This prints how far the state and the last row of each arm are from those of the first:
+The recurrent state has four forms beside the usual one, and [QWEN4-76](../../../.agents/investigations/qwen4-76.md) has their evidence. `state_sums`, the default, and `state_pairs` lay the same operations out so that a thread reads fewer keys, and keep every bit. `state_blocks` takes 16 rows at a time in the matrix units and rounds in other places. `state_rounded` does the same with keys, values and products in BF16, which halves the bytes, and is not timed yet. This prints how far the state and the last row of each arm are from those of the first:
 
 ```sh
-cargo run --release --example plain_step -- MODEL compare TEXT --tokens 4000 --arms best-state_sums,best,+state_pairs,+state_blocks,steps
+cargo run --release --example plain_step -- MODEL compare TEXT --tokens 4000 --arms best-state_sums,best,+state_pairs,+state_blocks,+state_rounded,steps
 ```
 
 Another program times the state alone, stage by stage, beside Splash's own kernels over the same made rows. It needs the library of Splash's build at `4250b866`, and stops if a form gives other rows:

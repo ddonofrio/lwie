@@ -1,4 +1,4 @@
-//! The recurrent state over the rows of a prompt chunk on the device, in four forms.
+//! The recurrent state over the rows of a prompt chunk on the device, in several forms.
 //! `recurrent.metal`, `recurrent_sums.metal` and `recurrent_blocks.metal` explain them.
 
 use super::attention::Ends;
@@ -9,6 +9,8 @@ use crate::recurrent;
 use std::io;
 
 const FLOAT: usize = size_of::<f32>();
+/// Bytes of a value in BF16.
+const SHORT: usize = size_of::<u16>();
 /// Widths of a row in recurrent.metal: the queries or keys, the values, and the factors.
 const KEYS: usize = 2048;
 const VALUES: usize = 4096;
@@ -33,14 +35,19 @@ pub enum StateForm {
     /// In blocks of 16 rows in the matrix units, with keys and queries as two FP16
     /// parts. The state differs from that of `Rows` by rounding.
     Blocks,
+    /// The same blocks with keys, queries, values and what the rows read in BF16, over
+    /// products in BF16.
+    Rounded,
 }
 
 impl StateForm {
-    pub const ALL: [Self; 4] = [Self::Rows, Self::Sums, Self::Pairs, Self::Blocks];
+    pub const ALL: [Self; 5] = [Self::Rows, Self::Sums, Self::Pairs, Self::Blocks, Self::Rounded];
 
     /// The first of these forms that the set has.
     pub fn of(forms: Forms) -> Self {
-        if forms.has(Forms::STATE_BLOCKS) {
+        if forms.has(Forms::STATE_ROUNDED) {
+            Self::Rounded
+        } else if forms.has(Forms::STATE_BLOCKS) {
             Self::Blocks
         } else if forms.has(Forms::STATE_PAIRS) {
             Self::Pairs
@@ -49,6 +56,15 @@ impl StateForm {
         } else {
             Self::Rows
         }
+    }
+
+    /// Whether `StateRows::projected` holds BF16 values, and not FP32.
+    pub fn rounds(self) -> bool {
+        self == Self::Rounded
+    }
+
+    fn in_blocks(self) -> bool {
+        matches!(self, Self::Blocks | Self::Rounded)
     }
 }
 
@@ -70,6 +86,7 @@ pub struct StateRows<'a> {
     pub state: &'a View,
     pub tape: &'a View,
     pub weights: &'a recurrent::Weights,
+    /// In the format that `StateForm::rounds` tells.
     pub projected: &'a View,
     pub gates: &'a View,
     /// Views with the bytes of `bytes`, in its order.
@@ -93,11 +110,15 @@ impl PromptState {
                 [("lwie_prompt_blocks_inputs", 32), ("lwie_prompt_blocks_scan", 256), ("lwie_prompt_recurrent_outputs", 32)],
                 Some(own.pipeline("lwie_prompt_blocks_solve", 128)?),
             ),
+            StateForm::Rounded => (
+                [("lwie_prompt_blocks_inputs", GROUP), ("lwie_prompt_blocks_scan", 64), ("lwie_prompt_blocks_outputs", GROUP)],
+                Some(own.pipeline("lwie_prompt_blocks_solve", 64)?),
+            ),
         };
         let kernel = |(name, threads)| own.pipeline(name, threads);
         Ok(Self {
             form, inputs: kernel(inputs)?, solve, scan: kernel(scan)?, outputs: kernel(outputs)?,
-            keep: usual.pipeline("lwie_prompt_recurrent_keep", 256)?,
+            keep: if form.rounds() { own.pipeline("lwie_prompt_blocks_keep", 256)? } else { usual.pipeline("lwie_prompt_recurrent_keep", 256)? },
         })
     }
 
@@ -126,14 +147,18 @@ impl PromptState {
                 command.dispatch(&self.scan, &[state, pairs, values, factors], chunk, heads * 16 / 8);
                 last = rows.div_ceil(8) * HEADS / 8;
             }
-            StateForm::Blocks => {
+            StateForm::Blocks | StateForm::Rounded => {
                 let blocks = rows.div_ceil(BLOCK);
-                inputs(&[pairs, values, factors], blocks * BLOCK * KEY_HEADS)?;
+                // The rounded form puts eight SIMD groups in a threadgroup of the inputs and
+                // of the outputs, and two in one of the scan.
+                let (crowd, scanning) = if self.form.rounds() { (8, 2) } else { (1, 8) };
+                last = rows * HEADS / crowd;
+                inputs(&[pairs, values, factors], blocks * BLOCK * KEY_HEADS / crowd)?;
                 let solve = self.solve.as_ref().expect("the forms in blocks solve them");
                 command.dispatch(solve, &[pairs, factors, solved], chunk, blocks * KEY_HEADS);
                 command.barrier();
                 ends(command, "recurrent step, solve")?;
-                command.dispatch(&self.scan, &[state, pairs, solved, values], chunk, HEADS);
+                command.dispatch(&self.scan, &[state, pairs, solved, values], chunk, HEADS * (HEAD / BLOCK) / scanning);
             }
         }
         command.dispatch(&self.keep, &[tape, projected], chunk, 8);
@@ -153,19 +178,21 @@ impl PromptState {
     /// Bytes of the queries with the keys, the values, the factors and the solved blocks
     /// of `rows` rows.
     pub fn bytes(form: StateForm, rows: usize) -> [usize; 4] {
-        let solved = if form == StateForm::Blocks { rows.div_ceil(BLOCK) * HEADS * SOLVED_BYTES } else { 0 };
-        [rows * 2 * KEYS * FLOAT, rows * VALUES * FLOAT, rows * FACTORS * FLOAT, solved]
+        let solved = if form.in_blocks() { rows.div_ceil(BLOCK) * HEADS * SOLVED_BYTES } else { 0 };
+        let value = if form.rounds() { SHORT } else { FLOAT };
+        [rows.next_multiple_of(BLOCK) * 2 * KEYS * value, rows * VALUES * value, rows * FACTORS * FLOAT, solved]
     }
 
     /// The kernels of a form. Those of `StateForm::Rows` are in each of them.
     pub fn library(device: &Device, form: StateForm) -> io::Result<Library> {
-        let (own, paired) = match form {
-            StateForm::Rows => ("", 0),
-            StateForm::Sums => (RECURRENT_SUMS_SOURCE, 0),
-            StateForm::Pairs => (RECURRENT_SUMS_SOURCE, 1),
-            StateForm::Blocks => (RECURRENT_BLOCKS_SOURCE, 0),
+        let own = match form {
+            StateForm::Rows => "",
+            StateForm::Sums | StateForm::Pairs => RECURRENT_SUMS_SOURCE,
+            StateForm::Blocks | StateForm::Rounded => RECURRENT_BLOCKS_SOURCE,
         };
-        device.safe_library(&[recurrent::SOURCE, RECURRENT_SOURCE, own].join("\n"), &[("ROWS", 8), ("SIMD_GROUPS", 16), ("PAIRED", paired)])
+        device.safe_library(&[recurrent::SOURCE, RECURRENT_SOURCE, own].join("\n"), &[
+            ("ROWS", 8), ("SIMD_GROUPS", 16), ("PAIRED", (form == StateForm::Pairs).into()), ("SHORT", form.rounds().into()),
+        ])
     }
 }
 
@@ -173,10 +200,10 @@ impl PromptState {
 mod tests {
     use super::super::state::{distance, exact, Rows};
     use super::*;
+    use crate::decode::{from_bf16, to_bf16};
     use crate::metal::HARDWARE;
     use crate::recurrent::Recurrent;
 
-    const ROUNDED: usize = size_of::<u16>();
     const PROJECTED: usize = Recurrent::PROJECTED_BYTES / FLOAT;
 
     fn noise(seed: usize, count: usize) -> Vec<f32> {
@@ -202,8 +229,10 @@ mod tests {
         let rows: usize = CHUNKS.iter().sum();
         // Neighbours are alike, so that a key reads much of what the ones before it wrote.
         let mut projected = noise(0, rows * PROJECTED);
+        projected[..PROJECTED].iter_mut().for_each(|value| *value = from_bf16(to_bf16(*value)));
         for at in PROJECTED..projected.len() {
-            projected[at] = 0.8 * projected[at - PROJECTED] + 0.6 * projected[at];
+            // `Rounded` takes BF16, so all of them get values that it holds.
+            projected[at] = from_bf16(to_bf16(0.8 * projected[at - PROJECTED] + 0.6 * projected[at]));
         }
         let gates: Vec<f32> = noise(1, rows * 2 * HEADS).iter().map(|gate| 2.0 * gate).collect();
         let made = |values: Vec<f32>| device.buffer_of(&values).unwrap().whole();
@@ -229,8 +258,11 @@ mod tests {
                 unsafe { pairs.write(0, &vec![f32::NAN; 2 * padded * KEYS]) };
                 let [values, own_values] = [(); 2].map(|()| view(padded * VALUES * FLOAT));
                 let [factors, own_factors] = [(); 2].map(|()| view(padded * FACTORS * FLOAT));
-                let (solved, output) = (view(PromptState::bytes(StateForm::Blocks, padded)[3]), view(padded * VALUES * ROUNDED));
-                let inputs = made(projected[first * PROJECTED..][..count * PROJECTED].to_vec());
+                let (solved, output) = (view(PromptState::bytes(StateForm::Blocks, padded)[3]), view(padded * VALUES * SHORT));
+                let own_rows = &projected[first * PROJECTED..][..count * PROJECTED];
+                let inputs = made(own_rows.to_vec());
+                let rounded: Vec<u16> = own_rows.iter().map(|&value| to_bf16(value)).collect();
+                let rounded = device.buffer_of(&rounded).unwrap().whole();
                 let gates = made(gates[first * 2 * HEADS..][..count * 2 * HEADS].to_vec());
                 let last = if first == 0 { [u32::from(u8::MAX); 3] } else { [0, 1, 2] };
                 let chunk = [count as u32, u32::from(first == 0), last[0], last[1], last[2]];
@@ -241,7 +273,7 @@ mod tests {
                 ], &chunk, count * KEY_HEADS);
                 command.barrier();
                 kernels.encode(&mut command, &StateRows {
-                    state: &state, tape: &tape, weights: &weights, projected: &inputs, gates: &gates, pairs: &pairs, values: &values,
+                    state: &state, tape: &tape, weights: &weights, projected: if form.rounds() { &rounded } else { &inputs }, gates: &gates, pairs: &pairs, values: &values,
                     factors: &factors, solved: &solved, output: &output,
                 }, &chunk, count, &|_, _| Ok(())).unwrap();
                 command.commit().wait().unwrap();
@@ -252,7 +284,11 @@ mod tests {
                     ]) {
                         read.extend(view.read::<f32>(0, count * width));
                     }
-                    lines.extend(values.read::<f32>(0, count * VALUES));
+                    if form.rounds() {
+                        lines.extend(values.read::<u16>(0, count * VALUES).into_iter().map(from_bf16));
+                    } else {
+                        lines.extend(values.read::<f32>(0, count * VALUES));
+                    }
                     outputs.extend(output.read::<u16>(0, count * VALUES));
                 }
                 first += count;
@@ -265,8 +301,8 @@ mod tests {
         let pick = |all: &[f32], width: usize, from: usize, count: usize| -> Vec<f32> {
             all.chunks(width).flat_map(|row| &row[from..from + count]).copied().collect()
         };
-        let forms = [StateForm::Rows, StateForm::Blocks].map(|form| (form, run(form)));
-        let mut worst = [[0.0_f64; 2]; 2];
+        let forms = [StateForm::Rows, StateForm::Blocks, StateForm::Rounded].map(|form| (form, run(form)));
+        let mut worst = [[0.0_f64; 2]; 3];
         for ((form, (state, lines, outputs, read)), worst) in forms.iter().zip(&mut worst) {
             assert!(state.iter().chain(lines).all(|value| value.is_finite()));
             assert!(outputs.len() == rows * VALUES);
@@ -286,6 +322,8 @@ mod tests {
         }
         for at in 0..2 {
             assert!(worst[1][at] <= (2.0 * worst[0][at]).max(24.0));
+            // BF16 keeps eight bits: half a unit is 1/512 of a value, 32,768 on this scale.
+            assert!(worst[2][at] <= 3.0 * 32_768.0);
         }
         // The other layouts of the same operations leave the same bits.
         let bits = |values: &[f32]| values.iter().map(|value| value.to_bits()).collect::<Vec<_>>();

@@ -272,6 +272,11 @@ fn round(kernel: &Pipeline, command: &mut Command, from: &View, to: &View, value
     command.dispatch::<u32>(kernel, &[from, to], &[], values.div_ceil(4 * 256));
 }
 
+/// How the recurrent state takes the products of its rows.
+fn projected_in(forms: Forms) -> Stored {
+    if StateForm::of(forms).rounds() { Stored::Bfloat } else { Stored::Float }
+}
+
 impl Reader {
     fn new(engine: &Engine, options: &Options) -> io::Result<Self> {
         let device = &engine.device;
@@ -285,6 +290,9 @@ impl Reader {
             }
             let (apart, last) = block.mixer.matrices();
             apart.into_iter().chain([last]).for_each(|matrix| add(matrix.shape, true, Stored::Float));
+            if let Mix::Recurrent { projection, .. } = &block.mixer {
+                add(projection.shape, true, projected_in(options.forms));
+            }
         }
         for shape in [ngram_shape(WIDE), ngram_shape(ROW), shared_shape(ROW, INNER), shared_shape(INNER, ROW)] {
             add(shape, false, Stored::Float);
@@ -1380,7 +1388,8 @@ impl Pass<'_> {
         }
         match &own.mixer {
             Mix::Recurrent { index, projection, gates, weights, output } => {
-                self.product(command, projection.into(), &scratch.mixed, &scratch.projected, rows);
+                let stored = projected_in(self.options.forms);
+                self.kernels.products.encode(command, projection.into(), &scratch.mixed, &scratch.projected, stored, rows);
                 self.product(command, gates.into(), &scratch.mixed, &scratch.state_gates, rows);
                 command.barrier();
                 self.ends(command, "recurrent products")?;
