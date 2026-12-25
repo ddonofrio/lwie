@@ -14,7 +14,7 @@ p = argparse.ArgumentParser()
 p.add_argument("out", type=Path)
 for name in ("lwied", "module", "model", "splash", "prompts", "draft"):
     p.add_argument("--" + name, type=Path, required=True)
-p.add_argument("--minutes", type=float, default=57)
+p.add_argument("--minutes", type=float, default=80)
 p.add_argument("--prompt", default="code-32k")
 a = p.parse_args()
 a.out.mkdir(parents=True)
@@ -104,19 +104,21 @@ def series(block, count, rest=0, first=None):
 
 
 def ladder(state):
-    """Back to back until it settles, then three prompts behind each rest."""
-    series(f"{state}-row", 10, first=150)
-    for rest in (15, 30, 60):
+    """Three prompts behind each rest. The Mac is warm from the block before."""
+    for rest in (15, 30, 60, 120):
         series(f"{state}-after-{rest}", 3, first=rest)
 
 
 def run():
     prompt("discarded", 0); prompt("discarded", 1)
-    ladder("usual")
-    fan.hold(); ladder("fan")
-    if left() > 1500:
-        series("fan-rest-15", 6, rest=15)
+    series("usual-row", 10)  # Back to back until it settles
+    fan.hold(2400)
+    series("fan-row", 14)  # The same load goes on, so only the fan changes
+    ladder("fan")
+    series("fan-rest-15", 6, rest=15)
     fan.free()
+    series("usual-row-2", 8)
+    ladder("usual")
     if left() > 1300:
         series("usual-again", 5, first=120)
     if left() > 1100:

@@ -7,5 +7,5 @@ export PATH=$repo/.build/qwen4-drafts-evidence/venv/bin:$PATH PYTHONPATH=$tools/
 clang -O2 -o "$here/smc" "$here/smc.c" -framework IOKit -framework CoreFoundation; cp "$here/smc" "$here/smcfan"
 python3 -B "$here/prompts.py" "$out" --lwied "$built/lwied" --module "$built/usual.dylib" --splash "$engine" \
   --model "$engine/models/gguf/Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf" --prompts "$HOME/lwie-versus-trial/prompts.json" \
-  --draft "$repo/.build/qwen4-drafts-evidence/incoai" --minutes "${MINUTES:-57}"
+  --draft "$repo/.build/qwen4-drafts-evidence/incoai" --minutes "${MINUTES:-80}"
 python3 -B "$here/look_prompts.py" "$out" | tee "$out/table.tsv"
