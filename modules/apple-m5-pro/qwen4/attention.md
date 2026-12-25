@@ -151,11 +151,11 @@ So a block has one more wait than in a short context. The scores need no step be
 
 **Room.** The scores take 64 bytes for each block of four tokens, 2.1 MB at 131,072 tokens, and the lists 67 KB. All ten blocks share them. A prompt takes up to 64 rows at a time and four times the room for scores. [The memory plan](compute/README.md#memory-plan) has a part for them.
 
-**The order of the values.** A page of 32 tokens holds the values of one dimension together. That suits a row that reads every token. A chosen block is four tokens of a page, and its values lie in every eighth part of the page's lines. Values that lie together by fours were timed too. They lose at 1 to 4 rows, by 0.12 ms at one row, and do not pay at more, so the kernels no longer have that order.
+**The order of the values.** A page of 32 tokens holds the values of one dimension together. That suits a row that reads every token. A chosen block is four tokens of a page, and its values lie in every eighth part of the page's lines. Values that lie together by fours have no verdict: their times are withdrawn with those below, because the chosen blocks lay together there. The kernels do not have that order now.
 
 **The short form keeps its own reads.** It reads whole pages of committed values, and the long form reads four tokens at a time. It also takes the addresses of its one extent once. With the address computed at each read, as the long form has to, the attention alone took 2% longer at 1 and 2 rows and 1,000 tokens (0.2118 ms against 0.2078 at one row). With its own lines it is level with the kernel before the choice: 0.248 ms against 0.249 to 0.250 at one row, store included.
 
-**Which form.** `Form::new` takes the fastest one for the rows of the pass. The order of the forms is the same at 4,000 and at 32,000 tokens, because a row always attends to 512 blocks.
+**Which form.** **The times below are withdrawn** and are measured again. The history of the timing had no index keys, so every row attended to the first 512 blocks, which lie together in memory. `Form::new` still takes the form that was fastest there for the rows of the pass.
 
 | Rows | Form | 4,000 tokens | One head in registers | 32,000 tokens | One head in registers |
 | ---: | --- | ---: | ---: | ---: | ---: |
@@ -168,7 +168,7 @@ So a block has one more wait than in a short context. The scores need no step be
 | 12 | Matrix units, 2 parts | 2.377 | 6.103 | 6.769 | 10.593 |
 | 16 | Matrix units, 2 parts | 2.704 | 7.966 | 8.620 | 13.841 |
 
-GPU time of the ten blocks in ms, store, choice and attention in a chain, on Apple M5 Pro with macOS 27.2.1 on 25 December 2026, 4 rounds on synthetic histories. Five rows were not timed and take 4 parts. The choice costs most of it at 32,000 tokens: without the attention it leaves 0.59 ms at 1 row, 1.73 at 4 and 3.35 at 8, store included.
+GPU time of the ten blocks in ms, store, choice and attention in a chain, on Apple M5 Pro with macOS 27.2.1 on 25 December 2026, 4 rounds on synthetic histories. Five rows were not timed and take 4 parts. The scores cost most of it at 32,000 tokens, and their time stands: without the attention it leaves 0.59 ms at 1 row, 1.73 at 4 and 3.35 at 8, store included.
 
 The figures hold the first form of the scores. The one of [QWEN4-64](../../../.agents/investigations/qwen4-64.md) takes 0.34, 1.29 and 2.50 ms off those three rows. The order of the attention's forms does not depend on it.
 
