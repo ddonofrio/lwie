@@ -214,7 +214,7 @@ impl PromptState {
             command.dispatch(&self.scan, &views, chunk, HEADS);
             // The scan still reads the rows that this one writes over.
             command.barrier();
-            command.dispatch(&self.keep, &[tape, projected], chunk, 8);
+            command.dispatch(&self.keep, &[tape, projected, kept], chunk, 8);
             command.barrier();
             return ends(command, "recurrent step, scan");
         };
