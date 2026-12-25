@@ -152,6 +152,12 @@ cargo run --release --locked --example kernel_change > kernel-change.tsv
 
 The column of the code's bytes is the size of a file with that code (`Library::code_bytes`). The file has parts of its own, so compare the sizes with that of the smallest kernel. If the number of kernels sets the limit, the extra time starts at the same count for every size. If the bytes do, it starts at fewer kernels as they grow.
 
+[Another program](examples/kernel_sets/run.rs) compiles the engine's kernels for rows of f32 and then those for rows of BF16. It gives the bytes that each set adds to the process and the seconds. Metal keeps compiled code between runs, so only the first run after a change shows the full time.
+
+```sh
+cargo run --release --locked --example kernel_sets -- MODEL-00001-of-00002.gguf
+```
+
 ## Time the chain of a block
 
 [The program](examples/block_chain/run.rs) needs the same idle machine as the dense products.
@@ -233,7 +239,7 @@ cargo run --release --locked --example plain_step -- MODEL-00001-of-00002.gguf h
 
 With `--rows 8`, `score` reads each text in chains of 8 tokens a pass, for the gate of [the verify pass](../verify-pass.md). `fidelity.py compare --base` compares two sizes. `--registers` names stages to compute without the matrix units and in one way for every number of rows: `experts`, `products`, `mixes`, `attention`, `ngram`, `head`, or `all`. A stage in registers at 8 rows and at 1 row leaves only the other stages to differ. `--rounded` keeps the outputs of the experts in BF16 until their sum.
 
-The dense products read rows of BF16 in passes of three rows or more. `--bf16 8` lets that start at eight rows, and a number above 16 keeps every row in f32. `residual.f32` then holds the rounded rows of the head. An engine with a stage in registers always keeps f32.
+The dense products of the blocks read rows of BF16 in passes of two rows or more, and the head from three. `--bf16 8` lets both start at eight rows, and a number above 16 keeps every row in f32. `residual.f32` then holds the rounded rows of the head. An engine with a stage in registers always keeps f32.
 
 With `--passes` and `--choices`, `score` replays the passes that a generation recorded. The kept rows have the tokens of the text. The refused ones have the likeliest tokens of the reference that the text does not have at their place. `fidelity.py choices` writes those. Each line of the file of passes is a reply in JSON:
 

@@ -105,7 +105,9 @@ pub enum Decode {
     /// Puts each code into the mantissa of an FP16 value, which converts no integer. In
     /// registers too.
     Mantissa,
-    /// The same with the code as a subnormal value.
+    /// The same with the code as a subnormal value. The GPU has to keep subnormal FP16
+    /// numbers. The M5 Pro does. One that takes them for zero gives wrong weights, so a port
+    /// to another GPU has to check this first, or take `Mantissa`.
     Subnormal,
 }
 
@@ -256,32 +258,34 @@ impl Choice {
     }
 
     /// The fastest choice over rows stored in BF16, from the modes `decode`,
-    /// `mantissa`, `cold` and `slim` of `dense_time`. Up to two rows it is the kernel of `new`, whose
-    /// registers then lose precision.
+    /// `mantissa`, `cold` and `slim` of `dense_time`. At one row, and
+    /// at two for a matrix that gains nothing, it is the kernel of `new`, whose registers
+    /// then lose precision.
     pub fn over_bf16(shape: Shape, rows: usize) -> Self {
         use Decode::{Late, LateHeld, Mantissa, Subnormal};
         use Format::{Q5_K, Q6_K, Q8_0};
         const fn units(simds: usize, parts: usize) -> Choice {
             Choice::units(simds, parts).spread()
         }
-        // For 4, 8 and 16 rows.
+        let before = Self::new(shape, rows);
+        // For 2, 4, 8 and 16 rows.
         let choices = match (shape.format, shape.inputs, shape.outputs) {
-            (Q8_0, 8192, 260) => [units(32, 32).decode(Subnormal), units(32, 32).decode(Subnormal), units(16, 16).direct().decode(Subnormal)],
-            (Q6_K, 256, 8192) => [Self::units(4, 1).direct().short().blocks().decode(LateHeld), Self::units(4, 1).direct().short().decode(LateHeld), units(4, 4).direct().decode(Subnormal)],
-            (Q5_K, 2048, 12288) => [units(16, 16).slim().decode(Subnormal), units(16, 16).slim().decode(Subnormal), units(8, 8).slim().decode(Subnormal)],
-            (Q8_0, 2048, 64) => [units(16, 16).slim().short().decode(Subnormal), units(16, 16).slim().short().decode(Subnormal), units(16, 16).slim().decode(Subnormal)],
-            (Q8_0, 4096, 2048) => [units(16, 4).slim().decode(Subnormal), units(4, 4).slim().short().decode(Subnormal), units(8, 4).slim().decode(Mantissa)],
-            (Q8_0, 2048, 512) => [units(16, 16).slim().short().decode(Subnormal), units(16, 16).slim().decode(Subnormal), units(16, 16).slim().decode(Subnormal)],
-            (Q8_0, 512, 2048) => [units(4, 4).slim().decode(Subnormal), units(8, 8).slim().decode(Subnormal), units(8, 8).slim().decode(Mantissa)],
-            (Q8_0, 2048, 8192) => [units(8, 8).slim().short().decode(Subnormal), units(8, 8).slim().short().decode(Subnormal), units(8, 8).slim().decode(Subnormal)],
-            (Q8_0, 8192, 256) => [Self::lanes(32, 64).spread().ahead(1).decode(Mantissa), units(16, 16).direct().short().blocks().decode(Late), units(16, 16).direct().decode(Subnormal)],
-            (Q8_0, 256, 8192) => [units(4, 4).slim().short().decode(Mantissa), units(4, 4).slim().short().decode(Mantissa), units(16, 4).slim().decode(Mantissa)],
-            (Q6_K, 2048, 248_320) => [units(8, 8).slim().short().decode(Mantissa), units(8, 8).slim().short().decode(Mantissa), units(4, 4).slim().decode(Mantissa)],
-            _ => [Self::new(shape, rows); 3],
+            (Q8_0, 8192, 260) => [before, units(32, 32).decode(Subnormal), units(32, 32).decode(Subnormal), units(16, 16).direct().decode(Subnormal)],
+            (Q6_K, 256, 8192) => [before, Self::units(4, 1).direct().short().blocks().decode(LateHeld), Self::units(4, 1).direct().short().decode(LateHeld), units(4, 4).direct().decode(Subnormal)],
+            (Q5_K, 2048, 12288) => [units(16, 16).slim().decode(Subnormal), units(16, 16).slim().decode(Subnormal), units(16, 16).slim().decode(Subnormal), units(8, 8).slim().decode(Subnormal)],
+            (Q8_0, 2048, 64) => [before, units(16, 16).slim().short().decode(Subnormal), units(16, 16).slim().short().decode(Subnormal), units(16, 16).slim().decode(Subnormal)],
+            (Q8_0, 4096, 2048) => [units(4, 4).slim().short().decode(Subnormal), units(16, 4).slim().decode(Subnormal), units(4, 4).slim().short().decode(Subnormal), units(8, 4).slim().decode(Mantissa)],
+            (Q8_0, 2048, 512) => [units(16, 16).slim().short().decode(Subnormal), units(16, 16).slim().short().decode(Subnormal), units(16, 16).slim().decode(Subnormal), units(16, 16).slim().decode(Subnormal)],
+            (Q8_0, 512, 2048) => [units(4, 4).slim().short().decode(Subnormal), units(4, 4).slim().decode(Subnormal), units(8, 8).slim().decode(Subnormal), units(8, 8).slim().decode(Mantissa)],
+            (Q8_0, 2048, 8192) => [units(8, 8).slim().short().decode(Mantissa), units(8, 8).slim().short().decode(Subnormal), units(8, 8).slim().short().decode(Subnormal), units(8, 8).slim().decode(Subnormal)],
+            (Q8_0, 8192, 256) => [before, Self::lanes(32, 64).spread().ahead(1).decode(Mantissa), units(16, 16).direct().short().blocks().decode(Late), units(16, 16).direct().decode(Subnormal)],
+            (Q8_0, 256, 8192) => [units(4, 4).slim().short().decode(Mantissa), units(4, 4).slim().short().decode(Mantissa), units(4, 4).slim().short().decode(Mantissa), units(16, 4).slim().decode(Mantissa)],
+            (Q6_K, 2048, 248_320) => [before, units(8, 8).slim().short().decode(Mantissa), units(8, 8).slim().short().decode(Mantissa), units(4, 4).slim().decode(Mantissa)],
+            _ => [before; 4],
         };
         match row_class(rows) {
-            1 | 2 => Self::new(shape, rows),
-            class => choices[class.ilog2() as usize - 2],
+            1 => before,
+            class => choices[class.ilog2() as usize - 1],
         }.rounded()
     }
 

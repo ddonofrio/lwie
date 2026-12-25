@@ -141,8 +141,8 @@ pub struct Rounded {
 
 impl Rounded {
     pub const NEVER: Self = Self::from(usize::MAX);
-    /// Whole passes are faster from here on, and slower at two rows.
-    pub const FASTEST: Self = Self::from(3);
+    /// The products of the blocks are faster from two rows on, and the head from three.
+    pub const FASTEST: Self = Self { mixed: 2, gated: 2, head: 3 };
 
     /// All rows of passes of `rows` tokens or more.
     pub const fn from(rows: usize) -> Self {
