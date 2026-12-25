@@ -86,7 +86,7 @@ cargo run --release --locked --example ngram_times -- MODEL-00001-of-00002.gguf 
 cargo run --release --locked --example ngram_times -- MODEL-00001-of-00002.gguf kernels
 ```
 
-- `reads` times a fetch with every row absent, for each way of reading. `reads-busy` does the same while four threads read experts from the first file without a pause, which is more than a reply asks for. `chunks` times fetches for 2,048 new tokens, with some GB of memory in use, and counts the bytes from the disk. Rows that macOS still holds in memory would come faster and leave no count.
+- `reads` times a fetch with every row absent, for each way of reading. `reads-busy` does the same while four threads read experts from the first file without a pause, which is more than a reply asks for. `chunks` times fetches for 1 to 16 and for 2,048 new tokens, with some GB of memory in use, and counts the bytes from the disk. Rows that macOS still holds in memory would come faster and leave no count.
 - `texts` replays recorded texts and gives the rows found and the time of a fetch, for six cache sizes. Each folder has a `sequences.txt` as [the reference records](compute/REFERENCE.md#records), and the number is its prompt tokens. Every token counts as accepted.
 - `refused` counts the rows of refused guesses. The first folder holds sequences that leave one of the texts with the tokens that a draft proposed, as [the routing note](routing.md#input) describes. Each one is fetched as one pass where it leaves its text.
 - `kernels` gives the device time of the stage and of its two halves.

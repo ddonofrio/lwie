@@ -1,10 +1,14 @@
 use super::summary;
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+use super::quantiles;
 use lwie_qwen4_metal::files::ModelFiles;
 use lwie_qwen4_metal::gguf::Directory;
 use lwie_qwen4_metal::ngram::store::{Reads, RowStore, Window, TOKEN_BYTES};
 use lwie_qwen4_metal::qwen4::{Ngram, Trunk, EXPERTS};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::{error::Error, fs, io, path::Path, thread, time::Instant};
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+use std::time::Duration;
 
 /// Fetches of each arm and size.
 const ROUNDS: usize = 200;
@@ -63,7 +67,7 @@ pub fn reads(directory: &Directory, ngram: &Ngram<'_>) -> Result<(), Box<dyn Err
     Ok(())
 }
 
-/// Times chunks of a prompt with fresh random tokens, and counts the bytes that this
+/// Times fetches for fresh random tokens, few as in a reply and a chunk of a prompt, and counts the bytes that this
 /// process read from the disk. Rows that the system still holds in its file cache cost
 /// none, and are faster. `filled` GB of memory in use leave that cache little room, as
 /// the engine does.
@@ -71,7 +75,7 @@ pub fn reads(directory: &Directory, ngram: &Ngram<'_>) -> Result<(), Box<dyn Err
 pub fn chunks(directory: &Directory, ngram: &Ngram<'_>, filled: usize) -> Result<(), Box<dyn Error>> {
     const TOKENS: usize = 2048;
     const ROUNDS: usize = 8;
-    let arms = [(48, 4096), (96, 4096), (192, 4096), (32, 4096), (48, 16_384)].map(|(readers, block)| Reads { readers, block, file_cache: false, sorted: true });
+    let arms = [(16, 4096), (32, 4096), (48, 4096), (96, 4096), (48, 16_384)].map(|(readers, block)| Reads { readers, block, file_cache: false, sorted: true });
     let mut state = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_nanos() as u64 | 1;
     let mut next = || {
         state ^= state << 13;
@@ -82,15 +86,29 @@ pub fn chunks(directory: &Directory, ngram: &Ngram<'_>, filled: usize) -> Result
     let held: Vec<u64> = (0..(filled << 30) / 8).map(|_| next()).collect();
     let mut stores = arms.iter().map(|&arm| RowStore::open(directory, ngram, 32 << 20, arm)).collect::<io::Result<Vec<_>>>()?;
     let mut output = vec![0; TOKENS * TOKEN_BYTES];
-    println!("filled GB\treaders\tblock\tround\tms\tgroups\tMB from the disk\tMB asked for at least");
-    for round in 0..ROUNDS {
-        for turn in 0..arms.len() {
-            let arm = if round % 2 == 0 { turn } else { arms.len() - 1 - turn };
-            let windows: Vec<_> = (0..TOKENS).map(|_| (0..3).fold(Window::START, |window, _| window.then((next() % VOCABULARY) as u32))).collect();
-            let before = disk_reads()?;
-            let (time, groups) = timed(&mut stores[arm], &windows, &mut output)?;
-            let read = disk_reads()? - before;
-            println!("{filled}\t{}\t{}\t{round}\t{:.1}\t{groups}\t{:.1}\t{:.1}", arms[arm].readers, arms[arm].block, time / 1e3, read as f64 / 1e6, (groups * 8 * arms[arm].block) as f64 / 1e6);
+    // A reply reads for a few tokens and then runs a pass, so the SSD rests between two fetches.
+    println!("filled GB\ttokens\tpause ms\treaders\tblock\tmedian ms\t95th percentile\tlargest\tMB from the disk\tMB asked for at least");
+    for (tokens, pause, rounds) in [(1, 0, 200), (4, 0, 200), (8, 0, 200), (16, 0, 200), (1, 15, 100), (4, 15, 100), (8, 15, 100), (16, 15, 100), (TOKENS, 0, ROUNDS)] {
+        let mut found = vec![(Vec::new(), 0, 0); arms.len()];
+        for round in 0..rounds {
+            for turn in 0..arms.len() {
+                let arm = if round % 2 == 0 { turn } else { arms.len() - 1 - turn };
+                let windows: Vec<_> = (0..tokens).map(|_| (0..3).fold(Window::START, |window, _| window.then((next() % VOCABULARY) as u32))).collect();
+                thread::sleep(Duration::from_millis(pause));
+                let before = disk_reads()?;
+                let (time, groups) = timed(&mut stores[arm], &windows, &mut output)?;
+                let (times, disk, asked) = &mut found[arm];
+                times.push(time / 1e3);
+                *disk += disk_reads()? - before;
+                *asked += groups * 8 * arms[arm].block;
+            }
+        }
+        for (arm, (times, disk, asked)) in arms.iter().zip(found) {
+            let [middle, high, most] = quantiles(times);
+            println!(
+                "{filled}\t{tokens}\t{pause}\t{}\t{}\t{middle:.3}\t{high:.3}\t{most:.3}\t{:.2}\t{:.2}",
+                arm.readers, arm.block, disk as f64 / 1e6, asked as f64 / 1e6,
+            );
         }
     }
     std::hint::black_box(&held);

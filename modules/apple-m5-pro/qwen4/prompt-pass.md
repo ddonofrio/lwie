@@ -59,7 +59,7 @@ Together they take about 70 to 110 ms off the first token at 4,000 tokens and 12
 
 ## Memory
 
-The working memory of a pass with four chunks of 2,048 rows takes the place of expert slots. `Options::borrow` makes the store shrink for the time of the prompt and grow back after it. The slots come back empty, and the experts that miss next take them. With `Options::grow_later` another thread allocates them while the first pass after the prompt runs, and the pass after that has them. So the first token does not wait 8 to 14 ms for them. `Prompt::memory` reports the bytes.
+The working memory of a pass with four chunks of 2,048 rows takes the place of expert slots. `Options::borrow` makes the store shrink for the time of the prompt and grow back after it. The slots come back empty, and the experts that miss next take them. With `Options::grow_later` another thread allocates them while the first pass after the prompt runs, and the pass after that has them. So the first token does not wait 8 to 14 ms for them. If macOS refuses that memory, the pass that would add it fails, and not the prompt. `Prompt::memory` reports the bytes.
 
 The captured rows for the draft leave with `Prompt::window`, 84 MB for 2,048 tokens. The store stays smaller by that much until the next pass, so the draft reads the window and drops it before.
 

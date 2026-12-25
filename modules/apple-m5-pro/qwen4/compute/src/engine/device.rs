@@ -547,7 +547,10 @@ impl Engine {
         Ok(())
     }
 
-    /// Waits for that memory, and adds it to the store.
+    /// Waits for that memory, and adds it to the store. The other thread only allocates.
+    /// The store changes here, on the thread of the engine and before a pass has commands.
+    /// Until then nothing changes its size: `make_room` leaves the store alone while the
+    /// memory is on its way, or calls this first. `attach` refuses a growth for another size.
     fn grown(&mut self) -> io::Result<()> {
         let Some((_, thread)) = self.growing.take() else { return Ok(()) };
         let growth = thread.join().expect("an allocation does not panic")?;

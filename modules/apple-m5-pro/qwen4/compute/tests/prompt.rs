@@ -508,8 +508,14 @@ fn a_store_that_grows_later_changes_no_bit() {
             assert_eq!(own.slots() < MOST - CHUNK, grow_later, "{} slots", own.slots());
         }
         let left = go_on(&mut own, &mut session, &text[PROMPT..]);
-        // By now the memory is there, and the next pass takes it.
-        std::thread::sleep(std::time::Duration::from_millis(500));
+        // The first pass that finds the memory ready takes it.
+        for _ in 0..100_000 {
+            if own.slots() == MOST {
+                break;
+            }
+            let mut other = own.session().unwrap();
+            own.step(&mut other, text[0]).unwrap();
+        }
         own.step(&mut session, text[0]).unwrap();
         assert_eq!(own.slots(), MOST);
         [left.hidden, left.captures, left.state, own.hidden()].concat().into_iter().map(f32::to_bits).collect::<Vec<_>>()
