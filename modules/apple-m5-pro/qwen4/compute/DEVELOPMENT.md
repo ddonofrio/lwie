@@ -25,7 +25,7 @@ cargo test --locked
 
 [The head tests](tests/head.rs) compare every [bound on the output head](../head.md) with full scoring on synthetic blocks, and give each kind of bound the input that reaches it.
 
-[The speculation tests](tests/speculation.rs) run the loop over every draw of small targets and drafts and compare the odds of each text. Keep every random choice of the loop behind `Draws`, or the enumeration misses it. [The device test](tests/speculation_device.rs) runs whole replies over the engine on a small made model and compares each token with plain steps.
+[The speculation tests](tests/speculation.rs) run the loop over every draw of small targets and drafts and compare the odds of each text. Keep every random choice of the loop behind `Draws`, or the enumeration misses it. [The device test](tests/speculation_device.rs) runs whole replies over the engine on a small made model. It runs the passes of each greedy reply again: every token has to be the best one of the row before it, and the kept rows have to be those of the scalar reference, which takes the experts that the engine chose. Rounding can swap two experts with almost the same score, so a right reply can leave the text of plain steps.
 
 [The n-gram tests](tests/ngram.rs) fill the n-gram tensors of the sparse model with pseudo-random values. The store is compared with the bytes of the file on every machine, and the kernels with the scalar reference on Apple silicon.
 
