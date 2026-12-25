@@ -38,6 +38,7 @@ LWIE takes the tile, the FP16 weights and the rare new reference from it. The va
 
 - Code: [attention_tile.metal](../../modules/apple-m5-pro/qwen4/compute/src/prompt/attention_tile.metal), `Attention::with_tiles` in [attention.rs](../../modules/apple-m5-pro/qwen4/compute/src/prompt/attention.rs), and the switch `attention_tiles`, off
 - In the emulation of the device, rows of a chunk differ from plain steps by an rms of 2.7e-3 over the whole history and 2.6e-3 over lists. The present kernels have 2.8e-3 and 1.7e-3, and the limit is 1e-2. Rows that take a new reference in most turns give the same figures
+- There, the test of rows that choose their blocks passes with tiles over their own lists and over lists of four rows. Both leave 1 of 15 rows over the limit, as the present kernels do
 
 ## History
 
