@@ -626,6 +626,11 @@ def start_part(found):
     return text
 
 
+def reach_of(counts):
+    low, high = min(counts), max(counts)
+    return str(low) if low == high else f"{low} to {high}"
+
+
 def repeat_part(found):
     """Requests whose reply is mostly their own text, where both engines can copy their guesses."""
     own = found["repeat"]
@@ -636,6 +641,9 @@ def repeat_part(found):
     if not own["cells"]:
         return [*text, "Not measured."]
     cells = list(own["cells"].items())
+    counts = [("LWIE", "cells", "lwie"), ("Splash as launched", "cells", "splash"), ("Splash with `--verify-rows all`", "wide", "splash")]
+    counts = [(name, [cell["tok_s"][engine] for cell in own[group].values()]) for name, group, engine in counts if own[group]]
+    text += ["Visits to each request: " + ", ".join(f"{name} {reach_of([side['visits'] for side in sides])} in {reach_of([side['processes'] for side in sides])} processes" for name, sides in counts) + ".", ""]
     for metric in ("tok_s", "tokens_per_cycle", "ms_per_cycle", "request_s"):
         text += [f"**{METRICS[metric][0]}**", "", *comparison(cells, metric), ""]
     if own["wide"]:

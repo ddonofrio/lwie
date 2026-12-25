@@ -482,6 +482,7 @@ class Runs(unittest.TestCase):
         self.assertEqual({name for name, value in rows.items() if value == "all"}, {"repeat-splash-all-1", "repeat-splash-all-2"})
         text = versus_report.write(found, "T")
         self.assertIn("LWIE kept 4 copied tokens in the median reply.", text)
+        self.assertIn("Visits to each request: LWIE 4 in 2 processes, Splash as launched 4 in 2 processes, Splash with `--verify-rows all` 4 in 2 processes.", text)
         before, _, after = text.partition("## Replies that repeat the request")
         self.assertNotIn("`edit`", before)
         self.assertIn("| E `edit` |", after)
