@@ -9,7 +9,7 @@ use lwie_qwen4_metal::dense_product::{Choice, Decode, Kernel, Shape};
 use std::collections::HashMap;
 use std::error::Error;
 
-const ROWS: [usize; 3] = [4, 8, 16];
+const ROWS: [usize; 5] = [1, 2, 4, 8, 16];
 /// Rounds of a screen.
 const SCREEN: usize = 4;
 /// Arms of the screen that new rounds time again.
@@ -47,9 +47,9 @@ pub fn run(bench: &mut Bench<'_>, families: Vec<Family>, projections: Vec<usize>
             let module = Choice::over_bf16(*shape, rows);
             let own = choices(*shape, rows);
             let mut wanted: Vec<_> = own.iter().map(|&choice| (*shape, choice, rows)).collect();
-            wanted.push((*shape, module, rows));
+            wanted.extend([module, Choice::new(*shape, rows)].map(|choice| (*shape, choice, rows)));
             bench.compile(&wanted)?;
-            let mut arms = vec![Arm::Rounded, Arm::Rounded, Arm::Splash, Arm::Read];
+            let mut arms = vec![Arm::Rounded, Arm::Rounded, Arm::Best, Arm::Splash, Arm::Read];
             let fixed = arms.len();
             arms.extend(own.iter().copied().map(Arm::Own));
             let times = bench.rounds(set, &arms, rows, true, SCREEN)?;
@@ -87,7 +87,7 @@ pub fn run(bench: &mut Bench<'_>, families: Vec<Family>, projections: Vec<usize>
         bench.stored = winners;
         for (name, set) in [("as in a pass", &in_order), ("by format", &by_format), ("by shape", &by_shape)] {
             for rows in ROWS {
-                let arms = [Arm::Rounded, Arm::Rounded, Arm::Splash, Arm::Picked, Arm::Read];
+                let arms = [Arm::Rounded, Arm::Rounded, Arm::Best, Arm::Splash, Arm::Picked, Arm::Read];
                 let times = bench.rounds(set, &arms, rows, true, rounds)?;
                 print(&format!("products without the mixes, {name}, {kind}"), bench.bytes(set), rows, true, &arms, times);
             }
