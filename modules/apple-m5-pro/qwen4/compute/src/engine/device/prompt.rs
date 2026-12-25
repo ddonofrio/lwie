@@ -767,7 +767,13 @@ impl Engine {
         let rows = spans.iter().map(|span| span.rows.len()).max().unwrap_or(0).next_multiple_of(64);
         let slots = self.store.slots();
         let window = self.window_bytes(options, end);
-        self.kernels.choice.set_scoring(Some(if options.forms.has(Forms::NEAR_BLOCKS) { Scoring::Near } else { Scoring::Exact }));
+        self.kernels.choice.set_scoring(Some(if options.forms.has(Forms::SIFTED_BLOCKS) {
+            Scoring::Sifted
+        } else if options.forms.has(Forms::NEAR_BLOCKS) {
+            Scoring::Near
+        } else {
+            Scoring::Exact
+        }));
         let borrowed = match options.borrow {
             // SAFETY: no command of this engine is running.
             true => unsafe { self.borrow(self.needed(options, rows, count, tokens.len(), end)) },
@@ -2042,11 +2048,11 @@ mod tests {
             // Tiles of rows have their lists and the macros of their kernels. With little room
             // for their weights to grow the rows take new references often.
             type Tiles = Option<(usize, &'static [(&'static str, i64)])>;
-            let arms: [(Scoring, Tiles); 7] = [
+            let arms: [(Scoring, Tiles); 8] = [
                 (Scoring::Exact, None), (Scoring::Near, None),
                 (Scoring::Exact, Some((1, &[]))), (Scoring::Exact, Some((1, &[("ROOM", 1), ("LOADS", 1)]))),
                 (Scoring::Near, Some((2, &[]))), (Scoring::Exact, Some((2, &[("ROOM", 1), ("SIDES_APART", 0)]))),
-                (Scoring::Near, Some((4, &[]))),
+                (Scoring::Near, Some((4, &[]))), (Scoring::Sifted, Some((2, &[]))),
             ];
             for (scoring, tiles) in arms {
                 let together = tiles.map_or(1, |(rows, ..)| rows);

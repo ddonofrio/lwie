@@ -20,6 +20,7 @@ use std::io;
 
 const SOURCE: &str = include_str!("choice.metal");
 const UNITS: &str = include_str!("choice_units.metal");
+const SIFT: &str = include_str!("choice_sift.metal");
 
 /// Tokens in a block of the index.
 const POOL: u32 = 4;
@@ -37,7 +38,7 @@ const NEIGHBORS: usize = 8;
 const PROMPT_ROWS: [usize; 2] = [64, 512];
 /// Bytes for the scores of the rows of one call, unless the least rows take more.
 const PROMPT_SCORES: usize = 8 << 20;
-/// Complete blocks of the longest history that `Scoring::Near` takes.
+/// Complete blocks of the longest history that the near scores take.
 const NEAR_BLOCKS: u32 = 32_768;
 
 /// The rows whose blocks are chosen.
@@ -78,7 +79,7 @@ impl Seen<'_> {
     }
 }
 
-/// How the blocks are scored. Both ways choose the same ones.
+/// How the blocks are scored. Every way chooses the same ones.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Scoring {
     /// Every score is exact.
@@ -86,14 +87,18 @@ pub enum Scoring {
     /// Near scores in the matrix units, and exact ones for the blocks that they
     /// leave open. Only where the GPU has the matrix units.
     Near,
+    /// The same with FP16 queries, and the choice reads only the scores of the blocks
+    /// that can be among the best (`choice_sift.metal`).
+    Sifted,
 }
 
-/// The kernels of `Scoring::Near` and what they pass on.
+/// The kernels of `Scoring::Near` and `Scoring::Sifted`, and what they pass on.
 #[derive(Debug)]
 struct Near {
-    queries: Pipeline,
-    near: Pipeline,
-    settle: Pipeline,
+    /// The kernels that round the queries, score and settle, for each of the two ways.
+    kernels: [[Pipeline; 3]; 2],
+    /// Blocks that share a peak in `Scoring::Sifted`.
+    beside: usize,
     /// Rows for one group of `near`.
     rows: usize,
     memory: Option<NearMemory>,
@@ -101,24 +106,25 @@ struct Near {
 
 #[derive(Debug)]
 struct NearMemory {
-    /// The queries of each row, as they are and in BF16.
+    /// The queries of each row, as they are and rounded.
     exact: Buffer,
     rounded: Buffer,
     /// The bound of each row's near scores for a key of length one.
     bounds: Buffer,
-    /// The length of each key.
+    /// The length of each key. `Scoring::Sifted` keeps the longest one alone.
     sizes: Buffer,
     /// The highest of the highest possible scores of `NEIGHBORS` blocks, and the highest
-    /// of their lowest ones.
+    /// of their lowest ones. For `Scoring::Sifted`, the highest score of `beside` blocks,
+    /// and after those of a row as many places for its list.
     peaks: Buffer,
 }
 
 impl NearMemory {
     /// Bytes of each part for some rows with `stride` scores each. A shorter history
     /// has more rows at once, `most` of them.
-    fn sizes(most: usize, rows: usize, stride: usize) -> [usize; 5] {
+    fn sizes(most: usize, rows: usize, stride: usize, beside: usize) -> [usize; 5] {
         let queries = most * INDEX_QUERY_WIDTH;
-        [queries * FLOAT, queries * size_of::<u16>(), most * FLOAT, stride * FLOAT, rows * stride / NEIGHBORS * 2 * FLOAT]
+        [queries * FLOAT, queries * size_of::<u16>(), most * FLOAT, stride * FLOAT, rows * stride / NEIGHBORS.min(beside) * 2 * FLOAT]
     }
 
     fn all(&self) -> [&Buffer; 5] {
@@ -168,11 +174,17 @@ impl Choice {
             device.safe_library(&source, &macros)?.pipeline("lwie_choice_score", 32 * scorers)
         };
         let near = if device.name() == HARDWARE {
-            let library = device.safe_library(&format!("{source}\n{UNITS}"), macros)?;
+            let library = device.safe_library(&format!("{source}\n{UNITS}\n{SIFT}"), macros)?;
+            let three = |names: [&str; 3]| -> io::Result<[Pipeline; 3]> {
+                let [queries, near, settle] = names;
+                Ok([library.pipeline(queries, 128)?, library.pipeline(near, 256)?, library.pipeline(settle, 256)?])
+            };
             Some(Near {
-                queries: library.pipeline("lwie_choice_queries", 128)?,
-                near: library.pipeline("lwie_choice_near", 256)?,
-                settle: library.pipeline("lwie_choice_settle", 256)?,
+                kernels: [
+                    three(["lwie_choice_queries", "lwie_choice_near", "lwie_choice_settle"])?,
+                    three(["lwie_sift_queries", "lwie_sift_near", "lwie_sift_settle"])?,
+                ],
+                beside: value("BESIDE").unwrap_or(8),
                 rows: value("NEAR_ROWS").unwrap_or(16),
                 memory: None,
             })
@@ -203,7 +215,7 @@ impl Choice {
 
     /// As `always`, from the next `prepare` on. `None` leaves it to each pass.
     pub fn set_scoring(&mut self, scoring: Option<Scoring>) {
-        assert!(scoring != Some(Scoring::Near) || self.near.is_some(), "This GPU has no matrix units");
+        assert!(matches!(scoring, None | Some(Scoring::Exact)) || self.near.is_some(), "This GPU has no matrix units");
         self.scoring = scoring;
     }
 
@@ -239,10 +251,10 @@ impl Choice {
         // The rows of a later pass can take the other way, so all passes have the memory.
         let needed = match self.scoring {
             None => matches!(seen, Seen::Pass(_)),
-            Some(scoring) => scoring == Scoring::Near,
+            Some(scoring) => scoring != Scoring::Exact,
         };
         if let (true, Some(near)) = (needed, &mut self.near) {
-            let sizes = NearMemory::sizes(most, rows, stride);
+            let sizes = NearMemory::sizes(most, rows, stride, near.beside);
             if near.memory.as_ref().is_none_or(|memory| memory.all().into_iter().zip(sizes).any(|(part, size)| part.length() < size)) {
                 near.memory = None;
                 let [exact, rounded, bounds, sizes, peaks] = sizes.map(|size| device.buffer(size));
@@ -257,7 +269,10 @@ impl Choice {
     pub fn prompt_bytes(&self, longest: usize) -> usize {
         let places = Self::places(longest);
         let rows = Self::rows_in(PROMPT_SCORES, places);
-        let near = if self.scoring == Some(Scoring::Near) { NearMemory::sizes(PROMPT_ROWS[1], rows, places).iter().sum() } else { 0 };
+        let near = match (self.scoring, &self.near) {
+            (Some(Scoring::Near | Scoring::Sifted), Some(near)) => NearMemory::sizes(PROMPT_ROWS[1], rows, places, near.beside).iter().sum(),
+            _ => 0,
+        };
         rows * places * FLOAT + near
     }
 
@@ -319,14 +334,14 @@ impl Choice {
         }
         if let Some((near, memory)) = self.near(seen) {
             let [exact, rounded, bounds, sizes, peaks] = memory.all().map(Buffer::whole);
-            command.dispatch(
-                &near.queries, &[index_queries, norms[0], rotations, &exact, &rounded, &bounds], &constants, count,
-            );
+            let sifted = self.scoring_of(seen) == Scoring::Sifted;
+            let [queries, scoring, _] = &near.kernels[usize::from(sifted)];
+            // The views that one of the two ways alone takes come last.
+            let views = [index_queries, norms[0], rotations, &exact, &rounded, &bounds, &sizes];
+            command.dispatch(queries, &views[..6 + usize::from(sifted)], &constants, count);
             command.barrier();
-            command.dispatch(
-                &near.near, &[&rounded, &open, &cache.addresses.whole(), &scores, &sizes, &peaks, &bounds], &constants,
-                stored.div_ceil(NEAR_RUN) * count.div_ceil(near.rows),
-            );
+            let views = [&rounded, &open, &cache.addresses.whole(), &scores, &sizes, &peaks, &bounds];
+            command.dispatch(scoring, &views[..7 - usize::from(sifted)], &constants, stored.div_ceil(NEAR_RUN) * count.div_ceil(near.rows));
             return Ok(());
         }
         let mut dispatch = |held: usize, start: usize, rows: usize| {
@@ -356,16 +371,16 @@ impl Choice {
         if let Some((near, memory)) = self.near(seen) {
             let [exact, _, bounds, sizes, peaks] = memory.all().map(Buffer::whole);
             command.dispatch(
-                &near.settle, &[&exact, &bounds, &sizes, &peaks, &cache.addresses.whole(), &scores, lists], &constants, seen.count(),
+                &near.kernels[usize::from(self.scoring_of(seen) == Scoring::Sifted)][2], &[&exact, &bounds, &sizes, &peaks, &cache.addresses.whole(), &scores, lists], &constants, seen.count(),
             );
         } else {
             command.dispatch(&self.select, &[&scores, lists], &constants, seen.count());
         }
     }
 
-    /// The near way and its memory, if it scores these rows.
+    /// The near ways and their memory, if one of them scores these rows.
     fn near(&self, seen: Seen<'_>) -> Option<(&Near, &NearMemory)> {
-        let near = self.near.as_ref().filter(|_| self.scoring_of(seen) == Scoring::Near)?;
+        let near = self.near.as_ref().filter(|_| self.scoring_of(seen) != Scoring::Exact)?;
         Some((near, near.memory.as_ref().expect("`prepare` makes room for the near scores")))
     }
 
@@ -409,7 +424,10 @@ impl Choice {
         // SAFETY: the caller keeps writers away.
         unsafe {
             let bound = memory.bounds.whole().read::<f32>(row, 1)[0];
-            let sizes = memory.sizes.whole().read::<f32>(0, blocks);
+            let sizes = match self.scoring {
+                Some(Scoring::Sifted) => vec![memory.sizes.whole().read::<f32>(0, 1)[0]; blocks],
+                _ => memory.sizes.whole().read::<f32>(0, blocks),
+            };
             (self.scored(row, blocks), sizes.iter().map(|size| bound * size).collect())
         }
     }

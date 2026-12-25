@@ -157,7 +157,9 @@ fn agrees_over(tokens: u32, count: usize, scoring: Option<Scoring>, macros: &[(&
     const COUNT: usize = 21;
     keys.truncate(keys.len() - 3);
     let first = keys.len() * 4 - COUNT;
-    let raw = noise.take(COUNT * INDEX_QUERY_WIDTH);
+    let mut raw = noise.take(COUNT * INDEX_QUERY_WIDTH);
+    // This row scores zero for every block.
+    raw[3 * INDEX_QUERY_WIDTH..4 * INDEX_QUERY_WIDTH].fill(0.0);
     let turns: Vec<_> = (0..COUNT).flat_map(|row| rotation(first + row)).collect();
     let turns = device.buffer_of(&turns).unwrap().whole();
     let seen = Seen::Prompt { first: first as u32, rows: COUNT, rotations: &turns };
@@ -185,7 +187,9 @@ fn the_chosen_blocks_equal_the_scalar_choice() {
 fn the_matrix_units_leave_the_scalar_choice() {
     for (tokens, count, macros) in [(2064, 12, &[][..]), (4095, 1, &[]), (9994, 12, &[]), (9994, 5, &[("NEAR_ROWS", 4)]), (33_001, 12, &[])] {
         agrees_over(tokens, count, Some(Scoring::Near), macros);
+        agrees_over(tokens, count, Some(Scoring::Sifted), macros);
     }
+    agrees_over(33_001, 12, Some(Scoring::Sifted), &[("BESIDE", 4)]);
     // Near scores for the pass, and then exact ones for the prompt.
     agrees_over(33_001, 12, None, &[]);
 }
@@ -193,23 +197,34 @@ fn the_matrix_units_leave_the_scalar_choice() {
 #[test]
 #[ignore = "allocates 1.5 GB of keys and values"]
 fn the_chosen_blocks_equal_the_scalar_choice_in_a_full_context() {
-    for scoring in [Scoring::Exact, Scoring::Near] {
+    for scoring in [Scoring::Exact, Scoring::Near, Scoring::Sifted] {
         agrees_over(131_060, 12, Some(scoring), &[]);
     }
 }
 
-/// Metal states no bound for the error of the matrix units, and the choice allows
-/// them 2^-12 of the lengths of query and key. They have to stay far below it. The
-/// whole bound has to hold for every block, and to leave few of them open.
+/// FP16, with ties to the even value, for values in its range.
+fn fp16(value: f32) -> f32 {
+    let step = 2.0_f32.powi((value.abs().max(f32::MIN_POSITIVE).log2().floor() as i32).max(-14) - 10);
+    (value / step).round_ties_even() * step
+}
+
 #[test]
 fn near_scores_keep_their_bound() {
+    keep_their_bound(Scoring::Near, 4096.0, |query| f32::from_bits(u32::from(bf16(query)) << 16));
+    keep_their_bound(Scoring::Sifted, 65536.0, fp16);
+}
+
+/// Metal states no bound for the error of the matrix units, and the choice allows them
+/// one `allowed`th of the lengths of query and key. They have to stay far below it. The
+/// whole bound has to hold for every block, and to leave few of them open.
+fn keep_their_bound(scoring: Scoring, allowed: f64, rounded: impl Fn(f32) -> f32) {
     const ROWS_READ: usize = 64;
     const BLOCKS: usize = 8192;
     let device = Device::open().unwrap();
     if device.name() != HARDWARE {
         return;
     }
-    let mut choice = Choice::compile(&device, &[]).unwrap().always(Scoring::Near);
+    let mut choice = Choice::compile(&device, &[]).unwrap().always(scoring);
     let mut cache = Cache::new(&device).unwrap();
     let mut noise = Noise(11);
     let first = BLOCKS * 4 - ROWS_READ;
@@ -241,7 +256,7 @@ fn near_scores_keep_their_bound() {
             let key_length = length(&mut key.iter().map(|&bits| value(bits)));
             let (mut expected, mut room) = (0.0, 0.0);
             for query in queries.as_chunks::<INDEX_WIDTH>().0 {
-                let rounded = query.map(|query| value(bf16(query)));
+                let rounded = query.map(|query| f64::from(rounded(query)));
                 expected += rounded.iter().zip(key).map(|(query, &key)| query * value(key)).sum::<f64>().max(0.0);
                 room += length(&mut rounded.into_iter()) * key_length;
             }
@@ -251,8 +266,8 @@ fn near_scores_keep_their_bound() {
             open += usize::from((near - f64::from(last[BUDGET - 1])).abs() <= f64::from(2.0 * margins[block]));
         }
     }
-    println!("units: {units:.2e} of the lengths, whole bound: {whole:.3} of it, open: {} of {BLOCKS} blocks a row", open / 8);
-    assert!(units < 1.0 / 4096.0 / 16.0, "the matrix units err by {units} of the lengths");
+    println!("{scoring:?}, units: {units:.2e} of the lengths, whole bound: {whole:.3} of it, open: {} of {BLOCKS} blocks a row", open / 8);
+    assert!(units < 1.0 / allowed / 16.0, "the matrix units err by {units} of the lengths");
     assert!(whole < 0.5, "a near score is off by {whole} of its bound");
 }
 
