@@ -40,6 +40,10 @@ A room or a set is filled again once the commands that read it have ended. A gro
 
 A fetch takes its [n-gram rows](ngram.md) in the order of the file, and rows in the same 4,096 bytes cost one read. The cache of the plan holds 57,056 groups of rows and a token uses two, so after a longer prompt it has the rows of its last 28,528 new tokens. Filling it from the last tokens only would leave the same rows and save no read. The Mac mini reads a chunk of 2,048 tokens with every row absent in 36 to 40 ms, on a thread beside the pass ([the measurement](../../../.agents/investigations/qwen4-37.md)).
 
+## Copies of the state
+
+`Engine::prompt_with_copies` also copies the recurrent state and the n-gram history at positions inside the prompt, for [the next prompt that starts alike](prefix-reuse.md). The scan of the state stops there and goes on after the copy. The other work of the chunk stays whole.
+
 ## Memory
 
 The working memory of a pass with four chunks of 2,048 rows takes the place of expert slots. `Options::borrow` makes the store shrink for the time of the prompt and grow back after it. The slots come back empty, and the experts that miss next take them. `Prompt::memory` reports the bytes.

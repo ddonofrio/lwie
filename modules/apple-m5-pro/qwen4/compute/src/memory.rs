@@ -125,8 +125,13 @@ impl Plan {
 
     /// Expert slots while the context holds `tokens`, at most the planned context.
     pub fn slots(&self, tokens: u64) -> u64 {
+        self.slots_beside(tokens, 0)
+    }
+
+    /// Expert slots when `bytes` more are taken for something else.
+    pub fn slots_beside(&self, tokens: u64, bytes: u64) -> u64 {
         let held = key_value_bytes(tokens.min(self.limits.context)).expect("`new` checked the whole context");
-        ((self.shared - held) / EXPERT_BYTES).min(self.limits.most_slots).min(ALL_EXPERTS)
+        ((self.shared - held).saturating_sub(bytes) / EXPERT_BYTES).min(self.limits.most_slots).min(ALL_EXPERTS)
     }
 }
 

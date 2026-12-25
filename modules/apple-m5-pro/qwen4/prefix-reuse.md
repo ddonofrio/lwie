@@ -1,0 +1,45 @@
+# Reusing the start of a prompt
+
+[Back to the module](README.md) · Journal entry [QWEN4-46](../../../.agents/investigations/qwen4-46.md) · [Issue #94](https://github.com/ddonofrio/lwie/issues/94)
+
+A follow-up turn repeats the conversation so far. The engine keeps the session of the last request and reads only the part of the next prompt that is new. [The plan](compute/src/prefix.rs) decides what a prompt reuses and runs on every machine. [The conversation](compute/src/speculation/conversation.rs) carries it out. Nothing here has run on an Apple M5 Pro yet.
+
+## What can go back
+
+Keys and values have a place for each position, so those of a shared start are still in memory. The draft keeps a window of its last 2,048 tokens. The recurrent blocks and the n-gram convolution have one state for the whole text, which cannot go back. A copy of it can.
+
+| Part of a copy | Bytes |
+| --- | ---: |
+| The state of 30 recurrent blocks | 62,914,560 |
+| The raw inputs of the last three tokens of each, which the taps read | 2,949,120 |
+| The value rows and factors of the last nine tokens of the n-gram stage | 74,016 |
+
+[The prompt pass](prompt-pass.md) writes a copy inside its chunk: the scan of the recurrent state stops at the position, copies the state, and goes on. The chunks stay as they are, so a copy changes no bit of the prompt. `Engine::resume` waits for the commands that run, brings the state back, and lets the session forget the tokens after the copy.
+
+## Where a prompt starts
+
+1. **At the end of the text**, if the prompt repeats all of it. No copy is needed. A client that sends the reply back whole gets this.
+2. **At the last copy inside the shared start.** A template that drops earlier reasoning, or an edited message, leads here.
+3. **At its first token** otherwise.
+
+The last token of a prompt is always read, because its row gives the first token of the reply.
+
+Copies go to the end of the prompt, the end of the last user query and the end of the system instructions. The second serves the next turn when the reasoning is dropped, and the third another conversation with the same instructions. A position moves back to a multiple of four, because four tokens share an index key in [the attention](attention.md). Two copies are at least 256 tokens apart, and so is the first one from the start: a short prompt makes none. That distance is a choice without a measurement.
+
+`prefix_snapshots` sets the number of copies, 0 to 8. With more than three, those of earlier prompts stay while the text still holds them. Zero reuses nothing.
+
+## A request with a seed
+
+A reply with a seed repeats on a fresh engine, so its prompt has to leave the same bits. A verify pass rounds differently from the prompt pass, and the text of a reply was read by verify passes. A request with a seed therefore starts only from copies that prompt passes alone led to. It also needs the draft's window as its own prompt would leave it: if a longer text has written over rows that the prompt would read, an earlier copy serves, or none.
+
+The prompt pass gives a row the same bits wherever the chunk around it starts. [The test](compute/tests/prefix.rs) compares keys, values, index keys, the recurrent state and the scores of two steps with a whole prompt, bit for bit, for parts of 0 to 138 rows after a copy and for last chunks of one and two rows. [Another](compute/tests/draft_run.rs) shows that the guesses of the draft do not depend on the groups in which its rows arrive.
+
+## Memory
+
+A copy counts in [the memory plan](compute/README.md#memory-plan). The expert store makes room for it as it does for keys and values, 39 slots a copy at a full context. A copy is allocated when a prompt first needs it and serves later prompts. It goes when a prompt has no place for it. If the full context would leave the store too few slots beside a copy, the prompt goes without.
+
+A session keeps the memory of its text between requests. A prompt that starts anew or goes back returns the extents past its own length.
+
+## What a caller sees
+
+The result has `cached_tokens`. `session_ms` covers what comes before the first new token is read: the session, the return to a copy and the room of new copies. A request at temperature 0 without a seed can go on from what verify passes left, so where two tokens are almost equal it can choose another one than a whole prompt would. An error or a lost pass drops the session, and the next request starts from nothing. As on Qwen3.5, when several clients share one daemon, the count and the latency reveal how much of a prompt matched the previous request, whoever sent it.

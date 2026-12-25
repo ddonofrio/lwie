@@ -2,12 +2,13 @@
 
 See the [development guide](DEVELOPMENT.md) for tests and open checks. [Issue #41](https://github.com/ddonofrio/lwie/issues/41) holds the goal, the verified facts and the order of the work.
 
-This module is in development. The SDK can reach its engine, which **no device has run yet**, and a conversation can hold 2,051 tokens until [issue #92](https://github.com/ddonofrio/lwie/issues/92) adds the choice of what a longer one attends to. It checks every tensor of the file and reports a mismatch by name, and it reports its [memory plan](compute/README.md#memory-plan). The supported file is Unsloth's `UD-IQ4_XS` export in two GGUF parts, 912 tensors in total.
+This module is in development. The SDK can reach its engine, which **no device has run yet**. It checks every tensor of the file and reports a mismatch by name, and it reports its [memory plan](compute/README.md#memory-plan). The supported file is Unsloth's `UD-IQ4_XS` export in two GGUF parts, 912 tensors in total.
 
 - [Compute library](compute/README.md) · Reader, binder, memory plan, device layer, scalar decoders and the [scalar reference](compute/REFERENCE.md) of the trunk and the prediction block
 - [The plain step](plain-step.md) · How one token goes through the whole model
 - [The verify pass](verify-pass.md) · How a pass checks a tree of guesses and commits the ones that stay
 - [The prompt pass](prompt-pass.md) · How many tokens of a prompt go through the model at once. Not timed yet
+- [Reusing the start of a prompt](prefix-reuse.md) · What a follow-up turn does not read again, and what that keeps in memory. Not timed yet
 - [Attention](attention.md) · How keys and values are stored, and the kernels of the ten attention blocks, with their times
 - [The recurrent step](recurrent-step.md) · How the rows of a tree share one read of the recurrent state
 - [Expert routing](routing.md) · How widely the experts are used, and what a store with fewer slots than experts reads

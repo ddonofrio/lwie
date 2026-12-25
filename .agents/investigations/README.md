@@ -137,6 +137,7 @@ Entries dated before 23 December 2026 were backfilled from the repository at `ea
 | [QWEN4-43](qwen4-43.md) | Can LWIE read a prompt as fast as Splash? | Open | Qwen4-35B-A3B UD-IQ4_XS on Apple M5 Pro, one prompt |
 | [QWEN4-44](qwen4-44.md) | What does a pass pay to choose 512 blocks in a long context? | Open | Qwen4-35B-A3B on Apple M5 Pro, 2,052 to 131,072 tokens |
 | [QWEN4-58](qwen4-58.md) | Does the residency set on the queue delay every command? | Open | Qwen4-35B-A3B on Apple M5 Pro, commands of a plain step |
+| [QWEN4-46](qwen4-46.md) | What does reusing the start of a Qwen4 prompt save, and what do its copies cost? | Open | Qwen4-35B-A3B UD-IQ4_XS on Apple M5 Pro, one conversation |
 | [QWEN4-41](qwen4-41.md) | Does LWIE's DFlash2 run guess as the scalar reference, and in less time than Splash's? | Open | DFlash2 for Qwen4-35B-A3B, eight rows, one sequence |
 | [QWEN4-53](qwen4-53.md) | Do guesses copied from the request's own text make generation faster? | Open | Qwen4-35B-A3B UD-IQ4_XS, the host's part of the speculation loop |
 | [QWEN4-64](qwen4-64.md) | Can the choice of 512 blocks cost little more than reading its keys? | Open | Qwen4-35B-A3B on Apple M5 Pro, 2,052 to 131,072 tokens |

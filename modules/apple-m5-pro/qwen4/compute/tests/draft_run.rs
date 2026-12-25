@@ -10,6 +10,10 @@ use lwie_qwen4_metal::dense_product::arrange::arrange;
 use lwie_qwen4_metal::draft::pack::round_bf16;
 use lwie_qwen4_metal::draft::{Draft, Folder, Guesses, Request, Sizes, Tuning, Vocabulary, CANDIDATES, LEVELS, MOST_ROWS, SOURCE};
 use lwie_qwen4_metal::metal::{Device, View, HARDWARE};
+use std::sync::{Mutex, MutexGuard, PoisonError};
+
+/// One test at a time, because one of them counts the memory of the device.
+static TURN: Mutex<()> = Mutex::new(());
 
 const WIDTH: usize = 2048;
 const VOCABULARY: usize = 248_320;
@@ -51,6 +55,8 @@ struct Setup {
     head: View,
     captures: View,
     _files: fixture::Folder,
+    /// The last field, so it ends after the memory of the others.
+    _turn: MutexGuard<'static, ()>,
 }
 
 fn setup() -> Option<Setup> {
@@ -59,6 +65,7 @@ fn setup() -> Option<Setup> {
         eprintln!("skipped: the draft needs the matrix units of {HARDWARE}");
         return None;
     }
+    let turn = TURN.lock().unwrap_or_else(PoisonError::into_inner);
     let mut part = 0;
     let files = fixture::Folder::filled(&fixture::draft(1), |name, shape| {
         part += 1;
@@ -88,7 +95,7 @@ fn setup() -> Option<Setup> {
     let mut random = Random::new(103);
     let captures: Vec<f32> = (0..LONG * TARGETS * WIDTH).map(|_| random.value()).collect();
     let captures = device.buffer_of(&captures).unwrap().whole();
-    Some(Setup { folder: Folder::open(&files.0).unwrap(), device, embedding, head, captures, _files: files })
+    Some(Setup { folder: Folder::open(&files.0).unwrap(), device, embedding, head, captures, _files: files, _turn: turn })
 }
 
 impl Setup {
@@ -212,6 +219,72 @@ fn the_window_does_not_depend_on_how_its_rows_arrive() {
     for share in [7, 1] {
         assert_close(&setup.guesses(&mut draft, ROWS, share, Vocabulary::Whole), &expected, "small shares");
     }
+}
+
+/// A resumed prompt gives the rows after its copy in other groups than a whole one, and
+/// a request with a seed needs the same guesses from both.
+#[test]
+fn the_groups_of_the_rows_change_no_bit() {
+    let Some(setup) = setup() else { return };
+    let run = |cuts: &[usize]| {
+        let mut draft = setup.load(Tuning::default());
+        for (&first, &known) in cuts.iter().zip(&cuts[1..]) {
+            let rows: Vec<_> = (first as u32..known as u32).collect();
+            // SAFETY: each command has ended before the next request.
+            unsafe { draft.prepare(&Request { token: 77, known, rows: &rows, temperature: 0.8, cut: 0.9 }).unwrap() };
+            let mut command = setup.device.command().unwrap();
+            draft.encode(&mut command, &setup.captures, rows.len(), Vocabulary::Narrow);
+            command.commit().wait().unwrap();
+        }
+        // SAFETY: the last command has ended.
+        let found = unsafe { draft.guesses() };
+        let bits = |values: &[f32]| values.iter().map(|value| value.to_bits()).collect::<Vec<_>>();
+        (found.ids, bits(found.scores.as_flattened()), bits(&found.table), bits(&found.odds))
+    };
+    let whole = run(&[0, 64, 128, ROWS]);
+    // Copies after 60 and 124 tokens, and rows one and two at a time.
+    for cuts in [&[0, 60, 124, ROWS][..], &[0, 60, 61, 63, 127, ROWS], &[0, 64, 124, 148, 149, ROWS]] {
+        assert!(run(cuts) == whole, "{cuts:?}");
+    }
+}
+
+/// A text that goes back and takes another way guesses from the rows that are left:
+/// as a window that never had the others.
+#[test]
+fn a_text_that_goes_back_leaves_no_row_behind() {
+    let Some(setup) = setup() else { return };
+    let run = |draft: &mut Draft, rows: std::ops::Range<u32>| {
+        let rows: Vec<_> = rows.collect();
+        for share in rows.chunks(MOST_ROWS) {
+            let known = share[share.len() - 1] as usize + 1;
+            // SAFETY: each command has ended before the next request.
+            unsafe { draft.prepare(&Request { token: 77, known, rows: share, temperature: 0.8, cut: 0.9 }).unwrap() };
+            let mut command = setup.device.command().unwrap();
+            draft.encode(&mut command, &setup.captures, share.len(), Vocabulary::Narrow);
+            command.commit().wait().unwrap();
+        }
+        // SAFETY: the last command has ended.
+        let found = unsafe { draft.guesses() };
+        (found.ids, found.scores, found.table)
+    };
+    let mut plain = setup.load(Tuning::default());
+    let expected = run(&mut plain, 0..80);
+    let mut draft = setup.load(Tuning::default());
+    run(&mut draft, 0..150);
+    assert_eq!(draft.held(), 0..150);
+    draft.keep(60);
+    assert_eq!((run(&mut draft, 60..80), draft.held()), (expected, 0..80));
+
+    // The rows from 2,048 on took the places of the first ones.
+    run(&mut draft, 80..LONG as u32);
+    assert_eq!(draft.held(), LONG - 2048..LONG);
+    draft.keep(1000);
+    let found = run(&mut draft, 1000..1010);
+    assert_eq!(draft.held(), LONG - 2048..1010);
+    let mut late = setup.load(Tuning::default());
+    assert_eq!(run(&mut late, (LONG - 2048) as u32..1010), found);
+    draft.keep(0);
+    assert_eq!((run(&mut draft, 0..80), draft.held()), (run(&mut plain, 0..80), 0..80));
 }
 
 #[test]

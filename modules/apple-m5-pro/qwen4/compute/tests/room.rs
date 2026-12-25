@@ -2,7 +2,7 @@
 
 use lwie_qwen4_metal::engine::Room;
 use lwie_qwen4_metal::expert_store::CHUNK;
-use lwie_qwen4_metal::memory::{key_value_bytes, Limits, Parts, Plan, CONTEXT, EXPERT_BYTES};
+use lwie_qwen4_metal::memory::{key_value_bytes, Limits, Parts, Plan, CONTEXT, EXPERT_BYTES, FEWEST_SLOTS};
 
 fn plan() -> Plan {
     Plan::new(Limits::default(), Parts::planned(2_463_085_056)).unwrap()
@@ -66,4 +66,35 @@ fn texts_that_together_pass_the_context_are_refused() {
     assert!(room.slots(&two, 4096, 5000).is_ok());
     assert!(room.slots(&two, 4097, 5000).is_err());
     assert!(room.slots(&one, CONTEXT, 5000).is_ok());
+}
+
+#[test]
+fn copies_take_memory_from_the_experts_and_a_text_gives_its_own_back() {
+    let plan = plan();
+    let room = Room::new(plan);
+    let copy = 66_000_000;
+    let full = plan.slots(0) as usize;
+    let mut share = room.share();
+    share.take(100_000);
+    let copies: Vec<_> = (0..3).map(|_| room.aside(copy).unwrap()).collect();
+    assert_eq!(room.slots(&share, 100_000, full).unwrap() as u64, plan.slots_beside(100_000, 3 * copy));
+    // A shorter text keeps the extents of its tokens only.
+    share.give(5000);
+    assert_eq!(room.slots(&share, 5000, 0).unwrap() as u64, plan.slots_beside(8192, 3 * copy));
+    share.give(9000);
+    assert_eq!(room.slots(&share, 5000, 0).unwrap() as u64, plan.slots_beside(8192, 3 * copy));
+    drop(copies);
+    assert_eq!(room.slots(&share, 5000, 0).unwrap() as u64, plan.slots(8192));
+}
+
+/// The full context has to fit beside the copies, or a text could not grow to it.
+#[test]
+fn copies_that_leave_too_few_experts_are_refused() {
+    let plan = plan();
+    let room = Room::new(plan);
+    let spare = (plan.slots(CONTEXT) - FEWEST_SLOTS) * EXPERT_BYTES;
+    let most = room.aside(spare).unwrap();
+    assert!(room.aside(EXPERT_BYTES).is_none());
+    drop(most);
+    assert!(room.aside(EXPERT_BYTES).is_some());
 }

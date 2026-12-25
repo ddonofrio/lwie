@@ -65,7 +65,8 @@ struct Step {
     float epsilon;
     float temperature;  // 0 gives the odds at temperature 1
     float cut;          // the share of the odds that stays
-    uint unused[2];
+    uint held;          // tokens before the block whose rows the window has, without a gap
+    uint unused;
     uint row[MOST_ROWS];  // which captured rows join, in the order of their positions
 };
 
@@ -348,7 +349,7 @@ kernel void lwie_draft_attention(
         } else {
             key = float4(cache[cache_at(0, key_head, slot) + lane]);
             // A row reads the window that ends at its own position.
-            seen = age < step.known ? age + first + uint4(0, 1, 2, 3) < WINDOW - 1 : bool4(false);
+            seen = age < step.held ? age + first + uint4(0, 1, 2, 3) < WINDOW - 1 : bool4(false);
         }
         const float4 own = float4(dot(query[0], key), dot(query[1], key), dot(query[2], key), dot(query[3], key));
         const float4 score = select(float4(NOTHING), simd_sum(own) * 0.08838834764831845f, seen);

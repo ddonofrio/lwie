@@ -161,6 +161,19 @@ impl Tape {
         (self.last, self.empty) = ([0, 1, 2], false);
     }
 
+    /// The state and the raw inputs of the last three tokens, in the first places,
+    /// are those of a copy.
+    #[cfg_attr(not(all(target_os = "macos", target_arch = "aarch64")), allow(dead_code))]
+    pub(crate) fn resume(&mut self) {
+        *self = Self { last: [0, 1, 2], empty: false, ..Self::new(self.patience) };
+    }
+
+    /// Forgets the text.
+    #[cfg_attr(not(all(target_os = "macos", target_arch = "aarch64")), allow(dead_code))]
+    pub(crate) fn clear(&mut self) {
+        *self = Self::new(self.patience);
+    }
+
     /// The part of a pass that brings the state up to date.
     fn step(&mut self, store: bool) -> Step {
         let store = store && !self.waiting.is_empty();
@@ -185,10 +198,12 @@ impl Tape {
 
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 pub use device::{Memory, Recurrent, Weights, SOURCE};
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+pub(crate) use device::COPY;
 
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 mod device {
-    use super::{Step, PLACES, ROWS};
+    use super::{Step, BEFORE, PLACES, ROWS};
     use crate::metal::{Buffer, Command, Device, Pipeline, View};
     use crate::qwen4::{self, RECURRENT_HEAD, RECURRENT_QKV, RECURRENT_RANK, RECURRENT_VALUES};
     use crate::dense;
@@ -202,6 +217,8 @@ mod device {
     const GATES: usize = 2 * RECURRENT_RANK as usize;
     /// Raw queries, keys and values, then keys and values as the state reads them, then both gates.
     const PLACE: usize = (RECURRENT_QKV + RECURRENT_QKV / 4 + RECURRENT_VALUES) as usize + GATES;
+    /// The raw queries, keys and values of a place, in bytes.
+    const RAW: usize = RECURRENT_QKV as usize * VALUE;
     const TAPE: usize = PLACES * PLACE * VALUE;
     const STATE: usize = (RECURRENT_VALUES * RECURRENT_HEAD) as usize * VALUE;
     /// Rows that the smaller of the two kernels takes.
@@ -210,6 +227,10 @@ mod device {
     /// The state and the tape of each recurrent block for one sequence.
     #[derive(Debug)]
     pub struct Memory(Vec<Buffer>);
+
+    /// Bytes that a copy of the state of one block takes: the state, and the raw
+    /// inputs of the last three tokens.
+    pub(crate) const COPY: usize = STATE + BEFORE * RAW;
 
     impl Memory {
         pub fn new(device: &Device, blocks: usize) -> io::Result<Self> {
@@ -273,7 +294,7 @@ mod device {
             let build = |rows: usize| {
                 let mut all = vec![("ROWS", rows as i64), ("SIMD_GROUPS", simd_groups as i64)];
                 all.extend_from_slice(macros);
-                device.safe_library(SOURCE, &all)?.pipeline("lwie_recurrent_step", 32 * simd_groups)
+                device.safe_library(super::SOURCE, &all)?.pipeline("lwie_recurrent_step", 32 * simd_groups)
             };
             Ok(Self([build(FEW)?, build(ROWS)?]))
         }

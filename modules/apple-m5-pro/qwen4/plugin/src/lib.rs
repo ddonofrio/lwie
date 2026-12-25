@@ -2,7 +2,7 @@ use compute::{
     dense, draft,
     gguf::{self, Directory, ARCHITECTURE},
     memory::{self, Limits, Parts, Plan},
-    qwen4,
+    prefix, qwen4,
     tokenizer::Tokenizer,
 };
 use generate::Loaded;
@@ -36,6 +36,7 @@ fn options() -> Value {
         "memory_ceiling":{"default":memory::CEILING,"minimum":1,"maximum":LARGEST,"scope":"load","help":"Bytes that the process stays under. Experts take what the other parts leave"},
         "image_reserve":{"default":memory::IMAGE_RESERVE,"minimum":0,"maximum":LARGEST,"scope":"load","help":"Bytes left empty for an image model"},
         "draft":{"default":"auto","choices":["auto","off","PATH"],"scope":"load","help":"Draft model: auto (the folder dflash2 beside the model), off, or a folder"},
+        "prefix_snapshots":{"default":prefix::COPIES,"minimum":0,"maximum":prefix::MOST_COPIES,"scope":"load","help":"Copies of the recurrent state (66 MB each) that let a prompt start after the part it shares with the last one: 0 to 8. 0 reads every prompt from its start"},
         "expert_uses":{"default":"off","choices":["off","PATH"],"scope":"load","help":"File that remembers which experts earlier replies used, to load those first: off, or a path"}
     })
 }
@@ -47,6 +48,7 @@ struct Settings {
     memory_ceiling: u64,
     image_reserve: u64,
     draft: String,
+    prefix_snapshots: usize,
     expert_uses: String,
 }
 
@@ -57,6 +59,7 @@ impl Default for Settings {
             memory_ceiling: memory::CEILING,
             image_reserve: memory::IMAGE_RESERVE,
             draft: "auto".into(),
+            prefix_snapshots: prefix::COPIES,
             expert_uses: "off".into(),
         }
     }
@@ -81,6 +84,12 @@ impl Settings {
                     range.end()
                 ));
             }
+        }
+        if read.prefix_snapshots > prefix::MOST_COPIES {
+            return Err(format!(
+                "Use 0 to {} for prefix_snapshots",
+                prefix::MOST_COPIES
+            ));
         }
         if read.draft.is_empty() {
             return Err("Use auto, off or a folder for draft".into());
@@ -213,14 +222,20 @@ impl Module for Qwen4 {
         {
             let load = || {
                 let tokenizer = Tokenizer::load(&directory)?;
-                let engine = Loaded::load(directory, plan, found, settings.uses())?;
+                let engine = Loaded::load(
+                    directory,
+                    plan,
+                    found,
+                    settings.prefix_snapshots,
+                    settings.uses(),
+                )?;
                 io::Result::Ok(Self { engine, tokenizer })
             };
             load().map_err(|e| e.to_string())
         }
         #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
         {
-            drop((directory, plan, found));
+            drop((directory, plan, found, settings));
             Err("This module needs Apple M5 Pro".into())
         }
     }

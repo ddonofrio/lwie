@@ -19,7 +19,7 @@ The candidates are those of the scalar form in 99.5% of the rows. In the others 
 
 The check that decides is the record of [the example](compute/examples/draft/main.rs) on the real draft, level by level against the scalar form. The device tests use one layer with random weights. One of them compares a run past the end of the window with the scalar form, and the others compare the kernels with each other.
 
-`Draft::encode` adds the run to a command that the caller owns. A prompt only needs step 1, which is `Draft::encode_window`.
+`Draft::encode` adds the run to a command that the caller owns. A prompt only needs step 1, which is `Draft::encode_window`. `Draft::keep` forgets the rows after a position, for [a text that goes back](prefix-reuse.md).
 
 ## How the kernels save time
 

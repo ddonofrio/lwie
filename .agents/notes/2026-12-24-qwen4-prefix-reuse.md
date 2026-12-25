@@ -1,0 +1,17 @@
+# Reuse the start of a Qwen4 prompt
+
+[Issue #94](https://github.com/ddonofrio/lwie/issues/94) lets a prompt start after the part that it shares with the text before. This change holds [the plan](../../modules/apple-m5-pro/qwen4/compute/src/prefix.rs), the copies of the recurrent state, [the conversation](../../modules/apple-m5-pro/qwen4/compute/src/speculation/conversation.rs) that keeps a session between requests, and the setting `prefix_snapshots`. [The guide](../../modules/apple-m5-pro/qwen4/prefix-reuse.md) states the rules. It also connects [the prompt pass](../../modules/apple-m5-pro/qwen4/prompt-pass.md) and the full context to the module.
+
+## Choices
+
+- **A copy stands at a multiple of four tokens.** The issue moves it back to the end of a full chunk, as Qwen3.5 does. Here the bits of a row do not depend on the chunk, so the copy can stand closer to the wanted place and fewer tokens are read again.
+- **Generated state serves a prompt without a seed.** The issue excludes it. Such a request makes no promise about its bits, and the next turn then reads only what is new. A request with a seed never starts from it.
+- **The draft has to agree too.** Its window decides the guesses, and the guesses decide which draws a reply uses. So a request with a seed compares the window with the one that its prompt would leave.
+- **An error drops the session**, so a state in doubt never serves the next request.
+- **The service announces what the loaded model holds.** A Qwen4 conversation ends 16 tokens before the `context` setting, because the rows of a pass need places. `GET /v1/models` gave the setting, so a client could plan for tokens that the engine refuses. It takes the context from the device now, and the setting when a module gives none.
+
+## Validation
+
+[The tests of the plan](../../modules/apple-m5-pro/qwen4/compute/src/prefix.rs), of the memory account, of the positions that the template gives and of the setting ran on Linux. [The device tests](../../modules/apple-m5-pro/qwen4/compute/tests/prefix.rs) ran on Linux in the emulator of [the prompt pass](2026-12-24-qwen4-prompt-pass.md), on a small made model.
+
+Open: everything on the Mac, in [QWEN4-46](../investigations/qwen4-46.md).
