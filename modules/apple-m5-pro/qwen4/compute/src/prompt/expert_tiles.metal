@@ -109,6 +109,7 @@ typedef float HeldSums[SETS][HELD];
 // its scale and its minimum.
 template <uint F>
 inline float2 group_scale(uint4 h, uint group) {
+    static_assert((F & 3) == IQ4_XS || (F & 3) == Q4_K, "Only the formats of the routed experts");
     group %= 8;
     const float scale = float(as_type<half>(ushort(h.x & 0xFFFFu)));
     if ((F & 3) == IQ4_XS) {
