@@ -73,7 +73,7 @@ impl StateForm {
     }
 }
 
-/// Choices inside `StateForm::Rounded`, to time them.
+/// Choices inside `StateForm::Rounded` and `StateForm::Joined`, to time them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Tuning {
     /// Fast math without other orders of a sum, in place of safe math.
@@ -84,10 +84,14 @@ pub struct Tuning {
     pub walk: usize,
     /// Rows after which a scan sets its scales anew. A prompt needs 64.
     pub fresh: usize,
+    /// `StateForm::Joined` reads each product of its values once, and its lanes pass them on.
+    pub carry: bool,
+    /// Blocks of `StateForm::Joined` whose output rows wait for one barrier: 1 or 2.
+    pub gather: usize,
 }
 
 impl Tuning {
-    pub const USUAL: Self = Self { fast: false, first: false, walk: 2, fresh: 64 };
+    pub const USUAL: Self = Self { fast: false, first: false, walk: 2, fresh: 64, carry: false, gather: 1 };
 }
 
 /// The recurrent state over the rows of a chunk.
@@ -126,7 +130,7 @@ impl PromptState {
         Self::tuned(device, form, Tuning::USUAL)
     }
 
-    /// `tuning` counts for `StateForm::Rounded`.
+    /// `carry` and `gather` count for `StateForm::Joined`, the others for `StateForm::Rounded`.
     pub fn tuned(device: &Device, form: StateForm, tuning: Tuning) -> io::Result<Self> {
         let usual = Self::library(device, StateForm::Rows)?;
         let own = Self::tuned_library(device, form, tuning)?;
@@ -248,7 +252,7 @@ impl PromptState {
         let source = [recurrent::SOURCE, RECURRENT_SOURCE, own].join("\n");
         let macros = [
             ("ROWS", 8), ("SIMD_GROUPS", 16), ("PAIRED", (form == StateForm::Pairs).into()), ("SHORT", form.rounds().into()),
-            ("JOINED", (form == StateForm::Joined).into()),
+            ("JOINED", (form == StateForm::Joined).into()), ("CARRY", tuning.carry.into()), ("GATHER", tuning.gather as i64),
             ("WALK", tuning.walk as i64), ("FIRST", tuning.first.into()), ("FRESH_ROWS", tuning.fresh as i64),
         ];
         if form.rounds() && tuning.fast {
@@ -308,8 +312,8 @@ mod tests {
         };
         let view = |bytes: usize| device.buffer(bytes).unwrap().whole();
 
-        let run_in = |form: StateForm, chunks: &[usize]| {
-            let kernels = PromptState::new(&device, form).unwrap();
+        let run_tuned = |form: StateForm, tuning: Tuning, chunks: &[usize]| {
+            let kernels = PromptState::tuned(&device, form, tuning).unwrap();
             let usual = PromptState::new(&device, StateForm::Rows).unwrap();
             let (state, tape) = (view(Recurrent::STATE_BYTES), view(32 * 2 * VALUES * FLOAT));
             let (mut first, mut lines, mut outputs) = (0, Vec::new(), Vec::new());
@@ -361,6 +365,7 @@ mod tests {
             let state = unsafe { state.read::<f32>(0, HEADS * HEAD * HEAD) };
             (state, lines, outputs, read)
         };
+        let run_in = |form, chunks: &[usize]| run_tuned(form, Tuning::USUAL, chunks);
         let run = |form| run_in(form, CHUNKS);
 
         let pick = |all: &[f32], width: usize, from: usize, count: usize| -> Vec<f32> {
@@ -420,6 +425,12 @@ mod tests {
             assert!(bits(&found.0) == bits(&expected.0), "{form:?} leaves another state");
             assert!(bits(&found.1) == bits(&expected.1), "{form:?} reads other rows");
             assert!(found.2 == expected.2, "{form:?} gives other output rows");
+        }
+        // So do the arms of `Joined`.
+        for (carry, gather) in [(true, 1), (false, 2), (true, 2)] {
+            let found = run_tuned(StateForm::Joined, Tuning { carry, gather, ..Tuning::USUAL }, CHUNKS);
+            let expected = &forms[3].1;
+            assert!(bits(&found.0) == bits(&expected.0) && found.2 == expected.2, "carry {carry}, gather {gather} gives other bits");
         }
         // A chunk may end at any multiple of 64 rows, where a prompt goes on from a copy.
         for form in [StateForm::Blocks, StateForm::Rounded, StateForm::Joined] {

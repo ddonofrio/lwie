@@ -248,6 +248,17 @@ pub fn main() -> Result<(), Box<dyn Error>> {
                 }
                 tuned(StateForm::Rounded, tuning)?
             }
+            other if other.starts_with("joined-") => {
+                let mut tuning = Tuning::USUAL;
+                for part in other.split('-').skip(1) {
+                    match part {
+                        "carry" => tuning.carry = true,
+                        "gather" => tuning.gather = 2,
+                        _ => return Err(format!("`joined` takes -carry and -gather, not -{part}").into()),
+                    }
+                }
+                tuned(StateForm::Joined, tuning)?
+            }
             _ => return Err(format!("Unknown form {name}. There are rows, sums, pairs, blocks, rounded, joined and splash").into()),
         };
         Ok((name, form))

@@ -165,8 +165,36 @@ At `2c7115c4` the 13 library tests of the prompt and the 8 of `tests/prompt.rs` 
 - **Falsifier.** The state takes more than 120 ms, or the whole prompt gains no more than with `state_blocks`
 - **Risk.** Its eight SIMD groups wait for each other once a block. In the scan of `state_rounded` eight in a threadgroup, without a wait, took 2% longer than two
 - In the emulation the worst head is 3.8 units of 2^-24 from f64, with the default 4.2. Of 884,736 output values 190 are not the nearest BF16 to those of f64, with the default 156 and with `state_rounded` 490,911. A chunk of 216 rows leaves the bits of chunks of 128, 64 and 24
-- In the whole pass on the small model it is 1.1e-2 from the reference, as the default is, with a limit of 2e-2. Each recurrent block alone gives 1.6e-3 to 1.7e-3, as the default does. In the emulation the attention in tiles, now a default, fails these two tests with and without this form. It passes them on the Mac mini, so the figures here come from a run without it
+- In the whole pass on the small model it is 1.1e-2 from the reference, as the default is, with a limit of 2e-2. Each recurrent block alone gives 1.6e-3 to 1.7e-3, as the default does
 - It rounds in other places than the default, so it changes bits, as `state_blocks` does
+
+**`state_joined` on the Mac mini**, `20d52e8b`, swap flat, footprint 19.04 GB at most:
+
+| Form, ms for 4,096 tokens, two runs | Inputs | Solve | Scan | Outputs | Whole |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `state_sums` | 30.5 | | 182.7 | 18.9 | 231.8 |
+| `state_blocks` | 32.7 | 26.7 | 62.7 | 19.9 | 142.0 |
+| `state_joined` | | 18.5 | 85.2 | | 103.2 |
+| `state_rounded` | 18.7 | 10.8 | 47.8 | 11.8 | 88.4 |
+| Splash | 17.4 | 11.8 | 39.0 | 11.9 | 79.3 |
+
+| First token, ms | `best` | `state_joined` | `state_rounded` |
+| --- | ---: | ---: | ---: |
+| 4,000 tokens, median of four visits | 1,674.9 | 1,568.1 | 1,550.5 |
+| 32,000 tokens, mean of two visits | 12,766.9 | 11,839.9 | 11,699.0 |
+
+- It wins: 6.4% and 7.3% less than `best`. In every visit it is ahead of `best`, and `state_rounded` ahead of it
+- The prediction for the state fails by 8 ms: 103 against 75 to 95. The solve is inside its range, and the scan takes 85 where at most 73 was expected. The whole prompt gains 107 ms at 4,000 tokens, just under the 110 expected. The falsifier of 120 ms is not reached
+- On the M5 its worst head is 5.0 units of 2^-24 from f64, `state_blocks` 4.9 and the default 4.2. Of 884,736 output values 267 are not the nearest BF16, with the default 150. So it is slightly less exact than the default here, where the emulation has it slightly more exact
+- At 4,000 tokens the three arms choose the same token, with another runner-up each. The margin is 1.75 with `best`, 0.30 with `state_joined` and 3.88 with `state_rounded`. One position decides nothing, so the gate counts how often the first choice changes
+- The 13 library tests of the prompt and the 9 of `tests/prompt.rs` pass
+
+**Arms of its scan.** Written before their first run. The scan takes 11 ms a chunk more than that of `state_blocks`. It moves 2.5 GB where that one moves 2.0, which is 1.7 ms at 307 GB/s, so bytes explain little of it.
+
+- `-carry`: a lane reads seven products for four rows of a value, and the lanes together 28 where 19 differ. With this arm each reads its own four, and two shuffles pass on the rows before
+- `-gather`: the output rows of two blocks wait for one barrier, so there are half as many
+- Prediction: 1 to 4 ms a chunk for `-carry` and 0 to 3 for `-gather`. If neither gains 0.5 ms, the cause lies elsewhere, for example in the registers that the longer kernel needs
+- In the emulation both leave the bits of `state_joined`
 
 ## History
 
@@ -179,7 +207,8 @@ At `2c7115c4` the 13 library tests of the prompt and the 8 of `tests/prompt.rs` 
 - 2026-12-25 · `state_rounded` passed after prompts of 8,000 and 32,000 tokens. Asked the maintainer whether it becomes the default.
 - 2026-12-25 · Took out the limits that `state_rounded` had of its own.
 - 2026-12-25 · A second fidelity run left `state_rounded` open. Wrote `state_joined`, off, and proved it in the emulation.
+- 2026-12-25 · `state_joined` won on the Mac mini, with a scan slower than predicted. Wrote two arms of the scan that keep its bits.
 
 ## Next step
 
-Time `state_joined` on the Mac mini. Turn `state_rounded` on if the maintainer approves it. Look for the 4.3 ms of the scan behind Splash, and score fast math in the inputs with the next fidelity run.
+Run the fidelity gate of `state_joined`, the usual one and after 8,000 and 32,000 tokens, and time the arms of its scan. The maintainer then decides whether it becomes the default, because it changes bits. Look for the 4.3 ms of the scan of `state_rounded` behind Splash.
