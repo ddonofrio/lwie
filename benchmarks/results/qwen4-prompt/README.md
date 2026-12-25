@@ -79,7 +79,7 @@ First token against the default at that commit, two visits but for the lists. [T
 
 ### Attention in tiles
 
-[Issue #177](https://github.com/ddonofrio/lwie/issues/177), at `311643fb`, first token in milliseconds, two mirrored visits in one process. All arms store the values in fours. [QWEN4-80](../../../.agents/investigations/qwen4-80.md) explains the forms.
+[Issue #177](https://github.com/ddonofrio/lwie/issues/177), at `311643fb`, first token in milliseconds, two mirrored visits in one process. All arms store the values in runs of four tokens, which main does not. The times in the order of main are not measured yet. [QWEN4-80](../../../.agents/investigations/qwen4-80.md) explains the forms.
 
 | Tokens | Before | `attention_tiles` | with lists of two rows | of four rows |
 | ---: | ---: | ---: | ---: | ---: |

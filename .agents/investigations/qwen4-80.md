@@ -31,17 +31,17 @@ LWIE takes the tile, the FP16 weights and the rare new reference from it. The va
 | Tiles of 4 rows over the whole history | No stored scores, one load of a page for four rows | On by default |
 | Tiles of 1, 2 and 4 rows over lists | The same over a row's own list, or over the joined ones of `pair_lists` and `four_lists` | Two rows a list win at 32,000 tokens, and are on by default |
 | `split_lists` | Four rows with one list, whose two halves have products of their own and leave out the pages that only the other half chose | Written, not timed |
-| The same whose lanes load all codes (`LOADS`) | The whole history without the second copy of the first values in pages | 0.6 ms more for the one chunk of a prompt that sees the whole history. Off |
+| The same whose lanes load all codes (`LOADS`) | The whole history when its values do not lie in pages | 0.6 ms more for the one chunk of a prompt that sees the whole history. Off |
 | Keys held for 16 or 32 rows with the present kernels | The issue's first form | Not written: a tile of 32 heads already shares each load, and sums for more sets do not fit in the registers of a lane beside the running ones (arithmetic: 512 bytes) |
 | Scores in FP16 with the present kernels | The issue's third form | Not written: only of use if tiles miss the limits of the tests |
 
 ## Evidence
 
-- Code: [attention_tile.metal](../../modules/apple-m5-pro/qwen4/compute/src/prompt/attention_tile.metal), `Attention::with_tiles` in [attention.rs](../../modules/apple-m5-pro/qwen4/compute/src/prompt/attention.rs), and the switch `attention_tiles`, off
+- Code: [attention_tile.metal](../../modules/apple-m5-pro/qwen4/compute/src/prompt/attention_tile.metal), `Attention::with_tiles` in [attention.rs](../../modules/apple-m5-pro/qwen4/compute/src/prompt/attention.rs), and the switch `attention_tiles`
 - In the emulation of the device, rows of a chunk differ from plain steps by an rms of 2.7e-3 over the whole history and 2.6e-3 over lists. The present kernels have 2.8e-3 and 1.7e-3, and the limit is 1e-2. Rows that take a new reference in most turns give the same figures
 - There, the test of rows that choose their blocks passes with tiles over their own lists and over lists of four rows. Both leave 1 of 15 rows over the limit, as the present kernels do
 
-- On the Mac mini at `311643fb`, first token in ms, mean of two mirrored visits ([every visit](../../benchmarks/results/qwen4-prompt/attention-tiles.tsv)). The control has values in fours too:
+- On the Mac mini at `311643fb`, first token in ms, mean of two mirrored visits ([every visit](../../benchmarks/results/qwen4-prompt/attention-tiles.tsv)). That commit stored the values in runs of four tokens, in every arm. The code now reads the order of main, runs of 32, and is not timed there yet:
 
   | Arm | 4,000 tokens | 32,000 tokens |
   | --- | ---: | ---: |
@@ -71,7 +71,8 @@ LWIE takes the tile, the FP16 weights and the rare new reference from it. The va
 
 - 2026-12-25 · Opened before the first run, with the kernels proved in the emulation.
 - 2026-12-25 · First times on the Mac mini. Tiles over lists of two rows become the default.
+- 2026-12-25 · The order of values in fours is not decided, so the kernel goes to main without it. One function of the kernel knows the order.
 
 ## Next step
 
-The fidelity gate by the prompt route, the time of `split_lists`, and the margin of the first token that changed.
+On the order of main: the fidelity gate by the prompt route, the times against main, the time of `split_lists`, and the margin of the first token that changed.
