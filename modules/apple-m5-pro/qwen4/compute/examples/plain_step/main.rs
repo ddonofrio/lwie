@@ -23,8 +23,9 @@
 //! generation recorded. `--bf16` sets the rows of a pass from which on the dense
 //! products read BF16, and a number above 16 keeps f32. `generate` continues each line,
 //! with the best token or with the launch's sampler and a seed. `score --chunks` reads
-//! the texts by the prompt pass, with `--arm +sort` for one of its arms. `prompt` times that pass and the first token after it,
-//! and `prime` the steps after it for several numbers of tokens whose experts enter the
+//! the texts by the prompt pass, with `--arm +sort` for one of its arms, and
+//! `score --after-prompt` reads each prompt by it and the rest in passes of `--rows`.
+//! `prompt` times that pass and the first token after it, and `prime` the steps after it for several numbers of tokens whose experts enter the
 //! store. `compare` shows how far the recurrent state of each arm is from that of the
 //! first, and `trace` how far the rows after each block are. `repeat` checks that the pass gives the same bits each time. `time`, `waits`
 //! and `handoffs` print a table. `../../DEVELOPMENT.md` explains its columns.

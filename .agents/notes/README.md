@@ -137,6 +137,7 @@ Add the note and its index entry with the change. Preserve previous decisions an
 - [Attend from tiles of rows in a Qwen4 prompt, without stored scores](2026-12-25-qwen4-prompt-attention.md)
 - [Join the steps of a mix with its products in a Qwen4 prompt](2026-12-25-qwen4-prompt-mixes.md)
 - [Read Qwen4 prompts with faster kernels](2026-12-25-qwen4-prompt-forms.md)
+- [Measure Qwen4 after long prompts](2026-12-25-qwen4-long-fidelity.md)
 - [Keep the weights of a prompt's router in the matrix units](2026-12-25-qwen4-prompt-router-operands.md)
 - [Hold each block of the Qwen4 engine to a limit of its own](2026-12-25-qwen4-blocks-alone.md)
 - [Leave expert rows of 8 bits out of the Qwen4 prompt](2026-12-25-qwen4-expert-codes.md)
