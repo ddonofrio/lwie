@@ -217,7 +217,7 @@ mod device {
             };
             let mut macros = choice.macros(shape.format, rows, false).to_vec();
             macros.extend([(own, 1), ("LATE", (norm == Norm::Once).into()), ("GIVEN", (norm == Norm::Given).into()), ("NORMED", (norm == Norm::Before).into()), ("SPLITS", splits as i64)]);
-            let pipeline = device.library(&source(), &macros)?.pipeline(name, choice.simds * 32)?;
+            let pipeline = device.library_alike(&source(), &macros)?.pipeline(name, choice.simds * 32)?;
             Ok(Self { pipeline, half, choice, format: shape.format, rows, norm, splits })
         }
 
@@ -321,7 +321,7 @@ mod device {
             let library = |adds| {
                 let mut macros = SCALES.macros(Format::Q8_0, 1, false).to_vec();
                 macros.extend([("MIX_SCALE", 1), ("ADDS", adds)]);
-                device.library(&source(), &macros)
+                device.library_alike(&source(), &macros)
             };
             let (plain, adding) = (library(0)?, library(1)?);
             let both = |name| io::Result::Ok([plain.pipeline(name, SCALES.simds * 32)?, adding.pipeline(name, SCALES.simds * 32)?]);

@@ -448,7 +448,7 @@ mod device {
             if !choice.valid(shape) || !(1..=MOST_ROWS).contains(&rows) || !choice.fits(shape, rows) {
                 return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("{choice:?} does not multiply {shape:?} by {rows} rows")));
             }
-            let library = device.library(SOURCE, &choice.macros(shape.format, rows, add))?;
+            let library = device.library_alike(SOURCE, &choice.macros(shape.format, rows, add))?;
             let pipeline = library.pipeline("lwie_dense", choice.simds * 32)?;
             Ok(Self { pipeline, choice, rows, add })
         }

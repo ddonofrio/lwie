@@ -125,3 +125,4 @@ Add the note and its index entry with the change. Preserve previous decisions an
 - [Read the rows of Qwen4's dense products in BF16](2026-12-24-qwen4-bf16-rows.md)
 - [Share the rows of a pass among the threadgroups of the Qwen4 expert step](2026-12-25-qwen4-rows-shared.md)
 - [Lift the cap on the Qwen4 expert store: the device has to write it as it fills](2026-12-25-qwen4-store-fill.md)
+- [Keep the memory of Qwen4 resident through pauses](2026-12-25-qwen4-resident.md)
