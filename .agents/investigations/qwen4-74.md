@@ -76,6 +76,12 @@ Milliseconds of eight matrices, and 1e12 products a second in brackets. The best
 
 `Selection::ByMatrix` is the default: `held-2-1-subnormal` for BF16 matrices and up to 256 outputs, `staged-48-1-batch-32-gather-subnormal` for the others.
 
+### Third run, at cffdf352
+
+- **The default passes the fidelity gate**: 95.34% of first choices and 96.12% of odds.
+- **It takes 1,700 ms at 4,000 tokens against 1,894** for `staged-48-2-subnormal`, two visits.
+- `mixes-staged` took 1,678 ms, but its two visits are 47 ms apart, so it stays open.
+
 ## Next step
 
-The fidelity gate by the prompt route with the default, and `mixes-staged`, whose product now gathers its outputs too.
+One form for all matrices against the choice by matrix, in whole prompts of one process at both lengths. More visits of `mixes-staged`. And the router with weights that wait in the operands (`router_two`, `router_four`), which [QWEN4-77](qwen4-77.md) left at 89 ms where its products need about 21 at the peak.

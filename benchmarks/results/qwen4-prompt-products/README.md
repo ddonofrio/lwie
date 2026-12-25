@@ -17,7 +17,11 @@ Milliseconds of the prompt, over the text of [the first report](../qwen4-prompt/
 - **Peak footprint 19.0 GB**, under the ceiling of 20.03. Swap stayed flat, without a thermal warning.
 - **Splash takes 12,560 ms to its first token at 32,000 tokens**, measured in another session and through its server.
 
-Other forms at 4,000 tokens, two visits:
+**The default, `Selection::ByMatrix`**, ran later at `cffdf352`: 1,700 ms against 1,894 for `staged-48-2-subnormal` at 4,000 tokens, two visits, 10.2% less. Both arms were about 40 ms slower than above, so compare only within a session.
+
+**Fidelity passes** by the prompt route with that default, over texts of about 1,000 tokens: 95.34% of first choices (mark 94.51%) and 96.12% of odds (mark 95.07%), the same as with the form before.
+
+Other forms at 4,000 tokens, two visits, at `dc53fe68`:
 
 | Form | ms | Against `staged-48-2-subnormal` |
 | --- | ---: | ---: |
