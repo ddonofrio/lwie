@@ -242,6 +242,10 @@ class Acceptance(unittest.TestCase):
         high = copy.deepcopy(rows)
         high[-1]["peak_footprint_bytes"] = PLAN["memory_ceiling_bytes"]
         self.assertIs(judge(high)["goals"]["Memory"][0], False)
+        high = [row | {"peak_footprint_bytes": 19_200_000_000} if row["engine"] == "lwie" else row for row in rows]
+        line = versus_report.memory_table({"plan": PLAN, "counted": high})[2]
+        self.assertTrue(line.startswith("| Short | 19.20 (19.20–19.20)"), line)
+        self.assertTrue(line.endswith("| -0.83 | +1.20 |"), line)  # Under the ceiling, and above Splash
 
     def test_fidelity_needs_both_routes(self):
         self.assertTrue(versus_report.faithful(fidelity())[0])

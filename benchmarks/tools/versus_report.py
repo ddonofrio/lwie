@@ -733,12 +733,13 @@ def gigabytes(values):
 
 
 def memory_table(found):
-    body = []
+    """The peaks of both engines, and LWIE's highest against the ceiling and against Splash's highest."""
+    body, ceiling = [], found["plan"]["memory_ceiling_bytes"]
     for name, prompts in LENGTHS.items():
-        for engine, title in NAMES.items():
-            own = [row for row in found["counted"] if row["engine"] == engine and row["prompt"] in prompts and not with_uses(row) and length_of(row) != "shipped"]
-            body.append([name, title, gigabytes([row["peak_footprint_bytes"] for row in own])])
-    return table(["Request", "Engine", "Peak footprint, GB"], body)
+        own = [row for row in found["counted"] if row["prompt"] in prompts and not with_uses(row) and length_of(row) != "shipped"]
+        ours, theirs = ([row["peak_footprint_bytes"] for row in own if row["engine"] == engine and row["peak_footprint_bytes"]] for engine in NAMES)
+        body.append([name, gigabytes(ours), gigabytes(theirs), f"{(max(ours) - ceiling) / 1e9:+.2f}" if ours else "–", f"{(max(ours) - max(theirs)) / 1e9:+.2f}" if ours and theirs else "–"])
+    return table(["Request", "LWIE, GB", "Splash, GB", "LWIE's highest less the ceiling", "LWIE's highest less Splash's highest"], body)
 
 
 def bets_table(bets):
@@ -854,7 +855,7 @@ def write(found, title, warning=None):
         for metric in ("tok_s", "ttft_s", "tokens_per_cycle", "ms_per_cycle"):
             text += [f"**{METRICS[metric][0]}**", "", *comparison(depth, metric), ""]
     text += ["A long prompt slower than Splash's does not fail the version. The `code` row is the short prompt in the same processes. LWIE runs without prefix reuse. By default its copies of a long prompt's state take the place of up to 117 experts, so these rows can be a little faster than a user sees." + (" [LWIE as it ships](#lwie-as-it-ships) measures that." if "shipped" in found["plan"]["stages"] else ""), "", "## Memory", "", *memory_table(found), "",
-             f"The ceiling is {found['plan']['memory_ceiling_bytes'] / 1e9:.2f} GB and holds for the highest visit.{fresh_note(found)}", "", "## Fidelity", "", *fidelity_part(found["fidelity"]), "",
+             f"The ceiling is {found['plan']['memory_ceiling_bytes'] / 1e9:.2f} GB and holds for the highest visit. Each figure is the median peak of the visits, with the lowest and the highest and their number. The last column decides nothing.{fresh_note(found)}", "", "## Fidelity", "", *fidelity_part(found["fidelity"]), "",
              *(["## LWIE with the file of expert uses", "", *start_part(found), ""] if "start" in found["plan"]["stages"] else []),
              *(["## Replies that repeat the request", "", *repeat_part(found), ""] if "repeat" in found["plan"]["stages"] else []),
              *(["## LWIE as it ships", "", *shipped_part(found), ""] if "shipped" in found["plan"]["stages"] else []),
