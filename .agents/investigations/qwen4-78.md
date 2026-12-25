@@ -18,7 +18,7 @@
 | Invariants | `mixonce`, `mixslices`, the tiles and the kept operand keep every bit of `mixes`. All stay within the limit of `tests/prompt.rs` |
 | Falsifier | The joined forms save less than two equal arms differ, or the time moves from the stage of the mixes into the next |
 | Measurement | `plain_step MODEL prompt` with `best`, `+mixes` and the arms `mixes-…`, by whole prompts. The `stages` arms show where the time went |
-| Arms | `mixes`: the products of a mix decode once for up to 64 rows, and the second gives the gated mean itself. `mixonce`: the streams are stored once a block, and the norms add what waits. `mixslices`: the norm of some rows runs beside the products of the rows before. `mixnormed`: the second mix gates the rounded rows. `mixalone`: a SIMD group norms one stream, without a barrier. Then other tiles and slices |
+| Arms | `mixes`: the products of a mix decode once for up to 64 rows, and the second gives the gated mean itself. `mixonce`: the streams are stored once a block, and the norms add what waits. `mixslices`: the norm of some rows runs beside the products of the rows before. `mixnormed`: the second mix gates the rounded rows. `mixalone`: a SIMD group norms one stream, without a barrier. Then other tiles and slices, and the product down over weights in threadgroup memory |
 | Decision | A form joins `Forms::BEST` if whole prompts of both lengths are faster with it. `mixnormed` rounds in one more place, so it also needs the fidelity gate |
 
 ## Evidence
@@ -29,6 +29,7 @@
 ## History
 
 - 2026-12-25 · Opened with the forms written and no time measured.
+- 2026-12-25 · Added the product down over weights in threadgroup memory. Alone on the Mac mini, 8 such matrices by 2,048 rows took 4.37 ms with it against 5.14 with registers. The product up did not gain (5.52 against 5.36), so it keeps the registers.
 
 ## Next step
 

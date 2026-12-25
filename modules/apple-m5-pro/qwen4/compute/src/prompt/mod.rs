@@ -89,6 +89,14 @@ impl Options {
         if self.mixes.slice == 0 || !self.mixes.slice.is_multiple_of(16) {
             return Some("A slice of a mix has a multiple of 16 rows");
         }
+        if let Some(staged) = self.mixes.staged {
+            if !self.mixes.slice.is_multiple_of(product::ROOM_ROWS) {
+                return Some("A slice before a staged product has a multiple of 64 rows");
+            }
+            if let Some(problem) = product::Form::Staged(staged).problem() {
+                return Some(problem);
+            }
+        }
         self.products.problem()
     }
 }
@@ -106,6 +114,8 @@ pub struct Tile {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Mixes {
     pub down: Tile,
+    /// Takes `staged.metal` in this form for the first product, and not `down`.
+    pub staged: Option<product::Staged>,
     pub up: Tile,
     /// Keeps the sums of every set in the operands of the matrix units.
     pub hold: bool,
@@ -115,7 +125,7 @@ pub struct Mixes {
 
 impl Mixes {
     pub const DEFAULT: Self =
-        Self { down: Tile { sets: 4, simds: 1 }, up: Tile { sets: 2, simds: 1 }, hold: true, slice: 256 };
+        Self { down: Tile { sets: 4, simds: 1 }, staged: None, up: Tile { sets: 2, simds: 1 }, hold: true, slice: 256 };
 
     fn tiles(&self) -> [Tile; 2] {
         [self.down, self.up]

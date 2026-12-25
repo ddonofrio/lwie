@@ -169,6 +169,13 @@ fn a_prompt_leaves_what_plain_steps_leave() {
             mixes: Mixes { down: Tile { sets: 3, simds: 3 }, up: Tile { sets: 4, simds: 2 }, hold: false, ..Mixes::DEFAULT }, ..OPTIONS
         }),
         ("streams stored once", 0, Options { width: 192, forms: Forms::MIXES | Forms::MIX_ONCE, ..OPTIONS }),
+        ("staged mixes", 0, Options {
+            width: 192, forms: Forms::MIXES, mixes: Mixes { staged: Some(product::Staged { step: 64, ..product::Staged::new(48) }), ..Mixes::DEFAULT }, ..OPTIONS
+        }),
+        ("staged mixes over shared weights, in slices", 1, Options {
+            width: 192, forms: Forms::MIXES | Forms::MIX_SLICES,
+            mixes: Mixes { slice: 64, staged: Some(product::Staged { share: true, ..product::Staged::new(32) }), ..Mixes::DEFAULT }, ..OPTIONS
+        }),
         ("mixes in slices", 1, Options {
             width: 192, forms: Forms::MIXES | Forms::MIX_ONCE | Forms::MIX_SLICES | Forms::MIX_ALONE, mixes: Mixes { slice: 64, ..Mixes::DEFAULT }, ..OPTIONS
         }),
