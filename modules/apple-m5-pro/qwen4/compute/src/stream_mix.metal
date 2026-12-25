@@ -10,6 +10,8 @@
 //
 //   MATRIX, SIMDS, PARTS and AHEAD (0 or 1) are as in dense_product.metal
 //   SPREAD  1 gives a part every n-th run of its stream, 0 consecutive runs
+//   SLIM    1 takes 32 inputs at a time in short code. With LATE the units then read
+//             the low-rank rows of the second kernel from threadgroup memory, in BF16
 //   ROUNDED 1 the second kernel stores the mixed row in BF16. All other rows stay in f32
 //   NORMED  1 reads the rows that lwie_mix_norm has normed
 //   GIVEN   1 lwie_mix_scale has left the scales, and the first kernel applies them
@@ -52,7 +54,51 @@ constant constexpr float EPSILON = 1e-6f;
 inline float sigmoid(float x) { return 1.0f / (1.0f + exp(-x)); }
 inline float silu(float x) { return x * sigmoid(x); }
 
+// The inputs of a run of `Span` in these kernels.
+constant constexpr uint TAKEN = SLIM ? 32 : RUN;
+
 #if MATRIX
+#if SLIM
+// Up to 32 outputs whose codes lie side by side.
+struct Tile {
+    device const uchar *from;
+    uint lanes;
+};
+
+inline Tile tile_of(device const uchar *matrix, constant Shape &shape, uint column) {
+    return {matrix + column * (shape.inputs / 256) * BLOCK, min(32u, shape.outputs - column)};
+}
+
+// The weights of a lane for the 32 inputs from `run * 32` on, in two steps of 16.
+template <bool WITH_NORM>
+inline void weights_at(Tile tile, device const float *norm, uint run, uint2 at, thread half4 (&values)[2][4]) {
+    device const uchar *block = tile.from + run / 8 * (tile.lanes * BLOCK);
+    device const uchar *extra = block + tile.lanes * 4 * CODES, *header = extra + tile.lanes * 4 * EXTRA;
+    const uint group = run % 8;
+#pragma unroll
+    for (uint j = 0; j < 4; ++j) {
+        const uint lane = min(at.y + 8 * j, tile.lanes - 1), line = group / 2 * tile.lanes + lane;
+        const Place from = {block + line * CODES, extra + line * EXTRA, header + lane * 16, header + tile.lanes * 16 + lane * 2};
+#if FORMAT != 4
+        const float2 scaled = scale_of(from, group, 0);
+#endif
+#pragma unroll
+        for (uint s = 0; s < 2; ++s) {
+#if FORMAT == 4
+            const float2 scaled = scale_of(from, group, s);
+#endif
+            const uint w = s * 4 + at.x / 4, stored = group % 2 * 8 + w;
+            if (WITH_NORM) {
+                values[s][j] = half4(float4(code(from, stored)) * scaled.x * ((device const float4 *)norm)[run * 8 + w]);
+            } else {
+                values[s][j] = weights_of(from, stored, scaled.x, scaled.y);
+            }
+        }
+    }
+}
+#endif
+
+#if !SHORT
 // Multiplies 32 outputs from `column` on, which leaves sum e of `sums` as
 // matrix_place says. The norm goes into the weights.
 template <bool WITH_NORM, typename Rows>
@@ -64,6 +110,30 @@ inline void multiply(device const uchar *matrix, Rows input, device const float 
     auto sums = op.template get_destination_cooperative_tensor<Operand<decltype(left)>, Operand<decltype(right)>, float>();
 #pragma unroll
     for (uint e = 0; e < HELD; ++e) sums[ushort(e)] = 0.0f;
+#if SLIM
+    const Tile tile = tile_of(matrix, shape, column);
+    for (uint run = runs.first; run < runs.last; run += runs.step) {
+        half4 values[2][4];
+        weights_at<WITH_NORM>(tile, norm, run, at, values);
+#pragma unroll
+        for (uint s = 0; s < 2; ++s) {
+#pragma unroll
+            for (uint j = 0; j < 4; ++j)
+#pragma unroll
+                for (uint i = 0; i < 4; ++i) right[ushort(4 * j + i)] = values[s][j][i];
+#pragma unroll
+            for (uint t = 0; t < 2; ++t) {
+                const uint r = at.y + 8 * t;
+                float4 row = 0.0f;
+                if (r < min(uint(ROWS), shape.rows))
+                    row = input[r * stride / 4 + run * 8 + s * 4 + at.x / 4];
+#pragma unroll
+                for (uint i = 0; i < 4; ++i) left[ushort(4 * t + i)] = bfloat(row[i]);
+            }
+            op.run(left, right, sums);
+        }
+    }
+#else
     for (uint run = runs.first; run < runs.last; run += runs.step) {
         half4 values[STEPS][4];
 #pragma unroll
@@ -98,9 +168,11 @@ inline void multiply(device const uchar *matrix, Rows input, device const float 
             op.run(left, right, sums);
         }
     }
+#endif
 #pragma unroll
     for (uint e = 0; e < HELD; ++e) result[e] = sums[ushort(e)];
 }
+#endif
 
 // The row and the column of sum e, from the first of the 32.
 inline uint2 sum_place(uint2 at, uint e) {
@@ -202,7 +274,7 @@ constant constexpr uint OWN_STREAMS = STREAMS / SPLITS, OWN = PARTS / OWN_STREAM
 
 // The runs of a part, all of one stream. `from` is the first stream of the group.
 inline Span stream_runs(uint part, uint from) {
-    constexpr uint RUNS = WIDTH / RUN;
+    constexpr uint RUNS = WIDTH / TAKEN;
     const uint first = (from + part / OWN) * RUNS, own = part % OWN;
 #if SPREAD
     return {first + own, first + RUNS, OWN};
@@ -376,7 +448,14 @@ inline float gated(device const float *streams, device const float *norm, device
 
 #if LATE
 // The low-rank rows, from the sums of each stream and its scale.
-typedef float4 LowRows[ROWS][RANK / 4];
+#if MATRIX && SLIM
+// The units read a whole tile of them.
+typedef bfloat4 LowRow;
+typedef LowRow LowRows[TILE_ROWS][RANK / 4];
+#else
+typedef float4 LowRow;
+typedef LowRow LowRows[ROWS][RANK / 4];
+#endif
 
 // The sums of output `output` of a row, or of the four from there on.
 template <typename Value>
@@ -392,7 +471,7 @@ inline void compute_low(device const float *sums, device const float *scales_in,
                         constant Shape &shape, threadgroup LowRows &low, uint group, uint thread_index) {
     for (uint i = thread_index; i < shape.rows * (RANK / 4); i += THREADS) {
         const float4 sum = scaled_sum<float4>(sums, scales_in, shape, i / (RANK / 4), i % (RANK / 4) * 4);
-        low[i / (RANK / 4)][i % (RANK / 4)] = sum / (1.0f + exp(-sum));
+        low[i / (RANK / 4)][i % (RANK / 4)] = LowRow(sum / (1.0f + exp(-sum)));
     }
     // The output mix has no weights.
     if (group == 0 && shape.input_stride == INJECT) {
@@ -406,6 +485,35 @@ inline void compute_low(device const float *sums, device const float *scales_in,
 #if MATRIX
 #if SIMDS != 4 * PARTS || PARTS > 4
 #error "A SIMD group multiplies a part of the gates of one stream"
+#endif
+
+#if SLIM && LATE
+// As `multiply`, over rows that the units read themselves.
+inline void multiply_low(device const uchar *matrix, threadgroup LowRows &rows, constant Shape &shape, uint column, Span runs, uint2 at,
+                         thread float (&result)[HELD]) {
+    typedef tensor<threadgroup bfloat, extents<int, STEP, TILE_ROWS>, tensor_inline> Left;
+    matmul2d<MATMUL, execution_simdgroup> op;
+    auto right = op.template get_right_input_cooperative_tensor<bfloat, half, float>();
+    auto sums = op.template get_destination_cooperative_tensor<Left, Operand<decltype(right)>, float>();
+#pragma unroll
+    for (uint e = 0; e < HELD; ++e) sums[ushort(e)] = 0.0f;
+    const Tile tile = tile_of(matrix, shape, column);
+    for (uint run = runs.first; run < runs.last; run += runs.step) {
+        half4 values[2][4];
+        weights_at<false>(tile, nullptr, run, at, values);
+#pragma unroll
+        for (uint s = 0; s < 2; ++s) {
+#pragma unroll
+            for (uint j = 0; j < 4; ++j)
+#pragma unroll
+                for (uint i = 0; i < 4; ++i) right[ushort(4 * j + i)] = values[s][j][i];
+            Left left((threadgroup bfloat *)&rows + run * 32 + s * STEP, extents<int, STEP, TILE_ROWS>(), array<int, 2>{1, int(RANK)});
+            op.run(left, right, sums);
+        }
+    }
+#pragma unroll
+    for (uint e = 0; e < HELD; ++e) result[e] = sums[ushort(e)];
+}
 #endif
 
 kernel void lwie_mix_up(device const uchar *matrix [[buffer(0)]],
@@ -426,11 +534,17 @@ kernel void lwie_mix_up(device const uchar *matrix [[buffer(0)]],
 #if LATE
     threadgroup LowRows low_rows;
     compute_low(low, scales_in, weights, shape, low_rows, group, simd * 32 + lane);
-    threadgroup const float4 *rows = &low_rows[0][0];
-#else
-    device const float4 *rows = (device const float4 *)low;
 #endif
-    multiply<false>(matrix, rows, norm, shape, RANK, stream_of * WIDTH + group * 32, runs_of(part, RANK), at, sums);
+    const uint first = stream_of * WIDTH + group * 32;
+#if SLIM && LATE
+    multiply_low(matrix, low_rows, shape, first, {part, RANK / TAKEN, PARTS}, at, sums);
+#elif SLIM
+    multiply<false>(matrix, (device const float4 *)low, norm, shape, RANK, first, {part, RANK / TAKEN, PARTS}, at, sums);
+#elif LATE
+    multiply<false>(matrix, (threadgroup const float4 *)&low_rows[0][0], norm, shape, RANK, first, runs_of(part, RANK), at, sums);
+#else
+    multiply<false>(matrix, (device const float4 *)low, norm, shape, RANK, first, runs_of(part, RANK), at, sums);
+#endif
 #pragma unroll
     for (uint e = 0; e < HELD; ++e) {
         const uint2 to = sum_place(at, e);
