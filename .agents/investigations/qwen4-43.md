@@ -41,7 +41,9 @@ The scores of that choice grow with the history, and every row of a prompt pays 
   - At 100,000 tokens LWIE is slower by 2.6 s (0.1 to 4.8), 45.5 against 42.9.
   - At 32,000 tokens it takes 13.6 s against 12.5. The interval of the difference holds zero (-0.6 to +2.0), so neither the falsifier nor equal times are shown.
   - LWIE's processes ran at two levels, 0.75 s apart at 32,000 tokens. The cause is open.
-- **Missing.** Fidelity past 2,051 tokens, main alone beside Splash, the cause of the two levels, the n-gram reads alone, and priming in a cold store.
+- [By stage at 99,000 tokens](../../benchmarks/results/qwen4-prompt/README.md#by-stage-beside-splashs-kernels), one visit with the attention of #182: the recurrent state takes 5.7 s against 2.1 in Splash's own profile, the choice of blocks 1.2 against 0.4 and the router 1.3 against at most 0.5.
+- Fidelity past 2,051 tokens: [the report](../../benchmarks/results/qwen4-long-context/README.md)
+- **Missing.** Main alone beside Splash, the cause of the two levels, the n-gram reads alone, and priming in a cold store.
 
 ## History
 
@@ -53,4 +55,4 @@ The scores of that choice grow with the history, and every row of a prompt pays 
 
 ## Next step
 
-Find the 2.6 s that are missing at 100,000 tokens. The largest form that waits is `state_rounded` ([QWEN4-76](qwen4-76.md)), about 6% of a prompt, which the maintainer decides. Find what sets the two levels of the processes before the next run, because their distance is as large as the gap. Then repeat the run with more pairs, on main.
+Find the 2.6 s that are missing at 100,000 tokens. The recurrent state is the largest gap by stage, and `state_rounded` ([QWEN4-76](qwen4-76.md)), about 6% of a prompt, waits for the maintainer. The choice of blocks and the router come next. Find what sets the two levels of the processes before the next run, because their distance is as large as the gap. Then repeat the run with more pairs, on main.
