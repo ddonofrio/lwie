@@ -129,6 +129,7 @@ Entries dated before 23 December 2026 were backfilled from the repository at `ea
 | [QWEN4-33](qwen4-33.md) | Can one read and one write of the recurrent state serve all the rows of a tree? | Confirmed | Qwen4-35B-A3B, isolated kernel, 1 to 16 rows |
 | [QWEN4-48](qwen4-48.md) | Does writing the recurrent state in some passes only save time? | Confirmed | Qwen4-35B-A3B, isolated kernel, 1 to 16 rows |
 | [QWEN4-56](qwen4-56.md) | Do the route and the sum of the expert step cost less when threadgroups share the rows? | Open | Expert step of Qwen4-35B-A3B, 40 blocks as a chain |
+| [QWEN4-65](qwen4-65.md) | What does a pass pay for changing from one kernel to the next? | Confirmed | Whole passes of Qwen4-35B-A3B on Apple M5 Pro |
 | [QWEN4-34](qwen4-34.md) | How fast can the rows of a pass attend over int8 keys and values without a step that joins partial sums? | Confirmed | Qwen4-35B-A3B on Apple M5 Pro, up to 2,051 tokens |
 | [QWEN4-35](qwen4-35.md) | How long does a missing expert take from the SSD to its slot? | Confirmed | Routed experts of Qwen4-35B-A3B, the store alone |
 | [QWEN4-67](qwen4-67.md) | What keeps the chained expert pass from the bandwidth? | Open | Routed and shared experts of Qwen4-35B-A3B, 1 to 8 rows |
@@ -142,7 +143,7 @@ Entries dated before 23 December 2026 were backfilled from the repository at `ea
 | [QWEN4-40](qwen4-40.md) | What does a checked row cost in a pass of Qwen4? | Open | Qwen4-35B-A3B UD-IQ4_XS on Apple M5 Pro, passes of 1 to 16 rows |
 | [QWEN4-43](qwen4-43.md) | Can LWIE read a prompt as fast as Splash? | Open | Qwen4-35B-A3B UD-IQ4_XS on Apple M5 Pro, one prompt |
 | [QWEN4-44](qwen4-44.md) | What does a pass pay to choose 512 blocks in a long context? | Open | Qwen4-35B-A3B on Apple M5 Pro, 2,052 to 131,072 tokens |
-| [QWEN4-58](qwen4-58.md) | Does the residency set on the queue delay every command? | Open | Qwen4-35B-A3B on Apple M5 Pro, commands of a plain step |
+| [QWEN4-58](qwen4-58.md) | Does the residency set on the queue delay every command? | Confirmed | Qwen4-35B-A3B on Apple M5 Pro, commands of a plain step |
 | [QWEN4-46](qwen4-46.md) | What does reusing the start of a Qwen4 prompt save, and what do its copies cost? | Open | Qwen4-35B-A3B UD-IQ4_XS on Apple M5 Pro, one conversation |
 | [QWEN4-41](qwen4-41.md) | Does LWIE's DFlash2 run guess as the scalar reference, and in less time than Splash's? | Open | DFlash2 for Qwen4-35B-A3B, eight rows, one sequence |
 | [QWEN4-53](qwen4-53.md) | Do guesses copied from the request's own text make generation faster? | Confirmed | Qwen4-35B-A3B UD-IQ4_XS on Apple M5 Pro, replies that repeat their text |
@@ -151,6 +152,6 @@ Entries dated before 23 December 2026 were backfilled from the repository at `ea
 | [QWEN4-60](qwen4-60.md) | Why do the third and the ninth row of a pass cost more than the others? | Open | Qwen4-35B-A3B UD-IQ4_XS on Apple M5 Pro, passes of 1 to 16 rows |
 | [QWEN4-39](qwen4-39.md) | Does the plain step give Splash's predictions, and in what time? | Confirmed | Qwen4-35B-A3B UD-IQ4_XS on Apple M5 Pro, one token a pass |
 | [QWEN4-62](qwen4-62.md) | Does the draft guess faster from a short list of tokens? | Open | DFlash2 for Qwen4-35B-A3B on Apple M5 Pro, one sequence |
-| [QWEN4-65](qwen4-65.md) | Can the draft's run lose the time that it spends beyond its reads, outside the head? | Open | DFlash2 for Qwen4-35B-A3B on Apple M5 Pro, eight rows, one sequence |
+| [QWEN4-72](qwen4-72.md) | Can the draft's run lose the time that it spends beyond its reads, outside the head? | Open | DFlash2 for Qwen4-35B-A3B on Apple M5 Pro, eight rows, one sequence |
 | [QWEN4-51](qwen4-51.md) | Do LWIE's dense products lose to Splash's from 4 rows, and would BF16 rows close the gap? | Confirmed | Qwen4-35B-A3B UD-IQ4_XS, isolated kernels and whole passes |
 | [QWEN4-57](qwen4-57.md) | What makes a missing Qwen4 expert cost 0.36 to 0.47 ms in a pass, and how much of it can go? | Open | Qwen4-35B-A3B UD-IQ4_XS on Apple M5 Pro, the expert step with the store |

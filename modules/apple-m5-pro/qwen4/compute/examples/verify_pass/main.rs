@@ -4,11 +4,12 @@
 //!     cargo run --release --example verify_pass -- MODEL forms SEQUENCES [--line 0] [--from 800] [--passes 64]
 //!     cargo run --release --example verify_pass -- MODEL bf16 SEQUENCES [--line 0] [--from 800] [--passes 64]
 //!     cargo run --release --example verify_pass -- MODEL parts SEQUENCES [--line 0] [--from 800] [--passes 64]
-//!     cargo run --release --example verify_pass -- MODEL mixes SEQUENCES [--line 0] [--from 800] [--passes 64] [--rounds 4]
+//!     cargo run --release --example verify_pass -- MODEL mixes SEQUENCES [--line 0] [--from 800] [--passes 64] [--rounds 4] [--least 1]
 //!     cargo run --release --example verify_pass -- MODEL between SEQUENCES [--line 0] [--from 800] [--passes 64]
 //!     cargo run --release --example verify_pass -- MODEL grids SEQUENCES [--line 0] [--from 800] [--passes 64] [--rows 1,2,4,8,16]
 //!     cargo run --release --example verify_pass -- MODEL short SEQUENCES [--line 0] [--from 800] [--passes 64] [--rows 1,2,4,8,16]
 //!     cargo run --release --example verify_pass -- MODEL experts SEQUENCES [--line 0] [--from 800] [--passes 64] [--rows 1,2,4,8,16]
+//!     cargo run --release --example verify_pass -- MODEL kernels SEQUENCES [--line 0] [--from 800] [--passes 64]
 //!
 //! MODEL is the first file of the model, and SEQUENCES has a line of token IDs for
 //! each text. `rows` times every size upward and then downward, and fits a line.
@@ -17,7 +18,8 @@
 //! with and without the sizes between the powers of two.
 //! `experts` runs each pass once with every form of the expert products, and `grids`
 //! with other sizes and orders of the threadgroups. `short` does it with the recurrent
-//! step in short code.
+//! step in short code. `mixes` times other mixes, and `kernels` runs finished passes
+//! again in other orders, to tell what a change of kernel costs.
 //! `../../DEVELOPMENT.md` explains them.
 
 #[cfg_attr(not(all(target_os = "macos", target_arch = "aarch64")), allow(dead_code))]
@@ -31,6 +33,8 @@ mod compare;
 mod experts;
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 mod grids;
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+mod kernels;
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 mod short;
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]

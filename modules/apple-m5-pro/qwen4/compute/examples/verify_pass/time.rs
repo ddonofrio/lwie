@@ -135,7 +135,7 @@ fn run(engine: &mut Engine, text: &Text, kind: Kind, rows: usize, form: Form) ->
 pub fn main() -> Result<(), Box<dyn Error>> {
     let arguments: Vec<_> = std::env::args().skip(1).collect();
     let [path, mode, sequences, rest @ ..] = arguments.as_slice() else {
-        return Err("Pass the first file of the model, `rows`, `forms`, `parts`, `mixes`, `between`, `bf16`, `experts`, `grids` or `short`, and a file of sequences".into());
+        return Err("Pass the first file of the model, `rows`, `forms`, `parts`, `mixes`, `between`, `bf16`, `experts`, `grids`, `short` or `kernels`, and a file of sequences".into());
     };
     let index = number(rest, "--line", 0)?;
     let tokens = fs::read_to_string(sequences)?.lines().nth(index).ok_or_else(|| format!("There is no line {index}"))?
@@ -149,7 +149,12 @@ pub fn main() -> Result<(), Box<dyn Error>> {
     let directory = gguf::open(Path::new(path))?;
     let dense = Layout::new(&qwen4::bind(&directory)?.trunk).total();
     let plan = Plan::new(Limits::default(), Parts::planned(dense))?;
-    let mut engine = Engine::load(Model::load(directory, plan)?, CONTEXT, Settings::default())?;
+    let model = Model::load(directory, plan)?;
+    let mut settings = Settings::default();
+    if mode == "kernels" {
+        super::kernels::prepare(&mut settings);
+    }
+    let mut engine = Engine::load(model, CONTEXT, settings)?;
     println!("# {} expert slots, {:?} {:?}", engine.slots(), engine.experts().mechanism(), engine.experts().reason());
     let mut session = engine.session()?;
     let best = read(&mut engine, &mut session, &tokens)?;
@@ -158,8 +163,9 @@ pub fn main() -> Result<(), Box<dyn Error>> {
     match mode.as_str() {
         "rows" => every_size(&mut engine, &text)?,
         "forms" => forms(&mut engine, &text)?,
-        "mixes" => mixes(&mut engine, &text, number(rest, "--rounds", 4)?)?,
+        "mixes" => mixes(&mut engine, &text, number(rest, "--rounds", 4)?, number(rest, "--least", 1)?)?,
         "bf16" => super::bf16::run(&mut engine, &text)?,
+        "kernels" => super::kernels::run(&mut engine, &text)?,
         "parts" => parts(&mut engine, &text)?,
         "between" => between(&mut engine, &text)?,
         "experts" => super::experts::run(&mut engine, &text, rest)?,
@@ -284,7 +290,7 @@ fn parts_of(engine: &mut Engine, text: &Text, sizes: &[usize]) -> io::Result<()>
 
 /// The mixes that norm in a dispatch of their own, with and without outputs that they
 /// add, against those that norm as they multiply.
-fn mixes(engine: &mut Engine, text: &Text, rounds: usize) -> io::Result<()> {
+fn mixes(engine: &mut Engine, text: &Text, rounds: usize, least: usize) -> io::Result<()> {
     let own = Form::default();
     let arms = [
         ("usual", false, Plain::None),
@@ -301,14 +307,14 @@ fn mixes(engine: &mut Engine, text: &Text, rounds: usize) -> io::Result<()> {
     let mut other = [before(false)?, before(true)?];
     let mut norms_first = false;
     println!("rows\tround\tarm\t{COLUMNS}");
-    for rows in [1, 4, 5, 8] {
+    for rows in [1, 4, 8, 12, 16].into_iter().filter(|&rows| rows >= least) {
         for round in 0..rounds {
             for turn in 0..arms.len() {
                 // Odd rounds go the other way.
                 let place = if round % 2 == 0 { turn } else { arms.len() - 1 - turn };
                 let (name, first, plain) = arms[(round / 2 + place) % arms.len()];
                 if norms_first != first {
-                    other = engine.replace_mixes(other)?;
+                    other = engine.replace_mixes(other);
                     norms_first = first;
                 }
                 println!("{rows}\t{round}\t{name}\t{}", visit(engine, text, Kind::Tree, rows, Form { plain, ..own })?);
@@ -316,7 +322,7 @@ fn mixes(engine: &mut Engine, text: &Text, rounds: usize) -> io::Result<()> {
         }
     }
     if norms_first {
-        engine.replace_mixes(other)?;
+        engine.replace_mixes(other);
     }
     engine.form = own;
     Ok(())

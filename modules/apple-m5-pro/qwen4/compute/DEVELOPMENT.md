@@ -53,7 +53,7 @@ Do not read or write `bfloat` in memory that is `coherent(device)`. The Mac that
 
 A command runs its dispatches at the same time unless `barrier` stands between them. Commands run in the order of their commits, so a chain of several can be committed before the host waits for the last. Metal orders them by whole buffers, so memory that two commands should use at the same time belongs in two buffers.
 
-Kernels compile in fast math. Compile a kernel that has to give the bits of another one with `safe_library`, and compare it with `Report::equal_bits`.
+Kernels compile in fast math. Compile a kernel that has to give the bits of another one with `safe_library`, and compare it with `Report::equal_bits`. If fast math gives equal bits on the M5 Pro, `library_alike` keeps it there and takes safe math on other chips: GitHub's M1 rounds the same formula apart in two kernels.
 
 ## Check a kernel on the real model
 
@@ -272,7 +272,7 @@ With `--passes` and `--choices`, `score` replays the passes that a generation re
 
 `waits` shows what the barriers cost. After each step of the case `repeated` that missed no expert it runs the dispatches of that step again, with the experts that the step chose. `whole` has every barrier, and `whole-free` has none, so its outputs are wrong and only its time counts. The difference is the time in which cores wait for the end of a dispatch. `without-passes` leaves out the products of the experts, and `passes` runs only them. So `whole` less `without-passes` is what they take inside a step, to set beside `passes`. Compare `whole` with the step itself in the first line: they should agree.
 
-`handoffs` shows what passes between two commands. The `host` arms serve every block from the host, and the `usual` ones run the default form. In the `named` arms the queue has no residency set, and every command names the buffers that kernels reach by address. In the `kept` arms a thread asks twice a second for the memory to stay resident. The arms take turns from reading to reading, in both orders. `first` is the first command of a step, `served` those that wait for the host, and `behind` those that the host commits right after another. A line that begins with `#` has the memory after the reading. The other columns are medians in milliseconds, and `total` and `empty` also have their means:
+`handoffs` shows what passes between two commands. The `host` arms serve every block from the host, and the `usual` ones run the default form. In the `named` arms the queue has no residency set, and every command names the buffers that kernels reach by address. In the `kept` arms a thread asks twice a second for the memory to stay resident. The lines about a pause also try slower requests, and none. So do those with `--squeeze`, which hold that many GiB beside the model and can make swap grow. Before them, ten lines show how soon the system takes the memory back without a request. The arms take turns from reading to reading, in both orders. `first` is the first command of a step, `served` those that wait for the host, and `behind` those that the host commits right after another. A line that begins with `#` has the memory after the reading. The other columns are medians in milliseconds, and `total` and `empty` also have their means:
 
 | Column | Content |
 | --- | --- |
@@ -301,6 +301,7 @@ cargo run --release --locked --example verify_pass -- MODEL-00001-of-00002.gguf 
 cargo run --release --locked --example verify_pass -- MODEL-00001-of-00002.gguf experts sequences.txt > experts.tsv
 cargo run --release --locked --example verify_pass -- MODEL-00001-of-00002.gguf grids sequences.txt > grids.tsv
 cargo run --release --locked --example verify_pass -- MODEL-00001-of-00002.gguf short sequences.txt > short.tsv
+cargo run --release --locked --example verify_pass -- MODEL-00001-of-00002.gguf kernels sequences.txt > kernels.tsv
 ```
 
 `rows` times 1 to 16 rows upward and then downward, first in trees and then with copies of one token, and fits a line to the medians. A tree keeps three tokens of the text. Its other rows are tokens that the model finds likely and the text does not have, so they bring the experts of refused guesses. `forms` times the ways to run a pass at five sizes, in two rounds of mirrored order. `bf16` times trees at six sizes with [the rows of the dense products in BF16](../dense-products.md#rows-in-bf16), each kind of row alone and all together. Its last lines for a size say how much less than `f32` each arm takes, as the median of four rounds, and whether the rounds agree in the sign. `parts` gives each part of a pass commands of its own, at nine sizes. The parts add up to more than a pass, but they show which one grows from a size to the next.
@@ -314,6 +315,8 @@ cargo run --release --locked --example verify_pass -- MODEL-00001-of-00002.gguf 
 `grids` does the same with [other sizes and orders of the threadgroups](../grids.md#candidates) and with mixes in short code. `usual` and `again` are the same form. [`core_groups`](examples/core_groups.rs) needs no model. It times 1 to 256 threadgroups of equal work. The time jumps where the cores hold no more of them.
 
 `short` does it with [the recurrent step in short code](../recurrent-step.md#short-code), with 8 and 16 SIMD groups, and with the usual code in 16 (`wide`).
+
+`kernels` runs each finished pass again in other orders, to tell [what a change of kernel costs](../../../../.agents/investigations/qwen4-65.md). Each line compares an arm with `as run` in the same pass, on the device's clock. The lines with a number and a name do so for one kernel: its dispatches run first, all together, and the others keep their order.
 
 The times are medians in milliseconds with the columns of the plain step. The commit runs between two passes. `commit` is the time that the host waits for it as a command of its own, and no other figure includes it. `experts` is the mean of the different experts of a block, `missing` those read from the SSD in a pass, and `n-gram reads` the reads of its fetch.
 
