@@ -40,7 +40,7 @@ Whole processes of both engines in mixed order, fan at maximum. Session 1 ran `S
 
 Five processes of each engine. The clock stayed at 1,617 MHz or more in all 50 visits.
 
-- **Missing.** Other Mac models, and the cause of the slower first long visit of a process.
+- **Missing.** Verdicts of short prompts and of replies alone, for both engines. Other Mac models, and the cause of the slower first long visit of a process.
 
 ## History
 

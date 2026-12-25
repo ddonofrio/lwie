@@ -59,6 +59,8 @@ With this rule the first token of ten processes of LWIE and Splash in mixed orde
 
 ## Limits
 
+The evidence so far is prompts of 4,000 to 100,000 tokens. Short prompts, replies and kernels are judged by temperature and fan, and their own check on the Mac is open in the journal entry.
+
 The settings and thresholds were checked on one Mac mini with M5 Pro. The fan is set through the undocumented keys `F0md` and `F0Tg` of the system controller, and `steady.c` reads the maximum from the machine. Check another model with a sustained run before trusting a verdict there. A Mac without a fan needs another method.
 
 The fan at its maximum is louder and is a condition of the measurement. With the automatic fan, sustained prompts took up to 8.6% longer. Speeds of both engines under that condition need their own comparison.
