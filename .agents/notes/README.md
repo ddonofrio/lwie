@@ -126,6 +126,7 @@ Add the note and its index entry with the change. Preserve previous decisions an
 - [Let the engine of Qwen4 read long contexts](2026-12-24-qwen4-long-context.md)
 - [Reuse the start of a Qwen4 prompt](2026-12-24-qwen4-prefix-reuse.md)
 - [Serve Qwen4 through the SDK and HTTP: tokenizer, prompt, delivery, profile and the connection to the engine](2026-12-24-qwen4-serving.md)
+- [Prepare the comparison of LWIE and Splash on Qwen4](2026-12-24-qwen4-comparison.md)
 - [Weigh the shared expert in the device test of the Qwen4 expert step](2026-12-24-qwen4-expert-step-test.md)
 - [Score the blocks of a long Qwen4 context faster, with the same blocks chosen](2026-12-25-qwen4-block-choice.md)
 - [Cut what a missing Qwen4 expert costs, with a store that starts with the experts of earlier replies](2026-12-24-qwen4-miss-cost.md)

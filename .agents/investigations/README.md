@@ -139,5 +139,6 @@ Entries dated before 23 December 2026 were backfilled from the repository at `ea
 | [QWEN4-46](qwen4-46.md) | What does reusing the start of a Qwen4 prompt save, and what do its copies cost? | Open | Qwen4-35B-A3B UD-IQ4_XS on Apple M5 Pro, one conversation |
 | [QWEN4-41](qwen4-41.md) | Does LWIE's DFlash2 run guess as the scalar reference, and in less time than Splash's? | Open | DFlash2 for Qwen4-35B-A3B, eight rows, one sequence |
 | [QWEN4-45](qwen4-45.md) | What does serving a Qwen4 request through the SDK and HTTP cost over the engine alone? | Open | Qwen4-35B-A3B UD-IQ4_XS on Apple M5 Pro |
+| [QWEN4-47](qwen4-47.md) | Is the first version of LWIE faster than Splash on Qwen4, with its fidelity and inside the memory ceiling? | Open | Qwen4-35B-A3B UD-IQ4_XS on Apple M5 Pro, one request |
 | [QWEN4-57](qwen4-57.md) | What makes a missing Qwen4 expert cost 0.36 to 0.47 ms in a pass, and how much of it can go? | Open | Qwen4-35B-A3B UD-IQ4_XS on Apple M5 Pro, the expert step with the store |
 | [QWEN4-64](qwen4-64.md) | Can the choice of 512 blocks cost little more than reading its keys? | Open | Qwen4-35B-A3B on Apple M5 Pro, 2,052 to 131,072 tokens |

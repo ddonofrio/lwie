@@ -230,6 +230,9 @@ pub(crate) fn translate(body: &mut Value, chat: bool) -> Result<(Value, Vec<u32>
             req[key] = value.clone();
         }
     }
+    if body["lwie_details"] == true {
+        req["details"] = json!(true);
+    }
     if !body["stop"].is_null() {
         let stops = match &body["stop"] {
             Value::String(s) => vec![json!(s)],
@@ -409,6 +412,17 @@ fn usage(stats: &Value) -> Value {
     json!({"prompt_tokens":p,"completion_tokens":n,"total_tokens":p+n,
         "prompt_tokens_details":{"cached_tokens":stats["cached_tokens"].as_u64().unwrap_or_default()}})
 }
+/// What the module reports beside the reply, such as the seed it drew.
+fn result(stats: &Value) -> Value {
+    let mut own = stats.clone();
+    if let Some(fields) = own.as_object_mut() {
+        // The reply has these already.
+        for name in ["timing", "tail", "tool_calls", "unparsed_text"] {
+            fields.remove(name);
+        }
+    }
+    own
+}
 fn event(v: Value) -> std::result::Result<SseEvent, std::convert::Infallible> {
     Ok(SseEvent::default().data(v.to_string()))
 }
@@ -506,7 +520,7 @@ async fn generate(app: App, req: Request, chat: bool) -> Response {
                         }
                         let reason=if calls.is_empty(){stats["finish_reason"].clone()}else{json!("tool_calls")};
                         let mut v=reply.chunk(json!({}),reason);
-                        if reply.details{v["lwie_timing"]=stats["timing"].clone();}
+                        if reply.details{v["lwie_timing"]=stats["timing"].clone();v["lwie_result"]=result(&stats);}
                         yield event(v);
                         if reply.usage{
                             let mut v=reply.message(json!([]),true);v["usage"]=usage(&stats);yield event(v);
@@ -557,6 +571,7 @@ async fn generate(app: App, req: Request, chat: bool) -> Response {
                 if reply.details {
                     result["lwie_token_ids"] = json!(tokens);
                     result["lwie_timing"] = stats["timing"].clone();
+                    result["lwie_result"] = self::result(&stats);
                 }
                 return Json(result).into_response();
             }

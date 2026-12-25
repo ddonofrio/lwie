@@ -14,6 +14,7 @@ mod device;
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 pub mod conversation;
 mod pace;
+mod passes;
 mod record;
 mod tree;
 
@@ -22,6 +23,7 @@ pub use cycle::{Engine, Generation, Guesses, Reply};
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 pub use device::{read_prompt, DFlash, Guesser, Joined, Nothing, Spent};
 pub use pace::{Costs, Pace, SIZES};
+pub use passes::{Pass, Recorded};
 pub use record::{Cycle, Doing, Recorder, Span};
 pub use tree::{accept, Child, Kept, Lattice, Node, Shape, Tree};
 

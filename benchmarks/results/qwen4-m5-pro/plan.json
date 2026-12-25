@@ -1,0 +1,86 @@
+{
+  "tokens": 1024,
+  "free_disk_gib": 16,
+  "splash_slots": 6614,
+  "memory_ceiling_bytes": 20030000000,
+  "uses_texts": {
+    "code-1": {"prompt": 125, "first_4000_sha256": "dc352e2145af8ecc6cb3afc7fae6075d72a1ba168970892bd387ecf350e6ec04"},
+    "prose-1": {"prompt": 90, "first_4000_sha256": "05974359e7b81883feeaa0fdb24ed92816ab56a59f9a4cf80c6c147713639e52"},
+    "code-2": {"prompt": 120, "first_4000_sha256": "905834bc38d5c113e07f412226f60a9e79314b4be123db946c5b27b78e94b5a9"},
+    "prose-2": {"prompt": 103, "first_4000_sha256": "94952b950a60d793b42bb8a684b4b04c4e6c991c0d41aba28f70edd5ad593167"}
+  },
+  "extension": {
+    "smallest_lead_tok_s": {"code": 4, "code-new": 6, "prose": 4, "prose-new": 4},
+    "half_width_tok_s": {"code": 2.5, "code-new": 3.5, "prose": 2.5, "prose-new": 2.5},
+    "blocks": [
+      ["splash", "lwie", "lwie", "splash", "lwie", "splash", "splash", "lwie"],
+      ["lwie", "splash", "splash", "lwie", "splash", "lwie", "lwie", "splash"],
+      ["splash", "lwie", "lwie", "splash", "lwie", "splash", "splash", "lwie"],
+      ["lwie", "splash", "splash", "lwie", "splash", "lwie", "lwie", "splash"]
+    ]
+  },
+  "stages": {
+    "main": {
+      "processes": [
+        "splash", "lwie", "lwie", "splash", "lwie", "splash", "splash", "lwie",
+        "lwie", "splash", "splash", "lwie", "splash", "lwie", "lwie", "splash"
+      ],
+      "cells": ["L:code", "G:code", "L:prose", "G:prose", "L:code-new", "G:code-new", "L:prose-new", "G:prose-new"],
+      "rounds": 8,
+      "rotate": true
+    },
+    "depth": {
+      "processes": [
+        "splash", "lwie", "lwie", "splash", "lwie", "splash", "splash", "lwie",
+        "lwie", "splash", "splash", "lwie", "splash", "lwie", "lwie", "splash"
+      ],
+      "cells": ["G:code", "D:code-4k", "D:code-32k", "D:code-100k", "D:code-129k"],
+      "rounds": 1,
+      "rotate": false
+    },
+    "start": {
+      "processes": [
+        "splash", "lwie", "lwie-uses",
+        "splash", "lwie-uses", "lwie",
+        "lwie", "splash", "lwie-uses",
+        "lwie", "lwie-uses", "splash",
+        "lwie-uses", "splash", "lwie",
+        "lwie-uses", "lwie", "splash",
+        "lwie-uses", "lwie", "splash",
+        "lwie-uses", "splash", "lwie",
+        "lwie", "lwie-uses", "splash",
+        "lwie", "splash", "lwie-uses",
+        "splash", "lwie-uses", "lwie",
+        "splash", "lwie", "lwie-uses"
+      ],
+      "cells": ["L:code", "L:prose", "L:code-new", "L:prose-new"],
+      "rounds": 1,
+      "rotate": true,
+      "fresh": true
+    },
+    "repeat": {
+      "processes": [
+        "splash", "lwie", "splash-all",
+        "splash-all", "lwie", "splash",
+        "lwie", "splash-all", "splash",
+        "splash", "splash-all", "lwie",
+        "lwie", "splash", "splash-all",
+        "splash-all", "splash", "lwie",
+        "splash", "lwie", "splash-all",
+        "splash-all", "lwie", "splash"
+      ],
+      "cells": ["E:edit", "EG:edit", "E:edit-long", "EG:edit-long", "E:edit-prose", "EG:edit-prose"],
+      "rounds": 2,
+      "rotate": true
+    },
+    "shipped": {
+      "processes": [
+        "lwie", "lwie-default", "lwie-default", "lwie", "lwie", "lwie-default",
+        "lwie-default", "lwie", "lwie", "lwie-default", "lwie-default", "lwie"
+      ],
+      "cells": ["S:code", "S:code-4k", "S:code", "S:code-32k", "S:code", "S:code-100k", "S:code", "S:code-129k"],
+      "rounds": 1,
+      "rotate": false
+    }
+  }
+}
