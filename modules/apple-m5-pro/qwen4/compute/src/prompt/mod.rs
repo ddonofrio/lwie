@@ -142,9 +142,11 @@ pub struct Mixes {
     pub slice: usize,
 }
 
+const STAGED_DOWN: product::Staged = product::Staged { step: 64, decode: crate::dense_product::Decode::Subnormal, ..product::Staged::new(48) };
+
 impl Mixes {
     pub const DEFAULT: Self =
-        Self { down: Tile { sets: 4, simds: 1 }, staged: None, up: Tile { sets: 2, simds: 1 }, hold: true, slice: 256 };
+        Self { down: Tile { sets: 4, simds: 1 }, staged: Some(STAGED_DOWN), up: Tile { sets: 2, simds: 1 }, hold: true, slice: 1024 };
 
     fn tiles(&self) -> [Tile; 2] {
         [self.down, self.up]

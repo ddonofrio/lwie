@@ -88,7 +88,9 @@ kernel void lwie_prompt_norm(device float4 *streams [[buffer(0)]],
         normed[group * (WIDTH / 4) + first + i] = bfloat4(values[i] * scale * norm[stream * (WIDTH / 4) + first + i]);
 }
 
-// The same with a whole stream for each SIMD group, which then waits for no other.
+// The same with a whole stream for each SIMD group, which then waits for no other. It
+// takes the parts of the SIMD groups above one after another and adds in their order, so
+// the bits are the same.
 kernel void lwie_prompt_norm_alone(device float4 *streams [[buffer(0)]],
                                    device const float4 *waiting [[buffer(1)]],
                                    device const float *waiting_weights [[buffer(2)]],
@@ -102,17 +104,24 @@ kernel void lwie_prompt_norm_alone(device float4 *streams [[buffer(0)]],
                                    uint simd [[simdgroup_index_in_threadgroup]],
                                    uint simds [[simdgroups_per_threadgroup]],
                                    uint lane [[thread_index_in_simdgroup]]) {
-    constexpr uint OWN = WIDTH / 4 / LANES;
-    const uint own = group * simds + simd, stream = own % STREAMS, first = lane * OWN;
+    constexpr uint OWN = 2, TURNS = WIDTH / 4 / LANES / OWN;
+    const uint own = group * simds + simd, stream = own % STREAMS;
     if (own >= pass.count) return;
-    float4 values[OWN];
-    const float total = simd_sum(add_waiting<OWN>({streams, waiting, second, waiting_weights, second_weights}, pass, own, first, values));
+    const Added from = {streams, waiting, second, waiting_weights, second_weights};
+    float4 values[TURNS][OWN];
+    float total = 0.0f;
+#pragma unroll
+    for (uint t = 0; t < TURNS; ++t) total += simd_sum(add_waiting<OWN>(from, pass, own, (t * LANES + lane) * OWN, values[t]));
     if (!pass.norms) return;
     const float scale = rsqrt(total / WIDTH + EPSILON);
     if (lane == 0) scales[own] = scale;
 #pragma unroll
-    for (uint i = 0; i < OWN; ++i)
-        normed[own * (WIDTH / 4) + first + i] = bfloat4(values[i] * scale * norm[stream * (WIDTH / 4) + first + i]);
+    for (uint t = 0; t < TURNS; ++t) {
+        const uint first = (t * LANES + lane) * OWN;
+#pragma unroll
+        for (uint i = 0; i < OWN; ++i)
+            normed[own * (WIDTH / 4) + first + i] = bfloat4(values[t][i] * scale * norm[stream * (WIDTH / 4) + first + i]);
+    }
 }
 
 // Ends the first half of a mix: the low-rank row, and the weight of each stream
