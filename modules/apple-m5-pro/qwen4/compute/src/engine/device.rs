@@ -39,14 +39,52 @@ pub struct Settings {
     /// every size of a pass. The number of rows then no longer chooses the
     /// arithmetic, which checks for equal results need. It is slower.
     pub registers: bool,
-    /// The same for the product of the head alone, to tell its share of a difference.
-    pub head_registers: bool,
+    /// The same for these stages alone, to tell their share of a difference.
+    pub register_stages: Vec<Stage>,
     pub experts: Options,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { keep: 20, captures: DRAFT_BLOCKS.to_vec(), registers: false, head_registers: false, experts: Options::default() }
+        Self { keep: 20, captures: DRAFT_BLOCKS.to_vec(), registers: false, register_stages: Vec::new(), experts: Options::default() }
+    }
+}
+
+impl Settings {
+    fn in_registers(&self, stage: Stage) -> bool {
+        self.registers || self.register_stages.contains(&stage)
+    }
+}
+
+/// A stage whose arithmetic can depend on the number of rows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Stage {
+    Experts,
+    /// The products of the recurrent step and of the attention.
+    Products,
+    Mixes,
+    /// The scores and values of the attention, without its products.
+    Attention,
+    Ngram,
+    /// The product of the head.
+    Head,
+}
+
+impl Stage {
+    pub const ALL: [(&'static str, Self); 6] = [
+        ("experts", Self::Experts), ("products", Self::Products), ("mixes", Self::Mixes),
+        ("attention", Self::Attention), ("ngram", Self::Ngram), ("head", Self::Head),
+    ];
+
+    /// The stages of a list such as `experts,mixes`. `all` names every one.
+    pub fn list(names: &str) -> io::Result<Vec<Self>> {
+        if names == "all" {
+            return Ok(Self::ALL.map(|(_, stage)| stage).to_vec());
+        }
+        names.split(',').map(|name| {
+            let found = Self::ALL.into_iter().find(|(known, _)| *known == name);
+            found.map(|(_, stage)| stage).ok_or_else(|| invalid(format!("Unknown stage {name}")))
+        }).collect()
     }
 }
 
@@ -170,8 +208,7 @@ struct Kernels {
     output_mix: MixWeights,
     head: Head,
     head_matrix: View,
-    /// The product of the head, when it is apart from the others.
-    head_product: Option<DenseProducts>,
+    head_product: DenseProducts,
     work: Work,
 }
 
@@ -256,7 +293,7 @@ impl Engine {
         // SAFETY: the caller's promise, and no tensor is named twice.
         unsafe { prepare(weights, &arranged)? };
         let mut experts = settings.experts.clone();
-        if settings.registers {
+        if settings.in_registers(Stage::Experts) {
             // An expert in the order of the file adds up in another order, so the
             // bits of a row would depend on which experts it misses.
             (experts.registers, experts.conversion) = (true, Conversion::First);
@@ -709,12 +746,13 @@ impl Kernels {
             shapes.push((added.shape, true));
         }
         let attention = attention::Kernels::new(device)?;
-        let (products, mixes, attention, ngram) = if settings.registers {
-            let attention = attention.always(attention::Form::Registers { heads: 1 });
-            (DenseProducts::alike(device, &shapes)?, StreamMixes::alike(device)?, attention, NgramKernels::alike(device)?)
-        } else {
-            (DenseProducts::new(device, &shapes)?, StreamMixes::new(device)?, attention, NgramKernels::new(device)?)
-        };
+        let alike = |stage| settings.in_registers(stage);
+        let products = |alike, shapes: &[_]| if alike { DenseProducts::alike(device, shapes) } else { DenseProducts::new(device, shapes) };
+        // The head can share a shape with another product, so it has its own kernels.
+        let (head_product, products) = (products(alike(Stage::Head), &shapes[..1])?, products(alike(Stage::Products), &shapes[1..])?);
+        let mixes = if alike(Stage::Mixes) { StreamMixes::alike(device)? } else { StreamMixes::new(device)? };
+        let attention = if alike(Stage::Attention) { attention.always(attention::Form::Registers { heads: 1 }) } else { attention };
+        let ngram = if alike(Stage::Ngram) { NgramKernels::alike(device)? } else { NgramKernels::new(device)? };
         let rows = |bytes: usize| io::Result::Ok(device.buffer(MOST_ROWS * bytes)?.whole());
         Ok(Self {
             vocabulary: head.outputs,
@@ -731,7 +769,7 @@ impl Kernels {
             output_mix: MixWeights::new(weights, &trunk.output_mix)?,
             head: Head::new(device, head, MOST_ROWS)?,
             head_matrix: weights.view(trunk.output)?.clone(),
-            head_product: settings.head_registers.then(|| DenseProducts::alike(device, &shapes[..1])).transpose()?,
+            head_product,
             work: Work {
                 tokens: rows(size_of::<u32>())?,
                 streams: rows(ROW_BYTES)?,
@@ -809,7 +847,7 @@ impl Kernels {
             encoder.beside(Part::Attention)?;
         }
         self.mix(encoder, &self.output_mix, hidden, count)?;
-        self.head.encode(encoder.command(), self.head_product.as_ref().unwrap_or(&self.products), &self.head_matrix, hidden, None, settings.keep, &work.best, count);
+        self.head.encode(encoder.command(), &self.head_product, &self.head_matrix, hidden, None, settings.keep, &work.best, count);
         if encoder.apart {
             encoder.parts.push(Part::Head);
         }
