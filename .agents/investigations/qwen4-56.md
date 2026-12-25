@@ -28,7 +28,7 @@
 - **Each row alone.** The last threadgroup of down used to add every row into its streams. Now a threadgroup counts the experts of a row that have ended, and the one that brings the last adds the row. Rows end at different times, so the sums overlap with products that still run.
 - **Four rows in one reduction.** The router product adds the 32 lanes of each output for four rows at once.
 - **Slices.** The router product gets threadgroups of its own for each four rows, from five rows on.
-- **More groups.** The router product had 16 threadgroups, one for each core, so a slow one holds the whole block. With 64 in all each takes fewer experts. The first half of a mix gained from the same change ([QWEN4-32](qwen4-32.md)).
+- **More groups.** The router product had 16 threadgroups, one for each core, and a slow one may hold the whole block. That reason is a guess, and no run has shown it. With 64 in all each takes fewer experts. The first half of a mix gained from the same change ([QWEN4-32](qwen4-32.md)).
 - **Plain row.** `Operands::output` lets a block write the output of a row as it is, and the dispatch that norms the streams for the next mix adds it, as Splash does. A chain can hold both forms. The thread of the mixes measured that cut on the dense part of the chain, with the shared expert in place of the step: Splash's cut wins at one row and from five on, and at 2 to 4 rows the products of the mix add ([QWEN4-32](qwen4-32.md)). The sum of the step costs more than that of the shared expert, so the runs time each norm with the whole next mix after the step.
 
 The choice of the experts is left out. QWEN4-36 already shares it among the SIMD groups of a threadgroup.
