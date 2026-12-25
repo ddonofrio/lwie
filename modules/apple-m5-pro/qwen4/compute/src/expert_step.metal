@@ -21,6 +21,7 @@
 //   EACH_ROW  1 adds a row into the streams once its last expert has ended, so that
 //           threadgroups share the rows. 0 adds all rows after the last expert. The
 //           host takes that for one and two rows, which gain nothing from the other
+//   ROUTE_GROUPS  threadgroups that share the experts of a router: 16, 32 or 64
 //   SLICED  1 gives the router product threadgroups of its own for each four rows,
 //           from five on
 //   PACKED  1 adds the lanes of four rows in one reduction, from three rows on
@@ -52,6 +53,9 @@
 #ifndef EACH_ROW
 #define EACH_ROW 1
 #endif
+#ifndef ROUTE_GROUPS
+#define ROUTE_GROUPS 16
+#endif
 #ifndef SLICED
 #define SLICED 1
 #endif
@@ -82,8 +86,8 @@ typedef device const packed_uint4 *StagedVectors;
 
 constant constexpr uint EXPERT_COUNT = 256, USED = 8, PLACES = USED + 1, MOST_ROWS = 16, TILE_ROWS = 8;
 constant constexpr uint MOST_USED = MOST_ROWS * USED, SCORES = EXPERT_COUNT + 1, STREAMS = 4;
-// Threadgroups of the router product, with 16 outputs each.
-constant constexpr uint ROUTE_GROUPS = 16, ROUTE_OUTPUTS = EXPERT_COUNT / ROUTE_GROUPS, ROUTE_SIMDS = 4;
+// Threadgroups of the router product. Each also rounds one row, so there are at least 16.
+constant constexpr uint ROUTE_OUTPUTS = EXPERT_COUNT / ROUTE_GROUPS, ROUTE_SIMDS = 4;
 // In place of its slot, a missing expert has this bit and its number among the missing.
 constant constexpr uint WAITING = 0x80000000u;
 // Experts that the staging memory holds.
@@ -204,7 +208,7 @@ inline void add_lanes(thread float (&values)[SCORED]) {
 #endif
 }
 
-// Multiplies 16 outputs of a router, and in `extra` one more if there are 17.
+// Multiplies the outputs of a threadgroup, and in `extra` one more if `outputs` says so.
 inline void multiply(device const float4 *router, device const float4 *extra, uint outputs, thread const float4 (&x)[SCORED][4],
                      device coherent(device) float *scores, uint stride, uint rows, uint group, uint simd, uint lane,
                      threadgroup Partial &partial) {
@@ -232,8 +236,8 @@ inline void multiply(device const float4 *router, device const float4 *extra, ui
     }
 }
 
-// The scores of 16 experts for every row, and in the first threadgroup those of
-// the shared expert's gate. Each thread multiplies 16 inputs. The threadgroups
+// The scores of ROUTE_OUTPUTS experts for every row, and in the first threadgroup
+// those of the shared expert's gate. Each thread multiplies 16 inputs. The threadgroups
 // also round the rows for the expert passes, one each. `next_router` is null
 // without a block to guess for.
 inline void score(device const float4 *router, device const float4 *shared_router, device const float4 *next_router,
