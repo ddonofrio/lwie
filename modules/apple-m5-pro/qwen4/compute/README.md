@@ -15,6 +15,7 @@ See [development](DEVELOPMENT.md) for the checks. This private Rust package hold
 - [The comparison](src/check.rs) gives the error of a kernel against the scalar result, for the [stage check](DEVELOPMENT.md#check-a-kernel-on-the-real-model).
 - [The expert store](src/expert_store/mod.rs) keeps the account of the resident experts and reads the missing ones. Its device part needs Apple silicon. [Its guide](../expert-store.md) explains both.
 - [The n-gram rows](src/ngram/store.rs) come from the second file through a cache, and [their history](src/ngram/history.rs) places the rows that the convolution reads. The [n-gram note](../ngram.md) explains both.
+- [The draft's folder and weights](src/draft/mod.rs) read a DFlash2 draft and round its matrices to 4 bits. The [draft note](../draft.md) explains it.
 - [The expert step](src/expert_step/device.rs) routes the rows of a block on the device and runs their experts, with [a wait](../expert-store.md#the-expert-step) for those that are not in memory.
 - [The head bounds](src/head.rs) are an offline study of [the output head](../head.md): which rows can be among the 20 best tokens.
 - [The sampler](src/output/sampler.rs) draws a token from the best scores of a row, and [the scalar selection](src/output.rs) finds them in the scores of the whole vocabulary.
@@ -23,6 +24,7 @@ See [development](DEVELOPMENT.md) for the checks. This private Rust package hold
 
 - [The device layer](src/metal/mod.rs) owns the device, its buffers, the compiled kernels and the commands. [The bridge](src/metal/bridge.m) holds its Metal calls.
 - [The model](src/model.rs) loads the dense weights and keeps them with their plan.
+- [The draft](src/draft/run.rs) guesses the next seven tokens and gives the odds of 16 candidates for each.
 - [The engine](src/engine/device.rs) runs one token through every block and gives the best ones to follow. [The note](../plain-step.md) explains its chain.
 - [The embedding](src/embedding.rs) is the first kernel: it copies the row of each token into the four streams.
 - [The n-gram stage](src/ngram/kernels.rs) adds the gated n-gram rows and their convolution into the streams before block 1.
@@ -39,7 +41,7 @@ The plan is a pure function of the ceiling, the reserve for an image model, the 
 | Part | Bytes | Source |
 | --- | ---: | --- |
 | Dense weights, in the formats of the file | 2,463,085,056 | The shapes that the binder checks, plus less than 1 MB of alignment |
-| Draft | 406,208,512 | What Splash plans for its own |
+| Draft | 406,208,512 | What Splash plans for its own. A load of the module takes the size of the folder it finds instead, 428,914,432 bytes for five layers, or none |
 | Recurrent state, histories, captured rows and the rows between dispatches | 125,091,616 | [The engine](src/engine/mod.rs), compared with its buffers by a test |
 | N-gram row cache | 33,554,432 | The smallest size that found as many rows as Splash's 208,683,008 bytes on replies, in [QWEN4-37](../../../../.agents/investigations/qwen4-37.md) |
 | Scores and selection keys of the output head, for 16 rows | 16,389,120 | The buffers of the head in [issue #86](https://github.com/ddonofrio/lwie/issues/86) |

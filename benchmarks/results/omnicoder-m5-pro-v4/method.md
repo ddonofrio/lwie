@@ -38,4 +38,4 @@ The ledgers of the earlier studies predict 4.2 hours of requests per round. Two 
 
 ## Reading the values
 
-Each point is the midpoint of two rounds, and its whiskers join both observations. Two rounds describe a value and its repetition. They supply no confidence interval. The report gives the distance between the rounds of every metric. Read a difference between the engines that is smaller than that distance as unresolved.
+Each point is the midpoint of two rounds, and its whiskers join both observations. Two rounds describe a value and its repetition. They supply no confidence interval. The report gives the distance between the rounds of every metric. The rule of this Mac asks for four processes of each arm in a comparison. This study keeps two per point, the number that the maintainer chose, and covers 11 prompt sizes and three widths instead. Read a difference between the engines that is smaller than that distance as unresolved.
