@@ -56,7 +56,7 @@ The rows of the prompt pass were not scored with the first kernels. [fidelity.ts
 - **The forms of issue #177 are not shown to cause it.** Without them the prompt rows are 0.24 points under the replies at 32,000 tokens, and with them 0.42. The intervals overlap.
 - **The mark was made for replies.** Both of Splash's routes give their rows by passes of 8. How far Splash's own prompt rows are from its replies is unknown: its tool gives one such row for each prompt it reads.
 
-What remains is a difference between the kernels of a prompt and those of a reply over the same context, too small for these texts to tell from chance. To halve the intervals takes four times the texts, about 50 minutes on the Mac mini.
+What remains is a difference between the kernels of a prompt and those of a reply over the same context, too small for these texts to tell from chance. No fault was found, and a small one is not excluded. To halve the intervals takes four times the texts, about 50 minutes on the Mac mini.
 
 ## Times and memory
 
