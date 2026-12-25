@@ -11,7 +11,7 @@ const ROWS: [usize; 5] = [1, 2, 4, 8, 16];
 /// Arms of the screen over each kind of rows that new rounds time again.
 const KEPT: usize = 3;
 
-fn choices(shape: Shape, rows: usize) -> Vec<Choice> {
+pub fn choices(shape: Shape, rows: usize) -> Vec<Choice> {
     let mut all = vec![Choice::new(shape, rows), Choice::over_bf16(shape, rows)];
     if rows <= 4 {
         let modules = [1, 2, 4].map(|rows| Choice::new(shape, rows)).into_iter().filter(|choice| !choice.matrix);
