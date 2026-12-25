@@ -79,12 +79,12 @@ fn mixes() -> Vec<(&'static str, Forms, Mixes)> {
     let (usual, none) = (Mixes::DEFAULT, Forms::NONE);
     let up = |sets, simds| Mixes { up: Tile { sets, simds }, ..usual };
     let staged = |own: Staged| Mixes { staged: Some(own), ..usual };
-    let first = Staged { step: 64, decode: Decode::Subnormal, ..Staged::new(48) };
+    let first = Mixes::STAGED;
     vec![
         ("mixes-usual", none, usual),
         ("mixes-alone", Forms::MIX_ALONE, usual),
         ("mixes-normed", Forms::MIX_NORMED, usual),
-        ("mixes-registers", none, Mixes { staged: None, ..usual }),
+        ("mixes-staged", none, staged(first)),
         ("mixes-down-1", none, staged(Staged { simds: 1, ..first })),
         ("mixes-down-64", none, staged(Staged { height: 64, simds: 1, ..first })),
         ("mixes-down-32", none, staged(Staged { batch: 32, step: 32, ..first })),

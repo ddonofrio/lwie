@@ -91,6 +91,7 @@ The routed experts have a set of forms with names of their own (`ExpertForm`), w
 ```sh
 cargo run --release --example prompt_experts -- MODEL ROUTES --forms copied,pair,both-4
 ```
+
 ### The mixes
 
 The usual mix adds the output of the block before to the streams, norms them, multiplies, and gates the sum of the streams, each in a dispatch of its own. The forms of [`mixes.metal`](compute/src/prompt/mixes.metal) join those steps, and [QWEN4-78](../../../.agents/investigations/qwen4-78.md) has their evidence:
@@ -103,4 +104,4 @@ The usual mix adds the output of the block before to the streams, norms them, mu
 | `mixnormed` | The second mix gates the normed rows in BF16, as the first does, and not the streams in f32. Needs `mixes` | Rounds once more |
 | `mixalone` | A SIMD group norms a whole stream of a row, without a barrier | The same, because it adds in the same order |
 
-`Options::mixes` holds the sizes of the two products and of a slice. The product down takes [`staged.metal`](compute/src/prompt/staged.metal), whose weights wait in threadgroup memory, with the small step of the mix after it. `Mixes::staged` without a value takes the registers of `mixes.metal` for it. The arms whose names begin with `mixes-` have `mixes` and `mixonce`, and change one more form or size each.
+`mixes` and `mixonce` are the default. `Options::mixes` holds the sizes of the two products and of a slice. With `Mixes::staged` the product down takes [`staged.metal`](compute/src/prompt/staged.metal), whose weights wait in threadgroup memory, with the small step of the mix after it. That is off, because whole prompts do not gain with it. The arms whose names begin with `mixes-` change one more form or size each.
