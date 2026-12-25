@@ -97,11 +97,9 @@ fn forms_of_the_chained_pass_agree() {
             tiles.extend([slot as u32, routes.len() as u32, count as u32, 0]);
             routes.extend((0..count as u32).map(|row| (row + slot as u32) % rows as u32));
         }
-        let known = device.name() == HARDWARE;
-        let all: Vec<(&str, i64)> = CHOSEN.iter().chain(macros).copied().chain([("COHERENT_BF16", known.into())]).collect();
-        // As the expert step compiles them: other chips round alike in safe math only.
-        let library = if known { device.library(SOURCE, &all) } else { device.safe_library(&format!("#pragma METAL fp contract(off)\n{SOURCE}"), &all) };
-        let pipeline = library.unwrap().pipeline("lwie_expert_pass", 64).unwrap();
+        let known = i64::from(device.name() == HARDWARE);
+        let all: Vec<(&str, i64)> = CHOSEN.iter().chain(macros).copied().chain([("COHERENT_BF16", known)]).collect();
+        let pipeline = device.library_alike(SOURCE, &all).unwrap().pipeline("lwie_expert_pass", 64).unwrap();
         let tiled = macros.contains(&("SHARED_TILES", 1));
         let hidden = device.buffer((routes.len() + 15) * 512 * 2).unwrap();
         let narrow = macros.contains(&("OUTPUT_BF16", 1));
