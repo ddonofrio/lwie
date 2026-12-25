@@ -362,13 +362,13 @@ mod device {
             kernel.encode_up(command, mix, Self::read(kernel, streams, scratch), scratch, mixed, rows);
         }
 
+        fn class(&self, rows: usize) -> usize {
+            if self.alike { MOST_ROWS } else { row_class(rows) }
+        }
+
         /// The streams that a kernel reads.
         fn read<'a>(kernel: &Kernel, streams: &'a View, scratch: &'a Scratch) -> &'a View {
             if kernel.norm == Norm::Before { &scratch.normed } else { streams }
-        }
-
-        fn class(&self, rows: usize) -> usize {
-            if self.alike { MOST_ROWS } else { row_class(rows) }
         }
 
         /// The kernel for matrices of a shape in passes of `rows` rows.

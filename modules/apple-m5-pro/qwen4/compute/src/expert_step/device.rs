@@ -342,6 +342,7 @@ pub struct ExpertStep {
     mechanism: Mechanism,
     reason: Option<String>,
     chaining: Chaining,
+    registers: bool,
     sharing: Sharing,
     one_buffer: Option<View>,
 }
@@ -476,6 +477,7 @@ impl ExpertStep {
         Ok(Self {
             kernels, mechanism, reason,
             chaining: options.chaining,
+            registers: options.registers,
             sharing: options.sharing,
             one_buffer: options.one_buffer.clone(),
             scratches: (0..options.scratches.max(1)).map(|_| Scratch::new(device)).collect::<io::Result<_>>()?,
@@ -538,7 +540,9 @@ impl ExpertStep {
         let class = CLASSES.iter().position(|&class| class == row_class(at.rows)).expect("every class has a kernel");
         let table = store.table().part(at.block * EXPERTS * 4, EXPERTS * 4).expect("the table has every block");
         let constants = at.constants(Tiles::All);
-        let groups = self.sharing.slices(at.rows) * self.sharing.route_groups(CLASSES[class]);
+        // With `registers` every kernel is compiled for a pass of the largest size.
+        let compiled = if self.registers { MOST_ROWS } else { CLASSES[class] };
+        let groups = self.sharing.slices(at.rows) * self.sharing.route_groups(compiled);
         let (rounded, scores, step) = (scratch.rounded.whole(), scratch.scores.whole(), scratch.step.whole());
         let (record, guessed) = (self.record(at.block), self.guessed(at.block));
         let mut views = vec![
