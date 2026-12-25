@@ -101,16 +101,21 @@ The smallest lower end of a margin is +0.14 points on first choices and +0.52 on
 
 **Not run yet. This rule is committed before the run.** It judges `state_joined` (issue #172), the recurrent state in two kernels, and `rounded_blocks` (issue #91), which chooses the blocks of a long prompt by near scores alone, as Splash does.
 
-- **Texts.** The twelve of the longer run, at 32,000 tokens. Splash reads them again, and its agreement with itself is taken from that run if its dumps are the same to the bit.
-- **Arms.** The default forms, each new form alone, and both together, on one engine. Each arm gives replies and prompt rows.
-- **The effect of a form** is its mean over both routes, with the other form off and on. So all four arms and both routes speak for each form. If their rounding is independent, the interval gets narrower than that of one pair, which left `state_rounded` open.
+- **Texts.** The twelve of the longer run at 32,000 tokens, and the four of the first run at 8,000. Splash reads them again. Its agreement with itself is taken from those runs if its dumps are the same to the bit.
+- **Arms.** The default forms, each new form alone, and both together, on one engine. Each arm gives replies and prompt rows. If the times of `rounded_blocks` do not pay, only the default forms and `state_joined` run.
+- **The effect of a form** is its mean over replies and prompt rows, with the other form off and on. If the rounding of the arms is independent, the interval gets narrower than that of one pair, which left `state_rounded` open.
+- **Intervals** as in the longer run: 10,000 draws with seed 1, of the texts and then of runs of 64 positions. Only whole batches count.
 
-1. **The gate** is the one above, for every arm and route.
+1. **The gate** is the one above, for every arm, route and length.
 2. **Each form** gets its effect by both counts, with intervals of 97.5% for the two tests. Harm is one of them wholly under zero. No harm is both lower ends over -0.5 points. Anything else is open and gets a ticket.
-3. **Harm keeps a form off past 2,051 tokens**, and so does a miss of the gate with it, alone or with the other, where the default forms pass. Open does not.
-4. The effects by route, both forms against neither, and what they do only together stand beside this and decide nothing.
+3. **A loss in one route can hide in that mean.** So the effect in each route is harm too if an interval of 98.75% is wholly under zero, and "no harm" also needs all four of these effects over -0.5 points.
+4. **The pair would ship, so it is judged too:** both forms against neither, by the four tests of the longer run. Harm there keeps the pair off past 2,051 tokens even if each form alone shows none, and only the better one goes on.
+5. **Harm keeps a form off past 2,051 tokens**, and so does a miss of the gate with it, alone or with the other, where the default forms pass. Open does not.
+6. **The twelve texts at 32,000 tokens decide 2 to 4.** The four at 8,000 are too few for that: there the gate decides, and the effects stand beside it.
 
-`run.sh forms more-1` runs a batch, with the results of the longer run in `FIRST` and a new folder in `OUT`. `run.sh forms-report` applies the rule ([forms.py](forms.py)).
+The first choices that differ between an arm and the default forms are counted as well.
+
+`run.sh forms more-1` runs a batch and `run.sh forms 8k` the shorter texts, with the results of the earlier runs in `FIRST` and a new folder in `OUT`. `run.sh forms-report` applies the rule ([forms.py](forms.py)).
 
 ## Times and memory
 
