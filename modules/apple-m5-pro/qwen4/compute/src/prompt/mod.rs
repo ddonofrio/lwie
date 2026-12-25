@@ -50,8 +50,10 @@ pub struct Options {
     pub products: product::Selection,
     /// How the products of the routed experts run.
     pub experts: ExpertForm,
-    /// Rooms of 32 experts on their way from the SSD.
+    /// Rooms of experts on their way from the SSD.
     pub rooms: usize,
+    /// Experts of a room, up to 32. The experts of a room run once the last of them is there.
+    pub room: usize,
     /// Groups of fewer rows wait for their routes and read only the experts that
     /// they use. Larger ones read every absent expert ahead.
     pub ahead_from: usize,
@@ -74,15 +76,41 @@ pub struct Options {
     pub checks: bool,
     /// How `Forms::MIXES` divides both products of a mix. It has to gather the outputs.
     pub mixes: product::Staged,
+    /// What a prompt of few tokens takes instead.
+    pub few: Few,
+}
+
+/// The part of `Options` that depends on the tokens of a prompt.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Few {
+    /// The most tokens of such a prompt.
+    pub tokens: usize,
+    /// Its `Options::room`. Its experts run after fewer arrivals, and less memory
+    /// leaves the store.
+    pub room: usize,
+    /// The `parts` of its `Options::mixes`, which keep more GPU cores busy.
+    pub parts: usize,
+}
+
+impl Few {
+    pub const BEST: Self = Self { tokens: 256, room: 8, parts: 2 };
+    /// Prompts of every length take the same form.
+    pub const NONE: Self = Self { tokens: 0, room: ROOM, parts: 1 };
 }
 
 impl Default for Options {
     fn default() -> Self {
-        Self { width: 2048, group: 4, products: product::Selection::ByMatrix, experts: ExpertForm::COPIED, rooms: 3, ahead_from: 512, borrow: true, window: 2048, prime: 0, hand_over: true, apart: false, forms: Forms::BEST, checks: false, mixes: product::Staged::BEST }
+        Self { width: 2048, group: 4, products: product::Selection::ByMatrix, experts: ExpertForm::COPIED, rooms: 3, room: ROOM, ahead_from: 512, borrow: true, window: 2048, prime: 0, hand_over: true, apart: false, forms: Forms::BEST, checks: false, mixes: product::Staged::BEST, few: Few::BEST }
     }
 }
 
 impl Options {
+    /// What a prompt of so many tokens takes.
+    pub fn at(self, tokens: usize) -> Self {
+        let Few { tokens: most, room, parts } = self.few;
+        if tokens > most { self } else { Self { room, mixes: product::Staged { parts, ..self.mixes }, ..self } }
+    }
+
     /// The form of the routed experts: `experts`, or in place of the first one the newer
     /// one of `Forms::EXPERTS`.
     pub fn expert_form(&self) -> ExpertForm {
@@ -103,10 +131,14 @@ impl Options {
         if self.group == 0 || self.rooms < 2 || self.window == 0 {
             return Some("A prompt needs a group, two rooms and a window");
         }
+        if [self.room, self.few.room].iter().any(|&room| room == 0 || room > ROOM) {
+            return Some("A room has 1 to 32 experts");
+        }
         if !self.mixes.gather {
             return Some("The products of a mix gather their outputs");
         }
-        self.products.problem().or_else(|| product::Form::Staged(self.mixes).problem()).or_else(|| self.experts.problem())
+        let mixes = [self.mixes, self.at(0).mixes].map(product::Form::Staged);
+        self.products.problem().or_else(|| mixes.iter().find_map(product::Form::problem)).or_else(|| self.experts.problem())
     }
 }
 

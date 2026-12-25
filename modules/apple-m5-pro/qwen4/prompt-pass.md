@@ -42,6 +42,8 @@ The router reads its rows in FP32, and the matrix units take no such numbers. So
 
 A room or a set is filled again once the commands that read it have ended. A group with fewer than `Options::ahead_from` rows waits for its routes and reads only the experts that it uses. A larger one uses nearly all of them, so the reads run ahead of the routes.
 
+A prompt of up to `Few::tokens` tokens takes rooms of 8 experts and not 32, so its experts run after fewer arrivals and less memory leaves the store. Two SIMD groups also share the inputs of the first product of a mix, because its few tiles leave GPU cores idle ([QWEN4-82](../../../.agents/investigations/qwen4-82.md)).
+
 A fetch takes its [n-gram rows](ngram.md) in the order of the file, and rows in the same 4,096 bytes cost one read. The cache of the plan holds 57,056 groups of rows and a token uses two, so after a longer prompt it has the rows of its last 28,528 new tokens. Filling it from the last tokens only would leave the same rows and save no read. The Mac mini reads a chunk of 2,048 tokens with every row absent in 36 to 40 ms, on a thread beside the pass ([the measurement](../../../.agents/investigations/qwen4-37.md)).
 
 ## Memory
@@ -121,4 +123,4 @@ A mix adds the output of the block before to the streams, norms them, multiplies
 | `mixes` | Three dispatches and not five. Both products take [`staged.metal`](compute/src/prompt/staged.metal), and the small step after each runs in its kernel: the first gives the low rows and the weights of the streams, and the second the mean of the gated streams | Within the limit of the pass |
 | `mixonce` | A block stores its streams once, at the second mix, and the norms add the outputs that wait. Needs `mixes` | Those of `mixes` |
 
-`Options::mixes` holds the size of the two products.
+`Options::mixes` holds the size of the two products, and `Options::few` what changes for a prompt of few tokens.
