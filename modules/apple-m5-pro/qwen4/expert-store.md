@@ -61,7 +61,7 @@ Counted on eight recorded replies, each with a file of the other seven and with 
 
 ## An SSD that does not rest
 
-A read takes 0.06 ms longer when no other came in the 0.3 ms before it, and a pass often waits for one missing expert. So [a thread](compute/src/expert_store/awake.rs) reads one page of the model every 100 µs while a pass runs and for 20 ms after it. The bytes go nowhere, and an engine without a request reads nothing. [Two replies with equal texts](../../../benchmarks/results/qwen4-miss-cost/README.md#small-reads-that-keep-the-ssd-awake) took 1.4% and 1.5% less time with such reads. `engine::Settings::awake` sets the time between them, or none.
+A read takes 0.06 ms longer when no other came in the 0.3 ms before it, and a pass often waits for one missing expert. So [a thread](compute/src/expert_store/awake.rs) reads one page of the model every 100 µs while a pass runs and for 20 ms after it. The bytes go nowhere, and an engine without a request reads nothing. [Two replies with equal texts](../../../benchmarks/results/qwen4-miss-cost/README.md#small-reads-that-keep-the-ssd-awake) took 0.7% and 1.7% less time with such reads in a new process, and 0.7% and 0.4% in one whose store hardly misses. `engine::Settings::awake` sets the time between them, or none.
 
 ## Replacement
 

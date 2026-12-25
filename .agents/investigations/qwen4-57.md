@@ -1,6 +1,6 @@
 # QWEN4-57 · What makes a missing Qwen4 expert cost 0.36 to 0.47 ms in a pass, and how much of it can go?
 
-**Status.** Open, the timing of the final form is left · **Stage.** Device · **Scope.** Routed experts of Qwen4-35B-A3B UD-IQ4_XS on Apple M5 Pro with 24 GiB, the expert step with the store · **Opened.** 2026-12-24
+**Status.** Confirmed for the file of uses and the small reads, refuted for the reader threads · **Stage.** Device · **Scope.** Routed experts of Qwen4-35B-A3B UD-IQ4_XS on Apple M5 Pro with 24 GiB, the expert step with the store · **Opened.** 2026-12-24
 
 ## Reason
 
@@ -87,7 +87,7 @@ Run on 25 December 2026 at `a3247e1a`, on the Mac mini, without a change of the 
 
 - **The file of uses is on for normal use.** The engine takes a path, and the service gives one by default. A comparison with Splash has its main figure without the file.
 - **Threads that watch and the higher class of service are out**, with their code. `a3247e1a` keeps it.
-- **Small reads keep the SSD awake while passes run.** The pause is what costs, so one page is read every 100 µs. The prediction, fixed before the run, was at least 0.03 ms from a read of 544 KiB after 3 ms. It took 0.063 ms away (0.280 to 0.217). A pass of 4 rows that reads became 0.28 ± 0.05 ms shorter, a pass that reads nothing did not change, and two replies with equal text took 1.4% and 1.5% less time. Every 200 µs gains less. The process used 8% to 9% less energy, without the SSD's own, which nobody measured. `engine::Settings::awake` is on by default.
+- **Small reads keep the SSD awake while passes run.** The pause is what costs, so one page is read every 100 µs. The prediction, fixed before the run, was at least 0.03 ms from a read of 544 KiB after 3 ms. It took 0.063 ms away (0.280 to 0.217). A pass of 4 rows that reads became 0.28 ± 0.05 ms shorter, a pass that reads nothing did not change, and two replies with equal text took 1.4% and 1.5% less time. Every 200 µs gains less. The engine's own form, held for each pass and 20 ms after it, took 0.7% and 1.7% off the first reply of a process and 0.7% and 0.4% off later replies, which hardly miss, so it stays on by default (`engine::Settings::awake`). Its cost in energy is open: the counter of the process gave 8% to 9% less in one session, and 1% to 11% more in the next.
 
 **Before the plan.** The thread of issue #84 read the store's own counters in its passes with 8,866 slots and pieces of 512 KiB, on commits `fff53e1` and `14b8d30`. A read took 0.498 and 0.506 ms in the two visits at 1 row, with 1.28 reads and 1.22 waits in a pass, and 0.533 and 0.525 ms at 4 rows, with 5.12 and 4.50. On an idle Mac the same setting reads one expert in 0.425 ms and two in 0.702. So a read inside a pass takes about 0.07 ms longer than back to back. The pause before it and the work of the device beside it can both be the cause, and the plan tells them apart: `reads --pause` has the pause without the device.
 
@@ -97,7 +97,8 @@ Run on 25 December 2026 at `a3247e1a`, on the Mac mini, without a change of the 
 - 2026-12-25 · Every step but the fourth ran. The file of uses pays, the reader threads do not.
 - 2026-12-25 · The count of the file's two rules. Earlier replies count half past a weight of 16 instead of 64.
 - 2026-12-25 · Second turn, at `ece8b436`. The small reads pay and are on.
+- 2026-12-25 · Third turn, at `4611dff5`. The engine's own form of the small reads gains 0.4% to 1.7% and loses nowhere.
 
 ## Next step
 
-One run of the engine's own form, which holds the small reads for each pass and 20 ms after it: `speculate --arms 1x4r` with `--awake 0` and without the option.
+None for the time of a miss. The small reads during a long prompt are measured with [issue #91](https://github.com/ddonofrio/lwie/issues/91), if its passes hold them.

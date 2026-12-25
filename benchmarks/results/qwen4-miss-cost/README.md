@@ -1,6 +1,6 @@
 # What missing experts cost a Qwen4 reply in LWIE, and what a file of uses saves
 
-Measured on 25 December 2026 for [issue #131](https://github.com/ddonofrio/lwie/issues/131), on the Mac mini with M5 Pro and 24 GiB, at commit `a3247e1a`, and for the small reads at `ece8b436`. [QWEN4-57](../../../.agents/investigations/qwen4-57.md) holds the plan and the decision. LWIE only, no run of Splash beside it.
+Measured on 25 December 2026 for [issue #131](https://github.com/ddonofrio/lwie/issues/131), on the Mac mini with M5 Pro and 24 GiB, at commit `a3247e1a`, and for the small reads at `ece8b436` and `4611dff5`. [QWEN4-57](../../../.agents/investigations/qwen4-57.md) holds the plan and the decision. LWIE only, no run of Splash beside it.
 
 ## The first 256 tokens of a new process
 
@@ -68,10 +68,23 @@ Whole replies of 256 tokens in fresh processes, a `repeatable` request, so every
 
 - Both visits with the small reads beat both without. The closest pair, on `code`, is 0.003 s apart.
 - The prompt also takes 0.02 s less.
-- **The energy is what the system counts for the process**, 8% to 9% less. The energy of the SSD is not in it and is not measured.
-- In these runs one hold lasted for the whole reply. The engine now holds the reads during each pass and for 20 ms after it. That form has not been timed.
+- In these runs one hold lasted for the whole reply.
 
-[awake.tsv](awake.tsv) has every visit.
+**The engine's own form**, at `4611dff5`, holds the reads during each pass and for 20 ms after it. The store had 9,335 slots. One process gave four replies of 256 tokens, and the order of the processes was without, with, with, without. All four processes of a prompt gave the same texts and read the same experts.
+
+| Prompt | Replies | Experts read in a reply | Without, s | With, s | Change | Pairs that were faster |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| `code` | the first of a process | 235 | 1.924 | 1.910 | -0.7% | 2 of 2 |
+| | the next three | 26 to 56 | 1.971 | 1.957 | -0.7% | 6 of 6 |
+| `prose-new` | the first of a process | 314 | 2.066 | 2.031 | -1.7% | 2 of 2 |
+| | the next three | 17 to 44 | 2.011 | 2.003 | -0.4% | 4 of 6 |
+
+- **A store that hardly misses does not lose.** Its gain is within the noise on `prose-new`, where the two pairs of processes disagree.
+- The time of the reads is shorter in all 16 pairs, by 17 to 22 ms in a first reply and by 4 ms in a later one.
+- **The energy is open.** The system counted 8% to 9% less for the process in the runs before, and here 1% more on `code` and 11% more on `prose-new`. The system's processor time is up to 0.3 s higher in 10 s of replies and loading. Whether the counter holds the SSD's energy is not known.
+- The prompt's time changes by less than 0.01 s. These prompts have 43 and 49 tokens, so long ones are not covered.
+
+[awake.tsv](awake.tsv) and [awake-passes.tsv](awake-passes.tsv) have every visit.
 
 ## Reader threads that stay awake
 
