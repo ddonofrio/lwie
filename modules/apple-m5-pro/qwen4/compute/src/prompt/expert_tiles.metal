@@ -12,6 +12,8 @@
 //   SCALES_ONCE  1: a lane decodes the scales of one output of down, for the four
 //                lanes that use them. 0: each lane decodes those of its four outputs
 //   IN_SCALES_ONCE  the same for gate and up
+//   HOLDS   inputs whose weights wait in operands of the matrix units while all sets of
+//           rows take them, 32 or 64. 0: each set writes the weights into the operand again
 
 #ifndef BOTH
 #define BOTH 0
@@ -28,6 +30,9 @@
 
 #ifndef IN_SCALES_ONCE
 #define IN_SCALES_ONCE 0
+#endif
+#ifndef HOLDS
+#define HOLDS 0
 #endif
 
 // How the matrices of a tile lie: those of a room as in the file.
@@ -97,6 +102,122 @@ struct SetRows {
     }
 };
 
+#if HOLDS
+typedef float HeldSums[SETS][HELD];
+
+// As `tile_weights` for HOLDS inputs, 16 to a step.
+template <uint F, bool STAGES_SCALES>
+inline void held_weights(device const uchar *matrix, uint rows, uint inputs, uint first, uint unit, uint2 at, Pairs pairs,
+                         threadgroup const GroupScales *staged, thread half4 (&weights)[HOLDS / 16][4]) {
+#if HOLDS == 64
+    tile_weights<F, STAGES_SCALES>(matrix, rows, inputs, first, unit, at, pairs, staged, weights);
+#else
+#pragma unroll
+    for (uint j = 0; j < 4; ++j) {
+        const auto column = place<F>(matrix, rows, inputs, first + at.y + 8 * j, unit / 2);
+        const float2 scale = STAGES_SCALES ? staged[0][unit % 8][at.y + 8 * j] : group_scale<F>(header_of<F>(column), unit);
+        half4 codes[2];
+        if ((F & 3) == IQ4_XS) {
+            iq4_pairs(load<F, uint>(column.codes + unit % 2 * 16 + at.x), pairs, codes[0], codes[1]);
+        } else {
+#pragma unroll
+            for (uint s = 0; s < 2; ++s) {
+                if (TILED<F>) {
+                    const ushort4 four = (ushort4(load<F, ushort>(column.codes + unit % 2 * 512 + s * 8 + at.x / 2)) >> ushort4(0, 4, 8, 12)) & ushort(15);
+                    codes[s] = NARROW ? as_type<half4>(four) : half4(four);
+                } else {
+                    codes[s] = half4(as_type<uchar4>(load<F, uint>(column.codes + s * 16 + at.x) >> (4 * (unit % 2)) & 0x0F0F0F0Fu));
+                }
+            }
+        }
+#pragma unroll
+        for (uint s = 0; s < 2; ++s) weights[s][j] = half4(float4(codes[s]) * scale.x - scale.y);
+    }
+#endif
+}
+
+// The sums of 32 outputs of a matrix, or of two with BOTH, for COUNT sets of rows. The
+// weights stay in the operands while every set takes them, and no branch lies in the walk.
+template <uint F, bool STAGES_SCALES, bool TWO, uint COUNT>
+inline void held_walk(device const uchar *matrix, device const uchar *second, uint outputs, uint inputs, uint first, uint2 at, uint lane,
+                      Pairs pairs, threadgroup GroupScales *staged, thread const SetRows &rows, thread HeldSums &sums, thread HeldSums &second_sums) {
+    constexpr uint PRODUCTS = HOLDS / STEP, BLOCK = 256 / HOLDS;
+    TILE_TENSORS;
+#define HELD_RIGHT(name) auto name = op.template get_right_input_cooperative_tensor<bfloat, Weight, float>()
+    HELD_RIGHT(one0); HELD_RIGHT(one1); HELD_RIGHT(one2); HELD_RIGHT(one3);
+    HELD_RIGHT(two0); HELD_RIGHT(two1); HELD_RIGHT(two2); HELD_RIGHT(two3);
+#undef HELD_RIGHT
+    TILE_SUMS(sum);
+    TILE_SUMS(other);
+    const auto each_set = [&](auto run_set) __attribute__((always_inline)) {
+        run_set(0u, sum0, other0);
+        if constexpr (COUNT > 1) run_set(1u, sum1, other1);
+        if constexpr (COUNT > 2) { run_set(2u, sum2, other2); run_set(3u, sum3, other3); }
+        if constexpr (COUNT > 4) {
+            run_set(4u, sum4, other4); run_set(5u, sum5, other5); run_set(6u, sum6, other6); run_set(7u, sum7, other7);
+        }
+    };
+    const auto each_product = [&](auto run_product) __attribute__((always_inline)) {
+        run_product(0u, one0, two0);
+        if constexpr (PRODUCTS > 1) run_product(1u, one1, two1);
+        if constexpr (PRODUCTS > 2) { run_product(2u, one2, two2); run_product(3u, one3, two3); }
+    };
+    each_set([&](uint, thread auto &total, thread auto &second_total) __attribute__((always_inline)) {
+        clear(total);
+        if (TWO) clear(second_total);
+    });
+    for (uint unit = 0; unit < inputs / HOLDS; ++unit) {
+        if (STAGES_SCALES && unit % BLOCK == 0) {
+            stage_scales(Header<F>{matrix, outputs, inputs, first + lane}, unit / BLOCK, staged[0], lane);
+            if (TWO) stage_scales(Header<F>{second, outputs, inputs, first + lane}, unit / BLOCK, staged[1], lane);
+        }
+        half4 weights[HOLDS / 16][4], second_weights[HOLDS / 16][4];
+        held_weights<F, STAGES_SCALES>(matrix, outputs, inputs, first, unit, at, pairs, staged, weights);
+        if (TWO) held_weights<F, STAGES_SCALES>(second, outputs, inputs, first, unit, at, pairs, staged + 1, second_weights);
+        each_product([&](uint s, thread auto &right_one, thread auto &right_two) __attribute__((always_inline)) {
+#pragma unroll
+            for (uint p = 0; p < PARTS; ++p) {
+                set_right(right_one, weights[s * PARTS + p], p);
+                if (TWO) set_right(right_two, second_weights[s * PARTS + p], p);
+            }
+        });
+        each_set([&](uint t, thread auto &total, thread auto &second_total) __attribute__((always_inline)) {
+            each_product([&](uint s, thread auto &right_one, thread auto &right_two) __attribute__((always_inline)) {
+                rows.load(left, t, unit * HOLDS + s * STEP);
+                op.run(left, right_one, total);
+                if constexpr (TWO) op.run(left, right_two, second_total);
+            });
+        });
+    }
+    each_set([&](uint t, thread auto &total, thread auto &second_total) __attribute__((always_inline)) {
+#pragma unroll
+        for (uint e = 0; e < HELD; ++e) {
+            sums[t][e] = total[ushort(e)];
+            if (TWO) second_sums[t][e] = second_total[ushort(e)];
+        }
+    });
+}
+
+// Runs the walk for as many sets as the tile has: 1, 2, 4 or 8, the next number up.
+template <uint F, bool STAGES_SCALES, bool TWO>
+inline void held_product(uint sets, device const uchar *matrix, device const uchar *second, uint outputs, uint inputs, uint first, uint2 at,
+                         uint lane, Pairs pairs, threadgroup GroupScales *staged, thread const SetRows &rows, thread HeldSums &sums,
+                         thread HeldSums &second_sums) {
+#define HELD_WALK(count) held_walk<F, STAGES_SCALES, TWO, count>(matrix, second, outputs, inputs, first, at, lane, pairs, staged, rows, sums, second_sums)
+#if SETS > 4
+    if (sets > 4) { HELD_WALK(8); return; }
+#endif
+#if SETS > 2
+    if (sets > 2) { HELD_WALK(4); return; }
+#endif
+#if SETS > 1
+    if (sets > 1) { HELD_WALK(2); return; }
+#endif
+    HELD_WALK(1);
+#undef HELD_WALK
+}
+#endif
+
 #if BOTH
 constant constexpr uint IN_SIMDS = 1;
 #else
@@ -137,6 +258,15 @@ kernel void lwie_prompt_tiles_in(device const LwieChunk *chunks [[buffer(0)]],
             rows.row[t][both] = input + routes[tile.first + row] / USED * WIDTH + at.x;
         }
 
+#if HOLDS
+    HeldSums held, second_held;
+    held_product<GATE_FORMAT, IN_SCALES_ONCE, BOTH>(sets, simd == 0 ? own.gate : own.up, own.up, INNER, WIDTH, first, at, lane, local_pairs,
+                                                    scales_at, rows, held, second_held);
+    const auto each_set = [&](auto run_set) __attribute__((always_inline)) {
+#pragma unroll
+        for (uint t = 0; t < SETS; ++t) if (t < sets) run_set(t, held[t], second_held[t]);
+    };
+#else
     TILE_TENSORS;
     TILE_SUMS(one);
     TILE_SUMS(two);
@@ -174,6 +304,7 @@ kernel void lwie_prompt_tiles_in(device const LwieChunk *chunks [[buffer(0)]],
             }
         });
     }
+#endif
     // The gate rounds to FP16 in every form, so all give the same bits.
     const auto finish = [&](uint t, uint e, float gate, float up) __attribute__((always_inline)) {
         const uint2 to = sum_place(at, e);
@@ -231,11 +362,21 @@ kernel void lwie_prompt_tiles_out(device const LwieChunk *chunks [[buffer(0)]],
         for (uint both = 0; both < 2; ++both)
             rows.row[t][both] = hidden + (tile.first + min(t * SET + at.y + 8 * both, tile.rows - 1)) * INNER + at.x;
 
+#if !HOLDS
     TILE_TENSORS;
     TILE_SUMS(one);
     EACH_SET(each_set, one, one);
+#endif
     for (uint turn = 0; turn < OUT_TURNS; ++turn) {
         const uint first = ((group % OUT_BLOCKS * OUT_TURNS + turn) * OUT_SIMDS + simd) * 32;
+#if HOLDS
+        HeldSums held;
+        held_product<DOWN_FORMAT, SCALES_ONCE, false>(sets, own.down, nullptr, WIDTH, INNER, first, at, lane, nullptr, scales_at, rows, held, held);
+        const auto each_set = [&](auto run_set) __attribute__((always_inline)) {
+#pragma unroll
+            for (uint t = 0; t < SETS; ++t) if (t < sets) run_set(t, held[t], held[t]);
+        };
+#else
         each_set([&](uint, thread auto &sums, thread auto &) __attribute__((always_inline)) { clear(sums); });
         for (uint run = 0; run < INNER / 64; ++run) {
 #if SCALES_ONCE
@@ -253,6 +394,7 @@ kernel void lwie_prompt_tiles_out(device const LwieChunk *chunks [[buffer(0)]],
                 }
             });
         }
+#endif
         each_set([&](uint t, thread auto &sums, thread auto &) __attribute__((always_inline)) {
 #pragma unroll
             for (uint e = 0; e < HELD; ++e) {

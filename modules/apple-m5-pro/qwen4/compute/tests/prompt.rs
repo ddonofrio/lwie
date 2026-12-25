@@ -248,7 +248,8 @@ fn no_bit_depends_on_the_store_or_on_the_time_of_a_read() {
 }
 
 /// The other sort, the lists together, the other layouts of the recurrent state and the
-/// experts over a whole group change no bit. The other routers and the state in blocks of rows sum in another order, and stay within the limit of the pass.
+/// experts over a whole group change no bit. The other routers and the state in blocks of
+/// rows sum in another order, and stay within the limit of the pass.
 #[test]
 fn every_form_of_the_kernels_gives_the_same_rows() {
     let device = Device::open().unwrap();
