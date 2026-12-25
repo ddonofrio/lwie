@@ -50,7 +50,6 @@ pub enum Conversion {
 
 /// Which blocks compute both products of their experts in one dispatch, whose
 /// down starts beside the last threadgroups of gate and up. Others wait between them.
-/// Every other device than `HARDWARE` takes `Never`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Chaining {
     Never,
@@ -331,7 +330,8 @@ pub struct ExpertStep {
 /// rows if compiled for two, and otherwise any larger number.
 fn compile(device: &Device, system: bool, options: &Options, rows: usize, chained: bool) -> io::Result<Library> {
     // Other chips lack the matrix units, and registers then do every product.
-    let units = device.name() == HARDWARE;
+    let known = device.name() == HARDWARE;
+    let units = known;
     // The arithmetic of the chained kernels, whichever way a block takes.
     let alike = chained || options.rounds_alike();
     let macros = [
@@ -355,10 +355,18 @@ fn compile(device: &Device, system: bool, options: &Options, rows: usize, chaine
         ("CHAINED", if chained { 2 } else { 0 }),
         ("STAGED", alike.into()),
         ("ROW_ONCE", alike.into()),
+        ("COHERENT_BF16", known.into()),
         ("MATRIX_FROM", if units { 3 } else { 9 }),
         ("NIBBLE_FROM", if alike { 0 } else if !units { 9 } else if rows == 1 { 2 } else { 1 }),
     ];
-    device.library(&format!("{SLOTS_SOURCE}{PASS_SOURCE}{SOURCE}"), &macros)
+    let source = format!("{SLOTS_SOURCE}{PASS_SOURCE}{SOURCE}");
+    if known {
+        device.library(&source, &macros)
+    } else {
+        // In fast math an Apple M1 rounds the chained passes and the two apart, so
+        // the bits of a row would tell whether its experts were in the store.
+        device.safe_library(&format!("#pragma METAL fp contract(off)\n{source}"), &macros)
+    }
 }
 
 impl Kernels {
@@ -431,12 +439,6 @@ fn until<T>(running: &Running, mut read: impl FnMut() -> Option<T>) -> Option<T>
 impl ExpertStep {
     /// An error of `Spin` is one only when the options ask for it.
     pub fn new(device: &Device, options: &Options) -> io::Result<Self> {
-        // No kernel waits for the host or for another threadgroup on a device where
-        // that was not measured. The virtual GPU of GitHub's runners passes the
-        // probe and then hung in chained passes, although every wait has a bound.
-        let known = device.name() == HARDWARE;
-        let alone = Options { chaining: Chaining::Never, ..options.clone() };
-        let options = if known { options } else { &alone };
         let host_step = |reason| {
             let kernels = Kernels::new(device, false, options)?.0;
             io::Result::Ok((kernels, Mechanism::HostStep, reason))
@@ -444,7 +446,6 @@ impl ExpertStep {
         let (kernels, mechanism, reason) = match options.mechanism {
             Some(Mechanism::HostStep) => host_step(None)?,
             Some(Mechanism::Spin) => (Kernels::waiting(device, options)?, Mechanism::Spin, None),
-            None if !known => host_step(Some(format!("kernels that wait run on {HARDWARE} only")))?,
             None => match Kernels::waiting(device, options) {
                 Ok(kernels) => (kernels, Mechanism::Spin, None),
                 Err(error) => host_step(Some(error.to_string()))?,

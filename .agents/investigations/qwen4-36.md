@@ -101,7 +101,17 @@ With 8,866 slots `HostStep` took 9.37 and 7.36 ms at 1 row and 14.03 and 14.71 a
 
   Two rows of 163,840 had two experts in each other's place, with scores that differ by at most 1e-6. The sets are the same. On the built-in prompt of 29 tokens `HostStep` and the guesses pass too. `Later` and `Always` ran only in the device test, not on rows of the real model.
 - **Device test**, `Spin` and `HostStep`, all forms, 1 to 16 rows, passes at commit `14b8d30`, also with the Metal debug layer. `HostStep` passes there on 29 rows.
-- **On GitHub's virtual Mac** the device test hung. The arms before passed there, `Spin` and `Resident` among them, and it stopped in the first pass of `Always` with `HostStep`, at 1 row. The engine test of issue #87 ended there with a GPU hang under the default options. Every wait in the kernels has a bound, and the Mac mini never hung. The cause is not known. Other devices than the M5 Pro now take `HostStep` and `Never`, so the job on GitHub does not cover the waiting kernels. The device test on the Mac mini does.
+- **On GitHub's virtual Mac** the device test hung. The arms before passed there, `Spin` and `Resident` among them, and it stopped in the first pass of `Always` with `HostStep`, at 1 row. The engine test of issue #87 ended there with a GPU hang under the default options. Every wait in the kernels has a bound, and the Mac mini never hung. [Issue #143](https://github.com/ddonofrio/lwie/issues/143) found the cause: **an Apple M1 hangs in a kernel that reads or writes BF16 in `coherent(device)` memory**, where the chained kernels keep the hidden rows between the two products. The waits have no part in it.
+
+  | Kernel alone, 4,096 threads | `ushort` | `half` | `bfloat` |
+  | --- | --- | --- | --- |
+  | writes, `coherent(device)` | right | right | hangs |
+  | reads four values, `coherent(device)` | right | right | hangs |
+  | writes or reads, plain `device` | not run | not run | right |
+
+  Reading the same `bfloat` memory as `uint2` works too. In the step, counters that the kernels write showed that every wait between threadgroups ended and that those of down stopped inside their product. No earlier arm had given the chained kernels any work: in each pass both blocks had missed experts. The Mac is a virtual machine on an M1 (`VirtualMac2,1`), so whether a real M1 hangs too was not tried. Runs 51680550960, 51682480940 and 51688607713.
+
+  Every device but the M5 Pro now shares those rows as `ushort` with the same bits, and takes `Spin` and chained passes as the M5 Pro does. The M1 also rounded the chained passes and the two apart in fast math, so the bits of a row told whether its experts had been in the store (run 51695193569). In safe math without fused products they agree, so other devices compile the step that way. With both changes the whole device test passes on GitHub's Mac (run 51696184542). The other chips' speed was not measured. The M5 Pro keeps its kernels: after the preprocessor, only names of types differ.
 - **Not repeated at `14b8d30`:** the table with every expert in memory, 6,614 slots, and the guesses, which passed at `18e0188`.
 
 ## History
@@ -116,6 +126,8 @@ With 8,866 slots `HostStep` took 9.37 and 7.36 ms at 1 row and 14.03 and 14.71 a
 
 - 2026-12-24 · Timed. Always chaining was tried as the default and lost with many misses. A pass over the file's order was the default before and changed the bits of a row, so it stays an option.
 - 2026-12-24 · The host as converter is removed. The slots would need the slower memory scope in every kernel that reads them. A conversion on the device takes about 13 µs an expert in QWEN4-25's runs, against 0.6 ms for the read, so little could be won.
+
+- 2026-12-25 · The hang on GitHub's Mac has a cause and a fix (issue #143): BF16 in coherent memory. Other chips also compile the step in safe math, for equal bits. The rule that gave the waiting and chained kernels to the M5 Pro only is gone.
 
 ## Next step
 
