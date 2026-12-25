@@ -19,7 +19,7 @@
 | Invariants | Eight SIMD groups give the bits of the default. Every form gives the same bits twice, however the rows of the window arrive |
 | Falsifier | No form shortens its own dispatches by 0.03 ms, or all together shorten the run by less than 0.15 |
 | Measurement | `examples/draft time`: the median of 101 runs of each arm in turns, and each dispatch alone for each arm. `record` for each form that wins time, then `drafts.py score` for the tokens a pass |
-| Arms | The window in int8 with 2, 4 and 8 parts, and in BF16 with 4. Eight SIMD groups. Two for gate and up. One number for each value. Int8 with eight groups, with and without the second numbers |
+| Arms | The window in int8 with 2, 4 and 8 parts, and in BF16 with 4. Eight SIMD groups. One tile for each threadgroup, with four and eight SIMD groups. Two SIMD groups for gate and up. One number for each value. Int8 with eight groups and one tile, with and without the second numbers |
 | Decision | A form becomes the default if the time a token is lower, from the run's time and the tokens a pass |
 
 ## Evidence
@@ -41,6 +41,7 @@ The difference of BF16 at 2,090 rows comes with the seven oldest tokens that the
 ## History
 
 - 2026-12-25 · Opened before any run on a device.
+- 2026-12-25 · Added one tile for each threadgroup, still before any run. The convolution weights have 8 groups for 16 cores, and the target's stream mixes had gained from more and smaller groups.
 
 ## Next step
 
