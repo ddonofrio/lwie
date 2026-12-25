@@ -130,3 +130,4 @@ Add the note and its index entry with the change. Preserve previous decisions an
 - [Build the prompt pass of Qwen4](2026-12-24-qwen4-prompt-pass.md)
 - [Let the engine of Qwen4 read long contexts](2026-12-24-qwen4-long-context.md)
 - [Score the blocks of a long Qwen4 context faster, with the same blocks chosen](2026-12-25-qwen4-block-choice.md)
+- [Time the prompt pass of Qwen4, and collect its faster kernels](2026-12-25-qwen4-prompt-times.md)

@@ -18,7 +18,8 @@ impl Forms {
     /// what the form changes.
     pub const NAMES: &'static [(&'static str, Self)] = &[
         ("sort", Self::SORT), ("router", Self::ROUTER), ("router_apart", Self::ROUTER_APART), ("router_blocks", Self::ROUTER_BLOCKS),
-        ("lists", Self::LISTS), ("near_blocks", Self::NEAR_BLOCKS), ("pair_lists", Self::PAIR_LISTS), ("four_lists", Self::FOUR_LISTS),
+        ("lists", Self::LISTS), ("state_sums", Self::STATE_SUMS), ("state_pairs", Self::STATE_PAIRS), ("state_blocks", Self::STATE_BLOCKS),
+        ("near_blocks", Self::NEAR_BLOCKS), ("pair_lists", Self::PAIR_LISTS), ("four_lists", Self::FOUR_LISTS),
     ];
 
     /// Scores the blocks of tokens in the matrix units first, where rows choose among them.
@@ -28,6 +29,15 @@ impl Forms {
     /// Four of them do. It goes before `PAIR_LISTS`.
     pub const FOUR_LISTS: Self = Self(1 << 12);
 
+    /// Walks the recurrent state with a thread for each of the 16 sums of a row, so that
+    /// it reads fewer keys. The bits are the same.
+    pub const STATE_SUMS: Self = Self(1 << 15);
+    /// The same with the two value heads that share their keys in one SIMD group. It goes
+    /// before `STATE_SUMS`.
+    pub const STATE_PAIRS: Self = Self(1 << 16);
+    /// Updates the recurrent state for 16 rows at a time in the matrix units. The state
+    /// differs by rounding, so the forms that change no bit go before this one.
+    pub const STATE_BLOCKS: Self = Self(1 << 17);
     /// Sorts the routes on 32 threadgroups, and not on one.
     pub const SORT: Self = Self(1 << 18);
     /// Scores 64 rows by 32 experts at a time in the matrix units.

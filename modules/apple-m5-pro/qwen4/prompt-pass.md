@@ -1,6 +1,6 @@
 # The prompt pass
 
-The prompt pass reads many tokens of a prompt at once and leaves a session as if each token had been [a plain step](plain-step.md). [The options and the plan](compute/src/prompt/mod.rs) are portable, [the pass](compute/src/engine/device/prompt.rs) runs on the device, and [its tests](compute/tests/prompt.rs) compare it with the scalar reference and with plain steps on a small made model. No prompt has run on the real model yet, and [QWEN4-43](../../../.agents/investigations/qwen4-43.md) holds the open measurements.
+The prompt pass reads many tokens of a prompt at once and leaves a session as if each token had been [a plain step](plain-step.md). [The options and the plan](compute/src/prompt/mod.rs) are portable, [the pass](compute/src/engine/device/prompt.rs) runs on the device, and [its tests](compute/tests/prompt.rs) compare it with the scalar reference and with plain steps on a small made model. [The report](../../../benchmarks/results/qwen4-prompt/README.md) has the fidelity and the times with the real model, and [QWEN4-43](../../../.agents/investigations/qwen4-43.md) the open questions.
 
 ## Chunks and groups
 
@@ -26,7 +26,7 @@ The last block only stores its keys and values, because nothing reads its rows. 
 
 ## Attention
 
-**Fidelity, memory and times past 2,051 tokens are not measured with the real model yet.** A row attends to the whole history up to 2,051 tokens. Past that, [the choice of blocks](attention.md) gives each row a list of 512 blocks of four tokens, for up to 64 rows at a time. The matrix units take the stored int8 codes as they are when the history is whole. For a list, each SIMD group first gathers the codes of 32 entries in its threadgroup memory, 32 dimensions at a time.
+**Fidelity past 2,051 tokens is not measured with the real model yet.** A row attends to the whole history up to 2,051 tokens. Past that, [the choice of blocks](attention.md) gives each row a list of 512 blocks of four tokens, for up to 64 rows at a time. The matrix units take the stored int8 codes as they are when the history is whole. For a list, each SIMD group first gathers the codes of 32 entries in its threadgroup memory, 32 dimensions at a time.
 
 ## The three threads
 
@@ -77,3 +77,9 @@ cargo run --release --example plain_step -- MODEL prompt TEXT --tokens 4000,3200
 ```
 
 `+sort` is the default with that form, `-sort` without it, and `+all` and `-all` have every form or none. The forms can follow any other arm. The arm `stages` ends a command after each stage and prints the time of the device in each, which costs 2% of the whole. So `best` decides, and `stages` shows where the time went.
+
+The recurrent state has three forms beside the usual one, and [QWEN4-76](../../../.agents/investigations/qwen4-76.md) has their evidence. `state_sums` and `state_pairs` lay the same operations out so that a thread reads fewer keys, and keep every bit. `state_blocks` takes 16 rows at a time in the matrix units and rounds in other places. This prints how far the state and the last row of each arm are from those of the first:
+
+```sh
+cargo run --release --example plain_step -- MODEL compare TEXT --tokens 4000 --arms best,+state_sums,+state_pairs,+state_blocks,steps
+```

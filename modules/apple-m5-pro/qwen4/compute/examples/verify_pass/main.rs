@@ -7,16 +7,16 @@
 //!     cargo run --release --example verify_pass -- MODEL mixes SEQUENCES [--line 0] [--from 800] [--passes 64] [--rounds 4] [--least 1]
 //!     cargo run --release --example verify_pass -- MODEL kernels SEQUENCES [--line 0] [--from 800] [--passes 64]
 //!     cargo run --release --example verify_pass -- MODEL short-mixes SEQUENCES [--line 0] [--from 800] [--passes 64] [--rows 1,2,4,8,16]
-//!     cargo run --release --example verify_pass -- MODEL experts SEQUENCES [--line 0] [--from 800] [--passes 64] [--rows 1,2,4,8,16]
+//!     cargo run --release --example verify_pass -- MODEL experts SEQUENCES [--line 0] [--from 800] [--passes 64] [--rows 1,2,4,8,16] [--short]
 //!
 //! MODEL is the first file of the model, and SEQUENCES has a line of token IDs for
 //! each text. `rows` times every size upward and then downward, and fits a line.
 //! `forms` times the ways to run a pass, `parts` each part of it at some sizes, and
 //! `bf16` the rows of the dense products in both forms. `mixes` times other mixes, and
 //! `kernels` runs finished passes again in other orders, to tell what a change of kernel
-//! costs.
-//! `experts` runs each pass once with every form of the expert products, and `short-mixes`
-//! with the mixes in short code and in the longer code before it.
+//! costs. `experts` runs each pass once with every form of the expert products, or
+//! `--short` with those of less code, and `short-mixes` with the mixes in short code and
+//! in the longer code before it.
 //! `../../DEVELOPMENT.md` explains them.
 
 #[cfg_attr(not(all(target_os = "macos", target_arch = "aarch64")), allow(dead_code))]

@@ -8,7 +8,7 @@ mod small;
 use lwie_qwen4_metal::check::{difference, Report};
 use lwie_qwen4_metal::engine::{Engine, Form, Session, Settings};
 use lwie_qwen4_metal::metal::{Device, HARDWARE};
-use lwie_qwen4_metal::prompt::{Forms, Options};
+use lwie_qwen4_metal::prompt::{product, Forms, Options};
 use lwie_qwen4_metal::reference::{KeyValues, Reference, Run, Stage};
 use small::{engine, Small, CAPTURES, SLOTS, VOCABULARY};
 use std::fs::OpenOptions;
@@ -24,7 +24,7 @@ const LIMIT: f64 = 2e-2;
 const MARGIN: f32 = 0.02;
 /// Chunks of 64 rows in groups of two, so a prompt has three and two groups.
 const OPTIONS: Options =
-    Options { width: 64, group: 2, sets: 4, rooms: 2, ahead_from: 100, borrow: false, window: 100, prime: 0, hand_over: true, apart: false,
+    Options { width: 64, group: 2, products: product::Form::Sets(4), rooms: 2, ahead_from: 100, borrow: false, window: 100, prime: 0, hand_over: true, apart: false,
         forms: Forms::BEST, checks: false };
 
 fn text() -> Vec<u32> {
@@ -159,8 +159,10 @@ fn a_prompt_leaves_what_plain_steps_leave() {
     let mut own = engine(&device, &small, Settings::default());
     for (name, first, options) in [
         ("after three steps", 3, OPTIONS),
-        ("after one step", 1, Options { sets: 1, group: 1, prime: 4, ..OPTIONS }),
-        ("one chunk, read by routes", 0, Options { width: 192, ahead_from: 1000, sets: 2, apart: true, ..OPTIONS }),
+        ("after one step", 1, Options { products: product::Form::Sets(1), group: 1, prime: 4, ..OPTIONS }),
+        ("staged products", 3, Options { products: product::Form::Staged(product::Staged::new(48)), ..OPTIONS }),
+        ("staged products over shared weights", 0, Options { products: product::Form::Staged(product::Staged { share: true, ..product::Staged::new(32) }), ..OPTIONS }),
+        ("one chunk, read by routes", 0, Options { width: 192, ahead_from: 1000, products: product::Form::Sets(2), apart: true, ..OPTIONS }),
     ] {
         let mut session = own.session().unwrap();
         for &token in &text[..first] {
@@ -235,10 +237,11 @@ fn no_bit_depends_on_the_store_or_on_the_time_of_a_read() {
     }
 }
 
-/// The other sort and the lists together change no bit. The other routers sum in
-/// another order, and stay within the limit of the pass.
+/// The other sort, the lists together and the other layouts of the recurrent state
+/// change no bit. The other routers and
+/// the state in blocks of rows sum in another order, and stay within the limit of the pass.
 #[test]
-fn every_form_of_the_router_and_the_sort_gives_the_same_rows() {
+fn every_form_of_the_kernels_gives_the_same_rows() {
     let device = Device::open().unwrap();
     if device.name() != HARDWARE {
         println!("{} has no matrix units, so no prompt pass", device.name());
@@ -259,13 +262,13 @@ fn every_form_of_the_router_and_the_sort_gives_the_same_rows() {
     };
     let first = rows(Forms::NONE);
     let bits = |rows: &[f32]| rows.iter().map(|value| value.to_bits()).collect::<Vec<_>>();
-    for forms in [Forms::SORT, Forms::LISTS] {
+    for forms in [Forms::SORT, Forms::LISTS, Forms::STATE_SUMS, Forms::STATE_PAIRS] {
         assert!(bits(&rows(forms)) == bits(&first), "{forms:?}");
     }
     let mut report = Report::default();
-    for router in [Forms::ROUTER_BLOCKS, Forms::ROUTER, Forms::ROUTER_APART] {
-        let found = rows(router | Forms::SORT | Forms::LISTS);
-        report.compare_rounded(format!("{router:?}"), LIMIT, &marked(&first, &clear), &marked(&found, &clear));
+    for form in [Forms::ROUTER_BLOCKS, Forms::ROUTER, Forms::ROUTER_APART, Forms::STATE_BLOCKS] {
+        let found = rows(form | Forms::SORT | Forms::LISTS);
+        report.compare_rounded(format!("{form:?}"), LIMIT, &marked(&first, &clear), &marked(&found, &clear));
     }
     println!("{report}");
     assert!(report.passed(), "{report}");
