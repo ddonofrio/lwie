@@ -15,9 +15,46 @@ inline float4 sigmoid(float4 x) { return 1.0f / (1.0f + exp(-x)); }
 inline float sigmoid(float x) { return 1.0f / (1.0f + exp(-x)); }
 
 struct NormPass {
-    uint adds;   // whether an output waits to be added
-    uint norms;  // whether the normed rows are needed
+    uint adds;    // how many outputs wait to be added, up to 2
+    uint stores;  // whether the streams keep them
+    uint norms;   // whether the normed rows are needed
+    uint count;   // streams of all the rows
 };
+
+// Adds what waits to `COUNT` vectors of a stream from `first` on, and gives the sum
+// of their squares. Every kernel adds the outputs in the same steps, so a later one
+// can store what an earlier one only read.
+struct Added {
+    device float4 *streams;
+    device const float4 *waiting, *second;
+    device const float *waiting_weights, *second_weights;
+};
+
+template <uint COUNT>
+inline float add_waiting(Added from, constant NormPass &pass, uint stream, uint first, thread float4 (&values)[COUNT]) {
+    device float4 *stored = from.streams + stream * (WIDTH / 4) + first;
+    const uint row = stream / STREAMS * (WIDTH / 4) + first;
+#pragma unroll
+    for (uint i = 0; i < COUNT; ++i) values[i] = stored[i];
+    if (pass.adds) {
+        const float weight = from.waiting_weights[stream];
+#pragma unroll
+        for (uint i = 0; i < COUNT; ++i) values[i] = fma(float4(weight), from.waiting[row + i], values[i]);
+    }
+    if (pass.adds > 1) {
+        const float weight = from.second_weights[stream];
+#pragma unroll
+        for (uint i = 0; i < COUNT; ++i) values[i] = fma(float4(weight), from.second[row + i], values[i]);
+    }
+    if (pass.stores) {
+#pragma unroll
+        for (uint i = 0; i < COUNT; ++i) stored[i] = values[i];
+    }
+    float sum = 0.0f;
+#pragma unroll
+    for (uint i = 0; i < COUNT; ++i) sum += dot(values[i], values[i]);
+    return sum;
+}
 
 // One group takes one stream of a row.
 kernel void lwie_prompt_norm(device float4 *streams [[buffer(0)]],
@@ -26,7 +63,9 @@ kernel void lwie_prompt_norm(device float4 *streams [[buffer(0)]],
                              device const float4 *norm [[buffer(3)]],
                              device bfloat4 *normed [[buffer(4)]],
                              device float *scales [[buffer(5)]],
-                             constant NormPass &pass [[buffer(6)]],
+                             device const float4 *second [[buffer(6)]],
+                             device const float *second_weights [[buffer(7)]],
+                             constant NormPass &pass [[buffer(8)]],
                              uint group [[threadgroup_position_in_grid]],
                              uint thread_index [[thread_index_in_threadgroup]],
                              uint simd [[simdgroup_index_in_threadgroup]],
@@ -34,21 +73,9 @@ kernel void lwie_prompt_norm(device float4 *streams [[buffer(0)]],
     constexpr uint THREADS = 256, OWN = WIDTH / 4 / THREADS, SIMDS = THREADS / LANES;
     threadgroup float shares[SIMDS];
     const uint stream = group % STREAMS, first = thread_index * OWN;
-    device float4 *stored = streams + group * (WIDTH / 4) + first;
     float4 values[OWN];
-#pragma unroll
-    for (uint i = 0; i < OWN; ++i) values[i] = stored[i];
-    if (pass.adds) {
-        const float weight = waiting_weights[group];
-        device const float4 *added = waiting + group / STREAMS * (WIDTH / 4) + first;
-#pragma unroll
-        for (uint i = 0; i < OWN; ++i) stored[i] = values[i] += weight * added[i];
-    }
+    const float sum = simd_sum(add_waiting<OWN>({streams, waiting, second, waiting_weights, second_weights}, pass, group, first, values));
     if (!pass.norms) return;
-    float sum = 0.0f;
-#pragma unroll
-    for (uint i = 0; i < OWN; ++i) sum += dot(values[i], values[i]);
-    sum = simd_sum(sum);
     if (lane == 0) shares[simd] = sum;
     threadgroup_barrier(mem_flags::mem_threadgroup);
     float total = 0.0f;
@@ -59,6 +86,42 @@ kernel void lwie_prompt_norm(device float4 *streams [[buffer(0)]],
 #pragma unroll
     for (uint i = 0; i < OWN; ++i)
         normed[group * (WIDTH / 4) + first + i] = bfloat4(values[i] * scale * norm[stream * (WIDTH / 4) + first + i]);
+}
+
+// The same with a whole stream for each SIMD group, which then waits for no other. It
+// takes the parts of the SIMD groups above one after another and adds in their order, so
+// the bits are the same.
+kernel void lwie_prompt_norm_alone(device float4 *streams [[buffer(0)]],
+                                   device const float4 *waiting [[buffer(1)]],
+                                   device const float *waiting_weights [[buffer(2)]],
+                                   device const float4 *norm [[buffer(3)]],
+                                   device bfloat4 *normed [[buffer(4)]],
+                                   device float *scales [[buffer(5)]],
+                                   device const float4 *second [[buffer(6)]],
+                                   device const float *second_weights [[buffer(7)]],
+                                   constant NormPass &pass [[buffer(8)]],
+                                   uint group [[threadgroup_position_in_grid]],
+                                   uint simd [[simdgroup_index_in_threadgroup]],
+                                   uint simds [[simdgroups_per_threadgroup]],
+                                   uint lane [[thread_index_in_simdgroup]]) {
+    constexpr uint OWN = 2, TURNS = WIDTH / 4 / LANES / OWN;
+    const uint own = group * simds + simd, stream = own % STREAMS;
+    if (own >= pass.count) return;
+    const Added from = {streams, waiting, second, waiting_weights, second_weights};
+    float4 values[TURNS][OWN];
+    float total = 0.0f;
+#pragma unroll
+    for (uint t = 0; t < TURNS; ++t) total += simd_sum(add_waiting<OWN>(from, pass, own, (t * LANES + lane) * OWN, values[t]));
+    if (!pass.norms) return;
+    const float scale = rsqrt(total / WIDTH + EPSILON);
+    if (lane == 0) scales[own] = scale;
+#pragma unroll
+    for (uint t = 0; t < TURNS; ++t) {
+        const uint first = (t * LANES + lane) * OWN;
+#pragma unroll
+        for (uint i = 0; i < OWN; ++i)
+            normed[own * (WIDTH / 4) + first + i] = bfloat4(values[t][i] * scale * norm[stream * (WIDTH / 4) + first + i]);
+    }
 }
 
 // Ends the first half of a mix: the low-rank row, and the weight of each stream
@@ -105,20 +168,27 @@ kernel void lwie_prompt_mix(device const float4 *streams [[buffer(0)]],
     }
 }
 
+struct RoutePass {
+    uint count;    // rows
+    uint first;    // the first expert of this pass, and how many it has
+    uint experts;
+};
+
 // The scores of the experts in FP32, as the decode path computes them, because a
 // tie broken the other way changes the experts of a row. A SIMD group multiplies
 // eight rows by one expert's weights. The last place belongs to the shared expert.
+// router.metal has faster forms for the other places.
 kernel void lwie_prompt_route(device const float4 *router [[buffer(0)]],
                               device const float4 *shared_router [[buffer(1)]],
                               device const float4 *rows [[buffer(2)]],
                               device float *scores [[buffer(3)]],
-                              constant uint &count [[buffer(4)]],
+                              constant RoutePass &pass [[buffer(4)]],
                               uint group [[threadgroup_position_in_grid]],
                               uint simd [[simdgroup_index_in_threadgroup]],
                               uint simds [[simdgroups_per_threadgroup]],
                               uint lane [[thread_index_in_simdgroup]]) {
     constexpr uint TILE = 8, OWN = WIDTH / 4 / LANES;
-    const uint index = group * simds + simd, first = index / SCORES * TILE, expert = index % SCORES;
+    const uint index = group * simds + simd, first = index / pass.experts * TILE, expert = pass.first + index % pass.experts, count = pass.count;
     if (first >= count) return;
     device const float4 *weights = (expert < EXPERT_COUNT ? router + expert * (WIDTH / 4) : shared_router) + lane * OWN;
     float sums[TILE];

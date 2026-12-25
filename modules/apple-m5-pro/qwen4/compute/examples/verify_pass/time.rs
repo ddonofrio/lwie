@@ -55,7 +55,7 @@ impl std::fmt::Display for Visit {
     }
 }
 
-fn number(arguments: &[String], name: &str, default: usize) -> Result<usize, Box<dyn Error>> {
+pub fn number(arguments: &[String], name: &str, default: usize) -> Result<usize, Box<dyn Error>> {
     let Some(at) = arguments.iter().position(|argument| argument == name) else { return Ok(default) };
     Ok(arguments.get(at + 1).ok_or_else(|| format!("{name} needs a value"))?.parse()?)
 }
@@ -135,7 +135,7 @@ fn run(engine: &mut Engine, text: &Text, kind: Kind, rows: usize, form: Form) ->
 pub fn main() -> Result<(), Box<dyn Error>> {
     let arguments: Vec<_> = std::env::args().skip(1).collect();
     let [path, mode, sequences, rest @ ..] = arguments.as_slice() else {
-        return Err("Pass the first file of the model, `rows`, `forms`, `parts`, `mixes`, `bf16`, `kernels`, `experts` or `short-mixes`, and a file of sequences".into());
+        return Err("Pass the first file of the model, `rows`, `forms`, `parts`, `mixes`, `bf16`, `kernels`, `experts`, `early-route` or `short-mixes`, and a file of sequences".into());
     };
     let index = number(rest, "--line", 0)?;
     let tokens = fs::read_to_string(sequences)?.lines().nth(index).ok_or_else(|| format!("There is no line {index}"))?
@@ -168,6 +168,7 @@ pub fn main() -> Result<(), Box<dyn Error>> {
         "kernels" => super::kernels::run(&mut engine, &text)?,
         "parts" => parts(&mut engine, &text)?,
         "experts" => super::experts::run(&mut engine, &text, rest)?,
+        "early-route" => super::early_route::run(&mut engine, &text, rest)?,
         "short-mixes" => super::short_mixes::run(&mut engine, &text, rest)?,
         _ => return Err(format!("Unknown mode {mode}").into()),
     }
@@ -251,40 +252,55 @@ fn parts(engine: &mut Engine, text: &Text) -> io::Result<()> {
 }
 
 /// The mixes that norm in a dispatch of their own, with and without outputs that they
-/// add, against those that norm as they multiply.
+/// add, against those that norm as they multiply. Every arm but the last is short code.
 fn mixes(engine: &mut Engine, text: &Text, rounds: usize, least: usize) -> io::Result<()> {
     let own = Form::default();
+    // The set of kernels of an arm, 0 for those of the engine.
     let arms = [
-        ("usual", false, Plain::None),
-        ("usual again", false, Plain::None),
-        ("before", true, Plain::None),
-        ("before, mixers plain", true, Plain::Mixers),
-        ("before, all plain", true, Plain::All),
+        ("usual", 0, Plain::None),
+        ("usual again", 0, Plain::None),
+        ("before", 1, Plain::None),
+        ("before, mixers plain", 1, Plain::Mixers),
+        ("before, all plain", 1, Plain::All),
+        ("before in 16 parts, all plain", 2, Plain::All),
+        ("before in long code, all plain", 3, Plain::All),
     ];
-    // The kernels that the engine does not use at the moment.
-    let before = |rounded| {
-        let choose = |half: Half, norm, rows| Choice { rounded: rounded && half == Half::Up, ..half.choice(norm, rows) };
-        StreamMixes::with(engine.device(), choose, |_| Norm::Before)
+    let before = |set: usize| {
+        let of = |rounded| {
+            let choose = |half: Half, norm, rows| {
+                let choice = match (set, half) {
+                    (3, _) => half.choice(norm, rows),
+                    (2, Half::Down) => half.slim(16, 16, norm, rows),
+                    _ => Choice { short: false, ..half.choice(Norm::Once, rows) },
+                };
+                Choice { rounded: rounded && half == Half::Up, ..choice }
+            };
+            StreamMixes::with(engine.device(), choose, |_| Norm::Before)
+        };
+        Ok::<_, io::Error>([of(false)?, of(true)?])
     };
-    let mut other = [before(false)?, before(true)?];
-    let mut norms_first = false;
+    // Set `n` waits at `n - 1`, or the kernels of the engine if it is in use.
+    let mut waiting = [before(1)?, before(2)?, before(3)?].map(Some);
+    let mut used = 0;
     println!("rows\tround\tarm\t{COLUMNS}");
     for rows in [1, 4, 8, 12, 16].into_iter().filter(|&rows| rows >= least) {
         for round in 0..rounds {
             for turn in 0..arms.len() {
                 // Odd rounds go the other way.
                 let place = if round % 2 == 0 { turn } else { arms.len() - 1 - turn };
-                let (name, first, plain) = arms[(round / 2 + place) % arms.len()];
-                if norms_first != first {
-                    other = engine.replace_mixes(other);
-                    norms_first = first;
+                let (name, set, plain) = arms[(round / 2 + place) % arms.len()];
+                for swap in [used, set].into_iter().filter(|&swap| used != set && swap > 0) {
+                    let place = &mut waiting[swap - 1];
+                    let other = place.take().expect("a set waits here");
+                    *place = Some(engine.replace_mixes(other));
                 }
+                used = set;
                 println!("{rows}\t{round}\t{name}\t{}", visit(engine, text, Kind::Tree, rows, Form { plain, ..own })?);
             }
         }
     }
-    if norms_first {
-        engine.replace_mixes(other);
+    if used > 0 {
+        engine.replace_mixes(waiting[used - 1].take().expect("a set waits here"));
     }
     engine.form = own;
     Ok(())

@@ -96,6 +96,34 @@ void index_query(threadgroup float4 (&query)[INDEX_HEAD / 4], constant Choice &c
     }
 }
 
+// The scores of the heads lie in four lanes. The first one adds them in order.
+float added_heads(float sum) {
+    const float positive = max(sum, 0.0f);
+    float score = positive;
+    score += simd_shuffle_xor(positive, 1);
+    score += simd_shuffle_xor(positive, 2);
+    score += simd_shuffle_xor(positive, 3);
+    return score * precise::divide(1.0f, precise::sqrt(float(INDEX_HEAD)));
+}
+
+// The scores whose partial sums lie in `crossed`: for each half of a SIMD group, 16
+// sums of 16 parts, and the heads of a score in a row. The first of the four lanes
+// of a score gets it.
+float finished(threadgroup float4 (&crossed)[SUMS][LANES / 4], uint lane) {
+    simdgroup_barrier(mem_flags::mem_threadgroup);
+    float sum = 0;
+#pragma unroll
+    for (uint i = 0; i < SUMS / 4; ++i) {
+        const float4 next = crossed[lane % SUMS][lane / SUMS * (SUMS / 4) + i];
+        sum += next.x;
+        sum += next.y;
+        sum += next.z;
+        sum += next.w;
+    }
+    simdgroup_barrier(mem_flags::mem_threadgroup);
+    return added_heads(sum);
+}
+
 // Swaps lanes and places in each half of a SIMD group: lane `l` gets the values
 // that the lanes of its half hold at place `l`.
 void swap_lanes(thread float (&values)[SUMS], uint lane) {
@@ -111,6 +139,17 @@ void swap_lanes(thread float (&values)[SUMS], uint lane) {
             }
         }
     }
+}
+
+// The same from the registers of the lanes.
+float finished(thread float (&parts)[SUMS], uint lane) {
+    swap_lanes(parts, lane);
+    float sum = 0;
+#pragma unroll
+    for (uint i = 0; i < SUMS; ++i) {
+        sum += parts[i];
+    }
+    return added_heads(sum);
 }
 
 // Scores the stored blocks for the rows from `start` on, `rows` of them. A lane
@@ -194,34 +233,14 @@ kernel void lwie_choice_score(device const float *index_queries [[buffer(0)]],
                 }
             }
         }
-        float sum = 0;
 #if CROSSED
-        simdgroup_barrier(mem_flags::mem_threadgroup);
-#pragma unroll
-        for (uint i = 0; i < SUMS / 4; ++i) {
-            const float4 next = crossed[simd][own][second * (SUMS / 4) + i];
-            sum += next.x;
-            sum += next.y;
-            sum += next.z;
-            sum += next.w;
-        }
-        simdgroup_barrier(mem_flags::mem_threadgroup);
+        const float score = finished(crossed[simd], lane);
 #else
-        swap_lanes(parts, lane);
-#pragma unroll
-        for (uint i = 0; i < SUMS; ++i) {
-            sum += parts[i];
-        }
+        const float score = finished(parts, lane);
 #endif
-        // The heads of a score lie in four lanes. The first one adds them in order.
-        const float positive = max(sum, 0.0f);
-        float score = positive;
-        score += simd_shuffle_xor(positive, 1);
-        score += simd_shuffle_xor(positive, 2);
-        score += simd_shuffle_xor(positive, 3);
         const uint scored = block + 2 * pair + second;
         if (own % INDEX_HEADS == 0 && scored < complete) {
-            scores[row * choice.stride + scored] = score * precise::divide(1.0f, precise::sqrt(float(INDEX_HEAD)));
+            scores[row * choice.stride + scored] = score;
         }
     }
 }
