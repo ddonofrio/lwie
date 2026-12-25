@@ -134,3 +134,4 @@ Add the note and its index entry with the change. Preserve previous decisions an
 - [Time the prompt pass of Qwen4, and collect its faster kernels](2026-12-25-qwen4-prompt-times.md)
 - [Bring the dense products of a Qwen4 prompt to the rate of the matrix units](2026-12-25-qwen4-prompt-products.md)
 - [Read Qwen4 prompts with faster kernels](2026-12-25-qwen4-prompt-forms.md)
+- [Shorten the choice of blocks in long Qwen4 texts](2026-12-25-qwen4-shorter-choice.md)

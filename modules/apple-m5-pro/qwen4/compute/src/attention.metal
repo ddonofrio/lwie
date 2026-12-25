@@ -17,8 +17,6 @@ using namespace metal;
 //            keys go to their places at once
 //   RING     positions whose rotations the memory holds
 //   CHOSEN   1 attends to the blocks of tokens that choice.metal lists for a row
-//   LINED    1 gives a SIMD group 32 dimensions of its own tokens, and 0 all the tokens
-//            of fewer dimensions. The bits are the same
 //   PRECISE  1 takes the exact exponential in `lwie_attention`, and attention.rs
 //            compiles that kernel in safe math
 //   TILE     queries that one group of `lwie_attention_units` computes, 8 or 16.
@@ -45,9 +43,6 @@ using namespace metal;
 #endif
 #ifndef CHOSEN
 #define CHOSEN 0
-#endif
-#ifndef LINED
-#define LINED CHOSEN
 #endif
 #ifndef PRECISE
 #define PRECISE 0
@@ -78,13 +73,6 @@ constant constexpr ulong KEY_SCALES = VALUES + ulong(KV_HEADS) * EXTENT * HEAD;
 constant constexpr ulong VALUE_SCALES = KEY_SCALES + KV_HEADS * EXTENT * 4;
 constant constexpr ulong INDEX = VALUE_SCALES + KV_HEADS * EXTENT * 4;
 constant constexpr ulong REGION = INDEX + ulong(BLOCKS) * INDEX_HEAD * 2;
-
-// The first tokens have their values a second time, by pages of 32 tokens, for the
-// rows that attend to every token. A pass stores up to 16 rows, so some of them can
-// lie past `ATTENDED`.
-constant constexpr uint PAGED = PAGES * PAGE;
-static_assert(PAGED >= ATTENDED + ROWS - 1, "every row of a pass that attends to all the tokens has a place");
-constant constexpr ulong PAGED_REGION = ulong(KV_HEADS) * PAGED * HEAD;
 
 // The extents of a sequence by their number.
 struct Extent {
@@ -121,23 +109,13 @@ Row row_of(constant uint *table, uint row) {
 #endif
 
 // Where a key head's token lies. Keys are contiguous for a token. Values are
-// contiguous for a dimension over the four tokens of a block, which a row chooses
-// together. In the pages they are over 32 tokens.
+// contiguous for a dimension over the 32 tokens of a page.
 ulong key_at(uint token, uint dimension) {
     return ulong(token) * HEAD + dimension;
 }
 
 ulong value_at(uint token, uint dimension) {
-    return ulong(token / POOL * HEAD + dimension) * POOL + token % POOL;
-}
-
-ulong paged_at(uint token, uint dimension) {
     return ulong(token / PAGE * HEAD + dimension) * PAGE + token % PAGE;
-}
-
-// A block's part of the pages, and there the part of a key head.
-ulong paged_side(uint block, uint side) {
-    return block * PAGED_REGION + ulong(side) * PAGED * HEAD;
 }
 
 ulong side_at(ulong part, uint side, uint width) {
@@ -227,8 +205,7 @@ kernel void lwie_attention_store(device const float *queries_in [[buffer(0)]],
                                  device ushort *index_out [[buffer(10)]],
                                  device uchar *extent [[buffer(11)]],
                                  device uchar *next_extent [[buffer(12)]],
-                                 device char *pages [[buffer(13)]],
-                                 constant uint *constants [[buffer(14)]],
+                                 constant uint *constants [[buffer(13)]],
                                  uint group [[threadgroup_position_in_grid]],
                                  uint lane [[thread_index_in_threadgroup]]) {
     constexpr uint TASKS = HEADS + 2 * KV_HEADS + 1, N = HEAD / LANES;
@@ -291,11 +268,7 @@ kernel void lwie_attention_store(device const float *queries_in [[buffer(0)]],
     const float largest = largest_of(own);
     for (uint j = 0; j < N; ++j) {
         const uint dimension = lane + LANES * j;
-        const char code = code_of(own[j], largest);
-        codes[is_key ? key_at(token, dimension) : value_at(token, dimension)] = code;
-        if (!is_key && slot < PAGED) {
-            pages[paged_side(block, side) + paged_at(slot, dimension)] = code;
-        }
+        codes[is_key ? key_at(token, dimension) : value_at(token, dimension)] = code_of(own[j], largest);
     }
     if (lane == 0) {
         device float *scales = (device float *)(region + side_at(is_key ? KEY_SCALES : VALUE_SCALES, side, 4));
@@ -348,8 +321,7 @@ kernel void lwie_attention_units(device uchar *extent [[buffer(0)]],
                                  device const float *queries_in [[buffer(2)]],
                                  device Attended *output [[buffer(3)]],
                                  device float *partial [[buffer(4)]],
-                                 device int8_t *paged [[buffer(5)]],
-                                 constant uint *constants [[buffer(6)]],
+                                 constant uint *constants [[buffer(5)]],
                                  uint group [[threadgroup_position_in_grid]],
                                  uint thread_index [[thread_index_in_threadgroup]],
                                  uint simd [[simdgroup_index_in_threadgroup]],
@@ -364,7 +336,7 @@ kernel void lwie_attention_units(device uchar *extent [[buffer(0)]],
     const uint first_page = part * share, last_page = min(pages, first_page + share);
     device uchar *region = extent + constants[0] * REGION;
     device int8_t *keys = (device int8_t *)(region + side_at(KEYS, side, HEAD));
-    device int8_t *values = paged + paged_side(constants[0], side);
+    device int8_t *values = (device int8_t *)(region + side_at(VALUES, side, HEAD));
     device const float4 *key_scales = (device const float4 *)(region + side_at(KEY_SCALES, side, 4));
     device const float4 *value_scales = (device const float4 *)(region + side_at(VALUE_SCALES, side, 4));
 
@@ -448,7 +420,7 @@ kernel void lwie_attention_units(device uchar *extent [[buffer(0)]],
         }
         for (uint page = start; page < min(start + GROUP, last_page); ++page) {
             Weights chosen((threadgroup bfloat *)weights + (page - start) * PAGE, extents<int, PAGE, TILE>(), array<int, 2>{1, int(SEEN)});
-            PageValues right(values + paged_at(page * PAGE, simd * LANES), extents<int, PAGE, LANES>(), array<int, 2>{1, int(PAGE)});
+            PageValues right(values + value_at(page * PAGE, simd * LANES), extents<int, PAGE, LANES>(), array<int, 2>{1, int(PAGE)});
             add.run(chosen, right, sums);
         }
     }
@@ -533,10 +505,10 @@ kernel void lwie_attention(
                            device Attended *output [[buffer(3)]],
 #if CHOSEN
                            device const ushort *chosen [[buffer(4)]],
-#else
-                           device const char *paged [[buffer(4)]],
-#endif
                            constant uint *constants [[buffer(5)]],
+#else
+                           constant uint *constants [[buffer(4)]],
+#endif
                            uint group [[threadgroup_position_in_grid]],
                            uint thread_index [[thread_index_in_threadgroup]],
                            uint simd [[simdgroup_index_in_threadgroup]],
@@ -570,12 +542,12 @@ kernel void lwie_attention(
     const uint tokens = seen;
     device const uchar *region = extent + constants[0] * REGION;
     device const char *keys = (device const char *)(region + side_at(KEYS, side, HEAD));
-    device const char *values = paged + paged_side(constants[0], side);
+    device const char *values = (device const char *)(region + side_at(VALUES, side, HEAD));
     device const float *key_scales = (device const float *)(region + side_at(KEY_SCALES, side, 4));
     device const float *value_scales = (device const float *)(region + side_at(VALUE_SCALES, side, 4));
     #define TOKEN(index) (index)
     #define KEY(slot) ((device const char4 *)(keys + key_at(slot, 0)))
-    #define VALUE(slot) (values + paged_at(slot, dimension))
+    #define VALUE(slot) (values + value_at(slot, dimension))
     #define SCALE(scales, slot) (scales[slot])
 #endif
     const uint pages = (tokens + PAGE - 1) / PAGE;
@@ -650,14 +622,8 @@ kernel void lwie_attention(
     }
     threadgroup_barrier(mem_flags::mem_threadgroup);
 
-    // Each lane adds its share of every page for one dimension. The four values of a
-    // block lie together for all the dimensions, so there a SIMD group reads 32
-    // neighbors of them, and other groups have the other shares.
-#if LINED
-    const uint dimension = simd / SPLIT * LANES + lane, part = simd % SPLIT;
-#else
+    // Each lane adds its share of every page for one dimension.
     const uint dimension = simd * (LANES / SPLIT) + lane / SPLIT, part = lane % SPLIT;
-#endif
     float4 added[QUERIES];
     for (uint q = 0; q < QUERIES; ++q) {
         added[q] = 0;
@@ -697,35 +663,12 @@ kernel void lwie_attention(
             }
         }
     }
-#if LINED
-    // The shares of a dimension meet where the weights were.
-    static_assert(SPLIT * HEAD <= PAGES * PAGE, "the shares fit in the place of the weights");
-    threadgroup_barrier(mem_flags::mem_threadgroup);
-    for (uint q = 0; q < QUERIES; ++q) {
-        ((threadgroup float *)weights[q])[part * HEAD + dimension] = (added[q].x + added[q].y) + (added[q].z + added[q].w);
-    }
-    threadgroup_barrier(mem_flags::mem_threadgroup);
-#endif
     for (uint q = 0; q < QUERIES; ++q) {
         const float all = simd_sum(lane < SIMDS ? shared[q][lane % SIMDS] : 0.0f);
-#if LINED
-        // In the order of the sums below, so that a row has the same bits.
-        float parts[SPLIT];
-        for (uint i = 0; i < SPLIT; ++i) {
-            parts[i] = ((threadgroup const float *)weights[q])[i * HEAD + dimension];
-        }
-        for (uint step = 1; step < SPLIT; step *= 2) {
-            for (uint i = 0; i < SPLIT; i += 2 * step) {
-                parts[i] += parts[i + step];
-            }
-        }
-        const float value = parts[0];
-#else
         float value = (added[q].x + added[q].y) + (added[q].z + added[q].w);
         for (uint step = 1; step < SPLIT; step *= 2) {
             value += simd_shuffle_xor(value, ushort(step));
         }
-#endif
         if (part == 0) {
             const uint index = row * HEADS + head + q;
             const float gate = queries_in[(2 * index + 1) * HEAD + dimension];
@@ -750,8 +693,7 @@ kernel void lwie_attention_keep(device const uchar *rows [[buffer(0)]],
                                 device float *open [[buffer(1)]],
                                 device uchar *extent [[buffer(2)]],
                                 device uchar *next_extent [[buffer(3)]],
-                                device char *pages [[buffer(4)]],
-                                constant uint *constants [[buffer(5)]],
+                                constant uint *constants [[buffer(4)]],
                                 uint group [[threadgroup_position_in_grid]],
                                 uint lane [[thread_index_in_threadgroup]]) {
     const uint blocks = constants[0], committed = constants[1], kept = constants[2];
@@ -781,11 +723,7 @@ kernel void lwie_attention_keep(device const uchar *rows [[buffer(0)]],
         const ulong keys = side_at(KEYS, side, HEAD), values = side_at(VALUES, side, HEAD);
         for (uint i = lane; i < HEAD; i += LANES) {
             target[keys + key_at(place, i)] = moved[keys + key_at(source, i)];
-            const uchar code = moved[values + value_at(source, i)];
-            target[values + value_at(place, i)] = code;
-            if (to < PAGED) {
-                pages[paged_side(block, side) + paged_at(to, i)] = as_type<char>(code);
-            }
+            target[values + value_at(place, i)] = moved[values + value_at(source, i)];
         }
         if (lane < 2) {
             const ulong scales = side_at(lane == 0 ? KEY_SCALES : VALUE_SCALES, side, 4);
