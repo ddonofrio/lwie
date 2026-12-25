@@ -29,6 +29,7 @@ METRICS = {  # The field, its heading, its digits, and whether more (1) or less 
     "ttft_s": ("First token, s", 3, -1),
     "request_s": ("Request, s", 2, -1),
 }
+NOT_STEADY = "the Mac was not steady: "
 MARK = {True: "passes", False: "fails", None: "not decided"}
 
 
@@ -90,6 +91,7 @@ def per(milliseconds):
 def facts(visit):
     """The figures of a visit."""
     engine, count = visit["engine"], visit["usage"].get("completion_tokens")
+    problems = [problem for problem in visit["problems"] if "output tokens" not in problem]
     passes = cycles(visit, engine)
     rate = visit.get("tok_s")
     swaps = [swap_bytes(row.get("swap")) for row in visit["slow"]] + [swap_bytes(visit[side].get("swapusage")) for side in ("before", "after")]
@@ -114,7 +116,8 @@ def facts(visit):
         "reasoning": reasons(visit),
         "short": bool(count) and count < visit["limit"],
         # A reply that ends early counts. One with an error or with tokens from a cache does not.
-        "left_out": "; ".join(problem for problem in visit["problems"] if "output tokens" not in problem),
+        "left_out": "; ".join(problems),
+        "refused": bool(problems) and all(problem.startswith(NOT_STEADY) for problem in problems),  # The testbed alone left it out
     }
 
 
@@ -333,7 +336,7 @@ def read(out, adopted=()):
         refused = {(one["process"], one["start_ns"]): "; ".join(one["reasons"]) for one in verdicts(out) if not one["accepted"]}
         for visit in lines(out / "visits.jsonl"):
             if reason := refused.get((visit["process"], visit.get("start_ns"))):
-                visit["problems"].append(f"the Mac was not steady: {reason}")
+                visit["problems"].append(NOT_STEADY + reason)
             if not (adopted and visit["engine"] == "splash"):
                 rows.append(facts(visit))
     judged = verdicts(out)
@@ -356,9 +359,11 @@ def read(out, adopted=()):
     for row in rows:
         if row["stage"] in added and not (row["series"] == "L" and row["prompt"] in added[row["stage"]]):
             row["left_out"] = "; ".join(filter(None, [row["left_out"], "only precedes an added visit"]))
+            row["refused"] = False
         own = processes[row["process"]]
         if not (own.get("adopted") or own["finished"]):
             row["left_out"] = "; ".join(filter(None, [row["left_out"], "unfinished process"]))
+            row["refused"] = False
     return rows, list(processes.values())
 
 
@@ -402,6 +407,20 @@ def slots(end):
     return ((model.get("device") or {}).get("experts") or {}).get("slots")
 
 
+def steadiness(rows):
+    """The visits that the testbed refused, by request and engine, and the comparisons of those requests with them counted.
+
+    An engine can lower the clock itself, so leaving its slow visits out could favor it.
+    """
+    kept = [row for row in rows if isinstance(row["round"], int) and length_of(row) in ("main", "depth") and (row["refused"] or not row["left_out"])]
+    found = {}
+    for key in dict.fromkeys((length_of(row), row["series"], row["prompt"]) for row in kept if row["refused"]):
+        own = [row for row in kept if (length_of(row), row["series"], row["prompt"]) == key]
+        found[key] = {"refused": {engine: sum(row["refused"] for row in own if row["engine"] == engine) for engine in NAMES},
+                      **{metric: {"without": compare([row for row in own if not row["refused"]], metric), "with": compare(own, metric)} for metric in ("tok_s", "ttft_s")}}
+    return found
+
+
 def reduce(rows, processes, plan, fidelity, bets, extended=()):
     """All that the report says, as data."""
     counted = [row for row in rows if counts(row)]
@@ -422,7 +441,7 @@ def reduce(rows, processes, plan, fidelity, bets, extended=()):
     return {"rows": rows, "counted": counted, "processes": processes, "main": main, "depth": depth, "goals": goals,
             "result": joined([mark for mark, _ in goals.values()]), "fidelity": fidelity, "bets": bets, "plan": plan, "wanted": wanted, "extended": list(extended),
             "start": starts([row for row in counted if length_of(row) == "start"], processes),
-            "repeat": repeats(counted),
+            "repeat": repeats(counted), "steadiness": steadiness(rows),
             "shipped": shipped([row for row in counted if length_of(row) == "shipped"]),
             "shipped_cached": [row["left_out"].count("cached prompt tokens") for row in rows if length_of(row) == "shipped"]}
 
@@ -724,7 +743,7 @@ def shipped_part(found):
 def paired_note(found):
     pairs = {cell["tok_s"]["difference"]["paired"] for part in ("main", "depth") for cell in found[part].values() if cell["tok_s"]["difference"]}
     if pairs == {True}:
-        return "Each process of LWIE is paired with its neighbor of Splash, and both methods follow the differences of the pairs. "
+        return "Each process of LWIE is paired with its neighbor of Splash, and both methods follow the differences of the pairs. " + ("In `depth` the two share their place in the order and the length of the text, to three tokens, and not the text. " if found["plan"].get("new_texts") else "")
     return "The processes are not paired, or not all of them. " if pairs else ""
 
 
@@ -824,6 +843,24 @@ def conditions(found):
     return table(["Process", "Engine", "Free disk, GiB", "Expert slots", "Load, s", "Starts after", "GPU at the start, °C", "GPU clock, MHz: mean (lowest)", "Visits not steady", "Swap over the state before, MiB", "Independent replies", "State"], body)
 
 
+def steady_part(found):
+    """Whether leaving out the visits without a steady Mac decided anything."""
+    if not found["plan"].get("testbed"):
+        return []
+    text = ["", "**Visits without a steady Mac.** The rule looks at the GPU's clock, which an engine lowers itself when it loads the GPU more. So it could leave out the slow visits of one engine. "]
+    if not found["steadiness"]:
+        return [text[0], text[1] + "It left out none in `main` and `depth`."]
+    text[1] += "Each request with such a visit is compared here without them, as in the tables, and with them. If both lines show the same, the rule decided nothing."
+    body = []
+    for (stage, series, prompt), one in found["steadiness"].items():
+        for metric in ("tok_s", "ttft_s"):
+            words, digits, _ = METRICS[metric]
+            shown = [f"{signed(side['difference'], digits)}, {side['verdict']}" if side["difference"] else "not decided" for side in (one[metric]["without"], one[metric]["with"])]
+            same = one[metric]["without"]["verdict"] == one[metric]["with"]["verdict"]
+            body.append([f"{stage}, {series} `{prompt}`", *(one["refused"][engine] for engine in NAMES), words, *shown, "yes" if same else "**no**"])
+    return [*text, "", *table(["Request", "LWIE left out", "Splash left out", "Figure", "LWIE less Splash without them", "With them", "Same result"], body)]
+
+
 def irregular(found):
     """Replies that differ from the plan, counted by cell."""
     text = []
@@ -913,6 +950,7 @@ def write(found, title, warning=None):
              *(["## LWIE as it ships", "", *shipped_part(found), ""] if "shipped" in found["plan"]["stages"] else []),
              "## The bets of the design", "", *bets_table(found["bets"]), "", "## Conditions", ""]
     text += conditions(found) if any(not row.get("adopted") for row in found["processes"]) else ["Not recorded."]
+    text += steady_part(found)
     text += ["", "No request of the comparison carried a seed" + (", and those of [LWIE as it ships](#lwie-as-it-ships) carry one on purpose" if "shipped" in found["plan"]["stages"] else "") + ". LWIE reports the one it drew, which [visits.tsv](visits.tsv) lists. Splash draws one for each request and does not report it, so its check compares the texts alone.",
              "", "## Irregular replies", "", *irregular(found), "", "Every visit, counted or not, has a line in [visits.tsv](visits.tsv).", ""]
     return "\n".join(text)

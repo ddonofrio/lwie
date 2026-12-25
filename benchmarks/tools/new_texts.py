@@ -64,6 +64,10 @@ def make(path, wanted):
     path.write_text(json.dumps(found, ensure_ascii=False), encoding="utf-8")
 
 
+class Spent(Exception):
+    """Every text of a length has been read."""
+
+
 class Pool(dict):
     """Prompts by name. A name in `texts` gives the next text each time, from the place that `used` counts."""
 
@@ -76,5 +80,5 @@ class Pool(dict):
             return super().__getitem__(name)
         self.used[name] += 1
         if self.used[name] > len(self.texts[name]):
-            raise ValueError(f"no new text of {name} is left after {len(self.texts[name])}")
+            raise Spent(f"No new text of {name} is left after {len(self.texts[name])}. A new folder makes new ones")
         return self.texts[name][self.used[name] - 1]

@@ -48,7 +48,7 @@ class Texts(unittest.TestCase):
     def test_a_pool_goes_on_where_a_run_stopped(self):
         pool = new_texts.Pool({"code": "a"}, {"new": ["b", "c"]}, Counter({"new": 1}))
         self.assertEqual((pool["code"], pool["new"], pool["code"]), ("a", "c", "a"))
-        with self.assertRaises(ValueError):
+        with self.assertRaises(new_texts.Spent):
             pool["new"]
 
 

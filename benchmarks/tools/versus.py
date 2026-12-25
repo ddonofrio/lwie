@@ -35,6 +35,7 @@ TEXTS = "new-texts.json"
 STARTUP = 900  # Seconds. A first load reads the whole model
 LOADS = 3  # Tries of a process, see `Again`
 TRIES = 3  # Of a visit
+SPARES = 6  # New texts of a length, at least, for visits that are made again
 
 
 class Refused(Exception):
@@ -397,7 +398,7 @@ def wanted(plan):
     for stage in plan["stages"].values():
         if stage.get("new_texts"):
             uses.update({cell.split(":")[1]: len(stage["processes"]) * stage["rounds"] * count for cell, count in Counter(stage["cells"]).items()})
-    return {name: (tokens, uses[name] + max(2, uses[name] // 8)) for name, tokens in plan.get("new_texts", {}).items() if uses[name]}
+    return {name: (tokens, uses[name] + max(SPARES, uses[name] // 8)) for name, tokens in plan.get("new_texts", {}).items() if uses[name]}
 
 
 def pool(args, plan, prompts, stage):
@@ -439,6 +440,7 @@ def run(args):
     def load(name, stage, arm, chosen, discarded=False):
         engine = engine_of(arm)
         first = engine not in checked and not chosen.get("fresh")
+        behind = args.last
         for left in reversed(range(LOADS)):
             try:
                 drive(arm, name, stage, chosen, plan, prompts, args, first, discarded)
@@ -447,6 +449,8 @@ def run(args):
                 if not left:
                     raise
                 print(f"{error}. Starting it again", flush=True)
+                if behind not in (None, arm) and not discarded:  # Or it would start behind its own failed try
+                    load(f"{stage}-discarded-{behind}-1", stage, behind, chosen, discarded=True)
         if first:
             checked.add(engine)
 
@@ -470,6 +474,8 @@ def run(args):
                     extend(args.out, plan, make)
     except steady.Refused as error:
         raise Refused(f"The testbed: {error}") from error
+    except new_texts.Spent as error:
+        raise Refused(str(error)) from error
     return 0
 
 

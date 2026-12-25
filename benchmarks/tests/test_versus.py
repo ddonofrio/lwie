@@ -448,7 +448,7 @@ class Trial(unittest.TestCase):
     def test_the_prompts_by_length_run_alone_and_each_visit_gets_a_new_text(self):
         cells = ["G:code", "D:code-64", "D:code-4k", "D:code-64"]
         plan = SMALL | {"testbed": True, "new_texts": {"code-64": 64, "code-4k": 4000, "code-32k": 32000}, "stages": {"depth": {"behind": "splash", "processes": ["splash", "lwie", "lwie", "splash"], "cells": cells, "rounds": 1, "rotate": False, "new_texts": True}}}
-        self.assertEqual(versus.wanted(plan), {"code-64": (64, 10), "code-4k": (4000, 6)})
+        self.assertEqual(versus.wanted(plan), {"code-64": (64, 8 + versus.SPARES), "code-4k": (4000, 4 + versus.SPARES)})
         with tempfile.TemporaryDirectory() as name:
             out = Path(name) / "run"
             self.assertEqual(steadily(out, plan, {"code": "x"}, {"splash": 4000, "lwie": 1000}), 0)
@@ -653,6 +653,9 @@ class Runs(unittest.TestCase):
         self.assertEqual([row["process"] for row in failed], ["main-lwie-1", "main-lwie-1~2"])
         self.assertIn("host_step and not spin: the kernel saw no write", failed[0]["reason"])
         self.assertFalse({row["process"] for row in self.rows("visits.jsonl")} & {row["process"] for row in failed})
+        # Every try starts behind Splash, as the plan has it
+        starts = [(row["process"], row["after"]) for row in self.rows("processes.jsonl") if row["event"] == "start"]
+        self.assertEqual(starts[1:7], [("main-lwie-1", "splash"), ("main-discarded-splash-1", "lwie"), ("main-lwie-1~2", "splash"), ("main-discarded-splash-1~2", "lwie"), ("main-lwie-1~3", "splash"), ("main-lwie-2", "lwie")])
 
     def test_a_step_that_stays_slow_or_unnamed_stops_the_run(self):
         slow = Path(self.out.parent) / "slow"
@@ -669,7 +672,23 @@ class Runs(unittest.TestCase):
         rows, own = versus_report.read(self.out)
         self.assertEqual([row["round"] for row in rows if "not steady" in row["left_out"]], [0])
         self.assertEqual(sum(versus_report.counts(row) for row in rows), 4 * 4 + 2)
-        self.assertIn("the Mac was not steady: the GPU ran under", versus_report.write(versus_report.reduce(rows, own, plan, None, BETS), "T"))
+        found = versus_report.reduce(rows, own, plan, None, BETS)
+        (key, one), = found["steadiness"].items()
+        self.assertEqual((key, one["refused"]), (("main", "G", "code"), {"lwie": 0, "splash": 1}))
+        self.assertEqual([one["tok_s"][side]["splash"]["visits"] for side in ("without", "with")], [4, 5])
+        text = versus_report.write(found, "T")
+        self.assertIn("the Mac was not steady: the GPU ran under", text)
+        self.assertIn("| main, G `code` | 0 | 1 | Tokens/s |", text)
+
+    def test_an_unsteady_visit_with_another_fault_is_never_counted(self):
+        found = [versus_report.facts(visit("lwie", "main-lwie-1", problems=problems)) for problems in ([], [versus_report.NOT_STEADY + "a; b"], [versus_report.NOT_STEADY + "a", "cached prompt tokens"])]
+        self.assertEqual([row["refused"] for row in found], [False, True, False])
+
+    def test_a_run_without_new_texts_left_stops_with_a_reason(self):
+        plan = SMALL | {"testbed": True, "new_texts": {"code-64": 64}, "stages": {"depth": {"processes": ["splash"], "cells": ["G:code", "D:code-64"], "rounds": 1, "rotate": False, "new_texts": True}}}
+        with mock.patch.object(versus, "wanted", lambda _: {"code-64": (64, 1)}):
+            self.assertEqual(steadily(self.out, plan, {"code": "x"}, {"splash": 4000, "lwie": 1000}, slow={1}), 2)
+        self.assertIn("No new text of code-64 is left after 1", self.rows("processes.jsonl")[-1]["reason"])
 
     def test_a_mac_that_stays_slow_stops_the_run(self):
         self.assertEqual(steadily(self.out, SMALL | {"testbed": True}, PROMPTS, {"splash": 4000, "lwie": 1000}, slow=range(99)), 2)
