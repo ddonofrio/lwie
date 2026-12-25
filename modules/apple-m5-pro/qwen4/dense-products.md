@@ -145,7 +145,7 @@ The engine takes the bold ones. Whole passes over f32 and BF16 rows, trees witho
 | Rows | Written by | Read by | In BF16 |
 | --- | --- | --- | --- |
 | Four streams | Embedding, n-gram stage, output products, expert step | First half of each mix | Never, they are sums |
-| Low-rank row of a mix | Its first half | Its second half | Not built. 256 values a row, and the screen shows at most 0.02 ms a pass |
+| Low-rank row of a mix | Its first half | Its second half | Never in the buffer between them. The second half rounds it for itself, [also at one row](#the-mixes) |
 | Mixed row of a mixer | Second half of a mix | Three or five products of the block | `mixed` |
 | The same in blocks 20, 24, 28, 32 and 36 | The same | Those products and the draft | Never, the draft reads f32 |
 | Mixed row of the experts | Second half of a mix | Router and shared gate in f32, which also round it for the experts | Never, no dense product reads it |
@@ -220,7 +220,7 @@ A mix in one dispatch, whose groups wait by polling, lost to these at every numb
 
 Rows that stay in f32 have a limit of 1e-5 for the largest error over the root mean square of the outputs of its row. The matrix units take rows in BF16 and weights in FP16. The root mean square of their error, over that of their row, has a limit of 5e-3, the measure and the limit of issue #52. Each single error also has a bound of its own: 2^-8 + 2^-11 of the sum of the sizes of the terms that make the value, which is what the two roundings can move. A value whose terms cancel can have a large error next to its row's size without any fault, up to 6.8e-2 on the real model. The expected values are sums in f64.
 
-**The values of a row depend on the number of rows in its pass.** One row goes through registers, and from three rows every matrix goes through the matrix units with that rounding. At two, the head and Q8_0 2,048 to 64 still take registers, the second over rows that are BF16 already. So a row of a tree has the bits of its plain step only while both passes use the same choice, even when the kernels after these products keep the bits. Speculation can therefore change a text where two tokens are nearly tied. A fidelity run has to use the mix of passes that the engine runs in service, since plain steps alone never reach the rounded products. `Choice::new` and `Choice::over_bf16` hold the choice of each shape, from the timing.
+**The values of a row depend on the number of rows in its pass.** One row goes through registers in every product but the mixes, and from three rows every matrix goes through the matrix units with that rounding. At two, the head and Q8_0 2,048 to 64 still take registers, the second over rows that are BF16 already. So a row of a tree has the bits of its plain step only while both passes use the same choice, even when the kernels after these products keep the bits. Speculation can therefore change a text where two tokens are nearly tied. A fidelity run has to use the mix of passes that the engine runs in service, since plain steps alone never reach the rounded products. `Choice::new` and `Choice::over_bf16` hold the choice of each shape, from the timing.
 
 On a GPU other than the M5 Pro's, `DenseProducts` keeps every pass in registers, and the test of the matrix units says that it was skipped. There a kernel uses groups of at most 256 threads, and a GPU that refuses those gives an error.
 
