@@ -85,6 +85,32 @@ The replay reads equal texts in both arms, so it can tell 1% apart. It takes the
 
 At 32,768 the 95% intervals are +1.0% to +2.0% when sampling and 0.0% to +1.9% at temperature 0. The loss is a little too high, because the replay puts no token in the place of one that the list lacks and the device does.
 
+## Times of the default
+
+Commit c66b1d9c on the Mac mini, 2026-12-25, with the draft forms of QWEN4-72 and the faster pass. The device tests of the draft and the loop pass there. `draft time`, median, in ms:
+
+| Range | No list | 1,024 | 4,096 | 4,096, 64 new |
+| --- | ---: | ---: | ---: | ---: |
+| **32,768** | 1.076 | 1.092 | 1.114 | 1.137 |
+| 95,744 | 1.525 | | 1.562 | |
+| 148,288 | 1.901 | | | |
+| All | 2.616 | | | |
+
+`speculate`, sampled, two visits of each of the four prompts, 8,184 tokens in each arm:
+
+| | List | Ranges |
+| --- | ---: | ---: |
+| ms of the draft in a cycle | 1.15 | 1.62 |
+| ms a cycle, 2 rows | 15.77 | 16.31 |
+| ms a cycle, 4 rows | 18.26 | 18.67 |
+| ms a cycle, 8 rows | 21.41 | 21.96 |
+| Tokens a cycle | 2.616 | 2.611 |
+| ms a token | 7.21 | 7.49 |
+
+The 8 pairs differ by −0.27 ms a token on average, with a standard error of 0.20. So they decide nothing, and they cannot tell a loss of 0.9% of the tokens of a cycle from none.
+
+The replay with these times (a run of 1.115 ms with the list) gives **+1.4% to +1.7%** when sampling, with intervals from +1.0% to +2.0%. At temperature 0 it gives +0.8% to +1.2%, and the lower interval still touches zero.
+
 **Decision.** The list is on when sampling, with 32,768 IDs. At temperature 0 it stays off: the interval touches zero, the target's best 20 are missing in those records, and the replies measured there were no faster.
 
 ## Evidence
@@ -94,7 +120,7 @@ At 32,768 the 95% intervals are +1.0% to +2.0% when sampling and 0.0% to +1.9% a
 - Tests: [the list](../../modules/apple-m5-pro/qwen4/compute/tests/draft.rs) and [its scores against those of the whole head](../../modules/apple-m5-pro/qwen4/compute/tests/draft_run.rs)
 - Raw output on the Mac mini: `~/lwie-token-selection-results`
 - The program that writes the lists as arms of the replay: [draft_lists.py](../../benchmarks/draft_lists.py). It gives byte for byte the guesses behind the last table, and its times.
-- **Missing.** A run with 32,768 IDs on a device. The replay itself and its records are not in the repository. They are in the project's files, folder `issue-121`: `replay.bundle` at commit 097336ad and `replay-records.tgz` (SHA-256 `b24b4656…ccc41`).
+- **Missing.** The replay itself and its records are not in the repository. They are in the project's files, folder `issue-121`: `replay.bundle` at commit 097336ad and `replay-records.tgz` (SHA-256 `b24b4656…ccc41`).
 
 ### Score the lists again
 
@@ -113,6 +139,12 @@ python benchmarks/replay_report.py sampled.jsonl
 python benchmarks/replay_report.py greedy.jsonl
 ```
 
+The last scores take `--lowest 32768 --timed 32768 1.115 95744 1.525 248320 2.616`, 256 replays, and these costs:
+
+```json
+{"pass": {"1": 12.75, "2": 14.38, "3": 15.87, "4": 16.78, "5": 18.03, "6": 18.36, "7": 19.0, "8": 20.12, "16": 26.3}, "draft": 1.62, "rest": 0.3}
+```
+
 `replay_report.py` comes with the replay. With 64 replays of the sampled texts, the speeds come out up to 0.2 points apart. Another set of ranges or misses needs `--lowest` and `--misses`.
 
 ## History
@@ -120,7 +152,8 @@ python benchmarks/replay_report.py greedy.jsonl
 - 2026-12-24 · Opened with the count and the scores. The kernels ran only in the emulation of the GPU on Linux, where listed tokens got the bits of the whole head. The test failed, as it should, for each of six errors put into the code.
 - 2026-12-25 · Timed on the Mac mini. The draft run is 0.54 ms shorter, more than the 0.3 ms of the prediction and the 0.44 ms of the limit, so the head reads below the stated rate. The tokens of a cycle fall by 1.7% with the first list and not by less than 1%. A first range of 32,768 IDs keeps that part of the prediction.
 - 2026-12-25 · After the review: a text shorter than the one that the list followed starts the list again, where it stopped the process before. The loop never gives one today. `List::fits` had no caller here and is gone. The cycle without handoffs of issue #123 brings it back together with its caller, which asks whether a run encoded early still fits.
+- 2026-12-25 · The default was timed on the Mac mini. A run is 0.39 to 0.43 ms shorter and a cycle about 0.5 ms.
 
 ## Next step
 
-Score temperature 0 on the replies that issue #121 records with the target's best 20, and turn the list on there if the interval stays above zero. Time the range of 32,768 IDs with `draft time` in the next turn on the Mac mini, and count there the tokens that a cycle loses. About 100 pairs of replies would tell a gain of 1.5% from none.
+Score temperature 0 on the replies that issue #121 records with the target's best 20, and turn the list on there if the interval stays above zero. About 100 pairs of replies would tell a gain of 1.5% from none.

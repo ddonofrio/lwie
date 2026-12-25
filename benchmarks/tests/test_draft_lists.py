@@ -31,6 +31,9 @@ class DraftListsTest(unittest.TestCase):
         self.assertAlmostEqual(draft_lists.run_time(16_384 + special, True), 1.765)
         self.assertAlmostEqual(draft_lists.run_time(WIDER + special, False), 2.327)
         self.assertAlmostEqual(draft_lists.run_time(VOCABULARY, True), 3.444)
+        timed = ((32_768, 1.0), (WIDER, 1.5), (VOCABULARY, 2.5))
+        self.assertAlmostEqual(draft_lists.run_time(32_768 + special, True, timed), 1.0)
+        self.assertAlmostEqual(draft_lists.run_time(VOCABULARY, False, timed), 2.5)
 
 
 if __name__ == "__main__":
