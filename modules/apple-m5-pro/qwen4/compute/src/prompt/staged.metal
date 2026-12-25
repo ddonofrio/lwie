@@ -18,6 +18,8 @@
 //            the next outputs. 0 all of them
 //   RESULT   stores the outputs in 0 FP32, 1 FP16, 2 BF16
 //   DECODE   0, 8 or 9, as in dense_product.metal
+//   MIX      1 is the first product of a mix. It gives the low rows and the weights of
+//            the streams, as `lwie_prompt_mix_down` in mixes.metal does. GATHER does not reach it
 //   PEAK     only measurements use it, and the outputs are then wrong.
 //            1 decodes one batch and multiplies it in place of all the others
 //            2 also multiplies the same rows, the first ones of the chunk
@@ -39,6 +41,9 @@
 #ifndef RESULT
 #define RESULT 0
 #endif
+#ifndef MIX
+#define MIX 0
+#endif
 #ifndef PEAK
 #define PEAK 0
 #endif
@@ -54,6 +59,12 @@
 
 #if (BATCH != 64 && BATCH != 32) || STEP_INPUTS > BATCH
 #error "A decode takes 64 or 32 inputs, and a product no more than that"
+#endif
+
+// A mix makes other values of its outputs, one by one.
+#if MIX
+#undef GATHER
+#define GATHER 0
 #endif
 
 #if RESULT == 0
@@ -257,10 +268,33 @@ inline uint2 walk(uint group, constant Shape &shape) {
     return uint2(within / across, band * beside + within % across);
 }
 
+#if MIX
+constant constexpr uint MIX_RANK = 256;
+#endif
+
+// Stores one output of a row: the sum itself, or what a mix makes of it.
+inline void keep(device Result *output, device float *weights, constant Shape &shape, uint row, uint column, float sum) {
+#if MIX
+    const float mean = sum / STREAMS, gate = 1.0f / (1.0f + exp(-mean));
+    if (column < MIX_RANK) {
+        output[row * MIX_RANK + column] = Result(mean * gate);
+    } else {
+        weights[row * STREAMS + column - MIX_RANK] = 2.0f * gate;
+    }
+#else
+    output[row * shape.output_stride + column] = Result(sum);
+#endif
+}
+
 kernel void lwie_prompt_product(device const uchar *matrix [[buffer(0)]],
                                 device const Value *input [[buffer(1)]],
                                 device Result *output [[buffer(2)]],
+#if MIX
+                                device float *weights [[buffer(3)]],
+                                constant Shape &shape [[buffer(4)]],
+#else
                                 constant Shape &shape [[buffer(3)]],
+#endif
                                 uint group [[threadgroup_position_in_grid]],
                                 uint simd [[simdgroup_index_in_threadgroup]],
                                 uint lane [[thread_index_in_simdgroup]]) {
@@ -285,12 +319,12 @@ kernel void lwie_prompt_product(device const uchar *matrix [[buffer(0)]],
     Batch next;
     load_batch(next, matrix, shape, column, 0, true);
     for (uint batch = 0; batch < batches; ++batch) {
-        threadgroup half *weights = stage + (PEAK ? 0 : batch % 2) * STAGE;
+        threadgroup half *staged = stage + (PEAK ? 0 : batch % 2) * STAGE;
 #if PEAK
         if (batch == 0)
 #endif
         {
-            decode_batch(next, batch, (threadgroup half4 *)weights + lane * VECTORS);
+            decode_batch(next, batch, (threadgroup half4 *)staged + lane * VECTORS);
             simdgroup_barrier(mem_flags::mem_threadgroup);
         }
 #if !PEAK
@@ -300,15 +334,18 @@ kernel void lwie_prompt_product(device const uchar *matrix [[buffer(0)]],
         for (uint s = 0; s < BATCH / STEP_INPUTS; ++s) {
             RowsOperand left(rows + (PEAK == 2 ? 0 : batch * BATCH) + s * STEP_INPUTS, extents<int, STEP_INPUTS, HEIGHT>(),
                              array<int, 2>{1, int(shape.input_stride)});
-            WeightsOperand right(weights + s * STEP_INPUTS, extents<int, STEP_INPUTS, 32>(), array<int, 2>{1, int(BATCH)});
+            WeightsOperand right(staged + s * STEP_INPUTS, extents<int, STEP_INPUTS, 32>(), array<int, 2>{1, int(BATCH)});
             op.run(left, right, sums);
         }
     }
 
-    device Result *own = output + from * shape.output_stride + first;
     const uint left_out = first_row - from, live = min(shape.rows - from, uint(HEIGHT));
     const uint live_columns = min(shape.outputs - first, 32u);
+#if !MIX
+    device float *weights = nullptr;
+#endif
 #if GATHER
+    device Result *own = output + from * shape.output_stride + first;
     threadgroup Result *gathered = (threadgroup Result *)stage;
     simdgroup_barrier(mem_flags::mem_threadgroup);
 #endif
@@ -320,7 +357,7 @@ kernel void lwie_prompt_product(device const uchar *matrix [[buffer(0)]],
 #if GATHER
         gathered[r * 32 + c] = Result(float(sums[e]));
 #else
-        if (r >= left_out && r < live && c < live_columns) own[r * shape.output_stride + c] = Result(float(sums[e]));
+        if (r >= left_out && r < live && c < live_columns) keep(output, weights, shape, from + r, first + c, sums[e]);
 #endif
     }
 #if GATHER

@@ -51,7 +51,7 @@ Do not read or write `bfloat` in memory that is `coherent(device)`. The Mac that
 
 A command runs its dispatches at the same time unless `barrier` stands between them. Commands run in the order of their commits, so a chain of several can be committed before the host waits for the last. Metal orders them by whole buffers, so memory that two commands should use at the same time belongs in two buffers.
 
-Kernels compile in fast math. Compile a kernel that has to give the bits of another one with `safe_library`, and compare it with `Report::equal_bits`. If fast math gives equal bits on the M5 Pro, `library_alike` keeps it there and takes safe math on other chips: GitHub's M1 rounds the same formula apart in two kernels.
+Kernels compile in fast math. Compile a kernel that has to give the bits of another one with `safe_library`, and compare it with `Report::equal_bits`. If fast math gives equal bits on the M5 Pro, `library_alike` keeps it there and takes safe math on other chips: GitHub's M1 rounds the same formula apart in two kernels. So only the device tests on the M5 Pro check that fast math keeps those bits, among them the plain rows of `tests/engine.rs`: run them there after a change to such a kernel.
 
 ## Check a kernel on the real model
 
