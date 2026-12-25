@@ -51,6 +51,8 @@ pub struct Staged {
     pub height: usize,
     /// SIMD groups of a threadgroup: 1, 2 or 4.
     pub simds: usize,
+    /// SIMD groups that share the inputs of the same outputs: 1, 2 or 4.
+    pub parts: usize,
     /// Inputs that a decode takes, 64 or 32.
     pub batch: usize,
     /// Inputs of a product, 32 or 64, and no more than `batch`.
@@ -71,7 +73,7 @@ impl Staged {
     pub const BEST: Self = Self { simds: 1, batch: 32, gather: true, decode: Decode::Subnormal, ..Self::new(48) };
 
     pub const fn new(height: usize) -> Self {
-        Self { height, simds: 2, batch: 64, step: 32, gather: false, walk: 2, decode: Decode::Centred, peak: 0 }
+        Self { height, simds: 2, parts: 1, batch: 64, step: 32, gather: false, walk: 2, decode: Decode::Centred, peak: 0 }
     }
 }
 
@@ -132,6 +134,9 @@ impl Form {
                 let whole = matches!(own.height, 16 | 32 | 48 | 64) && matches!(own.simds, 1 | 2 | 4)
                     && matches!((own.batch, own.step), (64, 32 | 64) | (32, 32));
                 let decodes = matches!(own.decode, Decode::Centred | Decode::Mantissa | Decode::Subnormal);
+                if !matches!((own.parts, own.simds, own.batch, own.gather), (1, ..) | (2 | 4, 1, 32, true)) {
+                    return Some("A staged product in 2 or 4 parts has one SIMD group for each, and gathers what batches of 32 inputs give");
+                }
                 (!whole || !decodes || own.peak > 2)
                     .then_some("A staged product has 16 to 64 rows, 1, 2 or 4 SIMD groups, and steps of 32 or 64 inputs, no more than it decodes")
             }
@@ -150,6 +155,20 @@ impl Form {
             Self::Staged(own) => own.simds,
             Self::Held(own) => own.simds,
         }
+    }
+
+    /// Why the form cannot multiply a matrix, if it cannot.
+    pub fn problem_with(&self, shape: Shape) -> Option<&'static str> {
+        self.problem().or_else(|| match self {
+            Self::Staged(own) if own.parts > 1 && !shape.inputs.is_multiple_of(own.batch * own.parts) => Some("The parts of a product take equal numbers of batches"),
+            _ => None,
+        })
+    }
+
+    /// Threads of a threadgroup for a matrix.
+    pub fn threads(&self, shape: Shape) -> usize {
+        let parts = if let Self::Staged(own) = self { own.parts } else { 1 };
+        self.simds(shape) * parts * 32
     }
 
     /// Threadgroups of a product with `rows` rows.
@@ -179,7 +198,7 @@ impl Form {
                 let choice = Choice { decode: if codes { own.decode } else { Decode::Centred }, ..choice };
                 let mut macros = choice.macros(format, MOST_ROWS, false).to_vec();
                 macros.extend([
-                    ("HEIGHT", own.height as i64), ("BATCH", own.batch as i64), ("STEP_INPUTS", own.step as i64),
+                    ("HEIGHT", own.height as i64), ("SHARES", own.parts as i64), ("BATCH", own.batch as i64), ("STEP_INPUTS", own.step as i64),
                     ("WALK", own.walk as i64), ("GATHER", own.gather.into()), ("PEAK", own.peak as i64), ("RESULT", result),
                 ]);
                 (format!("{}\n{}", dense_product::SOURCE, super::STAGED_SOURCE), macros)
@@ -202,6 +221,7 @@ impl Form {
             Self::Sets(sets) => format!("sets-{sets}"),
             Self::Staged(own) => {
                 let mut name = format!("staged-{}-{}", own.height, own.simds);
+                name += &if own.parts > 1 { format!("-parts-{}", own.parts) } else { String::new() };
                 name += if own.batch == 32 { "-batch-32" } else { "" };
                 name += if own.step == 64 { "-step-64" } else { "" };
                 name += if own.gather { "-gather" } else { "" };
@@ -281,9 +301,12 @@ mod device {
             let (forms, mut kernels) = (forms.into(), HashMap::new());
             for (shape, arranged, stored) in matrices {
                 let form = forms.of(shape);
+                if let Some(problem) = form.problem_with(shape) {
+                    return Err(io::Error::new(io::ErrorKind::InvalidInput, problem));
+                }
                 let key = (form, shape.format, arranged, form.simds(shape), stored);
                 if let Entry::Vacant(place) = kernels.entry(key) {
-                    place.insert(Self::library(device, key)?.pipeline("lwie_prompt_product", key.3 * 32)?);
+                    place.insert(Self::library(device, key)?.pipeline("lwie_prompt_product", form.threads(shape))?);
                 }
             }
             Ok(Self { kernels, forms })
