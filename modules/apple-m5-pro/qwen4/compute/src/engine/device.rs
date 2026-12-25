@@ -5,7 +5,7 @@ use crate::dense::Weights;
 use crate::dense_product::{prepare, DenseProducts, Rows, Shape, MOST_ROWS};
 use crate::embedding::{Embedding, ROW_BYTES};
 use crate::expert_step::{Chain, ExpertStep, Finished, Matrices, Mechanism, Operands, Options, Pass};
-use crate::expert_store::{model_mark, Counters, ExpertFiles, Reading, Recent, Slots, UsesFile};
+use crate::expert_store::{model_mark, Counters, ExpertFiles, Reading, Recent, Slots, UsesAtStart, UsesFile};
 use crate::gguf::Tensor;
 use crate::metal::{now, Command, Device, Times, View};
 use crate::ngram::kernels::{Kernels as NgramKernels, State as NgramState, Tensors as NgramTensors};
@@ -575,6 +575,11 @@ impl Engine {
     pub fn end_reply(&mut self) -> io::Result<()> {
         let reply = self.store.take_uses();
         self.saved.as_mut().map_or(Ok(()), |saved| saved.add(&reply))
+    }
+
+    /// What the file of uses held at the load, if the settings name one.
+    pub fn uses_at_start(&self) -> Option<&UsesAtStart> {
+        self.saved.as_ref().map(UsesFile::start)
     }
 
     /// For the commands of `keep`.

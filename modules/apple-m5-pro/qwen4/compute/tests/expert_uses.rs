@@ -79,10 +79,16 @@ fn a_thread_keeps_the_file_and_reports_a_failure_once() {
         half.iter().for_each(|reply| file.add(reply).unwrap());
     }
     assert_eq!(SavedUses::read(&path, MODEL).unwrap(), saved(&replies));
-    assert!(UsesFile::open(path.clone(), MODEL + 1).unwrap().uses().best().is_empty());
+    let known = UsesFile::open(path.clone(), MODEL).unwrap();
+    assert_eq!((known.start().experts, &known.start().refused), (40, &None));
+    let other = UsesFile::open(path.clone(), MODEL + 1).unwrap();
+    assert!(other.uses().best().is_empty() && other.start().experts == 0);
+    assert!(other.start().refused.as_ref().unwrap().contains("experts.uses"));
+    drop((known, other));
     assert_eq!(SavedUses::read(&path, MODEL).unwrap(), saved(&replies), "an engine without a reply changes nothing");
 
     let mut lost = UsesFile::open(folder.join("no folder/experts.uses"), MODEL).unwrap();
+    assert_eq!((lost.start().experts, &lost.start().refused), (0, &None), "no file is no fault");
     let start = std::time::Instant::now();
     while lost.add(&replies[0]).is_ok() {
         assert!(start.elapsed().as_secs() < 10, "the failure never came");
