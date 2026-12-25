@@ -54,7 +54,7 @@ A reply has 1,024 tokens. Every process starts with a warm-up visit, which is ke
 
 The run stops with a reason if one of these does not hold.
 
-- 15 GiB of disk are free before every start. Below about 14.15 GiB Splash turns its SSD cache off and plans a smaller expert store, by its source. It kept its 6,614 slots at 15.98 GiB, the least seen in a run. The next check decides.
+- 15 GiB of disk are free before every start. Below about 14.15 GiB Splash turns its SSD cache off and plans a smaller expert store, by its source. It kept its 6,614 slots at 15.98 GiB, the least seen in a run. This mark is right only together with the next check, which refuses any Splash without them.
 - Splash's log names 6,614 slots.
 - No other `lwied` or `serve-native` runs, and both ports are free. One engine is loaded at a time.
 - **Two visits of one prompt are independent.** The first process of each engine makes them before its series. The texts have to differ, no prompt token may come from a cache, and no request carries a seed. LWIE also has to report two different seeds and the passes of both replies. Splash draws a random seed for each request (`docs/api.md:82` at `4250b866`) and does not report it, so its check rests on the texts.
