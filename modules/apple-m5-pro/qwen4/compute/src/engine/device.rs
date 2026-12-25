@@ -381,6 +381,8 @@ pub struct Engine {
     rows: RowStore,
     /// What reads prompts, from the first one on.
     reader: Option<prompt::Reader>,
+    /// Experts that prompts have read from the SSD beside the store, which does not count them.
+    prompt_reads: u64,
     /// The uses of earlier replies, if the settings name a file for them.
     saved: Option<UsesFile>,
     /// Every pass holds it.
@@ -480,7 +482,7 @@ impl Engine {
             room: None,
             awake: Self::keeper(&store, settings.awake)?,
             settings, store, rows,
-            reader: None,
+            reader: None, prompt_reads: 0,
             saved: None,
             device: device.clone(),
             head_rounded: false,
@@ -930,6 +932,12 @@ impl Engine {
     /// their forms on one pass.
     pub fn exchange_experts(&mut self, other: &mut ExpertStep) {
         std::mem::swap(&mut self.experts, other);
+    }
+
+    /// The experts that the prompts of this engine have read from the SSD. `counters`
+    /// has those of the other passes.
+    pub fn prompt_reads(&self) -> u64 {
+        self.prompt_reads
     }
 
     pub fn experts(&self) -> &ExpertStep {
