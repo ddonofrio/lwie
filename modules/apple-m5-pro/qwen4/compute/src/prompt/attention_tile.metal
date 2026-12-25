@@ -13,11 +13,12 @@
 // and only the rows with such a weight take a new reference and shrink their sums.
 // So the bits of a row do not depend on the rows beside it.
 //
-//   CHOSEN     0: the entries are the tokens of the history, whose keys and values
-//              the matrix units read from where they lie.
-//              1: they are the tokens of a list of blocks, the row's own with a
-//              TOGETHER of 1, or else the one of `lwie_prompt_join`. The lanes load
-//              them into the operands of the matrix units
+//   CHOSEN     0: the entries are the tokens of the history. 1: they are those of a list
+//              of blocks, the row's own with a TOGETHER of 1, or else the one of
+//              `lwie_prompt_join`
+//   LOADS      0: the matrix units read keys and values from where they lie, which
+//              needs the pages of the first values. 1: the lanes load them into the
+//              operands of the matrix units, as every list needs
 //   TOGETHER   rows of a tile, 1, 2 or 4
 //   ROOM       the logarithm, to the base 2, of how far the weights of a row may grow
 //              past those of its first turn before it needs a new reference, 1 to 11
@@ -25,6 +26,9 @@
 //              two heads take turns
 //   ADDS       0 leaves the values out, to time the scores alone
 
+#ifndef LOADS
+#define LOADS CHOSEN
+#endif
 #ifndef ROOM
 #define ROOM 11
 #endif
@@ -62,7 +66,7 @@ using Operand = remove_addrspace_t<T>;
 typedef tensor<threadgroup half, extents<int, PAGE, SET>, tensor_inline> TileWeights;
 constant constexpr auto TILE_SUMS =
     matmul2d_descriptor(SET, LANES, PAGE, false, true, false, matmul2d_descriptor::mode::multiply_accumulate);
-#if CHOSEN
+#if LOADS
 typedef tensor<device bfloat, extents<int, LANES, SET>, tensor_inline> TileQueries;
 constant constexpr auto TILE_SCORES =
     matmul2d_descriptor(SET, PAGE, LANES, false, true, false, matmul2d_descriptor::mode::multiply_accumulate);
@@ -96,7 +100,7 @@ inline float row_max(float value) {
     return max(value, simd_shuffle_xor(value, ushort(8)));
 }
 
-// Four entries next to each other, whose tokens are too.
+// The four entries of a block of tokens, which has the entry that `four` takes.
 struct Four {
     uint token;  // the first. Token 0 where the tile has no such entries
     uint rows;   // a bit for each row of the tile that may see them
@@ -120,7 +124,7 @@ struct TileEntries {
 #else
     Four four(uint entry) const thread {
         const bool held = entry < entries;
-        return {held ? entry : 0, held ? (1u << TOGETHER) - 1 : 0u};
+        return {held ? entry / POOL * POOL : 0, held ? (1u << TOGETHER) - 1 : 0u};
     }
 #endif
     device const uchar *of(uint token) const thread { return region_of(extents, block, token); }
@@ -171,7 +175,7 @@ kernel void lwie_prompt_tile(device const Extent *extents_in [[buffer(0)]],
 
     matmul2d<TILE_SCORES, execution_simdgroup> score;
     matmul2d<TILE_SUMS, execution_simdgroup> add;
-#if CHOSEN
+#if LOADS
     auto keys = score.template get_right_input_cooperative_tensor<bfloat, int8_t, float>();
     auto values = add.template get_right_input_cooperative_tensor<half, int8_t, float>();
     auto total = add.template get_destination_cooperative_tensor<TileWeights, Operand<decltype(values)>, float>();
@@ -201,7 +205,7 @@ kernel void lwie_prompt_tile(device const Extent *extents_in [[buffer(0)]],
     for (uint turn = 0; turn < pages;) {
         const uint page = turn + simd;
         const bool held = page < pages;
-#if CHOSEN
+#if LOADS
         auto scores = score.template get_destination_cooperative_tensor<TileQueries, Operand<decltype(keys)>, float>();
 #pragma unroll
         for (ushort e = 0; e < 16 * ((OWN_ROWS + 1) / 2); ++e) scores[e] = 0.0f;
@@ -319,23 +323,23 @@ kernel void lwie_prompt_tile(device const Extent *extents_in [[buffer(0)]],
 
         for (uint p = 0; ADDS && p < GROUP_SIMDS && turn + p < pages; ++p) {
             TileWeights left(&memory.weights[p][0][0], extents<int, PAGE, SET>(), array<int, 2>{1, int(PAGE)});
-#if CHOSEN
+#if LOADS
 #pragma unroll
             for (uint h = 0; h < 2; ++h) {
                 const uint token = at_entries.four((turn + p) * PAGE + 16 * h + place.x).token, slot = token % EXTENT;
-                device const uchar *own = at_entries.values(token) + slot % RUN;
+                device const uchar *own = at_entries.values(token) + ulong(slot / POOL * HEAD) * POOL;
 #pragma unroll
                 for (uint j = 0; j < 4; ++j) {
                     const uint dimension = simd * LANES + place.y + 8 * j;
-                    const char4 codes = as_type<char4>(*(device const uint *)(own + ulong(slot / RUN * HEAD + dimension) * RUN));
+                    const char4 codes = as_type<char4>(*(device const uint *)(own + dimension * POOL));
 #pragma unroll
                     for (uint i = 0; i < 4; ++i) values[ushort(16 * h + 4 * j + i)] = codes[i];
                 }
             }
             add.run(left, values, total);
 #else
-            const uint token = (turn + p) * PAGE;
-            device const uchar *own = at_entries.values(token) + ulong(token % EXTENT * HEAD) + simd * LANES * PAGE;
+            device const uchar *own = extents_in[PAGED_PLACE].bytes + ulong(pass.block * KV_HEADS + side) * PAGED * HEAD
+                + ((turn + p) * HEAD + simd * LANES) * PAGE;
             TileValues right((device int8_t *)const_cast<device uchar *>(own), extents<int, PAGE, LANES>(), array<int, 2>{1, int(PAGE)});
             add.run(left, right, total);
 #endif

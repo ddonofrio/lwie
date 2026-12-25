@@ -47,28 +47,26 @@ mod timing {
     const FLOAT: usize = 4;
     const HISTORIES: [usize; 4] = [4_098, 32_000, 100_000, 129_000];
 
-    /// How the blocks are scored, the rows that share a list, and the tokens in a run of
-    /// stored values. The store writes runs of 32. The reads in runs of 4 take codes of
-    /// other places, which the time does not depend on.
-    /// Tiles without stored scores have the macros of their kernels.
-    type Arm = (&'static str, Scoring, usize, usize, Option<&'static [(&'static str, i64)]>);
+    /// How the blocks are scored, and the rows that share a list. Tiles without stored
+    /// scores have the macros of their kernels.
+    type Arm = (&'static str, Scoring, usize, Option<&'static [(&'static str, i64)]>);
     const ARMS: [Arm; 16] = [
-        ("near apart in fours", Scoring::Near, 0, 4, None),
-        ("near apart in fours again", Scoring::Near, 0, 4, None),
-        ("near apart", Scoring::Near, 0, 32, None),
-        ("exact apart", Scoring::Exact, 0, 32, None),
-        ("near with lists of 1", Scoring::Near, 1, 32, None),
-        ("near with lists of 2", Scoring::Near, 2, 32, None),
-        ("near with lists of 4", Scoring::Near, 4, 32, None),
-        ("near with lists of 4 in fours", Scoring::Near, 4, 4, None),
-        ("tiles of 1", Scoring::Near, 0, 4, Some(&[])),
-        ("tiles of 2", Scoring::Near, 2, 4, Some(&[])),
-        ("tiles of 4", Scoring::Near, 4, 4, Some(&[])),
-        ("tiles of 1 with turns of the heads", Scoring::Near, 0, 4, Some(&[("SIDES_APART", 0)])),
-        ("tiles of 4 with turns of the heads", Scoring::Near, 4, 4, Some(&[("SIDES_APART", 0)])),
-        ("tiles of 1 without values", Scoring::Near, 0, 4, Some(&[("ADDS", 0)])),
-        ("tiles of 2 without values", Scoring::Near, 2, 4, Some(&[("ADDS", 0)])),
-        ("tiles of 4 without values", Scoring::Near, 4, 4, Some(&[("ADDS", 0)])),
+        ("near apart", Scoring::Near, 0, None),
+        ("near apart again", Scoring::Near, 0, None),
+        ("exact apart", Scoring::Exact, 0, None),
+        ("lists of 1", Scoring::Near, 1, None),
+        ("lists of 2", Scoring::Near, 2, None),
+        ("lists of 4", Scoring::Near, 4, None),
+        ("tiles, lists of 1", Scoring::Near, 0, Some(&[])),
+        ("tiles, lists of 2", Scoring::Near, 2, Some(&[])),
+        ("tiles, lists of 4", Scoring::Near, 4, Some(&[])),
+        ("tiles that load all codes", Scoring::Near, 0, Some(&[("LOADS", 1)])),
+        ("tiles, lists of 1, heads in turn", Scoring::Near, 0, Some(&[("SIDES_APART", 0)])),
+        ("tiles, lists of 4, heads in turn", Scoring::Near, 4, Some(&[("SIDES_APART", 0)])),
+        ("tiles, lists of 1, no values", Scoring::Near, 0, Some(&[("ADDS", 0)])),
+        ("tiles, lists of 2, no values", Scoring::Near, 2, Some(&[("ADDS", 0)])),
+        ("tiles, lists of 4, no values", Scoring::Near, 4, Some(&[("ADDS", 0)])),
+        ("tiles that load all codes, no values", Scoring::Near, 0, Some(&[("LOADS", 1), ("ADDS", 0)])),
     ];
 
     #[derive(Debug, Clone, Copy, PartialEq)]
@@ -104,7 +102,6 @@ mod timing {
     struct Read<'a> {
         cache: &'a Cache,
         extents: &'a [View],
-        addresses: &'a View,
         attention: &'a Attention,
         choice: &'a Choice,
     }
@@ -142,11 +139,11 @@ mod timing {
         fn run(&self, read: &Read<'_>, position: usize, part: Part) -> io::Result<f64> {
             let [queries, keys, values, index_keys, index_queries, rotated, rounded, scores, entry_weights, attended] = &self.views;
             let memory = Memory { queries, keys, values, index_keys, index_queries, rotated, rounded, scores, entry_weights, attended };
-            let Read { cache, extents, addresses, attention, choice } = *read;
+            let Read { cache, extents, attention, choice } = *read;
             let mut command = self.device.command()?;
             for block in 0..BLOCKS {
                 let chunk = Chunk {
-                    cache, choice, extents, addresses, rotations: &self.rotations, memory, block, position, rows: ROWS,
+                    cache, choice, extents, rotations: &self.rotations, memory, block, position, rows: ROWS,
                     norms: &self.norms, index_query_norm: &self.norms[0],
                 };
                 match part {
@@ -194,8 +191,8 @@ mod timing {
         }
         let bench = Bench::new(alike)?;
         println!("{}", bench.device.name());
-        let mut arms = ARMS.into_iter().map(|(_, scoring, together, run, tiles)| {
-            let mut attention = Attention::with_values_in(&bench.device, ROWS, together, run)?;
+        let mut arms = ARMS.into_iter().map(|(_, scoring, together, tiles)| {
+            let mut attention = Attention::new(&bench.device, ROWS, together)?;
             if let Some(macros) = tiles {
                 attention = attention.with_tiles_of(&bench.device, macros)?;
             }
@@ -205,11 +202,9 @@ mod timing {
         for history in histories {
             let mut cache = Cache::new(&bench.device)?;
             let extents = cache.reserve(&bench.device, history as u64)?;
-            let addresses = extents.iter().map(View::address).collect::<io::Result<Vec<_>>>()?;
-            let addresses = bench.device.buffer_of(&addresses)?.whole();
             let seen = Seen::Prompt { first: history as u32 - 1, rows: 1, rotations: &bench.rotations };
             arms.iter_mut().try_for_each(|(_, choice)| choice.prepare(&bench.device, seen))?;
-            let read = |arm: usize| Read { cache: &cache, extents: &extents, addresses: &addresses, attention: &arms[arm].0, choice: &arms[arm].1 };
+            let read = |arm: usize| Read { cache: &cache, extents: &extents, attention: &arms[arm].0, choice: &arms[arm].1 };
             // The chunks have the same products. The rotations still give each block of
             // tokens a key of its own.
             for first in (0..history - ROWS).step_by(ROWS).chain([history - ROWS]) {

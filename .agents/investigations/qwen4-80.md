@@ -30,6 +30,7 @@ LWIE takes the tile, the FP16 weights and the rare new reference from it. The va
 | --- | --- | --- |
 | Tiles of 4 rows over the whole history | No stored scores, one load of a page for four rows | Written |
 | Tiles of 1, 2 and 4 rows over lists | The same over a row's own list, or over the joined ones of `pair_lists` and `four_lists` | Written |
+| The same whose lanes load all codes (`LOADS`) | The whole history without the second copy of the first values in pages | Written |
 | Keys held for 16 or 32 rows with the present kernels | The issue's first form | Not written: a tile of 32 heads already shares each load, and sums for more sets do not fit in the registers of a lane beside the running ones (arithmetic: 512 bytes) |
 | Scores in FP16 with the present kernels | The issue's third form | Not written: only of use if tiles miss the limits of the tests |
 

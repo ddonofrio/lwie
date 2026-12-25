@@ -318,6 +318,8 @@ impl Check for Blocks {
             let found = unsafe { cache.read(place, tokens)? };
             report.compare(format!("block {block} keys"), 0.0, &stored.keys, &found.keys);
             report.compare(format!("block {block} values"), 0.0, &stored.values, &found.values);
+            let paged = &stored.values[..found.paged_values.len()];
+            report.compare(format!("block {block} values in pages"), 0.0, paged, &found.paged_values);
             if tokens >= 4 {
                 report.compare(format!("block {block} index keys"), 0.0, &stored.block_keys, &found.block_keys);
             }

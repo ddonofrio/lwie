@@ -74,6 +74,13 @@ constant constexpr ulong VALUE_SCALES = KEY_SCALES + KV_HEADS * EXTENT * 4;
 constant constexpr ulong INDEX = VALUE_SCALES + KV_HEADS * EXTENT * 4;
 constant constexpr ulong REGION = INDEX + ulong(BLOCKS) * INDEX_HEAD * 2;
 
+// The first tokens have their values a second time, by pages of 32 tokens, for the
+// rows that attend to every token. A pass stores up to 16 rows, so some of them can
+// lie past `ATTENDED`.
+constant constexpr uint PAGED = PAGES * PAGE;
+static_assert(PAGED >= ATTENDED + ROWS - 1, "every row of a pass that attends to all the tokens has a place");
+constant constexpr ulong PAGED_REGION = ulong(KV_HEADS) * PAGED * HEAD;
+
 // The extents of a sequence by their number.
 struct Extent {
     device const uchar *bytes;
@@ -109,13 +116,23 @@ Row row_of(constant uint *table, uint row) {
 #endif
 
 // Where a key head's token lies. Keys are contiguous for a token. Values are
-// contiguous for a dimension over the 32 tokens of a page.
+// contiguous for a dimension over the four tokens of a block, which a row chooses
+// together. In the pages they are over 32 tokens.
 ulong key_at(uint token, uint dimension) {
     return ulong(token) * HEAD + dimension;
 }
 
 ulong value_at(uint token, uint dimension) {
+    return ulong(token / POOL * HEAD + dimension) * POOL + token % POOL;
+}
+
+ulong paged_at(uint token, uint dimension) {
     return ulong(token / PAGE * HEAD + dimension) * PAGE + token % PAGE;
+}
+
+// A block's part of the pages, and there the part of a key head.
+ulong paged_side(uint block, uint side) {
+    return block * PAGED_REGION + ulong(side) * PAGED * HEAD;
 }
 
 ulong side_at(ulong part, uint side, uint width) {
@@ -205,7 +222,8 @@ kernel void lwie_attention_store(device const float *queries_in [[buffer(0)]],
                                  device ushort *index_out [[buffer(10)]],
                                  device uchar *extent [[buffer(11)]],
                                  device uchar *next_extent [[buffer(12)]],
-                                 constant uint *constants [[buffer(13)]],
+                                 device char *pages [[buffer(13)]],
+                                 constant uint *constants [[buffer(14)]],
                                  uint group [[threadgroup_position_in_grid]],
                                  uint lane [[thread_index_in_threadgroup]]) {
     constexpr uint TASKS = HEADS + 2 * KV_HEADS + 1, N = HEAD / LANES;
@@ -268,7 +286,11 @@ kernel void lwie_attention_store(device const float *queries_in [[buffer(0)]],
     const float largest = largest_of(own);
     for (uint j = 0; j < N; ++j) {
         const uint dimension = lane + LANES * j;
-        codes[is_key ? key_at(token, dimension) : value_at(token, dimension)] = code_of(own[j], largest);
+        const char code = code_of(own[j], largest);
+        codes[is_key ? key_at(token, dimension) : value_at(token, dimension)] = code;
+        if (!is_key && slot < PAGED) {
+            pages[paged_side(block, side) + paged_at(slot, dimension)] = code;
+        }
     }
     if (lane == 0) {
         device float *scales = (device float *)(region + side_at(is_key ? KEY_SCALES : VALUE_SCALES, side, 4));
@@ -321,7 +343,8 @@ kernel void lwie_attention_units(device uchar *extent [[buffer(0)]],
                                  device const float *queries_in [[buffer(2)]],
                                  device Attended *output [[buffer(3)]],
                                  device float *partial [[buffer(4)]],
-                                 constant uint *constants [[buffer(5)]],
+                                 device int8_t *paged [[buffer(5)]],
+                                 constant uint *constants [[buffer(6)]],
                                  uint group [[threadgroup_position_in_grid]],
                                  uint thread_index [[thread_index_in_threadgroup]],
                                  uint simd [[simdgroup_index_in_threadgroup]],
@@ -336,7 +359,7 @@ kernel void lwie_attention_units(device uchar *extent [[buffer(0)]],
     const uint first_page = part * share, last_page = min(pages, first_page + share);
     device uchar *region = extent + constants[0] * REGION;
     device int8_t *keys = (device int8_t *)(region + side_at(KEYS, side, HEAD));
-    device int8_t *values = (device int8_t *)(region + side_at(VALUES, side, HEAD));
+    device int8_t *values = paged + paged_side(constants[0], side);
     device const float4 *key_scales = (device const float4 *)(region + side_at(KEY_SCALES, side, 4));
     device const float4 *value_scales = (device const float4 *)(region + side_at(VALUE_SCALES, side, 4));
 
@@ -420,7 +443,7 @@ kernel void lwie_attention_units(device uchar *extent [[buffer(0)]],
         }
         for (uint page = start; page < min(start + GROUP, last_page); ++page) {
             Weights chosen((threadgroup bfloat *)weights + (page - start) * PAGE, extents<int, PAGE, TILE>(), array<int, 2>{1, int(SEEN)});
-            PageValues right(values + value_at(page * PAGE, simd * LANES), extents<int, PAGE, LANES>(), array<int, 2>{1, int(PAGE)});
+            PageValues right(values + paged_at(page * PAGE, simd * LANES), extents<int, PAGE, LANES>(), array<int, 2>{1, int(PAGE)});
             add.run(chosen, right, sums);
         }
     }
@@ -505,10 +528,10 @@ kernel void lwie_attention(
                            device Attended *output [[buffer(3)]],
 #if CHOSEN
                            device const ushort *chosen [[buffer(4)]],
-                           constant uint *constants [[buffer(5)]],
 #else
-                           constant uint *constants [[buffer(4)]],
+                           device const char *paged [[buffer(4)]],
 #endif
+                           constant uint *constants [[buffer(5)]],
                            uint group [[threadgroup_position_in_grid]],
                            uint thread_index [[thread_index_in_threadgroup]],
                            uint simd [[simdgroup_index_in_threadgroup]],
@@ -542,12 +565,12 @@ kernel void lwie_attention(
     const uint tokens = seen;
     device const uchar *region = extent + constants[0] * REGION;
     device const char *keys = (device const char *)(region + side_at(KEYS, side, HEAD));
-    device const char *values = (device const char *)(region + side_at(VALUES, side, HEAD));
+    device const char *values = paged + paged_side(constants[0], side);
     device const float *key_scales = (device const float *)(region + side_at(KEY_SCALES, side, 4));
     device const float *value_scales = (device const float *)(region + side_at(VALUE_SCALES, side, 4));
     #define TOKEN(index) (index)
     #define KEY(slot) ((device const char4 *)(keys + key_at(slot, 0)))
-    #define VALUE(slot) (values + value_at(slot, dimension))
+    #define VALUE(slot) (values + paged_at(slot, dimension))
     #define SCALE(scales, slot) (scales[slot])
 #endif
     const uint pages = (tokens + PAGE - 1) / PAGE;
@@ -693,7 +716,8 @@ kernel void lwie_attention_keep(device const uchar *rows [[buffer(0)]],
                                 device float *open [[buffer(1)]],
                                 device uchar *extent [[buffer(2)]],
                                 device uchar *next_extent [[buffer(3)]],
-                                constant uint *constants [[buffer(4)]],
+                                device char *pages [[buffer(4)]],
+                                constant uint *constants [[buffer(5)]],
                                 uint group [[threadgroup_position_in_grid]],
                                 uint lane [[thread_index_in_threadgroup]]) {
     const uint blocks = constants[0], committed = constants[1], kept = constants[2];
@@ -723,7 +747,11 @@ kernel void lwie_attention_keep(device const uchar *rows [[buffer(0)]],
         const ulong keys = side_at(KEYS, side, HEAD), values = side_at(VALUES, side, HEAD);
         for (uint i = lane; i < HEAD; i += LANES) {
             target[keys + key_at(place, i)] = moved[keys + key_at(source, i)];
-            target[values + value_at(place, i)] = moved[values + value_at(source, i)];
+            const uchar code = moved[values + value_at(source, i)];
+            target[values + value_at(place, i)] = code;
+            if (to < PAGED) {
+                pages[paged_side(block, side) + paged_at(to, i)] = as_type<char>(code);
+            }
         }
         if (lane < 2) {
             const ulong scales = side_at(lane == 0 ? KEY_SCALES : VALUE_SCALES, side, 4);

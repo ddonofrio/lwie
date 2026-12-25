@@ -67,8 +67,6 @@ pub struct Attention {
     attend: [Attend; 2],
     share: Option<Share>,
     tiles: Option<Tiles>,
-    /// Tokens in a run of stored values.
-    run: usize,
     /// Positions whose rotations a chunk has.
     ring: usize,
     /// Sets that shared a list, and the blocks of their lists.
@@ -98,9 +96,8 @@ pub struct Chunk<'a> {
     pub cache: &'a Cache,
     /// Chooses among the blocks of tokens past `ATTENDED` tokens.
     pub choice: &'a Choice,
-    /// The memory of the cache, and where each part of it lies.
+    /// The memory of the cache.
     pub extents: &'a [View],
-    pub addresses: &'a View,
     /// By position modulo `Attention::ring`.
     pub rotations: &'a View,
     pub memory: Memory<'a>,
@@ -115,16 +112,8 @@ impl Attention {
     /// For chunks of up to `width` rows. `together` rows share a list of blocks: 1, 2
     /// or 4, or 0 for the kernels without shared lists.
     pub fn new(device: &Device, width: usize, together: usize) -> io::Result<Self> {
-        Self::with_values_in(device, width, together, PAGE)
-    }
-
-    /// `new`, whose rows with a list of blocks read values stored in runs of `run`
-    /// tokens. The store writes runs of `PAGE`, so another run serves to time the reads.
-    pub fn with_values_in(device: &Device, width: usize, together: usize, run: usize) -> io::Result<Self> {
-        let stored = run;
-        let run = ("RUN", run as i64);
         let attend = |chosen| {
-            let library = device.library(ATTENTION_SOURCE, &[("CHOSEN", chosen), run])?;
+            let library = device.library(ATTENTION_SOURCE, &[("CHOSEN", chosen)])?;
             io::Result::Ok(Attend {
                 score: library.pipeline("lwie_prompt_score", 256)?,
                 weigh: library.pipeline("lwie_prompt_weigh", 256)?,
@@ -132,7 +121,7 @@ impl Attention {
             })
         };
         let share = if together > 0 {
-            let library = device.library(&format!("{ATTENTION_SOURCE}\n{SHARED_SOURCE}"), &[("TOGETHER", together as i64), run])?;
+            let library = device.library(&format!("{ATTENTION_SOURCE}\n{SHARED_SOURCE}"), &[("TOGETHER", together as i64)])?;
             Some(Share {
                 rows: together,
                 join: library.pipeline("lwie_prompt_join", 256)?,
@@ -150,7 +139,6 @@ impl Attention {
             attend: [attend(0)?, attend(1)?],
             share,
             tiles: None,
-            run: stored,
             ring,
             joined: device.buffer_of(&[0_u32; 2])?,
         })
@@ -166,7 +154,7 @@ impl Attention {
     pub fn with_tiles_of(mut self, device: &Device, macros: &[(&str, i64)]) -> io::Result<Self> {
         let source = format!("{ATTENTION_SOURCE}\n{SHARED_SOURCE}\n{ATTENTION_TILE_SOURCE}");
         let kernels = |chosen, rows: usize| {
-            let own = [("CHOSEN", chosen), ("TOGETHER", rows as i64), ("RUN", self.run as i64)];
+            let own = [("CHOSEN", chosen), ("TOGETHER", rows as i64)];
             let library = device.library(&source, &[&own, macros].concat())?;
             io::Result::Ok([library.pipeline("lwie_prompt_tile", 256)?, library.pipeline("lwie_prompt_sides", 256)?])
         };
@@ -233,7 +221,7 @@ impl Attention {
         let open = cache.open(block)?;
         command.dispatch(&self.store, &[
             queries, keys, values, &norms[0], &norms[1], &norms[2], rotations, index_keys, &open,
-            rotated, index_keys, &extents[extent], &extents[next],
+            rotated, index_keys, &extents[extent], &extents[next], &cache.pages(),
         ], &[block as u32, position as u32], rows * (HEADS + 2 * KV_HEADS + 1) as usize);
         command.barrier();
         command.dispatch(&self.open, &[index_keys, &open], &[position as u32, rows as u32], 8);
@@ -294,7 +282,7 @@ impl Attention {
     /// Attends from rows to the whole history, or to the blocks of the lists of `Choice`.
     fn attend_batch(&self, command: &mut Command, chunk: &Chunk<'_>, rows: Range<usize>, chosen: bool, ends: &Ends<'_>) -> io::Result<()> {
         let Memory { queries, rounded, scores, entry_weights, attended, .. } = chunk.memory;
-        let (addresses, start, count) = (chunk.addresses, chunk.position + rows.start, rows.len());
+        let (addresses, start, count) = (&chunk.cache.addresses.whole(), chunk.position + rows.start, rows.len());
         let pages = entries(start + count) / PAGE;
         let constants = [chunk.block, start, count, pages].map(|value| value as u32);
         let own = part(rounded, &rows, OUTPUT_WIDTH * ROUNDED)?;
@@ -345,7 +333,7 @@ impl Attention {
         ends(command, "attention, joined lists")?;
         command.dispatch(
             &share.share,
-            &[chunk.addresses, rounded, &joined, &part(queries, &rows, QUERY_WIDTH * FLOAT)?, &part(attended, &rows, OUTPUT_WIDTH * ROUNDED)?],
+            &[&chunk.cache.addresses.whole(), rounded, &joined, &part(queries, &rows, QUERY_WIDTH * FLOAT)?, &part(attended, &rows, OUTPUT_WIDTH * ROUNDED)?],
             &constants, sets * KV_HEADS as usize,
         );
         command.barrier();
@@ -394,7 +382,7 @@ impl Attention {
             command.barrier();
             ends(command, "attention, queries of tiles")?;
             let (gated, output) = (part(queries, &rows, QUERY_WIDTH * FLOAT)?, part(attended, &rows, OUTPUT_WIDTH * ROUNDED)?);
-            let views = [chunk.addresses, rounded, &gated, &output, &lists];
+            let views = [&chunk.cache.addresses.whole(), rounded, &gated, &output, &lists];
             command.dispatch(tile, &views[..4 + usize::from(chosen)], &constants, rows.len().div_ceil(height) * KV_HEADS as usize);
             command.barrier();
             ends(command, if chosen { "attention over lists, in tiles" } else { "attention over the history, in tiles" })?;
