@@ -70,14 +70,14 @@ impl ExpertForm {
     }
 
     #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-    pub(super) fn macros(self) -> [(&'static str, i64); 21] {
+    pub(super) fn macros(self) -> [(&'static str, i64); 20] {
         let copied = self.cut == Cut::Copied;
         [
-            ("SETS", self.sets as i64), ("METHOD", 1), ("LOCAL_TABLE", 1), ("PIECES", 4), ("MATRIX_FROM", 3),
+            ("SETS", self.sets as i64), ("METHOD", 1), ("LOCAL_TABLE", if self.fills { 2 } else { 1 }), ("PIECES", 4), ("MATRIX_FROM", 3),
             ("HIDDEN_BF16", 1), ("SCALE_FIRST", 1), ("ROW_ONCE", (self.step == 32).into()), ("STEP", self.step as i64),
             ("NARROW", self.narrow.into()), ("OUTPUT_BF16", self.rounded.into()), ("SCALES_ONCE", self.scales_once.into()),
             ("IN_SCALES_ONCE", self.in_scales_once.into()),
-            ("HOLDS", self.holds as i64), ("FILLS", self.fills.into()), ("BOTH", (self.cut == Cut::Both).into()), ("OUT_SIMDS", self.out_simds as i64),
+            ("HOLDS", self.holds as i64), ("BOTH", (self.cut == Cut::Both).into()), ("OUT_SIMDS", self.out_simds as i64),
             ("OUT_TURNS", self.out_turns as i64),
             // 0 keeps the codes of the second product in registers, as NARROW needs.
             ("NIBBLE_FROM", copied.into()),
