@@ -26,13 +26,15 @@ pub enum Half {
 }
 
 impl Half {
-    /// How a pass of `rows` rows computes. These were the fastest in a chain of the
-    /// 80 mixes of the blocks on an Apple M5 Pro.
+    /// How a pass of `rows` rows computes. With `Once` these were the fastest in whole
+    /// passes on an Apple M5 Pro, and with the other norms in a chain of the 80 mixes of
+    /// the blocks.
     pub fn choice(self, norm: Norm, rows: usize) -> Choice {
         match (self, row_class(rows)) {
+            (Self::Down, _) if norm == Norm::Once => self.slim(8, 8, norm, rows),
+            (Self::Up, 4) if norm == Norm::Once => self.slim(16, 4, norm, rows),
+            (Self::Up, _) if norm == Norm::Once => self.slim(8, 2, norm, rows),
             (Self::Down, 1 | 2) if norm == Norm::Each => Choice::lanes(8, 32).spread(),
-            (Self::Down, 1 | 2) if norm == Norm::Once => Choice::lanes(4, 8).spread(),
-            (Self::Down, _) if norm == Norm::Once => Choice::units(8, 8).spread(),
             (Self::Down, 1 | 2) => Choice::lanes(4, 32).spread(),
             (Self::Down, 4) => Choice::units(32, 32).spread(),
             (Self::Down, 16) if norm == Norm::Each => Choice::units(8, 8).spread(),
