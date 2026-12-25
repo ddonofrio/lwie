@@ -1083,7 +1083,9 @@ impl ExpertStep {
                 let empty = || view.words().iter().all(|word| word.load(Ordering::Acquire) == ticket);
                 // The kernels end without these experts only if they gave up.
                 let lost = || next.is_some_and(|(block, ticket)| Record::read(self.record(block).words(), ticket).is_some());
-                if until(running, || if empty() { Some(true) } else { lost().then_some(false) }) != Some(true) {
+                // They may leave between the two looks, so a loss is only sure after a second one.
+                let emptied = || if empty() { Some(true) } else { lost().then(empty) };
+                if until(running, emptied) != Some(true) {
                     return Ok(()); // `finish` sees that the pass is lost.
                 }
             }

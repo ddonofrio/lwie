@@ -135,7 +135,7 @@ fn run(engine: &mut Engine, text: &Text, kind: Kind, rows: usize, form: Form) ->
 pub fn main() -> Result<(), Box<dyn Error>> {
     let arguments: Vec<_> = std::env::args().skip(1).collect();
     let [path, mode, sequences, rest @ ..] = arguments.as_slice() else {
-        return Err("Pass the first file of the model, `rows`, `forms`, `parts`, `mixes`, `between`, `bf16`, `experts` or `grids`, and a file of sequences".into());
+        return Err("Pass the first file of the model, `rows`, `forms`, `parts`, `mixes`, `between`, `bf16`, `experts`, `grids` or `short`, and a file of sequences".into());
     };
     let index = number(rest, "--line", 0)?;
     let tokens = fs::read_to_string(sequences)?.lines().nth(index).ok_or_else(|| format!("There is no line {index}"))?
@@ -164,6 +164,7 @@ pub fn main() -> Result<(), Box<dyn Error>> {
         "between" => between(&mut engine, &text)?,
         "experts" => super::experts::run(&mut engine, &text, rest)?,
         "grids" => super::grids::run(&mut engine, &text, rest)?,
+        "short" => super::short::run(&mut engine, &text, rest)?,
         _ => return Err(format!("Unknown mode {mode}").into()),
     }
     println!("# Footprint {} bytes. {:?}", footprint()?, engine.counters());

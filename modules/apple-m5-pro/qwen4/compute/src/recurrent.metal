@@ -14,8 +14,13 @@ using namespace metal;
 //   ROWS         the most rows of a pass, a multiple of 4 up to 16
 //   SIMD_GROUPS  of a group, 4, 8 or 16. Not every Mac allows groups of 16
 //   ROUNDED      1 stores the output rows in BF16. Everything else stays in f32
+//   SHORT        1 takes the same steps, with the same bits, in less code: loops where
+//                the usual code writes a step out several times
 #ifndef ROUNDED
 #define ROUNDED 0
+#endif
+#ifndef SHORT
+#define SHORT 0
 #endif
 
 constant constexpr uint HEAD = 128, HEADS = 32, KEY_HEADS = 16, WAITING = 16, PLACES = 32;
@@ -102,6 +107,7 @@ inline void keep(device bfloat *values, float4 x) { *(device bfloat4 *)values = 
 typedef float Output;
 #endif
 
+#if !SHORT
 // Four taps over four channels of the raw rows, the oldest first, and silu.
 struct Taps {
     device const float *source[4];
@@ -118,6 +124,7 @@ struct Taps {
         return sum * sigmoid(sum);
     }
 };
+#endif
 
 kernel void lwie_recurrent_step(device float *states [[buffer(0)]],
                                 device float *tape [[buffer(1)]],
@@ -132,9 +139,18 @@ kernel void lwie_recurrent_step(device float *states [[buffer(0)]],
                                 uint head [[threadgroup_position_in_grid]],
                                 uint lane [[thread_index_in_simdgroup]],
                                 uint simd [[simdgroup_index_in_threadgroup]]) {
+#if SHORT
+    // The queries, the keys and the values of the rows. The outputs take the place of
+    // the keys.
+    constexpr uint LINES = ROWS * HEAD / 4;
+    threadgroup float4 held[3 * LINES];
+    threadgroup float4 *queries = held, *keys = held + LINES;
+    threadgroup const float *values = (threadgroup const float *)(held + 2 * LINES);
+#else
     // `lines` holds the values of each row until its outputs take their place.
     threadgroup float4 queries[ROWS * HEAD / 4], keys[ROWS * HEAD / 4];
     threadgroup float lines[ROWS * HEAD];
+#endif
     threadgroup float decays[ROWS], betas[ROWS];
     // What each row takes of the values of the rows of the pass, then of those that wait.
     threadgroup float coefficients[ROWS * TERMS];
@@ -150,6 +166,85 @@ kernel void lwie_recurrent_step(device float *states [[buffer(0)]],
     const bool tapes_keys = head < KEY_HEADS;
     const uint rows = step.rows;
 
+#if SHORT
+    const uint channel = 4 * lane;
+
+    // 1. The inputs of each row, as in the usual code, one after another.
+#pragma nounroll
+    for (uint row = simd; row < rows; row += SIMD_GROUPS) {
+        const uint place = step.places[row];
+        device const float *own = projected + row * PROJECTED;
+#pragma nounroll
+        for (uint part = 0; part < 3; ++part) {
+            const bool is_value = part == 2;
+            const uint line = (is_value ? head : key_head) * HEAD + channel, at = part * KEYS + line;
+            float4 x = 0.0f;
+#pragma nounroll
+            for (uint tap = 0; tap < 4; ++tap) {
+                const uint from = tap < 3 ? step.before[row][tap] : PLACES + row;
+                device const float *source = from < PLACES || from == NOTHING
+                    ? (device const float *)tape + (from % PLACES) * RAW : projected + (from - PLACES) * PROJECTED;
+                device const float *weights = (device const float *)(convolution + at) + tap;
+                const float4 taken = from == NOTHING ? 0.0f : load(source + at);
+                x += float4(weights[0], weights[4], weights[8], weights[12]) * taken;
+            }
+            x *= sigmoid(x);
+            if (!is_value) x *= precise::rsqrt(simd_sum(dot(x, x)) + EPSILON);
+            held[part * LINES + row * HEAD / 4 + lane] = x;
+            if (is_value || tapes_keys) {
+                keep(tape + place * RAW + at, load(own + at));
+                if (part > 0) keep((is_value ? taped_values + place * VALUES : taped_keys + place * KEYS) + line, x);
+            }
+        }
+        if (lane == 0) {
+            const float x = gates[row * 2 * HEADS + HEADS + head] + bias[head];
+            const float decay = exponential(softplus(x) * a[head]);
+            const float beta = 1.0f / (1.0f + exponential(-gates[row * 2 * HEADS + head]));
+            decays[row] = taped_decays[place * HEADS + head] = decay;
+            betas[row] = taped_betas[place * HEADS + head] = beta;
+        }
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+
+    // 2. Each query goes back over the rows before it in the pass, and then over the
+    // kept rows that wait. Only its own SIMD group reads a query here.
+    const uint carried = step.store ? 0 : step.waiting;
+#pragma nounroll
+    for (uint row = simd; row < rows; row += SIMD_GROUPS) {
+        threadgroup float *own = coefficients + row * TERMS;
+        float4 z = queries[row * HEAD / 4 + lane];
+        if (lane < ROWS) own[lane] = 0.0f;
+        simdgroup_barrier(mem_flags::mem_threadgroup);
+        // The rows of the pass are the terms from 0, and those that wait from ROWS on.
+        constexpr uint NONE = 255;
+        uint at = row;
+#pragma nounroll
+        for (;;) {
+            float4 key;
+            float beta, decay;
+            uint before = at == ROWS ? NONE : at - 1;
+            if (at < ROWS) {
+                key = keys[at * HEAD / 4 + lane];
+                beta = betas[at];
+                decay = decays[at];
+                const uint parent = step.before[at][2];
+                before = parent >= PLACES && parent != NOTHING ? parent - PLACES : carried > 0 ? ROWS + carried - 1 : NONE;
+            } else {
+                const uint place = step.waiting_places[at - ROWS];
+                key = load(taped_keys + place * KEYS + key_head * HEAD + channel);
+                beta = taped_betas[place * HEADS + head];
+                decay = taped_decays[place * HEADS + head];
+            }
+            const float c = beta * simd_sum(dot(key, z));
+            z = decay * fma(-c, key, z);
+            if (lane == 0) own[at] = c;
+            if (before == NONE) break;
+            at = before;
+        }
+        queries[row * HEAD / 4 + lane] = z;
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+#else
     // 1. The inputs of each row: a row to a SIMD group, four channels to a lane.
     for (uint row = simd; row < rows; row += SIMD_GROUPS) {
         const uint place = step.places[row], channel = 4 * lane;
@@ -229,9 +324,53 @@ kernel void lwie_recurrent_step(device float *states [[buffer(0)]],
         if (row < rows) queries[row * HEAD / 4 + lane] = turned[turn];
     }
     threadgroup_barrier(mem_flags::mem_threadgroup);
+#endif
 
     // 3. The state: the kept rows that it takes now, then the products.
     const uint quarter = lane % 4;
+#if SHORT
+#pragma nounroll
+    for (uint batch = 0; batch < BATCHES; ++batch) {
+        const uint dimension = 8 * (batch * SIMD_GROUPS + simd) + lane / 4;
+        const uint first = (head * HEAD + dimension) * HEAD / 4 + quarter;
+        device float4 *stored = (device float4 *)states + first;
+        Part state;
+        for (uint j = 0; j < VECTORS; ++j) state.columns[j] = step.empty ? float4(0.0f) : stored[4 * j];
+#pragma nounroll
+        for (uint i = 0; i < step.waiting - carried; ++i) {
+            const uint place = step.waiting_places[i];
+            device const float4 *key = (device const float4 *)(taped_keys + place * KEYS + key_head * HEAD) + quarter;
+            const float decay = taped_decays[place * HEADS + head], beta = taped_betas[place * HEADS + head];
+            float4 sum = 0.0f;
+            for (uint j = 0; j < VECTORS; ++j) sum = fma(state.columns[j], key[4 * j], sum);
+            const float state_key = across(total(sum));
+            const float value = taped_values[place * VALUES + head * HEAD + dimension];
+            advance(state, key, decay, change(state_key, value, decay, beta));
+        }
+        if (step.store) {
+            for (uint j = 0; j < VECTORS; ++j) stored[4 * j] = state.columns[j];
+        }
+#pragma nounroll
+        for (uint row = 0; row < rows; ++row) {
+            threadgroup const float4 *query = queries + row * HEAD / 4 + quarter;
+            threadgroup const float *takes = coefficients + row * TERMS;
+            float4 sums = 0.0f;
+            for (uint j = 0; j < VECTORS; ++j) sums = fma(state.columns[j], query[4 * j], sums);
+            float sum = total(sums);
+            // A lane adds every fourth term: rows up to this one, and then those that wait.
+#pragma nounroll
+            for (uint i = quarter;; i += 4) {
+                if (i > row && i < ROWS) i = ROWS + quarter;
+                if (i >= ROWS + carried) break;
+                const float value = i < ROWS ? values[i * HEAD + dimension]
+                                             : taped_values[step.waiting_places[i - ROWS] * VALUES + head * HEAD + dimension];
+                sum = fma(takes[i], value, sum);
+            }
+            sum = across(sum);
+            if (quarter == 0) ((threadgroup float *)keys)[row * HEAD + dimension] = sum;
+        }
+    }
+#else
     for (uint batch = 0; batch < BATCHES; ++batch) {
         const uint dimension = 8 * (batch * SIMD_GROUPS + simd) + lane / 4;
         const uint first = (head * HEAD + dimension) * HEAD / 4 + quarter;
@@ -272,13 +411,21 @@ kernel void lwie_recurrent_step(device float *states [[buffer(0)]],
             if (quarter == 0) lines[row * HEAD + dimension] = sum;
         }
     }
+#endif
     threadgroup_barrier(mem_flags::mem_threadgroup);
 
     // 4. The norm and the gate of each output row, as in the first part.
+#if SHORT
+#pragma nounroll
+#endif
     for (uint row = simd; row < rows; row += SIMD_GROUPS) {
         const uint at = 4 * lane;
+#if SHORT
+        const float4 x = keys[row * HEAD / 4 + lane] * ROOT;
+#else
         threadgroup const float *line = lines + row * HEAD + at;
         const float4 x = float4(line[0], line[1], line[2], line[3]) * ROOT;
+#endif
         const float scale = precise::rsqrt(simd_sum(dot(x, x)) / float(HEAD) + EPSILON);
         const float4 gate = sigmoid(load(projected + row * PROJECTED + RAW + head * HEAD + at));
         keep(output + row * VALUES + head * HEAD + at, x * scale * load(norm + at) * gate);

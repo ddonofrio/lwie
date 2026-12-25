@@ -10,7 +10,7 @@ use lwie_qwen4_metal::engine::{Engine, Form, Session, Settings};
 use lwie_qwen4_metal::expert_step::{Mechanism, Options};
 use lwie_qwen4_metal::expert_store::CHUNK;
 use lwie_qwen4_metal::memory::{extent_bytes, Limits, Parts, Plan, EXPERT_BYTES};
-use lwie_qwen4_metal::metal::Device;
+use lwie_qwen4_metal::metal::{Device, HARDWARE};
 use lwie_qwen4_metal::reference::{KeyValues, Stage};
 use lwie_qwen4_metal::routing::USED;
 use small::{engine, Small, BLOCKS, SLOTS};
@@ -75,7 +75,7 @@ fn a_long_text_chooses_its_blocks_and_takes_memory_from_the_experts() {
     drop(exact);
 
     let mut engine = engine(&device, &small, Settings::default());
-    a_choice_adds_three_dispatches_and_one_wait(&mut engine, &text);
+    a_choice_adds_its_dispatches_and_waits(&mut engine, &text, device.name() == HARDWARE);
 
     let mut session = engine.session().unwrap();
     let expected = read(&mut engine, &mut session, &text);
@@ -141,7 +141,7 @@ fn a_tree_gives_what_its_path_gives(engine: &mut Engine, text: &[u32], before: u
     assert!(report.passed(), "{report}");
 }
 
-fn a_choice_adds_three_dispatches_and_one_wait(engine: &mut Engine, text: &[u32]) {
+fn a_choice_adds_its_dispatches_and_waits(engine: &mut Engine, text: &[u32], units: bool) {
     engine.form = Form::default();
     let mut session = engine.session().unwrap();
     read(engine, &mut session, &text[..2050]);
@@ -151,7 +151,11 @@ fn a_choice_adds_three_dispatches_and_one_wait(engine: &mut Engine, text: &[u32]
         times.iter().fold((0, 0), |sums, one| (sums.0 + one.dispatches, sums.1 + one.barriers))
     });
     if engine.experts().mechanism() == Mechanism::Spin {
-        assert_eq!((long.0 - short.0, long.1 - short.1), (3, 1));
+        // The queries of the scores, two dispatches of scores, because the step ends a
+        // block, and the selection. In the matrix units the attention to every token
+        // takes a second dispatch and a wait of its own, and that to one row's blocks not.
+        let expected = if units { (3, 0) } else { (4, 1) };
+        assert_eq!((long.0 - short.0, long.1 - short.1), expected);
     }
 }
 
