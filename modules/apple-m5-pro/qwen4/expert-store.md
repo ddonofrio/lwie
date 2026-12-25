@@ -52,7 +52,9 @@ A new process does not know which experts a reply will ask for, and a store that
 - Without the file, or with a damaged one, the store starts as before. A result never depends on it.
 - The file has no text. It does tell which experts the replies used, and so roughly what kind of text they were.
 
-Counted on eight recorded replies, each with a file of the other seven and with one-row passes: 185 experts read in the first 256 tokens instead of 1,092. With the experts of the prompt's last 64 tokens in the store it is 142 instead of 650 ([issue #131](https://github.com/ddonofrio/lwie/issues/131#issuecomment-8045465959)). The time that this saves is not measured yet.
+Counted on eight recorded replies, each with a file of the other seven and with one-row passes: 185 experts read in the first 256 tokens instead of 1,092. With the experts of the prompt's last 64 tokens in the store it is 142 instead of 650 ([issue #131](https://github.com/ddonofrio/lwie/issues/131#issuecomment-8045465959)). [On the Mac mini](../../../benchmarks/results/qwen4-miss-cost/README.md) the first 256 tokens of a new process run 6% to 12% faster on the four measured prompts, and the prompt takes 0.11 to 0.17 s less. The file had seen only texts that answer other prompts. Its write comes after the reply and takes 0.3 to 0.6 ms, once 5.2 ms.
+
+`encode_from` lets a prompt pass keep an expert that it has already read into a room of its own: `begin` gives the slot, the pass converts the expert into it, and `publish` names it.
 
 ## Replacement
 
@@ -101,7 +103,7 @@ Both ways take `Options::conversion`. `First` is the default and does what the t
 
 While a kernel runs, a plain pointer can read old bytes after the host has rewritten them. On the M5 Pro that happened in more than 98% of the vectors of the load test. So the kernels read the staging memory only through the same memory scope as the cell.
 
-`Spin` needs a memory scope that Metal's public headers leave out. So a new step first checks that a running kernel sees what the host writes, and takes `HostStep` if it does not. `mechanism` and `reason` tell which one and why. A wait that reaches its bound loses the whole pass. `Finished::stalled` says so, and the caller runs the pass again with `HostStep`, from the state and the streams of before the pass: the kernels of the other stages have run on wrong rows.
+`Spin` needs a memory scope that Metal's public headers leave out. So a new step first checks that a running kernel sees what the host writes, and takes `HostStep` if it does not. It does so on every device but the Apple M5 Pro, and there no block runs both products in one dispatch: the virtual GPU of GitHub's runners passed the check and then hung in such a pass, for a reason that is not known. `mechanism` and `reason` tell which one and why. A wait that reaches its bound loses the whole pass. `Finished::stalled` says so, and the caller runs the pass again with `HostStep`, from the state and the streams of before the pass: the kernels of the other stages have run on wrong rows.
 
 ```text
 chain = begin(pass, mechanism)

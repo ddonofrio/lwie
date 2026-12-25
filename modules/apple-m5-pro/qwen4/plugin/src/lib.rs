@@ -36,7 +36,7 @@ fn options() -> Value {
         "memory_ceiling":{"default":memory::CEILING,"minimum":1,"maximum":LARGEST,"scope":"load","help":"Bytes that the process stays under. Experts take what the other parts leave"},
         "image_reserve":{"default":memory::IMAGE_RESERVE,"minimum":0,"maximum":LARGEST,"scope":"load","help":"Bytes left empty for an image model"},
         "draft":{"default":"auto","choices":["auto","off","PATH"],"scope":"load","help":"Draft model: auto (the folder dflash2 beside the model), off, or a folder"},
-        "expert_uses":{"default":"off","choices":["off","PATH"],"scope":"load","help":"File that remembers which experts earlier replies used, to load those first: off, or a path"}
+        "expert_uses":{"default":"auto","choices":["auto","off","PATH"],"scope":"load","help":"File that remembers which experts earlier replies used, to load those first: auto (in the directory of the service), off, or a path"}
     })
 }
 
@@ -57,7 +57,7 @@ impl Default for Settings {
             memory_ceiling: memory::CEILING,
             image_reserve: memory::IMAGE_RESERVE,
             draft: "auto".into(),
-            expert_uses: "off".into(),
+            expert_uses: "auto".into(),
         }
     }
 }
@@ -86,15 +86,9 @@ impl Settings {
             return Err("Use auto, off or a folder for draft".into());
         }
         if read.expert_uses.is_empty() {
-            return Err("Use off or a file for expert_uses".into());
+            return Err("Use auto, off or a file for expert_uses".into());
         }
         Ok(read)
-    }
-
-    /// The file that keeps the uses of experts, if the load has one.
-    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-    fn uses(&self) -> Option<PathBuf> {
-        (self.expert_uses != "off").then(|| PathBuf::from(&self.expert_uses))
     }
 
     fn limits(&self) -> Limits {
@@ -128,6 +122,27 @@ pub fn find_draft(model: &Path, setting: &str) -> io::Result<Found> {
     };
     let folder = draft::Folder::open(&path)?;
     Ok(Ok((path, folder)))
+}
+
+/// The private directory of the service, if there is one.
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+fn service_folder() -> Option<PathBuf> {
+    std::env::var_os("LWIE_HOME")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".lwie")))
+}
+
+/// Follows the `expert_uses` setting. `auto` keeps one file for each model in the directory
+/// of the service, and none if that does not exist. `header` is the model's fingerprint.
+pub fn uses_file(setting: &str, service: Option<&Path>, header: &str) -> Option<PathBuf> {
+    match setting {
+        "off" => None,
+        "auto" => {
+            let folder = service.filter(|folder| folder.is_absolute() && folder.is_dir())?;
+            Some(folder.join(format!("qwen4-{}.uses", &header[..16])))
+        }
+        named => Some(PathBuf::from(named)),
+    }
 }
 
 /// Reads the model's directory and plans its memory, before any weight is read.
@@ -164,10 +179,8 @@ pub fn report(plan: &Plan) -> Value {
         "expert_bytes":memory::EXPERT_BYTES,"expert_slots":{"empty_context":plan.slots(0),"full_context":plan.slots(context)}})
 }
 
-/// Binds the model and fingerprints the header region of its first file.
-fn inspect(path: &str) -> io::Result<Value> {
-    let directory = gguf::open(Path::new(path))?;
-    qwen4::bind(&directory).map_err(io::Error::other)?;
+/// The SHA-256 of the header region of the first file.
+fn fingerprint(directory: &Directory) -> io::Result<String> {
     let first = &directory.parts[0];
     let mut hash = Sha256::new();
     let bytes = io::copy(
@@ -177,8 +190,15 @@ fn inspect(path: &str) -> io::Result<Value> {
     if bytes != first.data_offset {
         return Err(io::Error::other("Truncated tensor directory"));
     }
+    Ok(format!("{:x}", hash.finalize()))
+}
+
+/// Binds the model and fingerprints it.
+fn inspect(path: &str) -> io::Result<Value> {
+    let directory = gguf::open(Path::new(path))?;
+    qwen4::bind(&directory).map_err(io::Error::other)?;
     Ok(json!({
-        "header_sha256":format!("{:x}", hash.finalize()),
+        "header_sha256":fingerprint(&directory)?,
         "tensor_count":directory.tensors.len(),
         "bytes":directory.parts.iter().map(|part| part.bytes).sum::<u64>(),
         // The binder accepts this export and no other.
@@ -213,7 +233,12 @@ impl Module for Qwen4 {
         {
             let load = || {
                 let tokenizer = Tokenizer::load(&directory)?;
-                let engine = Loaded::load(directory, plan, found, settings.uses())?;
+                let uses = uses_file(
+                    &settings.expert_uses,
+                    service_folder().as_deref(),
+                    &fingerprint(&directory)?,
+                );
+                let engine = Loaded::load(directory, plan, found, uses)?;
                 io::Result::Ok(Self { engine, tokenizer })
             };
             load().map_err(|e| e.to_string())

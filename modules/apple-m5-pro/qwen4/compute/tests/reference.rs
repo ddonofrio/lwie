@@ -224,6 +224,68 @@ fn int8_keys_and_values_change_little() {
     assert_eq!(int8.selected, exact.selected);
 }
 
+/// The index keys in BF16 that the engine stores, and the choice that they give.
+#[test]
+fn bf16_block_keys_choose_by_what_is_stored() {
+    let mut tiny = Tiny::new();
+    // Raw keys that share a large part, which the rotation leaves alone. So the
+    // scores of the blocks are close.
+    let mut key = tiny.values(&format!("blk.{ATTENTION_BLOCK}.indexer.k_proj.weight"));
+    key.iter_mut().for_each(|value| *value *= 2e-3);
+    key.as_chunks_mut::<16>().0[8..].iter_mut().for_each(|row| row[0] = 1.0);
+    let bytes: Vec<u8> = key.iter().flat_map(|value| value.to_le_bytes()).collect();
+    tiny.replace(&format!("blk.{ATTENTION_BLOCK}.indexer.k_proj.weight"), Format::F32, &bytes);
+    let inputs = expected!("mixer_in.f32");
+    let mut input = block(&inputs, ATTENTION_BLOCK).to_vec();
+    input.as_chunks_mut::<16>().0.iter_mut().for_each(|row| row[0] = 1.0);
+
+    let reference = tiny.reference();
+    let attend = |key_values| reference.attention_with_stored(ATTENTION_BLOCK, &input, key_values).unwrap().unwrap();
+    let ((int8, exact), (output, rounded)) = (attend(KeyValues::Int8), attend(KeyValues::Int8Bf16));
+    assert_eq!((bits(&exact.keys), bits(&exact.values)), (bits(&rounded.keys), bits(&rounded.values)));
+    // The nearest number with 16 low bits of zero, found from both sides.
+    for (&exact, &rounded) in exact.block_keys.iter().zip(&rounded.block_keys) {
+        let low = f32::from_bits(exact.to_bits() & 0xffff_0000);
+        let high = f32::from_bits((exact.to_bits() & 0xffff_0000) + 0x1_0000);
+        let nearest = if (exact - low).abs() <= (high - exact).abs() { low } else { high };
+        assert_eq!(rounded.to_bits(), nearest.to_bits(), "{exact:e}");
+    }
+
+    // The choice again, from the stored keys alone.
+    let config = fixtures::config();
+    let (heads, size) = (config.indexer_heads, config.indexer_head);
+    let norm = tiny.values(&format!("blk.{ATTENTION_BLOCK}.indexer.q_norm.weight"));
+    let queries = reference.multiply(&tiny.tensors[&format!("blk.{ATTENTION_BLOCK}.indexer.q_proj.weight")], &input).unwrap();
+    let mut moved = 0;
+    for (token, row) in queries.chunks_exact(heads * size).enumerate() {
+        let scores: Vec<f32> = rounded.block_keys.chunks_exact(size).take((token + 1) / 4).map(|key| {
+            let score = row.chunks_exact(size).fold(0.0, |sum, raw| {
+                let scale = 1.0 / (raw.iter().fold(0.0, |sum, value| sum + value * value) / size as f32 + 1e-6).sqrt();
+                let mut query: Vec<_> = raw.iter().zip(&norm).map(|(value, weight)| value * scale * weight).collect();
+                let pairs = config.rope_dimensions / 2;
+                for pair in 0..pairs {
+                    let angle = token as f64 * config.rope_base.powf(-(pair as f64) / pairs as f64);
+                    let (cos, sin) = (angle.cos() as f32, angle.sin() as f32);
+                    let (x, y) = (query[pair], query[pair + pairs]);
+                    (query[pair], query[pair + pairs]) = (x * cos - y * sin, x * sin + y * cos);
+                }
+                sum + query.iter().zip(key).fold(0.0, |sum, (a, b)| sum + a * b).max(0.0)
+            });
+            score * (1.0 / (size as f32).sqrt())
+        }).collect();
+        let mut order: Vec<_> = (0..scores.len()).collect();
+        order.sort_by(|&a, &b| scores[b].total_cmp(&scores[a]));
+        order.truncate(config.budget / 4);
+        order.sort_unstable();
+        let complete = (token + 1) / 4 * 4;
+        let expected: Vec<_> = order.iter().flat_map(|block| 4 * block..4 * block + 4).chain(complete..token + 1).collect();
+        assert_eq!(output.selected[token], expected, "token {token}");
+        moved += usize::from(output.selected[token] != int8.selected[token]);
+    }
+    println!("{moved} of {} rows choose other blocks than with f32 keys", TOKENS.len());
+    assert!(moved > 0);
+}
+
 #[test]
 fn ngram_window_ends_at_the_end_token() {
     let rows = |tokens: &[u32], position| ngram_rows(tokens, position, 5, &MULTIPLIERS, &OFFSETS, &SIZES);

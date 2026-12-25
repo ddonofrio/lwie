@@ -222,7 +222,8 @@ fn the_step_agrees_with_the_reference_and_survives_a_failed_read() {
                 // SAFETY: no command uses the store.
                 let table = unsafe { store.table().read::<u32>(0, 40 * 256) };
                 let mechanism = step.mechanism();
-                let (_, streams) = bench.run(&mut step, &mut store, case, mechanism).unwrap();
+                let (finished, streams) = bench.run(&mut step, &mut store, case, mechanism).unwrap();
+                assert!(!finished.stalled, "{label}: the pass is lost");
                 bench.check(&step, &BLOCKS, case, &streams, &label);
                 for (index, block) in BLOCKS.into_iter().enumerate() {
                     // No block takes an expert of the other out of a store that has just been filled.

@@ -1,13 +1,13 @@
-mod dense_product;
 mod attention;
+mod dense_product;
 mod embedding;
-mod stream_mix;
-mod recurrent;
 mod expert_step;
 mod experts;
 mod ngram;
 mod output;
+mod recurrent;
 mod recurrent_rows;
+mod stream_mix;
 
 use lwie_qwen4_metal::check::Report;
 use lwie_qwen4_metal::dense::{Layout, Weights};
@@ -46,10 +46,14 @@ const CHECKS: &[(&str, Build)] = &[
     ("attention-late", |setup| attention::check(setup, attention::Kind::Late)),
     ("embedding", |setup| embedding::check(setup, false)),
     ("embedding-zeros", |setup| embedding::check(setup, true)),
+    ("recurrent", |setup| recurrent::check(setup, false)),
+    // Reads the products of the row before. This check has to fail.
+    ("recurrent-late", |setup| recurrent::check(setup, true)),
     ("expert-store", experts::check),
     ("expert-step", |setup| expert_step::check(setup, Mechanism::Spin, Guesses::Off)),
     ("expert-guesses", |setup| expert_step::check(setup, Mechanism::Spin, Guesses::Both)),
     ("expert-host-step", |setup| expert_step::check(setup, Mechanism::HostStep, Guesses::Off)),
+    ("ngram", ngram::check),
     ("dense", |setup| dense_product::check(setup, dense_product::Kind::Best)),
     ("dense-registers", |setup| dense_product::check(setup, dense_product::Kind::Registers)),
     ("dense-matrix", |setup| dense_product::check(setup, dense_product::Kind::Matrix)),
@@ -62,10 +66,6 @@ const CHECKS: &[(&str, Build)] = &[
     ("mixes-given", |setup| stream_mix::check(setup, stream_mix::Kind::Given)),
     // Kernels that expect normed streams. This check has to fail.
     ("mixes-unnormed", |setup| stream_mix::check(setup, stream_mix::Kind::Unnormed)),
-    ("recurrent", |setup| recurrent::check(setup, false)),
-    // Reads the products of the row before. This check has to fail.
-    ("recurrent-late", |setup| recurrent::check(setup, true)),
-    ("ngram", ngram::check),
     ("output", |setup| output::check(setup, output::Kind::Best)),
     ("output-registers", |setup| output::check(setup, output::Kind::Registers)),
     // The head in the order of the file. This check has to fail.

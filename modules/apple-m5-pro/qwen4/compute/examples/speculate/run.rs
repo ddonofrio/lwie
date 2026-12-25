@@ -255,7 +255,9 @@ pub fn main() -> Outcome<()> {
                 };
                 let experts = format!("{before:?} to {:?}", engine.counters());
                 if named("--learn") {
+                    let start = Instant::now();
                     engine.end_reply()?;
+                    eprintln!("Added the reply to the uses in {:.3} ms", start.elapsed().as_secs_f64() * 1e3);
                 }
                 let checked = if check { Some(compare(&mut engine, &done.text, prompt.len())?) } else { None };
                 let own = json!({ "prompt": index, "visit": visit, "seed": seed, "arm": arm.name, "registers": registers, "experts": experts, "footprint": footprint()? });

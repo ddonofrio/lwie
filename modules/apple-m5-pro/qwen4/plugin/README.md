@@ -17,9 +17,11 @@ Read the [development guide](DEVELOPMENT.md) before changing this library. This 
 | `memory_ceiling` | 20030000000 | Bytes that the process stays under |
 | `image_reserve` | 901939200 | Bytes left empty for an image model |
 | `draft` | `auto` | `auto` loads the folder `dflash2` beside the model, or beside the target of its link. A path loads that folder. `off` loads none |
-| `expert_uses` | `off` | A path names [a small file](../expert-store.md#the-uses-of-earlier-replies) that remembers which experts the replies used, and a load puts those in memory first. The file has no text, but it tells roughly what kind of text the replies were. What it saves is not measured yet |
+| `expert_uses` | `auto` | [A small file](../expert-store.md#the-uses-of-earlier-replies) that remembers which experts the replies used, so that a load puts those in memory first. `auto` keeps one for each model in the directory of the service (`LWIE_HOME`, or `~/.lwie`), and none if that does not exist. A path names another file. `off` keeps none |
 
 A [draft folder](../draft.md) holds `config.json` and the weights. A missing `dflash2` gives a load without a draft, and its room goes to the experts. A damaged folder, or a named one that is missing, fails the load. SDK `info` reports the draft or the reason for its absence in `device.speculation`, and `lwie status` prints it.
+
+In [fresh processes](../../../../benchmarks/results/qwen4-miss-cost/README.md) the file of `expert_uses` gave 6% to 12% more tokens per second over the first 256 tokens, and 0.11 to 0.17 s less for the prompt, on the engine alone. It does not change the reply to a request with a seed. It holds no text, but it tells which experts the replies used, and so roughly what kind of text they were. Delete the file to forget them, or set `off`.
 
 SDK `info` reports the plan in `device.plan`: the bytes of each part, the size of an extent of keys and values, and the expert slots at an empty and at a full context. [The compute guide](../compute/README.md#memory-plan) explains the parts. `device.experts` has the slots of the store and the experts that all requests routed and read, with the file of `expert_uses` in `uses`, `device.ngram_cache_bytes` the size of the n-gram cache, and `device.context` the tokens that a conversation can hold now.
 

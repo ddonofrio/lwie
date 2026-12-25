@@ -295,7 +295,7 @@ fn a_read_brings_the_three_spans_of_each_expert() {
         stored.push(expert);
     }
     let mut room = Pages::new(keys.len() * STAGE_BYTES);
-    for reading in [Reading::default(), Reading { threads: 0, piece: 1 << 20 }, Reading { threads: 3, piece: 100_000 }] {
+    for reading in [Reading::default(), Reading { threads: 0, ..Reading::default() }, Reading { threads: 3, piece: 100_000 }] {
         let experts = ExpertFiles::open(&directory, &bound.trunk, reading).unwrap();
         room.0.fill(0xAA);
         // SAFETY: the room has the bytes, and nothing else uses it.
