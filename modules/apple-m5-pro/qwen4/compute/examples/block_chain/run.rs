@@ -212,11 +212,11 @@ fn by_rows(clock: &mut Clock, mixes: &[MixWeights], streams: &[f32], rounds: usi
 /// groups over which they spread the streams.
 fn spreads(rows: usize) -> Vec<(Choice, usize)> {
     let sizes = if rows <= 2 {
-        vec![Choice::lanes(4, 32), Choice::lanes(8, 32), Choice::lanes(4, 16)]
+        vec![Choice::lanes(2, 8), Choice::lanes(4, 8), Choice::lanes(4, 16), Choice::lanes(4, 32), Choice::lanes(8, 32)]
     } else {
         vec![Choice::units(4, 4), Choice::units(8, 8), Choice::units(16, 16), Choice::units(32, 32)]
     };
-    sizes.into_iter().flat_map(|choice| [2, 4].map(|splits| (choice.spread(), splits))).collect()
+    sizes.into_iter().flat_map(|choice| [1, 2, 4].map(|splits| (choice.spread(), splits))).collect()
 }
 
 /// The 80 mixes, whose first halves spread the streams of an output over more groups.
@@ -225,10 +225,13 @@ fn splits(clock: &mut Clock, mixes: &[MixWeights], streams: &[f32], rounds: usiz
     let mixed = clock.device.buffer(MOST_ROWS * 2048 * 4)?.whole();
     let (down, up) = (mixes[0].down_shape, mixes[0].up_shape);
     println!("rows\tarm\tms\tleast\tmost\tagainst_module\tleast\tmost");
-    for rows in [2, 3, 4, 6, 8, 16] {
-        let (class, best) = (row_class(rows), Half::Down.choice(Norm::Once, rows));
+    for rows in [1, 2, 3, 4, 6, 8, 16] {
+        let class = row_class(rows);
+        let best = (Half::Down.choice(Norm::Once, rows), Half::Down.splits(Norm::Once, rows));
         // The second arm repeats the first, for the noise.
-        let arms: Vec<_> = [(best, 1), (best, 1)].into_iter().chain(spreads(rows)).collect();
+        let arms: Vec<_> = [best, best].into_iter().chain(spreads(rows).into_iter().filter(|&(choice, splits)| {
+            (choice, splits) != best && Half::Down.valid(choice, Norm::Once, down, class) && Half::Down.can_split(choice, Norm::Once, splits)
+        })).collect();
         let first = arms.iter()
             .map(|&(choice, splits)| Kernel::split(&clock.device, Half::Down, down, choice, class, Norm::Once, splits))
             .collect::<io::Result<Vec<_>>>()?;
@@ -244,7 +247,7 @@ fn splits(clock: &mut Clock, mixes: &[MixWeights], streams: &[f32], rounds: usiz
             }
         })?;
         for (arm, own) in times.iter().enumerate() {
-            let label = match arm { 0 => format!("{}, module", name(best)), 1 => "again".into(), _ => format!("{}, {} groups", name(arms[arm].0), arms[arm].1) };
+            let label = match arm { 0 => format!("{}, {} groups, module", name(best.0), best.1), 1 => "again".into(), _ => format!("{}, {} groups", name(arms[arm].0), arms[arm].1) };
             println!("{rows}\t{label}\t{}", summary(own, &times[0]));
         }
     }
