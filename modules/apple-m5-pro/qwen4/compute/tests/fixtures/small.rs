@@ -119,7 +119,19 @@ impl Small {
                 Mixer::Recurrent(own) => [own.qkv_gate, own.beta_alpha, own.output].into_iter().for_each(&mut stored),
                 Mixer::Attention(own) => [own.q, own.k, own.v, own.output].into_iter().for_each(&mut stored),
             }
-            [layer.experts.shared_gate, layer.experts.shared_up, layer.experts.shared_down].into_iter().for_each(&mut stored);
+        }
+
+        // Codes of Q8_0 have no factor of their own as those of the experts have, so with
+        // the same scales the shared expert would vanish beside the chosen ones.
+        for layer in &trunk.layers {
+            for tensor in [layer.experts.shared_gate, layer.experts.shared_up, layer.experts.shared_down] {
+                let mut bytes = numbers.blocks(tensor.format, tensor.bytes as usize);
+                for block in bytes.chunks_exact_mut(tensor.format.block_bytes()) {
+                    let scale = u16::from_le_bytes([block[0], block[1]]) + 0x1000;
+                    block[..2].copy_from_slice(&scale.to_le_bytes());
+                }
+                write(tensor, 0, &bytes);
+            }
         }
 
         let mut numbers = Numbers(7);
