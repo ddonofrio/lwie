@@ -125,7 +125,7 @@ impl Bench<'_> {
                 let input = self.device.buffer_of(&case.inputs[index])?.whole();
                 let stream_weights = self.device.buffer_of(&STREAM_WEIGHTS.repeat(case.rows))?.whole();
                 let output = self.device.buffer(case.rows * 4 * WIDTH * 4)?.whole();
-                let operands = Operands { input: &input, stream_weights: &stream_weights, streams: &output, output: self.outputs[index] };
+                let operands = Operands { input: &input, stream_weights: &stream_weights, streams: &output, output: self.outputs[index], beside: None };
                 if route {
                     step.encode(&mut chain, store, block, &self.matrices[index], operands)?;
                 } else {
@@ -199,7 +199,7 @@ fn the_step_agrees_with_the_reference_and_survives_a_failed_read() {
         let experts = &model.trunk.layers[block].experts;
         Matrices {
             router: view(experts.router), shared_router: view(experts.shared_router), shared_gate: view(experts.shared_gate),
-            shared_up: view(experts.shared_up), shared_down: view(experts.shared_down), next_router: None, tiled_shared: false,
+            shared_up: view(experts.shared_up), shared_down: view(experts.shared_down), next_router: None,
         }
     }).into();
     // The second block follows the first one here.
@@ -317,31 +317,17 @@ fn the_step_agrees_with_the_reference_and_survives_a_failed_read() {
         bench.check(&step, &BLOCKS[1..], &cases[3], &streams, "host step");
     }
     // The forms that change no arithmetic keep the bits, with the experts missing and there.
-    let tiled = Bench {
-        outputs: bench.outputs,
-        device: &device,
-        matrices: bench.matrices.iter().map(|one| {
-            // SAFETY: no command uses the matrices.
-            let copy = |view: &View| device.buffer_of(&unsafe { view.read::<u8>(0, view.length()) }).unwrap().whole();
-            let mut own = Matrices {
-                shared_gate: copy(&one.shared_gate), shared_up: copy(&one.shared_up), shared_down: copy(&one.shared_down), ..one.clone()
-            };
-            // SAFETY: nothing else knows the copies.
-            unsafe { own.tile_shared().unwrap() };
-            own
-        }).collect(),
-    };
-    let quiet = Form { narrow: true, ahead: true, tiled_shared: true, ..Form::PLAIN };
+    let quiet = Form { narrow: true, ahead: true, ..Form::PLAIN };
     let usual = Form::default();
     let first = arms.iter().rfind(|options| options.joined && options.chaining == Chaining::Resident && options.conversion == Conversion::First);
     let changed = [(Conversion::First, Chaining::Resident), (Conversion::Later, Chaining::Always), (Conversion::First, Chaining::Always)];
     for (conversion, chaining) in changed {
         let options = Options { conversion, chaining, ..first.unwrap().clone() };
-        let forms = [Form::PLAIN, quiet, usual, Form { rounded: false, ..usual }, Form { tiled_shared: true, ..usual }];
+        let forms = [Form::PLAIN, quiet, usual, Form { rounded: false, ..usual }];
         let mut expected: Vec<Vec<Vec<u32>>> = Vec::new();
         for form in forms {
             let mut step = ExpertStep::new(&device, &Options { form, scratches: 40, ..options.clone() }).unwrap();
-            let (mechanism, bench) = (step.mechanism(), if form.tiled_shared { &tiled } else { &bench });
+            let mechanism = step.mechanism();
             let mut store = store();
             for index in [4, 0, 2, 3, 3] {
                 let case = &cases[index];

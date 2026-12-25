@@ -99,6 +99,7 @@ mod device {
     }
 
     /// The rows of a text, one after another.
+    #[derive(PartialEq)]
     struct Rows {
         captures: Vec<Vec<f32>>,
         hidden: Vec<f32>,
@@ -229,6 +230,7 @@ mod device {
         };
         let whole = expected(&text);
         chains(&mut bench, &whole, &text, &(1..=16).collect::<Vec<_>>());
+        an_early_route_keeps_the_bits(&mut bench, &small, &text);
         a_block_without_a_part_is_noticed(&bench.device, &small, &whole, &text);
         let texts: Vec<Vec<u32>> = (0..TOKENS.len()).map(|row| {
             TEXT.into_iter().chain(path(row).into_iter().map(|row| TOKENS[row])).chain(TEXT).collect()
@@ -292,6 +294,26 @@ mod device {
         for &rows in sizes {
             println!("Chains of {rows}");
             assert!(read_in_chains(bench, text, rows).agree(expected));
+        }
+    }
+
+    /// The route of 3 or 4 rows can start beside the mix that writes its rows. A wait that
+    /// it gives up loses the pass, which then runs again.
+    fn an_early_route_keeps_the_bits(bench: &mut Bench, small: &Small, text: &[u32]) {
+        let early = Form { early_route: true, ..Form::default() };
+        for rows in [3, 4] {
+            bench.engine.form = Form { early_route: false, ..early };
+            let usual = read_in_chains(bench, text, rows);
+            bench.engine.form = early;
+            println!("Chains of {rows} with an early route");
+            assert!(read_in_chains(bench, text, rows) == usual, "an early route changes a bit at {rows} rows");
+        }
+        bench.engine.form = Form::default();
+        if bench.engine.experts().mechanism() == Mechanism::Spin {
+            let mut lost = Bench { device: bench.device.clone(), engine: losing(&bench.device, small, 1) };
+            lost.engine.form = early;
+            let mut session = lost.engine.session().unwrap();
+            assert!(lost.engine.verify(&mut session, &text[..4], &chain(4)).unwrap().repeated, "a route that never looks has not lost the pass");
         }
     }
 

@@ -121,7 +121,7 @@ impl<'a> Bench<'a> {
                 shared_gate: view(own.shared_gate)?,
                 shared_up: view(own.shared_up)?,
                 shared_down: view(own.shared_down)?,
-                next_router: None, tiled_shared: false,
+                next_router: None,
             })
         }).collect::<io::Result<_>>()?;
         // The first mix stands in for the one of the output.
@@ -166,7 +166,7 @@ impl<'a> Bench<'a> {
                 let output = if let Way::Mixed(_, output) = way { output } else { Output::Streams };
                 let plain = output == Output::Row;
                 let streams = if plain { &self.row } else { &self.streams };
-                let operands = Operands { input, stream_weights: &self.stream_weights, streams, output };
+                let operands = Operands { input, stream_weights: &self.stream_weights, streams, output, beside: None };
                 match way {
                     Way::Whole | Way::Mixed(..) => step.encode(&mut chain, store, block, &self.matrices[block], operands)?,
                     Way::PassesAlone => step.encode_again(&mut chain, store, block, &self.matrices[block], operands),
