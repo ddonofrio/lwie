@@ -152,6 +152,7 @@ mod device {
     use crate::qwen4::{Mix, MIX_RANK, STREAMS, STREAM_WIDTH, WIDTH};
     use std::collections::HashMap;
     use std::io;
+    use std::sync::Arc;
 
     const FLOAT: usize = size_of::<f32>();
     /// The threads of a group that computes a scale. The source needs the rest of a choice.
@@ -204,9 +205,9 @@ mod device {
     }
 
     /// One compiled half of a mix, for matrices of one format.
-    #[derive(Debug)]
+    #[derive(Debug, Clone)]
     pub struct Kernel {
-        pipeline: Pipeline,
+        pipeline: Arc<Pipeline>,
         half: Half,
         choice: Choice,
         format: Format,
@@ -215,6 +216,8 @@ mod device {
         splits: usize,
         /// Whether the second half counts the columns that it has finished.
         counts: bool,
+        /// Whether the pass tells the second half if its row is BF16 and if it counts.
+        either: bool,
     }
 
     impl Kernel {
@@ -239,16 +242,27 @@ mod device {
             let mut macros = choice.macros(shape.format, rows, false).to_vec();
             macros.extend([(own, 1), ("LATE", (norm == Norm::Once).into()), ("GIVEN", (norm == Norm::Given).into()), ("NORMED", (norm == Norm::Before).into()), ("SPLITS", splits as i64)]);
             let pipeline = device.library(&source(), &macros)?.pipeline(name, choice.simds * 32)?;
-            Ok(Self { pipeline, half, choice, format: shape.format, rows, norm, splits, counts: false })
+            Ok(Self { pipeline: pipeline.into(), half, choice, format: shape.format, rows, norm, splits, counts: false, either: false })
         }
 
         /// This second half, whose groups also count the columns that they finish.
         fn counting(&self, device: &Device) -> io::Result<Self> {
+            self.compiled(device, true, false)
+        }
+
+        /// This second half over f32 rows, in one kernel for every mix.
+        fn either(&self, device: &Device, counts: bool) -> io::Result<Self> {
+            assert!(!self.choice.rounded);
+            self.compiled(device, counts, true)
+        }
+
+        fn compiled(&self, device: &Device, counts: bool, either: bool) -> io::Result<Self> {
             let Self { choice, format, rows, norm, .. } = *self;
             let mut macros = choice.macros(format, rows, false).to_vec();
-            macros.extend([("MIX_UP", 1), ("LATE", (norm == Norm::Once).into()), ("GIVEN", (norm == Norm::Given).into()), ("NORMED", (norm == Norm::Before).into())]);
-            let pipeline = device.library(&format!("{SIGNALS}{}", source()), &macros)?.pipeline("lwie_mix_up", choice.simds * 32)?;
-            Ok(Self { pipeline, half: Half::Up, choice, format, rows, norm, splits: 1, counts: true })
+            macros.extend([("MIX_UP", 1), ("LATE", (norm == Norm::Once).into()), ("GIVEN", (norm == Norm::Given).into()), ("NORMED", (norm == Norm::Before).into()), ("EITHER", either.into())]);
+            let signals = if counts { SIGNALS } else { "" };
+            let pipeline = device.library(&format!("{signals}{}", source()), &macros)?.pipeline("lwie_mix_up", choice.simds * 32)?;
+            Ok(Self { pipeline: pipeline.into(), half: Half::Up, choice, format, rows, norm, splits: 1, counts, either })
         }
 
         /// `streams` holds the four streams of each row, in f32.
@@ -268,7 +282,7 @@ mod device {
 
         /// `mixed` takes 2,048 values for each row, in BF16 if the choice rounds.
         pub fn encode_up(&self, command: &mut Command, mix: &MixWeights, streams: &View, scratch: &Scratch, mixed: Rows<'_>, rows: usize) {
-            assert!(!self.counts, "This kernel counts");
+            assert!(!self.counts || self.either, "This kernel counts");
             self.encode_up_with(command, mix, streams, scratch, mixed, None, rows);
         }
 
@@ -281,10 +295,15 @@ mod device {
             mixed.check(rows, width, if self.choice.rounded { 2 } else { FLOAT });
             // The sums have the stride of the outputs of the first half.
             let (low, stride) = if self.norm == Norm::Once { (&scratch.sums, mix.down_shape.outputs) } else { (&scratch.low, shape.inputs) };
+            let mut views = vec![&mix.up, low, streams, &mix.norm, &scratch.scales, mixed.view, &scratch.weights];
+            // A kernel that can count and does not leaves this view alone.
+            views.extend(self.counts.then(|| counts.unwrap_or(&scratch.weights)));
+            let mut constants = [shape.inputs, shape.outputs, rows, stride, mixed.stride].map(|value| value as u32).to_vec();
+            if self.either {
+                constants.extend([u32::from(self.choice.rounded), u32::from(counts.is_some())]);
+            }
             command.dispatch(
-                &self.pipeline,
-                &[&mix.up, low, streams, &mix.norm, &scratch.scales, mixed.view, &scratch.weights].into_iter().chain(counts).collect::<Vec<_>>(),
-                &[shape.inputs, shape.outputs, rows, stride, mixed.stride].map(|value| value as u32),
+                &self.pipeline, &views, &constants,
                 // Four outputs give one value of the row.
                 width / (self.choice.outputs() / STREAMS as usize),
             );
@@ -374,6 +393,27 @@ mod device {
             let (plain, adding) = (library(0)?, library(1)?);
             let both = |name| io::Result::Ok([plain.pipeline(name, SCALES.simds * 32)?, adding.pipeline(name, SCALES.simds * 32)?]);
             Ok(Self { kernels, counting, sizes, scales: both("lwie_mix_scale")?, norms: both("lwie_mix_norm")? })
+        }
+
+        /// Those into f32 and those into BF16 with the same first halves. With `both`, one
+        /// second half also serves both and counts its columns where the pass wants it. A
+        /// mix of a block then changes between two kernels.
+        pub fn sharing(device: &Device, sizes: Sizes, both: bool) -> io::Result<[Self; 2]> {
+            let [mut exact, mut rounded] = [Self::with_sizes(device, sizes)?, Self::into_bf16(device, sizes)?];
+            for (place, own) in &mut rounded.kernels {
+                let from = exact.kernels.get_mut(place).expect("both have the same kernels");
+                if both && from.half == Half::Up {
+                    *from = from.either(device, from.rows == exact.counting.rows)?;
+                }
+                if both || from.half == Half::Down {
+                    let choice = own.choice;
+                    *own = Kernel { choice, ..from.clone() };
+                }
+            }
+            if both {
+                exact.counting = exact.kernels[&(Half::Up, Format::Q6_K, exact.counting.rows)].clone();
+            }
+            Ok([exact, rounded])
         }
 
         /// Whether `encode_down` takes the output of the block before in a pass of

@@ -25,8 +25,13 @@
 //           an output: 1, 2 or 4. The second kernel sums the streams anyway
 //   SIGNALS 1 the second kernel counts the columns that it has finished, for a
 //           dispatch that runs beside it (signals.metal)
+//   EITHER  1 the second kernel takes the form of its row, f32 or BF16, and with SIGNALS
+//           whether it counts, when it is encoded. One kernel then serves every mix
 #ifndef SIGNALS
 #define SIGNALS 0
+#endif
+#ifndef EITHER
+#define EITHER 0
 #endif
 #ifndef NORMED
 #define NORMED 0
@@ -41,9 +46,9 @@
 #define SPLITS 1
 #endif
 #if SIGNALS
-#define MIXED_OUT device coherent(device) Value
+#define MIXED_MEMORY device coherent(device)
 #else
-#define MIXED_OUT device Value
+#define MIXED_MEMORY device
 #endif
 #if FORMAT != 2 && FORMAT != 4
 #error "The mixes of the trunk are Q8_0 and Q6_K"
@@ -438,15 +443,43 @@ kernel void lwie_mix_down(device const uchar *matrix [[buffer(0)]],
 #endif
 
 #ifdef MIX_UP
-#if SIGNALS
-#define MIX_SHAPE device Counts &counts [[buffer(7)]], constant Shape &shape [[buffer(8)]],
+#if EITHER
+#if ROUNDED
+#error "This kernel learns the form of its row later"
+#endif
+struct MixPass {
+    Shape shape;
+    uint rounded, counts;
+};
 #else
-#define MIX_SHAPE constant Shape &shape [[buffer(7)]],
+typedef Shape MixPass;
+#endif
+#if SIGNALS
+#define MIX_PASS device Counts &counts [[buffer(7)]], constant MixPass &pass [[buffer(8)]],
+#else
+#define MIX_PASS constant MixPass &pass [[buffer(7)]],
 #endif
 #if ROUNDED
 inline Value as_value(float x) { return as_type<ushort>(bfloat(x)); }
 #else
 inline Value as_value(float x) { return x; }
+#endif
+
+#if EITHER
+inline constant Shape &shape_of(constant MixPass &pass) { return pass.shape; }
+inline bool counts_in(constant MixPass &pass) { return pass.counts; }
+inline void store(MIXED_MEMORY Value *output, uint at, float x, constant MixPass &pass) {
+    if (pass.rounded) {
+        // Coherent memory takes no `bfloat` on every Mac.
+        ((MIXED_MEMORY ushort *)output)[at] = as_type<ushort>(bfloat(x));
+    } else {
+        output[at] = x;
+    }
+}
+#else
+inline constant Shape &shape_of(constant MixPass &pass) { return pass; }
+inline bool counts_in(constant MixPass &) { return true; }
+inline void store(MIXED_MEMORY Value *output, uint at, float x, constant MixPass &) { output[at] = as_value(x); }
 #endif
 
 // What a stream adds to a value of the mixed row.
@@ -536,13 +569,14 @@ kernel void lwie_mix_up(device const uchar *matrix [[buffer(0)]],
                         device const float *streams [[buffer(2)]],
                         device const float *norm [[buffer(3)]],
                         device const float *scales_in [[buffer(4)]],
-                        MIXED_OUT *output [[buffer(5)]],
+                        MIXED_MEMORY Value *output [[buffer(5)]],
                         device float *weights [[buffer(6)]],
-                        MIX_SHAPE
+                        MIX_PASS
                         uint group [[threadgroup_position_in_grid]],
                         uint simd [[simdgroup_index_in_threadgroup]],
                         uint lane [[thread_index_in_simdgroup]]) {
     threadgroup float gates[PARTS][STREAMS][ROWS][32];
+    constant Shape &shape = shape_of(pass);
     const uint part = simd % PARTS, stream_of = simd / PARTS;
     const uint2 at = matrix_place(lane);
     float sums[HELD];
@@ -576,10 +610,10 @@ kernel void lwie_mix_up(device const uchar *matrix [[buffer(0)]],
             for (uint p = 0; p < PARTS; ++p) gate += gates[p][stream][row][i % 32];
             sum += gated(streams, norm, scales_in, row, stream, column, gate);
         }
-        output[row * shape.output_stride + column] = as_value(sum / STREAMS);
+        store(output, row * shape.output_stride + column, sum / STREAMS, pass);
     }
 #if SIGNALS
-    finish(counts.mixed[group * 32 / COUNTED], 32, simd * 32 + lane);
+    if (counts_in(pass)) finish(counts.mixed[group * 32 / COUNTED], 32, simd * 32 + lane);
 #endif
 }
 #else
@@ -589,12 +623,13 @@ kernel void lwie_mix_up(device const uchar *matrix [[buffer(0)]],
                         device const float *streams [[buffer(2)]],
                         device const float *norm [[buffer(3)]],
                         device const float *scales_in [[buffer(4)]],
-                        MIXED_OUT *output [[buffer(5)]],
+                        MIXED_MEMORY Value *output [[buffer(5)]],
                         device float *weights [[buffer(6)]],
-                        MIX_SHAPE
+                        MIX_PASS
                         uint group [[threadgroup_position_in_grid]],
                         uint quad [[quadgroup_index_in_threadgroup]],
                         uint stream [[thread_index_in_quadgroup]]) {
+    constant Shape &shape = shape_of(pass);
     const uint column = group * (THREADS / STREAMS) + quad;
 #if LATE
     threadgroup LowRows low_rows;
@@ -633,10 +668,10 @@ kernel void lwie_mix_up(device const uchar *matrix [[buffer(0)]],
     for (uint r = 0; r < ROWS; ++r) {
         if (r >= shape.rows) break;
         const float sum = quad_sum(gated(streams, norm, scales_in, r, stream, column, total[r]));
-        if (stream == 0) output[r * shape.output_stride + column] = as_value(sum / STREAMS);
+        if (stream == 0) store(output, r * shape.output_stride + column, sum / STREAMS, pass);
     }
 #if SIGNALS
-    finish(counts.mixed[column / COUNTED], THREADS / STREAMS, quad * STREAMS + stream);
+    if (counts_in(pass)) finish(counts.mixed[column / COUNTED], THREADS / STREAMS, quad * STREAMS + stream);
 #endif
 }
 #endif

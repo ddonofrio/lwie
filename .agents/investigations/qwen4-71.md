@@ -48,6 +48,8 @@ Passes of 16 rows were not scored.
 - 2026-12-25 · Before the run, added mixes in short code at 1 and 2 rows, because issue #160 had measured that a change of kernel costs time in a pass.
 - 2026-12-25 · Two rounds on the Mac mini. The grids lost, and the short mixes won at every size.
 
+- 2026-12-25 · Before any run, added mixes that share their kernels. A block changes between a first half and two second halves, into BF16 for the mixer and into f32 for the experts, and the first halves are compiled twice. If a change of kernel costs time because its code is loaded again (issue #160), sharing them saves some from 2 rows on. At 1 row all mixes write f32 already, so nothing may change there. Falsifier: `one down` and `one of each` save less against `usual` than two equal arms differ. The bits stay the same at 1 to 16 rows in the emulator.
+
 ## Next step
 
-None for the grids.
+Time `one down` and `one of each` in `verify_pass short-mixes` at 1, 2, 4, 8 and 16 rows.

@@ -66,6 +66,7 @@ mod device {
     use lwie_qwen4_metal::handoff::POLLS;
     use lwie_qwen4_metal::qwen4::Mixer;
     use lwie_qwen4_metal::recurrent::{Recurrent, ROWS};
+    use lwie_qwen4_metal::stream_mix::StreamMixes;
     use lwie_qwen4_metal::metal::Device;
     use lwie_qwen4_metal::output::{best_of, Candidate};
 
@@ -427,6 +428,22 @@ mod device {
             bench.engine.exchange_recurrent(&mut short);
             assert!(read_in_chains(&mut bench, &text, rows) == usual, "the short recurrent step changes a bit at {rows} rows");
             bench.engine.exchange_recurrent(&mut short);
+        }
+    }
+
+    /// Mixes that share their kernels, with and without a second half for every row.
+    #[test]
+    fn shared_mixes_keep_the_bits() {
+        let (mut bench, _small, text) = bench(apart(Options::default()));
+        let mut shared = [false, true].map(|both| StreamMixes::sharing(&bench.device, Sizes::default(), both).unwrap());
+        for rows in 1..=16 {
+            let usual = read_in_chains(&mut bench, &text, rows);
+            for (mixes, both) in shared.iter_mut().zip([false, true]) {
+                println!("Chains of {rows} with shared mixes, second half too: {both}");
+                bench.engine.exchange_mixes(mixes);
+                assert!(read_in_chains(&mut bench, &text, rows) == usual, "shared mixes change a bit at {rows} rows, second half too: {both}");
+                bench.engine.exchange_mixes(mixes);
+            }
         }
     }
 

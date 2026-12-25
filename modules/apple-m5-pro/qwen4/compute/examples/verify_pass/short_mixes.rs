@@ -41,6 +41,8 @@ pub fn run(engine: &mut Engine, text: &Text, arguments: &[String]) -> Result<(),
     let mut arms = [
         ("long", mixes(device, true, None)?), ("long again", mixes(device, true, None)?), ("usual", None),
         ("up 8", mixes(device, false, Some((8, 2)))?), ("up 16", mixes(device, false, Some((16, 4)))?),
+        ("one down", Some(StreamMixes::sharing(device, Sizes::default(), false)?)),
+        ("one of each", Some(StreamMixes::sharing(device, Sizes::default(), true)?)),
     ];
     compare(engine, text, &sizes(arguments)?, &mut arms, |engine, mixes, _| {
         if let Some(mixes) = mixes {
