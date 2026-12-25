@@ -134,10 +134,14 @@ pub struct Operands {
 }
 
 /// The operands that the module uses for a matrix in a pass of `rows` rows, `rounded`
-/// if they are stored in BF16. None but the first ones has been timed: the mode
-/// `decode` of `dense_time` decides, and a winner is one line here.
-pub(crate) const fn operands(_shape: Shape, _rows: usize, _rounded: bool) -> Operands {
-    Operands { decode: Decode::Centred, blocks: false, direct: false, short: false }
+/// if they are stored in BF16. From the mode `decode` of `dense_time`: over rows that
+/// the units read themselves, the codes as they are win from three rows on.
+pub(crate) const fn operands(_shape: Shape, rows: usize, rounded: bool) -> Operands {
+    if !rounded || rows <= 2 {
+        return Operands { decode: Decode::Centred, blocks: false, direct: false, short: false };
+    }
+    let most = rows > 8;
+    Operands { decode: if most { Decode::LateHeld } else { Decode::Late }, blocks: most, direct: true, short: !most }
 }
 
 impl Choice {
@@ -230,12 +234,9 @@ impl Choice {
     /// round their rows, this is the same kernel and gives the same bits. In registers
     /// the rows lose precision.
     pub fn over_bf16(shape: Shape, rows: usize) -> Self {
-        // The units already win for this matrix at four rows once they have nothing to
-        // round, by 3% in `dense-products-screen.md`.
-        let new = Self::new(shape, rows);
-        let sooner = shape.format == Format::Q5_K && row_class(rows) == 4 && !new.matrix;
-        let rows = row_class(rows);
-        if sooner { Self::units(4, 4).spread() } else { new }.rounded().with(operands(shape, rows, true), shape, rows)
+        let class = row_class(rows);
+        let base = if shape.format == Format::Q5_K && class >= 4 { Self::units(8, 2).spread() } else { Self::new(shape, rows) };
+        base.rounded().with(operands(shape, class, true), shape, class)
     }
 
     /// The same without the matrix units, for devices that lack them. Such a device
