@@ -41,4 +41,4 @@ pub enum Part {
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 mod device;
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-pub use device::{Clock, Engine, Form, Plain, Replay, Session, Settings, Stage, Stepped};
+pub use device::{Clock, Engine, Form, Plain, Prompt, Replay, Session, Settings, Stage, Stepped};

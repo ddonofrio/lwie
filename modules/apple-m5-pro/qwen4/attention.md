@@ -185,7 +185,6 @@ Keys and values and the expert store share one amount of memory. [The engine](co
 
 The engine gives each conversation a cache of its own, and every pass waits for its commands. So the first rule below holds there without more care.
 
-
 The rotations of the last 64 positions and the raw keys of the open block of four belong to the end of the sequence.
 
 - **A shorter or a new conversation in the same cache** writes rotations over places that a running pass can still read. Wait for the last command first.

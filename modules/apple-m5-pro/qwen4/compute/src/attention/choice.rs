@@ -83,7 +83,7 @@ pub struct Choice {
     scores: Option<Buffer>,
     /// Places for the scores of a row.
     stride: usize,
-    lists: Buffer,
+    lists: View,
 }
 
 impl Choice {
@@ -112,7 +112,7 @@ impl Choice {
             run: value("RUN_BLOCKS"),
             scores: None,
             stride: 0,
-            lists: device.buffer(PROMPT_ROWS * LIST * size_of::<u16>())?,
+            lists: device.buffer(PROMPT_ROWS * LIST * size_of::<u16>())?.whole(),
         })
     }
 
@@ -123,8 +123,7 @@ impl Choice {
 
     /// Makes room for the scores of the rows. It grows by whole extents.
     pub fn prepare(&mut self, device: &Device, seen: Seen<'_>) -> io::Result<()> {
-        let extent = EXTENT_TOKENS as usize / POOL as usize;
-        let stride = (seen.longest() as usize / POOL as usize).next_multiple_of(extent).max(self.stride);
+        let stride = Self::places(seen.longest() as usize).max(self.stride);
         let rows = if matches!(seen, Seen::Pass(_)) { ROWS } else { PROMPT_ROWS };
         let bytes = rows * stride * FLOAT;
         if self.scores.as_ref().is_none_or(|scores| scores.length() < bytes) {
@@ -134,6 +133,26 @@ impl Choice {
         }
         self.stride = stride;
         Ok(())
+    }
+
+    /// Bytes that `prepare` takes for rows of a prompt that ends at `longest` tokens.
+    pub fn prompt_bytes(longest: usize) -> usize {
+        PROMPT_ROWS * Self::places(longest) * FLOAT
+    }
+
+    /// Blocks of the extents that hold `longest` tokens.
+    fn places(longest: usize) -> usize {
+        (longest / POOL as usize).next_multiple_of(EXTENT_TOKENS as usize / POOL as usize)
+    }
+
+    /// Gives the memory of the scores back until the next `prepare`.
+    pub fn release(&mut self) {
+        (self.scores, self.stride) = (None, 0);
+    }
+
+    /// `LIST` places for each row, which `select` fills.
+    pub(crate) fn lists(&self) -> &View {
+        &self.lists
     }
 
     /// Bytes of the scores and the lists.
@@ -186,7 +205,7 @@ impl Choice {
     /// Lists the blocks of each row from its scores.
     pub fn select(&self, command: &mut Command, seen: Seen<'_>) {
         command.dispatch(
-            &self.select, &[&self.scores().whole(), &self.lists.whole()], &self.constants(0, seen, [seen.count(), 0, 0]), seen.count(),
+            &self.select, &[&self.scores().whole(), &self.lists], &self.constants(0, seen, [seen.count(), 0, 0]), seen.count(),
         );
     }
 
@@ -195,7 +214,7 @@ impl Choice {
     /// earlier commands write, and this one reaches the extents by address. `kernels`
     /// are those of that store, and their form is the one that attends.
     pub fn attend(&self, kernels: &Kernels, command: &mut Command, step: &Step<'_>, output: &View) {
-        kernels.attend_to(command, step, Some(&self.lists.whole()), output);
+        kernels.attend_to(command, step, Some(&self.lists), output);
     }
 
     /// The blocks that a row attends to, in order. The last one holds the tokens
@@ -210,7 +229,7 @@ impl Choice {
         };
         let blocks = ((first + depth + 1) / POOL) as usize;
         // SAFETY: the caller keeps writers away.
-        unsafe { self.lists.whole().read(row * LIST, blocks.min(BUDGET) + 1) }
+        unsafe { self.lists.read(row * LIST, blocks.min(BUDGET) + 1) }
     }
 
     /// The scores of a row for its first `blocks` blocks.

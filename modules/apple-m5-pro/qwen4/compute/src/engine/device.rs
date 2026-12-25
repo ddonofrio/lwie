@@ -22,6 +22,9 @@ use std::io;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
+mod prompt;
+pub use prompt::Prompt;
+
 const FLOAT: usize = size_of::<f32>();
 const ROW: usize = WIDTH as usize;
 /// Between the products and the attention, a projected row holds the queries, the
@@ -236,6 +239,8 @@ pub struct Engine {
     /// Without a plan the store keeps its size.
     room: Option<Room>,
     rows: RowStore,
+    /// What reads prompts, from the first one on.
+    reader: Option<prompt::Reader>,
     device: Device,
 }
 
@@ -335,6 +340,7 @@ impl Engine {
             form: Form::default(),
             room: None,
             settings, store, rows,
+            reader: None,
             device: device.clone(),
         })
     }
