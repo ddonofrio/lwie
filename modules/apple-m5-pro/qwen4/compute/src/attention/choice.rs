@@ -132,8 +132,12 @@ impl Choice {
         let scorers = value("SCORERS").unwrap_or(8);
         let source = format!("{ATTENTION}\n{SOURCE}");
         // Equal scores have to be equal bits, and the reference states their sums.
+        // GitHub's virtual M1 reads the last sums of a turn before they are written, in
+        // spite of the barrier of the SIMD group. Only the M5 Pro is tested to keep it.
+        let crossed = value("CROSSED").unwrap_or(usize::from(device.name() == HARDWARE)) as i64;
         let holding = |held| {
-            let macros: Vec<_> = macros.iter().copied().chain([("HELD", held)]).collect();
+            let own = [("HELD", held), ("CROSSED", crossed)];
+            let macros: Vec<_> = macros.iter().copied().filter(|(name, _)| *name != "CROSSED").chain(own).collect();
             device.safe_library(&source, &macros)?.pipeline("lwie_choice_score", 32 * scorers)
         };
         let near = if device.name() == HARDWARE {
@@ -317,6 +321,15 @@ impl Choice {
             let sizes = near.sizes.as_ref().expect("`prepare` makes room for the lengths").whole().read::<f32>(0, blocks);
             (self.scores().whole().read(row * self.stride, blocks), sizes.iter().map(|size| bound * size).collect())
         }
+    }
+
+    /// The scores of a row for its first `blocks` blocks.
+    ///
+    /// # Safety
+    /// No command that writes the scores runs during the call.
+    pub unsafe fn scored(&self, row: usize, blocks: usize) -> Vec<f32> {
+        // SAFETY: the caller keeps writers away.
+        unsafe { self.scores().whole().read(row * self.stride, blocks) }
     }
 
     fn scores(&self) -> &Buffer {

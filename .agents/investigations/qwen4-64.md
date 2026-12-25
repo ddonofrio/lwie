@@ -53,6 +53,7 @@ The first run of the new build gave the figures after the arrow. The last run ag
 
 - 2026-12-25 · Opened, with the figures of the turn on the Mac mini of 2026-12-24. The new kernels ran in the emulation of the lanes on the CPU. Rows of a tree and of a prompt choose the blocks of the scalar form at 2,064 to 131,060 tokens, with equal scores across the last place, and also when a few scores are far larger than the rest. Nothing was timed.
 - 2026-12-25 · Timed on the Mac mini against the kernels before the change. The scores at 32,000 tokens and 8 rows take 0.59 ms, under the 1 ms of the prediction, and 0.11 at 1 row, under 0.2. All device tests pass, the full context included. The prediction for the selection was wrong: two turns in place of three save nothing, so the selection is the old one again.
+- 2026-12-25 · A tree row did not have the bits of its plain steps on the CI's virtual M1, twice alike. The tests now compare every score bit by bit. There, with one row, only the last of the four pairs of blocks of a turn had wrong scores, and only some of them. So the lane that adds the sums seems to read the last ones before they are written, in spite of the barrier of the SIMD group. The cause was not proven further. On every chip but the M5 Pro the sums now go from lane to lane in registers.
 
 ## Next step
 

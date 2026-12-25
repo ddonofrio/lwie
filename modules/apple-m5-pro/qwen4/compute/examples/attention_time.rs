@@ -33,7 +33,7 @@ mod timing {
 
     /// A name, the macros of the kernels and their form.
     type Arm = (&'static str, &'static [(&'static str, i64)], Form);
-    const ARMS: [Arm; 14] = [
+    const ARMS: [Arm; 15] = [
         ("registers 1", &[], Form::Registers { heads: 1 }),
         ("registers 1 again", &[], Form::Registers { heads: 1 }),
         ("registers 2", &[], Form::Registers { heads: 2 }),
@@ -47,11 +47,12 @@ mod timing {
         ("runs of 512 blocks", &[("RUN_BLOCKS", 512)], Form::Registers { heads: 1 }),
         ("near", &[("NEAR", 1)], Form::Registers { heads: 1 }),
         ("near by 64 rows", &[("NEAR", 1), ("NEAR_ROWS", 64)], Form::Registers { heads: 1 }),
+        ("sums crossed in registers", &[("CROSSED", 0)], Form::Registers { heads: 1 }),
         ("four scorers", &[("SCORERS", 4)], Form::Registers { heads: 1 }),
     ];
     /// The macros that change the scores. Arms with them time that part alone, but
     /// for `NEAR`, which takes the near scores of the matrix units.
-    const SCORING: [&str; 4] = ["SCORERS", "RUN_BLOCKS", "NEAR", "NEAR_ROWS"];
+    const SCORING: [&str; 5] = ["SCORERS", "RUN_BLOCKS", "CROSSED", "NEAR", "NEAR_ROWS"];
     /// Rows of a prompt that choose their blocks together.
     const PROMPT: usize = 64;
     /// Rows times parts that the kernels have room for.
