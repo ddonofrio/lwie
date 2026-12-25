@@ -55,7 +55,7 @@ impl std::fmt::Display for Visit {
     }
 }
 
-fn number(arguments: &[String], name: &str, default: usize) -> Result<usize, Box<dyn Error>> {
+pub fn number(arguments: &[String], name: &str, default: usize) -> Result<usize, Box<dyn Error>> {
     let Some(at) = arguments.iter().position(|argument| argument == name) else { return Ok(default) };
     Ok(arguments.get(at + 1).ok_or_else(|| format!("{name} needs a value"))?.parse()?)
 }
@@ -135,7 +135,7 @@ fn run(engine: &mut Engine, text: &Text, kind: Kind, rows: usize, form: Form) ->
 pub fn main() -> Result<(), Box<dyn Error>> {
     let arguments: Vec<_> = std::env::args().skip(1).collect();
     let [path, mode, sequences, rest @ ..] = arguments.as_slice() else {
-        return Err("Pass the first file of the model, `rows`, `forms`, `parts`, `mixes`, `bf16`, `kernels`, `experts` or `short-mixes`, and a file of sequences".into());
+        return Err("Pass the first file of the model, `rows`, `forms`, `parts`, `mixes`, `bf16`, `kernels`, `experts`, `early-route` or `short-mixes`, and a file of sequences".into());
     };
     let index = number(rest, "--line", 0)?;
     let tokens = fs::read_to_string(sequences)?.lines().nth(index).ok_or_else(|| format!("There is no line {index}"))?
@@ -168,6 +168,7 @@ pub fn main() -> Result<(), Box<dyn Error>> {
         "kernels" => super::kernels::run(&mut engine, &text)?,
         "parts" => parts(&mut engine, &text)?,
         "experts" => super::experts::run(&mut engine, &text, rest)?,
+        "early-route" => super::early_route::run(&mut engine, &text, rest)?,
         "short-mixes" => super::short_mixes::run(&mut engine, &text, rest)?,
         _ => return Err(format!("Unknown mode {mode}").into()),
     }

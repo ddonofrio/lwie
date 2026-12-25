@@ -30,12 +30,35 @@
 - In the emulation of the device, the near form lists the blocks of the scalar scores for histories of 2,064 to 33,001 tokens, with groups of equal scores across the last place. 220 of 8,192 blocks a row need an exact score with made keys
 - There, rows over joined lists of one, two and four rows have the lists of the exact choice, and differ from plain steps by an rms of 1.7e-3, as the present kernels do
 - On the small model past 2,051 tokens, the new forms leave as many rows over the limit as the present ones, 1 of 15
-- **Missing.** Every time, and every check on the Mac mini. How many blocks four rows of a real prompt share.
+- On the Mac mini, at `611f25b4`, the tests of the near choice pass. The first 32,000 tokens of the prompt took these times, one visit each. Two visits of one arm have differed by up to 3.8%, so the gain of `near_blocks` alone is within that spread. The stages below show where it comes from
+
+  | Arm | First token, ms | Blocks a list |
+  | --- | ---: | ---: |
+  | `best` before `near_blocks` | 18,276 | |
+  | with `near_blocks` | **17,645** | |
+  | with `near_blocks` and `pair_lists` | 19,463 | 690 |
+  | with `near_blocks` and `four_lists` | 20,875 | 910 |
+
+- With `near_blocks` the scores of the blocks take 82 ms of a prompt of 32,000 tokens, and 939 before. Their choice, which now has the exact scores, takes 210
+- The stages of the attention with `near_blocks`, ms for the whole prompt:
+
+  | Tokens | Products | Store | Scores of blocks | Choice | Scores | Weights | Values |
+  | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+  | 4,000 | 126 | 9 | 2 | 6 | 50 | 24 | 100 |
+  | 32,000 | 1,038 | 76 | 82 | 210 | 550 | 248 | 1,405 |
+
+- **Missing.** Each step of a chunk alone, `near_blocks` against the present form at 99,000 tokens and more, and values stored in fours
+
+## Conclusion so far
+
+- `near_blocks` is in `Forms::BEST`: 3.4% less time to the first token at 32,000 tokens.
+- `pair_lists` and `four_lists` lose there by 10% and 18%, although a list of four rows has 910 blocks and not 2,048. The prediction of a gain below 1,500 blocks was wrong. Which part of the joined kernel costs the time is not measured. Both stay as switches, off.
 
 ## History
 
 - 2026-12-25 · Opened before the first run, with the kernels proved in the emulation.
+- 2026-12-25 · First times on the Mac mini. `near_blocks` becomes the default, and the joined lists lose.
 
 ## Next step
 
-Time the forms in the whole prompt, and each step of a chunk alone with `prompt_attention_time` at 4,098 to 129,000 tokens.
+Time each step of a chunk alone with `prompt_attention_time` at 4,098 to 129,000 tokens. It also reads the values as if they lay in fours, which tells whether that order is worth a second copy or a change of the store.

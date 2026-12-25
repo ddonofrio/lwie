@@ -6,7 +6,7 @@ use super::{median, Bench, Family};
 use lwie_qwen4_metal::decode::Format;
 use lwie_qwen4_metal::dense_product::{Decode, Shape};
 use lwie_qwen4_metal::metal::{Pipeline, View};
-use lwie_qwen4_metal::prompt::product::{Form, Operand, Products, Staged, Stored};
+use lwie_qwen4_metal::prompt::product::{Form, Held, Operand, Products, Staged, Stored};
 use std::collections::HashMap;
 use std::error::Error;
 use std::io;
@@ -23,6 +23,8 @@ enum Arm {
     Own(Form),
     /// The same form over a matrix in the order of the file.
     File(Form),
+    /// The same form with its outputs in BF16, as Splash stores them.
+    Rounded(Form),
     Splash,
     /// The fastest of LWIE's forms for each family, as the screen found them.
     Picked,
@@ -33,6 +35,7 @@ impl Arm {
         match self {
             Self::Own(form) => form.name(),
             Self::File(form) => format!("{}-file", form.name()),
+            Self::Rounded(form) => format!("{}-bf16", form.name()),
             Self::Splash => "splash".into(),
             Self::Picked => "picked".into(),
         }
@@ -42,34 +45,59 @@ impl Arm {
 /// What a prompt runs now, and what could take its place.
 fn forms() -> Vec<Form> {
     let staged = Staged::new(48);
-    let mut all: Vec<Form> = [4, 1, 2, 8].map(Form::Sets).to_vec();
+    let quick = Staged { decode: Decode::Subnormal, ..staged };
+    let mut all: Vec<Form> = [4, 1, 2].map(Form::Sets).to_vec();
     all.extend([
         staged,
-        Staged { height: 32, ..staged },
-        Staged { height: 64, ..staged },
-        Staged { height: 32, share: true, ..staged },
-        Staged { height: 64, share: true, ..staged },
-        Staged { height: 32, simds: 4, share: true, ..staged },
-        Staged { simds: 1, ..staged },
-        Staged { simds: 4, ..staged },
-        Staged { walk: 1, ..staged },
-        Staged { walk: 4, ..staged },
-        Staged { walk: 0, ..staged },
+        quick,
         Staged { step: 64, ..staged },
-        Staged { decode: Decode::Subnormal, ..staged },
-        Staged { height: 32, decode: Decode::Subnormal, ..staged },
-        Staged { height: 64, decode: Decode::Subnormal, ..staged },
+        Staged { step: 64, ..quick },
+        Staged { gather: true, ..quick },
+        Staged { step: 64, gather: true, ..quick },
+        Staged { batch: 32, ..staged },
+        Staged { batch: 32, ..quick },
+        Staged { batch: 32, gather: true, ..quick },
+        Staged { batch: 32, gather: true, simds: 1, ..quick },
+        Staged { batch: 32, gather: true, simds: 4, ..quick },
+        Staged { batch: 32, gather: true, height: 32, ..quick },
+        Staged { batch: 32, gather: true, height: 64, ..quick },
     ].map(Form::Staged));
+    let held = Held { decode: Decode::Subnormal, ..Held::new(2) };
+    all.extend([
+        Held::new(2),
+        held,
+        Held { sets: 3, ..held },
+        Held { sets: 4, ..held },
+        Held { inputs: 64, ..held },
+        Held { sets: 3, inputs: 64, ..held },
+        Held { simds: 2, ..held },
+        Held { once: true, ..held },
+        Held { once: true, sets: 3, ..held },
+        Held { once: true, inputs: 64, ..held },
+        Held { direct: true, ..held },
+        Held { sets: 3, direct: true, ..held },
+        Held { sets: 3, inputs: 64, direct: true, ..held },
+        Held { walk: 4, ..held },
+    ].map(Form::Held));
     all
+}
+
+/// The forms that also run with outputs in BF16.
+fn rounds_too(form: &Form) -> bool {
+    match form {
+        Form::Sets(sets) => *sets == 4,
+        Form::Staged(own) => own.simds == 2 && own.height == 48 && own.decode == Decode::Subnormal,
+        Form::Held(own) => own.simds == 1 && own.walk == 2 && !own.direct && own.decode == Decode::Subnormal,
+    }
 }
 
 /// Forms that leave out the decode, or that and the way of the rows from memory.
 fn peaks() -> Vec<Form> {
+    let staged = Staged::new(48);
     let mut all = Vec::new();
-    for height in [32, 48, 64] {
-        all.extend([1, 2].map(|peak| Form::Staged(Staged { peak, ..Staged::new(height) })));
+    for own in [staged, Staged { step: 64, ..staged }, Staged { batch: 32, ..staged }, Staged { batch: 32, gather: true, ..staged }] {
+        all.extend([1, 2].map(|peak| Form::Staged(Staged { peak, ..own })));
     }
-    all.push(Form::Staged(Staged { peak: 2, step: 64, ..Staged::new(48) }));
     all
 }
 
@@ -101,9 +129,10 @@ impl Prompt<'_, '_> {
                 command.barrier();
             }
             let arm = if arm == Arm::Picked { self.picked[&matrix.shape] } else { arm };
-            let (form, arranged) = match arm {
-                Arm::Own(form) => (form, true),
-                Arm::File(form) => (form, false),
+            let (form, arranged, stored) = match arm {
+                Arm::Own(form) => (form, true, Stored::Float),
+                Arm::File(form) => (form, false, Stored::Float),
+                Arm::Rounded(form) => (form, true, Stored::Bfloat),
                 Arm::Splash => {
                     let splash = self.bench.splash.as_ref().expect("the mode loads Splash's kernels");
                     splash.prefill(&mut command, &self.splash[&matrix.shape.format], matrix.tensor, &self.input, &self.output, ROWS);
@@ -113,7 +142,7 @@ impl Prompt<'_, '_> {
             };
             let weights = if arranged { &self.bench.arranged } else { self.bench.file.as_ref().expect("the mode loads both orders") };
             let operand = Operand { shape: matrix.shape, view: weights.view(matrix.tensor)?, arranged };
-            self.products[&form].encode(&mut command, operand, &self.input, &self.output, Stored::Float, ROWS);
+            self.products[&form].encode(&mut command, operand, &self.input, &self.output, stored, ROWS);
         }
         let times = command.commit().wait()?;
         Ok((times.end - times.start) * 1e3)
@@ -168,7 +197,10 @@ pub fn run(bench: &mut Bench<'_>, families: Vec<Family>, rounds: usize) -> Resul
         let workers: Vec<_> = forms.iter().chain(&peaks).map(|&form| scope.spawn(move || {
             let matrices = wanted.iter().flat_map(|&(_, shape, _)| {
                 let file = matches!(shape.format, Format::Q8_0 | Format::BF16);
-                [Some(true), file.then_some(false)].into_iter().flatten().map(move |arranged| (shape, arranged, Stored::Float))
+                [Some(true), file.then_some(false)].into_iter().flatten().flat_map(move |arranged| {
+                    [Stored::Float, Stored::Bfloat].into_iter().filter(move |&stored| arranged || stored == Stored::Float)
+                        .map(move |stored| (shape, arranged, stored))
+                })
             });
             Ok((form, Products::new(device, form, matrices)?))
         })).collect();
@@ -191,6 +223,7 @@ pub fn run(bench: &mut Bench<'_>, families: Vec<Family>, rounds: usize) -> Resul
         if shared {
             arms.extend(forms.iter().map(|&form| Arm::File(form)));
         }
+        arms.extend(forms.iter().filter(|form| rounds_too(form)).map(|&form| Arm::Rounded(form)));
         arms.extend(peaks.iter().map(|&form| Arm::Own(form)));
         if own.splash.contains_key(&shape.format) {
             arms.push(Arm::Splash);
@@ -213,6 +246,8 @@ pub fn run(bench: &mut Bench<'_>, families: Vec<Family>, rounds: usize) -> Resul
     own.compare(&format!("chunk-{BLOCKS}-blocks"), &chunk, &arms, rounds)?;
     // Splash's kernels take no BF16 matrix, so this comparison leaves those out.
     let stored: Vec<_> = chunk.into_iter().filter(|&at| own.splash.contains_key(&own.bench.all[at].shape.format)).collect();
-    own.compare("chunk-quantized", &stored, &[Arm::Own(Form::Sets(4)), Arm::Picked, Arm::Splash], rounds)?;
+    let mut arms = vec![Arm::Own(Form::Sets(4)), Arm::Picked, Arm::Splash];
+    arms.extend(forms.iter().filter(|form| rounds_too(form)).map(|&form| Arm::Rounded(form)));
+    own.compare("chunk-quantized", &stored, &arms, rounds)?;
     Ok(())
 }
