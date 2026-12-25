@@ -1,6 +1,6 @@
 # QWEN4-80 · Can the attention of a prompt run without stored scores, near the rate of the matrix units?
 
-**Status.** Open · **Stage.** Prototype · **Scope.** Prompt pass of Qwen4-35B-A3B UD-IQ4_XS on Apple M5 Pro, chunks of 2,048 rows · **Opened.** 2026-12-25
+**Status.** Open · **Stage.** Device test · **Scope.** Prompt pass of Qwen4-35B-A3B UD-IQ4_XS on Apple M5 Pro, chunks of 2,048 rows · **Opened.** 2026-12-25
 
 ## Reason
 
@@ -28,9 +28,10 @@ LWIE takes the tile, the FP16 weights and the rare new reference from it. The va
 
 | Form | What it does | State |
 | --- | --- | --- |
-| Tiles of 4 rows over the whole history | No stored scores, one load of a page for four rows | Written |
-| Tiles of 1, 2 and 4 rows over lists | The same over a row's own list, or over the joined ones of `pair_lists` and `four_lists` | Written |
-| The same whose lanes load all codes (`LOADS`) | The whole history without the second copy of the first values in pages | Written |
+| Tiles of 4 rows over the whole history | No stored scores, one load of a page for four rows | On by default |
+| Tiles of 1, 2 and 4 rows over lists | The same over a row's own list, or over the joined ones of `pair_lists` and `four_lists` | Two rows a list win at 32,000 tokens, and are on by default |
+| `split_lists` | Four rows with one list, whose two halves have products of their own and leave out the pages that only the other half chose | Written, not timed |
+| The same whose lanes load all codes (`LOADS`) | The whole history without the second copy of the first values in pages | 0.6 ms more for the one chunk of a prompt that sees the whole history. Off |
 | Keys held for 16 or 32 rows with the present kernels | The issue's first form | Not written: a tile of 32 heads already shares each load, and sums for more sets do not fit in the registers of a lane beside the running ones (arithmetic: 512 bytes) |
 | Scores in FP16 with the present kernels | The issue's third form | Not written: only of use if tiles miss the limits of the tests |
 
@@ -40,10 +41,37 @@ LWIE takes the tile, the FP16 weights and the rare new reference from it. The va
 - In the emulation of the device, rows of a chunk differ from plain steps by an rms of 2.7e-3 over the whole history and 2.6e-3 over lists. The present kernels have 2.8e-3 and 1.7e-3, and the limit is 1e-2. Rows that take a new reference in most turns give the same figures
 - There, the test of rows that choose their blocks passes with tiles over their own lists and over lists of four rows. Both leave 1 of 15 rows over the limit, as the present kernels do
 
+- On the Mac mini at `311643fb`, first token in ms, mean of two mirrored visits ([every visit](../../benchmarks/results/qwen4-prompt/attention-tiles.tsv)). The control has values in fours too:
+
+  | Arm | 4,000 tokens | 32,000 tokens |
+  | --- | ---: | ---: |
+  | `best`, the three kernels | 1,887 | 15,583 |
+  | with `attention_tiles` | 1,810 | 14,663 |
+  | and `pair_lists` | | **14,393** |
+  | and `four_lists` | **1,781** | |
+
+- The stages of the attention without its products, ms, one visit ([every stage](../../benchmarks/results/qwen4-prompt/attention-tiles-stages.tsv)):
+
+  | Tokens | The three kernels | Tiles over the history | Tiles over lists of 1 | of 2 | of 4 |
+  | ---: | ---: | ---: | ---: | ---: | ---: |
+  | 4,000 | 165 | 16 | 66 | 41 | 37 |
+  | 32,000 | 1,984 | 16 | 1,038 | **771** | 828 |
+
+- The products of lists of 1, 2 and 4 rows need 400, 540 and 715 ms at the peak, and their loads fall with 2,048, 1,382 and 910 blocks for four rows (arithmetic from the measured lengths). So loads bound the first, and products the last. That is the case for `split_lists`: the loads of four rows with the products of two
+- With made keys, one chunk of 2,048 rows and ten blocks at 32,000 tokens takes 188.0 ms with the three kernels, 121.0 with tiles and 116.3 with lists of two rows. The older kernel over joined lists takes 455 to 720, so it left the code. Groups in the order of the two key heads are 9 ms faster than in turns
+- The device test and the two prompt tests that cover the form pass on the M5 Pro
+- With `pair_lists` the prompt of 4,000 tokens gives another first token than the other forms. Its last row is as far from that of `best` (0.355) as that of plain steps (0.375). That fits a near tie. The margin of the two tokens is not measured
+
+## Conclusion so far
+
+- `attention_tiles` with `pair_lists` is the default: 7.6% less time to the first token at 32,000 tokens and at least 4.1% at 4,000. The targets of the issue, 80 ms and 1 s for the attention, are met with 60 and 825 ms.
+- The fidelity gate has not run with this form. It decides whether the default stays.
+
 ## History
 
 - 2026-12-25 · Opened before the first run, with the kernels proved in the emulation.
+- 2026-12-25 · First times on the Mac mini. Tiles over lists of two rows become the default.
 
 ## Next step
 
-Time the kernels alone on the Mac mini.
+The fidelity gate by the prompt route, the time of `split_lists`, and the margin of the first token that changed.

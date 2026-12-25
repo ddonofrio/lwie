@@ -30,7 +30,11 @@ The router reads its rows in FP32, and the matrix units take no such numbers. So
 
 ## Attention
 
-**Fidelity past 2,051 tokens is not measured with the real model yet.** A row attends to the whole history up to 2,051 tokens. Past that, [the choice of blocks](attention.md) gives each row a list of 512 blocks of four tokens, for up to 64 rows at a time. The matrix units take the stored int8 codes as they are when the history is whole. For a list, each SIMD group first gathers the codes of 32 entries in its threadgroup memory, 32 dimensions at a time.
+**Fidelity past 2,051 tokens is not measured with the real model yet.** A row attends to the whole history up to 2,051 tokens. Past that, [the choice of blocks](attention.md) gives each row a list of 512 blocks of four tokens, for up to 64 rows at a time.
+
+One kernel, [`attention_tile.metal`](compute/src/prompt/attention_tile.metal), then runs for each tile of neighboring rows and each key head. In a turn its eight SIMD groups score a page of 32 tokens each, turn the scores into weights in their registers, and leave the weights in threadgroup memory. Then each adds the values of all eight pages to its 32 dimensions of the output. So no score is stored. A weight is relative to the row's largest score in the first turn, and the rare turn with a much larger one runs again after the sums shrink.
+
+A tile over the whole history has four rows, and the matrix units read the stored codes as they are. Past 2,051 tokens a tile has two rows. Their lists are joined first (`shared.metal`), a mask keeps each row to its own blocks, and the lanes load the codes into the operands of the matrix units.
 
 ## The three threads
 
@@ -82,7 +86,7 @@ cargo run --release --example plain_step -- MODEL prompt TEXT --tokens 4000,3200
 
 `+sort` is the default with that form, `-sort` without it, and `+all` and `-all` have every form or none. The forms can follow any other arm. The arm `stages` ends a command after each stage and prints the time of the device in each, which costs 2% of the whole. So `best` decides, and `stages` shows where the time went.
 
-The rows past 2,051 tokens have three forms, and [QWEN4-75](../../../.agents/investigations/qwen4-75.md) has their evidence. `near_blocks`, the default, scores the blocks of tokens in the matrix units, and computes the exact score only where the rounding could change the choice. `pair_lists` and `four_lists` join the lists of two or four neighboring rows, and a mask keeps each row to its own blocks: both lost at 32,000 tokens. No form changes the blocks that a row chooses. The column `blocks a list` has the length of a joined list. This times each step of a chunk alone, without a model:
+The rows past 2,051 tokens have more forms. `near_blocks`, on by default, scores the blocks of tokens in the matrix units, and computes the exact score only where the rounding could change the choice ([QWEN4-75](../../../.agents/investigations/qwen4-75.md)). `attention_tiles`, on by default, is the kernel in tiles, and without it three kernels store the scores and the weights ([QWEN4-80](../../../.agents/investigations/qwen4-80.md)). With it `pair_lists`, on by default, and `four_lists` say how many rows share a list, and `split_lists` gives each half of four rows products of its own. No form changes the blocks that a row chooses. The column `blocks a list` has the length of a joined list. This times each step of a chunk alone, without a model:
 
 ```sh
 cargo run --release --example prompt_attention_time -- 2 0.5 4098 32000 100000 129000
