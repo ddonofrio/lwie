@@ -597,7 +597,7 @@ def start_part(found):
 def shipped_part(found):
     """What LWIE's default settings cost beside the settings of the comparison."""
     text = ["The comparison loads LWIE with prefix reuse off, so that every prompt is read whole. What ships keeps up to three copies of its state for a prompt of 256 tokens or more. They serve the next turn of a conversation, and hold memory that the expert store has here. "
-            "This section compares both loads of LWIE, without Splash. Both make the same request, at temperature 0 and with one fixed seed, so that the replies are the same and only their time differs. "
+            "This section compares both loads of LWIE, without Splash. Both make the same request, at temperature 0 and with one fixed seed, so that the replies should be the same and only their time differ. The count of equal replies below says whether that holds. "
             "Nothing is reused in either: a short prompt comes between the long ones. So this shows what the default costs and not what it gains on a second turn. It decides nothing in the acceptance, except that these visits also have to stay under the memory ceiling.", ""]
     cells = found["shipped"]["prompts"]
     if not cells:
@@ -623,7 +623,7 @@ def shipped_part(found):
     cached = found["shipped_cached"]
     text += [f"{sum(cached)} of {len(cached)} visits found cached prompt tokens" + (", as they should." if not any(cached) else ". **None should, and they are left out.**"), ""]
     parted = ["", "Where the replies differ, the sizes of the passes say:", "", *(f"- {line}." for line in found["shipped"]["parted"])] if found["shipped"]["parted"] else []
-    return [*text, f"Pairs of visits with the same reply: {', '.join(same)}. Where the replies differ, the difference in time also holds that of the texts. "
+    return [*text, f"Pairs of visits with the same reply: {', '.join(same)}. Where the replies differ, the difference in time also holds that of the texts, and the expert slots are the figure that does not depend on it. "
             "`code` is under 256 tokens and makes no copy, so a difference there is noise.", *parted]
 
 
