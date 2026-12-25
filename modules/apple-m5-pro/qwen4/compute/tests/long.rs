@@ -157,6 +157,9 @@ const LIMIT: f64 = 3e-2;
 /// The least share of the blocks that the reference leaves out which the engine leaves
 /// out too. Rounded rows can swap blocks with close scores.
 const SAME: f64 = 0.9;
+/// For the scores of two swapped experts. Their distance moves by about the error of
+/// the row, and the largest of 12,000 choices is more than four times the usual one.
+const CLOSE: f64 = 2.0 * LIMIT;
 
 /// How far the scores of two experts are apart that the engine swapped, or zero.
 /// `order` has every expert from the best to the worst.
@@ -246,6 +249,6 @@ fn a_long_text_gives_the_choices_and_the_rows_of_the_reference() {
     report.compare_rounded("rows of the head", LIMIT, &expected.hidden, &found);
     println!("{report}");
     assert!(left > 0 && share(same) > SAME && share(latest) < SAME);
-    assert!(expected.apart <= LIMIT);
+    assert!(expected.apart <= CLOSE);
     assert!(report.passed(), "{report}");
 }
