@@ -8,7 +8,7 @@ mod small;
 use lwie_qwen4_metal::check::{difference, Report};
 use lwie_qwen4_metal::engine::{Engine, Form, Session, Settings};
 use lwie_qwen4_metal::metal::{Device, HARDWARE};
-use lwie_qwen4_metal::prompt::{Cut, ExpertForm, Options};
+use lwie_qwen4_metal::prompt::{Cut, ExpertForm, Forms, Options};
 use lwie_qwen4_metal::reference::{KeyValues, Reference, Run, Stage};
 use small::{engine, Small, CAPTURES, SLOTS, VOCABULARY};
 use std::fs::OpenOptions;
@@ -24,7 +24,7 @@ const LIMIT: f64 = 2e-2;
 const MARGIN: f32 = 0.02;
 /// Chunks of 64 rows in groups of two, so a prompt has three and two groups.
 const OPTIONS: Options =
-    Options { width: 64, group: 2, sets: 4, rooms: 2, ahead_from: 100, borrow: false, window: 100, prime: 0, hand_over: true, experts: ExpertForm::COPIED };
+    Options { width: 64, group: 2, sets: 4, rooms: 2, ahead_from: 100, borrow: false, window: 100, prime: 0, hand_over: true, experts: ExpertForm::COPIED, apart: false, forms: Forms::BEST };
 
 fn text() -> Vec<u32> {
     // Some n-grams come twice.
@@ -162,7 +162,7 @@ fn a_prompt_leaves_what_plain_steps_leave() {
     for (name, first, options) in [
         ("after three steps", 3, OPTIONS),
         ("after one step", 1, Options { sets: 1, group: 1, prime: 4, experts: ExpertForm::PAIR, ..OPTIONS }),
-        ("one chunk, read by routes", 0, Options { width: 192, ahead_from: 1000, sets: 2, experts: ROUNDED, ..OPTIONS }),
+        ("one chunk, read by routes", 0, Options { width: 192, ahead_from: 1000, sets: 2, apart: true, experts: ROUNDED, ..OPTIONS }),
     ] {
         let mut session = own.session().unwrap();
         for &token in &text[..first] {

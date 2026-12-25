@@ -11,9 +11,11 @@
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 pub mod experts;
 mod form;
+mod forms;
 mod plan;
 
 pub use form::{Cut, ExpertForm};
+pub use forms::Forms;
 pub use plan::{chunks, places, Part, ATTENTION_BATCH, NOT_NOW, ROOM};
 
 /// The kernels, in the order in which `engine` compiles them.
@@ -50,15 +52,26 @@ pub struct Options {
     /// Takes them from the memory where the pass reads them, if experts of earlier
     /// blocks can leave. The others, or all without this, are read after the prompt.
     pub hand_over: bool,
+    /// Ends a command after each stage, so that `Prompt::stages` tells their times.
+    /// For measurements.
+    pub apart: bool,
+    /// The newer forms of the kernels that the pass takes.
+    pub forms: Forms,
 }
 
 impl Default for Options {
     fn default() -> Self {
-        Self { width: 2048, group: 4, sets: 4, experts: ExpertForm::COPIED, rooms: 3, ahead_from: 512, borrow: true, window: 2048, prime: 0, hand_over: true }
+        Self { width: 2048, group: 4, sets: 4, experts: ExpertForm::COPIED, rooms: 3, ahead_from: 512, borrow: true, window: 2048, prime: 0, hand_over: true, apart: false, forms: Forms::BEST }
     }
 }
 
 impl Options {
+    /// The form of the routed experts: `experts`, or in place of the first one the newer
+    /// one of `Forms::EXPERTS`.
+    pub fn expert_form(&self) -> ExpertForm {
+        if self.experts == ExpertForm::COPIED && self.forms.has(Forms::EXPERTS) { ExpertForm::PAIR } else { self.experts }
+    }
+
     /// Why the options cannot run, if they cannot.
     pub fn problem(&self) -> Option<&'static str> {
         if self.width == 0 || !self.width.is_multiple_of(64) || self.width > MOST_WIDTH {
