@@ -148,7 +148,6 @@ mod device {
     use crate::dense::Weights;
     use crate::dense_product::{row_class, Choice, Rows, Shape, MOST_ROWS};
     use crate::metal::{Command, Device, Pipeline, View, HARDWARE};
-    use crate::signals::{Signals, SOURCE as SIGNALS};
     use crate::qwen4::{Mix, MIX_RANK, STREAMS, STREAM_WIDTH, WIDTH};
     use std::collections::HashMap;
     use std::io;
@@ -213,8 +212,6 @@ mod device {
         rows: usize,
         norm: Norm,
         splits: usize,
-        /// Whether the second half counts the columns that it has finished.
-        counts: bool,
     }
 
     impl Kernel {
@@ -239,16 +236,7 @@ mod device {
             let mut macros = choice.macros(shape.format, rows, false).to_vec();
             macros.extend([(own, 1), ("LATE", (norm == Norm::Once).into()), ("GIVEN", (norm == Norm::Given).into()), ("NORMED", (norm == Norm::Before).into()), ("SPLITS", splits as i64)]);
             let pipeline = device.library_alike(&source(), &macros)?.pipeline(name, choice.simds * 32)?;
-            Ok(Self { pipeline, half, choice, format: shape.format, rows, norm, splits, counts: false })
-        }
-
-        /// This second half, whose groups also count the columns that they finish.
-        fn counting(&self, device: &Device) -> io::Result<Self> {
-            let Self { choice, format, rows, norm, .. } = *self;
-            let mut macros = choice.macros(format, rows, false).to_vec();
-            macros.extend([("MIX_UP", 1), ("LATE", (norm == Norm::Once).into()), ("GIVEN", (norm == Norm::Given).into()), ("NORMED", (norm == Norm::Before).into())]);
-            let pipeline = device.library_alike(&format!("{SIGNALS}{}", source()), &macros)?.pipeline("lwie_mix_up", choice.simds * 32)?;
-            Ok(Self { pipeline, half: Half::Up, choice, format, rows, norm, splits: 1, counts: true })
+            Ok(Self { pipeline, half, choice, format: shape.format, rows, norm, splits })
         }
 
         /// `streams` holds the four streams of each row, in f32.
@@ -268,14 +256,6 @@ mod device {
 
         /// `mixed` takes 2,048 values for each row, in BF16 if the choice rounds.
         pub fn encode_up(&self, command: &mut Command, mix: &MixWeights, streams: &View, scratch: &Scratch, mixed: Rows<'_>, rows: usize) {
-            assert!(!self.counts, "This kernel counts");
-            self.encode_up_with(command, mix, streams, scratch, mixed, None, rows);
-        }
-
-        #[allow(clippy::too_many_arguments)]
-        fn encode_up_with(
-            &self, command: &mut Command, mix: &MixWeights, streams: &View, scratch: &Scratch, mixed: Rows<'_>, counts: Option<&View>, rows: usize,
-        ) {
             self.check(Half::Up, mix.up_shape, &mix.up, streams, rows);
             let (shape, width) = (mix.up_shape, WIDTH as usize);
             mixed.check(rows, width, if self.choice.rounded { 2 } else { FLOAT });
@@ -283,7 +263,7 @@ mod device {
             let (low, stride) = if self.norm == Norm::Once { (&scratch.sums, mix.down_shape.outputs) } else { (&scratch.low, shape.inputs) };
             command.dispatch(
                 &self.pipeline,
-                &[&mix.up, low, streams, &mix.norm, &scratch.scales, mixed.view, &scratch.weights].into_iter().chain(counts).collect::<Vec<_>>(),
+                &[&mix.up, low, streams, &mix.norm, &scratch.scales, mixed.view, &scratch.weights],
                 &[shape.inputs, shape.outputs, rows, stride, mixed.stride].map(|value| value as u32),
                 // Four outputs give one value of the row.
                 width / (self.choice.outputs() / STREAMS as usize),
@@ -302,8 +282,6 @@ mod device {
     #[derive(Debug)]
     pub struct StreamMixes {
         kernels: HashMap<(Half, Format, usize), Kernel>,
-        /// The second half of a mix of 3 or 4 rows whose columns the next dispatch awaits.
-        counting: Kernel,
         /// One kernel for passes of every size.
         alike: bool,
         /// The dispatches of `Norm::Given` and `Norm::Before`, without and with the add.
@@ -358,9 +336,6 @@ mod device {
                 }).collect();
                 compiling.into_iter().map(|one| one.join().expect("compilation does not panic")).collect::<io::Result<_>>()
             })?;
-            let kernels: HashMap<_, Kernel> = kernels;
-            let class = if alike { MOST_ROWS } else { 4 };
-            let counting = kernels[&(Half::Up, Format::Q6_K, class)].counting(device)?;
             let library = |adds| {
                 let mut macros = SCALES.macros(Format::Q8_0, 1, false).to_vec();
                 macros.extend([("MIX_SCALE", 1), ("ADDS", adds)]);
@@ -368,7 +343,7 @@ mod device {
             };
             let (plain, adding) = (library(0)?, library(1)?);
             let both = |name| io::Result::Ok([plain.pipeline(name, SCALES.simds * 32)?, adding.pipeline(name, SCALES.simds * 32)?]);
-            Ok(Self { kernels, counting, alike, scales: both("lwie_mix_scale")?, norms: both("lwie_mix_norm")? })
+            Ok(Self { kernels, alike, scales: both("lwie_mix_scale")?, norms: both("lwie_mix_norm")? })
         }
 
         /// Whether `encode_down` takes the output of the block before in a pass of
@@ -403,16 +378,6 @@ mod device {
         pub fn encode_up(&self, command: &mut Command, mix: &MixWeights, streams: &View, scratch: &Scratch, mixed: Rows<'_>, rows: usize) {
             let kernel = self.kernel(Half::Up, mix.up_shape, rows);
             kernel.encode_up(command, mix, Self::read(kernel, streams, scratch), scratch, mixed, rows);
-        }
-
-        /// As `encode_up`, for 3 or 4 rows. What reads `mixed` may run beside this, once
-        /// the counts tell it that its columns are there.
-        #[allow(clippy::too_many_arguments)]
-        pub fn encode_up_counted(
-            &self, command: &mut Command, mix: &MixWeights, streams: &View, scratch: &Scratch, mixed: Rows<'_>, signals: &Signals, rows: usize,
-        ) {
-            let kernel = &self.counting;
-            kernel.encode_up_with(command, mix, Self::read(kernel, streams, scratch), scratch, mixed, Some(&signals.view()), rows);
         }
 
         fn class(&self, rows: usize) -> usize {

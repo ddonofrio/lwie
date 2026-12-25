@@ -1,6 +1,6 @@
 # QWEN4-50 · How much time do the ends of heavy dispatches lose, and can the next dispatch start inside them?
 
-**Status.** Open · **Stage.** Integration · **Scope.** Qwen4-35B-A3B UD-IQ4_XS on Apple M5 Pro, passes of 1 to 8 rows · **Opened.** 2026-12-24
+**Status.** Rejected · **Stage.** Integration · **Scope.** Qwen4-35B-A3B UD-IQ4_XS on Apple M5 Pro, passes of 1 to 8 rows · **Opened.** 2026-12-24
 
 ## Reason
 
@@ -30,7 +30,7 @@
 
 ## Evidence
 
-- [The counts](../../modules/apple-m5-pro/qwen4/compute/src/signals.metal) and `Form::early_route` of [the engine](../../modules/apple-m5-pro/qwen4/compute/src/engine/device.rs). The other forms are at `010bfbe8`, in the history of the issue's branch
+- `Form::early_route` of the engine and its counts (`src/signals.metal`) are in `main` from `a059a973` (#168) to the change that rejects it. The other forms are at `010bfbe8`, in the history of the issue's branch
 - [The times on the M5 Pro](../../benchmarks/results/qwen4-tails/README.md)
 - [Command](../../modules/apple-m5-pro/qwen4/compute/DEVELOPMENT.md#time-the-verify-pass)
 
@@ -53,7 +53,9 @@
 - 2026-12-25 · All forms but `early_route` left the code. It is written again for 3 and 4 rows only, on the router of 64 threadgroups. There it is not timed.
 - 2026-12-25 · On the tree with the later pieces the router saves 0.00 to 0.04 ms at 3 and 4 rows beside the default, and 0.03 to 0.09 beside expert outputs in f32. Three texts, 150 to 159 passes each. The gain is smaller than before and close to the noise, but it has the same sign in all twelve comparisons, and nothing else gets slower.
 - 2026-12-25 · The review of [PR 168](https://github.com/ddonofrio/lwie/pull/168) asks for more before it goes on, because a fault of the coherent rows would be silent: the gain on top of the short mixes, the lost passes over 100,000 passes, also beside another program, and equal bits on the real model over that run. Off until then.
+- 2026-12-25 · On the engine with the short mixes, `254ee0f4`, three texts and 155 to 158 passes each: the early router takes 0.02 to 0.07 ms off the device time and adds 0.01 to 0.08 ms from the call to the result, in all six comparisons. It left the code, and the long run for its bits did not take place.
+- 2026-12-25 · The same day the test of the early router failed on GitHub's virtual Mac: a pass of 3 rows was lost and ran again. The earlier runs there had passed.
 
 ## Next step
 
-One run on the M5 Pro with the three figures of the review. If the gain is gone, the router leaves the code too. For every other wait the hypothesis is rejected. Reopen for those only with a way to read rows of a running dispatch without coherent memory.
+None. The waits cost what the prediction said, but no form wins a part of them back in a whole pass. Reopen only with a way to read rows of a running dispatch without coherent memory.
