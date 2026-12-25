@@ -1,7 +1,7 @@
 //! Checks the expert store on recorded routes, and times it on the real model.
 //!
 //!     cargo run --release --example expert_store -- replay <record folder>... [options]
-//!     cargo run --release --example expert_store -- uses <new file> <record folder>... [options]
+//!     cargo run --release --example expert_store -- uses <new file> <first model file> <record folder>... [options]
 //!     cargo run --release --example expert_store -- time <first model file> [options]
 //!     cargo run --release --example expert_store -- reads <first model file> [options]
 //!     cargo run --release --example expert_store -- spans <first model file> [options]
@@ -27,10 +27,12 @@
 //! KiB, `--rounds`, `--seed`, `--pause 0,3000` and `--keep 0,100`: a second thread
 //! then reads one page every so many microseconds, also during the pause.
 
-use lwie_qwen4_metal::expert_store::{Recent, ReplyUses, Residency, SavedUses};
+use lwie_qwen4_metal::expert_store::{model_mark, Recent, ReplyUses, Residency, SavedUses};
 use lwie_qwen4_metal::routing::read;
 use lwie_qwen4_metal::routing::store::{run, Policy, Replay};
+use lwie_qwen4_metal::{gguf, qwen4};
 use std::error::Error;
+use std::path::Path;
 
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 mod time;
@@ -114,19 +116,22 @@ fn replay(arguments: impl Iterator<Item = String>) -> Result<(), Box<dyn Error>>
 
 fn uses(arguments: impl Iterator<Item = String>) -> Result<(), Box<dyn Error>> {
     let arguments = Arguments::parse(arguments, &["--prompts"])?;
-    let (file, folders) = arguments.paths.split_first().expect("there is a path");
+    let [file, model, folders @ ..] = &arguments.paths[..] else {
+        return Err("Pass the new file, the first file of the model and folders of recorded routes".into());
+    };
     let mut sessions = Vec::new();
     for path in folders {
         sessions.extend(read(path.as_ref())?);
     }
     if sessions.is_empty() {
-        return Err("Pass the new file and a folder of recorded routes".into());
+        return Err("Pass a folder of recorded routes".into());
     }
     for (session, prompt) in sessions.iter_mut().zip(arguments.get("--prompts", &[])) {
         session.prompt = prompt;
     }
     let replay = Replay::new(&sessions, 0, 1, 2048);
-    let mut saved = SavedUses::default();
+    let directory = gguf::open(Path::new(model))?;
+    let mut saved = SavedUses::new(model_mark(&directory, &qwen4::bind(&directory)?.trunk)?);
     for (index, session) in sessions.iter().enumerate() {
         let mut reply = ReplyUses::default();
         for load in replay.loads.iter().filter(|load| load.counted && load.session == index) {
