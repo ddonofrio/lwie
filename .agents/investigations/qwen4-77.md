@@ -61,16 +61,28 @@
 
 So the halves are not the cause. The cause is one FP32 sum over all 2,048 inputs: after the product of the large channel, every addition loses the bits below that sum. The mean on the device is that of a sum that takes four inputs an addition. That is an inference from the mean, and Apple documents no such number. The emulation adds 16 inputs at once and so showed less. The kernels now start a new sum every 64 inputs, for no more products. The limit of the test did not change.
 
-- Code: [router.metal](../../modules/apple-m5-pro/qwen4/compute/src/prompt/router.metal), `lwie_prompt_sort_spread` in [experts.metal](../../modules/apple-m5-pro/qwen4/compute/src/prompt/experts.metal), and [the switches](../../modules/apple-m5-pro/qwen4/compute/src/prompt/forms.rs) `sort`, `router` and `router_staged`
+**The repaired router and its staged form**, on the Mac mini at `611f25b4`, 2026-12-25, in the measuring turn of [issue #91](https://github.com/ddonofrio/lwie/issues/91) at 4,000 tokens:
+
+| Check | `router` | `router_staged` |
+| --- | ---: | ---: |
+| Unit test, mean error of the sum of sizes | 9.22e-9 | 1.03e-8 |
+| Unit test, largest error | 1.84e-7 | 2.12e-7 |
+| First token, ms. Without either 2,215.5 | 2,148.0 | 2,148.9 |
+| First token with the other new forms of the prompt, ms | 1,908.5 | 1,902.1 |
+
+`router` saves 3.1% of the first token there. `router_staged` splits the rows once into a buffer, reads them 64 at a time, and has the weights in threadgroup memory. It has no measurable gain, so it left the code, and commit `611f25b4` has it. All six tests of the prompt pass, 0 of 256 rows have other experts than sums in f64, and the fidelity gate passes.
+
+- Code: [router.metal](../../modules/apple-m5-pro/qwen4/compute/src/prompt/router.metal), `lwie_prompt_sort_spread` in [experts.metal](../../modules/apple-m5-pro/qwen4/compute/src/prompt/experts.metal), and [the switches](../../modules/apple-m5-pro/qwen4/compute/src/prompt/forms.rs) `sort` and `router`
 - In the emulation of the device, against sums in f64 over made weights with one large channel, as a part of the sum of sizes, with a new sum every 64 inputs: the present kernel has a mean error of 8.1e-9 and a largest one of 1.9e-7, `router` 9.0e-9 and 1.6e-7, `router_staged` 1.0e-8 and 1.9e-7
 - On the small model in that emulation, 256 of 256 rows choose the experts of sums in f64 with every form
-- **Missing.** On the Mac mini, the times of `router_staged`, and the unit test and the times of both routers with a new sum every 64 inputs.
+- **Missing.** The time of `router` alone at 32,000 tokens, and why it stays at 94 ms.
 
 ## History
 
 - 2026-12-25 · Opened before the first run, with the kernels proved in the emulation.
 - 2026-12-25 · First run. `sort` and `router` win at both lengths and join `Forms::BEST`. The sort did as predicted. The router took 94 ms, not 25 to 50.
+- 2026-12-25 · The unit test on the device found the loss of one long sum. A sum for each 64 inputs repaired it. `router_staged` gave no gain and went out.
 
 ## Next step
 
-Time `router_staged` against `router`. It is written for the 94 ms that remain: `router` holds both operands in the registers of a SIMD group, which moves each value several times for 16 rows. The new form splits the rows once for all weights, the units read them from the buffer, 64 rows a product, and the weights wait in threadgroup memory. It stays only if the whole prompt gains.
+Merge the forms with those of the other stages of the prompt. The router's remaining time does not come from the way its operands reach the units: two ways gave the same time.

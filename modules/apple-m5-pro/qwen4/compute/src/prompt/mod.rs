@@ -79,7 +79,7 @@ pub struct Options {
 
 impl Default for Options {
     fn default() -> Self {
-        Self { width: 2048, group: 4, products: product::Selection::One(product::Form::BEST), experts: ExpertForm::COPIED, rooms: 3, ahead_from: 512, borrow: true, window: 2048, prime: 0, hand_over: true, apart: false, forms: Forms::BEST, checks: false, mixes: Mixes::DEFAULT }
+        Self { width: 2048, group: 4, products: product::Selection::ByMatrix, experts: ExpertForm::COPIED, rooms: 3, ahead_from: 512, borrow: true, window: 2048, prime: 0, hand_over: true, apart: false, forms: Forms::BEST, checks: false, mixes: Mixes::DEFAULT }
     }
 }
 
@@ -144,11 +144,13 @@ pub struct Mixes {
     pub slice: usize,
 }
 
-const STAGED_DOWN: product::Staged = product::Staged { step: 64, decode: crate::dense_product::Decode::Subnormal, ..product::Staged::new(48) };
-
 impl Mixes {
     pub const DEFAULT: Self =
-        Self { down: Tile { sets: 4, simds: 1 }, staged: Some(STAGED_DOWN), up: Tile { sets: 2, simds: 1 }, hold: true, slice: 1024 };
+        Self { down: Tile { sets: 4, simds: 1 }, staged: None, up: Tile { sets: 2, simds: 1 }, hold: true, slice: 1024 };
+
+    /// The form of `staged` that won, over the first product alone.
+    pub const STAGED: product::Staged =
+        product::Staged { simds: 1, batch: 32, gather: true, decode: crate::dense_product::Decode::Subnormal, ..product::Staged::new(48) };
 
     fn tiles(&self) -> [Tile; 2] {
         [self.down, self.up]

@@ -35,7 +35,7 @@ fn arms() -> Vec<(String, Options)> {
         ("group-2", Options { group: 2, ..best }),
         // Before the forms of issues 169 to 175 were the default.
         ("first", Options { products: Form::Sets(4).into(), forms: Forms::NONE, ..best }),
-        ("by-matrix", Options { products: Selection::ByMatrix, ..best }),
+        ("one-form", Options { products: Selection::One(Form::BEST), ..best }),
         ("sets-4", Options { products: Form::Sets(4).into(), ..best }),
         ("sets-2", Options { products: Form::Sets(2).into(), ..best }),
         ("sets-8", Options { products: Form::Sets(8).into(), ..best }),
@@ -56,11 +56,13 @@ fn arms() -> Vec<(String, Options)> {
     // Each has the name that `Form::name` gives it.
     let forms = [
         staged,
+        // The form before `by-matrix`.
         quick,
         Staged { step: 64, ..quick },
         Staged { step: 64, gather: true, ..quick },
         Staged { batch: 32, ..quick },
         Staged { batch: 32, gather: true, ..quick },
+        Staged { batch: 32, gather: true, simds: 1, ..quick },
     ].map(Form::Staged);
     let held = Held { decode: Decode::Subnormal, ..Held::new(2) };
     let forms = forms.into_iter().chain([held, Held { once: true, ..held }, Held { sets: 3, ..held }, Held { inputs: 64, ..held }, Held { sets: 3, inputs: 64, ..held }].map(Form::Held));
@@ -80,15 +82,15 @@ fn mixes() -> Vec<(&'static str, Forms, Mixes)> {
     let (usual, none) = (Mixes::DEFAULT, Forms::NONE);
     let up = |sets, simds| Mixes { up: Tile { sets, simds }, ..usual };
     let staged = |own: Staged| Mixes { staged: Some(own), ..usual };
-    let first = Staged { step: 64, decode: Decode::Subnormal, ..Staged::new(48) };
+    let first = Mixes::STAGED;
     vec![
         ("mixes-usual", none, usual),
         ("mixes-alone", Forms::MIX_ALONE, usual),
         ("mixes-normed", Forms::MIX_NORMED, usual),
-        ("mixes-registers", none, Mixes { staged: None, ..usual }),
-        ("mixes-down-1", none, staged(Staged { simds: 1, ..first })),
-        ("mixes-down-64", none, staged(Staged { height: 64, simds: 1, ..first })),
-        ("mixes-down-32", none, staged(Staged { batch: 32, step: 32, ..first })),
+        ("mixes-staged", none, staged(first)),
+        ("mixes-down-2", none, staged(Staged { simds: 2, ..first })),
+        ("mixes-down-64", none, staged(Staged { height: 64, ..first })),
+        ("mixes-down-ungathered", none, staged(Staged { gather: false, ..first })),
         ("mixes-slice-512", Forms::MIX_SLICES, Mixes { slice: 512, ..usual }),
         ("mixes-slice-1024", Forms::MIX_SLICES, usual),
         ("mixes-copied", none, Mixes { hold: false, ..usual }),
