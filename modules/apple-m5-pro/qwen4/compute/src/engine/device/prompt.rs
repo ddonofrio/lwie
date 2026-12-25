@@ -783,10 +783,7 @@ impl Engine {
         self.make_room(session, end as u64)?;
         self.settle(session)?;
 
-        // Only a prompt of two chunks has a half that can go first.
-        let halves = options.lead > 0 && tokens.len() >= options.ahead_from && tokens.len() <= options.width;
-        let width = if halves { tokens.len().div_ceil(2).next_multiple_of(64) } else { options.width };
-        let spans: Vec<_> = chunks(tokens.len(), width).into_iter()
+        let spans: Vec<_> = chunks(tokens.len(), options.width).into_iter()
             .map(|rows| Span { position: session.tokens as usize + rows.start, rows }).collect();
         let count = options.group.min(spans.len());
         let rows = spans.iter().map(|span| span.rows.len()).max().unwrap_or(0).next_multiple_of(64);
@@ -882,7 +879,7 @@ impl Engine {
         let tail = made(self.tail_bytes(options, tokens.len()))?;
         let start = session.window;
         let Self { rows: table, kernels: own, reader, store, device, settings, .. } = self;
-        table.set_readers(options.row_readers)?;
+        table.set_readers(if tokens.len() >= options.ahead_from { options.row_readers } else { 0 })?;
         let reader = reader.as_mut().expect("prepare_prompt makes it");
         if end > ATTENDED as usize {
             // Any rows that end where the prompt does take the most room.
@@ -921,6 +918,8 @@ impl Engine {
             let outcome = pass.run(groups, Links { freed, preparations, ask, done, arrivals }, see, &mut read);
             (outcome, preparing.join().expect("the preparation does not panic"), loading.join().expect("the reads do not panic"))
         });
+        // The decode steps that follow read few rows.
+        table.set_readers(0)?;
         let Pass { store, converted, .. } = pass;
         let (store, converted) = (store.into_inner(), converted.into_inner());
         read.memory += own.choice.bytes();

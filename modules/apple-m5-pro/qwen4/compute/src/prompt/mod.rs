@@ -61,12 +61,13 @@ pub struct Options {
     pub ahead_from: usize,
     /// Blocks after the first that the first half of a prompt's first group runs alone,
     /// while the n-gram rows of the other half come from the SSD. A prompt of one chunk
-    /// goes in two. 0 makes the whole group wait for all of them. It changes no bit.
+    /// stays whole. 0 makes the whole group wait for all of them. It changes no bit.
     pub lead: usize,
     /// The experts of the blocks after the first are read only once the n-gram rows are
     /// there that those blocks wait for. So the rows have the SSD almost for themselves.
     pub rows_first: bool,
-    /// Threads that read n-gram rows at once. 0 takes the number of a decode step.
+    /// Threads that read the n-gram rows of a prompt from `ahead_from` tokens on. 0 takes
+    /// the number of a decode step.
     pub row_readers: usize,
     /// Takes the working memory from the expert store, and gives it back.
     pub borrow: bool,
@@ -91,7 +92,7 @@ pub struct Options {
 
 impl Default for Options {
     fn default() -> Self {
-        Self { width: 2048, group: 4, products: product::Selection::ByMatrix, experts: ExpertForm::COPIED, rooms: 3, ahead_from: 512, lead: 0, rows_first: false, row_readers: 0, borrow: true, window: 2048, prime: 0, hand_over: true, apart: false, forms: Forms::BEST, checks: false, mixes: product::Staged::BEST }
+        Self { width: 2048, group: 4, products: product::Selection::ByMatrix, experts: ExpertForm::COPIED, rooms: 3, ahead_from: 512, lead: 3, rows_first: true, row_readers: 96, borrow: true, window: 2048, prime: 0, hand_over: true, apart: false, forms: Forms::BEST, checks: false, mixes: product::Staged::BEST }
     }
 }
 
