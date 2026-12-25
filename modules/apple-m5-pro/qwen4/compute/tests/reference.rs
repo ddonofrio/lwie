@@ -6,7 +6,7 @@ mod fixtures;
 
 use fixtures::{Tiny, ATTENTION_BLOCK, BLOCKS, MULTIPLIERS, OFFSETS, SIZES};
 use lwie_qwen4_metal::decode::Format;
-use lwie_qwen4_metal::reference::{ngram_rows, record::{Options, Recorder}, KeyValues, Run};
+use lwie_qwen4_metal::reference::{ngram_rows, record::{Options, Recorder}, KeyValues, Rule, Run, Weakest};
 
 const TOKENS: &[u8] = include_bytes!("fixtures/reference/tokens.u8");
 
@@ -224,6 +224,68 @@ fn int8_keys_and_values_change_little() {
     assert_eq!(int8.selected, exact.selected);
 }
 
+/// The index keys in BF16 that the engine stores, and the choice that they give.
+#[test]
+fn bf16_block_keys_choose_by_what_is_stored() {
+    let mut tiny = Tiny::new();
+    // Raw keys that share a large part, which the rotation leaves alone. So the
+    // scores of the blocks are close.
+    let mut key = tiny.values(&format!("blk.{ATTENTION_BLOCK}.indexer.k_proj.weight"));
+    key.iter_mut().for_each(|value| *value *= 2e-3);
+    key.as_chunks_mut::<16>().0[8..].iter_mut().for_each(|row| row[0] = 1.0);
+    let bytes: Vec<u8> = key.iter().flat_map(|value| value.to_le_bytes()).collect();
+    tiny.replace(&format!("blk.{ATTENTION_BLOCK}.indexer.k_proj.weight"), Format::F32, &bytes);
+    let inputs = expected!("mixer_in.f32");
+    let mut input = block(&inputs, ATTENTION_BLOCK).to_vec();
+    input.as_chunks_mut::<16>().0.iter_mut().for_each(|row| row[0] = 1.0);
+
+    let reference = tiny.reference();
+    let attend = |key_values| reference.attention_with_stored(ATTENTION_BLOCK, &input, key_values).unwrap().unwrap();
+    let ((int8, exact), (output, rounded)) = (attend(KeyValues::Int8), attend(KeyValues::Int8Bf16));
+    assert_eq!((bits(&exact.keys), bits(&exact.values)), (bits(&rounded.keys), bits(&rounded.values)));
+    // The nearest number with 16 low bits of zero, found from both sides.
+    for (&exact, &rounded) in exact.block_keys.iter().zip(&rounded.block_keys) {
+        let low = f32::from_bits(exact.to_bits() & 0xffff_0000);
+        let high = f32::from_bits((exact.to_bits() & 0xffff_0000) + 0x1_0000);
+        let nearest = if (exact - low).abs() <= (high - exact).abs() { low } else { high };
+        assert_eq!(rounded.to_bits(), nearest.to_bits(), "{exact:e}");
+    }
+
+    // The choice again, from the stored keys alone.
+    let config = fixtures::config();
+    let (heads, size) = (config.indexer_heads, config.indexer_head);
+    let norm = tiny.values(&format!("blk.{ATTENTION_BLOCK}.indexer.q_norm.weight"));
+    let queries = reference.multiply(&tiny.tensors[&format!("blk.{ATTENTION_BLOCK}.indexer.q_proj.weight")], &input).unwrap();
+    let mut moved = 0;
+    for (token, row) in queries.chunks_exact(heads * size).enumerate() {
+        let scores: Vec<f32> = rounded.block_keys.chunks_exact(size).take((token + 1) / 4).map(|key| {
+            let score = row.chunks_exact(size).fold(0.0, |sum, raw| {
+                let scale = 1.0 / (raw.iter().fold(0.0, |sum, value| sum + value * value) / size as f32 + 1e-6).sqrt();
+                let mut query: Vec<_> = raw.iter().zip(&norm).map(|(value, weight)| value * scale * weight).collect();
+                let pairs = config.rope_dimensions / 2;
+                for pair in 0..pairs {
+                    let angle = token as f64 * config.rope_base.powf(-(pair as f64) / pairs as f64);
+                    let (cos, sin) = (angle.cos() as f32, angle.sin() as f32);
+                    let (x, y) = (query[pair], query[pair + pairs]);
+                    (query[pair], query[pair + pairs]) = (x * cos - y * sin, x * sin + y * cos);
+                }
+                sum + query.iter().zip(key).fold(0.0, |sum, (a, b)| sum + a * b).max(0.0)
+            });
+            score * (1.0 / (size as f32).sqrt())
+        }).collect();
+        let mut order: Vec<_> = (0..scores.len()).collect();
+        order.sort_by(|&a, &b| scores[b].total_cmp(&scores[a]));
+        order.truncate(config.budget / 4);
+        order.sort_unstable();
+        let complete = (token + 1) / 4 * 4;
+        let expected: Vec<_> = order.iter().flat_map(|block| 4 * block..4 * block + 4).chain(complete..token + 1).collect();
+        assert_eq!(output.selected[token], expected, "token {token}");
+        moved += usize::from(output.selected[token] != int8.selected[token]);
+    }
+    println!("{moved} of {} rows choose other blocks than with f32 keys", TOKENS.len());
+    assert!(moved > 0);
+}
+
 #[test]
 fn ngram_window_ends_at_the_end_token() {
     let rows = |tokens: &[u32], position| ngram_rows(tokens, position, 5, &MULTIPLIERS, &OFFSETS, &SIZES);
@@ -251,6 +313,45 @@ fn errors_name_the_tensor_or_the_input() {
     tiny.replace("blk.2.hc_attn_down_inject.weight", Format::Q8_0, &block.repeat(24));
     let error = tiny.reference().run(&[1], KeyValues::F32, &[]).unwrap_err();
     assert_eq!(message(error), "Tensor blk.2.hc_attn_down_inject.weight: Non-finite block scale");
+}
+
+#[test]
+fn the_weakest_experts_stay_out() {
+    let row = [0.5, 0.25, 0.125, 0.0625, 0.0625];
+    let left = |rule, scaled| {
+        let mut weights = row;
+        Weakest { rule, scaled, blocks: None }.apply(&mut weights);
+        weights
+    };
+    assert_eq!(left(Rule::Under(0.125), false), [0.5, 0.25, 0.125, 0.0, 0.0]);
+    assert_eq!(left(Rule::Under(0.9), false), [0.5, 0.0, 0.0, 0.0, 0.0]);
+    assert_eq!(left(Rule::Best(2), false), [0.5, 0.25, 0.0, 0.0, 0.0]);
+    assert_eq!(left(Rule::Best(9), false), row);
+    assert_eq!(left(Rule::Share(0.75), false), [0.5, 0.25, 0.0, 0.0, 0.0]);
+    assert_eq!(left(Rule::Share(0.76), false), [0.5, 0.25, 0.125, 0.0, 0.0]);
+    assert_eq!(left(Rule::Best(1), true), [1.0, 0.0, 0.0, 0.0, 0.0]);
+
+    let tiny = Tiny::new();
+    let mut reference = tiny.reference();
+    let used = reference.config().experts_used;
+    let mut run = |weakest| {
+        reference.leave_out(weakest);
+        reference.run(&tokens(), KeyValues::F32, &[0, 1, 2]).unwrap()
+    };
+    let whole = run(None);
+    let same = run(Some(Weakest { rule: Rule::Best(used), scaled: false, blocks: None }));
+    assert_eq!(bits(&same.hidden), bits(&whole.hidden));
+
+    // The blocks up to the chosen one keep their experts, and those after it see the change.
+    let one = run(Some(Weakest { rule: Rule::Best(1), scaled: false, blocks: Some(vec![1]) }));
+    assert_eq!(bits(&one.captures[0]), bits(&whole.captures[0]));
+    assert_ne!(bits(&one.captures[1]), bits(&whole.captures[1]));
+    assert_eq!(one.experts[1], whole.experts[1]);
+    for (left, all) in one.expert_weights[1].chunks(used).zip(whole.expert_weights[1].chunks(used)) {
+        assert_eq!(left[0], all[0]);
+        assert!(left[1..].iter().all(|&weight| weight == 0.0));
+    }
+    assert!(one.expert_weights[2].iter().all(|&weight| weight > 0.0));
 }
 
 #[test]

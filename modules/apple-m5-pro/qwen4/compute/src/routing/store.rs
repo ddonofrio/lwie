@@ -7,10 +7,13 @@
 //! its content from one session to the next.
 
 use super::{Session, BLOCKS, EXPERTS, KEYS, USED};
+use crate::expert_store::Replacement;
 use std::collections::BTreeSet;
 
 /// Read-ahead depths reported: how many absent experts a block reads for the next one.
 pub const DEPTHS: [usize; 4] = [1, 2, 4, 8];
+/// Score leads that a guess may need before it is read ahead.
+pub const LEADS: [f32; 5] = [0.0, 0.25, 0.5, 1.0, 1.5];
 /// Parts of each session that are counted apart, to show how much the result varies.
 pub const PARTS: usize = 4;
 
@@ -105,6 +108,9 @@ impl Replay {
 
 const NEVER: u64 = u64::MAX;
 
+/// Tokens in which a miss loses half its weight when a policy chooses between two.
+pub const WINDOW: f64 = 32.0;
+
 /// Which experts stay in the slots.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Policy {
@@ -115,6 +121,9 @@ pub enum Policy {
     /// The expert with the fewest uses leaves. A use loses half its value every
     /// so many tokens. The counts include experts that are not in a slot.
     Frequent(f64),
+    /// Follows `Recent` or `Frequent`, whichever would have missed less in the
+    /// last [`WINDOW`] tokens. Both run beside the store on expert numbers only.
+    Switching(f64),
     /// These experts stay for good, and any other is read at every load.
     Fixed(Vec<usize>),
     /// The expert whose next use is furthest away leaves, and one whose next
@@ -137,6 +146,9 @@ pub struct Outcome {
     pub other_reads: u64,
     /// For each of [`DEPTHS`], when the sessions hold predictions.
     pub ahead: Option<[Ahead; DEPTHS.len()]>,
+    /// The same for the likeliest absent expert alone, read only when its score
+    /// leads the ninth of its row by each of [`LEADS`].
+    pub sure: Option<[Ahead; LEADS.len()]>,
 }
 
 /// What reading some absent experts of the next block ahead gives, if every
@@ -156,40 +168,56 @@ impl Outcome {
     }
 }
 
-/// Runs a policy over a replay. A load may need no more experts than `slots`.
-pub fn run(replay: &Replay, sessions: &[Session], policy: &Policy, slots: usize) -> Outcome {
-    assert!(slots >= replay.widest(), "{slots} slots cannot hold a load of {} experts", replay.widest());
-    let mut store: Box<dyn Store> = match policy {
+/// The rule of a policy for an empty store. `Fixed` reads an absent expert at
+/// every load and never gives it a slot, so it runs in a replay only. `Optimum`
+/// reads the future from `replay`, which the others do not use.
+pub fn replacement(policy: &Policy, slots: usize, replay: &Replay) -> Box<dyn Replacement> {
+    let frequent = |half_life: f64| {
+        assert!(half_life > 0.0, "a half-life is a positive number of tokens");
+        Ordered::new(slots, Rank::Frequent { half_life, scores: vec![None; KEYS] })
+    };
+    match policy {
         Policy::Adaptive => Box::new(Adaptive::new(slots)),
         Policy::Recent => Box::new(Ordered::new(slots, Rank::Recent)),
-        Policy::Frequent(half_life) => {
-            assert!(*half_life > 0.0, "a half-life is a positive number of tokens");
-            Box::new(Ordered::new(slots, Rank::Frequent { half_life: *half_life, scores: vec![None; KEYS] }))
-        }
+        Policy::Frequent(half_life) => Box::new(frequent(*half_life)),
+        Policy::Switching(half_life) => Box::new(Switching {
+            sides: [Ordered::new(slots, Rank::Recent), frequent(*half_life)],
+            misses: [0.0; 2],
+            store: Ordered::new(slots, Rank::Recent),
+            outside: Default::default(),
+        }),
         Policy::Fixed(set) => {
             let mut held = vec![false; KEYS];
             set.iter().take(slots).for_each(|&key| held[key] = true);
             Box::new(Fixed { held })
         }
         Policy::Optimum => Box::new(Ordered::new(slots, Rank::Future(replay.next()))),
-    };
+    }
+}
+
+/// Runs a policy over a replay. A load may need no more experts than `slots`.
+pub fn run(replay: &Replay, sessions: &[Session], policy: &Policy, slots: usize) -> Outcome {
+    assert!(slots >= replay.widest(), "{slots} slots cannot hold a load of {} experts", replay.widest());
+    let mut store = replacement(policy, slots, replay);
     let predicted = sessions.iter().all(|session| session.predictions.is_some());
     let mut outcome = Outcome {
         parts: vec![(0, 0); sessions.len() * PARTS],
         ahead: predicted.then(Default::default),
+        sure: predicted.then(Default::default),
         ..Outcome::default()
     };
-    let (mut missed, mut previous) = (Vec::new(), Vec::new());
+    let (mut missed, mut evicted) = (Vec::new(), Vec::new());
     for (index, load) in replay.loads.iter().enumerate() {
         let session = &sessions[load.session];
         let mut candidates = Vec::new();
         if load.counted && load.block > 0 && predicted {
             // The block before filled its slots, and this load has not begun.
             candidates = ranking(session, load);
-            candidates.retain(|&key| !store.holds(key));
+            candidates.retain(|&(key, _)| !store.holds(key));
         }
         missed.clear();
-        store.load(index, load, &replay.uses[load.uses.clone()], &mut missed);
+        evicted.clear();
+        store.load(index, load, &replay.uses[load.uses.clone()], &mut missed, &mut evicted);
         if !load.counted {
             outcome.other_reads += missed.len() as u64;
             continue;
@@ -204,13 +232,18 @@ pub fn run(replay: &Replay, sessions: &[Session], policy: &Policy, slots: usize)
         outcome.uses += load.uses.len() as u64;
         outcome.misses += missed.len() as u64;
         outcome.waits += u64::from(!missed.is_empty());
-        for (ahead, depth) in outcome.ahead.iter_mut().flatten().zip(DEPTHS) {
-            previous.clear();
-            previous.extend(candidates.iter().take(depth));
-            let right = previous.iter().filter(|key| missed.contains(key)).count();
-            ahead.reads += previous.len() as u64;
+        let read = |ahead: &mut Ahead, guesses: &[(u32, f32)]| {
+            let right = guesses.iter().filter(|(key, _)| missed.contains(key)).count();
+            ahead.reads += guesses.len() as u64;
             ahead.right += right as u64;
             ahead.waits += u64::from(right < missed.len());
+        };
+        for (ahead, depth) in outcome.ahead.iter_mut().flatten().zip(DEPTHS) {
+            read(ahead, &candidates[..depth.min(candidates.len())]);
+        }
+        for (ahead, least) in outcome.sure.iter_mut().flatten().zip(LEADS) {
+            let sure = candidates.first().is_some_and(|(_, lead)| *lead >= least);
+            read(ahead, &candidates[..usize::from(sure)]);
         }
     }
     outcome
@@ -218,42 +251,44 @@ pub fn run(replay: &Replay, sessions: &[Session], policy: &Policy, slots: usize)
 
 /// The experts that the block before predicts for this load, the likeliest
 /// first: the routing weights of each row's best 8, added over the rows, as
-/// Splash ranks them (`ExpertStore.cpp`, `predictedExperts`).
-fn ranking(session: &Session, load: &Load) -> Vec<u32> {
-    let mut sums = Vec::<(u32, f32)>::new();
+/// Splash ranks them (`ExpertStore.cpp`, `predictedExperts`). Each comes with
+/// the most that its score leads the ninth of a row.
+fn ranking(session: &Session, load: &Load) -> Vec<(u32, f32)> {
+    let mut sums = Vec::<(u32, f32, f32)>::new();
     for token in load.token..load.token + load.rows {
         let Some((experts, scores)) = session.predicted(token, load.block - 1) else { continue };
         let weights: Vec<_> = scores[..USED].iter().map(|score| (score - scores[0]).exp()).collect();
         let total: f32 = weights.iter().sum();
-        for (&expert, weight) in experts.iter().zip(&weights) {
+        for ((&expert, weight), score) in experts.iter().zip(&weights).zip(scores) {
+            let lead = score - scores[USED];
             let key = (load.block * EXPERTS + usize::from(expert)) as u32;
-            match sums.iter_mut().find(|(other, _)| *other == key) {
-                Some((_, sum)) => *sum += weight / total,
-                None => sums.push((key, weight / total)),
+            match sums.iter_mut().find(|(other, ..)| *other == key) {
+                Some((_, sum, most)) => (*sum, *most) = (*sum + weight / total, most.max(lead)),
+                None => sums.push((key, weight / total, lead)),
             }
         }
     }
     sums.sort_by(|a, b| b.1.total_cmp(&a.1));
-    sums.into_iter().map(|(key, _)| key).collect()
-}
-
-trait Store {
-    fn holds(&self, key: u32) -> bool;
-    /// Puts every expert of the load in a slot and names those it had to read.
-    fn load(&mut self, index: usize, load: &Load, uses: &[Use], missed: &mut Vec<u32>);
+    sums.into_iter().map(|(key, _, lead)| (key, lead)).collect()
 }
 
 struct Fixed {
     held: Vec<bool>,
 }
 
-impl Store for Fixed {
+impl Replacement for Fixed {
     fn holds(&self, key: u32) -> bool {
         self.held[key as usize]
     }
 
-    fn load(&mut self, _: usize, _: &Load, uses: &[Use], missed: &mut Vec<u32>) {
+    fn load(&mut self, _: usize, _: &Load, uses: &[Use], missed: &mut Vec<u32>, _: &mut Vec<u32>) {
         missed.extend(uses.iter().map(|one| one.key).filter(|&key| !self.holds(key)));
+    }
+
+    fn fill(&mut self, _: &[u32]) {}
+
+    fn resize(&mut self, _: usize, _: &mut Vec<u32>) {
+        unreachable!("a fixed set runs in a replay only");
     }
 }
 
@@ -279,26 +314,22 @@ impl Ordered {
     }
 }
 
-impl Store for Ordered {
-    fn holds(&self, key: u32) -> bool {
-        self.held[key as usize].is_some()
-    }
-
-    fn load(&mut self, index: usize, load: &Load, uses: &[Use], missed: &mut Vec<u32>) {
-        // The experts of the load leave the order, so none of them can be evicted.
+impl Ordered {
+    /// Takes the experts of a load out of the order, so none of them can be evicted.
+    fn detach(&mut self, uses: &[Use], missed: &mut Vec<u32>) {
         for one in uses {
             match self.held[one.key as usize] {
                 Some(rank) => assert!(self.order.remove(&(rank, one.key))),
                 None => missed.push(one.key),
             }
         }
-        while self.order.len() + uses.len() > self.slots {
-            let (_, key) = self.order.pop_first().expect("the load fits in the slots");
-            self.held[key as usize] = None;
-        }
+    }
+
+    /// Puts them back with their new ranks.
+    fn attach(&mut self, index: usize, load: &Load, uses: &[Use]) {
         for (at, one) in uses.iter().enumerate() {
             let rank = match &mut self.rank {
-                Rank::Recent => index as u64,
+                Rank::Recent => index as u64 + 1,
                 Rank::Future(next) => NEVER - next[load.uses.start + at],
                 Rank::Frequent { half_life, scores } => {
                     let new = load.clock as f64 / *half_life + f64::from(one.rows).log2();
@@ -306,11 +337,122 @@ impl Store for Ordered {
                     let sum = score.map_or(new, |old| old.max(new) + (-(old - new).abs()).exp2().ln_1p() / std::f64::consts::LN_2);
                     *score = Some(sum);
                     // Scores are never negative, so their bits sort as they do.
-                    sum.to_bits()
+                    // Zero is for the experts that nothing has used.
+                    sum.to_bits() + 1
                 }
             };
             self.held[one.key as usize] = Some(rank);
             self.order.insert((rank, one.key));
+        }
+    }
+
+    /// Evicts the first of the order until at most `count` are left in it.
+    fn shorten(&mut self, count: usize, evicted: &mut Vec<u32>) {
+        while self.order.len() > count {
+            let (_, key) = self.order.pop_first().expect("the order is not empty");
+            self.held[key as usize] = None;
+            evicted.push(key);
+        }
+    }
+}
+
+impl Replacement for Ordered {
+    fn holds(&self, key: u32) -> bool {
+        self.held[key as usize].is_some()
+    }
+
+    fn load(&mut self, index: usize, load: &Load, uses: &[Use], missed: &mut Vec<u32>, evicted: &mut Vec<u32>) {
+        self.detach(uses, missed);
+        self.shorten(self.slots.checked_sub(uses.len()).expect("the load fits in the slots"), evicted);
+        self.attach(index, load, uses);
+    }
+
+    /// With the lowest rank, so any used expert outranks them.
+    fn fill(&mut self, keys: &[u32]) {
+        for &key in keys {
+            self.held[key as usize] = Some(0);
+            self.order.insert((0, key));
+        }
+    }
+
+    fn resize(&mut self, slots: usize, evicted: &mut Vec<u32>) {
+        self.slots = slots;
+        self.shorten(slots, evicted);
+    }
+}
+
+/// Two policies that hold no experts, and the store that follows the better
+/// one: it evicts, in its own order, what that one does not hold.
+struct Switching {
+    sides: [Ordered; 2],
+    /// Misses of each side, the old ones faded.
+    misses: [f64; 2],
+    store: Ordered,
+    /// For each side, the part of the store's order that the side does not hold.
+    outside: [BTreeSet<(u64, u32)>; 2],
+}
+
+impl Switching {
+    /// A side has begun to hold some experts and given up others.
+    fn follow(&mut self, side: usize, taken: &[u32], left: &[u32]) {
+        for &key in taken {
+            if let Some(rank) = self.store.held[key as usize] {
+                self.outside[side].remove(&(rank, key));
+            }
+        }
+        for &key in left {
+            if let Some(rank) = self.store.held[key as usize] {
+                self.outside[side].insert((rank, key));
+            }
+        }
+    }
+
+    fn evict(&mut self, entry: (u64, u32), evicted: &mut Vec<u32>) {
+        self.store.order.remove(&entry);
+        self.outside.iter_mut().for_each(|outside| { outside.remove(&entry); });
+        self.store.held[entry.1 as usize] = None;
+        evicted.push(entry.1);
+    }
+}
+
+impl Replacement for Switching {
+    fn holds(&self, key: u32) -> bool {
+        self.store.holds(key)
+    }
+
+    fn load(&mut self, index: usize, load: &Load, uses: &[Use], missed: &mut Vec<u32>, evicted: &mut Vec<u32>) {
+        let fade = (-(load.rows as f64) / BLOCKS as f64 / WINDOW).exp2();
+        for side in 0..self.sides.len() {
+            let (mut taken, mut left) = (Vec::new(), Vec::new());
+            self.sides[side].load(index, load, uses, &mut taken, &mut left);
+            self.misses[side] = self.misses[side] * fade + taken.len() as f64;
+            self.follow(side, &taken, &left);
+        }
+        // Both sides hold the experts of the load, so none of them is outside.
+        self.store.detach(uses, missed);
+        let better = usize::from(self.misses[1] < self.misses[0]);
+        while self.store.order.len() + uses.len() > self.store.slots {
+            let entry = *self.outside[better].first().expect("the load fits in the slots");
+            self.evict(entry, evicted);
+        }
+        self.store.attach(index, load, uses);
+    }
+
+    fn fill(&mut self, keys: &[u32]) {
+        self.sides.iter_mut().for_each(|side| side.fill(keys));
+        self.store.fill(keys);
+    }
+
+    fn resize(&mut self, slots: usize, evicted: &mut Vec<u32>) {
+        for side in 0..self.sides.len() {
+            let mut left = Vec::new();
+            self.sides[side].resize(slots, &mut left);
+            self.follow(side, &[], &left);
+        }
+        self.store.slots = slots;
+        while self.store.order.len() > slots {
+            let entry = *self.store.order.first().expect("the order is not empty");
+            self.evict(entry, evicted);
         }
     }
 }
@@ -352,13 +494,15 @@ struct Adaptive {
     target: usize,
     entries: Vec<Entry>,
     lists: [List; 4],
+    /// The experts that gave up their slots in the current call.
+    evicted: Vec<u32>,
 }
 
 impl Adaptive {
     fn new(slots: usize) -> Self {
         let entry = Entry { list: NOWHERE, before: NONE, after: NONE, load: usize::MAX, scan: false };
         let list = List { oldest: NONE, newest: NONE, count: 0 };
-        Self { slots, target: 0, entries: vec![entry; KEYS], lists: [list; 4] }
+        Self { slots, target: 0, entries: vec![entry; KEYS], lists: [list; 4], evicted: Vec::new() }
     }
 
     fn count(&self, list: usize) -> usize {
@@ -407,6 +551,7 @@ impl Adaptive {
     fn evict(&mut self, key: u32, trace: bool) {
         let Entry { list, scan, .. } = self.entries[key as usize];
         self.remove(key);
+        self.evicted.push(key);
         if trace && !scan {
             self.insert(key, if list == ONCE { ONCE_GONE } else { AGAIN_GONE }, false);
         }
@@ -470,12 +615,12 @@ impl Adaptive {
     }
 }
 
-impl Store for Adaptive {
+impl Replacement for Adaptive {
     fn holds(&self, key: u32) -> bool {
         self.entries[key as usize].list <= AGAIN
     }
 
-    fn load(&mut self, index: usize, load: &Load, uses: &[Use], missed: &mut Vec<u32>) {
+    fn load(&mut self, index: usize, load: &Load, uses: &[Use], missed: &mut Vec<u32>, evicted: &mut Vec<u32>) {
         let scan = load.scan();
         for one in uses {
             if !self.holds(one.key) {
@@ -492,5 +637,31 @@ impl Store for Adaptive {
         for &key in missed.iter() {
             self.claim(key, index, scan);
         }
+        evicted.append(&mut self.evicted);
+    }
+
+    /// As a scan brings them: another load takes their slots first.
+    fn fill(&mut self, keys: &[u32]) {
+        for &key in keys.iter().rev() {
+            self.entries[key as usize].scan = true;
+            self.insert(key, ONCE, true);
+        }
+    }
+
+    fn resize(&mut self, slots: usize, evicted: &mut Vec<u32>) {
+        const NO_LOAD: usize = usize::MAX - 1;
+        self.slots = slots;
+        self.target = self.target.min(slots);
+        while self.count(ONCE) + self.count(AGAIN) > slots {
+            self.replace(NO_LOAD, false);
+        }
+        // The lists keep the limits that a claim relies on.
+        while self.count(ONCE) + self.count(ONCE_GONE) > slots && self.count(ONCE_GONE) > 0 {
+            self.drop_oldest(ONCE_GONE);
+        }
+        while self.lists.iter().map(|list| list.count).sum::<usize>() > 2 * slots && self.count(AGAIN_GONE) > 0 {
+            self.drop_oldest(AGAIN_GONE);
+        }
+        evicted.append(&mut self.evicted);
     }
 }

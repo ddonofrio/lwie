@@ -2,11 +2,23 @@
 
 See the [development guide](DEVELOPMENT.md) for tests and open checks. [Issue #41](https://github.com/ddonofrio/lwie/issues/41) holds the goal, the verified facts and the order of the work.
 
-This module is in development and refuses to load a model. It reads the directory of the supported file, checks every tensor and reports a mismatch by name. The supported file is Unsloth's `UD-IQ4_XS` export in two GGUF parts, 912 tensors in total.
+This module is in development and the SDK cannot generate text with it yet. It loads the dense weights of the supported file into device memory and reports its [memory plan](compute/README.md#memory-plan). It checks every tensor and reports a mismatch by name. The supported file is Unsloth's `UD-IQ4_XS` export in two GGUF parts, 912 tensors in total.
 
-- [Compute library](compute/README.md) · Reader, binder, scalar decoders and the [scalar reference](compute/REFERENCE.md) of the trunk and the prediction block
-- [Expert routing](routing.md) · How to measure what a store with fewer slots than experts reads
-- [The output head](head.md) · How Splash selects the best tokens, and the bounds under study
+- [Compute library](compute/README.md) · Reader, binder, memory plan, device layer, scalar decoders and the [scalar reference](compute/REFERENCE.md) of the trunk and the prediction block
+- [The plain step](plain-step.md) · How one token goes through the whole model
+- [The verify pass](verify-pass.md) · How a pass checks a tree of guesses and commits the ones that stay
+- [The prompt pass](prompt-pass.md) · How many tokens of a prompt go through the model at once, and [its times](../../../benchmarks/results/qwen4-prompt/README.md)
+- [Attention](attention.md) · How keys and values are stored, and the kernels of the ten attention blocks, with their times
+- [The recurrent step](recurrent-step.md) · How the rows of a tree share one read of the recurrent state
+- [Expert routing](routing.md) · How widely the experts are used, and what a store with fewer slots than experts reads
+- [The expert store](expert-store.md) · How the engine holds the experts in memory and reads a missing one
+- [The dense products](dense-products.md) · The matrices of a pass, the kernels that multiply them and the mixes of the streams
+- [Dispatches and the GPU's cores](grids.md) · The threadgroups of every dispatch, and those that end on few cores
+- [The n-gram embedding](ngram.md) · Its rows on the SSD, their cache and the kernels
+- [The output head](head.md) · How Splash selects the best tokens, the head and the sampler of the engine, and the bounds under study
+- [Splash decode profile](splash-profile.md) · Where the reference engine spends a cycle on this Mac, and what is left to gain
 - [Native module](plugin/README.md) · Entry point for the SDK
 - [The prompt Splash feeds the model](prompt.md) · Template, reasoning, stop tokens and tokenizer, with [reference prompts](fixtures/prompts.json)
+- [The fastest way to run a routed expert](expert-pass.md) · Layouts, kernels, their times and what they cost to prepare
+- [The ends of heavy dispatches](tails.md) · Every wait of a block, and which dispatch gains from starting inside it
 - [The prediction block against DFlash2](prediction-block.md) · What a guess of each draft costs and how many guesses are kept
