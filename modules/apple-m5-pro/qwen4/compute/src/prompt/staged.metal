@@ -17,6 +17,8 @@
 //            the next outputs. 0 all of them
 //   RESULT   stores the outputs in 0 FP32, 1 FP16, 2 BF16
 //   DECODE   0, 8 or 9, as in dense_product.metal
+//   MIX      1 is the first product of a mix. It gives the low rows and the weights of
+//            the streams, as `lwie_prompt_mix_down` in mixes.metal does
 //   PEAK     only measurements use it, and the outputs are then wrong.
 //            1 decodes one run and multiplies it in place of all the others
 //            2 also multiplies the same rows, the first ones of the chunk
@@ -34,6 +36,9 @@
 #endif
 #ifndef RESULT
 #define RESULT 0
+#endif
+#ifndef MIX
+#define MIX 0
 #endif
 #ifndef PEAK
 #define PEAK 0
@@ -163,10 +168,33 @@ inline uint2 walk(uint group, constant Shape &shape) {
     return uint2(within / across, band * beside + within % across);
 }
 
+#if MIX
+constant constexpr uint MIX_RANK = 256;
+#endif
+
+// Stores one output of a row: the sum itself, or what a mix makes of it.
+inline void keep(device Result *output, device float *weights, constant Shape &shape, uint row, uint column, float sum) {
+#if MIX
+    const float mean = sum / STREAMS, gate = 1.0f / (1.0f + exp(-mean));
+    if (column < MIX_RANK) {
+        output[row * MIX_RANK + column] = Result(mean * gate);
+    } else {
+        weights[row * STREAMS + column - MIX_RANK] = 2.0f * gate;
+    }
+#else
+    output[row * shape.output_stride + column] = Result(sum);
+#endif
+}
+
 kernel void lwie_prompt_product(device const uchar *matrix [[buffer(0)]],
                                 device const Value *input [[buffer(1)]],
                                 device Result *output [[buffer(2)]],
+#if MIX
+                                device float *weights [[buffer(3)]],
+                                constant Shape &shape [[buffer(4)]],
+#else
                                 constant Shape &shape [[buffer(3)]],
+#endif
                                 uint group [[threadgroup_position_in_grid]],
                                 uint simd [[simdgroup_index_in_threadgroup]],
                                 uint lane [[thread_index_in_simdgroup]]) {
@@ -229,10 +257,10 @@ kernel void lwie_prompt_product(device const uchar *matrix [[buffer(0)]],
         for (uint s = 0; s < RUN / STEP_INPUTS; ++s) {
             RowsOperand left(rows + (PEAK == 2 ? 0 : run * RUN) + s * STEP_INPUTS, extents<int, STEP_INPUTS, HEIGHT>(),
                              array<int, 2>{1, int(shape.input_stride)});
-            threadgroup half *weights = (threadgroup half *)stage + (SHARE ? 0 : simd * 2 * STAGE) + turn * STAGE + s * STEP_INPUTS;
+            threadgroup half *staged = (threadgroup half *)stage + (SHARE ? 0 : simd * 2 * STAGE) + turn * STAGE + s * STEP_INPUTS;
 #define MULTIPLY(own, to)                                                                                                     \
     {                                                                                                                         \
-        WeightsOperand right(weights + own * 2 * STAGE, extents<int, STEP_INPUTS, 32>(), array<int, 2>{1, int(RUN)});         \
+        WeightsOperand right(staged + own * 2 * STAGE, extents<int, STEP_INPUTS, 32>(), array<int, 2>{1, int(RUN)});         \
         op.run(left, right, to);                                                                                              \
     }
             MULTIPLY(0, sums)
@@ -246,23 +274,24 @@ kernel void lwie_prompt_product(device const uchar *matrix [[buffer(0)]],
         }
     }
     if (!multiplies) return;
-    device Result *own = output + from * shape.output_stride + first + (SHARE ? 0 : simd * 32);
+#if !MIX
+    device float *weights = nullptr;
+#endif
     const uint left_out = first_row - from, live = min(shape.rows - from, uint(HEIGHT));
-    const uint live_columns = shape.outputs - first - (SHARE ? 0 : simd * 32);
+    const uint own = first + (SHARE ? 0 : simd * 32);
 #pragma unroll
     for (ushort e = 0; e < sums.get_capacity(); ++e) {
         if (!sums.is_valid_element(e)) continue;
         const auto where = sums.get_multidimensional_index(e);
-        const uint c = uint(where[0]), r = uint(where[1]);
+        const uint c = own + uint(where[0]), r = uint(where[1]);
         if (r < left_out || r >= live) continue;
-        device Result *to = own + r * shape.output_stride + c;
-        if (c < live_columns) to[0] = Result(float(sums[e]));
+        if (c < shape.outputs) keep(output, weights, shape, from + r, c, sums[e]);
 #if SHARE && SIMDS > 1
-        if (c + 32 < live_columns) to[32] = Result(float(second[e]));
+        if (c + 32 < shape.outputs) keep(output, weights, shape, from + r, c + 32, second[e]);
 #endif
 #if SHARE && SIMDS > 2
-        if (c + 64 < live_columns) to[64] = Result(float(third[e]));
-        if (c + 96 < live_columns) to[96] = Result(float(fourth[e]));
+        if (c + 64 < shape.outputs) keep(output, weights, shape, from + r, c + 64, third[e]);
+        if (c + 96 < shape.outputs) keep(output, weights, shape, from + r, c + 96, fourth[e]);
 #endif
     }
 }

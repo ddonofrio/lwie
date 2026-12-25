@@ -96,4 +96,4 @@ The usual mix adds the output of the block before to the streams, norms them, mu
 | `mixnormed` | The second mix gates the normed rows in BF16, as the first does, and not the streams in f32. Needs `mixes` | Rounds once more |
 | `mixalone` | A SIMD group norms a whole stream of a row, without a barrier | Within the limit of the pass |
 
-`Options::mixes` holds the tiles of the two products, the rows of a slice, and whether the matrix units keep their sums. The arms whose names begin with `mixes-` have every form but `mixnormed` and change one of those choices each.
+`Options::mixes` holds the tiles of the two products, the rows of a slice, and whether the matrix units keep their sums. `Mixes::staged` takes [`staged.metal`](compute/src/prompt/staged.metal) for the product down, with the same small step after it. The arms whose names begin with `mixes-` have every form but `mixnormed` and change one of those choices each.

@@ -21,7 +21,7 @@ use crate::ngram::history::REACH;
 use crate::ngram::kernels::{State as NgramState, FACTORS};
 use crate::ngram::store::{Window, TOKEN_BYTES};
 use crate::prompt::attention::{self as prompt_attention, ring, Attention, Ends, Memory};
-use crate::prompt::product::{Operand, Products, Stored};
+use crate::prompt::product::{Form, Operand, Products, Staged, Stored};
 use crate::prompt::{self, chunks, places, Forms, Mixes, Options, Part, Tile, ATTENTION_BATCH, ROOM, TILE_SETS};
 use crate::qwen4::{EXPERTS, EXPERT_WIDTH, MIX_RANK, NGRAM_BLOCK, STREAMS};
 use crate::recurrent::{self, Recurrent};
@@ -147,13 +147,23 @@ impl MixProducts {
         device.library(&format!("{}\n{}", stream_mix::source(), prompt::MIXES_SOURCE), &macros)
     }
 
+    /// `lwie_prompt_product` with the small step of a mix after it.
+    fn staged(device: &Device, format: Format, staged: Staged) -> io::Result<Library> {
+        const BF16_RESULT: i64 = 2;
+        let (source, mut macros) = Form::Staged(staged).source(format, true, staged.simds, BF16_RESULT);
+        macros.push(("MIX", 1));
+        device.library(&source, &macros)
+    }
+
     fn new<'a>(device: &Device, form: Mixes, mixes: impl IntoIterator<Item = &'a MixWeights>) -> io::Result<Self> {
         let (mut down, mut up) = (HashMap::new(), HashMap::new());
         for mix in mixes {
             let (first, second) = (mix.down_shape.format, mix.up_shape.format);
             if let Entry::Vacant(place) = down.entry(first) {
-                let library = Self::library(device, first, form.down, form.hold, false)?;
-                place.insert(library.pipeline("lwie_prompt_mix_down", form.down.simds * 32)?);
+                place.insert(match form.staged {
+                    Some(staged) => Self::staged(device, first, staged)?.pipeline("lwie_prompt_product", staged.simds * 32)?,
+                    None => Self::library(device, first, form.down, form.hold, false)?.pipeline("lwie_prompt_mix_down", form.down.simds * 32)?,
+                });
             }
             for exact in [false, true] {
                 if let Entry::Vacant(place) = up.entry((second, exact)) {
@@ -178,7 +188,11 @@ impl MixProducts {
             &of_rows(own.weights, rows, WEIGHTS)?,
         ];
         let constants = [shape.inputs, shape.outputs, rows.len(), shape.inputs, 0].map(|value| value as u32);
-        command.dispatch(&self.down[&shape.format], &views, &constants, Self::groups(self.form.down, rows.len(), shape.outputs));
+        let groups = match self.form.staged {
+            Some(staged) => Form::Staged(staged).groups(shape, rows.len()),
+            None => Self::groups(self.form.down, rows.len(), shape.outputs),
+        };
+        command.dispatch(&self.down[&shape.format], &views, &constants, groups);
         Ok(())
     }
 
@@ -1899,6 +1913,9 @@ mod tests {
             for (format, hold, exact) in [(Format::Q8_0, true, false), (Format::Q6_K, true, true), (Format::Q6_K, false, false)] {
                 MixProducts::library(&device, format, Tile { sets, simds: 2 }, hold, exact).unwrap();
             }
+        }
+        for staged in [Staged::new(48), Staged { step: 64, share: true, ..Staged::new(32) }] {
+            MixProducts::staged(&device, Format::Q8_0, staged).unwrap();
         }
         recurrent_library(&device).unwrap();
         for form in [StateForm::Sums, StateForm::Pairs, StateForm::Blocks] {
