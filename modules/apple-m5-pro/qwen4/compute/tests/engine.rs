@@ -54,7 +54,7 @@ mod device {
     use lwie_qwen4_metal::engine::{state_bytes, Engine, Form, Part, Plain, Replay, Session, Settings};
     use lwie_qwen4_metal::expert_step::{Mechanism, Options};
     use lwie_qwen4_metal::expert_store::{STAGED, STAGE_BYTES};
-    use lwie_qwen4_metal::metal::{Device, Played, Variant, HARDWARE};
+    use lwie_qwen4_metal::metal::{Device, Played, Variant};
     use lwie_qwen4_metal::memory::{extent_bytes, Parts, EXPERT_BYTES};
     use lwie_qwen4_metal::order::{changes, Order};
     use lwie_qwen4_metal::output::best_of;
@@ -270,8 +270,7 @@ mod device {
         let (mut session, mut spare) = (engine.session().unwrap(), engine.session().unwrap());
         let whole = Replay::WHOLE;
         let played = |order| Replay { played: Played { order, ..whole.played }, ..whole };
-        // Another device never computes both products of an expert in one dispatch.
-        let passes = if device.name() == HARDWARE { 3 * BLOCKS } else { 2 * BLOCKS };
+        let passes = 3 * BLOCKS;
         let rest = 3 * 12 + 15 + 12 - 3 * BLOCKS;
         for (position, &token) in TEXT.iter().enumerate() {
             let stepped = engine.step(&mut session, token).unwrap();

@@ -129,6 +129,12 @@ impl Options {
     fn rounds_alike(&self) -> bool {
         self.chaining == Chaining::Resident && self.conversion == Conversion::First
     }
+
+    /// The rows that the kernels for passes of `class` rows are compiled for. With
+    /// `registers` all have one form, so that a row has the same bits in every pass.
+    fn compiled(&self, class: usize) -> usize {
+        if self.registers { MOST_ROWS } else { class }
+    }
 }
 
 impl Default for Options {
@@ -342,8 +348,9 @@ pub struct ExpertStep {
     mechanism: Mechanism,
     reason: Option<String>,
     chaining: Chaining,
-    registers: bool,
     sharing: Sharing,
+    /// The threadgroups for a slice of the router, for each of `CLASSES`.
+    route_groups: [usize; CLASSES.len()],
     one_buffer: Option<View>,
 }
 
@@ -397,8 +404,8 @@ impl Kernels {
     fn new(device: &Device, system: bool, options: &Options) -> io::Result<(Self, Library)> {
         let (libraries, chained) = std::thread::scope(|scope| {
             let chained = (options.chaining != Chaining::Never)
-                .then(|| [if options.registers { MOST_ROWS } else { 2 }, MOST_ROWS].map(|rows| scope.spawn(move || compile(device, system, options, rows, true))));
-            let libraries = CLASSES.map(|rows| scope.spawn(move || compile(device, system, options, if options.registers { MOST_ROWS } else { rows }, false)))
+                .then(|| [2, MOST_ROWS].map(|rows| scope.spawn(move || compile(device, system, options, options.compiled(rows), true))));
+            let libraries = CLASSES.map(|rows| scope.spawn(move || compile(device, system, options, options.compiled(rows), false)))
                 .into_iter().map(|one| one.join().expect("compilation does not panic")).collect::<io::Result<Vec<_>>>();
             io::Result::Ok((libraries?, chained.map(|both| both.map(|one| one.join().expect("compilation does not panic")))))
         })?;
@@ -444,6 +451,16 @@ fn pairs() -> Vec<u16> {
     (0..256).flat_map(|byte| [half(IQ4_VALUES[byte & 15]), half(IQ4_VALUES[byte >> 4])]).collect()
 }
 
+/// The block that the host serves while its kernels wait.
+struct Turn<'a> {
+    /// The last command of the pass.
+    running: &'a Running,
+    ticket: u32,
+    /// The block after it and its ticket. Its route runs once the kernels of this one
+    /// have ended.
+    next: Option<(usize, u32)>,
+}
+
 /// Looks until `read` finds something, or the command has ended without it.
 fn until<T>(running: &Running, mut read: impl FnMut() -> Option<T>) -> Option<T> {
     loop {
@@ -477,8 +494,8 @@ impl ExpertStep {
         Ok(Self {
             kernels, mechanism, reason,
             chaining: options.chaining,
-            registers: options.registers,
             sharing: options.sharing,
+            route_groups: CLASSES.map(|class| options.sharing.route_groups(options.compiled(class))),
             one_buffer: options.one_buffer.clone(),
             scratches: (0..options.scratches.max(1)).map(|_| Scratch::new(device)).collect::<io::Result<_>>()?,
             pairs: device.buffer_of(&pairs())?,
@@ -540,9 +557,7 @@ impl ExpertStep {
         let class = CLASSES.iter().position(|&class| class == row_class(at.rows)).expect("every class has a kernel");
         let table = store.table().part(at.block * EXPERTS * 4, EXPERTS * 4).expect("the table has every block");
         let constants = at.constants(Tiles::All);
-        // With `registers` every kernel is compiled for a pass of the largest size.
-        let compiled = if self.registers { MOST_ROWS } else { CLASSES[class] };
-        let groups = self.sharing.slices(at.rows) * self.sharing.route_groups(compiled);
+        let groups = self.sharing.slices(at.rows) * self.route_groups[class];
         let (rounded, scores, step) = (scratch.rounded.whole(), scratch.scores.whole(), scratch.step.whole());
         let (record, guessed) = (self.record(at.block), self.guessed(at.block));
         let mut views = vec![
@@ -760,7 +775,8 @@ impl ExpertStep {
         let mut stalled = false;
         let mut served = Ok(());
         if mechanism == Mechanism::Spin {
-            for (block, ticket) in steps {
+            let mut steps = steps.into_iter().peekable();
+            while let Some((block, ticket)) = steps.next() {
                 let last = running.last().expect("the last command is there");
                 let record = self.record(block);
                 let Some(record) = until(last, || Record::read(record.words(), ticket)) else {
@@ -770,18 +786,27 @@ impl ExpertStep {
                 // The kernels of the block before have ended.
                 // SAFETY: the caller's promise.
                 pending = unsafe { self.settle(store, pending) };
-                // Blocks with a scratch of their own do not see that an earlier one stalled.
                 stalled = record.stalled || pending.is_some();
                 if stalled {
+                    self.refuse(&record, ticket);
                     break;
                 }
                 reads += record.missing;
                 waits += usize::from(record.missing > 0);
                 // SAFETY: the caller's promise. The device waits for this load.
-                served = unsafe { self.serve(store, last, Self::load(pass, block, &record), &record, ticket, &mut pending) };
+                served = unsafe { self.serve(store, &Turn { running: last, ticket, next: steps.peek().copied() }, Self::load(pass, block, &record), &record, &mut pending) };
                 if served.is_err() {
                     break;
                 }
+            }
+            // The pass is lost. Blocks with a scratch of their own do not see that, and
+            // would look for their experts until they give up. A slow device ends a
+            // command that takes so long.
+            for (block, ticket) in steps {
+                let last = running.last().expect("the last command is there");
+                let record = self.record(block);
+                let Some(record) = until(last, || Record::read(record.words(), ticket)) else { break };
+                self.refuse(&record, ticket);
             }
         }
         // Every command ends, because a kernel that waits gives up at last.
@@ -826,24 +851,29 @@ impl ExpertStep {
         (!lost.is_empty()).then_some(Pending { ticket, reads: lost })
     }
 
+    /// Tells the kernels of a block that the experts they still wait for will not come.
+    fn refuse(&self, record: &Record, ticket: u32) {
+        for missing in 0..record.missing {
+            let view = self.arrival(missing);
+            if view.words()[0].load(Ordering::Acquire) != ticket {
+                Arrival::refuse(view.words(), ticket);
+            }
+        }
+    }
+
     /// Gives the store the load of a block, and reads what it misses while the
     /// device waits. On an error the device gives up at once.
     ///
     /// # Safety
     /// The device waits for this load, or misses nothing.
     unsafe fn serve(
-        &self, store: &mut Slots, running: &Running, load: Load, record: &Record, ticket: u32, pending: &mut Option<Pending>,
+        &self, store: &mut Slots, turn: &Turn<'_>, load: Load, record: &Record, pending: &mut Option<Pending>,
     ) -> io::Result<()> {
+        let &Turn { running, ticket, next } = turn;
         // SAFETY: the caller's promise.
         let change = unsafe { store.begin(&load, &record.uses) };
-        let refuse = || for missing in 0..record.missing {
-            let view = self.arrival(missing);
-            if view.words()[0].load(Ordering::Acquire) != ticket {
-                Arrival::refuse(view.words(), ticket);
-            }
-        };
         if change.reads.len() != record.missing {
-            refuse();
+            self.refuse(record, ticket);
             return Err(disagree(load.block, change.reads.len(), record.missing));
         }
         if change.reads.is_empty() {
@@ -857,9 +887,11 @@ impl ExpertStep {
             if turn > 0 {
                 // The kernels have to leave the rooms of the turn before.
                 let view = self.freed.view((first - STAGED) * 4, STAGED * 4)?;
-                let empty = || view.words().iter().all(|word| word.load(Ordering::Acquire) == ticket).then_some(());
-                if until(running, empty).is_none() {
-                    return Ok(()); // The device gave up, and `finish` sees it.
+                let empty = || view.words().iter().all(|word| word.load(Ordering::Acquire) == ticket);
+                // The kernels end without these experts only if they gave up.
+                let lost = || next.is_some_and(|(block, ticket)| Record::read(self.record(block).words(), ticket).is_some());
+                if until(running, || if empty() { Some(true) } else { lost().then_some(false) }) != Some(true) {
+                    return Ok(()); // `finish` sees that the pass is lost.
                 }
             }
             let arrivals: Vec<_> = part.iter().enumerate().map(|(index, one)| {
@@ -877,7 +909,7 @@ impl ExpertStep {
             });
             // SAFETY: the rooms are free, and the kernels wait for `arrived`.
             if let Err(error) = unsafe { store.read_staged_each(part, arrived) } {
-                refuse();
+                self.refuse(record, ticket);
                 return Err(error);
             }
         }
