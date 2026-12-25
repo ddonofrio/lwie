@@ -65,10 +65,6 @@
 #ifndef PACKED
 #define PACKED 1
 #endif
-// 1: less code runs for the choice of the experts and the lists after it. The results stay.
-#ifndef SHORT_ROUTE
-#define SHORT_ROUTE 0
-#endif
 
 // The rows of down that a threadgroup converts. Others of a chained dispatch read them.
 #if CHAINED
@@ -286,9 +282,6 @@ struct Chosen {
     float score[MOST_ROWS][USED];
     atomic_uint rows[EXPERT_COUNT];  // a bit for each row that chose the expert
     uint route[EXPERT_COUNT];        // the first route of each expert used
-#if SHORT_ROUTE
-    float power[MOST_ROWS][PLACES];  // of each score, and of the shared expert's gate
-#endif
 };
 
 // The best of 256 scores but for the ones that the lanes have taken, eight
@@ -352,48 +345,6 @@ inline void choose_rows(device coherent(device) const float *scores, uint rows, 
         for (uint i = 0; i < 8; ++i) own[t][i] = scores[r * SCORES + lane * 8 + i];
         taken[t] = 0;
     }
-#if SHORT_ROUTE
-#pragma nounroll
-    for (uint k = 0; k < USED; ++k) {
-        float lane_best[TOGETHER];
-        uint lane_first[TOGETHER];
-#pragma unroll
-        for (uint t = 0; t < TOGETHER; ++t) {
-            // Strictly better, so the first of equal scores stays.
-            lane_best[t] = -FLT_MAX;
-            lane_first[t] = 0;
-#pragma unroll
-            for (uint i = 0; i < 8; ++i)
-                if (!(taken[t] >> i & 1) && own[t][i] > lane_best[t]) {
-                    lane_best[t] = own[t][i];
-                    lane_first[t] = i;
-                }
-            best[t] = lane_best[t];
-        }
-        most(best);
-#pragma unroll
-        for (uint t = 0; t < TOGETHER; ++t) {
-            const uint left = ~taken[t] & 0xFFu;
-            first[t] = EXPERT_COUNT - 1;
-            // Of scores that are no numbers the first ones go, so no expert comes twice.
-            if (best[t] == -FLT_MAX) {
-                if (left != 0) first[t] = lane * 8 + ctz(left);
-            } else if (lane_best[t] == best[t]) {
-                first[t] = lane * 8 + lane_first[t];
-            }
-        }
-        least(first);
-#pragma unroll
-        for (uint t = 0; t < TOGETHER; ++t) {
-            const uint r = simd + t * ROUTE_SIMDS;
-            if (first[t] / 8 == lane) taken[t] |= 1u << first[t] % 8;
-            if (lane == 0 && r < rows) {
-                chosen.expert[r][k] = first[t];
-                chosen.score[r][k] = best[t];
-            }
-        }
-    }
-#else
     for (uint k = 0; k < USED; ++k) {
 #pragma unroll
         for (uint t = 0; t < TOGETHER; ++t) {
@@ -422,7 +373,6 @@ inline void choose_rows(device coherent(device) const float *scores, uint rows, 
             }
         }
     }
-#endif
 }
 
 #if GUESSES
@@ -475,14 +425,8 @@ inline void set_groups(device Step *step, uint choice, uint tiles, uint later, u
 #pragma unroll
     for (uint product = 0; product < 3; ++product) {
         step->groups[choice][product][0] = sizes[product];
-        if (!SHORT_ROUTE) step->groups[choice][product][1] = step->groups[choice][product][2] = 1;
+        step->groups[choice][product][1] = step->groups[choice][product][2] = 1;
     }
-}
-
-// The tiles of an expert with `count` rows.
-inline uint tiles_of(uint count) {
-    if (SHORT_ROUTE && ROWS <= TILE_ROWS) return 1;
-    return (count + TILE_ROWS - 1) / TILE_ROWS;
 }
 
 // The tiles of the used experts and their entries of the record, for the lanes of
@@ -493,31 +437,17 @@ inline void set_tiles(device const uint *table, device Step *step, HostWords rec
     const uint rows = pass.rows;
     uint4 own = 0;
     uint2 used = 0;  // experts, and those that are missing
-#if SHORT_ROUTE
-    // The slots wait in the place of the routes: another load could find another slot.
-#pragma nounroll
-    for (uint expert = lane * 8; expert < lane * 8 + 8; ++expert) {
-        const uint count = popcount(atomic_load_explicit(&chosen.rows[expert], memory_order_relaxed));
-        if (count == 0) continue;
-        const uint slot = table[expert], tiles = tiles_of(count);
-        const bool missing = slot == LWIE_ABSENT;
-        chosen.route[expert] = slot;
-        own += missing ? uint4(0, 0, tiles, count) : uint4(tiles, count, 0, 0);
-        used += uint2(1, missing ? 1 : 0);
-    }
-#else
-    uint own_rows[8], this_slot[8];
+    uint own_rows[8], own_slot[8];
 #pragma unroll
     for (uint i = 0; i < 8; ++i) {
         own_rows[i] = atomic_load_explicit(&chosen.rows[lane * 8 + i], memory_order_relaxed);
-        this_slot[i] = table[lane * 8 + i];
-        const uint count = popcount(own_rows[i]), tiles = tiles_of(count);
+        own_slot[i] = table[lane * 8 + i];
+        const uint count = popcount(own_rows[i]), tiles = (count + TILE_ROWS - 1) / TILE_ROWS;
         if (count == 0) continue;
-        const bool missing = this_slot[i] == LWIE_ABSENT;
+        const bool missing = own_slot[i] == LWIE_ABSENT;
         own += missing ? uint4(0, 0, tiles, count) : uint4(tiles, count, 0, 0);
         used += uint2(1, missing ? 1 : 0);
     }
-#endif
     total = simd_sum(own);
     all_used = simd_sum(used);
     uint4 next = simd_prefix_exclusive_sum(own);
@@ -526,16 +456,12 @@ inline void set_tiles(device const uint *table, device Step *step, HostWords rec
     const uint later = LATER && !chained && all_used.y <= ROOMS ? all_used.y : 0;
     next += uint4(shared_tiles, rows, total.x + shared_tiles, total.y + rows);
     for (uint i = 0; i < 8; ++i) {
-        const uint expert = lane * 8 + i;
-#if SHORT_ROUTE
-        const uint count = popcount(atomic_load_explicit(&chosen.rows[expert], memory_order_relaxed)), own_slot = chosen.route[expert];
-#else
-        const uint count = popcount(own_rows[i]), own_slot = this_slot[i];
-#endif
+        const uint count = popcount(own_rows[i]);
         if (count == 0) continue;
-        const bool missing = own_slot == LWIE_ABSENT;
+        const uint expert = lane * 8 + i;
+        const bool missing = own_slot[i] == LWIE_ABSENT;
         const uint tile = missing ? next.z : next.x, route = missing ? next.w : next.y;
-        const uint slot = missing ? WAITING | next_used.y : own_slot, tiles = tiles_of(count);
+        const uint slot = missing ? WAITING | next_used.y : own_slot[i], tiles = (count + TILE_ROWS - 1) / TILE_ROWS;
         record[next_used.x] = (pass.key + expert) | count << 16;
         if (missing) {
             const uint leaving = chained ? (LATER ? CONVERTERS + tiles * CHAINED_DOWN : tiles * CHAINED_IN) : later > 0 ? DOWN_GROUPS : tiles * GATE_UP_GROUPS;
@@ -564,13 +490,6 @@ inline void choose(device coherent(device) const float *scores, device const uin
         atomic_fetch_or_explicit(&chosen.rows[expert], 1u << index / USED, memory_order_relaxed);
         step->chosen[index] = expert;
     }
-#if SHORT_ROUTE
-    for (uint index = thread_index; index < rows * PLACES; index += ROUTE_SIMDS * 32) {
-        const uint r = index / PLACES, k = index % PLACES;
-        chosen.power[r][k] = precise::exp(k < USED ? chosen.score[r][k] - chosen.score[r][0] : -scores[r * SCORES + EXPERT_COUNT]);
-    }
-    if (thread_index < 9) step->groups[thread_index / 3][thread_index % 3][1] = step->groups[thread_index / 3][thread_index % 3][2] = 1;
-#else
     if (thread_index < rows) {
         const uint r = thread_index;
         float weights[USED], sum = 0.0f;
@@ -580,19 +499,7 @@ inline void choose(device coherent(device) const float *scores, device const uin
         for (uint k = 0; k < USED; ++k) step->weights[r * PLACES + k] = weights[k] / sum;
         step->weights[r * PLACES + USED] = 1.0f / (1.0f + precise::exp(-scores[r * SCORES + EXPERT_COUNT]));
     }
-#endif
     threadgroup_barrier(mem_flags::mem_threadgroup);
-#if SHORT_ROUTE
-    if (thread_index < rows) {
-        const uint r = thread_index;
-        float sum = 0.0f;
-#pragma nounroll
-        for (uint k = 0; k < USED; ++k) sum += chosen.power[r][k];
-#pragma nounroll
-        for (uint k = 0; k < USED; ++k) step->weights[r * PLACES + k] = chosen.power[r][k] / sum;
-        step->weights[r * PLACES + USED] = 1.0f / (1.0f + chosen.power[r][USED]);
-    }
-#endif
 #if GUESSES
     guess(scores, table, guesses, pass, simd, lane, chosen);
 #endif
