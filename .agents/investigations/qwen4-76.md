@@ -220,6 +220,19 @@ On the Mac mini, `305662c2`, medians of a chunk of 2,048 rows, two runs. The lib
 - It passes, and no loss is seen. Largest KL 4.51 and 3.59
 - Its first choice differs from that of `best` at 3.64% of positions, 1.8% of code and 5.5% of prose. Splash differs from itself between two routes at 3.56%. So it moves near ties about as often as another route of the same engine does
 
+**Fidelity of `state_joined` after long prompts**, Mac mini, the joined tree `283ae761` with `20d52e8b`, the same texts in both arms. First choices / odds against Splash:
+
+| | Positions | Without | With it | Mark | Difference, points |
+| --- | ---: | ---: | ---: | ---: | --- |
+| 8,000 tokens, the reply | 4,096 | 95.53 / 95.98% | 95.68 / 96.02% | 95.25 / 95.36% | +0.15 (-0.85 to +1.25) / +0.04 (-0.17 to +0.29) |
+| 32,000 tokens, the reply | 12,288 | 95.50 / 95.95% | 95.32 / 95.90% | 94.59 / 95.05% | -0.18 (-0.79 to +0.39) / -0.05 (-0.22 to +0.13) |
+| 8,000 tokens, rows of the prompt pass | | 96.14 / 96.11% | 95.63 / 96.15% | | -0.51 (-1.51 to +0.54) |
+| 32,000 tokens, rows of the prompt pass | | 95.48 / 95.92% | 95.51 / 95.95% | | +0.02 (-0.60 to +0.67) |
+
+- Both replies pass. The figure that decides, fixed before the run, is the mean of both routes at 32,000 tokens: -0.08 points (-0.46 to +0.32) and -0.01 (-0.11 to +0.10). So no loss is seen. A loss of up to 0.46 points is not ruled out
+- Intervals are 98.75% for one route and 97.5% for the mean
+- **Decision.** `state_joined` is the default. The maintainer approved that an improvement which only changes rounding stays on by default if it passes fidelity
+
 ## History
 
 - 2026-12-25 · Opened before the first run, with the kernels proved in the emulation.
@@ -233,7 +246,8 @@ On the Mac mini, `305662c2`, medians of a chunk of 2,048 rows, two runs. The lib
 - 2026-12-25 · A second fidelity run left `state_rounded` open. Wrote `state_joined`, off, and proved it in the emulation.
 - 2026-12-25 · `state_joined` won on the Mac mini, with a scan slower than predicted. Wrote two arms of the scan that keep its bits.
 - 2026-12-25 · `state_joined` passed the usual gate. Its lanes now pass the products of the values on, which won.
+- 2026-12-25 · `state_joined` passed after prompts of 8,000 and 32,000 tokens and became the default.
 
 ## Next step
 
-Run the fidelity gate of `state_joined` after 8,000 and 32,000 tokens. The maintainer then decides whether it becomes the default, because it changes bits. Look for the 4.3 ms of the scan of `state_rounded` behind Splash.
+Find what the scan of `state_joined` spends 7 ms a chunk on (issue #205). Look for the 4.3 ms of the scan of `state_rounded` behind Splash.

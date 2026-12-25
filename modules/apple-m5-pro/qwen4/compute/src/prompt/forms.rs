@@ -23,7 +23,7 @@ impl Forms {
     /// Those that won on whole prompts.
     pub const BEST: Self = Self(
         Self::SORT.0 | Self::ROUTER.0 | Self::ROUTER_TWO.0 | Self::EXPERTS.0 | Self::GROUPED.0
-            | Self::STATE_SUMS.0 | Self::NEAR_BLOCKS.0 | Self::MIXES.0 | Self::MIX_ONCE.0
+            | Self::STATE_SUMS.0 | Self::STATE_JOINED.0 | Self::NEAR_BLOCKS.0 | Self::MIXES.0 | Self::MIX_ONCE.0
             | Self::ATTENTION_TILES.0 | Self::PAIR_LISTS.0,
     );
     /// A mix takes three dispatches: the small step after each product runs in its
@@ -56,16 +56,16 @@ impl Forms {
     /// it reads fewer keys. The bits are the same.
     pub const STATE_SUMS: Self = Self(1 << 15);
     /// The same with the two value heads that share their keys in one SIMD group. It goes
-    /// before `STATE_SUMS`.
+    /// before `STATE_SUMS` and `STATE_JOINED`.
     pub const STATE_PAIRS: Self = Self(1 << 16);
     /// Updates the recurrent state for 16 rows at a time in the matrix units. The state
-    /// differs by rounding. It goes before the other two.
+    /// differs by rounding. It goes before `STATE_PAIRS`.
     pub const STATE_BLOCKS: Self = Self(1 << 17);
     /// The same blocks with keys, queries, values and products in BF16, half the bytes. It
-    /// goes before the other three.
+    /// goes before all the others.
     pub const STATE_ROUNDED: Self = Self(1 << 14);
-    /// `STATE_BLOCKS` with two kernels in place of four. As exact, with fewer bytes through
-    /// memory. It goes before the others but `STATE_ROUNDED`.
+    /// `STATE_BLOCKS` with two kernels in place of four. About as exact, with fewer bytes
+    /// through memory. It goes before `STATE_SUMS` alone, so that the other forms can be added to it.
     pub const STATE_JOINED: Self = Self(1 << 13);
     /// Sorts the routes on 32 threadgroups, and not on one.
     pub const SORT: Self = Self(1 << 18);

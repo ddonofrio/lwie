@@ -280,7 +280,7 @@ fn each_mixer_alone_agrees() {
     let mut report = Report::default();
     for (name, forms) in [
         ("usual", Forms::BEST), ("state_blocks", Forms::BEST | Forms::STATE_BLOCKS), ("state_rounded", Forms::BEST | Forms::STATE_ROUNDED),
-        ("state_joined", Forms::BEST | Forms::STATE_JOINED),
+        ("state_sums", Forms::BEST - Forms::STATE_JOINED),
     ] {
         let mut session = own.session().unwrap();
         own.score_prompt(&mut session, &text, &Options { forms, ..OPTIONS }, 0, &mut |_, _, _| {}).unwrap();

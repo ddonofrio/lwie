@@ -50,12 +50,12 @@ impl StateForm {
     pub fn of(forms: Forms) -> Self {
         if forms.has(Forms::STATE_ROUNDED) {
             Self::Rounded
-        } else if forms.has(Forms::STATE_JOINED) {
-            Self::Joined
         } else if forms.has(Forms::STATE_BLOCKS) {
             Self::Blocks
         } else if forms.has(Forms::STATE_PAIRS) {
             Self::Pairs
+        } else if forms.has(Forms::STATE_JOINED) {
+            Self::Joined
         } else if forms.has(Forms::STATE_SUMS) {
             Self::Sums
         } else {
