@@ -541,7 +541,7 @@ version = "0.38.2-alpha"
 
 [[package]]
 name = "lwie-qwen4-metal"
-version = "0.38.1-alpha"
+version = "0.38.2-alpha"
 dependencies = [
  "serde_json",
 ]

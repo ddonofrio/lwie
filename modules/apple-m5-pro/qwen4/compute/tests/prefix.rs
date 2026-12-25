@@ -9,7 +9,7 @@ mod small;
 use lwie_qwen4_metal::engine::{Engine, Session, Settings};
 use lwie_qwen4_metal::metal::{Device, HARDWARE};
 use lwie_qwen4_metal::output::sampler;
-use lwie_qwen4_metal::prompt::{product::{Selection, Staged}, ExpertForm, Forms, Options};
+use lwie_qwen4_metal::prompt::{product::{Selection, Staged}, ExpertForm, Few, Forms, Options, ROOM};
 use lwie_qwen4_metal::speculation::conversation::{Conversation, Prompt};
 use lwie_qwen4_metal::speculation::{Costs, Generation, Joined, Nothing, Reply, Seeded, Shape};
 use small::{engine, Small, VOCABULARY};
@@ -17,7 +17,8 @@ use small::{engine, Small, VOCABULARY};
 /// Chunks of 64 rows in groups of two.
 const OPTIONS: Options = Options {
     width: 64, group: 2, products: Selection::ByMatrix, rooms: 2, ahead_from: 100, borrow: false, window: 100, prime: 0, hand_over: true,
-    experts: ExpertForm::COPIED, apart: false, forms: Forms::BEST, checks: false, mixes: Staged::BEST,
+    experts: ExpertForm::COPIED, apart: false, forms: Forms::BEST, checks: false, mixes: Staged::BEST, room: ROOM,
+    few: Few::NONE,
 };
 
 fn text(tokens: u32) -> Vec<u32> {
@@ -202,13 +203,14 @@ fn copies_change_nothing_and_have_their_places() {
 struct Bench {
     device: Device,
     engine: Engine,
+    options: Options,
 }
 
 impl Bench {
     /// Reads a prompt and gives a reply of some tokens. Returns the tokens that were
     /// reused, what the prompt left, and the text.
     fn turn(&mut self, conversation: &mut Conversation, prompt: Prompt<'_>, reply: usize) -> (usize, Left, Vec<u32>) {
-        let read = conversation.read(&self.device, &mut self.engine, &mut Nothing, prompt, &OPTIONS).unwrap();
+        let read = conversation.read(&self.device, &mut self.engine, &mut Nothing, prompt, &self.options).unwrap();
         let left = left(&mut self.engine, conversation.session().unwrap());
         let text = [prompt.tokens, &[read.best[0].id]].concat();
         let settings = sampler::Settings { temperature: 0.0, ..sampler::Settings::LAUNCH };
@@ -232,7 +234,7 @@ fn bench() -> Option<(Bench, Vec<u32>)> {
     let device = device()?;
     let text = text(660);
     let engine = engine(&device, &Small::new(&text), Settings::default());
-    Some((Bench { device, engine }, text))
+    Some((Bench { device, engine, options: OPTIONS }, text))
 }
 
 fn ask(tokens: &[u32], exact: bool) -> Prompt<'_> {
@@ -299,4 +301,26 @@ fn a_conversation_goes_back_to_a_copy_or_starts_anew() {
     let (reused, found, _) = bench.turn(&mut own, ask(&text[..310], false), 2);
     assert_eq!(reused, 0);
     assert_same("after an error", &first, &found);
+}
+
+/// The first mix product of a prompt of few tokens adds in another order. An exact
+/// request reads its last tokens as the whole prompt would, however few they are.
+#[test]
+fn the_few_tokens_after_a_copy_have_the_bits_of_a_whole_prompt() {
+    let Some((mut bench, text)) = bench() else { return };
+    bench.options.few = Few { tokens: 100, ..Few::BEST };
+    let next = [&text[..305], &text[400..455]].concat();
+    let (_, cold, _) = bench.turn(&mut Conversation::new(3), ask(&next, true), 2);
+    let mut own = Conversation::new(3);
+    let mut again = |exact| {
+        bench.turn(&mut own, ask(&text[..310], false), 2);
+        bench.turn(&mut own, ask(&next, exact), 2)
+    };
+    let (reused, found, _) = again(true);
+    assert_eq!(reused, 300);
+    assert_same("an exact request", &cold, &found);
+    // Another request takes the form of few tokens, which is faster.
+    let (reused, found, _) = again(false);
+    assert_eq!(reused, 300);
+    assert!(found != cold, "the form of few tokens rounds as the other one, so this test shows nothing");
 }

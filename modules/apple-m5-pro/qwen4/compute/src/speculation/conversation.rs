@@ -39,6 +39,8 @@ pub struct Conversation {
     /// The tokens that the session has read.
     text: Vec<u32>,
     whole: usize,
+    /// As `prefix::Held::few`.
+    few: bool,
     copies: Vec<Copy>,
     limit: usize,
     /// False from the start of a prompt to the end of its reply, so what an error
@@ -49,7 +51,7 @@ pub struct Conversation {
 impl Conversation {
     /// Keeps up to `limit` copies. 0 reuses nothing of a text, only its memory.
     pub fn new(limit: usize) -> Self {
-        Self { session: None, text: Vec::new(), whole: 0, copies: Vec::new(), limit, ended: false }
+        Self { session: None, text: Vec::new(), whole: 0, few: false, copies: Vec::new(), limit, ended: false }
     }
 
     /// Reads a prompt, but for what it shares with the text before. `end` has to
@@ -71,8 +73,8 @@ impl Conversation {
             None => engine.session()?,
         };
         let positions: Vec<_> = self.copies.iter().map(|copy| copy.position).collect();
-        let held = Held { text: &self.text, whole: self.whole, copies: &positions, window: guesser.held() };
-        let request = prefix::Request { prompt: tokens, stable, exact, window: WINDOW, step: options.copy_step(), limit: self.limit };
+        let held = Held { text: &self.text, whole: self.whole, few: self.few, copies: &positions, window: guesser.held() };
+        let request = prefix::Request { prompt: tokens, stable, exact, window: WINDOW, step: options.copy_step(), few: options.own_bits(), limit: self.limit };
         let plan = prefix::plan(&held, &request);
         let count = tokens.len() as u64;
         match plan.start {
@@ -95,10 +97,13 @@ impl Conversation {
         let positions = &plan.make[plan.make.len() - free.len()..];
         free.iter_mut().zip(positions).for_each(|(copy, &position)| copy.position = position);
 
+        // The last token takes a step of its own.
+        let last = tokens.len() - 1;
+        let options = if exact { options.as_whole(last, last - plan.reused) } else { *options };
         let before = start.elapsed();
-        let best = read_prompt(device, engine, &mut session, guesser, &tokens[plan.reused..], Some(options), &free)?;
+        let best = read_prompt(device, engine, &mut session, guesser, &tokens[plan.reused..], Some(&options), &free)?;
         kept.append(&mut free);
-        (self.copies, self.whole, self.session) = (kept, plan.whole, Some(session));
+        (self.copies, self.whole, self.few, self.session) = (kept, plan.whole, plan.few, Some(session));
         Ok(Read { best, reused: plan.reused, before })
     }
 
