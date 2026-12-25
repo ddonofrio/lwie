@@ -56,6 +56,7 @@ With 8,866 slots and missing experts, one row takes 3.795 and 3.786 ms with `til
 - **`wide` helps a prompt, by less than predicted:** 6% of gate and up at 64 rows, 3% at 256 and 1% at 2,048. That is about 0.9 ms of a prompt of 256 tokens and 1.1 ms for each chunk of 2,048 (*arithmetic over 40 blocks*). The first token takes 335 ms at 256 tokens.
 - **A reply loses with it at one row:** 0.05 to 0.07 ms of 40 blocks in each of three comparisons. The other sizes are level.
 - **The store has one order for both**, and the two effects are of the same size: a reply with 15 passes of one row loses what its prompt gained.
+- **A second copy of gate and up, one for each use, is no way out.** It would take the slots that the store lives on: 1.1 of the 1.7 MB of an expert.
 - **`broad` tells which half of the change matters.** With 64 rows side by side and the 32 bytes of a run together, nothing changes. So both effects come from cutting a run into two groups of 32 inputs.
 - **The order explains most of Splash's lead at 64 rows, a third at 256 and an eighth at 2,048.** The rest is not explained.
 
