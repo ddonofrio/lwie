@@ -1,5 +1,7 @@
 # SPLASH-02 · Prompt products that read packed weights
 
+> **Speeds on this page are provisional.** [Why](../../benchmarks/results/README.md#speed-is-being-measured-again)
+
 [Back to the Splash study](README.md)
 
 Two candidates share one kernel family. **SPLASH-02a** decodes Q8_0 weights into GPU registers inside the matrix product. **SPLASH-02b** also hands the product int8 operands on both sides.
